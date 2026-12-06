@@ -16,9 +16,12 @@
 //! The cases taken: a screw sweep with no radial law (a law moves the profile off its radius
 //! as it turns), a profile of straight spans (a line, or a degree-1 NURBS curve with unit
 //! weights) crossing the radius inside them at more than a thousandth of a radian, a
-//! cylinder whose axis is the screw's within a thousandth of the tolerance over its reach
-//! and whose extent goes round the whole turn. Every other pair is `None`, and the general
-//! intersector answers.
+//! cylinder whose axis is the screw's within a thousandth of the tolerance over its reach.
+//! A cylinder face short of a whole turn (PF1572) keeps each helix's stretches within its
+//! angles: the net's row turns its point by exactly the definition's angle `turn_at(t)`, so
+//! the angle about the axis along the helix is known in closed form and monotone, and each
+//! end is found by bisection, as the heights' are. Every other pair is `None`, and the
+//! general intersector answers.
 //!
 //! | pin | here |
 //! |---|---|
@@ -27,6 +30,7 @@
 //! | `on_cylinder` (each Bezier span an exact arc of radius `R`, to `ARC_SLACK`) | [`on_cylinder`], the same |
 //! | `clip`: 256 samples to check the height runs one way, bisection for the face's heights | [`clip`]: the control points' heights strictly monotone (with positive weights the curve's height then is, by variation diminishing), certified; bisection the same |
 //! | `seam_cuts`: the helix cut at the cylinder face's seam | not needed: the seam edge meets the wall at a point, and the boolean cuts each curve at its points |
+//! | a cylinder face short of a whole turn goes the general way | taken: the helix cut at the face's angles ([`Turning`]), beyond the pin |
 //! | a wall of less than a whole turn goes the general way (to keep saved names' face order) | taken: the order is the app's, and a part turn's helix is as exact |
 //! | the wall's uv line as its pcurve | the curve only, as every closed form here (63 §4.2) |
 //! | the deviation `residual + off radius + 2 ARC_SLACK R + misaligned + rounding` | the same, with the net's bound, within the tolerance or `None` |
@@ -63,6 +67,10 @@ const MAX_ROOTS: usize = 8;
 /// crossing goes the general way.
 const MIN_SINE: f64 = 1e-3;
 
+/// The most whole turns of a helix cut by a face short of a whole turn: a longer helix goes
+/// the general way.
+const MAX_TURNS: f64 = 4096.0;
+
 /// The wall `wall` over `we` cut by the cylinder `cyl` (the surface `c`) over `ce`, within
 /// `tol` mm (module docs): `Some` pieces when the module's cases hold and a helix lies inside
 /// both extents; `None` otherwise (the general intersector answers). Each curve runs along
@@ -89,8 +97,8 @@ pub(super) fn screw_cylinder(
         return None;
     };
     let [a0, a1] = rev.around;
-    let whole = TAU - 1e-12 * (1.0 + a0.abs().max(a1.abs()));
-    if !(radius > 0.0 && a1 - a0 >= whole) {
+    let whole = a1 - a0 >= TAU - 1e-12 * (1.0 + a0.abs().max(a1.abs()));
+    if !(radius > 0.0 && a1 > a0) {
         return None;
     }
     // The cylinder's axis against the screw's: a thousandth of the tolerance over the reach,
@@ -114,13 +122,25 @@ pub(super) fn screw_cylinder(
     let [h_lo, h_hi] = rev.heights;
     let rounding = 64.0 * f64::EPSILON * (reach + h_lo.abs().max(h_hi.abs()));
     let sense = cyl.sense().sign();
+    let surfaces = 2.0 * ARC_SLACK * radius + misaligned + rounding + wall.bound();
+    // No crossing, and the profile clear of the radius by more than the tolerance over the
+    // window: the wall stands that far from the cylinder everywhere (PF1572).
+    // perf: pairs that were refused at once are now answered, and the check scores their
+    // helices (+3.4% instructions over the scx-make screw filters, ssi39 slice report).
+    if roots.is_empty() {
+        return clear_of(&spans, o, k, radius, [lo, hi], tol + surfaces)
+            .then_some(Intersection::Empty);
+    }
     let mut curves = Vec::new();
-    for (v0, p) in roots {
+    for Root { v: v0, at: p, side } in roots {
         let q = p - o;
-        let residual = ((q - k * q.dot(k)).length() - radius).abs();
+        // The row is a chain of arcs at the point's own distance from the axis, which is
+        // within `residual` of the radius.
+        let rho = (q - k * q.dot(k)).length();
+        let residual = (rho - radius).abs();
         let path = m.path(p).ok()?;
-        let off_radius = on_cylinder(&path, o, k, radius)?;
-        let deviation = residual.max(off_radius) + 2.0 * ARC_SLACK * radius + misaligned + rounding;
+        let off_radius = on_cylinder(&path, o, k, rho)?;
+        let deviation = residual + off_radius + 2.0 * ARC_SLACK * radius + misaligned + rounding;
         if !(deviation + wall.bound() <= tol) {
             return None;
         }
@@ -133,15 +153,35 @@ pub(super) fn screw_cylinder(
         else {
             continue;
         };
+        // A face short of a whole turn: the helix's stretches within its angles.
+        let pieces = if whole {
+            vec![[t0, t1]]
+        } else {
+            let at0 = rev
+                .axes
+                .local(Point3::from_array(path.point(t0, Approach::Above).ok()?));
+            let turning = Turning {
+                screw: m,
+                t_ref: t0,
+                phi_ref: scx_num::fmath::atan2(at0[1], at0[0]),
+                sense: k.dot(rev.axes.x.cross(rev.axes.y)).signum(),
+            };
+            turning.within([t0, t1], [a0, a1])?
+        };
+        if pieces.is_empty() {
+            continue;
+        }
         // The direction `n_first x n_second` at the middle, against the helix's own tangent
         // there (the turn grows with the net's `u`): `k x r` round the axis and the lift.
+        // The screw carries the wall and the cylinder into themselves along the helix, so the
+        // direction found at one point holds along it.
         let mid = 0.5 * (t0 + t1);
         let at = Point3::from_array(path.point(mid, Approach::Above).ok()?);
         let r = at - o;
         let r = r - k * r.dot(k);
         let tangent = k.cross(r) + k * (m.pitch() / TAU);
         let n_wall = wall
-            .normal(Point2::new(mid, v0), [Approach::Above; 2])?
+            .normal(Point2::new(mid, v0), [Approach::Above, side])?
             .as_vec();
         let n_cyl = r * (sense / r.length());
         let along = if wall_first {
@@ -153,17 +193,20 @@ pub(super) fn screw_cylinder(
         if !(forward.abs() > 0.0) {
             return None;
         }
-        let (curve, span) = if forward > 0.0 {
-            (path, Extent1d::new(t0, t1)?)
-        } else {
-            (path.reversed(), Extent1d::new(-t1, -t0)?)
-        };
-        curves.push(IntersectionCurve {
-            curve: Curve::Nurbs(curve.into()),
-            span,
-            contact: Contact::Transversal,
-            near: Length::ZERO,
-        });
+        let curve = Curve::Nurbs(if forward > 0.0 { path } else { path.reversed() }.into());
+        for [s0, s1] in pieces {
+            let span = if forward > 0.0 {
+                Extent1d::new(s0, s1)?
+            } else {
+                Extent1d::new(-s1, -s0)?
+            };
+            curves.push(IntersectionCurve {
+                curve: curve.clone(),
+                span,
+                contact: Contact::Transversal,
+                near: Length::ZERO,
+            });
+        }
     }
     // Nothing inside the extents: the general intersector decides, as the pin's.
     if curves.is_empty() {
@@ -220,14 +263,28 @@ fn straight_spans(g: &Generator, range: Extent1d) -> Option<Vec<Span>> {
     }
 }
 
+/// A crossing of the radius by the profile, at the parameter `v` and the point `at`.
+struct Root {
+    v: f64,
+    at: Point3,
+    /// The side of `v` the wall's normal is read from: into the window at its top.
+    side: Approach,
+}
+
 /// The profile parameters in `[lo, hi]` where the straight spans cross the cylinder of
-/// `radius` about the axis through `o` along the unit `k`, with each crossing's point, in
-/// closed form: on a span from `A` to `B`, with `a`, `d` the radial parts of `A - o` and
-/// `B - A`, the crossings of `|a + d s| = radius` are the roots of
-/// `|d|^2 s^2 + 2 a.d s + |a|^2 - radius^2 = 0` in `s` in `[0, 1]`. `None` (the general way)
-/// for a span along the axis on the radius, one whose foot from the axis is within `tol` of
-/// the radius (a tangent contact), a root within `tol` of a span's end or of `[lo, hi]`'s
-/// ends, a grazing crossing ([`MIN_SINE`]), or more than [`MAX_ROOTS`] crossings.
+/// `radius` about the axis through `o` along the unit `k`, in closed form: on a span from
+/// `A` to `B`, with `a`, `d` the radial parts of `A - o` and `B - A`, the crossings of
+/// `|a + d s| = radius` are the roots of `|d|^2 s^2 + 2 a.d s + |a|^2 - radius^2 = 0` in `s`
+/// in `[0, 1]`.
+///
+/// A root within `tol` of a span's end is the vertex there (PF1572), taken when the radial
+/// distance's slope along the spans on its two sides inside the window (the sign of `r . d`,
+/// `r` the vertex's radial part) is the same, a crossing; opposite (a touch at the wall's
+/// crease) goes the general way. A root within `tol` of `[lo, hi]`'s ends is that end's
+/// helix, the wall's side there. `None` (the general way) for a span along the axis
+/// on the radius, one whose foot from the axis is within `tol` of the radius (a tangent
+/// contact), a grazing crossing or vertex side ([`MIN_SINE`]), or more than [`MAX_ROOTS`]
+/// crossings.
 fn crossings(
     spans: &[Span],
     o: Point3,
@@ -235,13 +292,23 @@ fn crossings(
     radius: f64,
     [lo, hi]: [f64; 2],
     tol: f64,
-) -> Option<Vec<(f64, Point3)>> {
+) -> Option<Vec<Root>> {
     if !(lo < hi) {
         return None;
     }
     let radial = |v: Vec3| v - k * v.dot(k);
-    let mut roots = Vec::new();
-    for sp in spans {
+    // The slope's sign of the radial distance along span `i` at the radial point `r`; `None`
+    // when the span grazes the radius there.
+    let slope = |i: usize, r: Vec3| -> Option<f64> {
+        let sp = spans.get(i)?;
+        let d = radial(sp.b - sp.a);
+        let sine = r.dot(d) / (r.length() * d.length());
+        (sine.abs() > MIN_SINE).then_some(sine.signum())
+    };
+    // Whether span `i` reaches inside the window.
+    let inside = |i: usize| spans.get(i).is_some_and(|sp| sp.v[1] > lo && sp.v[0] < hi);
+    let mut roots: Vec<Root> = Vec::new();
+    for (i, sp) in spans.iter().enumerate() {
         let [k0, k1] = sp.v;
         let a = radial(sp.a - o);
         let d = radial(sp.b - sp.a);
@@ -276,31 +343,104 @@ fn crossings(
             if s < -reach || s > 1.0 + reach {
                 continue;
             }
-            if s <= reach || s >= 1.0 - reach {
-                return None;
-            }
+            // A root at a span's end is its vertex, the spans on its two sides read there.
+            let (s, vertex) = if s <= reach {
+                (0.0, Some((i.checked_sub(1), Some(i))))
+            } else if s >= 1.0 - reach {
+                (
+                    1.0,
+                    Some((Some(i), Some(i + 1).filter(|&j| j < spans.len()))),
+                )
+            } else {
+                (s, None)
+            };
             let v = k0 + (k1 - k0) * s;
-            if v <= lo + tol || v >= hi - tol {
-                if v > lo - tol && v < hi + tol {
-                    return None;
-                }
+            if v < lo - tol || v > hi + tol {
                 continue;
             }
-            let at = a + d * s;
-            let sine = (at.dot(d) / (at.length() * length)).abs();
-            if !(sine > MIN_SINE) {
-                return None;
+            let at = match vertex {
+                Some(_) if s == 0.0 => sp.a,
+                Some(_) => sp.b,
+                None => sp.a + (sp.b - sp.a) * s,
+            };
+            if roots.iter().any(|r| r.at == at) {
+                continue;
             }
-            roots.push((v, sp.a + (sp.b - sp.a) * s));
+            let r = radial(at - o);
+            let bottom = v <= lo + tol;
+            let top = v >= hi - tol;
+            match vertex {
+                Some((before, after)) if !(bottom || top) => {
+                    let sides = [before, after].map(|j| j.filter(|&j| inside(j)));
+                    match sides {
+                        [Some(x), Some(y)] => {
+                            // A touch at a crease of the wall goes the general way.
+                            if slope(x, r)? != slope(y, r)? {
+                                return None;
+                            }
+                        }
+                        [Some(x), None] | [None, Some(x)] => {
+                            slope(x, r)?;
+                        }
+                        [None, None] => return None,
+                    }
+                }
+                // At the window's end: the span inside it crosses there.
+                Some((before, after)) => {
+                    let j = [before, after].into_iter().flatten().find(|&j| inside(j))?;
+                    slope(j, r)?;
+                }
+                None => {
+                    slope(i, r)?;
+                }
+            }
+            roots.push(Root {
+                v,
+                at,
+                side: if top {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                },
+            });
         }
     }
     if roots.len() > MAX_ROOTS {
         return None;
     }
-    roots.sort_by(|x, y| x.0.total_cmp(&y.0));
+    roots.sort_by(|x, y| x.v.total_cmp(&y.v));
     Some(roots)
 }
 
+/// Whether the profile over `[lo, hi]` stands farther than `clear` from the radius
+/// everywhere, in closed form: on each straight span's stretch inside the window the
+/// distance from the axis `|a + d s|` is convex in `s`, least at the foot (held to the
+/// stretch) and greatest at an end, so it lies in that range exactly.
+fn clear_of(
+    spans: &[Span],
+    o: Point3,
+    k: Vec3,
+    radius: f64,
+    [lo, hi]: [f64; 2],
+    clear: f64,
+) -> bool {
+    let radial = |v: Vec3| v - k * v.dot(k);
+    spans.iter().all(|sp| {
+        let [k0, k1] = sp.v;
+        if !(k1 > k0) || k1 <= lo || k0 >= hi {
+            return true;
+        }
+        let s0 = ((lo - k0) / (k1 - k0)).max(0.0);
+        let s1 = ((hi - k0) / (k1 - k0)).min(1.0);
+        let a = radial(sp.a - o);
+        let d = radial(sp.b - sp.a);
+        let qa = d.dot(d);
+        let foot = if qa > 0.0 { -a.dot(d) / qa } else { s0 };
+        let near = (a + d * foot.clamp(s0, s1)).length();
+        let far = (a + d * s0).length().max((a + d * s1).length());
+        near - radius > clear || radius - far > clear
+    })
+}
 /// How far `curve` lies from the cylinder of `radius` about the axis through `o` along the
 /// unit `k`, when its projection square to the axis is a chain of exact circular arcs about
 /// the axis: degree 2, each Bezier span `(q0, q1, q2)` with weights `(w0, w1, w2)` having its
@@ -348,6 +488,91 @@ fn on_cylinder(curve: &NurbsCurve<3>, o: Point3, k: Vec3, radius: f64) -> Option
         worst = worst.max(ends);
     }
     Some(worst)
+}
+
+/// The angle about a cylinder's axis of a helix along a screw's net (its row through one
+/// profile point): the net's row turns its point by exactly the definition's angle
+/// [`Screw::turn_at`](scx_surface::Screw::turn_at) at every parameter, so the angle is
+/// `phi_ref + sense (turn_at(t) - turn_at(t_ref))`, unwrapped and monotone in `t`.
+struct Turning<'a> {
+    screw: &'a scx_surface::Screw,
+    t_ref: f64,
+    /// The angle at `t_ref`, from the cylinder's `x` to its `y`.
+    phi_ref: f64,
+    /// `+1` when the screw turns from the cylinder's `x` to its `y`, else `-1`.
+    sense: f64,
+}
+
+impl Turning<'_> {
+    fn angle(&self, t: f64) -> f64 {
+        self.phi_ref + self.sense * (self.screw.turn_at(t) - self.screw.turn_at(self.t_ref))
+    }
+
+    /// The stretches of `[t0, t1]` whose angle lies within `[a0, a1]` modulo whole turns,
+    /// in order, each with length (a helix's end only touching the face's side is a point,
+    /// left out); each end inside found by bisection on the monotone angle. `None` when the
+    /// angle does not move (a screw with no turn).
+    fn within(&self, [t0, t1]: [f64; 2], [a0, a1]: [f64; 2]) -> Option<Vec<[f64; 2]>> {
+        let (f0, f1) = (self.angle(t0), self.angle(t1));
+        if !(f0.is_finite() && f1.is_finite() && f0 != f1) {
+            return None;
+        }
+        let rising = f1 > f0;
+        let (lo, hi) = if rising { (f0, f1) } else { (f1, f0) };
+        // The parameter where the angle reaches `phi`, by bisection.
+        let reach = |phi: f64| {
+            let (mut a, mut b) = (t0, t1);
+            for _ in 0..BISECTIONS {
+                let mid = 0.5 * (a + b);
+                if !(a < mid && mid < b) {
+                    break;
+                }
+                if (self.angle(mid) < phi) == rising {
+                    a = mid;
+                } else {
+                    b = mid;
+                }
+            }
+            0.5 * (a + b)
+        };
+        let first = ((lo - a1) / TAU).floor();
+        let last = ((hi - a0) / TAU).ceil();
+        if !(first.is_finite() && last.is_finite() && last - first <= MAX_TURNS) {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut n = first;
+        while n <= last {
+            let (w0, w1) = (a0 + TAU * n, a1 + TAU * n);
+            n += 1.0;
+            let (p0, p1) = (w0.max(lo), w1.min(hi));
+            if !(p0 < p1) {
+                continue;
+            }
+            let ends = [
+                if p0 > lo {
+                    reach(p0)
+                } else if rising {
+                    t0
+                } else {
+                    t1
+                },
+                if p1 < hi {
+                    reach(p1)
+                } else if rising {
+                    t1
+                } else {
+                    t0
+                },
+            ];
+            let [s0, s1] = if rising { ends } else { [ends[1], ends[0]] };
+            if s0 < s1 {
+                out.push([s0, s1]);
+            }
+        }
+        out.sort_by(|x, y| x[0].total_cmp(&y[0]));
+        Some(out)
+    }
 }
 
 /// What [`clip`] keeps of a helix.

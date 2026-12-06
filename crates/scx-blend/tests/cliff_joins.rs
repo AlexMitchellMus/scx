@@ -245,23 +245,44 @@ fn a_shoulder_chamfer_is_the_same_bytes_twice() {
     );
 }
 
-/// The round of the shoulder passes the corner but its rail runs off the plate on both sides:
-/// the overflow's refusal (`BL16`), not the corner's.
+/// What the round `r` of the shoulder adds: the spandrel between the boss and the plate,
+/// turned about the axis and clipped to the strip `|y| <= R`. With `rho = R + r - r cos phi`
+/// the spandrel is `r (1 - sin phi)` high and `r sin phi dphi` wide, and the ring at `rho` is
+/// `4 rho asin(R / rho)` long inside the strip (Simpson's rule, smooth in `phi`).
+fn shoulder_round_added(r: f64) -> f64 {
+    let n = 2000;
+    let h = (PI / 2.0) / f64::from(n);
+    let f = |phi: f64| {
+        let rho = R + r - r * fmath::cos(phi);
+        r * (1.0 - fmath::sin(phi)) * 4.0 * rho * fmath::asin(R / rho) * r * fmath::sin(phi)
+    };
+    let mut sum = f(0.0) + f(PI / 2.0);
+    for i in 1..n {
+        sum += f(f64::from(i) * h) * if i % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    sum * h / 3.0
+}
+
+/// The round of the shoulder (the pin's cliff join with a cylinder support, row `PF1303`):
+/// each run past a tangent point has its plate rail off the plate and is cut by the wall
+/// there, as the pin builds it on the continued supports. The pin's volumes (probe,
+/// 303f928276) agree with this closed form to its quadrature (r 0.25 to 2).
 #[test]
-fn a_shoulder_round_past_the_walls_is_the_overflows_refusal() {
+fn a_shoulder_round_is_cut_by_both_tangent_walls() {
     let body = shoulder();
-    let asks = round(foot(&body), 2.0);
-    assert!(
-        cliff_routes(&body, &asks)
-            .iter()
-            .all(|r| matches!(r, CornerRoute::Built(_)))
-    );
-    match run(&body, &asks) {
-        Err(InsertError::Corner { .. }) => panic!("refused at the corner"),
-        Err(_) => {}
-        Ok(out) => {
-            sound(&out.done.body);
-        }
+    let base = 22.0 * 6.0 * 9.0 + 17.0 * PI * R * R;
+    for r in [0.5, 1.0, 2.0] {
+        let asks = round(foot(&body), r);
+        assert!(
+            cliff_routes(&body, &asks)
+                .iter()
+                .all(|c| matches!(c, CornerRoute::Built(_)))
+        );
+        let out = run(&body, &asks).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        let b = &out.done.body;
+        sound(b);
+        let (v, want) = (vol(b), base + shoulder_round_added(r));
+        assert!((v - want).abs() <= 1e-9 * want, "r {r}: {v} != {want}");
     }
 }
 

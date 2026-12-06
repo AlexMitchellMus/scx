@@ -793,7 +793,7 @@ pub(crate) struct Points {
     pub(crate) cut_folds: bool,
     /// The boundary segments, by their edge points' mesh indices, that the folded triangles of
     /// the last [`unfold`] lean on.
-    pub(crate) leaned: Vec<[u32; 2]>,
+    pub(crate) leaned: Vec<Split>,
     /// The triangles of the face's pole caps ([`crate::cap`]), kept as they are: each round's
     /// triangulation leaves them out (they lie beyond the caps' rings) and takes them in.
     pub(crate) fans: Vec<[u32; 3]>,
@@ -809,6 +809,9 @@ pub(crate) struct Points {
     /// The planar faces with a flat triangle in the last round of the faces, shaped: a later
     /// round may be rid of it.
     pub(crate) flat: Vec<FaceId>,
+    /// The faces whose mend ([`crate::face`]'s `mend`) refused, with why: taken out of the
+    /// round's mesh, to be named in its unmeshed faces as a face refused in its round is.
+    pub(crate) refused: Vec<crate::stats::RefusedFace>,
     /// The leaning triangles' sides on an edge, of every face meshed.
     pub(crate) beside: Vec<Beside>,
     /// Sides of this face's triangles, each with the normal across it of the neighbour one
@@ -1578,7 +1581,7 @@ pub(crate) fn refine(
                 if !s.cut_folds || s.leaned.is_empty() {
                     return Err(defect(TessDefect::Folded { face: id }));
                 }
-                let asked = s.leaned.drain(..).map(|ends| Split { ends, at: 0.5 });
+                let asked = s.leaned.drain(..);
                 s.splits.extend(asked);
                 break;
             }
@@ -1807,7 +1810,10 @@ enum Unfold {
 /// allows, [`crate::shape::cuttable`]) are kept in [`Points::leaned`], for the edges to be cut
 /// where the folds are not mended: a long segment of a curved edge leaves the triangle on its
 /// chord nearly flat where the face narrows to a wedge against the next one, and a shorter one
-/// sags less than the wedge is wide. `None` for an index out of range.
+/// sags less than the wedge is wide. A folded sliver across a strip between two edges
+/// narrower than the chord (beside a tangent cusp) gets no point inside, which the strip
+/// narrows away from as fast as the chords sag: its edge segments are kept to be cut facing
+/// its third corner instead ([`strip_cuts`]). `None` for an index out of range.
 #[inline(never)]
 fn unfold(
     s: &mut Points,
@@ -1870,8 +1876,14 @@ fn unfold(
     let mut cut = Vec::with_capacity(folded.len());
     s.leaned.clear();
     for &k in &folded {
+        let t = *leaning.get(k)?;
+        let matched = strip_cuts(s, t, &segments, zone, scale)?;
+        if !matched.is_empty() {
+            s.leaned.extend(matched);
+            continue;
+        }
         let mut longest = (0.0, None);
-        for [p, q] in sides(*leaning.get(k)?) {
+        for [p, q] in sides(t) {
             let side = [p.min(q), p.max(q)];
             let from = segments.partition_point(|g| *g < side);
             if segments
@@ -1882,7 +1894,7 @@ fn unfold(
                 == 1
             {
                 let leaned = crate::shape::cuttable(s, p, q, zone);
-                s.leaned.extend(leaned);
+                s.leaned.extend(leaned.map(|ends| Split { ends, at: 0.5 }));
                 continue;
             }
             let long = (*s.at.get(p as usize)? - *s.at.get(q as usize)?).length_squared();
@@ -1910,6 +1922,73 @@ fn unfold(
     }
     split(s, &cut, surface)?;
     Some(Unfold::Moved)
+}
+
+/// The edge cuts that mend the folded triangle `t` of `s` where it is a sliver across a strip
+/// between two edges (PF1587): its three corners are the loops' points and it is lower than the
+/// chord over its longest side ([`crate::shape::narrower_than`]), so the two edges run within
+/// the chord of each other there (beside a tangent cusp, 16654). Each chord of one edge sags
+/// its own way across such a strip, and a strip triangle standing on one chord with its third
+/// corner on the other edge folds where the sag passes the strip's width; a point inside is no
+/// help, the strip narrowing as fast as the chords sag. Each of its boundary segments
+/// (`segments`, sorted, a boundary's given once) that may be cut ([`crate::shape::cuttable`])
+/// is asked cut at the station facing the third corner, read in the scaled `uv` along the
+/// segment, where that station is no nearer an end than the pin's `CROWDED` share of the
+/// segment ([`crate::shape::CROWDED`]): nearer, that end faces the corner already. The two
+/// edges' samples then face each other across the strip, which is meshed as rungs between
+/// them, as the edges' natural points beside an edge's vertex are. Empty for any other
+/// triangle, or where no segment is to be cut so: the fold is mended as before. Decided from
+/// the triangle's corners alone; `None` for an index out of range.
+fn strip_cuts(
+    s: &Points,
+    t: [u32; 3],
+    segments: &[[u32; 2]],
+    zone: f64,
+    scale: (f64, f64),
+) -> Option<Vec<Split>> {
+    let mut asked = Vec::new();
+    let at = |i: u32| s.at.get(i as usize).copied();
+    let looped = t
+        .iter()
+        .all(|&i| s.mesh.get(i as usize).is_some_and(Option::is_some));
+    if !looped || !crate::shape::narrower_than([at(t[0])?, at(t[1])?, at(t[2])?], s.tol) {
+        return Some(asked);
+    }
+    let xy = |i: u32| {
+        s.uv.get(i as usize)
+            .map(|p| Point2::new(p.x * scale.0, p.y * scale.1))
+    };
+    let [ta, tb, tc] = t;
+    for (p, q, r) in [(ta, tb, tc), (tb, tc, ta), (tc, ta, tb)] {
+        let side = [p.min(q), p.max(q)];
+        let from = segments.partition_point(|g| *g < side);
+        let once = segments
+            .iter()
+            .skip(from)
+            .take_while(|g| **g == side)
+            .count()
+            == 1;
+        if !once {
+            continue;
+        }
+        let Some(ends) = crate::shape::cuttable(s, p, q, zone) else {
+            continue;
+        };
+        let (a, b, c) = (xy(p)?, xy(q)?, xy(r)?);
+        let d = Point2::new(b.x - a.x, b.y - a.y);
+        let f = ((c.x - a.x) * d.x + (c.y - a.y) * d.y) / (d.x * d.x + d.y * d.y);
+        let crowded = crate::shape::CROWDED;
+        if !(f >= crowded && f <= 1.0 - crowded) {
+            continue;
+        }
+        // The fraction is read from the smaller mesh index, as [`Split::at`] is.
+        let first = s.mesh.get(p as usize).copied().flatten()? == ends[0];
+        asked.push(Split {
+            ends,
+            at: if first { f } else { 1.0 - f },
+        });
+    }
+    Some(asked)
 }
 
 /// The `uv` middle of the side `[p, q]` of `s`, where [`split`] puts its point. `None` for an
@@ -2463,6 +2542,50 @@ mod tests {
         (s, surface)
     }
 
+    /// A folded sliver of the loops' points across a strip narrower than the chord asks its edge
+    /// segment cut facing its third corner, read from the smaller mesh index whichever way the
+    /// triangle runs; a segment whose station falls past an end, or within the pin's `CROWDED`
+    /// of one, is not cut so; and a strip as wide as the chord asks nothing (PF1587).
+    #[test]
+    fn a_strip_sliver_is_cut_facing_its_third_corner() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+            .unwrap()
+            .into();
+        let strip = |third: [f64; 2], tol: f64| {
+            let mut s = Points::default();
+            for (i, [u, v]) in (0u32..).zip([[0.0, 0.0], [0.4, 0.0], third]) {
+                let uv = Point2::new(u, v);
+                s.push(uv, surface.point(uv), Some(i), false);
+            }
+            s.segments = vec![[0, 1], [1, 2], [2, 0]];
+            s.tol = tol;
+            s
+        };
+        let segments = [[0, 1], [0, 2], [1, 2]];
+        let s = strip([0.24, 1e-4], 0.1);
+        for t in [[0, 1, 2], [1, 0, 2]] {
+            let asked = strip_cuts(&s, t, &segments, 0.0, (1.0, 1.0)).unwrap();
+            let asked: Vec<([u32; 2], f64)> = asked.iter().map(|c| (c.ends, c.at)).collect();
+            assert_eq!(asked.len(), 1, "{t:?}");
+            assert_eq!(asked[0].0, [0, 1]);
+            assert!((asked[0].1 - 0.6).abs() < 1e-12, "{t:?}: {asked:?}");
+        }
+        // Facing a corner within a quarter of the segment of an end: that end faces it already.
+        let s = strip([0.05, 1e-4], 0.1);
+        assert!(
+            strip_cuts(&s, [0, 1, 2], &segments, 0.0, (1.0, 1.0))
+                .unwrap()
+                .is_empty()
+        );
+        // As wide as the chord: no strip, the fold is mended as before.
+        let s = strip([0.24, 1e-4], 1e-3);
+        assert!(
+            strip_cuts(&s, [0, 1, 2], &segments, 0.0, (1.0, 1.0))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     /// A triangle from a cone's apex, a pole, to a point 4 down one ruling and one 2 down it,
     /// `off` from it in space, its `uv` centroid at longitude `turn` from the ruling.
     fn from_apex(off: f64, turn: f64) -> (Corners, Surface) {
@@ -2663,14 +2786,15 @@ mod tests {
         assert_eq!(s.uv.len(), 3);
         // Its boundary segments are kept for the edges to be cut where they may be: past the
         // shortest a zone allows, none.
-        assert_eq!(s.leaned, vec![[0, 1], [1, 2], [0, 2]]);
+        let ends: Vec<[u32; 2]> = s.leaned.iter().map(|l| l.ends).collect();
+        assert_eq!(ends, vec![[0, 1], [1, 2], [0, 2]]);
         let (mut s, _) = sliver(false);
         s.across = vec![([0, 1], back(&s, [0, 1, 2]))];
         assert_eq!(
             unfold(&mut s, &[[0, 1, 2]], true, 1.0, (1.0, 1.0), &surface),
             Some(Unfold::Stuck)
         );
-        assert_eq!(s.leaned, Vec::<[u32; 2]>::new());
+        assert!(s.leaned.is_empty());
     }
 
     /// A display guide's chain follows its points through mending: a point taken out before

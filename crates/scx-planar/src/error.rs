@@ -3,8 +3,9 @@
 //!
 //! Errors follow research 62 §10: every cause has a kind ([`PlanarError::kind`]), a stable
 //! name ([`PlanarError::name`]) and a Display of one frame. Every cause is the caller's
-//! profile, kind `Refused`, except [`PlanarError::Undecided`], kind `Unsupported`: a valid
-//! profile whose orientation or nesting the certified arithmetic cannot settle.
+//! profile, kind `Refused`, except [`PlanarError::Undecided`] and [`PlanarError::Conic`], kind
+//! `Unsupported`: a valid profile whose orientation or nesting, or a conic whose ellipse, the
+//! certified arithmetic cannot settle.
 //!
 //! [`Region::new`](crate::Region::new) reports one cause, found in a fixed order (research
 //! 72 §14.6): numbers, then closure, then degenerate segments, then contacts between
@@ -61,6 +62,12 @@ pub enum Degenerate {
     /// A cubic whose tangent is not proved to turn less than a half turn (or whose end
     /// legs vanish), so it is not known to be simple.
     Turns,
+    /// A loose arc past a whole turn by more than the resolution at its end
+    /// ([`Segment::from_loose`](crate::Segment::from_loose)): it passes over itself.
+    PastTurn,
+    /// A loose conic whose weight is not above 0
+    /// ([`Segment::from_loose`](crate::Segment::from_loose)).
+    Weight,
 }
 
 /// Why a region cannot be built, or a point cannot be placed in it.
@@ -133,6 +140,14 @@ pub enum PlanarError {
         /// The enclosed hole.
         inner: usize,
     },
+    /// A loose conic of positive weight whose ellipse the certified construction does not
+    /// give ([`Segment::conic`](crate::Segment::conic): a weight within its margin below 1, or
+    /// control points too near a line), so its segment is not made
+    /// ([`Segment::from_loose`](crate::Segment::from_loose)).
+    Conic {
+        /// The segment.
+        at: SegmentRef,
+    },
     /// The certified arithmetic cannot settle a loop's orientation or a winding number.
     Undecided {
         /// The loop.
@@ -145,7 +160,7 @@ impl PlanarError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Undecided { .. } => ErrorKind::Unsupported,
+            Self::Undecided { .. } | Self::Conic { .. } => ErrorKind::Unsupported,
             Self::NotFinite { .. }
             | Self::OutOfRange { .. }
             | Self::Empty { .. }
@@ -173,7 +188,10 @@ impl PlanarError {
                 Degenerate::Radius => "Degenerate.Radius",
                 Degenerate::EndOffCircle => "Degenerate.EndOffCircle",
                 Degenerate::Turns => "Degenerate.Turns",
+                Degenerate::PastTurn => "Degenerate.PastTurn",
+                Degenerate::Weight => "Degenerate.Weight",
             },
+            Self::Conic { .. } => "Conic",
             Self::Crossing { .. } => "Crossing",
             Self::Touching { .. } => "Touching",
             Self::HoleOutside { .. } => "HoleOutside",
@@ -221,6 +239,8 @@ impl fmt::Display for PlanarError {
                     Degenerate::Radius => "has a radius not above the resolution",
                     Degenerate::EndOffCircle => "has its ends on different circles",
                     Degenerate::Turns => "is not proved to turn less than a half turn",
+                    Degenerate::PastTurn => "is an arc past a whole turn",
+                    Degenerate::Weight => "is a conic of weight not above 0",
                 };
                 write!(f, "{at} {why}")
             }
@@ -228,6 +248,7 @@ impl fmt::Display for PlanarError {
             Self::Touching { a, b } => write!(f, "{a} touches {b} away from a shared end"),
             Self::HoleOutside { hole } => write!(f, "hole {hole} is not inside the outer loop"),
             Self::HoleInHole { outer, inner } => write!(f, "hole {inner} lies inside hole {outer}"),
+            Self::Conic { at } => write!(f, "{at} is a conic whose ellipse is not certified"),
             Self::Undecided { in_loop } => {
                 write!(f, "the orientation or winding of {in_loop} is not decided")
             }

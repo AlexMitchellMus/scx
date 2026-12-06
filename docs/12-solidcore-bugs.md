@@ -1746,6 +1746,15 @@ Evidence: reading of the pin's `classify_chamfer` and its own test, at the curre
 
 **A round whose roll-over crosses the end face is refused as too large, naming the radius at which it reaches its side edge, though the round exists.** The part is the pin's `narrowing_wall_between(a, b)`: a bar 32 long, its section 10 by 7 with the top outer corner rounded 3, cut below a plane rising from height a at one end face to b at the other. The edge between that plane and the outer wall is rounded r. Near the high end the round rolls onto the corner's arc, and the end face cuts it there. The pin refuses all six of its test's sizes (`TooLarge`, its own `tangent_rollover.rs` `a_round_whose_roll_over_crosses_the_end_face_stays_refused_naming_the_radius_reaching_its_side_edge`, SolidCraft #15767): (a, b, r) = (0, 3.8, 0.2), (0, 3, 1), (0, 3.95, 0.05), (1, 3.9, 0.1), (0, 2, 2), (2, 3.6, 0.4). The ball fits everywhere along the edge, and the end face only cuts the round, as an end face cuts any round. scx builds all six. Their removed volumes meet an independent integral of the rolling ball's envelope to 2.2e-11 (`crates/scx-difftest/tests/diff/t_fillets/rollover.rs`). A refusal by solidcore is not a bug where it does not claim the input. This one is listed because scx answers differently on purpose. Evidence: row PF1377, research 88, "blend-wrong2 port slice 2 as built". Current pin.
 
+### `revolve-slid-across-its-seam-plane-not-one-foot`
+
+**A solid of revolution slid square to its axis within the plane of its revolve seam is refused with `NotOneFoot { found: 0 }`, though the swept solid exists.** Input: brep-bench's bull-nose (the profile (0, -1.5) to (1.5, -1.5), a quarter arc of radius 0.5 about (1.5, -1.0) to (2.0, -1.0), up to (2.0, 5.0), across to the axis and down, drawn in the `xz` plane and revolved a whole turn about `z` with `solidcore_ops::sweep::revolve`, volume 81.044866), passed to `solidcore_ops::swept_volume` with `Motion::Slide` by (0, 20, 0).
+- The truth: the tool is convex and the slide is square to its axis, so the swept solid is the tool's sections' offset bands, `V = 2 L A + V_tool` with `L = 20` and `A` the profile's area 12.946350, which is 598.898847.
+- The pin: the same body slid by (20, 0, 0), (-20, 0, 0) or (20, 20, 0) builds 598.898847 (or the diagonal's own volume); by (0, 20, 0) or (0, -20, 0), along the revolve seam's plane, it refuses `NotOneFoot { found: 0 }`. Its `swept_volume_along` refuses the brep-bench case `swept/bull-nose-along-line-arc-line` the same way at its last piece.
+- scx (row `PF1571`, ssi40 slice 1): builds every piece, and the case at its closed form (`scx-make` `sweep_general::a_bull_nose_along_a_line_an_arc_and_a_line_fills_its_offset_band`).
+
+Evidence: a pin probe of `swept_volume` and `swept_volume_along` at the current pin (research 88, "PF1571 as built").
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

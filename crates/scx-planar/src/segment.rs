@@ -110,7 +110,7 @@ pub enum Segment {
     /// exactly); [`Segment::bezier`] refuses it, so each curve has one form.
     // perf: held inline (`Segment` is `Copy`), its ten control points make this the largest
     // variant, so every `Segment` grows from 80 to about 192 bytes; measured by case-cost
-    Bezier(crate::profile::Bezier),
+    Bezier(scx_profile::Bezier),
 }
 
 /// Which kind of [`Segment`] one is: what a reader that takes only some kinds names when it
@@ -330,7 +330,7 @@ impl Segment {
     #[must_use]
     pub fn bezier(controls: &[Point2]) -> Option<Self> {
         (controls.len() >= 5)
-            .then(|| crate::profile::Bezier::new(controls).ok())
+            .then(|| scx_profile::Bezier::new(controls).ok())
             .flatten()
             .map(Self::Bezier)
     }
@@ -681,7 +681,7 @@ impl Segment {
 }
 
 /// The most coordinates a segment holds: a Bézier's control points.
-const COORDINATES: usize = 2 * crate::profile::MAX_BEZIER_CTRL;
+const COORDINATES: usize = 2 * scx_profile::MAX_BEZIER_CTRL;
 
 /// A circle's seam: `centre + radius dir`.
 fn seam(centre: Point2, radius: f64, dir: UnitVec2) -> Point2 {
