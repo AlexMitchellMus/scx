@@ -35,10 +35,14 @@ use scx_num::vector3d::Point3;
 
 use crate::boolean::{Interference, NoItems, interfere};
 use crate::contact::On;
-use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::points::Point;
+use crate::section::SectionUnsupported;
+use crate::wires::face_shell;
+use scx_curve::Inversion;
+use scx_ssi::analytic::Contact;
 
 /// The curves and points where `a` and `b` meet, as a wire body of `cx.doc`: stages 1 to 4
 /// of [`boolean`](crate::boolean), the sections and operand edges lying on the other body
@@ -78,6 +82,7 @@ pub(crate) fn wire(
         ops,
         zone: doc.resolution().zone().mm(),
         draft: Draft::new(),
+        sheet: None,
         points: &found.points,
         at: BTreeMap::new(),
         verts: Vec::new(),
@@ -86,6 +91,69 @@ pub(crate) fn wire(
     };
     w.write(ff)?;
     w.finish(doc)
+}
+
+/// A solid's section `sheet` with what stage 4 found beside it written in (PF1304; the
+/// pin's `create_planar_section_curves` keeps touch points and tangent curves beside the
+/// crossings): each tangent section, lying edge, touch point and merged point the sheet
+/// holds on none of its vertices or edges, as [`wire`] writes them. A piece ending at a
+/// vertex of the sheet ends there and joins the sheet's shell; the others are shells of
+/// their own.
+///
+/// # Errors
+///
+/// [`SectionUnsupported::TouchBesideSheet`] where a piece beside the sheet meets it inside
+/// one of its edges (the edge would need cutting there) or joins two of its shells; a draft
+/// failure is [`BooleanError::Defect`].
+pub(crate) fn wire_beside(
+    ops: Operands<'_>,
+    found: &Interference,
+    ff: &FaceFace,
+    sheet: Done<NoItems>,
+    doc: scx_brep::Document,
+) -> Result<Done<NoItems>, BooleanError> {
+    let mut w = Wire {
+        ops,
+        zone: doc.resolution().zone().mm(),
+        draft: sheet.body.edit(),
+        sheet: Some(&sheet.body),
+        points: &found.points,
+        at: BTreeMap::new(),
+        verts: Vec::new(),
+        edges: Vec::new(),
+        lone: Vec::new(),
+    };
+    w.write(ff)?;
+    let (body, changes) = w.finish(doc)?;
+    let changes = sheet.changes.then(changes, &body, |o| o);
+    Ok(Done::new(body, changes, sheet.report))
+}
+
+const fn touch_beside() -> BooleanError {
+    BooleanError::Unsupported(BooleanUnsupported::Section(
+        SectionUnsupported::TouchBesideSheet,
+    ))
+}
+
+/// Whether `p` lies within `zone` of a vertex or an edge of `sheet`.
+pub(crate) fn holds(sheet: &Brep, p: Point3, zone: f64) -> bool {
+    near_vertex(sheet, p, zone).is_some()
+        || sheet.edges().any(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => curve
+                .invert(p, Some(interval))
+                .is_ok_and(|i| matches!(i, Inversion::Inside(f) if f.distance <= zone)),
+            EdgeShape::Collapsed => false,
+        })
+}
+
+/// The vertex of `sheet` within `zone` of `p`, the nearest.
+fn near_vertex(sheet: &Brep, p: Point3, zone: f64) -> Option<VertexId> {
+    sheet
+        .vertices()
+        .map(|v| (v.point().distance(p), v.id()))
+        .filter(|&(d, _)| d <= zone)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, v)| v)
 }
 
 fn draft_defect<E>(_: E) -> BooleanError {
@@ -107,6 +175,9 @@ struct Wire<'a> {
     /// The resolution's zone, in mm.
     zone: f64,
     draft: Draft,
+    /// With a solid's section: the sheet the wire is written beside ([`wire_beside`]); what
+    /// it holds is not written again, and its vertices are reused.
+    sheet: Option<&'a Brep>,
     points: &'a [Point],
     /// The draft vertex of each merged point used so far.
     at: BTreeMap<usize, VertexId>,
@@ -119,9 +190,19 @@ struct Wire<'a> {
 }
 
 impl Wire<'_> {
+    /// Whether `p` is to be written: always for a wire, beside the sheet otherwise.
+    fn beside(&self, p: Point3) -> bool {
+        self.sheet.is_none_or(|s| !holds(s, p, self.zone))
+    }
+
     fn write(&mut self, ff: &FaceFace) -> Result<(), BooleanError> {
         let one = Side::B.operand();
         for s in &ff.sections {
+            if self.sheet.is_some()
+                && (s.contact != Contact::Tangent || !self.beside(s.curve.point(s.t.mid())))
+            {
+                continue;
+            }
             let [fa, fb] = s.faces;
             let ends = if let Some([i, j]) = s.ends {
                 [self.point(i)?, self.point(j)?]
@@ -154,6 +235,9 @@ impl Wire<'_> {
             let EdgeShape::Curve { curve, .. } = edge.shape() else {
                 continue;
             };
+            if !self.beside(curve.point(l.t.mid())) {
+                continue;
+            }
             let ends = [self.point(l.ends[0])?, self.point(l.ends[1])?];
             let mid = curve.point(l.t.mid());
             let shape = EdgeShape::Curve {
@@ -169,6 +253,9 @@ impl Wire<'_> {
             }
         }
         for t in &ff.touches {
+            if !self.beside(t.at) {
+                continue;
+            }
             let v = match t.point {
                 Some(i) => self.point(i)?,
                 None => {
@@ -196,7 +283,8 @@ impl Wire<'_> {
         }
         // Merged points nothing above used: a place the operands meet and no curve ends at.
         for i in 0..self.points.len() {
-            if !self.at.contains_key(&i) {
+            let held = self.points.get(i).is_some_and(|p| !self.beside(p.at));
+            if !self.at.contains_key(&i) && !held {
                 let v = self.point(i)?;
                 self.lone.push(v);
             }
@@ -232,6 +320,17 @@ impl Wire<'_> {
             .points
             .get(i)
             .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+        if let Some(sheet) = self.sheet {
+            if let Some(v) = near_vertex(sheet, p.at, self.zone) {
+                // The sheet's own vertex: kept as it is, its lineage the sheet's.
+                self.verts.push((v, p.at));
+                self.at.insert(i, v);
+                return Ok(v);
+            }
+            if holds(sheet, p.at, self.zone) {
+                return Err(touch_beside());
+            }
+        }
         let v = self.fresh(p.at, p.gap)?;
         for (side, on) in Side::BOTH.into_iter().zip(&p.on) {
             for o in on {
@@ -297,8 +396,31 @@ impl Wire<'_> {
             }
         }
         let mut shells: BTreeMap<usize, ShellRecord> = BTreeMap::new();
+        // Beside a sheet: a piece holding a sheet vertex joins the sheet's shell there.
+        let mut into: BTreeMap<usize, scx_brep::ShellId> = BTreeMap::new();
+        if let Some(sheet) = self.sheet {
+            for (k, &(v, _)) in self.verts.iter().enumerate() {
+                if sheet.vertex(v).is_none() {
+                    continue;
+                }
+                let s = face_shell(sheet, v, RegionId::OUTSIDE)
+                    .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
+                let root = find(&mut parent, k);
+                if into.insert(root, s).is_some_and(|t| t != s) {
+                    return Err(touch_beside());
+                }
+            }
+        }
         for &(e, [v0, _], _) in &self.edges {
             let root = index.get(&v0).map_or(0, |&i| find(&mut parent, i));
+            if let Some(&s) = into.get(&root) {
+                self.draft
+                    .shell_mut(s)
+                    .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
+                    .wires
+                    .push(e);
+                continue;
+            }
             shells
                 .entry(root)
                 .or_insert_with(|| ShellRecord::new(RegionId::OUTSIDE))

@@ -582,7 +582,7 @@ fn kept_vertex(body: &Brep, rec: &VertexRecord) -> Option<VertexId> {
 }
 
 /// The shell of `body` in `region` that holds a face at vertex `v`.
-fn face_shell(body: &Brep, v: VertexId, region: RegionId) -> Option<ShellId> {
+pub(crate) fn face_shell(body: &Brep, v: VertexId, region: RegionId) -> Option<ShellId> {
     let vx = body.vertex(v)?;
     vx.edges().flat_map(scx_brep::Edge::fins).find_map(|fin| {
         let f = body.face(fin.face)?;
