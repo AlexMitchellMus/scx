@@ -808,23 +808,42 @@ pub(super) fn chains(ne: &Extent2d, floors: &[Floor]) -> Option<Vec<Chain>> {
     };
     let inside = |x: f64, s: [f64; 2]| x >= s[0] && x <= s[1];
     let mut rim: Vec<bool> = ends.iter().map(|(_, _, x)| on_rim(x)).collect();
+    // The ends by axis and grid line, so each end asks only those near its own line: a
+    // window holding every line `same_line` can call one with it, then the exact test.
+    // Asking every other end made the pass quadratic in the floors (PF1503: half of a
+    // 100 s check on a corner patch's thousands of floors).
+    let line = |k: usize| {
+        ends.get(k)
+            .map_or((0, f64::NAN), |(_, _, e)| (e.axis, e.fixed))
+    };
+    let cmp = |x: (usize, f64), y: (usize, f64)| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1));
+    let mut by_line: Vec<usize> = (0..ends.len()).collect();
+    by_line.sort_by(|&i, &j| cmp(line(i), line(j)));
     // The partner of each end, by its index in `ends`.
     let mut partner: Vec<Option<usize>> = vec![None; ends.len()];
     for (i, (fi, _, a)) in ends.iter().enumerate() {
         if on_rim(a) {
             continue;
         }
-        let found: Vec<usize> = ends
+        // same_line(x, y) bounds |x - y| by 1e-12 (1 + |x| + |y|), so by
+        // 1.000_000_1e-12 (1 + 2 |x|): twice that is a superset.
+        let w = 2e-12 * (1.0 + 2.0 * a.fixed.abs());
+        let lo = by_line.partition_point(|&k| cmp(line(k), (a.axis, a.fixed - w)).is_lt());
+        let hi = by_line.partition_point(|&k| cmp(line(k), (a.axis, a.fixed + w)).is_le());
+        let found: Vec<usize> = by_line
+            .get(lo..hi)
+            .unwrap_or_default()
             .iter()
-            .enumerate()
-            .filter(|(_, (fj, _, b))| {
-                fj != fi && b.axis == a.axis && same_line(a.fixed, b.fixed) && {
-                    let d = (a.along - b.along).abs();
-                    (d <= a.slack && inside(b.along, a.span))
-                        || (d <= b.slack && inside(a.along, b.span))
-                }
+            .copied()
+            .filter(|&j| {
+                ends.get(j).is_some_and(|(fj, _, b)| {
+                    fj != fi && b.axis == a.axis && same_line(a.fixed, b.fixed) && {
+                        let d = (a.along - b.along).abs();
+                        (d <= a.slack && inside(b.along, a.span))
+                            || (d <= b.slack && inside(a.along, b.span))
+                    }
+                })
             })
-            .map(|(j, _)| j)
             .collect();
         match found.as_slice() {
             [j] => *partner.get_mut(i)? = Some(*j),
@@ -983,6 +1002,29 @@ mod tests {
         assert!(matches!(c.ends, Some([Open::Rim, Open::Rim])));
         assert_eq!(c.verts.len(), 2);
         assert!(chains(&ne, &floors[..2]).is_none());
+    }
+
+    /// PF1503: ends meet through a grid line read a rounding apart (`same_line`), and a
+    /// row of thousands of floors chains into one in about linear time (the partner search
+    /// asks only the ends near each end's line).
+    #[test]
+    fn a_long_row_of_floors_chains_through_lines_a_rounding_apart() {
+        let ne = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
+        let n = 4096;
+        let step = 1.0 / f64::from(n);
+        let floors: Vec<Floor> = (0..n)
+            .map(|k| {
+                let (a, b) = (f64::from(k) * step, f64::from(k + 1) * step);
+                // the far end a rounding off the next floor's near end
+                floor([a, if k + 1 < n { b * (1.0 + 2e-16) } else { b }])
+            })
+            .collect();
+        let out = chains(&ne, &floors).unwrap();
+        let [c] = &out[..] else {
+            panic!("{}", out.len())
+        };
+        assert!(matches!(c.ends, Some([Open::Rim, Open::Rim])));
+        assert_eq!(c.verts.len(), 2 * 4096);
     }
 
     /// An end inside the side that meets no other floor is still refused.
