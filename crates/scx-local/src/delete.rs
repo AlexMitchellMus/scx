@@ -17,7 +17,10 @@
 //!   the two junction pairs move to where the spokes meet the opposite face, and the new
 //!   edge is the closed-form intersection of the pair through both points. Exactly one
 //!   pair must close; two is [`DeleteUnsupported::Ambiguous`] and none is
-//!   [`DeleteRefusal::GapDoesNotClose`]. A chamfer and a frustum's top close so.
+//!   [`DeleteRefusal::GapDoesNotClose`]. A chamfer and a frustum's top close so. Of three
+//!   runs, one junction may be kept instead, its two runs' faces already meeting through it
+//!   and a face beyond met there only (a notch beside a plug, #26099): the other two merge
+//!   at the point and the kept one takes a new edge to it ([`kept_corner`]).
 //! - **Lens.** The cycle runs over two neighbours whose junctions' spokes are two edges of
 //!   one closed curve the deleted face cut short (a flat across a cylinder's rim): one spoke
 //!   runs on along the curve to the other's junction ([`lens`]).
@@ -3308,6 +3311,9 @@ fn collapse(
     let mut ridge_faces: BTreeSet<FaceId> = BTreeSet::new();
     // Junctions with two edges off the gap and no ridge: kept, for a corner closure.
     let mut kept = 0;
+    // The last kept junction's run, and each spoke's junction (by run).
+    let mut kept_at = 0;
+    let mut spoke_at: Vec<usize> = Vec::new();
     // Vertices inside a run met by the run face's own seam alone (#23106: a cylinder's seam
     // on a rim round's rail, the round cut by a notch): carried up the seam to the new edge.
     let mut carried: Vec<Carry> = Vec::new();
@@ -3334,6 +3340,7 @@ fn collapse(
                 Some((face, rider)) => (if rider == b { a } else { b }, Some((face, rider))),
                 None if k == 3 => {
                     kept += 1;
+                    kept_at = i;
                     continue;
                 }
                 None => return Err(junction_at(&carried, r.junction)),
@@ -3362,6 +3369,7 @@ fn collapse(
             return Err(junction_at(&carried, r.junction));
         }
         spokes.push((s, curve.clone()));
+        spoke_at.push(i);
     }
     // A carried seam closes only on a four-run edge with no ridge: anything else keeps the
     // cause it had.
@@ -3373,7 +3381,10 @@ fn collapse(
     if kept == k {
         return corner(work, faces, &runs, given.0, plan);
     }
-    if kept > 0 {
+    // One kept junction of three, its two runs' faces already meeting there, and nothing
+    // else on the gap but two spokes: the kept corner ([`kept_corner`]).
+    let one_kept = k == 3 && kept == 1 && riders.is_empty() && carried.is_empty();
+    if kept > 0 && !one_kept {
         let j = runs
             .iter()
             .find(|r| off_gap(r.junction).is_ok_and(|o| o.len() == 2))
@@ -3399,6 +3410,11 @@ fn collapse(
     let mut found: Vec<Candidate> = Vec::new();
     if wraps {
         // Nothing meets: the repeated face is one surface with itself.
+    } else if one_kept {
+        let junctions = (&spokes[..], &spoke_at[..]);
+        if let Some(cand) = kept_corner(work, &runs, kept_at, junctions, &corners, &prior)? {
+            found.push(cand);
+        }
     } else if k == 3 {
         if let Some(cand) = meet_point(work, &runs, &spokes, &corners, &prior)? {
             found.push(cand);
@@ -3500,6 +3516,18 @@ fn collapse(
         plan.spokes.insert(e, (curve, ivl));
     }
     collapse_reach(work, faces, &runs, &grown, cand.edge.as_ref(), given.0)?;
+    if one_kept {
+        // The faces at the kept junction, met only there.
+        let v = nth(&runs, kept_at)?.junction;
+        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        for e in vx.edges() {
+            for f in e.fins() {
+                if !faces.contains(&f.face) && !runs.iter().any(|x| x.face == f.face) {
+                    plan.ridges.insert(f.face);
+                }
+            }
+        }
+    }
     for r in &runs {
         plan.touched.insert(r.face);
         if let Some(x) = work.wide.get(&r.face) {
@@ -4966,6 +4994,109 @@ fn meet_point(
         places: BTreeMap::from([(keep, p)]),
         spokes,
         edge: None,
+    }))
+}
+
+/// Three runs closing at one point `T` with one junction kept (#26099: a notch's ceiling and
+/// wall deleted beside a wall that rises past them and a plug whose top meets the wall at the
+/// ceiling's corner): the kept junction, run `q`'s, has two edges off the gap onto a face
+/// met only there, and its two runs' faces already meet through it. The spoke at the next
+/// junction meets run `q`'s surface at `T`, which every run's surface holds; both spoke
+/// junctions merge there, their spokes extended ([`extend`]), and the kept junction takes a
+/// new edge to `T` on the closed-form section of its two runs' surfaces through it (one
+/// piece through both, else `None`). Run `q + 1` takes the new edge forwards in place of its run
+/// and run `q` backwards; the third run's face closes to `T`. It is the pin's corner closure
+/// (`remove_round_junction`, [`corner`]) at the kept junction and its three-run collapse at
+/// the others, decided from the topology before any geometry. `None` where no such `T` or
+/// no arc is found; `spokes` are the two spokes with the run of each one's junction.
+fn kept_corner(
+    work: &mut Work<'_, '_>,
+    runs: &[Run],
+    q: usize,
+    (spokes, spoke_at): (&[(EdgeId, Curve)], &[usize]),
+    corners: &[Point3; 8],
+    prior: &BTreeMap<VertexId, Point3>,
+) -> Result<Option<Candidate>, LocalError> {
+    let body = work.body;
+    let tol = work.tol;
+    let (ra, rb) = (nth(runs, q)?, nth(runs, (q + 1) % 3)?);
+    let next = (q + 1) % 3;
+    let Some(i) = spoke_at.iter().position(|&j| j == next) else {
+        return Ok(None);
+    };
+    let spoke = nth(spokes, i)?;
+    let jn = body
+        .vertex(nth(runs, next)?.junction)
+        .ok_or(LocalDefect::Boundary)?
+        .point();
+    let sa = work.surface_of(ra.face)?.clone();
+    let Some(t) = work.hit(&spoke.1, &sa, jn, corners)? else {
+        return Ok(None);
+    };
+    for r in runs {
+        let s = work.surface_of(r.face)?.clone();
+        if work.foot(&s, t)?.1 > tol {
+            return Ok(None);
+        }
+    }
+    let v = ra.junction;
+    let j = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+    if j.distance(t) <= tol {
+        return Ok(None);
+    }
+    // The arc of the section through the kept junction and `T` whose middle is nearest
+    // their midpoint, as the corner closure takes it.
+    let NewCurve::Pieces(pieces, _) =
+        work.section(gap_edge(body, ra)?, ra.face, rb.face, corners)?
+    else {
+        return Ok(None);
+    };
+    let mid = Point3::new(0.5 * (j.x + t.x), 0.5 * (j.y + t.y), 0.5 * (j.z + t.z));
+    let mut found = None;
+    for pc in pieces {
+        if pc.contact == Contact::Tangent
+            || pc.curve.invert(j, None)?.foot().distance > tol
+            || pc.curve.invert(t, None)?.foot().distance > tol
+        {
+            continue;
+        }
+        if let Some(a) = arc(work, &pc.curve, j, t, mid)? {
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some(a);
+        }
+    }
+    let Some((curve, ivl)) = found else {
+        return Ok(None);
+    };
+    let others: Vec<VertexId> = spoke_at
+        .iter()
+        .map(|&x| nth(runs, x).map(|r| r.junction))
+        .collect::<Result<_, _>>()?;
+    let keep = others.iter().copied().min().ok_or(LocalDefect::Boundary)?;
+    let moved: BTreeMap<VertexId, Point3> = others.iter().map(|&x| (x, t)).collect();
+    let Some(spokes) = extend(work, spokes, &moved, prior)? else {
+        return Ok(None);
+    };
+    let last = ra
+        .bounds
+        .len()
+        .checked_sub(1)
+        .ok_or(LocalDefect::Boundary)?;
+    Ok(Some(Candidate {
+        survivor: others.iter().map(|&x| (x, keep)).collect(),
+        places: BTreeMap::from([(keep, t)]),
+        spokes,
+        edge: Some(NewEdge {
+            curve,
+            cuts: vec![Cut {
+                ivl,
+                ends: [v, keep],
+                at: [0, last],
+            }],
+            runs: [(q + 1) % 3, q],
+        }),
     }))
 }
 

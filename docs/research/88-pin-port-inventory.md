@@ -40893,6 +40893,34 @@ The rest of PF1044. The pin's `solidcore_ops::sweep::controlled::sweep_controlle
 - Mapping: `solidcore::prism::sheet::planar_face_regions_with_data` (each_span), `solidcore::prism::section::plane_section_regions`, `solidcore_ops::prism::planar_faces_on`, `solidcore_ops::prism::plane_section_regions` -> as before, now whole for multi-span edges.
 - Test: `scx-make planar_free_form_edges::a_cap_bounded_by_a_two_span_edge_is_read_span_by_span` (the bulged prism's top edge knot-inserted to two spans, same curve: two cubics, area 100 + 153/10 exact, owes PinRetry; the one-span cap owes nothing).
 - sampled: none. retries: `crates/scx-boolean/src/planar.rs` NURBS arm, the pin's `read_pieces` span-by-span retry inside `scx_planar::edge_segments` (Owed::PinRetry, RD3), now reached from planar_faces_on and plane_section_regions. slow-downs: not measured, batch case-cost; an edge the whole read refuses is read a second time span by span (it used to refuse there). solidcore bugs: none.
+## PF1470 as built (12-06): the rig's transform_face arm (swap-misc2 slice 1)
+
+SolidCraft's `transform_face` (the pin's `solidcore_ops::offset::transform_face`) turns one face's
+surface about an axis, then moves it, and lets the other faces meet it again. scx's
+`scx_local::move_faces` had a translation and a rotation but not the two in one. It now has
+`Motion::TurnThenShift { point, axis, angle, shift }`, the pin's `FaceMotion::new` (rotate about the
+axis through the point, then translate): one rigid map, `translation(shift) * rotation`, taken by
+the same rigid route as the other two (exact surface images, rigid carry, PF1430's moves beside a
+round). A shift that is not finite, or a composed map that is not, is `MoveRefusal::NotFinite`.
+
+The rig's `transform_face` arm reads the pick, `translate`, `origin`, `axis` and `angle` and calls
+`move_faces` with one face. A zero axis is malformed input even with no turn, as the pin's
+`FaceMotion::new` refuses it. A motion that leaves the surface as it was returns the operand (the
+pin's `Ok(false)`).
+
+Mapping: `FaceMotion::new` -> `scx_local::motion::Motion::TurnThenShift` (whole; ledger row
+updated). `transform_face` stays mapped to `move_faces` (PF855).
+
+Rig: shell/transform-face-tilt unsupported (op transform_face) -> built truth (1700 mm³, the
+closed form the case states).
+
+Tests: `move_faces::a_top_turned_then_lifted_is_the_pins_face_motion` (new): the rig case's
+motion, 1700; lifted first and then turned, 100 (15 + 2√2), so the order is held; no turn is
+the translation (1200); no shift is the rotation (1500); a NaN shift refused `NotFinite`. The
+pin's kernel_cases `transform-face-tilt` is the rig case itself.
+
+sampled: none. retries: none. slow-downs: none added: one more affine product per call
+(not measured, batch case-cost). solidcore bugs: none.
 
 ## swap-audit2 port slice 3 as built (12-06): PF1477, and the trimmed-surface sense probe
 
@@ -40910,3 +40938,36 @@ The rest of PF1044. The pin's `solidcore_ops::sweep::controlled::sweep_controlle
   - One difference: scx's constraint walk leaves out the piece of a side past the last point it runs through, where spade's `can_add_constraint` leaves out the whole side.
 - Tests: `scx-tess cdt::crossing_loops_are_refused_unless_lenient` (the pin's test of that name). Renamed and changed on purpose, since they held the old refusal: `mend::edges_that_cross_stay_refused` is now `edges_that_cross_are_refused_and_filled_leniently_in_a_plan`, and `plan::a_plan_leaves_out_the_faces_it_cannot_mesh_and_meshes_the_rest` is now `a_plan_fills_leniently_the_face_whose_loops_cross_and_meshes_the_rest`. The mesh still refuses those faces; the plan now fills them, named, owing LenientFill.
 - sampled: `crates/scx-tess/src/face.rs` (`plan_all`'s lenient arm), Owed::LenientFill (152), pin method `plan_or_fill`; no rig case reaches it. retries: the lenient pass is the pin's own last resort (a second triangulation of the face and a second plan of the whole), declared as LenientFill, not PinRetry. slow-downs: on bodies with a crossing face only, a second plan of the whole; on a body with a face to mend, the edges' parameters are copied, not taken; on every plan, one face-slot lookup per triangle in the crack check (`// perf:` at each). solidcore bugs: none.
+## swap offset9 slice 1 as built (12-06, area-swap-offset9-1): a wall moved in past a notch (PF1446, #26099)
+
+Rig `shell/26099-offset-face-wall-in-{just-,}past-a-notch` (the pin builds both) failed
+`offset_local`: a cylinder wall r 20 moved in 0.08 or 0.5 past two notches (a pocket r 3.04 cut
+up from the base, a plug r 3.04 joined back) that close at 0.0690793.
+
+- `scx_offset::passes` reads the events beside a moved cylinder too (the pin's `Level`,
+  `level_height`, `edge_level_range`, `closes_at_level`; swap-offset7/8's draft, with its
+  rounding bounds derived): the notch's ceiling and pocket wall close first.
+- The pin moves the wall to that level and squeezes the point-sized edges there
+  (`step_gaps::squeeze_edges_closed_at_points`, `squeeze_point_edges`). scx takes the closing
+  faces out before the move, as `passes` already does for planes (PF875), so the move is one
+  step. Deleting them stopped at `Delete(Junction)`: the ceiling's corner where the wall meets
+  the plug's top (coplanar with the ceiling) has two edges off the gap. `scx_local::delete`
+  now closes such a three-run cycle with one junction kept (`kept_corner`): the two spoke
+  junctions merge where the wall, the plug's wall and the base meet, and the kept junction
+  takes a new edge down to that point on the wall and plug's section, as the corner closure
+  (`remove_round_junction`) does at each of its junctions. The final body is the pin's.
+- Mapping: `offset_faces::level`, `Level::height_of`, `level_height`, `closes_at_level` ->
+  `scx_offset::passes` (whole); `edge_level_range` (partial: lines and circles square to the
+  axis; other curves decline the event); `step_gaps::squeeze_edges_closed_at_points`,
+  `squeeze_point_edges` -> replaced by `passes::squeezed` + `delete::kept_corner`;
+  `note_closed_edgeuse` (both) not needed (no intermediate move).
+- Cases: both rig 26099 cases build truth (13500.2941, 14061.3331); their #2 lines build.
+
+Tests: `scx-offset` `offset_wall_past_notch` (2): the part built by Booleans, both moves in
+closed form, the check, counts 5/9/6 (the pin's recorded part has its plug wall in two faces,
+6/12/8). No pin tests in #26099 (its corpus cases are the rig rows). No tests removed.
+
+sampled: none (closed forms). retries: none (the kept corner is chosen from the topology,
+before any geometry). slow-downs: a collapse that refused `Junction` at one kept junction of
+three now computes a hit, a section and a spoke extension before closing or refusing; not
+measured beyond the cases above (batch case-cost). solidcore bugs: none. pin-shape: none.
