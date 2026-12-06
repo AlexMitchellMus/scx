@@ -1,19 +1,21 @@
 // Written for solidcorex. Apache-2.0.
 //! The gap closed by its neighbours extended and cut by each other: the pin's extended-surface
 //! rebuild (`blend/feature_executive.rs`, `ext_surface_rebuild`, `trim_patches`,
-//! `validate_patch`, `open_piece_limit`; PF1239 slice 1, PF1361, PF1245).
+//! `validate_patch`, `open_piece_limit`; PF1239 slices 1 and 2, PF1361, PF1245).
 //!
-//! **When.** One gap cycle over five or more neighbours, each along one run of the cycle on its
-//! outer loop, every neighbour a plane whose loops are straight edges. This is decided from the
-//! topology and the surfaces' kinds alone, before any geometry is built ([`super::close`] takes
-//! it where no exact closure takes the cycle by shape); what then does not close is refused.
-//! Any other cycle is `None`, and the caller keeps its cause.
+//! **When.** One gap cycle over two, or five or more, neighbours, each along one run of the
+//! cycle on the one loop it has, every neighbour a plane (its edges any curves). This is
+//! decided from the topology and the surfaces' kinds alone, before any geometry is built
+//! ([`super::close`] takes it where no exact closure takes the cycle by shape: for two, where
+//! no lens does); what then does not close is refused. Any other cycle is `None`, and the
+//! caller keeps its cause.
 //!
 //! **The route**, as the pin's:
 //! 1. **Rings.** Each neighbour's plane over the face's box grown by `ext` on every side (the
 //!    pin's `extended_sides` by `extension_distance`: twice the largest side of the gap edges'
-//!    box), less the face itself: a planar sheet whose hole is the face's outer loop, in the
-//!    delete's own document. Its front is the face's way out.
+//!    box), less the face itself: a sheet whose hole is the face's own loop, its edges and
+//!    pcurves copied as the body holds them, in the delete's own document. Its sides are read
+//!    the face's way out.
 //! 2. **Cut.** Each ring cut by every other ring ([`scx_boolean::split_faces`], each other ring a
 //!    [`Tool::Sheet`]): the pin's `piecewise_merge` of the rings, ring by ring.
 //! 3. **Keep.** A piece is kept when one of its edges lies on a gap edge (its middle on a gap
@@ -23,37 +25,43 @@
 //! 4. **Open pieces.** No piece kept is [`NoClosure::NotEnclosed`]. A kept piece with an edge
 //!    that is on no gap edge and is no other kept piece's (a lamina of the merged patch) runs on
 //!    to the end of its extension: [`NoClosure::TangentNeighbours`] where one of its edges to
-//!    another kept piece lies between planes within the parallel angle (the pin's
-//!    `tangent_all_along` within `ang_tol`), else [`NoClosure::NotEnclosed`].
+//!    another ring's kept piece is proved smooth all along, the two rings' oriented normals
+//!    within the parallel angle ([`scx_bodyq::tangent_between`]; the pin's
+//!    `tangent_all_along` within `ang_tol`), else [`NoClosure::NotEnclosed`]. An edge not
+//!    proved smooth is not the limit, as in the pin.
 //! 5. **Apply.** Each neighbour's run of gap uses is replaced by its kept pieces' boundary off
 //!    the gap, from the run's first vertex to its last: new edges, each shared by the two
 //!    pieces it lies between, ending at the gap's vertices or at new ones. The heal and the
-//!    draft finish as for the other closures; the patch box is the kept pieces' hull.
+//!    draft finish as for the other closures; the patch box is the hull of the kept pieces'
+//!    boxes.
 //!
-//! Not yet: a neighbour that is not a plane or has a curved edge (the rings of analytic and
-//! NURBS faces, PF1239 slice 2), and a neighbour holding the gap on an inner loop (the pin
+//! Not yet: a neighbour that is not a plane (the rings of analytic and NURBS faces: a
+//! cylinder's ring is grown round its axis by at most a quarter of the open turn, the pin's
+//! `analytic_extended_sides`), and a neighbour holding the gap on an inner loop (the pin
 //! makes the disc of that loop).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use scx_bodyq::{BodyqError, Tangency, tangent_between};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::Curve;
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, LoopRecord, VertexId, VertexRecord};
+use scx_curve::{Curve, CurveError};
+use scx_make::Bound as Trim;
+use scx_num::budget::Exhausted;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::fmath;
-use scx_num::frame::{Frame, Sense};
+use scx_num::frame::Sense;
 use scx_num::invert::Inversion;
-use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
 use super::{
-    Bound, DeleteRefusal, DeleteUnsupported, Ins, NoClosure, Plan, bound_curves, nth, out_reversed,
-    runs_of,
+    Bound, DeleteRefusal, DeleteUnsupported, Ins, NoClosure, Plan, bound_curves, box_corners, nth,
+    out_reversed, runs_of,
 };
 use crate::error::{LocalCause, LocalDefect, LocalError};
 use crate::replace::{Work, absent};
@@ -61,11 +69,13 @@ use crate::replace::{Work, absent};
 /// For each kept piece of one ring and each of its sides, the ring and piece across.
 type Across = Vec<Vec<Option<(usize, usize)>>>;
 
-/// One neighbour's ring: its sheet, the sheet's face, and the face's way out.
+/// One neighbour's ring: its sheet, the sheet's face and surface (the neighbour's own), and
+/// whether the face's way out is against the surface's normal (the sheet's front).
 struct Ring {
     sheet: Brep,
     face: FaceId,
-    out: Vec3,
+    surface: Surface,
+    flip: bool,
 }
 
 /// One directed edge of a kept piece: its ends' points, its curve over its interval as the
@@ -95,26 +105,22 @@ pub(super) fn close(
     let Some(runs) = runs_of(c) else {
         return Ok(None);
     };
-    // Decided on shape: one run per neighbour, on its outer loop, a plane of straight edges.
+    // Decided on shape: one run per neighbour, on its one loop, a plane or a cylinder
+    // (`ring_box`).
     let mut seen = BTreeSet::new();
+    let mut holes = Vec::with_capacity(runs.len());
     for r in &runs {
         if !seen.insert(r.face) || r.bounds.iter().any(|b| b.lp != 0) {
             return Ok(None);
         }
         let face = body.face(r.face).ok_or_else(|| absent(r.face.into()))?;
-        if !matches!(face.surface(), Surface::Plane(_)) || face.record().loops.len() != 1 {
+        if face.record().loops.len() != 1 {
             return Ok(None);
         }
-        for u in face.uses() {
-            let e = u.record().edge;
-            let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
-            let EdgeShape::Curve { curve, interval } = edge.shape() else {
-                return Ok(None);
-            };
-            if curve.line_within(*interval, tol).is_none() {
-                return Ok(None);
-            }
-        }
+        let Some(h) = ring_box(body, r.face)? else {
+            return Ok(None);
+        };
+        holes.push(h);
     }
     let point = |v: VertexId| -> Result<Point3, LocalError> {
         Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
@@ -132,8 +138,8 @@ pub(super) fn close(
             .max_length();
     // 1. Rings.
     let mut rings: Vec<Ring> = Vec::with_capacity(runs.len());
-    for r in &runs {
-        rings.push(ring(body, r.face, ext, cx)?);
+    for (r, h) in runs.iter().zip(holes) {
+        rings.push(ring(body, r.face, h, ext, cx)?);
     }
     // 2. Each ring cut by the others.
     let mut cut: Vec<Brep> = Vec::with_capacity(rings.len());
@@ -164,10 +170,12 @@ pub(super) fn close(
     };
     let mut kept: Vec<Vec<Vec<(Side, bool)>>> = Vec::with_capacity(cut.len());
     let mut any = false;
+    let mut hull: Vec<Point3> = Vec::new();
     for b in &cut {
         let mut pieces = Vec::new();
+        let flip = nth(&rings, kept.len())?.flip;
         for f in b.faces() {
-            let sides = sides(b, f.id())?;
+            let sides = sides(b, f.id(), flip)?;
             let mut marked = Vec::with_capacity(sides.len());
             let mut on = false;
             for s in sides {
@@ -176,6 +184,8 @@ pub(super) fn close(
                 marked.push((s, g));
             }
             if on {
+                let bx = f.bounding_box().ok_or(LocalDefect::NoBox)?;
+                hull.extend(box_corners(&bx));
                 pieces.push(marked);
             }
         }
@@ -240,12 +250,35 @@ pub(super) fn close(
             if !open {
                 continue;
             }
-            // The pin's `open_piece_limit`: a smooth edge to another piece is the limit.
-            let n = nth(&rings, i)?.out;
-            for a in sides_across.iter().flatten().filter(|a| a.0 != i) {
-                let m = nth(&rings, a.0)?.out;
-                if n.cross(m).length() <= fmath::sin(PARALLEL_ANGLE_RAD) {
-                    return Err(refuse(NoClosure::TangentNeighbours));
+            // The pin's `open_piece_limit`: an edge to another ring's piece proved smooth
+            // all along is the limit; one not proved smooth is not.
+            let ri = nth(&rings, i)?;
+            for ((s, _), a) in piece.iter().zip(sides_across) {
+                let Some((j, _)) = *a else { continue };
+                if j == i {
+                    continue;
+                }
+                let rj = nth(&rings, j)?;
+                let t = tangent_between(
+                    &s.curve,
+                    s.ivl,
+                    [
+                        (&ri.surface, ri.face, ri.flip),
+                        (&rj.surface, rj.face, rj.flip),
+                    ],
+                    PARALLEL_ANGLE_RAD,
+                    work.budget,
+                    work.stop,
+                );
+                match t {
+                    Ok(Tangency::Tangent { .. }) => {
+                        return Err(refuse(NoClosure::TangentNeighbours));
+                    }
+                    Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+                    Err(BodyqError::Exhausted { limit }) => {
+                        return Err(CurveError::Exhausted(Exhausted { limit }).into());
+                    }
+                    _ => {}
                 }
             }
             return Err(refuse(NoClosure::NotEnclosed));
@@ -264,7 +297,6 @@ pub(super) fn close(
     let base = plan.edges.len();
     let mut made: Vec<(Point3, Point3, Point3)> = Vec::new();
     let mut fresh: Vec<(Point3, Vec<(usize, usize)>)> = Vec::new();
-    let mut hull: Vec<Point3> = Vec::new();
     for (i, r) in runs.iter().enumerate() {
         let pieces = nth(&kept, i)?;
         // The boundary of the ring's kept pieces together, less the gap.
@@ -272,7 +304,6 @@ pub(super) fn close(
         for (k, piece) in pieces.iter().enumerate() {
             let sides_across = nth(nth(&across, i)?, k)?;
             for ((s, g), a) in piece.iter().zip(sides_across) {
-                hull.push(s.from);
                 if *g || a.is_some_and(|a| a.0 == i) {
                     continue;
                 }
@@ -349,61 +380,98 @@ pub(super) fn close(
         .ok_or_else(|| LocalDefect::NoBox.into())
 }
 
-/// Face `f`'s ring (module docs, step 1).
-fn ring(body: &Brep, f: FaceId, ext: f64, cx: &mut Cx<'_>) -> Result<Ring, LocalError> {
+/// Face `f`'s region in its surface's uv, where the face is one whose ring this closure
+/// builds (step 1): on a plane, each of its edges a curve. `None` for other kinds (the rings
+/// of cylinders, cones, spheres, tori and NURBS faces wait), a collapsed edge, or a region
+/// whose extent is not found.
+fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-    let Surface::Plane(plane) = face.surface() else {
-        return Err(LocalDefect::Boundary.into());
-    };
-    let fr = plane.frame();
-    let mut out = fr.z().as_vec();
-    if out_reversed(body, f)? {
-        out = -out;
+    if !matches!(face.surface(), Surface::Plane(_)) {
+        return Ok(None);
     }
-    let frame = Frame::new(fr.origin(), out, fr.x().as_vec()).ok_or(LocalDefect::Boundary)?;
-    let at = |p: Point3| {
-        let d = p - frame.origin();
-        Point2::new(d.dot(frame.x().as_vec()), d.dot(frame.y().as_vec()))
-    };
-    let lp = face.record().loops.first().ok_or(LocalDefect::Boundary)?;
-    let mut hole = Vec::with_capacity(lp.uses.len());
-    let (mut lo, mut hi) = (
-        Point2::new(f64::MAX, f64::MAX),
-        Point2::new(f64::MIN, f64::MIN),
-    );
-    for u in &lp.uses {
-        let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
-        let g = edge.geometry();
-        let (s, e) = (g.start(u.sense), g.end(u.sense));
-        let p = |v: VertexId| -> Result<Point2, LocalError> {
-            Ok(at(body.vertex(v).ok_or_else(|| absent(v.into()))?.point()))
-        };
-        let (a, b) = (p(s)?, p(e)?);
-        lo = Point2::new(lo.x.min(a.x), lo.y.min(a.y));
-        hi = Point2::new(hi.x.max(a.x), hi.y.max(a.y));
-        hole.push(Segment::line(a, b));
+    for u in face.uses() {
+        let e = u.record().edge;
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        if !matches!(edge.shape(), EdgeShape::Curve { .. }) {
+            return Ok(None);
+        }
     }
-    let (x0, y0, x1, y1) = (lo.x - ext, lo.y - ext, hi.x + ext, hi.y + ext);
-    let outer = vec![
-        Segment::line(Point2::new(x0, y0), Point2::new(x1, y0)),
-        Segment::line(Point2::new(x1, y0), Point2::new(x1, y1)),
-        Segment::line(Point2::new(x1, y1), Point2::new(x0, y1)),
-        Segment::line(Point2::new(x0, y1), Point2::new(x0, y0)),
-    ];
-    let region = Region::new(outer, vec![hole], cx.doc.resolution())
-        .map_err(|_| LocalError::from(DeleteUnsupported::Interacting { face: f }))?;
-    let made = scx_make::sheet(&[region], &frame, cx)
+    Ok(face.record().uv_extent())
+}
+
+/// Face `f`'s ring (module docs, step 1): its surface over `uv`, the box of its region,
+/// grown by `ext` across every side, less the face, as a sheet of one face in the delete's
+/// document. The grown box is made a face ([`scx_make::face`]) and the face's own loop, its
+/// edges, vertices and pcurves as the body holds them (their recorded accuracy too), its
+/// hole: the pin copies the face and takes it out of the extended face (`manifold_xor`). The
+/// surface is the face's own, so the pcurves stand as they are, and an edge the body holds
+/// only to its recorded accuracy (a loose arc, a fitted curve) is the hole's as it is.
+fn ring(
+    body: &Brep,
+    f: FaceId,
+    uv: Extent2d,
+    ext: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Ring, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let surface = face.surface().clone();
+    let grown = uv.expanded(ext).ok_or(LocalDefect::NoBox)?;
+    let made = scx_make::face(&surface, &Trim::Box(grown), cx)
         .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
-    let ring = *nth(&made.faces.faces, 0)?;
+    // The face's loop, copied in reverse: a hole of the grown face.
+    let lp = face.record().loops.first().ok_or(LocalDefect::Boundary)?;
+    let mut draft = made.body.edit();
+    let mut vertices: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+    let mut edges: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+    let mut uses = Vec::with_capacity(lp.uses.len());
+    for u in lp.uses.iter().rev() {
+        let e = if let Some(e) = edges.get(&u.edge) {
+            *e
+        } else {
+            let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+            let mut g = edge.geometry().clone();
+            for end in &mut g.ends {
+                let v = *end;
+                *end = if let Some(w) = vertices.get(&v) {
+                    *w
+                } else {
+                    let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+                    let mut rec = VertexRecord::new(vx.point());
+                    rec.accuracy = vx.accuracy().map(|r| Arc::new(*r));
+                    let w = draft.add_vertex(rec).map_err(LocalDefect::Full)?;
+                    vertices.insert(v, w);
+                    w
+                };
+            }
+            let e = draft.add_edge(g).map_err(LocalDefect::Full)?;
+            edges.insert(u.edge, e);
+            e
+        };
+        let mut hole_use = u.clone();
+        hole_use.edge = e;
+        hole_use.sense = match u.sense {
+            Sense::Forward => Sense::Reversed,
+            Sense::Reversed => Sense::Forward,
+        };
+        uses.push(hole_use);
+    }
+    draft
+        .edit_face(made.faces, |r| r.loops.push(LoopRecord::new(uses)))
+        .ok_or(LocalDefect::Boundary)?;
+    let (sheet, _) = draft
+        .finish(cx.doc)
+        .map_err(|un| LocalDefect::Finish(un.cause))?;
     Ok(Ring {
-        sheet: made.body,
-        face: ring,
-        out,
+        sheet,
+        face: made.faces,
+        surface,
+        flip: out_reversed(body, f)?,
     })
 }
 
-/// The sides of piece `f` of a cut ring, along its loops.
-fn sides(b: &Brep, f: FaceId) -> Result<Vec<Side>, LocalError> {
+/// The sides of piece `f` of a cut ring, along its loops read the way out: each reversed
+/// where the ring's front is not (`flip`).
+fn sides(b: &Brep, f: FaceId, flip: bool) -> Result<Vec<Side>, LocalError> {
     let face = b.face(f).ok_or_else(|| absent(f.into()))?;
     let mut out = Vec::new();
     for l in &face.record().loops {
@@ -416,13 +484,19 @@ fn sides(b: &Brep, f: FaceId) -> Result<Vec<Side>, LocalError> {
             let p = |v: VertexId| -> Result<Point3, LocalError> {
                 Ok(b.vertex(v).ok_or_else(|| absent(v.into()))?.point())
             };
+            let (mut from, mut to) = (p(g.start(u.sense))?, p(g.end(u.sense))?);
+            let mut forward = u.sense == Sense::Forward;
+            if flip {
+                (from, to) = (to, from);
+                forward = !forward;
+            }
             out.push(Side {
-                from: p(g.start(u.sense))?,
-                to: p(g.end(u.sense))?,
+                from,
+                to,
                 edge: u.edge,
                 curve: curve.clone(),
                 ivl: *interval,
-                forward: u.sense == Sense::Forward,
+                forward,
             });
         }
     }
