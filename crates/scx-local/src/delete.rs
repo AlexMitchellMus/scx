@@ -1586,6 +1586,15 @@ fn gap_box(body: &Brep, held: Held, g: FaceId) -> Result<Extent3d, LocalError> {
     let face = body.face(g).ok_or_else(|| absent(g.into()))?;
     let zone = body.resolution().zone().mm();
     let stored = held.face(face, zone).ok_or(LocalDefect::NoBox)?;
+    // A ruled face lies in its edges' box (a window's cubic arch, PF1485); every one of its
+    // edges bounds it.
+    if ruled(face.surface()) {
+        let uses: Vec<EdgeUse> = face.uses().map(|u| u.record().clone()).collect();
+        let own = edges_box(body, held, &uses)?
+            .expanded(zone)
+            .ok_or(LocalDefect::NoBox)?;
+        return Ok(own.intersect(stored).unwrap_or(stored));
+    }
     let (Surface::Nurbs(n), Some(uv)) = (face.surface(), face.uv_box()) else {
         return Ok(stored);
     };
@@ -1957,7 +1966,7 @@ fn close(
                 }
                 .into());
             }
-            let cover = loop_cover(work.held, &rec.surface, lp)?;
+            let cover = loop_cover(body, work.held, &rec.surface, lp)?;
             patch = Some(patch.map_or(cover, |p| p.union(cover)));
         }
         return patch
@@ -2132,6 +2141,7 @@ fn cap_rim(
         return Ok(None);
     }
     let cover = loop_cover(
+        work.body,
         work.held,
         &rec.surface,
         alone.loops.first().ok_or(LocalDefect::Boundary)?,
@@ -3375,8 +3385,69 @@ pub(crate) fn on_axis(f: &Frame, g: &Frame) -> Option<bool> {
     on.then_some(opposite)
 }
 
-/// A box over the part of `s` inside the loop: the surface over the uv box of its pcurves.
-fn loop_cover(held: Held, s: &Surface, lp: &LoopRecord) -> Result<Extent3d, LocalError> {
+/// Whether every point of `s` lies on a segment of `s` along which each coordinate is linear:
+/// a plane, cylinder or cone, or a NURBS surface of degree one in `u` or `v` whose weights are
+/// positive (a rational segment is still a segment). Over any region of such a surface a
+/// coordinate (in any frame) takes its extremes on the region's boundary: from a point
+/// inside, the segment through it runs on to the boundary without lowering it one way.
+fn ruled(s: &Surface) -> bool {
+    match s {
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => true,
+        Surface::Nurbs(n) => {
+            let positive = |w: &f64| w.partial_cmp(&0.0) == Some(std::cmp::Ordering::Greater);
+            (n.degree(ParamAxis::U) == 1 || n.degree(ParamAxis::V) == 1)
+                && n.weights().is_none_or(|w| w.points().iter().all(positive))
+        }
+        _ => false,
+    }
+}
+
+/// The box in `held`'s frame of the edges of `uses`, grown by their uses' recorded bounds:
+/// over a region of a [`ruled`] surface bounded by those edges, it holds the region (PF1485:
+/// a hole whose seam is turned had its uv box turned with it, reaching a neighbouring round;
+/// a window's arch, a cubic, had its control points' box).
+fn edges_box(body: &Brep, held: Held, uses: &[EdgeUse]) -> Result<Extent3d, LocalError> {
+    let mut cover: Option<Extent3d> = None;
+    let mut grow: f64 = 0.0;
+    for u in uses {
+        let e = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+        grow = grow
+            .max(e.accuracy().map_or(0.0, |a| a.acc.length().mm()))
+            .max(u.bound.as_deref().map_or(0.0, |a| a.acc.length().mm()));
+        let b = match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                // Both hold the edge: the curve's own box (a circle's tight whatever its
+                // seam) and, in world coordinates, its stored box (a cubic's tight where its
+                // control points' box is not).
+                let own = held.curve(curve, interval.min(), interval.max())?;
+                match e.bounding_box() {
+                    Some(stored) if held.is_world() => own.intersect(stored).unwrap_or(own),
+                    _ => own,
+                }
+            }
+            EdgeShape::Collapsed => {
+                let v = body.vertex(e.ends()[0]).ok_or(LocalDefect::NoBox)?;
+                held.hull([v.point()]).ok_or(LocalDefect::NoBox)?
+            }
+        };
+        cover = Some(cover.map_or(b, |c| c.union(b)));
+    }
+    cover
+        .and_then(|c| c.expanded(grow))
+        .ok_or_else(|| LocalDefect::NoBox.into())
+}
+
+/// A box over the part of `s` inside the loop, in the frame `held`: on a [`ruled`] surface
+/// its edges' box ([`edges_box`]), elsewhere the surface over the uv box of its pcurves.
+fn loop_cover(
+    body: &Brep,
+    held: Held,
+    s: &Surface,
+    lp: &LoopRecord,
+) -> Result<Extent3d, LocalError> {
+    if ruled(s) {
+        return edges_box(body, held, &lp.uses);
+    }
     let mut uv: Option<Extent2d> = None;
     for u in &lp.uses {
         let b = match &u.geom {

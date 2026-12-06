@@ -294,3 +294,42 @@ fn a_turned_face_and_its_edges_are_held_tight_in_its_frame() {
     let back = Extent3d::hull(corners).unwrap();
     assert!(back.contains_point(top.uses().next().unwrap().edge().start().point(), 0.0));
 }
+
+/// A cylinder's side, its axis `axis` and its seam `seam` (square to the axis).
+fn cylinder_side(axis: Vec3, seam: Vec3) -> Brep {
+    let doc = Document::default();
+    let f = Frame::new(Point3::new(1.0, 2.0, 3.0), axis, seam).unwrap();
+    scx_make::cylinder(&f, mm(1.65), mm(5.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// A hole whose axis lies along a world axis is held in world coordinates whatever its seam:
+/// a surface of revolution's frame is fixed only up to a turn about its axis (PF1485). One
+/// whose axis is turned keeps a frame of its own.
+#[test]
+fn a_cylinder_along_an_axis_is_held_in_world_coordinates_whatever_its_seam() {
+    for deg in [0.0_f64, 35.0, 90.0, 200.0] {
+        let t = deg.to_radians();
+        let b = cylinder_side(
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.0),
+        );
+        let side = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        assert!(Held::of(&b, &[side]).is_world(), "{deg}");
+        let all: Vec<_> = b.faces().map(Face::id).collect();
+        assert!(Held::of(&b, &all).is_world(), "{deg}");
+    }
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let b = cylinder_side(Vec3::new(s, s, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let side = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    assert!(!Held::of(&b, &[side]).is_world());
+}

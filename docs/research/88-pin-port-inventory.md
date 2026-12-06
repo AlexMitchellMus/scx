@@ -42945,3 +42945,71 @@ What each use needs, and its scx counterpart (the edge's `Curve` and interval fr
 **PF1488 (shell/offset part).** Measured at main c06d9155e with a local rig dump (not merged): `scx_check::check` at `Scope::Full`, budget 2^24, on every operand and made body of the rig's `shell`, `offset_faces` and `thicken` calls (173 checks: 90 inputs, 83 results), against the pin's `check(CheckLevel::All)` on the same input records (85, all valid) and on the pin's own results of the cases (124 bodies over shell, ladder/09, surfaces and booleans/19685, all valid). 156 clean. Definite findings: only `VertexNotManifold`, on two cases, input and result each: `shell/cov-shell-up-down-joined-squares-open-at-a-side-wall` and `shell/24992-offset-face-past-two-pins-overlapping-by-a-hair`, both true pinches (docs/12 `check-passes-non-manifold-vertex`), passing with a warning under the CHECK UNDECIDED mapping (b). Undecided on 13 bodies, passing with a warning under (b), filed as PF1541: `SsiRefused` (23077 thicken results x2, 4567 input, 4492 result, 1525 result x16), `FacesCross` Exhausted (4492 input, report-shell-drafted-box-r36 `#9` input x7, cov-shell-plate-with-a-hole-through-its-arc-side result, 15513 thicken results x3, 16806 result), `LoopsCross` Exhausted (25115 result). Slowest: the 15513 and 16806 results, 34-41 s each. No shell/offset body is refused by scx where the pin accepts it.
 
 **PF1503 (part).** On `fillets/report-fillet-curvature-three-edges-at-bar-corner` (record `b19` and the stitch's result) about 70% of the check's work was in Plane x NURBS smooth-joint pairs (a wall against a round) asked whole, 8-12 s a pair: the wall's box side runs past the shared edge (x 2..40 against the edge's 3..40), so `band_of` turned the band down. `scx-check` cross/band.rs: `Band.along` cuts the band to the edge's stretch along the side; `Band::beyond` now returns the rest past the far side and the strip past either end of the stretch, which `cross::pair` asks with the rest of the box. Same proof, decided up front, no tolerance changed, no retry, nothing sampled. Check work for the two bodies, instructions:u on one core: 1591.6 G -> 756.1 G (0.48x); wall time 37.6 -> 15.3 s and 49.7 -> 20.8 s; findings identical (12 `VerticesWithinCoincidence` and 7 `SsiRefused` on the input, 7 `SsiRefused` on the result). What is left there is NURBS x NURBS pairs on the corner patch (face 10, `SsiRefused` Unresolved): PF1501/PF1502. The `-solver-residues-outside-setback` variant has the same wall/round pairs (30-236 s a pair): unbudgeted, its boolean's input `b28` goes 555 s -> 59 s (21.0 M -> 2.12 M check units) and the result 715 s -> 2.2 s (20.8 M -> 63 k units), findings identical (7 and 1 `SsiRefused`). Test: `faces_cross_shared::a_smooth_joint_shorter_than_its_box_side_is_banded` (529 units against 163,843 on main; crossings 1e-3 and 0.1 from the edge still found), and `band::tests::a_band_cut_to_the_edges_stretch_and_the_rest_tile_the_box`.
+## offset11 port slice 1 as built (12-06): PF1485 part, deletion boxes
+
+- No pin function: the feature split (PF1277/PF1485) is beyond the pin (the pin self-merges its raw offset). This slice is in scx-local's delete gate, which the split's deletions run through.
+- `scx_local::delete::edges_box` / `ruled` (new): over a region of a ruled surface (plane, cylinder, cone, NURBS of degree one in u or v with positive weights) a coordinate takes its extremes on the boundary, so the region lies in its edges' box (each edge's curve box, met in world coordinates with its stored box, grown by the uses' bounds). `loop_cover` and `gap_box` take it for ruled surfaces; before, a plane loop's patch was the plane over its pcurves' uv box (turned with a hole's seam) and a NURBS face its control points' box.
+- `Held::of`: a surface of revolution's other axes come from a deleted face's direction square to its axis, else the world where the axis lies along a world axis, else its own frame.
+- Rig ladder/09-shells-and-offsets/011-part-shell #3: the d3.3 hole's deletion (was MeetsOtherFaces[11]) and the window's (MeetsOtherFaces[11, 25]) now pass. Still refuses: the window is not taken as a through feature because `scx_bodyq::convex_along` refuses its NURBS wall (Unsupported Nurbs), so A's offset meets the window growing into the inner round (TopologyChanges[3, 11]). Probed: with the window deleted too, A's offset builds.
+- Tests: scx-local tests/delete.rs a_hole_beside_a_round_deleted_closes_whatever_its_seam (0, 35, 60, 135 degrees), a_window_under_its_plate_s_top_deleted_closes (both refuse on main); src/delete/tests.rs a_cylinder_along_an_axis_is_held_in_world_coordinates_whatever_its_seam.
+- Cost: whole test programs (instructions:u, best of 3) main -> branch: a_through_hole_deleted_closes 26.65M -> 26.74M (+0.3%), every_corner_round_deleted_gives_the_box 34.22M -> 34.44M (+0.6%), rim round bitten by a hole 3067.2M -> 3067.2M.
+- retries: none (one `unwrap_or(own)` on meeting two boxes that both hold the edge, which cannot be empty; not a retry). slow-downs: the measured +0.3-0.6% above; corpus not measured (batch case-cost). sampled: none. solidcore bugs: none. pin-shape: none.
+## planar2 port slice 1 as built (12-06, area-planar2-1): PF1533, a curve's end on the other to rounding is a meet there
+
+- **What.** `scx_planar::crossings` of two conic arcs where one arc's end lies on the other to rounding returned
+  `Undecided` on a leaf at that end (`[0, 2^-21]` or `[1 - 2^-21, 1]`). The leaf's `F` is certified monotone
+  (`order_on` gives `k = 1`), its far end signed, its near end an interval about zero of about `1e-17` (not an exact
+  zero: the end is on the other curve only to rounding), and the whole leaf not proved within the resolution of the
+  implicit curve (its far end is up to a resolution off, and `near`'s bound is twice the distance). `cluster` then
+  had neither `near` nor an exact zero at the end and refused. Case: the hlr drawing of
+  fillets/16654-fillet-drum-rim-under-a-tube-standing-across-it-r4, the drum rim (quarter of radius 30 about
+  (0, -6)) against the tube's outlines, which end on it at (+-sqrt 138.24, 21.6), and two outlines meeting end to end
+  there 4e-15 apart. The row named these as tangent touches; traced, they are transversal (corners): every one of
+  the 14 fillets/1 Crossing spans is this shape, at a range end.
+- **Now.** A cluster leaf that holds an end of the parameter curve where `F`'s value is not signed records
+  `end_near`: that end proved within the resolution of the implicit curve, by the existing `Job::near` on the
+  leaf's last `2^-EXTRA` at that end (`Piece::restrict`). A run of clusters with an unsigned end is then a meet at
+  the end of multiplicity at most `k` (Rolle, `order_on`), as an exact zero at the end already was. Exact for the
+  question the arithmetic can ask: the root, if any, is within rounding of the end, and the end is proved on the
+  other curve; whether it falls just before or after the end no halving can say. The same rule the doc already gave
+  the implicit curve's end ("reported, its parameter clamped").
+- Not a pin port (solidcore's `hlr::crossings` samples chords at `1e-9` of the scale). No ledger key.
+- **hlr census** (Crossing spans on all-analytic bodies, prefixes fillets/1, shell/2, sweeps/4, all finished on both sides; main 54d3df8b7 against this branch, default budget): Crossing spans 30 -> 0 (fillets/1 14 -> 0, all on all-analytic bodies; shell/2 10 -> 0; sweeps/4 6 -> 0). Lines with a pending span: fillets/1 143 -> 130, shell/2 147 -> 137, sweeps/4 209 -> 208. 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4: 5 pending lines (6 spans) -> 0. No other reason moves, except sweeps/4 `Outline` 218 -> 221 spans: three spans that waited on a crossing now go on and wait on an outline (on bodies with freeform faces; not a new failure). Errors unchanged (sweeps/4 one exhausted drawing both sides).
+- Tests: scx-planar `crossings::an_arc_ending_on_another_to_rounding_meets_it_at_its_end` (the 16654 rim and
+  outlines, both orders, both directions; Undecided on main); `crossings::arcs_tangent_end_to_end_meet_once_at_their_joint`
+  (the row's tangent end-to-end case, exact joint and joint rounding apart, four turns; passes on main too:
+  coverage). None removed.
+- sampled: none. retries: none (a test decided up front from the leaf's end value; no second method).
+  slow-downs: one `end_near` per cluster leaf (two comparisons; a `restrict` and a `near` only at a range end with
+  `F` unsigned). Measured (instructions:u, one pinned core, best of 3, main vs branch): hlr census
+  on 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4 150.06M -> 157.73M (+5.1%: the six spans now decided
+  go on to visibility); on assemblies/c 59.338M -> 59.336M.
+- solidcore bugs: none. pin-shape: none.
+## shell-vase1 slice 1 as built (12-06, area-shell-vase1-1): an apex offset across the axis is cut there (PF1469 part)
+
+Rig 4567 (a revolved fit-point spline vase shelled 2 inward): its floor face is a NURBS revolution whose turn runs
+along `v` and whose generator meets the axis at an apex (slope about 3.3 degrees). Two refusals stood in front of
+the pin's result; this slice clears both for that face.
+
+- **A net turning along `v`.** `offset_revolved` read a NURBS net as a revolution only with its turn along `u`. It
+  now also reads the net swapped (`NurbsSurface::swapped`, exact), offsets by `-d` (the swapped normal is the other
+  way) and swaps the made net back onto the source's `uv` (the pin's `derive_revolution` reads `u`, then `v`).
+  Before, such a face fell to the general offset route and was refused `NoNormal` at the apex.
+- **An apex whose offset crosses the axis** (pin `SurfOfRevolution::create_offset_surface`, the WR-343 trim; whole
+  for this branch): the offset meridian is cut at its one crossing of the axis and the generator's side kept,
+  same parameter, the crossing the offset's pole (`Meridian::cut_at_axis`). The crossing is bracketed between the
+  apex and the first break where the offset radius is positive, the bracket proved monotone by enclosure
+  (`lambda > 0`, slope of one sign), and the root found by bisection to adjacent floats (a stated precision, not a
+  retry); its leftover radius is added to the bound. An apex whose offset leaves the axis is still
+  `RevolvedError::Apex` (a ball's cap, not a meridian); one offset so far that no point stays on the generator's
+  side is `CrossesAxis`.
+- Truth: on the vase floor the pole lands at `y = 2 / cos b = 2.00335` (the pin's inner face pole, 2.003349); on a
+  cone of half angle `a` at `d / sin a` along the axis.
+- Tests (`procedural/revolved/tests.rs`): `cone_apex_is_refused` is replaced on purpose by
+  `cone_apex_whose_offset_leaves_the_axis_is_refused` (same assertion, now only for the outward side),
+  `cone_apex_whose_offset_crosses_the_axis_is_cut_there` (closed form), `an_apex_offset_too_far_to_cross_once_is_refused`,
+  `a_net_turning_along_v_offsets_as_a_revolution` (swapped ball), `the_vase_floor_offset_inside_is_cut_where_it_crosses_the_axis`
+  (4567 face 3 net).
+- Still open for 4567: the margin extension of the side faces (PF1512, swap-misc5-2's Ruled route, now to go
+  through `extend_sides`): with misc5-2 applied and this slice, 4567 is next refused at face 5, a fold at
+  `u = 2.21` inside its Natural margin extension (box to 1.0, extension to 2.39), not on the face.

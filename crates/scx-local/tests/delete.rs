@@ -1290,3 +1290,83 @@ fn a_countersink_wider_than_the_sharp_rim_is_refused() {
     let cone = std::f64::consts::PI * 5.0 * (4.0 + 1.0 + 0.25) / 3.0;
     healed(&body, &tori(&body), SHARP - cone);
 }
+
+/// A 20 block whose corner edge at (20, 20) is rounded by 3, less a vertical hole of radius
+/// 1.65 at (17.5, 15) through it, 0.35 short of the round's side in y, its seam turned
+/// `seam` radians about its axis. The body and the hole's wall.
+fn holed_beside_a_round(seam: f64) -> (Brep, FaceId) {
+    let p = Point2::new;
+    let outer = vec![
+        Segment::line(p(0.0, 0.0), p(20.0, 0.0)),
+        Segment::line(p(20.0, 0.0), p(20.0, 17.0)),
+        Segment::arc(p(17.0, 17.0), p(20.0, 17.0), p(17.0, 20.0), Sense::Forward),
+        Segment::line(p(17.0, 20.0), p(0.0, 20.0)),
+        Segment::line(p(0.0, 20.0), p(0.0, 0.0)),
+    ];
+    let part = extrude(outer, vec![], 20.0).body;
+    let f = Frame::new(
+        Point3::new(17.5, 15.0, -1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(scx_num::fmath::cos(seam), scx_num::fmath::sin(seam), 0.0),
+    )
+    .unwrap();
+    let hole = scx_make::cylinder(&f, mm(1.65), mm(22.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let body = combine(&part, &hole, BooleanOp::Subtract);
+    let wall = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 1.65).abs() < 1e-9))
+        .unwrap()
+        .id();
+    (body, wall)
+}
+
+#[test]
+fn a_hole_beside_a_round_deleted_closes_whatever_its_seam() {
+    // PF1485 (rig ladder 011-part-shell #3): the hole's mouths on the top and bottom are
+    // held by their edges' own boxes, which keep 0.35 short of the round whatever the
+    // circles' seam; held in the uv box of the plane, a seam turned 35 degrees reached it,
+    // and the round was named (MeetsOtherFaces).
+    let round = (9.0 - std::f64::consts::PI * 9.0 / 4.0) * 20.0;
+    for deg in [0.0, 35.0, 60.0, 135.0] {
+        let (body, wall) = holed_beside_a_round(f64::to_radians(deg));
+        let done = healed(&body, &[wall], 8000.0 - round);
+        assert_eq!(counts(&done.body), [7, 15, 10], "{deg}");
+    }
+}
+
+#[test]
+fn a_window_under_its_plate_s_top_deleted_closes() {
+    // PF1485 (rig ladder 011-part-shell #3): a window through a plate, its arch a cubic
+    // reaching 31 whose control points reach 34, under the top's sagging arc (radius 46.25
+    // through (15, 35) and (45, 35), down to 32.5). The arch is ruled, so its box is its
+    // edges' (to 31); its control points' box reached the arc, which was named
+    // (MeetsOtherFaces).
+    let p = Point2::new;
+    let window = vec![
+        Segment::line(p(20.0, 22.0), p(40.0, 22.0)),
+        Segment::cubic(p(40.0, 22.0), p(37.0, 34.0), p(23.0, 34.0), p(20.0, 22.0)),
+    ];
+    let r: f64 = 46.25;
+    let plate = vec![
+        Segment::line(p(0.0, 0.0), p(60.0, 0.0)),
+        Segment::line(p(60.0, 0.0), p(60.0, 35.0)),
+        Segment::line(p(60.0, 35.0), p(45.0, 35.0)),
+        Segment::arc(
+            p(30.0, 32.5 + r),
+            p(45.0, 35.0),
+            p(15.0, 35.0),
+            Sense::Reversed,
+        ),
+        Segment::line(p(15.0, 35.0), p(0.0, 35.0)),
+        Segment::line(p(0.0, 35.0), p(0.0, 0.0)),
+    ];
+    let body = extrude(plate, vec![window], 10.0).body;
+    let gone = faces_in(&body, ext([20.0, 22.0, 0.0], [40.0, 34.0, 10.0]));
+    assert_eq!(gone.len(), 2);
+    let th = 2.0 * scx_num::fmath::asin(15.0 / r);
+    let sag = 0.5 * r * r * (th - scx_num::fmath::sin(th));
+    let done = healed(&body, &gone, (60.0 * 35.0 - sag) * 10.0);
+    assert_eq!(counts(&done.body), [8, 18, 12]);
+}
