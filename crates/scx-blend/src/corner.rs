@@ -2446,10 +2446,13 @@ fn curved_in_plane(
 ) -> Option<bool> {
     let (mut budget, stop) = (Budget::new(IN_PLANE_WORK), Stop::new());
     let i = nc.invert_within(foot, Some(&ni), &mut budget, &stop).ok()?;
-    if i.foot().distance > tol {
+    // the foot on the edge itself: one past its end (or a turn round) is the nearer end's
+    // (row `PF1492`), so an edge that stops short of the foot misses it
+    let f = nc.foot_within(&ni, foot, i);
+    if f.distance > tol {
         return None;
     }
-    let tf = i.foot().at;
+    let tf = f.at;
     let over = Extent1d::new(nt.min(tf), nt.max(tf))?;
     if !proved_in_plane(nc, over, point, m, tol) {
         return None;
@@ -4947,7 +4950,7 @@ fn side_turn(
             let rec = Recorded {
                 acc,
                 basis: Basis::Sampled {
-                    owed: Owed::SideFaceTurn,
+                    owed: m.owed.unwrap_or(Owed::SideFaceTurn),
                 },
             };
             (m.curve, m.over, on_blend, on_face, Some(Arc::new(rec)))
@@ -6337,6 +6340,24 @@ mod spokes {
         };
         let curve = spoke_on(&plane, &support, on(0.3), on(1.1));
         assert!(matches!(curve, Curve::Ellipse(_)), "{curve:?}");
+    }
+
+    /// Row `PF1492`: a curved next edge in the cap's plane is split only where the rail's
+    /// foot is on the edge itself. An arc that stops a quarter turn short of a foot on its
+    /// circle misses it (the circle's own foot there, past the arc's end, is not on it).
+    #[test]
+    fn curved_in_plane_reads_the_foot_on_the_edge() {
+        let arc =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(R), Sense::Forward).unwrap());
+        let ni = Extent1d::new(0.0, scx_num::math::HALF_PI).unwrap();
+        let point = Point3::new(R, 0.0, 0.0);
+        let at = |a: f64| Point3::new(R * fmath::cos(a), R * fmath::sin(a), 0.0);
+        let tol = res().approx().mm();
+        let split = |foot: Point3| curved_in_plane(&arc, ni, 0.0, foot, point, Vec3::Z, tol);
+        assert_eq!(split(at(0.25 * scx_num::math::PI)), Some(true));
+        assert_eq!(split(at(scx_num::math::HALF_PI)), Some(false));
+        // half a turn on: on the circle, a quarter turn past the arc's end
+        assert_eq!(split(at(scx_num::math::PI)), None);
     }
 }
 

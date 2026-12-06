@@ -92,8 +92,9 @@ struct Side {
     at: At,
     arc: (Curve, Extent1d),
     ball: (Point3, f64),
-    /// The middle of its rails' far ends.
-    far: Point3,
+    /// The direction its rails leave the vertex in, into the piece: the mean of their unit
+    /// tangents at their ends there.
+    into: Vec3,
 }
 
 /// The face ends at `v` a law corner ends: each piece's end the geometry left to the corner
@@ -172,7 +173,10 @@ pub(crate) fn solve(
     if !(gap <= reach) {
         return Err(CornerError::Apart { gap });
     }
-    let along = (two.far - one.far)
+    // along the edge at the vertex, from the piece before into the piece after: the rails'
+    // tangents there, not their far ends (the two pieces of an edge closed on itself, cut at
+    // its law's corner, end at one far vertex)
+    let along = (two.into - one.into)
         .normalized()
         .ok_or(CornerError::Shape)?
         .as_vec();
@@ -233,7 +237,7 @@ pub(crate) fn solve(
             let sampled = Arc::new(Recorded {
                 acc,
                 basis: Basis::Sampled {
-                    owed: Owed::RibTangentEnd,
+                    owed: x.owed.unwrap_or(Owed::RibTangentEnd),
                 },
             });
             for (at, on_blend) in [a, b].into_iter().zip(x.on) {
@@ -351,17 +355,19 @@ fn near_end(rail: &crate::FaceRail, vertex: Point3) -> Point3 {
     }
 }
 
-/// `rail`'s end farther from `vertex`.
-fn far_end(rail: &crate::FaceRail, vertex: Point3) -> Point3 {
-    let (p, q) = (
-        rail.curve.point(rail.over.min()),
-        rail.curve.point(rail.over.max()),
-    );
-    if (p - vertex).length() <= (q - vertex).length() {
-        q
+/// `rail`'s unit tangent at its end nearer `vertex`, pointing into the rail; zero where the
+/// rail stands still there.
+fn leaving(rail: &crate::FaceRail, vertex: Point3) -> Vec3 {
+    let (lo, hi) = (rail.over.min(), rail.over.max());
+    let (p, q) = (rail.curve.point(lo), rail.curve.point(hi));
+    let (t, side, sign) = if (p - vertex).length() <= (q - vertex).length() {
+        (lo, Approach::Above, 1.0)
     } else {
-        p
-    }
+        (hi, Approach::Below, -1.0)
+    };
+    let d = rail.curve.jet::<1>(t, side).d[0] * sign;
+    d.normalized()
+        .map_or(Vec3::new(0.0, 0.0, 0.0), scx_num::math::UnitVec3::as_vec)
 }
 
 /// The piece at `at`: its touch circle through `feet` (the cone's parallel there, or a net's
@@ -423,16 +429,15 @@ fn side(
     if !((curve.point(over.mid()) - chord).dot(vertex - chord) > 0.0) {
         return Err(CornerError::Shape);
     }
-    let far = {
+    let into = {
         let [r0, r1] = &f.rails;
-        let (x, y) = (far_end(r0, vertex), far_end(r1, vertex));
-        x + (y - x) * 0.5
+        leaving(r0, vertex) + leaving(r1, vertex)
     };
     Ok(Side {
         at,
         arc: (curve, over),
         ball,
-        far,
+        into,
     })
 }
 
@@ -537,6 +542,8 @@ struct Crossing {
     over: Extent1d,
     on: [Curve2; 2],
     gap: f64,
+    /// [`Owed::ScxRetry`] where either half's march closed after a step failed (RD53).
+    owed: Option<Owed>,
 }
 
 /// The two pieces' crossing at a peak where either is a net (row `PF1177`; the pin's
@@ -670,6 +677,7 @@ fn net_crossing(
         over,
         on,
         gap: one.gap.max(two.gap),
+        owed: one.owed.or(two.owed),
     })
 }
 

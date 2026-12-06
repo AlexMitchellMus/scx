@@ -956,27 +956,15 @@ fn on_join_edge(
         };
         budget.charge(1)?;
         match c.curve.invert_within(p, Some(&domain), budget, stop) {
-            Ok(i) if up(edge_distance(c.curve, [a, b], p, &i)) <= c.accuracy => return Ok(true),
+            Ok(i) if up(c.curve.foot_within(&domain, p, i).distance) <= c.accuracy => {
+                return Ok(true);
+            }
             Err(scx_curve::CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
             Err(scx_curve::CurveError::Stopped) => return Err(TraceError::Stopped),
             _ => {}
         }
     }
     Ok(false)
-}
-
-/// The distance from `p` to the edge of `curve` over `[a, b]`, given its inversion over that
-/// domain: an analytic curve's foot is its own nearest point whatever the domain (a line's
-/// past its ends), so a foot outside is measured from the nearer end (row `PF1299`: a wall's
-/// rail below the wall's foot is not on the edge the wall ends at).
-pub(super) fn edge_distance(curve: &Curve, [a, b]: [f64; 2], p: Point3, i: &Inversion) -> f64 {
-    match i {
-        Inversion::Inside(f) => f.distance,
-        Inversion::Outside(_) => [a, b]
-            .map(|t| (curve.point(t) - p).length())
-            .into_iter()
-            .fold(f64::INFINITY, f64::min),
-    }
 }
 
 /// The ball that stands still on a circle spine's axis (row `BL31b`): the round is the

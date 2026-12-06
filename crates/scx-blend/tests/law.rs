@@ -2129,3 +2129,57 @@ fn a_curved_rolling_ball_law_that_peaks_is_its_nets_ended_on_their_crossing() {
         }
     }
 }
+
+/// The SolidCraft case 22816's round: a variable rolling ball on the top rim of a frustum
+/// (radii 2 and 1, height 3), a rim closed on itself at its one vertex. The law runs from
+/// that vertex, 0.14 to 0.28 halfway round and back (the pin's tie of the edge's two ends
+/// runs it from the interval's start), its pieces meeting at a dip at the vertex and a peak
+/// halfway round. The round takes off between what the rim's constant rounds of 0.14 and
+/// 0.28 take: the corner's area `r^2 (cot(a/2) - (pi - a)/2)`, `cos a = -1/sqrt(10)`,
+/// turned about the axis at its centroid (Pappus), 0.01167637 and 0.04600476.
+#[test]
+fn a_law_on_a_rim_closed_on_itself_runs_from_its_vertex() {
+    let doc = Document::default();
+    let body = made::cone(&Frame::WORLD, [mm(2.0), mm(1.0)], mm(3.0), &doc)
+        .unwrap()
+        .body;
+    let rim = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => [0.0, 0.25, 0.5].iter().all(|&f| {
+                (curve.point(interval.min() + f * interval.length()).z - 3.0).abs() < 1e-9
+            }),
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap();
+    let [a, b] = rim.ends();
+    assert_eq!(a, b, "the rim is closed on itself");
+    let v: Vec<Length> = [0.14, 0.28, 0.14].iter().map(|&x| mm(x)).collect();
+    let law = EdgeLaw::bspline(
+        Measure::Radius,
+        LawRound::RollingBall,
+        1,
+        &[0.0, 0.0, 0.5, 1.0, 1.0],
+        &v,
+        a,
+    )
+    .unwrap();
+    let out = run(&body, &[edge_ask(rim.id(), Size::law(law))]).unwrap();
+    let out = solid(out.done.body);
+    let [before, after] = [&body, &out].map(|x| {
+        volume(
+            x,
+            RelAccuracy::new(1e-9).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    });
+    let removed = before - after;
+    assert!(
+        (0.01167637..0.04600476).contains(&removed),
+        "removed {removed}"
+    );
+}

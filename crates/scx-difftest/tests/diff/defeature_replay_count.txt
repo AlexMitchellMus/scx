@@ -164,7 +164,7 @@ feature_executive/upstream::extended_surface_6_brep1 match-pin pin_volume+featur
 feature_executive/upstream::extended_surface_7_LShape_I match-pin pin_volume+features_unsupported_0_Boolean:Unsupported:SsiPair
 feature_executive/upstream::extended_surface_7_LShape_I_feat_rb0 match-pin pin_volume+features_match
 feature_executive/upstream::extended_surface_7_LShape_I_feat_rb2 unsupported not-replayed-rebuild_2_2_owed_PF1184
-feature_executive/upstream::extended_surface_8_LShape_II unsupported Unsupported:Delete:TangentMeet pin=built
+feature_executive/upstream::extended_surface_8_LShape_II match-pin pin_volume+features_match
 feature_executive/upstream::extended_surface_9_Platte match-truth truth_volume
 feature_executive/upstream::extended_surface_9_Platte_feat_rb0 match-truth truth_volume
 feature_executive/upstream::extended_surface_9_Platte_feat_rb2 unsupported not-replayed-rebuild_2_2_owed_PF1184

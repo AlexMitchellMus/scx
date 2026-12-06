@@ -199,7 +199,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a certified bound of the branch at half the zone, span by span (the march's Krawczyk test and residual enclosures closed on the spans that stop short today, beside a node or on a long rational span).
 - Pin method: `solidcore::intersect::surface_intersector::p1::SurfaceIntersector::test_span_accuracy` (`solidcore-kernel/src/intersect/surface_intersector/p1.rs:1399`)
-- Sites: 4: `scx-local/src/replace.rs (record)`, `scx-offset/src/thicken.rs (thicken)`, `scx-offset/src/thicken.rs (traced_meet)`, `scx-ssi/src/general/sampled.rs (sampled_deviation)`
+- Sites: 3: `scx-local/src/replace.rs (record)`, `scx-offset/src/thicken.rs (traced_meet)`, `scx-ssi/src/general/sampled.rs (sampled_deviation)`
 - Cases: none
 
 ### `SideFaceTurn`
@@ -650,11 +650,11 @@ place leaves that table in the change that does.
 - Sites: 1: `scx-tess/src/face.rs (plan_all)`
 - Cases: none
 
-### `SplineChords`
+### `CreaseStations`
 
-- Proof owed: the crossings of the exact rational image with the other curves, certified complete (the planar widening of rational Bézier crossings), in place of chords and one refinement, which can miss two crossings closer together than a finer chord's bound.
-- Pin method: `solidcore::hlr::screen_samples` (`solidcore-kernel/src/hlr.rs:1710`)
-- Sites: 2: `scx-hlr/src/visibility.rs (hidden_lines_without)`, `scx-hlr/src/visibility.rs (hidden_lines_without)`
+- Proof owed: a certified bound of the cubic from both offsets between stations (an enclosure of the station solve's residual over each span, conditioned by the bend angle, which goes to zero at the tangent ends).
+- Pin method: `solidcore::offset::offset_geometry_creation::OffsetGeometryCreation::mate_edges` (`solidcore-offset/src/offset/offset_geometry_creation.rs:7394`)
+- Sites: 3: `scx-offset/src/thicken.rs (decided)`, `scx-offset/src/thicken.rs (decided)`, `scx-offset/src/thicken.rs (station_meet)`
 - Cases: none
 <!-- sampled-ledger:end -->
 

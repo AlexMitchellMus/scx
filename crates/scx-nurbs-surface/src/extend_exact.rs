@@ -358,7 +358,13 @@ impl SideRows {
         if !knot_fixup_preserves(&grown.knots) || !knot_fixup_preserves(&grown.across) {
             return Ok(Growth::Unproved);
         }
-        let surface = from_high(&grown.surface()?, self.side);
+        // The direction along the side is the source's: a period there goes on (a revolved
+        // net grown past a meridian end still closes round the axis).
+        let along = match self.side {
+            Boundary::UMin | Boundary::UMax => [None, self.surface.period(ParamAxis::V)],
+            Boundary::VMin | Boundary::VMax => [self.surface.period(ParamAxis::U), None],
+        };
+        let surface = from_high(&grown.surface()?, self.side).with_periods_of(along);
         Ok(Growth::Grown(Box::new(SideExtension {
             surface,
             extension,

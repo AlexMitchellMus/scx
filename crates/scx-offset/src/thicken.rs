@@ -61,6 +61,7 @@ use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
@@ -69,7 +70,7 @@ use scx_surface::{Cone, Cylinder, Plane, Surface};
 use crate::error::{
     JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetUnsupported, SheetWhy,
 };
-use crate::join::{Join, gate};
+use crate::join::{Join, gate, gate_except};
 use crate::sheets::certified_image;
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
 use crate::surface::{clamped, offset_over};
@@ -235,8 +236,22 @@ pub fn thicken(
     } else {
         (0.0, lo)
     };
+    // The creases met on extended offsets (row `PF1465`), decided up front; their faces'
+    // groups are swept over the base extended as far as the farther layer's extension.
+    let ended = read.tangent_ended(sheet_body)?;
+    let reach = lo.abs().max(hi.abs());
     for group in &read.splines {
-        read.sweep(sheet_body, group, [lo, hi], &mut budget, stop)?;
+        let extended = ended
+            .values()
+            .any(|pair| pair.iter().any(|f| group.contains(f)));
+        read.sweep(
+            sheet_body,
+            group,
+            [lo, hi],
+            extended.then_some(reach),
+            &mut budget,
+            stop,
+        )?;
     }
     let mut draft = sheet_body.edit();
     // A face whose offset collapses (a bend thickened toward its centre past its radius):
@@ -273,7 +288,7 @@ pub fn thicken(
             &mut budget,
         )?;
     }
-    let work = build(
+    let built = build(
         &mut draft,
         sheet_body,
         &read,
@@ -282,7 +297,7 @@ pub fn thicken(
         cx,
         &mut budget,
     )?;
-    let sampled = !kept_layer.records.is_empty() || !new_layer.records.is_empty();
+    let work = built.work;
     let (mut made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
@@ -290,15 +305,29 @@ pub fn thicken(
     // before it is built; any other result is checked for faces passing through each other
     // (a concave fold thickened past its room).
     if !read.single_plane && !read.one_surface {
-        gate(&made, cx)?;
+        let decided = read.decided(&ended, &built, kept != 0.0, cx)?;
+        if decided.is_empty() {
+            gate(&made, cx)?;
+        } else {
+            gate_except(&made, &decided, cx)?;
+        }
     }
     let mut report = Report::empty(work);
-    // A crease image taken by the pin's sampled span test (`traced_meet`) owes its bound.
-    if sampled {
-        cx.scratch.owe(Owed::TracedSpan, None);
-        if let Some(warnings) = record_owed(&mut made, cx.scratch, mark) {
-            report.warnings.extend(warnings);
-        }
+    // A crease image taken by a sampled method (the pin's span test, `traced_meet`, or the
+    // station meet) owes its bound, each by its own kind.
+    let owed: BTreeSet<Owed> = [&kept_layer, &new_layer]
+        .iter()
+        .flat_map(|l| l.records.values())
+        .filter_map(|r| match r.basis {
+            Basis::Sampled { owed } => Some(owed),
+            _ => None,
+        })
+        .collect();
+    for o in owed {
+        cx.scratch.owe(o, None);
+    }
+    if let Some(warnings) = record_owed(&mut made, cx.scratch, mark) {
+        report.warnings.extend(warnings);
     }
     Ok(Done::new(made, changes, report))
 }
@@ -535,17 +564,21 @@ impl Read {
                             body.face(b.face).ok_or_else(defect)?,
                         );
                         let (sa, sb) = (sigma_of(&sigma, a.face)?, sigma_of(&sigma, b.face)?);
-                        let mut agree = 0;
-                        for k in 0..3 {
-                            let t = interval.min() + interval.length() * f64::from(k) / 2.0;
+                        let mut agree = [false; 3];
+                        for (k, at) in agree.iter_mut().enumerate() {
+                            let t = interval.min() + interval.length() * k as f64 / 2.0;
                             let p = curve.point(t);
                             let na = normal_at(fa.surface(), p, budget, stop)? * sa;
                             let nb = normal_at(fb.surface(), p, budget, stop)? * sb;
-                            agree += usize::from(same_dir(na, nb));
+                            *at = same_dir(na, nb);
                         }
                         match agree {
-                            3 => Kind::Smooth(a.face),
-                            0 => Kind::Crease([a.face, b.face]),
+                            [true, true, true] => Kind::Smooth(a.face),
+                            // a crease tangent at its ends and bent between them (row
+                            // `PF1465`, a loft's span seam): met by `station_meet`
+                            [false, false, false] | [true, false, true] => {
+                                Kind::Crease([a.face, b.face])
+                            }
                             _ => return Err(sheet(SheetWhy::Crease { edge: id })),
                         }
                     }
@@ -608,12 +641,13 @@ impl Read {
         body: &Brep,
         group: &[FaceId],
         [lo, hi]: [f64; 2],
+        extended: Option<f64>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), OffsetError> {
         let first = *group.first().ok_or_else(defect)?;
         let no_net = || sheet(SheetWhy::Net { face: first });
-        let surface = body.face(first).ok_or_else(defect)?.surface();
+        let own = body.face(first).ok_or_else(defect)?.surface();
         let mut over: Option<scx_num::extent2d::Extent2d> = None;
         for &f in group {
             let b = body
@@ -623,6 +657,17 @@ impl Read {
                 .ok_or_else(no_net)?;
             over = Some(over.map_or(b, |o| o.union(b)));
         }
+        // A group with a face met on its extended offset (row `PF1465`) is swept over the
+        // base extended as that offset's is ([`extended_base`]), so the proof holds the
+        // offset's part past the source face too.
+        let wide = match extended {
+            Some(reach) => Some(extended_base(own, reach).ok_or_else(no_net)?),
+            None => None,
+        };
+        let (surface, over) = match &wide {
+            Some((wide, step)) => (wide, over.and_then(|b| b.expanded_vec(*step))),
+            None => (own, over),
+        };
         let over = over
             .and_then(|b| clamped(b, &surface.domain()))
             .ok_or_else(no_net)?;
@@ -654,6 +699,43 @@ impl Read {
         ))
     }
 
+    /// The pairs of the built solid's faces decided by construction, left out of its gate
+    /// (row `PF1465`; [`gate_except`]), chosen before the gate asks anything:
+    ///
+    /// - each face of a swept spline group ([`Read::sweep`]) against its own image in the
+    ///   other layer: both lie in the sweep's image at different heights, which the sweep
+    ///   proved one to one (as for a sheet of one surface, whose gate is not run at all);
+    /// - the two offsets of a tangent-ended crease ([`Read::tangent_ended`]), in each moved
+    ///   layer: they meet along the station meet ([`station_meet`]), which is that pair's
+    ///   evidence that they meet nowhere else near the crease. That is sampled, not proved:
+    ///   recorded `Owed::CreaseStations` on the meet's edge (the pin asks no such pair).
+    fn decided(
+        &self,
+        ended: &BTreeMap<EdgeId, [FaceId; 2]>,
+        built: &Built,
+        kept_moved: bool,
+        cx: &mut Cx<'_>,
+    ) -> Result<BTreeSet<(FaceId, FaceId)>, OffsetError> {
+        let new = |f: FaceId| built.faces.get(&f).copied().ok_or_else(defect);
+        let mut out = BTreeSet::new();
+        for group in &self.splines {
+            for &f in group {
+                out.insert((f, new(f)?));
+            }
+        }
+        for (&e, &[f, g]) in ended {
+            out.insert((new(f)?, new(g)?));
+            let image = built.edges.get(&e).copied().ok_or_else(defect)?;
+            cx.scratch
+                .owe(Owed::CreaseStations, Some(Entity::Edge(image)));
+            if kept_moved {
+                out.insert((f, g));
+                cx.scratch.owe(Owed::CreaseStations, Some(Entity::Edge(e)));
+            }
+        }
+        Ok(out)
+    }
+
     /// The up direction at `v` on face `f`.
     fn up(&self, v: VertexId, f: FaceId) -> Result<Vec3, OffsetError> {
         self.ups
@@ -661,6 +743,32 @@ impl Read {
             .and_then(|r| r.iter().find(|(g, _)| *g == f))
             .map(|(_, u)| *u)
             .ok_or_else(defect)
+    }
+
+    /// The creases between two spline faces whose up sides agree at both ends and part
+    /// between them (row `PF1465`, a loft's span seams): decided up front from the ups, each
+    /// with its pair of faces. Their meet lies past the seam on both offsets, so it is met on
+    /// the offsets of the faces' surfaces extended ([`extended_offset`]), station by station
+    /// along the source crease ([`station_meet`]).
+    fn tangent_ended(&self, body: &Brep) -> Result<BTreeMap<EdgeId, [FaceId; 2]>, OffsetError> {
+        let mut out = BTreeMap::new();
+        for (&id, &kind) in &self.kinds {
+            let Kind::Crease([f, g]) = kind else {
+                continue;
+            };
+            let splines = [f, g].iter().all(|&k| {
+                body.face(k)
+                    .is_some_and(|face| matches!(face.surface(), Surface::Nurbs(_)))
+            });
+            let [a, b] = body.edge(id).ok_or_else(defect)?.ends();
+            if splines
+                && same_dir(self.up(a, f)?, self.up(a, g)?)
+                && same_dir(self.up(b, f)?, self.up(b, g)?)
+            {
+                out.insert(id, [f, g]);
+            }
+        }
+        Ok(out)
     }
 
     /// The one up direction at `v`, where every face round it agrees.
@@ -983,9 +1091,16 @@ impl Read {
         let aim = body.resolution().approx().mm();
         let zone = body.resolution().zone().mm();
         let mut faces = BTreeMap::new();
+        let ended = self.tangent_ended(body)?;
         for &f in &self.faces {
             let face = body.face(f).ok_or_else(defect)?;
             let along = h * sigma_of(&self.sigma, f)?;
+            if ended.iter().any(|(_, pair)| pair.contains(&f)) {
+                let surface = extended_offset(face.surface(), along, aim, budget, stop)
+                    .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?;
+                faces.insert(f, surface);
+                continue;
+            }
             let reach = || match face.surface() {
                 Surface::Cone(_) => face.uv_extent(),
                 _ => face.uv_box(),
@@ -1067,7 +1182,17 @@ impl Read {
                     let start = curve.point(interval.min());
                     let end = curve.point(interval.max());
                     let hint = start + (self.up(a, f)? + self.up(a, g)?) * (h / 2.0);
-                    let met = if let Some(line) = plane_meet(sf, sg, hint, end - start) {
+                    let met = if ended.contains_key(&id) {
+                        let hint_b = end + (self.up(b, f)? + self.up(b, g)?) * (h / 2.0);
+                        station_meet(
+                            [sf, sg],
+                            (curve, *interval),
+                            [hint, hint_b],
+                            body.resolution(),
+                            budget,
+                            stop,
+                        )?
+                    } else if let Some(line) = plane_meet(sf, sg, hint, end - start) {
                         Some(Met {
                             curve: Curve::Line(line),
                             interval: *interval,
@@ -1412,6 +1537,226 @@ fn crease_meet(
         _ => return Ok(None),
     };
     turned(met, record, source, hints, budget, stop)
+}
+
+/// The offset by `along` of the spline `surface` extended on every side, ruled, keeping its
+/// parameters (the pin's `get_create_extended_surface` of an offset face: the offset of its
+/// base extended, `reach::extended_by_margin`), as its certified net. Each side goes on by
+/// `|along|` in length (its parameter step read from the chord of the side across it), at
+/// least as far as two offsets meet past a crease between tangent ends: by
+/// `|along| tan(theta / 2)` for a bend `theta` under a right angle.
+///
+/// `None` where the surface is not a NURBS surface, the extension or the offset is refused,
+/// or the net cannot be certified within `aim`.
+fn extended_offset(
+    surface: &Surface,
+    along: f64,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Surface> {
+    let (wide, _) = extended_base(surface, along.abs())?;
+    let Surface::Nurbs(n) = &wide else {
+        return None;
+    };
+    let ext = n.domain();
+    let made = offset_over(
+        &wide,
+        Length::from_mm(along),
+        || Some(ext),
+        aim,
+        budget,
+        stop,
+    )
+    .ok()?;
+    spline_rim::net_of(&made.surface, aim, budget, stop)
+}
+
+/// A NURBS `surface` extended ruled past each side by `reach` in length, keeping its
+/// parameters (its parameter step each way read from the chord of the side across it), with
+/// that step: the base [`extended_offset`] offsets and [`Read::sweep`] sweeps.
+fn extended_base(surface: &Surface, reach: f64) -> Option<(Surface, Vec2)> {
+    let Surface::Nurbs(n) = surface else {
+        return None;
+    };
+    let d = n.domain();
+    let (u, v) = (d.x_interval(), d.y_interval());
+    let p = |a: f64, b: f64| surface.point(scx_num::vector2d::Point2::new(a, b));
+    let across_u = (p(u.max(), v.min()) - p(u.min(), v.min()))
+        .length()
+        .min((p(u.max(), v.max()) - p(u.min(), v.max())).length());
+    let across_v = (p(u.min(), v.max()) - p(u.min(), v.min()))
+        .length()
+        .min((p(u.max(), v.max()) - p(u.max(), v.min())).length());
+    if across_u <= 0.0 || across_v <= 0.0 {
+        return None;
+    }
+    let step = Vec2::new(reach / across_u * u.length(), reach / across_v * v.length());
+    let ext = d.expanded_vec(step)?;
+    let wide = n
+        .extended_over(ext, scx_nurbs_surface::SideContinuity::Ruled)
+        .ok()?;
+    Some((Surface::Nurbs(Arc::new(wide)), step))
+}
+
+/// One station of a tangent-ended crease's meet: the point on both offsets `[sa, sb]` in the
+/// plane through `at` across `along`, by Newton's method on the four parameters from `near`
+/// (the last station's). Newton runs while its step shrinks (to rounding, which the bend's
+/// small angle magnifies); the station is its last point, taken where both offsets lie within
+/// `within` of it. `None` where it does not settle there.
+fn station(
+    [sa, sb]: [&Surface; 2],
+    at: Point3,
+    along: Vec3,
+    near: [f64; 4],
+    within: f64,
+) -> Option<([f64; 4], Point3)> {
+    use scx_num::vector2d::Point2;
+    let side = [Approach::Above; 2];
+    let mut x = near;
+    let mut last = f64::INFINITY;
+    // each pass shrinks the step or ends the solve; a double has no more bits to settle
+    for _ in 0..f64::MANTISSA_DIGITS {
+        let ja = sa.jet::<1>(Point2::new(x[0], x[1]), side);
+        let jb = sb.jet::<1>(Point2::new(x[2], x[3]), side);
+        let (pa, pb) = (ja.point(), jb.point());
+        let (au, av) = (ja.get(1, 0)?, ja.get(0, 1)?);
+        let (bu, bv) = (jb.get(1, 0)?, jb.get(0, 1)?);
+        let gap = pa - pb;
+        let off = (Point3::new(pa.x, pa.y, pa.z) - at).dot(along);
+        let m = [
+            [au.x, av.x, -bu.x, -bv.x],
+            [au.y, av.y, -bu.y, -bv.y],
+            [au.z, av.z, -bu.z, -bv.z],
+            [au.dot(along), av.dot(along), 0.0, 0.0],
+        ];
+        let inv = scx_num::small_matrix::inverse_4x4(&m).ok()?;
+        let r = [gap.x, gap.y, gap.z, off];
+        let dx = inv.map(|row| row.iter().zip(r).map(|(m, ri)| m * ri).sum::<f64>());
+        let step = dx.iter().fold(0.0_f64, |m, d| m.max(d.abs()));
+        if step >= last {
+            return (gap.length() <= within && off.abs() <= within)
+                .then(|| (x, Point3::new(pa.x, pa.y, pa.z)));
+        }
+        last = step;
+        for (xi, d) in x.iter_mut().zip(dx) {
+            *xi -= d;
+        }
+    }
+    None
+}
+
+/// Where the offsets `surfaces` of two spline faces meet along a crease tangent at both ends
+/// (row `PF1465`, [`Read::tangent_ended`]): the meet solved at stations along the source
+/// crease, each in the plane across it ([`station`]), from one moved end (`hints[0]`, exact:
+/// the faces' ups agree there) to the other, and a cubic interpolated through them. The
+/// stations double until the meet solved at each span's middle lies within the approximation
+/// tolerance of the cubic (a refinement by that stated bound, not a retry; it stops, refused,
+/// where a doubling no longer lowers the deviation). The cubic is
+/// sampled between stations: recorded `Owed::CreaseStations` with its largest deviation.
+///
+/// The pin marches the extended offsets' intersection (`MateEdges`) by its surface
+/// intersector; scx's general intersector, its replacement, is certified and does not resolve
+/// offsets crossing at under a tenth of a degree and tangent at both ends (route ruled
+/// 12-06, "PF1465 ROUTE, follow-up").
+///
+/// `None` (the crease refused) where a station does not settle or the fit is refused.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a station.
+fn station_meet(
+    [sa, sb]: [&Surface; 2],
+    (curve, interval): (&Curve, Extent1d),
+    hints: [Point3; 2],
+    res: scx_num::units::Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Met>, OffsetError> {
+    let within = res.approx().mm();
+    let foot = |s: &Surface, p: Point3, budget: &mut Budget| {
+        s.invert(p, None, None, budget, stop)
+            .ok()
+            .map(|i| i.foot().at)
+    };
+    let (Some(fa), Some(fb)) = (foot(sa, hints[0], budget), foot(sb, hints[0], budget)) else {
+        return Ok(None);
+    };
+    let start = [fa.x, fa.y, fb.x, fb.y];
+    let mut n: usize = 2;
+    let mut last = f64::INFINITY;
+    loop {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        // the stations at `2 n` steps: even ones are the fit's, odd ones check its spans
+        let steps = 2 * n;
+        let mut points = Vec::with_capacity(steps + 1);
+        let mut near = start;
+        for k in 0..=steps {
+            budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+            let t = interval.min() + interval.length() * (k as f64) / (steps as f64);
+            let p = if k == 0 {
+                hints[0]
+            } else if k == steps {
+                hints[1]
+            } else {
+                let jet = curve.jet::<1>(t, Approach::Above);
+                let Some(&along) = jet.d.first() else {
+                    return Ok(None);
+                };
+                let Some(dir) = along.normalized() else {
+                    return Ok(None);
+                };
+                let Some((x, p)) = station([sa, sb], curve.point(t), dir.as_vec(), near, within)
+                else {
+                    return Ok(None);
+                };
+                near = x;
+                p
+            };
+            points.push((t, p));
+        }
+        let fit: Vec<[f64; 3]> = points
+            .iter()
+            .step_by(2)
+            .map(|(_, p)| [p.x, p.y, p.z])
+            .collect();
+        let ts: Vec<f64> = points.iter().step_by(2).map(|(t, _)| *t).collect();
+        let end = scx_nurbs::fit::End::Point;
+        let Ok(spline) = scx_nurbs::fit::interpolate(&fit, &ts, 3.min(fit.len() - 1), &end, &end)
+        else {
+            return Ok(None);
+        };
+        let Ok(c) = spline.into_curve() else {
+            return Ok(None);
+        };
+        let c = Curve::Nurbs(Arc::new(c));
+        let dev = points
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(|(t, p)| (c.point(*t) - *p).length())
+            .fold(0.0_f64, f64::max);
+        if dev <= within {
+            let record = Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(dev)).unwrap_or(Accuracy::ZERO),
+                basis: Basis::Sampled {
+                    owed: Owed::CreaseStations,
+                },
+            });
+            return Ok(Some(Met {
+                curve: c,
+                interval,
+                record: Some(record),
+            }));
+        }
+        // a cubic's error falls with the spans; where doubling them no longer brings it down
+        // the stations are at their rounding, and the meet is refused
+        if dev >= last {
+            return Ok(None);
+        }
+        last = dev;
+        n *= 2;
+    }
 }
 
 /// The meet `met` turned to run as the source edge does at its start, with its span between
@@ -1938,7 +2283,7 @@ fn build(
     kept_low: bool,
     cx: &Cx<'_>,
     budget: &mut Budget,
-) -> Result<u64, OffsetError> {
+) -> Result<Built, OffsetError> {
     let table = |e| OffsetError::Defect(OffsetDefect::Table(e));
     let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
     let pcurve = |e| OffsetError::Defect(OffsetDefect::Pcurve(e));
@@ -1983,6 +2328,7 @@ fn build(
         work += 1;
     }
     let mut ne: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+    let mut nf: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     for e in body.edges() {
         let [a, b] = e.ends();
         let (Some(&na), Some(&nb), Some(shape)) = (nv.get(&a), nv.get(&b), new.edges.get(&e.id()))
@@ -2037,6 +2383,7 @@ fn build(
         let id = draft
             .add_face(FaceRecord::new(surface, sides(!kept_low, sigma), records))
             .map_err(table)?;
+        nf.insert(f, id);
         draft
             .derive(id, Origin::Offset(Entity::Face(f)))
             .map_err(lineage)?;
@@ -2184,5 +2531,16 @@ fn build(
             .map_err(lineage)?;
         work += 1;
     }
-    Ok(work)
+    Ok(Built {
+        work,
+        faces: nf,
+        edges: ne,
+    })
+}
+
+/// What [`build`] made: its work, and the new layer's face and edge for each of the sheet's.
+struct Built {
+    work: u64,
+    faces: BTreeMap<FaceId, FaceId>,
+    edges: BTreeMap<EdgeId, EdgeId>,
 }

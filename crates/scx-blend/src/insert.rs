@@ -7100,29 +7100,14 @@ impl Insert<'_> {
             return Ok(None);
         };
         let Curve::Line(l) = curve else {
-            // a curved next edge in the cap's plane (the pin's `side_edge_in_cap`): its piece,
-            // reversed where it runs from the vertex to the foot, its pcurves then not reused
-            let tol = self.res.approx().mm();
-            let mut budget = Budget::new(PIECE_WORK);
-            let mut at = [0.0; 2];
-            for (slot, p) in at.iter_mut().zip([from, to]) {
-                // the piece's own work cap spent is no piece; a set stop ends the insert (PF1489)
-                let i = match curve.invert_within(p, Some(interval), &mut budget, self.stop) {
-                    Ok(i) => i,
-                    Err(CurveError::Stopped) => return Err(InsertError::Stopped),
-                    Err(_) => return Ok(None),
-                };
-                if i.foot().distance > tol {
-                    return Ok(None);
-                }
-                *slot = i.foot().at;
-            }
-            let [a, b] = at;
-            return Ok(if a < b {
-                Extent1d::new(a, b).map(|over| (curve.clone(), over, true))
-            } else {
-                Extent1d::new(-a, -b).map(|over| (curve.reversed(), over, false))
-            });
+            // a curved next edge in the cap's plane (the pin's `side_edge_in_cap`)
+            return curved_piece(
+                curve,
+                interval,
+                [from, to],
+                self.res.approx().mm(),
+                self.stop,
+            );
         };
         let d = l.direction();
         let at = |p: Point3| (p - l.origin()).dot(d) / d.dot(d);
@@ -9057,7 +9042,7 @@ impl Insert<'_> {
             g.accuracy = Some(Arc::new(Recorded {
                 acc,
                 basis: Basis::Sampled {
-                    owed: Owed::RibTrace,
+                    owed: m.owed.unwrap_or(Owed::RibTrace),
                 },
             }));
         }
@@ -11482,6 +11467,42 @@ fn join_walled_pairs(
     Ok(())
 }
 
+/// The piece of a curved next edge `curve` over `interval` (one in the cap's plane, the pin's
+/// `side_edge_in_cap`) from `from` to `to`, both on it within `tol` ([`Insert::piece_of_next`]):
+/// at the edge's own parameter where it runs that way, else reversed, its pcurves then not
+/// reused. `None` where either point is off it. Each point's foot is on the edge itself
+/// ([`Curve::foot_within`], row `PF1492`): a point on the circle past the arc's end is off
+/// the edge, not on the circle's run on past it.
+fn curved_piece(
+    curve: &Curve,
+    interval: &Extent1d,
+    ends: [Point3; 2],
+    tol: f64,
+    stop: &Stop,
+) -> Result<Option<(Curve, Extent1d, bool)>, InsertError> {
+    let mut budget = Budget::new(PIECE_WORK);
+    let mut at = [0.0; 2];
+    for (slot, p) in at.iter_mut().zip(ends) {
+        // the piece's own work cap spent is no piece; a set stop ends the insert (PF1489)
+        let i = match curve.invert_within(p, Some(interval), &mut budget, stop) {
+            Ok(i) => i,
+            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        let f = curve.foot_within(interval, p, i);
+        if f.distance > tol {
+            return Ok(None);
+        }
+        *slot = f.at;
+    }
+    let [a, b] = at;
+    Ok(if a < b {
+        Extent1d::new(a, b).map(|over| (curve.clone(), over, true))
+    } else {
+        Extent1d::new(-a, -b).map(|over| (curve.reversed(), over, false))
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -11610,6 +11631,32 @@ mod tests {
         assert_eq!(
             carried(&equal(vec![first]), &cut, &at),
             [equal(vec![first, second])]
+        );
+    }
+
+    /// Row `PF1492`: a spoke's piece of a curved next edge from the foot back to the vertex
+    /// at the arc's start runs back to 0, not on round the circle; a point on the circle past
+    /// the arc's end is off the edge (its own foot there is outside the arc).
+    #[test]
+    fn a_curved_piece_ends_at_the_arc_s_start_not_a_turn_on() {
+        use crate::insert::curved_piece;
+        let arc =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let quarter = Extent1d::new(0.0, PI / 2.0).unwrap();
+        let foot = Point3::new(fmath::cos(PI / 4.0), fmath::sin(PI / 4.0), 0.0);
+        let start = Point3::new(1.0, 0.0, 0.0);
+        let (curve, over, own) = curved_piece(&arc, &quarter, [foot, start], 1e-6, &Stop::new())
+            .unwrap()
+            .unwrap();
+        assert!(!own, "the piece runs back against the arc");
+        assert!(matches!(curve, Curve::Circle(_)));
+        assert!((over.length() - PI / 4.0).abs() < 1e-12, "{over:?}");
+        assert!((curve.point(over.max()) - start).length() < 1e-12);
+        // a point on the circle past the arc's end is off the edge
+        let past = Point3::new(-1.0, 0.0, 0.0);
+        assert_eq!(
+            curved_piece(&arc, &quarter, [foot, past], 1e-6, &Stop::new()).unwrap(),
+            None
         );
     }
 }
