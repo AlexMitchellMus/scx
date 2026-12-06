@@ -143,6 +143,14 @@
 //! pairs Exhausted) where the refusal was immediate, and the joint's proof is G-25's (PF1483,
 //! PF1487).
 //!
+//! **Revolution faces** (PF1620). A procedural revolution (a NURBS or conic generator turned
+//! about an axis: a spindle's wall) is not its net, but its net is the definition's exact
+//! rational form with rounded controls, within `Procedural::bound` of it at the same
+//! parameters (a few ulps of its size). Such a face is asked as that net, the same way as a
+//! blend's (the strips and bands read it too), with its accuracy as asked grown by the bound,
+//! and each branch's distance from the intersection, and from the surfaces, grown by both
+//! faces' bounds. Other procedural surfaces (fits) are still refused.
+//!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
 //! not share are scored against the other face's `sd`. Two faces of one surface whose
@@ -224,7 +232,7 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Branch, CurveBound, OnSurface, SharedRegion, Traced};
 use scx_surface::{
-    Aim, Bracket, Closed, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
+    Aim, Bracket, Closed, Definition, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
 };
 
 use crate::error::CheckError;
@@ -499,7 +507,13 @@ fn pair(
         // Each face's surface as the general intersector is asked it: a blend as its exact
         // net (module doc, "Blend faces"), whose speeds and partials the strips and bands
         // read too, so all three are of the same points.
-        let nets = [as_asked(a.surface()), as_asked(b.surface())];
+        let [(net_a, pad_a), (net_b, pad_b)] = [as_asked(a.surface()), as_asked(b.surface())];
+        let nets = [net_a, net_b];
+        // A revolution's net is within its bound of the face's surface (module doc,
+        // "Revolution faces"): each face's accuracy as asked carries it.
+        let asked_accs = [(accs[0], pad_a), (accs[1], pad_b)].map(|(acc, pad)| {
+            Accuracy::new(Length::from_mm(acc.length().mm() + pad)).unwrap_or(acc)
+        });
         // Wide strips only beside a slow parting, where the faces part too slowly for the
         // search to separate them at the narrow strip's rim (module doc).
         let wide = accs.map(|acc| {
@@ -582,9 +596,11 @@ fn pair(
             Asked::AsIs => (a.surface(), b.surface()),
         };
         for (ea, eb) in asked {
-            let t = general::intersect(sa, &ea, sb, &eb, accs, res, within, budget, stop);
+            let t = general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop);
             match t {
-                Ok(t) => all.push(t),
+                // A net within a bound of its face widens each branch's distance from the
+                // faces' intersection by both bounds (module doc, "Revolution faces").
+                Ok(t) => all.push(widened(t, pad_a + pad_b)),
                 Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
                 Err(SsiError::Budget(_)) => {
                     out.undecided.push(open(Why::Exhausted));
@@ -864,16 +880,43 @@ impl Asked {
 /// surface as it is (PF1501).
 ///
 /// [`Procedural::exact_net`]: scx_surface::Procedural::exact_net
-fn as_asked(s: &Surface) -> Cow<'_, Surface> {
+fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {
     match s {
         // perf: one copy of the net a blend pair (not one an ask); the asks it lets run cost
         // 1207 after-boss's output check 1.68 s -> 4.82 s (SD47, docs/research/88 "ssi20
         // slice 1").
-        Surface::Procedural(p) => p.exact_net().map_or(Cow::Borrowed(s), |net| {
-            Cow::Owned(Surface::Nurbs(Arc::new(net.clone())))
-        }),
-        _ => Cow::Borrowed(s),
+        Surface::Procedural(p) => match (p.exact_net(), p.definition()) {
+            (Some(net), _) => (Cow::Owned(Surface::Nurbs(Arc::new(net.clone()))), 0.0),
+            // perf: a revolution face's pairs were refused at once; now they are asked
+            // (row PF1620, docs/research/88 "check14 slice 1").
+            (None, Definition::Revolution(_)) if p.bound().is_finite() => (
+                Cow::Owned(Surface::Nurbs(Arc::new(p.net().clone()))),
+                p.bound(),
+            ),
+            _ => (Cow::Borrowed(s), 0.0),
+        },
+        _ => (Cow::Borrowed(s), 0.0),
     }
+}
+
+/// `t` with each crossing branch's distance from the intersection, and its pcurves' distance
+/// from the surfaces, widened by `pad`: the asked nets' bounds from the faces' surfaces
+/// (module doc, "Revolution faces"). Exact where `pad` is zero.
+fn widened(mut t: Traced, pad: f64) -> Traced {
+    if pad == 0.0 {
+        return t;
+    }
+    let up = |d: Length| Length::from_mm((d.mm() + pad) * (1.0 + 2.0 * f64::EPSILON));
+    for b in &mut t.branches {
+        if let CurveBound::ToIntersection(d) = b.certificate.curve {
+            b.certificate.curve = CurveBound::ToIntersection(up(d));
+        }
+        b.certificate.on_surface = b.certificate.on_surface.map(|o| match o {
+            OnSurface::Exact => OnSurface::Within(up(Length::ZERO)),
+            OnSurface::Within(r) => OnSurface::Within(up(r)),
+        });
+    }
+    t
 }
 
 /// Whether no shell of face `a` (on either side) is one of face `b`'s.

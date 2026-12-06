@@ -591,6 +591,57 @@ fn a_procedural_revolution_gap_reads_its_certified_net() {
     assert!(b.upper <= tol, "{b:?}");
 }
 
+/// Row PF1620: a revolution's rims are certified on its definition, not its net. The circle
+/// of radius 3 about `(12, 0, 0)` in the `xz` plane, turned about `z`: its parallel at `v = 0`
+/// (an angle line in `u`) is the circle of radius 15 about `z`, and its rim at `u = 0` (an
+/// angle line in `v`) the generator itself, the parallel to rounding and the rim within the
+/// aim (it is searched); the parallel against a circle 1e-3 wider is 1e-3 off. The same
+/// generator as its exact NURBS form (a spindle wall's) has its rim certified through the
+/// definition's own formula per arc.
+#[test]
+fn a_revolutions_rims_are_certified_on_its_definition() {
+    use crate::{Procedural, Revolution};
+    use scx_curve::arcs::Arcs;
+    use scx_curve::{AngleAxis, AngleLine2};
+    let turn = Arcs::turn(1.0);
+    let g_frame = Frame::new(Point3::new(12.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
+    let circle = Curve::Circle(Circle::new(g_frame, Length::from_mm(3.0), Sense::Forward).unwrap());
+    let quarter = over(0.0, FRAC_PI_2);
+    let revolve = |g: &Curve, range: Extent1d| {
+        let r = Revolution::new(g, range, Point3::ORIGIN, Vec3::Z).unwrap();
+        Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+    };
+    let s = revolve(&circle, quarter);
+    let parallel = |radius: f64| {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(f, Length::from_mm(radius), Sense::Forward).unwrap())
+    };
+    let line = |arcs: Arcs, axis: AngleAxis| {
+        Curve2::AngleLine(AngleLine2::new(arcs, axis, 0.0, Sense::Forward, 0.0, 0.0).unwrap())
+    };
+    let gap = |s: &Surface, p: &Curve2, c: &Curve, aim: Aim| {
+        let mut budget = Budget::new(10_000);
+        pcurve_edge_gap(s, p, c, &quarter, aim, &mut budget, &Stop::new()).unwrap()
+    };
+    let rail = line(turn, AngleAxis::U);
+    let on = gap(&s, &rail, &parallel(15.0), Aim::Width(1e-9));
+    assert!(on.upper <= 1e-12, "{on:?}");
+    let off = gap(&s, &rail, &parallel(15.001), Aim::Width(1e-9));
+    assert!(off.lower >= 0.999e-3 && off.upper <= 1.001e-3, "{off:?}");
+    let rim = line(turn, AngleAxis::V);
+    let on = gap(&s, &rim, &circle, Aim::Width(1e-9));
+    assert!(on.upper <= 1e-9, "{on:?}");
+    // The generator as its exact form, the form's parameter its arcs' of the angle.
+    let form = circle.nurbs_form(quarter).unwrap();
+    let scx_curve::nurbs_form::FormMap::Arcs(arcs) = form.map else {
+        panic!("{:?}", form.map)
+    };
+    let g = Curve::Nurbs(form.curve.clone());
+    let s = revolve(&g, form.curve.domain());
+    let on = gap(&s, &line(arcs, AngleAxis::V), &circle, Aim::Width(1e-9));
+    assert!(on.upper <= 1e-9, "{on:?}");
+}
+
 /// A pcurve that leaves the procedural surface's net box has no bound there: undecided,
 /// never a pass.
 #[test]

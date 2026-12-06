@@ -10,7 +10,7 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_6};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
-use scx_check::{Class, Scope, Undecided};
+use scx_check::{Class, Scope};
 use scx_make::{Path, PathFrame, Piece, Shape, sweep};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -77,24 +77,13 @@ fn swept(outer: Vec<Segment>, doc: Document) -> Brep {
 /// Checked clean as a solid, one procedural face (the arc's wall) and its volume `want`.
 fn assert_body(b: &Brep, doc: Document, want: f64) {
     let found = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-    assert!(found.list.is_empty(), "{found:?}");
-    // Undecided only about the revolution: its rims' angle pcurves (the gap bound reads
-    // iso lines of a NURBS edge only) and its crossings, which the general intersector
-    // refuses for a procedural face (PF1620).
-    let spindle = b
-        .faces()
-        .find(|f| matches!(f.surface(), Surface::Procedural(_)))
-        .unwrap();
-    let rims: Vec<_> = spindle.uses().map(|u| u.edge().id()).collect();
-    for u in &found.undecided {
-        match u {
-            Undecided::PcurveOffEdge { edge, .. } => assert!(rims.contains(edge), "{u:?}"),
-            Undecided::SsiRefused { a, b: o, cause } if cause.name() == "ssi_procedural" => {
-                assert!(*a == spindle.id() || *o == spindle.id(), "{u:?}");
-            }
-            _ => panic!("{u:?}"),
-        }
-    }
+    // Nothing undecided (PF1620): the revolution's rims are certified on its definition
+    // (the rails its parallels, the rims its generator's arcs) and its crossings asked of
+    // its net within the net's bound.
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
     assert_eq!(found.class, Class::Solid);
     assert_eq!(b.faces().len(), 6);
     let procedural = b

@@ -1,0 +1,158 @@
+// Written for solidcorex. Apache-2.0.
+//! PF1619: the mitre turn that ends on an end face (the pin's `blend_corner::end_face_mitre`,
+//! solidcore's own). Two rounds share the face T at a vertex of four edges; their other faces
+//! W and C are separated by a face F between the two unblended side edges. Both rounds run on
+//! past the vertex, meet on their crease from P (their rails' crossing on T) to Q (where the
+//! crease meets F), and each ends on F along its cut. scx refused it
+//! `ViaSetback { Turn(Mitre), NotPlanar }` (SolidCraft's
+//! `17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner`).
+//!
+//! The body here is the block `[0, 4] x [0, 4] x [0, 2]` with its corner at the origin cut off
+//! by the plane `x + y + z = 2`: at `(0, 0, 2)` the top T (z = 2), the walls W (x = 0) and
+//! C (y = 0) and the cut face F meet. The two top edges there are rounded by `r`: two equal
+//! cylinders at right angles, so the crease lies on the plane `x = y` and the volume has a
+//! closed form ([`taken`]).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_blend::{BlendAsk, BlendOptions, Size, TurnChoice, blend_with};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::units::Length;
+use scx_num::vector3d::Point3;
+use scx_surface::blend::Section;
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+/// The block with its corner cut off, and its two top edges at the cut's top vertex (along y,
+/// then along x).
+fn cut_block() -> (Brep, [EdgeId; 2]) {
+    let c = [
+        p(2.0, 0.0, 0.0), // 0
+        p(4.0, 0.0, 0.0), // 1
+        p(4.0, 4.0, 0.0), // 2
+        p(0.0, 4.0, 0.0), // 3
+        p(0.0, 2.0, 0.0), // 4
+        p(0.0, 0.0, 2.0), // 5: the vertex
+        p(4.0, 0.0, 2.0), // 6
+        p(4.0, 4.0, 2.0), // 7
+        p(0.0, 4.0, 2.0), // 8
+    ];
+    let rings: [&[usize]; 7] = [
+        &[0, 4, 3, 2, 1], // bottom
+        &[5, 6, 7, 8],    // top T
+        &[5, 8, 3, 4],    // x = 0, W
+        &[5, 0, 1, 6],    // y = 0, C
+        &[1, 2, 7, 6],    // x = 4
+        &[2, 3, 8, 7],    // y = 4
+        &[5, 4, 0],       // F
+    ];
+    let body = scx_make::polyhedron(&c, &rings, &mut PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body;
+    let edge = |q: Point3| {
+        body.edges()
+            .find(|e| {
+                let (s, t) = (e.start().point(), e.end().point());
+                ((s - c[5]).length() < 1e-9 && (t - q).length() < 1e-9)
+                    || ((t - c[5]).length() < 1e-9 && (s - q).length() < 1e-9)
+            })
+            .map(scx_brep::Edge::id)
+            .unwrap()
+    };
+    let edges = [edge(c[8]), edge(c[6])];
+    (body, edges)
+}
+
+fn rounded(body: &Brep, edges: [EdgeId; 2], r: f64, turn: TurnChoice) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = vec![BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    }];
+    let opts = BlendOptions {
+        turn,
+        ..BlendOptions::default()
+    };
+    blend_with(body, &asks, &opts, &mut cx).unwrap().done.body
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn class(b: &Brep) -> Class {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::check(b, &mut cx, Scope::Import).unwrap().class
+}
+
+/// The volume one round of `r` takes: the shard outside its cylinder in the corner of T and
+/// its wall, from the crease plane (`y = x` for the round along y) or F (`x + y + z = 2`),
+/// whichever is farther from the vertex, to the far face (`y = 4`). In the section's
+/// coordinates `s = x`, `w = 2 - z` the shard is `0 <= s <= a(w) = r - sqrt(r^2 - (r - w)^2)`,
+/// `0 <= w <= r`, and its length is `4 - max(s, w - s)`; with `w = r (1 - cos t)` the
+/// integrand is smooth and Simpson's rule converges fast.
+fn taken(r: f64) -> f64 {
+    let inner = |w: f64| {
+        let a = r - (r * r - (r - w) * (r - w)).max(0.0).sqrt();
+        let near = if a <= 0.5 * w {
+            w * a - 0.5 * a * a
+        } else {
+            0.25 * w * w + 0.5 * a * a
+        };
+        4.0 * a - near
+    };
+    let n = 20_000;
+    let h = core::f64::consts::FRAC_PI_2 / f64::from(n);
+    let f = |i: u32| {
+        let t = h * f64::from(i);
+        inner(r * (1.0 - scx_num::fmath::cos(t))) * r * scx_num::fmath::sin(t)
+    };
+    let mut sum = f(0) + f(n);
+    for i in 1..n {
+        sum += f(i) * if i % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    sum * h / 3.0
+}
+
+#[test]
+fn two_rounds_at_a_cut_corner_mitre_and_end_on_the_cut_face() {
+    let (body, edges) = cut_block();
+    let before = 32.0 - 4.0 / 3.0;
+    assert!((vol(&body) - before).abs() <= 1e-12 * before);
+    for r in [0.25, 0.5] {
+        for turn in [TurnChoice::Mitre, TurnChoice::Auto] {
+            let out = rounded(&body, edges, r, turn);
+            assert_eq!(class(&out), Class::Solid, "r {r} {turn:?}");
+            let want = before - 2.0 * taken(r);
+            let v = vol(&out);
+            assert!(
+                (v - want).abs() <= 1e-7 * want,
+                "r {r} {turn:?}: {v} against {want}"
+            );
+        }
+    }
+}

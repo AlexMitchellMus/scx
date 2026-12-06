@@ -1202,6 +1202,12 @@ fn blend_asked(
     if let Some(refused) = crate::keeps_nothing::keeps_nothing(body, asks, cx)? {
         return Err(refused);
     }
+    // chamfers whose bands reach past each other across an edge not asked, in two passes:
+    // decided from the geometry before the band check, which refuses them as overlapping
+    // (the pin refuses there, then builds them in turns: `crossing_in_turns`, #19967)
+    if let Some(made) = crossing_ends_in_turns(body, asks, opts, cx)? {
+        return Ok(made);
+    }
     // chamfer bands on a plane they share that overlap, refused before the build naming the
     // fit (the pin's `refuse_overlapping_bands` with its planar certificate)
     if let Some(refused) = bands_before(body, asks, cx)? {
@@ -6031,6 +6037,12 @@ impl Insert<'_> {
                             off,
                         } => {
                             let [mitre, cut] = &**two;
+                            // where the mitre ends inside `face`, off every rail (row
+                            // `PF1619`, a turn ending on its end face), the cut's end there
+                            // is a new vertex on that face
+                            for t in [cut.over().min(), cut.over().max()] {
+                                self.vertex_or_new(*vertex, cut.curve().point(t), *face)?;
+                            }
                             let shared = self.shared(*vertex, Some(*slot), mitre)?;
                             let id = self.rib(*vertex, cut.curve(), cut.over())?;
                             self.sampled(id, cut);
@@ -8667,6 +8679,21 @@ impl Insert<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The vertex at `p` made for `at` already, as [`Insert::vertex_at`] finds it, else a new
+    /// one there on `face`. Unlike [`Insert::vertex_at`], a vertex found is left as it is.
+    fn vertex_or_new(
+        &mut self,
+        at: VertexId,
+        p: Point3,
+        face: FaceId,
+    ) -> Result<VertexId, InsertError> {
+        let near = self
+            .verts
+            .iter()
+            .any(|n| n.at == at && (n.point - p).length() <= self.reach);
+        self.vertex_at(at, p, (!near).then_some(face))
     }
 
     /// The new vertex at old vertex `at`'s corner within the reach of `p`, else a new one;
