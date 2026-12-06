@@ -122,7 +122,7 @@ feature_executive/generated::single_face_fillet1019_4 unsupported Unsupported:De
 feature_executive/generated::single_face_fillet1019_5 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_fillet1019_6 unsupported Unsupported:Delete:NeighbourCount pin=built
 feature_executive/generated::single_face_fillet1019_7 unsupported Unsupported:Delete:NeighbourCount pin=refused
-feature_executive/generated::single_face_fillet1019_8 match-pin pin_volume+features_differ_0_1e-6
+feature_executive/generated::single_face_fillet1019_8 match-pin pin_volume+truth_features_match
 feature_executive/generated::single_face_filleted_box_0 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_filleted_box_1 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_filleted_box_2 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
