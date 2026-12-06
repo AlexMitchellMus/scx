@@ -2929,6 +2929,27 @@ fn a_ball_cut_flat_with_no_flat_is_left_as_read() {
     near(sheet_area(&s), 80.0 * PI);
 }
 
+/// The pin's `a_ring_cut_flat_imports_as_the_torus_less_the_cap_its_one_loop_bounds` (#25133,
+/// its `torus_ring_flat_one_loop.step`, tests/data, MIT OR Apache-2.0, a synthetic ring by the
+/// SolidCraft contributors): a torus of radii 20 and 5 about z cut flat by the plane x = 23, two
+/// faces sharing one closed spline edge, the flat inside it and the rest of the torus outside
+/// it, the torus face's one loop clockwise about it. It reads as the torus less the cap, one
+/// closed body of two faces; the spline edge and the torus's two seams through one new vertex
+/// as its edges. The spline lies 1.26e-4 mm off the torus, past the file's 1e-5 mm, so the
+/// loop's way round is read with the edge's proved gap (`near_proofs`); before, the loop could
+/// not be placed, the face was left as the cap turned over, and the body was refused. Volume
+/// `2 pi^2 20 25` less the cap's 131.0363616589 (the pin's Gauss-Legendre figure, steady from
+/// 50 to 400 points); the strip the spline leaves is under 0.06 mm^3.
+#[test]
+fn a_ring_cut_flat_is_the_torus_less_the_cap_its_one_loop_bounds() {
+    let t = include_str!("data/torus_ring_flat_one_loop.step");
+    let s = built(&parse(t).unwrap().exchange);
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert_eq!(counts(&s), [2, 2, 2, 3, 2]);
+    let want = 2.0 * PI * PI * 20.0 * 25.0 - 131.036_361_658_9;
+    assert!((vol(&s) - want).abs() < 0.06, "{} against {want}", vol(&s));
+}
+
 /// The pin's #15046: a ball written as two faces on one sphere sharing one loop, the cap past
 /// x = 6 and the rest round it, each loop as it bounds its own face (the rest's clockwise about
 /// the outward normal). The rest faces the same way on the same sphere, so it is completed
