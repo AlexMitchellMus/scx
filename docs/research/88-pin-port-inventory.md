@@ -42204,6 +42204,45 @@ SolidCraft's kernel crate answered a form's "least setback" itself (`blend.rs` `
 **Rig.** No rig case calls the query (a form query, not a command).
 
 sampled: none. retries: none. slow-downs: none to existing ops (new query only); `vertex_least_setback` plans the rounds (chain trace) before the closed form, more work than the app's direct read, not measured against the app. solidcore bugs: none. pin-shape: none.
+## boolean18 port slice 1 as built (12-06, area-boolean18-1): PF1281 graze at an end arc, PF1282 line along an extruded wall
+- PF1281: R0 (the block's front top edge law-rounded 7 -> 9) against the block with a hole or a boss refused
+  `Nurbs{operand 0, Edge 15, AfterFoot}` over a hidden `LooseSpan{operand 1, edge 7}`: B's top-left edge is tangent to
+  the round's end arc (edge 14) at its corner vertex 8 and within coincidence of it for 0.012 mm. Stage 4 judged the
+  piece along edge 14, but `along_ends` placed its two ends with no regard to the edge: the vertex end read Inside (the
+  arc is a degree-3 net whose foot at its end `edge_foot` declines), the open end Outside (1.03e-5 off the arc, stage
+  2's outer bound). Now `along_ends` reads the ends as the pin's `ends_on_edge` does against the edge the piece is judged
+  along: a merged point held on the edge or at one of its vertices is on it; an open end is on it where `left_at_rim`
+  brings it back within the span's read distance (the pin's unclassified end within the band). Cause (b) of the
+  boolean17 handoff (mark the merged point tangent) is not needed and not built: the pin marks this interval on the
+  edge (`classify_edge_interval`'s vertex candidates), it does not read a touch.
+  - pin `curve_class::p3::CurveClassification::ends_on_edge` -> `scx_boolean::faceface::along_ends` (replaced; the
+    tangency and band proof stay `runs_along` in `judge`).
+- PF1282: `spline_prism(20,5) n spline_prism(10,30)` (same four cubic spans, longer column) refused `SsiPair{Singular
+  DegenerateForm}`: `rims` left the column's span-joint side lines undecided, `intersect_curve_ranged(line, boss
+  patch)` grazing to the floor at the boss's corner. New `scx_surface::nurbs_hits::extruded::along_extrusion`, an exact
+  read before the search: a line parallel to an extruded net's sweep (`NurbsSurface::extrusion_axis`) is decided in
+  the cross-section, by the certified foot of its start on the profile projected along the sweep (affine, weights
+  kept): farther than `tol + drift` no hit, within `tol - drift` one overlap over the ruling's height read back onto
+  the line, else left to the search. Beyond the pin (its line intersector has no such read); exact, no Owed.
+  After it rims decides and the span-joint tangent pairs build too: the do_boundary_plane_test port the brief named is
+  not reached by this case (ledger row stays partial).
+- Cases: R0 n/-/u hole and boss, 6 refused -> built (`|A n B| + |A - B| = |A|`, union identity; the hole's cut between
+  the constant-radius closed forms at 8.1 and 7.9); boss n column 61.0 = 5 x area, body n column 183.0 = 15 x area,
+  R u (body n column) and its n/- build and agree. No pin counterpart (scx test bodies built by scx's law round and
+  planar extrude), so no pin op count.
+- Tests: `keep_features::a_law_round_meets_a_hole_and_a_boss_where_an_edge_grazes_its_end_arc`,
+  `keep_features::a_spline_boss_meets_a_longer_column_of_its_footprint`,
+  `scx-surface nurbs_hits::a_line_along_an_extruded_wall_lies_on_it_over_its_height`. None removed.
+- t_rig booleans (SCX_RIG_ONLY=booleans/): 464 rows, identical to rig_count.txt.
+- defeature replay count: 3 lines Boolean Unsupported:Nurbs -> features_match (pin volume matched):
+  feature_executive/generated::restore_before_defeature_defillet, generated::single_face_defillet_8,
+  upstream::rebuild_fillets_defillet (blessed).
+- retries: none (along_extrusion's undecided band falls to the existing search as a route decided by the distance, as
+  `along_flat_patch` does). sampled: none. slow-downs: not measured (batch case-cost); work added: per line-vs-NURBS
+  curve-surface call, `extrusion_axis`'s exact pair check and two line evaluations before the search (restrict, iso and
+  one curve foot only for lines parallel to the sweep); `along_ends` one `left_at_rim` bisection per open end not on the
+  boundary (only where the piece used to fall through to `bridged`/LooseSpan).
+- solidcore bugs: none. pin-shape: none.
 
 ## kc-misc1 port slice 2 as built (12-06): KC-16, a loop's offset through free curves
 
