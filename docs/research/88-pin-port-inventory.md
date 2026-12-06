@@ -47700,3 +47700,14 @@ retries: none (a law whose band cannot be read is not kept, and the blend reads 
 **Cost** (instructions:u, best of 3, op only): spline boss: 47.73G on the branch vs 0.325G for main's refusal, almost all of it in the Boolean's NURBS-NURBS enclosure (SD92, `// perf: SD92`). The pin figure is owed: the probe has no spline extrude.
 
 retries: none. slow-downs: SD92. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## boolean42 port slice 1 as built (12-06): PF977, PF782 tests
+
+Both rows were found passing on main (81d11120a) with no kernel change: the fix came with earlier scx-boolean merges, and boolean23's knot-line pairing in `zeros::link` (still unmerged) is not needed for them. This slice lands boolean23's two tests alone, so the rows close on main's code.
+
+- PF977: `tests/nurbs.rs` `curved_walls_that_coincide_over_part_of_each` gains the placement "mirrored obliquely" (reflection in the plane through (1, -2, 3) with normal (1, 2, 3)). All 12 Booleans of that placement (both operand pairs, intersect/union/subtract, both orders) build at the closed forms, pass `scx_check::contract` and the full check, as the pin does.
+- PF782: `tests/rim_touch_hole.rs` `a_hole_whose_rim_touches_the_top_rim_at_a_point_stays_blind`: the pin's #18301 body (hole rim touching the frustum's top rim at x = 8.8), in place and turned by pi/6; the hole stays blind, the closed-form volume holds to 1e-9, and the two rims share one vertex at the touch.
+
+Pin -> scx mapping: none (test-only; no ledger keys, row-audit lists none). Test time: the nurbs test 40.5 s without the new placement, 39.4 s and 44.6 s with it (noise; the oblique placement adds no measurable time). rim_touch_hole: 0.013 s.
+
+retries: none. slow-downs: none (no kernel change). sampled: none. solidcore bugs: none. pin-shape: none.

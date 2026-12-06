@@ -536,6 +536,8 @@ fn curved_walls_that_coincide_over_part_of_each() {
         * Affine::rotation(Point3::new(1.0, -2.0, 3.0), Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
     let mirrored =
         Affine::reflection(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let oblique =
+        Affine::reflection(Point3::new(1.0, -2.0, 3.0), Vec3::new(1.0, 2.0, 3.0)).unwrap();
     let mut wrong = Vec::new();
     for (name, map, d, w, turn, z, h) in [
         (
@@ -551,6 +553,15 @@ fn curved_walls_that_coincide_over_part_of_each() {
         ("two regions", None, -0.5, 2.5, PI, 1.0, 2.0),
         ("turned", Some(&turned), 1.2, 1.1, 0.5, 1.3, 4.0),
         ("mirrored", Some(&mirrored), 1.2, 1.1, 0.5, 1.3, 4.0),
+        (
+            "mirrored obliquely",
+            Some(&oblique),
+            1.2,
+            1.1,
+            0.5,
+            1.3,
+            4.0,
+        ),
     ] {
         let shared_h = h.min(4.0 - z);
         let common = if d < 0.0 {
