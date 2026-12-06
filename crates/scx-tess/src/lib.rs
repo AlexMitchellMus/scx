@@ -31,6 +31,7 @@ mod curved;
 mod edge;
 mod error;
 mod face;
+pub mod form;
 mod grid;
 mod guided;
 mod iso;
@@ -45,6 +46,9 @@ mod wire;
 pub use edge::{EdgeSamples, sample_edge};
 pub use error::{ChartFault, GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported};
 pub use face::{plan, tessellate, tessellate_faces};
+pub use form::{
+    Form, MAX_PLAN_DEGREE, MAX_PLAN_KNOTS, MAX_PLAN_POINTS, NoForm, PlanSurface, form_of,
+};
 pub use guided::{DisplayGuide, DisplayGuidePoint, GuidedMesh, mesh_with_guides};
 pub use iso::{IsoLine, MAX_ISOPARMS, isoparms};
 pub use mesh::{EdgePolyline, Mesh};
