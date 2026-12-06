@@ -37,7 +37,9 @@
 //! less the closed faces' offset sides, by the Boolean. A face's surface collapsing (a round
 //! the wall turns inside out) goes the same way, its convex rounds read by their support
 //! lines (research 74 §95, `CO12b`); a cavity that vanishes there keeps the refusal.
-//! Anything else keeps the refusal.
+//! A closed shell whose pockets' grown walls break through the body's own offset (a hole
+//! beside a rim) is the body less its pockets' filled body moved in, less each pocket grown
+//! out (`crate::features`, row PF1277), with either join. Anything else keeps the refusal.
 //!
 //! **Rounded wall** ([`Join::Round`], research 74 §95, `CO17`). The rounded offset adds faces
 //! (tubes and balls where the offsets part), so the shell is always the Boolean of the body
@@ -390,7 +392,10 @@ pub(crate) fn hollow(
             } else {
                 None
             };
-            return route.ok_or_else(|| wall(e, thickness));
+            return match route {
+                Some(done) => Ok(done),
+                None => by_features(body, &opened, thickness, join, e, cx),
+            };
         }
         Err(e) if reshapes(&e) => {
             return match by_regions(
@@ -412,7 +417,12 @@ pub(crate) fn hollow(
                     // regularized inner source).
                     None => match shell_without_consumed(body, &opened, thickness, cx)? {
                         Some(done) => Ok(done),
-                        None => by_terms(body, &opened, t, cx)?.ok_or_else(|| wall(e, thickness)),
+                        None => match by_terms(body, &opened, t, cx)? {
+                            Some(done) => Ok(done),
+                            // A pocket whose grown walls break through the body's own
+                            // offset (`crate::features`, PF1277).
+                            None => by_features(body, &opened, thickness, join, e, cx),
+                        },
                     },
                 },
             };
@@ -809,6 +819,26 @@ pub(crate) fn solid_boolean(
     let done = boolean(a, b, op, cx)?;
     manifold(&done.body)?;
     Ok(done)
+}
+
+/// The shell by the feature split (`crate::features`) where the offset's refusal `e` is a
+/// change of topology; otherwise, or where the split declines, `e` as the wall's refusal.
+fn by_features(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    thickness: Length,
+    join: Join,
+    e: OffsetError,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
+    if !matches!(
+        e,
+        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+    ) {
+        return Err(wall(e, thickness));
+    }
+    crate::features::shell_by_features(body, opened, thickness, join, cx)?
+        .ok_or_else(|| wall(e, thickness))
 }
 
 /// Whether the offset's refusal is a change of topology the plane reading may settle.

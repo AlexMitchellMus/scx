@@ -41358,6 +41358,50 @@ sampled: none new (ribs closed by the step-failed branch now owe `ScxRetry`, RD5
 - solidcore bugs: none.
 - pin-shape: none (scx's exact fuse, not the pin's ring route).
 
+## swap offset9 slice 2 as built (PF1277: rig 19692, the feature split)
+
+**The pin.** `offset_executive::merge` (`SmMerge::PiecewiseMerge`) merges the raw offset with
+itself: it intersects its faces, splits them and keeps the material side. #23785 (f6be0a53bd)
+fixed its curve/surface solve at the sphere's seam for a hole 1e-4 inside a cut ball's rim.
+scx refused rig 19692 (that ball with seven holes, shelled closed by 120) as
+`TopologyChanges`. The z = 600 plane's grown hole loops crossed its outer loop, and the winding
+route (`planar`) takes bodies of planes only.
+
+- **The route (ruling 12-06 "PF1277 feature split"):** `scx_offset::features`.
+  - erode(A \ B) = erode(A) \ dilate(B), so the cavity is the pockets' filled body `A` moved
+    in, less each pocket's material `B_i` grown out, with the shell's join.
+  - The shell is the body less the cavity, by the Boolean.
+  - A pocket is the faces across one loop of a face, bounded by that loop, its rim convex
+    along its length, and its deletion closing.
+  - It is tried only where the shell's offset refuses `TopologyChanges` and the shell's other
+    routes declined: Extend after `by_terms`, Round after `by_regions`. Only closed shells.
+  - The pin's self-merge is the route not taken (PF1491, post-swap).
+- **`scx_local::delete`:** a new certificate, `filled_clear`, for faces whose boxes meet the
+  heal's. Every neighbour of the gap must be a plane whose loops on it run wholly along the gap,
+  so the filled material lies in the hull of the deleted faces. Then:
+  - a sphere is clear when every deleted face lies strictly inside its ball, by closed-form
+    bounds (`in_ball`). The big hole's deletion was refused `MeetsOtherFaces[sphere]` on
+    boxes alone.
+  - a cylinder is clear when the deleted faces are one cylinder face and planes on its edges,
+    and that tube's axis segment keeps more than both radii from its axis (`off_tube`). Four of
+    the six small holes were refused `MeetsOtherFaces[the next hole's wall]`.
+- **Mapping:** `offset_executive::merge` -> replaced by `scx_offset::features`, for pocket
+  breakthroughs only. Other topology changes on curved faces keep the refusal (PF1491).
+- **Cases:** rig 19692 builds truth (2380247464.2175, two shells).
+
+Tests:
+- `scx-offset` `shell_holes_through_rim`: the rig's part built by Booleans, in closed form,
+  and the check.
+- `scx-local` `delete_hole_by_rim` (2): the big hole deleted to the cut ball, and one of
+  two holes 1.21 apart deleted (it needs `off_tube`: with it disabled, the deletion refuses);
+  both in closed form, with the check.
+- The pin's single-hole test was already ported (`pin_fix_pf44`) and builds by the offset's
+  own route. No tests removed.
+
+sampled: none (closed forms). retries: none (the route is chosen from the refusal and the
+topology). slow-downs: only on bodies that refused before. Each pocket costs a deletion, two
+Booleans and an offset, plus one deletion and one offset of `A` and the final Boolean.
+solidcore bugs: none. pin-shape: none.
 ## sweep-record2 slice 1 as built (12-06, area-sweep-record2-1): a placed path sweep saves (PF1484)
 
 - **What.** A path sweep a transform has placed (a moved or patterned body's wall: `PathMotion` with a place
