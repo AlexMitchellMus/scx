@@ -5520,9 +5520,6 @@ fn enclose(c: &Curve, a: f64, b: f64) -> Result<Extent3d, LocalError> {
 fn lift(e: LocalError) -> LocalError {
     match e {
         LocalError::Unsupported(LocalCause::Replace(u)) => match u {
-            ReplaceUnsupported::TangentMeet { edge } => {
-                DeleteUnsupported::TangentMeet { edge }.into()
-            }
             ReplaceUnsupported::NonManifold { edge } => {
                 DeleteUnsupported::NonManifold { edge }.into()
             }

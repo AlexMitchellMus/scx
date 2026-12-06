@@ -12,8 +12,9 @@
 //!   kinds, a certified fit otherwise);
 //! - an edge where two faces meet smoothly (or a seam) is the image of the edge on the
 //!   offset; an edge where they meet at an angle (a crease) is the line where the two
-//!   offset planes meet ([`Join::Extend`]), its ends on the wall plane at the rim or on a
-//!   third face's offset plane;
+//!   offset planes meet ([`Join::Extend`]), or, between faces not both planes, the closed-form
+//!   curve (a line, circle or ellipse) where their offsets meet (row `PF1049`), its ends on
+//!   the wall plane at the rim or on a third face's offset plane;
 //! - a face on a spline (a NURBS or procedural surface) is put on its offset's certified net,
 //!   and its edges on the net's iso curves where they lie on iso lines of the face, a rim off
 //!   them on the net at its pcurve (exact on a line, else a certified fit; row `PF718`)
@@ -32,9 +33,10 @@
 //! low layer (modified, not created).
 //!
 //! **Not built** (research 74 §91 Open): a sheet of spline faces on more than one surface, or
-//! on a spline and another kind; a spline face's smooth edge or seam off its iso lines; a crease between
-//! faces not both planes (the offsets meet in an intersection curve, not a closed form here);
-//! a crease ending at a vertex that is not met by a plane; [`Join::Round`]; a layer whose topology changes
+//! on a spline and another kind; a spline face's smooth edge or seam off its iso lines; a crease
+//! whose offsets have no closed-form meet (the general intersector's traced curve, `PF1049`
+//! open), or that is sharp over part of its length only;
+//! a crease ending at a vertex that is not met by a plane, or a closed crease; [`Join::Round`]; a layer whose topology changes
 //! (a face collapsing, an edge turning back) is refused, not trimmed, except for a sheet
 //! of revolution, which is read in a meridian half-plane instead
 //! (`thick_section`: a bend thickened toward its centre past its radius).
@@ -994,12 +996,26 @@ impl Read {
                     let start = curve.point(interval.min());
                     let end = curve.point(interval.max());
                     let hint = start + (self.up(a, f)? + self.up(a, g)?) * (h / 2.0);
-                    let line = plane_meet(sf, sg, hint, end - start)
-                        .ok_or_else(|| sheet(SheetWhy::Crease { edge: id }))?;
+                    let met = if let Some(line) = plane_meet(sf, sg, hint, end - start) {
+                        Some((Curve::Line(line), *interval))
+                    } else {
+                        let hint_b = end + (self.up(b, f)? + self.up(b, g)?) * (h / 2.0);
+                        let boxes = [f, g].map(|k| body.face(k).and_then(scx_brep::Face::uv_box));
+                        crease_meet(
+                            [sf, sg],
+                            boxes,
+                            (curve, *interval),
+                            [hint, hint_b],
+                            body.resolution(),
+                            budget,
+                            stop,
+                        )
+                    };
+                    let (met, near) = met.ok_or_else(|| sheet(SheetWhy::Crease { edge: id }))?;
                     refit.push(id);
                     EdgeShape::Curve {
-                        curve: Curve::Line(line),
-                        interval: *interval,
+                        curve: met,
+                        interval: near,
                     }
                 }
                 _ => return Err(defect()),
@@ -1023,13 +1039,25 @@ impl Read {
             let Some(EdgeShape::Curve { curve, interval }) = edges.get_mut(&id) else {
                 return Err(defect());
             };
-            let Curve::Line(l) = curve else {
+            let foot = |p: Point3| curve.invert(p, None).ok().map(|i| i.foot().at);
+            let (Some(ta), Some(tb)) = (foot(pa), foot(pb)) else {
                 return Err(sheet(SheetWhy::Corner { vertex: a }));
             };
-            let (ta, tb) = (l.closest(pa).at, l.closest(pb).at);
-            let speed = l.direction().length();
+            // On a conic each end is read in the turn nearest the image's interval so far (the
+            // edge's own, or the crease's ends moved up, `crease_meet`).
+            let (ta, tb) = match curve {
+                Curve::Circle(_) | Curve::Ellipse(_) => (
+                    nearest_turn(ta, interval.min()),
+                    nearest_turn(tb, interval.max()),
+                ),
+                _ => (ta, tb),
+            };
+            let long = match curve {
+                Curve::Line(l) => (tb - ta) * l.direction().length() > zone,
+                _ => tb > ta && (pb - pa).length() > zone,
+            };
             match Extent1d::new(ta, tb) {
-                Some(iv) if (tb - ta) * speed > zone => *interval = iv,
+                Some(iv) if long => *interval = iv,
                 _ => {
                     let faces = e.fins().map(|f| f.face).collect();
                     return Err(OffsetError::Unsupported(
@@ -1087,11 +1115,7 @@ impl Read {
                 _ => None,
             })
             .ok_or_else(fail)?;
-        let Some(EdgeShape::Curve {
-            curve: Curve::Line(line),
-            ..
-        }) = edges.get(&e)
-        else {
+        let Some(EdgeShape::Curve { curve, .. }) = edges.get(&e) else {
             return Err(fail());
         };
         let round = self.ups.get(&v).ok_or_else(defect)?;
@@ -1106,12 +1130,20 @@ impl Read {
             return Err(fail());
         };
         let n = pl.frame().z().as_vec();
-        let across = line.direction().dot(n);
-        if across.abs() <= SAME * line.direction().length() {
-            return Err(fail());
-        }
-        let t = (pl.frame().origin() - line.origin()).dot(n) / across;
-        let p = line.point(t);
+        let p = match curve {
+            Curve::Line(line) => {
+                let across = line.direction().dot(n);
+                if across.abs() <= SAME * line.direction().length() {
+                    return Err(fail());
+                }
+                let t = (pl.frame().origin() - line.origin()).dot(n) / across;
+                line.point(t)
+            }
+            Curve::Circle(_) | Curve::Ellipse(_) => {
+                conic_on_plane(curve, pl.frame().origin(), n, vertex.point()).ok_or_else(fail)?
+            }
+            _ => return Err(fail()),
+        };
         for (k, _) in round {
             let s = faces.get(k).ok_or_else(defect)?;
             if !on(s, p, zone, budget, stop) {
@@ -1199,6 +1231,121 @@ fn plane_meet(a: &Surface, b: &Surface, hint: Point3, along: Vec3) -> Option<Lin
     let dir = n1.cross(n2).normalized()?.as_vec();
     let dir = if dir.dot(along) < 0.0 { -dir } else { dir };
     Line::new(point, dir).ok()
+}
+
+/// Where the offsets `surfaces` of two faces meeting at a crease meet, not both planes (row
+/// `PF1049`; the pin's shell executive meets every pair of moved neighbours by its surface
+/// intersector): the closed-form intersection curve nearest the crease's ends moved up
+/// (`hints`), turned to run as the source edge `source` does, with its span between the hints. Each offset is read over its
+/// face's uv box (a closed-form offset keeps its source's uv) and the hints' feet, half as
+/// large again on each side; the meet is looked for there only.
+///
+/// `None` where the pair has no closed form here (the general intersector's traced meet is
+/// not built yet), the offsets do not cross there, or the nearest piece is not a line,
+/// circle or ellipse: the crease is then refused.
+fn crease_meet(
+    surfaces: [&Surface; 2],
+    boxes: [Option<scx_num::extent2d::Extent2d>; 2],
+    source: (&Curve, Extent1d),
+    hints: [Point3; 2],
+    res: scx_num::units::Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<(Curve, Extent1d)> {
+    use scx_ssi::analytic::{Contact, Intersection, intersect};
+    let extent = |s: &Surface, uv_box: Option<scx_num::extent2d::Extent2d>, budget: &mut Budget| {
+        let feet = hints
+            .iter()
+            .map(|&p| {
+                s.invert(p, None, None, budget, stop)
+                    .ok()
+                    .map(|i| i.foot().at)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let hull = scx_num::extent2d::Extent2d::hull(feet)?;
+        let over = uv_box.map_or(hull, |b| b.union(hull));
+        clamped(over.expanded_relative(0.5)?, &s.domain())
+    };
+    let ([sa, sb], [ba, bb]) = (surfaces, boxes);
+    let ea = extent(sa, ba, budget)?;
+    let eb = extent(sb, bb, budget)?;
+    let scx_surface::Closed::Solved(Intersection::Pieces { curves, .. }) =
+        intersect(sa, &ea, sb, &eb, [scx_num::units::Accuracy::ZERO; 2], res)
+    else {
+        return None;
+    };
+    let far = |c: &Curve| {
+        hints.iter().try_fold(0.0, |sum, &p| {
+            c.invert(p, None).ok().map(|i| sum + i.foot().distance)
+        })
+    };
+    let met = curves
+        .into_iter()
+        .filter(|c| c.contact == Contact::Transversal)
+        .filter(|c| {
+            matches!(
+                c.curve,
+                Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)
+            )
+        })
+        .filter_map(|c| far(&c.curve).map(|d| (d, c.curve)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))?
+        .1;
+    // Turned to run as the source does at its start.
+    let (curve, interval) = source;
+    let along = *curve.jet::<1>(interval.min(), Approach::Above).d.first()?;
+    let at = met.invert(hints[0], None).ok()?.foot().at;
+    let ahead = *met.jet::<1>(at, Approach::Above).d.first()?;
+    let met = if ahead.dot(along) < 0.0 {
+        met.reversed()
+    } else {
+        met
+    };
+    // Its parameters at the hints, the second on past the first round a conic.
+    let [ta, tb] = hints.map(|p| met.invert(p, None).ok().map(|i| i.foot().at));
+    let (ta, tb) = (ta?, tb?);
+    let tb = match met {
+        Curve::Circle(_) | Curve::Ellipse(_) if tb <= ta => tb + core::f64::consts::TAU,
+        _ => tb,
+    };
+    Some((met, Extent1d::new(ta, tb)?))
+}
+
+/// `t` moved by whole turns to lie nearest `to`.
+fn nearest_turn(t: f64, to: f64) -> f64 {
+    let turn = core::f64::consts::TAU;
+    t + ((to - t) / turn).round() * turn
+}
+
+/// The point where the circle or ellipse `conic` crosses the plane through `origin` across
+/// `n`, nearest `near`; `None` where it does not cross it (it misses it, or lies in a plane
+/// parallel to it). The conic is read as `c + X cos t + Y sin t`, the frame its own points at
+/// `0`, `pi / 2` and `pi` give, so the crossing is the closed form of
+/// `n . (c - origin) + (n . X) cos t + (n . Y) sin t = 0`.
+fn conic_on_plane(conic: &Curve, origin: Point3, n: Vec3, near: Point3) -> Option<Point3> {
+    use scx_num::fmath::{acos, atan2, cos, hypot, sin};
+    let half = core::f64::consts::FRAC_PI_2;
+    let (p0, p1, p2) = (
+        conic.point(0.0),
+        conic.point(half),
+        conic.point(core::f64::consts::PI),
+    );
+    let c = p0 + (p2 - p0) * 0.5;
+    let (x, y) = (p0 - c, p1 - c);
+    let (a, b) = (n.dot(x), n.dot(y));
+    let r = hypot(a, b);
+    if r <= SAME * x.length().max(y.length()) {
+        return None;
+    }
+    let k = -n.dot(c - origin) / r;
+    if k.abs() > 1.0 {
+        return None;
+    }
+    let (phi, w) = (atan2(b, a), acos(k));
+    [phi + w, phi - w]
+        .into_iter()
+        .map(|t| c + x * cos(t) + y * sin(t))
+        .min_by(|p, q| (*p - near).length().total_cmp(&(*q - near).length()))
 }
 
 impl Layer {
