@@ -888,3 +888,63 @@ fn a_round_wider_than_a_step_rolls_on_the_step_s_sharp_rim() {
     close(t.major().mm(), 15.5);
     close(t.minor().mm(), 10.0);
 }
+
+/// The pin's #13757 (`issue_2845_stepped_wall.rs`, `pair_at_the_step_*`): a 4 mm wall on a
+/// 7 mm base, so the base stands 3 mm proud as a ledge, its back face an L (here the L in
+/// (x, y) extruded 40 in z, the back face the top cap). The wall's back edge and the
+/// ledge's, which share no vertex, rounded at 3 < r <= 4: only the ledge's round is wider
+/// than its face. The pin pairs the two (its `overflow_end_pairs`, the ledge's end section
+/// running past the step onto the wall's rail face) and rounds them in one pass; each round
+/// takes its own quarter section, `(1 - pi/4) r^2` over 42 + 10 mm. Here they are built asked
+/// as one ask (one pass) and as two (the ledge's first, row `PF1271`; the pairs of row
+/// `PF1438`'s rest are not needed for this body), both the closed form, with the pin's
+/// counts.
+#[test]
+fn a_wall_and_ledge_round_at_a_step_with_only_the_ledge_past_its_face() {
+    let body = prism(
+        &[
+            [16.0, -50.0],
+            [23.0, -50.0],
+            [23.0, -40.0],
+            [20.0, -40.0],
+            [20.0, 2.0],
+            [16.0, 2.0],
+        ],
+        40.0,
+    );
+    let (wall, ledge) = (
+        edge_at(&body, p(20.0, -19.0, 40.0)),
+        edge_at(&body, p(23.0, -45.0, 40.0)),
+    );
+    let doc = Document::default();
+    for (r, counts) in [(3.5, [10, 24, 16]), (4.0, [10, 23, 15])] {
+        let ask = |edges: Vec<EdgeId>| BlendAsk {
+            edges,
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        for asks in [
+            vec![ask(vec![wall, ledge])],
+            vec![ask(vec![wall]), ask(vec![ledge])],
+        ] {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = blend(&body, &asks, &mut cx).unwrap();
+            let out = &got.done.body;
+            sound(out);
+            close(vol(out), 9520.0 - (1.0 - PI / 4.0) * r * r * 52.0);
+            assert_eq!(
+                [
+                    out.faces().count(),
+                    out.edges().count(),
+                    out.vertices().count()
+                ],
+                counts,
+                "r {r}, {} asks",
+                asks.len()
+            );
+            assert_eq!(got.made.len(), 2, "r {r}");
+            assert!(got.removed.is_empty());
+        }
+    }
+}
