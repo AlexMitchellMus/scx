@@ -425,7 +425,7 @@ fn band_of(
 /// piece. A piece is halved until its derivative term is within the larger of the zone and
 /// `|g(m)|`: the bound is then within the zone, or twice the measured gap, of the gap. An
 /// adaptive subdivision by that stated error bound, not a retry.
-fn image_gap(
+pub(super) fn image_gap(
     surface: &Surface,
     pcurve: &Curve2,
     curve: &Curve,
