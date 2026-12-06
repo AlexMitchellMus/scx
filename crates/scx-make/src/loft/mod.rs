@@ -21,6 +21,7 @@ mod handles;
 mod holes;
 mod hull;
 mod leave;
+mod mixed;
 mod nurbs;
 mod pair;
 mod points;
@@ -51,6 +52,7 @@ pub use handles::{
 pub use holes::{HoledSection, MAX_HOLES, pair_holes};
 pub use hull::{ApexFaces, HullFaces, loft_hull, loft_hull_to_point};
 pub use leave::{LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave};
+pub use mixed::{OpenSection, SpaceSection, loft_open_space, open_space_curves};
 pub use pair::{
     Alignment, Event, MAX_CELLS, Optimality, PairError, PairRefusal, Pairing, align, align_banded,
     pair,

@@ -291,28 +291,37 @@ fn runs_of(k: usize, s: &RunSection, closed: bool, gap: f64) -> Result<Vec<Run>,
 
 /// Cuts the longest run (the last of equal ones) in half at the middle of its parameter.
 fn halve_longest(runs: &mut Vec<Run>) -> Result<(), LoftError> {
-    let lengths = runs
-        .iter()
-        .map(|r| length(&r.curve))
-        .collect::<Result<Vec<_>, _>>()?;
-    let longest = (0..runs.len()).max_by(|&a, &b| {
-        let at = |k: usize| lengths.get(k).copied().unwrap_or(0.0);
-        at(a).total_cmp(&at(b))
-    });
+    let longest = longest(runs.iter().map(|r| &r.curve))?;
     let Some((i, run)) = longest.and_then(|i| Some((i, runs.get(i)?))) else {
         return Err(LoftError::Defect(LoftDefect::Matching));
     };
-    let (a, b) = run.curve.split(0.5)?;
-    let half = |c: &NurbsCurve<3>| -> Result<Run, LoftError> {
-        Ok(Run {
-            curve: unit(c)?,
-            given: None,
-            ..run.clone()
-        })
+    let [a, b] = halves(&run.curve)?;
+    let half = |curve| Run {
+        curve,
+        given: None,
+        ..run.clone()
     };
-    let halves = [half(&a)?, half(&b)?];
+    let halves = [half(a), half(b)];
     runs.splice(i..=i, halves);
     Ok(())
+}
+
+/// Which of `curves` is the longest (the last of equal ones), by length: `None` for no curves.
+pub(super) fn longest<'a>(
+    curves: impl IntoIterator<Item = &'a NurbsCurve<3>>,
+) -> Result<Option<usize>, LoftError> {
+    let lengths = curves
+        .into_iter()
+        .map(length)
+        .collect::<Result<Vec<_>, _>>()?;
+    let at = |k: usize| lengths.get(k).copied().unwrap_or(0.0);
+    Ok((0..lengths.len()).max_by(|&a, &b| at(a).total_cmp(&at(b))))
+}
+
+/// The curve `c`, over `[0, 1]`, cut at the middle of its parameter: each half over `[0, 1]`.
+pub(super) fn halves(c: &NurbsCurve<3>) -> Result<[NurbsCurve<3>; 2], LoftError> {
+    let (a, b) = c.split(0.5)?;
+    Ok([unit(&a)?, unit(&b)?])
 }
 
 /// The curves of a column, each over `[0, 1]` with knots of full multiplicity between its spans, on
