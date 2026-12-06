@@ -77,7 +77,7 @@ pub(super) fn pair(
     clip: &Clip<'_>,
     tol: f64,
 ) -> Closed<Intersection> {
-    if let Some(answer) = parallel(ra, rb, clip, tol) {
+    if let Some(answer) = parallel([a, b], ra, rb, clip, tol) {
         return answer;
     }
     if let Some(answer) = parallel_walls(ra, rb, clip, tol) {
@@ -105,6 +105,7 @@ pub(super) fn pair(
 /// Two cylinders whose axes are parallel within the tolerance: their lines. `None` when the
 /// pair is no such pair.
 fn parallel(
+    [a, b]: [&Surface; 2],
     ra: &Revolution,
     rb: &Revolution,
     clip: &Clip<'_>,
@@ -120,18 +121,66 @@ fn parallel(
         return None;
     }
     let [x, y, _] = ra.axes.local(rb.axes.o);
-    let meet = circles(Point2::ORIGIN, r1, Point2::new(x, y), r2, tol, tol + delta);
+    let c = Point2::new(x, y);
+    let meet = circles(Point2::ORIGIN, r1, c, r2, tol, tol + delta);
     let Some(Meet::Points(points)) = meet else {
         // Between the tolerance and its slack, or one cylinder within the tolerance but off
         // its axis by more once tilted (`coaxial` answers the coincident pair).
         return Some(Closed::General);
     };
+    // Crossings under the small-angle bar are their bands (PF670, [`super::band`]).
+    let crossings: Vec<Point2> = points
+        .iter()
+        .filter(|(_, k)| *k == Transversal)
+        .map(|&(q, _)| q)
+        .collect();
+    // perf: bands are made only where the walls never part by more than twice the tolerance
+    // (the exact route cannot decide them; it refused them on main): their pieces and rulings
+    // add interval gap proofs there (8.1x main's op on the screws at 1.5 and 2 zones, which main
+    // mostly refused), and nothing where the crossing stands (PF670).
+    let banded = if crossings.is_empty() {
+        None
+    } else {
+        super::band::bands((a, ra, r1), (b, rb, r2), c, &crossings, clip, tol, delta)
+    };
     let mut found = Found::default();
+    let mut k = 0;
     for (q, contact) in points {
-        let o = ra.axes.point([q.x, q.y, 0.0]);
-        found.raws.push(Raw::new(Shape::Line { o, d: za }, contact));
+        let plain = if contact == Transversal {
+            k += 1;
+            banded.as_ref().is_none_or(|bd| bd.plain.contains(&(k - 1)))
+        } else {
+            true
+        };
+        if plain {
+            let o = ra.axes.point([q.x, q.y, 0.0]);
+            found.raws.push(Raw::new(Shape::Line { o, d: za }, contact));
+        }
     }
-    Some(section::clipped(clip, found, tol))
+    let answer = section::clipped(clip, found, tol);
+    let Some(bd) = banded.filter(|bd| !bd.overlaps.is_empty() || !bd.curves.is_empty()) else {
+        return Some(answer);
+    };
+    let Closed::Solved(answer) = answer else {
+        return Some(answer);
+    };
+    let (mut curves, points) = match answer {
+        Intersection::Pieces { curves, points } => (curves, points),
+        Intersection::Empty => (Vec::new(), Vec::new()),
+        other => return Some(Closed::Solved(other)),
+    };
+    curves.extend(bd.curves);
+    Some(Closed::Solved(if bd.overlaps.is_empty() {
+        Intersection::pieces(curves, points)
+    } else if curves.is_empty() && points.is_empty() {
+        Intersection::Coincident(bd.overlaps)
+    } else {
+        Intersection::Mixed {
+            overlaps: bd.overlaps,
+            curves,
+            points,
+        }
+    }))
 }
 
 /// The radius at height 0 and the slope of a cylinder's or cone's wall; `None` for a
