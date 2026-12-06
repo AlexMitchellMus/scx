@@ -48968,6 +48968,8 @@ The fix is an up-front geometric condition, narrower than the topology: `trace::
 - stepped_chamfers curved part: cosine 0.796 at the joint where the wall's chamfer rolls onto the cove (the slope link runs on, 18/43/27 as before); -0.796 seen from the other link (no run-on, nor needed); 0 at the step's other joint;
 - 1207 r0.5: see the slice report (rig test `rig_1207_r0_5_blend_pairs_banded_on_their_nets` unchanged: 2 Unresolved, F9/F10 decided).
 
+With PF1628 on main (Transform keeps the certified record), the turned and mirrored frames now give 18/43/27 too, and `stepped_chamfers::a_chamfer_cut_by_a_curved_side_face_stays_on_that_face` asks it in every frame.
+
 The sign picks one side only. A joint where the seam leans toward the link across rolls this link on; seen from the other link, the same seam leans away, and that link keeps to its edge. Before, both links ran on there.
 
 Not a tolerance change, and not a retry: the condition is decided from the tangents before the run, and the zone is the body's own resolution. The stand-off is taken as the size. It is exact for a chamfer. A round between faces at an acute angle stands off farther, so the true crossing lies farther from the joint than the test reads; this matters only where the cosine is under zone/size, and there the crossing lies within the zone times the stand-off ratio (cot of half the faces' angle for a round) of the joint.

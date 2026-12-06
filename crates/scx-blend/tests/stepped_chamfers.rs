@@ -779,9 +779,8 @@ fn curved_part() -> Brep {
 /// over their smooth seam before it reaches the vertex, and the slope's net runs on past the
 /// vertex to the section at that crossing, one face to the cone of the wall's chamfer, as
 /// the pin's Join puts them. Before, the piece past the crossing was a face of its own on
-/// the slope net's surface. Turned and mirrored it still is (19, 46 and 29): the map drops
-/// the slope edge's certified accuracy, so its spine is the edge's own spline, which ends at
-/// the vertex and holds no section there (row `PF1628`).
+/// the slope net's surface (19, 46 and 29). Turned and mirrored alike: the map keeps the
+/// slope edge's certified accuracy (row `PF1628`), so its spine is the centre curve there too.
 #[test]
 fn a_chamfer_cut_by_a_curved_side_face_stays_on_that_face() {
     // the size and the pin's volume, where it builds
@@ -811,12 +810,7 @@ fn a_chamfer_cut_by_a_curved_side_face_stays_on_that_face() {
                 out.edges().count(),
                 out.vertices().count(),
             ];
-            let want = if map == Map::IDENTITY {
-                [18, 43, 27]
-            } else {
-                [19, 46, 29]
-            };
-            assert_eq!(counts, want, "{shown}");
+            assert_eq!(counts, [18, 43, 27], "{shown}");
             // the seam and the cut by the slope, both marched
             let marched = out
                 .edges()
