@@ -1168,20 +1168,8 @@ impl Grow<'_, '_> {
             // A section of two surfaces gives pieces or one surface, never these.
             NewCurve::Seam(_) | NewCurve::Carried(..) | NewCurve::Given(_) => Vec::new(),
         };
-        let mut best: Option<(f64, Curve)> = None;
-        for piece in pieces {
-            let inv = piece.curve.invert_within(
-                mid,
-                Some(&piece.span),
-                self.work.budget,
-                self.work.stop,
-            )?;
-            let dist = inv.foot().distance;
-            if best.as_ref().is_none_or(|(d, _)| dist < *d) {
-                best = Some((dist, piece.curve));
-            }
-        }
-        let (_, curve) = best.ok_or(ExtendRefusal::NoSection(e))?;
+        let curve = nearest_piece(pieces, mid, self.work.budget, self.work.stop)?
+            .ok_or(ExtendRefusal::NoSection(e))?;
         Ok(Moved {
             face,
             curve,
@@ -2401,5 +2389,59 @@ fn check_uv(body: &Brep, face: scx_brep::Face<'_>) -> Result<(), LocalError> {
             | PlanarError::HoleInHole { .. },
         ) => Err(ExtendRefusal::Crosses(face.id()).into()),
         _ => Ok(()),
+    }
+}
+
+/// The curve of the section piece nearest `mid` (the picked edge's middle, for a mate):
+/// each piece by its own nearest point over its span, an analytic piece's foot past its span
+/// the nearer end's ([`Curve::foot_within`], row `PF1492`), not its curve's run on past the
+/// piece; the first of equals. `None` for no pieces.
+fn nearest_piece(
+    pieces: Vec<scx_ssi::analytic::IntersectionCurve>,
+    mid: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Curve>, CurveError> {
+    let mut best: Option<(f64, Curve)> = None;
+    for piece in pieces {
+        let inv = piece
+            .curve
+            .invert_within(mid, Some(&piece.span), budget, stop)?;
+        let dist = piece.curve.foot_within(&piece.span, mid, inv).distance;
+        if best.as_ref().is_none_or(|(d, _)| dist < *d) {
+            best = Some((dist, piece.curve));
+        }
+    }
+    Ok(best.map(|(_, c)| c))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_ssi::analytic::{Contact, IntersectionCurve};
+
+    use super::*;
+
+    /// Row `PF1492`: the mate takes the section piece nearest the edge's middle by the piece
+    /// itself. A line piece far along its line (10 to 20) whose line runs through the middle
+    /// is 10 away, farther than a piece 1 away beside it.
+    #[test]
+    fn the_nearest_piece_is_judged_over_its_span() {
+        let piece = |origin: Point3, span: [f64; 2]| IntersectionCurve {
+            curve: Curve::Line(Line::new(origin, Vec3::X).unwrap()),
+            span: Extent1d::new(span[0], span[1]).unwrap(),
+            contact: Contact::Transversal,
+            near: Length::ZERO,
+        };
+        let far = piece(Point3::ORIGIN, [10.0, 20.0]);
+        let beside = piece(Point3::new(0.0, 1.0, 0.0), [-1.0, 1.0]);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let got = nearest_piece(
+            vec![far, beside.clone()],
+            Point3::ORIGIN,
+            &mut budget,
+            &stop,
+        );
+        assert_eq!(got.unwrap(), Some(beside.curve));
     }
 }

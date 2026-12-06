@@ -388,3 +388,42 @@ fn kept_pairs_are_not_asked_again() {
     assert!(none.is_clean(), "{:?} {:?}", none.list, none.undecided);
     assert_eq!(none.spent.work, 0);
 }
+
+/// `faces_cross_except` (row PF1465) asks every pair but those named, in either order: with
+/// nothing named it finds what `faces_cross` finds; naming one crossing pair (high id first)
+/// drops only that crossing; naming every crossing pair leaves the body clean.
+#[test]
+fn decided_pairs_are_not_asked() {
+    let (b, _, _) = poking(10.0 * ACC);
+    let doc = Document::with_resolution(b.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let whole = scx_check::faces_cross(&b, &mut cx).unwrap();
+    let found: Vec<(FaceId, FaceId)> = crosses(&whole)
+        .into_iter()
+        .map(|x| match x {
+            Finding::FacesCross { a, b: c, .. } => (*a, *c),
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(found.len(), 4, "{:?}", whole.list);
+
+    let none = scx_check::faces_cross_except(&b, &BTreeSet::new(), &mut cx).unwrap();
+    assert_eq!(none.list, whole.list);
+    assert_eq!(none.spent.work, whole.spent.work);
+
+    let (a, c) = found[0];
+    let one = scx_check::faces_cross_except(&b, &BTreeSet::from([(c, a)]), &mut cx).unwrap();
+    let left: Vec<_> = crosses(&one)
+        .into_iter()
+        .map(|x| match x {
+            Finding::FacesCross { a, b: c, .. } => (*a, *c),
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(left, found[1..].to_vec());
+
+    let every: BTreeSet<_> = found.iter().copied().collect();
+    let clean = scx_check::faces_cross_except(&b, &every, &mut cx).unwrap();
+    assert!(clean.is_clean(), "{:?} {:?}", clean.list, clean.undecided);
+}
