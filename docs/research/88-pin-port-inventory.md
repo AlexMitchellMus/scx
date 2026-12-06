@@ -41810,6 +41810,36 @@ Tests: `offset_shell::a_block_shells_to_its_closed_forms` (owes none) and `a_bal
 - sampled: none (exact crossings). retries: none. slow-downs: one `frames` call per crossing (a handful) before a
   case that was refused; nothing on cases that built. solidcore bugs: none. pin-shape: none.
 
+## sweep-gaps1 port slice 3 as built (12-06, area-sweep-gaps1-2): smooth open paths carry the profile back too (KC-2 rest, PF1046 change)
+
+- **What.** A plain profile drawn part way along a smooth open path, its plane crossing the path, now sweeps
+  the whole path (carried back to the start by the sweep's own motion, as SolidCraft's `at_path_start` does),
+  where the pin's `sweep_along_segments` carried it on from where it lies (PF1046). Ruled on merit (rulings 12-06
+  SWEEP: PROFILE PART WAY ALONG A SMOOTH OPEN PATH): the body covers the path exactly; PF1046's carry missed the
+  first `d` of the path and ran `d` past its end (a unit square 4 along a line of 10: `[4, 14]`, now `[0, 10]`). `sweep()`
+  decides it up front for every plain profile off the start (`placed::carried_back`, slice 2), then routes the
+  carried profile as one drawn there: square at the start, the walls; tilted there, PF1046's oblique route from
+  the start. A profile in a plane through the start but off its origin is moved in that plane (`re_origin`) and
+  goes to the walls; a plane that misses the path is not carried and keeps PF1046's route along a smooth open path.
+- **Behaviour change (PF1046).** Bodies change only for a profile whose plane crosses a smooth open path away
+  from its start: the body now runs from the path's start, through the profile, to its end. Refusal change: a
+  profile drawn off a bend in its start plane and straddling the axis is now the walls' `Refusal::TightArc` (was
+  `Refusal::Law` crossing). No rig line moves (SCX_RIG_ONLY=sweep, 101 cases, no difference).
+- **Mapping.** app `at_path_start` -> `scx_make::sweep::placed::carried_back` (whole for crossing planes, every
+  path kind of lines and arcs); pin `sweep_along_segments` from where the profile lies (PF1046) -> kept for tilted
+  profiles at the start and planes that miss the path.
+- **Tests.** scx-make tests/sweep.rs `a_profile_drawn_part_way_along_a_line_covers_the_line_exactly` (the
+  body's extent along the line, `[0, 10]`); `a_profile_drawn_part_way_along_a_smooth_path_sweeps_the_whole_path`
+  (SolidCraft's `a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it`, its own line-then-bend
+  path). Changed: sweep_along.rs `a_plain_profile_off_an_arc_turns_about_its_axis` (the straddling case now wants
+  `TightArc`; docs), `a_plain_profile_off_the_start_is_carried_from_where_it_lies` and sweep.rs
+  `a_misplaced_profile_is_carried_or_refused_edge_on` (docs only: same volumes). Renamed on purpose: scx-paths
+  `a_path_starting_off_the_profile_plane_is_carried_from_where_it_lies` ->
+  `..._carries_the_profile_back_to_its_start` (same volume, `10 pi + 5 pi^2`, by the new route; it now also checks
+  the start cap on `x = 0` and the end cap on `y = 10`, where PF1046's were on `x = 1` and `y = 11`).
+- sampled: none. retries: none. slow-downs: a profile off the start now costs one crossing search (a few `frames`
+  calls); a carried profile goes to the closed-form walls instead of the procedural oblique walls, which is
+  cheaper. solidcore bugs: none. pin-shape: none.
 ## local5 port slice 1 as built (12-06, area-local5-1): BB6/BB7 census, the pin's removals in the bench
 - brep-bench edit cases now also run the pin's delete: `delete_fillet_chain`, `remove_ring_groove`,
   `remove_extending_neighbours`, `remove_feature_with_crossing_patches` in turn (each refusal falls through, the first
@@ -42034,6 +42064,96 @@ SolidCraft's kernel crate closes a matched Forms tool by `patch_edges_on_face` (
   sense flip read from the form's normal). slow-downs: one `revolved` per placed-revolution face (closed form plus, for
   a rational spline profile, `spline_circle`'s control-point proof) and `sampled_on`'s check of the form, as for an analytic label.
   solidcore bugs: none. pin-shape: none.
+## inversion2 slice 1 as built (12-06, area-inversion2-1): nearest by the run itself (PF1507)
+
+inversion1 left four sites that pick "nearest" or read a foot by the distance to the curve run on
+past the piece's ends (an analytic `Inversion::Outside` foot read as if it were on the piece). Three
+now read the piece itself through `Curve::foot_within`; the fourth (scx-local delete) needs a ruling.
+
+- scx-blend tangent_roll.rs `decide` (the smooth far edge nearest the contact) and trace.rs
+  `rolls_across` (the face's edge nearest an off foot, PF1087) share one helper,
+  `geom::nearest_run` (one budget unit per run, as before; a run whose inversion is refused for a
+  cause other than budget or stop is left out and reported `skipped`). tangent_roll keeps its
+  RD15 `Owed::PinRetry` on a skip. rolls_across skipped such an edge silently (`Err(_) => continue`,
+  scx-only: the pin's tangent hit has no nearest-edge read); it now refuses `TraceError::NoFoot`
+  (ruled 12-06). Test `geom::tests::the_nearest_run_is_judged_over_its_domain`: a
+  line run 10..20 along a line through the point and a quarter arc whose circle passes through it
+  read 0 by the old rule and won over a run 1 away; now 10, 1.414 and 1.
+- scx-blend corner.rs `held` (the pin's `end_smooth::end_cap`): where the rail meets a face's end
+  is now `met_on_end`, the end's own nearest point, as the pin's `edge_closest_point` minimises over
+  the edge's interval (`global_point_solve` on the interval). A line end is unchanged (its far end
+  lies on the same line, so the direction is the same); a curved end shorter than the rail's
+  reach was read on its circle run on. Test `corner::spokes::a_rail_meets_a_curved_end_on_the_end_itself`.
+- scx-local delete.rs `farthest` (PT39 reach): not changed, needs a ruling. Its old runs are only
+  the edges the face shares with the deleted faces. Read bounded (foot_within), a skewed notch's cap
+  (an obtuse corner at the mouth) measured 1.867 where main's unbounded read gives 1.69 and accepts
+  a reach of 1.77; but `delete::a_bitten_rim_round_s_faces_grow_within_their_reach` then needs 2.74
+  for the top where 2 is right: the round's edge is cut short by the hole, and the top's other old
+  edges (the hole's mouth), which bound the growth there, are not in the list. Main's unbounded read
+  gets 2 only because the full circle runs on through the bite. The right measure is probably the
+  bounded distance to the face's whole old boundary (both cases then give the right answer); filed
+  as a follow-up, not built here.
+
+Each new test fails on main's reads (checked by putting the old reads back: both fail).
+t_rig, full run with the gate, instrumented: the nearest-edge choice moved 7 times (all in
+`nearest_run`), `met_on_end` never read an outside foot; the gate passed and the
+whole-case tally is main's (the one slow-listed case skipped). One pin-test line moves:
+pt-24665c654a88e410#0 (the pin's a_ledge_rounded_concave_first_refuses_its_convex_chain_with_its_reason)
+from unsupported (BL16 blend_unrolled NotPlane) to refused geom_passes_over_end_face, pin refused:
+rolls_across now finds the right seam and the route reaches the pin's end_passing_over_end_face
+check (blessed, ruled 12-06).
+- tests: two added (above); none removed. No pin test covers these reads (scx-only choices of
+  nearest, and the pin's `edge_closest_point` has no bounded-arc case of `end_cap`).
+- sampled: none. retries: none added; tangent_roll keeps RD15's `Owed::PinRetry` on a skipped
+  edge; rolls_across's scx-only swallowed refusal is removed (it refuses NoFoot).
+- slow-downs: two curve evaluations per outside foot, none for an inside one; no march or pass
+  added. Op cost not measured; batch case-cost.
+- pin-shape: none. solidcore bugs: none (scx's own reading of `Inversion`; the pin minimises over
+  the interval).
+
+### kc-make1 slice 1 as built (2026-12-06): KC-21 sheet side, KC-17 loft hole pairing
+
+SolidCraft's kernel crate (pin 303f928276, `crates/kernel/src`) did both of these itself; they move into scx so the
+swap adapter only forwards (kernel-crate audit part 2).
+
+**KC-21, the side of a sheet.** Not GOES: scx sheets keep a side (each face's normal, which `scx_offset::thicken`
+and the sheet blends read), and scx's makers do not give SolidCraft's. Measured in `tests/sheet_side.rs`:
+`revolve_open` faces each wall by its segment as drawn, so a clockwise square faces in on all four walls; `loft_sheet`
+faces the way the sections run, so circles given last first, or clockwise, face in. SolidCraft turns the faces of an
+uncapped revolve (`faced_by_curves`) and an uncapped loft (`faced_at_section`) to the curve's direction crossed with
+the sketch normal, counter-clockwise for a closed profile. Now `scx_make::face_by_profile(body, frame, profile, cx)`
+does that: each segment sampled at its middle, judged by `scx_bodyq::faces_against`, the faces against turned by
+`Draft::turn_over` (face ids kept); a body with a solid region is left as it is (the app's closed-shell rule).
+`scx_make::turned_about_y` gives a partial revolve's start frame, where its profile lies on the sheet.
+`scx_bodyq::faces_against` judged no sheet face (its `outward_normal` refuses a face with no material side), so it
+said nothing on sheets; it now judges each face by `face_normal_at` (out of the material; a sheet face by its own
+upward side), as the pin's `Query::faces_against` reads a sheet face's forward normal. Solid faces are judged as
+before. `Polycurve::signed_area` (scx-planar) is new, for the closed-profile rule.
+
+- `surfaces.rs faced_by_curves -> scx_make::sheet_side::face_by_profile (whole)`
+- `surfaces.rs faced_at_section -> scx_make::sheet_side::face_by_profile (whole: the first section's plane and segments)`
+
+**KC-17, loft hole pairing.** `scx_make::loft::pair_holes(&[HoledSection], res)` gives, per section, its holes in
+paired order for `loft_capped_loops` (which pairs hole k with hole k): the app's nearest scaled centroid (offset from
+the outer centroid over sqrt of the outer area), matched in the canonical order (the app's `loft_reversed`: the step
+from the first outer centroid to the last has a positive largest component); a tie within the app's 1e-9 or a hole
+taken twice is refused `LoftRefusal::HolesAmbiguous`, more than the app's 128 holes `LoftRefusal::TooManyHoles`,
+unequal counts `LoftRefusal::Loops`. Centroids and areas are the loft's own closed forms (`section::area_centroid`).
+
+- `build.rs loft_regions_by (pairing) -> scx_make::loft::holes::pair_holes (whole)`
+- `build.rs loft_reversed (order only) -> scx_make::loft::holes::reversed (partial: its same-plane refusal is the loft's own)`
+
+**Tests.** scx-make `sheet_side::an_open_revolve_faces_the_side_its_curves_give`,
+`an_open_loft_faces_the_side_its_first_section_gives` (ported from the app's `revolve_sheet_faces_follow_the_curves`,
+`loft_sheet_faces_follow_the_first_section`; samples inside each wall, and the makers' own sides asserted);
+`loft_holes::{holes_pair_by_their_scaled_place, a_tie_is_refused, a_hole_taken_twice_is_refused,
+counts_are_checked_first, no_holes_pair_to_nothing}` (the app has no pairing unit test; its loft-region tests loft
+through it). None removed. Rig: no arm; the rig traces solidcore calls, and both steps ran in SolidCraft before them.
+
+sampled: none. retries: none. slow-downs: not measured (new entries no existing case reaches); `faces_against` now
+takes one foot per face (`face_normal_at`) where it took `face_uv` and then `outward_normal`. solidcore bugs: none.
+pin-shape: `face_by_profile` turns faces after the maker builds them (the app's shape); the scx-idiom alternative is a
+side option on `revolve_open`/`loft_sheet` so the walls are written facing it, saving the judgement and the turn.
 ## ssi18 slice 1 as built (12-06): G-25 P3, corner pairs decided at their vertex
 
 **Case.** Rig 1525 (shell of a box with rounds, a chamfer and a fillet): the shell's operand (record `b17`) has 16 pairs of a NURBS corner patch and a plane that share one vertex and no edge, tangent there. `scx_check::faces_cross` asked the general intersector about each pair's whole boxes; it met the contact at the vertex and refused (`SsiRefused` Unresolved, about 7e-4 from the vertex, allowance 6.4e-4). The pin's shell asks no face pair at all (check_brep Level0, no_unsure_region, volume_sign; G-25 GATE ROUTES), so this is scx's own check, decided up front.
@@ -42092,3 +42212,62 @@ sampled: none. retries: none. slow-downs: none to existing ops (new query only);
 - **Rig.** 23057 square builds truth (9.016945889652078). Tilted -1e-10 moves `unsupported #3 boolean ssi_pair` -> `unsupported #4 boolean ssi_pair` (op #3 builds). Tilted 1e-9, 1e-10 and -1e-10 now refuse op #4 at a later pair: `SsiPair { Plane x Procedural, Unresolved }`, the bend's end cap (whose plane holds the lemon's end meridian) against the lemon, whose circle misses the axis by the tilt (6e-11), so the plane's closed-form section of a revolution does not read it. That pair is the next item.
 - **Tests.** scx-ssi `analytic::tests::a_spindle_toruss_apple_and_lemon_touch_at_its_apexes` (two frames, wedges, an apple short of an apex, the same part twice and a near-horn torus refused); scx-rig `a_cylinder_joined_to_its_bend_tilted_back_settles_the_contact_at_the_rim` (op #3 of tilted -1e-10) and `the_bend_joined_to_its_lemon_touches_it_at_the_apexes_only` (op #4 of the square case), each at the closed-form volume 9.016945889652078, rel 1e-8. `Revolution::spindle_within(0)` is `spindle` as it was (its tests unchanged and passing).
 - sampled: none new (the touching end is on a branch already owing `Owed::TangentContact`). retries: none (the in-bar iterate is the solve's own acceptance, as `onto`'s; no second method after a refusal). slow-downs: the spindle test runs two `spindle()` views per procedural pair before the closed forms (a match on the definition, then a few dot products), `// perf:` noted; not measured, batch case-cost. solidcore bugs: none. pin-shape: none.
+## boolean18 port slice 1 as built (12-06, area-boolean18-1): PF1281 graze at an end arc, PF1282 line along an extruded wall
+- PF1281: R0 (the block's front top edge law-rounded 7 -> 9) against the block with a hole or a boss refused
+  `Nurbs{operand 0, Edge 15, AfterFoot}` over a hidden `LooseSpan{operand 1, edge 7}`: B's top-left edge is tangent to
+  the round's end arc (edge 14) at its corner vertex 8 and within coincidence of it for 0.012 mm. Stage 4 judged the
+  piece along edge 14, but `along_ends` placed its two ends with no regard to the edge: the vertex end read Inside (the
+  arc is a degree-3 net whose foot at its end `edge_foot` declines), the open end Outside (1.03e-5 off the arc, stage
+  2's outer bound). Now `along_ends` reads the ends as the pin's `ends_on_edge` does against the edge the piece is judged
+  along: a merged point held on the edge or at one of its vertices is on it; an open end is on it where `left_at_rim`
+  brings it back within the span's read distance (the pin's unclassified end within the band). Cause (b) of the
+  boolean17 handoff (mark the merged point tangent) is not needed and not built: the pin marks this interval on the
+  edge (`classify_edge_interval`'s vertex candidates), it does not read a touch.
+  - pin `curve_class::p3::CurveClassification::ends_on_edge` -> `scx_boolean::faceface::along_ends` (replaced; the
+    tangency and band proof stay `runs_along` in `judge`).
+- PF1282: `spline_prism(20,5) n spline_prism(10,30)` (same four cubic spans, longer column) refused `SsiPair{Singular
+  DegenerateForm}`: `rims` left the column's span-joint side lines undecided, `intersect_curve_ranged(line, boss
+  patch)` grazing to the floor at the boss's corner. New `scx_surface::nurbs_hits::extruded::along_extrusion`, an exact
+  read before the search: a line parallel to an extruded net's sweep (`NurbsSurface::extrusion_axis`) is decided in
+  the cross-section, by the certified foot of its start on the profile projected along the sweep (affine, weights
+  kept): farther than `tol + drift` no hit, within `tol - drift` one overlap over the ruling's height read back onto
+  the line, else left to the search. Beyond the pin (its line intersector has no such read); exact, no Owed.
+  After it rims decides and the span-joint tangent pairs build too: the do_boundary_plane_test port the brief named is
+  not reached by this case (ledger row stays partial).
+- Cases: R0 n/-/u hole and boss, 6 refused -> built (`|A n B| + |A - B| = |A|`, union identity; the hole's cut between
+  the constant-radius closed forms at 8.1 and 7.9); boss n column 61.0 = 5 x area, body n column 183.0 = 15 x area,
+  R u (body n column) and its n/- build and agree. No pin counterpart (scx test bodies built by scx's law round and
+  planar extrude), so no pin op count.
+- Tests: `keep_features::a_law_round_meets_a_hole_and_a_boss_where_an_edge_grazes_its_end_arc`,
+  `keep_features::a_spline_boss_meets_a_longer_column_of_its_footprint`,
+  `scx-surface nurbs_hits::a_line_along_an_extruded_wall_lies_on_it_over_its_height`. None removed.
+- t_rig booleans (SCX_RIG_ONLY=booleans/): 464 rows, identical to rig_count.txt.
+- defeature replay count: 3 lines Boolean Unsupported:Nurbs -> features_match (pin volume matched):
+  feature_executive/generated::restore_before_defeature_defillet, generated::single_face_defillet_8,
+  upstream::rebuild_fillets_defillet (blessed).
+- retries: none (along_extrusion's undecided band falls to the existing search as a route decided by the distance, as
+  `along_flat_patch` does). sampled: none. slow-downs: not measured (batch case-cost); work added: per line-vs-NURBS
+  curve-surface call, `extrusion_axis`'s exact pair check and two line evaluations before the search (restrict, iso and
+  one curve foot only for lines parallel to the sweep); `along_ends` one `left_at_rim` bisection per open end not on the
+  boundary (only where the piece used to fall through to `bridged`/LooseSpan).
+- solidcore bugs: none. pin-shape: none.
+
+## kc-misc1 port slice 2 as built (12-06): KC-16, a loop's offset through free curves
+
+SolidCraft's kernel crate offset a sketch loop itself (`build.rs` `offset_loop`, `offset_segments`, `arc_corners`, `circles_cross`, `mitre`, `meet`, `with_end`, `with_start`, `offset_curve`, `offset_polygon`), behind its `Regions::offset_loop` backend call and the weld-gap outline of `doc::frame_multi_trim`. scx's planar offset (`offset.rs`, the draft) refuses free curves (`GeneralCurve`); this slice adds the loop offset in scx-planar.
+
+- app `build.rs::offset_loop` -> scx-planar `loop_offset.rs::offset_loop(segs, distance, res, budget, stop) -> Vec<Vec<Segment>>` (whole; distance to the right of travel, outward positive for region loops; each input segment's moved pieces, empty for a swallowed line).
+- app `build.rs::arc_corners`, `circles_cross` -> `loop_offset.rs::arc_loop`, `circles_cross` (whole, the pin's cut-offs named; a whole circle alone also moves).
+- app `build.rs::offset_segments` -> `loop_offset.rs::mixed_loop` (whole: smooth joints on the common normal via `smooth_joint`, parting corners carried to the tangents' meet, corners the offset goes into cut at the crossing, swallowed lines dropped and the joints decided again).
+- app `build.rs::meet`, `MEET_SAMPLES` -> `loop_offset.rs::meet` (replaced: the crossing proved by `Curve::pair_zeros` (Crossing view), not 48 samples; a pair not decided is refused `Undecided`, not mitred).
+- app `build.rs::offset_curve`, `offset_polygon` -> `scx_curve::Curve::planar_offset` read back by `nurbs_segments` (replaced: certified within the resolution's approximation, as the spans it takes, not one curve of the input's kind fitted to 16 samples).
+- app `build.rs::with_end`, `with_start` -> `loop_offset.rs::with_end`, `with_start` (whole; `None` where the moved point makes no segment, refused).
+- app `build.rs::mitre` -> `loop_offset.rs::mitre` (whole).
+- Differs from the app: a free curve at a parting corner keeps its true offset end and gains the straight piece to the meet (the app moved its end control point there, bending the curve); an ellipse arc is refused by name (no `Seg2` kind holds one). Arcs at sharp corners in mixed loops are refused as the app refuses them (`ArcAtCorner`).
+- Adapter note: the app's `Regions::offset_loop` returns one `Seg2` per input; scx returns the pieces per input (a free curve's offset is several spans), so the swap adapter's trait gets `Vec<Vec<Seg2>>` (the weld-gap caller flattens already).
+
+**Tests.** `tests/loop_offset.rs`: `a_square_loop_offsets_outward_by_its_distance` (ported from the app's `backend/regions.rs` test, exact sides and the zero distance); `an_l_s_inside_corner_cuts_its_moved_lines_where_they_cross`, `a_short_tip_moved_inward_is_swallowed_and_its_neighbours_meet`, `a_cubic_side_moves_to_its_offset_and_its_corners_are_carried_on`, `a_cubic_side_moved_inward_is_cut_where_it_crosses_its_moved_neighbours`, `a_lens_s_moved_arcs_meet_where_their_circles_cross`, `an_arc_at_a_sharp_corner_and_a_closing_offset_are_refused` (new, closed forms and offset distances as truth). No test removed.
+
+**Rig.** No rig case reaches the call (the weld-gap trim's cases are not in the rig).
+
+sampled: none (the app's sampled meet is replaced by a proved crossing). retries: none; the swallowed-line rounds are the app's event update (each round removes at least one line, at most as many rounds as lines), not a retry; index defaults (`unwrap_or` on in-range `get`) are not fallbacks. slow-downs: new op; one cubic's certified offset fit costs about 2.0G instructions outward and 0.9G inward (whole test, one core) against the app's 16-sample fit (not measured, far smaller): `// perf:` at the call, SD row asked. solidcore bugs: none. pin-shape: none.

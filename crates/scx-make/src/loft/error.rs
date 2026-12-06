@@ -469,6 +469,18 @@ pub enum LoftRefusal {
         /// Its loops.
         count: usize,
     },
+    /// Sections with more holes than [`MAX_HOLES`](super::MAX_HOLES) for
+    /// [`pair_holes`](super::pair_holes).
+    TooManyHoles {
+        /// How many each section has.
+        count: usize,
+    },
+    /// A section whose holes no position pairs with the section before it in
+    /// [`pair_holes`](super::pair_holes): two holes nearest one, or a nearest that ties.
+    HolesAmbiguous {
+        /// The section.
+        section: usize,
+    },
 }
 
 /// Something that went wrong inside the loft: our fault, never the input's.
@@ -625,6 +637,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::CapOffPlane { .. }) => "loft_cap_off_plane",
             Self::Refused(LoftRefusal::CapFlat) => "loft_cap_flat",
             Self::Refused(LoftRefusal::Loops { .. }) => "loft_loops",
+            Self::Refused(LoftRefusal::TooManyHoles { .. }) => "loft_too_many_holes",
+            Self::Refused(LoftRefusal::HolesAmbiguous { .. }) => "loft_holes_ambiguous",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
             Self::Segment { .. } => "loft_segment_kind",
@@ -962,6 +976,15 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::Loops { section, count }) => write!(
                 f,
                 "section {section} of a capped loft has {count} loops: every section needs an outer loop and as many holes as the first, hole k of one lofted to hole k of the next"
+            ),
+            Self::Refused(LoftRefusal::TooManyHoles { count }) => write!(
+                f,
+                "the loft sections have {count} holes each: at most {} can be paired",
+                super::MAX_HOLES
+            ),
+            Self::Refused(LoftRefusal::HolesAmbiguous { section }) => write!(
+                f,
+                "the holes of loft section {section} cannot be paired by position: each hole needs one nearest match"
             ),
             Self::Pair { section, cause } => {
                 write!(f, "pairing section {section} with the one before: {cause}")

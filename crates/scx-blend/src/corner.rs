@@ -2363,7 +2363,7 @@ fn held(
                 }
                 // where the rail meets the face's end: the end at the rail's distance from the edge
                 let near = point + d * (reach / side);
-                let met = curve.invert(near, Some(interval)).ok()?.foot().point;
+                let met = met_on_end(curve, interval, near)?;
                 let dir = (met - point).normalized().map_or(d, |u| *u);
                 if !held.iter().any(|h| h.cross(dir).length() <= 1e-12) {
                     held.push(dir);
@@ -2387,6 +2387,16 @@ fn held(
         Some(if n.dot(out) < 0.0 { -n } else { n })
     })();
     Retried { value, retried }
+}
+
+/// Where a rail meets a face's end `curve` over `interval`, from `near`, the point at the
+/// rail's distance along the end's line out of the vertex: the end's own nearest point to
+/// `near`, as the pin's `edge_closest_point` minimises over the edge's interval, so a point
+/// past the end's far vertex meets it there, not on its curve run on (row `PF1507`). `None`
+/// where the inversion is refused.
+fn met_on_end(curve: &Curve, interval: &Extent1d, near: Point3) -> Option<Point3> {
+    let inv = curve.invert(near, Some(interval)).ok()?;
+    Some(curve.foot_within(interval, near, inv).point)
 }
 
 /// The spine parameter where `rail` crosses the plane through `at` with normal `m`, from the
@@ -6481,6 +6491,27 @@ mod spokes {
         assert_eq!(split(at(scx_num::math::HALF_PI)), Some(false));
         // half a turn on: on the circle, a quarter turn past the arc's end
         assert_eq!(split(at(scx_num::math::PI)), None);
+    }
+
+    /// Row `PF1507`: a rail meets a curved face end on the end itself. A point half a turn
+    /// round the end's circle from a quarter arc meets it at the arc's nearer end, not at
+    /// the circle's own foot past it; a point beside the arc meets it at its foot.
+    #[test]
+    fn a_rail_meets_a_curved_end_on_the_end_itself() {
+        let arc =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(R), Sense::Forward).unwrap());
+        let ni = Extent1d::new(0.0, scx_num::math::HALF_PI).unwrap();
+        let at = |a: f64, r: f64| Point3::new(r * fmath::cos(a), r * fmath::sin(a), 0.0);
+        let past = met_on_end(&arc, &ni, at(0.9 * scx_num::math::PI, 1.5 * R)).unwrap();
+        assert!(
+            (past - at(scx_num::math::HALF_PI, R)).length() < 1e-12,
+            "{past:?}"
+        );
+        let beside = met_on_end(&arc, &ni, at(0.25 * scx_num::math::PI, 1.5 * R)).unwrap();
+        assert!(
+            (beside - at(0.25 * scx_num::math::PI, R)).length() < 1e-12,
+            "{beside:?}"
+        );
     }
 }
 

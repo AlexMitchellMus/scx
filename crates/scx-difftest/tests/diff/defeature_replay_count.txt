@@ -87,7 +87,7 @@ feature_executive/generated::rb_33_box_with_large_fillet_6 unsupported not-repla
 feature_executive/generated::rb_33_defillet_8 unsupported not-replayed-rebuild_3_3_owed_PF1184
 feature_executive/generated::rb_33_filleted_box_9 unsupported not-replayed-rebuild_3_3_owed_PF1184
 feature_executive/generated::restore_after_failed_rebuild_defillet unsupported not-replayed-2_defeature_calls
-feature_executive/generated::restore_before_defeature_defillet match-pin pin_volume+features_unsupported_0_Boolean:Unsupported:Nurbs
+feature_executive/generated::restore_before_defeature_defillet match-pin pin_volume+features_match
 feature_executive/generated::restore_redefeature_box_with_large_fillet unsupported not-replayed-2_defeature_calls
 feature_executive/generated::single_face_box_with_large_fillet_0 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_box_with_large_fillet_1 match-truth truth_volume
@@ -113,7 +113,7 @@ feature_executive/generated::single_face_defillet_4 refused-by-name Refused:Dele
 feature_executive/generated::single_face_defillet_5 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_defillet_6 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_defillet_7 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
-feature_executive/generated::single_face_defillet_8 match-pin pin_volume+features_unsupported_0_Boolean:Unsupported:Nurbs
+feature_executive/generated::single_face_defillet_8 match-pin pin_volume+features_match
 feature_executive/generated::single_face_fillet1019_0 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_fillet1019_1 unsupported Boolean:Unsupported:Nurbs pin=refused
 feature_executive/generated::single_face_fillet1019_2 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
@@ -173,7 +173,7 @@ feature_executive/upstream::multi_feature_extrusion match-pin pin_volume+feature
 feature_executive/upstream::multi_rebuild_0_extrusion unsupported not-replayed-2_defeature_calls
 feature_executive/upstream::multi_rebuild_1_extrusion unsupported not-replayed-2_defeature_calls
 feature_executive/upstream::multi_rebuild_2_extrusion match-pin pin_volume
-feature_executive/upstream::rebuild_fillets_defillet match-pin pin_volume+features_unsupported_0_Boolean:Unsupported:Nurbs
+feature_executive/upstream::rebuild_fillets_defillet match-pin pin_volume+features_match
 fillet_removal_check.rs::a_sharp_rail_trim_without_a_certificate_restores_the_original_rails unsupported not-replayed-rail_trim_certificate_internal
 fillet_removal_check.rs::a_valid_tolerance_on_one_round_cannot_mask_an_invalid_neighbour unsupported not-replayed-check_level_tolerance_internal
 fillet_removal_check.rs::both_sides_of_a_sharp_rail_keep_the_tighter_source_tolerance unsupported not-replayed-edge_tolerance_bookkeeping
