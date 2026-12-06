@@ -174,6 +174,7 @@ pub(crate) fn crease_trim(
                 edges: [first.edge(), other],
                 face,
                 at,
+                past_ends: Vec::new(),
             }),
             None => Ok(None),
         };
