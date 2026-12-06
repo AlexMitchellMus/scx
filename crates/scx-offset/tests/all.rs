@@ -44,6 +44,7 @@ mod offset_thin;
 mod offset_topology;
 mod offset_tube_flare;
 mod offset_wall_closes;
+mod offset_wall_past_notch;
 mod pf87_shells;
 mod pin_fix_pf44;
 mod pin_fix_pf756;
