@@ -682,7 +682,10 @@ fn three_chamfers_of_both_convexities_mitre_at_an_inside_top_corner() {
 
 #[test]
 fn chamfer_corners_off_the_closed_forms_stay_refused_by_name() {
-    // a crowded vertex: three of an octahedron vertex's four edges
+    // a crowded vertex: three of an octahedron vertex's four edges, the rails beside its
+    // sharp edge reaching it apart (the chamfer to -x deeper). With them reaching it at one
+    // point it is built (row PF1297, `pf1297_pin_built_corners`); this one would need the
+    // deeper chamfer to cross the sharp edge onto a third support.
     let r = 10.0;
     let o = octa(r);
     let top = p(0.0, 0.0, r);
@@ -691,7 +694,15 @@ fn chamfer_corners_off_the_closed_forms_stay_refused_by_name() {
         .map(|q| edge_at(&o, top.midpoint(*q)))
         .collect();
     assert_eq!(
-        route(&o, &[equal(three, 1.0)], &BlendOptions::default(), top),
+        route(
+            &o,
+            &[
+                equal(vec![three[0], three[2]], 1.0),
+                equal(vec![three[1]], 1.5)
+            ],
+            &BlendOptions::default(),
+            top
+        ),
         CornerRoute::Unsupported {
             event: CornerEvent::Apex,
             row: "BL22b"

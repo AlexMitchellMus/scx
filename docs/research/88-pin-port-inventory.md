@@ -46217,3 +46217,52 @@ solidcore bugs: none. pin-shape: none.
 - Mapping: `cad_values::profile::Region2::loops -> scx_profile::Region2::loops (whole)`; `cad_values::{Seg2, Loop2, Region2, Plane}` types -> `scx_profile::{Seg2, Loop2, Region2, SketchPlane}`; `Plane::named` not needed (the app names planes). Ledger: 42 targets `scx_planar::profile::*` renamed to `scx_profile::*`.
 - Tests: scx-profile tests/loose.rs (3), scx-planar tests/loose_checked.rs (10). No pin tests (cad-values has only a serde test, not portable: no serde).
 - retries: none. slow-downs: none (a move; from_loose is new, used by no case yet). sampled: none. solidcore bugs: none. pin-shape: none.
+## blend-corner2 port slice 1 as built (12-06, area-blend-corner2-1)
+
+Row PF1297. Two chamfer corners the pin builds and scx refused (row `BL22b`) now take the true mitre, the half-space
+polytope (the octahedron `|x| + |y| + |z| <= 10`, its top's edges chamfered by 1 ball radius, plane offset
+`d = 1/sqrt 3`):
+- the crowded vertex (three chamfers, one sharp edge) with the Mitre asked, where both rails beside the sharp edge
+  reach it at one point `P`: the ridge between the two chamfers beside it ends at `P`. Three of four by 1:
+  1323.750308527749 (the pin's fill 1323.742013947002); the one to `+y` by 1.5: 1319.900382633761 (the pin's fill
+  1319.915943264882). Beyond pin, docs/12 `chamfer-corner-type-ignored-at-skew` (extended).
+- two chamfers across from each other at a vertex of four edges (route Turn, two sharp edges), whose ridge runs from
+  one sharp edge to the other: 1326.859116756397, the pin's volume to 1e-12.
+
+Correction to slice 3's note: on the octahedron, two neighbouring chamfers (to `+x` and `+y`) give 1326.901883443004
+and two opposite (to `+x` and `-x`) 1326.859116756397; slice 3 had the two swapped. The pin matches both polytopes.
+
+- `corner::apex_ends` takes the vertex's sharp edges: a rail on a support of one may be cut last by the chamfer on
+  that edge's other support, where the ridge's end lies on the sharp edge (within the reach). Anything else beside a
+  sharp edge stays refused.
+- `corner::mitre_ends`: the cone is every edge at the vertex; three or more sharp edges, or a reflex support with
+  three or fewer chamfers and a sharp edge, are refused.
+- `corner::chord_corner` routes the Mitre at a crowded vertex on plane supports, and a Turn with two sharp edges on
+  plane supports where `apex_route` finds the ridge, to `CornerEvent::Apex`; `corner::apex` builds two strips.
+- `corner::too_large` answers `None` at a vertex with a sharp edge among the chamfers: its forms need one scale (the
+  rails beside the sharp edge meeting it at one point), not an interval, so no size fit is named. This keeps the
+  refused crowded cases at main's cost (the size scan ran `apex_route` 45 times otherwise).
+
+Left: chamfers that cross a sharp edge onto a third support (two neighbouring of four, two opposite of unequal size,
+the crowded vertex with the rails beside the sharp edge apart). The pin is exact on the first two: 1326.901883443004,
+1322.974442929542 (neighbours by 1 and 1.5) and 1322.892918933198 (opposite by 1 and 1.5); the tests are ignored.
+For the crowded vertex with the chamfer to `-x` by 1.5 the pin refuses (its `do_fillet` errs); the polytope is 1319.843249013374.
+
+- mapping: `fillet_executive::session::faces_corner_geometry` (partial: crowded Mitre and two opposite chamfers
+  built; third-support crossings, BL29c x3, three of four rounds, RailsCross, BL10 and BL12 left).
+- tests (`pf1297_pin_built_corners`): `three_of_four_chamfers_at_an_octahedron_vertex_mitre_exactly` un-ignored;
+  new `three_of_four_unequal_chamfers_mitre_exactly`, `two_opposite_chamfers_at_an_octahedron_vertex_mitre_on_their_ridge`;
+  new ignored `two_neighbouring_chamfers_at_an_octahedron_vertex_build_the_half_space_polytope`,
+  `two_neighbouring_chamfers_of_unequal_size_build_the_half_space_polytope`,
+  `two_opposite_chamfers_of_unequal_size_build_the_half_space_polytope`. `built` now also asserts `scx_check` Solid.
+  `chamfer_apex::chamfer_corners_off_the_closed_forms_stay_refused_by_name` changed on purpose: its equal crowded
+  vertex now builds, so it asserts the refusal of the crowded vertex whose rails reach the sharp edge apart.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run (release):
+  - built: crowded Mitre by 1: scx 170.1M, pin 5273M (0.03x); the one to `+y` by 1.5: scx 168.8M, pin 5209M (0.03x);
+    two opposite: scx 113.0M, pin 112.4M (1.005x).
+  - refused, main -> branch: two neighbours 111.69M -> 111.73M (+0.04%); two opposite by 1 and 1.5 109.97M ->
+    110.01M (+0.04%); crowded Mitre, rails apart 166.02M -> 166.01M; crowded Facet, rails apart 167.52M -> 165.98M
+    (-0.9%, no size scan).
+- sampled: none. retries: none. slow-downs: none (refused cases within 0.04% of main).
+- solidcore bugs: `chamfer-corner-type-ignored-at-skew` extended (the crowded Mitre).
+- pin-shape: none.

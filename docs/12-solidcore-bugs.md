@@ -1738,7 +1738,7 @@ Evidence: reading of the pin's solver and generator at the current pin (research
   - the planar facet through those three points, 1323.686158497838;
   - the true mitre (the half-space polytope, its roof meeting on the vertex's axis), 1323.750308527749.
 
-  The pin's fill lies between the two. scx builds the facet where the Facet is asked (`scx-blend pf1297_pin_built_corners::three_of_four_chamfers_at_an_octahedron_vertex_take_the_exact_facet`). It still refuses the Mitre there (row `BL22b`); the target is the true mitre, not the fill. The pin is exact for one chamfer and for two of the four edges: its volumes match the half-space polytopes to 1e-12.
+  The pin's fill lies between the two. scx builds the facet where the Facet is asked (`scx-blend pf1297_pin_built_corners::three_of_four_chamfers_at_an_octahedron_vertex_take_the_exact_facet`). Where the Mitre is asked it builds the true mitre (blend-corner2 slice 1, `three_of_four_chamfers_at_an_octahedron_vertex_mitre_exactly`), and the same with the chamfer to `+y` by 1.5 (the half-space polytope 1319.900382633761; the pin's fill 1319.915943264882, `three_of_four_unequal_chamfers_mitre_exactly`). The pin is exact for one chamfer and for two of the four edges: its volumes match the half-space polytopes to 1e-12.
 
 Evidence: reading of the pin's `classify_chamfer` and its own test, at the current pin (research 88, "blend-corner1 port slice 1 as built"; the crowded vertex: the pin's probe volumes and face kinds, slice 3).
 
