@@ -23,8 +23,8 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
 use crate::boolean::{
-    Bbox, Geo, Kept, Pair, Touches, Vertices, Vtx, cut_pairs, dist, near_pairs, place_along, trace,
-    turn,
+    Bbox, Geo, Kept, Pair, Touches, Vertices, Vtx, cut_pairs, dist, near_pairs, place_along,
+    segment_of, trace, turn,
 };
 use crate::winding::{signed_area, winding};
 use crate::{Atom, Place, Region, RegionBooleanError, Segment, Which};
@@ -123,14 +123,7 @@ fn moved(p: Point2, dy: f64) -> Point2 {
 }
 
 fn moved_geo(geo: Geo, dy: f64) -> Geo {
-    match geo {
-        Geo::Line => geo,
-        Geo::Arc { c, r, ccw } => Geo::Arc {
-            c: moved(c, dy),
-            r,
-            ccw,
-        },
-    }
+    geo.moved_up(dy)
 }
 
 fn moved_segment(s: &Segment, dy: f64) -> Segment {
@@ -165,6 +158,8 @@ fn middle(geo: Geo, a: Point2, b: Point2) -> Point2 {
             let at = fmath::atan2(a.y - c.y, a.x - c.x) + half;
             Point2::new(c.x + r * fmath::cos(at), c.y + r * fmath::sin(at))
         }
+        // A region with an ellipse or a hyperbola arc is refused up front (`GeneralCurve`).
+        Geo::Ellipse { .. } | Geo::Rational(_) => crate::boolean::mid(geo, a, b),
     }
 }
 
@@ -585,6 +580,9 @@ impl Stack {
                 };
                 Segment::arc(c, a, b, sense)
             }
+            geo @ (Geo::Ellipse { .. } | Geo::Rational(_)) => {
+                segment_of(if d.forward { geo } else { geo.reversed() }, a, b)
+            }
         })
     }
 
@@ -622,6 +620,13 @@ impl Stack {
                     ccw: ccw == d.forward,
                 },
                 Geo::Line => Geo::Line,
+                geo @ (Geo::Ellipse { .. } | Geo::Rational(_)) => {
+                    if d.forward {
+                        geo
+                    } else {
+                        geo.reversed()
+                    }
+                }
             };
             kept.push(Kept {
                 from: vertex(from),

@@ -4,7 +4,9 @@
 //! layer above `scx-planar` can overlay two profiles).
 //!
 //! 1. **Atoms.** Every loop segment becomes pieces of a quarter turn or less (a line is one,
-//!    an arc or a circle several), each with its exact conic form for [`crossings`].
+//!    an arc, a circle or an ellipse arc several, a hyperbola arc one), each with its exact
+//!    conic form for [`crossings`]. Cubics and Béziers are cut as chords first
+//!    ([`boolean_chorded`]).
 //! 2. **Cuts.** Every pair of atoms whose boxes meet is crossed; each meet, and the two ends
 //!    of each shared stretch, cuts both atoms. Points within the resolution of each other
 //!    are one vertex, and an operand's own ends are the vertices they sit at.
@@ -37,10 +39,14 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
 use crate::profiles::{Made, Origin, Restored, at, chords, exact_loop_on};
+use scx_num::vector2d::Vec2;
+
+mod conic;
 use crate::{
     CrossError, Curve2 as Conic, LoopId, Place, PlanarError, Region, Segment, Which, circle_point,
     crossings,
 };
+use conic::Rq;
 
 /// Both operands, in order.
 const BOTH: [Which; 2] = [Which::A, Which::B];
@@ -78,7 +84,8 @@ pub enum RegionBooleanError {
     Stopped,
     /// The kept pieces do not close into loops: a defect of the arrangement.
     Defect,
-    /// An operand has an ellipse arc or a cubic, which the arrangement does not take.
+    /// An operand has a cubic or a Bézier, which the arrangement takes only as chords
+    /// ([`boolean_chorded`]).
     GeneralCurve,
     /// Two curves, a line and a circle or two circles, come as close as the resolution to
     /// within rounding: whether they touch (the gap is within the resolution) is not
@@ -97,7 +104,7 @@ impl core::fmt::Display for RegionBooleanError {
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => f.write_str("stopped"),
             Self::Defect => f.write_str("the kept pieces do not close into loops"),
-            Self::GeneralCurve => f.write_str("an operand has an ellipse arc or a cubic"),
+            Self::GeneralCurve => f.write_str("an operand has a cubic or a Bézier"),
             Self::TouchAtResolution => {
                 f.write_str("two curves are the resolution apart: whether they touch is undecided")
             }
@@ -116,7 +123,7 @@ pub struct RegionPiece {
     /// For each operand (`[a, b]`), the indices of its regions on the left of some piece of
     /// this region's boundary: those it lies in, or is bounded by.
     pub left: [Vec<usize>; 2],
-    /// `None` where the region is exact; [`CHORDED`] where an ellipse arc or a cubic of an
+    /// `None` where the region is exact; [`CHORDED`] where a cubic or a Bézier of an
     /// operand was cut as chords and put back exact.
     pub basis: Option<Basis>,
     /// Where each segment of the region came from: given by [`boolean_with_sources`],
@@ -153,7 +160,7 @@ pub struct Sources {
     pub holes: Vec<Vec<Vec<SegmentSource>>>,
 }
 
-/// The basis of a result whose operands had an ellipse arc or a cubic ([`boolean_chorded`]).
+/// The basis of a result whose operands had a cubic or a Bézier ([`boolean_chorded`]).
 pub const CHORDED: Basis = Basis::Sampled {
     owed: Owed::ChordArrangement,
 };
@@ -172,8 +179,8 @@ pub const CHORDED: Basis = Basis::Sampled {
 /// - [`RegionBooleanError::Exhausted`] and [`RegionBooleanError::Stopped`] from the
 ///   budget and the stop.
 /// - [`RegionBooleanError::Defect`] where the kept pieces do not close.
-/// - [`RegionBooleanError::GeneralCurve`] where an operand has an ellipse arc or a cubic
-///   ([`boolean_chorded`] takes them).
+/// - [`RegionBooleanError::GeneralCurve`] where an operand has a cubic or a Bézier
+///   ([`boolean_chorded`] takes them). Ellipse and hyperbola arcs are exact atoms here.
 pub fn boolean(
     a: &[&Region],
     b: &[&Region],
@@ -185,16 +192,17 @@ pub fn boolean(
     arrange_boolean(a, b, op, res, budget, stop, Ask::Exact)
 }
 
-/// [`boolean`] for operands that may have ellipse arcs and cubics.
+/// [`boolean`] for operands that may have cubics and Béziers.
 ///
-/// Each such curve is cut as chords (24 to a cubic, 96 to an ellipse's turn, as the pin's
-/// `find_profiles` and `ellipse_polyline` draw them), the arrangement runs on the chords, and
+/// Each such curve is cut as chords (24 to a cubic, as the pin's `find_profiles` draws
+/// them), the arrangement runs on the chords, and
 /// each stretch of a result's loop that lies on chords of one curve is put back as the exact
 /// curve between where it meets its neighbours (Newton on the exact curves). The regions are
 /// then exact curves checked by [`Region::new`], but the chords decided which crossings there
 /// are: a crossing between two samples of a curve is not seen. Such a result's
 /// [`RegionPiece::basis`] is [`CHORDED`], owing [`Owed::ChordArrangement`]; operands with
-/// only lines and arcs give the exact answer of [`boolean`], basis `None`.
+/// only lines, arcs, ellipse arcs and hyperbola arcs (exact atoms, PF1378) give the exact
+/// answer of [`boolean`], basis `None`.
 ///
 /// # Errors
 ///
@@ -235,9 +243,9 @@ pub fn boolean_with_sources(
 /// What an entry asks of [`arrange_boolean`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ask {
-    /// Lines and arcs only.
+    /// No cubic or Bézier.
     Exact,
-    /// Ellipse arcs and cubics as chords.
+    /// Cubics and Béziers as chords.
     Chorded,
     /// As `Chorded`, and the answer's sources.
     Sources,
@@ -257,7 +265,7 @@ fn arrange_boolean(
     let general = a.iter().chain(b).any(|r| {
         core::iter::once(r.outer())
             .chain(r.holes())
-            .any(|l| l.segments().iter().any(Segment::is_general))
+            .any(|l| l.segments().iter().any(chorded))
     });
     if general && !chord {
         return Err(RegionBooleanError::GeneralCurve);
@@ -472,7 +480,21 @@ impl Prov {
     }
 }
 
-/// `r` with each ellipse arc and cubic drawn as chords, each chord recorded in `origins`
+/// Whether the arrangement cuts `seg` as chords: a cubic or a Bézier, or a hyperbola arc
+/// whose control points are exactly collinear (no conic triangle to read it by; a region
+/// keeps one only where it is not proved straight). Ellipse and other hyperbola arcs are
+/// exact atoms. A route chosen up front by the segment's kind, not a fallback.
+fn chorded(seg: &Segment) -> bool {
+    match *seg {
+        Segment::Cubic { .. } | Segment::Bezier(_) => true,
+        Segment::Hyperbola {
+            start, apex, end, ..
+        } => crate::cert::orient(start, apex, end) == 0,
+        _ => false,
+    }
+}
+
+/// `r` with each cubic and Bézier drawn as chords, each chord recorded in `origins`
 /// under the piece number of its curve (`piece` counts curves over both operands).
 fn chorded_region(
     r: &Region,
@@ -486,7 +508,7 @@ fn chorded_region(
         let mut out = Vec::with_capacity(segs.len());
         for seg in segs {
             let before = out.len();
-            if seg.is_general() {
+            if chorded(seg) {
                 let n = chords(seg);
                 let mut from = seg.start();
                 for i in 1..=n {
@@ -524,7 +546,7 @@ fn chorded_region(
 /// # Errors
 ///
 /// As [`boolean`]: [`RegionBooleanError::Undecided`] where a meet is not settled within
-/// `res`, and the budget's and the stop's. With an ellipse arc or a cubic in either the
+/// `res`, and the budget's and the stop's. With a cubic or a Bézier in either the
 /// answer is read off chords of it ([`CHORDED`], owing [`Owed::ChordArrangement`]), which
 /// this `bool` does not report: a caller that needs the basis calls [`boolean_chorded`].
 pub fn regions_overlap(
@@ -538,8 +560,8 @@ pub fn regions_overlap(
 }
 
 impl Atom {
-    /// `seg` as atoms of operand `which`, tagged with `index`; none for an ellipse arc or a
-    /// cubic, which [`boolean`] refuses.
+    /// `seg` as atoms of operand `which`, tagged with `index`; none for a cubic or a Bézier,
+    /// which [`boolean`] refuses.
     #[must_use]
     pub fn split(seg: Segment, which: Which, index: usize) -> Vec<Self> {
         let mut out = Vec::new();
@@ -591,6 +613,35 @@ impl Atom {
                 }
             }
             Geo::Arc { c, r, .. } => dist(q, c) - r,
+            Geo::Ellipse {
+                c, major, ratio, ..
+            } => conic::ellipse_gap(c, major, ratio, q),
+            Geo::Rational(h) => h.gap(q),
+        }
+    }
+
+    /// The signed distance of `q` off its carrier, to first order, and the carrier's unit
+    /// normal there (the gradient of that distance): from the closed forms of a line and a
+    /// circle, and the first-order distance of an ellipse's or a hyperbola's implicit
+    /// equation.
+    pub(crate) fn gap(&self, q: Point2) -> (f64, (f64, f64)) {
+        match self.geo {
+            Geo::Line => {
+                let (dx, dy) = (self.b.x - self.a.x, self.b.y - self.a.y);
+                let len = fmath::hypot(dx, dy);
+                (
+                    (dx * (q.y - self.a.y) - dy * (q.x - self.a.x)) / len,
+                    (-dy / len, dx / len),
+                )
+            }
+            Geo::Arc { c, r, .. } => {
+                let d = dist(q, c);
+                (d - r, ((q.x - c.x) / d, (q.y - c.y) / d))
+            }
+            Geo::Ellipse {
+                c, major, ratio, ..
+            } => conic::ellipse_gap_normal(c, major, ratio, q),
+            Geo::Rational(h) => h.gap_normal(q),
         }
     }
 
@@ -659,10 +710,73 @@ pub(crate) fn merge_faces(into: &mut Pair<Vec<usize>>, from: &Pair<Vec<usize>>) 
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+/// The curve an atom or a piece lies on, run its way.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Geo {
     Line,
-    Arc { c: Point2, r: f64, ccw: bool },
+    Arc {
+        c: Point2,
+        r: f64,
+        ccw: bool,
+    },
+    /// The ellipse `c + major cos θ + ratio perp(major) sin θ` of a [`Segment::Ellipse`],
+    /// run counter-clockwise (`θ` rising) where `ccw`.
+    Ellipse {
+        c: Point2,
+        major: Vec2,
+        ratio: f64,
+        ccw: bool,
+    },
+    /// A [`Segment::Hyperbola`]'s arc (one atom), run from its start (`t = 0`) to its end.
+    Rational(Rq),
+}
+
+impl Geo {
+    /// The same curve run the other way.
+    pub(crate) const fn reversed(self) -> Self {
+        match self {
+            Self::Line => Self::Line,
+            Self::Arc { c, r, ccw } => Self::Arc { c, r, ccw: !ccw },
+            Self::Ellipse {
+                c,
+                major,
+                ratio,
+                ccw,
+            } => Self::Ellipse {
+                c,
+                major,
+                ratio,
+                ccw: !ccw,
+            },
+            Self::Rational(q) => Self::Rational(q.reversed()),
+        }
+    }
+
+    /// The same curve moved `dy` along `y`.
+    pub(crate) fn moved_up(self, dy: f64) -> Self {
+        let up = |p: Point2| Point2::new(p.x, p.y + dy);
+        match self {
+            Self::Line => Self::Line,
+            Self::Arc { c, r, ccw } => Self::Arc { c: up(c), r, ccw },
+            Self::Ellipse {
+                c,
+                major,
+                ratio,
+                ccw,
+            } => Self::Ellipse {
+                c: up(c),
+                major,
+                ratio,
+                ccw,
+            },
+            Self::Rational(q) => Self::Rational(Rq {
+                start: up(q.start),
+                apex: up(q.apex),
+                end: up(q.end),
+                w: q.w,
+            }),
+        }
+    }
 }
 
 /// A box by its corners.
@@ -770,6 +884,37 @@ fn split(seg: Segment, side: Which, face: usize, src: u32, out: &mut Vec<Atom>) 
     let piece = |geo: Geo, a: Point2, b: Point2, sweep: f64| {
         let (conic, bbox) = match geo {
             Geo::Line => (Conic::Line { start: a, end: b }, Bbox::of(&[a, b])),
+            Geo::Ellipse {
+                c, major, ratio, ..
+            } => {
+                // The circle's atom pushed through the ellipse's affine map, which is exact:
+                // the half-sweep `h` about the middle `θ`, apex `c + (u cos m + v sin m) /
+                // cos h`, weight `cos h`.
+                let t0 = conic::ellipse_angle(c, major, ratio, a);
+                let m = t0 + 0.5 * sweep;
+                let h = 0.5 * sweep.abs();
+                let w = fmath::cos(h);
+                let mid = conic::ellipse_at(c, major, ratio, m);
+                let apex = Point2::new(c.x + (mid.x - c.x) / w, c.y + (mid.y - c.y) / w);
+                (
+                    Conic::Conic {
+                        start: a,
+                        apex,
+                        end: b,
+                        weight: w,
+                    },
+                    Bbox::of(&[a, apex, b]),
+                )
+            }
+            Geo::Rational(q) => (
+                Conic::Conic {
+                    start: q.start,
+                    apex: q.apex,
+                    end: q.end,
+                    weight: q.w,
+                },
+                Bbox::of(&[q.start, q.apex, q.end]),
+            ),
             Geo::Arc { c, r, ccw } => {
                 let (lo, hi) = if ccw { (a, b) } else { (b, a) };
                 let h = 0.5 * sweep;
@@ -853,11 +998,56 @@ fn split(seg: Segment, side: Which, face: usize, src: u32, out: &mut Vec<Atom>) 
                 out.push(piece(geo, *from, *to, FRAC_PI_2));
             }
         }
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start,
+            end,
+            ..
+        } => {
+            // Quarter turns or less of `θ`, as an arc's.
+            let Some((t0, total)) = seg.ellipse_angles() else {
+                return;
+            };
+            let ccw = total > 0.0;
+            let n = ((total.abs() / FRAC_PI_2) - 1e-9).ceil().max(1.0) as usize;
+            let at = |k: usize| {
+                if k == 0 {
+                    start
+                } else if k == n {
+                    end
+                } else {
+                    conic::ellipse_at(centre, major, ratio, t0 + total * k as f64 / n as f64)
+                }
+            };
+            let geo = Geo::Ellipse {
+                c: centre,
+                major,
+                ratio,
+                ccw,
+            };
+            for k in 0..n {
+                out.push(piece(geo, at(k), at(k + 1), total / n as f64));
+            }
+        }
+        Segment::Hyperbola {
+            start,
+            apex,
+            end,
+            weight,
+        } => {
+            // One atom: a hyperbola arc turns less than a half turn, inside its triangle.
+            let q = Rq {
+                start,
+                apex,
+                end,
+                w: weight,
+            };
+            out.push(piece(Geo::Rational(q), start, end, 0.0));
+        }
         // No atoms: [`boolean`] refuses an operand with one (`GeneralCurve`).
-        Segment::Ellipse { .. }
-        | Segment::Cubic { .. }
-        | Segment::Hyperbola { .. }
-        | Segment::Bezier(_) => {}
+        Segment::Cubic { .. } | Segment::Bezier(_) => {}
     }
 }
 
@@ -926,6 +1116,8 @@ fn polish(p: &Atom, q: &Atom, at: Point2) -> Point2 {
         }
         (Geo::Line, Geo::Arc { c, r, .. }) => line_circle(p, c, r),
         (Geo::Arc { c, r, .. }, Geo::Line) => line_circle(q, c, r),
+        (Geo::Line, Geo::Ellipse { .. } | Geo::Rational(_)) => line_conic(p, q),
+        (Geo::Ellipse { .. } | Geo::Rational(_), Geo::Line) => line_conic(q, p),
         (Geo::Arc { c: c1, r: r1, .. }, Geo::Arc { c: c2, r: r2, .. }) => {
             let (dx, dy) = (c2.x - c1.x, c2.y - c1.y);
             let d = (dx * dx + dy * dy).sqrt();
@@ -942,6 +1134,12 @@ fn polish(p: &Atom, q: &Atom, at: Point2) -> Point2 {
                     Point2::new(m.0 + h * uy, m.1 - h * ux),
                 ]
             }
+        }
+        // No closed form of two conics' meet: Newton on their implicit equations.
+        (Geo::Arc { .. } | Geo::Ellipse { .. } | Geo::Rational(_), _) => {
+            conic::newton_meet(|x| p.gap(x), |x| q.gap(x), at)
+                .into_iter()
+                .collect()
         }
     };
     roots
@@ -965,6 +1163,10 @@ fn lies_on(a: &Atom, e: Point2, zone: f64) -> bool {
             (0.0..=1.0).contains(&t) && dist(foot, e) <= zone
         }
         Geo::Arc { c, r, .. } => (dist(c, e) - r).abs() <= zone && param(a, e) <= param(a, a.b),
+        Geo::Ellipse {
+            c, major, ratio, ..
+        } => conic::ellipse_gap(c, major, ratio, e).abs() <= zone && param(a, e) <= param(a, a.b),
+        Geo::Rational(q) => q.gap(e).abs() <= zone && q.within_ends(e),
     }
 }
 
@@ -982,6 +1184,51 @@ fn to_end(p: &Atom, q: &Atom, pt: Point2, zone: f64) -> Point2 {
         .map(|(_, _, e)| e)
         .min_by(|u, v| dist(*u, pt).total_cmp(&dist(*v, pt)))
         .unwrap_or(pt)
+}
+
+/// Where the line of atom `l` meets the conic of atom `k`: its control points' offsets
+/// `d0, d1, d2` from the line give `(1-t)² d0 + 2 t (1-t) w d1 + t² d2 = 0`, a quadratic in
+/// `t`.
+fn line_conic(l: &Atom, k: &Atom) -> Vec<Point2> {
+    let Conic::Conic {
+        start,
+        apex,
+        end,
+        weight,
+    } = k.conic
+    else {
+        return Vec::new();
+    };
+    let (dx, dy) = (l.b.x - l.a.x, l.b.y - l.a.y);
+    let off = |p: Point2| dx * (p.y - l.a.y) - dy * (p.x - l.a.x);
+    let (d0, d1, d2) = (off(start), weight * off(apex), off(end));
+    let (qa, qb, qc) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
+    let roots: Vec<f64> = if qa == 0.0 {
+        if qb == 0.0 {
+            Vec::new()
+        } else {
+            vec![-qc / qb]
+        }
+    } else {
+        let disc = qb * qb - 4.0 * qa * qc;
+        if disc < 0.0 {
+            Vec::new()
+        } else {
+            // the root without cancellation, and the other by the product
+            let r = -0.5 * (qb + qb.signum() * disc.sqrt());
+            let mut v = Vec::new();
+            if r != 0.0 {
+                v.push(qc / r);
+            }
+            v.push(r / qa);
+            v
+        }
+    };
+    roots
+        .into_iter()
+        .filter(|t| t.is_finite())
+        .map(|t| point_on(&k.conic, t))
+        .collect()
 }
 
 /// Where the line of atom `l` meets the circle about `c` of radius `r`.
@@ -1090,7 +1337,12 @@ fn touch(p: &Atom, q: &Atom, zone: f64) -> Result<Option<Point2>, RegionBooleanE
             );
             Ok(Some(Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y))))
         }
-        (Geo::Line, Geo::Line) => Ok(None),
+        // Two lines; or an ellipse or a hyperbola arc, which only profiles' decided touches
+        // could ask of, and they cut such arcs as chords first: it would fall to the
+        // certified crossings.
+        (Geo::Line, Geo::Line)
+        | (Geo::Ellipse { .. } | Geo::Rational(_), _)
+        | (_, Geo::Ellipse { .. } | Geo::Rational(_)) => Ok(None),
     }
 }
 
@@ -1411,11 +1663,22 @@ pub(crate) fn place_along(geo: Geo, a: Point2, b: Point2, p: Point2) -> f64 {
             let d = angle(c, p) - angle(c, a);
             (if ccw { d } else { -d }).rem_euclid(TAU)
         }
+        Geo::Ellipse {
+            c,
+            major,
+            ratio,
+            ccw,
+        } => {
+            let d =
+                conic::ellipse_angle(c, major, ratio, p) - conic::ellipse_angle(c, major, ratio, a);
+            (if ccw { d } else { -d }).rem_euclid(TAU)
+        }
+        Geo::Rational(q) => q.t_of(p) - q.t_of(a),
     }
 }
 
 /// The middle of the piece of `geo` from `p` to `q`, an arc under a half turn.
-fn mid(geo: Geo, p: Point2, q: Point2) -> Point2 {
+pub(crate) fn mid(geo: Geo, p: Point2, q: Point2) -> Point2 {
     match geo {
         Geo::Line => Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y)),
         Geo::Arc { c, r, .. } => {
@@ -1423,6 +1686,10 @@ fn mid(geo: Geo, p: Point2, q: Point2) -> Point2 {
             let n = (ux * ux + uy * uy).sqrt();
             Point2::new(c.x + r * ux / n, c.y + r * uy / n)
         }
+        Geo::Ellipse {
+            c, major, ratio, ..
+        } => conic::ellipse_mid(c, major, ratio, p, q),
+        Geo::Rational(h) => h.at(0.5 * (h.t_of(p) + h.t_of(q))),
     }
 }
 
@@ -1609,10 +1876,7 @@ fn select(arr: &Arrangement, op: RegionOp) -> Vec<Kept> {
     for g in &arr.groups {
         let l = keeps(op, !g.left.a.is_empty(), !g.left.b.is_empty());
         let r = keeps(op, !g.right.a.is_empty(), !g.right.b.is_empty());
-        let geo = |flip: bool| match g.geo {
-            Geo::Arc { c, r, ccw } if flip => Geo::Arc { c, r, ccw: !ccw },
-            other => other,
-        };
+        let geo = |flip: bool| if flip { g.geo.reversed() } else { g.geo };
         let forward = || Kept {
             from: g.from,
             to: g.to,
@@ -1660,6 +1924,13 @@ fn heading(k: &Kept, at_end: bool) -> (f64, f64) {
             let t = if ccw { (-uy, ux) } else { (uy, -ux) };
             (fmath::atan2(t.1, t.0), if ccw { 1.0 / r } else { -1.0 / r })
         }
+        Geo::Ellipse {
+            c,
+            major,
+            ratio,
+            ccw,
+        } => conic::ellipse_heading(c, major, ratio, ccw, if at_end { q } else { p }),
+        Geo::Rational(h) => h.heading(if at_end { q } else { p }),
     }
 }
 
@@ -1777,6 +2048,22 @@ fn same_curve(a: Geo, b: Geo, pa: (Point2, Point2), pb: (Point2, Point2), zone: 
                 ccw: w2,
             },
         ) => w1 == w2 && dist(c1, c2) <= zone && (r1 - r2).abs() <= zone,
+        (
+            Geo::Ellipse {
+                c: c1,
+                major: m1,
+                ratio: r1,
+                ccw: w1,
+            },
+            Geo::Ellipse {
+                c: c2,
+                major: m2,
+                ratio: r2,
+                ccw: w2,
+            },
+        ) => conic::same_ellipse((c1, m1, r1, w1), (c2, m2, r2, w2), zone),
+        // Pieces of one hyperbola atom, run its way.
+        (Geo::Rational(h1), Geo::Rational(h2)) => h1 == h2,
         _ => false,
     }
 }
@@ -1787,6 +2074,19 @@ pub(crate) fn segment_of(geo: Geo, p: Point2, q: Point2) -> Segment {
         Geo::Arc { c, ccw, .. } => {
             Segment::arc(c, p, q, if ccw { Sense::Forward } else { Sense::Reversed })
         }
+        Geo::Ellipse {
+            c,
+            major,
+            ratio,
+            ccw,
+        } => Segment::ellipse(
+            c,
+            major,
+            ratio,
+            [p, q],
+            if ccw { Sense::Forward } else { Sense::Reversed },
+        ),
+        Geo::Rational(h) => h.piece(p, q),
     }
 }
 
@@ -1898,17 +2198,42 @@ pub(crate) fn ring(
         .position(|j| !j)
         .filter(|_| touches == Touches::Crossings || joined.iter().filter(|j| !**j).count() > 1)
     else {
-        let Some(Geo::Arc { c, r, ccw }) = lp.first().map(|k| k.geo) else {
-            return Err(defect());
+        let (segs, provs) = match lp.first().map(|k| k.geo) {
+            Some(Geo::Arc { c, r, ccw }) => {
+                let sense = if ccw { Sense::Forward } else { Sense::Reversed };
+                let provs = if tracked {
+                    vec![Prov::of(lp)]
+                } else {
+                    Vec::new()
+                };
+                (vec![Segment::circle(c, r, sense)], provs)
+            }
+            Some(geo @ Geo::Ellipse { .. }) => {
+                // A whole ellipse is two arcs ([`Segment::Ellipse`]): split at the loop's
+                // first vertex and at the vertex half its pieces on (an ellipse's loop has
+                // four atoms or more, each a quarter turn or less).
+                let half = n / 2;
+                let (Some(head), Some(mid)) = (lp.first(), lp.get(half)) else {
+                    return Err(defect());
+                };
+                if half == 0 {
+                    return Err(defect());
+                }
+                let segs = vec![
+                    segment_of(geo, head.from.at, mid.from.at),
+                    segment_of(geo, mid.from.at, head.from.at),
+                ];
+                let provs = if tracked {
+                    let (x, y) = lp.split_at(half);
+                    vec![Prov::of(x), Prov::of(y)]
+                } else {
+                    Vec::new()
+                };
+                (segs, provs)
+            }
+            _ => return Err(defect()),
         };
-        let sense = if ccw { Sense::Forward } else { Sense::Reversed };
-        let segs = vec![Segment::circle(c, r, sense)];
         let area = loop_area(&segs);
-        let provs = if tracked {
-            vec![Prov::of(lp)]
-        } else {
-            Vec::new()
-        };
         return Ok(Ring {
             segs,
             faces,
@@ -2224,9 +2549,11 @@ fn holds(seg: &Segment, p: Point2, zone: f64) -> bool {
                 && place_along(geo, start, end, p) <= place_along(geo, start, end, end)
         }
         Segment::Circle { centre, radius, .. } => (dist(centre, p) - radius).abs() <= zone,
-        Segment::Ellipse { .. }
-        | Segment::Cubic { .. }
-        | Segment::Hyperbola { .. }
-        | Segment::Bezier(_) => false,
+        Segment::Ellipse { .. } | Segment::Hyperbola { .. } => {
+            let mut atoms = Vec::new();
+            split(*seg, Which::A, 0, 0, &mut atoms);
+            atoms.iter().any(|a| lies_on(a, p, zone))
+        }
+        Segment::Cubic { .. } | Segment::Bezier(_) => false,
     }
 }

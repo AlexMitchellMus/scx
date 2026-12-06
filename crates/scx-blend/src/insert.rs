@@ -5162,6 +5162,13 @@ struct NewVertex {
 /// there with the end it re-ends (0 or 1) and that end's new parameter.
 type RidgeEnd = (VertexId, Point3, Vec<(EdgeId, usize, f64)>);
 
+/// One unit of `budget` charged and `stop` polled: a turn of a loop whose own work charges
+/// nothing else (row `PF1443`).
+pub(crate) fn spend(budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    Ok(budget.charge(1)?)
+}
+
 /// An edge with its pcurve on a face, over its interval.
 type OnFace = (EdgeId, Curve2, Extent1d);
 
@@ -5381,6 +5388,7 @@ impl Insert<'_> {
         for (c, got) in all.iter().enumerate() {
             let mut chain_ribs = Vec::with_capacity(got.len());
             for (r, f) in got.iter().enumerate() {
+                spend(budget, self.stop)?;
                 let mut pair = [None, None];
                 for (k, (slot, end)) in pair.iter_mut().zip(f.ends()).enumerate() {
                     // a round that vanishes at its vertex (research 80 `BL52d`): its rails
@@ -5693,15 +5701,15 @@ impl Insert<'_> {
         let mut spoke_faces = Vec::new();
         let mut spoke_edges = Vec::new();
         for s in &spokes {
-            budget.charge(1)?;
+            spend(budget, self.stop)?;
             self.add_spoke(s, &mut spoke_faces, &mut spoke_edges, budget)?;
         }
         for c in &crests {
-            budget.charge(1)?;
+            spend(budget, self.stop)?;
             self.add_crest(c, &mut spoke_faces, &mut spoke_edges)?;
         }
         for (v, tb, cut) in &turned {
-            budget.charge(1)?;
+            spend(budget, self.stop)?;
             let cap = self.cap_turned_back(*v, tb, cut)?;
             spoke_edges.push(cap);
             spoke_faces.extend([tb.support, tb.end_face]);
@@ -5784,7 +5792,7 @@ impl Insert<'_> {
                     .find(|c| c.edge == e)
                     .ok_or(InsertError::Rib { vertex: v })?,
             };
-            budget.charge(1)?;
+            spend(budget, self.stop)?;
             self.add_cap(
                 cap,
                 rib,
@@ -5809,7 +5817,7 @@ impl Insert<'_> {
             for (run, ((f, blend), (rail, rib))) in
                 got.iter().zip(blends).zip(rail.iter().zip(rib)).enumerate()
             {
-                budget.charge(1)?;
+                spend(budget, self.stop)?;
                 let chains = [0, 1].map(|k| {
                     mitred
                         .iter()
@@ -5844,7 +5852,7 @@ impl Insert<'_> {
         // each lens past a chain's end (row PF997), its sides the run before's
         let mut lens_edges = Vec::with_capacity(lenses.len());
         for l in &lenses {
-            budget.charge(1)?;
+            spend(budget, self.stop)?;
             let (chain, run) = l.at;
             let before = ids
                 .get(chain)
@@ -5913,7 +5921,7 @@ impl Insert<'_> {
             self.close_gap_with(face, &pieces)?;
         }
         for (cf, contacts) in extra.iter().zip(&made_contacts) {
-            budget.charge(1)?;
+            spend(budget, self.stop)?;
             touched.extend(cf.contacts.iter().map(|c| c.face));
             contact_edges.extend(contacts.iter().map(|c| c.0));
             self.add_corner_face(cf, contacts, all, &ids)?;
@@ -7243,6 +7251,7 @@ impl Insert<'_> {
         // the wall the cap is built into, once its spoke there is found
         let mut into = None;
         for s in &cap.spokes {
+            spend(budget, self.stop)?;
             // the whole edge is the spoke (row BL38c): it leaves its support's loop, where
             // the rail now ends on its far vertex, and bounds the cap beside its other face
             if s.kind == SpokeKind::Whole {

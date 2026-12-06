@@ -40,7 +40,7 @@ use core::f64::consts::TAU;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::boolean::{
-    Geo, Kept, Pair, SAMPLED_NEAR, Sub, Touches, Unplaced, cut, dist, pieces, regions, trace,
+    Kept, Pair, SAMPLED_NEAR, Sub, Touches, Unplaced, cut, dist, pieces, regions, trace,
 };
 use crate::{Atom, Join, JoinError, Region, RegionBooleanError, Segment, Which, join};
 
@@ -168,10 +168,7 @@ pub fn find_profiles(
         kept.push(Kept {
             from: edge.to,
             to: edge.from,
-            geo: match edge.geo {
-                Geo::Arc { c, r, ccw } => Geo::Arc { c, r, ccw: !ccw },
-                line @ Geo::Line => line,
-            },
+            geo: edge.geo.reversed(),
             faces: edge.faces.clone(),
             srcs: Vec::new(),
         });
@@ -764,7 +761,7 @@ fn nearest(seg: &Segment, p: Point2, mut s: f64) -> f64 {
 }
 
 /// The part of the general `seg` from parameter `a` to `b`, running from `a`'s end.
-fn part(seg: &Segment, a: f64, b: f64) -> Segment {
+pub(crate) fn part(seg: &Segment, a: f64, b: f64) -> Segment {
     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
     let p = match *seg {
         Segment::Cubic { start, c1, c2, end } => {
