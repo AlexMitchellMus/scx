@@ -4526,7 +4526,7 @@ fn once_routed(
             }
             CornerRoute::Built(CornerEvent::Facet) => {
                 budget.charge(1)?;
-                extra.push(corner::facet(body, &mut all, *v, reach, res).map_err(solve)?);
+                extra.extend(corner::facet(body, &mut all, *v, reach, res).map_err(solve)?);
             }
             CornerRoute::Built(CornerEvent::Apex) => {
                 budget.charge(1)?;
@@ -6135,12 +6135,13 @@ impl Insert<'_> {
             lens_edges.push(l.tip);
         }
         let mut contact_edges = Vec::new();
-        // ribs between two faces of one corner (a split apex's, row BL29c), made once
+        // ribs between two faces of one corner (a split apex's, row BL29c; a chamfer corner
+        // patch's spokes to its centre, row PF1298), made once
         for cf in extra {
             for seam in &cf.seams {
                 let key = (cf.vertex, Some(seam.slot));
                 if !self.ribs.iter().any(|(k, _)| *k == key) {
-                    let id = self.rib(cf.vertex, &seam.curve, seam.over)?;
+                    let id = self.free_rib(cf.vertex, &seam.curve, seam.over)?;
                     self.ribs.push((key, id));
                     contact_edges.push(id);
                 }
@@ -7024,7 +7025,20 @@ impl Insert<'_> {
         if let Some(&(_, id)) = self.ribs.iter().find(|(k, _)| *k == key) {
             return Ok(id);
         }
-        let (curve, over) = (rib.curve(), rib.over());
+        let id = self.free_rib(vertex, rib.curve(), rib.over())?;
+        self.ribs.push((key, id));
+        Ok(id)
+    }
+
+    /// A rib at `vertex` on `curve` over `over` whose ends may be off every support (a
+    /// mitred chain's inner points, a chamfer corner patch's centre, row `PF1298`): each end
+    /// the vertex already there, else a new one.
+    fn free_rib(
+        &mut self,
+        vertex: VertexId,
+        curve: &Curve,
+        over: Extent1d,
+    ) -> Result<EdgeId, InsertError> {
         let mut ends = [vertex; 2];
         for (end, t) in ends.iter_mut().zip([over.min(), over.max()]) {
             let p = curve.point(t);
@@ -7054,7 +7068,6 @@ impl Insert<'_> {
             [a, b],
         ))?;
         self.draft.derive(id, Origin::Vertex(vertex))?;
-        self.ribs.push((key, id));
         Ok(id)
     }
 
@@ -7150,10 +7163,23 @@ impl Insert<'_> {
         // between them (the blend face's rib, or the first contact's support)
         let (rec, here, there) = match cf.sides {
             SidesFrom::Rib => {
-                let Some(FaceEnd::Rounded { slot, rib, .. }) = like.ends().get(lk) else {
-                    return Err(bad);
+                // the blend face's rib this face shares: its one rib, or the one of its mitred
+                // chain this face names (a chamfer corner patch's quadrilateral, row PF1298)
+                let shared = match like.ends().get(lk) {
+                    Some(FaceEnd::Rounded { slot, rib, .. }) => cf
+                        .ribs
+                        .iter()
+                        .find(|(s, _)| s == slot)
+                        .map(|(_, on)| (rib, on)),
+                    Some(FaceEnd::Mitred { ribs, .. }) => ribs.iter().find_map(|(slot, rib)| {
+                        cf.ribs
+                            .iter()
+                            .find(|(s, _)| s == slot)
+                            .map(|(_, on)| (rib, on))
+                    }),
+                    _ => None,
                 };
-                let Some((_, on_corner)) = cf.ribs.iter().find(|(s, _)| s == slot) else {
+                let Some((rib, on_corner)) = shared else {
                     return Err(bad);
                 };
                 let t = rib.over().mid();

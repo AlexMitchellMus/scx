@@ -45035,6 +45035,7 @@ or more coplanar crossings with the Mitre asked the pin refuses ("not built yet"
   measured on built cases (only refused cases newly build; corpus case-cost: per gate batch).
 - solidcore bugs: `chamfer-corner-type-ignored-at-skew` (new).
 - pin-shape: none.
+
 ## check-proc1 slice 1 as built (12-06, area-check-proc1-1): PF1563, procedural faces asked of the closed forms
 
 `scx-check` cross.rs `pair` asked `scx_ssi::analytic::intersect` only when neither face was
@@ -45403,4 +45404,48 @@ in the other; side-by-side pairs keep their plain crossing, as on main), and rul
 - retries: none. sampled: none (sections and walls are tolerance-margined float tests on stored numbers, sound
   bounds, no pin sampling). slow-downs: none measured above noise (see the slice report); the proofs run only after a
   NoMeet refusal or at the OuterBoundary refusal, O(n^2) over a cycle's neighbours.
+
+## blend-corner1 port slice 2 as built (12-06)
+
+Row PF1298, second part: five or more chamfers whose crossings are skew, with the Facet asked, now take the pin's
+corner patch (#2345 section 6): `n` bilinear quadrilaterals round the crossings' centroid `C`. Slice 1 built four and
+refused more. Quadrilateral `i` has corners `X_i`, `M_i`, `C`, `M_(i-1)`, where `X_i` is a crossing and `M_i` the
+middle of the end section from `X_i` to `X_(i+1)`. No one smooth patch carries more than four straight sides, so the
+pieces meet G0: each other along the spokes `C M_i`, and each chamfer along the two halves of its end section.
+
+- `corner::facet_crossings` returns `FacetForm::Patch` for any four or more skew crossings that pass
+  `corner::ends_apart`.
+- `corner::patch` returns the corner's faces.
+  - At four: the one bilinear face, as in slice 1.
+  - At five or more:
+    - Each chamfer ends on its section's two halves as a `FaceEnd::Mitred` chain, in rail order.
+    - Each quadrilateral is a `CornerFace` over the unit square with exact `Line2` pcurves on its four sides. It takes
+      its sides from the chamfer whose section it halves.
+    - Each spoke is a corner `Seam`, made once and shared by the two quadrilaterals on it.
+- `insert.rs`:
+  - a corner can add several faces (`facet` returns a `Vec`);
+  - a corner face that reads its sides from a mitred end finds its rib in the chain by slot;
+  - corner seams make missing end vertices off every support, so the centre exists (`Insert::free_rib`, split out of
+    `shared_free`, which now calls it). This leaves the BL29c seams unchanged: their ends exist already.
+
+- mapping:
+  - `corner_patch` -> `corner::facet_crossings` (whole);
+  - `patch_faces` -> `corner::patch` (whole);
+  - `create_chamfer_patch` -> `corner::facet` (whole);
+  - `classify_chamfer`: ported, with the no-type-asked fallbacks not needed and the Mitre at skew beyond pin, as in
+    slice 1.
+- tests:
+  - The ignored `chamfer_patch::five_skew_chamfers_at_an_apex_are_bilinear_quadrilaterals` is now
+    `five_and_six_skew_chamfers_at_an_apex_are_bilinear_quadrilaterals`, run as the pin's test runs. At `n` = 5 and 6
+    it checks:
+    - the volume to 1e-9 of the pin's closed form (771.1342754128 and 850.3378387820);
+    - `n` NURBS faces;
+    - `3n + 1` faces.
+  - The probe's pentagonal volume on the pin is 771.134275412784.
+  - No test removed.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run:
+  - pentagonal apex: pin `do_fillet` + `stitch_and_orient` 304.2M; scx `blend_with` 279.2M (0.92x the pin; release builds of both).
+  - The case was refused on main, so main has no figure to compare.
+- sampled: none. retries: none. slow-downs: none on built cases (only refused cases newly build).
+- solidcore bugs: none new.
 - pin-shape: none.
