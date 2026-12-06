@@ -51,8 +51,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_weld::{
-    Bead, BeadEnd, BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, CornerWhy, Crown, Joint,
-    JointFailure, Legs, Weld, bead, beads,
+    Bead, BeadEnd, BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, CornerWhy, Crown,
+    FaceJoint, Joint, JointError, JointFailure, Legs, Weld, bead, beads, between_angle,
+    joints_between, meet_angle,
 };
 
 const LEG: f64 = 6.0;
@@ -1591,4 +1592,117 @@ fn shaped_ends_are_built_round_a_tube_and_short_spans_are_refused() {
         let err = run_welds_on(&t, &j, Crown::Convex(mm(1.0)), &short).unwrap_err();
         assert!(format!("{err:?}").contains("SpanShort"), "{e:?}: {err:?}");
     }
+}
+
+// ---- joints between two parts' faces (PF1393) ------------------------------------------
+
+/// A web standing on a base, two parts: the web's side meets the base's top along the web's
+/// foot, one joint whichever face is named first, the line at x = 45, z = 10 over the web's
+/// length. The web's other side meets it at x = 55; the web's top meets it nowhere. The
+/// pin's `joints_between` on its web-on-a-base case.
+#[test]
+fn a_web_on_a_base_meets_it_along_its_foot() {
+    let (web, base, _) = tee_parts(None, [LEG, LEG]);
+    let side = face_at(&web, [45.0, 0.0, 0.0], Vec3::X);
+    let other = face_at(&web, [55.0, 0.0, 0.0], Vec3::X);
+    let roof = face_at(&web, [0.0, 0.0, 60.0], Vec3::Z);
+    let top = face_at(&base, [0.0, 0.0, 10.0], Vec3::Z);
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let foot = |j: &FaceJoint, x: f64| {
+        let a = j.curve.point(j.interval.min());
+        let b = j.curve.point(j.interval.max());
+        let on = |q: Point3| (q.x - x).abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9;
+        on(a) && on(b) && ((a.y - b.y).abs() - LENGTH).abs() < 1e-9
+    };
+    for (parts, faces) in [([&web, &base], [side, top]), ([&base, &web], [top, side])] {
+        let got = joints_between(parts, faces, &cx).unwrap();
+        assert_eq!(got.len(), 1, "{faces:?}: {got:?}");
+        assert!(foot(&got[0], 45.0), "{got:?}");
+    }
+    let got = joints_between([&web, &base], [other, top], &cx).unwrap();
+    assert!(got.len() == 1 && foot(&got[0], 55.0), "{got:?}");
+    assert_eq!(
+        joints_between([&web, &base], [roof, top], &cx).unwrap(),
+        Vec::new()
+    );
+    assert_eq!(
+        joints_between([&web, &web], [side, side], &cx),
+        Err(JointError::SameFace { face: side })
+    );
+}
+
+/// A rod standing on a plate, two parts, meets it along its foot's circle (radius 15 at
+/// z = 10). A base ending at x = 45 under a web standing beyond it: the base's top edge and
+/// the web's foot lie on one line, found from both faces as one joint in either order. The
+/// pin's `joints_between` rod case and the first half of
+/// `joints_overlapping_only_in_part_are_refused_in_either_order`.
+#[test]
+fn a_rod_meets_its_plate_round_its_foot_and_a_shared_line_is_one_joint() {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let (rod, plate, joint) = rod_parts(10.0, None, [LEG, LEG]);
+    let BeadJoint::Faces { faces, .. } = joint else {
+        panic!("{joint:?}")
+    };
+    let got = joints_between([&rod, &plate], faces, &cx).unwrap();
+    assert_eq!(got.len(), 1, "{got:?}");
+    let Curve::Circle(c) = &got[0].curve else {
+        panic!("{got:?}")
+    };
+    assert!((c.radius().mm() - 15.0).abs() < 1e-9, "{c:?}");
+    assert!(
+        (c.frame().origin() - Point3::new(50.0, 50.0, 10.0)).length() < 1e-9,
+        "{c:?}"
+    );
+
+    let base = slab([0.0; 3], [45.0, LENGTH, 10.0]);
+    let web = slab([45.0, 0.0, 10.0], [10.0, LENGTH, 50.0]);
+    let side = face_at(&web, [45.0, 0.0, 0.0], Vec3::X);
+    let top = face_at(&base, [0.0, 0.0, 10.0], Vec3::Z);
+    for (parts, faces) in [([&web, &base], [side, top]), ([&base, &web], [top, side])] {
+        let got = joints_between(parts, faces, &cx).unwrap();
+        assert_eq!(got.len(), 1, "one joint found from both faces: {got:?}");
+    }
+}
+
+/// The angle between two parts' faces where they meet: square for a web on a base and a rod
+/// on a plate, at the first joint found or along a joint given; `None` for faces that meet
+/// nowhere. The pin's `meet_angle` and `between_angle`.
+#[test]
+fn the_angle_where_two_parts_meet_is_read_at_their_joint() {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let square = |a: f64| (a - core::f64::consts::FRAC_PI_2).abs() < 1e-9;
+    let (web, base, _) = tee_parts(None, [LEG, LEG]);
+    let side = face_at(&web, [45.0, 0.0, 0.0], Vec3::X);
+    let roof = face_at(&web, [0.0, 0.0, 60.0], Vec3::Z);
+    let top = face_at(&base, [0.0, 0.0, 10.0], Vec3::Z);
+    let got = meet_angle([&web, &base], [side, top], &cx).unwrap();
+    assert!(got.is_some_and(square), "{got:?}");
+    assert_eq!(meet_angle([&web, &base], [roof, top], &cx).unwrap(), None);
+    let joint = joints_between([&base, &web], [top, side], &cx)
+        .unwrap()
+        .remove(0);
+    let got = between_angle([&base, &web], [top, side], &joint, &cx).unwrap();
+    assert!(square(got), "{got}");
+    assert_eq!(
+        between_angle([&web, &base], [roof, top], &joint, &cx),
+        Err(JointError::NotJoint)
+    );
+    let (rod, plate, j) = rod_parts(10.0, None, [LEG, LEG]);
+    let BeadJoint::Faces { faces, .. } = j else {
+        panic!("{j:?}")
+    };
+    let got = meet_angle([&rod, &plate], faces, &cx).unwrap();
+    assert!(got.is_some_and(square), "{got:?}");
 }

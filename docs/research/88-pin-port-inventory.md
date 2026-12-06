@@ -39963,3 +39963,116 @@ Checks: t_rig, scx-boolean and scx-num tests pass; clippy clean. sampled: none. 
 - **Change.** `fe_feature_truth` judges `single_face_fillet1019_8`'s feature by the model (`without_top - body`). Row: `match-pin pin_volume+features_differ_0_1e-6` -> `match-pin pin_volume+truth_features_match`. No kernel code changed.
 - **Tests:** one replay row moves to a truth judgement; removed none. **sampled:** none. **retries:** none. **slow-downs:** none (two more model integrals in one replay case, 2e6 steps each; not measured). **solidcore bugs:** `fillet1019-feature-body-volume-low` (extended to the top round).
 - PF1305: both cases (`extended_surface_7_LShape_I` and its `_feat_rb0`) already build and match the pin on main since OM4-1 (PF1247); nothing left in delete. `LShape_I`'s feature body comparison stops at the Boolean (`SsiPair`), which is boolean work, not this row.
+### newcalls1 slice 2 as built (12-06, area-newcalls1-2): delete-face cylinder helpers (PF1394)
+
+SolidCraft's Delete Face calls `solidcore_ops::cylinder_circle` (Cylinder, plane_pair_line,
+arc_toward, circle_arc_through) and `cap::three_planes_point`. They are ported whole into
+`scx_algo::geom::cylinder_circle`, on `Point3`/`UnitVec3` so a non-unit axis cannot be passed.
+- `Cylinder::frame_at` gives `None` for a point on the axis; the pin divides by zero there.
+- The pin's `is_ruling` and `runs_along_axis` are one test: `is_ruling`.
+- `line_hits` meets the line with the cylinder's circle by `smgu_LineCoPlanarCircleIntersect`
+  as the pin runs it, with one tolerance and no contact tolerance. It is a private copy:
+  the scx line/circle closed forms (scx-ssi, scx-planar) are private to crates above
+  scx-algo.
+- `three_planes_meet` keeps the pin's `DEPENDENT = 1e-9` on the triple product, then
+  `intersect_three_planes`.
+- Not mapped by PF1394: scx-local's own delete works on the face curves and does not need
+  these helpers. They are for SolidCraft's composed Delete Face.
+- Tests: the pin's 19 cylinder_circle tests and its three_planes_meet test, in `crates/scx-algo/tests/cylinder_circle.rs`, plus a check for a
+  point on the axis.
+- Retries none, sampled none, slow-downs none, solidcore bugs none.
+
+### newcalls1 slice 3 as built (12-06, area-newcalls1-3): the weld joint finder (PF1393)
+
+What SolidCraft reads to place and size a weld bead without building one is now in
+`scx_weld::joints`. All of it is read-only on `&Brep`, with a typed `JointError`, kept apart
+from `BeadError` because these are queries, not builds.
+- `pair_angle(body, edge, pair, cx)` and `inside_corners(body, edge, cx)` (the pin's
+  `weld_bead::pair_angle`, `inside_corners`) read the corner at the edge's middle as the
+  pin's `bead_pair` does:
+  - the direction into each face, square to the edge;
+  - each face's outer side, where a sheet's face takes the side toward the other face;
+  - inside when each face rises on the other's outer side past the angle zero;
+  - and no other face of the edge standing in the corner.
+  
+  No pair named, on an edge without exactly two faces, is `JointError::NoPair`, not NaN.
+- `joints_between(parts, faces, cx)` (the pin's `joints_between` and `overlap_in_part`) takes
+  each edge of either face that `foot::faces_meet` accepts. That is the pin's
+  `FootBlend::of_faces` test, split out of `Joint::of_faces` as `sides_of_faces`, before any
+  legs are set.
+  - Its result is `FaceJoint { curve, interval }`, as `BeadJoint::Faces` takes it.
+  - Repeats are dropped when their ends and middle are within the larger of the two parts'
+    resolution zones.
+  - Joints that overlap only in part are `JointError::OverlapInPart`.
+- `between_angle` and `meet_angle` (the ops' `between_angle`, `meet_angle`, `angle_of`) give
+  the angle at the joint's middle on the sides `of_faces` reads (`foot::faces_angle`).
+
+Tests:
+- `scx-weld/tests/bead.rs`: the solid half of the pin's
+  `the_pair_angle_and_the_inside_corners_are_read_without_changing_the_part` (60 and 90
+  degrees), an outside edge, wrong pairs, an L of sheets and a flat sheet.
+- `scx-weld/tests/beads.rs`:
+  - a web on a base, each side, either order;
+  - a rod on a plate (its foot's circle);
+  - the shared-line half of `joints_overlapping_only_in_part_are_refused_in_either_order`;
+  - meet and between angles.
+
+Not yet ported:
+- the T-of-sheets half of the pin's pair-angle test (needs a three-face sheet fixture);
+- the shortened-foot half of the overlap test (needs an edge interval edit);
+- the pin's edge-fault test.
+
+Retries none, sampled none, slow-downs none (new read-only entry points; `bead_between` calls
+`sides_of_faces` and sets the legs after, the same work). Solidcore bugs none.
+
+## parity3 slice 1 as built (12-06): scx-rig, the rig suite and its parity rows
+
+SolidCraft's kernel rig (the pin's `crates/solidcore/tests/kernel_cases`, exported from SolidCraft at solidcraft 7b0906b9 / solidcore 8ddce901) is now the swap bar's measuring tool in scx.
+
+- **scx-rig** (new library crate, layered above the core crates, std only): the one mapping of SolidCraft's call vocabulary to scx. `ops::run(op, params, operands, cx)` with one doc line per mapping naming the scx call: `extrude`, `revolve`, `sweep` (straight path), `loft` (`scx_make::loft::loft`, degree = sections - 1 up to 3), `make_sphere`, `boolean`/`boolean_tagged`, `union_all`, `blend_dropping`, `blend_setback(_open)`, `chamfer_sides`, `fillet_variable` (`scx_blend::blend_with` of `blend::asks`), `shell` (`scx_offset::shell`, `Join::Extend`). Any other op lands `unsupported op <name>`; a parameter not mapped lands `unsupported <op> <what>`.
+  - `pick`: a traced selection read on an `Operand`: by record index on a body opened from the traced record, by place on a body scx built (an edge by its two ends, a vertex by its point, within the body's zone; a face by the nearest face within the pick aperture, `scx_bodyq::pick_at`). A place naming none or several is an input landing, never a guess.
+  - `json`: the traced JSON read into scx-import-sc's value tree (libraries take no serde), with `get`/`num`/`nums`.
+  - `t_booleans` (extrude/sweep operands, the Boolean itself) and `t_fillets` (record open, picks, blend/setback/chamfer/variable asks) now call scx-rig: one implementation per behaviour. Counts unchanged but one wording (`unsupported extrude draft or open` -> `unsupported extrude draft`).
+- **Cases**: `cargo xtask sync-pin-cases` now copies every traced case (1006 of the pin's 1258; the other 252 trace no call), 332 cases (5.35 MB with their bodies) more than before. Rerunnable on the re-pin as before.
+- **t_rig** (`rig_count.txt`, `SCX_BLESS_RIG`): a whole-case line per case on scx's own chain, judged by `expected` (truth) and SolidCraft's `rig.status` (pin side `rig@8ddce901`), and a per-call line for every call on the pin's recorded operands. `xtask parity-table` reads it (rig per-call rows only where no other suite holds the call).
+- Tests added: scx-rig `tests/ops.rs` (blend picked by place, shell open face picked by point, loft frustum and degree refusal, JSON reader), parity `a_rig_case_lands_by_the_rig_run_and_the_truth`. None removed.
+- retries: none (checked the diff: the `unwrap_or` reads are parameter defaults and pick lookups; no fallback after a refusal).
+- slow-downs: none in kernel code (no kernel code changed). t_rig is a new test: 1291 s wall locally at 8 jobs; on CI the difftest job ran 397 s (t_rig 358 s of it, its slowest test; parity4 slice 1 moves it to jobs of its own).
+- sampled: none.
+- solidcore bugs: none.
+
+## parity4 slice 1 as built (12-06): rig stitch arm, whole-design judging, the rig's own CI job
+
+Finishes parity3's slice 2 (handed back as WIP).
+
+- **stitch** -> `scx_stitch::sew_within` at the call's `tolerance`, `Want::Closed` (whole). Before, `unsupported op stitch` on 39 cases.
+- **Whole-design judging** in `t_rig`: the volumes of every result body (made by a call, or an operand left as recorded) are summed against the case's design volume. A design with more bodies than results (copies a pattern placed without a traced call) is `built unchecked bodies untraced`, not a false `differs`.
+- **Slow lines**: a case of 20 s or more, and a call of 10 s or more, is named on stderr.
+- **Slow list** (`rig_slow.txt`, ruling 12-06 RIG SLOW CASES): `t_rig` skips a listed case unless `SCX_RIG_SLOW=1` and keeps its blessed rows on a bless; `SCX_RIG_ONLY` still runs a listed case it names. On it: shell/21299 (SD27).
+- **CI**: `t_rig` leaves the `difftest` job for a `rig` job of its own, which mounts `difftest`'s build disk read-only. The gate's same-tree check asks for it. Splitting it into parts would not help: its CPU is about 1300 s, and one call (`shell/21299-shell-tapered-box-with-rounded-corners-and-loop#9`, the shell of a 35-face drafted rounded box) takes 394-477 s by itself. docs/02-testing.md 8.2 records this.
+- **Blessed on main 8b4f7eb82**, with B10-4 and SO1-3 reverted there. No row is worse. 91 whole-case rows and 39 per-call rows are better: 38 cases pass their stitch call (37 build; one, cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring, refuses vertices_within_coincidence), 36 `built unchecked` are now `built truth`/`built rig`, 10 `differs truth 1e0` are now `bodies untraced`, and 7 others move up. The two 17600 fillet-rim cases from the re-pin are new rows (unsupported #12 blend_dropping blend_via_setback; calls 0-9 built). Whole-case totals, 1008 cases: built truth 702, built rig 126, built unchecked 21, differs rig 2, refused truth 15, other refusals 12, unsupported 115, input 14, failed 1.
+- The gate-494 bisect, for the record: 19699 draft-cylinder #0 `boolean_tagged` built -> failed near_without_boundary at 90ef09dd7 (B10-4). 316 r2-4 `#3 shell` built -> unsupported offset_unsupported_blend at be31c54ee (SO1-3). Both were reverted on main.
+- Tests: scx-rig `a_closed_cube_stitched_stays_the_cube`. `an_op_with_no_scx_mapping_names_itself` now uses `extend_sheet`, since stitch is mapped. None removed.
+- retries: none. The diff's `or_else` reads the rig's body count where the case states none; it is not a fallback after a refusal.
+- slow-downs: no kernel code changed. `t_rig`: 410 s wall and 1297 s user CPU on a 24-core server, set by the shell/21299 call above (scx's own time; the pin's was not measured; the case is small).
+- sampled: none. solidcore bugs: none.
+
+## parity4 slices 2-3 as built (12-06): the re-pin's rig cases; transform, make_torus, thicken, offset_faces, draft and merge_faces arms
+
+- **Cases**: sync-pin-cases copies the twelve shell and offset-face cases that pin 303f928276 adds: 16806, 18284 x2, 25721, 25733, 25734, 26099 x2, 26124 x2, 26328 x2. Its `--check` passes again.
+- **Arms**:
+  - `transform` -> `Draft::transform` by the `Affine` read from the pin's matrix in SMLib's `SmTransform` layout (`Affine::try_from`). A projective matrix is input.
+  - `make_torus` -> `scx_make::torus` about +Z.
+  - `thicken` -> `scx_offset::thicken`: `Out`, or `In` for a negative thickness, or `Both` half each way when symmetric; `Join::Extend`.
+  - `offset_faces` -> `scx_offset::offset_faces`, every picked face by the distance, `Join::Extend`.
+  - `draft` -> `scx_offset::draft_faces` on the neutral plane, with the same angle sense as the pin.
+  - `merge_faces` -> `Draft::heal`, with the kept edges protected. This is the pin's `RemoveTopologicalEdgesAndVertices`.
+  - Whole for each.
+- **Blessed on abafcc983** with slice 1, 1019 cases, 21299 skipped on the slow list: against main's file, 121 whole-case rows better (38 of them stitch, slice 1), one lower (18301, below).
+  - Against slice 1's own bless, 66 rows better. 27 cases now build through the new arms, 25 of them to truth: 1126, 18629, 19685 x2, 19699, 3011 and cov-draft (booleans); 007 and 008 (ladder); 3353 (sheet-metal); 12, 14412-walls-out, 2939, 3283, 4492 (built rig), 5326, 745 and cov-replace-face x2 (shell); cov-scale x2 (solids); and cov-thicken x2 (surfaces). One case built through the arms differs, below. The two cov-reverse-normal thickens (surfaces) and three cov-match stitches now build because main turns over a sheet face used backward (PF1040).
+  - The new cases: 18284 x2 and 26328 x2 build to truth. 26124 x2 are unsupported (offset_unsupported_topology_change). 26099 x2 fail offset_local, where the pin builds. 25733 is refused (offset_wall_too_thin). 25734 is unsupported (topology change). 25721's shell builds where the pin refuses. 16806's loft is unsupported (multi-span NURBS section).
+  - One row ranks lower: 18301 offset-face-cone-top. It moves from `unsupported op offset_faces` to `failed offset_local`. The pin recorded no result for it.
+  - 18252's draft is refused (offset_local) where the pin builds. 3468's offset differs from truth by 1e-2.
+- Tests (scx-rig ops): `a_cube_moved_by_a_column_major_matrix_keeps_its_volume_at_its_new_place`, `a_torus_is_two_pi_squared_r_r_squared`, `a_plate_thickened_lies_on_the_side_its_sign_and_symmetry_say`, `a_cube_top_offset_out_by_two_is_twelve_tall`, `a_cube_side_drafted_about_its_floor_leans_in_going_up`, `a_cube_split_by_a_box_unioned_beside_it_merges_back_to_six_faces`. None removed.
+- retries: none. sampled: none. solidcore bugs: none.
+- slow-downs: no kernel code changed. `t_rig`: 145 s wall on a 24-core server (21299 skipped). Its slowest call is the new 16806 #5 shell, at 116-131 s (SD28; not on the slow list, as the rig job still finishes before the tests job).

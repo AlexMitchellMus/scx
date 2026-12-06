@@ -12,11 +12,13 @@ use scx_brep::op::{Cx, Done};
 use scx_import_sc::Value as Json;
 use scx_make::{Made, MakeError};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_planar::{Region, find_profiles};
+use scx_surface::Plane;
 
-use crate::json::{field, get, num};
+use crate::json::{field, get, num, nums};
 
 use crate::profile::{point, points, segments, vector};
 use crate::{Land, Operand, input, landed};
@@ -34,11 +36,18 @@ pub const MAPPED: &[&str] = &[
     "boolean_tagged",
     "union_all",
     "blend_dropping",
+    "stitch",
     "blend_setback",
     "blend_setback_open",
     "chamfer_sides",
     "fillet_variable",
     "shell",
+    "transform",
+    "make_torus",
+    "thicken",
+    "offset_faces",
+    "draft",
+    "merge_faces",
 ];
 
 /// A traced op scx built.
@@ -80,10 +89,17 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "loft" => none(cx, loft),
         "sweep_stations" => none(cx, sweep_stations),
         "make_sphere" => none(cx, sphere),
+        "make_torus" => none(cx, torus),
         "boolean" | "boolean_tagged" => boolean(op, params, &bodies(inputs), cx),
         "union_all" => union_all(&bodies(inputs), cx),
         _ if crate::blend::OPS.contains(&op) => blend(op, params, inputs, cx),
         "shell" => shell(params, inputs, cx),
+        "stitch" => stitch(params, inputs, cx),
+        "transform" => transform(params, inputs, cx),
+        "thicken" => thicken(params, inputs, cx),
+        "offset_faces" => offset_faces(params, inputs, cx),
+        "draft" => draft(params, inputs, cx),
+        "merge_faces" => merge_faces(params, inputs, cx),
         "split_faces" => crate::split::split_faces(params, inputs, cx),
         other => Err(Land::Unsupported(format!("op {other}"))),
     }
@@ -306,6 +322,163 @@ fn sphere(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     made(scx_make::sphere(&frame, Length::from_mm(r), cx))
 }
 
+/// `make_torus` (center, major and minor radius): `scx_make::torus` about +Z through the
+/// centre, as the pin makes it.
+fn torus(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    let (Some(c), Some(r), Some(t)) = (
+        point(get(p, "center")),
+        num(get(p, "major_radius")),
+        num(get(p, "minor_radius")),
+    ) else {
+        return Err(input("make_torus", "center or radii"));
+    };
+    let frame = Frame::new(c, Vec3::Z, Vec3::X).ok_or_else(|| input("make_torus", "frame"))?;
+    made(scx_make::torus(
+        &frame,
+        Length::from_mm(r),
+        Length::from_mm(t),
+        cx,
+    ))
+}
+
+/// The one operand of `op`.
+fn one<'a>(op: &str, inputs: &[Operand<'a>]) -> Result<Operand<'a>, Land> {
+    match inputs {
+        [o] => Ok(*o),
+        _ => Err(input(op, "one operand")),
+    }
+}
+
+/// A pick of `op`'s, a malformed one landing as `op`'s input.
+fn picked<T>(op: &str, r: Result<T, Land>) -> Result<T, Land> {
+    r.map_err(|l| match l {
+        Land::Input(w) => input(op, &w),
+        l => l,
+    })
+}
+
+/// `body` finished from a draft the call edited, landing the finish's refusal.
+fn finished(draft: scx_brep::Draft, cx: &Cx<'_>) -> Result<Ran, Land> {
+    draft
+        .finish(cx.doc)
+        .map(|(body, _)| Ran::made(body))
+        .map_err(|u| landed(u.kind(), u.name()))
+}
+
+/// `transform` (matrix: the pin's column-major 4x4, SMLib's `SmTransform` layout) of one
+/// operand: [`scx_brep::Draft::transform`] by the [`Affine`] read from it as upstream reads it.
+/// A projective matrix is input the pin's `SmBrep::Transform` does not take either.
+fn transform(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    let o = one("transform", inputs)?;
+    let rows = get(p, "matrix")
+        .as_array()
+        .filter(|r| r.len() == 4)
+        .ok_or_else(|| input("transform", "matrix"))?;
+    let mut m = [[0.0; 4]; 4];
+    for (row, j) in m.iter_mut().zip(rows) {
+        let v = nums(j)
+            .filter(|v| v.len() == 4)
+            .ok_or_else(|| input("transform", "matrix"))?;
+        row.copy_from_slice(&v);
+    }
+    let a = Affine::try_from(m).map_err(|_| input("transform", "matrix projective"))?;
+    let mut draft = o.body.edit();
+    draft
+        .transform(&a, cx.doc)
+        .map_err(|e| landed(e.kind(), e.name()))?;
+    finished(draft, cx)
+}
+
+/// `thicken` (thickness, symmetric) of a sheet: `scx_offset::thicken` along the sheet's
+/// normal (`Out`), against it for a negative thickness (`In`), or half each way when
+/// symmetric (`Both`), the layers' faces extended to meet ([`scx_offset::Join::Extend`]).
+fn thicken(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    use scx_offset::Thicken;
+    let o = one("thicken", inputs)?;
+    let t = num(get(p, "thickness")).ok_or_else(|| input("thicken", "thickness"))?;
+    let symmetric = get(p, "symmetric").as_bool().unwrap_or(false);
+    let how = if symmetric {
+        let half = Length::from_mm(t.abs() / 2.0);
+        Thicken::Both {
+            out: half,
+            inside: half,
+        }
+    } else if t < 0.0 {
+        Thicken::In(Length::from_mm(-t))
+    } else {
+        Thicken::Out(Length::from_mm(t))
+    };
+    scx_offset::thicken(o.body, how, scx_offset::Join::Extend, cx)
+        .map(|d| Ran {
+            body: d.body,
+            work: d.report.work,
+        })
+        .map_err(|e| landed(e.kind(), e.name()))
+}
+
+/// `offset_faces` (faces, distance) of one operand: `scx_offset::offset_faces` with every
+/// picked face moved `distance` along its outward normal, the faces around extended or
+/// trimmed to meet ([`scx_offset::Join::Extend`]).
+fn offset_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    let o = one("offset_faces", inputs)?;
+    let d = num(get(p, "distance")).ok_or_else(|| input("offset_faces", "distance"))?;
+    let faces = picked("offset_faces", crate::pick::faces(get(p, "faces"), o, cx))?;
+    let asks: Vec<_> = faces.iter().map(|&f| (f, Length::from_mm(d))).collect();
+    scx_offset::offset_faces(o.body, &asks, scx_offset::Join::Extend, cx)
+        .map(|d| Ran {
+            body: d.body,
+            work: d.report.work,
+        })
+        .map_err(|e| landed(e.kind(), e.name()))
+}
+
+/// `draft` (faces, neutral plane, pull, angle) of one operand: `scx_offset::draft_faces`, the
+/// faces turned about their trace on the neutral plane, a positive angle turning the outward
+/// normal toward the pull (the pin's "leaning in going along pull"), blends following.
+fn draft(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    let o = one("draft", inputs)?;
+    let (Some(origin), Some(normal), Some(pull), Some(angle)) = (
+        point(get(p, "neutral_origin")),
+        vector(get(p, "neutral_normal")),
+        vector(get(p, "pull")).and_then(Vec3::normalized),
+        num(get(p, "angle")),
+    ) else {
+        return Err(input("draft", "neutral plane, pull or angle"));
+    };
+    let hint = if normal.cross(Vec3::X).length() > 1e-3 * normal.length() {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let frame = Frame::new(origin, normal, hint).ok_or_else(|| input("draft", "neutral plane"))?;
+    let faces = picked("draft", crate::pick::faces(get(p, "faces"), o, cx))?;
+    scx_offset::draft_faces(o.body, &faces, &Plane::new(frame), pull, angle, cx)
+        .map(|d| Ran {
+            body: d.body,
+            work: d.report.work,
+        })
+        .map_err(|e| landed(e.kind(), e.name()))
+}
+
+/// `merge_faces` (keep: picked edges) of one operand: [`scx_brep::Draft::heal`], the pin's
+/// `SmBrep::RemoveTopologicalEdgesAndVertices`: faces on one surface merged across their
+/// edges and edges on one curve joined at a vertex nothing else uses, again until neither
+/// finds more, the kept edges protected. The shape does not change.
+fn merge_faces(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    let o = one("merge_faces", inputs)?;
+    let sel = get(p, "keep");
+    let keep = if get(sel, "picked").as_array().is_some_and(|a| !a.is_empty()) {
+        picked("merge_faces", crate::pick::edges(sel, o))?
+    } else {
+        Vec::new()
+    };
+    let mut draft = o.body.edit();
+    draft
+        .heal(&keep.into_iter().collect(), cx.doc)
+        .map_err(|_| input("merge_faces", "keep: an edge the body does not hold"))?;
+    finished(draft, cx)
+}
+
 /// `boolean` and `boolean_tagged` (op: union, subtract or intersect) of two operands:
 /// `scx_boolean::boolean`. The tags SolidCraft puts on `boolean_tagged`'s operands name its
 /// faces' features; scx's result keeps its own face history, so the op is the Boolean alone.
@@ -341,6 +514,21 @@ fn blend(op: &str, p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<
         .map(|b| Ran {
             body: b.done.body,
             work: b.done.report.work,
+        })
+        .map_err(|e| landed(e.kind(), e.name()))
+}
+
+/// `stitch`: [`scx_stitch::sew_within`] the call's `tolerance`, closed where the joins close
+/// it ([`scx_stitch::Want::Closed`]: the pin orients a closed result, and leaves a sheet open).
+fn stitch(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
+    let [o] = inputs else {
+        return Err(input("stitch", "one operand"));
+    };
+    let t = num(get(p, "tolerance")).ok_or_else(|| input("stitch", "tolerance"))?;
+    scx_stitch::sew_within(o.body, Length::from_mm(t), scx_stitch::Want::Closed, cx)
+        .map(|s| Ran {
+            body: s.done.body,
+            work: s.done.report.work,
         })
         .map_err(|e| landed(e.kind(), e.name()))
 }
@@ -456,7 +644,7 @@ fn sweep_stations(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
             let [x, y, z] = m else {
                 return None;
             };
-            Some(scx_num::math::Affine::from_axes(
+            Some(Affine::from_axes(
                 vector(x)?,
                 vector(y)?,
                 vector(z)?,
