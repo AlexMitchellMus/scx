@@ -43322,6 +43322,89 @@ inside out (test-gaps line, pin `sewing_preserves_inward_cavity_orientation` fir
 - Open shells under Join::Round through features: still excluded (PF1508's second half); not started.
 - sampled: none. retries: none. slow-downs: none added (test only, both tests under 0.1 s). solidcore bugs: none (the pin refuses where scx builds to the closed form). pin-shape: none.
 
+## surfacing4 slice 1 as built (12-06): KC-23, the ruled strip's close arm
+
+The law extension's strip (the pin's SolidCraft kernel `surface_ruled::ruled_surface_close`)
+is now in scx as `scx_surfacing::ruled::ruled_strip_close(body, edges, r, tol, cx)`. Each free
+strip's far curve is fitted to its rulings' ends alone. While it strays past `tol` at the
+sampled parameters, its edge's spans are halved and the fit is made again. The rounds are
+bounded, and past them the strip is refused. Every strip is then checked for folding. This
+is refinement by a stated bound, decided each round by the measured distance, not a retry
+(module and function docs say so).
+
+- Mapping (pin `crates/kernel/src/surface_ruled.rs` -> scx `scx-surfacing/src/ruled.rs`):
+  - `ruled_surface_close` -> `ruled_strip_close` (whole). `tol` must be finite and positive
+    (`StripRefusal::Tolerance`). The pin passes empty handles; scx refuses handles given
+    (`HandlesForClose`) rather than dropping them silently.
+  - `planned(.., refine: Some(tol))`, the halving loop -> `plan` with `Fit::Close(tol)`
+    (whole). The pin's bound is kept: at most `scx_surface::ruled_strip::MAX_HALVINGS` rounds,
+    and `2 * free points <= MAX_FREE`. Past either, the strip is refused
+    `StripRefusal::FarStrays { strip, tol }` (the pin's "can't be made to follow its rulings
+    within tol"). Exact strips' far edges are made once, before the loop: their bases never
+    halve. The pin rebuilt them each round, to the same result.
+  - the fold check (pin l.414-430) -> `plan`, over `scx_surface::ruled_strip::strip_folds` on
+    base and far tangents (whole). It refuses `StripRefusal::Folds { strip }`. A tangent that
+    can't be read is `StripError::Check`.
+  - `far_curves(.., close: true)`, `CLOSE_PER_SPAN` -> `far_curves(.., close, ..)` (whole):
+    closeness at the Greville abscissae and 6 points per span, with no fairness, end-tangent
+    or joint terms.
+  - `halved` (over `curve_knots::halve_spans`) -> `halved` (whole): Boehm insertion once at
+    each `KnotVector::span_midpoints`.
+  - `ruled_strip::strays` call -> `strays_from` (whole). A ruling end that can't be read
+    returns its own error, never a bare "not evaluated".
+  - `built` -> `built` (whole); `ruled_strip` and `ruled_strip_close` share it.
+- No caller in scx yet: the law extension itself (strip + sew, pin `surface_extend.rs`
+  `law_strip`/`sewn_to`) and its rig arm are not ported. `scx_local::extend_sheet` has
+  natural, tangent and curvature only.
+- Tests (`scx-surfacing tests/ruled.rs`):
+  - `a_close_strip_follows_its_rulings_ends` (from the pin's
+    `a_law_extension_of_a_trimmed_curved_edge` far-edge check, on scx's closed-form saddle
+    fixture). At the law tolerance (1.8e-4) it measures 1.04e-4 at the 65 samples and between
+    them. It needed one halving (5 control points). The faired strip strays 8.5e-2.
+  - `a_close_strip_refuses_what_it_cannot_follow`: FarStrays at 1e-13, bad tolerances,
+    handles.
+  - `a_close_strip_off_a_rim_folds_past_its_axis` (from the pin's
+    `a_law_extension_off_a_cylinder` and the fold half of `law_extensions_refused`, strip
+    alone). At 0, 30 and -60 degrees it is exact with closed-form areas. At -60 degrees and
+    15 long it is refused Folds.
+  - Not portable here: the pin's other law-extension tests (up to targets, sewing to the
+    source, trimmed offset fixture). They wait for the law extension's own row.
+- sampled: the close far curve is the existing `Owed::RuledFarCurve` (156) site at `built`.
+  Its doc now covers the close arm (sampled at STRAY_SAMPLES + 1 parameters).
+  `cargo xtask sampled-ledger`: 156 has 1 site (`ruled.rs (built)`) and no cases.
+- retries: none. The halving loop is the pin's bounded refinement by a stated bound (see
+  above), not a retry.
+- slow-downs: not measured against the pin. The pin's close arm is in the SolidCraft kernel
+  with no recorder entry, and scx has no caller. `ruled_strip` (faired) does the same work as
+  before. Work added only in `ruled_strip_close`: per round one fit plus 65 ruling-end reads,
+  and 65 tangent pairs per strip for the fold check.
+- solidcore bugs: none. pin-shape: none.
+
+## surfacing4 slice 2 as built (12-06): KC-24, a split-end line contact refused (TG377)
+
+TG377 asked for a test of a touching sew whose contact line ends split into a vertex per fan.
+The new test found that this path built a body scx's own check rejects. `scx_check`
+(Scope::Import) reported VerticesWithinCoincidence twice: the two split vertices at each end
+of the line sit at the same point, and each wedge's contact edge lies on the other's.
+
+- Ruling 12-06 SEW: SPLIT-END LINE CONTACT (coordinator): refuse typed, as the pinch is.
+  `scx_make::sewn` now refuses with `SewFault::LineContact { a, b }`, naming the line.
+  `pinch` became `contact_line`: for the first contact line, after the fans split, it gives
+  Pinch where the line's two edges share a vertex and LineContact where they don't. So
+  sew_touching builds no edge contact yet. PF1548 (tier P) will make the contact scx's radial
+  edge (one 4-fin edge, one vertex per end, admitted under Contacts::Radial) and build both
+  cases.
+- Pin (SolidCraft kernel `sew.rs` `split_vertex_fans` and after): it keeps the two
+  coincident edges (SMLib's shape). That is not a target (ruling).
+- Test (`scx-make tests/sew.rs`): `a_contact_line_whose_ends_split_into_a_vertex_per_fan_is_refused`.
+  It uses a ring of unit cells, one end at z 0..2 and the other at -1..3 (`cell_faces`
+  builds the faces, with every wall cut at each height used). The plain sew refuses it
+  Nonmanifold and the touching sew refuses it LineContact on (1,1,0)-(1,1,2). Moved off the
+  line, the same ring sews clean (volume 16).
+- Owed 156 (`cargo xtask sampled-ledger`, after slice 1): RuledFarCurve has 1 site
+  (`scx-surfacing/src/ruled.rs (built)`) and no cases. No caller reaches it yet.
+- sampled: none. retries: none. slow-downs: none. Same work as before; the line check now
+  also looks at lines whose ends split. solidcore bugs: none. pin-shape: none.
 ### thread-record2 slice 2 as built (12-06)
 
 - Why 06-threads/001 kept three refused runs after slice 1: each run starts at a seam node made by `field::seam_cut`, which placed the cut by interpolating along the step. On the analytic side the cut's seam coordinate came out 8.7e-19, not 0, so `march`'s exact seam test (`on_seam`) missed it, the end stayed the chord point, and `March::branch` refused the first span (about 4e-6 off the seam) as `Uncertified`.
