@@ -515,6 +515,15 @@ pub fn classify(
         {
             // law rounds at a turn (row `PF712`): the pin's two-fillet mitre, as for radii
             CornerRoute::Built(event)
+        } else if event == CornerEvent::Ball
+            && !blended.iter().any(|&e| opts.asked(e, v).is_some())
+            && (crate::law_ball::takes(body, plan, asks, corner)
+                || crate::law_coons::takes(body, plan, asks, corner))
+        {
+            // three law rounds ending on one ball (row `PF1244`): its sphere; or one round
+            // ending on both its crossings and the other two apart on their shared face: the
+            // pin's four-sided Coons corner
+            CornerRoute::Built(event)
         } else if blended
             .iter()
             .any(|&e| ask(e).is_some_and(|a| a.size.radius().is_none()))
@@ -5058,9 +5067,12 @@ pub(crate) fn mitre(
             .map(|()| None);
     }
     // two analytic chamfers, or two analytic rounds on one curved support (rows `PF901`,
-    // `NP1`)
+    // `NP1`), or two tori on one plane support (row `PF1595`, [`crate::turn::exact_turn`])
     if let (Some(ea), Some(eb)) = (face_at(all, a)?.exact, face_at(all, b)?.exact)
-        && (crate::turn::chamfered([&ea, &eb]) || curved_shared(body, all, [a, b])?)
+        && (crate::turn::chamfered([&ea, &eb])
+            || curved_shared(body, all, [a, b])?
+            || (matches!((ea, eb), (ExactRound::Torus(_), ExactRound::Torus(_)))
+                && plane_shared(body, all, [a, b])?))
     {
         return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)
             .map(|()| None);
@@ -6219,6 +6231,14 @@ pub(crate) fn ball(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<CornerFace>, CornerError> {
+    // three law rounds ending on one ball (row `PF1244`)
+    if let Some(face) = crate::law_ball::solve(body, plan, asks, all, v, reach, res)? {
+        return Ok(vec![face]);
+    }
+    // three law rounds whose end balls differ, one ending on both its crossings (row `PF1244`)
+    if let Some(face) = crate::law_coons::solve(body, plan, asks, all, v, reach, res)? {
+        return Ok(vec![face]);
+    }
     if let Some(faces) = support_ball::solve(body, plan, asks, all, v, reach, res, budget, stop)? {
         return Ok(faces);
     }
@@ -6508,7 +6528,7 @@ fn ridge_ball(
 /// from every foot (the least-squares solution of `w · d = r²`, exact for three feet). The
 /// patch is the feet's spherical polygon (a convex vertex's normals), inside the hemisphere
 /// about that middle wherever the feet are. `Wide` where they span a hemisphere.
-fn sphere_on(centre: Point3, r: f64, dirs: &[Vec3]) -> Result<Surface, CornerError> {
+pub(crate) fn sphere_on(centre: Point3, r: f64, dirs: &[Vec3]) -> Result<Surface, CornerError> {
     // (sum w w^T) d = r² sum w, symmetric: its columns are its rows
     let zero = Vec3::new(0.0, 0.0, 0.0);
     let (mut c0, mut c1, mut c2, mut rhs) = (zero, zero, zero, zero);

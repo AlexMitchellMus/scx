@@ -306,6 +306,41 @@ impl Frame {
         }
     }
 
+    /// The world point at frame coordinates `local`: `origin + x lx + y ly + z lz`. A local
+    /// z of 0 is a point of the frame's xy plane; the z is the height above it.
+    #[must_use]
+    pub fn to_world(&self, local: Point3) -> Point3 {
+        self.origin + self.dir_to_world(local.to_vec())
+    }
+
+    /// The world vector with frame components `local`: `x lx + y ly + z lz`.
+    #[must_use]
+    pub fn dir_to_world(&self, local: Vec3) -> Vec3 {
+        *self.x * local.x + *self.y() * local.y + *self.z * local.z
+    }
+
+    /// The frame coordinates of the world point `p`: its offsets from the origin along x, y
+    /// and z (the z is its height above the xy plane). The inverse of [`Frame::to_world`],
+    /// since the axes are orthonormal.
+    #[must_use]
+    pub fn to_local(&self, p: Point3) -> Point3 {
+        self.dir_to_local(p - self.origin).to_point()
+    }
+
+    /// The frame components of the world vector `v`: its dot products with x, y and z.
+    #[must_use]
+    pub fn dir_to_local(&self, v: Vec3) -> Vec3 {
+        Vec3::new(v.dot(*self.x), v.dot(*self.y()), v.dot(*self.z))
+    }
+
+    /// The same axes with the origin moved `d` along z. `None` when the new origin is not
+    /// finite.
+    #[must_use]
+    pub fn offset(&self, d: f64) -> Option<Self> {
+        let origin = self.origin + *self.z * d;
+        origin.is_finite().then_some(Self { origin, ..*self })
+    }
+
     /// The map from frame coordinates to world coordinates: the X, Y and Z axes to x, y and
     /// z, the origin to [`Frame::origin`].
     #[must_use]
@@ -470,6 +505,49 @@ mod tests {
     use crate::hash::Rng;
 
     const TIGHT: f64 = 8.0 * f64::EPSILON;
+
+    #[test]
+    fn to_world_and_to_local_undo_each_other() {
+        let mut r = Rng::new(95);
+        for _ in 0..64 {
+            let f = Frame::new(v(&mut r, 50.0).to_point(), v(&mut r, 1.0), v(&mut r, 1.0)).unwrap();
+            let local = v(&mut r, 20.0).to_point();
+            let world = f.to_world(local);
+            let back = f.to_local(world);
+            assert!(back.distance(local) <= 1e-13 * 100.0, "{back:?} {local:?}");
+            // The same map as the frame's affine map.
+            assert!(world.distance(f.to_affine().apply(local)) <= 1e-13 * 100.0);
+            let d = v(&mut r, 3.0);
+            assert!((f.dir_to_local(f.dir_to_world(d)) - d).length() <= 1e-14 * 10.0);
+            // The local z is the height above the xy plane.
+            assert!((local.z - world.distance_along(f.origin(), *f.z())).abs() <= 1e-12);
+        }
+        let f = Frame::new(Point3::new(1.0, 2.0, 3.0), Vec3::Z, Vec3::X).unwrap();
+        assert_eq!(
+            f.to_world(Point3::new(4.0, 5.0, 6.0)),
+            Point3::new(5.0, 7.0, 9.0)
+        );
+        assert_eq!(
+            f.to_local(Point3::new(5.0, 7.0, 9.0)),
+            Point3::new(4.0, 5.0, 6.0)
+        );
+    }
+
+    #[test]
+    fn offset_moves_the_origin_along_z_and_keeps_the_axes() {
+        let f = Frame::new(
+            Point3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, -2.0),
+            Vec3::Y,
+        )
+        .unwrap();
+        let g = f.offset(3.0).unwrap();
+        assert_eq!(g.origin(), Point3::new(1.0, 0.0, -3.0));
+        assert_eq!((g.x(), g.z()), (f.x(), f.z()));
+        assert_eq!(f.offset(0.0), Some(f));
+        assert!(f.offset(f64::INFINITY).is_none());
+        assert!(f.offset(f64::NAN).is_none());
+    }
 
     fn v(r: &mut Rng, s: f64) -> Vec3 {
         Vec3::new(

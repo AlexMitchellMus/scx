@@ -10,16 +10,9 @@ use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 
-/// Twice-halved shoelace sum: the signed area of a closed ring, positive counter-clockwise
-/// (the pin's `eval::agreement::signed_area`). Summed in the ring's order.
-#[must_use]
-pub fn signed_area(ring: &[[f64; 2]]) -> f64 {
-    0.5 * ring
-        .iter()
-        .zip(ring.iter().cycle().skip(1))
-        .map(|(p, q)| p[0] * q[1] - q[0] * p[1])
-        .sum::<f64>()
-}
+/// The signed area of a closed ring, positive counter-clockwise (the pin's
+/// `eval::agreement::signed_area`): scx-num's shoelace sum, in the ring's order.
+pub use scx_num::polygon::signed_area;
 
 /// The box of actual source corners, without making a display mesh; `None` for no finite
 /// corner.

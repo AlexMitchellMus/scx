@@ -102,6 +102,8 @@ mod insert;
 pub mod keep_edge;
 mod keep_features;
 mod keeps_nothing;
+mod law_ball;
+mod law_coons;
 mod law_corner;
 mod law_split;
 mod law_turn;
