@@ -44983,6 +44983,44 @@ that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records
   25 spine parameters through the map), `only_coaxial_rounds_are_revolved`.
 - sampled: none. retries: none. slow-downs: none added (not called by any op yet).
 - pin-shape: none.
+
+## blend-cases10 slice 3 as built (12-06, area-blend-cases10-3): #15767 rim round (8, 2.5) and (9, 2.5)
+
+Cases: `arm_foot_corner::a_rim_round_partly_on_the_top_rolls_onto_the_foot_round_partway` gains
+(8, 2.5) and `a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it` gains (9, 2.5).
+Both refused before: `Trace { Station { edge 24, Undecided { t -0.9999997949847996, residual
+3.2e-11 } } }` on the link from W down, whose round's width runs to zero at (-36, -90, 10) (a
+vanishing end, the faces tangent there).
+
+Where: not the start. The march's exit read (`Tracer::exit` -> `first_exit` -> `bracket`) in its
+last span toward the vanishing end halves down to 2e-7 of the end, where the section's Jacobian
+is singular and the station's Krawczyk test proves no box; the error ended the whole trace. A
+first try that dropped vanishing ends from `end_on_faces`' start candidates changed nothing (the
+start was never there) and was reverted.
+
+Change: in `Tracer::march`, an exit read that fails with `TraceError::Station` while the leg runs
+toward a vanishing end closes the leg from its last knot (`Tracer::close`, with the march's
+`back`), as a step refused toward that end already does. Any other error, and a station error
+away from a vanishing end, refuse as before. The pin traces to the tangent point and closes the
+triangle at the vertex (`c3_trace_start` reverses away from a `TangentPoint` start "to avoid its
+early termination"; `calc_end_edge_geom`).
+
+Results: (9, 2.5) takes off 61.658430750 (pin 61.658417953, 1.3e-5), 16 faces / 39 edges / 24
+vertices; (8, 2.5) takes off 62.230592697 (pin 62.230548292, 4.4e-5), 15 / 36 / 22. Both within
+the tests' 1e-4; the edge and vertex surplus is the one the tests already explain (the boss's
+seam, the collapsed rib).
+
+Mapping: pin `c3_trace_start` TangentPoint reversal / closing at the tangent point -> the
+march's close on an undecided exit station toward a vanishing end (`scx_blend::trace`,
+`Tracer::march`). Ledger note added on `c3_trace_start`.
+
+Cost: no added work where a trace succeeded before (the arm runs only on an error that ended
+the trace); on the two cases a build where there was a refusal.
+
+Tests: the two rows above added to existing tests; none removed.
+
+sampled: none new (the closing piece is the certified one `Tracer::close` already uses). retries:
+none. slow-downs: none. pin-shape: none. solidcore bugs: none.
 ## area-boolean32 slice 1 as built (12-06): PF1542 LShape_I, cylinders near the tee
 
 `extended_surface_7_LShape_I` (feature Boolean: base less body) refused `SsiPair` on two
