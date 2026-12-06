@@ -49557,6 +49557,28 @@ sampled: none. retries: the rails fallback in `section::matched` tagged Owed::Pi
   added; a padded-net gap with a narrow width now ends sooner than before (it searched to Precision or the
   budget); case-cost not run (batch case-cost by the coordinator). sampled: none. solidcore bugs: none.
   pin-shape: none.
+## blend-cases16 port slice 2 as built (12-06): PF1556 part 2, the march aims at the caller's bound
+
+- scx-ssi `general`: `marched`/`surveyed`/`settled` and `march::march`/`March::new` take `aim: Option<Length>`, the
+  bound the caller needs (`traced_here` passes its `within`; rim curves, tangent surveys and seam/through probes pass
+  `None`). Two uses. (1) `certify::span`: a span proved to the march's own bar (`DISTANCE` x the coincidence) whose
+  bound is looser than the aim is split, keeping its bound should the split not close, up to `NODE_DEPTH` (where a
+  bound the vertices' own errors set no split shrinks, the bound is kept, like the node-side bounds). (2)
+  `March::correct` closes the surfaces' gap to the aim where it is tighter than the coincidence. Splitting alone left
+  f5's w=0.1 box at 5.73e-6, the Krawczyk floor its vertices' point errors set. Tightening only the vertices certify
+  puts in left 6.07e-6, because the march's own vertices end those spans.
+- Case: 16654 call 12 (slice 1's surfaces). Face 3's and face 5's w=0.1 certificates were 2.34e-5 and 2.05e-5. They
+  are now within 5e-6 in all four boxes tested (f5 w=0.1, f5 whole, f5 last three tenths, f3).
+- Test: `general::tests::tube_top::a_crossing_s_certificate_is_within_the_callers_bound_in_any_box`. No pin test:
+  scx-only certify. Rows: none moved in the count files (blend_replay unchanged).
+- Cost, instructions:u (main -> slice): `a_general_pair_is_marched_onto_its_curve` 1.050G -> 1.234G (+17.6%, aim
+  splits). `t_fillets::deviation::a_cusp_strip_is_cut_facing_its_corners_over_the_sweep` (16654#12) 129.0G -> 187.1G
+  (+45%; reverting only the corrector gap gives 129.0G, so the gap is the cost). Unchanged: rim_graze 4.630G,
+  tube_top 265.4M, t_booleans grooved target 3112.4G -> 3112.2G. A stop rule (end the aim splits where a split does not
+  halve its parent's bound) was tried and saved nothing (187.0G), so it was dropped.
+- retries: none. slow-downs: declared above (`// perf:` at `March::correct` and at the aim split). sampled: none.
+  solidcore bugs: none. pin-shape: none.
+
 ## swap-gaps1 slice 3 as built (PF1639, 12-06): a space curve followed by proved cubic pieces
 
 **Row.** PF1639 (tier P, SolidCraft swap gap, gist triage PF-new-f): SolidCraft's flat layout (`feature-sheet-metal/src/flat/layout.rs` `follow`) carries outline curves under a bend into the zone as proved cubic pieces through the pin's `develop::hermite::smooth_pieces(&Curve, span)`. scx-sheetmetal had only the 2-D `rates` over a `Segment` ("the 3-D form waits for a caller").

@@ -142,3 +142,38 @@ fn a_crossing_touching_a_knot_line_at_its_extreme_has_a_vertex_there() {
     let b = bound(&t);
     assert!(b <= 5e-6, "bound {b:e}");
 }
+
+/// The march aims its spans at the caller's bound (`within`, 5e-6) rather than its own bar
+/// (4 coincidences, 4e-5), so the certificate is within the bound whatever box the crossing
+/// is traced over (row PF1556). Before, depth-0 spans over the face's last tenth and over
+/// face 3's box were kept at 2.05e-5 and 2.34e-5, and which spans passed depended on where
+/// the seeds fell.
+#[test]
+fn a_crossing_s_certificate_is_within_the_callers_bound_in_any_box() {
+    let (v0, v1) = (-0.06250102086645137, 0.3125011043322719);
+    let other = bx(
+        -5.14769841298678,
+        -3.0000010000000055,
+        25.738488064933822,
+        15.000001000000005,
+    );
+    for (ae, be) in [
+        // the round's last tenth by face 5, its box, and its last three tenths
+        (bx(0.17013429969072086, v0, 0.19324479740203712, v1), side()),
+        (bx(0.07632303935091597, v0, 0.2120070494699981, v1), side()),
+        (bx(0.1490439595857578, v0, 0.19746286542302974, v1), side()),
+        // by face 3
+        (
+            bx(
+                0.14416504512079084,
+                -0.06250102643261568,
+                1.1441650451207908,
+                0.3125011321631086,
+            ),
+            other,
+        ),
+    ] {
+        let b = bound(&traced(ae, be));
+        assert!(b <= 5e-6, "box {ae:?}: bound {b:e}");
+    }
+}
