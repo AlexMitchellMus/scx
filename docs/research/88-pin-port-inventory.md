@@ -47884,3 +47884,62 @@ Both rows were found passing on main (81d11120a) with no kernel change: the fix 
 Pin -> scx mapping: none (test-only; no ledger keys, row-audit lists none). Test time: the nurbs test 40.5 s without the new placement, 39.4 s and 44.6 s with it (noise; the oblique placement adds no measurable time). rim_touch_hole: 0.013 s.
 
 retries: none. slow-downs: none (no kernel change). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## blend-pt3 slice 1 as built (12-06): PF1602, the pin's run-out tried after its refusals
+
+**Cause.** The pin's `collinear_chamfers_either_side_of_a_groove_run_out_together` (#12316)
+chamfers the groove's two top front edges, together and one after the other. The pin refuses
+the End at the groove and carries the chamfers on past it as one prism
+(`solidcore_ops::blend::blend_running_out`). It tries that route after any refusal it gets
+(`NoRoom`, `TooLarge`, `Status`, `BlendFailed`). scx had narrowed its trigger
+(`insert::carries_on`) to `Unrolled { Overflow::Leaves }` (coordinator 12-04). On the pin's
+recorded body, the groove's chamfer face is NURBS, and scx refuses the trace first
+(`Plan(Trace Undecided)`: the rail's crossing of that face is not certified). So the carry-on
+was never asked.
+
+**Change.** `insert.rs` `carries_on`: every refusal or case not supported, as the pin, except
+the caller's own argument (another document, no edges, an edge asked twice, no vertex, a sweep
+that is no round, a setback at an end: the pin's `Argument`). Never a defect, the budget or
+the stop (coordinator 12-06, RD47 trigger). This is the pin's own retry, already declared:
+RD47 = PF1234, `Owed::PinRetry` on every face the carry-on makes (checked on all three rows).
+
+**Mapping.** `solidcore_ops::blend::blend_impl_in -> scx_blend::insert::blend_uncut` (the
+run-out trigger, whole); `solidcore_ops::blend::blend_running_out -> scx_blend::carry_on::carry_on`
+(unchanged; note updated).
+
+**Rows moved** (fillets_pin_tests): 3, from unsupported `plan_trace trace_undecided` to built
+sampled at the pin's volume (`owed=NurbsEdgeFoot` shown; the bodies also owe PinRetry and
+CoincidentRange): pt-0d9833f4 (both edges, 53698.777131), pt-62db2f7d (the second in turn,
+53698.777131), pt-840d7e7b (the first in turn, 53701.226229). No other row of
+fillets_pin_tests, the fillets corpus, blend_replay or rig moved (each run with the wide and
+the old trigger, then compared).
+
+**Cost** (instructions:u, one core, best of 3). The pin op is from a probe on 303f928276 with
+the recorder's fixes: the run less the same run without the blend. The scx op is the difftest
+run of the one call less main's run of the same call (main refuses after the load), so it is
+an upper bound: it also counts the volume and the contract check.
+
+| case | scx op (upper bound) | pin op |
+|---|---|---|
+| pt-0d9833f4 both edges | 1.03G | 1.97G |
+| pt-62db2f7d second in turn | 2.06G | 4.93G |
+| pt-840d7e7b first in turn | 1.13G | 3.39G |
+
+Cases still refused now also ask the carry-on's plan after the refusal (its wedge test drops
+most at once). Whole suites, main -> branch, instructions:u: fillets_pin_tests 12,093.6G ->
+12,101.9G (+8.28G, +0.068%; the three new builds account for 4.22G, so +4.06G, +0.034%, is
+the carry-on asked on refused calls); fillets corpus 2,137.77G -> 2,137.63G and blend_replay
+516.521G -> 516.514G (no change beyond noise).
+
+**Tests.** `insert::tests::the_run_out_is_tried_after_the_pins_refusals_only`: the trigger
+takes an undecided trace and a too-large refusal, and not another document, no edges, a trim
+defect, the budget or the stop. The pin's test is already ported on scx's own body
+(`tests/carry_on.rs` `collinear_blends_either_side_of_a_groove_run_out_together`; scx's
+groove chamfer is a cone, so scx reaches the carry-on through Leaves there). The pin's
+recorded NURBS body is reached only by the three pin-test rows above.
+
+retries: none new; the carry-on is RD47 (PinRetry), now asked on the pin's whole refusal set.
+slow-downs: refused calls ask the carry-on's plan: +4.06G over fillets_pin_tests (+0.034%),
+none measurable on the fillets corpus or blend_replay; case-cost per gate batch (coordinator).
+sampled: none new (NurbsEdgeFoot and CoincidentRange are the Booleans' existing tags). solidcore
+bugs: none. pin-shape: none.

@@ -52,7 +52,7 @@ pt-0b73782872dee89d#0 built sampled pin=built owed=ScxRetry
 pt-0be696273f84bb1e#0 built - pin=built -
 pt-0c7bbf68a370706b#0 built - pin=built -
 pt-0cb4ac5ef41555eb#0 built - pin=built -
-pt-0d9833f4ec508487#0 unsupported - pin=built plan_trace trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+pt-0d9833f4ec508487#0 built sampled pin=built owed=NurbsEdgeFoot
 pt-0e03cd694865b1aa#0 built - pin=built -
 pt-0e482cf0ed648cad#0 built - pin=built -
 pt-0ee5e1dbae048f75#0 built - pin=built -
@@ -473,7 +473,7 @@ pt-629f6e9d2876bc65#0 input - pin=built blend_dropping: sizes
 pt-62c67dde22cea517#0 built - pin=built -
 pt-62d2bfdbe5ba0d1b#0 unsupported - pin=built blend_mitre
 pt-62d2d7a475f36bfc#0 built - pin=built -
-pt-62db2f7d2a4d230d#0 unsupported - pin=built plan_trace trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+pt-62db2f7d2a4d230d#0 built sampled pin=built owed=NurbsEdgeFoot
 pt-631b68c645a49188#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 1.2 off it at the edge: an offset below 0.6351576204063241 fits)
 pt-63399ac11eec887d#0 built - pin=built -
 pt-6354e707a18c257a#0 built - pin=built -
@@ -649,7 +649,7 @@ pt-83455e5bc2fba614#0 built - pin=built -
 pt-834e8cd20b467c4e#0 built - pin=built -
 pt-83f7516efdd178b8#0 built - pin=built -
 pt-840a631d0929d7bc#0 built - pin=built -
-pt-840d7e7b5e0b7ac9#0 unsupported - pin=built plan_trace trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+pt-840d7e7b5e0b7ac9#0 built sampled pin=built owed=NurbsEdgeFoot
 pt-845c0b4b9f857c13#0 built - pin=built -
 pt-847df3b97ce1c8f6#0 built - pin=built -
 pt-8484fedb1156e126#0 built - pin=built -
