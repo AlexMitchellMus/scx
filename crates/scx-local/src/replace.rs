@@ -3092,16 +3092,11 @@ impl Work<'_, '_> {
                     .invert(&curve, p1, None, self.budget, self.stop)?
                     .foot()
                     .at;
-                // A given curve closed on a point with no period (a spoke run on round a
-                // continued neighbour, `delete::run_on`, which set its direction): an end at the
-                // closure is read at either end of the domain. A traced piece's run there stays
-                // as read: its direction is decided above, and the shell's seam step reads the
-                // refusal (scx-offset `a_half_torus_keeps_a_periodic_seam...`).
-                let (start, end) = if matches!(new, Some(NewCurve::Given(_))) {
-                    across_closure(&curve, t0, t1, self.tol)
-                } else {
-                    (t0, t1)
-                };
+                // A curve closed on a point with no period (a spoke run on round a continued
+                // neighbour, `delete::run_on`, which set its direction; a traced section, its
+                // direction decided above): an end at the closure is read at either end of the
+                // domain (PF1236; scx-offset `a_half_torus_keeps_a_periodic_seam...`).
+                let (start, end) = across_closure(&curve, t0, t1, self.tol);
                 t0 = start;
                 end
             }
