@@ -433,10 +433,12 @@ fn march_piece(
     }
     let [c0, c1] =
         <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
+    // the piece's sections are on the spine it was marched on: its own centre curve past a
+    // rollover to an End (row PF1568), else the run's
     let [p0, p1] = tracer.blend.supports();
     let blend = Blend::new(
         [p0.with_rail(c0), p1.with_rail(c1)],
-        own.spine().clone(),
+        tracer.blend.spine().clone(),
         size,
         own.section(),
     )
