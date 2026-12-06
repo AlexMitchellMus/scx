@@ -503,6 +503,62 @@ fn cylinder_body(w: &mut W, r: f64, h: f64) -> u64 {
     w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"))
 }
 
+/// The pin's `a_whole_turns_box_is_the_turn_from_its_seam_whichever_side_its_edges_end`
+/// (#25083), through a file: a cylinder of radius 2 and height 1.5 whose seam is the ruling at
+/// angle 0, one of its rims starting `off` rad round from the seam (its vertex written up to
+/// 8e-6 mm from the seam's end, under the file's 1e-5 mm). Whichever rim and whichever side,
+/// it builds the closed cylinder with nothing found and the volume of its closed form; in the
+/// pin a rim 1e-9 rad before the seam turned the face's frame there and the check failed the
+/// face on a near miss of its seam.
+#[test]
+fn a_cylinder_whose_rim_starts_a_hair_off_its_seam_is_the_cylinder() {
+    let (r, h) = (2.0, 1.5);
+    for off in [1e-9, -1e-9, 6e-7, -6e-7, 4e-6, -4e-6] {
+        for upper in [false, true] {
+            let mut w = W::default();
+            let at = |a: f64, z: f64| [r * fmath::cos(a), r * fmath::sin(a), z];
+            let (a0, a1) = if upper { (0.0, off) } else { (off, 0.0) };
+            let (v0, v1) = (w.vertex(at(a0, 0.0)), w.vertex(at(a1, h)));
+            let rim = |w: &mut W, v: u64, z: f64| {
+                let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+                w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+            };
+            let (b, t) = (rim(&mut w, v0, 0.0), rim(&mut w, v1, h));
+            let seam = w.line_edge((v0, at(0.0, 0.0)), (v1, at(0.0, h)), true);
+            let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+            let side = side(
+                &mut w,
+                &Cyl {
+                    circles: [b, t],
+                    seam,
+                    surface,
+                },
+                true,
+            );
+            let ob = w.oe(b, false);
+            let bb = w.bound(&[ob], true, true);
+            let pb = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let bottom = w.face(&[bb], pb, false);
+            let ot = w.oe(t, true);
+            let tb = w.bound(&[ot], true, true);
+            let pt = w.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let top = w.face(&[tb], pt, true);
+            let shell = closed_shell(&mut w, &[bottom, side, top]);
+            let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+            let s = built(&w.file_in(&[solid], 1e-5, false));
+            assert_eq!(s.kind, SolidOrSheet::Solid, "{off} {upper}");
+            assert_eq!(counts(&s), [2, 2, 3, 3, 2], "{off} {upper}");
+            let want = PI * r * r * h;
+            assert!(
+                (vol(&s) - want).abs() < 1e-6 * want,
+                "{off} {upper}: {}",
+                vol(&s)
+            );
+        }
+    }
+}
+
 /// A uncertainty wider than the whole part is the file's own statement: a cylinder 0.05 mm in
 /// radius and 0.1 mm tall under an uncertainty of 0.01 and of 0.005 mm is still that
 /// cylinder, with the volume of its closed form, never a prism or a body the accuracy swallows.
@@ -2929,6 +2985,27 @@ fn a_ball_cut_flat_with_no_flat_is_left_as_read() {
     near(sheet_area(&s), 80.0 * PI);
 }
 
+/// The pin's `a_ring_cut_flat_imports_as_the_torus_less_the_cap_its_one_loop_bounds` (#25133,
+/// its `torus_ring_flat_one_loop.step`, tests/data, MIT OR Apache-2.0, a synthetic ring by the
+/// SolidCraft contributors): a torus of radii 20 and 5 about z cut flat by the plane x = 23, two
+/// faces sharing one closed spline edge, the flat inside it and the rest of the torus outside
+/// it, the torus face's one loop clockwise about it. It reads as the torus less the cap, one
+/// closed body of two faces; the spline edge and the torus's two seams through one new vertex
+/// as its edges. The spline lies 1.26e-4 mm off the torus, past the file's 1e-5 mm, so the
+/// loop's way round is read with the edge's proved gap (`near_proofs`); before, the loop could
+/// not be placed, the face was left as the cap turned over, and the body was refused. Volume
+/// `2 pi^2 20 25` less the cap's 131.0363616589 (the pin's Gauss-Legendre figure, steady from
+/// 50 to 400 points); the strip the spline leaves is under 0.06 mm^3.
+#[test]
+fn a_ring_cut_flat_is_the_torus_less_the_cap_its_one_loop_bounds() {
+    let t = include_str!("data/torus_ring_flat_one_loop.step");
+    let s = built(&parse(t).unwrap().exchange);
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert_eq!(counts(&s), [2, 2, 2, 3, 2]);
+    let want = 2.0 * PI * PI * 20.0 * 25.0 - 131.036_361_658_9;
+    assert!((vol(&s) - want).abs() < 0.06, "{} against {want}", vol(&s));
+}
+
 /// The pin's #15046: a ball written as two faces on one sphere sharing one loop, the cap past
 /// x = 6 and the rest round it, each loop as it bounds its own face (the rest's clockwise about
 /// the outward normal). The rest faces the same way on the same sphere, so it is completed
@@ -4330,11 +4407,125 @@ fn square_on_a_closed_polygon(corners: &[V], knots: &str, a: V, b: V) -> Built {
     try_built(&w.file_in(&[model], 1e-3, false)).unwrap_or_else(|e| panic!("{a:?} {b:?}: {e:?}"))
 }
 
+/// The pin's `an_edge_tolerance_raised_over_its_pcurve_gap_passes_the_record_check` (#21916,
+/// solidcore#3388): the bilinear patch (10 u, 10 v, u v) mm bounded by its four sides, each a
+/// straight quadratic spline whose middle point is a quarter along (so it runs at an uneven
+/// pace, which no closed form at a steady pace lifts onto), the first split at its middle so the
+/// loop has five uses, in a file stating 1e-5 mm. The pin's stand-in kernel made each pcurve
+/// 1e-3 mm off and its 1.5 margin left the record check's zone (half the tolerance) short of
+/// the gap; scx writes or fits every pcurve itself and records the certified bound the check
+/// compares against whole, so the sheet reads with no finding and every raise, if any, holds
+/// its gap.
+#[test]
+fn an_edge_tolerance_raised_over_its_pcurve_gap_passes_the_record_check() {
+    let mut w = W::default();
+    let points: [V; 5] = [
+        [0.0, 0.0, 0.0],
+        [5.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 1.0],
+        [0.0, 10.0, 0.0],
+    ];
+    let vs: Vec<u64> = points.iter().map(|&p| w.vertex(p)).collect();
+    let mut uses = Vec::new();
+    for k in 0..5 {
+        let next = (k + 1) % 5;
+        let [p, q] = [points[k], points[next]];
+        let quarter: V = std::array::from_fn(|i| p[i] + 0.25 * (q[i] - p[i]));
+        let ids = [w.pt(p), w.pt(quarter), w.pt(q)];
+        let side = w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,({}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)",
+            list(&ids)
+        ));
+        let e = w.add(format!(
+            "EDGE_CURVE('',#{},#{},#{side},.T.)",
+            vs[k], vs[next]
+        ));
+        uses.push(w.oe(e, true));
+    }
+    let net = [points[0], points[4], points[2], points[3]].map(|p| w.pt(p));
+    let patch = w.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#{},#{}),(#{},#{})),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+        net[0], net[1], net[2], net[3]
+    ));
+    let bound = w.bound(&uses, true, true);
+    let face = w.face(&[bound], patch, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{open}))"));
+    let s = try_built(&w.file_in(&[model], 1e-5, false)).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    assert!(
+        s.findings.undecided.is_empty(),
+        "{:?}",
+        s.findings.undecided
+    );
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    assert_eq!(counts(&s)[2..], [1, 5, 5]);
+    for r in &s.raised {
+        assert!(r.after >= r.before, "{r:?}");
+    }
+    // The patch's area: the integral of |S_u x S_v| = |(10, 0, v) x (0, 10, u)| over the unit
+    // square, against the read sheet's.
+    let want = (0..400)
+        .flat_map(|i| (0..400).map(move |j| ((i as f64 + 0.5) / 400.0, (j as f64 + 0.5) / 400.0)))
+        .map(|(u, v)| (100.0 * u * u + 100.0 * v * v + 1e4).sqrt() / 1.6e5)
+        .sum::<f64>();
+    assert!(
+        (sheet_area(&s) - want).abs() < 1e-6 * want,
+        "{} against {want}",
+        sheet_area(&s)
+    );
+}
+
+/// The pin's `a_rim_written_as_two_edges_between_two_vertices_at_its_splines_seam_keeps_its_faces`
+/// (#25024, its `cylinder_rim_two_edges_at_spline_seam.step`, tests/data): a cylinder of radius
+/// 10 about z from z = 0 up to the plane z = 20 + x / 2, whose upper rim (an ellipse, a closed
+/// rational cubic spline) is two edges between two vertices 1.1 µm and 3.3 µm before the
+/// spline's seam, in a file stating 0.01 mm: one from the nearer through the seam and round to
+/// the farther, one the 2.2 µm between them. It reads whole: the plane cuts the cylinder at a
+/// mean height of 20, so its volume is `pi 10^2 20`.
+#[test]
+fn a_rim_written_as_two_edges_between_two_vertices_at_its_splines_seam_keeps_its_faces() {
+    let t = include_str!("data/cylinder_rim_two_edges_at_spline_seam.step");
+    let s = built(&parse(t).unwrap().exchange);
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert_eq!(counts(&s)[2], 3);
+    let want = PI * 10.0 * 10.0 * 20.0;
+    assert!(
+        (vol(&s) - want).abs() < 1e-6 * want,
+        "{} against {want}",
+        vol(&s)
+    );
+}
+
+/// The pin's `a_tube_whose_closed_patch_is_shorter_than_its_face_keeps_its_wall` (#25024, its
+/// `tube_patch_shorter_than_its_face.step`, tests/data): a tube from z = -0.005 to z = 10.005
+/// whose section is the square of side 20 with each corner rounded by the parabola touching its
+/// two sides at their middles (a closed quadratic B-spline), in a file stating 1 µm. Its wall is
+/// a spline patch closed round the tube from z = 0 to z = 10 only: the face is 5 µm longer than
+/// the patch at each end. It reads whole, the patch continued to its rims. The section is
+/// `400 - 4 (50 / 3) = 1000 / 3`, the volume that times 10.01.
+#[test]
+fn a_tube_whose_closed_patch_is_shorter_than_its_face_keeps_its_wall() {
+    let t = include_str!("data/tube_patch_shorter_than_its_face.step");
+    let s = built(&parse(t).unwrap().exchange);
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert_eq!(counts(&s)[2], 3);
+    let want = 1000.0 / 3.0 * 10.01;
+    assert!(
+        (vol(&s) - want).abs() < 1e-6 * want,
+        "{} against {want}",
+        vol(&s)
+    );
+}
+
 /// Pin `an_edge_round_a_closed_spline_between_two_vertices_at_its_seam_is_the_whole_curve`:
 /// an edge from a vertex 0.2 µm before the closing point round to one 0.8 µm before it (the
-/// 0.6 µm between them a second edge) is the whole curve, its two vertices at the closing
-/// point, told from the edge's pieces' certified lengths. It was taken for the 0.2 µm from
-/// its start to the closing point, and the sheet was refused. Pin
+/// 0.6 µm between them a second edge) is the rest of the curve, told from the edge's pieces'
+/// certified lengths. It was taken for the 0.2 µm from its start to the closing point, and the
+/// sheet was refused. The pin takes it for the whole curve, both its vertices at the closing
+/// point; scx restarts the curve at the first vertex and runs it round to the second, so
+/// neither stands off its edge and the check finds no two vertices one (PF94). Pin
 /// `a_short_edge_across_a_closed_splines_seam_is_that_edge_not_the_whole_curve`: an edge from
 /// 0.5 µm before the closing point to 0.5 µm after it is those 1 µm, on the curve restarted at
 /// its start, and the rest of the curve the second edge. Both read as the square, area 100.
@@ -4342,6 +4533,8 @@ fn square_on_a_closed_polygon(corners: &[V], knots: &str, a: V, b: V) -> Built {
 fn edges_between_two_vertices_at_a_closed_splines_seam_are_told_by_their_lengths() {
     let round = square_on_a_closed_spline([0.0, 2e-4, 0.0], [0.0, 8e-4, 0.0]);
     assert_eq!(round.kind, SolidOrSheet::Sheet);
+    assert!(round.findings.is_clean(), "{:?}", round.findings.list);
+    assert!(round.raised.is_empty(), "{:?}", round.raised);
     assert_eq!(counts(&round)[2..], [1, 2, 2]);
     assert!(
         (sheet_area(&round) - 100.0).abs() <= 1e-9 * 100.0,

@@ -595,8 +595,8 @@ impl<'a> Assembler<'a> {
             // Two vertices at the closing point cut the curve into the few µm between them and
             // the rest of it, and the edge is the one of the two it runs through: the rest (a
             // rim written from a vertex a hair before the closing point round to another a
-            // hair before that one) is the whole curve, both its vertices at the closing
-            // point; the few µm across it are those few µm, on the curve restarted. Which, is
+            // hair before that one) is the curve from the one round to the other (below); the
+            // few µm across it are those few µm, on the curve restarted. Which, is
             // read from the certified lengths of the edge's two pieces either side of the
             // closing point, not from the parameter range a knot span of any length may take:
             // both at most twice the allowance is the few µm (the pin's `open_or_closed`). A
@@ -625,12 +625,31 @@ impl<'a> Assembler<'a> {
                 }
                 all
             };
-            // An end at the closing point's parameter stays there; one only near it goes
-            // there unless the edge is the few µm across it.
-            if start_at_end || (start_near && !short) {
+            // Both vertices near the closing point, neither at its parameter, and the edge the
+            // rest of the curve between them (not the few µm): the curve restarted at the
+            // start's foot, running round to the end's, so both vertices stay on the edge, as
+            // far apart as the file has them. The pin takes both to the closing point (the
+            // whole curve), which leaves each vertex its gap to it as its accuracy, so that the
+            // larger ball holds the other vertex and the check refuses the two as one
+            // (`VerticesWithinCoincidence`); here no gap is made (truth over pin, PF94 #25024's
+            // `cylinder_rim_two_edges_at_spline_seam`). Decided from the vertices alone.
+            let rest_between = start_near
+                && end_near
+                && !short
+                && !start_at_end
+                && !end_at_start
+                && matches!(curve, Curve::Nurbs(_));
+            if rest_between && let Curve::Nurbs(n) = &curve {
+                let r = restarted(n, t0, self.allowance()).ok_or(BuildError::Pending {
+                    entity: id,
+                    waits: Waits::BSplineCurve,
+                })?;
+                t1 += whole.length();
+                curve = Curve::Nurbs(Arc::new(r));
+            } else if start_at_end || (start_near && !short) {
                 t0 = whole.min();
             }
-            if end_at_start || (end_near && !short) {
+            if !rest_between && (end_at_start || (end_near && !short)) {
                 t1 = whole.max();
             }
             if t1 <= t0 {
@@ -850,6 +869,29 @@ impl<'a> Assembler<'a> {
         Ok(Some(b.upper().max(first.lower())))
     }
 
+    /// Edge `id`'s `curve` over its interval against `surface`: the gap's upper bound past the
+    /// zone (`None` within it, [`Self::gap`]), and the proof of the closest bound the last
+    /// search found ([`OnSurface::prove`]), which lets the exact pcurve writer place the
+    /// edge's form within it.
+    fn edge_gap(
+        zone: f64,
+        entity: u64,
+        (id, curve, interval): (EdgeId, &Curve, Extent1d),
+        surface: &Surface,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Option<f64>, Option<OnSurface>)> {
+        let mut proved = None;
+        let g = Self::gap(zone, entity, GapKind::EdgeToFace, |aim| {
+            let (b, p) = OnSurface::prove(id, curve, &interval, surface, aim, budget, stop)?;
+            if p.is_some() {
+                proved = p;
+            }
+            Ok(b)
+        })?;
+        Ok((g, proved))
+    }
+
     /// Records `upper` as `entity`'s accuracy, and the raise where it is past `allowance`.
     fn record(
         &mut self,
@@ -914,15 +956,8 @@ impl<'a> Assembler<'a> {
                 .flatten()
                 .filter_map(|&fi| self.faces.get(fi).map(|f| (fi, &f.surface)));
             for (fi, s) in surfaces {
-                // The last search's proof: the closest bound found.
-                let mut proved = None;
-                let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aim| {
-                    let (b, p) = OnSurface::prove(*id, curve, interval, s, aim, budget, stop)?;
-                    if p.is_some() {
-                        proved = p;
-                    }
-                    Ok(b)
-                })?;
+                let (g, proved) =
+                    Self::edge_gap(zone, *entity, (*id, curve, *interval), s, budget, stop)?;
                 if let Some(p) = proved {
                     self.near.entry(fi).or_default().push(p);
                 }

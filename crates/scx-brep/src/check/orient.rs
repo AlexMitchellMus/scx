@@ -196,44 +196,7 @@ pub(super) fn check(t: &Tables, shells: Sel<'_, ShellId>) -> Result<(), Orientat
         let mut measured: Vec<(ShellId, Measured)> = Vec::with_capacity(ids.len());
         let mut judged = true;
         for &id in &ids {
-            let closed = t
-                .shells
-                .get(id)
-                .is_some_and(|s| s.wires.is_empty() && s.lone_vertices.is_empty());
-            // A face with this shell on both sides (a sheet, a dangling face) encloses
-            // nothing on either side: the shell has no side to judge. Every test below
-            // assumes each face separates the shell's region from another.
-            let single = |parts: &&[(crate::id::FaceId, FaceSide)]| {
-                parts
-                    .iter()
-                    .all(|&(f, _)| t.faces.get(f).is_some_and(|r| r.sides[0] != r.sides[1]))
-            };
-            let Some(parts) = faces.get(id).filter(|_| closed).filter(single) else {
-                judged = false;
-                break;
-            };
-            // A face in a plane the whole shell lies to one side of decides the side
-            // without a volume; failing that, the volume, tried again harder where the
-            // rules cannot separate it from zero.
-            // A shell of planes and turned faces has its volume in closed form (but for
-            // pcurves off the parameter lines): no extreme point is looked for.
-            let exact = parts.iter().all(|&(f, _)| {
-                t.faces.get(f).is_some_and(|r| {
-                    !matches!(r.surface, Surface::Nurbs(_) | Surface::Procedural(_))
-                })
-            });
-            let tried = support(t, parts).or_else(|| (!exact).then(|| extreme(t, parts)).flatten());
-            let result = tried.map(|positive| Measured {
-                volume: f64::NAN,
-                error: 0.0,
-                verdict: if positive {
-                    Verdict::Positive
-                } else {
-                    Verdict::Negative
-                },
-            });
-            let result = result.or_else(|| volume_of(t, parts));
-            let Some(m) = result else {
+            let Some(m) = shell_measured(t, &faces, id) else {
                 judged = false;
                 break;
             };
@@ -275,6 +238,60 @@ pub(super) fn check(t: &Tables, shells: Sel<'_, ShellId>) -> Result<(), Orientat
         }
     }
     Ok(())
+}
+
+/// The closed shell's side, by a support plane, an extreme point or the volume (in that
+/// order); `None` when the shell is not closed or a face has it on both sides.
+fn shell_measured(t: &Tables, faces: &ShellFaces, id: ShellId) -> Option<Measured> {
+    let closed = t
+        .shells
+        .get(id)
+        .is_some_and(|s| s.wires.is_empty() && s.lone_vertices.is_empty());
+    // A face with this shell on both sides (a sheet, a dangling face) encloses
+    // nothing on either side: the shell has no side to judge. Every test below
+    // assumes each face separates the shell's region from another.
+    let single = |parts: &&[(crate::id::FaceId, FaceSide)]| {
+        parts
+            .iter()
+            .all(|&(f, _)| t.faces.get(f).is_some_and(|r| r.sides[0] != r.sides[1]))
+    };
+    let parts = faces.get(id).filter(|_| closed).filter(single)?;
+    // A face in a plane the whole shell lies to one side of decides the side
+    // without a volume; failing that, the volume, tried again harder where the
+    // rules cannot separate it from zero.
+    // A shell of planes and turned faces has its volume in closed form (but for
+    // pcurves off the parameter lines): no extreme point is looked for.
+    let exact = parts.iter().all(|&(f, _)| {
+        t.faces
+            .get(f)
+            .is_some_and(|r| !matches!(r.surface, Surface::Nurbs(_) | Surface::Procedural(_)))
+    });
+    let tried = support(t, parts).or_else(|| (!exact).then(|| extreme(t, parts)).flatten());
+    let result = tried.map(|positive| Measured {
+        volume: f64::NAN,
+        error: 0.0,
+        verdict: if positive {
+            Verdict::Positive
+        } else {
+            Verdict::Negative
+        },
+    });
+    result.or_else(|| volume_of(t, parts))
+}
+
+/// For each shell of `ids`, whether it is closed and encloses a positive volume on its
+/// region's side (a solid's material shell), as the orientation check decides it:
+/// `Some(false)` for a negative one, `None` when it is not closed, has no volume to the
+/// arithmetic's precision, or the rules cannot decide it.
+pub(crate) fn shells_enclose(t: &Tables, ids: &[ShellId]) -> Vec<Option<bool>> {
+    let faces = shell_faces(t);
+    ids.iter()
+        .map(|&id| match shell_measured(t, &faces, id)?.verdict {
+            Verdict::Positive => Some(true),
+            Verdict::Negative => Some(false),
+            Verdict::Flat | Verdict::Unknown => None,
+        })
+        .collect()
 }
 
 /// The volume of a measured shell, found now if the shell's side was decided without it.

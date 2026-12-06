@@ -110,8 +110,12 @@ pub(crate) fn sweep_turn(
             _ => false,
         };
         if !fits {
-            // Not a slab body: a body of revolution about a parallel line goes the revolved
-            // route, anything else is refused there as `Turned` at this face.
+            // Not a slab body: a body bounded by planes goes face by face (the pin's prism
+            // route), a body of revolution about a parallel line the revolved route, anything
+            // else is refused there as `Turned` at this face.
+            if crate::sweep_turn_planes::takes(body) {
+                return crate::sweep_turn_planes::turn(body, origin, k, angle, id, cx);
+            }
             return crate::sweep_revolved::turn(body, origin, k, angle, id, cx);
         }
     }

@@ -168,6 +168,20 @@ fn covered_left(d: Directed, sides: [bool; 2]) -> Option<Directed> {
     }
 }
 
+/// How fast, per radian of turn, a cap edge through a point `r` from the axis moves away from
+/// its copy on the next plane, the edge running along `t` in the meridian plane (`x` radial,
+/// `y` along the axis) and the turns rising `lambda` per radian: the point moves `r` across
+/// the plane and `lambda` along the axis, and of that rise only the part square to the edge,
+/// `lambda |t.x| / |t|`, parts the two. `r` alone where `t` has no direction.
+fn apart(r: f64, lambda: f64, t: scx_num::vector2d::Vec2) -> f64 {
+    let along = fmath::hypot(t.x, t.y);
+    if along > 0.0 && along.is_finite() {
+        fmath::hypot(r, lambda * t.x.abs() / along)
+    } else {
+        r
+    }
+}
+
 impl Meeting {
     /// Arranges the turns of `region` in the meridian `frame` over `turns` (one or more) with
     /// no law, its farthest point `far` from the axis; `None` where they are apart.
@@ -228,27 +242,39 @@ impl Meeting {
                 .collect(),
         };
         // A cylinder's face stays under a turn.
-        let mut axial = false;
+        // The exposed strands of every plane's copies (a half turn's plane, added below, takes
+        // copies one of these planes has).
+        let mut exposed = Vec::new();
         for copies in planes.iter().map(|p| p.1) {
-            axial |= made.exposed(copies)?.into_iter().any(|d| {
-                made.line(d)
-                    .is_some_and(|[a, b]| a.x != 0.0 && axial_line(a, b, side, zone).is_some())
-            });
+            exposed.extend(made.exposed(copies)?);
         }
+        let axial = exposed.iter().any(|&d| {
+            made.line(d)
+                .is_some_and(|[a, b]| a.x != 0.0 && axial_line(a, b, side, zone).is_some())
+        });
         if axial && (rest - PI).abs() >= TAU / 16.0 {
             let half = if rest > PI { &before } else { &after };
             planes.push((PI, half));
             planes.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
         // Each corner's path from plane to plane is an edge, so longer than the resolution; on
-        // the axis a shorter one closes to a point (`AxisRun::path`).
-        let near = made
-            .stack
-            .points()
-            .iter()
-            .map(|&p| on_axis(p, zone).x.abs())
-            .filter(|&r| r > 0.0);
-        let slowest = speed(near.fold(f64::INFINITY, f64::min));
+        // the axis a shorter one closes to a point (`AxisRun::path`). And each cap edge lies
+        // apart from its copy on the next plane, by the part of the corner's path square to
+        // the edge (PF948): all of the turn about the axis, `r` per radian, but of the rise,
+        // `lambda` per radian, only the part across the edge. An edge along the axis keeps
+        // none of the rise, so its copy lies `r` per radian from it however far it climbs.
+        let mut slowest = f64::INFINITY;
+        for &d in &exposed {
+            let Some(seg) = made.stack.segment(d) else {
+                continue;
+            };
+            for s in [0.0, 1.0] {
+                let r = on_axis(seg.point_at(s), zone).x.abs();
+                if r > 0.0 {
+                    slowest = slowest.min(apart(r, lambda, seg.derivative_at(s)));
+                }
+            }
+        }
         let mut spans = 0;
         let ends = planes.iter().skip(1).map(|p| p.0).chain([TAU]);
         for (&(a, copies), b) in planes.iter().zip(ends) {

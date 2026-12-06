@@ -923,3 +923,78 @@ fn an_extrusion_keeps_edges_and_gaps_between_one_and_two_zones_wide() {
         }
     }
 }
+
+/// The pin's `with_arcs_swept_as_cylinders_the_span_is_swept_as_itself` (#25021,
+/// solidcraft#11394): a nearly straight cubic span, 4.7e-8 off a circle of radius 216985.56,
+/// closed by three lines down to y = -5 and extruded 10, drawn either way round. The pin took
+/// the span for an arc and made its wall a cylinder; a segment here says what it is, and a
+/// cubic within the zone of its chord is that line ([`Segment::exact_form`]), so the wall is a
+/// plane or the span's own extrusion, never a cylinder: 6 faces on 12 edges and 8 vertices, a
+/// clean solid, with the profile's volume (`10 A`, the pin's exact rational
+/// `69.763349001324390`) to within the zone over the span's chord times the height.
+#[test]
+fn a_nearly_straight_cubic_span_extrudes_as_itself_either_way_round() {
+    let q = [
+        Point2::new(-69.446366, 2.808157),
+        Point2::new(-69.743002617, 2.828967043),
+        Point2::new(-70.039639304, 2.849776091),
+        Point2::new(-70.336276, 2.870585),
+    ];
+    let (q4, q5) = (Point2::new(-70.336276, -5.0), Point2::new(-69.446366, -5.0));
+    let as_drawn = vec![
+        Segment::cubic(q[0], q[1], q[2], q[3]),
+        Segment::line(q[3], q4),
+        Segment::line(q4, q5),
+        Segment::line(q5, q[0]),
+    ];
+    let other_way_round = vec![
+        Segment::line(q[0], q5),
+        Segment::line(q5, q4),
+        Segment::line(q4, q[3]),
+        Segment::cubic(q[3], q[2], q[1], q[0]),
+    ];
+    let want = 69.763_349_001_324_39;
+    let d = doc();
+    let zone = d.resolution().zone().mm();
+    for (way, segs) in [
+        ("as drawn", as_drawn),
+        ("the other way round", other_way_round),
+    ] {
+        let r = Region::new(segs, vec![], d.resolution()).unwrap();
+        let m = extrude(
+            &r,
+            &plain(),
+            Span::new(mm(0.0), mm(10.0)),
+            &mut PlainCx::new().cx(&d),
+        )
+        .unwrap_or_else(|e| panic!("{way}: {e:?}"));
+        let b = &m.body;
+        assert_eq!(
+            [b.faces().len(), b.edges().len(), b.vertices().len()],
+            [6, 12, 8],
+            "{way}"
+        );
+        for f in b.faces() {
+            let s = f.surface();
+            assert!(!matches!(s, Surface::Cylinder(_)), "{way}: {s:?}");
+        }
+        let report =
+            scx_check::check(b, &mut PlainCx::new().cx(&d), scx_check::Scope::Import).unwrap();
+        assert!(report.list.is_empty(), "{way}: {:?}", report.list);
+        let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap()).with_about(Point3::ORIGIN);
+        let v = mass(
+            b,
+            &spec,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .volume;
+        let bound = zone * q[0].distance(q[3]) * 10.0;
+        assert!(
+            (v - want).abs() <= bound,
+            "{way}: {v} vs {want} (bound {bound})"
+        );
+    }
+}

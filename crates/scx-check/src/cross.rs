@@ -118,7 +118,7 @@
 //! edge (a corner patch touching a wall at one point), the general intersector asked about
 //! the whole boxes meets their contact at the vertex, where the surfaces are tangent or
 //! close, and refuses it. So before anything is intersected, each such vertex's ball is
-//! proved as above (`corner`, with no branch claim yet: the radius is `BALL` allowances,
+//! proved as above (`corner`, with no branch claim yet: the radius derived there from the allowance,
 //! cut to the nearest other edge); where it holds, every common point of the faces inside
 //! the ball lies within the inner disc and scores at most the disc's bound, inside the
 //! allowance. A uv box about the vertex's foot on each face whose image lies inside the
@@ -483,16 +483,20 @@ fn pair(
         // Decided before anything is asked.
         let accs_mm = accs.map(|acc| acc.length().mm());
         let bands = band::banded(body, [a, b], [ea, eb], &shared, allowed, accs_mm, budget);
-        let rest = bands
-            .iter()
-            .try_fold(ia_box, |bx, [band_a, _]| band_a.beyond(bx));
-        let mut asked: Vec<(Extent2d, Extent2d)> =
-            rest.map(|x| (x, ib_box))
-                .into_iter()
-                .chain(bands.iter().filter_map(|[band_a, band_b]| {
-                    band_a.within(ia_box).zip(band_b.beyond(ib_box))
-                }))
-                .collect();
+        let rest = bands.iter().fold(vec![ia_box], |boxes, [band_a, _]| {
+            boxes.into_iter().flat_map(|bx| band_a.beyond(bx)).collect()
+        });
+        let mut asked: Vec<(Extent2d, Extent2d)> = rest
+            .into_iter()
+            .map(|x| (x, ib_box))
+            .chain(bands.iter().flat_map(|[band_a, band_b]| {
+                let others = band_b.beyond(ib_box);
+                band_a
+                    .within(ia_box)
+                    .into_iter()
+                    .flat_map(move |x| others.clone().into_iter().map(move |y| (x, y)))
+            }))
+            .collect();
         // The corner holes (module doc, "Corners decided first"): at a vertex the faces
         // share with no edge, a ball the geometry proves holds no common point past its
         // inner disc takes a uv box of each face about the vertex out of every ask.

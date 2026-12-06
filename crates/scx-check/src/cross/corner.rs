@@ -5,12 +5,26 @@
 //! there without being traced finer. Outside the ball the branch certificates apply as they
 //! are.
 //!
-//! **The ball** has radius `r = BALL (claim + allowed)`, `claim` the pair's largest branch
-//! claim, cut to the nearest boundary edge of either face that does not end at `V`: one
-//! radius, chosen once per pair from the claim the search has to beat (a piece past `r`
-//! whose middle lies outside a face by more than its claim is settled by its own score,
-//! which a branch leaving `V` at more than a degree from a face's rim reaches by `r`). It
-//! has an inner disc of radius `inner = (allowed - gap) / 4`, `gap` the least distance from
+//! **The ball** (row `PF1257`: derived, not stated) has radius
+//! `r = max(beat / sin t, 4 x)`, `beat = claim + allowed` the claim and allowance the search
+//! has to beat (`claim` the pair's largest branch claim), cut to the nearest boundary edge of
+//! either face that does not end at `V`; one radius, chosen once per pair:
+//! - `t` is the least rim angle ([`RIM_DEGREES`]): a branch leaving `V` at more than `t` from
+//!   a face's rim lies outside it by `r sin t` past the ball, more than it claims, and is
+//!   settled by its own score;
+//! - `x` is how far from `V` the faces may stay within `beat` of each other
+//!   ([`meet_reach`]): their height difference over the plane grows at most as
+//!   `g x + k x^2 / 2`, `g` the slope between them and `k` a bound on their Hessians'
+//!   difference at `V`, so at a tangent contact they stay that close out to
+//!   `sqrt(2 beat / k)`. The holes cut about `V` reach a quarter of the ball along their
+//!   sides ([`hole`]), so with `4 x` the faces left to ask are apart by about `beat` where
+//!   they begin, and the intersector does not meet the slow parting the ball decides.
+//!   This term stops half way to the cut, so that every edge from `V` leaves the ball
+//!   before it ends on another edge, and at `1 / (4 k_max)`, `k_max` the larger of the two
+//!   heights' Hessians at `V`, so that each face stays a graph over the plane across it.
+//!
+//! The ball has an inner disc of radius `inner`, the widest whose bound (below) is within
+//! the allowance, `gap` the least distance from
 //! `V` of an end of a boundary edge of either face that ends there: a point of both faces in
 //! it scores at most its distance from that end (the module doc of `cross`, "Shared
 //! corners"), within the allowance. The gap is measured, not the vertex's recorded reach,
@@ -56,13 +70,18 @@
 //! its direction from its apex, so every set is widened by that angle.
 //!
 //! **A shared edge decides its own band** (#21215 shelled 2, ruled 12-06). Where the two
-//! faces share an edge `E` from `V`, one face's out edge and the other's in edge (opposite
-//! senses, as a manifold edge is used), both are graphs over the plane in the ball with
-//! their normals the same way along `n`, and their sectors share no bin outside `E`'s cone,
-//! then every point of both faces in the ball lies over the band between the two faces'
-//! trims of `E`. Each face's domain over the plane ends at its own trim of `E`: within the
-//! ball no other edge of it comes near, so it lies on its own side of that trim, the left of
-//! its loop, and the two loops run `E` opposite ways, so the sides are opposite. Two domains
+//! faces share an edge `E` from `V`, both are graphs over the plane in the ball, they lie on
+//! opposite sides of `E` there, and their sectors share no bin outside `E`'s cone, then every
+//! point of both faces in the ball lies over the band between the two faces' trims of `E`.
+//! Each face's domain over the plane ends at its own trim of `E`: within the ball no other
+//! edge of it comes near, so it lies on its own side of that trim, the left of its loop
+//! about its surface's normal. The sides are opposite where the two loops run `E` opposite
+//! ways (one face's out edge, the other's in edge) with the normals the same way along `n`,
+//! or the same way (both out, or both in) with the normals opposite ways along `n`: a loop
+//! runs about its surface's own normal (record orientation), so a face whose surface is
+//! reversed against the body's outside runs a manifold edge the same way as its neighbour,
+//! and has it on its right seen along `n` (row `PF1502`, the smooth joints at rig 17346's
+//! corner patches). Two domains
 //! on opposite sides of two curves meet only between the curves, and each trim lies within
 //! `E`'s recorded tolerance `acc` of `E` (read as the body gives it, never widened): a point
 //! of both faces off that band would have to lie over both domains, which do not meet there.
@@ -97,16 +116,15 @@ use scx_ssi::general;
 
 use super::{Bound, box_lower};
 
-/// Bins round a turn the direction sets are kept in.
-const BINS: usize = 1440;
+/// The least angle, in degrees, at which a branch leaving the vertex is taken to part from a
+/// face's rim (module doc, "The ball"): past the ball such a branch lies outside the face by
+/// `r sin t`, at least the claim and allowance it has to beat.
+const RIM_DEGREES: usize = 1;
 
-/// The ball's radius as a multiple of the claim and the allowance it has to beat (module
-/// doc): a branch leaving the vertex at an angle `t` from a face's rim lies outside it by
-/// `r sin t` at `r`, past `3 c` of claim for `t` above about a degree.
-const BALL: f64 = 64.0;
-
-/// Pieces each edge is cut into to find the run that lies within the ball.
-const RUNS: usize = 64;
+/// Bins round a turn the direction sets are kept in: a quarter of [`RIM_DEGREES`] each, so
+/// that two sets parted by the rim angle stay parted after each is rounded out by a bin on
+/// either side (every set is an outward cover), with two bins to spare.
+const BINS: usize = 4 * 360 / RIM_DEGREES;
 
 /// What the geometry at a shared vertex proves (module doc).
 #[derive(Clone, Copy, Debug)]
@@ -267,9 +285,17 @@ struct Passage {
     ids: [EdgeId; 2],
 }
 
-/// The parameter run of `curve` over `over` from its end at `t_v` that lies within `r` of
-/// `v` ([`RUNS`] pieces; the rest must lie past `r`), and the derivative's enclosure over it
-/// as a direction leaving `v`; `None` when the edge comes back within `r` or lies in it whole.
+/// The parameter run of `curve` over `over` from its end at the vertex (its start when
+/// `at_start`) that lies within `r` of `v`, and the derivative's enclosure over it as a
+/// direction leaving `v`; `None` when the edge comes back within `r`, lies in it whole, or
+/// its speed is not bounded.
+///
+/// The edge is cut into pieces from that end: the first of parameter length `r / (2 s)`,
+/// `s` a bound on the edge's speed over `over`, so that its image lies within `r / 2` of the
+/// end (mean value theorem), and each next twice as long, so that the cut takes about
+/// `log2(2 s L / r)` pieces for a parameter length `L` and the run found reaches past `r` by
+/// at most its own length again. The run is the pieces from the end whose boxes come within
+/// `r`; every later piece must lie past `r`.
 fn leaving(
     curve: &scx_curve::Curve,
     over: scx_num::extent1d::Extent1d,
@@ -278,30 +304,43 @@ fn leaving(
     r: f64,
 ) -> Option<Vec3<Ivl>> {
     let (t0, t1) = (over.min(), over.max());
-    #[allow(clippy::cast_precision_loss)]
-    let at = |i: usize| t0 + (t1 - t0) * i as f64 / RUNS as f64;
-    let near: Vec<bool> = (0..RUNS)
-        .map(|i| {
-            let p = curve.enclose_over(at(i), at(i + 1));
-            box_lower(v, &[p.x, p.y, p.z]) <= r
-        })
-        .collect();
-    let order: Vec<usize> = if at_start {
-        (0..RUNS).collect()
-    } else {
-        (0..RUNS).rev().collect()
-    };
-    let run = order
-        .iter()
-        .take_while(|&&i| near.get(i) == Some(&true))
-        .count();
-    if run == 0 || run == RUNS || order.iter().skip(run).any(|&i| near.get(i) == Some(&true)) {
+    let span = t1 - t0;
+    let d = curve.enclose_derivs_over::<1>(Ivl::new(t0, t1)).d[0];
+    let speed = (d.x.mag() * d.x.mag() + d.y.mag() * d.y.mag() + d.z.mag() * d.z.mag()).sqrt();
+    let first = 0.5 * r / speed;
+    if !(span > 0.0 && first.is_finite() && first > 0.0) {
         return None;
     }
+    // The parameter, measured from the vertex's end, where each piece starts; the last piece
+    // ends at the other end.
+    let from_end = |x: f64| if at_start { t0 + x } else { t1 - x };
+    let mut cuts = vec![0.0];
+    let mut len = first;
+    while let Some(&last) = cuts.last()
+        && last + len < span
+    {
+        cuts.push(last + len);
+        len *= 2.0;
+    }
+    cuts.push(span);
+    let near = |k: usize| {
+        let (Some(&x0), Some(&x1)) = (cuts.get(k), cuts.get(k + 1)) else {
+            return false;
+        };
+        let (a, b) = (from_end(x0), from_end(x1));
+        let p = curve.enclose_over(a.min(b), a.max(b));
+        box_lower(v, &[p.x, p.y, p.z]) <= r
+    };
+    let pieces = cuts.len() - 1;
+    let run = (0..pieces).take_while(|&k| near(k)).count();
+    if run == 0 || run == pieces || (run..pieces).any(near) {
+        return None;
+    }
+    let reach = *cuts.get(run)?;
     let (a, b) = if at_start {
-        (t0, at(run))
+        (t0, t0 + reach)
     } else {
-        (at(RUNS - run), t1)
+        (t1 - reach, t1)
     };
     let d = curve.enclose_derivs_over::<1>(Ivl::new(a, b)).d[0];
     Some(if at_start {
@@ -313,6 +352,64 @@ fn leaving(
             Ivl::from(0.0) - d.z,
         )
     })
+}
+
+/// The foot of `vertex` on face `f`: the parameters, on the out edge's pcurve, of the first
+/// pass of the face's loops through it; `None` where no loop passes it or that edge has no
+/// pcurve.
+fn foot(f: Face<'_>, vertex: VertexId) -> Option<Point2> {
+    let w = f
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .find(|u| u.end().id() == vertex && u.next().start().id() == vertex)?
+        .next();
+    let e = w.edge();
+    let EdgeShape::Curve { interval, .. } = e.shape() else {
+        return None;
+    };
+    let tv = if e.start().id() == vertex {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    let UseGeom::Pcurve { curve: pc, .. } = w.geom() else {
+        return None;
+    };
+    Some(pc.point(tv))
+}
+
+/// How far from the vertex the two faces may stay within `beat` of each other (module doc,
+/// "The ball"), read from their heights over the plane `[e1, e2, n]` (the first face's
+/// tangent plane at its foot) at their feet: their second-order model there grows as
+/// `D(x) = g x + k x^2 / 2` at most along any direction, `g` the second face's slope (the
+/// first's is zero) and `k` a bound on the two heights' Hessian difference over the boxes
+/// within `beat` of the feet (the larger eigenvalue bounded by the Frobenius norm), so the
+/// model parts them by `beat` no closer than `2 beat / (g + sqrt(g^2 + 2 k beat))`: `sqrt(2
+/// beat / k)` at a tangent contact, `beat / g` across a plain one; and the larger of the two
+/// heights' Hessian magnitudes there, `kappa`. This sizes the ball only;
+/// what the ball proves is proved by [`local`] over whatever radius it gets. Infinite where
+/// both vanish (the faces osculate); `None` where a height is not a graph at its foot.
+fn meet_reach(
+    [sa, sb]: [&scx_surface::Surface; 2],
+    [fa, fb]: [Point2; 2],
+    frame: [Vec3; 3],
+    beat: f64,
+) -> Option<(f64, f64)> {
+    let ha = general::height_hessian(sa, fa, beat, frame)?;
+    let hb = general::height_hessian(sb, fb, beat, frame)?;
+    let [m0, m1, m2] = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
+    let k = (m0.mag() * m0.mag() + 2.0 * m1.mag() * m1.mag() + m2.mag() * m2.mag()).sqrt();
+    let nb = sb.normal(fb, [Approach::Above; 2])?.as_vec();
+    let [e1, e2, n] = frame;
+    let (gx, gy) = (nb.dot(e1), nb.dot(e2));
+    let g = (gx * gx + gy * gy).sqrt() / nb.dot(n).abs();
+    let reach = 2.0 * beat / (g + (g * g + 2.0 * k * beat).sqrt());
+    let kappa = ha
+        .iter()
+        .chain(&hb)
+        .map(|x| x.mag())
+        .fold(0.0_f64, f64::max);
+    (!reach.is_nan() && !kappa.is_nan()).then_some((reach, kappa))
 }
 
 /// Face `f`'s passage through `vertex` (at `v`), or `None` where it is not one plain pass
@@ -330,7 +427,6 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
             }
             let mut edges = [(iv(Vec3::new(0.0, 0.0, 0.0)), 0.0); 2];
             let ids = [w.edge().id(), u.edge().id()];
-            let mut foot = None;
             for (k, x) in [w, u].into_iter().enumerate() {
                 let e = x.edge();
                 let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -346,12 +442,6 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
                 } else {
                     interval.max()
                 };
-                if k == 0 {
-                    let UseGeom::Pcurve { curve: pc, .. } = x.geom() else {
-                        return None;
-                    };
-                    foot = Some(pc.point(tv));
-                }
                 let d = leaving(curve, *interval, at_start, v, r)?;
                 let end = (curve.point(tv) - v).length();
                 if let Some(slot) = edges.get_mut(k) {
@@ -359,7 +449,7 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
                 }
             }
             found = Some(Passage {
-                foot: foot?,
+                foot: foot(f, vertex)?,
                 edges,
                 ids,
             });
@@ -368,26 +458,85 @@ fn passage(f: Face<'_>, vertex: VertexId, v: Point3, r: f64) -> Option<Passage> 
     found
 }
 
-/// The shared edge of the band (module doc): `E` and its cone in the plane, where the faces share an edge `E` from the vertex, one's out edge and the other's in edge,
-/// both turn the same way about `n` (`ccw`), and their sectors share no bin outside `E`'s
-/// cone; `None` otherwise.
+/// The shared edge of the band (module doc): `E` and its cone in the plane, where the faces
+/// share an edge `E` from the vertex and lie on opposite sides of it (one's out edge and the
+/// other's in edge with both turning the same way about `n` (`ccw`), or the same use of it
+/// with the two turning opposite ways), and their sectors share no bin outside `E`'s cone;
+/// `None` otherwise.
 fn shared_edge(
     [pa, pb]: [&Passage; 2],
     ccw: [bool; 2],
     [e1, e2]: [Vec3<Ivl>; 2],
     [sa, sb]: [&Dirs; 2],
 ) -> Option<(EdgeId, Dirs)> {
-    if ccw[0] != ccw[1] {
-        return None;
-    }
-    let k = (0..2).find(|&k| pa.ids.get(k).is_some() && pa.ids.get(k) == pb.ids.get(1 - k))?;
+    // The slot of `b`'s passage that puts the faces on opposite sides of an edge in slot `k`
+    // of `a`'s.
+    let other = |k: usize| if ccw[0] == ccw[1] { 1 - k } else { k };
+    let k = (0..2).find(|&k| pa.ids.get(k).is_some() && pa.ids.get(k) == pb.ids.get(other(k)))?;
     let id = *pa.ids.get(k)?;
     let mut own = Dirs::none();
-    for d in [pa.edges.get(k)?.0, pb.edges.get(1 - k)?.0] {
+    for d in [pa.edges.get(k)?.0, pb.edges.get(other(k))?.0] {
         let (from, len) = cone(d.dot(e1), d.dot(e2))?;
         own.arc(from, len);
     }
     (!sa.meets_outside(sb, sb, &own)).then_some((id, own))
+}
+
+/// What the ball at a vertex has measured, for [`edge_ball`].
+#[derive(Clone, Copy)]
+struct Reach {
+    /// The vertex.
+    v: Point3,
+    /// The ball's radius.
+    r: f64,
+    /// The inner disc's bound.
+    in_bound: f64,
+    /// How far, in radians, every direction set is widened (module doc, "Smear").
+    smear: f64,
+    /// The larger slope bound `sqrt(1 + |grad h|^2)` of the two faces over the ball.
+    slope: f64,
+    /// The vertex's edge-end gap.
+    gap: f64,
+    /// The pair's allowance.
+    allowed: f64,
+}
+
+/// The ball a shared edge `E` from the vertex decides (module doc, "A shared edge decides its
+/// own band"): every point of both faces in the ball lies over the band between their trims
+/// of `E`, so within `acc (1 + 2 g)` of `E`, `acc` its recorded tolerance as the body gives
+/// it (none recorded is an exact edge), where the faces' sectors, widened by the smear, share
+/// no bin of `cone` outside `E`'s own cone. `cone` holds every direction where nothing is
+/// read of the contact at the vertex, or the meeting cone where it is. `None` where no shared
+/// edge passes the vertex so or the bound is past the allowance.
+fn edge_ball(
+    body: &Brep,
+    passages: [&Passage; 2],
+    ccw: [bool; 2],
+    axes: [Vec3<Ivl>; 2],
+    [sec_a, sec_b]: [&Dirs; 2],
+    cone: &Dirs,
+    m: Reach,
+) -> Option<Local> {
+    let (id, own) = shared_edge(passages, ccw, axes, [sec_a, sec_b])?;
+    let band = body
+        .edge(id)
+        .map(|x| x.accuracy().map_or(0.0, |r| r.acc.length().mm()))
+        .filter(|b| b.is_finite())?;
+    let bound = m
+        .in_bound
+        .max((band * (1.0 + 2.0 * m.slope) + m.gap) * (1.0 + 16.0 * f64::EPSILON));
+    let (ca, sa, sb) = (
+        cone.widened(m.smear),
+        sec_a.widened(m.smear),
+        sec_b.widened(m.smear),
+    );
+    (bound <= m.allowed && !ca.meets_outside(&sa, &sb, &own.widened(m.smear))).then_some(
+        Local::Ball {
+            at: m.v,
+            r: m.r,
+            inner: bound,
+        },
+    )
 }
 
 /// The sector of face `f` in the plane (module doc): swept from the out edge's cone to the
@@ -429,29 +578,16 @@ pub(super) fn local(
         return Local::Open;
     };
     let v = vx.point();
-    let inner = (allowed - gap) / 4.0;
-    if inner.is_nan() || inner <= 0.0 {
-        return Local::Open;
-    }
-    // The ball: cut to the nearest boundary edge that does not end at the vertex.
-    let ends_here = |bd: &Bound<'_>| {
-        body.edge(bd.edge)
-            .is_some_and(|e| e.start().id() == vertex || e.end().id() == vertex)
-    };
-    let mut r = BALL * (claim + allowed);
-    for bd in bounds.iter().flat_map(|x| x.iter()) {
-        if !ends_here(bd) {
-            r = r.min(box_lower(v, &bd.bx));
-        }
-    }
-    if r <= 8.0 * inner {
+    // The room the inner disc's bound has (module doc, "The inner disc").
+    let room = allowed - gap;
+    if room.is_nan() || room <= 0.0 {
         return Local::Open;
     }
     let (sa, sb) = (a.surface(), b.surface());
-    let (Some(pa), Some(pb)) = (passage(a, vertex, v, r), passage(b, vertex, v, r)) else {
+    let (Some(fa), Some(fb)) = (foot(a, vertex), foot(b, vertex)) else {
         return Local::Open;
     };
-    let feet = [pa.foot, pb.foot];
+    let feet = [fa, fb];
     // The plane: the first face's tangent plane at the vertex's foot.
     let Some(n) = sa
         .normal(feet[0], [Approach::Above; 2])
@@ -468,6 +604,42 @@ pub(super) fn local(
         return Local::Open;
     };
     let e2 = n.cross(e1);
+    // The ball (module doc, "The ball"): past the rim angle's radius and four times the
+    // reach out to which the faces may stay within the claim and allowance of each other,
+    // cut to the nearest boundary edge that does not end at the vertex.
+    let beat = claim + allowed;
+    let Some((reach, kappa)) = meet_reach([sa, sb], feet, [e1, e2, n], beat) else {
+        return Local::Open;
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let rim = fmath::sin((RIM_DEGREES as f64).to_radians());
+    let ends_here = |bd: &Bound<'_>| {
+        body.edge(bd.edge)
+            .is_some_and(|e| e.start().id() == vertex || e.end().id() == vertex)
+    };
+    let cap = bounds
+        .iter()
+        .flat_map(|x| x.iter())
+        .filter(|bd| !ends_here(bd))
+        .map(|bd| box_lower(v, &bd.bx))
+        .fold(f64::INFINITY, f64::min);
+    // The reach's term stops half way to the cap: an edge from the vertex ends on another
+    // edge at least the cap away, so it leaves a ball of half that before it ends (an
+    // osculating pair, whose reach has no bound, would otherwise lie whole in the ball). It
+    // stops too at `1 / (4 kappa)`: `general::ball_box` takes a box reaching about twice the
+    // radius, over which each face's normal then turns by about half a radian at most, so
+    // each face stays a graph over the plane there.
+    let chart = 0.25 / kappa;
+    let r = (beat / rim)
+        .max((4.0 * reach).min(0.5 * cap).min(chart))
+        .min(cap);
+    // The inner disc is at most the room wide: a ball no wider proves nothing past it.
+    if r.is_nan() || r <= room {
+        return Local::Open;
+    }
+    let (Some(pa), Some(pb)) = (passage(a, vertex, v, r), passage(b, vertex, v, r)) else {
+        return Local::Open;
+    };
     let (ie1, ie2, ien) = (iv(e1), iv(e2), iv(n));
     // Each face a graph over the plane over the ball: its orientation there, the height's
     // gradient and Hessian enclosed.
@@ -518,6 +690,44 @@ pub(super) fn local(
         .chain(&pb.edges)
         .map(|x| x.1)
         .fold(0.0_f64, f64::max);
+    // The inner disc (module doc, "The inner disc"): the widest radius `x` past the apexes'
+    // offset `e` whose bound `(x + hmag x^2 / 2 + e + gap)(1 + 16 eps)` is within the
+    // allowance, the larger root of `hmag x^2 / 2 + x = room'`, rounded down.
+    let inner_for = |e: f64| -> Option<f64> {
+        let left = allowed / (1.0 + 16.0 * f64::EPSILON) - e - gap;
+        let x = 2.0 * left / (1.0 + (1.0 + 2.0 * hmag * left).sqrt()) * (1.0 - 4.0 * f64::EPSILON);
+        (x.is_finite() && x > e).then_some(x)
+    };
+    // A shared edge decides the band beside it from the sectors alone (module doc), before
+    // the contact at the vertex is read: a smooth joint, tangent all along `E`, has no
+    // isolated contact there for the cone to separate.
+    if let Some(inner) = inner_for(e)
+        && let in_edges =
+            (inner + 0.5 * hmag * inner * inner + e + gap) * (1.0 + 16.0 * f64::EPSILON)
+        && in_edges <= allowed
+    {
+        let reach = Reach {
+            v,
+            r,
+            in_bound: in_edges,
+            smear: fmath::asin(e / inner) + 1e-9,
+            slope,
+            gap,
+            allowed,
+        };
+        let all = Dirs(vec![true; BINS]);
+        if let Some(ball) = edge_ball(
+            body,
+            [&pa, &pb],
+            ccw,
+            [ie1, ie2],
+            [&sec_a, &sec_b],
+            &all,
+            reach,
+        ) {
+            return ball;
+        }
+    }
     let mut cone_dirs = Dirs::none();
     // The height difference's gradient over the disc.
     let (dx, dy) = (grads[0].0 - grads[1].0, grads[0].1 - grads[1].1);
@@ -551,10 +761,10 @@ pub(super) fn local(
         let d0 = 2.0 * (pta - ptb).length() + 1024.0 * f64::EPSILON * scale;
         let g = nta.as_vec().cross(ntb.as_vec()).length() + 16.0 * f64::EPSILON;
         let off = (pta - v).length();
-        if off > gap.max(inner) {
-            return Local::Tangent { vertex, at: v, r };
-        }
         e = e.max(off);
+        let Some(inner) = inner_for(e) else {
+            return Local::Tangent { vertex, at: v, r };
+        };
         let reach_t = r + off;
         let (Some(ha), Some(hb)) = (
             general::height_hessian(sa, ta, reach_t, [e1, e2, n]),
@@ -576,6 +786,13 @@ pub(super) fn local(
         }
         true
     };
+    let Some(inner) = inner_for(e) else {
+        return if tangent {
+            Local::Tangent { vertex, at: v, r }
+        } else {
+            Local::Open
+        };
+    };
     // The inner disc's bound: a point of both faces whose projection lies within `inner`
     // of the vertex's lies within `inner` plus its height over the plane of the vertex.
     let lift = 0.5 * hmag * inner * inner + e;
@@ -593,22 +810,26 @@ pub(super) fn local(
         sec_a.widened(smear),
         sec_b.widened(smear),
     );
-    // A shared edge decides the band beside it (module doc).
-    // `E`'s recorded tolerance as the body gives it: none recorded is an exact edge.
-    if let Some((id, own)) = shared_edge([&pa, &pb], ccw, [ie1, ie2], [&sec_a, &sec_b])
-        && let Some(band) = body
-            .edge(id)
-            .map(|x| x.accuracy().map_or(0.0, |r| r.acc.length().mm()))
-            .filter(|b| b.is_finite())
-    {
-        let bound = in_bound.max((band * (1.0 + 2.0 * slope) + gap) * (1.0 + 16.0 * f64::EPSILON));
-        if bound <= allowed && !ca.meets_outside(&sa_, &sb_, &own.widened(smear)) {
-            return Local::Ball {
-                at: v,
-                r,
-                inner: bound,
-            };
-        }
+    // A shared edge decides the band beside it (module doc), the cone read outside it.
+    let reach = Reach {
+        v,
+        r,
+        in_bound,
+        smear,
+        slope,
+        gap,
+        allowed,
+    };
+    if let Some(ball) = edge_ball(
+        body,
+        [&pa, &pb],
+        ccw,
+        [ie1, ie2],
+        [&sec_a, &sec_b],
+        &cone_dirs,
+        reach,
+    ) {
+        return ball;
     }
     if cone_dirs.is_empty() || !ca.meets(&sa_, &sb_) {
         Local::Ball {
@@ -624,9 +845,14 @@ pub(super) fn local(
 }
 
 /// A uv box of face `f` (of uv box `uv`) about `vertex`'s foot whose image lies within `r`
-/// of `at`: half-widths `r / 4` over certified bounds on `|S_u|` and `|S_v|` over `uv`
-/// ([`super::band::speeds`]), so by the mean value theorem every point of it lies within
-/// `r / 2` of the foot's image, which lies within `r / 2` of `at` (checked). Cut to `uv`.
+/// of `at`: half-widths `h_u`, `h_v` with `h_u |S_u| <= r / 4` and `h_v |S_v| <= r / 4` for
+/// certified bounds on the speeds over the box itself ([`super::band::speeds`]), so by the
+/// mean value theorem every point of it lies within `r / 2` of the foot's image, which lies
+/// within `r / 2` of `at` (checked). Cut to `uv`. The first box takes the speeds over all of
+/// `uv`; a side is then doubled while the doubled box's own speed bounds still keep it within
+/// `r / 4` (row `PF1502`: a corner patch slow near its vertex and fast across the rest of
+/// its box, rig 17346, whose first hole held a tenth of the ball). Each box is proved by its
+/// own bound, so this sizes the hole by a stated bound; it re-asks nothing.
 /// `None` where the face does not pass the vertex plainly, a speed is not finite or the
 /// foot lies too far.
 pub(super) fn hole(
@@ -643,19 +869,54 @@ pub(super) fn hole(
         return None;
     }
     let [su, sv] = super::band::speeds(s, uv)?;
-    let (hu, hv) = (0.25 * r / su, 0.25 * r / sv);
+    let mut h = [0.25 * r / su, 0.25 * r / sv];
     let positive = |h: f64| h.is_finite() && h > 0.0;
-    if !(positive(hu) && positive(hv)) {
+    if !h.into_iter().all(positive) {
         return None;
     }
     // Rounding of the box's sides moves its image by a few ulps of the parameters times the
     // speeds, far inside the half of `r` left over.
-    Extent2d::from_bounds(
-        (p.foot.x - hu).max(uv.x_min()),
-        (p.foot.y - hv).max(uv.y_min()),
-        (p.foot.x + hu).min(uv.x_max()),
-        (p.foot.y + hv).min(uv.y_max()),
-    )
+    let about = |[hu, hv]: [f64; 2]| {
+        Extent2d::from_bounds(
+            (p.foot.x - hu).max(uv.x_min()),
+            (p.foot.y - hv).max(uv.y_min()),
+            (p.foot.x + hu).min(uv.x_max()),
+            (p.foot.y + hv).min(uv.y_max()),
+        )
+    };
+    let mut bx = about(h)?;
+    // perf: at most one speed bound (three enclosures of the partials) per doubling, a few
+    // per hole on the cases measured (rows PF1502, PF1257).
+    let mut grow = [true; 2];
+    while grow.contains(&true) {
+        for k in 0..2 {
+            let mut wide = h;
+            let (Some(g), Some(w)) = (grow.get_mut(k), wide.get_mut(k)) else {
+                continue;
+            };
+            if !*g {
+                continue;
+            }
+            *w *= 2.0;
+            let [wu, wv] = wide;
+            let next = about(wide).filter(|&cand| {
+                super::band::speeds(s, cand)
+                    .is_some_and(|[su, sv]| wu * su <= 0.25 * r && wv * sv <= 0.25 * r)
+            });
+            let Some(cand) = next else {
+                *g = false;
+                continue;
+            };
+            // A side that covers the face's box across has nothing left to take.
+            *g = if k == 0 {
+                cand.x_min() > uv.x_min() || cand.x_max() < uv.x_max()
+            } else {
+                cand.y_min() > uv.y_min() || cand.y_max() < uv.y_max()
+            };
+            (h, bx) = (wide, cand);
+        }
+    }
+    Some(bx)
 }
 
 /// `bx` less the box `hole`, as at most four boxes (the sides left and right of the hole,
@@ -842,6 +1103,114 @@ mod tests {
             panic!("the cones are apart")
         };
         assert!(shared_edge([&a, &same], [true; 2], [ex, ey], [&sa, &ss]).is_none());
+        // A neighbour whose surface is reversed against the body's outside (PF1502, rig
+        // 17346's corner patches): its loop runs E the same way as A's but turns the other
+        // way about n, so it lies on E's other side too; folded onto A's side it does not.
+        let Some(sr) = sector(&same, false, [ex, ey]) else {
+            panic!("the cones are apart")
+        };
+        let Some((id, _)) = shared_edge([&a, &same], [true, false], [ex, ey], [&sa, &sr]) else {
+            panic!("a reversed neighbour on the other side of E")
+        };
+        assert_eq!(id, e);
+        let over = pass((ex, e), (d(1.0, 0.05), EdgeId::from_raw(2)));
+        let Some(so) = sector(&over, true, [ex, ey]) else {
+            panic!("the cones are apart")
+        };
+        assert!(shared_edge([&a, &over], [true, false], [ex, ey], [&sa, &so]).is_none());
+    }
+
+    /// A cylinder of radius `R` and its tangent plane along a ruling part by `y^2 / (2 R)`
+    /// to second order: the reach is `sqrt(2 beat R)`, where the true gap
+    /// `R - sqrt(R^2 - y^2)` is `beat` to within its fourth-order term. A plane tilted by
+    /// `a` about the ruling parts by `y tan a`: the reach is `beat / tan a`. The plane
+    /// against itself osculates: no reach bound.
+    #[test]
+    fn a_tangent_corner_s_reach_is_where_its_second_order_gap_is_the_allowance() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_surface::{Cylinder, Plane, Surface};
+        let big_r = 3.0;
+        let Ok(c) = Cylinder::new(Frame::WORLD, Length::from_mm(big_r), Sense::Forward) else {
+            panic!("a cylinder")
+        };
+        let cyl = Surface::Cylinder(c);
+        let o = Point2::new(0.0, 0.0);
+        let p0 = cyl.point(o);
+        let Some(n0) = cyl
+            .normal(o, [Approach::Above; 2])
+            .map(scx_num::vector3d::UnitVec3::as_vec)
+        else {
+            panic!("a normal")
+        };
+        let ruling = Vec3::new(0.0, 0.0, 1.0);
+        let across = n0.cross(ruling);
+        let plane = |n: Vec3| {
+            let Some(f) = Frame::new(p0, n, ruling) else {
+                panic!("a frame")
+            };
+            Surface::Plane(Plane::new(f))
+        };
+        let flat = plane(n0);
+        let frame = [ruling, n0.cross(ruling), n0];
+        let beat = 2e-5;
+        let Some((x, _)) = meet_reach([&flat, &cyl], [o, o], frame, beat) else {
+            panic!("both are graphs")
+        };
+        let want = (2.0 * beat * big_r).sqrt();
+        assert!((x / want - 1.0).abs() < 1e-3, "{x:e} against {want:e}");
+        let gap = big_r - (big_r * big_r - x * x).sqrt();
+        assert!((gap / beat - 1.0).abs() < 1e-3, "{gap:e}");
+        // Tilted about the ruling by a: slope tan a between the two planes.
+        let a: f64 = 0.1;
+        let (ca, sa) = (fmath::cos(a), fmath::sin(a));
+        let tilted = plane(n0 * ca + across * sa);
+        let Some((x, _)) = meet_reach([&flat, &tilted], [o, o], frame, beat) else {
+            panic!("both are graphs")
+        };
+        let want = beat * ca / sa;
+        assert!((x / want - 1.0).abs() < 1e-9, "{x:e} against {want:e}");
+        let Some((x, _)) = meet_reach([&flat, &flat], [o, o], frame, beat) else {
+            panic!("a plane is a graph")
+        };
+        assert!(x.is_infinite(), "{x:e}");
+    }
+
+    /// The walls of a capped cylinder meet along smooth ruling edges, tangent all along: at
+    /// a rim vertex two neighbouring walls share the ruling, lie on opposite sides of it and
+    /// get a ball from the edge's band alone (PF1502), as the cap gets none from the walls'
+    /// joint.
+    #[test]
+    fn cylinder_walls_meeting_at_a_rim_vertex_get_a_ball_from_their_ruling() {
+        use scx_brep::Document;
+        use scx_testkit::bodies::{Kind, generate};
+        let draft = generate(Kind::Cylinder, 0, 4).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let wall = |f: &Face<'_>| matches!(f.surface(), scx_surface::Surface::Cylinder(_));
+        let mut balls = 0;
+        for v in body.vertices() {
+            let walls: Vec<Face<'_>> = body
+                .faces()
+                .filter(|f| wall(f) && f.uses().any(|u| u.edge().ends().contains(&v.id())))
+                .collect();
+            let [a, b] = walls.as_slice() else {
+                continue;
+            };
+            let (Some(ba), Some(bb)) = (crate::cross::bounds(*a), crate::cross::bounds(*b)) else {
+                panic!("walls have edges")
+            };
+            match local(&body, [*a, *b], [&ba, &bb], v.id(), 0.0, 1e-5, 1e-4) {
+                Local::Ball { inner, .. } => {
+                    assert!(inner <= 1e-5, "{inner:e}");
+                    balls += 1;
+                }
+                other => panic!("walls at {:?}: {other:?}", v.id()),
+            }
+        }
+        assert!(balls >= 4, "{balls}");
     }
 
     /// The cosine and sine over a bin hold every value inside it, an extremum included.

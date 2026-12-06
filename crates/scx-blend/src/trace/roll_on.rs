@@ -86,15 +86,35 @@ pub(crate) fn piece(
 ) -> Result<Option<Run>, TraceError> {
     // the shared face keeps its slot; the other slot's support is the round's, as `next`
     // holds it
-    let Some(keep) = (0..2).find(|&j| next.faces().contains(pick(&run.faces(), j))) else {
-        return Ok(None);
-    };
-    let swap = 1 - keep;
     let Some(n) = next.faces().iter().position(|f| *f == at.onto) else {
         return Ok(None);
     };
+    let keep = match (0..2).find(|&j| next.faces().contains(pick(&run.faces(), j))) {
+        Some(keep) => keep,
+        // row PF1495 (the pin's #15767 case 2): `next` rolled over whole onto `at.onto`
+        // (`crate::tangent_roll`), so the runs share no face; the leaving rail's slot is
+        // swapped, and the kept face runs on smoothly into `next`'s other face across an edge
+        // at the join, where the two balls are one
+        None if rolled_onto(body, next, at.onto)
+            && smooth_at(
+                body,
+                *pick(&run.faces(), 1 - at.rail),
+                *pick(&next.faces(), 1 - n),
+                at.vertex,
+                scale,
+                budget,
+                stop,
+            )? =>
+        {
+            1 - at.rail
+        }
+        None => return Ok(None),
+    };
+    let swap = 1 - keep;
     let kept = *pick(&run.faces(), keep);
-    if *pick(&run.faces(), swap) == at.onto || *pick(&next.faces(), 1 - n) != kept {
+    if *pick(&run.faces(), swap) == at.onto
+        || (*pick(&next.faces(), 1 - n) != kept && next.faces().contains(&kept))
+    {
         return Ok(None);
     }
     let round = pick(next.blend().supports(), n);
@@ -109,6 +129,47 @@ pub(crate) fn piece(
         Some(p) if p.whole => Ok(Some(p.run)),
         _ => Ok(None),
     }
+}
+
+/// Whether `next` runs on `face` though its edge is not on it: it rolled over whole onto that
+/// face ([`crate::tangent_roll`], row `PF1495`).
+fn rolled_onto(body: &Brep, next: &Run, face: FaceId) -> bool {
+    body.edge(next.edge())
+        .is_some_and(|x| !x.fins().any(|fin| fin.face == face))
+}
+
+/// Whether faces `a` and `b` meet at `v` across an edge that is smooth (row `PF1495`).
+///
+/// # Errors
+///
+/// The budget's and the stop's, and a refused read of the edge's sides.
+fn smooth_at(
+    body: &Brep,
+    a: FaceId,
+    b: FaceId,
+    v: VertexId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(false);
+    };
+    for x in vertex.edges() {
+        let faces: Vec<FaceId> = x.fins().map(|f| f.face).collect();
+        if !(faces.contains(&a) && faces.contains(&b)) {
+            continue;
+        }
+        return match crate::plan::character(body, x.id(), size, budget, stop) {
+            Ok(c) => Ok(c == crate::plan::Character::Smooth),
+            Err(crate::PlanError::Exhausted(e)) => Err(TraceError::Exhausted(e)),
+            Err(crate::PlanError::Stopped) => Err(TraceError::Stopped),
+            Err(crate::PlanError::Read { cause, .. }) => Err(cause),
+            // `character` refuses with no other cause
+            Err(_) => Err(TraceError::NoEdge { edge: x.id() }),
+        };
+    }
+    Ok(false)
 }
 
 /// A piece of a roll-on as marched: whole where both rails reach the join on their faces,

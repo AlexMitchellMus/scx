@@ -191,7 +191,7 @@ const THROUGH_WORK: u64 = 2;
 const THROUGH_BASE: u64 = 64;
 
 /// A seed within this many coincidences of a step's span is on it.
-const NEAR: f64 = 4.0;
+pub(super) const NEAR: f64 = 4.0;
 
 /// The most steps one walk takes, as the pin's trace (`MAX_TRACE_POINTS`: upstream fails a
 /// trace on its 5000th point, "the tolerance is too small or a surface is poorly defined").
@@ -839,16 +839,23 @@ fn through_in(
     };
     // The march orients a branch as the points are oriented; where it turned an open one
     // round (a middle chord across the normals' turn), its ends are not the points' ends.
+    // The ends are told apart in both charts, not in space: a run cut at a periodic seam
+    // at both ends (a closed curve the seam crosses once) starts and ends at one point,
+    // each end on its own side of the seam, and in space rounding alone told them apart
+    // (PF1528).
     if !closed {
-        let start = b
-            .curve
-            .points()
-            .first()
-            .map(|q| Point3::new(q[0], q[1], q[2]));
-        let (Some(s), Some(a), Some(z)) = (start, pts.first(), pts.last()) else {
+        let t0 = b.curve.knots().first().copied();
+        let (Some(t0), Some(a), Some(z)) = (t0, pts.first(), pts.last()) else {
             return Ok(None);
         };
-        if (s - a.1).length() > (s - z.1).length() {
+        let off = |uv: &[Point2; 2]| {
+            b.pcurves
+                .iter()
+                .zip(uv)
+                .map(|(c, q)| (c.point(t0) - *q).length())
+                .fold(0.0, f64::max)
+        };
+        if off(&a.0) > off(&z.0) {
             return Ok(None);
         }
     }
@@ -1148,10 +1155,19 @@ impl March<'_, '_> {
         let Some(st) = self.state(uv) else {
             return Ok(None);
         };
-        // An open run's end is the traced rim point itself, as the cubic keeps it: the
-        // edges and vertices it meets were placed there. Inside, the point is solved again
-        // on a plane across the neighbour chord.
-        let st = if !closed && (i == 0 || i + 1 == n) {
+        // An open run's end on the rim is the traced rim point itself, as the cubic keeps it:
+        // the edges and vertices it meets were placed there. One on a periodic seam is solved
+        // on the seam line (PF1528): the trace cuts there on its chord, off both surfaces by
+        // up to the chord's sag, and no span ending at that point proves once it is shorter
+        // than the resolution. Inside, the point is solved again on a plane across the
+        // neighbour chord.
+        let end = !closed && (i == 0 || i + 1 == n);
+        let st = if let Some(fix) = end.then(|| self.on_seam(&uv)).flatten() {
+            let Corr::Done(st) = self.correct(uv, fix) else {
+                return Ok(None);
+            };
+            st
+        } else if end {
             Box::new(State { p, ..st })
         } else {
             let Some(d) = dir.normalized() else {
@@ -1174,6 +1190,23 @@ impl March<'_, '_> {
         };
         let sign = if fr.t.dot(dir) >= 0.0 { 1.0 } else { -1.0 };
         Ok(Some((Self::vert(&st, &fr, sign), fr)))
+    }
+
+    /// The seam line `uv` lies on, as the fix that solves a point on it: an extent edge of a
+    /// side whose two edges on that axis are one curve of points.
+    fn on_seam(&self, uv: &[Point2; 2]) -> Option<Fix> {
+        (0..2).find_map(|k| {
+            let sd = self.side(k);
+            (0..2).find_map(|axis| {
+                let x = coord(uv, k, axis);
+                let on = x == sd.lo(axis) || x == sd.hi(axis);
+                (on && sd.seam.get(axis).copied().unwrap_or(false)).then_some(Fix::Edge {
+                    k,
+                    axis,
+                    at: x,
+                })
+            })
+        })
     }
 
     /// The vertices [`through`] puts between the kept vertices `a` and `b`, in order: none
@@ -2147,17 +2180,29 @@ impl March<'_, '_> {
                         continue;
                     }
                     // The rim: the exit must be at a seed, or on a curve the answer holds there.
-                    let Some(i) = self.seed_at(&next) else {
-                        let (v, n) = self
-                            .along_end(&next, nfr.t * sign)?
-                            .ok_or_else(|| stalled(next.p, h))?;
-                        verts.push(v);
-                        runs.push(Run {
-                            verts,
-                            start: run_start,
-                            end: Cut::Node(n),
-                        });
-                        return Ok(runs);
+                    let (next, nfr, i) = if let Some(i) = self.seed_at(&next) {
+                        (next, nfr, i)
+                    } else {
+                        if let Some((v, n)) = self.along_end(&next, nfr.t * sign)? {
+                            verts.push(v);
+                            runs.push(Run {
+                                verts,
+                                start: run_start,
+                                end: Cut::Node(n),
+                            });
+                            return Ok(runs);
+                        }
+                        // A shallow exit short of a corner (the pin's
+                        // `short_of_shallow_crossing`): the arc ends at the corner seed.
+                        let Some(i) = self.shallow_seed(&next, nfr.t, k, axis, h) else {
+                            return Err(stalled(next.p, h));
+                        };
+                        let at = self.seeds.get(i).map(|s| s.uv);
+                        let corner = at.and_then(|uv| self.state(uv));
+                        let Some((c, cfr)) = corner.and_then(|c| frame(&c).map(|f| (c, f))) else {
+                            return Err(stalled(next.p, h));
+                        };
+                        (c, cfr, i)
                     };
                     let Some(s) = self.seeds.get(i) else {
                         return Err(stalled(next.p, h));
@@ -2182,6 +2227,45 @@ impl March<'_, '_> {
             last_h = Some(h);
             steps += 1;
         }
+    }
+
+    /// The corner seed an arc that leaves surface `k`'s extent across `axis` at `e`, with
+    /// unit tangent `t`, at a shallow angle, stops short of (the pin's
+    /// `short_of_shallow_crossing`, ported to the march's exit): an unused rim seed within
+    /// the last step `h`, on the arc's line through `e` within [`NEAR`] coincidences, and
+    /// along it no farther than the two tubes of radius `tol` about the arc and the rim
+    /// meet, `gap sin(theta) <= 2 tol` for the angle `theta` between the arc and the rim.
+    /// There the exit's place along the rim is only known to `tol / sin(theta)`, and the
+    /// corner, where the other surface's rim crosses this one's, is where the arc ends.
+    fn shallow_seed(&self, e: &State, t: Vec3, k: usize, axis: usize, h: f64) -> Option<usize> {
+        let j = e.j.get(k)?;
+        // the rim is the iso-line of `axis`: it runs along the other partial
+        let rim = if axis == 0 { j.sv } else { j.su };
+        let (rl, tl) = (rim.length(), t.length());
+        if rl <= 0.0 || tl <= 0.0 {
+            return None;
+        }
+        let sin = t.cross(rim).length() / (rl * tl);
+        let mut best: Option<(f64, usize)> = None;
+        for (i, s) in self.seeds.iter().enumerate() {
+            if s.used || s.rim.is_none() {
+                continue;
+            }
+            let d = s.point - e.p;
+            let gap = d.length();
+            if gap > h || gap * sin > 2.0 * self.tol {
+                continue;
+            }
+            let along = d.dot(t) / tl;
+            let off = (gap * gap - along * along).max(0.0).sqrt();
+            if off > NEAR * self.tol {
+                continue;
+            }
+            if best.is_none_or(|(b, j)| gap < b || (gap == b && i < j)) {
+                best = Some((gap, i));
+            }
+        }
+        best.map(|(_, i)| i)
     }
 
     /// The seed nearest the exit point `e`, within `NEAR` coincidences.

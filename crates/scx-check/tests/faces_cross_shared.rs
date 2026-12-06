@@ -439,6 +439,75 @@ fn turned_back_at(back: f64, lift: f64) -> Brep {
     s.d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
+/// [`turned_back`] with the flat face a plane rectangle, `x` from -3 to 0 and `y` from -1 to 8, so its
+/// side at `x = 0` runs a millimetre past the shared edge's start: from (0, -1) to (0, 0) it is
+/// a free edge of its own.
+fn turned_back_short(back: f64) -> Brep {
+    let doc = Document::default();
+    let mut s = Sheet { d: Draft::new() };
+    let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let knots = |d: usize| {
+        let k = [vec![0.0; d + 1], vec![1.0; d + 1]].concat();
+        KnotVector::new(d, k).unwrap()
+    };
+    let curve = |s: &mut Sheet, points: Vec<[f64; 3]>, ends: [VertexId; 2]| {
+        let c = NurbsCurve::new(knots(points.len() - 1), points, None).unwrap();
+        s.edge(Curve::Nurbs(c.into()), 0.0, 1.0, ends)
+    };
+    let face = |s: &mut Sheet, net: Vec<[f64; 3]>, uses: Vec<(EdgeId, Sense)>| {
+        let net = Net::new(4, 2, net).unwrap();
+        let wall = NurbsSurface::new(knots(3), knots(1), net, None).unwrap();
+        let surface = Surface::Nurbs(Arc::new(wall));
+        let loops = s.d.exact_loops(&surface, &[uses], &doc).unwrap();
+        s.d.add_face(FaceRecord::new(surface, [shell, shell], loops))
+            .unwrap();
+    };
+    let rim_at = [0.0, 8.0].map(|y| [0.0, y, 0.0]);
+    let rim = rim_at.map(|q| s.v(Point3::new(q[0], q[1], q[2])));
+    let shared = curve(&mut s, rim_at.to_vec(), rim);
+
+    // The flat face, on the plane z = 0.
+    let pts = [[-3.0, -1.0, 0.0], [0.0, -1.0, 0.0], [-3.0, 8.0, 0.0]];
+    let [c0, c1, c2] = pts.map(|q| s.v(Point3::new(q[0], q[1], q[2])));
+    let uses = vec![
+        curve(&mut s, vec![pts[0], pts[1]], [c0, c1]),
+        curve(&mut s, vec![pts[1], rim_at[0]], [c1, rim[0]]),
+        shared,
+        curve(&mut s, vec![rim_at[1], pts[2]], [rim[1], c2]),
+        curve(&mut s, vec![pts[2], pts[0]], [c2, c0]),
+    ];
+    let plane = Surface::Plane(Plane::new(
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+    ));
+    let loops = s.d.exact_loops(&plane, &[uses], &doc).unwrap();
+    s.d.add_face(FaceRecord::new(plane, [shell, shell], loops))
+        .unwrap();
+
+    // The turned one, as in `turned_back_at` with no lift, uv = (t, y / 8).
+    let section = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [(-8.0 * back - 2.0) / 3.0, 1.0],
+        [-1.0, -3.0],
+    ];
+    let row = |y: f64| section.iter().map(|&[x, z]| [x, y, z]).collect::<Vec<_>>();
+    let far = [0.0, 8.0].map(|y| s.v(Point3::new(-1.0, y, -3.0)));
+    let across = [0, 1].map(|i| curve(&mut s, row(8.0 * i as f64), [rim[i], far[i]]));
+    let side = curve(&mut s, vec![[-1.0, 0.0, -3.0], [-1.0, 8.0, -3.0]], far);
+    let uses = vec![
+        across[0],
+        side,
+        (across[1].0, Sense::Reversed),
+        (shared.0, Sense::Reversed),
+    ];
+    let net = section
+        .iter()
+        .flat_map(|&[x, z]| [0.0, 8.0].map(|y| [x, y, z]))
+        .collect();
+    face(&mut s, net, uses);
+    s.d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
 /// What the full face-crossing search of `b` finds within `budget` units.
 fn found_within(b: &Brep, budget: u64) -> Findings {
     let doc = Document::with_resolution(b.resolution());
@@ -572,4 +641,25 @@ fn a_crossing_beside_a_shared_edge_between_its_samples_is_found() {
         f.list,
         f.undecided
     );
+}
+
+/// A smooth joint whose flat face's box side runs past the shared edge (row PF1503) is banded
+/// along the edge's stretch: walls that turn back without reaching the flat face are proved
+/// clean within a small budget (asked whole, the pair ran along the joint's rim and spent
+/// three hundred times as much), and walls that
+/// cross a millimetre or a tenth of one from the edge are still found.
+#[test]
+fn a_smooth_joint_shorter_than_its_box_side_is_banded() {
+    let allowed = 1e-5;
+    // 529 units here; asked whole, the pair spent 163,843.
+    let f = found_within(&turned_back_short(-0.1), 20_000);
+    assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
+    for back in [1e-3, 0.1] {
+        let f = found_within(&turned_back_short(back), 2_000_000);
+        let [Finding::FacesCross { witness, depth, .. }] = &f.list[..] else {
+            panic!("{back}: {:?} {:?}", f.list, f.undecided);
+        };
+        assert!(depth.lower() > allowed, "{back}: {depth:?}");
+        assert!((witness.x + back).abs() < 1e-6 && witness.z.abs() < 1e-6);
+    }
 }

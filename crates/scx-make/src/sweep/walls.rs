@@ -65,7 +65,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::tol::zone_for_size;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::NurbsCurve;
@@ -163,6 +163,55 @@ pub(crate) fn build_open(
 pub(super) enum Profile<'a> {
     Region(&'a Region),
     Chain(&'a Polycurve),
+}
+
+impl<'a> Profile<'a> {
+    /// The resolution the profile was built at.
+    pub(super) fn resolution(self) -> Resolution {
+        match self {
+            Profile::Region(r) => r.resolution(),
+            Profile::Chain(c) => c.resolution(),
+        }
+    }
+
+    /// Its loops' segments in the stored order, each with whether the region turned it and
+    /// its id: a region's outer loop then its holes; a chain's one run as the outer loop.
+    pub(super) fn loops(self) -> Vec<(&'a [Segment], bool, LoopId)> {
+        match self {
+            Profile::Region(r) => loops_of(r)
+                .map(|(l, turned, id)| (l.segments(), turned, id))
+                .collect(),
+            Profile::Chain(c) => vec![(c.segments(), false, LoopId::Outer)],
+        }
+    }
+
+    /// Whether the profile is an open chain: its one run has two free ends.
+    pub(super) fn open(self) -> bool {
+        matches!(self, Profile::Chain(c) if !c.closed())
+    }
+
+    /// The outer loop's (a chain's own) segments, which bound the profile's reach.
+    pub(super) fn outer(self) -> &'a [Segment] {
+        match self {
+            Profile::Region(r) => r.outer().segments(),
+            Profile::Chain(c) => c.segments(),
+        }
+    }
+
+    /// Its vertices: each loop's segments' starts, and an open chain's last end.
+    pub(super) fn vertices(self) -> Vec<Point2> {
+        let mut out: Vec<Point2> = self
+            .loops()
+            .iter()
+            .flat_map(|(segments, ..)| segments.iter().map(Segment::start))
+            .collect();
+        if self.open()
+            && let Some(last) = self.outer().last()
+        {
+            out.push(last.end());
+        }
+        out
+    }
 }
 
 pub(super) fn built(
@@ -555,10 +604,7 @@ impl Plan {
         path: &Path,
         doc: Document,
     ) -> Result<Self, MakeError> {
-        let resolution = match profile {
-            Profile::Region(r) => r.resolution(),
-            Profile::Chain(c) => c.resolution(),
-        };
+        let resolution = profile.resolution();
         if resolution != doc.resolution() {
             return Err(MakeError::Refused(Refusal::Resolution {
                 region: resolution,
@@ -573,15 +619,12 @@ impl Plan {
             given: segments.len(),
             parts: (0..segments.len()).map(|i| (i, Part::Whole)).collect(),
         };
-        let (mut loops, open): (Vec<Lp>, bool) = match profile {
-            Profile::Region(r) => (
-                loops_of(r)
-                    .map(|(l, turned, id)| lp(l.segments(), turned, id))
-                    .collect(),
-                false,
-            ),
-            Profile::Chain(c) => (vec![lp(c.segments(), false, LoopId::Outer)], !c.closed()),
-        };
+        let mut loops: Vec<Lp> = profile
+            .loops()
+            .into_iter()
+            .map(|(segments, turned, id)| lp(segments, turned, id))
+            .collect();
+        let open = profile.open();
         for lp in &loops {
             for (i, s) in lp.segments.iter().enumerate() {
                 if !(s.is_general()
@@ -1919,10 +1962,14 @@ impl<'p, 'd> Build<'p, 'd> {
             return Ok(Wall::Face(self.asm.face_between(surface, &loops, sides)?));
         }
         // A vertex on an arc piece's axis has no rail: the wall closes to it. On a horn
-        // torus or a sphere (an arc centred on the axis ending on it, PF1530) that vertex is
-        // the surface's pole, which the face's loop passes by a collapsed edge of its own (as
-        // the revolve's).
-        let pole = matches!(surface, Surface::Torus(_) | Surface::Sphere(_));
+        // torus or a sphere (an arc centred on the axis ending on it, PF1530), or a cone (a
+        // slanted line ending on the axis, its apex: the pin's #24715, a polygon corner on a
+        // turn's axis) that vertex is the surface's pole, which the face's loop passes by a
+        // collapsed edge of its own (as the revolve's).
+        let pole = matches!(
+            surface,
+            Surface::Torus(_) | Surface::Sphere(_) | Surface::Cone(_)
+        );
         let mut uses = Vec::with_capacity(4);
         uses.push(self.rim(p, l, i)?);
         if !self.on_axis(p, l, i + 1) {

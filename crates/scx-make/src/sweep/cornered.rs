@@ -35,20 +35,23 @@
 //! ([`scx_boolean::trim`]), keeping what a point of the run's own walls picks (the chain's
 //! first segment's middle halfway along the run), and the cut runs are stitched
 //! ([`scx_stitch::stitch`]). Two runs meet on one curve of the plane only where every point
-//! of the section at the corner reaches the plane along a line or a lead on both sides; a
-//! point an arc carries to the plane lands elsewhere on each side (by about the square of
-//! its reach past the plane over the arc's radius). That is decided up front from the
-//! section's reach across the plane ([`meets`]), and a corner where it fails is
-//! [`Unsupported::CornerOnArc`] (the 12-06 ruling: never sewn over a gap; PF1536 fills the
-//! gap with planar faces as the solid's union does). SolidCraft cuts with whole planes and
-//! sews at ten times the record's tolerance, joining edges that lie apart (docs/12
-//! `sheet-arc-corner-sewn-over`). An edge the stitch leaves open on a mitre the plan proved
-//! met is [`Unsupported::CornerSeamOpen`].
+//! of the section at the corner reaches the plane along a line or a lead on both sides: a
+//! point short of the plane does (both runs' leads), one past it reaches it on each run's
+//! piece at the corner, so next to an arc piece it lands elsewhere on each side (by about the
+//! square of its reach past the plane over the arc's radius). That is decided up front from
+//! the section's reach across the plane ([`meets`]); where the runs part, the gap between
+//! their cuts is filled with faces of the mitre plane copying their cut edges ([`gap`],
+//! PF1536, the 12-06 ruling: never sewn over a gap), as the solid's union does. SolidCraft
+//! cuts with whole planes and sews at ten times the record's tolerance, joining edges that
+//! lie apart (docs/12 `sheet-arc-corner-sewn-over`). An edge the stitch leaves open on a
+//! mitre is [`Unsupported::CornerSeamOpen`].
 //!
 //! The mitre between an arc's run and the next is the Booleans' plane-surface curve, not a
 //! closed form: exactly as exact as the Boolean's intersection curve. What is not checked:
 //! two mitre planes of one run meeting inside its section (a run shorter than its mitres),
 //! which SolidCraft does not check either.
+
+use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean, boolean_all, trim};
 use scx_brep::op::Cx;
@@ -62,6 +65,7 @@ use scx_planar::{Polycurve, Region, Segment};
 use scx_stitch::{StitchError, Want, stitch};
 
 use super::ends::{kept, taken};
+use super::gap;
 use super::walls::{self, Profile, SweepFaces, reach, renamed};
 use crate::Made;
 use crate::block::block;
@@ -469,6 +473,8 @@ struct Planned {
     /// not cut).
     entry: Option<Mitre>,
     exit: Option<Mitre>,
+    /// Whether the runs part at its exit corner, the gap to be filled.
+    parted: bool,
     run: Run,
     given: Vec<Piece>,
     core: Path,
@@ -482,14 +488,14 @@ struct Planned {
 
 /// Whether the two runs at the cut corner `m` meet on one curve of its mitre plane: each
 /// point of the section arriving there (`end`) reaches the plane along a line or a lead on
-/// both sides, never along an arc's walls. A point the arriving run carries past the plane
-/// before the joint (ahead along the plane's normal) reaches it on the arriving piece; one
-/// short of it (behind), on the leaving piece, since the leaving run's section is the
-/// arriving one turned through the corner and the two meet across the plane as mirror
-/// images. So an arriving arc needs the section wholly behind the plane, a leaving arc
-/// wholly ahead of it, within the zone; arcs on both sides need it on the plane, along the
-/// corner's axis. Where an arc carries a point to the plane its two runs reach it in
-/// different places, and their sheets would leave a gap there.
+/// both sides, never along an arc's walls. The leaving run's section is the arriving one
+/// turned through the corner, which takes a point's height over the plane to its opposite.
+/// So a point short of the plane (behind, along its normal) before the joint reaches it on
+/// both runs' leads, and they meet; one past it (ahead) reaches it on the arriving piece
+/// before the joint and on the leaving piece after it. Next to an arc piece on either side
+/// the runs meet only where the section lies wholly behind the plane, within the zone; where
+/// an arc carries a point to the plane its two runs reach it in different places, and the
+/// gap between them is filled (module `gap`, PF1536).
 fn meets(
     m: &Mitre,
     end: &Section<'_>,
@@ -498,8 +504,7 @@ fn meets(
 ) -> Result<bool, MakeError> {
     let (normal, ..) = m.frame()?;
     let ahead = end.reach(m.at, normal);
-    let behind = end.reach(m.at, -normal);
-    Ok((!arriving_arc || ahead <= end.zone) && (!leaving_arc || behind <= end.zone))
+    Ok(!(arriving_arc || leaving_arc) || ahead <= end.zone)
 }
 
 /// Whether the section `at` lies in the mitre plane of `m`, within the zone.
@@ -606,14 +611,14 @@ fn swept(
         };
         let start = (a0, px, py);
         let end = (b1, end_turn.apply(px), end_turn.apply(py));
-        if let (Profile::Chain(_), Some(m)) = (profile, run.exit) {
-            let last = run.pieces.last().copied().unwrap_or(s);
-            if !meets(&m, &section(end), is_arc(last), is_arc((last + 1) % n))? {
-                return Err(MakeError::Unsupported(Unsupported::CornerOnArc {
-                    corner: m.corner,
-                }));
+        // a chain's runs that part at the corner get the gap filled (module `gap`)
+        let parted = match (profile, run.exit) {
+            (Profile::Chain(_), Some(m)) => {
+                let last = run.pieces.last().copied().unwrap_or(s);
+                !meets(&m, &section(end), is_arc(last), is_arc((last + 1) % n))?
             }
-        }
+            _ => false,
+        };
         // A chain's section lying in a mitre plane (along the corner's axis) ends its run there
         // as it is: no lead and no cut, its edge the neighbour's (the turn through the corner
         // keeps the axis). A cut there would only touch the run along that edge.
@@ -631,6 +636,7 @@ fn swept(
         planned.push(Planned {
             entry,
             exit,
+            parted,
             run,
             given,
             core,
@@ -643,11 +649,46 @@ fn swept(
         });
     }
 
+    let arc = |p: &Piece| match *p {
+        Piece::Arc {
+            centre,
+            axis,
+            angle,
+            ..
+        } => Some((centre, axis, angle)),
+        Piece::Line { .. } | Piece::Helix { .. } => None,
+    };
+    // each corner whose runs part (its mitre, arriving run and side), and each run's leaving
+    // side by the corner it starts at
+    let mut parted = Vec::new();
+    let mut leaving = BTreeMap::new();
+    for (k, p) in planned.iter().enumerate() {
+        if let (true, Some(m)) = (p.parted, p.exit) {
+            let side = gap::Side {
+                x: p.end.1,
+                y: p.end.2,
+                tangent: p.t1.as_vec(),
+                arc: p.given.last().and_then(arc),
+            };
+            parted.push((m, k, side));
+        }
+        if let Some(m) = p.entry {
+            let side = gap::Side {
+                x: p.start.1,
+                y: p.start.2,
+                tangent: p.t0.as_vec(),
+                arc: p.given.first().and_then(arc),
+            };
+            leaving.insert(m.corner, (k, side));
+        }
+    }
+
     let mut parts = Vec::new();
     for p in planned {
         let Planned {
             entry,
             exit,
+            parted: _,
             run,
             given,
             core,
@@ -701,15 +742,6 @@ fn swept(
                 run.pieces.get(k).map(|&i| (i, w))
             })
             .collect();
-        let arc = |p: &Piece| match *p {
-            Piece::Arc {
-                centre,
-                axis,
-                angle,
-                ..
-            } => Some((centre, axis, angle)),
-            Piece::Line { .. } | Piece::Helix { .. } => None,
-        };
         let (Some(head), Some(tail)) = (given.first(), given.last()) else {
             continue;
         };
@@ -793,7 +825,36 @@ fn swept(
             }
             parts.pop().ok_or(MakeError::Defect(Defect::Interval))?
         }
-        Profile::Chain(_) => sewn(parts, cx)?,
+        Profile::Chain(_) => {
+            let mut gaps = Vec::new();
+            for &(m, k, arriving) in &parted {
+                let (normal, ..) = m.frame()?;
+                let found = leaving
+                    .get(&m.corner)
+                    .and_then(|&(l, side)| Some((side, &parts.get(k)?.body, &parts.get(l)?.body)));
+                let Some((leaving, a, b)) = found else {
+                    return Err(MakeError::Defect(Defect::Interval));
+                };
+                let corner = gap::Corner {
+                    number: m.corner,
+                    at: m.at,
+                    normal,
+                    chain: outer,
+                    arriving,
+                    leaving,
+                    zone,
+                };
+                gaps.extend(gap::filled(&corner, a, b, cx)?);
+            }
+            parts.extend(gaps.into_iter().map(|body| Part {
+                body,
+                walls: Vec::new(),
+                start: None,
+                end: None,
+                loose: Vec::new(),
+            }));
+            sewn(parts, cx)?
+        }
     };
     let mut walls: Vec<Option<Vec<Vec<Wall>>>> = vec![None; n];
     for (i, w) in whole.walls {

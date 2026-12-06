@@ -37,6 +37,7 @@ mod pf48_49;
 mod pf983;
 mod pm14_boolean;
 mod pocket_on_cutter;
+mod pole_ball_union;
 mod radial_tie;
 mod recipes;
 mod rim_touch_hole;

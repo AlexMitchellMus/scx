@@ -661,6 +661,78 @@ fn a_seam_cut_keeps_its_chords_bound_at_a_booleans_bar() {
     assert!(far <= 2.0 * bar, "a truth sample {far} from the trace");
 }
 
+/// PF1528: a cylinder r 24 about `z` (its seam at `+x`) and a cylinder across it near the
+/// seam, as a spline, at a Boolean's resolution and bar. The loop crosses the seam twice; the
+/// field path cuts its runs there on the trace's chord, off both surfaces by up to the chord's
+/// sag (about 2e-7 here). The proof solves each such end on the seam line, so every end at a
+/// seam node lies on both exact cylinders to rounding, each run proves, and the answer owes
+/// nothing: no dense-cubic fallback (PF1216, `Owed::ScxRetry`).
+#[test]
+fn a_seam_crossing_ends_on_both_surfaces_and_owes_nothing() {
+    let res = Resolution::new(mm(1e-5)).unwrap();
+    let r = 24.0;
+    let a = Surface::Cylinder(
+        Cylinder::new(
+            frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(r),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let ae = rect(0.0, 0.0, TAU * r, 25.0);
+    for (rb, tilt, dy) in [(3.0, 0.05, 0.1), (8.0, 0.3, 0.0), (1.0, 0.0, 0.37)] {
+        let z = [1.0, tilt, 0.1 * tilt];
+        let b = Surface::Cylinder(
+            Cylinder::new(
+                frame([0.0, dy, 12.0], z, [0.0, 0.0, 1.0]),
+                mm(rb),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let (b, be) = nurbs(&b, rect(0.0, 0.0, TAU * rb, 40.0));
+        let t = intersect(
+            &a,
+            &ae,
+            &b,
+            &be,
+            [Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(t.owed, None, "rb {rb}");
+        let axis = Vec3::new(z[0], z[1], z[2]).normalized().unwrap().as_vec();
+        let off = |p: Point3| {
+            let d = p - p3([0.0, dy, 12.0]);
+            let on_a = (fmath::hypot(p.x, p.y) - r).abs();
+            on_a.max(((d - axis * d.dot(axis)).length() - rb).abs())
+        };
+        let mut ends = 0;
+        for br in &t.branches {
+            let crate::general::Ends::Open { start, end } = br.ends else {
+                continue;
+            };
+            let k = br.curve.knots();
+            let (lo, hi) = (k[0], k[k.len() - 1]);
+            for (e, at, side) in [(start, lo, Approach::Above), (end, hi, Approach::Below)] {
+                let crate::general::End::Node(n) = e else {
+                    continue;
+                };
+                if t.nodes[n].kind != NodeKind::Seam {
+                    continue;
+                }
+                let p = p3(br.curve.point(at, side).unwrap());
+                assert!(off(p) <= 1e-12, "rb {rb}: a seam end {:e} off", off(p));
+                ends += 1;
+            }
+        }
+        assert!(ends >= 2, "rb {rb}: {ends} seam ends");
+    }
+}
+
 /// A flat patch that crosses both nappes of a cone's implicit form is traced on the cone's
 /// own nappe, whichever way the cone opens and whichever way it runs along its frame (a
 /// mirrored cone is the reversed kind). The check that drops the other nappe (#24728) must

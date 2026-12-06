@@ -1,0 +1,8 @@
+Test inputs copied from solidcore
+
+cylinder_rim_two_edges_at_spline_seam.step and tube_patch_shorter_than_its_face.step are copied
+unchanged from https://github.com/tangency-labs/solidcraft, directory tests/step-regressions/,
+at commit 303f9282760cc997129e377f9afa507d9be500b9 (the pin, "303f928276"; pin PR #25024). Each
+is written entity by entity from formulas (its FILE_NAME says so); none comes from another
+program. Copyright (c) 2026 SolidCraft contributors, licensed MIT OR Apache-2.0 (the
+repository root's licence).

@@ -36,7 +36,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{PlanarError, Region, Segment};
+use scx_planar::{PlanarError, Polycurve, Region, Segment};
 
 use super::{Placement, SweepFaces};
 use crate::Made;
@@ -204,6 +204,15 @@ pub fn halves(region: &Region, res: Resolution) -> Result<Region, PlanarError> {
         region.holes().iter().map(|h| split(h.segments())).collect(),
         res,
     )
+}
+
+/// [`halves`] for the chain `chain`: each whole circle as its two halves from its seam.
+///
+/// # Errors
+///
+/// The chain's refusal of the split segments.
+pub fn halves_chain(chain: &Polycurve, res: Resolution) -> Result<Polycurve, PlanarError> {
+    Polycurve::new(split_circles(chain.segments()).0, res)
 }
 
 /// The profile `profile`, drawn in `plane`'s `x, y` plane, placed by each of `placed` (the

@@ -23,20 +23,22 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use scx_bodyq::{BodyqError, face_surface};
-use scx_brep::{Face, FaceId};
+use scx_brep::{Entity, Face, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{self, Intersection, Overlap};
 use scx_ssi::general::CurveBound;
-use scx_surface::{Closed, Plane, Surface, SurfaceKind};
+use scx_surface::{Closed, Cylinder, Plane, Surface, SurfaceKind};
 
-use crate::error::BooleanError;
+use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::widened;
 use crate::geom::{Operands, Side, surface_foot};
 
@@ -236,8 +238,9 @@ impl Readings {
 /// The overlap of two surfaces that are one in the faces' own uv, vertex for vertex. A
 /// corner of a flat net's box that the net does not reach (its image need not fill the box)
 /// moves to the net's nearest point, so every vertex lies on both faces' surfaces, over their
-/// uv boxes. `None` where a net goes half way round a cylinder or more (a polygon across its
-/// seam is not one in its uv), or where a vertex is not on both.
+/// uv boxes. Where one side is a net that goes half way round a cylinder or more, its polygon
+/// is walked into the net's uv by [`round_pieces`], and a piece across the net's seam is cut
+/// there. `None` where both sides are such nets, or where a vertex is not on both.
 fn own_uv(
     faces: [Face<'_>; 2],
     [a, b]: [&Sided<'_>; 2],
@@ -247,7 +250,7 @@ fn own_uv(
     stop: &Stop,
 ) -> Result<Option<Vec<Overlap>>, BooleanError> {
     if !(a.open && b.open) {
-        return Ok(None);
+        return round_pieces(faces, [a, b], pieces, reach, budget, stop);
     }
     let flat = matches!(
         (a.surface, b.surface),
@@ -273,6 +276,417 @@ fn own_uv(
         out.push(own);
     }
     Ok(Some(out))
+}
+
+/// [`own_uv`] where a side is a net read as a cylinder over half a turn or more: each side
+/// that is its own surface keeps its polygon, each read side takes [`round_uv`]'s.
+fn round_pieces(
+    faces: [Face<'_>; 2],
+    sides: [&Sided<'_>; 2],
+    pieces: &[Overlap],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Overlap>>, BooleanError> {
+    let [a, b] = sides;
+    // Two nets read round their seams are the general intersector's, as before.
+    if a.read && b.read {
+        return Ok(None);
+    }
+    let read = usize::from(!a.read);
+    let mut out = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        // A sliver where the two seams fall a rounding apart is no region of either face.
+        if sides
+            .iter()
+            .zip([&piece.on_a, &piece.on_b])
+            .any(|(s, poly)| s.read && sliver(poly, reach))
+        {
+            continue;
+        }
+        let mut own = [piece.on_a.clone(), piece.on_b.clone()];
+        for (k, (side, face)) in [Side::A, Side::B].into_iter().zip(faces).enumerate() {
+            let (Some(s), Some(poly)) = (sides.get(k), own.get_mut(k)) else {
+                return Ok(None);
+            };
+            if !s.read {
+                continue;
+            }
+            match round_uv(face, side, s.surface, poly, reach, budget, stop)? {
+                Some(walked) => *poly = walked,
+                None => return Ok(None),
+            }
+        }
+        // A piece that runs over the read face's seam is cut there, on both faces.
+        match across_seam(faces, read, own, budget, stop)? {
+            Some(cut) => out.extend(cut),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The walked piece `own` (each side's polygon in its face's uv, `read` the side walked), as
+/// pieces each inside both faces' uv boxes: itself where the read side's polygon lies in its
+/// box along its periodic `u`; otherwise, for a rectangle in both uvs with two sides along
+/// `v` (a band of a revolution, the coincident pieces a coaxial pair gives), the two pieces it
+/// is cut into on the line where the read face's box ends, the far one moved back a period,
+/// each line's ends placed on the other face by their feet. `None` for any other shape.
+fn across_seam(
+    faces: [Face<'_>; 2],
+    read: usize,
+    own: [Vec<Point2>; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Overlap>>, BooleanError> {
+    let pack = |own: [Vec<Point2>; 2]| {
+        let [on_a, on_b] = own;
+        Overlap { on_a, on_b }
+    };
+    let other = 1 - read;
+    let (Some(&face), Some(&far)) = (faces.get(read), faces.get(other)) else {
+        return Ok(None);
+    };
+    let (Some(uv_box), Some(w)) = (face.uv_box(), own.get(read)) else {
+        return Ok(None);
+    };
+    let ParamDomain::Periodic { period, .. } = face.surface().domain().u else {
+        return Ok(Some(vec![pack(own)]));
+    };
+    let (lo, hi) = (uv_box.evaluate(0.0, 0.0).x, uv_box.evaluate(1.0, 1.0).x);
+    let tol = 1e-9 * period;
+    let Some(hull) = Extent2d::hull(w.iter().copied()) else {
+        return Ok(None);
+    };
+    let (h0, h1) = (hull.evaluate(0.0, 0.0).x, hull.evaluate(1.0, 1.0).x);
+    if h0 >= lo - tol && h1 <= hi + tol {
+        return Ok(Some(vec![pack(own)]));
+    }
+    // The seam the polygon runs over, and the period its far part moves back by.
+    let (seam, back) = if h1 > hi + tol {
+        (hi, -period)
+    } else {
+        (lo, period)
+    };
+    let (&[w0, w1, w2, w3], Some(o)) = (w.as_slice(), own.get(other)) else {
+        return Ok(None);
+    };
+    let &[o0, o1, o2, o3] = o.as_slice() else {
+        return Ok(None);
+    };
+    let flat = |a: f64, b: f64| (a - b).abs() <= tol;
+    if !(flat(w0.x, w3.x) && flat(w1.x, w2.x) && flat(w0.y, w1.y) && flat(w2.y, w3.y))
+        || (seam - w0.x) * (seam - w1.x) >= 0.0
+    {
+        return Ok(None);
+    }
+    let side = if other == 0 { Side::A } else { Side::B };
+    let mut on_far = |v: f64| -> Result<Point2, BooleanError> {
+        let p = face.surface().point(Point2::new(seam, v));
+        Ok(surface_foot(far, side, p, budget, stop)?.0)
+    };
+    let (ob, ot) = (on_far(w0.y)?, on_far(w3.y)?);
+    let (sb, st) = (Point2::new(seam, w0.y), Point2::new(seam, w3.y));
+    let shift = |p: Point2| Point2::new(p.x + back, p.y);
+    // which corners are past the seam: 1 and 2, or 0 and 3
+    let past_one = (w1.x - seam) * back < 0.0;
+    let (near, past) = if past_one {
+        (
+            [vec![o0, ob, ot, o3], vec![w0, sb, st, w3]],
+            [
+                vec![ob, o1, o2, ot],
+                vec![shift(sb), shift(w1), shift(w2), shift(st)],
+            ],
+        )
+    } else {
+        (
+            [vec![ob, o1, o2, ot], vec![sb, w1, w2, st]],
+            [
+                vec![o0, ob, ot, o3],
+                vec![shift(w0), shift(sb), shift(st), shift(w3)],
+            ],
+        )
+    };
+    let order = |[o, w]: [Vec<Point2>; 2]| {
+        if read == 1 {
+            pack([o, w])
+        } else {
+            pack([w, o])
+        }
+    };
+    Ok(Some(vec![order(near), order(past)]))
+}
+
+/// Whether `poly`, in the uv of a surface read (whose uv is length along it: a plane's or a
+/// cylinder's), is narrower than `reach` across: its area under `reach` times half its
+/// perimeter.
+fn sliver(poly: &[Point2], reach: f64) -> bool {
+    let n = poly.len();
+    let (mut twice, mut round) = (0.0, 0.0);
+    for (i, &p) in poly.iter().enumerate() {
+        let q = poly.get((i + 1) % n.max(1)).copied().unwrap_or(p);
+        twice += p.x * q.y - q.x * p.y;
+        round += (q - p).length();
+    }
+    0.5 * twice.abs() < reach * 0.5 * round
+}
+
+/// The steps each side of a polygon is walked in by [`round_uv`]. A side's run round the
+/// surface read is at most a whole turn (a piece is one span of the cylinder's box), so a step
+/// is at most a sixteenth of one. Taking the copy nearest the last is right while a step moves
+/// the net's periodic coordinate by less than half its period `P`: while the angle turns
+/// faster than `(2 pi / 16) / (P / 2)` per unit of the net's parameter everywhere, an eighth
+/// of its mean rate `2 pi / P`. [`walk_told`] proves that bound from the weights before the
+/// walk; a net past it goes to the general intersector. (The pin's quarter-arc nets turn at
+/// least 0.9 of their mean rate, `2 sin(pi/4)` over a span's mean `pi/2`.)
+const WALK_STEPS: u32 = 16;
+
+/// `poly`, a polygon in the uv of `read` (the surface `face`'s net is read as), in the net's
+/// own uv: each vertex's foot on the face, the copy of each periodic coordinate taken from
+/// the feet of points walked along the sides before it (each step the copy nearest the last),
+/// and the polygon then moved by whole periods so its centre lies in the face's uv box. A
+/// band all the way round comes out as one period's rectangle in the net's uv, its two ends on
+/// one seam line. `None` where the net's iso lines are not the cylinder's ([`turned_net`]),
+/// the walk's steps cannot tell the periodic copies apart ([`walk_told`]), a point walked is farther than `reach` from the face, or the walk does not come back to
+/// its start (the polygon winds round the seam).
+///
+/// **Why the sides stay straight.** Only the vertices are mapped, and the map from the
+/// cylinder's uv to the net's is not affine (a rational quadratic net's parameter is a
+/// rational function of the angle, and so is the cylinder's own D13 `u`). A side is still
+/// carried exactly where it is an iso line of the cylinder and the net's iso lines are the
+/// cylinder's: then each side's image is an iso line of the net, straight in its uv. Both
+/// hold here. Every polygon comes from the coaxial closed form's `rectangles`, the only
+/// coincident answer a cylinder read and a face that is its own surface have: its corners
+/// are the cylinder's `from_step` at `(u0, v0), (u1, v0), (u1, v1), (u0, v1)`, so each side
+/// keeps one of the cylinder's coordinates exactly. That is asserted, refused
+/// [`NurbsSite::RoundOverlap`] otherwise; [`turned_net`] proves the second up front.
+///
+/// # Errors
+///
+/// [`NurbsSite::RoundOverlap`] for a side that is no iso line of `read`; the feet's errors.
+fn round_uv(
+    face: Face<'_>,
+    side: Side,
+    read: &Surface,
+    poly: &[Point2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Point2>>, BooleanError> {
+    let dom = face.surface().domain();
+    let period = |d: ParamDomain| match d {
+        ParamDomain::Periodic { period, .. } => Some(period),
+        _ => None,
+    };
+    let (pu, pv) = (period(dom.u), period(dom.v));
+    if !iso_sides(poly) {
+        return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: side.operand(),
+            at: Entity::Face(face.id()),
+            site: NurbsSite::RoundOverlap,
+        }));
+    }
+    // A net that closes round the read cylinder without a periodic direction (a clamped
+    // net whose ends meet) gives a seam corner two feet: left to the general intersector.
+    // So is one whose iso lines are not the cylinder's: a straight side in its uv would not
+    // be the piece's side.
+    let around = match (pu, pv) {
+        (Some(_), None) => ParamAxis::U,
+        (None, Some(_)) => ParamAxis::V,
+        _ => return Ok(None),
+    };
+    let (Surface::Nurbs(net), Surface::Cylinder(cyl)) = (face.surface(), read) else {
+        return Ok(None);
+    };
+    if !turned_net(net, cyl, around, reach) || !walk_told(net, around, cyl.radius().mm(), reach) {
+        return Ok(None);
+    }
+    let near = |x: f64, last: f64, p: Option<f64>| match p {
+        Some(p) => x + ((last - x) / p).round() * p,
+        None => x,
+    };
+    let Some(&first) = poly.first() else {
+        return Ok(None);
+    };
+    let mut foot = |q: Point2| -> Result<Option<Point2>, BooleanError> {
+        let (uv, _, d) = surface_foot(face, side, read.point(q), budget, stop)?;
+        Ok((d <= reach).then_some(uv))
+    };
+    let Some(mut last) = foot(first)? else {
+        return Ok(None);
+    };
+    let start = last;
+    let mut out = Vec::with_capacity(poly.len());
+    for (i, &q0) in poly.iter().enumerate() {
+        out.push(last);
+        let q1 = poly.get(i + 1).copied().unwrap_or(first);
+        for k in 1..=WALK_STEPS {
+            let t = f64::from(k) / f64::from(WALK_STEPS);
+            let Some(uv) = foot(q0 + (q1 - q0) * t)? else {
+                return Ok(None);
+            };
+            last = Point2::new(near(uv.x, last.x, pu), near(uv.y, last.y, pv));
+        }
+    }
+    // Back at the start: a walk that came back a period away wound round the seam.
+    let back = |a: f64, b: f64, p: Option<f64>| p.is_none_or(|p| (a - b).abs() < 0.5 * p);
+    if !(back(last.x, start.x, pu) && back(last.y, start.y, pv)) {
+        return Ok(None);
+    }
+    let Some(uv_box) = face.uv_box() else {
+        return Ok(None);
+    };
+    let Some(hull) = Extent2d::hull(out.iter().copied()) else {
+        return Ok(None);
+    };
+    let (c, h) = (uv_box.mid(), hull.mid());
+    let shift =
+        |want: f64, at: f64, p: Option<f64>| p.map_or(0.0, |p| ((want - at) / p).round() * p);
+    let d = Point2::new(shift(c.x, h.x, pu), shift(c.y, h.y, pv));
+    let moved: Vec<Point2> = out
+        .into_iter()
+        .map(|p| Point2::new(p.x + d.x, p.y + d.y))
+        .collect();
+    Ok(Some(moved))
+}
+
+/// Whether each side of `poly` keeps one coordinate exactly: an iso line of its surface.
+fn iso_sides(poly: &[Point2]) -> bool {
+    let n = poly.len();
+    poly.iter().enumerate().all(|(i, p)| {
+        let q = poly.get((i + 1) % n).unwrap_or(p);
+        p.x == q.x || p.y == q.y
+    })
+}
+
+/// Whether [`WALK_STEPS`] tells the periodic copies of the turned net's `around`
+/// coordinate apart: the angle turns faster than an eighth of its mean rate everywhere.
+///
+/// Proved per knot span, in closed form, for a degree-2 direction whose every span is one
+/// rational quadratic arc (end knots of multiplicity 3, interior ones of 2, as the pin
+/// writes a turn). With the span's weights `w0, w1, w2` (its row's factors: the weights are
+/// a product, [`turned_net`]), `cos phi = w1 / sqrt(w0 w2)` gives its half angle `phi`, and
+/// `k = sqrt(w2 / w0)`. The arc is the standard one `(1, cos phi, 1)` with `u = x / (1 - x)`
+/// scaled by `k`, so `dtheta/dx = 4 t k / D(x)`, `t = tan(phi / 2)`, where
+/// `D(x) = (1 - x + k x)^2 + t^2 (k x - 1 + x)^2` is convex: largest at an end, `1 + t^2` or
+/// `k^2 (1 + t^2)`. The least rate over the span is then `2 sin(phi) min(k, 1/k)` per unit
+/// of `x`, divided by the span's length in the parameter. The arcs' angles must add to a
+/// turn within `reach` along the circle, so the weights are those of the net's own arcs.
+/// Any other direction is not proved: `false`.
+fn walk_told(net: &NurbsSurface<3>, around: ParamAxis, radius: f64, reach: f64) -> bool {
+    if net.degree(around) != 2 {
+        return false;
+    }
+    let knots = net.knots(around);
+    let (Some(&lo), Some(&hi)) = (knots.first(), knots.last()) else {
+        return false;
+    };
+    // The breaks and their multiplicities.
+    let mut breaks: Vec<(f64, usize)> = Vec::new();
+    for &k in knots {
+        match breaks.last_mut() {
+            Some((at, m)) if *at == k => *m += 1,
+            _ => breaks.push((k, 1)),
+        }
+    }
+    let n = breaks.len();
+    let shaped = n >= 2
+        && breaks
+            .iter()
+            .enumerate()
+            .all(|(i, &(_, m))| m == if i == 0 || i + 1 == n { 3 } else { 2 });
+    let pts = net.points();
+    let count = match around {
+        ParamAxis::U => pts.nrows(),
+        ParamAxis::V => pts.ncols(),
+    };
+    if !shaped || count != 2 * (n - 1) + 1 {
+        return false;
+    }
+    let weight = |a: usize| {
+        let (i, j) = match around {
+            ParamAxis::U => (a, 0),
+            ParamAxis::V => (0, a),
+        };
+        net.weights().map_or(Some(1.0), |w| w.get(i, j).copied())
+    };
+    let period = hi - lo;
+    let (mut turn, mut least) = (0.0, f64::INFINITY);
+    for k in 0..n - 1 {
+        let (Some(w0), Some(w1), Some(w2), Some(&(t0, _)), Some(&(t1, _))) = (
+            weight(2 * k),
+            weight(2 * k + 1),
+            weight(2 * k + 2),
+            breaks.get(k),
+            breaks.get(k + 1),
+        ) else {
+            return false;
+        };
+        let c = w1 / (w0 * w2).sqrt();
+        if !(c > 0.0 && c < 1.0) {
+            return false;
+        }
+        let phi = fmath::acos(c);
+        let k = (w2 / w0).sqrt();
+        turn += 2.0 * phi;
+        least = least.min(2.0 * fmath::sin(phi) * k.min(1.0 / k) / (t1 - t0));
+    }
+    (turn - TAU).abs() * radius <= reach && 8.0 * least * period > TAU
+}
+
+/// Whether the net's iso lines are those of the cylinder `cyl` it is read as, `around`
+/// its direction round the axis: each control point is, within `reach`, the point with the
+/// angle part (the part square to the axis) of its row's first point along `around` and the
+/// height of its first point the other way, and the weights are a product of one factor per
+/// direction (to the rounding of the products compared). The net's point is then the
+/// weighted mean of the control points with weights `f(s) g(t)`, so it lies within `reach`
+/// of the point whose angle part depends on `s` alone and whose height on `t` alone: a
+/// line of fixed `t` keeps its height (a circle of the cylinder) and one of fixed `s` its
+/// angle (a ruling). A net swept round the axis or along it is such a net; a twisted one
+/// (a loft between turned circles, say) is not.
+fn turned_net(net: &NurbsSurface<3>, cyl: &Cylinder, around: ParamAxis, reach: f64) -> bool {
+    let f = cyl.frame();
+    let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+    let local = |p: &[f64; 3]| {
+        let d = Point3::new(p[0], p[1], p[2]) - f.origin();
+        (d.dot(x), d.dot(y), d.dot(z))
+    };
+    let pts = net.points();
+    let (na, nb) = match around {
+        ParamAxis::U => (pts.nrows(), pts.ncols()),
+        ParamAxis::V => (pts.ncols(), pts.nrows()),
+    };
+    let at = |a: usize, b: usize| match around {
+        ParamAxis::U => (a, b),
+        ParamAxis::V => (b, a),
+    };
+    let point = |a: usize, b: usize| {
+        let (i, j) = at(a, b);
+        pts.get(i, j).map(local)
+    };
+    let weight = |a: usize, b: usize| {
+        let (i, j) = at(a, b);
+        net.weights().map_or(Some(1.0), |w| w.get(i, j).copied())
+    };
+    let (Some(w00), Some(_)) = (weight(0, 0), point(0, 0)) else {
+        return false;
+    };
+    (0..na).all(|a| {
+        (0..nb).all(|b| {
+            let (Some(p), Some(row), Some(col)) = (point(a, b), point(a, 0), point(0, b)) else {
+                return false;
+            };
+            let (Some(w), Some(wa), Some(wb)) = (weight(a, b), weight(a, 0), weight(0, b)) else {
+                return false;
+            };
+            let off = Vec3::new(p.0 - row.0, p.1 - row.1, p.2 - col.2).length();
+            // Weights written as products of factors are each rounded once (half an ulp,
+            // relative), and so is each product here: six roundings, at most three ulps
+            // between two products equal in exact arithmetic.
+            let (lhs, rhs) = (w * w00, wa * wb);
+            off <= reach && (lhs - rhs).abs() <= 3.0 * f64::EPSILON * lhs.abs().max(rhs.abs())
+        })
+    })
 }
 
 /// The uv on each face's surface, over its uv box, of a point within `reach` of both: `p`, or
@@ -452,6 +866,182 @@ mod tests {
                 assert!((over.y_interval().min() - 1.0).abs() < 1e-12);
                 assert!((over.y_interval().max() - 4.0).abs() < 1e-12);
             }
+        }
+    }
+
+    /// The drum case's bore: the radius-5 cylinder from z = 2 to 8 as a rational quadratic
+    /// net, nine points round (`u`) by two along the axis, with `twist` turning the top
+    /// row's points about the axis and `skew` scaling one top weight.
+    fn bore(twist: f64, skew: f64) -> NurbsSurface<3> {
+        use core::f64::consts::FRAC_1_SQRT_2;
+        let c = [
+            [0.0, 5.0],
+            [-5.0, 5.0],
+            [-5.0, 0.0],
+            [-5.0, -5.0],
+            [0.0, -5.0],
+            [5.0, -5.0],
+            [5.0, 0.0],
+            [5.0, 5.0],
+            [0.0, 5.0],
+        ];
+        let (s, k) = (fmath::sin(twist), fmath::cos(twist));
+        let pts: Vec<[f64; 3]> = c
+            .iter()
+            .flat_map(|p| {
+                [
+                    [p[0], p[1], 2.0],
+                    [k * p[0] - s * p[1], s * p[0] + k * p[1], 8.0],
+                ]
+            })
+            .collect();
+        let wt = |i: usize| if i % 2 == 1 { FRAC_1_SQRT_2 } else { 1.0 };
+        let w: Vec<f64> = (0..9)
+            .flat_map(|i| [wt(i), if i == 3 { wt(i) * skew } else { wt(i) }])
+            .collect();
+        let knots = [
+            0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+        ];
+        NurbsSurface::new(
+            scx_nurbs::KnotVector::new(2, knots.to_vec()).unwrap(),
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(9, 2, pts).unwrap(),
+            Some(scx_nurbs_surface::Net::new(9, 2, w).unwrap()),
+        )
+        .unwrap()
+    }
+
+    fn upright() -> Cylinder {
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        Cylinder::new(frame.unwrap(), Length::from_mm(5.0), Sense::Forward).unwrap()
+    }
+
+    /// A net swept round the axis has the cylinder's iso lines, its points' and weights'
+    /// rows and columns read either way round; a twisted one, or one whose weights are no
+    /// product, does not, and its pieces are left to the general intersector.
+    #[test]
+    fn a_net_swept_round_the_axis_has_the_cylinders_iso_lines() {
+        let reach = 1e-5;
+        assert!(turned_net(&bore(0.0, 1.0), &upright(), ParamAxis::U, reach));
+        // Read the other way round, the rows are the heights.
+        assert!(!turned_net(
+            &bore(0.0, 1.0),
+            &upright(),
+            ParamAxis::V,
+            reach
+        ));
+        // A turn of the top row by 1e-3 rad moves its points 5e-3 off their columns.
+        assert!(!turned_net(
+            &bore(1e-3, 1.0),
+            &upright(),
+            ParamAxis::U,
+            reach
+        ));
+        // One weight off the product by a part in 1e9.
+        assert!(!turned_net(
+            &bore(0.0, 1.0 + 1e-9),
+            &upright(),
+            ParamAxis::U,
+            reach
+        ));
+    }
+
+    /// A band of the cylinder read whose sides are not iso lines (a slanted band: its image
+    /// in the net's uv is curved) is refused, typed, never joined straight in the net's uv.
+    #[test]
+    fn a_slanted_band_on_a_net_read_round_a_cylinder_is_refused() {
+        use scx_brep::Document;
+        let doc = Document::default();
+        let made = scx_testkit::bodies::made::cylinder(
+            upright().frame(),
+            Length::from_mm(5.0),
+            Length::from_mm(10.0),
+            &doc,
+        )
+        .unwrap();
+        let wall = made.body.face(made.faces.wall).unwrap();
+        let read = Surface::Cylinder(upright());
+        let turn = upright().from_step(Point2::new(TAU, 0.0)).x;
+        // Its sides along the axis lean: each runs a quarter turn while it climbs.
+        let slanted = [
+            Point2::new(0.0, 2.0),
+            Point2::new(0.25 * turn, 2.0),
+            Point2::new(0.5 * turn, 8.0),
+            Point2::new(0.25 * turn, 8.0),
+        ];
+        let got = round_uv(
+            wall,
+            Side::A,
+            &read,
+            &slanted,
+            1e-5,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert!(
+            matches!(
+                got,
+                Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                    site: NurbsSite::RoundOverlap,
+                    ..
+                }))
+            ),
+            "{got:?}"
+        );
+        assert!(iso_sides(&[
+            Point2::new(0.0, 2.0),
+            Point2::new(0.25 * turn, 2.0),
+            Point2::new(0.25 * turn, 8.0),
+            Point2::new(0.0, 8.0),
+        ]));
+    }
+
+    /// The bore's net with its first arc reparametrised by `lambda` (weights `1, lambda c,
+    /// lambda^2`, the rest of the turn scaled by `lambda^2`): the same circle, its angle
+    /// turning `lambda` times slower at the arc's start.
+    fn skewed(lambda: f64) -> NurbsSurface<3> {
+        let b = bore(0.0, 1.0);
+        let w: Vec<f64> = (0..9)
+            .flat_map(|i| {
+                let f = match i {
+                    0 => 1.0,
+                    1 => lambda,
+                    _ => lambda * lambda,
+                };
+                let w = b.weights().unwrap().get(i, 0).copied().unwrap() * f;
+                [w, w]
+            })
+            .collect();
+        NurbsSurface::new(
+            b.knot_vector(ParamAxis::U).clone(),
+            b.knot_vector(ParamAxis::V).clone(),
+            b.points().clone(),
+            Some(scx_nurbs_surface::Net::new(9, 2, w).unwrap()),
+        )
+        .unwrap()
+    }
+
+    /// The walk's copies are told apart on the pin's quarter arcs and on a mildly skewed
+    /// turn, not on one whose first arc starts twenty times slower than its middle (an
+    /// extreme weight): that net is still turned, but goes to the general intersector.
+    #[test]
+    fn an_extreme_weight_turn_is_not_walked() {
+        let reach = 1e-5;
+        assert!(walk_told(&bore(0.0, 1.0), ParamAxis::U, 5.0, reach));
+        assert!(walk_told(&skewed(2.0), ParamAxis::U, 5.0, reach));
+        let far = skewed(20.0);
+        assert!(turned_net(&far, &upright(), ParamAxis::U, reach));
+        assert!(!walk_told(&far, ParamAxis::U, 5.0, reach));
+        // The skewed net is the same circle.
+        let far = Surface::Nurbs(std::sync::Arc::new(far));
+        for x in [0.01, 0.1, 0.2, 0.3, 0.6, 0.9] {
+            let p = far.point(Point2::new(x, 0.5));
+            let r = (p.x * p.x + p.y * p.y).sqrt();
+            assert!((r - 5.0).abs() < 1e-12, "{x}: {r}");
         }
     }
 }

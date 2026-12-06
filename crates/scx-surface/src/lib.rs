@@ -186,13 +186,13 @@ pub use geodesic_offset::{
     GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side, geodesic_offset,
 };
 pub use health::{
-    Flaw, Health, flat_corners, net_turns_back, nurbs_health, procedural_health,
+    Flaw, Health, creased_at, flat_corners, net_turns_back, nurbs_health, procedural_health,
     step_has_direction, step_turns_back,
 };
 pub use hull::{BezierPatch, Hull, Hulls};
 pub use intersect::{
     Contact, CurveSurfaceHit, OnSurface, curve_on_surface, curve_within_nurbs, intersect_curve,
-    intersect_curve_ranged,
+    intersect_curve_ranged, reads_exactly,
 };
 pub use invert::{Closest, Foot, Inversion};
 pub use iso::IsoCurve;

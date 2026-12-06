@@ -526,8 +526,9 @@ fn mapped_items() {
     );
 }
 
-/// Some writers leave an operator's description out (`'',axis1,...`): the operator reads
-/// the same written either way, uniform or not, with its axes and scales unset or set.
+/// Some writers leave an operator's description out (`'',axis1,...`), and some write all three
+/// labels (`'','','',axis1,...`, the pin's #24325): the operator reads the same written any of
+/// those ways, uniform or not, with its axes and scales unset or set.
 #[test]
 fn an_operator_written_without_its_description() {
     let target = |op: &str| {
@@ -571,6 +572,15 @@ fn an_operator_written_without_its_description() {
             "_NON_UNIFORM('',$,$,#1160,$,$,$,$)",
             operator(None, None, None),
         ),
+        (
+            "_NON_UNIFORM('','','',#1161,$,#1160,2.,$,$,3.)",
+            operator(Some([0.0, 1.0, 0.0]), Some(2.0), Some(3.0)),
+        ),
+        (
+            "('','','',#1161,$,#1160,2.,$)",
+            operator(Some([0.0, 1.0, 0.0]), Some(2.0), None),
+        ),
+        ("('','','',$,$,#1160,$,$)", operator(None, None, None)),
         ("('','',$,$,#1160,$,$)", operator(None, None, None)),
         ("('',$,$,#1160,$,$)", operator(None, None, None)),
         (

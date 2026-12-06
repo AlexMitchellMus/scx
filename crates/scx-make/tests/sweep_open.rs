@@ -19,7 +19,7 @@ use core::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
-use scx_make::{MakeError, Path, Piece, Refusal, SweepFaces, Unsupported, sweep_open};
+use scx_make::{MakeError, Path, Piece, Refusal, SweepFaces, sweep_open};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -74,6 +74,25 @@ fn swept(profile: &Polycurve, frame: &Frame, pieces: &[Piece]) -> (Brep, SweepFa
     .unwrap();
     let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
     assert!(found.is_clean(), "{found:?}");
+    assert_eq!(found.class, Class::Sheet);
+    assert_eq!((m.faces.start, m.faces.end), (None, None));
+    (m.body, m.faces)
+}
+
+/// [`swept`] on the procedural walls (module `sweep::along`): the check finds nothing wrong,
+/// but leaves the procedural faces' pairs undecided (it does not intersect procedural
+/// surfaces yet), as it does for a region's procedural walls.
+#[track_caller]
+fn swept_procedural(profile: &Polycurve, frame: &Frame, pieces: &[Piece]) -> (Brep, SweepFaces) {
+    let m = sweep_open(
+        profile,
+        frame,
+        &path(pieces),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
     assert_eq!(found.class, Class::Sheet);
     assert_eq!((m.faces.start, m.faces.end), (None, None));
     (m.body, m.faces)
@@ -225,24 +244,14 @@ fn an_open_hexagon_round_a_circle_is_five_rings() {
     assert_eq!(edges(&b).1, 2);
 }
 
-/// The application's `sweep_sheet_refuses_bad_input`, as scx names each refusal; and a corner next
-/// to an arc piece, whose mitre is no conic, is refused by name (the solid sweep takes it by its
-/// runs' Booleans).
+/// The application's `sweep_sheet_refuses_bad_input`, as scx names each refusal.
 #[test]
 fn bad_open_sweeps_are_refused() {
     let line10 = chain(&[[0.0, 0.0], [10.0, 0.0]]);
     let up = line(Point3::ORIGIN, p3(0.0, 0.0, 5.0));
-    // A frame off the path's start, or tilted from its tangent.
-    let off = Frame::new(p3(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
-    assert!(matches!(
-        refused(&line10, &off, &[up]),
-        MakeError::Refused(Refusal::Placement { .. })
-    ));
-    let tilted = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.1, 1.0), Vec3::X).unwrap();
-    assert!(matches!(
-        refused(&line10, &tilted, &[up]),
-        MakeError::Refused(Refusal::Placement { .. })
-    ));
+    // (A frame off the path's start or tilted from its tangent along this straight path now
+    // builds: a_chain_part_way_along_is_carried_back_and_a_tilted_one_at_a_corner_refused and
+    // a_chain_not_square_to_a_smooth_path_is_carried_from_where_it_lies.)
     // An arc piece whose axis the chain crosses.
     let tight = Piece::Arc {
         centre: p3(5.0, 0.0, 5.0),
@@ -254,22 +263,6 @@ fn bad_open_sweeps_are_refused() {
         refused(&line10, &xy(), &[up, tight]),
         MakeError::Refused(Refusal::TightArc { piece: 1, .. })
     ));
-    let over = line(p3(0.0, 0.0, 5.0), p3(0.0, 5.0, 5.0));
-    // turning up +z from the over line's +y: a corner onto the arc
-    let bend = Piece::Arc {
-        centre: p3(0.0, 10.0, 5.0),
-        axis: (-Vec3::X).normalized().unwrap(),
-        start: p3(0.0, 5.0, 5.0),
-        angle: FRAC_PI_2,
-    };
-    // Across a corner next to an arc piece, a chain off the corner's axis reaches the mitre
-    // plane on the arc's walls on one side and on a line on the other: the two runs' cuts
-    // are not one curve, and the corner is refused by name (KC-18 ruling, 12-06).
-    let across = chain(&[[0.0, -1.0], [0.0, 1.0]]);
-    assert_eq!(
-        refused(&across, &xy(), &[up, over, bend]),
-        MakeError::Unsupported(Unsupported::CornerOnArc { corner: 1 })
-    );
 }
 
 /// The arc piece `r` 5 about `-x` through `(0, 5, 0)`: from the origin going up `+z`, a
@@ -342,4 +335,197 @@ fn corners_next_to_arcs_where_the_runs_meet() {
         );
         assert_eq!(faces.walls.len(), pieces.len(), "case {k}");
     }
+}
+
+/// Simpson's rule over `[a, b]` in 4000 steps: to rounding for the smooth integrands below.
+fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+    let n = 4000;
+    let h = (b - a) / f64::from(n);
+    let mut s = f(a) + f(b);
+    for i in 1..n {
+        s += f64::from(if i % 2 == 1 { 4 } else { 2 }) * f(a + f64::from(i) * h);
+    }
+    s * h / 3.0
+}
+
+/// Up `+z` to `(0, 0, 5)`, over `+y` to the joint `(0, 5, 5)`, and a quarter turn about `-x`
+/// through `(0, 10, 5)` on up: a right-angle corner onto an arc piece, its axis along `x`.
+fn onto_a_bend() -> Vec<Piece> {
+    vec![
+        line(Point3::ORIGIN, p3(0.0, 0.0, 5.0)),
+        line(p3(0.0, 0.0, 5.0), p3(0.0, 5.0, 5.0)),
+        Piece::Arc {
+            centre: p3(0.0, 10.0, 5.0),
+            axis: (-Vec3::X).normalized().unwrap(),
+            start: p3(0.0, 5.0, 5.0),
+            angle: FRAC_PI_2,
+        },
+    ]
+}
+
+/// A corner next to an arc piece where an arc carries part of the section to the mitre plane
+/// (PF1536, module `sweep::cornered` "Sheets" and `sweep::gap`): the runs' cuts part there,
+/// and the gap between them is filled with a face of the mitre plane, the sheet exact and clean.
+/// Each area is the closed form, point by point of the chain (a chain point `v` across the
+/// path's plane, the mitre plane `y + z = 10`):
+///
+/// - Onto a bend ([`onto_a_bend`]), the chain from `(-1, -1)` to `(1, 1)`, so `v` runs over
+///   `[-1, 1]` with `sqrt 2` of chain per unit. The lines' walls reach the plane after
+///   `10 - v` (the first mitre `y + z = 5`). A point `v > 0` reaches it on the bend's lead,
+///   `v` back, then turns the whole quarter at radius `5 - v`; a point `v < 0` on the bend
+///   itself, at the turn `phi = pi / 4 - asin(5 / ((5 - v) sqrt 2))`, so it turns
+///   `pi / 2 - phi`. The gap lies over `v < 0` between the over line's foot `sqrt 2 v` and
+///   the bend's `sqrt 2 (5 - (5 - v) cos phi)` along the plane, at `x = v` both.
+/// - The same along `y` only (`(0, -1)` to `(0, 1)`): section and path in one plane, so both
+///   cuts lie on one line of the mitre plane. The gap has no area and is no face; the stitch
+///   cuts the longer cut at the shorter's end.
+/// - A quarter turn arriving (radius `5 - s` at chain point `s`) then a line, the chain from
+///   `(-1, -1)` to `(1, 1)`: a point `s > 0` reaches the plane on the quarter's lead (`s`
+///   on, past the whole quarter), a point `s < 0` on the quarter at the turn
+///   `alpha = pi / 4 + asin(5 / ((5 - s) sqrt 2))`; the line's walls reach it after `10 + s`.
+///   The gap lies over `s < 0` between `-sqrt 2 (5 - s) cos alpha` and `sqrt 2 s`.
+#[test]
+fn corners_next_to_arcs_where_the_runs_part_are_filled() {
+    let r2 = SQRT_2;
+    let phi = |v: f64| PI / 4.0 - fmath::asin(5.0 / ((5.0 - v) * r2));
+    let lines = |w: f64| simpson(|v| 10.0 - v, -1.0, 1.0) * w;
+    let bend = |w: f64| {
+        w * (simpson(|v| (5.0 - v) * (FRAC_PI_2 - phi(v)), -1.0, 0.0)
+            + simpson(|v| v + (5.0 - v) * FRAC_PI_2, 0.0, 1.0))
+    };
+    let gap = simpson(
+        |v| r2 * (5.0 - (5.0 - v) * fmath::cos(phi(v)) - v).abs(),
+        -1.0,
+        0.0,
+    );
+    let alpha = |s: f64| PI / 4.0 + fmath::asin(5.0 / ((5.0 - s) * r2));
+    let arriving = r2
+        * (simpson(|s| (5.0 - s) * alpha(s), -1.0, 0.0)
+            + simpson(|s| (5.0 - s) * FRAC_PI_2 + s, 0.0, 1.0)
+            + simpson(|s| 10.0 + s, -1.0, 1.0))
+        + simpson(
+            |s| r2 * ((5.0 - s) * fmath::cos(alpha(s)) + s).abs(),
+            -1.0,
+            0.0,
+        );
+    let j = p3(0.0, 5.0, 5.0);
+    let cases: [(Polycurve, Vec<Piece>, f64, usize); 3] = [
+        (
+            chain(&[[-1.0, -1.0], [1.0, 1.0]]),
+            onto_a_bend(),
+            lines(r2) + bend(r2) + gap,
+            1,
+        ),
+        (
+            chain(&[[0.0, -1.0], [0.0, 1.0]]),
+            onto_a_bend(),
+            lines(1.0) + bend(1.0),
+            0,
+        ),
+        (
+            chain(&[[-1.0, -1.0], [1.0, 1.0]]),
+            vec![quarter(), line(j, p3(0.0, 5.0, 15.0))],
+            arriving,
+            1,
+        ),
+    ];
+    for (k, (profile, pieces, want, gaps)) in cases.iter().enumerate() {
+        let (body, faces) = swept(profile, &xy(), pieces);
+        near(area_of(&body), *want, 1e-9);
+        assert_eq!(faces.walls.len(), pieces.len(), "case {k}");
+        // the gap faces: the planes of the mitre at the bend, none of them walls
+        let mitre = body
+            .faces()
+            .filter(|f| match f.surface() {
+                scx_surface::Surface::Plane(p) => {
+                    let n = p.frame().z().as_vec();
+                    (n.dot(Vec3::new(0.0, 1.0, 1.0)).abs() - r2).abs() < 1e-12
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(mitre, *gaps, "case {k}");
+    }
+    // docs/12 `sheet-arc-corner-sewn-over`'s skew corner (the application sews its runs 0.056
+    // apart, area 35.718443): one sheet, clean, the gap a face. No closed form is held here:
+    // the walls past the plane are not ruled by one formula per point.
+    let skew = Vec3::new(1.0, 0.0, 1.0).normalized().unwrap().as_vec() * 10.0;
+    let (body, _) = swept(
+        &chain(&[[-1.0, 0.0], [1.0, 0.0]]),
+        &xy(),
+        &[quarter(), line(j, j + skew)],
+    );
+    // the arc's wall, the line's, the lead's stretch to the plane and the gap face, each sharing
+    // an edge with the gap and with its neighbour
+    let (all, free) = edges(&body);
+    assert_eq!((body.faces().len(), all - free), (4, 4));
+    near(area_of(&body), 35.740_460_126_926, 1e-9);
+}
+
+/// A frame at the origin tilted from the path's tangent by `0.1` about `x`, its normal along
+/// the path's way (`back`: against it). Its `y` axis is `(0, 1, -0.1) / m` (or its negative),
+/// `m = sqrt 1.01`.
+fn tilted(back: bool) -> Frame {
+    let z = Vec3::new(0.0, 0.1, 1.0);
+    Frame::new(Point3::ORIGIN, if back { -z } else { z }, Vec3::X).unwrap()
+}
+
+/// KC-18 item 2: a chain not square to the path at its start, along a smooth open path, is
+/// carried rigidly from where it lies on the procedural walls (module `sweep::along`, the
+/// oblique plain sweep PF1046), as SolidCraft's `sweep_sheet` sweeps it where it lies; its
+/// walls alone, as one sheet with no caps. The chain runs `4` along the frame's `y` then `3`
+/// along `x`, in a frame tilted from the tangent by `0.1` (the application's own polyline test
+/// starts `0.0196` off its tangent), facing the path's way and against it.
+///
+/// - Up `z` by 5: the first wall a parallelogram, `4 . 5` times the `y` axis's part across
+///   `z` (`1 / m`); the second a rectangle `3 . 5`.
+/// - Round the quarter turn about `-x` through `(0, 5, 0)`: the first segment lies in the
+///   plane square to the axis, so its wall is a quarter annulus between the radii of its two
+///   ends (`r^2 = s^2 -+ 10 s / m + 25` at `s` along it); the second runs along the axis, a
+///   quarter cylinder of its far end's radius, `3` long.
+///
+/// One sheet: two walls sharing the middle vertex's path, the chain's two end vertices'
+/// paths and the chain at the path's two ends free.
+#[test]
+fn a_chain_not_square_to_a_smooth_path_is_carried_from_where_it_lies() {
+    let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
+    let m = 1.01_f64.sqrt();
+    let up = line(Point3::ORIGIN, p3(0.0, 0.0, 5.0));
+    for back in [false, true] {
+        let frame = tilted(back);
+        let (straight, f) = swept_procedural(&bent, &frame, &[up]);
+        near(area_of(&straight), 20.0 / m + 15.0, 1e-11);
+        assert_eq!(f.walls.len(), 1);
+        assert_eq!(f.walls[0][0].len(), 2);
+        assert_eq!(edges(&straight), (7, 6), "back {back}");
+        // the far end of the chain toward the axis (the frame facing the way) or away
+        let sign: f64 = if back { -1.0 } else { 1.0 };
+        let r4 = (41.0 - sign * 40.0 / m).sqrt();
+        let annulus = FRAC_PI_2 / 2.0 * (25.0 - r4 * r4).abs();
+        let (bend, f) = swept_procedural(&bent, &frame, &[quarter()]);
+        near(area_of(&bend), annulus + 3.0 * r4 * FRAC_PI_2, 1e-9);
+        assert_eq!(f.walls[0][0].len(), 2);
+        assert_eq!(edges(&bend), (7, 6), "back {back}");
+    }
+}
+
+/// KC-18 item 2 with KC-2: a chain drawn part way along the path, its plane crossing it, is
+/// carried back to the path's start as a region's profile is: the line `10` along `x` drawn at
+/// height 1 over a path up `z` by 5 sweeps the whole path (area 50, from the start's height to
+/// the end's). A chain tilted at the start of a path with a corner is still refused by name:
+/// the mitred walls need the profile square to the path.
+#[test]
+fn a_chain_part_way_along_is_carried_back_and_a_tilted_one_at_a_corner_refused() {
+    let line10 = chain(&[[0.0, 0.0], [10.0, 0.0]]);
+    let up = line(Point3::ORIGIN, p3(0.0, 0.0, 5.0));
+    let at_one = Frame::new(p3(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
+    let (body, _) = swept(&line10, &at_one, &[up]);
+    near(area_of(&body), 50.0, 1e-12);
+    let has = |q: Point3| body.vertices().any(|v| v.point().distance(q) <= 1e-9);
+    assert!(has(Point3::ORIGIN) && has(p3(10.0, 0.0, 5.0)));
+    let over = line(p3(0.0, 0.0, 5.0), p3(0.0, 5.0, 5.0));
+    assert!(matches!(
+        refused(&line10, &tilted(false), &[up, over]),
+        MakeError::Refused(Refusal::Placement { .. })
+    ));
 }

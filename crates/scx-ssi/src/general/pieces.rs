@@ -557,6 +557,11 @@ impl<'s> Candidates<'s> {
     }
 }
 
+/// Whether a pair is near what is found, told whether both its pieces are flat, charging
+/// its work to the budget ([`Candidates::leave_found`]).
+pub(super) type Met<'m> =
+    dyn Fn(&PiecePair, bool, &mut Budget, &Stop) -> Result<bool, SsiError> + 'm;
+
 impl Candidates<'_> {
     /// Keeps the pairs, or the parts of them, that could hold a curve not found yet (row
     /// PF693): `met` says whether a pair is near something already found, told
@@ -568,14 +573,15 @@ impl Candidates<'_> {
     /// from it is kept whole. A second curve within a flat pair's width of one already found is
     /// therefore not seen: an answer that rests on this is sampled, never a proof.
     ///
-    /// Charges one unit per pair looked at and one per part.
+    /// Charges one unit per pair looked at and one per part; `met` charges its own work to
+    /// the same budget and polls the same stop.
     ///
     /// # Errors
     ///
-    /// [`SsiError::Budget`] and [`SsiError::Stopped`].
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`], and any error of `met`.
     pub(super) fn leave_found(
         &mut self,
-        met: &dyn Fn(&PiecePair, bool) -> bool,
+        met: &Met<'_>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), SsiError> {
@@ -586,7 +592,7 @@ impl Candidates<'_> {
                 budget.charge(1)?;
                 stop.check()?;
                 let flat = [self.is_flat(0, &pair.a), self.is_flat(1, &pair.b)];
-                if !met(&pair, flat == [true; 2]) {
+                if !met(&pair, flat == [true; 2], budget, stop)? {
                     kept.push(pair);
                     continue;
                 }

@@ -227,32 +227,32 @@ ladder/05-holes-and-taps/014-tapped-1-4-20-unc-through#6 built truth+pin pin=bui
 ladder/05-holes-and-taps/015-tapped-1-4-28-unf-blind#6 built truth+pin pin=built
 ladder/05-holes-and-taps/016-tapped-rc-1-2-through#6 built truth+pin pin=built
 ladder/05-holes-and-taps/017-tapped-1-4-npt-through#6 built truth+pin pin=built
-ladder/06-threads/001-external-m10-full#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/002-external-m10x1-fine#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/003-external-m10-partial-length#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/004-external-m10-to-shoulder#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/005-internal-m10-through#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/006-external-m10-into-chamfer#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/007-external-m10-at-filleted-shoulder#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/008-multi-start-thread#6 built sampled owed=ScxRetry pin=built
+ladder/06-threads/001-external-m10-full#6 built truth+pin pin=built
+ladder/06-threads/002-external-m10x1-fine#6 built truth+pin pin=built
+ladder/06-threads/003-external-m10-partial-length#6 built truth+pin pin=built
+ladder/06-threads/004-external-m10-to-shoulder#6 built truth+pin pin=built
+ladder/06-threads/005-internal-m10-through#6 built truth+pin pin=built
+ladder/06-threads/006-external-m10-into-chamfer#6 built truth+pin pin=built
+ladder/06-threads/007-external-m10-at-filleted-shoulder#6 built truth+pin pin=built
+ladder/06-threads/008-multi-start-thread#6 built truth+pin pin=built
 ladder/06-threads/009-thread-runout-length#6 built sampled owed=ScxRetry pin=built
 ladder/06-threads/010-part-threaded-boss#6 built truth+pin pin=built
-ladder/06-threads/011-external-tr20x4#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/012-external-acme-3-4-6#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/013-external-s20x4#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/014-external-buttress-asme-1.5-8#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/015-internal-tr20x4-nut#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/016-external-m10-left-hand#6 built sampled owed=ScxRetry pin=built
+ladder/06-threads/011-external-tr20x4#6 built truth+pin pin=built
+ladder/06-threads/012-external-acme-3-4-6#6 built truth+pin pin=built
+ladder/06-threads/013-external-s20x4#6 built truth+pin pin=built
+ladder/06-threads/014-external-buttress-asme-1.5-8#6 built truth+pin pin=built
+ladder/06-threads/015-internal-tr20x4-nut#6 built truth+pin pin=built
+ladder/06-threads/016-external-m10-left-hand#6 built truth+pin pin=built
 ladder/06-threads/017-external-m10-chamfered-tip#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/018-external-m10-both-hands#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/019-external-tr40x14-p7-two-start#6 built truth+pin pin=built
-ladder/06-threads/020-external-g-1-2#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/021-internal-rp-1-2#6 built sampled owed=ScxRetry pin=built
+ladder/06-threads/020-external-g-1-2#6 built truth+pin pin=built
+ladder/06-threads/021-internal-rp-1-2#6 built truth+pin pin=built
 ladder/06-threads/022-external-r-1-2-taper#6 built truth+pin pin=built
 ladder/06-threads/023-external-1-2-npt#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/024-internal-rc-1-2-taper#6 built truth+pin pin=built
-ladder/06-threads/025-external-s20x4-steep-flank-end-to-shoulder#6 built sampled owed=ScxRetry pin=built
-ladder/06-threads/026-external-s20x4-steep-flank-start-to-shoulder#6 built sampled owed=ScxRetry pin=built
+ladder/06-threads/025-external-s20x4-steep-flank-end-to-shoulder#6 built truth+pin pin=built
+ladder/06-threads/026-external-s20x4-steep-flank-start-to-shoulder#6 built truth+pin pin=built
 ladder/06-threads/027-external-m10-chamfered-start#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/06-threads/028-external-tr20x4-chamfer-30-deg-2.5-deep#6 built sampled owed=NurbsEdgeFoot pin=built
 ladder/09-shells-and-offsets/009-shell-outside-t2#6 built truth+pin pin=built
@@ -304,7 +304,7 @@ sweeps/2820-pipe-cut-oblique-hole-through-a-block#6 built truth+pin pin=built
 sweeps/2862-three-pipes-meeting-at-one-point#6 built truth+pin pin=built
 sweeps/2891-twisted-sweep-cut-through-a-tube#6 built sampled owed=RunAlongSampled pin=built
 sweeps/3006-second-sweep-from-a-plane-along-a-closed-path#6 built truth+pin pin=built
-sweeps/3088-coil-thread-joined-flush-with-a-cylinder#6 built sampled owed=ScxRetry pin=built
+sweeps/3088-coil-thread-joined-flush-with-a-cylinder#6 built truth+pin pin=built
 sweeps/3156-revolve-join-end-faces-flush-with-a-face#6 built truth+pin pin=built
 sweeps/3191-revolve-cut-leaves-a-cone#6 built truth+pin pin=built
 sweeps/3505-extrude-the-flat-wall-of-a-sweep-with-a-corner#6 built truth+pin pin=built
@@ -367,27 +367,27 @@ tessellation/311-ramp-cut-cylinder-blank#6 built truth+pin pin=built
 tessellation/784-stl-open-edges-filleted-and-drilled#10 built pin pin=built
 tessellation/818-blind-hole-splits-vertical-edges#6 built truth+pin pin=built
 tessellation/819-cup-pocket-splits-wall-seam#6 built truth+pin pin=built
-threads/1250-external-m10x1.5-shaft-full-length#6 built sampled owed=ScxRetry pin=built
+threads/1250-external-m10x1.5-shaft-full-length#6 built truth+pin pin=built
 threads/1395-long-external-m6-thread-24-turns#6 built truth+pin pin=built
-threads/1995-m8x1-thread-in-7mm-hole#6 built sampled owed=ScxRetry pin=built
-threads/2038-cut-threaded-stud-from-bored-block#6 built sampled owed=ScxRetry pin=built
-threads/2038-internal-then-external-thread-on-one-body#6 built sampled owed=ScxRetry pin=built
+threads/1995-m8x1-thread-in-7mm-hole#6 built truth+pin pin=built
+threads/2038-cut-threaded-stud-from-bored-block#6 built truth+pin pin=built
+threads/2038-internal-then-external-thread-on-one-body#6 built truth+pin pin=built
 threads/2038-join-two-threaded-bodies#6 built sampled owed=NurbsEdgeFoot pin=built
 threads/20691-m1-thread-on-chamfered-1mm-boss#6 built sampled owed=NurbsEdgeFoot pin=built
 threads/2115-tapped-hole-drill-is-major-minus-pitch#6 built truth+pin pin=built
-threads/2193-modelled-m33x3.5-thread#6 built sampled owed=ScxRetry pin=built
-threads/2209-fine-m44x1-thread-on-shaft#6 built sampled owed=ScxRetry pin=built
-threads/2209-m44x1.5-thread-on-flange-hub#6 built sampled owed=ScxRetry pin=built
-threads/2406-modelled-m8-thread-in-6.8mm-pilot-hole#6 built sampled owed=ScxRetry pin=built
-threads/2526-three-modelled-threads-in-one-body#6 built sampled owed=ScxRetry pin=built
-threads/2822-modelled-thread-in-filleted-cube#6 built sampled owed=ScxRetry pin=built
+threads/2193-modelled-m33x3.5-thread#6 built truth+pin pin=built
+threads/2209-fine-m44x1-thread-on-shaft#6 built truth+pin pin=built
+threads/2209-m44x1.5-thread-on-flange-hub#6 built truth+pin pin=built
+threads/2406-modelled-m8-thread-in-6.8mm-pilot-hole#6 built truth+pin pin=built
+threads/2526-three-modelled-threads-in-one-body#6 built truth+pin pin=built
+threads/2822-modelled-thread-in-filleted-cube#6 built truth+pin pin=built
 threads/3311-two-tapped-holes-both-modelled-threaded#6 built sampled owed=ScxRetry pin=built
 threads/3368-faceted-prism-pocket-cut-and-boss-join#6 built truth+pin pin=built
 threads/3368-faceted-prism-with-bore-and-cross-hole#6 built truth+pin pin=built
 threads/3368-two-faceted-prisms-cut-then-joined#6 built truth+pin pin=built
 threads/3914-sketch-on-top-face-of-threaded-rounded-block#6 built truth+pin pin=built
 threads/3952-modelled-thread-in-blind-hole-of-revolved-ring#6 built truth+pin pin=built
-threads/4149-internal-thread-below-counterbore-filleted-rim#6 built sampled owed=ScxRetry pin=built
+threads/4149-internal-thread-below-counterbore-filleted-rim#6 built truth+pin pin=built
 threads/4191-box-joined-over-modelled-thread#6 built truth+pin pin=built
-threads/4726-fine-pitch-m48x0.75-thread-25-mm#6 built sampled owed=ScxRetry pin=built
+threads/4726-fine-pitch-m48x0.75-thread-25-mm#6 built truth+pin pin=built
 threads/5146-join-m23x1-threaded-shaft-onto-wider-base#6 built sampled owed=NurbsEdgeFoot pin=built
