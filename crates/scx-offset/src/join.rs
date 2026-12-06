@@ -489,15 +489,17 @@ fn replaced_on_nets(
     let mut nets = false;
     let mut rounds: Vec<FaceId> = Vec::new();
     let mut rails: BTreeMap<EdgeId, Curve> = BTreeMap::new();
+    let mut exacts: BTreeMap<FaceId, Surface> = BTreeMap::new();
     for (face, _, along, meet) in made {
         match meet {
             Meet::Exact(s) => {
                 nets |= matches!(s, Surface::Nurbs(_));
                 with.push((face, s));
             }
-            Meet::Net(s) => {
+            Meet::Net { net, exact } => {
                 nets = true;
-                with.push((face, s));
+                with.push((face, net));
+                exacts.insert(face, exact);
             }
             Meet::Round(round) => {
                 nets = true;
@@ -525,15 +527,45 @@ fn replaced_on_nets(
     let mut given = crate::smooth::moved_edges(body, &alongs, &new, budget, stop);
     if !nets {
         return Ok(scx_local::replace_faces_opened(
-            body, &with, given, images, open, cx,
+            body,
+            &with,
+            (given, BTreeMap::new()),
+            images,
+            open,
+            cx,
         ));
     }
     given.extend(rails);
-    let mut made = scx_local::replace_faces_opened(body, &with, given, images, open, cx);
-    if let Ok(done) = &mut made
-        && !rounds.is_empty()
-    {
-        done.body = moved_round::recorded(&done.body, &rounds, cx)?;
+    // A crease between two faces on nets that turns tangent at an end is met on their exact
+    // offsets, station by station, decided up front (row `PF1511`): near that end their nets
+    // touch at a vanishing angle, and their section is known only to the nets' gap over it.
+    let margins: BTreeMap<FaceId, f64> = exacts
+        .keys()
+        .filter_map(|&f| {
+            let face = body.face(f)?;
+            Some((f, crate::margin::extension_margin(face, &distances)?))
+        })
+        .collect();
+    let creases =
+        crate::stations::creases(body, &alongs, &exacts, &margins, &given, aim, budget, stop)?;
+    let mut records = BTreeMap::new();
+    for (e, s) in creases {
+        given.insert(e, s.curve);
+        records.insert(e, s.record);
+    }
+    let owed: Vec<EdgeId> = records.keys().copied().collect();
+    let mut made = scx_local::replace_faces_opened(body, &with, (given, records), images, open, cx);
+    if let Ok(done) = &mut made {
+        if !rounds.is_empty() {
+            done.body = moved_round::recorded(&done.body, &rounds, cx)?;
+        }
+        // the creases met at stations keep their ids, written with their records
+        for e in owed {
+            if done.body.edge(e).is_some() {
+                cx.scratch
+                    .owe(Owed::CreaseStations, Some(scx_brep::Entity::Edge(e)));
+            }
+        }
     }
     Ok(made)
 }

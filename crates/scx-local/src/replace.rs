@@ -271,6 +271,7 @@ pub fn replace_faces(
         body,
         with,
         (BTreeMap::new(), BTreeMap::new()),
+        BTreeMap::new(),
         Finish::Oriented,
         BTreeSet::new(),
         cx,
@@ -302,6 +303,7 @@ pub fn replace_faces_crossing(
         body,
         with,
         (given, images),
+        BTreeMap::new(),
         Finish::Crossing,
         BTreeSet::new(),
         cx,
@@ -314,13 +316,17 @@ pub fn replace_faces_crossing(
 /// bridges such an edge (`edgeuse_offset`'s `shell_tangent_gap`), as no wall's offset run
 /// straight on meets a flat open face (`reach::opening_crossing`).
 ///
+/// `records` are the records of given edges whose curves the caller took by a sampled
+/// method (an offset's tangent-ended crease met at stations, row `PF1511`): each such edge is
+/// written with its record, and its pcurves are fitted within it.
+///
 /// # Errors
 ///
 /// As [`replace_faces`].
 pub fn replace_faces_opened(
     body: &Brep,
     with: &[(FaceId, Surface)],
-    given: BTreeMap<EdgeId, Curve>,
+    (given, records): (BTreeMap<EdgeId, Curve>, BTreeMap<EdgeId, Arc<Recorded>>),
     images: BTreeMap<VertexId, Point3>,
     open: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
@@ -329,6 +335,7 @@ pub fn replace_faces_opened(
         body,
         with,
         (given, images),
+        records,
         Finish::Crossing,
         open.clone(),
         cx,
@@ -342,6 +349,7 @@ fn replace_judged(
     body: &Brep,
     with: &[(FaceId, Surface)],
     (given, images): (BTreeMap<EdgeId, Curve>, BTreeMap<VertexId, Point3>),
+    records: BTreeMap<EdgeId, Arc<Recorded>>,
     finish: Finish,
     open: BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
@@ -354,6 +362,7 @@ fn replace_judged(
     let known = Known {
         carry,
         given,
+        records,
         images,
         finish,
         open,
@@ -476,6 +485,7 @@ pub fn replace_faces_given(
     let known = Known {
         carry: None,
         given,
+        records: BTreeMap::new(),
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
@@ -489,6 +499,10 @@ pub fn replace_faces_given(
 pub(crate) struct Known {
     pub(crate) carry: Option<Carry>,
     pub(crate) given: BTreeMap<EdgeId, Curve>,
+    /// The records of given edges whose curves the caller took by a sampled method
+    /// ([`replace_faces_opened`]): each such edge is written with its record, so its pcurves
+    /// are fitted within it.
+    pub(crate) records: BTreeMap<EdgeId, Arc<Recorded>>,
     /// Smooth vertices' images ([`replace_faces_crossing`]).
     pub(crate) images: BTreeMap<VertexId, Point3>,
     /// How the result is finished, as the caller decides.
@@ -531,6 +545,7 @@ pub(crate) fn replace_carrying(
     let known = Known {
         carry,
         given: BTreeMap::new(),
+        records: BTreeMap::new(),
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
@@ -728,7 +743,11 @@ fn replace_core(
             curve: curve.clone(),
             interval: *interval,
         };
-        geom.accuracy = sampled.get(e).map(|&dev| Sampled::record(dev));
+        // a traced branch taken by its sampled test, or a given curve with its caller's record
+        geom.accuracy = match sampled.get(e) {
+            Some(&dev) => Some(Sampled::record(dev)),
+            None => known.records.get(e).cloned(),
+        };
     }
     let mut faces = plan.faces;
     let mut capping = Vec::new();

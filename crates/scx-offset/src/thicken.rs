@@ -73,6 +73,7 @@ use crate::error::{
 use crate::join::{Join, gate, gate_except};
 use crate::sheets::certified_image;
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
+use crate::stations::{Far, station_meet};
 use crate::surface::{clamped, offset_over};
 use crate::sweep;
 
@@ -1194,11 +1195,17 @@ impl Read {
                             [xf, xg],
                             aim,
                             (curve, *interval),
-                            [hint, hint_b],
+                            (hint, 0.0),
+                            Far::At(hint_b),
                             body.resolution(),
                             budget,
                             stop,
                         )?
+                        .map(|s| Met {
+                            curve: s.curve,
+                            interval: *interval,
+                            record: Some(s.record),
+                        })
                     } else if let Some(line) = plane_meet(sf, sg, hint, end - start) {
                         Some(Met {
                             curve: Curve::Line(line),
@@ -1608,175 +1615,6 @@ fn extended_base(surface: &Surface, reach: f64) -> Option<(Surface, Vec2)> {
         .extended_over(ext, scx_nurbs_surface::SideContinuity::Ruled)
         .ok()?;
     Some((Surface::Nurbs(Arc::new(wide)), step))
-}
-
-/// One station of a tangent-ended crease's meet: the point on both offsets `[sa, sb]` in the
-/// plane through `at` across `along`, by Newton's method on the four parameters from `near`
-/// (the last station's). Newton runs while its step shrinks (to rounding, which the bend's
-/// small angle magnifies); the station is its last point, taken where both offsets lie within
-/// `within` of it. `None` where it does not settle there.
-fn station(
-    [sa, sb]: [&Surface; 2],
-    at: Point3,
-    along: Vec3,
-    near: [f64; 4],
-    within: f64,
-) -> Option<([f64; 4], Point3)> {
-    use scx_num::vector2d::Point2;
-    let side = [Approach::Above; 2];
-    let mut x = near;
-    let mut last = f64::INFINITY;
-    // each pass shrinks the step or ends the solve; a double has no more bits to settle
-    for _ in 0..f64::MANTISSA_DIGITS {
-        let ja = sa.jet::<1>(Point2::new(x[0], x[1]), side);
-        let jb = sb.jet::<1>(Point2::new(x[2], x[3]), side);
-        let (pa, pb) = (ja.point(), jb.point());
-        let (au, av) = (ja.get(1, 0)?, ja.get(0, 1)?);
-        let (bu, bv) = (jb.get(1, 0)?, jb.get(0, 1)?);
-        let gap = pa - pb;
-        let off = (Point3::new(pa.x, pa.y, pa.z) - at).dot(along);
-        let m = [
-            [au.x, av.x, -bu.x, -bv.x],
-            [au.y, av.y, -bu.y, -bv.y],
-            [au.z, av.z, -bu.z, -bv.z],
-            [au.dot(along), av.dot(along), 0.0, 0.0],
-        ];
-        let inv = scx_num::small_matrix::inverse_4x4(&m).ok()?;
-        let r = [gap.x, gap.y, gap.z, off];
-        let dx = inv.map(|row| row.iter().zip(r).map(|(m, ri)| m * ri).sum::<f64>());
-        let step = dx.iter().fold(0.0_f64, |m, d| m.max(d.abs()));
-        if step >= last {
-            return (gap.length() <= within && off.abs() <= within)
-                .then(|| (x, Point3::new(pa.x, pa.y, pa.z)));
-        }
-        last = step;
-        for (xi, d) in x.iter_mut().zip(dx) {
-            *xi -= d;
-        }
-    }
-    None
-}
-
-/// Where the offsets `surfaces` of two spline faces meet along a crease tangent at both ends
-/// (row `PF1465`, [`Read::tangent_ended`]): the meet solved at stations along the source
-/// crease, each in the plane across it ([`station`]), from one moved end (`hints[0]`, exact:
-/// the faces' ups agree there) to the other, and a cubic interpolated through them. The
-/// stations double until the meet solved at each span's middle lies within the approximation
-/// tolerance of the cubic (a refinement by that stated bound, not a retry; it stops, refused,
-/// where a doubling no longer lowers the deviation). The cubic is
-/// sampled between stations: recorded `Owed::CreaseStations` with its largest deviation plus
-/// `bound`.
-///
-/// `surfaces` are the exact offsets, not their nets (PF1511): the offsets cross at a vanishing
-/// angle towards the tangent ends, so a meet of the nets moves by their gap over that angle,
-/// and stations solved on them wander far past the tolerance where a net's knot of its degree
-/// (an offset across a ruled continuation's joint) leaves its cells coarse. A point of the
-/// exact meet is within `bound`, the nets' certified gap, of each net: the cubic is within its
-/// deviation plus `bound` of the faces that carry it.
-///
-/// The pin marches the extended offsets' intersection (`MateEdges`) by its surface
-/// intersector; scx's general intersector, its replacement, is certified and does not resolve
-/// offsets crossing at under a tenth of a degree and tangent at both ends (route ruled
-/// 12-06, "PF1465 ROUTE, follow-up").
-///
-/// `None` (the crease refused) where a station does not settle or the fit is refused.
-///
-/// # Errors
-///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a station.
-fn station_meet(
-    [sa, sb]: [&Surface; 2],
-    bound: f64,
-    (curve, interval): (&Curve, Extent1d),
-    hints: [Point3; 2],
-    res: scx_num::units::Resolution,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Met>, OffsetError> {
-    let within = res.approx().mm();
-    let foot = |s: &Surface, p: Point3, budget: &mut Budget| {
-        s.invert(p, None, None, budget, stop)
-            .ok()
-            .map(|i| i.foot().at)
-    };
-    let (Some(fa), Some(fb)) = (foot(sa, hints[0], budget), foot(sb, hints[0], budget)) else {
-        return Ok(None);
-    };
-    let start = [fa.x, fa.y, fb.x, fb.y];
-    let mut n: usize = 2;
-    let mut last = f64::INFINITY;
-    loop {
-        stop.check().map_err(|_| OffsetError::Stopped)?;
-        // the stations at `2 n` steps: even ones are the fit's, odd ones check its spans
-        let steps = 2 * n;
-        let mut points = Vec::with_capacity(steps + 1);
-        let mut near = start;
-        for k in 0..=steps {
-            budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
-            let t = interval.min() + interval.length() * (k as f64) / (steps as f64);
-            let p = if k == 0 {
-                hints[0]
-            } else if k == steps {
-                hints[1]
-            } else {
-                let jet = curve.jet::<1>(t, Approach::Above);
-                let Some(&along) = jet.d.first() else {
-                    return Ok(None);
-                };
-                let Some(dir) = along.normalized() else {
-                    return Ok(None);
-                };
-                let Some((x, p)) = station([sa, sb], curve.point(t), dir.as_vec(), near, within)
-                else {
-                    return Ok(None);
-                };
-                near = x;
-                p
-            };
-            points.push((t, p));
-        }
-        let fit: Vec<[f64; 3]> = points
-            .iter()
-            .step_by(2)
-            .map(|(_, p)| [p.x, p.y, p.z])
-            .collect();
-        let ts: Vec<f64> = points.iter().step_by(2).map(|(t, _)| *t).collect();
-        let end = scx_nurbs::fit::End::Point;
-        let Ok(spline) = scx_nurbs::fit::interpolate(&fit, &ts, 3.min(fit.len() - 1), &end, &end)
-        else {
-            return Ok(None);
-        };
-        let Ok(c) = spline.into_curve() else {
-            return Ok(None);
-        };
-        let c = Curve::Nurbs(Arc::new(c));
-        let dev = points
-            .iter()
-            .skip(1)
-            .step_by(2)
-            .map(|(t, p)| (c.point(*t) - *p).length())
-            .fold(0.0_f64, f64::max);
-        if dev <= within {
-            let record = Arc::new(Recorded {
-                acc: Accuracy::new(Length::from_mm(dev + bound)).unwrap_or(Accuracy::ZERO),
-                basis: Basis::Sampled {
-                    owed: Owed::CreaseStations,
-                },
-            });
-            return Ok(Some(Met {
-                curve: c,
-                interval,
-                record: Some(record),
-            }));
-        }
-        // a cubic's error falls with the spans; where doubling them no longer brings it down
-        // the stations are at their rounding, and the meet is refused
-        if dev >= last {
-            return Ok(None);
-        }
-        last = dev;
-        n *= 2;
-    }
 }
 
 /// The meet `met` turned to run as the source edge does at its start, with its span between
