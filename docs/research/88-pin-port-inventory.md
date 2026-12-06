@@ -45218,6 +45218,73 @@ PF1241's `onto_knots`), so nothing was left there.
 - sampled: none (an interval-certified bound, stated on each curve). retries: none.
   slow-downs: one O(1) plain-arithmetic filter per non-tee cylinder pair (no measurable
   op cost; not measured against the pin). pin-shape: none. solidcore bugs: none.
+
+## surfacing6 slice 2 as built (12-06, area-surfacing6-2): the law extension up to a body (KC-23)
+
+- New `scx_surfacing::law::law_up_to_body(body, edges, angle, target, cx) -> Done<NoItems>`: the
+  pin's `extend_surface` in `ExtendMode::Law` up to a body (`surface_extend.rs`
+  `law_up_to_body`). Each attempt builds the strip, stitches it to the sheet as `law_extend`
+  does, and stops it where it first meets `target` with the new
+  `scx_prismatic::stop_extension` (the pin's ops `stop::stop_extension`). The length is found
+  by the same `up_to_target` search as `law_up_to` (Owed::PinRetry, RD62); as in the pin, a
+  failure after the first strip was built counts as a fold.
+- New `scx_prismatic::stop_extension(long, original, seeds, far, along, body, cx) -> ToNext`:
+  imprints the original sheet (a cut there is `CutsOriginal`) and the extended sheet by the
+  body, keeps the faces flooded from the original's faces across uncut edges, and is `Clear`
+  where a kept piece still holds a piece of the far edge. With `along` (a single straight edge
+  on planes: the strip's rulings are parallel) each cut edge is proved Behind/Along with
+  `side()`, as `to_next`'s extension mode. Without it (a turning strip) the pin's away-from-the-
+  original test is sampled at `SIDE_SAMPLES` along each cut edge: Sampled under the new
+  Owed::ExtensionSide (159), proof owed in `owed/ExtensionSide.md`. New refusals
+  `NotOfExtension`, `NoFoot(edge)`.
+- `noted`, `kept_refusal`, `reached_body`: the pin's first-refusal bookkeeping, as
+  `LawError::Stop(FeatureError<ToNextCause>)` (typed; no message strings). `Missed` where no
+  strip reaches the body, `FoldsBefore` where it folds first.
+- Mapping: pin `law_up_to_body` -> `scx_surfacing::law::law_up_to_body` (whole); `noted`,
+  `kept_refusal`, `reached_body` -> `law::{noted, kept_refusal, reached_body}` (whole); ops
+  `stop::stop_extension` -> `scx_prismatic::stop_extension` (whole; the straight case proved,
+  the turning case Sampled as the pin samples it).
+- Tests: `a_law_extension_up_to_a_whole_body` (130, 100 + 30/cos 30, a half box missed, a far
+  box 200; owes no ExtensionSide), `a_turning_law_extension_up_to_a_whole_body` (115 pi to the
+  box's top z = 23; owes ExtensionSide; a partial slab missed), and the unit test
+  `a_law_extension_up_to_a_body_tells_the_stops_refusal` (ported). No tests removed.
+- Gaps: no test of a turning strip that runs past a side (PartialShadow by the sampled test);
+  a straight degree-1 NURBS edge takes the sampled path (only `Curve::Line` on planes is proved).
+
+## surfacing7 slice 1 as built (12-06, area-surfacing7-1): the stop in scx-boolean; KC-23 test gaps
+
+- surfacing6 slice 2 (law_up_to_body, `Owed::ExtensionSide`) carried over, with the stop moved
+  out of scx-prismatic (layers: scx-surfacing may not depend on scx-prismatic; coordinator
+  ruling (b)). New `scx_boolean::stop`: `stop_at_bodies` (was `scx_prismatic::to_next`'s body),
+  `stop_extension`, `side` (was `scx_prismatic::side`), `without`, `Start`, `Reach`, `Stop`,
+  `SIDE_SAMPLES`, `ON_PAST`, typed `StopError { phase: Phase, cause: StopCause }`. One code path:
+  `scx_prismatic::{to_next, stop_extension}` keep their signatures and
+  `FeatureError<ToNextCause>`, mapping each `StopCause` to the same-named `ToNextCause` and each
+  `Phase` to the same `Stage` (prismatic's API re-exports `Start`, `Reach`, `ToNext` = `Stop`,
+  `side` and its constants; its tests are unchanged and pass). `scx_surfacing::law_up_to_body`
+  calls `scx_boolean::stop::stop_extension`; `LawError::Stop` holds `StopError`. scx-surfacing
+  drops scx-prismatic, scx-prismatic drops scx-bodyq and scx-nurbs. `cargo xtask layers` passes.
+- A straight NURBS edge now runs one way: `law_up_to_body` decides a single plane edge straight
+  from the curve exactly (`Curve::as_line`, or `line_within` at zero: control points exactly on
+  the line through its ends, one way), so its strip's stop proves sides against the ruling and
+  owes nothing. Before, only `Curve::Line` did; a recorded straight edge took the sampled test.
+- Mapping: pin `solidcore_ops::stop::{stop_at_bodies, stop_extension, cut_feet, runs_away,
+  runs_on_past}` -> `scx_boolean::stop` (whole, moved); `solidcore::query::tangent_edge::side_along`
+  -> `scx_boolean::stop::side` (replaced, moved).
+- Tests: `a_law_extension_off_a_straight_nurbs_edge_up_to_a_body_is_proved` (fails before the
+  straight-NURBS change: owed ExtensionSide), `a_turning_law_extension_past_a_bodys_side_is_refused`
+  (a hook body whose bar holes the turning strip below the stopping slab: the sampled side test
+  refuses `PartialShadow`). The unit test `a_law_extension_up_to_a_body_tells_the_stops_refusal`
+  now builds `StopCause`s. None removed.
+- No scx-rig arm: no traced SolidCraft case runs a law extension.
+- sampled: `scx-boolean/src/stop.rs` (stop_extension sample loop), `Owed::ExtensionSide`, moved
+  unchanged; reached by turning strips (`a_turning_law_extension_*`). retries: RD62 (law_up_to_body
+  length search, Owed::PinRetry) carried from surfacing6 unchanged; none added. slow-downs: none
+  added by the move; a straight NURBS strip now takes the interval side proof instead of seven
+  samples per cut edge (not measured: no corpus or rig case reaches law_up_to_body).
+- Note: scx-boolean now holds two sheet face-removal helpers (`stop::without` keeps shells as they
+  are; `trim::without` re-shells the pieces by shared vertices). Kept as is: unifying would change
+  one caller's shells.
 ## defeature8 port slice 1 as built (12-06): PF1566, NotEnclosed proved up front on seven more rows
 - `solidcore::blend::feature_executive::open_piece_limit` (the `NotEnclosed` cause) -> partial, two more up-front proofs
   asked once the closures refused a gap `NoMeet` (`delete::never_closes`), and one at the `OuterBoundary` site. Each
