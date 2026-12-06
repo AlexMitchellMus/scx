@@ -47884,6 +47884,30 @@ Both rows were found passing on main (81d11120a) with no kernel change: the fix 
 Pin -> scx mapping: none (test-only; no ledger keys, row-audit lists none). Test time: the nurbs test 40.5 s without the new placement, 39.4 s and 44.6 s with it (noise; the oblique placement adds no measurable time). rim_touch_hole: 0.013 s.
 
 retries: none. slow-downs: none (no kernel change). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## blend-cases15 port slice 1 as built (12-06, area-blend-cases15-1)
+
+PF1556 part 1. A rim round run nearly about its drum (16654#12's long round, the drum rim beside a boss flush
+with its top, r 0.5) had its rails' uv box padded past one turn of its torus (u -0.038..1.326). A torus has no
+NURBS image over more than a turn, so the general intersector's field-side bounds (`field::branch`'s
+`to_nurbs(fe)`) refused `Unresolved` (size 0) and the march certificate's side had no NURBS form; the cut at that
+end (face 3) was refused and marched. `geom::round_box` now pads a periodic direction no further than one period,
+the pad shared evenly each side (`padded_in_period`); a box with room in its period, a direction with no period,
+and a direction already a period or longer pad as before.
+
+- mapping: none (scx's own box rule; the pin cuts by its fillet solver's march, `calc_end_edge_geom`).
+- results: on main nothing moves (face 3's cut still refuses, now `Uncertified` by the certificate's bound, and is
+  marched as before). On B25-1 (PF1542's dip rule) face 3 traces rim to rim and is certified only at 2.34e-5,
+  over the 5e-6 approximation bar, so it is still marched: PF1556 part 2 (the certificate's limit term, below).
+- tests: `geom::tests::a_round_box_is_padded_within_its_period` (new).
+- sampled: none. retries: none. slow-downs: none measured (the box is narrower or unchanged; no work added).
+- solidcore bugs: none. pin-shape: none.
+- part 2 finding (not built): march `certify::limit` (Fritsch-Carlson) zeroes a vertex's v-velocity where the
+  rib touches the torus's v knot line 0.25 (the tube's top, the PF1542 dip) at its extreme; the tangent defect
+  this leaves (1.6e-2 at a vertex 2.3e-4 below the line) enters `residual`'s end terms (8e-4) and splitting only
+  brings the bound down to about 2e-5. How big it gets depends on how near the line the vertex next to the
+  extreme falls, so it changes with the box. Fix direction: split the span at the curve's tangency to the knot
+  line (a vertex where the v-velocity is truly zero), not clamp the velocity.
 ## loft1 port slice 1 as built (12-06, area-loft1-1): PF1627 held conics loft on their rational form
 
 Since PF1614 scx-planar holds a w < 1 rational quadratic as `Segment::Conic` where
