@@ -527,7 +527,6 @@ fn pair(
             [ea, eb],
             &shared,
             allowed,
-            accs_mm,
             budget,
         );
         let rest = bands.iter().fold(vec![ia_box], |boxes, (_, [band_a, _])| {
