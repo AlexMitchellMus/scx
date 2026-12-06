@@ -48311,3 +48311,13 @@ retries: none new (the extra contact read owes PinRetry through `trace::contact`
 **Cost** (instructions:u, best of 3, one pinned core, op only, same host; main refused all three `Consumed`): vault law hole scx 11.07G vs pin 0.860G (12.9x; the round alone 0.924G); rim law hole scx 55.92G vs pin 24.42G (2.3x, the pin's body invalid; the round alone 8.82G); rim law boss scx 9.60G vs pin 24.55G (0.39x). The excess is the Boolean `R0 ∩ B` against the law round's NURBS face, SD91 (its `// perf:` comment carries the new figures). Added work on other asks: one contact read per candidate footprint of a law band read this way.
 
 retries: none new (the extra contact read owes PinRetry through `trace::contact` as the first read does, RD11). slow-downs: SD91 widened (vault law hole 12.9x, rim law hole 2.3x the pin's op). sampled: none. solidcore bugs: `law-round-on-closed-rim-invalid` (new); `variable-round-law` (existing). pin-shape: none.
+
+## blend-session10 port slice 2 as built (12-06): PF1076 bosses reaching below the support's plane
+
+**Gap.** A boss in a band whose faces reach below its support's plane (overhanging past the face's edge) takes the blend as it is and refuses `Consumed` (`feature`'s floor test). Checked against the pin, as asked: the pin keeps such a boss only where its rim walls are upright, sweeps the footprint down and leaves the rest alone; on a hook whose drop reaches 5 below the top in front of the front face it builds the rounded block without the hook at all (7 faces, the hook lost, check passing): a wrong result, new docs/12 `kept-boss-below-support-plane-lost`. The truth keeps the hook whole on its footprint's column (23619.452460156, a closed form).
+
+**Route.** Not ported: the pin's answer loses the feature, and scx's refusal is the better answer until a correct keep is built. The same hook ending above the plane is kept whole by `Column::over` (BS9-2) at the closed form, as the pin keeps it. A correct keep below the plane needs the column below the plane to hold the boss's parts there without the body material the round takes (the face boxes of a merged hook wall span the band, so a box prism is not enough; the boss solid itself, `B - B0`, is one way): filed as a row for the coordinator.
+
+**Tests** (`tests/keep_features.rs`): added `an_overhanging_hook_is_kept_whole` (closed form, 16 faces, the pin's answer) and `a_hook_reaching_below_its_support_s_plane_is_refused_not_lost`. None removed. Test-only slice: no code changes.
+
+retries: none. slow-downs: none (no code changes). sampled: none. solidcore bugs: `kept-boss-below-support-plane-lost` (new). pin-shape: none.
