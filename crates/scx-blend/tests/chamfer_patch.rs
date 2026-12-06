@@ -153,12 +153,17 @@ fn an_irregular_apex_of_four_chamfers_is_a_bilinear_patch() {
 }
 
 /// The pin's `five_and_six_chamfers_at_an_apex_are_bilinear_quadrilaterals`: five or more
-/// skew crossings take `n` bilinear quadrilaterals round their centre. Not built yet.
+/// skew crossings take `n` bilinear quadrilaterals round their centre, with the pin's volumes.
 #[test]
-#[ignore = "PF1298: five or more skew crossings (the pin's quadrilaterals) not built yet"]
-fn five_skew_chamfers_at_an_apex_are_bilinear_quadrilaterals() {
-    let n = 5usize;
-    let r = [1.0, 2.0, 1.5, 2.5, 1.0];
+fn five_and_six_skew_chamfers_at_an_apex_are_bilinear_quadrilaterals() {
+    skew_apex(&[1.0, 2.0, 1.5, 2.5, 1.0], 771.134_275_412_8);
+    skew_apex(&[1.0, 2.0, 1.5, 2.5, 1.0, 2.0], 850.337_838_782_0);
+}
+
+/// A pyramid on a regular `r.len()`-gon of radius 10 and height 10, each apex edge chamfered
+/// with the ball of radius `r[i]` (setback `r cot(phi / 2)`), the Facet asked.
+fn skew_apex(r: &[f64], want: f64) {
+    let n = r.len();
     let apex = p(0.0, 0.0, 10.0);
     let mut c: Vec<Point3> = (0..n)
         .map(|i| {
@@ -200,6 +205,13 @@ fn five_skew_chamfers_at_an_apex_are_bilinear_quadrilaterals() {
         })
         .collect();
     let out = blended(&body, &asks, ChamferCorner::Facet);
+    let quads = out
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .count();
+    assert_eq!(quads, n, "one bilinear quadrilateral per chamfer");
+    // the base, the n sides, the n chamfers and the n quadrilaterals
+    assert_eq!(out.faces().count(), 3 * n + 1);
     let v = vol(&out);
-    assert!((v - 771.134_275_412_8).abs() <= 1e-9 * 771.0, "{v}");
+    assert!((v - want).abs() <= 1e-9 * want, "{v} against {want}");
 }

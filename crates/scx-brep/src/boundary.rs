@@ -102,8 +102,6 @@ const RAYS: u8 = 8;
 /// The slope of the oblique rays against the axis ones: the golden ratio's inverse, far
 /// from any dyadic angle or small rational slope a model's vertices could share.
 const OBLIQUE: f64 = 0.618_033_988_749_894_9;
-/// Lifts by a period one query may try per axis.
-const MAX_LIFTS: i64 = 8;
 
 /// An enclosure of a uv point.
 type P = Point2<Ivl>;
@@ -1285,14 +1283,19 @@ fn axis_side(d: ParamDomain, x: f64) -> UvSide {
 }
 
 /// The lifts of `x` by whole periods that may fall in `lo..=hi`, each enclosed: `x` alone
-/// on an open direction; `None` past [`MAX_LIFTS`].
+/// on an open direction; `None` where the range is not finite.
+///
+/// Every lift the face's hull reaches is tried, however many turns the hull spans: a thread's
+/// face on a cylinder winds 7.7 turns (row `PF970`), and the point may lie on any of them.
+/// The count is the hull's own width in periods, so the work follows the face's loops, which
+/// are at least that long.
 fn lifts(d: ParamDomain, x: f64, lo: f64, hi: f64) -> Option<Vec<Ivl>> {
     let ParamDomain::Periodic { period, .. } = d else {
         return Some(vec![Ivl::from(x)]);
     };
     let k0 = ((lo - x) / period).floor();
     let k1 = ((hi - x) / period).ceil();
-    if !(k0.is_finite() && k1.is_finite()) || k1 - k0 > MAX_LIFTS as f64 {
+    if !(k0.is_finite() && k1.is_finite()) {
         return None;
     }
     Some(
@@ -1303,14 +1306,15 @@ fn lifts(d: ParamDomain, x: f64, lo: f64, hi: f64) -> Option<Vec<Ivl>> {
 }
 
 /// The lifts of the range `a..=b` by whole periods that may meet `lo..=hi`, each enclosed:
-/// the range alone on an open direction; `None` past [`MAX_LIFTS`].
+/// the range alone on an open direction; `None` where the range is not finite. As
+/// [`lifts`], every lift the hull reaches.
 fn lifts_over(d: ParamDomain, a: f64, b: f64, lo: f64, hi: f64) -> Option<Vec<Ivl>> {
     let ParamDomain::Periodic { period, .. } = d else {
         return Some(vec![Ivl::new(a, b)]);
     };
     let k0 = ((lo - b) / period).floor();
     let k1 = ((hi - a) / period).ceil();
-    if !(k0.is_finite() && k1.is_finite()) || k1 - k0 > MAX_LIFTS as f64 {
+    if !(k0.is_finite() && k1.is_finite()) {
         return None;
     }
     Some(
@@ -1705,6 +1709,37 @@ mod tests {
         assert_eq!(side(&f, 1.0, 2.0), Some(UvSide::Near));
         // The seam is inside the band: one lift is on the boundary, another within.
         assert_eq!(side(&f, 0.0, 1.0), Some(UvSide::Near));
+    }
+
+    /// Row `PF970`: a band winding ten turns round a cylinder, as a thread's face on its
+    /// crest does. A point on the band's ninth turn is found there, past the hull's first
+    /// eight lifts (main answered `None` for any point once the hull spanned more than eight
+    /// periods, so the Boolean refused at the face's first NURBS edge).
+    #[test]
+    fn a_band_winding_ten_turns_holds_its_ninth() {
+        let cyl = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let s = Surface::Cylinder(cyl);
+        let ParamDomain::Periodic { period, .. } = s.domain().u else {
+            panic!("a cylinder is closed round");
+        };
+        let turns = 10.0;
+        let f = face(
+            s,
+            vec![polygon(&[
+                (0.0, 0.0),
+                (turns * period, turns),
+                (turns * period, turns + 1.0),
+                (0.0, 1.0),
+            ])],
+        );
+        let u = 0.5 * period;
+        // At `u` the band's turn `k` holds `v` in `[k + 0.5, k + 1.5]`.
+        assert_eq!(side(&f, u, 1.0), Some(UvSide::Inside));
+        assert_eq!(side(&f, u, 9.0), Some(UvSide::Inside));
+        assert_eq!(side(&f, u + 3.0 * period, 9.0), Some(UvSide::Inside));
+        assert_eq!(side(&f, u, 0.25), Some(UvSide::Outside));
+        assert_eq!(side(&f, u, 12.0), Some(UvSide::Outside));
+        assert_eq!(side(&f, u, 10.5), Some(UvSide::Near));
     }
 
     #[test]

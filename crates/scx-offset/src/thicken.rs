@@ -73,7 +73,7 @@ use crate::error::{
 use crate::join::{Join, gate, gate_except};
 use crate::sheets::certified_image;
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
-use crate::stations::{Far, station_meet};
+use crate::stations::{Far, sampled_record, station_meet};
 use crate::surface::{clamped, offset_over};
 use crate::sweep;
 
@@ -1721,7 +1721,8 @@ type Traced = (Curve, Option<Arc<Recorded>>);
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] for the intersector's or the
-/// refit's stop and budget.
+/// refit's stop and budget; [`crate::OffsetDefect::NotFinite`] where the refit deviates by
+/// no finite distance (PF1549).
 fn traced_meet(
     [sa, sb]: [&Surface; 2],
     [ea, eb]: [&scx_num::extent2d::Extent2d; 2],
@@ -1795,12 +1796,9 @@ fn traced_meet(
     let Some((fit, _, taken)) = refit.filter(|(_, _, t)| t.owed == Owed::TracedSpan) else {
         return Ok(None);
     };
-    let record = Arc::new(Recorded {
-        acc: Accuracy::new(Length::from_mm(taken.dev)).unwrap_or(Accuracy::ZERO),
-        basis: Basis::Sampled {
-            owed: Owed::TracedSpan,
-        },
-    });
+    // a non-finite deviation is a failed trace, refused as a defect: never a missing meet,
+    // never a zero (exact) claim (PF1549)
+    let record = sampled_record(taken.dev, Owed::TracedSpan)?;
     Ok(Some((Curve::Nurbs(Arc::new(fit)), Some(record))))
 }
 

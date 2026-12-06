@@ -890,10 +890,15 @@ pub(super) fn local(
 /// certified bounds on the speeds over the box itself ([`super::band::speeds`]), so by the
 /// mean value theorem every point of it lies within `r / 2` of the foot's image, which lies
 /// within `r / 2` of `at` (checked). Cut to `uv`. The first box takes the speeds over all of
-/// `uv`; a side is then doubled while the doubled box's own speed bounds still keep it within
-/// `r / 4` (row `PF1502`: a corner patch slow near its vertex and fast across the rest of
-/// its box, rig 17346, whose first hole held a tenth of the ball). Each box is proved by its
-/// own bound, so this sizes the hole by a stated bound; it re-asks nothing.
+/// `uv`; a side is then doubled while the doubled box's certified image
+/// ([`Surface::box_over`](scx_surface::Surface::box_over)) still lies within `r` of `at`
+/// (row `PF1502`: a corner patch slow near its vertex and fast across the rest of its box,
+/// rig 17346, whose first hole held a tenth of the ball; and 1207 bar-top r0-5, whose hole
+/// side, sized by the speeds' sum, cut the faces' near-tangent zone where they part by about
+/// a quarter of the allowance and the intersector refused there). The image's own enclosure
+/// is the ball's own test: a point of the face whose parameters lie in the box lies in the
+/// box's image, so in the ball. Each box is proved by its own bound, so this sizes the hole
+/// by a stated bound; it re-asks nothing.
 /// `None` where the face does not pass the vertex plainly, a speed is not finite or the
 /// foot lies too far.
 pub(super) fn hole(
@@ -926,8 +931,8 @@ pub(super) fn hole(
         )
     };
     let mut bx = about(h)?;
-    // perf: at most one speed bound (three enclosures of the partials) per doubling, a few
-    // per hole on the cases measured (rows PF1502, PF1257).
+    // perf: at most one image enclosure per doubling, a few per hole on the cases measured
+    // (rows PF1502, PF1257).
     let mut grow = [true; 2];
     while grow.contains(&true) {
         for k in 0..2 {
@@ -939,10 +944,11 @@ pub(super) fn hole(
                 continue;
             }
             *w *= 2.0;
-            let [wu, wv] = wide;
+            // The farthest corner of the image's box, rounded up.
             let next = about(wide).filter(|&cand| {
-                super::band::speeds(s, cand)
-                    .is_some_and(|[su, sv]| wu * su <= 0.25 * r && wv * sv <= 0.25 * r)
+                s.box_over(cand).is_some_and(|img| {
+                    img.max_distance_to_point(at) * (1.0 + 8.0 * f64::EPSILON) <= r
+                })
             });
             let Some(cand) = next else {
                 *g = false;
@@ -1036,17 +1042,11 @@ mod tests {
         assert!(Dirs::none().is_empty() && !a.is_empty());
     }
 
-    /// The four quads of a block's split face meet at its middle vertex: two that touch
-    /// only there lie in opposite quarters, so the geometry proves a ball there (the
-    /// apex case, faces meeting at a vertex alone); two that share an edge from it are
-    /// coplanar, tangent all along it, so the cone holds every direction, but they lie on
-    /// opposite sides of the edge and it decides its band (12-06): a ball too, its bound the
-    /// exact edge's (the vertex's gap, zero here, and the inner disc's).
-    #[test]
-    fn quads_meeting_only_at_a_vertex_or_sharing_an_edge_get_a_ball() {
+    /// A block with its faces split in two each way, and a face's middle vertex with the four
+    /// coplanar quads round it.
+    fn middle_quads() -> (Brep, VertexId) {
         use scx_brep::Document;
         use scx_testkit::bodies::{Kind, generate};
-        use std::collections::BTreeSet;
         let draft = generate(Kind::Block, 0, 2).map(|g| g.draft);
         let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
         let Some((body, _)) = done else {
@@ -1056,7 +1056,6 @@ mod tests {
             scx_surface::Surface::Plane(p) => Some(p.normal(Point2::new(0.0, 0.0)).as_vec()),
             _ => None,
         };
-        let edges = |f: Face<'_>| -> BTreeSet<EdgeId> { f.uses().map(|u| u.edge().id()).collect() };
         // A face's middle vertex: four faces use it, all of one plane's normal.
         let found = body.vertices().find_map(|v| {
             let at: Vec<Face<'_>> = body
@@ -1068,11 +1067,29 @@ mod tests {
                 && at
                     .iter()
                     .all(|&f| normal(f).is_some_and(|n| n.dot(n0) > 1.0 - 1e-12));
-            flat.then_some((v.id(), at))
+            flat.then_some(v.id())
         });
-        let Some((middle, quads)) = found else {
+        let Some(middle) = found else {
             panic!("a split face has a middle vertex")
         };
+        (body, middle)
+    }
+
+    /// The four quads of a block's split face meet at its middle vertex: two that touch
+    /// only there lie in opposite quarters, so the geometry proves a ball there (the
+    /// apex case, faces meeting at a vertex alone); two that share an edge from it are
+    /// coplanar, tangent all along it, so the cone holds every direction, but they lie on
+    /// opposite sides of the edge and it decides its band (12-06): a ball too, its bound the
+    /// exact edge's (the vertex's gap, zero here, and the inner disc's).
+    #[test]
+    fn quads_meeting_only_at_a_vertex_or_sharing_an_edge_get_a_ball() {
+        use std::collections::BTreeSet;
+        let (body, middle) = middle_quads();
+        let quads: Vec<Face<'_>> = body
+            .faces()
+            .filter(|f| f.uses().any(|u| u.edge().ends().contains(&middle)))
+            .collect();
+        let edges = |f: Face<'_>| -> BTreeSet<EdgeId> { f.uses().map(|u| u.edge().id()).collect() };
         let ask = |a: Face<'_>, b: Face<'_>| {
             let (Some(ba), Some(bb)) = (crate::cross::bounds(a), crate::cross::bounds(b)) else {
                 panic!("both quads have edges")
@@ -1100,6 +1117,56 @@ mod tests {
             }
         }
         assert_eq!((balls, by_edge), (1, 2));
+    }
+
+    /// A corner hole reaches as far as its image's own enclosure keeps it inside the ball
+    /// (row PF1502, 1207 bar-top r0-5: a hole sized by the speeds' sum, at most `r / 4` a
+    /// side, left its sides in the faces' near-tangent zone). On a flat quad of unit speeds
+    /// the doubling from `r / 4` takes each side to `r / 2`, whose far corner lies
+    /// `r / sqrt 2` from the vertex: past the old `r / (2 sqrt 2)` and still in the ball.
+    #[test]
+    fn a_corner_hole_reaches_as_far_as_its_image_stays_in_the_ball() {
+        let (body, middle) = middle_quads();
+        let quads: Vec<Face<'_>> = body
+            .faces()
+            .filter(|f| f.uses().any(|u| u.edge().ends().contains(&middle)))
+            .collect();
+        let edges = |f: Face<'_>| -> Vec<EdgeId> { f.uses().map(|u| u.edge().id()).collect() };
+        let (Some(&q0), Some(&q)) = (
+            quads.first(),
+            quads.iter().skip(1).find(|&&q| {
+                quads
+                    .first()
+                    .is_some_and(|&q0| edges(q0).iter().all(|e| !edges(q).contains(e)))
+            }),
+        ) else {
+            panic!("a quad and the one across the vertex")
+        };
+        let (Some(ba), Some(bb)) = (crate::cross::bounds(q0), crate::cross::bounds(q)) else {
+            panic!("both quads have edges")
+        };
+        let Local::Ball { at, r, .. } = local(&body, [q0, q], [&ba, &bb], middle, 0.0, 1e-5, 0.0)
+        else {
+            panic!("the quads across the vertex get a ball")
+        };
+        let Some(uv) = q0.uv_box() else {
+            panic!("a quad has a box")
+        };
+        let Some(h) = hole(q0, uv, middle, at, r) else {
+            panic!("the quad passes the vertex plainly")
+        };
+        let Some(img) = q0.surface().box_over(h) else {
+            panic!("a plane's box is enclosed")
+        };
+        let far = img.max_distance_to_point(at);
+        assert!(
+            far <= r,
+            "the hole's image reaches {far:e} past the ball's {r:e}"
+        );
+        assert!(
+            far > 0.6 * r,
+            "the hole's image reaches only {far:e} of the ball's {r:e}"
+        );
     }
 
     /// A shared edge decides its band only where the two faces lie on opposite sides of it:
