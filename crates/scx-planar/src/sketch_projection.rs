@@ -1310,29 +1310,7 @@ fn conic_segment(span: &[([f64; 3], f64)], start: Point2, end: Point2) -> Option
     }
     let at = |h: [f64; 3], w: f64| Point2::new(h[0] / w, h[1] / w);
     let w = w1 / (w0 * w2).sqrt();
-    let apex = at(h1, w1);
-    if w > 1.0 {
-        // past 1 the conic is a hyperbola's arc, carried as its rational form exactly
-        return Segment::hyperbola(start, apex, end, w);
-    }
-    if w == 1.0 {
-        // at 1 a parabola: the polynomial quadratic of the same control points (the weights
-        // only reparametrise it), raised exactly to the cubic
-        return Some(Segment::parabola(start, apex, end));
-    }
-    let arc = crate::conic_ellipse(at(h0, w0), apex, at(h2, w2), w)?;
-    let sense = if arc.end > arc.start {
-        Sense::Forward
-    } else {
-        Sense::Reversed
-    };
-    Some(Segment::ellipse(
-        arc.centre,
-        arc.major,
-        arc.ratio,
-        [start, end],
-        sense,
-    ))
+    Segment::conic_between([at(h0, w0), at(h1, w1), at(h2, w2)], w, [start, end])
 }
 
 /// A NURBS edge curve over `extent` read in `frame`'s plane as the segments it is, from

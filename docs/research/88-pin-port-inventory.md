@@ -39388,6 +39388,22 @@ Mapping:
 Counts are the pin's plus one collapsed edge at each horn torus's apex: 24/50/27 against 24/49/27, and 32/74/42 against 32/72/42. This is scx's existing horn-torus form and is asserted.
 
 sampled: none. retries: none. The pin's Auto demotion retry is not ported. scx decides Auto up front. slow-downs: one scan of `edge_turns` per turn corner (empty by default); not measured, batch case-cost. solidcore bugs: none.
+
+## swap seg1 slice 1 as built (12-06, area-swap-seg1-1): profile NURBS curves as their segments (PF1041, PF1274 rest)
+
+**Scope (ruled 12-06, coordinator).** No general NURBS `Segment` kind. Survey of what SolidCraft (main, 12-06) hands the pin's profile sweeps: its pieces are `Seg2` (line, arc, cubic, conic of weight `w`, Bézier up to degree 9); `kernel::smlib_sweeps::curves` joins each run of pieces into one B-spline by the pin's `ops::sweep::join_profile_pieces` (every inner knot at full multiplicity), after `unfolded` halves a piece whose control polygon turns back (de Casteljau, the same curve). Rational spans other than conics never reach a profile (SolidCraft's `prism_curve::free_form` refuses them), nor degrees past 9. The 29 traced rig cases with NURBS profile pieces hold: degree 3 one span (135 pieces), degree 2 one span plain (33) or rational (3), degree 3 eight spans at multiplicity 3 (5), rational degree 2 four spans at multiplicity 2 (20, ellipse quarters), degrees 5, 7, 9 one span (1 each). Every one is a run of existing segment kinds. Cutting the curve at its knots and extruding the pieces as one run (`extrude_joined`, PF1042) gives the one wall the pin makes; wall provenance per input piece is `ExtrudeFaces::walls`. The only general-knot NURBS SolidCraft passes (sheet skins, railed-loft rows) go to the skin APIs, not to planar profiles.
+
+**Built.**
+- `scx_planar::nurbs_segments(&NurbsCurve<2>)`: the curve's Bézier spans (`scx_nurbs::bezier::bezier_spans`; inner knots below full multiplicity cut by knot insertion), each as the kind that holds it exactly: degree 1 a line, polynomial 2-3 a cubic, 4-9 a Bézier, rational 2 the conic (`Segment::conic`). Typed refusals `NurbsSegmentsError::{NotClamped, Degree, Rational, Span}`. The one implementation: the rig calls it (coordinator, 12-06).
+- `Segment::conic(start, apex, end, w)`: the pin's `Seg2::Conic` as Ellipse (w < 1), parabola Cubic (w = 1) or Hyperbola (w > 1); `sketch_projection::conic_segment` now calls it (same construction, bodies unchanged).
+
+**Not met (pin wider than SolidCraft's use).** The pin's `ops::sweep::nurbs` accepts rational curves of any degree up to 25 as profile pieces; scx refuses a rational span past degree 2 and a degree past 9 by name. No SolidCraft call sends them; no row unless one appears.
+
+Mapping: pin `solidcore_ops::sweep::nurbs` (a profile piece as an SMLib B-spline) -> `scx_planar::nurbs_segments` + `scx_make::extrude_joined` (partial: rational past degree 2 and degree past 9 refused by name); pin `Seg2::Conic` reading -> `Segment::conic` (whole).
+
+Tests added: scx-planar tests/nurbs_segments.rs (`joined_cubics_come_back_exactly`, `simple_knots_cut_by_insertion`, `rational_quarters_are_conic_arcs`, `hyperbola_and_parabola_spans`, `high_degree_and_linear`, `refusals`); scx-make tests/extrude_runs.rs `a_closed_c2_spline_curve_is_one_wall`, `an_ellipse_of_four_rational_quarters_is_one_wall` (one wall, contract, exact volume). The pin has no test for the profile NURBS route. Tests removed: none.
+
+sampled: none. retries: none. slow-downs: none added to existing routes (a new entry point); not measured, batch case-cost. solidcore bugs: none.
 ## swap offset2 port slice 1 as built (12-06, area-swap-offset2-1): curved creases in thicken (PF1049 part), thicken_closed checked
 
 The pin thickens a sheet through its general shell executive, which meets every pair of moved neighbours with its surface intersector. scx's hand-built `thicken` made a crease's image only where both faces are planes (`plane_meet`) and refused every other crease with `SheetWhy::Crease`.

@@ -68,6 +68,7 @@ mod fit;
 mod general;
 mod inward;
 mod join;
+mod nurbs_segments;
 mod offset;
 mod placement;
 pub mod point_identity;
@@ -109,6 +110,7 @@ pub use inward::{InwardBoundError, inward_bound, inward_bound_along};
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };
+pub use nurbs_segments::{NurbsSegmentsError, nurbs_segments};
 pub use offset::{
     Above, Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PastError,
     PieceCarrier, PlanPiece, PlanRef, PlanRing, Section, offset, offset_within,
