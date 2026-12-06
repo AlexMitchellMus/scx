@@ -45584,3 +45584,48 @@ sampled: none. solidcore bugs: none. pin-shape: none.
 - Measured (check rig, `blend_dropping,blend_setback`, one binary, A/B), main -> slice: SsiRefused pairs 1207 18 -> 16 (bar-top r0-5#3 out 7 -> 6, bar-top-and-boss-arc-together#3 out 5 -> 4), 17346 16, 22186 144, 2903 28 unchanged (2903's 28 wait on PF1483/PF1487). Check work units: 1207 1363092 -> 1357983 (-0.4%; r0-5#3 263473 -> 262574, together#3 88904 -> 84724, after-boss-arc-round#3 749403 -> 749373), 17346 344923, 22186 7102859, 2903 703520 unchanged.
 - Tests: scx-check `a_corner_hole_reaches_as_far_as_its_image_stays_in_the_ball` (a flat quad of a split block face, across its middle vertex: the hole's image reaches past 0.6 r and stays within r; the speed rule gave r/(2 sqrt 2)). The block set-up of `quads_meeting_only_at_a_vertex_or_sharing_an_edge_get_a_ball` moved into a shared `middle_quads` helper. Removed: none.
 - sampled: none. retries: none (the doubling is the existing stated sizing; each box is proved by its own enclosure). slow-downs: none measured (check work down on 1207, equal elsewhere); one `box_over` per doubling in place of one speed bound (three partial enclosures). solidcore bugs: none. pin-shape: none.
+
+## blend-corner1 port slice 3 as built (12-06)
+
+Row PF1297, crowded vertex. Three chamfers and one sharp edge at a vertex, with the Facet asked, now build the exact
+facet where both rails beside the sharp edge reach it at one point `P`. Before, scx refused this (route Unsupported
+Facet, BL22b).
+- `corner::facet_crossings`: a support whose other edge is the sharp edge has one rail. Its crossing is where that
+  rail meets the sharp edge (offset 0 on that edge). The two such points must agree to the resolution, and the facet
+  must hold every point, else the corner stays refused.
+- `corner::facet`: builds the facet through the crossings and `P`, using the rail's meeting with the sharp edge's line.
+- `chord_corner` routes the Facet with one sharp edge on plane supports.
+- The sharp edge re-ends at `P` the usual way.
+
+Ruled 12-06 (coordinator), beyond pin:
+- The pin fills this corner with a B-spline patch whatever type is asked (docs/12
+  `chamfer-corner-type-ignored-at-skew`, extended).
+- The Mitre there stays refused. Its target is the true mitre.
+
+The closed forms are exact convex polytopes. Take the octahedron `|x| + |y| + |z| <= 10`, three of its top's edges
+chamfered by 1 (ball radius), `d = 1/sqrt 3`:
+- the chamfers are `x + z <= 10 - d`, `y + z <= 10 - d` and `-x + z <= 10 - d`;
+- the crossings are `(+-d, d, 10 - 2d)` and `P = (0, -d, 10 - d)`.
+
+The polytope of the octahedron and the three half-spaces is the true mitre: 1323.750308527749, its roof meeting at
+`M = (0, 0, 10 - d)`. The facet also cuts off the tetrahedron of the crossings, `P` and `M`, of volume `d^3 / 3`,
+leaving 1323.686158497838; scx builds that value. The pin gives 1323.742013947002, which lies between the two. The
+pin's volumes on the same octahedron for one chamfer (1330.064150029910), two adjacent (1326.859116756397) and two
+opposite (1326.901883443004) match the half-space polytopes to 1e-12. scx builds the first; the two pairs are refused,
+route Turn, left as PF1297.
+
+- mapping: `fillet_executive::session::faces_corner_geometry` (partial: the crowded facet is built; the crowded
+  Mitre, two of four chamfers, BL29c x3, three of four rounds, RailsCross, BL10 and BL12 are left).
+- tests (`pf1297_pin_built_corners`):
+  - `three_of_four_chamfers_at_an_octahedron_vertex_take_the_exact_facet`, the closed form, new;
+  - `three_of_four_chamfers_at_an_octahedron_vertex_mitre_exactly`, ignored, target the true mitre;
+  - `a_crowded_facet_whose_rails_reach_the_sharp_edge_apart_is_refused`, new.
+
+  The ignored `three_of_four_chamfers_at_an_octahedron_vertex_build_as_the_pin_s` is replaced on purpose by the
+  first two, which assert the exact corners instead of the pin's fill.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run:
+  - pin `do_fillet` + `stitch_and_orient` 5266.8M (its spline fill); scx `blend_with` 170.0M (0.03x the pin; release builds of both).
+  - The case was refused on main, so main has no figure to compare.
+- sampled: none. retries: none. slow-downs: none on built cases (only refused cases newly build).
+- solidcore bugs: `chamfer-corner-type-ignored-at-skew` extended to the crowded vertex.
+- pin-shape: none.
