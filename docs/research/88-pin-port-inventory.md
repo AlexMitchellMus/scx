@@ -44984,6 +44984,60 @@ that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records
 - sampled: none. retries: none. slow-downs: none added (not called by any op yet).
 - pin-shape: none.
 
+## check-proc1 slice 1 as built (12-06, area-check-proc1-1): PF1563, procedural faces asked of the closed forms
+
+`scx-check` cross.rs `pair` asked `scx_ssi::analytic::intersect` only when neither face was
+NURBS or procedural (`analytic()`, unchanged since CF3), so a procedural pair the builder decides
+in closed form went to the general intersector, which refuses a procedural surface
+(`SsiRefused`, `Procedural`). The brep-bench elbow (`scx-make` `elbow_tube`) is the case: the
+turn (a procedural circle revolution, a spindle part) against each leg's wall is the closed
+form `analytic/spindle.rs` `end_cylinder` gives the boolean (tangent along the end meridian,
+BN5-2), but the check left both pairs undecided.
+
+Change: `analytic()` now keeps out only NURBS nets. A procedural face reaches
+`analytic::intersect`, which chooses its closed form from the two definitions before
+anything is solved (spindle parts, a sphere on a revolution's axis, an extrusion or revolution
+cut by a plane, a screw wall on a cylinder's axis, coaxial revolutions) and answers
+`Closed::General` for every other pair, which goes to the general intersector exactly as
+before (blend faces still as their nets, PF1501). So the check and the builder read one answer.
+A verdict can only change where a closed form solved the pair. NURBS pairs are not widened
+here.
+
+Mapping: no pin function moves. This is scx's faces-cross check (research 74 CF3/CF4) taking
+the same closed-form dispatch as scx's boolean.
+
+Measured (budget units of `faces_cross`, per pair, a side-channel probe kept out of the
+commit; main b831262b vs branch, same tests, one thread):
+- `scx-make` `elbow_tube`, `screw`, `revolve_axis_touch`, `sweep_stations`, `sweep_open`:
+  11,120 pairs (5,846 with a procedural face). Units 1,361,654 -> 1,361,650; undecided
+  5,847 -> 5,845; findings 0 -> 0. The only changes: the elbow's turn/leg-wall pairs (faces
+  0-3 and 0-8), `SsiRefused Procedural` -> decided, elbow units 93 -> 89.
+- `scx-difftest` `rig_021`, `rig_1525` (two tests), `t_past_end`: 679 pairs (141 procedural),
+  units, undecided and findings identical.
+- `scx-offset` `ec3_matrix`, `pin_move_pm1_8c` (the shell/offset gate): 27,631 pairs (2,211
+  procedural), identical.
+- `scx-blend` `torus_corner`, `sheet_tube`, `tube_across_crease`, `bands_cross`,
+  `mixed_end_overflow` (blend room checks): 3,545 pairs (531 procedural), identical.
+- No verdict became "no crossing" without a closed form: the two that changed are the
+  spindle closed form's tangent contacts.
+- CPU: the same five `scx-make` filters, instructions:u on one pinned core, best of 3:
+  1,432,174.1M -> 1,432,184.7M (+10.6M, +0.0007%; the runs spread 68M), the closed-form
+  dispatch's definition matches on procedural pairs that answer `General`.
+- `t_rig::rig_corpus_progress` passes unchanged locally.
+
+What stays undecided (not this row; scx-ssi closed forms): in the five `scx-make` filters
+5,845 pairs, all but one `SsiRefused Procedural`: screw sweeps against the core cylinder
+(2,672, `screw_cylinder` takes only crossings inside straight spans), screw sweep against
+screw sweep (2,476) and against the end planes (672); in `sweep_open` 14 NURBS/revolution,
+5 plane/revolution, 4 sweep/sweep, 1 revolution/revolution, and one NURBS pair `Unresolved`.
+
+Tests: `elbow_tube::an_elbow_tighter_than_its_tube_is_united` now asserts nothing undecided
+(it asserted only no finding, with a comment naming the two refused pairs). None removed.
+
+sampled: none. retries: none (the closed forms are chosen from the definitions; `General` goes
+to the general intersector as every non-closed pair did before). slow-downs: +10.6M
+instructions:u over the five `scx-make` filters (+0.0007%, inside the runs' spread); budget
+units 4 fewer. pin-shape: none. solidcore bugs: none.
 ## planar1 slice 1 as built (12-06): PF1207, edge reads choose their route up front
 
 `scx_planar::edge_segments` read a NURBS edge whole (`edge_segment`) and, where that refused, read it again span by
