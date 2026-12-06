@@ -1066,9 +1066,10 @@ fn tilted_truth(points: &[[f64; 2]], frame: &Frame, pieces: &[Yz], closed: bool)
 /// - The chain with a half circle over its top, up, over and a quarter on: the application's
 ///   `266.385455358`; facing back its arc carries the chain both ways across its plane, but
 ///   no two of its points share a circle about the quarter's axis, so the walls do not fold
-///   (kc-make9, decided exactly), and the corner's mitres meet inside the line, as the bent
-///   chain's do on the square path (the application builds a sheet of seven faces with
-///   fourteen free edges).
+///   (kc-make9, decided exactly), and the corner's mitre passes the line's far end inside the
+///   section (the line's walls `5 - y / m` long at `y` along the chain, negative past
+///   `5.025`), as the bent chain's mitres meet on the square path. The application builds an
+///   unsewn sheet of seven faces there (docs/12 `sheet-sweep-mitre-past-line-end`).
 #[test]
 fn a_tilted_chain_along_arcs_and_round_closed_paths_is_revolved() {
     let points = [[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]];
@@ -1375,20 +1376,146 @@ fn a_chain_whose_plane_holds_the_path_direction() {
     }
 }
 
+/// A stretch of a chain for [`between_arcs_truth`]: a line between two points, or an arc
+/// about a centre of a radius from one angle to another.
+#[derive(Clone, Copy)]
+enum Stretch {
+    Line([f64; 2], [f64; 2]),
+    Arc([f64; 2], f64, f64, f64),
+}
+
+impl Stretch {
+    /// The point at `s` in `[0, 1]` and its derivative.
+    fn at(self, s: f64) -> ([f64; 2], [f64; 2]) {
+        match self {
+            Self::Line(a, b) => (
+                [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s],
+                [b[0] - a[0], b[1] - a[1]],
+            ),
+            Self::Arc(c, r, from, to) => {
+                let t = from + (to - from) * s;
+                let (sn, cs) = (fmath::sin(t), fmath::cos(t));
+                (
+                    [c[0] + r * cs, c[1] + r * sn],
+                    [-r * sn * (to - from), r * cs * (to - from)],
+                )
+            }
+        }
+    }
+}
+
+/// The truth of the sheet a tilted chain sweeps at a corner between two arcs `first` and
+/// `second` (about `+x`, each turning a positive angle), the chain's `stretches` in `frame` at
+/// the first's start, carried rigidly (module `sweep::gap`, built from its description, not
+/// its code). Each run's walls are trimmed on the corner's mitre plane (through the joint,
+/// its normal along the sum of the tangents, pointing on). A point of the arriving section at
+/// the joint standing `h` past the plane (`h > 0`) reaches it along the first arc, its turn
+/// to the plane in closed form (`k + P cos t + Q sin t = 0`, the first root in the turn);
+/// otherwise the whole arc carries it and its lead the rest. A point of the leaving section
+/// standing short of the plane (`h < 0`) is carried from it along the second arc, otherwise
+/// the whole arc and its lead back. An arc wall's area is the integral over the generator of
+/// its turn times `|(x (q - c)) x q'|`, a lead's of its length times `|q' x t|`.
+///
+/// The gap faces add no area at this corner, which this checks: the two sections stand on
+/// opposite sides of the plane at every point, so the two leads carry a point to one trace
+/// or both arcs carry it, and both arcs' images coincide (the second quarter is the first's
+/// mirror in the plane). Each stretch stays on one side throughout (checked), so Simpson's
+/// rule sees a smooth integrand. Checked apart (kc-make10, a sampled scan): no wall crosses
+/// the plane inside its kept turn, by `0.040` at least.
+fn between_arcs_truth(stretches: &[Stretch], frame: &Frame, first: Yz, second: Yz) -> f64 {
+    let (Yz::Arc(start, c1, a1), Yz::Arc(joint, c2, a2)) = (first, second) else {
+        unreachable!("a corner between two arcs")
+    };
+    let (t1, t2) = (first.tangents().1, second.tangents().0);
+    let n = (t1 + t2) * (1.0 / (t1 + t2).length());
+    let corner = fmath::atan2(t1.cross(t2).x, t1.dot(t2));
+    // the first turn in `[0, angle]` taking `p` about `c` onto the plane
+    let to_plane = |p: Point3, c: Point3, angle: f64| {
+        let w = p - c;
+        let (k, cos, sin) = ((c - joint).dot(n), w.dot(n), w.y * n.z - w.z * n.y);
+        let (r, at) = (fmath::hypot(cos, sin), fmath::atan2(sin, cos));
+        let b = fmath::acos((-k / r).clamp(-1.0, 1.0));
+        let t = [-TAU, 0.0, TAU]
+            .into_iter()
+            .flat_map(|k| [at + b + k, at - b + k])
+            .filter(|t| (-1e-12..=angle + 1e-12).contains(t))
+            .fold(f64::INFINITY, f64::min);
+        assert!(t.is_finite(), "the arc carries its point to the plane");
+        t
+    };
+    let revolved = |p: Point3, dp: Vec3, c: Point3| Vec3::X.cross(p - c).cross(dp).length();
+    // the section's point at `s` along `g`, at the first arc's start, and its derivative
+    let at = |g: Stretch, s: f64| {
+        let (v, dv) = g.at(s);
+        (
+            *frame.x() * v[0] + *frame.y() * v[1],
+            *frame.x() * dv[0] + *frame.y() * dv[1],
+        )
+    };
+    let standing = |q: Vec3| {
+        (
+            (joint + rx(q, a1) - joint).dot(n),
+            (joint + rx(q, a1 + corner) - joint).dot(n),
+        )
+    };
+    let mut total = 0.0;
+    for &g in stretches {
+        let side = standing(at(g, 0.5).0).0.signum();
+        total += simpson(
+            |s| {
+                let (q, dq) = at(g, s);
+                let (p0, p2) = (start + q, joint + rx(q, a1 + corner));
+                let (dp1, dp2) = (rx(dq, a1), rx(dq, a1 + corner));
+                let (h1, h2) = standing(q);
+                assert!(h1 * side >= -1e-12 && h1 * h2 <= 1e-12, "a gap face at {s}");
+                let arriving = if h1 > 0.0 {
+                    let t = to_plane(p0, c1, a1);
+                    let there = c2 + rx(p2 - c2, to_plane(p2, c2, a2));
+                    assert!(
+                        (c1 + rx(p0 - c1, t) - there).length() < 1e-9,
+                        "a gap at {s}"
+                    );
+                    t * revolved(p0, dq, c1)
+                } else {
+                    a1 * revolved(p0, dq, c1) - h1 / t1.dot(n) * dp1.cross(t1).length()
+                };
+                let leaving = if h2 < 0.0 {
+                    (a2 - to_plane(p2, c2, a2)) * revolved(p2, dp2, c2)
+                } else {
+                    a2 * revolved(p2, dp2, c2) + h2 / t2.dot(n) * dp2.cross(t2).length()
+                };
+                arriving + leaving
+            },
+            0.0,
+            1.0,
+        );
+    }
+    total
+}
+
 /// KC-18 item 3 (kc-make9): a tilted chain at a corner between two arcs, a quarter about `x`
 /// through `(0, -5, 0)` then a corner onto a quarter about `x` through `(0, -10, 5)` turning on
 /// up ([`tilted`]'s frame facing the way). Each side carries a point to the mitre plane along
-/// its arc only where its own section at the joint stands past the plane, else along its lead,
-/// and the two leads carry every point to one trace (module `sweep::gap`). The bent chain
-/// `(0,0)-(0,4)-(3,4)` and the arched chain reach the plane on both leads: the runs meet, four
-/// faces, the application's `137.735525165` and `181.173292034` (scx `137.735524964` and
-/// `181.173291562`, within the Boolean's recorded accuracy of the cuts on the procedural
-/// revolutions, as at the corner next to one arc). The bent chain drawn downwards
-/// `(0,0)-(0,-4)-(3,-4)` reaches it on both arcs: the gap is filled, eight faces, the area of
-/// its mirror facing back (the application's `87.427691626`, which scx builds as it stands).
-/// The arched chain facing back: the second quarter carries it both ways across its plane,
-/// embedded all the same (kc-make9, decided exactly), eight faces, the application's
-/// `107.801238184` (scx `107.801238462`).
+/// its arc only where its own section at the joint stands past the plane on its own side
+/// (the arriving section beyond it, the leaving one behind it), else along its lead, and the
+/// two leads carry every point to one trace (module `sweep::gap`). Each area is held to
+/// [`between_arcs_truth`] (kc-make10) and to the application's (its probe, the pin at
+/// 303f928276):
+///
+/// - The bent chain `(0,0)-(0,4)-(3,4)` and the arched chain stand beyond the plane arriving
+///   and behind it leaving: both arcs carry every point, and their images coincide (the second
+///   quarter mirrors the first), so the runs meet with no gap face: four faces, the truth
+///   `137.735525165` and `181.173291900` (the application's `137.735525165` and
+///   `181.173292034`; scx `137.735524964` and `181.173291562`, within the Boolean's recorded
+///   accuracy of the cuts on the procedural revolutions, as at the corner next to one arc).
+/// - The bent chain drawn downwards `(0,0)-(0,-4)-(3,-4)` stands the other way: both leads
+///   carry every point to one trace, eight faces (each run's arc wall and lead per segment),
+///   the truth and the application's `87.427691626`. Facing back it is the bent chain facing
+///   the way, mirrored (four faces).
+/// - The arched chain facing back: leads on both sides, as the downward chain; the second
+///   quarter carries it both ways across its own plane, embedded all the same (kc-make9,
+///   decided exactly); eight faces, the truth `107.801238188` (the application's
+///   `107.801238184`; scx `107.801238462`, as close as the cases facing the way).
 #[test]
 fn a_tilted_chain_at_a_corner_between_two_arcs_reaches_the_plane_on_each_side_its_own_way() {
     let first = Piece::Arc {
@@ -1419,22 +1546,36 @@ fn a_tilted_chain_at_a_corner_between_two_arcs_reaches_the_plane_on_each_side_it
     .unwrap();
     let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
     let down = chain(&[[0.0, 0.0], [0.0, -4.0], [3.0, -4.0]]);
-    for (profile, want, faces) in [
-        (&bent, 137.735525165, 4),
-        (&arched, 181.173292034, 4),
-        (&down, 87.427691626, 8),
+    let seg = |a: [f64; 2], b: [f64; 2]| Stretch::Line(a, b);
+    let bent_by = [seg([0.0, 0.0], [0.0, 4.0]), seg([0.0, 4.0], [3.0, 4.0])];
+    let arched_by = [
+        seg([0.0, 0.0], [0.0, 4.0]),
+        Stretch::Arc([1.5, 4.0], 1.5, PI, 0.0),
+    ];
+    let down_by = [seg([0.0, 0.0], [0.0, -4.0]), seg([0.0, -4.0], [3.0, -4.0])];
+    let yz = |p: Piece| match p {
+        Piece::Arc {
+            centre,
+            start,
+            angle,
+            ..
+        } => Yz::Arc(start, centre, angle),
+        _ => unreachable!("arcs"),
+    };
+    for (profile, by, back, app, faces) in [
+        (&bent, &bent_by[..], false, 137.735525165, 4),
+        (&arched, &arched_by, false, 181.173292034, 4),
+        (&down, &down_by, false, 87.427691626, 8),
+        (&down, &down_by, true, 137.735525165, 4),
+        (&arched, &arched_by, true, 107.801238184, 8),
     ] {
-        let (body, f) = swept_procedural(profile, &tilted(false), &aca);
-        near(area_of(&body), want, 1e-8);
+        let truth = between_arcs_truth(by, &tilted(back), yz(first), yz(second));
+        near(truth, app, 1e-9);
+        let (body, f) = swept_procedural(profile, &tilted(back), &aca);
+        near(area_of(&body), truth, 1e-8);
         assert_eq!(body.faces().len(), faces);
         assert_eq!(f.walls.len(), 2);
     }
-    // the downward chain facing back is the bent one facing the way, mirrored
-    let (body, _) = swept_procedural(&down, &tilted(true), &aca);
-    near(area_of(&body), 137.735525165, 1e-8);
-    let (body, _) = swept_procedural(&arched, &tilted(true), &aca);
-    near(area_of(&body), 107.801238184, 1e-8);
-    assert_eq!(body.faces().len(), 8);
 }
 
 /// PF1626 (kc-make9 slice 4): the arched chain tilted along smooth paths whose quarter carries
