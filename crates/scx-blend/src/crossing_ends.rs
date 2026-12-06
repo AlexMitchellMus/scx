@@ -21,9 +21,10 @@
 //! `d_i / sin(theta_i) + d_j / sin(theta_j) > L` past the body's resolution; at equality the
 //! short edge collapses and the joint construction builds it. The pair is taken only where
 //! the overlap is local to the corner: each edge runs away from the other's band (its
-//! direction has a positive part along the other band's inward normal in `A`), so parallel
-//! or converging edges (a thin wall's two top edges, whose bands overlap along their whole
-//! length) stay with the joint construction and its refusal.
+//! direction has a positive part along the other band's inward normal in `A`) and each
+//! rail has left the other's band by its edge's far end, so parallel, converging or slowly
+//! parting edges (a thin wall's two top edges, a tapered top, whose bands overlap along
+//! their whole length) stay with the joint construction and the band check's refusal.
 //!
 //! Only equal chamfers of straight convex edges between two planes are planned. A meeting
 //! end is a vertex of three edges, with `A`'s corner convex there; `e` is a line not asked,
@@ -37,7 +38,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::plan::{BlendAsk, Character};
@@ -207,7 +208,21 @@ fn meets(body: &Brep, picks: &[Pick], c: &Candidate, roundoff: f64) -> bool {
         return false;
     };
     let overlap = reach_p + reach_q - (b.point() - a.point()).length();
-    overlap.is_finite() && overlap > body.resolution().approx().mm()
+    if !(overlap.is_finite() && overlap > body.resolution().approx().mm()) {
+        return false;
+    }
+    // local: each rail has left the other's band by its edge's far end (the rails part
+    // linearly, so the overlap stays by the corner); a top whose bands overlap along its
+    // length (two long edges closer than the setbacks) is the band check's to refuse
+    let leaves = |pick: &Pick, at: VertexId, m: Vec3, from: Point3, n: Vec3, width: f64| {
+        let far = pick
+            .ends
+            .iter()
+            .find(|&&w| w != at)
+            .and_then(|&w| body.vertex(w));
+        far.is_some_and(|f| (f.point() + m * pick.size - from).dot(n) >= width)
+    };
+    leaves(p, vi, mp, b.point(), mq, q.size) && leaves(q, vj, mq, a.point(), mp, p.size)
 }
 
 /// `asks` split into the two passes of chamfers whose Ends meet across an edge not asked

@@ -1327,15 +1327,58 @@ fn a_law_band_short_of_the_feature_leaves_it() {
     assert_eq!(n, 9);
 }
 
-/// A law round whose band holds the hole at the edge's middle but narrows below the hole's
-/// reach over its span (0.2 -> 12.2: 6.2 wide at x = 20, where the contact is read, but 5.6 at
-/// x = 18, and the footprint reaches y = 6) does not keep it: the band is read at its least
-/// width over the footprint, not at the contact, and the round as it is refuses the hole it
-/// would swallow in part.
+/// The block less the law round `r0 -> r0 + 40 k` along its 40: `(1 - pi / 4) int r^2 dx`
+/// over circles of radius `r(x) = r0 + k x` (as [`law_rounded_7_9`]).
+fn law_rounded_linear(r0: f64, k: f64) -> f64 {
+    let r1 = r0 + 40.0 * k;
+    24000.0 - (1.0 - PI / 4.0) * (r1 * r1 * r1 - r0 * r0 * r0) / (3.0 * k)
+}
+
+/// The column between the top and the law round `r(x) = r0 + k x` under the footprint r 2
+/// about (20, 4), where the round takes the top (y < r): as [`column_under_law`], the disc's
+/// chord at each `x` cut at the contact line `y = r`, so each piece is smooth.
+fn column_under_law_to_contact(r0: f64, k: f64) -> f64 {
+    let inner = |u: f64| {
+        let (x, h) = (20.0 + 2.0 * fmath::sin(u), 2.0 * fmath::cos(u));
+        let r = r0 + k * x;
+        if h <= 0.0 || r <= 4.0 - h {
+            return 0.0;
+        }
+        let top = fmath::asin(((r - 4.0) / h).min(1.0));
+        let depth = |v: f64| {
+            let y = 4.0 + h * fmath::sin(v);
+            (r - (r * r - (r - y) * (r - y)).sqrt()) * h * fmath::cos(v)
+        };
+        simpson(depth, -PI / 2.0, top, 2000) * 2.0 * fmath::cos(u)
+    };
+    simpson(inner, -PI / 2.0, PI / 2.0, 2000)
+}
+
+/// A hole and a boss astride a law round's contact line (0.2 -> 12.2: 5.6 wide at x = 18,
+/// 6.8 at x = 22, and the footprint reaches y = 2..6) are kept, as the pin keeps them (its
+/// sections, whatever the size; pin probe: hole 23522.549173862, boss 23648.212880006, both
+/// 9 faces; the pin's law round alone is 23579.309882559, its sections not the cross-section
+/// circles asked here). The closed form is the law round's with the hole's 20 pi out or the
+/// boss's in, and the column between the top and the round under the footprint, up to the
+/// contact line. Before PF1076's astride slice the round as it is refused the hole it would
+/// swallow in part (`Consumed`).
 #[test]
-fn a_law_band_narrowing_past_the_feature_does_not_keep_it() {
-    assert!(matches!(
-        law_rounded(&cylinder_hole(), [0.2, 12.2]),
-        Err(InsertError::Consumed { .. })
-    ));
+fn features_astride_a_law_round_s_contact_line_are_kept() {
+    for (boss, body) in [(true, cylinder_boss()), (false, cylinder_hole())] {
+        let (v, n) = law_rounded(&body, [0.2, 12.2]).unwrap();
+        let feature = if boss { 20.0 * PI } else { -20.0 * PI };
+        assert_near_closed_form(
+            v,
+            law_rounded_linear(0.2, 0.3) + feature + column_under_law_to_contact(0.2, 0.3),
+        );
+        assert_eq!(n, 9, "boss {boss}");
+    }
+}
+
+/// The column to the contact line, with the contact line past the whole footprint, is
+/// [`column_under_law`]'s (the two quadratures checked against each other).
+#[test]
+fn the_column_to_the_contact_line_is_the_whole_column_inside_the_band() {
+    let (a, b) = (column_under_law_to_contact(7.0, 0.05), column_under_law());
+    assert!((a - b).abs() <= 1e-12 * b, "{a} vs {b}");
 }

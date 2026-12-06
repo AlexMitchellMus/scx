@@ -47648,6 +47648,21 @@ retries: one fewer: the 12 rows that took the pin's RD18 refused-foot route (Pin
 pole's normal and owe nothing. slow-downs: none. sampled: none new. solidcore bugs: none (the
 pin's refused foot at a pole is its parametrisation, recorded as RD18). pin-shape: none.
 
+## blend-split-f port slice 2 as built (PF1599, 12-06): sloping top chamfers whose bands cross past the short edge
+
+**Row.** PF1599 (PF1371 split F): the pin test `sloping_top_chamfers_do_not_depend_on_the_edges_orientation` (`blend_chamfer_corner.rs`), two `fillets_pin_tests` cases (c12231, f9283d: a trapezoid prism, its two sloping top edges chamfered 1.2), refused `blend_too_large`; the pin builds both.
+
+**Why scx refused.** The two bands on the top reach past each other across the short top edge (1.224 each of its 2). scx's band check (`bands_before`, the pin's `refuse_overlapping_bands`) refused them before the two-pass plan (`crossing_ends`, the pin's #19065/#19967) was read. The pin refuses there too, then its ops layer builds such pairs in turns (`solidcore-ops/src/blend.rs`, the `crossing_in_turns` call after the session's refusal, line 2696).
+
+**Built.** The route is chosen from the geometry before either is tried: `blend_asked` reads the two-pass plan (`crossing_ends::passes`) before the band check, and where it plans two passes they are built (an in-turn failure is that failure, not a band refusal). The plan's locality test is tightened so the band check keeps what it refuses: each rail must also have left the other's band by its edge's far end, so a tapered top whose bands overlap along its length (`chamfer_band_scale::opposing_chamfers_on_a_skewed_or_tapered_face_name_their_fit`, skew 0.5) still names its fit.
+
+**Result.** c12231 and f9283d build certified at the pin's volume, 385.333134575 (refused -> built). No other count-file row moves (fillets, pin tests, blend replay, rig).
+
+**Cost.** Whole process, instructions:u, one core: scx 1.83-1.85e8 (harness about 4.5e7) against the pin probe's 1.01e8, about 1.4x on the two cases. The plan is now read once more for every blend that reaches the band check (it returns at once unless every ask is an equal chamfer of straight edges between planes), and a second time in `blend_uncut` where nothing built.
+
+**Tests.** Added: scx-blend `chamfer_corner::sloping_top_chamfers_do_not_depend_on_the_edges_orientation` (the pin's test: the prism extruded up and down from its top, which reverses every edge; same counts, the pin's volume both ways). Removed: none.
+
+sampled: none. retries: none (the route is decided from the geometry first; nothing falls back after a refusal). slow-downs: about 1.4x the pin on the two cases (previously refused); one extra plan read per blend reaching the band check. solidcore bugs: none. pin-shape: none.
 
 ## area blend-split-b2 port slice 1 as built (PF1619, 12-06)
 
@@ -47723,6 +47738,31 @@ decide the piece exactly. One path, no fallback chain.
     refused at `1e-9` from the axis's meeting with the plane; refused through it.
   - `sweep_open` (updated): the three cases build against truth and the application; square still `TightArc`.
   - `sweep_open` (changed): the facing-back `[up, over, on]` arched case now expects `MitresMeet`.
+
+## kc-make9 slice 4 as built (2026-12-06): PF1626, the procedural oblique route decided exactly
+
+PF1626 (tier P). Before this slice, the procedural oblique walls (`along::crosses_one_way`: a smooth path with no
+corner next to the arc) kept the one-sign rule alone. Now, where an arc piece fails it, `walls::unfolded` decides
+the piece exactly, the same test as slice 3. It runs only for an open chain whose placement at the piece is rigid:
+the plane's axes are carried orthonormal within `1e-12`. A plain oblique sweep has no twist or scale, so this
+always holds; anything else keeps the refusal. `unfolded` now takes the placement as `(at, ex, ey)`, so both
+routes share it.
+
+- **Built now** (all were `Law` `Crossing` before):
+  - The arched chain round one quarter facing back: `22.800062710`, truth `22.80006270976` (the generator's speed
+    about the axis along the chain times the turn), the application's `22.800062710`.
+  - Up, a quarter, along `-y`, facing back: the application's `109.608579391`, exactly.
+  - A quarter then a quarter back, both ways: the application's `140.175888621`, exactly.
+- **Cost** (op only, instructions, against the pin):
+  - One quarter: 23.35G against 117.7M (198x).
+  - Line, quarter, line: 90.14G against 197.2M (457x).
+  - Two quarters: 69.10G against 277.0M (249x).
+
+  This is the oblique walls' certified fit (as SD25), not the test, which is about 38k. It is declared in a
+  `// perf:` comment, and an SD row has been asked for.
+- **Tests.** `sweep_open::a_tilted_chain_along_a_smooth_path_carried_both_ways_by_an_arc_is_revolved` (new): the
+  quarter against truth and the two quarters against the application, 20.6 s locally. The line-quarter-line case
+  is left out of the test for its cost.
 ## cusp1 port slice 1 as built (12-06, area-cusp1-1): PF1621 cusp_block cut 3 counts against topology truth
 
 - Decided against the truth: cut 2's two tools' walls are pieces of one torus (the circle of radius 30 about the origin in y = 0, swept about the x-parallel axis through (0, 0, -56)), meeting along its outer equator at the cusp rail, where the top cylinder only touches and is cut away on both sides. One surface, so the line has no crease: scx's one face is right, and the pin's split along the rail is recorded as a difference by choice, `bug:one-torus-cut-twice-kept-as-two-faces`. No code change.
@@ -47852,3 +47892,109 @@ retries: none. slow-downs: none (no kernel change). sampled: none. solidcore bug
 - The pin: a probe (12-06, pin 303f928276) of `create_planar_section_curves` on `create_plane`'s unit square sheet cut in its own plane answers the square's four boundary lines; on a 2 x 3 x 1 box cut on its bottom face, its four edges. scx answers the face whose edges those are (the closure, as for a solid's face in the plane, BF8). The pin also drops a face whose section fails (`Err(_) => continue`); that is not ported, on purpose: a face that cannot be sectioned is the operation's typed error (missing values are typed errors), and a face in the plane is decided from stage 4's coincidence, not from a failure.
 - tests (scx-boolean `section::`): `a_sheet_in_the_plane_is_its_own_section` (the square sheet cut in its plane, and by `face_section`; a solid's face in the plane by `face_section` is that face) replaces the `InPlane` assertion in `refusals` (the refusal is gone on purpose). New: `a_fold_off_the_plane_adds_nothing_beside_the_face` (an L sheet: the flat face alone), `a_crossing_beside_a_face_in_the_plane_is_a_wire_beside_it` (a ridge sheet: the face plus the crossing's unit line at x = 2.5, its own shell), `a_crossing_from_a_corner_of_the_face_in_the_plane_joins_its_shell` (a face joined at one vertex: the line ends at that corner, one shell), `a_body_of_a_solid_and_a_sheet_is_sectioned_as_both` (unit box and a fin apart: square plus the fin's line; the fin alone; the fin in the plane while the plane crosses the box stays `Mixed`), `a_sheet_in_the_plane_clear_of_the_solid_is_the_section`. The pin's planar_section tests have no sheet or mixed body (box, torus, spline face only).
 - sampled: none. retries: none (the coincidence decides the route up front; no path runs after another failed). slow-downs: none on cases main built: a sheet section with no face in the plane takes the same path (one emptiness check), a solid's takes `Beside::Touches` as before; the new work runs only where main refused (`InPlane`, `Mixed`). solidcore bugs: none (the pin's curves are the boundary of scx's face). pin-shape: none.
+
+## blend-rails1 port slice 2 as built (12-06, PF1288)
+
+Branch `area-blend-rails1-2`, on slice 1. WR-300's replacement of the concave N x N corner's side on `T`, as ruled
+(12-06 PF1288 WR-300, (b)). `TSide::vertex_on_convex_side` is the pin's `test_rail_rail_interpolation_curve`: drop the
+corner vertex on the side, take the nearest point (64 candidates per piece, then a golden-section search: a candidate
+search, not a retry), and test the vertex against the curvature there. Where it lies on the convex side, the side is
+`wr300_cubic`: the cubic B-spline over knots `0 0 0 0 .5 1 1 1 1` with points `tb`, `tb + l db`, `x`, `ta + l da`, `ta`.
+Here `x` is the rails' crossing (the pin's `rail_rail_intersect`, which for line rails on a plane is their meeting), and
+`l = 0.3 |x - end| / |cos|` with unit rail tangents. It is split into its two Bezier pieces for the exact fill. The pin
+builds degree 2 from the same data, which starts at the second point and misses `x`, so it is recorded as docs/12
+`wr300-cubic-degree-two`; no pin probe has been run. The side's field and its uv curve take the pieces (`TSide::across`,
+`TSide::chart_curve`).
+
+Where it runs: on `box_diff_cyl`'s body with the concave end arcs rounded 0.3 to 1.2 over 0.1 everywhere else, it fires
+at all four opening corners. Each body is a solid with no findings (scx-check Import scope), and each corner side
+reaches its vertices tangent to the rails. At 1.5 the plan's trace refuses before the corner (`Procedural`, not this
+corner). It does not fire on the six `box_diff_cyl` replay rows (their counts are unchanged).
+
+Mapping:
+- `fillet_corner::p1::FilletCorner::test_rail_rail_interpolation_curve` -> `mixed::concave_nxn::TSide::vertex_on_convex_side` (whole).
+- `fillet_geom::p1::create_cubic_rail_rail_interpolant` -> `mixed::concave_nxn::wr300_cubic` (whole, as the cubic: docs/12).
+- `fillet_geom::p2::FilletBrep::calc_rail_rail_interpolation_with_solvers`: partial still. Linear (chamfer `K`) and
+  curved `T` are left.
+
+Tests: unit test `wr300_runs_only_with_the_vertex_on_the_convex_side_and_its_cubic_meets_the_rails` (trigger both
+ways, ends, tangents, C2 at the knot, the 0.3 arm). Difftest
+`t_blend_replay::a_concave_nxn_corner_with_a_large_k_takes_the_wr300_cubic_tangent_to_the_rails` (K 1.0 over 0.1:
+Solid, clean, four two-span sides tangent to the rails; about 25 s). There is no truth volume: neither a closed form nor
+the pin's volume (which is the degree-2 curve) is available. Sampled: none. Retries: none. Slow-downs: the trigger test
+adds 64 evaluations per piece plus 80 golden-section steps per corner of this kind (closed-form Bezier evaluations),
+not measured separately: under 0.1 ms against a corner build of milliseconds.
+## blend-session9 port slice 1 as built (12-06): PF1076 astride a law round's contact line
+
+**Gap.** A hole or boss whose footprint crosses a law round's contact line took the blend as it is and refused `Consumed` (`a_law_band_narrowing_past_the_feature_does_not_keep_it`). The pin keeps both: its keep_features sections the sheet by the feature's walls wherever they meet it, with no test that the footprint lies inside the band (probed at 303f928276: block 40 x 30 x 20, `variable_radius_fillet` 0.2 -> 12.2 on the front top edge, hole or boss r 2 about (20, 4): hole 23522.549173862, boss 23648.212880006, 9 faces each, check clean; the law round alone 23579.309882559).
+
+**Route.** `Band::holds` on a law strip keeps a footprint between the edge's ends whose near side, across from the edge, lies inside the law's greatest width over the footprint's span along the edge (a bound from `Law::range`, times the wedge's setback factor), whatever its far side: inside the band or astride the contact line. Where the bound over-reads and the band misses the footprint, the Boolean's set (`R0 ∩ B`, `R ∪ (B ∩ C)`) is the blend's own, so the bound only costs. A constant round's footprint astride its contact line still takes the blend as it is (the cliff overflow's route: the pin builds an astride pocket and refuses an astride boss there, before its sections; scx's astride boss standing whole is the 12-05 ruling, unchanged). Mapping: pin `FilletSession::keep_features_on` -> scx `keep_features::ahead` / `Band::holds` (partial: widening bosses, laws on rims or curved supports left); pin `Footprint::reached_by` -> replaced by `Band::holds` (the law strip's reach by its greatest width).
+
+**Truth.** The closed form (cross-section circles `r(x) = 0.2 + 0.3 x`): the law round's volume `24000 - (1 - pi/4)(12.2^3 - 0.2^3)/0.9`, ± the feature's 20 pi, plus the column between the top and the round under the footprint up to the contact line `y = r(x)` (Simpson's rule on each smooth piece). Both kept to 1e-9. The pin's law round differs from the cross-section circles (23579.31 vs 23567.02 alone), so its volumes are not the truth here; its feature terms agree in kind (hole and boss each move the round by ∓20 pi + the same column, 6.071 under its round).
+
+**Tests** (`tests/keep_features.rs`): removed on purpose `a_law_band_narrowing_past_the_feature_does_not_keep_it` (it pinned the `Consumed` refusal for the astride hole, which this slice lifts); added `features_astride_a_law_round_s_contact_line_are_kept` (hole and boss, closed form, 9 faces) and `the_column_to_the_contact_line_is_the_whole_column_inside_the_band` (the clipped quadrature equals `column_under_law` when the contact line clears the footprint). The pin has no law keep_features test; none to port. t_rig `SCX_RIG_ONLY=variable`: every line built as before.
+
+**Cost** (instructions:u, best of 3, one pinned core, op only, same host): astride hole: scx 15.06G vs pin 0.608G (24.8x; main refused at 0.930G), almost all in the cut path's Boolean `R0 ∩ B` under a law round (SD91's cause, `// perf: SD91`); astride boss: scx 1.757G vs pin 1.801G (0.98x; main refused at 0.930G).
+
+SD91 (ruled 12-06, coordinator: same cause, no new SD number): also the hole astride a law round 0.2 -> 12.2's contact line, 15.06G vs pin 0.608G (24.8x), the cut path's Boolean `R0 ∩ B` under a law round.
+
+retries: none. slow-downs: astride hole 24.8x the pin (SD91's Boolean); nothing else added (one more comparison per law footprint). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## blend-pt3 slice 1 as built (12-06): PF1602, the pin's run-out tried after its refusals
+
+**Cause.** The pin's `collinear_chamfers_either_side_of_a_groove_run_out_together` (#12316)
+chamfers the groove's two top front edges, together and one after the other. The pin refuses
+the End at the groove and carries the chamfers on past it as one prism
+(`solidcore_ops::blend::blend_running_out`). It tries that route after any refusal it gets
+(`NoRoom`, `TooLarge`, `Status`, `BlendFailed`). scx had narrowed its trigger
+(`insert::carries_on`) to `Unrolled { Overflow::Leaves }` (coordinator 12-04). On the pin's
+recorded body, the groove's chamfer face is NURBS, and scx refuses the trace first
+(`Plan(Trace Undecided)`: the rail's crossing of that face is not certified). So the carry-on
+was never asked.
+
+**Change.** `insert.rs` `carries_on`: every refusal or case not supported, as the pin, except
+the caller's own argument (another document, no edges, an edge asked twice, no vertex, a sweep
+that is no round, a setback at an end: the pin's `Argument`). Never a defect, the budget or
+the stop (coordinator 12-06, RD47 trigger). This is the pin's own retry, already declared:
+RD47 = PF1234, `Owed::PinRetry` on every face the carry-on makes (checked on all three rows).
+
+**Mapping.** `solidcore_ops::blend::blend_impl_in -> scx_blend::insert::blend_uncut` (the
+run-out trigger, whole); `solidcore_ops::blend::blend_running_out -> scx_blend::carry_on::carry_on`
+(unchanged; note updated).
+
+**Rows moved** (fillets_pin_tests): 3, from unsupported `plan_trace trace_undecided` to built
+sampled at the pin's volume (`owed=NurbsEdgeFoot` shown; the bodies also owe PinRetry and
+CoincidentRange): pt-0d9833f4 (both edges, 53698.777131), pt-62db2f7d (the second in turn,
+53698.777131), pt-840d7e7b (the first in turn, 53701.226229). No other row of
+fillets_pin_tests, the fillets corpus, blend_replay or rig moved (each run with the wide and
+the old trigger, then compared).
+
+**Cost** (instructions:u, one core, best of 3). The pin op is from a probe on 303f928276 with
+the recorder's fixes: the run less the same run without the blend. The scx op is the difftest
+run of the one call less main's run of the same call (main refuses after the load), so it is
+an upper bound: it also counts the volume and the contract check.
+
+| case | scx op (upper bound) | pin op |
+|---|---|---|
+| pt-0d9833f4 both edges | 1.03G | 1.97G |
+| pt-62db2f7d second in turn | 2.06G | 4.93G |
+| pt-840d7e7b first in turn | 1.13G | 3.39G |
+
+Cases still refused now also ask the carry-on's plan after the refusal (its wedge test drops
+most at once). Whole suites, main -> branch, instructions:u: fillets_pin_tests 12,093.6G ->
+12,101.9G (+8.28G, +0.068%; the three new builds account for 4.22G, so +4.06G, +0.034%, is
+the carry-on asked on refused calls); fillets corpus 2,137.77G -> 2,137.63G and blend_replay
+516.521G -> 516.514G (no change beyond noise).
+
+**Tests.** `insert::tests::the_run_out_is_tried_after_the_pins_refusals_only`: the trigger
+takes an undecided trace and a too-large refusal, and not another document, no edges, a trim
+defect, the budget or the stop. The pin's test is already ported on scx's own body
+(`tests/carry_on.rs` `collinear_blends_either_side_of_a_groove_run_out_together`; scx's
+groove chamfer is a cone, so scx reaches the carry-on through Leaves there). The pin's
+recorded NURBS body is reached only by the three pin-test rows above.
+
+retries: none new; the carry-on is RD47 (PinRetry), now asked on the pin's whole refusal set.
+slow-downs: refused calls ask the carry-on's plan: +4.06G over fillets_pin_tests (+0.034%),
+none measurable on the fillets corpus or blend_replay; case-cost per gate batch (coordinator).
+sampled: none new (NurbsEdgeFoot and CoincidentRange are the Booleans' existing tags). solidcore
+bugs: none. pin-shape: none.
