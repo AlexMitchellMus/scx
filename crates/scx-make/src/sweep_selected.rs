@@ -1304,6 +1304,29 @@ pub(crate) fn turned_piece(
     )
 }
 
+/// The solid a connected patch of planar `faces` of one body sweeps turning by `angle`
+/// (positive) about the line through `origin` along the unit `axis`, each face moving to its
+/// front where its `s` is positive: [`moved_piece`] over the patch, its walls only on the
+/// patch's boundary. The caller has proved every orbit meets the patch at most once
+/// (`sweep_turn_planes::meets_once`), which makes the patch's prism one to one.
+pub(crate) fn turned_patch(
+    faces: &[(Face<'_>, f64)],
+    origin: Point3,
+    axis: Vec3,
+    angle: f64,
+    cx: &Cx<'_>,
+) -> Result<Brep, SweepSolidError> {
+    moved_patch(
+        faces,
+        Move::Turn {
+            origin,
+            axis,
+            angle,
+        },
+        cx,
+    )
+}
+
 /// The solid a face sweeps between itself and its moved copy, moving to its front where `s`
 /// is positive: the pin's `non_manifold_sweep_with` of a face, the face, its moved copy and
 /// the surface each edge sweeps, joined along the paths of its vertices. Under a turn the
@@ -1323,6 +1346,18 @@ pub(crate) fn turned_piece(
 /// every vertex off it (on the axis `f = 0`). The volume is `|angle| |f(c)| A`, `c` the
 /// face's centroid and `A` its area (`f` linear and one-signed).
 fn moved_piece(face: Face<'_>, step: Move, s: f64, cx: &Cx<'_>) -> Result<Brep, SweepSolidError> {
+    moved_patch(&[(face, s)], step, cx)
+}
+
+/// [`moved_piece`] of a patch of faces of one body, each with its own `s`: an edge two of the
+/// faces share is swept inside the patch's solid (its copies and paths, no wall), so walls
+/// stand only on the patch's boundary. One face is [`moved_piece`] itself. Under a turn the
+/// caller proves the patch one to one (every orbit meets it at most once).
+fn moved_patch(
+    faces: &[(Face<'_>, f64)],
+    step: Move,
+    cx: &Cx<'_>,
+) -> Result<Brep, SweepSolidError> {
     let doc = cx.doc;
     let zone = doc.resolution().zone().mm();
     let mut draft = Draft::new();
@@ -1343,172 +1378,209 @@ fn moved_piece(face: Face<'_>, step: Move, s: f64, cx: &Cx<'_>) -> Result<Brep, 
     let off = || SweepSolidError::Defect {
         why: "a face off the axis has a vertex on it",
     };
+    // an edge of two of the patch's faces: swept inside the patch's solid
+    let shared = |fi: usize, e: EdgeId| {
+        faces
+            .iter()
+            .enumerate()
+            .any(|(j, (f, _))| j != fi && f.uses().any(|u| u.edge().id() == e))
+    };
+    let inner = |fi: usize, face: Face<'_>, e: EdgeId| match step {
+        Move::Slide(_) => seam(face, e) || shared(fi, e),
+        Move::Turn { .. } => shared(fi, e),
+    };
+    // The vertices on an edge that stands a wall: only these sweep a path (a wall's side);
+    // a vertex inside the patch has its moved copy alone.
+    let mut rim: Vec<VertexId> = Vec::new();
+    for (fi, &(face, _)) in faces.iter().enumerate() {
+        for u in face.uses() {
+            if !inner(fi, face, u.edge().id()) {
+                rim.extend(u.edge().ends());
+            }
+        }
+    }
     let mut paths = Paths::new(step);
     let affine = paths.affine()?;
     let mut copies: Vec<(VertexId, VertexId)> = Vec::new();
-    // each edge's near and far copies, made at its first use
-    let mut seen: Vec<(EdgeId, EdgeId, EdgeId)> = Vec::new();
-    let (mut near_loops, mut far_loops) = (Vec::new(), Vec::new());
-    for lp in face.loops() {
-        let (mut near_loop, mut far_loop) = (Vec::new(), Vec::new());
-        for u in lp.uses() {
-            cx.stop.check().map_err(MakeError::from)?;
-            let edge = u.edge();
-            if let Some(&(_, near, far)) = seen.iter().find(|(e, ..)| *e == edge.id()) {
-                if let Move::Turn { .. } = step {
-                    // an edge used twice by a planar face (a slit) would sweep two walls on
-                    // one surface
-                    return Err(SweepSolidError::Unsupported(
-                        SweepSolidUnsupported::OffMeridian { face: face.id() },
-                    ));
+    // the moved copies of the vertices inside the patch
+    let mut lone: Vec<(VertexId, VertexId)> = Vec::new();
+    // each edge's near and far copies, made at its first use, and the face that made them
+    let mut seen: Vec<(EdgeId, EdgeId, EdgeId, usize)> = Vec::new();
+    for (fi, &(face, s)) in faces.iter().enumerate() {
+        let (mut near_loops, mut far_loops) = (Vec::new(), Vec::new());
+        for lp in face.loops() {
+            let (mut near_loop, mut far_loop) = (Vec::new(), Vec::new());
+            for u in lp.uses() {
+                cx.stop.check().map_err(MakeError::from)?;
+                let edge = u.edge();
+                if let Some(&(_, near, far, by)) = seen.iter().find(|(e, ..)| *e == edge.id()) {
+                    if let (Move::Turn { .. }, true) = (step, by == fi) {
+                        // an edge used twice by a planar face (a slit) would sweep two walls
+                        // on one surface
+                        return Err(SweepSolidError::Unsupported(
+                            SweepSolidUnsupported::OffMeridian { face: face.id() },
+                        ));
+                    }
+                    // a seam, or an edge two faces of the patch share: its sweep lies inside
+                    // the piece, between the two sides of it
+                    near_loop.push((near, u.sense()));
+                    far_loop.push((far, u.sense()));
+                    continue;
                 }
-                // a seam: its sweep lies inside the piece, between the face's two sides of it
+                // a seam's sweep, or that of an edge two of the patch's faces share, lies
+                // inside the piece: its copies and paths, but no wall
+                let (curve, interval, surface) = match step {
+                    _ if inner(fi, face, edge.id()) => {
+                        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                            return Err(SweepSolidError::Defect {
+                                why: "a selected face's edge is collapsed",
+                            });
+                        };
+                        (curve.clone(), *interval, None)
+                    }
+                    Move::Slide(v) => {
+                        let (c, i, s) = slid_wall(edge, v, zone)?;
+                        (c, i, Some(s))
+                    }
+                    Move::Turn { origin, axis, .. } => {
+                        let (c, i, s) = wall(edge, origin, axis, zone)?;
+                        (c, i, Some(s))
+                    }
+                };
+                let [a, b] = edge.ends();
+                let (p, q) = (edge.start().point(), edge.end().point());
+                let va = copied(&mut draft, &mut copies, a, p)?;
+                let vb = copied(&mut draft, &mut copies, b, q)?;
+                let near = draft
+                    .add_edge(EdgeGeom::new(
+                        EdgeShape::Curve {
+                            curve: curve.clone(),
+                            interval,
+                        },
+                        [va, vb],
+                    ))
+                    .map_err(MakeError::from)?;
+                // a vertex's path where it is on the rim, else its moved copy alone
+                let mut end = |v: VertexId, dv: VertexId, x: Point3| {
+                    if rim.contains(&v) {
+                        let path = paths.of(&mut draft, dv, x, zone)?.0.ok_or_else(off)?;
+                        Ok::<_, SweepSolidError>((path.far, Some(path)))
+                    } else if let Some(&(_, w)) = lone.iter().find(|(u, _)| *u == v) {
+                        Ok((w, None))
+                    } else {
+                        let w = draft
+                            .add_vertex(VertexRecord::new(affine.apply(x)))
+                            .map_err(MakeError::from)?;
+                        lone.push((v, w));
+                        Ok((w, None))
+                    }
+                };
+                let (fa, pa) = end(a, va, p)?;
+                let (fb, pb) = if a == b { (fa, pa) } else { end(b, vb, q)? };
+                let (turned, shift) = curve.transformed(&affine).map_err(MakeError::from)?;
+                let far_interval = shift.extent(interval).ok_or(SweepSolidError::Defect {
+                    why: "a turned edge's interval overflows",
+                })?;
+                let far = draft
+                    .add_edge(EdgeGeom::new(
+                        EdgeShape::Curve {
+                            curve: turned,
+                            interval: far_interval,
+                        },
+                        [fa, fb],
+                    ))
+                    .map_err(MakeError::from)?;
+                seen.push((edge.id(), near, far, fi));
                 near_loop.push((near, u.sense()));
                 far_loop.push((far, u.sense()));
-                continue;
+                let (Some(surface), Some(pa), Some(pb)) = (surface, pa, pb) else {
+                    continue;
+                };
+                // The wall's loop, counter-clockwise about `t x w` (`t` the edge's direction, `w`
+                // the motion's at its middle), turned to run counter-clockwise about its front.
+                let mut uses = vec![
+                    (near, Sense::Forward),
+                    (pb.edge, pb.sense),
+                    (far, Sense::Reversed),
+                    (pa.edge, pa.sense.reversed()),
+                ];
+                let mid = 0.5 * (interval.min() + interval.max());
+                let x = curve.point(mid);
+                let t = curve
+                    .tangent_dir(mid, Approach::Above)
+                    .ok_or(SweepSolidError::Defect {
+                        why: "a turned edge has no direction at its middle",
+                    })?
+                    .as_vec();
+                let w = match step {
+                    Move::Slide(v) => v,
+                    Move::Turn {
+                        origin,
+                        axis,
+                        angle,
+                    } => axis.cross(x - origin) * angle.signum(),
+                };
+                let uv = surface
+                    .invert(x, None, None, &mut cx.budget(), cx.stop)
+                    .map_err(MakeError::from)?
+                    .into_foot()
+                    .at;
+                let front = surface
+                    .normal(uv, [Approach::Above; 2])
+                    .ok_or(SweepSolidError::Defect {
+                        why: "a turned edge's surface has no normal at its middle",
+                    })?
+                    .as_vec();
+                let along = front.dot(t.cross(w));
+                if along < 0.0 {
+                    uses.reverse();
+                    for u in &mut uses {
+                        u.1 = u.1.reversed();
+                    }
+                }
+                // `t x w` points out of the solid where the use runs with the edge and the face
+                // moves to its front, or neither: the face lies left of its use seen from its
+                // front `n`, so its outward side there is `t_use x n`, and `(t x w) . (t x n) =
+                // |t|^2 (w . n)`.
+                let with = if u.sense() == Sense::Forward {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let records = draft
+                    .exact_loops(&surface, &[uses], doc)
+                    .map_err(MakeError::from)?;
+                draft
+                    .add_face(FaceRecord::new(
+                        surface,
+                        sides(along * with * s > 0.0),
+                        records,
+                    ))
+                    .map_err(MakeError::from)?;
             }
-            // a seam's sweep lies inside the piece: its copies and paths, but no wall
-            let seam = seam(face, edge.id());
-            let (curve, interval, surface) = match step {
-                Move::Slide(_) if seam => {
-                    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-                        return Err(SweepSolidError::Defect {
-                            why: "a selected face's edge is collapsed",
-                        });
-                    };
-                    (curve.clone(), *interval, None)
-                }
-                Move::Slide(v) => {
-                    let (c, i, s) = slid_wall(edge, v, zone)?;
-                    (c, i, Some(s))
-                }
-                Move::Turn { origin, axis, .. } => {
-                    let (c, i, s) = wall(edge, origin, axis, zone)?;
-                    (c, i, Some(s))
-                }
-            };
-            let [a, b] = edge.ends();
-            let (p, q) = (edge.start().point(), edge.end().point());
-            let va = copied(&mut draft, &mut copies, a, p)?;
-            let vb = copied(&mut draft, &mut copies, b, q)?;
-            let near = draft
-                .add_edge(EdgeGeom::new(
-                    EdgeShape::Curve {
-                        curve: curve.clone(),
-                        interval,
-                    },
-                    [va, vb],
-                ))
-                .map_err(MakeError::from)?;
-            let pa = paths.of(&mut draft, va, p, zone)?.0.ok_or_else(off)?;
-            let pb = if a == b {
-                pa
-            } else {
-                paths.of(&mut draft, vb, q, zone)?.0.ok_or_else(off)?
-            };
-            let (turned, shift) = curve.transformed(&affine).map_err(MakeError::from)?;
-            let far_interval = shift.extent(interval).ok_or(SweepSolidError::Defect {
-                why: "a turned edge's interval overflows",
-            })?;
-            let far = draft
-                .add_edge(EdgeGeom::new(
-                    EdgeShape::Curve {
-                        curve: turned,
-                        interval: far_interval,
-                    },
-                    [pa.far, pb.far],
-                ))
-                .map_err(MakeError::from)?;
-            seen.push((edge.id(), near, far));
-            near_loop.push((near, u.sense()));
-            far_loop.push((far, u.sense()));
-            let Some(surface) = surface else {
-                continue;
-            };
-            // The wall's loop, counter-clockwise about `t x w` (`t` the edge's direction, `w`
-            // the motion's at its middle), turned to run counter-clockwise about its front.
-            let mut uses = vec![
-                (near, Sense::Forward),
-                (pb.edge, pb.sense),
-                (far, Sense::Reversed),
-                (pa.edge, pa.sense.reversed()),
-            ];
-            let mid = 0.5 * (interval.min() + interval.max());
-            let x = curve.point(mid);
-            let t = curve
-                .tangent_dir(mid, Approach::Above)
-                .ok_or(SweepSolidError::Defect {
-                    why: "a turned edge has no direction at its middle",
-                })?
-                .as_vec();
-            let w = match step {
-                Move::Slide(v) => v,
-                Move::Turn {
-                    origin,
-                    axis,
-                    angle,
-                } => axis.cross(x - origin) * angle.signum(),
-            };
-            let uv = surface
-                .invert(x, None, None, &mut cx.budget(), cx.stop)
-                .map_err(MakeError::from)?
-                .into_foot()
-                .at;
-            let front = surface
-                .normal(uv, [Approach::Above; 2])
-                .ok_or(SweepSolidError::Defect {
-                    why: "a turned edge's surface has no normal at its middle",
-                })?
-                .as_vec();
-            let along = front.dot(t.cross(w));
-            if along < 0.0 {
-                uses.reverse();
-                for u in &mut uses {
-                    u.1 = u.1.reversed();
-                }
-            }
-            // `t x w` points out of the solid where the use runs with the edge and the face
-            // moves to its front, or neither: the face lies left of its use seen from its
-            // front `n`, so its outward side there is `t_use x n`, and `(t x w) . (t x n) =
-            // |t|^2 (w . n)`.
-            let with = if u.sense() == Sense::Forward {
-                1.0
-            } else {
-                -1.0
-            };
-            let records = draft
-                .exact_loops(&surface, &[uses], doc)
-                .map_err(MakeError::from)?;
-            draft
-                .add_face(FaceRecord::new(
-                    surface,
-                    sides(along * with * s > 0.0),
-                    records,
-                ))
-                .map_err(MakeError::from)?;
+            near_loops.push(near_loop);
+            far_loops.push(far_loop);
         }
-        near_loops.push(near_loop);
-        far_loops.push(far_loop);
+        // The face moves to its front (`s > 0`): its own copy faces into the solid, the
+        // turned one out of it.
+        let base = face.surface().clone();
+        let records = draft
+            .exact_loops(&base, &near_loops, doc)
+            .map_err(MakeError::from)?;
+        draft
+            .add_face(FaceRecord::new(base, sides(s < 0.0), records))
+            .map_err(MakeError::from)?;
+        let (end, _) = face
+            .surface()
+            .transformed(&affine)
+            .map_err(MakeError::from)?;
+        let records = draft
+            .exact_loops(&end, &far_loops, doc)
+            .map_err(MakeError::from)?;
+        draft
+            .add_face(FaceRecord::new(end, sides(s > 0.0), records))
+            .map_err(MakeError::from)?;
     }
-    // The face moves to its front (`s > 0`): its own copy faces into the solid, the turned
-    // one out of it.
-    let base = face.surface().clone();
-    let records = draft
-        .exact_loops(&base, &near_loops, doc)
-        .map_err(MakeError::from)?;
-    draft
-        .add_face(FaceRecord::new(base, sides(s < 0.0), records))
-        .map_err(MakeError::from)?;
-    let (end, _) = face
-        .surface()
-        .transformed(&affine)
-        .map_err(MakeError::from)?;
-    let records = draft
-        .exact_loops(&end, &far_loops, doc)
-        .map_err(MakeError::from)?;
-    draft
-        .add_face(FaceRecord::new(end, sides(s > 0.0), records))
-        .map_err(MakeError::from)?;
     let (body, _) = draft
         .finish(doc)
         .map_err(|un| SweepSolidError::Finish(un.cause))?;

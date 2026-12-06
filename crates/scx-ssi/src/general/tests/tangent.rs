@@ -221,9 +221,10 @@ fn crossed_troughs(f: &Frame) -> Patch {
     })
 }
 
-/// Tangent branches meeting at a contact of order 4: `intersect` refuses (a flat valley in
-/// place, an undecided pair turned), and the pass answers a tangent node at the origin with
-/// four branches from it to the rims along the axes, within their bounds of both surfaces.
+/// Tangent branches meeting at a contact of order 4: `intersect` refuses where a survey cut
+/// runs through the origin (a flat valley in place, an undecided pair turned), and answers
+/// elsewhere; the pass answers a tangent node at the origin with four branches from it to the
+/// rims along the axes, within their bounds of both surfaces.
 #[test]
 fn crossed_troughs_on_a_floor_meet_at_a_tangent_node() {
     for f in frames() {
@@ -233,9 +234,15 @@ fn crossed_troughs_on_a_floor_meet_at_a_tangent_node() {
         );
         for pair in [[&t, &fl], [&fl, &t]] {
             let (proved, sampled) = both(pair[0], pair[1], &mut Budget::unlimited(), &Stop::new());
-            assert!(proved.is_err(), "{proved:?}");
             let (traced, owed) = sampled.unwrap();
-            assert_eq!(owed, Some(Owed::TangentTrace));
+            // The proved path answers where no survey cut runs through the node (row PF961),
+            // owing nothing; where it refuses, the tangent pass answers, owing its trace.
+            let want_owed = if proved.is_ok() {
+                None
+            } else {
+                Some(Owed::TangentTrace)
+            };
+            assert_eq!(owed, want_owed, "{proved:?}");
             let [node] = traced.nodes.as_slice() else {
                 panic!("{:?}", traced.nodes);
             };
@@ -359,8 +366,8 @@ fn saddle(f: &Frame, lift: f64) -> Patch {
 }
 
 /// The exact saddle `z = xy` touches the floor `z = 0` at the origin and crosses it along both
-/// axes: `intersect` refuses (the march stalls at the origin in place, an undecided pair
-/// turned). The pass finds the contact with no tangent curve, two crossing directions not along
+/// axes: `intersect` refuses where a survey cut runs through the origin (the march stalls
+/// there in place, an undecided pair turned), and answers elsewhere. The pass finds the contact with no tangent curve, two crossing directions not along
 /// one line where the surfaces meet: a crossing node, with four crossing branches from it to the
 /// rims along the axes, each certified to the intersection and sampled within its bound of both
 /// surfaces.
@@ -370,9 +377,14 @@ fn an_exact_saddle_on_a_floor_meets_it_at_a_crossing_node() {
         let (s, fl) = (saddle(&f, 0.0), floor(&f, [-2.0, 2.0], [-2.0, 2.0], 0.0));
         for pair in [[&s, &fl], [&fl, &s]] {
             let (proved, sampled) = both(pair[0], pair[1], &mut Budget::unlimited(), &Stop::new());
-            assert!(proved.is_err(), "{proved:?}");
             let (traced, owed) = sampled.unwrap();
-            assert_eq!(owed, Some(Owed::TangentTrace));
+            // As the troughs: the proved path may answer, owing nothing (row PF961).
+            let want_owed = if proved.is_ok() {
+                None
+            } else {
+                Some(Owed::TangentTrace)
+            };
+            assert_eq!(owed, want_owed, "{proved:?}");
             let [node] = traced.nodes.as_slice() else {
                 panic!("{:?}", traced.nodes);
             };

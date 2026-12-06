@@ -221,6 +221,19 @@ pub enum RollWhy {
         /// The edge.
         edge: EdgeId,
     },
+    /// Taking the blend's region away leaves the body in pieces across a strip of it thinner
+    /// than the part resolves: the edge `strip` runs along the round within the coincidence
+    /// distance, on the side it keeps (row `PF1290`, the pin's `StripBelowResolution`,
+    /// #2404). `fits` is the size that keeps the strip (the pin's fit: the least constant size
+    /// less its margin), `None` where every ask is a law. A refusal of the asked size.
+    StripBelowResolution {
+        /// The edge.
+        edge: EdgeId,
+        /// The body's edge along the round.
+        strip: EdgeId,
+        /// The size that keeps the strip, in mm.
+        fits: Option<f64>,
+    },
     /// Taking the blend's region away leaves nothing of the body: the chamfer or round
     /// takes the whole part (the pin's `OverflowKeepsNothing`). A refusal of the asked size,
     /// named by the faces' fit where one reads.
@@ -247,6 +260,7 @@ impl RollWhy {
             self,
             Self::Folds { .. }
                 | Self::Loose { .. }
+                | Self::StripBelowResolution { .. }
                 | Self::KeepsNothing { .. }
                 | Self::OffFace { .. }
         )
@@ -310,6 +324,11 @@ impl fmt::Display for RollWhy {
             Self::Loose { .. } => {
                 write!(f, "the part cut off leaves a piece of the body loose")
             }
+            Self::StripBelowResolution { .. } => write!(
+                f,
+                "the blend would leave a strip of the body along an edge thinner than the part \
+                 resolves: a smaller blend keeps it"
+            ),
             Self::KeepsNothing { .. } => write!(f, "the blend keeps nothing of the body"),
             Self::OffFace { .. } => {
                 write!(

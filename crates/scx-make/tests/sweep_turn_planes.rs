@@ -219,3 +219,32 @@ fn a_vertex_on_the_axis_is_refused() {
         Err(SweepSolidError::Refused(SweepSolidRefusal::OnAxis { .. }))
     ));
 }
+
+/// A unit frame at `origin` whose `z` is along `z` and `x` the part of `x` square to it.
+fn frame_along(origin: Point3, z: Vec3, x: Vec3) -> Frame {
+    let z = z.normalized().unwrap().as_vec();
+    let x = (x - z * x.dot(z)).normalized().unwrap().as_vec();
+    Frame::new(origin, z, x).unwrap()
+}
+
+/// A cube askew to the `z` axis, 20 out from it, turned 0.6 rad: every face is wholly front
+/// or wholly back (the characteristic planes pass far from it), and the front faces make
+/// one patch every orbit meets once, so it sweeps as one piece, walls only on the patch's
+/// rim (SD50: the face-by-face pieces stood two on each shared wall, and their union met
+/// singular contacts there); the volume is the slice truth.
+#[test]
+fn a_skew_cube_turned_sweeps_its_front_patch_as_one_piece() {
+    let frame = frame_along(
+        Point3::new(20.0, 2.0, -1.0),
+        Vec3::new(0.3, 0.5, 0.81),
+        Vec3::new(1.0, -0.2, 0.1),
+    );
+    let size = [2.0; 3];
+    let body = tilted_block(&frame, size);
+    let (o, k, angle) = (Point3::new(0.0, 0.0, 0.0), Vec3::Z, 0.6);
+    let s = turn_about(&body, o, k, angle).unwrap();
+    assert_eq!(s.route, Route::TurnFaces);
+    assert_eq!(s.pieces, 1);
+    is_solid(&s.body);
+    close(volume(&s.body), slice_truth(&frame, size, o, k, angle));
+}
