@@ -38,6 +38,7 @@ use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_local::{LocalError, delete_faces};
 use scx_num::certified::gamma;
+use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -82,7 +83,7 @@ pub(crate) fn squeezed(
     let distance = d.mm();
     if asks
         .iter()
-        .any(|&(f, x)| x.mm() != distance || outward_plane(body, f).is_none())
+        .any(|&(f, x)| x.mm() != distance || outward_level(body, f).is_none())
     {
         return Ok(None);
     }
@@ -126,19 +127,19 @@ pub(crate) fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId) -> bool 
         return false;
     }
     let tol = body.resolution().zone().mm();
-    let mut planes = Vec::with_capacity(asks.len());
+    let mut levels = Vec::with_capacity(asks.len());
     for &(f, x) in asks {
-        match outward_plane(body, f) {
-            Some(p) if x.mm() == distance => planes.push((f, p)),
+        match outward_level(body, f) {
+            Some(l) if x.mm() == distance => levels.push((f, l)),
             _ => return false,
         }
     }
     let Some(face) = body.face(c) else {
         return false;
     };
-    planes.iter().any(|&(f, p)| {
+    levels.iter().any(|&(f, l)| {
         face.uses().any(|u| u.edge().fins().any(|x| x.face == f))
-            && closes_at(body, c, p, &moved, tol)
+            && closes_at_any(body, c, l, &moved, tol)
                 .is_some_and(|k| !k.meets_staying && k.height * distance > 0.0)
     })
 }
@@ -239,21 +240,21 @@ struct Landing {
     gone: Vec<FaceId>,
 }
 
-/// The faces that the move of the planes `moved` by `distance` closes first, at or short of
+/// The faces that the move of the planes (or cylinders, [`Level`]) `moved` by `distance` closes first, at or short of
 /// the distance by the tolerances ([`closes_at`]): every face whose closing height is the
 /// first one, within the two faces' slacks, as the pin's pass to that height squeezes out
 /// every face that closes there (four chamfers mitred round a floor close together, and one
 /// deleted alone leaves its mitres against faces that are still there). Empty when none
-/// closes on the way, when a moved face is not a plane, or when a moved plane meets a face
+/// closes on the way, when a moved face is neither a plane nor a cylinder, or when a moved plane meets a face
 /// that stays before it, within the same tolerances: moved there, the moved face would merge
 /// with the face that stays and the pin's next pass would carry both on.
 fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Vec<FaceId> {
     let mut planes = Vec::with_capacity(moved.len());
     for &f in moved {
-        let Some(p) = outward_plane(body, f) else {
+        let Some(l) = outward_level(body, f) else {
             return Vec::new();
         };
-        planes.push((f, p));
+        planes.push((f, l));
     }
     // Each closing face beside the moved planes: its height and slack.
     let mut closing: Vec<(f64, f64, FaceId)> = Vec::new();
@@ -272,7 +273,7 @@ fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Vec<
                     tolerance,
                     meets_staying,
                     ..
-                }) = closes_at(body, c, p, moved, tol)
+                }) = closes_at_any(body, c, p, moved, tol)
                 else {
                     continue;
                 };
@@ -420,6 +421,264 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
             if in_moved_plane {
                 meets_staying = true;
                 merges &= outward_plane(body, g).is_some_and(|q| q.normal.dot(p.normal) > 0.0);
+            }
+        }
+    }
+    Some(Closing {
+        height: top,
+        tolerance,
+        meets_staying,
+        merges,
+    })
+}
+
+/// A moved face's surface as a family of levels, each the surface moved by a distance along
+/// the face's outward normal (the pin's `Level`, #26099): a plane, or a cylinder about the
+/// axis through `origin` along the unit `axis`, of radius `radius`, whose outward normal
+/// points away from the axis (`sign` 1) or toward it (-1). A cylinder moved by `e` and then
+/// by `d - e` is the cylinder of radius `r ± d`, as a plane moved twice is the plane moved by
+/// the sum, so a closing on the way only splits the move in two.
+#[derive(Clone, Copy)]
+enum Level {
+    /// A moved plane.
+    Plane(Plane),
+    /// A moved cylinder.
+    Cylinder {
+        origin: Point3,
+        axis: Vec3,
+        radius: f64,
+        sign: f64,
+    },
+}
+
+/// Face `f`'s levels ([`Level`]): its plane ([`outward_plane`]) or its cylinder with the
+/// side its solid lies on; `None` for any other face, or one with solid on both sides or
+/// neither.
+fn outward_level(body: &Brep, f: FaceId) -> Option<Level> {
+    if let Some(p) = outward_plane(body, f) {
+        return Some(Level::Plane(p));
+    }
+    let face = body.face(f)?;
+    let Surface::Cylinder(c) = face.surface() else {
+        return None;
+    };
+    let solid = |side| face.shell(side).region().is_solid();
+    // the surface's own normal points away from the axis for a forward cylinder
+    let own = c.sense().sign();
+    let sign = match (
+        solid(scx_brep::FaceSide::Front),
+        solid(scx_brep::FaceSide::Back),
+    ) {
+        (false, true) => own,
+        (true, false) => -own,
+        _ => return None,
+    };
+    Some(Level::Cylinder {
+        origin: c.frame().origin(),
+        axis: c.frame().z().as_vec(),
+        radius: c.radius().mm(),
+        sign,
+    })
+}
+
+/// The distance from the axis of a cylinder's levels to `x`, and a bound on its rounding (the
+/// difference, its part along the axis taken off, the length: each a few roundings of
+/// magnitudes at most `|x - origin|`).
+fn axis_distance(origin: Point3, axis: Vec3, x: Point3) -> (f64, f64) {
+    let d = x - origin;
+    let perp = d - axis * axis.dot(d);
+    let mag = d.x.abs() + d.y.abs() + d.z.abs();
+    (perp.length(), gamma(12) * mag)
+}
+
+/// Vertex point `x`'s level (the distance the surface moves along its outward normal to reach
+/// it) and how far it may be from it: its tolerance `acc` and the level's rounding.
+fn level_height(l: Level, x: Point3, acc: f64) -> (f64, f64) {
+    match l {
+        Level::Plane(p) => height(p, x, acc),
+        Level::Cylinder {
+            origin,
+            axis,
+            radius,
+            sign,
+        } => {
+            let (rho, err) = axis_distance(origin, axis, x);
+            (sign * (rho - radius), acc + err + gamma(1) * radius)
+        }
+    }
+}
+
+/// [`closes_at`] on the levels `l` of the moved face it is beside.
+fn closes_at_any(body: &Brep, c: FaceId, l: Level, moved: &[FaceId], tol: f64) -> Option<Closing> {
+    match l {
+        Level::Plane(p) => closes_at(body, c, p, moved, tol),
+        Level::Cylinder { .. } => closes_at_level(body, c, l, moved, tol),
+    }
+}
+
+/// The lowest and the highest level ([`level_height`]) along edge `e`'s curve over its
+/// interval, each with its slack, for a cylinder's levels: a level is the distance from the
+/// axis less the radius, so its extremes along the edge are the distance's, solved in closed
+/// form: a line's at its ends and its nearest approach to the axis; a circle about a line
+/// along the axis at its ends and the two points in line with the axis and its centre. `None`
+/// for any other curve or a collapsed edge (the pin solves every curve; scx declines the
+/// event, as the pin does where its solve fails).
+fn edge_level_range(e: scx_brep::Edge<'_>, l: Level, acc: f64) -> Option<[(f64, f64); 2]> {
+    let Level::Cylinder { origin, axis, .. } = l else {
+        return None;
+    };
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+    let mut at: Vec<Point3> = vec![a, b];
+    match curve {
+        Curve::Line(_) => {
+            let v = b - a;
+            let vp = v - axis * axis.dot(v);
+            let ap = (a - origin) - axis * axis.dot(a - origin);
+            let vv = vp.dot(vp);
+            if vv > 0.0 {
+                let s = -ap.dot(vp) / vv;
+                if s > 0.0 && s < 1.0 {
+                    at.push(a + v * s);
+                }
+            }
+        }
+        Curve::Circle(k) => {
+            let z = k.frame().z().as_vec();
+            // its plane square to the axis, within rounding: two unit vectors (each within a
+            // rounding or two of length one) and their dot product's own three roundings
+            if (z.dot(axis).abs() - 1.0).abs() > gamma(6) {
+                return None;
+            }
+            let o = k.frame().origin();
+            let cp = (o - origin) - axis * axis.dot(o - origin);
+            let (x, y) = (k.frame().x().as_vec(), k.frame().y().as_vec());
+            // the angle's sense on the circle's own frame
+            let turn = (k.point(core::f64::consts::FRAC_PI_2) - o).dot(y).signum();
+            let (lo, hi) = (interval.min(), interval.max());
+            for s in [1.0, -1.0] {
+                // the point of the circle along `±cp` from its centre (any point when the
+                // centre is on the axis: every distance is the radius)
+                let t0 = fmath::atan2(turn * s * cp.dot(y), s * cp.dot(x));
+                let tau = core::f64::consts::TAU;
+                let mut t = t0 + tau * ((lo - t0) / tau).floor();
+                while t < lo {
+                    t += tau;
+                }
+                if t < hi {
+                    at.push(k.point(t));
+                }
+            }
+        }
+        _ => return None,
+    }
+    let mut lo = (f64::INFINITY, 0.0);
+    let mut hi = (f64::NEG_INFINITY, 0.0);
+    for x in at {
+        let (h, slack) = level_height(l, x, acc);
+        // the closed form's own rounding: the edge's points within their accuracy
+        let slack = slack + gamma(16) * (x - origin).length();
+        if h < lo.0 {
+            lo = (h, slack);
+        }
+        if h > hi.0 {
+            hi = (h, slack);
+        }
+    }
+    Some([lo, hi])
+}
+
+/// [`closes_at`] for a moved face on a cylinder ([`Level`], the pin's `closes_at_level`,
+/// #26099). Face `c` beside it, on any surface, closes to nothing at the level `top` when
+/// each of its edges either has both ends on the moved surface and is an edge of a moved
+/// face, or is no edge of one; its vertices off the moved surface all lie on the level
+/// `top`; every edge with both ends there lies on that level along its length; and every
+/// edge lies between the moved surface and that level along its length (its extreme levels
+/// in closed form, [`edge_level_range`]). A notch's ceiling beside the moved wall, whose one
+/// corner off the wall is where the notch's two walls cross, closes to that corner; the
+/// notch's wall beside it closes to the line where the two walls cross. Where a face across
+/// an edge on the level `top` has every vertex on that level, the closing is marked
+/// `meets_staying`. `None` for any other face.
+///
+/// The face's interior is not solved: a face whose edges all lie in the band but which bulges
+/// past the level `top` between them is taken as closing there. As in the pin that costs at
+/// most a refusal, never a wrong body: the deletion that takes it out
+/// ([`scx_local::delete_faces`]) and the move after are each checked.
+fn closes_at_level(
+    body: &Brep,
+    c: FaceId,
+    l: Level,
+    moved: &[FaceId],
+    tol: f64,
+) -> Option<Closing> {
+    let face = body.face(c)?;
+    let acc = |v: scx_brep::Vertex<'_>| tol.max(v.accuracy().map_or(0.0, |r| r.acc.length().mm()));
+    let mut far: Vec<(f64, f64)> = Vec::new();
+    let mut tolerance = 0.0_f64;
+    let mut on = false;
+    let mut edges = Vec::new();
+    for u in face.uses() {
+        let e = u.edge();
+        let mut ends_far = 0;
+        let mut e_acc = 0.0_f64;
+        for v in [e.start(), e.end()] {
+            let (h, slack) = level_height(l, v.point(), acc(v));
+            tolerance = tolerance.max(acc(v));
+            e_acc = e_acc.max(acc(v));
+            if h.abs() > slack {
+                ends_far += 1;
+                far.push((h, slack));
+            } else {
+                on = true;
+            }
+        }
+        let beside_moved = e.fins().any(|x| moved.contains(&x.face));
+        if beside_moved && ends_far != 0 {
+            return None;
+        }
+        edges.push((e, ends_far, e_acc));
+    }
+    let &(top, top_slack) = far.iter().max_by(|x, y| x.0.abs().total_cmp(&y.0.abs()))?;
+    let at_top = |(h, slack): (f64, f64)| (h - top).abs() <= slack + top_slack;
+    if !on || !far.iter().all(|&x| at_top(x)) {
+        return None;
+    }
+    let (band_lo, band_hi) = if top > 0.0 { (0.0, top) } else { (top, 0.0) };
+    let mut top_edges = Vec::new();
+    for (e, ends_far, e_acc) in edges {
+        if e.fins().any(|x| moved.contains(&x.face)) {
+            continue;
+        }
+        let [lo, hi] = edge_level_range(e, l, e_acc)?;
+        if lo.0 < band_lo - lo.1 - top_slack || hi.0 > band_hi + hi.1 + top_slack {
+            return None;
+        }
+        if ends_far == 2 {
+            if !(at_top(lo) && at_top(hi)) {
+                return None;
+            }
+            top_edges.push(e.id());
+        }
+    }
+    let mut meets_staying = false;
+    let mut merges = true;
+    for e in top_edges {
+        for g in body.edge(e)?.fins().map(|x| x.face) {
+            if g == c {
+                continue;
+            }
+            let Some(gf) = body.face(g) else { continue };
+            let on_top = gf.uses().all(|x| {
+                let e = x.edge();
+                [e.start(), e.end()]
+                    .into_iter()
+                    .all(|v| at_top(level_height(l, v.point(), acc(v))))
+            });
+            if on_top {
+                meets_staying = true;
+                merges = false;
             }
         }
     }

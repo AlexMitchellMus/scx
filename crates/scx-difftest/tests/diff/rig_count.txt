@@ -2041,10 +2041,10 @@ shell/25734-shell-d-plate-with-a-round-along-its-arc-bottom-edge unsupported #6 
 shell/25734-shell-d-plate-with-a-round-along-its-arc-bottom-edge#0 extrude built pin=built
 shell/25734-shell-d-plate-with-a-round-along-its-arc-bottom-edge#3 blend_dropping built pin=built
 shell/25734-shell-d-plate-with-a-round-along-its-arc-bottom-edge#6 shell unsupported offset_unsupported_topology_change pin=refused
-shell/26099-offset-face-wall-in-just-past-a-notch failed #2 offset_faces offset_local rig=pass
-shell/26099-offset-face-wall-in-just-past-a-notch#2 offset_faces failed offset_local pin=built
-shell/26099-offset-face-wall-in-past-a-notch failed #2 offset_faces offset_local rig=pass
-shell/26099-offset-face-wall-in-past-a-notch#2 offset_faces failed offset_local pin=built
+shell/26099-offset-face-wall-in-just-past-a-notch built truth rig=pass
+shell/26099-offset-face-wall-in-just-past-a-notch#2 offset_faces built pin=built
+shell/26099-offset-face-wall-in-past-a-notch built truth rig=pass
+shell/26099-offset-face-wall-in-past-a-notch#2 offset_faces built pin=built
 shell/26124-offset-face-boss-back-past-a-coplanar-corner built truth rig=pass
 shell/26124-offset-face-boss-back-past-a-coplanar-corner#2 offset_faces built pin=built
 shell/26124-offset-face-plate-back-past-a-coplanar-corner built truth rig=pass
