@@ -42570,6 +42570,28 @@ The BB3/BB8 brep-bench cases were rerun on main (4b549d3b1) through the brep-ben
 
 Tests added (truths from the cases' closed forms): crates/scx-paths/tests/cubic_path.rs (3), scx-make revolve_cubic `a_periodic_spline_section_turned_a_whole_turn_is_a_closed_ring`, scx-make spire.rs `a_square_spire_is_the_common_of_two_cubic_extrusions`. No pin function mapped (test-only). sampled: none new (the path skin's existing `Owed::PathSkin`). retries: none. slow-downs: none (no code changed). pin-shape: none.
 
+## blend-law1 port slice 1 as built (12-06): PF1526, laws of up to 100 radii
+
+- `solidcore_ops::blend::law_ok` (count `2..=MAX_LAW_RADII`) -> `scx_blend::EdgeLaw::bspline` (whole): `LAW_VALUES_MAX`
+  = 100 (the pin's `MAX_LAW_RADII`); 101 values or more is `SizeError::LawValues` (`size_law_values`, replacing
+  `LawPieces`/`size_law_pieces`), one value (or any count not above the degree) stays `LawKnots`. Degree 1 takes 99
+  spans, degree 3 takes 97. `solidcore::blend::fillet_law::FilletLaw::bspline` -> the same (whole, the 8-span cap gone).
+- Storage: `EdgeLaw` holds its pieces (`Box<[[f64; 4]]>`), breaks (`Box<[f64]>`) and places (`Vec`) on the heap, sized
+  to the law, in place of fixed arrays of 8 pieces and 16 places; `LAW_PIECES` and `LAW_PLACES` are gone (no consumer
+  outside scx-blend's size.rs and law_split.rs; scx-record does not record laws, so no format change). `EdgeLaw` is no
+  longer `Copy` (law_split clones it once per law ask). `EdgeLaw::placed` returns `Self` (no place cap; the pin has none).
+  `size_of::<Size>()` 24 -> 24 bytes (a law was already behind an `Arc`); `size_of::<EdgeLaw>()` 864 -> 72 bytes.
+  Constant sizes (`Size::Radius`) are untouched.
+- Rig: `fillet_variable` maps `LawValues` with `LawKnots` to `unsupported` (the pin's `law_ok` data check). No rig line
+  moves (all six `fillet_variable` lines were built with laws of at most 8 spans).
+- Tests: `law::a_bspline_laws_knots_and_pieces_are_checked_by_name` now takes 2 and 100 values at degrees 1-3 and refuses
+  101 (`size_law_values`) and 1 (`size_law_knots`); its 10-value `size_law_pieces` refusal is removed on purpose (that
+  law is now taken, as the pin takes it). New `law::a_hundred_radius_law_rounds_each_of_its_ninety_nine_spans` (a
+  degree-1 law of 100 radii on the block's top edge: 99 faces, sections and volume against the closed form) and
+  `size::tests::a_size_carries_no_law_storage`. The pin's own count test is its `laws_are_checked_as_their_data`, which
+  has no 100/101 case (test-gaps line not needed: covered here).
+- sampled: none. retries: none. slow-downs: none measured beyond the slice report's op figures. solidcore bugs: none.
+  pin-shape: none.
 ## offset10 slice 1 as built (12-06, area-offset10-1): Round tubes on split edges (PF1524), the feature split for open shells and through holes (PF1485 part)
 
 - **PF1524 (wrong result on main).** `round::round` builds the extended join, then rolls the ball along each parting edge. It named the edges by their old ids, on the premise that the extended join keeps the topology. But the extended join may cut a parting edge where another face's offset now bounds it: a blind hole's floor circle, 1.5 from a side, cut by that side's offset plane x = 2. The circle was split at its vertex into two pieces, and only the piece that kept the old id was rounded. The closed shell 2 thick (Round) of a 40 x 30 x 20 block less a hole r 5 at (6.5, 15) built 9578.602981, halfway between the rounded and extended closed forms. Now every piece of the split (`Changes::edges.split_of`, the pieces still in the body) is rounded. A parting edge with no piece left is still `TopologyChanges`. The decision is made up front from the extended join's own changes, exact, with no check of the result.
