@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Sense;
 use scx_num::interval::round_up;
 use scx_num::units::Length;
@@ -23,7 +24,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface, SurfaceKind};
 
 use crate::boundary::{Cut, Reach, faulty, hopeful, mendable, repair};
-use crate::cdt::{CdtError, triangulate};
+use crate::cdt::{CdtError, Lenient, triangulate_as};
 pub(crate) use crate::curved::Written;
 use crate::curved::{
     Corners, Held, Lines, Points, Rules, SLACK, Split, curved_face, folds, gather, refine,
@@ -296,7 +297,17 @@ pub(crate) fn plan_run(
             }
         }
     }
-    let mut made = plan_all(body, spec, &jobs, &keep, uv, &mut on, budget, stop);
+    let mut made = plan_all(
+        body,
+        spec,
+        &jobs,
+        &keep,
+        uv,
+        Lenient::No,
+        &mut on,
+        budget,
+        stop,
+    );
     // Any face refused for its edges' polylines, or a crack: mended, the whole is meshed once
     // more.
     let amiss = match &made {
@@ -305,7 +316,7 @@ pub(crate) fn plan_run(
     };
     if amiss {
         let ids: Vec<FaceId> = jobs.iter().map(|(face, _)| face.id()).collect();
-        let on = match &made {
+        let on_again = match &made {
             // The wireframe is the mesh's first points and its polylines, as a fold's cuts left
             // it: unshaped, nothing else cuts it.
             Ok((mesh, _, _, points)) if spec.min_angle().is_none() => {
@@ -314,7 +325,9 @@ pub(crate) fn plan_run(
                     edges: mesh.edges.clone(),
                     ..Mesh::default()
                 };
-                (wire, core::mem::take(&mut on.1))
+                // perf: the parameters are copied, not taken, so a lenient fill after an
+                // unmended plan still has them (on a body with a face to mend only).
+                (wire, on.1.clone())
             }
             _ => wire_for(
                 body,
@@ -331,27 +344,84 @@ pub(crate) fn plan_run(
         let hope = match &made {
             Ok((_, round, ..)) => {
                 let refused = round.unmeshed.iter().filter(|r| mendable(body, &r.reason));
-                let line_of = lines_of(body, &on.0);
+                let line_of = lines_of(body, &on_again.0);
                 hopeful(
                     body,
                     Reach::of(spec),
                     refused.map(|r| r.face),
-                    &on,
+                    &on_again,
                     &line_of,
                     stop,
                 )?
             }
             Err(_) => true,
         };
-        if hope && let Some(mut on) = mend_edges(body, spec, &ids, None, on, stop)? {
-            made = plan_all(body, spec, &jobs, &keep, uv, &mut on, budget, stop);
+        if hope && let Some(mended) = mend_edges(body, spec, &ids, None, on_again, stop)? {
+            on = mended;
+            made = plan_all(
+                body,
+                spec,
+                &jobs,
+                &keep,
+                uv,
+                Lenient::No,
+                &mut on,
+                budget,
+                stop,
+            );
         }
+    }
+    // A face whose boundary still crosses itself is filled leniently (the pin's
+    // `plan_or_fill`), the whole planned once more on the wireframe the last plan met.
+    let crossed = |round: &PlanStats| {
+        round
+            .unmeshed
+            .iter()
+            .any(|r| matches!(r.reason, TessError::Defect(TessDefect::Crossing { .. })))
+    };
+    if let Ok((mesh, round, _, points)) = &made
+        && crossed(round)
+    {
+        // perf: a second plan of the whole body, only where a face crossed itself (0 of the
+        // 1367 rig bodies, PF1475).
+        let mut on = if spec.min_angle().is_none() {
+            let wire = Mesh {
+                positions: mesh.positions.iter().take(*points).copied().collect(),
+                edges: mesh.edges.clone(),
+                ..Mesh::default()
+            };
+            (wire, core::mem::take(&mut on.1))
+        } else {
+            wire_for(
+                body,
+                spec,
+                |f| kept(&keep, f),
+                &grids,
+                stations,
+                Some(&mut Vec::new()),
+                budget,
+                stop,
+            )?
+        };
+        made = plan_all(
+            body,
+            spec,
+            &jobs,
+            &keep,
+            uv,
+            Lenient::Yes,
+            &mut on,
+            budget,
+            stop,
+        );
     }
     let (mesh, round, written, _) = made?;
     stats.planar = round.planar;
     stats.curved = round.curved;
     stats.grid = round.grid;
     stats.unmeshed.extend(round.unmeshed);
+    stats.lenient = round.lenient;
+    stats.owed = round.owed;
     stats.unshaped = round.unshaped;
     stats.averaged_poles = round.averaged_poles;
     stats.pinched = round.pinched;
@@ -368,6 +438,7 @@ fn plan_all(
     jobs: &[(Face<'_>, Work<'_>)],
     keep: &[bool],
     uv: bool,
+    lenient: Lenient,
     on: &mut Wire,
     budget: &mut Budget,
     stop: &Stop,
@@ -386,7 +457,16 @@ fn plan_all(
                 mesh.triangles.len(),
                 mesh.chord_bound.len(),
             ];
-            match mesh_face(
+            let back = |mesh: &mut Mesh| {
+                // Back to the mesh before the face: its points and triangles go with it.
+                let [p, t, c] = at;
+                mesh.positions.truncate(p);
+                mesh.triangles.truncate(t);
+                mesh.normals.truncate(t);
+                mesh.face_of.truncate(t);
+                mesh.chord_bound.truncate(c);
+            };
+            let mut made = mesh_face(
                 mesh,
                 lines,
                 *face,
@@ -396,7 +476,44 @@ fn plan_all(
                 spec,
                 budget,
                 stop,
-            ) {
+            );
+            // The pin's last resort (`plan_or_fill`): a face whose boundary still crosses
+            // itself once the edges are mended is filled leniently, and named with its first
+            // refusal.
+            if lenient == Lenient::Yes
+                && let Err(first @ TessError::Defect(TessDefect::Crossing { .. })) = made
+            {
+                back(mesh);
+                points.lenient = Lenient::Yes;
+                let again = mesh_face(
+                    mesh,
+                    lines,
+                    *face,
+                    work,
+                    &mut scratch,
+                    points,
+                    spec,
+                    budget,
+                    stop,
+                );
+                points.lenient = Lenient::No;
+                made = match again {
+                    Ok(()) => {
+                        round.lenient.push(RefusedFace {
+                            face: face.id(),
+                            reason: first,
+                        });
+                        round.owed = Some(Owed::LenientFill);
+                        Ok(())
+                    }
+                    Err(e) if e.ends_run() => Err(e),
+                    Err(_) => {
+                        back(mesh);
+                        Err(first)
+                    }
+                };
+            }
+            match made {
                 Ok(()) => {
                     ids.push(face.id());
                     match work {
@@ -421,13 +538,7 @@ fn plan_all(
                 }
                 Err(e) if e.ends_run() => return Err(e),
                 Err(reason) => {
-                    // Back to the mesh before the face: its points and triangles go with it.
-                    let [p, t, c] = at;
-                    mesh.positions.truncate(p);
-                    mesh.triangles.truncate(t);
-                    mesh.normals.truncate(t);
-                    mesh.face_of.truncate(t);
-                    mesh.chord_bound.truncate(c);
+                    back(mesh);
                     round.unmeshed.push(RefusedFace {
                         face: face.id(),
                         reason,
@@ -456,7 +567,15 @@ fn plan_all(
             });
         }
         let ids = core::mem::take(&mut run.out.0);
-        let met = meet(body, spec, &ids, jobs, run, budget, stop);
+        // A face filled leniently does not hold its boundary's sides: its edges are met by
+        // its neighbours alone, as a face left out's are.
+        let lenient = &run.out.1.lenient;
+        let held: Vec<FaceId> = ids
+            .iter()
+            .copied()
+            .filter(|f| lenient.iter().all(|l| l.face != *f))
+            .collect();
+        let met = meet(body, spec, &held, jobs, run, budget, stop);
         run.out.0 = ids;
         met
     };
@@ -828,6 +947,7 @@ fn mesh_face(
                     plane,
                     scratch,
                     &mut points.written,
+                    points.lenient,
                     budget,
                 )?;
             }
@@ -1152,7 +1272,20 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
     // A side as one number, its start the high half: sorted in half the time of a pair.
     let key = |a: u32, b: u32| u64::from(a) << 32 | u64::from(b);
     let mut sides: Vec<u64> = Vec::with_capacity(3 * mesh.triangles.len());
-    for t in &mesh.triangles {
+    // Only the triangles of `ids`: a face filled leniently ([`PlanStats::lenient`]) has
+    // triangles and is not held to its edges.
+    // perf: one slot lookup per triangle, where every triangle was counted.
+    let slots = body.face_slots();
+    let mut held = vec![false; slots];
+    for f in ids {
+        if let Some(h) = held.get_mut(f.index()) {
+            *h = true;
+        }
+    }
+    for (t, f) in mesh.triangles.iter().zip(&mesh.face_of) {
+        if !held.get(f.index()).copied().unwrap_or(false) {
+            continue;
+        }
         let [a, b, c] = *t;
         sides.extend([key(a, b), key(b, c), key(c, a)]);
     }
@@ -1542,6 +1675,7 @@ fn shaped_plane_face(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plane_face(
     mesh: &mut Mesh,
     line_of: &[usize],
@@ -1549,13 +1683,14 @@ fn plane_face(
     plane: &Plane,
     s: &mut FaceScratch,
     written: &mut Option<Vec<Written>>,
+    lenient: Lenient,
     budget: &mut Budget,
 ) -> Result<(), TessError> {
     let id = face.id();
     let defect = |d: TessDefect| TessError::Defect(d);
     let chord = plane_boundary(mesh, line_of, face, plane, s)?;
 
-    let tris = triangulate(&s.uv, &s.segments, budget).map_err(|f| match f {
+    let tris = triangulate_as(&s.uv, &s.segments, lenient, budget).map_err(|f| match f {
         CdtError::Duplicate { .. } => defect(TessDefect::Duplicate { face: id }),
         CdtError::Crossing => defect(TessDefect::Crossing { face: id }),
         // The mesher's own points and segments are finite and in range: as before the
