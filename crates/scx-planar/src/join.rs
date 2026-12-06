@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_num::line::segment_point_distance_2d;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 
@@ -396,18 +397,6 @@ pub struct Simplified {
     pub complete: bool,
 }
 
-/// The distance from `p` to the segment `a`-`b`.
-fn dist_to_segment(p: Point2, a: Point2, b: Point2) -> f64 {
-    let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let l2 = dx * dx + dy * dy;
-    let t = if l2 > 0.0 {
-        (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    fmath::hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
-}
-
 /// Which of `points` Douglas-Peucker keeps for `tol`: its ends, and every point further
 /// than `tol` from the chord of its final neighbours. An explicit stack, so a long run
 /// cannot overflow. `None` when the work budget ran out.
@@ -428,7 +417,7 @@ fn douglas_peucker(points: &[Point2], tol: f64) -> Option<Vec<bool>> {
         let (mut far, mut at) = (0.0_f64, i);
         for (k, q) in points.iter().enumerate().take(j).skip(i + 1) {
             work += 1;
-            let d = dist_to_segment(*q, a, b);
+            let (d, _) = segment_point_distance_2d(a, b, *q);
             if d > far {
                 far = d;
                 at = k;

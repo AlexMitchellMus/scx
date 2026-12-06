@@ -3,6 +3,7 @@
 //! [`Seg`]s (research 78 Q10).
 
 use scx_num::frame::Sense;
+use scx_num::motion2::Rigid2;
 use scx_planar::{LoopId, Region, Segment, SegmentKind};
 
 use crate::seg::{Measure, Seg, SegFault};
@@ -107,6 +108,17 @@ fn area(segs: &[Seg]) -> Measure {
 }
 
 impl Outline {
+    /// The outline moved by `m`, loop by loop and segment by segment. Each loop stays closed (a
+    /// shared end moves to one point) and keeps its turning (no reflection).
+    #[must_use]
+    pub fn moved(&self, m: &Rigid2) -> Self {
+        let moved = |segs: &[Seg]| segs.iter().map(|s| s.moved(m)).collect::<Vec<_>>();
+        Self::from_checked(
+            moved(self.outer()),
+            self.holes().iter().map(|h| moved(h)).collect(),
+        )
+    }
+
     /// The outline of `outer` with `holes`.
     ///
     /// # Errors

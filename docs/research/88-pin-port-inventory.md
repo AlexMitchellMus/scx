@@ -46325,3 +46325,53 @@ solidcore bugs: none. pin-shape: none.
 - Mapping: `cad_values::profile::Region2::loops -> scx_profile::Region2::loops (whole)`; `cad_values::{Seg2, Loop2, Region2, Plane}` types -> `scx_profile::{Seg2, Loop2, Region2, SketchPlane}`; `Plane::named` not needed (the app names planes). Ledger: 42 targets `scx_planar::profile::*` renamed to `scx_profile::*`.
 - Tests: scx-profile tests/loose.rs (3), scx-planar tests/loose_checked.rs (10). No pin tests (cad-values has only a serde test, not portable: no serde).
 - retries: none. slow-downs: none (a move; from_loose is new, used by no case yet). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## values-map2 port slice 1 as built (12-06, area-values-map2-1): PF1591 scx-num primitives
+
+Research 95 §5's scx-num items, from SolidCraft's `crates/math` at the pin (no solidcore
+ledger keys: `crates/math` is app code, so `pin_fn_ledger.tsv` is not touched).
+
+- `Vec2Geom::cross`, `perp` -> `scx_num::vector2d::Vec2::{cross, perp}` (B1); the private copies
+  in scx-planar (`recognition::Vector2`'s `cross`/`perp`/`is_finite`/`angle`, `loop_offset`,
+  `placement`, `profiles`) and scx-sheetmetal (`seg::cross`, `seg::perp`, `seg::lerp`,
+  `seg::finite`) call them. Same expressions, same bits.
+- `Vec2::{X, Y}`, `Vec2::is_finite`, `Point2::is_finite` (B2); `Point2::lerp` (B3);
+  `Vec2::angle` (`fmath::atan2`) and `UnitVec2::from_angle` (`fmath::sin_cos`, `None` for an
+  angle not finite) (B4).
+- `line_point_distance`, `segment_point_distance` (+ `line_closest_point`,
+  `segment_point_angle_to_perp` and their helpers) moved whole from `scx_algo::geom::line` to
+  `scx_num::line`; scx-algo re-exports them (B6). New plane forms `line_point_distance_2d`,
+  `segment_point_distance_2d` are the space forms at z = 0 (same bits). scx-planar's
+  `join::dist_to_segment` (gone) and `cell_grid::point_segment_gap` call them (sqrt of the sum,
+  not `hypot`: last bit; a segment shorter than `EFF_ZERO` is its start). Not moved, on
+  purpose: scx-curve `proximity::segment_distance` is a certified upper bound whose rounding
+  term holds only for its own `w - along t` form; scx-nurbs `lines::distance_to_segment` is the
+  pin's `dist_pt_line_seg` (midpoint rule under `MODEL_TOL`), a different function.
+- `PlaneGeom::{to_world, dir_to_world, to_local, offset}` -> `Frame::{to_world, dir_to_world,
+  to_local, dir_to_local, offset}` (B9): local points carry a z (the height).
+- `Aabb2::overlaps` -> `Extent2d::overlaps` (B11), the pin's open test.
+- `Rigid2` moved from scx-sheetmetal to `scx_num::motion2::Rigid2` (B13); sheet metal re-exports
+  it. Its segment and outline maps became `Seg::moved` and `Outline::moved`; `shifted` is public.
+  `Rigid3` and `angle_to` stay in sheet metal for now (folding onto `Frame` + `Affine` changes
+  its 1e-9 frame check to `AXIS_TOLERANCE`; a later slice).
+- `Similarity2` -> `scx_num::motion2::Similarity2` (B14) with the optional mirror of
+  `ArcMap`: `direction_angle` (an arc's start) and `sweep` (reversed under a mirror). Segment
+  maps under it come with the scx-planar slice.
+- `Ring::{signed_area, contains, area_vector}` -> `scx_num::polygon::{signed_area, contains,
+  vector_area}` (B16), on any `Copy + Into<Point2>` slice. `scx_interchange::geometry::
+  signed_area` is now a re-export (same order, same bits); scx-planar `cell_grid::shoelace` is
+  gone (same sum). `scx_algo::geom::polygon_area` stays the pin's per-term SMLib form
+  (bit-compared in difftest t_gutil), not `vector_area · n`.
+
+Other private copies left for their owners: 2-D `cross`/`perp` in scx-mesh, scx-bodyq,
+scx-drawing, scx-frames, scx-make (loft), scx-ssi, scx-check, scx-blend, scx-surface; shoelaces in
+scx-offset `planar`, scx-brep `check/geometry`, scx-tess `cdt`.
+
+Tests: vector2d `cross_perp_angle_lerp`; frame `to_world_and_to_local_undo_each_other`,
+`offset_moves_the_origin_along_z_and_keeps_the_axes`; extent2d `overlaps_needs_shared_area`;
+line `plane_forms_are_the_space_forms_at_z_zero`; motion2 (4, incl. Rigid2's moved from sheet
+metal's develop tests unchanged); polygon `square_area_containment_and_vector_area`. None removed.
+
+sampled: none. retries: none. slow-downs: none added (moves and new methods; the replaced
+private helpers compute the same expressions, the two scx-planar segment distances trade
+`hypot` for sqrt). solidcore bugs: none. pin-shape: none.

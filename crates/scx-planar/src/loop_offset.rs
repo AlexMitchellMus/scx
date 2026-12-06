@@ -222,10 +222,6 @@ fn unit(t: Vec2) -> Option<Vec2> {
     (l > 0.0 && l.is_finite()).then(|| Vec2::new(t.x / l, t.y / l))
 }
 
-const fn cross(a: Vec2, b: Vec2) -> f64 {
-    a.x * b.y - a.y * b.x
-}
-
 const fn dot(a: Vec2, b: Vec2) -> f64 {
     a.x * b.x + a.y * b.y
 }
@@ -240,11 +236,11 @@ fn tangent(s: &Segment, at_end: bool) -> Option<Vec2> {
 /// `mitre`, its parallel cut-off `1e-12` the pin's.
 fn mitre(p: Point2, tin: Vec2, q: Point2, tout: Vec2, d: f64) -> Point2 {
     let (p0, p1) = (p + right(tin) * d, q + right(tout) * d);
-    let den = cross(tin, tout);
+    let den = tin.cross(tout);
     if den.abs() < 1e-12 {
         p1
     } else {
-        p0 + tin * (cross(p1 - p0, tout) / den)
+        p0 + tin * ((p1 - p0).cross(tout) / den)
     }
 }
 
@@ -627,7 +623,7 @@ fn mixed_loop(
                 return Err(LoopOffsetError::Closes);
             };
             let adjacent = (k + 1) % n == i;
-            let turn = cross(tin, tout);
+            let turn = tin.cross(tout);
             let smooth = adjacent && crate::smooth_joint(prev, s);
             let arc = |x: usize| arcs.get(x).copied().flatten();
             let (end, start) = match (arc(k), arc(i)) {

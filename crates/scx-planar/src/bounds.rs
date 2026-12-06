@@ -18,7 +18,6 @@ use scx_num::error::ErrorKind;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::arc_conversion::{MAX_PATH_ITEMS, Vertex};
-use crate::recognition::Vector2;
 
 /// Why bounds cannot be made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
