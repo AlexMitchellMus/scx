@@ -4881,6 +4881,7 @@ fn once_routed(
         rail_ends: Vec::new(),
         retried: Vec::new(),
         stood: Vec::new(),
+        held: Vec::new(),
         stop: cx.stop,
         limit: cx.budget().limit(),
     };
@@ -5646,6 +5647,9 @@ struct Insert<'a> {
     /// Each traced cut's edge with its pcurves' certified distance from it ([`Rib::stands`]),
     /// recorded on its uses once the faces are written (row `PF1562`).
     stood: Vec<(EdgeId, f64)>,
+    /// Each standoff rib's edge with its sampled record ([`Rib::standoff`]), recorded on its
+    /// uses once the faces are written.
+    held: Vec<(EdgeId, Arc<Recorded>)>,
     stop: &'a Stop,
     /// The work limit of the operation's settings: each inversion that is not metered by a
     /// caller's budget starts from it (PF1489).
@@ -6578,6 +6582,9 @@ impl Insert<'_> {
         }
         for (id, off) in core::mem::take(&mut self.stood) {
             self.stands_off_all(id, off)?;
+        }
+        for (id, rec) in core::mem::take(&mut self.held) {
+            self.bound_all(id, &rec)?;
         }
         self.owe_between(&new_edges)?;
         for f in all.iter().flatten() {
@@ -8790,6 +8797,9 @@ impl Insert<'_> {
         if let Some(s) = rib.stands {
             self.stood.push((id, s.mm()));
         }
+        if let (Some(_), Some(rec)) = (rib.standoff, rib.sampled.as_ref()) {
+            self.held.push((id, Arc::clone(rec)));
+        }
     }
 
     /// Records on every use of edge `id` that it is at most `off` from the edge (row
@@ -8812,13 +8822,39 @@ impl Insert<'_> {
     /// Records that `face`'s use of edge `id` is at most `off` from it, at any size: a use
     /// with no bound is read as exact.
     fn stands_off(&mut self, face: FaceId, id: EdgeId, off: f64) -> Result<(), InsertError> {
+        let bound = certified(off).map_err(|Uncertified| InsertError::Loop { face })?;
+        self.bound_use(face, id, &bound)
+    }
+
+    /// Records `rec` as the bound of every use of edge `id` (a standoff rib's sampled
+    /// record, [`Rib::standoff`]).
+    fn bound_all(&mut self, id: EdgeId, rec: &Arc<Recorded>) -> Result<(), InsertError> {
+        let Some(e) = self.draft.edge(id) else {
+            // an edge a later step replaced or removed has no uses to bound
+            return Ok(());
+        };
+        let mut faces: Vec<FaceId> = e.uses().flatten().map(|u| u.face().id()).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        for face in faces {
+            self.bound_use(face, id, rec)?;
+        }
+        Ok(())
+    }
+
+    /// Records `bound` on `face`'s use of edge `id`.
+    fn bound_use(
+        &mut self,
+        face: FaceId,
+        id: EdgeId,
+        bound: &Arc<Recorded>,
+    ) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
-        let bound = certified(off).map_err(|Uncertified| bad.clone())?;
         self.draft
             .edit_face(face, |rec| {
                 for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
                     if u.edge == id {
-                        u.bound = Some(Arc::clone(&bound));
+                        u.bound = Some(Arc::clone(bound));
                     }
                 }
             })
