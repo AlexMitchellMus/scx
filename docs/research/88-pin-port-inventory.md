@@ -43705,6 +43705,45 @@ refuses the ring, so there is no before figure for it.
 
 sampled: none new. retries: none. slow-downs: the double proof above (declared). solidcore
 bugs: none. pin-shape: none.
+## surfacing5 slice 1 as built (12-06): PF1548, a touching sew's contact line as one radial edge
+
+- `scx_make::sewn` (`sew_touching`): where four faces meet along a straight edge with material
+  and empty wedges alternating round it (the pin's `touching_sheets` / `edge_sheets`, still
+  run whole for the refusals AmbiguousContact and EdgeContact), the four uses now share one
+  edge: `EdgeKey` and `corner_fans`' edge names no longer carry the sheet, so the line is one
+  radial edge with one vertex at each end (the faces round its end are one fan, and
+  `split_vertex_fans` keeps them so). The pin gives each wedge an edge of its own (SMLib's
+  two coincident edges), which scx's check rejects (ruling 12-06 SEW: SPLIT-END LINE CONTACT).
+  Pieces meeting only along such an edge are still refused EdgeContactOnly: the contact edge
+  joins only each wedge's two faces when the pieces are counted. An edge of four uses is
+  allowed only on a contact line; any other edge is still used twice (Nonmanifold / Open).
+- `contact_line`, `SewFault::Pinch` and `SewFault::LineContact` are gone (no other caller).
+- `scx_make::spline_body`: an edge of more than two uses gets its fins in radial order by
+  `scx_boolean::order_fins` (as the Boolean's build and `sweep_selected` do) before `finish`
+  checks the order; a failure is the new `SplineBodyFault::Radial { edge, cause }`. Bodies
+  without such an edge do no more work.
+- Mapping: pin SolidCraft kernel `sew.rs::touching_sheets`, `corner_fans`, `split_vertex_fans`
+  -> `scx_make::sewn` (partial on purpose: one radial edge where the pin has an edge per
+  sheet; the pin's form is not a target). No solidcore ledger keys (the pin's kernel crate is
+  SolidCraft's, not solidcore's).
+- Tests (`scx-make tests/sew.rs`), changed on purpose (both refusal tests now build):
+  `a_cut_out_touching_the_outline_at_a_corner_is_refused_as_a_pinch` ->
+  `a_cut_out_touching_the_outline_at_a_corner_closes_on_a_radial_edge` (volume 118 =
+  10 6 2 - 1 2); `a_contact_line_whose_ends_split_into_a_vertex_per_fan_is_refused` ->
+  `a_contact_line_whose_ends_meet_other_walls_closes_on_a_radial_edge` (volume 20). Both
+  assert, through the new helper `radial_along`: one edge of 4 fins along the line, one
+  vertex at each end, `scx_check::contract` refuses `Contacts::Refused` with
+  NonManifoldEdge naming that edge and passes `Contacts::Radial`, and `scx_check::check`
+  (Scope::Import) is clean. What the removed refusals proved (sew never returns a body its own
+  check rejects) is now proved by those checks on the built bodies. The plain `sew` still
+  refuses both Nonmanifold.
+- docs/12 `check-passes-non-manifold-vertex` updated (scx now builds the radial edge).
+- sampled: none. retries: none. slow-downs: `order_fins` runs once per edge of more than two
+  uses (only bodies that touch themselves; none reached such a body before, all refused); the
+  piece count builds a list of face links (one pass over the edges). Op: the two test bodies
+  sew, check and measure in 8 ms and 19 ms (whole test, debug-assert build); the pin's op was
+  not measured (SolidCraft's kernel `sew.rs` runs under its SMLib build, not the recorder).
+  solidcore bugs: check-passes-non-manifold-vertex (updated). pin-shape: none.
 
 ## kc-make5 slice 2 as built (2026-12-06): KC-18 item 3, an open chain along a free-form path
 
