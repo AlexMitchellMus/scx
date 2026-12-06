@@ -914,9 +914,15 @@ fn holes_into_a_rim_round_are_exact_or_refused() {
         // the new round is to be cut by a hole that does not reach its rails
         (
             "a hole down the round",
-            false,
+            true,
             2.0,
             vec![down(16.6, 9.6, 0.3)],
+        ),
+        (
+            "a hole down the round and a radial one",
+            true,
+            2.0,
+            vec![down(16.6, 9.6, 0.3), side(59.0, 0.5, 2.0)],
         ),
         ("up less than the round", false, 0.5, one()),
         ("down less than the round", false, -0.25, one()),
@@ -933,6 +939,48 @@ fn holes_into_a_rim_round_are_exact_or_refused() {
             Err(e) => assert!(!builds, "{what}: {e:?}"),
         }
     }
+}
+
+/// Row `PF809`: a hole down the round (r 0.3 at (16.6, 9.6), up from z 50), its mouth whole in
+/// the strip the round takes, clear of both rails, with the top moved up 2. The round made
+/// again at z 62 opens the hole (the blend keeps the cut, row `PT202`), alone and with a
+/// radial hole beside it. Against the closed form: the rim-rounded cylinder 62 high less the
+/// hole's void up to the torus, by the midpoint rule over the disc (the torus is smooth over
+/// it), and the radial hole's own void. The current pin gives 77802.754993776 for the
+/// first, the same to 1e-15 of it (the earlier pin's 77802.760109045 and 77794.907354691
+/// were each 5.1e-3 over).
+#[test]
+fn a_hole_down_the_round_is_opened_by_the_round_made_again() {
+    let (c, r, (n, m)) = ([16.6, 9.6], 0.3, (200, 400));
+    let void: f64 = (0..n)
+        .map(|i| {
+            let s = r * (f64::from(i) + 0.5) / f64::from(n);
+            (0..m)
+                .map(|j| {
+                    let t = 2.0 * PI * (f64::from(j) + 0.5) / f64::from(m);
+                    let rho = fmath::hypot(c[0] + s * fmath::cos(t), c[1] + s * fmath::sin(t));
+                    s * (60.0 + (4.0 - (rho - 18.0) * (rho - 18.0)).sqrt() - 50.0)
+                })
+                .sum::<f64>()
+        })
+        .sum::<f64>()
+        * (r / f64::from(n))
+        * (2.0 * PI / f64::from(m));
+    let want = rim_rounded_volume(20.0, 62.0, 2.0) - void;
+    close("closed form", want, 77_802.754_993_776, 1e-11);
+    let down = cylinder([c[0], c[1], 50.0], r, 30.0);
+    let alone = op(&rim_rounded(20.0, 60.0, 2.0), &down, BooleanOp::Subtract);
+    close("alone", both_ways(&alone, 60.0, 2.0).unwrap(), want, 1e-9);
+    // the radial hole's void, from the radial hole alone moved (its closed form is
+    // `radial_holes_into_a_rim_round_follow_the_top`'s); the two holes are apart
+    let radial = radial([10.0, 0.0, 59.0], 0.5, 2.0);
+    let rim = rim_rounded(20.0, 60.0, 2.0);
+    let side = rim_rounded_volume(20.0, 62.0, 2.0)
+        - both_ways(&op(&rim, &radial, BooleanOp::Subtract), 60.0, 2.0).unwrap();
+    let with_radial = op(&alone, &radial, BooleanOp::Subtract);
+    let got = both_ways(&with_radial, 60.0, 2.0).unwrap();
+    close("with a radial one", got, want - side, 1e-9);
+    close("the pin's case", got, 77_794.902_239_423, 1e-11);
 }
 
 // ------------------------------------------------------------------- #22810

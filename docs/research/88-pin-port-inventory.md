@@ -41358,6 +41358,40 @@ sampled: none new (ribs closed by the step-failed branch now owe `ScxRetry`, RD5
 - solidcore bugs: none.
 - pin-shape: none (scx's exact fuse, not the pin's ring route).
 
+## offset-pf1 slice 1 as built (12-06): PF88, the pin's named offset refusals
+
+Branch `area-offset-pf1-1`. Test-only: scx already gives each of PF88's four pin PRs its answer; the slice carries the pin's tests into `scx-offset/tests/pf88_named.rs`.
+
+| Pin PR | Pin test | scx |
+|---|---|---|
+| #24822 | `a_bent_sheet_thickened_past_its_bend_is_refused_naming_the_radius` | ported: refused `Faces(Face { bend, Collapses { Radius, at 2 } })` at 2, 2.5 and 3; the four built thicknesses to their closed forms, 1e-9 |
+| #24822 | `a_hemisphere_thickened_to_its_centre_is_refused_naming_the_radius` | ported: by 1 the half shell, by 6 refused naming the radius (at -5). By 5 scx builds the half ball where the pin refuses (`bug:hemisphere-thickened-by-its-radius`, by choice) |
+| #24822 | `a_cup_thickened_past_its_bend_still_builds` | already covered: `thicken_past_bend` (BB5) |
+| #25036 | `a_closed_shell_of_a_rounded_notched_spline_prism_names_its_refusal` | ported. Pin probe on 303f928276: refused `NotExtended { WeightVanishes }`. scx refuses `Unsupported(Blend { Chain })`, also by name. Same input volume (46495.6466178) |
+| #24676 | `a_cones_side_drafted_past_a_notch_in_its_rim_is_refused_naming_the_notchs_wall` | already covered: `pin_fix_pf885` and `draft_notch` (PF885) |
+| #24794 | goldens gen0039/gen0155 (refusal moved to `LaminaEdgeOtherSide`) | not portable as goldens (pin-internal curve trim); a half disc thickened keeps its arc: `a_half_disc_thickened_keeps_its_arc` |
+
+The pin's ops-layer change in #25036 (an `ExtendRefused` given its own `OffsetRefusal::NotExtended` instead of a bare status) is not needed in scx: refusals are typed at their source.
+
+Sampled: none. Retries: none. Slow-downs: none (tests only). Pin-shape: none. Solidcore bugs: `hemisphere-thickened-by-its-radius` (by choice).
+### PF809 as built (2026-12-06)
+
+**Was.** A hole down a rim round (r 0.3 at (16.6, 9.6), up from z 50; its mouth whole in the strip the round takes, clear of both rails) with the top moved up 2 was refused `Reblend(Consumed)`: the heal succeeded and the new round swallowed the mouth (PF677's check).
+
+**Now.** It builds on main with no kernel change: the blend's keep-features (row `PT202`, `scx-blend` `keep_features.rs`, landed after PF809 was filed) keeps the cut, and the round made again at z 62 opens the hole. This slice turns the refusals into tests.
+
+| Case | scx | Closed form | Pin (303f928276) |
+|---|---|---|---|
+| hole down the round, top up 2 | 77802.7549937765 | 77802.754993776 | 77802.754993776 (default and all fixes) |
+| that, with a radial r 0.5 at z 59 | 77794.9022394230 | the same, less the radial void | not probed |
+
+The closed form is the rim-rounded cylinder 62 high less the hole's void up to the torus (midpoint rule over the disc; the torus is smooth over it). The figures PF677 quoted for the pin (77802.760109045, 77794.907354691) were the earlier pin's, each 5.1e-3 over; the current pin agrees with the closed form.
+
+The scx-blend fixture `consumed.rs` `a_hole_in_the_strip_a_round_takes_is_not_lost` now asserts that three of its five refusals build, to the body drilled after the round: the radial holes at z 59 (r 0.5 and 0.3) and the hole down the top. Still refused `Consumed`: a radial hole touching the side's rail (its footprint is not strictly inside the band) and a hole through the block (its wall is not cut off by the one rim).
+
+**Tests.** scx-offset `pin_move_pm1_5c.rs`: `a_hole_down_the_round_is_opened_by_the_round_made_again` (new, closed form at 1e-9, along the axes and turned); `holes_into_a_rim_round_are_exact_or_refused` marks the hole down the round as building and adds it with a radial hole. scx-blend `consumed.rs` as above. No pin test (the pin answer is from a probe). No test removed.
+
+**Cost.** No code changed, so no op cost moved. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
 ## swap offset9 slice 2 as built (PF1277: rig 19692, the feature split)
 
 **The pin.** `offset_executive::merge` (`SmMerge::PiecewiseMerge`) merges the raw offset with
@@ -41494,3 +41528,12 @@ solidcore bugs: none. pin-shape: none.
 - retries: none. sampled: none (near is a bounded exact decision, not a sample). slow-downs: none.
 - solidcore bugs: none recorded (the pin's near misses points on a spline by design; scx decides them).
 - pin-shape: none.
+## swap-misc5 slice 1 as built (12-06): the peg's chamfer corner, built front first on purpose (PF1480)
+
+**Ruled.** 12-06 PF1480 CHAMFER CORNER TOGETHER: `fillets/report-peg-front-and-concave-chamfers-together-d2` chamfers the peg's front edge and the concave arc it turns over into, by 2, in one call. The pin fills the corner with a 3 x 2 Mixed patch (9383.373306226; SolidCraft's rig measured 9383.4507); in turn it gives 9374.142832688 front first and 9393.032555629 arc first. scx builds front first (PM1-5), 9374.142833, the pin's own sequential answer and the closed form of that solid (9374.14282 by an independent quadrature). "Together" has no unique truth, so scx keeps its answer: docs/12 `chamfer-corner-together-fill`.
+
+**Built.** `t_rig` gains `ALLOWED`, the rig lines off SolidCraft's volume on purpose: the case, the volume scx is held to, and the PF row. Such a line lands `built allowed <row>` (ranked with built truth) when scx's total equals the allowed volume at 1e-6, else `differs rig` as before. The peg's line moves from `differs rig 1e-3` to `built allowed PF1480`. `cargo xtask parity` reads `built allowed` as SAME, truth "ruled", cause "differs by choice, PF1480".
+
+**Tests.** The rig line itself (`rig_count.txt`); scx-blend `rails_cross::the_peg_s_front_edge_and_concave_arc_in_one_chamfer_are_the_edges_chamfered_one_at_a_time` already holds the volume. None removed.
+
+sampled: none. retries: none. slow-downs: none (a table lookup per rig line off the rig). solidcore bugs: `chamfer-corner-together-fill` (a difference by choice). pin-shape: none.

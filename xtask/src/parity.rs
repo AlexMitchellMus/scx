@@ -418,6 +418,16 @@ fn rig_case(rest: &str) -> Judged {
         (_, "built", "unchecked") => {
             judged(Group::Undecided, &pin, truth, "no truth, no rig volume")
         }
+        // off the rig's volume on purpose (ruled, docs/12): scx holds the volume it is allowed
+        (_, "built", "allowed") => {
+            let row = w.next().unwrap_or("");
+            judged(
+                Group::Same,
+                &pin,
+                "ruled",
+                &format!("differs by choice, {row}"),
+            )
+        }
         (_, "built", _) if right => judged(Group::Same, &pin, truth, ""),
         (_, "built", "truth") => judged(Group::ScxBetter, &pin, truth, "rig misses the case"),
         (_, "built", _) => judged(
