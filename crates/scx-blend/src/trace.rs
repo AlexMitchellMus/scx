@@ -2629,8 +2629,8 @@ fn rolls_across(
     Ok(smooth.iter().any(|(e, _)| *e == seam))
 }
 
-/// Row `PF1087`: the first end of `[ta, tb]`, open ends before joined ones (row `PF1495`: a
-/// link of a chain whose rail leaves its face partway, both its ends joined), whose section
+/// Row `PF1087`: the first open end of `[ta, tb]`, or of a link joined at both ends either end
+/// (row `PF1495`: an inner link of a chain whose rail leaves its face partway), whose section
 /// in the edge's own plane there, solved from the edge's own point there, has both feet on
 /// their faces, with those feet: where the trace starts on the centre curve, as the pin traces
 /// each edge from its end sections, joined or not (`c3_trace_start`). `None` where neither
@@ -2645,14 +2645,15 @@ fn end_on_faces(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, [Point2; 2])>, TraceError> {
-    // open ends first, then joined ends (the pin traces each edge from its end sections,
-    // joined or not: `c3_trace_start`; row PF1495, the partly rim round)
-    let order = [(0, false), (1, false), (0, true), (1, true)];
-    let at = order.into_iter().filter_map(|(i, joined)| {
-        (joins.get(i).copied().flatten().is_some() == joined)
-            .then(|| ends.get(i).copied())
-            .flatten()
-    });
+    // the open ends; a link joined at both ends (an inner link of an open chain), its joined
+    // ends (the pin traces each edge from its end sections, joined or not: `c3_trace_start`;
+    // row PF1495, the partly rim round). A link with an open end keeps to it: its joined end
+    // is the neighbouring link's to reach
+    let inner = joins.iter().all(Option::is_some);
+    let at = ends
+        .into_iter()
+        .zip(joins)
+        .filter_map(|(t, join)| (inner || join.is_none()).then_some(t));
     for t in at {
         let here = read(tracer.body, tracer.edge, t, budget, stop)?;
         if here.faces != reading.faces {
