@@ -88,9 +88,9 @@ use scx_num::vector2d::{Point2, Vec2};
 
 use crate::arc_conversion::{Vertex, bulge_arc};
 use crate::error::PlanarError;
-use crate::profile::Seg2;
 use crate::region::Region;
 use crate::segment::Segment;
+use scx_profile::Seg2;
 
 /// The radius an arc of a section stays below (the pin's `MAX_ARC_RADIUS`).
 pub const MAX_ARC_RADIUS: f64 = 1e9;

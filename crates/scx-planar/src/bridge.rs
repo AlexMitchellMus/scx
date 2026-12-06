@@ -51,7 +51,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::fill::FillFailure;
-use crate::profile::Seg2;
+use scx_profile::Seg2;
 
 /// Two walls cut back to the line touching both from one side ([`bridge`]).
 #[derive(Debug, Clone, PartialEq)]

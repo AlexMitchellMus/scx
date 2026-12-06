@@ -610,6 +610,26 @@ fn plan_all(
             .filter(|f| lenient.iter().all(|l| l.face != *f))
             .collect();
         let met = meet(body, spec, &held, jobs, run, budget, stop);
+        let (_, round) = &mut run.out;
+        // A face whose mend refused is out of the mesh already ([`mend`]): out of the round's
+        // faces too, named as a face that failed in its round is.
+        let mut ids = ids;
+        for refused in core::mem::take(&mut run.points.refused) {
+            let face = refused.face;
+            if !ids.contains(&face) {
+                continue;
+            }
+            ids.retain(|f| *f != face);
+            round.unshaped.retain(|u| u.face != face);
+            round.averaged_poles.retain(|a| a.face != face);
+            match jobs.iter().find(|(f, _)| f.id() == face).map(|(_, w)| w) {
+                Some(Work::Plane(_)) => round.planar -= 1,
+                Some(Work::Curved(_)) => round.curved -= 1,
+                Some(Work::Grid(..)) => round.grid -= 1,
+                None => {}
+            }
+            round.unmeshed.push(refused);
+        }
         run.out.0 = ids;
         met
     };
@@ -720,6 +740,7 @@ fn rounds<T>(
         points.cut_folds = cuts < CUT_ROUNDS;
         points.beside.clear();
         points.flat.clear();
+        points.refused.clear();
         if let Some(w) = points.written.as_mut() {
             w.clear();
         }
@@ -1061,7 +1082,8 @@ fn flat(mesh: &Mesh, from: usize, face: FaceId) -> Result<bool, TessError> {
 /// triangles. One of the two, a curved one, gets a point of its surface at the chord's middle.
 /// A chord still shared then is [`TessDefect::Doubled`]. A folded triangle's face gets the
 /// normal it folds back on ([`Points::across`]); those still folded then are answered, for
-/// [`rounds`] to cut the edge segments they lean on.
+/// [`rounds`] to cut the edge segments they lean on. A face meshed again that refuses leaves
+/// the mesh ([`mend`]) and the faces met are those left.
 fn meet<T>(
     body: &Brep,
     spec: &TessSpec,
@@ -1089,7 +1111,7 @@ fn meet<T>(
         });
         let split = split.collect();
         mend(body, spec, split, jobs, run, budget, stop)?;
-        run.pinched = meets(body, &run.mesh, ids)?;
+        run.pinched = meets(body, &run.mesh, &kept(ids, &run.points.refused))?;
     }
     // After the chords: two triangles on one chord fold on each other too.
     let folds = folded(&run.mesh, &run.points);
@@ -1097,8 +1119,14 @@ fn meet<T>(
         return Ok(folds);
     }
     mend(body, spec, folds, jobs, run, budget, stop)?;
-    run.pinched = meets(body, &run.mesh, ids)?;
+    run.pinched = meets(body, &run.mesh, &kept(ids, &run.points.refused))?;
     Ok(folded(&run.mesh, &run.points))
+}
+
+/// The faces of `ids` not among those whose mend refused (`refused`).
+fn kept(ids: &[FaceId], refused: &[RefusedFace]) -> Vec<FaceId> {
+    let out = |f: &FaceId| refused.iter().any(|r| r.face == *f);
+    ids.iter().copied().filter(|f| !out(f)).collect()
 }
 
 /// Refuses a chord two of the meshed faces `ids` still share inside; the edge segments where
@@ -1175,7 +1203,10 @@ fn faces_on(mesh: &Mesh, [a, b]: [u32; 2]) -> impl Iterator<Item = FaceId> + '_ 
         .map(|(_, f)| *f)
 }
 
-/// Meshes the faces of `again` again, each once.
+/// Meshes the faces of `again` again, each once. A face that refuses (but for the budget or a
+/// stop, which end the run) is taken out of the mesh and kept in [`Points::refused`], to be
+/// named among the round's unmeshed faces: the wireframe's points, which its neighbours share,
+/// stay as they were (PF1587).
 #[cold]
 fn mend<T>(
     body: &Brep,
@@ -1214,8 +1245,15 @@ fn mend<T>(
         }
         run.points.beside.retain(|b| b.face != face.id());
         let kept = run.points.corners.as_mut().map(core::mem::take);
-        let span = replace(&mut run.mesh, body.vertices().len(), face.id(), |mesh| {
-            mesh_face(
+        let mut refused = None;
+        let id = face.id();
+        let span = replace(&mut run.mesh, body.vertices().len(), id, |mesh| {
+            let at = [
+                mesh.positions.len(),
+                mesh.triangles.len(),
+                mesh.chord_bound.len(),
+            ];
+            let made = mesh_face(
                 mesh,
                 &lines,
                 *face,
@@ -1225,11 +1263,35 @@ fn mend<T>(
                 spec,
                 budget,
                 stop,
-            )
+            );
+            match made {
+                Err(e) if !e.ends_run() => {
+                    // Out of the mesh, as a face that fails in its round is: its points and
+                    // triangles go, the wireframe's points its neighbours share stay as they
+                    // are. A bound of none stands for it till it is taken out below.
+                    let [p, t, c] = at;
+                    mesh.positions.truncate(p);
+                    mesh.triangles.truncate(t);
+                    mesh.normals.truncate(t);
+                    mesh.face_of.truncate(t);
+                    mesh.chord_bound.truncate(c);
+                    if let Some(k) = run.points.corners.as_mut() {
+                        k.clear();
+                    }
+                    mesh.chord_bound.push((id, Length::from_mm(0.0)));
+                    refused = Some(e);
+                    Ok(())
+                }
+                made => made,
+            }
         })?;
-        splice(&mut run.points.corners, kept, span, face.id())?;
+        splice(&mut run.points.corners, kept, span, id)?;
         run.points.apart.clear();
         run.points.across.clear();
+        if let Some(reason) = refused {
+            run.mesh.chord_bound.retain(|c| c.0 != id);
+            run.points.refused.push(RefusedFace { face: id, reason });
+        }
     }
     Ok(())
 }
