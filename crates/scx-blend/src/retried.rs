@@ -26,4 +26,20 @@ impl<T> Retried<T> {
             retried: None,
         }
     }
+
+    /// The value, its proof owed (if any) noted on `cx`'s operation (recorded on the result
+    /// when it finishes).
+    pub(crate) fn noted(self, cx: &mut scx_brep::op::Cx<'_>) -> T {
+        if let Some(owed) = self.retried {
+            cx.scratch.owe(owed, None);
+        }
+        self.value
+    }
+
+    /// The value, its proof owed (if any) added to `owed`, where the caller gathers what
+    /// its reads owe (the first one stands, as `Option::or`).
+    pub(crate) fn owing(self, owed: &mut Option<Owed>) -> T {
+        *owed = owed.or(self.retried);
+        self.value
+    }
 }

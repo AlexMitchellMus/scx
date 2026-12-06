@@ -16,7 +16,7 @@
 
 use core::f64::consts::{FRAC_PI_4, PI};
 
-use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, InsertError, Size, blend, plan};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -24,6 +24,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_make::Turn;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -480,4 +481,45 @@ fn a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds() {
     sound(&body);
     let added = vol(&body) - vol(&b);
     assert!((0.0367..=0.0374).contains(&added), "{added}");
+}
+
+/// Row PF1266: the tangent seam's test past the revolved cap's cusp
+/// (`a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds`) runs on the plan's own budget,
+/// and a budget that runs out anywhere in the plan is that, never a "no" that plans the round
+/// another way: every limit below the work the whole plan takes refuses Exhausted.
+#[test]
+fn a_seam_test_that_runs_out_refuses_the_plan_as_exhausted() {
+    let b = ring_and_wedge();
+    let theta = 28.0_f64.to_radians();
+    let on_cap = |x: f64, rho: f64| p(x, rho * fmath::sin(theta), -rho * fmath::cos(theta));
+    let want = [on_cap(-2.5 * 3.0_f64.sqrt(), 37.5), on_cap(-5.0, 40.0)];
+    let e = b
+        .edges()
+        .find(|e| {
+            let ends = [e.start().point(), e.end().point()];
+            want.iter()
+                .all(|w| ends.iter().any(|q| (*q - *w).length() < 1e-6))
+        })
+        .map(scx_brep::Edge::id)
+        .expect("the cap's arc");
+    let asks = [BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(mm(0.3)),
+        section: Section::Circle,
+    }];
+    let tolerance = Document::default().resolution().approx();
+    let mut budget = Budget::unlimited();
+    plan(&b, &asks, tolerance, &mut budget, &Stop::new()).unwrap_or_else(|e| panic!("{e:?}"));
+    let used = budget.used();
+    assert!(used > 64, "{used}");
+    for k in 1..=64 {
+        let limit = used * (64 - k) / 64;
+        let got = plan(&b, &asks, tolerance, &mut Budget::new(limit), &Stop::new());
+        // a read's spent budget comes up inside it (`PlanError::Read`), of the same kind
+        assert!(
+            got.as_ref()
+                .is_err_and(|e| e.kind() == ErrorKind::Exhausted),
+            "limit {limit} of {used}: {got:?}"
+        );
+    }
 }
