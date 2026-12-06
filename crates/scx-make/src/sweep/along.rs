@@ -41,7 +41,7 @@ use super::{Placement, Shape};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
-use crate::extrude::{given, loops_of};
+use crate::extrude::{given, loops_of, segment_nurbs};
 use crate::frames::{G1_TANGENTS, Path, Piece, Stop, frames};
 use crate::screw::{arc_nurbs, circle_nurbs};
 use crate::sweep::walls::{Run, SweepFaces, farthest, rail_length};
@@ -82,7 +82,8 @@ fn interval(a: f64, b: f64) -> Result<Extent1d, MakeError> {
 /// - [`Refusal::Placement`] when `plane` is not at the path's start along its tangent.
 /// - [`Refusal::TightArc`] when the profile, at its largest along the path, reaches an arc
 ///   piece's axis; [`Refusal::ArcTurn`] for an arc piece of a whole turn or more.
-/// - [`Unsupported::Segment`] for a profile segment that is not a line, arc or circle.
+/// - [`Unsupported::Segment`] for a profile segment of a kind [`segment_nurbs`] does not
+///   take.
 /// - A [`Defect`] when a surface or the body does not finish, or [`MakeError::Full`].
 pub(super) fn build(
     profile: &Region,
@@ -239,10 +240,22 @@ pub(super) fn build(
                         )?)),
                     }
                 }
+                // An ellipse arc, a cubic, a hyperbola arc or a Bézier: its exact NURBS form,
+                // run from its end as the others are (PF1045).
                 _ => {
-                    return Err(MakeError::Unsupported(Unsupported::Segment(given(
-                        id, turned, n, i,
-                    ))));
+                    let at = given(id, turned, n, i);
+                    let back = s.reversed();
+                    let generator = segment_nurbs(&back, &|q| lift(q).to_array(), at)?;
+                    let range = generator.domain();
+                    Wall {
+                        generator: Curve::Nurbs(Arc::new(generator)),
+                        range,
+                        end: Curve::Nurbs(Arc::new(segment_nurbs(
+                            &back,
+                            &|q| place(q).to_array(),
+                            at,
+                        )?)),
+                    }
                 }
             };
             walls.push(wall);

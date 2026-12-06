@@ -1315,7 +1315,8 @@ fn reach(segments: &[Segment], d: (f64, f64)) -> f64 {
     most
 }
 
-/// The farthest a point of the loop `segments` is from the profile's origin.
+/// The farthest a point of the loop `segments` is from the profile's origin: exactly for
+/// lines, arcs and circles, a bound above it for any other curve.
 pub(super) fn farthest(segments: &[Segment]) -> f64 {
     let mut most = 0.0_f64;
     for s in segments {
@@ -1326,6 +1327,36 @@ pub(super) fn farthest(segments: &[Segment]) -> f64 {
             if c == 0.0 || within(fmath::atan2(g.centre.y, g.centre.x), g.a0, g.sweep) {
                 most = most.max(c + g.radius);
             }
+        }
+        // Any other curve (PF1045): a bound above its reach. An ellipse arc is within its
+        // longer semi-axis of its centre; a cubic, a hyperbola arc and a Bézier lie in their
+        // control points' hull, so no farther than the farthest of them.
+        match *s {
+            Segment::Ellipse {
+                centre,
+                major,
+                ratio,
+                ..
+            } => {
+                let semi = fmath::hypot(major.x, major.y) * ratio.max(1.0);
+                most = most.max(fmath::hypot(centre.x, centre.y) + semi);
+            }
+            Segment::Cubic { c1, c2, end, .. } => {
+                for q in [c1, c2, end] {
+                    most = most.max(fmath::hypot(q.x, q.y));
+                }
+            }
+            Segment::Hyperbola { apex, end, .. } => {
+                for q in [apex, end] {
+                    most = most.max(fmath::hypot(q.x, q.y));
+                }
+            }
+            Segment::Bezier(b) => {
+                for q in b.controls() {
+                    most = most.max(fmath::hypot(q.x, q.y));
+                }
+            }
+            _ => {}
         }
     }
     most

@@ -399,17 +399,27 @@ pub(crate) fn rim(
 }
 
 /// An ellipse arc, a cubic, a hyperbola arc or a Bézier placed at height `z` as the exact
-/// NURBS curve it is, running the way the segment runs: a cubic, a Bézier or a hyperbola arc
-/// (its rational quadratic) as its Bézier over `[0, 1]`; an ellipse arc as `n`
-/// rational quadratic pieces over `[0, n]`, each a `n`-th of its sweep and at most a quarter
-/// turn of its parameter, the weight of each middle point `cos` of half the piece's sweep.
+/// NURBS curve it is ([`segment_nurbs`]).
 fn general_curve(
     place: &Place,
     s: &Segment,
     z: f64,
     at: SegmentRef,
 ) -> Result<NurbsCurve<3>, MakeError> {
-    let lift = |p: Point2| place.at(p, z).to_array();
+    segment_nurbs(s, &|p| place.at(p, z).to_array(), at)
+}
+
+/// An ellipse arc, a cubic, a hyperbola arc or a Bézier, its points carried by the affine
+/// `lift`, as the exact NURBS curve it is, running the way the segment runs: a cubic, a
+/// Bézier or a hyperbola arc (its rational quadratic) as its Bézier over `[0, 1]`; an ellipse
+/// arc as `n` rational quadratic pieces over `[0, n]`, each a `n`-th of its sweep and at most
+/// a quarter turn of its parameter, the weight of each middle point `cos` of half the
+/// piece's sweep. Any other kind is [`Unsupported::Segment`] at `at`.
+pub(crate) fn segment_nurbs<const D: usize>(
+    s: &Segment,
+    lift: &impl Fn(Point2) -> [f64; D],
+    at: SegmentRef,
+) -> Result<NurbsCurve<D>, MakeError> {
     let (knots, pts, weights, degree) = match *s {
         Segment::Cubic { start, c1, c2, end } => (
             vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
