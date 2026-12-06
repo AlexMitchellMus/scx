@@ -28,6 +28,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
+use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, UnitVec2};
 use scx_profile::{MAX_BEZIER_CTRL, sub_bezier};
 
@@ -980,6 +981,41 @@ pub fn smooth_joint(a: &Segment, b: &Segment) -> bool {
     cross.abs() <= SMOOTH && dot > 0.0
 }
 
+/// Whether the joint from `a`'s end to `b`'s start is smooth for walls moved off the
+/// segments along their left normals by at most `moved` (a taper's offset at its top):
+/// [`smooth_joint`], or the unit tangents `t_a`, `t_b` there with `moved |t_a - t_b|`
+/// within the resolution's zone.
+///
+/// `moved |t_a - t_b|` is the distance between the two walls' moved ends at the joint
+/// (`moved |n_a - n_b|`, the normals turned from the tangents alike): the gap a corner
+/// rule would fill, at its widest at the top. Read as smooth, the walls share the seam
+/// along the bisector `n` of their normals, and each wall's moved end stands
+/// `moved |n_a - n| = moved |t_a - t_b| / (2 cos(theta / 4))` from it: at most `0.55` of the
+/// zone for any turn `theta` the rule admits (under a quarter turn, the tangents' dot
+/// product positive), about half of it for a small one. That is within the resolution, so
+/// the turn is one the resolution cannot tell from none, and no corner is built in it. The
+/// pin's `add_corner` (`curve/composite_curve/p2.rs`) adds no corner where the moved ends
+/// are within its section tolerance (twice the zone) of each other, which would leave a
+/// wall up to the zone from the shared seam; this rule keeps the gap itself within the zone.
+/// Two lines read only [`smooth_joint`]: their moved lines' meet is exact at any turn, so
+/// their corner is built there. So does a `moved` that is not finite.
+#[must_use]
+pub fn smooth_joint_moved(a: &Segment, b: &Segment, moved: f64, res: Resolution) -> bool {
+    if smooth_joint(a, b) {
+        return true;
+    }
+    if matches!((a, b), (Segment::Line { .. }, Segment::Line { .. })) {
+        return false;
+    }
+    let (t, u) = (a.derivative_at(1.0), b.derivative_at(0.0));
+    let (lt, lu) = (t.length(), u.length());
+    if !(lt > 0.0 && lu > 0.0 && moved.is_finite()) {
+        return false;
+    }
+    let gap = fmath::hypot(t.x / lt - u.x / lu, t.y / lt - u.y / lu);
+    t.x * u.x + t.y * u.y > 0.0 && moved.abs() * gap <= res.zone().mm()
+}
+
 /// What [`walls_apart`] proved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1169,7 +1205,7 @@ pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerC
         let smooth: Vec<bool> = segs
             .iter()
             .zip(segs.iter().cycle().skip(1))
-            .map(|(a, b)| smooth_joint(a, b))
+            .map(|(a, b)| smooth_joint_moved(a, b, offset, region.resolution()))
             .collect();
         // Chains start after a corner (anywhere when every joint is smooth).
         let start = smooth.iter().position(|&s| !s).map_or(0, next);

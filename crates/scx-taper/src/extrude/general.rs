@@ -9,7 +9,11 @@
 //! backward, so its left normal is still the segment's and the wall's front faces out.
 //!
 //! Every joint is smooth or two lines meeting: a smooth joint moves along the common normal,
-//! so its seam is the shared ruling from the corner to `corner + t h n`; two lines' joint
+//! so its seam is the shared ruling from the corner to `corner + t h n`. A joint is smooth by
+//! [`smooth_joint_moved`] at the top's offset: its tangents are one, or the two walls'
+//! moved ends there are within the zone of each other, so a kink the resolution cannot tell
+//! from none (PF19-a2) takes the seam along the bisector of its normals, each wall within
+//! the resolution of it, and no corner rule builds anything in it. Two lines' joint
 //! moves on the meet of their moved lines. Both are straight. Other corners are refused by
 //! name ([`TaperUnsupported::Seam`]). A drafted wall's edges have explicit pcurves: its
 //! rims are its net's rows at `v = 0` and `v = h` (pcurves `v` constant, the same `u`), its
@@ -42,7 +46,7 @@ use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{
     Clearance, Corner, CornerCut, Joint, JointPlan, LoopId, PieceCarrier, PlanPiece, Region,
-    Segment, SegmentRef, smooth_joint, walls_apart_cut,
+    Segment, SegmentRef, smooth_joint_moved, walls_apart_cut,
 };
 use scx_surface::{DraftWall, Fold, Plane, Procedural, ProceduralError, Surface, SurfaceError};
 
@@ -244,7 +248,7 @@ impl Build<'_> {
                 let between = [at(j), at(next)];
                 let p = s.end();
                 let (ta, tc) = (s.derivative_at(1.0), t.derivative_at(0.0));
-                if smooth_joint(s, t) {
+                if smooth_joint_moved(s, t, d, self.res) {
                     let ua = left(ta).ok_or_else(defect)?;
                     let uc = left(tc).ok_or_else(defect)?;
                     // The unit sum of the two left normals: `left` of it turned right.
