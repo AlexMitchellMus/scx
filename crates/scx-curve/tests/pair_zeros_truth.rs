@@ -576,3 +576,106 @@ fn rays_that_may_meet_parallel_to_the_picture_are_refused_by_name() {
     );
     assert_eq!(r, Err(PropertyError::Horizon));
 }
+
+/// A Bézier curve of the points given, over 0 to 1.
+fn bezier(points: &[[f64; 3]]) -> Curve {
+    let d = points.len() - 1;
+    let mut knots = vec![0.0; d + 1];
+    knots.extend(vec![1.0; d + 1]);
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(d, knots).unwrap(), points.to_vec(), None).unwrap(),
+    ))
+}
+
+fn crossings(a: &Curve, b: &Curve, tol: f64) -> Vec<PairZero> {
+    let e = PairEquations::Crossing {
+        view: Vec3::new(0.0, 0.0, 1.0),
+    };
+    a.pair_zeros(
+        ext(0.0, 1.0),
+        b,
+        ext(0.0, 1.0),
+        e,
+        tol,
+        &mut Budget::new(1 << 20),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+const WAVE: [[f64; 3]; 4] = [
+    [0.0, 0.0, 0.0],
+    [1.0, 2.0, 0.0],
+    [2.0, -2.0, 0.0],
+    [3.0, 0.0, 0.0],
+];
+
+/// A cubic and its first half (de Casteljau at 1/2) share all of the half: one stretch from
+/// `(0, 0)` to `(1/2, 1)`, `t = 2s` (PF1482).
+#[test]
+fn a_cubic_and_its_first_half_are_one_stretch() {
+    let a = bezier(&WAVE);
+    let half = bezier(&[
+        [0.0, 0.0, 0.0],
+        [0.5, 1.0, 0.0],
+        [1.0, 0.5, 0.0],
+        [1.5, 0.0, 0.0],
+    ]);
+    for tol in [1e-9, 1e-6] {
+        let r = crossings(&a, &half, tol);
+        assert_eq!(r.len(), 1, "{tol}: {r:?}");
+        let z = r[0];
+        let end = z.to.expect("a stretch");
+        assert!(z.proved, "{z:?}");
+        assert!(z.at[0].abs() < tol && z.at[1].abs() < 2.0 * tol, "{z:?}");
+        assert!(
+            (end[0] - 0.5).abs() < tol && (end[1] - 1.0).abs() < tol,
+            "{z:?}"
+        );
+    }
+}
+
+/// `y = x²` and `y = 2x²` touch at the origin only: one answer there, not a stretch about it
+/// (the curves part as `x²`, so within `tol` over `|x| < √tol`) (PF1482).
+#[test]
+fn touching_parabolas_touch_once() {
+    let a = bezier(&[[-1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 1.0, 0.0]]);
+    let b = bezier(&[[-1.0, 2.0, 0.0], [0.0, -2.0, 0.0], [1.0, 2.0, 0.0]]);
+    for tol in [1e-9, 1e-6] {
+        let r = crossings(&a, &b, tol);
+        assert_eq!(r.len(), 1, "{tol}: {r:?}");
+        let z = r[0];
+        assert!(z.to.is_none(), "{z:?}");
+        // x = 2s − 1 on both: the touch is at s = t = 1/2
+        assert!(
+            (z.at[0] - 0.5).abs() < tol && (z.at[1] - 0.5).abs() < tol,
+            "{z:?}"
+        );
+    }
+}
+
+/// A cubic tangent to the wave at its start, `(0,0) (1/2,1) (1,3/4) (3/2,0)`, against the wave:
+/// `t = 2s` keeps x together and y parts as `3s²`, so they touch at the start and cross at the
+/// wave's middle, `(3/2, 0)`, the cubic's end; no stretch (PF1482: main gave a stretch
+/// `s ∈ [1.2e-7, 7.3e-4]` at `tol = 1e-6` for the touch).
+#[test]
+fn a_cubic_touching_the_wave_at_its_start_meets_it_twice() {
+    let a = bezier(&WAVE);
+    let b = bezier(&[
+        [0.0, 0.0, 0.0],
+        [0.5, 1.0, 0.0],
+        [1.0, 0.75, 0.0],
+        [1.5, 0.0, 0.0],
+    ]);
+    for tol in [1e-9, 1e-6] {
+        let r = crossings(&a, &b, tol);
+        assert_eq!(r.len(), 2, "{tol}: {r:?}");
+        assert!(r.iter().all(|z| z.to.is_none()), "{r:?}");
+        let [touch, cross] = [r[0], r[1]];
+        assert!(touch.at[0] < tol && touch.at[1] < 2.0 * tol, "{touch:?}");
+        assert!(
+            (cross.at[0] - 0.5).abs() < tol && (cross.at[1] - 1.0).abs() < tol,
+            "{cross:?}"
+        );
+    }
+}
