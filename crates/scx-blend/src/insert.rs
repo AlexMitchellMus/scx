@@ -4371,6 +4371,7 @@ fn once_routed(
         crowded,
         open,
         continued: Vec::new(),
+        retried: Vec::new(),
         stop: cx.stop,
     };
     ins.whole_spokes()?;
@@ -4391,6 +4392,7 @@ fn once_routed(
         &mut filled,
     )?;
     let continued = core::mem::take(&mut ins.continued);
+    retried.append(&mut ins.retried);
     join_walled_pairs(&mut draft, &caps, *cx.doc)?;
     // a side edge and its continuation become one edge where nothing else ends at the corner
     // between them (row PF994): the pin's `remove_topo_edges` deletes each such vertex
@@ -4403,7 +4405,7 @@ fn once_routed(
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
-    // the retries the pass's corners and caps took (RD19, RD48, RD50), noted on
+    // the retries the pass's corners, caps and spokes took (RD19, RD48, RD50, PF1216), noted on
     // the operation only for the pass that is made: the blend records them on its result
     for owed in retried {
         cx.scratch.owe(owed, None);
@@ -5115,6 +5117,9 @@ struct Insert<'a> {
     /// Each side edge's corner kept between it and its continuation (row `TB16`), joined
     /// once the insert is done (row `PF994`).
     continued: Vec<VertexId>,
+    /// The retries the edges made took on the way: a spoke traced by the general intersector
+    /// whose answer owes PF1216's [`Owed::ScxRetry`] ([`corner::SpokePiece::owed`]).
+    retried: Vec<Owed>,
     stop: &'a Stop,
 }
 
@@ -7238,6 +7243,7 @@ impl Insert<'_> {
                 (c, over, None)
             } else {
                 let sp = self.spoke(cap, s, at)?;
+                self.retried.extend(sp.owed);
                 (sp.curve, sp.over, sp.traced)
             };
             let make = |me: &mut Self| -> Result<EdgeId, InsertError> {

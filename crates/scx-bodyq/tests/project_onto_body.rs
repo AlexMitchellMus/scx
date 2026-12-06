@@ -246,6 +246,8 @@ fn a_circle_onto_a_wall_lands_on_both_sides_by_the_fitter() {
                 owed: Owed::ProjectFit
             }
         );
+        // the march proves each crossing run here: the tracing took no retry (PF1216)
+        assert_eq!(r.retried, None, "{r:?}");
         for k in 0..=16 {
             let t = r.extent.min() + (r.extent.max() - r.extent.min()) * f64::from(k) / 16.0;
             let p = r.curve.point(t);
