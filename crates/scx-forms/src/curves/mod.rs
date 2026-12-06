@@ -431,6 +431,9 @@ pub(crate) fn charge(budget: &mut Budget, work: usize) -> Result<()> {
 }
 
 #[cfg(test)]
+mod edge_forms;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use scx_nurbs_surface::Net;

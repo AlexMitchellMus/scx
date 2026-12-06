@@ -14,7 +14,6 @@
 //! - `flip` is read from the mesh: the form's `S_u × S_v` against the corner normal at the
 //!   face's first corner off a pole where both are defined.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::{Brep, FaceId};
@@ -143,7 +142,8 @@ pub fn display_plan(
 type Key = (u32, [u64; 2], [u64; 3]);
 
 /// The plan of `mesh`, whose `n`th triangle's corners are `corners[n]`.
-// perf: per face, a map of its corners and one form; a twin evaluation per split pole copy.
+// perf: per corner a lookup by mesh index; per face one form; a twin evaluation per split
+// pole copy (display_plan over plan: see the WG-J slice reports).
 fn emit(
     body: &Brep,
     mesh: Mesh,
@@ -175,6 +175,7 @@ fn emit(
     let chord = spec.chord().mm();
     let mut surfaces = Vec::new();
     let mut faces = Vec::new();
+    let mut first = vec![usize::MAX; mesh.positions.len()];
     let mut from = 0;
     while from < mesh.face_of.len() {
         let id = *mesh
@@ -192,24 +193,31 @@ fn emit(
         let tris = mesh.triangles.get(from..to).ok_or_else(|| lost(id))?;
         let normals = mesh.normals.get(from..to).ok_or_else(|| lost(id))?;
         let kept = corners.get(from..to).ok_or_else(|| lost(id))?;
-        let node_uv = |c: &TriCorners, k: usize| match c.pole.get(k) {
-            Some(CornerPole::Limit { foot, .. }) => *foot,
-            _ => c.uv.get(k).copied().unwrap_or(Point2::ORIGIN),
+        // A corner's node `uv`: a limit pole's foot, else the corner's own.
+        let node_uv = |uv: Point2, pole: CornerPole| match pole {
+            CornerPole::Limit { foot, .. } => foot,
+            _ => uv,
         };
-        let over = Extent2d::hull(kept.iter().flat_map(|c| (0..3).map(move |k| node_uv(c, k))))
-            .ok_or_else(|| lost(id))?;
+        let over = Extent2d::hull(
+            kept.iter()
+                .flat_map(|c| c.uv.into_iter().zip(c.pole).map(|(uv, p)| node_uv(uv, p))),
+        )
+        .ok_or_else(|| lost(id))?;
         let form = form_of(face.surface(), &over, chord);
         let formed = form.as_ref().ok();
         // The nodes, by first appearance; fixed ones first.
-        let mut seen: BTreeMap<Key, usize> = BTreeMap::new();
+        // `first[i]` is the newest node at mesh index `i` in this face, `chain` each node's
+        // previous one there: a lookup by index, then by `uv` among the few at one index (a
+        // seam's two, a pole's copies).
+        let mut chain: Vec<usize> = Vec::new();
         let mut order: Vec<(Key, bool, Point2, Vec3, CornerPole)> = Vec::new();
         let mut local = Vec::with_capacity(tris.len());
         for ((t, n), c) in tris.iter().zip(normals).zip(kept) {
             let mut at = [0usize; 3];
-            for (k, (((slot, &i), &normal), &pole)) in
-                at.iter_mut().zip(t).zip(n).zip(&c.pole).enumerate()
+            for ((((slot, &i), &normal), &pole), &corner) in
+                at.iter_mut().zip(t).zip(n).zip(&c.pole).zip(&c.uv)
             {
-                let uv = node_uv(c, k);
+                let uv = node_uv(corner, pole);
                 let bits = if formed.is_some() {
                     [0; 3]
                 } else {
@@ -222,14 +230,30 @@ fn emit(
                     [uv.x.to_bits(), uv.y.to_bits()]
                 };
                 let key = (i, at, bits);
-                *slot = *seen.entry(key).or_insert_with(|| {
+                let head = first.get_mut(i as usize).ok_or_else(|| lost(id))?;
+                let mut node = *head;
+                while let Some(o) = order.get(node) {
+                    if o.0 == key {
+                        break;
+                    }
+                    node = chain.get(node).copied().unwrap_or(usize::MAX);
+                }
+                if node == usize::MAX {
                     let fixed = pole != CornerPole::Off
                         || on_edge.get(i as usize).copied().unwrap_or(false);
+                    chain.push(*head);
                     order.push((key, fixed, uv, normal, pole));
-                    order.len() - 1
-                });
+                    node = order.len() - 1;
+                    *head = node;
+                }
+                *slot = node;
             }
             local.push(at);
+        }
+        for o in &order {
+            if let Some(h) = first.get_mut(o.0.0 as usize) {
+                *h = usize::MAX;
+            }
         }
         let mut renumber = vec![0u32; order.len()];
         let mut next = 0u32;
@@ -256,6 +280,7 @@ fn emit(
             poles: Vec::new(),
             gap: Length::from_mm(0.0),
         };
+        // Every slot is written below: `renumber` is a permutation of `0..count`.
         let mut given = vec![Vec3::ZERO; count];
         let mut kinds = vec![CornerPole::Off; count];
         for (k, (key, _, uv, normal, pole)) in order.iter().enumerate() {
@@ -295,8 +320,8 @@ fn emit(
                 }
                 for k in 0..count {
                     let rule = match kinds.get(k) {
-                        Some(CornerPole::Limit { order, foot }) => {
-                            let uv = plan.uv.get(k).copied().unwrap_or(*foot);
+                        Some(CornerPole::Limit { order, .. }) => {
+                            let uv = *plan.uv.get(k).ok_or_else(|| lost(id))?;
                             let shown = form
                                 .surface
                                 .shader_normal(uv)
@@ -383,12 +408,17 @@ impl TessPlan {
 
     /// The pin-shaped CPU mesh in node order: per face, its nodes' mesh points and the mesh's
     /// corner normals, copied, never evaluated (review M3).
-    #[must_use]
-    pub fn node_mesh(&self) -> NodeMesh {
+    ///
+    /// # Errors
+    ///
+    /// [`TessDefect::Triangulation`] for a face whose node names no point of the mesh, or
+    /// that no triangle of the face gives a normal: never a node drawn at a made-up point.
+    pub fn node_mesh(&self) -> Result<NodeMesh, TessError> {
         let mut out = NodeMesh::default();
         let mut tri = 0usize;
         for f in &self.faces {
-            let base = out.positions.len() as u32;
+            let base = u32::try_from(out.positions.len())
+                .map_err(|_| TessError::Defect(TessDefect::Triangulation { face: f.face }))?;
             let mut normal = vec![None; f.uv.len()];
             for (k, t) in f.triangles.iter().enumerate() {
                 let n = self.mesh.normals.get(tri + k);
@@ -398,24 +428,25 @@ impl TessPlan {
                     }
                 }
             }
-            for (k, &i) in f.index.iter().enumerate() {
-                out.positions.push(
-                    self.mesh
-                        .positions
-                        .get(i as usize)
-                        .copied()
-                        .unwrap_or(Point3::ORIGIN),
-                );
-                out.normals
-                    .push(normal.get(k).copied().flatten().unwrap_or(Vec3::ZERO));
+            let lost = || TessError::Defect(TessDefect::Triangulation { face: f.face });
+            for (&i, n) in f.index.iter().zip(&normal) {
+                out.positions
+                    .push(*self.mesh.positions.get(i as usize).ok_or_else(lost)?);
+                out.normals.push(n.ok_or_else(lost)?);
             }
             for t in &f.triangles {
-                out.triangles.push(t.map(|v| base + v));
+                let [a, b, c] = t.map(|v| base.checked_add(v));
+                let (Some(a), Some(b), Some(c)) = (a, b, c) else {
+                    return Err(TessError::Defect(TessDefect::Triangulation {
+                        face: f.face,
+                    }));
+                };
+                out.triangles.push([a, b, c]);
                 out.face_of.push(f.face);
             }
             tri += f.triangles.len();
         }
-        out
+        Ok(out)
     }
 
     /// Each edge's polyline points, at its body edge index; empty for an edge with none.
