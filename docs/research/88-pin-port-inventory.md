@@ -41313,9 +41313,31 @@ sampled: none new (ribs closed by the step-failed branch now owe `ScxRetry`, RD5
   (base and feature volumes the pin's). No other row moved; the pin-refused flathead rows keep their causes.
 - Tests: scx-local delete_gaps::a_slot_across_a_head_over_its_seam_deleted_gives_the_head (fails before),
   a_slot_across_a_head_off_its_seam_deleted_gives_the_head; the replay row. None removed.
-- Cost (instructions:u, one pinned core): scx whole replay case 0.081G (less the empty run's 0.029G) vs the pin's op
-  alone (do_defeature, less the load) 2.095G. Work added: one hit and one foot per carried seam on a fuse; no other
+- Cost (instructions:u, one pinned core): scx op alone 0.0015G (whole replay case 0.081G less the empty run's
+  0.029G) vs the pin's op alone (do_defeature, less the load) 2.095G. Work added: one hit and one foot per carried seam on a fuse; no other
   case reaches it.
 - retries: none. sampled: none. slow-downs: none.
 - solidcore bugs: none.
 - pin-shape: none (scx's exact fuse, not the pin's ring route).
+
+## defeature4 port slice 3 as built (12-06): PF1239, the inner-loop disc and tangent four-run cycles
+- `solidcore::blend::feature_executive::ext_surface_rebuild`, the branch for a face that shares no outer-loop edge with
+  the gap (it copies the face with only the inner loop holding the gap, flipped to be the outer one) ->
+  `scx_local::delete::extended::ring` with `disc`: the ring of such a neighbour is a face on its surface whose only
+  loop is that inner loop reversed (edges, vertices, pcurves and accuracies as the body holds them), the grown box's
+  boundary taken out; not grown. A disc stands alone on its surface (else the cycle is not taken). An outer-loop
+  neighbour is still taken only with one loop.
+- Route (`scx_local::delete::close`): a four-run cycle whose collapse refuses TangentMeet (no exact closure: both
+  opposite pairs parallel or tangent) is asked of the extended route, as two and five or more are; where it does not
+  take the cycle, TangentMeet stays.
+- Moved (defeature_replay_count): extended_surface_8_LShape_II unsupported TangentMeet (pin=built) -> match-pin (base
+  and feature volumes the pin's). No other row moved; t_rig unchanged (no delete op on the rig).
+- Tests: the replay row. None removed. (No scx-local fixture: the case's slot through a step, its top holding the slot
+  on an inner loop, is the recorded upstream body.)
+- Cost (instructions:u, one pinned core; the op alone, by repeating it in the replay): scx 1.245G vs the pin's op
+  alone (do_defeature, less the load) 4.307G. The whole replay case is 17.1G, nearly all of it the volumes of the
+  NURBS-bounded base and feature body, not the op. Work added: the extended route on four-run cycles whose collapse
+  refused TangentMeet (none built before); a disc ring copies one loop.
+- retries: none. sampled: none. slow-downs: none (the route runs only where the collapse refused).
+- solidcore bugs: none.
+- pin-shape: the disc keeps PS36's ring-and-cut route (no redesign).
