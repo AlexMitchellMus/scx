@@ -42872,3 +42872,35 @@ What each use needs, and its scx counterpart (the edge's `Curve` and interval fr
 
 - **Tests:** new crates/scx-forms/src/curves/edge_forms.rs (3, every kind: line, circle both senses, ellipse, parabola, hyperbola, rational NURBS): a form sampled on its domain runs from the edge's start to its end with every station on the edge and the edge within the tolerance of the path (checked against 20001 points of the curve itself), and the reversed domain gives the path reversed; the form's homogeneous controls have positive weights, end at the edge's ends and box the edge; the swept strip has the edge, translated, along both sides (through `FormMap::from_form`). The pin has no tests of `CurveGeometry`'s hull, samples or strip beyond the intersection-leader test (`intersection_adapter_retains_leader_parameters_and_rejects_analytic_leaders`, not portable: scx has no traced-intersection kind). Removed: none.
 - No rig arm (reads, not a traced op). retries: none (diff is tests and docs). slow-downs: none (no kernel code changed). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## planar2 port slice 1 as built (12-06, area-planar2-1): PF1533, a curve's end on the other to rounding is a meet there
+
+- **What.** `scx_planar::crossings` of two conic arcs where one arc's end lies on the other to rounding returned
+  `Undecided` on a leaf at that end (`[0, 2^-21]` or `[1 - 2^-21, 1]`). The leaf's `F` is certified monotone
+  (`order_on` gives `k = 1`), its far end signed, its near end an interval about zero of about `1e-17` (not an exact
+  zero: the end is on the other curve only to rounding), and the whole leaf not proved within the resolution of the
+  implicit curve (its far end is up to a resolution off, and `near`'s bound is twice the distance). `cluster` then
+  had neither `near` nor an exact zero at the end and refused. Case: the hlr drawing of
+  fillets/16654-fillet-drum-rim-under-a-tube-standing-across-it-r4, the drum rim (quarter of radius 30 about
+  (0, -6)) against the tube's outlines, which end on it at (+-sqrt 138.24, 21.6), and two outlines meeting end to end
+  there 4e-15 apart. The row named these as tangent touches; traced, they are transversal (corners): every one of
+  the 14 fillets/1 Crossing spans is this shape, at a range end.
+- **Now.** A cluster leaf that holds an end of the parameter curve where `F`'s value is not signed records
+  `end_near`: that end proved within the resolution of the implicit curve, by the existing `Job::near` on the
+  leaf's last `2^-EXTRA` at that end (`Piece::restrict`). A run of clusters with an unsigned end is then a meet at
+  the end of multiplicity at most `k` (Rolle, `order_on`), as an exact zero at the end already was. Exact for the
+  question the arithmetic can ask: the root, if any, is within rounding of the end, and the end is proved on the
+  other curve; whether it falls just before or after the end no halving can say. The same rule the doc already gave
+  the implicit curve's end ("reported, its parameter clamped").
+- Not a pin port (solidcore's `hlr::crossings` samples chords at `1e-9` of the scale). No ledger key.
+- **hlr census** (Crossing spans on all-analytic bodies, prefixes fillets/1, shell/2, sweeps/4, all finished on both sides; main 54d3df8b7 against this branch, default budget): Crossing spans 30 -> 0 (fillets/1 14 -> 0, all on all-analytic bodies; shell/2 10 -> 0; sweeps/4 6 -> 0). Lines with a pending span: fillets/1 143 -> 130, shell/2 147 -> 137, sweeps/4 209 -> 208. 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4: 5 pending lines (6 spans) -> 0. No other reason moves, except sweeps/4 `Outline` 218 -> 221 spans: three spans that waited on a crossing now go on and wait on an outline (on bodies with freeform faces; not a new failure). Errors unchanged (sweeps/4 one exhausted drawing both sides).
+- Tests: scx-planar `crossings::an_arc_ending_on_another_to_rounding_meets_it_at_its_end` (the 16654 rim and
+  outlines, both orders, both directions; Undecided on main); `crossings::arcs_tangent_end_to_end_meet_once_at_their_joint`
+  (the row's tangent end-to-end case, exact joint and joint rounding apart, four turns; passes on main too:
+  coverage). None removed.
+- sampled: none. retries: none (a test decided up front from the leaf's end value; no second method).
+  slow-downs: one `end_near` per cluster leaf (two comparisons; a `restrict` and a `near` only at a range end with
+  `F` unsigned). Measured (instructions:u, one pinned core, best of 3, main vs branch): hlr census
+  on 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4 150.06M -> 157.73M (+5.1%: the six spans now decided
+  go on to visibility); on assemblies/c 59.338M -> 59.336M.
+- solidcore bugs: none. pin-shape: none.
