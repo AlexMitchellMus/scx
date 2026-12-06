@@ -80,7 +80,7 @@ fn assert_body(b: &Brep, doc: Document, want: f64) {
     assert!(found.list.is_empty(), "{found:?}");
     // Undecided only about the revolution: its rims' angle pcurves (the gap bound reads
     // iso lines of a NURBS edge only) and its crossings, which the general intersector
-    // refuses for a procedural face.
+    // refuses for a procedural face (PF1620).
     let spindle = b
         .faces()
         .find(|f| matches!(f.surface(), Surface::Procedural(_)))
