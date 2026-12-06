@@ -763,13 +763,14 @@ impl Blend {
             return Ok(None);
         }
         let (t0, t1) = (along.min(), along.max());
-        let folds = |t: f64| progress_at(self, t).is_some_and(|p| !(p > 0.0));
+        let seeds = Seeds::marched(self, t0, t1, stop)?;
+        let folds = |t: f64| progress_at(self, t, &seeds).is_some_and(|p| !(p > 0.0));
         let mut before = t0;
         for k in 0..=FOLD_STEPS {
             stop.check()?;
             let t = t0 + (t1 - t0) * k as f64 / FOLD_STEPS as f64;
             if folds(t) {
-                return Ok(Some(self.fold_onset(before, t)));
+                return Ok(Some(self.fold_onset(before, t, &seeds)));
             }
             before = t;
         }
@@ -784,16 +785,16 @@ impl Blend {
             .collect();
         while let Some((a, b, depth)) = stack.pop() {
             stop.check()?;
-            if progress_over(self, a, b).is_some_and(|lo| lo > 0.0) {
+            if progress_over(self, a, b, &seeds).is_some_and(|lo| lo > 0.0) {
                 continue;
             }
             let mid = 0.5 * (a + b);
             if depth >= FOLD_DEPTH || !(a < mid && mid < b) {
                 // every span before `a` is proved: a fold here is the first
                 if folds(mid) {
-                    return Ok(Some(self.fold_onset(a, mid)));
+                    return Ok(Some(self.fold_onset(a, mid, &seeds)));
                 }
-                return Ok(Some(radius_at(self, mid)));
+                return Ok(Some(radius_at(self, mid, &seeds)));
             }
             stack.push((mid, b, depth + 1));
             stack.push((a, mid, depth + 1));
@@ -807,14 +808,14 @@ impl Blend {
     /// [`ONSET_STEPS`] evaluations, a step that would leave the bracket halving it instead;
     /// the radius at the end whose progress is nearer zero. A progress not had inside is taken
     /// as not above zero, as [`Blend::balls_fold`] reads it.
-    fn fold_onset(&self, a: f64, b: f64) -> f64 {
-        let at = |t: f64| progress_at(self, t).unwrap_or(f64::NEG_INFINITY);
+    fn fold_onset(&self, a: f64, b: f64, seeds: &Seeds) -> f64 {
+        let at = |t: f64| progress_at(self, t, seeds).unwrap_or(f64::NEG_INFINITY);
         let (mut lo, mut hi) = (a, b);
         let (mut flo, mut fhi) = (at(lo), at(hi));
         // the values read at the ends, before Illinois halves the one kept
         let (mut plo, mut phi) = (flo, fhi);
         if !(flo > 0.0) {
-            return radius_at(self, lo);
+            return radius_at(self, lo, seeds);
         }
         // the end kept twice in a row has its value halved (Illinois)
         let mut kept = 0_i8;
@@ -852,13 +853,76 @@ impl Blend {
             }
         }
         // the end the progress is nearer zero at: Illinois may leave the other one behind
-        radius_at(self, if plo < -phi { lo } else { hi })
+        radius_at(self, if plo < -phi { lo } else { hi }, seeds)
+    }
+}
+
+/// The stations of [`Blend::balls_fold`]'s scan, each Newton's root started at its
+/// neighbour's: the supports' rails are one point each before any trace (the reading's
+/// feet), which Newton reaches from only near that point, so the scan is marched out from
+/// its middle station, started at the rails, to either end. A station whose root is not had
+/// starts the next one from the last root that was.
+struct Seeds {
+    /// The scan's parameters, in order.
+    ts: Vec<f64>,
+    /// The feet's parameters at each, where the station was had.
+    xs: Vec<Option<[f64; 4]>>,
+}
+
+impl Seeds {
+    fn marched(blend: &Blend, t0: f64, t1: f64, stop: &Stop) -> Result<Self, Stopped> {
+        let ts: Vec<f64> = (0..=FOLD_STEPS)
+            .map(|k| t0 + (t1 - t0) * k as f64 / FOLD_STEPS as f64)
+            .collect();
+        let mut xs: Vec<Option<[f64; 4]>> = vec![None; ts.len()];
+        let mid = FOLD_STEPS / 2;
+        let rails = ts
+            .get(mid)
+            .and_then(|&t| station::solve(blend, t).ok())
+            .map(|s| station_x(&s));
+        if let Some(x) = xs.get_mut(mid) {
+            *x = rails;
+        }
+        for range in [
+            (mid + 1..ts.len()).collect::<Vec<_>>(),
+            (0..mid).rev().collect::<Vec<_>>(),
+        ] {
+            let mut last = rails;
+            for k in range {
+                stop.check()?;
+                let (Some(x), Some(&t), Some(slot)) = (last, ts.get(k), xs.get_mut(k)) else {
+                    break;
+                };
+                let got = station::solve_from(blend, t, x).ok().map(|s| station_x(&s));
+                *slot = got;
+                last = got.or(last);
+            }
+        }
+        Ok(Self { ts, xs })
+    }
+
+    /// The root had at the scan's station nearest `t`, if any was.
+    fn near(&self, t: f64) -> Option<[f64; 4]> {
+        self.ts
+            .iter()
+            .zip(&self.xs)
+            .filter_map(|(&s, x)| x.map(|x| ((s - t).abs(), x)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, x)| x)
+    }
+
+    /// The station at `t`, started at the nearest root the scan had, else at the rails.
+    fn station(&self, blend: &Blend, t: f64) -> Result<Station, StationError> {
+        match self.near(t) {
+            Some(x) => station::solve_from(blend, t, x),
+            None => station::solve(blend, t),
+        }
     }
 }
 
 /// The ball's radius at spine parameter `t`: the station's, else the law's.
-fn radius_at(blend: &Blend, t: f64) -> f64 {
-    station::solve(blend, t).map_or_else(
+fn radius_at(blend: &Blend, t: f64, seeds: &Seeds) -> f64 {
+    seeds.station(blend, t).map_or_else(
         |_| match blend.size() {
             Size::Law(law) => law.at(t),
             _ => f64::NAN,
@@ -870,8 +934,8 @@ fn radius_at(blend: &Blend, t: f64) -> f64 {
 /// The least progress over the touch circle's arc at `t` (the pin's `judge_ball_at`): the
 /// feet's and the arc's most, `a cos(phi) + b sin(phi)` over its angle. `None` where the
 /// station or its series is not had.
-fn progress_at(blend: &Blend, t: f64) -> Option<f64> {
-    let s = station::solve(blend, t).ok()?;
+fn progress_at(blend: &Blend, t: f64, seeds: &Seeds) -> Option<f64> {
+    let s = seeds.station(blend, t).ok()?;
     let x = station_x(&s);
     let ov = station::over(blend, Ivl::from(t), Approach::Above, x)?;
     let sol = station_solved(blend, Ivl::from(t), Approach::Above, x, &ov, 3)?;
@@ -916,8 +980,8 @@ fn progress_at(blend: &Blend, t: f64) -> Option<f64> {
 /// `[a, b]`: the centres' and radii's series over the span, the arc in the hull of its two
 /// arcs' control points (their weights above zero). `None` where the span's feet are not
 /// proved.
-fn progress_over(blend: &Blend, a: f64, b: f64) -> Option<f64> {
-    let sm = station::solve(blend, 0.5 * (a + b)).ok()?;
+fn progress_over(blend: &Blend, a: f64, b: f64, seeds: &Seeds) -> Option<f64> {
+    let sm = seeds.station(blend, 0.5 * (a + b)).ok()?;
     let x = station_x(&sm);
     let ts = Ivl::new(a, b);
     let ov = station::over(blend, ts, Approach::Above, x)?;

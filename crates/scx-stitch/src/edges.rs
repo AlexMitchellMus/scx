@@ -265,8 +265,13 @@ impl Build<'_> {
                 });
             }
         }
-        let nodes = self.nodes(zone)?;
-        let (cuts, mut left) = self.cuts(&edges, &nodes, budget, stop)?;
+        // A sheet's own pass cuts nothing: its cuts are at other sheets' vertices.
+        let (cuts, mut left) = if self.own {
+            (edges.iter().map(|_| Vec::new()).collect(), Vec::new())
+        } else {
+            let nodes = self.nodes(zone)?;
+            self.cuts(&edges, &nodes, budget, stop)?
+        };
         let (pieces, split) = self.cut(&edges, &cuts, zone, warnings, raised)?;
         for p in &pieces {
             let e = edges
@@ -711,7 +716,7 @@ impl Build<'_> {
         let mut space = Overlaps::new();
         for ks in by_ends.values() {
             stop.check()?;
-            for (i, js) in candidates(ks, pieces, edges, budget, &mut space)? {
+            for (i, js) in candidates(ks, pieces, edges, self.own, budget, &mut space)? {
                 lead.entry(i).or_default().extend(js);
             }
         }
@@ -1088,6 +1093,7 @@ fn candidates(
     ks: &[usize],
     pieces: &[Piece],
     edges: &[SheetEdge<'_>],
+    own: bool,
     budget: &mut Budget,
     space: &mut Overlaps,
 ) -> Result<Vec<(usize, Vec<usize>)>, StitchError> {
@@ -1107,7 +1113,14 @@ fn candidates(
             return false;
         };
         let t = ex.reach.max(ey.reach);
-        ex.sheet != ey.sheet
+        // Two sheets' edges between sheets; in a sheet's own pass, two of its open edges
+        // (a seam the face then uses twice).
+        let partners = if own {
+            ex.fins == 1 && ey.fins == 1
+        } else {
+            ex.sheet != ey.sheet
+        };
+        partners
             && !ex.bx.are_disjoint(&ey.bx, t)
             && !ey.bx.are_disjoint(mx, t)
             && !ex.bx.are_disjoint(my, t)

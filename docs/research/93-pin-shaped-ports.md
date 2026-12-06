@@ -69,6 +69,7 @@ like solidcore. They are not shaped like scx (see `01-architecture.md` and `07-c
 | PS37 | sweep | rails (Scale/Stretch) and helix pieces along a smooth open path skinned through stations, one loft per loop, holes cut by Boolean (pin `controlled::build`, `create_skin_primitive_with_sources`; Sampled `Owed::PathSkin`) | exact walls on the procedural path sweep: a rail as a section law, the helix net certified (blocked by CO31) | exact walls; retires `Owed::PathSkin` here | PF1044, SSW5-1, CO31 |
 | PS38 | local | `Motion::TurnThenShift { point, axis, angle, shift }` copies the pin's `FaceMotion::new` parameters, a variant per parameter set | one `Motion::Rigid(Affine)` taking any rigid map, with callers composing it | one variant; no per-parameter-set API | PF1470, SM2-1 |
 | PS39 | loft | lofts of equal-count sections pair points along curve i and curve i by each circle arc's NURBS twin spans (the pin's skin over N_CreateCircArcTol arcs) | pair by a measure of the curve (share of angle or arc length), independent of how the arc is stored | representation-independent walls; a different surface from the pin's | PF1481, PF1444, SM2-3 |
+| PS40 | taper | a closing tangent corner of a general tapered extrusion is two walls ruled to the certified crossing of the moved top curves, sharing a straight seam (pin ruled_surface_from_offset); gaps closed by tangent-plane triangles | the DraftWalls trimmed by their certified SSI seam | the exact drafted surface, no Owed::RuledCorner | PF1473, TC1-1 |
 
 Pending (decided when the slice lands):
 

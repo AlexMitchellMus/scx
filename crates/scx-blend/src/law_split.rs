@@ -543,7 +543,9 @@ fn chain(body: &Brep, edges: &[EdgeId], from: VertexId) -> Result<Vec<Link>, (Ed
         };
         let (lo, hi) = (interval.min(), interval.max());
         let (ends, side, far) = match g.ends() {
-            [a, b] if a == b => return Err(not_on),
+            // An edge closed on itself is a law's whole chain alone (the pin runs it from its
+            // interval's start, its two ends tied); in a longer chain it is a loop.
+            [a, b] if a == b && !(a == at && edges.len() == 1) => return Err(not_on),
             [a, b] if a == at => ([lo, hi], [Approach::Above, Approach::Below], b),
             [a, _] => ([hi, lo], [Approach::Below, Approach::Above], a),
         };

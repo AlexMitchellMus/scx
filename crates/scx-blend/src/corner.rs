@@ -4950,7 +4950,7 @@ fn side_turn(
             let rec = Recorded {
                 acc,
                 basis: Basis::Sampled {
-                    owed: Owed::SideFaceTurn,
+                    owed: m.owed.unwrap_or(Owed::SideFaceTurn),
                 },
             };
             (m.curve, m.over, on_blend, on_face, Some(Arc::new(rec)))

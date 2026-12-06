@@ -731,6 +731,43 @@ pub fn faces_cross_new(
     })
 }
 
+/// [`faces_cross`] on the pairs of `body` that are not in `decided`: for a caller that has
+/// already decided some pairs by its own construction before building the body (a thickened
+/// sheet's two layers of one surface, proved apart by its sweep, row `PF1465`). The pairs are
+/// [`faces_cross`]'s (boxes meeting, the lower id first) less those `decided` names, in
+/// either order; which pairs are asked is decided from `decided` before any is. Reads only;
+/// the work is charged to a fresh budget of `cx`'s settings as [`faces_cross`] charges it.
+///
+/// # Errors
+///
+/// As [`faces_cross`].
+pub fn faces_cross_except(
+    body: &Brep,
+    decided: &BTreeSet<(FaceId, FaceId)>,
+    cx: &mut Cx<'_>,
+) -> Result<Findings, CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    let mut budget = cx.budget();
+    let (class, _) = classify(body);
+    let pairs: Vec<(FaceId, FaceId)> = cross::pairs(body)
+        .into_iter()
+        .filter(|&(a, b)| !decided.contains(&(a, b)) && !decided.contains(&(b, a)))
+        .collect();
+    let crossed = cross::run_pairs(body, &pairs, false, &mut budget, cx.stop)?;
+    let mut list = crossed.list;
+    let mut undecided = crossed.undecided;
+    list.sort_by_key(gaps::finding_key);
+    undecided.sort_by_key(gaps::undecided_key);
+    Ok(Findings {
+        list,
+        undecided,
+        class,
+        spent: Spent {
+            work: budget.used(),
+        },
+    })
+}
+
 /// Only the part of [`check`] at [`Scope::Full`] that asks each face whether its own edges
 /// cross or lie along each other ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`],
 /// [`Undecided::LoopsCross`]), with the body's class. Reads only; the work is charged to a

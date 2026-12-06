@@ -140,6 +140,24 @@ fn covered(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, StitchError> {
+    // Every point of an edge lies on a piece that one other edge must hold, so a point
+    // (an end or the midpoint) outside every other edge's box grown by its reach leaves its
+    // piece unheld: not a sliver, with no gap search (a ring's circles are decided here).
+    for (i, s) in sides.iter().enumerate() {
+        let (lo, hi) = (s.interval.min(), s.interval.max());
+        let unheld = [lo, 0.5 * (lo + hi), hi]
+            .map(|t| s.curve.point(t))
+            .iter()
+            .any(|&q| {
+                !sides
+                    .iter()
+                    .enumerate()
+                    .any(|(j, o)| j != i && o.bx.contains_point(q, s.reach))
+            });
+        if unheld {
+            return Ok(false);
+        }
+    }
     let mut corners: BTreeMap<VertexId, (Point3, f64)> = BTreeMap::new();
     for s in sides {
         for v in s.ends {
@@ -188,8 +206,9 @@ fn covered(
             let piece = Extent1d::new(a, b).ok_or(StitchError::Defect(StitchDefect::Draft))?;
             let mut held = false;
             for (j, o) in sides.iter().enumerate() {
-                // Both ends of the piece must lie within the allowance of `o`.
-                let ends = [s.curve.point(a), s.curve.point(b)];
+                // Both ends of the piece, and its midpoint, must lie within the allowance of
+                // `o`: the piece strays at least as far as any of its points.
+                let ends = [a, 0.5 * (a + b), b].map(|t| s.curve.point(t));
                 if j == i || !ends.iter().all(|&q| o.bx.contains_point(q, s.reach)) {
                     continue;
                 }

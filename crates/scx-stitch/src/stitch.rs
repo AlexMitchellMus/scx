@@ -14,8 +14,10 @@ use scx_num::cert::{Basis, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 
+use crate::edges::Edges;
 use crate::error::{StitchDefect, StitchError, StitchUnsupported, draft_defect, too_large};
-use crate::points::{Group, Item, identify};
+use crate::own::Own;
+use crate::points::{Group, Item, identify_pairs, pairs, same_sheet};
 use crate::report::{Identified, NoItems, StitchReport, Stitched, Want};
 use crate::sliver::{slivers, without};
 
@@ -59,7 +61,8 @@ const UNIT: u64 = 1;
 /// - [`StitchRefusal::OtherDocument`](crate::StitchRefusal::OtherDocument) for a sheet
 ///   finished under another resolution than `cx.doc`'s.
 /// - [`StitchRefusal::VerticesWithinCoincidence`](crate::StitchRefusal::VerticesWithinCoincidence)
-///   for two vertices of one sheet within coincidence of each other.
+///   for two vertices of one sheet within coincidence of each other that its own pass
+///   cannot make one (an edge joining them may be shorter than twice their distance).
 /// - [`StitchRefusal::RegionsMeet`](crate::StitchRefusal::RegionsMeet) for a join of faces
 ///   in different regions; [`StitchRefusal::NotSolid`](crate::StitchRefusal::NotSolid)
 ///   for [`Want::Solid`] when an edge is left open, a wire or lone vertex remains, or a
@@ -139,7 +142,7 @@ pub(crate) fn stitched(
         .map(|(c, s)| c.as_ref().unwrap_or(s))
         .collect();
     let sheets: &[&Brep] = &refs;
-    let Some(first) = sheets.first() else {
+    if sheets.is_empty() {
         let (body, changes) = Draft::new()
             .finish(cx.doc)
             .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))?;
@@ -156,33 +159,61 @@ pub(crate) fn stitched(
             },
             BTreeMap::new(),
         ));
-    };
-    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
-    let mut items = Vec::new();
-    let mut start = Vec::with_capacity(sheets.len());
-    for (i, s) in (0..n).zip(sheets) {
-        start.push(items.len());
-        // The vertices of the sheet's open edges, which a gap widens.
-        let open: BTreeSet<VertexId> = match gap {
-            Some(_) => s
-                .edges()
-                .filter(|e| e.fins().len() == 1)
-                .flat_map(scx_brep::Edge::ends)
-                .collect(),
-            None => BTreeSet::new(),
-        };
-        items.extend(s.vertices().map(|v| Item {
-            operand: Operand::from_raw(i),
-            vertex: v.id(),
-            point: v.point(),
-            reach: match gap {
-                Some(g) if open.contains(&v.id()) => reach(v.accuracy()).max(g),
-                _ => reach(v.accuracy()),
-            },
-        }));
     }
-    start.push(items.len());
-    let groups = identify(&items, &mut budget, cx.stop)?;
+    let gather = |sheets: &[&Brep]| {
+        let mut items = Vec::new();
+        let mut start = Vec::with_capacity(sheets.len() + 1);
+        for (i, s) in (0..n).zip(sheets) {
+            start.push(items.len());
+            items.extend(sheet_items(s, Operand::from_raw(i), gap, zone));
+        }
+        start.push(items.len());
+        (items, start)
+    };
+    let (mut items, mut start) = gather(sheets);
+    let mut found = pairs(&items, &mut budget, cx.stop)?;
+    // Each sheet with a pair of its own is sewn by its own pass first (the 12-06 PF1467
+    // ruling): sheet 0's pass is composed into the result's changes like its slivers. The
+    // pairs are found once; only a sheet's own pass makes them be found again.
+    let own_sheets: BTreeSet<Operand> = found
+        .iter()
+        .filter(|&&(i, j)| same_sheet(&items, i, j))
+        .filter_map(|&(i, _)| items.get(i).map(|it| it.operand))
+        .collect();
+    let mut sewn_own: Vec<Option<Own>> = Vec::with_capacity(sheets.len());
+    for (i, s) in (0..n).zip(sheets) {
+        let operand = Operand::from_raw(i);
+        if !own_sheets.contains(&operand) {
+            sewn_own.push(None);
+            continue;
+        }
+        let own = crate::own::own(s, operand, gap, zone, *cx.doc, &mut budget, cx.stop)?;
+        if i == 0
+            && let Some(o) = &own
+        {
+            let c = o.changes.clone();
+            first_changes = Some(match first_changes.take() {
+                Some(f) => f.then(c, &o.body, |x| x),
+                None => c,
+            });
+        }
+        sewn_own.push(own);
+    }
+    let refs: Vec<&Brep> = sewn_own
+        .iter()
+        .zip(sheets)
+        .map(|(o, s)| o.as_ref().map_or(*s, |o| &o.body))
+        .collect();
+    let sheets: &[&Brep] = &refs;
+    let first = sheets
+        .first()
+        .copied()
+        .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+    if !own_sheets.is_empty() {
+        (items, start) = gather(sheets);
+        found = pairs(&items, &mut budget, cx.stop)?;
+    }
+    let groups = identify_pairs(&items, &found, cx.stop)?;
     let ix = Index {
         items: &items,
         start: &start,
@@ -199,6 +230,7 @@ pub(crate) fn stitched(
         edge_name: BTreeMap::new(),
         face_name: BTreeMap::new(),
         gap,
+        own: false,
     };
     b.vertices()?;
     let (mut warnings, mut raised, identified) = b.accuracy(zone, &mut budget, cx.stop)?;
@@ -211,6 +243,31 @@ pub(crate) fn stitched(
         &mut warnings,
         &mut raised,
     )?;
+    let mut identified = identified;
+    let mut joined = edges.joined;
+    let mut left = edges.left;
+    for (i, o) in sewn_own.iter().enumerate() {
+        if let Some(o) = o {
+            let i = u32::try_from(i)
+                .map_err(|_| StitchError::Unsupported(StitchUnsupported::TooLarge))?;
+            o.carry(
+                i,
+                &b,
+                &mut identified,
+                &mut joined,
+                &mut left,
+                &mut warnings,
+                &mut raised,
+            )?;
+        }
+    }
+    identified.sort_by_key(|x| x.vertex);
+    joined.sort_by_key(|x| x.edge);
+    let edges = Edges {
+        split: edges.split,
+        joined,
+        left,
+    };
     let orient = match want {
         Want::Solid => true,
         Want::Closed => sheets_only && edges.left.is_empty() && b.closed(),
@@ -244,6 +301,33 @@ pub(crate) fn stitched(
         },
         std::mem::take(&mut b.edge_name),
     ))
+}
+
+/// The vertices of sheet `s` (operand `operand`) as identification reads them, in id order:
+/// each reach its accuracy, at least `zone`; within `gap`, an open edge's vertex at least
+/// `gap`.
+pub(crate) fn sheet_items(s: &Brep, operand: Operand, gap: Option<f64>, zone: f64) -> Vec<Item> {
+    let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+    // The vertices of the sheet's open edges, which a gap widens.
+    let open: BTreeSet<VertexId> = match gap {
+        Some(_) => s
+            .edges()
+            .filter(|e| e.fins().len() == 1)
+            .flat_map(scx_brep::Edge::ends)
+            .collect(),
+        None => BTreeSet::new(),
+    };
+    s.vertices()
+        .map(|v| Item {
+            operand,
+            vertex: v.id(),
+            point: v.point(),
+            reach: match gap {
+                Some(g) if open.contains(&v.id()) => reach(v.accuracy()).max(g),
+                _ => reach(v.accuracy()),
+            },
+        })
+        .collect()
 }
 
 /// The number of sheets, when each was finished under `cx`'s document's resolution.
@@ -301,6 +385,7 @@ pub(crate) fn gathered(bodies: &[&Brep], cx: &mut Cx<'_>) -> Result<Done<NoItems
         edge_name: BTreeMap::new(),
         face_name: BTreeMap::new(),
         gap: None,
+        own: false,
     };
     b.vertices()?;
     b.copy(&mut budget, cx.stop)?;
@@ -315,8 +400,8 @@ pub(crate) fn gathered(bodies: &[&Brep], cx: &mut Cx<'_>) -> Result<Done<NoItems
 pub(crate) struct Index<'a> {
     pub(crate) items: &'a [Item],
     /// Sheet `i`'s items are `start[i]..start[i + 1]`, in id order.
-    start: &'a [usize],
-    group_of: Vec<Option<usize>>,
+    pub(crate) start: &'a [usize],
+    pub(crate) group_of: Vec<Option<usize>>,
 }
 
 impl Index<'_> {
@@ -331,7 +416,7 @@ impl Index<'_> {
     }
 }
 
-fn group_of(n: usize, groups: &[Group]) -> Vec<Option<usize>> {
+pub(crate) fn group_of(n: usize, groups: &[Group]) -> Vec<Option<usize>> {
     let mut out = vec![None; n];
     for (g, group) in groups.iter().enumerate() {
         for &m in &group.members {
@@ -347,20 +432,23 @@ fn group_of(n: usize, groups: &[Group]) -> Vec<Option<usize>> {
 pub(crate) struct Build<'a> {
     pub(crate) sheets: &'a [&'a Brep],
     pub(crate) ix: &'a Index<'a>,
-    groups: &'a [Group],
+    pub(crate) groups: &'a [Group],
     pub(crate) draft: Draft,
     /// Each item's draft vertex, once made.
     pub(crate) at: Vec<Option<VertexId>>,
     /// Each group's draft vertex, once made.
-    group_at: Vec<Option<VertexId>>,
+    pub(crate) group_at: Vec<Option<VertexId>>,
     /// Each sheet's edges' draft edges, once copied (sheet 0's keep their ids).
-    edge_at: Vec<BTreeMap<EdgeId, EdgeId>>,
+    pub(crate) edge_at: Vec<BTreeMap<EdgeId, EdgeId>>,
     /// Each draft curve edge's sheet edge, once cut (a piece names the edge it came from).
     pub(crate) edge_name: BTreeMap<EdgeId, (Operand, EdgeId)>,
     /// Each copied face's sheet face; sheet 0's faces keep their ids and are not listed.
     pub(crate) face_name: BTreeMap<FaceId, (Operand, FaceId)>,
     /// The gap a sew within a gap widens open edges and their vertices to (mm).
     pub(crate) gap: Option<f64>,
+    /// A sheet's own pass ([`crate::own`]): one sheet, whose groups are its own vertices,
+    /// merged in place, and whose own open edges are joined; nothing is cut.
+    pub(crate) own: bool,
 }
 
 /// What [`Build::accuracy`] gives: the warnings, the raises and the report's entries.
@@ -436,7 +524,7 @@ impl Build<'_> {
     /// Every vertex in the draft: sheet 0's kept (a group's record written over its own
     /// where another member is kept), a group's first copy where sheet 0 has none, and a
     /// copy of each other vertex.
-    fn vertices(&mut self) -> Result<(), StitchError> {
+    pub(crate) fn vertices(&mut self) -> Result<(), StitchError> {
         let groups = self.groups;
         for (g, group) in groups.iter().enumerate() {
             let Some(&m0) = group.members.first() else {
@@ -457,12 +545,25 @@ impl Build<'_> {
             if let Some(slot) = self.group_at.get_mut(g) {
                 *slot = Some(v0);
             }
+            if self.own {
+                self.fold(group, v0)?;
+            }
         }
         for k in 0..self.ix.items.len() {
             let it = *self.item(k)?;
             if it.operand.index() == 0 {
+                // A member of sheet 0's own group stands at its group's vertex.
+                let v = match self.ix.group_of.get(k).copied().flatten() {
+                    Some(g) if self.own => self
+                        .group_at
+                        .get(g)
+                        .copied()
+                        .flatten()
+                        .ok_or(StitchError::Defect(StitchDefect::Draft))?,
+                    _ => it.vertex,
+                };
                 if let Some(slot) = self.at.get_mut(k) {
-                    *slot = Some(it.vertex);
+                    *slot = Some(v);
                 }
                 continue;
             }
@@ -483,6 +584,40 @@ impl Build<'_> {
             if let Some(slot) = self.at.get_mut(k) {
                 *slot = Some(v);
             }
+        }
+        Ok(())
+    }
+
+    /// A sheet's own group merged in place onto `v0`, its first member: every other
+    /// member's edges end at `v0` instead, and the member is merged into it.
+    fn fold(&mut self, group: &Group, v0: VertexId) -> Result<(), StitchError> {
+        let sheets = self.sheets;
+        let sheet = sheets
+            .first()
+            .copied()
+            .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+        for &m in group.members.iter().skip(1) {
+            let w = self.item(m)?.vertex;
+            let edges: Vec<EdgeId> = sheet
+                .vertex(w)
+                .ok_or(StitchError::Defect(StitchDefect::Draft))?
+                .edges()
+                .map(scx_brep::Edge::id)
+                .collect();
+            for e in edges {
+                let g = self
+                    .draft
+                    .edge_mut(e)
+                    .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+                for end in &mut g.ends {
+                    if *end == w {
+                        *end = v0;
+                    }
+                }
+            }
+            self.draft
+                .merge_vertex(w, v0)
+                .ok_or(StitchError::Defect(StitchDefect::Draft))?;
         }
         Ok(())
     }
@@ -527,7 +662,7 @@ impl Build<'_> {
     /// Each group's warnings, raise and report entry: its accuracy grown, as `Measured`,
     /// to the farthest edge or pcurve end the merge moves and to its spread, where that is
     /// beyond its reach.
-    fn accuracy(
+    pub(crate) fn accuracy(
         &mut self,
         zone: f64,
         budget: &mut Budget,

@@ -57,8 +57,8 @@ impl Outcome for Stitched {
 #[derive(Debug, Clone, Default, PartialEq)]
 #[non_exhaustive]
 pub struct StitchReport {
-    /// Each vertex of the result that stands for vertices of two or more sheets, in the
-    /// result's id order.
+    /// Each vertex of the result that stands for vertices of two or more sheets, or of one
+    /// sheet's own pass, in the result's id order.
     pub identified: Vec<Identified>,
     /// Each edge of one sheet cut at another sheet's vertex that lies within coincidence of
     /// its inside, in the order of the result's (cut) edge, then the vertex.
@@ -158,7 +158,8 @@ impl Left {
 pub struct Identified {
     /// The result's vertex.
     pub vertex: VertexId,
-    /// The sheets' vertices it stands for, by sheet then id; one per sheet.
+    /// The sheets' vertices it stands for, by sheet then id: one per sheet, or two or more
+    /// of one sheet where its own pass made them one (an entry of its own).
     pub members: Vec<(Operand, VertexId)>,
     /// The sheet vertex whose record it keeps: its point is the merged point.
     pub kept: (Operand, VertexId),

@@ -923,7 +923,7 @@ fn rib(
                 sampled: Some(Arc::new(Recorded {
                     acc,
                     basis: Basis::Sampled {
-                        owed: Owed::ThreeTwoRib,
+                        owed: m.owed.unwrap_or(Owed::ThreeTwoRib),
                     },
                 })),
             })
