@@ -29,13 +29,16 @@
 //! The vertex clearance of one operand is checked only where the other operand meets it:
 //! two close vertices nothing meets cannot change the result.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, EdgeShape, Entity, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
+use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_ssi::analytic::{self, Intersection};
+use scx_surface::{Closed, Surface};
 
 use crate::contact::{Contact, Member, On, Touched};
 use scx_num::budget::{Budget, Stop};
@@ -816,4 +819,172 @@ fn mean(ps: &[Point3]) -> Point3 {
     #[expect(clippy::cast_precision_loss, reason = "a point's members are few")]
     let n = ps.len() as f64;
     first + d * (1.0 / n)
+}
+
+/// The corners stage 4 will decide one (`PF1019`, the 12-06 stage-order ruling): a vertex
+/// `va` of `a` and `vb` of `b`, each where exactly three planar faces meet with independent
+/// normals, where each face at `vb` has a face at `va` that the pair stage takes as
+/// coincident with it (the closed form's [`Intersection::Coincident`], the same call and
+/// inputs stage 4 makes), and the two are farther apart than any contact's reach. Three
+/// coincident plane pairs meet in one place, so the corners are one place, and the merge must
+/// hold them as one point: each comes back as a vertex-vertex [`Contact`] for [`merge`],
+/// which then runs once. Their distance is bounded by the normals' conditioning: within
+/// `sqrt(3) |adj N|_F / |det N|` times the largest reach of the three pairs (each plane moved
+/// by at most its reach), checked so that no pair of far vertices is joined.
+///
+/// perf: one closed-form plane-plane call per pair of planar faces whose boxes meet (stage 4
+/// makes it again), and a scan of the two faces' vertices for each coincident pair.
+///
+/// # Errors
+///
+/// [`BooleanError::Cancelled`] when `stop` is set.
+pub(crate) fn coincident_corners(
+    ops: Operands<'_>,
+    pairs: &[(FaceId, FaceId)],
+    touched: &Touched,
+    contacts: &[Contact],
+    stop: &Stop,
+) -> Result<Vec<Contact>, BooleanError> {
+    let res = ops.a.resolution();
+    // The coincident plane pairs, each with its reach.
+    let mut same: BTreeMap<(FaceId, FaceId), f64> = BTreeMap::new();
+    for &(fa, fb) in pairs {
+        stop.check()?;
+        let (Some(face_a), Some(face_b), Some(pa), Some(pb)) = (
+            ops.a.face(fa),
+            ops.b.face(fb),
+            touched.parts(Side::A, fa),
+            touched.parts(Side::B, fb),
+        ) else {
+            continue;
+        };
+        let (sa, sb) = (face_a.surface(), face_b.surface());
+        if !matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_))) {
+            continue;
+        }
+        let (Some(ua), Some(ub)) = (face_a.uv_box(), face_b.uv_box()) else {
+            continue;
+        };
+        let acc = [
+            pa.accuracy.unwrap_or(Accuracy::ZERO),
+            pb.accuracy.unwrap_or(Accuracy::ZERO),
+        ];
+        if let Closed::Solved(Intersection::Coincident(_)) =
+            analytic::intersect(sa, &ua, sb, &ub, acc, res)
+        {
+            same.insert((fa, fb), ops.coincidence(pa.accuracy, pb.accuracy));
+        }
+    }
+    if same.is_empty() {
+        return Ok(Vec::new());
+    }
+    let window = contacts.iter().map(|c| c.reach).fold(0.0, f64::max);
+    let mut tried: BTreeSet<(VertexId, VertexId)> = BTreeSet::new();
+    let mut corners: [BTreeMap<VertexId, Option<Corner>>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    let mut out = Vec::new();
+    for &(fa, fb) in same.keys() {
+        let (Some(pa), Some(pb)) = (touched.parts(Side::A, fa), touched.parts(Side::B, fb)) else {
+            continue;
+        };
+        for &va in &pa.vertices {
+            for &vb in &pb.vertices {
+                if !tried.insert((va, vb)) {
+                    continue;
+                }
+                let [ca, cb] = &mut corners;
+                let a = *ca.entry(va).or_insert_with(|| Corner::of(ops.a, va));
+                let b = *cb.entry(vb).or_insert_with(|| Corner::of(ops.b, vb));
+                if let (Some(a), Some(b)) = (a, b)
+                    && let Some(c) = joined(&same, window, [(va, a), (vb, b)])
+                {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A vertex where exactly three planar faces meet: its point, and each face with its
+/// plane's normal.
+#[derive(Debug, Clone, Copy)]
+struct Corner {
+    at: Point3,
+    faces: [(FaceId, Vec3); 3],
+}
+
+impl Corner {
+    /// `v` of `body` as a corner, or `None` where it is not one.
+    fn of(body: &Brep, v: VertexId) -> Option<Self> {
+        let vx = body.vertex(v)?;
+        let mut ids: Vec<FaceId> = vx
+            .edges()
+            .flat_map(scx_brep::Edge::fins)
+            .map(|f| f.face)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let [f0, f1, f2] = ids[..] else {
+            return None;
+        };
+        let normal = |f: FaceId| match body.face(f)?.surface() {
+            Surface::Plane(p) => Some(Vec3::from(p.frame().z())),
+            _ => None,
+        };
+        Some(Self {
+            at: vx.point(),
+            faces: [(f0, normal(f0)?), (f1, normal(f1)?), (f2, normal(f2)?)],
+        })
+    }
+}
+
+/// The contact of corners `a` and `b` where [`coincident_corners`] decides them one, past
+/// `window` apart.
+fn joined(
+    same: &BTreeMap<(FaceId, FaceId), f64>,
+    window: f64,
+    [(va, a), (vb, b)]: [(VertexId, Corner); 2],
+) -> Option<Contact> {
+    let (pa, pb) = (a.at, b.at);
+    let gap = pa.distance(pb);
+    if gap.is_nan() || gap <= window {
+        return None;
+    }
+    let (at_a, at_b) = (a.faces, b.faces);
+    // Each face at `vb` with its own coincident face at `va`.
+    let mut reach = 0.0_f64;
+    let mut left: Vec<FaceId> = at_a.iter().map(|&(fa, _)| fa).collect();
+    for &(fb, _) in &at_b {
+        let k = left.iter().position(|&fa| same.contains_key(&(fa, fb)))?;
+        let fa = left.swap_remove(k);
+        reach = reach.max(*same.get(&(fa, fb))?);
+    }
+    let [n0, n1, n2] = at_b.map(|(_, n)| n);
+    let det = n0.dot(n1.cross(n2));
+    let adj = (n1.cross(n2).length_squared()
+        + n2.cross(n0).length_squared()
+        + n0.cross(n1).length_squared())
+    .sqrt();
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let bound = 3.0_f64.sqrt() * adj / det.abs() * reach;
+    if gap > bound {
+        return None;
+    }
+    Some(Contact {
+        members: [
+            Member {
+                on: On::Vertex(va),
+                point: pa,
+            },
+            Member {
+                on: On::Vertex(vb),
+                point: pb,
+            },
+        ],
+        reach,
+        tangent: false,
+        sampled: [None, None],
+    })
 }

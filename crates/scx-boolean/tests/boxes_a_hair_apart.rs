@@ -194,63 +194,95 @@ fn blocks_a_hair_apart_unite_and_meet_within_the_resolution() {
 /// Two axis-aligned blocks with one pair of faces apart by the resolution itself:
 /// 9.9999999997612e-6 in x (`near-coincident-boxes-b2a6bedeadac7d2e`), and
 /// 1.0000000000126e-5 in y (`-fc7ea200423beafb`). The other pairs are 1e-7 or less apart
-/// (`PF941`). These are known refusals, and this test pins them. The pair stage takes the near
-/// faces as coincident, but a corner of one block lies 1.00025e-5 from the other block's
-/// corner and edge, just past the reach, so the merge keeps them apart. The edge from that
-/// corner then lies on the other block's face 1e-5 inside its edge, and the face is cut twice
-/// beside that edge (`Trace`). Reading that edge as the edge it lies along, because its face
-/// is coincident with that edge's other face, leaves the corner off the edge (`Piece`).
-/// Closing it needs the merge to join the two corners from the pairs' decisions, so it waits
-/// for its own row. The truths: b2a6 common 62.70198839028115, union 62.70215507700043; fc7e
-/// common 69.28123882986952, union 69.28146676592175 (the intervals' overlap). solidcore
-/// returns the first operand for the union and the common, within the resolution times the
-/// area, and empty differences (docs/12 `boxes-a-hair-apart-difference-empty`).
+/// (`PF941`).
+///
+/// b2a6 (`PF1019`): the pair stage takes every pair of near faces as coincident, so a corner of
+/// one block 1.00025e-5 from the other's (past the reach) is the same corner: three coincident
+/// plane pairs meet in one place. The merge joins the two from those decisions
+/// (`points::coincident_corners`), and the union and the common in either order come back as
+/// one block within the resolution over the area of the truth (common 62.70198839028115, union
+/// 62.70215507700043, the intervals' overlap), as `blocks_a_hair_apart_unite_and_meet_within_
+/// the_resolution` holds; the differences, slabs thinner than the resolution, are refused
+/// (`ThinnerThanResolution`). solidcore returns the first operand for the union and the common,
+/// within the same bound, and empty differences (docs/12 `boxes-a-hair-apart-difference-empty`).
+///
+/// fc7e stays a known refusal (`Trace`): its y faces, 1.0000000000126e-5 apart, are not
+/// coincident by the pair stage's test, so its corners there are not decided one; yet the
+/// merge's contact chains join three of the four corner pairs on that side (gap 1.0000005e-5)
+/// and not the fourth, and the face is then cut twice beside that edge. It waits for its own
+/// row (the merge joining corners its pair decisions keep apart).
 #[test]
-fn blocks_apart_by_the_resolution_itself_are_known_refusals() {
-    let cases: [([f64; 3], [f64; 3], [f64; 3]); 2] = [
-        (
-            [
-                4.266_370_500_267_566,
-                4.757_442_155_656_715,
-                3.089_230_894_641_030_3,
-            ],
-            [1e-6, 5e-8, -1e-7],
-            [
-                4.266_359_500_267_566_5,
-                4.757_442_005_656_715,
-                3.089_230_944_641_03,
-            ],
-        ),
-        (
-            [
-                4.989_097_128_086_222,
-                3.046_264_560_839_283_3,
-                4.558_558_090_491_873,
-            ],
-            [-1e-8, -1e-8, 0.0],
-            [
-                4.989_097_148_086_222,
-                3.046_254_570_839_283,
-                4.558_558_090_491_873,
-            ],
-        ),
-    ];
+fn blocks_apart_by_the_resolution_itself() {
+    let b2a6 = (
+        [
+            4.266_370_500_267_566,
+            4.757_442_155_656_715,
+            3.089_230_894_641_030_3,
+        ],
+        [1e-6, 5e-8, -1e-7],
+        [
+            4.266_359_500_267_566_5,
+            4.757_442_005_656_715,
+            3.089_230_944_641_03,
+        ],
+    );
+    let fc7e = (
+        [
+            4.989_097_128_086_222,
+            3.046_264_560_839_283_3,
+            4.558_558_090_491_873,
+        ],
+        [-1e-8, -1e-8, 0.0],
+        [
+            4.989_097_148_086_222,
+            3.046_254_570_839_283,
+            4.558_558_090_491_873,
+        ],
+    );
     let doc = Document::default();
-    for (sa, ob, sb) in cases {
-        let fa = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-        let fb = Frame::new(Point3::new(ob[0], ob[1], ob[2]), Vec3::Z, Vec3::X).unwrap();
-        let blk = |f: &Frame, s: [f64; 3]| block(f, s.map(Length::from_mm), &doc).unwrap().body;
-        let (a, b) = (blk(&fa, sa), blk(&fb, sb));
-        for (x, y) in [(&a, &b), (&b, &a)] {
-            for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
-                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                let e = boolean(x, y, op, &mut cx).map(|_| ()).unwrap_err();
-                assert!(
-                    matches!(e, BooleanError::Defect(BooleanDefect::Trace { .. })),
-                    "{op:?}: {e:?}"
-                );
-            }
+    let zone = doc.resolution().zone().mm();
+    let blk = |o: [f64; 3], s: [f64; 3]| {
+        let f = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+        block(&f, s.map(Length::from_mm), &doc).unwrap().body
+    };
+    let run = |x: &Brep, y: &Brep, op: BooleanOp| {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(x, y, op, &mut cx)?;
+        scx_check::contract(&done.body, &mut cx, Contacts::Refused)
+            .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
+        Ok::<f64, BooleanError>(volume(&done.body))
+    };
+    let (sa, ob, sb) = b2a6;
+    let (a, b) = (blk([0.0; 3], sa), blk(ob, sb));
+    let area = 2.0 * (sa[0] * sa[1] + sa[1] * sa[2] + sa[0] * sa[2]);
+    let (common, union) = (62.701_988_390_281_15, 62.702_155_077_000_43);
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        for (op, want) in [(BooleanOp::Union, union), (BooleanOp::Intersect, common)] {
+            let v = run(x, y, op).unwrap_or_else(|e| panic!("b2a6 {op:?}: {e:?}"));
+            assert!(
+                (v - want).abs() <= zone * area,
+                "b2a6 {op:?}: {v} against {want}"
+            );
+        }
+        let e = run(x, y, BooleanOp::Subtract).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
+            ),
+            "b2a6 difference: {e:?}"
+        );
+    }
+    let (sa, ob, sb) = fc7e;
+    let (a, b) = (blk([0.0; 3], sa), blk(ob, sb));
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+            let e = run(x, y, op).unwrap_err();
+            assert!(
+                matches!(e, BooleanError::Defect(BooleanDefect::Trace { .. })),
+                "fc7e {op:?}: {e:?}"
+            );
         }
     }
 }

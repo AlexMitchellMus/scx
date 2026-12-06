@@ -46822,3 +46822,37 @@ scx-local now refuses typed, or takes the route it already takes for a bound pas
 - sampled: none new. retries: none (the `Uncertified`/`GapDoesNotClose`/not-carried routes are the existing
   answers for a bound past the bar, not a second try). slow-downs: none added (a few `is_nan` tests per record).
 - pin-shape: none.
+
+## PF1019 as built (12-06, boolean33 slice 2)
+
+The 12-06 stage-order ruling: corners the pair stage decides one are joined before `points::merge`, so stage 3
+runs once and no merge runs after face_face. `points::coincident_corners` (called from
+`boolean::interfere_pairs` between the contacts and the merge) takes each box-meeting pair of planar faces and asks
+the closed form the same question with the same inputs stage 4 asks it (`analytic::intersect` on the faces' uv
+boxes and recorded accuracies); the pairs it answers `Coincident` are the decided pairs. A vertex of `a` and one of
+`b`, each where exactly three planar faces meet with independent normals, are one corner when each face at the
+one has its own decided partner at the other and they are farther apart than every contact's reach (nearer ones
+the contacts already join). Their distance must be within the bound three coincident planes allow,
+`sqrt(3) |adj N|_F / |det N|` times the pairs' largest reach (each plane moved by at most its reach), so no
+far vertices join on a near-degenerate frame. Each such corner becomes a vertex-vertex contact; the merge then
+makes one point of it as of any contact (anchor `a`'s vertex, gap the distance, recorded `Measured`).
+
+- Moved: `near-coincident-boxes-b2a6bedeadac7d2e` (blocks 9.9999999997612e-6 apart in x; corners 1.00025e-5
+  apart): union and common in both orders build, pass the contract, and are within the resolution over the area
+  of the truth (union 62.70215304730464 against 62.70215507700043; common 62.70199041997694 against
+  62.70198839028115; with `b` first both give `b`'s block, as `blocks_a_hair_apart_unite_and_meet_within_the_resolution`
+  and the pin do). The differences refuse `ThinnerThanResolution` (was `Defect(Trace)`).
+- Not moved: `-fc7ea200423beafb` stays `Defect(Trace)`. Its y faces are 1.0000000000126e-5 apart, not coincident
+  by the pair test, so no corner there is decided one; the merge's contact chains already join three of that
+  side's four corner pairs (gap 1.0000005e-5) and not the fourth. That is the opposite fault (the merge joining
+  corners its pair decisions keep apart) and needs its own row.
+- mapping: none (the pin returns the first operand on another route; no pin function).
+- tests: `boxes_a_hair_apart::blocks_apart_by_the_resolution_itself` replaces
+  `blocks_apart_by_the_resolution_itself_are_known_refusals` on purpose: b2a6 now builds (asserted at the truth,
+  contract clean, differences refused typed); fc7e is still asserted as the known `Trace` refusal.
+- sampled: none. retries: none (a pre-pass decided up front from the geometry, not a second try).
+- slow-downs: added work (`// perf:` at `coincident_corners`): one closed-form plane-plane call per box-meeting
+  planar pair (stage 4 makes it again) and a vertex-by-vertex scan of each decided pair's two faces (corners
+  cached per vertex). Measured on b2a6 (instructions:u, one core, best of 3, op minus build): union 8.87M and
+  common 8.94M built, against 4.43M for main's `Trace` refusal and 44.9M for the pin's op.
+- pin-shape: none.
