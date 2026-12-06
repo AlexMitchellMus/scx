@@ -227,6 +227,8 @@ pub(super) fn build(
     // Points whose hull holds the profile as drawn: a line's ends, a curve's control points
     // (positive weights, so the curve lies in their hull).
     let mut hull: Vec<Point3> = Vec::new();
+    // an open chain's two ends, which may move along its carried plane ([`one_way`])
+    let mut tips: Vec<Point3> = Vec::new();
     for (segments, turned, id) in profile.loops() {
         let n = segments.len();
         let mut walls = Vec::with_capacity(n);
@@ -322,6 +324,9 @@ pub(super) fn build(
         // an open chain's last vertex: its last segment's end
         let open = profile.open();
         let last = segments.last().filter(|_| open).map(Segment::end);
+        if let (true, Some(first), Some(last)) = (open, segments.first(), last) {
+            tips.extend([lift(first.start()), lift(last)]);
+        }
         let starts: Vec<Point3> = segments
             .iter()
             .map(Segment::start)
@@ -345,7 +350,8 @@ pub(super) fn build(
     }
 
     if oblique {
-        crosses_one_way(path, plane, &hull, (at, placed))?;
+        without_tips(&mut hull, &tips);
+        crosses_one_way(path, plane, (&hull, &tips), (at, placed))?;
     }
     // perf: round an arc the walls' certified net fit (interval box jets) dominates: an
     // oblique square round a quarter bend costs 941.6M instructions against the pin's 145.8M
@@ -640,6 +646,19 @@ fn on_start(plane: &Frame, first: &Station, zone: f64) -> bool {
         && (*plane.z() - first.tangent.as_vec()).length() <= G1_TANGENTS
 }
 
+/// `hull` (a chain's hull points, segment by segment in chain order) without the chain's
+/// `tips` (its first point, then its last), each taken out once: the first point where it
+/// first stands, the last where it last does (an inner vertex is two segments' point). A
+/// tip not found to the bit stays in `hull`, held to the stricter rule ([`one_way`]).
+pub(super) fn without_tips(hull: &mut Vec<Point3>, tips: &[Point3]) {
+    if let Some(i) = tips.first().and_then(|t| hull.iter().position(|q| q == t)) {
+        hull.remove(i);
+    }
+    if let Some(i) = tips.last().and_then(|t| hull.iter().rposition(|q| q == t)) {
+        hull.remove(i);
+    }
+}
+
 /// An oblique profile's walls fold unless every piece carries each of its points across the
 /// profile's carried plane one way (PF1046; the pin builds them unchecked). Along a line the
 /// crossing rate is `n . d`, the plane's normal against the line; round an arc about `a`
@@ -647,7 +666,8 @@ fn on_start(plane: &Frame, first: &Station, zone: f64) -> bool {
 /// profile are among the `hull` points (lines' ends, curves' control points) carried there;
 /// both are read at the piece's start, where the arc carries the plane and its points
 /// together. Each must be proved of one sign, the first piece's, past the rounding of the
-/// carried points and the products (`gamma(8)` of their size).
+/// carried points and the products (`gamma(8)` of their size); an open chain's `tips` (its
+/// two ends, left out of `hull`) may instead move along the plane ([`one_way`]).
 ///
 /// # Errors
 ///
@@ -656,7 +676,7 @@ fn on_start(plane: &Frame, first: &Station, zone: f64) -> bool {
 fn crosses_one_way(
     path: &Path,
     plane: &Frame,
-    hull: &[Point3],
+    (hull, tips): (&[Point3], &[Point3]),
     (at, placed): (&[f64], &[Placement]),
 ) -> Result<(), MakeError> {
     let normal = plane.z().as_vec();
@@ -669,8 +689,17 @@ fn crosses_one_way(
         else {
             return Err(MakeError::Defect(Defect::Interval));
         };
-        let carried: Vec<Point3> = hull.iter().map(|&q| pl.place(q)).collect();
-        sign = one_way(piece, pl.apply(normal), &carried, sign, f)?;
+        // a line's rate needs no points (`one_way`)
+        let arc = matches!(piece, Piece::Arc { .. });
+        let carry = |qs: &[Point3]| -> Vec<Point3> {
+            if arc {
+                qs.iter().map(|&q| pl.place(q)).collect()
+            } else {
+                Vec::new()
+            }
+        };
+        let (carried, ends) = (carry(hull), carry(tips));
+        sign = one_way(piece, pl.apply(normal), (&carried, &ends), sign, f)?;
     }
     Ok(())
 }
@@ -683,6 +712,15 @@ fn crosses_one_way(
 /// (`gamma(8)` of their size). Shared by the oblique profile's procedural walls
 /// ([`crosses_one_way`]) and the oblique chain's walls by kind (module `walls`, kc-make7).
 ///
+/// An open chain's two ends (`ends`, carried as `points` are, and not among them) may also
+/// move along the plane, their rate zero within the rounding (kc-make8): a chain whose plane
+/// holds the path's tangent at its start sweeps its end on the path along that plane. Every
+/// other point of a segment ending there is a positive blend of the segment's other hull
+/// points (a line's other end, a curve's inner control points), all proved of the sign, so
+/// it still crosses one way and the walls do not fold; at least one point must be proved.
+/// A line piece's rate is the same at every point, so its points are not read (callers may
+/// pass none).
+///
 /// # Errors
 ///
 /// [`Refusal::Law`] [`LawFault::Crossing`] at the piece (`f` its start's fraction of the
@@ -690,32 +728,49 @@ fn crosses_one_way(
 pub(super) fn one_way(
     piece: &Piece,
     n: Vec3,
-    points: &[Point3],
+    (points, ends): (&[Point3], &[Point3]),
     sign: f64,
     f: f64,
 ) -> Result<f64, MakeError> {
-    let (lo, hi, size) = match *piece {
+    // (least and most rate over `points`, over `ends`, and the products' size; a line's
+    // rate is every point's, so it alone decides, whatever the points)
+    let (lo, hi, ends_lo, ends_hi, size, uniform) = match *piece {
         Piece::Line { from, to } => {
             let d = to - from;
             let g = n.dot(d);
-            (g, g, n.length() * d.length())
+            (g, g, g, g, n.length() * d.length(), true)
         }
         Piece::Arc { centre, axis, .. } => {
-            let (mut lo, mut hi, mut size) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
-            for &q in points {
-                let r = q - centre;
-                let g = n.dot(axis.as_vec().cross(r));
-                (lo, hi) = (lo.min(g), hi.max(g));
-                size = size.max(n.length() * r.length());
-            }
-            (lo, hi, size)
+            let mut size = 0.0_f64;
+            let mut rates = |qs: &[Point3]| {
+                let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                for &q in qs {
+                    let r = q - centre;
+                    let g = n.dot(axis.as_vec().cross(r));
+                    (lo, hi) = (lo.min(g), hi.max(g));
+                    size = size.max(n.length() * r.length());
+                }
+                (lo, hi)
+            };
+            let (lo, hi) = rates(points);
+            let (ends_lo, ends_hi) = rates(ends);
+            (lo, hi, ends_lo, ends_hi, size, false)
         }
         Piece::Helix { .. } => return Err(MakeError::Defect(Defect::Interval)),
     };
     let err = gamma(8) * size;
-    let s = if lo > err {
+    // every point proved of the sign, every end proved or along the plane, one proved
+    let of = |s: f64| {
+        if uniform {
+            return s * lo > err;
+        }
+        (points.is_empty() || (s * lo).min(s * hi) > err)
+            && (ends.is_empty() || (s * ends_lo).min(s * ends_hi) >= -err)
+            && (!points.is_empty() || (s * ends_lo).max(s * ends_hi) > err)
+    };
+    let s = if of(1.0) {
         1.0
-    } else if hi < -err {
+    } else if of(-1.0) {
         -1.0
     } else {
         0.0
@@ -741,6 +796,16 @@ pub(super) fn starts_on(plane: &Frame, path: &Path, zone: f64) -> Result<bool, M
         return Err(MakeError::Defect(Defect::Interval));
     };
     Ok(on_start(plane, &first, zone))
+}
+
+/// Whether `plane` stands at `path`'s start (within `zone`) with its plane holding the start's
+/// tangent (its normal square to it by the frames' G1 rule): such a chain's walls are built by
+/// kind (module `walls`, kc-make8), each arc's the exact revolution, not procedurally here.
+/// Read off the first piece ([`super::placed::start_of`]); a helix start never holds.
+pub(super) fn holds(plane: &Frame, path: &Path, zone: f64) -> bool {
+    super::placed::start_of(path).is_some_and(|(at, t)| {
+        plane.origin().distance(at) <= zone && plane.z().as_vec().dot(t).abs() <= G1_TANGENTS
+    })
 }
 
 /// The carry of a profile by `shape` along `path` (its first station `first`), once the

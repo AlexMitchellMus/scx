@@ -46184,3 +46184,48 @@ solidcore bugs: none. pin-shape: none.
 - Mapping: `cad_values::profile::Region2::loops -> scx_profile::Region2::loops (whole)`; `cad_values::{Seg2, Loop2, Region2, Plane}` types -> `scx_profile::{Seg2, Loop2, Region2, SketchPlane}`; `Plane::named` not needed (the app names planes). Ledger: 42 targets `scx_planar::profile::*` renamed to `scx_profile::*`.
 - Tests: scx-profile tests/loose.rs (3), scx-planar tests/loose_checked.rs (10). No pin tests (cad-values has only a serde test, not portable: no serde).
 - retries: none. slow-downs: none (a move; from_loose is new, used by no case yet). sampled: none. solidcore bugs: none. pin-shape: none.
+## kc-make8 slice 1 as built (2026-12-06): a chain whose plane holds the path's direction
+
+KC-18 (tier S). A plain open sweep whose chain is drawn in a plane holding the path's tangent at its start was
+refused `Placement` (walls by kind) or `Law` crossing (procedural walls, `along::one_way`). SolidCraft's
+`sweep_sheet` builds it as placed. Now:
+
+- `placed::squared`: a chain of lines lying on the line where the plane meets the plane square to the path is
+  drawn again in the square frame along that line (the same points, so the same sheet), on every path.
+- `along::one_way` lets an open chain's two ends move along the carried plane (rate zero within the rounding),
+  every other hull point still proved of one sign; a line piece's rate decides alone (its points are not read).
+  A plane holding the tangent moves every point along itself on a line piece, so it is still refused `Law`
+  crossing there, as the app refuses (SMLib status 1001). The shared `along::without_tips` takes the two ends out of
+  the hull once each.
+- `walls::Plan::new`'s `oblique` now takes any open chain not square to the path (tilted or holding the tangent),
+  and its fold check runs first, so such a chain along a line piece refuses at once. `sweep_open` sends a holding
+  plane along a smooth open path to the walls by kind (`along::holds`), each arc's wall the exact revolution,
+  not the procedural walls (SD55's cost).
+- `placed::start_of`: the path's start and tangent in closed form from its first piece (no station placed).
+
+- `surfaces.rs sweep_sheet (a chain whose plane holds the tangent) -> scx_make::sweep_open via placed::squared,
+  walls::Plan oblique (partial: a slanted line along line pieces, which the app builds as a parallelogram (20 up
+  5), stays refused Law crossing; a holding plane through a corner next to an arc stays Placement, the app refuses
+  those with line pieces)`. No pin ledger key.
+
+**App probe** (`TILT2 PLANE=hold`, pin 303f928276; scx matches to the printed digits): the line `(0,0)-(10,0)`
+equals the square sheet on every path (quarter 78.539816340, ring 314.159265359, up 50, up-over 100, square 200,
+lac 178.539816340, stadium 414.159265359; at corners next to an arc the app adds 110.1 both ways,
+`sheet-arc-corner-sewn-over`'s class, scx 128.539816340 as square). Round the quarter `a`: bent 42.740382711
+(`4 pi + 3 sqrt 41 pi / 2`), arched 56.967290557, slanted line `(0,0)-(4,3)` 34.152194687, the bent chain
+downwards 42.740382711; round the ring: 170.961530843, 227.869162230, 136.608778748, 170.961530843; faces and
+edges as the app. Bent, arched, slanted and downward chains along line pieces: refused `Law` crossing (app: 1001,
+but the slanted line up 5 the app builds, 20).
+
+**Tests.** scx-make `sweep_open::a_chain_whose_plane_holds_the_path_direction` (new). Changed:
+`a_chain_part_way_along_is_carried_back_and_one_along_the_path_at_a_corner_refused` asserted the line `10` in a
+holding plane up-then-over refused `Placement`; it now builds (area 100, the app's) and the bent chain there is
+asserted refused `Law`. No test removed.
+
+**Cost.** Op alone, instructions:u, one pinned core, (11 reps - 1) / 10: quarter bent 0.497M vs the app's 5.23M,
+arched 0.670M vs 120.6M, ring bent 0.472M vs 41.6M, line on the quarter 0.187M vs 2.45M, lca line 0.940M vs the
+app's 41.5M (all refused before). Refused, main -> branch: up bent 52286 -> 9564, up-over bent 10253 -> 10922
+(+6.5%), square bent 17559 -> 18228 (+3.8%), lca bent 7269 -> 7812 (+7.5%): the up-front reduction test and the
+fold check (about 600 instructions). Built square chain (up bent) 164116 -> 164163 (+0.03%). sampled: none.
+retries: none (the reduction and the fold rule are decided up front). slow-downs: the three refused hold cases
+above (+543 to +669 instructions); none on built cases. solidcore bugs: none new. pin-shape: none.

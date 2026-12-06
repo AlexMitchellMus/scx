@@ -21,12 +21,12 @@
 
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::vector2d::Vec2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Polycurve, Region, Segment};
 
 use crate::error::{Defect, MakeError};
-use crate::frames::{Path, Piece, Rotation, Stop, frames};
+use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Stop, frames};
 use crate::sweep::walls::Profile;
 
 /// `region` and `plane` moved so the plane's origin is `start`, where `start` lies on the
@@ -66,6 +66,91 @@ pub fn re_origin_chain(
         Some(Moved { by, plane }) => Ok(Some((moved_chain(chain, by)?, plane))),
         None => Ok(None),
     }
+}
+
+/// The chain `chain` in `plane` drawn again in the frame square to `path` at its start, where
+/// `plane` stands at the start (within `zone`), holds the start's tangent `t` (its normal
+/// square to it by the frames' G1 rule) and the chain is lines on the line where the two
+/// planes meet: the same points, so the same sheet, as SolidCraft sweeps it (kc-make8: the
+/// line `(0, 0)-(10, 0)` in the plane through `x` and the path's direction builds what it
+/// builds square to the path). The new frame's `x` runs along that line, its sense
+/// `plane`'s `x` (else `y`) where that has a part along it. `None` for any other chain or
+/// plane.
+///
+/// # Errors
+///
+/// The chain's refusal of the moved segments ([`MakeError::Refused`]), or a
+/// [`Defect::PlaneFrame`].
+pub(super) fn squared(
+    chain: &Polycurve,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+) -> Result<Option<(Polycurve, Frame)>, MakeError> {
+    // lines only, decided first
+    if !chain
+        .segments()
+        .iter()
+        .all(|s| matches!(s, Segment::Line { .. }))
+    {
+        return Ok(None);
+    }
+    let Some((at, t)) = start_of(path) else {
+        return Ok(None);
+    };
+    let n = plane.z().as_vec();
+    if plane.origin().distance(at) > zone || n.dot(t).abs() > G1_TANGENTS {
+        return Ok(None);
+    }
+    let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
+    let Some(along) = n.cross(t).normalized() else {
+        return Ok(None);
+    };
+    let mut d = along.as_vec();
+    let lead = if d.dot(x).abs() > G1_TANGENTS {
+        d.dot(x)
+    } else {
+        d.dot(y)
+    };
+    if lead < 0.0 {
+        d = -d;
+    }
+    // each point's offset from the origin, which must lie on the line (square to `t`)
+    let lift = |q: Point2| x * q.x + y * q.y;
+    let mut lines = Vec::with_capacity(chain.segments().len());
+    for s in chain.segments() {
+        let Segment::Line { start, end } = *s else {
+            return Ok(None);
+        };
+        let (a, b) = (lift(start), lift(end));
+        if a.dot(t).abs() > zone || b.dot(t).abs() > zone {
+            return Ok(None);
+        }
+        lines.push(Segment::line(
+            Point2::new(a.dot(d), 0.0),
+            Point2::new(b.dot(d), 0.0),
+        ));
+    }
+    let square = Frame::new(plane.origin(), t, d).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    Ok(Some((Polycurve::new(lines, chain.resolution())?, square)))
+}
+
+/// The path's start and unit tangent there, read off its first piece (no station placed);
+/// `None` for a helix piece or one with no direction.
+pub(super) fn start_of(path: &Path) -> Option<(Point3, Vec3)> {
+    let (piece, ..) = path.joints().next()?;
+    // a line's direction; an arc's at its start, the turn about its axis (positive angle)
+    let (at, d) = match *piece {
+        Piece::Line { from, to } => (from, to - from),
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            ..
+        } => (start, axis.as_vec().cross(start - centre)),
+        Piece::Helix { .. } => return None,
+    };
+    Some((at, d.normalized()?.as_vec()))
 }
 
 /// How a profile drawn in a plane is moved to sweep from the path's start
