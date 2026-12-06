@@ -467,8 +467,14 @@ pub(crate) fn put_face<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), Write
 /// The face [`put_face`] wrote. The net's form is checked against the blend's
 /// and every span claimed certified is proved again ([`BlendNet::from_parts`]), so a
 /// certificate is never the writer's word; a net that fails is refused
-/// ([`NetError::NotProved`]), not rebuilt.
-pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
+/// ([`NetError::NotProved`]), not rebuilt. With `across` (the `blend_across` kind, format
+/// version 8), the section's `t` range past its feet follows ([`BlendSurface::across`]),
+/// and the face is continued past them again from the net read.
+pub(crate) fn take_face<R: Source>(
+    r: &mut R,
+    at: usize,
+    across: bool,
+) -> Result<Surface, ReadError> {
     let blend = Blend::take(r)?;
     r.line();
     let tolerance = r.f64()?;
@@ -491,12 +497,16 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
         net,
     };
     let (place, flip) = take_placing(r)?;
-    face(
-        BlendNet::from_parts(parts).map_err(net_refused(at))?,
-        &place,
-        flip,
-        at,
-    )
+    let across = if across {
+        let (lo, hi) = (r.f64()?, r.f64()?);
+        Some(Extent1d::new(lo, hi).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))?)
+    } else {
+        None
+    };
+    let net = BlendNet::from_parts(parts).map_err(net_refused(at))?;
+    let face = BlendSurface::placed_across(net, &place, flip, across).map_err(surface_at(at))?;
+    let p = Procedural::new(face).map_err(face_refused(at))?;
+    Ok(Surface::Procedural(Arc::new(p)))
 }
 
 /// The blend's face of format versions 1 and 2, which stored no net: the blend, the run, the

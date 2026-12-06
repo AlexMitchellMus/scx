@@ -37,6 +37,10 @@
 //!   [`section_by_plane`];
 //! - a screw sweep's wall and a cylinder on its axis: the helices where the profile meets
 //!   the radius (`screw.rs`, row `PF19-a4`);
+//! - two patches of one NURBS net (the same knots, weights, points and period): coincident
+//!   over the rectangles of uv both extents share, the pin's first test in
+//!   `base_coincidence_check` (one surface); [`Closed::General`] where none has width (row
+//!   PF935);
 //! - every other pair: [`Closed::General`] for now (63 SS2).
 //!
 //! # The plane sections
@@ -134,6 +138,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Closed, Plane, Surface};
 
 /// How the surfaces meet along a piece.
@@ -273,6 +278,17 @@ pub fn intersect(
     let [acc_a, acc_b] = acc;
     let tol = coincident(res, acc_a, acc_b);
     match (a, b) {
+        // One net (the pin's `base_coincidence_check`, whose first test is one surface): the
+        // patches are one surface wherever both extents reach. Elsewhere the net meets itself
+        // only along sides it closes over with no period recorded, which are sides of both
+        // patches there (no width, dropped as any touch of no width is), or where it crosses
+        // itself, which is not looked for, as in the pin.
+        (Surface::Nurbs(x), Surface::Nurbs(y)) if std::sync::Arc::ptr_eq(x, y) || x == y => {
+            let period = [ParamAxis::U, ParamAxis::V].map(|axis| x.period(axis));
+            overlap::one_net(ae, be, period).map_or(Closed::General, |o| {
+                Closed::Solved(Intersection::Coincident(o))
+            })
+        }
         (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, res, Order::PlaneSecond),
         (Surface::Plane(p), _) => {
             section::section(b, be, p, ae, tol, res, Order::PlaneFirst).map(Intersection::swapped)

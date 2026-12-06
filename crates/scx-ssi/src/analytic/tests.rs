@@ -14,6 +14,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Cylinder, Plane, Procedural, Screw, Sphere, Surface, Sweep, pcurve_of};
 
@@ -353,7 +354,7 @@ fn a_screw_wall_meets_a_coaxial_cylinder_along_a_helix() {
         let Surface::Procedural(wp) = &w else {
             panic!()
         };
-        let uv = scx_num::vector2d::Point2::new(fmath::atan2(p.y, p.x).rem_euclid(TAU), 0.5);
+        let uv = Point2::new(fmath::atan2(p.y, p.x).rem_euclid(TAU), 0.5);
         let n_w = wp
             .normal(uv, [scx_nurbs::Approach::Above; 2])
             .unwrap()
@@ -375,4 +376,95 @@ fn a_screw_wall_meets_a_coaxial_cylinder_along_a_helix() {
     assert_eq!(intersect(&w, &we, &c, &ce, coarse(), res), Closed::General);
     let [(w, we), (c, ce)] = flank_and_rod(4.6, 0.0);
     assert_eq!(intersect(&w, &we, &c, &ce, coarse(), res), Closed::General);
+}
+
+/// Two patches of one NURBS net (equal nets, not one object) are one surface over the
+/// rectangle of uv both extents reach, alike in both uv (row PF935, the pin's first test in
+/// `base_coincidence_check`). Patches that only touch, and patches of two nets, are left to
+/// the general method.
+#[test]
+fn patches_of_one_net_are_coincident_over_the_rectangle_both_reach() {
+    let (c, _) = cylinder();
+    let net = |s: &Surface| {
+        let whole = Extent2d::from_bounds(0.0, -2.0, PI, 2.0).unwrap();
+        Surface::Nurbs(Arc::new(s.to_nurbs(&whole).unwrap()))
+    };
+    let (a, b) = (net(&c), net(&c));
+    let ae = Extent2d::from_bounds(0.0, -2.0, 2.0, 1.0).unwrap();
+    let be = Extent2d::from_bounds(1.0, -1.0, 3.0, 2.0).unwrap();
+    let rect = vec![
+        Point2::new(1.0, -1.0),
+        Point2::new(2.0, -1.0),
+        Point2::new(2.0, 1.0),
+        Point2::new(1.0, 1.0),
+    ];
+    for (x, xe, y, ye) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
+        match intersect(x, xe, y, ye, acc(), res()) {
+            Closed::Solved(Intersection::Coincident(pieces)) => {
+                assert_eq!(pieces.len(), 1);
+                assert_eq!(pieces[0].on_a, rect);
+                assert_eq!(pieces[0].on_b, rect);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let beside = Extent2d::from_bounds(2.0, -2.0, 3.0, 1.0).unwrap();
+    assert!(matches!(
+        intersect(&a, &ae, &b, &beside, acc(), res()),
+        Closed::General
+    ));
+    let wider = Cylinder::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let other = net(&Surface::Cylinder(wider));
+    assert!(matches!(
+        intersect(&a, &ae, &other, &be, acc(), res()),
+        Closed::General
+    ));
+}
+
+/// On a net with a period the patches' extents may stand a turn apart: the rectangle they share
+/// is found a turn over, in each surface's own uv (row PF935).
+#[test]
+fn patches_of_one_periodic_net_share_the_rectangle_a_turn_over() {
+    let (c, _) = cylinder();
+    let whole = Extent2d::from_bounds(0.0, -2.0, TAU, 2.0).unwrap();
+    let n = c
+        .to_nurbs(&whole)
+        .unwrap()
+        .with_period(scx_nurbs_surface::ParamAxis::U)
+        .unwrap();
+    let (a, b) = (
+        Surface::Nurbs(Arc::new(n.clone())),
+        Surface::Nurbs(Arc::new(n)),
+    );
+    let ae = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let be = Extent2d::from_bounds(5.0, -1.0, 6.0, 1.0).unwrap();
+    let Closed::Solved(Intersection::Coincident(pieces)) =
+        intersect(&a, &ae, &b, &be, acc(), res())
+    else {
+        panic!("not coincident");
+    };
+    assert_eq!(pieces.len(), 1);
+    let near = |got: &[Point2], want: [(f64, f64); 4]| {
+        assert_eq!(got.len(), 4);
+        for (g, (x, y)) in got.iter().zip(want) {
+            assert!(
+                (g.x - x).abs() < 1e-12 && (g.y - y).abs() < 1e-12,
+                "{got:?}"
+            );
+        }
+    };
+    let e = 6.0 - TAU;
+    near(
+        &pieces[0].on_a,
+        [(-1.0, -1.0), (e, -1.0), (e, 1.0), (-1.0, 1.0)],
+    );
+    near(
+        &pieces[0].on_b,
+        [(5.0 - e, -1.0), (6.0, -1.0), (6.0, 1.0), (5.0 - e, 1.0)],
+    );
 }

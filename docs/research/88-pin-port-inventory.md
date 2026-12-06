@@ -38496,6 +38496,28 @@ Branch `area-pf17-2`. The four 18823 `-bands-overlap-refused` rows: the pin refu
 - Costs (instructions:u, whole test): #23017 refused on main 143.3 G, built on the branch 125.9 G; #21215 t 2 refused 278.8 G main, 278.9 G branch (+0.04%). case-cost 182e6df3a..cf23862fe (same code): total 4559.6 -> 4559.7 Ginstr (1.000), no case over 1.2x. The pin's op on #23017 not measured.
 - slow-downs: none over 1.2x; the ball's set-up runs once per pair, only where a piece near a shared corner is not settled.
 - sampled: none. retries: none (the ball is decided up front per pair, once, lazily; no re-trace). solidcore bugs: none.
+
+## blend-session7 port slice 1 as built (12-05): PF1076 cuts on curved supports
+
+**Gap.** The pin keeps a cut whose footprint lies in a round's band on a curved support (its sections cut the sheet on any surface); scx read bands on planes only and refused such a cut as `InsertError::Consumed`. Pin probes (12-05, `fillet_edges` r 3 / r 4): a 20 x 10 cylinder with a blind radial hole r 1 at z 8.5 in its wall, the top rim rounded r 3, builds 12323.864886827649 (6 faces); a 40 x 30 x 30 block under a cylinder r 40 along x (its top a cylinder meeting the front along a line), a hole r 0.8 about (20, 1.35) in the top, the front top edge rounded r 4, builds 22776.198936147419 (9 faces). Both are the truth (independent quadrature, below).
+
+**Route** (`scx_blend::keep_features`). The band is read only where the round is the same in every section: a straight edge between faces each a plane or a cylinder about a line along it (`Along::Line`, widened from planes only), or a rim (`Along::Ring`, unchanged). `Band::Strip` became `Band::Slabs`, an intersection of slabs (a unit direction and a span), measured exactly from the footprint's curves by one helper, `reaches` (a line's ends, a whole circle `c·u ± r sqrt(1 - (n·u)²)`, a whole ellipse's hypot, a positive-weight NURBS by its control polygon). On a plane the slabs are the old strip's two (along the edge between its ends, across to the contact line), the same arithmetic. On a cylinder along a straight edge (`Band::arc`): along the edge, and the far side from the axis of the plane through the edge's ruling and the contact ruling, which on the cylinder is exactly the arc between them (refused where that plane holds the axis: a half turn). On a cylinder or cone about a rim's axis (`Band::slab`): between the heights along the axis of the edge's circle and the contact's. On a curved support `curved_footprint` reads only the reach (no segments); `feature` keeps a cut there and returns no feature for a boss (`planar` is `None`), which takes the blend as it is and refuses as `Consumed`; the pin refuses it too (`WallsNotUpright`, probe). The cut is then kept by `R0 ∩ B` as on a plane; nothing in `blend_kept` changed.
+
+**Tests** (`tests/keep_features.rs`, 5 new): `a_radial_hole_in_a_rim_round_s_band_on_the_wall_is_kept` (sound, same twice, 6 faces, volume = the rim round's Pappus volume less the hole's void under the torus, 400 x 400 Simpson; scx 12323.86488682765, pin 12323.864886827649); `a_radial_hole_below_a_rim_round_s_band_leaves_it` (z 5, the plain blend); `a_radial_hole_astride_a_rim_round_s_contact_takes_the_round_as_it_is` (z 7.2, the plain blend, quadrature split at z 7; scx 12322.512386731263, pin 12322.512386731265); `a_radial_boss_in_a_rim_round_s_band_on_the_wall_is_refused` (`Consumed`; pin `WallsNotUpright`); `a_hole_in_a_straight_round_s_band_on_a_cylinder_is_kept` (sound, 9 faces, truth 22776.198936147484 by Simpson with the round's part in its angle; scx 22776.19893614743, pin 22776.198936147419). The pin has no test of a cut on a curved support (fork_eb883ad_keep_features has none); these are new. The in-band ring test spends most of its ~13-19 s in `scx_check` on the result (the build is ~0.1 s).
+
+retries: none. slow-downs: see the slice report (case-cost). sampled: none. solidcore bugs: none.
+
+Left in PF1076: polynomial NURBS footprints, law sizes (blocked on the Boolean's NURBS faces), widening bosses.
+
+## blend-session7 port slice 2 as built (12-05): PF1076 polynomial NURBS footprints
+
+**Gap.** A footprint on a plane with a polynomial NURBS edge (a spline pocket or boss) was read only where every edge could be a planar segment (lines, circles, ellipses and the Boolean's rational quadratic ellipse arcs); any other NURBS took the blend as it is and refused as `Consumed`. The pin's sections keep any footprint.
+
+**Route.** `footprint` now reads the reach of every NURBS of positive weights from its control polygon (as `reaches` does since slice 1) and returns the segments only where every use is a segment (`Option<Vec<Segment>>`). A cut needs no segments (it is kept by `R0 ∩ B`), so a cut with any such footprint is kept. A boss still needs its segments for its column. A polynomial footprint's segments exist (its Bezier spans, as `scx_local::loops::nurbs_spans` reads them), but the column built from them is refused by the Boolean: `R ∪ (B ∩ C)` fails with `SsiPair { kinds: [Nurbs, Nurbs], cause: Singular { kind: DegenerateForm } }` at a span joint (20, 2, 20.6), where a boss wall face and the adjacent column wall face meet tangentially along the joint (tried 12-05). So a polynomial boss is not read (no segments) and takes the blend as it is, refusing `Consumed` at main's cost; keeping it waits on the Boolean (reported to the coordinator). `mirror_y` now turns ellipse and cubic segments too (it passed them through unturned, which would have put a boss's elliptic column on the wrong side where the support's frame faces into the material; no test reached it).
+
+**Tests** (`tests/keep_features.rs`): `a_spline_hole_in_the_band_is_kept` (a hole on a smooth convex loop of four cubic Bezier spans about (20, 4), 6 deep from z 15, in the round r 8's band: one sound solid, volume = the rounded block less the hole's area x 5 less the depth the round takes over it, both by Green's theorem along the spans with the round's depth integrated in closed form; 23403.86930183088, faces 12); `a_spline_boss_in_the_band_takes_the_blend_as_it_is` (`Consumed`, as on main). Pin not probed on these (no spline-extrude in the probe); the hole is checked against its truth.
+
+retries: none. slow-downs: not measured by case-cost yet (see the slice report). sampled: none. solidcore bugs: none.
 ## boolean9 port slice 1 as built (12-05): the splice chain tagged (PF1251, RD49)
 
 `build::splice` writes a merged face by trying four steps in turn: the seams dropped, the seams kept, the run-on (`complete_merged_face_seam`, B8-1), then slits. Each step runs only after the one before it was refused `Winds`. The pin completes the seam up front.
@@ -38596,6 +38618,41 @@ result and its report owe ScxRetry; one straight rim owes nothing). Removed: non
 retries: PF1204 (RD2) now tagged Owed::ScxRetry; no new retry. slow-downs: none (one mark read per pass, a settle that
 reads nothing where no note was made). sampled: none new (ScxRetry is the declared retry tag). solidcore bugs: none.
 
+## offset-gaps 15 port slice 1 as built (12-05): PF70 step beside a round that shrinks
+
+Continues og14's WIP (`area-og14-2-wip`). The pin's `is_step_across_edge` / `create_step_wall`
+(WR-530 addendum) now also covers a straight edge between a cylinder round and a plane.
+
+- `scx_local::replace::step::Work::support`: a cylinder face is read as its tangent plane along the
+  ruling at the edge (axis along the edge), so the existing three-plane planning builds the wall
+  exactly.
+- `Work::reads_round`, decided up front from the surfaces: a cylinder is read this way only when the
+  change makes its radius smaller and its plane neighbour stays. The smaller circle about the same
+  axis stays clear of the plane. A larger one crosses it, and so does a plane moved in beside a
+  cylinder that stays, so those edges remain sections.
+- The slot-open-at-its-round-end wrong volume (862.54 against 895.24, og14 hand-off) came from
+  reading the round end that stays by its tangent plane: the step took the whole half disc instead
+  of keeping the round out to the moved side walls (8 x (12.5 pi - 12 - 25 asin 0.8) = 32.70, the
+  whole gap). The move_faces test `a_round_moved_out_has_its_closed_form_volume` (pin
+  local_operation.rs:4017) also guards the growing case.
+- `scx_offset::blends::found`: a cylinder round asked at d with one support at d and the other
+  unasked is offset in place when r' > 0 (closed by the step). At r' <= 0 it is taken off and not
+  made again (`Route::Exact(None)`), so the moved support meets the staying one at a sharp edge (the
+  extended join's truth). Before this, both cases were `BlendWhy::Distance`.
+- Reached through `offset_faces` (a round and one support asked, the other not). `shell` still
+  takes `bridge::shell_bridged` for a flat open face with a cresting round, per the ruling (the step
+  route replaces the bridge only once it covers every bridge case). With the bridge switched off
+  experimentally, 70/75 shell tests passed before this slice and 73/75 after: the slot and r <= 1
+  collapse now pass. Still open: a box rounded clear of its hole (r 3), and PF70 r 3.5 / r 4.
+  These are `TopologyChanges`, because the hole's offset tube (r 3.5) crosses the step edge and the
+  round, which a local replace cannot follow. The capsule with a rounded bottom needs a ring step
+  across a torus (`TopologyChanges` on faces 1 and 5). The experimental switch is removed.
+- Tests added (scx-offset shell_open_smooth): `a_slot_moved_in_but_its_round_end_keeps_the_round_up_to_its_inner_walls`,
+  `a_rounded_block_moved_in_but_its_top_steps_up_or_drops_the_round` (r 0.5, 0.999, 1, 1.001, 3).
+  None removed. PF70's r 3.5 / r 4 test stays ignored.
+- retries: none (the route is decided from the surfaces and radii before planning).
+- sampled: none.
+- solidcore bugs: none.
 
 ## blend-trace3 port slice 1 as built (12-05): PF1250, a cap's spoke on a round traced on its net
 
@@ -38619,6 +38676,13 @@ sampled: none. retries: none (checked the diff for the retry shapes; `traced.is_
 - Tests: `mitre_elbow::a_joint_split_at_its_side_points_rounds_to_two_lenses` (seams at the side points, bends 60/90/120 at rho 1, 60/90 at rho 3: Solid, 6 faces, 12 edges, 4 vertices, volume within 1e-7 of the truth); `mitre_elbow::the_truth_helper_takes_the_scripts_volumes` (the Gauss-Legendre truth, 48 points a side, against the research script's values to 2e-9). law.rs `SizeNotRadius` -> `RailsNotApart` for crossing law rails (same cases). No test removed.
 - Truth (Gauss-Legendre over the lenses' pipe patches plus closed-form strips): 90/1 18849.524465140, 90/3 18848.706598763, 60/1 18849.552628805, 60/3 18849.467017737, 120/1 18849.359752916.
 - sampled: none. retries: none (the straight-through route is chosen from the edges' directions, up front). slow-downs: see the slice report. solidcore bugs: none (the pin's refusal is a missing feature, not a wrong answer).
+## elbow1 slice 2 as built (12-06, area-elbow1-2): the tangent-split pre-pass (PF1255 S2)
+- Beyond pin: no pin function, no ledger keys. The pin decides convexity once, at the edge's middle, and never cuts an edge at an interior tangent point.
+- New `scx-blend` module `tangent_split` (called from `insert::blend_placed`, ahead of the law cut, which moved to `blend_lawful`): for each edge of an ask of one constant radius and a circular section, between two faces whose natural normals are affine in the point (plane, cylinder, sphere), the signed crease `s(t) = (n0 x n1) . C'(t)` and its derivative are read in closed form from the edge curve's jet. Interval pieces prove the zeros: a piece whose enclosure of `s` excludes 0 has none; one whose `s'` excludes 0 has exactly one where the point-interval signs at its ends are strictly opposite, located by halving to adjacent floats. Every other piece is halved down to a chord within the resolution's zone; if a piece is still undecided there, the whole edge is left as it was (the trace decides, as before: no new refusal). A zero within the zone of an edge end is that end's (the vanishing end the trace reads). Each zero is cut with `Draft::split_edge`, the pieces stay in the one ask, and made edges map back to the asked edge.
+- Decided up front from the geometry; not a retry. Two planes are skipped (their crease is constant); any other surface kind is skipped too (cones, tori, NURBS and procedural faces: future work).
+- Not built from the plan: the typed `TangentInside` refusal for a double tangency. An undecided edge is left to the trace, so no case changes from built to refused.
+- Tests: `mitre_elbow::a_joint_is_cut_at_its_tangent_points_wherever_its_seams_lie` (seams at (0,0), (0.5,0.5), (0.3,-1.1); bends 60/90/120; rho 1 and 3: Solid, truth volume within 1e-7). Unit test `tangent_split::tests::a_cylinder_cut_square_by_a_plane_has_no_tangent_point` (the crease and its derivative in closed form on a hole's rim).
+- sampled: none. retries: none. slow-downs: the crease scan is added to every asked radius edge between plane/cylinder/sphere faces: interval evaluations of the jet, on a few pieces per edge (see the slice report's case-cost). solidcore bugs: none.
 
 ## offset-gaps 15 port slice 2 as built (12-05): the shell's seam-clear retry is declared (RD51)
 
@@ -38662,3 +38726,77 @@ Branch `area-sweep-surf4-1`. `scx_planar::profiles::part` (the run of a general 
 - **Found.** At exactly 10 degrees the threshold is split by rounding: the pin takes the corner End (18769.894023658006), scx the smooth one (18767.719192795787). 9.9999 and 10.0001 agree. Not a gap worth a row (both compare the same angle to the same 10 degrees; chain.rs's test already avoids the knife edge).
 - **pin -> scx.** None moved: the at-vertex branch still has no case.
 - retries: none. slow-downs: none (test only). sampled: none. solidcore bugs: none.
+## PF969 as built (12-06)
+
+Branch `area-pf18-1`. The conformance coil `e3ff` (docs/12 `coil-overlapping-itself`): a rectangle from radius 5.438810721799221 to 6.438810721799221, 1.662592294022045 high, screwed two turns at pitch 0.5489166581800072. The pin builds the union of the turns at 82.521678695893, which is `pi (R^2 - r^2)(height + pitch)`. scx refused it as `Screw(Meeting(Planar(Undecided)))`.
+
+**Cause.** `scx_planar::Stack::new` cut each segment only at the copies it meets (`met`, at most the coil's whole turns: 2 here). But it counts each strand's sides over copies up to `span = min(reach, 2 met)` away (3 here, since the height spans three pitches). A side piece moved three steps then ended inside a piece of another copy, not at one of its ends. Its middle classified on the boundary, and `sides` refused it as undecided.
+
+**Fix.** Each segment is cut by every copy up to `span` away, the copies `count` asks about. Every piece moved by a step that is asked then ends where a piece of that copy ends. Same route (PF656's arrangement), and no new constant.
+
+**Mapping.** pin `sweep::screw::overlap` (the profile against its neighbours, #24205) -> `scx_planar::stack::Stack::new` (whole; the existing port, fixed). No ledger key changes.
+
+**Result.** e3ff builds at 82.52167869589312 (closed form 82.5216786958929; the same on the far side, either hand, either wall mode, and for the profile centred on its plane). scx makes 42 faces with joined walls and the pin makes 30: scx splits its walls in more pieces, and the body passes the checks.
+
+**Cost** (instructions:u, release, one pinned core, best of 3, op minus the same run without the op; main 503e671ce):
+
+| Case | Main | Branch | Pin |
+|---|---|---|---|
+| e3ff, 2 turns (built) | refused, 0.44M | 625.2M | 3628.3M at tol 1e-5 (16833M at 1e-4); branch/pin 0.17 |
+| round wires, disc r 2 at 20, pitch 1, 3 turns (built) | 151.27M, 18 faces | 170.20M (+12.5%), 20 faces | 1138.8M (PF656) |
+| pipe, pitch 1, 1.5 turns (refused `Hollow`) | 13.27M | 28.40M (2.14x) | takes no holes |
+
+Only coils whose profile spans more pitches than their whole turns take the wider cut. In scx-make `screw`, scx-paths `helix` and scx-planar `stack`, those are the two cases above (traced with a temporary print) and the new tests. The trapezoid, rectangle, square and tube cases are unchanged. No corpus case calls the meeting route (t_tess_bodies' thread is 5 turns, under its reach), so case-cost was not run.
+
+**Tests.** scx-make `screw::three_copies_over_the_height_in_two_turns_build_their_union` (e3ff at the closed form, both hands, both wall modes, two placements, on-screw and validity checks). scx-planar `stack::tests::copies_asked_beyond_those_met_cut_the_sides_they_cover` (each stack of 1 to 3 copies is one piece of area `h + (n - 1) p`). The pin has no test of this coil; none removed.
+
+- retries: none.
+- slow-downs: round wires (3 turns, built) 151.27M -> 170.20M (1.125x), and the refused hollow pipe 13.27M -> 28.40M (2.14x main): both from the extra cuts by the copies past `met`. Not corpus cases, so no SD row was needed under the 1.2x rule; recorded here for the refused case.
+- sampled: none. solidcore bugs: none new (`coil-overlapping-itself` updated: scx now builds it).
+## sweep-surf4 port slice 2 as built (12-06): PF1203, a blend continued across its section past a foot
+Branch `area-sweep-surf4-2`. The pin's `surface::extend::blend::blend_extended` (across-t branch of `extended_by_distance_at`'s procedural-blend arm), built to the approved design (handoff sweep-surf3).
+- **Representation.** `BlendSurface` gains `across: Option<Extent1d>`, the section's `t` range past `[0, 1]` in the base net's `v`. `BlendNet` is unchanged. The net is the base net continued Natural past each foot it reaches over (`SideRows::grown` Natural, the continuation the pin's net extension makes), in the blend's own frame before the flips and placement, so `transformed`, `reversed` and the record rebuild the same net bit for bit. `BlendSurface::placed_across` makes one; `across()` reads it.
+- **Bound.** The pin's `max(eps, eps G + rounding) (1 + gamma_2)` per foot, `G = T_m(x) (max W max V) / (min W min V) (1 + gamma_(4m+16))`, with `growth`, `section_weight_range` (chord and circle), `chebyshev` and `net_weights` ported into `procedural::blend`. The module doc says why `G` encloses the gap (separable map, one polynomial of degree `m` on the source, Chebyshev's extremal property, positive weights) and what it rests on: `eps` certified, an exact chord or single circular arc over a net of one span down `v`, and the weights proved positive.
+- **Refused by name** (`SurfaceError::NotExtendable` across `v`): a G^n section (the thumbweight's enclosure is owed; the pin's `gn_weight_range`/`thumbweight` not ported), a conic section (not the pin's), a two-arc circle or any net of more than one span down `v`. Also `BlendSurface::extended` along `u` on a face with `across` (the spine edit rebuilds the section only).
+- **Distance.** `mirror::blend_by_distance`'s `V` refusal is now `across_by_distance`: the same bracket and Illinois steps (`solve`) over asks that are faces past the foot, measured by `length_across_side` on the continued net at `measured`'s middle (the pin measures at `dom`'s, as it is handed only `dom`); weights not positive bound the bracket; a face whose bound is not finite is refused NotExact, as the pin's.
+- **Consumers** (listed at the field): the record carries it (format version 8, new kind `blend_across`: the blend face's fields, then the range; older records read unchanged); scx-offset `surface::identity` declines a face with `across` up front, so its offset is `Definition::Offset` of the whole face; scx-offset `net::offset_net`, scx-blend `stand_in::surface_stands_for` and scx-surface `offset::folded` read an offset's placement, keeping its base surface (and `across`) whole.
+- **Pin mapping.** `surface::extend::blend::blend_extended` -> `extend::mirror::across_by_distance` + `BlendSurface::across_to` (partial: G^n); `thumbweight` not ported (G^n refused); `continuation::{growth, chebyshev, net_weights}` -> `procedural::blend::*` (whole); `section_weight_range` partial (no G^n arm); `section_degree` -> `across_to`'s match; `gn_weight_range` not ported. The ledger said `ported` for all of these against `extend::extend`/`section::area::certified`, which held none of it: corrected.
+- **Tests.** scx-surface `extend`: `a_round_grown_past_a_foot_by_a_distance_stays_on_its_cylinder_its_bound_grown_by_t4` (ported from the pin's `a_round_continues_on_its_ball_past_a_foot_with_its_bound_grown_in_closed_form`: both feet, arc of the distance, the bound against `eps T_4(x) Vmax/Vmin`, the source kept bit for bit, the spine edit refused), `a_chord_blend_grown_past_a_foot_by_a_distance_runs_on_along_its_chord` (`T_2`), `a_gn_round_past_a_foot_is_refused_by_name`; the across assertions in `a_blend_grown_along_its_spine_by_a_distance_stays_on_its_cylinder` removed on purpose (they asserted the old PF1203 refusal). scx-record `blend::a_blend_face_past_its_feet_round_trips` (v8, three ranges, placements and flips, bit for bit). scx-offset `offset_faces::a_round_past_its_feet_offsets_as_its_definition` (route Defined, distance from the spine past the feet too). The pin's G^n tests (`a_gn_section_continues_past_a_foot_...`, `an_equal_area_gn_section_continues_...`) not portable until G^n is built: test-gaps.md.
+- Cost: no corpus case reaches `blend_by_distance` across `v` (it refused on main); the other faces' paths do one more `Option` field. case-cost not run (no corpus code changed on any path a case reaches).
+- retries: none (refusals typed; the identity's decline is decided up front from `across`). slow-downs: none measured; the across solve rebuilds the face per ask (each a continuation of one side's rows, no certification run), as the u route does. sampled: none. solidcore bugs: none.
+
+## boolean finish6 slice 1 as built (12-05): a loft cut by a box and its halves united (PF935)
+
+**Case.** The loft of circles of radius 5, 4 and 5 at heights 0, 5 and 10 (one wall net that closes round the tube, with a period in u), cut by the box from `(0.3, -8, -1)` of size `(9, 16, 12)`. The two halves are united, in both orders. The pin builds every step. Halves: 5F/9E/6V, 270.3777864927273, and 4F/6E/4V, 322.33602748454695. Unions: 5F/9E/6V, 592.713813977274(3, 4). Main refused both unions on the pair of the halves' walls (`SsiPair [Nurbs, Nurbs]`, Unresolved, size 1e-5).
+
+**First gap: two patches of one net.** The two walls are patches of the same net. The plane `x = 0.3` is not a line of constant u on the loft, so the windows overlap in thin strips each side of the cut. The rims and region path (PF694) left those strips undecided. The pin's `base_coincidence_check` first asks whether the two surfaces are one (`core::ptr::eq`), and if they are, it takes them as coincident. Now `scx_ssi::analytic::intersect` answers two NURBS surfaces that are one net (the same `Arc`, or equal by value: knots, points, weights and period) in closed form, `overlap::one_net`. It returns the uv rectangles both extents share, one per turn that meets, trying shifts of minus one, zero and plus one period on a periodic direction. They come back as `Intersection::Coincident`. If no rectangle has width, the answer is `Closed::General` and the general path runs as before. A net that crosses itself is not looked for, as in the pin.
+
+**Second gap: a face read a turn past the net's domain.** The half whose wall runs on across the net's seam has its uv box below the domain's start (u in [-0.25, 0.25] about the seam, pieces cut at the copies' knot lines). The field path's `Net::of` asked `Surface::to_nurbs` for such pieces, and a NURBS restriction refused anything outside the knots, so the wall against the other half's cut plane was Unresolved. `scx_surface::to_nurbs::restrict` now reads a window that lies past the domain in a direction with a period, within one copy (`turned`). It restricts the domain's own piece, moved back by the whole periods, then moves its knots forward again, with the ends exactly the window's own. So the piece's points are the net's at every uv, to the rounding of the shift. A window across a copy's end is still refused, and so is a net with no period.
+
+**After.** Both unions of the row's box build: 3F/5E/4V, valid. The volume is 592.7138139772742 in one order and 592.7138139815504 in the other (7e-12 relative), and the halves add up to the loft. scx's union has fewer faces than the pin's 5F/9E/6V because the two wall pieces of one net merge back into one face. That is equally correct: the loft itself is 3F. The same holds for the box at `x = 1`.
+
+**Not yet (PF1267, ssi area).** Three of the six boxes probed still stop, each at a plane cut against the wall where the plane contains the wall's boundary curve and meets a cap circle at the window's corner. The boxes are at `x = 0` (the plane holds the seam-side iso lines), `x = 1, y = 1` and `x = 1, z = 4`. Each stops as Unresolved, size 0, at that corner, in the field path's touch stage. The rims fallback leaves those sides undecided. The box `z` 3 to 6 builds (4F/5E/3V on the pin).
+
+**Count rows moved.** In the defeature replay, `feature_executive/upstream::add_by_faces_extrusion`, `multi_feature_adv_extrusion` and `multi_feature_extrusion` now build their first two features. They still match the pin's volume, and they now stop at feature 2 rather than feature 0, both as `Boolean:Unsupported:SsiPair`.
+
+**Mapping.**
+- `solidcore::surface::surface::p8::Surface::base_coincidence_check` (partial) -> also `scx_ssi::analytic::overlap::one_net`, its first test (one surface). Ledger note updated.
+- No pin twin for `turned`: it serves scx's reading of a face's box past a periodic net's seam.
+
+**Tests.** Added:
+- scx-ssi `analytic::tests::patches_of_one_net_are_coincident_over_the_rectangle_both_reach` (touching windows and a net of another radius give General).
+- `analytic::tests::patches_of_one_periodic_net_share_the_rectangle_a_turn_over`.
+- scx-surface `closed_nets::a_closed_net_restricts_to_a_window_a_turn_past_its_domain` (windows before, at and past the domain; across the seam refused; no period refused).
+- scx-make `loft_cut_rejoined::a_loft_cut_by_a_box_is_whole_again_when_its_halves_unite` (the row's box and `x = 1`; halves add up, unions in both orders, contract).
+
+None removed.
+
+sampled: none added. The pair of one net is closed form, and the plane against the wall builds through the field path, not a sampled one. retries: none. slow-downs: see the slice report's case-cost. solidcore bugs: none.
+
+## ledger audit 1 as built (12-06, area-ledger-audit1-1): do "ported"/"replaced" blend and boolean rows hold?
+- Method: the 80 largest `ported`/`replaced` rows (60 blend, 20 boolean; 230 to 1126 pin lines). Each pin function's result-changing decisions (branches, refusals, routes) were listed and looked for in scx, from the ledger target first, then by search. Read-only; no code moved.
+- Results: blend 37 all present, 15 missing decisions, 6 wrong key, 2 undecided; boolean 15 all present, 5 missing, 0 wrong key. Error rate (missing + wrong key over checked) 26/80 = 33% (blend 21/60 = 35%, boolean 5/20 = 25%). Two missing rows also had a wrong key.
+- Ledger: 20 missing rows set to `partial` with the missing decisions and pin lines in the note (rule LA1). 6 wrong-key rows retargeted, and the two missing rows with a wrong key retargeted too. The earlier note is kept after "was:". `balls_fold` targets now resolve (`scx_surface::blend::net::Blend::balls_fold`, three rows). `pin-ledger --check` names no new failure; three old ones are gone.
+- Undecided, left unchanged: `fillet_geom::p2::srf_srf_intersection_with_context` (whether each caller's arc choice and candidate pick match the pin) and `p5::end_sections_fit_their_faces_with_ops` (the pin's "not judged" gates; whether the crease trim builds the same result).
+- Many missing decisions are refusals of built pin cases that scx already names (BL10, BL12, BL22b, BL29c, RailsCross, NotPlane/ConeWall, WireInFaceShell, VerticesWithinCoincidence, TouchBesideSheet). The ledger called those functions ported or replaced anyway.
+- retries: none. slow-downs: none (ledger/doc only). sampled: none. solidcore bugs: none.

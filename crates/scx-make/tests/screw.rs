@@ -1254,3 +1254,25 @@ fn every_trimmed_wall_is_listed_under_its_segment() {
         }
     }
 }
+
+/// PF969 (the conformance coil `e3ff`, docs/12 `coil-overlapping-itself`): a 1 wide
+/// rectangle 1.6626 high screwed two turns at pitch 0.5489. Its height spans three pitches,
+/// while the arrangement meets only the two turns' copies. Each half-plane holds two copies
+/// a pitch apart, so the union is `pi (R^2 - r^2)(height + pitch)`, the pin's
+/// 82.521678695893. It was refused as undecided: a piece of a side moved three steps ended
+/// inside another copy's piece. (The pin makes 30 faces; scx makes 42 with joined walls, its
+/// walls split in more pieces, and the body passes the checks.)
+#[test]
+fn three_copies_over_the_height_in_two_turns_build_their_union() {
+    let (r, h, pitch) = (5.438810721799221, 1.662592294022045, 0.5489166581800072);
+    let want = PI * ((r + 1.0) * (r + 1.0) - r * r) * (h + pitch);
+    for z0 in [0.0, -h / 2.0] {
+        let rect = [polygon(&[
+            [r, z0],
+            [r + 1.0, z0],
+            [r + 1.0, z0 + h],
+            [r, z0 + h],
+        ])];
+        assert_union(&rect, 1.0, pitch, 2.0, want);
+    }
+}

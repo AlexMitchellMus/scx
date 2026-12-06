@@ -866,3 +866,47 @@ fn a_rounded_bodys_blend_faces_keep_their_pcurves() {
     let back = scx_record::decode(&bytes, &Document::default(), Limits::default()).unwrap();
     assert_eq!(loops(&back), want, "binary");
 }
+
+/// A blend face continued past its section's feet (format version 8, `blend_across`,
+/// PF1203) reads back as the face written, to the bit, its `t` range kept, under a
+/// placement and either flip; a face on its section still writes the `blend_net` kind.
+#[test]
+fn a_blend_face_past_its_feet_round_trips() {
+    let net = square(Size::Constant(mm(2.0)), Section::Circle)
+        .to_nurbs(
+            Extent1d::new(0.0, 4.0).unwrap(),
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let turn = Affine::from_axes(
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::new(1.0, 2.0, 3.0),
+    );
+    let on = BlendSurface::placed(net.clone(), &Affine::IDENTITY, [false, false]).unwrap();
+    let on = Surface::Procedural(Arc::new(Procedural::new(on).unwrap()));
+    for across in [
+        Extent1d::new(0.0, 1.25).unwrap(),
+        Extent1d::new(-0.5, 1.0).unwrap(),
+        Extent1d::new(-0.25, 1.5).unwrap(),
+    ] {
+        for (place, flip) in [
+            (Affine::IDENTITY, [false, false]),
+            (turn, [true, false]),
+            (turn, [false, true]),
+        ] {
+            let face =
+                BlendSurface::placed_across(net.clone(), &place, flip, Some(across)).unwrap();
+            assert_eq!(face.across(), Some(across));
+            assert!(face.bound().is_finite() && face.bound() >= net.bound().unwrap());
+            let s = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
+            face_round_trips(&s);
+            assert!(txt(&s).contains("blend_across"));
+        }
+    }
+    assert!(!txt(&on).contains("blend_across") && txt(&on).contains("blend_net"));
+}
