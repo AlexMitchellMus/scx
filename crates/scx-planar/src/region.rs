@@ -99,7 +99,7 @@ impl Polycurve {
     /// ([`PlanarError::Open`] names a joint that misses); a general segment proved a line or
     /// an arc taken as one; no degenerate segment; no two segments crossing or touching
     /// away from a shared joint (an open chain's end within the resolution of another
-    /// segment touches it).
+    /// segment touches it; a closed pair thinner than the resolution touches itself).
     ///
     /// # Errors
     ///
@@ -180,7 +180,9 @@ impl Region {
     /// 3. no segment is degenerate ([`PlanarError::Degenerate`]);
     /// 4. no two segments cross ([`PlanarError::Crossing`]) or touch
     ///    ([`PlanarError::Touching`]), within or between loops: a crossing anywhere is
-    ///    reported before a touch, each as the least pair by loop and index;
+    ///    reported before a touch, each as the least pair by loop and index. A loop of two
+    ///    lines or arcs that lies within `res` of itself along its whole length (an arc and
+    ///    its chord thinner than `res`) touches itself;
     /// 5. every hole is inside the outer loop ([`PlanarError::HoleOutside`]) and none is
     ///    inside another ([`PlanarError::HoleInHole`]), least index first;
     /// 6. each loop's orientation is decided by its signed area; the outer loop is made
@@ -545,7 +547,35 @@ fn contacts(loops: &[Pending], res: f64) -> Vec<(Contact, SegmentRef, SegmentRef
         let (a, b) = if ra <= rb { (ra, rb) } else { (rb, ra) };
         found.push((c, a, b));
     }
+    for l in loops {
+        if sliver(l, res) {
+            let at = |segment| SegmentRef {
+                in_loop: l.id,
+                segment,
+            };
+            found.push((Contact::Touching, at(0), at(1)));
+        }
+    }
     found
+}
+
+/// Whether `l` is a closed loop of two lines or arcs on the same two joints that lies within
+/// `res` of itself along its whole length. Both segments are symmetric about the bisector of
+/// the chord they share, so their middles, both on it, are where they are farthest apart.
+/// The pair test cannot see such a loop when every point is within the joints' reach (an arc
+/// of large radius and its chord, PF1605): the events there belong to the joints.
+fn sliver(l: &Pending, res: f64) -> bool {
+    let [a, b] = l.segments.as_slice() else {
+        return false;
+    };
+    let simple = |s: &Segment| matches!(s, Segment::Line { .. } | Segment::Arc { .. });
+    if l.open || !simple(a) || !simple(b) || a.end() != b.start() || b.end() != a.start() {
+        return false;
+    }
+    let gap2 = IP::exact(a.point_at(0.5))
+        .sub(IP::exact(b.point_at(0.5)))
+        .norm2();
+    greater(gap2, Iv::exact(res).sq()) != Verdict::Yes
 }
 
 fn check_contacts(loops: &[Pending], res: f64) -> Result<(), PlanarError> {

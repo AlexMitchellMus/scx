@@ -2676,11 +2676,35 @@ pub(super) fn link(
                     Some(kj.cell) == segment && bits(span_j) == bits(span_i)
                 })
             });
-            if found.len() == 2 && one_segment && apart {
+            // Or two crossings of one edge on its two segments either side of a knot (the
+            // node's branches crossing the edge either side of the knot it lies at): each
+            // segment of the piece across that edge, one of them the port's own, the other
+            // sharing its end at the same bits (PF1585).
+            let line = found
+                .first()
+                .and_then(|&j| info(j))
+                .map(|(kj, _)| (kj.line, kj.horizontal));
+            let touching = |s: [f64; 2]| {
+                let [a, b] = bits(s);
+                let [c, d] = bits(span_i);
+                a == c || a == d || b == c || b == d
+            };
+            let two_segments = found.iter().all(|&j| {
+                info(j).is_some_and(|(kj, (_, _, span_j))| {
+                    Some(kj.cell) == segment
+                        && Some((kj.line, kj.horizontal)) == line
+                        && (bits(span_j) == bits(span_i) || touching(span_j))
+                })
+            });
+            if found.len() == 2 && (one_segment || two_segments) && apart {
                 let exact: Vec<usize> = found
                     .iter()
                     .copied()
-                    .filter(|&j| info(j).is_some_and(|(_, (pj, _, _))| same_bits(pi, pj)))
+                    .filter(|&j| {
+                        info(j).is_some_and(|(_, (pj, _, span_j))| {
+                            same_bits(pi, pj) && bits(span_j) == bits(span_i)
+                        })
+                    })
                     .collect();
                 if exact.len() == 1 {
                     found = exact;

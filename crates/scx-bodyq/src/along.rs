@@ -31,10 +31,12 @@
 use core::ops::{Add, Mul, Sub};
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, UseGeom};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::Expansion;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::taylor_model::TmN;
 use scx_num::trig::Trig;
@@ -523,6 +525,44 @@ impl Faces<'_> {
         a.sign = ka;
         b.sign = kb * turn;
         Ok(Self::Two(Box::new([a, b])))
+    }
+}
+
+impl<'a> Faces<'a> {
+    /// [`Faces::between`], where a surface with no field may be read through its NURBS form
+    /// along `pcurve`, the curve's image on it at the curve's own parameter over `interval`
+    /// (as [`Edge::of`] reads a face through its use). Face a's normal is its natural one,
+    /// face b's turned where `turn` is `-1`. A pcurve along a knot line is read on the side
+    /// left of its direction, which is the face's where the net is smooth across that line
+    /// (the angle reads the normal's direction only). A surface with neither a field nor a
+    /// net and a pcurve is `Unsupported`.
+    pub(crate) fn between_read(
+        [(sa, fa, pa), (sb, fb, pb)]: [(&'a Surface, FaceId, Option<&'a Curve2>); 2],
+        interval: Extent1d,
+        turn: f64,
+    ) -> Result<Self, BodyqError> {
+        if Field::of(sa).is_some() && Field::of(sb).is_some() {
+            return Self::between([(sa, fa), (sb, fb)], turn);
+        }
+        let side = |s: &'a Surface, f: FaceId, p: Option<&'a Curve2>, k: f64| {
+            if let Some((mut field, sense)) = Field::of(s) {
+                field.sign = sense * k;
+                return Ok(Side::Field(field));
+            }
+            match (NetUse::net_of(s), p) {
+                (Some(net), Some(p)) => {
+                    Ok(Side::Net(NetUse::new(net, p, interval, Sense::Forward, k)))
+                }
+                _ => Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+                    at: Entity::Face(f),
+                })),
+            }
+        };
+        let net = if Field::of(sa).is_none() { fa } else { fb };
+        Ok(Self::Uses {
+            sides: Box::new([side(sa, fa, pa, 1.0)?, side(sb, fb, pb, turn)?]),
+            net,
+        })
     }
 }
 

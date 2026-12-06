@@ -258,7 +258,7 @@ fn lines(
 }
 
 /// A line and a circle: two crossings, a touch, or none.
-fn line_circle(
+pub(super) fn line_circle(
     p: Point2,
     u: Vec2,
     apex: Option<Point2>,
