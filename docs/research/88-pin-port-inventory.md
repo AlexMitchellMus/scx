@@ -46830,3 +46830,29 @@ Tests: scx-surface `intersect::ruling::tests::a_line_on_an_end_ruling_square_to_
 sampled: none. retries: none. slow-downs: none known, not measured with a counter (the closed form replaces a net
 read that left the curve undecided; the added test, `Ruling::of` on every line against a screw sweep, is a few vector
 products). solidcore bugs: none. pin-shape: none.
+
+
+### values-map2 port slice 7 as built (12-06, PF1591: B18, B21)
+
+Branch area-values-map2-7, on slice 5. Pin -> scx:
+
+- `Seg2Geom::closest_param` -> `Segment::closest_param(p) -> Option<f64>` (new `segment_closest.rs`), partial on
+  purpose. Line, arc and circle are the pin's exact forms (the line's projection scaled so its squared length cannot
+  overflow). For an ellipse arc, a cubic, the hyperbola and a Bezier the pin samples 64 places and refines each dip by
+  Newton's method with a finite-difference second derivative, so it can miss a nearest place that does not dip at a
+  sample. scx takes the zeros of `(P(s) - p) . P'(s)` and the two ends: a Bernstein polynomial of degree `2n - 1` for
+  a Bezier of degree n, of degree 5 for the hyperbola (`(A - pW) . (A'W - AW')`), and over each quarter turn of an
+  ellipse arc a quartic in the half-angle tangent. `scx_algo::bernstein_roots` isolates them; the nearest wins, with
+  the pin's "clearly nearer" rule (`d + 1e-12 (1 + d) < near`), taken in parameter order where the pin starts from
+  its lowest sample. Nothing is sampled, so no Owed tag. `None` for a point that is not finite or sums that
+  overflow.
+- `Seg2Geom::distance_to` -> `Segment::distance_to(p) -> Option<f64>`, whole: the existing exact line and arc
+  distance (placement), now the distance to the point at `closest_param` for the other kinds where it was `None`.
+- `Loop2::circle`, `circle_from`, `polygon` (solidcore `cad-values`) -> the same on `scx_profile::Loop2`, whole and
+  loose (nothing checked, as the pin).
+
+Tests: added general_segments `closest_params_find_the_nearest_point_of_each_kind` (exact line, arc, ellipse
+vertex cases; every kind against a 20001-sample scan, never farther) and scx-profile loose
+`loop_constructors_follow_the_pin`. None removed. sampled: none. retries: none. slow-downs: none (new readers, no
+callers yet; at most four quartics per ellipse arc, one degree-17 polynomial for a degree-9 Bezier, against the
+pin's 65 point evaluations plus Newton). solidcore bugs: none. pin-shape: none.

@@ -748,3 +748,65 @@ fn interior_points_are_classified_inside() {
         assert_eq!(r.classify(q).ok(), Some(Place::Inside), "{q:?}");
     }
 }
+
+#[test]
+fn closest_params_find_the_nearest_point_of_each_kind() {
+    // Exact cases: the projection on a line, the angle on an arc, the nearer end off it.
+    let line = Segment::line(p(0.0, 0.0), p(4.0, 0.0));
+    assert_eq!(line.closest_param(p(1.0, 3.0)), Some(0.25));
+    assert_eq!(line.closest_param(p(-2.0, 1.0)), Some(0.0));
+    assert_eq!(line.closest_param(p(9.0, 1.0)), Some(1.0));
+    assert_eq!(line.distance_to(p(1.0, 3.0)), Some(3.0));
+    let quarter = Segment::arc(p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0), Sense::Forward);
+    let s = quarter.closest_param(p(2.0, 2.0)).unwrap();
+    assert!((s - 0.5).abs() < 1e-15, "{s}");
+    assert_eq!(quarter.closest_param(p(1.0, -0.1)), Some(0.0));
+    assert_eq!(quarter.closest_param(p(-1.0, 0.1)), Some(1.0));
+    // An ellipse's nearest point to a point on its major axis beyond it is the vertex.
+    let ellipse = Segment::ellipse(
+        p(0.0, 0.0),
+        Vec2::new(2.0, 0.0),
+        0.5,
+        [p(0.0, -1.0), p(0.0, 1.0)],
+        Sense::Forward,
+    );
+    let s = ellipse.closest_param(p(5.0, 0.0)).unwrap();
+    assert!((s - 0.5).abs() < 1e-12, "{s}");
+    assert!((ellipse.distance_to(p(5.0, 0.0)).unwrap() - 3.0).abs() < 1e-12);
+    // Every kind: no denser sample is nearer, and the place is a stationary one.
+    for seg in one_of_each() {
+        for q in [
+            p(0.3, 0.7),
+            p(2.0, 1.0),
+            p(5.0, -3.0),
+            p(-1.0, 4.0),
+            p(1.0, -1.0),
+            p(3.0, 1.5),
+        ] {
+            let s = seg.closest_param(q).unwrap();
+            assert!((0.0..=1.0).contains(&s));
+            let d = seg.distance_to(q).unwrap();
+            if !matches!(
+                seg.kind(),
+                scx_planar::SegmentKind::Line
+                    | scx_planar::SegmentKind::Arc
+                    | scx_planar::SegmentKind::Circle
+            ) {
+                assert_eq!(d, seg.point_at(s).distance(q));
+            }
+            let n = 20_000;
+            let sampled = (0..=n)
+                .map(|i| seg.point_at(f64::from(i) / f64::from(n)).distance(q))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                d <= sampled + 1e-12,
+                "{seg:?} {q:?}: {d} > sampled {sampled}"
+            );
+            assert!(
+                d >= sampled - 1e-6,
+                "{seg:?} {q:?}: {d} far below sampled {sampled}"
+            );
+        }
+    }
+    assert_eq!(line.closest_param(p(f64::NAN, 0.0)), None);
+}
