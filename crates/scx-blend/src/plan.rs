@@ -1309,6 +1309,20 @@ impl Plan {
             .find_map(|c| c.trace().and_then(Trace::retried))
     }
 
+    /// The proofs owed for retries its chains' runs took ([`Trace::runs_retried`]), each
+    /// kind once: [`scx_num::cert::Owed::ScxRetry`] for row `PF1616`'s fallback.
+    pub(crate) fn runs_retried(&self) -> Vec<scx_num::cert::Owed> {
+        let mut seen: Vec<scx_num::cert::Owed> = self
+            .chains
+            .iter()
+            .filter_map(|c| c.trace())
+            .flat_map(Trace::runs_retried)
+            .collect();
+        seen.sort();
+        seen.dedup();
+        seen
+    }
+
     /// The analytic surface `face` stands for, where it is a NURBS or offset face beside an
     /// asked edge read as one ([`crate::stand_in`]); its own surface otherwise.
     pub(crate) fn surface_of<'s>(&'s self, face: FaceId, own: &'s Surface) -> &'s Surface {

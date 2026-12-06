@@ -463,6 +463,7 @@ fn march_piece(
             tol,
             swapped: [None; 2],
             stalls: [None; 2],
+            retried: run.retried(),
         },
         whole: free || exit.is_none(),
     }))

@@ -3253,6 +3253,10 @@ fn blend_metered(
         // a read of the plan took a refusal as the pin takes it (RD14, RD15)
         cx.scratch.owe(Owed::PinRetry, None);
     }
+    // a run's trace that fell back to the edge's own march (row PF1616, `Run::retried`)
+    for owed in plan.runs_retried() {
+        cx.scratch.owe(owed, None);
+    }
     // the rounds wider than their faces go first, the others round what they leave (row
     // PF1271, the pin's `overflow_first`), decided from the plan
     if let Some(done) = overflow_first(body, &plan, asks, opts, cx, budget)? {
