@@ -280,6 +280,16 @@ fn a_circle_in_every_mode() {
         // the strip closes round: every side edge is shared
         let faces = body.faces().len();
         assert_eq!(shared(body), faces, "{r:?}");
+        // the rim moved along the axis is the cylinder itself, not its ruled NURBS form
+        let along = matches!(r.rulings, Rulings::Direction(_))
+            || (matches!(r.rulings, Rulings::Normal) && r.face == Some(top))
+            || (matches!(r.rulings, Rulings::Tangent) && r.face == Some(side));
+        assert_eq!(
+            body.faces()
+                .all(|f| matches!(f.record().surface, scx_surface::Surface::Cylinder(_))),
+            along,
+            "{r:?}"
+        );
     }
 }
 
