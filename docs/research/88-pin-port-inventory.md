@@ -42968,3 +42968,13 @@ the pin's result; this slice clears both for that face.
 - Still open for 4567: the margin extension of the side faces (PF1512, swap-misc5-2's Ruled route, now to go
   through `extend_sides`): with misc5-2 applied and this slice, 4567 is next refused at face 5, a fold at
   `u = 2.21` inside its Natural margin extension (box to 1.0, extension to 2.39), not on the face.
+
+
+## swap-misc6 port slice 1 as built (12-06): PF1511 offset kinks
+- Cause of 16806 (Ruled route, PF1512): Survey::valleys found a flat valley at the corner (u=1, v=2) of two offset nets where the Ruled sides begin. At the point the relative form is indefinite (det about -4.8e8). Over the floor box it straddles 0 because the fitted offset nets were halved towards each joint (spans 1.5e-5 to 2.6e-5, S_vv about 8e4 along S_v).
+- scx gave every offset joint a knot of multiplicity p - 1. Where the base is only once differentiable (a knot of multiplicity p - 1, or the joint of a Ruled continuation), the offset is only continuous, because the normal's derivative takes the base's second partials. The pin's offset_knots (offset/construction/sheets.rs) takes such a break 3 - min(c, 2) = 3 times.
+- Port: SurfaceFn::kinks (approximate.rs) lists the joints where steps::<2> holds (offset.rs joints). knots_of takes those p times. The choice is exact and made up front; nothing is retried.
+- pin -> scx: solidcore offset::construction::sheets::offset_knots -> scx_surface::procedural::offset::joints + approximate::knots_of (whole for the multiplicity rule).
+- Tests: procedural::offset::tests a_joint_where_the_base_is_once_differentiable_is_a_kink_of_the_net, a_ruled_continuation_is_a_kink_of_the_offset. No tests removed.
+- 16806 on the Ruled WIP: the valley refusal is gone and the shell op takes about 5 s instead of 21 s. It now refuses Replace Section edge 4 Stalled (a march), at (54.06, 9.31, -5.54). PF1512 is still blocked.
+- retries: none. slow-downs: none measured; nets with kinks need fewer spans. sampled: none. solidcore bugs: none. pin-shape: none.

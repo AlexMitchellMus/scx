@@ -488,6 +488,10 @@ impl Measure<3> for Scripted {
         &[]
     }
 
+    fn kinks(&self, _: ParamAxis) -> &[f64] {
+        &[]
+    }
+
     fn sample(&self, _: f64, _: f64) -> [f64; 3] {
         [0.0; 3]
     }
