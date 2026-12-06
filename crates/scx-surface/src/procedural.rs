@@ -107,7 +107,7 @@ pub use blend::BlendSurface;
 pub use draft::{DraftWall, MAX_DRAFT_PIECES};
 pub use in_volume::InVolume;
 pub use offset::{Fold, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS, Offset, OffsetProof, OffsetWritten};
-pub use path::PathMotion;
+pub use path::{Carry, PathMotion};
 pub(crate) use revolved::revolution_offset;
 pub use revolved::{
     MAX_PIECES as MAX_REVOLVED_PIECES, PLANE as REVOLVED_PLANE, RECOGNISED as REVOLVED_RECOGNISED,
@@ -167,7 +167,8 @@ pub enum ProceduralError {
     /// frame: the cause through [`std::error::Error::source`].
     Net(NurbsSurfaceError),
     /// A radial law with no points, points of different counts, a value not finite, angles
-    /// not strictly ascending, or a direction that is zero or not square to the axis.
+    /// not strictly ascending, or a direction that is zero or not square to the axis; or a
+    /// path motion's upright direction that the path's tangent runs along somewhere.
     /// `Refused`.
     Law,
     /// A screw of no pitch and no law: that is a [`Revolution`]. `Refused`.

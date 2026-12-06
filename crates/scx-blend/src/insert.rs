@@ -131,6 +131,27 @@ pub struct Blended {
     pub made: Vec<MadeFace>,
     /// The setback corners filled (row `BL14d`), in plan order.
     pub fills: Vec<MadeFill>,
+    /// The asked edges a round wider than its faces took away whole before they were
+    /// rounded (row `PF1271`, the pin's `dropped`), in the order asked; none blend.
+    pub removed: Vec<EdgeId>,
+}
+
+impl Blended {
+    /// The blend that made `done`: the faces `made` and the setback corners `fills`, in plan
+    /// order.
+    #[must_use]
+    pub(crate) const fn new(
+        done: Done<NoItems>,
+        made: Vec<MadeFace>,
+        fills: Vec<MadeFill>,
+    ) -> Self {
+        Self {
+            done,
+            made,
+            fills,
+            removed: Vec::new(),
+        }
+    }
 }
 
 impl Outcome for Blended {
@@ -1103,6 +1124,7 @@ fn blend_asked(
         done,
         mut made,
         fills,
+        removed,
     } = blend_clean(&clean.body, &clean.asks, opts, cx)?;
     for m in &mut made {
         m.ask = clean.places.get(m.ask).copied().unwrap_or(m.ask);
@@ -1110,9 +1132,8 @@ fn blend_asked(
     let changes = clean.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, done.report.work);
     Ok(Blended {
-        done: Done::new(done.body, changes, report),
-        made,
-        fills,
+        removed,
+        ..Blended::new(Done::new(done.body, changes, report), made, fills)
     })
 }
 
@@ -1173,13 +1194,17 @@ fn blend_off(
     work: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let Blended { done, made, fills } = blend_placed(&off.body, &off.asks, opts, cx)?;
+    let Blended {
+        done,
+        made,
+        fills,
+        removed,
+    } = blend_placed(&off.body, &off.asks, opts, cx)?;
     let changes = off.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, work + done.report.work);
     Ok(Blended {
-        done: Done::new(done.body, changes, report),
-        made,
-        fills,
+        removed,
+        ..Blended::new(Done::new(done.body, changes, report), made, fills)
     })
 }
 
@@ -1191,16 +1216,21 @@ fn blend_turned_back(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let Blended { done, made, fills } = blend_off(off, opts, 0, cx)?;
-    let Some((body, back)) = crate::seam_pieces::seams_back(&done.body, turned, cx) else {
-        return Ok(Blended { done, made, fills });
+    let blended = blend_off(off, opts, 0, cx)?;
+    let Some((body, back)) = crate::seam_pieces::seams_back(&blended.done.body, turned, cx) else {
+        return Ok(blended);
     };
+    let Blended {
+        done,
+        made,
+        fills,
+        removed,
+    } = blended;
     let changes = done.changes.then(back, &body, |o| o);
     let report = reported(&body, done.report.work);
     Ok(Blended {
-        done: Done::new(body, changes, report),
-        made,
-        fills,
+        removed,
+        ..Blended::new(Done::new(body, changes, report), made, fills)
     })
 }
 
@@ -1220,18 +1250,23 @@ pub(crate) fn blend_placed(
         done,
         mut made,
         fills,
+        mut removed,
     } = blend_lawful(&split.body, &split.asks, opts, cx)?;
     for m in &mut made {
         if let Some(&e) = split.back.get(&m.edge) {
             m.edge = e;
         }
     }
+    for e in &mut removed {
+        if let Some(&was) = split.back.get(e) {
+            *e = was;
+        }
+    }
     let changes = split.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, done.report.work);
     Ok(Blended {
-        done: Done::new(done.body, changes, report),
-        made,
-        fills,
+        removed,
+        ..Blended::new(Done::new(done.body, changes, report), made, fills)
     })
 }
 
@@ -1251,18 +1286,23 @@ fn blend_lawful(
         done,
         mut made,
         fills,
+        mut removed,
     } = blend_uncut(&cut.body, &cut.asks, opts, cx)?;
     for m in &mut made {
         if let Some(&e) = cut.back.get(&m.edge) {
             m.edge = e;
         }
     }
+    for e in &mut removed {
+        if let Some(&was) = cut.back.get(e) {
+            *e = was;
+        }
+    }
     let changes = cut.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, done.report.work);
     Ok(Blended {
-        done: Done::new(done.body, changes, report),
-        made,
-        fills,
+        removed,
+        ..Blended::new(Done::new(done.body, changes, report), made, fills)
     })
 }
 
@@ -1531,11 +1571,11 @@ fn full_round_in_turns(
     }
     let _ = record_owed(&mut body, cx.scratch, mark);
     let report = reported(&body, work);
-    Ok(Some(Blended {
-        done: Done::new(body, changes, report),
+    Ok(Some(Blended::new(
+        Done::new(body, changes, report),
         made,
         fills,
-    }))
+    )))
 }
 
 /// (pins #24186, #24756) Chamfers some of whose edges turn over
@@ -1670,7 +1710,7 @@ fn in_turns(
     };
     let mut at = body.clone();
     let mut changes: Option<Changes> = None;
-    let (mut made, mut fills) = (Vec::new(), Vec::new());
+    let (mut made, mut fills, mut removed) = (Vec::new(), Vec::new(), Vec::new());
     let mut chains = 0;
     for turn in turns {
         // the turn's asks on `at`, and each one's place in `asks`
@@ -1688,7 +1728,9 @@ fn in_turns(
             done,
             made: m,
             fills: f,
+            removed: r,
         } = done;
+        removed.extend(r);
         let next = chains + m.iter().map(|x| x.chain + 1).max().unwrap_or(0);
         for mut x in m {
             x.ask = places.get(x.ask).copied().flatten().unwrap_or(x.ask);
@@ -1706,9 +1748,12 @@ fn in_turns(
     }
     let report = reported(&at, work);
     Ok(Blended {
-        done: Done::new(at, changes.unwrap_or_default(), report),
-        made,
-        fills,
+        removed,
+        ..Blended::new(
+            Done::new(at, changes.unwrap_or_default(), report),
+            made,
+            fills,
+        )
     })
 }
 
@@ -2972,11 +3017,11 @@ fn others_then_trimmed(
     let mut every = first.fills;
     every.extend(fills);
     let report = reported(&out, budget.used() + first.done.report.work);
-    Ok(Some(Blended {
-        done: Done::new(out, changes, report),
-        made: all,
-        fills: every,
-    }))
+    Ok(Some(Blended::new(
+        Done::new(out, changes, report),
+        all,
+        every,
+    )))
 }
 
 /// How near two new vertices at one old vertex are one (and a new edge's curve to a vertex
@@ -3125,6 +3170,11 @@ fn blend_metered(
         // a read of the plan took a refusal as the pin takes it (RD14, RD15)
         cx.scratch.owe(Owed::PinRetry, None);
     }
+    // the rounds wider than their faces go first, the others round what they leave (row
+    // PF1271, the pin's `overflow_first`), decided from the plan
+    if let Some(done) = overflow_first(body, &plan, asks, opts, cx, budget)? {
+        return Ok(done);
+    }
     let routes = route(body, &plan, asks, opts);
     // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
@@ -3184,6 +3234,155 @@ fn blend_metered(
     }
 }
 
+/// Row `PF1271`, the pin's `overflow_first` (solidcore-ops `blend.rs`): where `plan` holds
+/// rounds wider than their faces all across ([`Overflow::Off`]) beside asks that are not,
+/// the asks of the Off chains (the lead) are blended first on their own, on `body`. Each
+/// other asked edge is then what the lead left of it: the edge itself where it lives on, and
+/// the edges cut from it. An asked edge with nothing left is [`Blended::removed`]; what is
+/// left is blended in a second pass on the lead's body, its asks' sizes and sections kept.
+/// `None` where no ask or every ask is Off: the asks go together, as before.
+///
+/// The pin's lead is each ask that overflows alone and in the call of every ask. An Off
+/// chain is read at its edge's middle from its own edge, faces and size (the trace's first
+/// station), so it is off alone exactly where it is off in `plan`: the two are one test
+/// here, decided before anything is built.
+///
+/// Not yet the pin's: its second pass is handed the lead's faces, so where what is left
+/// meets them it is blended as one blend with them; here the second pass is a blend of its
+/// own on the lead's body, so an asked edge that runs from a lead edge's vertex and is not
+/// taken whole is refused, [`InsertError::Unrolled`] with [`RollWhy::Interacts`] naming its chain,
+/// once the lead is built (the pin refuses `unequal_turn.rs`'s step there too). And the pin
+/// takes a round mitred to a lead round at a face's concave corner first with it; here that
+/// pair is split. Both are row `PF1271`'s rest.
+///
+/// # Errors
+///
+/// Either pass's refusal, as [`blend_once`] gives it.
+fn overflow_first(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    budget: &Budget,
+) -> Result<Option<Blended>, InsertError> {
+    let lead_of = |i: usize| {
+        plan.overflows().iter().any(|o| match *o {
+            Overflow::Off { chain, .. } => plan.chains().get(chain).is_some_and(|c| c.ask() == i),
+            _ => false,
+        })
+    };
+    let (lead, rest): (Vec<usize>, Vec<usize>) = (0..asks.len()).partition(|&i| lead_of(i));
+    if lead.is_empty() || rest.is_empty() {
+        return Ok(None);
+    }
+    let pick = |is: &[usize]| -> Vec<BlendAsk> {
+        is.iter().filter_map(|&i| asks.get(i).cloned()).collect()
+    };
+    let first = blend_once(body, &pick(&lead), opts, cx)?;
+    // what the lead left of each other asked edge (the pin reads it by the edge's tag)
+    let out = &first.done.body;
+    let left = |e: EdgeId| -> Vec<EdgeId> {
+        let mut pieces: Vec<EdgeId> = out.edge(e).map(|_| e).into_iter().collect();
+        pieces.extend(
+            first
+                .done
+                .changes
+                .edges
+                .created
+                .iter()
+                .filter(|(p, os)| os.contains(Origin::Edge(e)) && out.edge(*p).is_some())
+                .map(|(p, _)| *p),
+        );
+        pieces
+    };
+    // an edge left that runs from a lead edge's vertex meets the lead's round there, which
+    // the pin's second pass is handed and blends with it as one blend; that pass is not built
+    // (PF1271's rest)
+    let ends_of = |e: EdgeId| {
+        body.edge(e)
+            .map(|ed| [ed.start().id(), ed.end().id()])
+            .into_iter()
+            .flatten()
+    };
+    let lead_ends: Vec<VertexId> = lead
+        .iter()
+        .filter_map(|&i| asks.get(i))
+        .flat_map(|a| a.edges.iter().copied())
+        .flat_map(ends_of)
+        .collect();
+    let meets = |e: EdgeId| ends_of(e).any(|v| lead_ends.contains(&v));
+    let mut removed = Vec::new();
+    let (mut second, mut places) = (Vec::new(), Vec::new());
+    for &i in &rest {
+        let Some(a) = asks.get(i) else { continue };
+        let mut edges = Vec::new();
+        for &e in &a.edges {
+            let pieces = left(e);
+            if pieces.is_empty() {
+                removed.push(e);
+            }
+            if !pieces.is_empty()
+                && meets(e)
+                && let Some(off) = plan
+                    .overflows()
+                    .iter()
+                    .find(|o| matches!(o, Overflow::Off { .. }))
+            {
+                return Err(InsertError::Unrolled {
+                    overflow: Box::new(*off),
+                    why: RollWhy::Interacts {
+                        chain: plan.chains().iter().position(|c| c.ask() == i).unwrap_or(i),
+                    },
+                });
+            }
+            edges.extend(pieces);
+        }
+        if !edges.is_empty() {
+            second.push(BlendAsk {
+                edges,
+                size: a.size.clone(),
+                section: a.section,
+            });
+            places.push(i);
+        }
+    }
+    // each made face named by its ask in `asks` and the chain of `plan` that ask has
+    let chain_of = |ask: usize| plan.chains().iter().position(|c| c.ask() == ask);
+    let named = |mut m: MadeFace, places: &[usize]| {
+        m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
+        m.chain = chain_of(m.ask).unwrap_or(m.chain);
+        m
+    };
+    let Blended {
+        done,
+        made,
+        mut fills,
+        ..
+    } = first;
+    let mut made: Vec<MadeFace> = made.into_iter().map(|m| named(m, &lead)).collect();
+    let (body, changes, work) = if second.is_empty() {
+        (done.body, done.changes, done.report.work)
+    } else {
+        let then = blend_once(&done.body, &second, opts, cx)?;
+        made.extend(then.made.into_iter().map(|m| named(m, &places)));
+        fills.extend(then.fills);
+        removed.extend(then.removed);
+        let changes = done.changes.then(then.done.changes, &then.done.body, |o| o);
+        (
+            then.done.body,
+            changes,
+            done.report.work + then.done.report.work,
+        )
+    };
+    made.sort_by_key(|m| m.chain);
+    let report = reported(&body, budget.used() + work);
+    Ok(Some(Blended {
+        removed,
+        ..Blended::new(Done::new(body, changes, report), made, fills)
+    }))
+}
+
 /// `asks` blended on `edited`, which `first` made of the body they were asked on, with the
 /// changes of both. The edited body's edges are its own, so its trace chooses afresh.
 fn on_edited(
@@ -3194,13 +3393,17 @@ fn on_edited(
     cx: &mut Cx<'_>,
     budget: &Budget,
 ) -> Result<Blended, InsertError> {
-    let Blended { done, made, fills } = blend_once(edited, asks, opts, cx)?;
+    let Blended {
+        done,
+        made,
+        fills,
+        removed,
+    } = blend_once(edited, asks, opts, cx)?;
     let changes = first.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, budget.used() + done.report.work);
     Ok(Blended {
-        done: Done::new(done.body, changes, report),
-        made,
-        fills,
+        removed,
+        ..Blended::new(Done::new(done.body, changes, report), made, fills)
     })
 }
 
@@ -3294,14 +3497,14 @@ fn passes(
         };
         let mut out = out;
         let _ = record_owed(&mut out, cx.scratch, mark);
-        return Ok(Blended {
-            done: {
+        return Ok(Blended::new(
+            {
                 let report = reported(&out, budget.used());
                 Done::new(out, changes, report)
             },
             made,
             fills,
-        });
+        ));
     }
     // the pin's Mixed corner of rounds (row PT15f, pin #22151) is refused before either
     // pass traces, as the pin refuses it before it builds either round
@@ -3345,14 +3548,14 @@ fn passes(
                     one_pass(plan, asks, routes).ok_or(InsertError::WrapSeam { vertex })?;
                 let (out, changes, made, fills) =
                     once(body, plan, asks, &routes, opts, budget, cx)?;
-                return Ok(Blended {
-                    done: {
+                return Ok(Blended::new(
+                    {
                         let report = reported(&out, budget.used());
                         Done::new(out, changes, report)
                     },
                     made,
                     fills,
-                });
+                ));
             }
             for &(ask, arc, asked) in &found {
                 if let Some(a) = part.get_mut(ask) {
@@ -3408,29 +3611,33 @@ fn passes(
         }
     }
     made.sort_by_key(|m| m.chain);
-    Ok(Blended {
-        done: {
+    Ok(Blended::new(
+        {
             let report = reported(&at, budget.used());
             Done::new(at, changes, report)
         },
         made,
         fills,
-    })
+    ))
 }
 
 /// `b` with the notes made since `mark` (a run-out plan's, PF1204) settled on its body, its report's
 /// warnings read again where any was. Costs nothing where none was made.
 fn settled(b: Blended, cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark) -> Blended {
-    let Blended { done, made, fills } = b;
+    let Blended {
+        done,
+        made,
+        fills,
+        removed,
+    } = b;
     let (mut body, changes, report) = (done.body, done.changes, done.report);
     let report = match record_owed(&mut body, cx.scratch, mark) {
         Some(_) => reported(&body, report.work),
         None => report,
     };
     Blended {
-        done: Done::new(body, changes, report),
-        made,
-        fills,
+        removed,
+        ..Blended::new(Done::new(body, changes, report), made, fills)
     }
 }
 

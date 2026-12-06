@@ -65,6 +65,9 @@ fn a_two_turn_thread_on_its_shaft_is_one_clean_solid_checked_in_little_work() {
     assert_eq!(u.faces().count(), 8);
     assert_eq!(f.class, Class::Solid);
     assert!(f.list.is_empty(), "{:?}", f.list);
+    // PF523: every radial order at the fins' meeting edges is decided (the screw walls'
+    // interval normals); main left 8 undecided at 2 turns.
+    assert!(f.undecided.is_empty(), "{:?}", f.undecided);
     // 2512 units here; main before PF34 spent 11922 (each wall's intersection edge searched).
     assert!(f.spent.work <= 3000, "{:?}", f.spent);
 }
@@ -76,6 +79,9 @@ fn a_sixteen_turn_thread_is_checked_in_work_linear_in_the_turns() {
     assert_eq!(u.faces().count(), 8);
     assert_eq!(f.class, Class::Solid);
     assert!(f.list.is_empty(), "{:?}", f.list);
+    // PF523: every radial order at the fins' meeting edges is decided (the screw walls'
+    // interval normals); main left 8 undecided at 2 turns.
+    assert!(f.undecided.is_empty(), "{:?}", f.undecided);
     // 18296 units here (about 1150 a turn, as at 2 turns); main before PF34 spent 93596.
     assert!(f.spent.work <= 21_000, "{:?}", f.spent);
 }
