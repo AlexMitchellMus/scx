@@ -39925,3 +39925,15 @@ SolidCraft's `extrude{draft != 0, corner}` is solidcore-ops `sweep::extrude` wit
 - Tests (scx-rig tests/ops.rs): squares drafted in and out under each corner rule, a circle's cone frustum, the pin's hip roof (wall closes, and the ridge on the far end), the two-loop refusal, bad distance and corner inputs. Ported from the pin's solidcore-ops tests/sweep.rs: extrude_square_drafted_round, extrude_square_drafted_curvature, extrude_circle_drafted, extrude_draft_wall_closes, extrude_draft_ridge_on_far_end (as built, see above). `an_op_with_no_scx_mapping_names_itself` changes on purpose: its `extrude draft` unsupported assertion now checks `extrude open` (a draft is mapped).
 - Slow-down: 21299 now builds to truth through scx's whole chain, but the chain's shell on scx's own blends takes about 950 s for the case (whole case plus per-call lines, opt dev profile); the pin's replay of the same chain passes in 4.6 s (release, about 117e9 instructions:u). It is scx-only, SD27, and the case is on the rig slow list (12-06 RIG SLOW CASES).
 - sampled: none. retries: none. solidcore bugs: none new (the far-end ridge is scx_taper's recorded difference).
+
+## parity4 slice 4 as built (12-06): NURBS profile pieces by their spans; PF1400 carried
+
+- **PF1400** (swap-draft1's drafted extrude arm through `scx_taper::extrude`) is carried as its own commit and blessed with this slice.
+- **NURBS pieces**: `profile.rs` places a traced NURBS as its Bézier spans (`scx_planar::nurbs_segments`), where before it took only a single non-rational cubic span. It reads each traced point as the pin hands it to SMLib: the control point in space, with its weight separate. Before, it divided the point by the weight. `placed()` gives the joints between one piece's spans, and a closed piece's own start. The extrude arm passes them to `scx_make::extrude_joined`, so each traced curve makes one wall. Loft keeps sending multi-span and past-cubic NURBS sections down its wire route.
+- **Bless on e7a051aab**: 21299 (slow list) is entered by hand from PF1400's slow run (built truth). The 316 rows are unchanged (built truth). 22 whole-case rows are better:
+  - Through the draft: 1949, 2583, 2601, 2754, 2810, 831 and the ladder tapered circle build to truth; 21299, 23831 and 17346 go on.
+  - Through the NURBS: g2/g3/g4 blend-curve (built rig), 19691, 24997 and 10776 rho 0.2/0.4/0.5 (truth). 6848 goes on to `thin_wall`.
+  - 10776 rho 0.8 (hyperbola arcs) is refused by `find_profiles`, because two conic arcs meet end to end (PF1451).
+  - One row is lower. fillets/19684 now gets past its extrude, and its #7 `blend_dropping` lands as input: "several edges at its place". The pin has no result for it (rig=none).
+- Tests (scx-rig): `a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_one_wall`, `a_quarter_disc_with_a_rational_quarter_arc_extrudes_to_its_quarter_cylinder`, and PF1400's own tests. None removed.
+- retries: none. sampled: none. solidcore bugs: none. slow-downs: no kernel code changed. `t_rig` ran in 172 s wall on a 24-core host.
