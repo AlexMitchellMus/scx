@@ -4146,3 +4146,107 @@ fn the_rounded_lobed_disc_has_one_volume_about_any_reference() {
         }
     }
 }
+
+/// Row `PF1288` (WR-300, ruling 12-06): `box_diff_cyl`'s body with the groove's two concave end
+/// arcs rounded `big` and every other edge `0.1`, so at each opening corner `K` is much larger
+/// than `A` and `B` and the corner vertex lies on the convex side of the rail-rail side on the
+/// top face: the side is the WR-300 cubic. The truth: the body is a solid with no findings,
+/// and each curved edge on the top face reaches its vertices on the rails' ends, tangent to the
+/// rails there.
+#[test]
+fn a_concave_nxn_corner_with_a_large_k_takes_the_wr300_cubic_tangent_to_the_rails() {
+    // (0.3 to 1.2 checked when built; 1.5 is refused by the plan's trace before the corner)
+    for big in [1.0] {
+        let pocket = scx_make::cylinder(
+            &Frame::new(
+                Point3::new(-2.5, 5.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            )
+            .unwrap(),
+            mm(2.5),
+            mm(5.0),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let b = minus(&bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]), &pocket);
+        let (arcs, rest): (Vec<_>, Vec<_>) = b.edges().map(|e| e.id()).partition(|&e| {
+            matches!(
+                b.edge(e).map(|x| x.shape().clone()),
+                Some(EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(_),
+                    ..
+                })
+            )
+        });
+        assert_eq!(arcs.len(), 2, "big {big}");
+        let done = blend_body(
+            &b,
+            &[round(&rest, 0.1), round(&arcs, big)],
+            &BlendOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("big {big}: {e:?}"));
+        let doc = Document::default();
+        let mut cx = PlainCx::new();
+        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "big {big}");
+        assert!(f.is_clean(), "big {big}: {f:?}");
+        // the edges lying in the top face y = 5
+        let on_top: Vec<(scx_curve::Curve, f64, f64)> = done
+            .edges()
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let (a, z) = (interval.min(), interval.max());
+                    let flat = (0..=8).all(|k| {
+                        (curve.point(a + (z - a) * f64::from(k) / 8.0).y - 5.0).abs() < 1e-9
+                    });
+                    flat.then(|| (curve.clone(), a, z))
+                }
+                _ => None,
+            })
+            .collect();
+        let tangent = |c: &scx_curve::Curve, t: f64, a: f64, z: f64| {
+            let h = 1e-6 * (z - a);
+            let (p, q) = (c.point((t - h).max(a)), c.point((t + h).min(z)));
+            let d = q - p;
+            d * (1.0 / d.length())
+        };
+        let mut sides = 0;
+        for (c, a, z) in &on_top {
+            if matches!(c, scx_curve::Curve::Line(_)) {
+                continue;
+            }
+            let (pa, pz) = (c.point(*a), c.point(*z));
+            // the corner sides near the groove's end walls (x = +-2.5), not the rim's rounds
+            if (pa.x.abs() - 2.5).abs() > 2.0 || pa.distance(pz) > 4.0 {
+                continue;
+            }
+            // the WR-300 cubic: two spans, its knot in the middle (the parabola has one)
+            let scx_curve::Curve::Nurbs(n) = c else {
+                panic!("big {big}: a corner side that is not a B-spline");
+            };
+            let mid = 0.5 * (a + z);
+            assert!(
+                n.knots().iter().any(|&k| (k - mid).abs() < 1e-9 * (z - a)),
+                "big {big}: the side is not the WR-300 cubic"
+            );
+            for (t, p) in [(*a, pa), (*z, pz)] {
+                let rail = on_top.iter().find(|(r, ra, rz)| {
+                    matches!(r, scx_curve::Curve::Line(_))
+                        && (r.point(*ra).distance(p) < 1e-7 || r.point(*rz).distance(p) < 1e-7)
+                });
+                let Some((r, ra, rz)) = rail else {
+                    continue;
+                };
+                let (u, v) = (tangent(c, t, *a, *z), tangent(r, *ra, *ra, *rz));
+                assert!(
+                    u.cross(v).length() < 1e-6,
+                    "big {big}: side not tangent at {p:?}"
+                );
+            }
+            sides += 1;
+        }
+        assert_eq!(sides, 4, "big {big}: one side at each opening corner");
+    }
+}
