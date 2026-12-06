@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use scx_bodyq::{BodyqError, face_surface};
-use scx_brep::{Face, FaceId};
+use scx_brep::{Entity, Face, FaceId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
@@ -32,12 +32,13 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{self, Intersection, Overlap};
 use scx_ssi::general::CurveBound;
-use scx_surface::{Closed, Plane, Surface, SurfaceKind};
+use scx_surface::{Closed, Cylinder, Plane, Surface, SurfaceKind};
 
-use crate::error::BooleanError;
+use crate::error::{BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::widened;
 use crate::geom::{Operands, Side, surface_foot};
 
@@ -430,9 +431,15 @@ fn sliver(poly: &[Point2], reach: f64) -> bool {
     0.5 * twice.abs() < reach * 0.5 * round
 }
 
-/// The steps each side of a polygon is walked in by [`round_uv`]: a side's run round the
-/// surface read is at most a whole turn, so a step is at most a sixteenth of one, well inside
-/// the half period a nearest-copy step can tell apart.
+/// The steps each side of a polygon is walked in by [`round_uv`]. A side's run round the
+/// surface read is at most a whole turn (a piece is one span of the cylinder's box), so a step
+/// is at most a sixteenth of one. Taking the copy nearest the last is right while a step moves
+/// the net's periodic coordinate by less than half its period: while no sixteenth of a turn
+/// takes half the net's period. A net swept round the axis from the pin's quarter arcs (one
+/// knot span per quarter turn, [`turned_net`]) runs within 1.11 times its mean rate (`1 +
+/// tan^2(pi/8)` at a span's ends over the span's mean `4 tan(pi/8) / (pi/2)`), so a step
+/// moves it by at most 0.07 of its period. A net whose rate round the turn is eight times
+/// its mean or more is not told apart by this walk.
 const WALK_STEPS: u32 = 16;
 
 /// `poly`, a polygon in the uv of `read` (the surface `face`'s net is read as), in the net's
@@ -440,8 +447,24 @@ const WALK_STEPS: u32 = 16;
 /// the feet of points walked along the sides before it (each step the copy nearest the last),
 /// and the polygon then moved by whole periods so its centre lies in the face's uv box. A
 /// band all the way round comes out as one period's rectangle in the net's uv, its two ends on
-/// one seam line. `None` where a point walked is farther than `reach` from the face or the
-/// walk does not come back to its start (the polygon winds round the seam).
+/// one seam line. `None` where the net's iso lines are not the cylinder's ([`turned_net`]),
+/// a point walked is farther than `reach` from the face, or the walk does not come back to
+/// its start (the polygon winds round the seam).
+///
+/// **Why the sides stay straight.** Only the vertices are mapped, and the map from the
+/// cylinder's uv to the net's is not affine (a rational quadratic net's parameter is a
+/// rational function of the angle, and so is the cylinder's own D13 `u`). A side is still
+/// carried exactly where it is an iso line of the cylinder and the net's iso lines are the
+/// cylinder's: then each side's image is an iso line of the net, straight in its uv. Both
+/// hold here. Every polygon comes from the coaxial closed form's `rectangles`, the only
+/// coincident answer a cylinder read and a face that is its own surface have: its corners
+/// are the cylinder's `from_step` at `(u0, v0), (u1, v0), (u1, v1), (u0, v1)`, so each side
+/// keeps one of the cylinder's coordinates exactly. That is asserted, refused
+/// [`NurbsSite::RoundOverlap`] otherwise; [`turned_net`] proves the second up front.
+///
+/// # Errors
+///
+/// [`NurbsSite::RoundOverlap`] for a side that is no iso line of `read`; the feet's errors.
 fn round_uv(
     face: Face<'_>,
     side: Side,
@@ -457,9 +480,26 @@ fn round_uv(
         _ => None,
     };
     let (pu, pv) = (period(dom.u), period(dom.v));
+    if !iso_sides(poly) {
+        return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: side.operand(),
+            at: Entity::Face(face.id()),
+            site: NurbsSite::RoundOverlap,
+        }));
+    }
     // A net that closes round the read cylinder without a periodic direction (a clamped
     // net whose ends meet) gives a seam corner two feet: left to the general intersector.
-    if pu.is_none() && pv.is_none() {
+    // So is one whose iso lines are not the cylinder's: a straight side in its uv would not
+    // be the piece's side.
+    let around = match (pu, pv) {
+        (Some(_), None) => ParamAxis::U,
+        (None, Some(_)) => ParamAxis::V,
+        _ => return Ok(None),
+    };
+    let (Surface::Nurbs(net), Surface::Cylinder(cyl)) = (face.surface(), read) else {
+        return Ok(None);
+    };
+    if !turned_net(net, cyl, around, reach) {
         return Ok(None);
     }
     let near = |x: f64, last: f64, p: Option<f64>| match p {
@@ -509,6 +549,70 @@ fn round_uv(
         .map(|p| Point2::new(p.x + d.x, p.y + d.y))
         .collect();
     Ok(Some(moved))
+}
+
+/// Whether each side of `poly` keeps one coordinate exactly: an iso line of its surface.
+fn iso_sides(poly: &[Point2]) -> bool {
+    let n = poly.len();
+    poly.iter().enumerate().all(|(i, p)| {
+        let q = poly.get((i + 1) % n).unwrap_or(p);
+        p.x == q.x || p.y == q.y
+    })
+}
+
+/// Whether the net's iso lines are those of the cylinder `cyl` it is read as, `around`
+/// its direction round the axis: each control point is, within `reach`, the point with the
+/// angle part (the part square to the axis) of its row's first point along `around` and the
+/// height of its first point the other way, and the weights are a product of one factor per
+/// direction (to the rounding of the products compared). The net's point is then the
+/// weighted mean of the control points with weights `f(s) g(t)`, so it lies within `reach`
+/// of the point whose angle part depends on `s` alone and whose height on `t` alone: a
+/// line of fixed `t` keeps its height (a circle of the cylinder) and one of fixed `s` its
+/// angle (a ruling). A net swept round the axis or along it is such a net; a twisted one
+/// (a loft between turned circles, say) is not.
+fn turned_net(net: &NurbsSurface<3>, cyl: &Cylinder, around: ParamAxis, reach: f64) -> bool {
+    let f = cyl.frame();
+    let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+    let local = |p: &[f64; 3]| {
+        let d = Point3::new(p[0], p[1], p[2]) - f.origin();
+        (d.dot(x), d.dot(y), d.dot(z))
+    };
+    let pts = net.points();
+    let (na, nb) = match around {
+        ParamAxis::U => (pts.nrows(), pts.ncols()),
+        ParamAxis::V => (pts.ncols(), pts.nrows()),
+    };
+    let at = |a: usize, b: usize| match around {
+        ParamAxis::U => (a, b),
+        ParamAxis::V => (b, a),
+    };
+    let point = |a: usize, b: usize| {
+        let (i, j) = at(a, b);
+        pts.get(i, j).map(local)
+    };
+    let weight = |a: usize, b: usize| {
+        let (i, j) = at(a, b);
+        net.weights().map_or(Some(1.0), |w| w.get(i, j).copied())
+    };
+    let (Some(w00), Some(_)) = (weight(0, 0), point(0, 0)) else {
+        return false;
+    };
+    (0..na).all(|a| {
+        (0..nb).all(|b| {
+            let (Some(p), Some(row), Some(col)) = (point(a, b), point(a, 0), point(0, b)) else {
+                return false;
+            };
+            let (Some(w), Some(wa), Some(wb)) = (weight(a, b), weight(a, 0), weight(0, b)) else {
+                return false;
+            };
+            let off = Vec3::new(p.0 - row.0, p.1 - row.1, p.2 - col.2).length();
+            // Weights written as products of factors are each rounded once (half an ulp,
+            // relative), and so is each product here: six roundings, at most three ulps
+            // between two products equal in exact arithmetic.
+            let (lhs, rhs) = (w * w00, wa * wb);
+            off <= reach && (lhs - rhs).abs() <= 3.0 * f64::EPSILON * lhs.abs().max(rhs.abs())
+        })
+    })
 }
 
 /// The uv on each face's surface, over its uv box, of a point within `reach` of both: `p`, or
@@ -689,5 +793,136 @@ mod tests {
                 assert!((over.y_interval().max() - 4.0).abs() < 1e-12);
             }
         }
+    }
+
+    /// The drum case's bore: the radius-5 cylinder from z = 2 to 8 as a rational quadratic
+    /// net, nine points round (`u`) by two along the axis, with `twist` turning the top
+    /// row's points about the axis and `skew` scaling one top weight.
+    fn bore(twist: f64, skew: f64) -> NurbsSurface<3> {
+        use core::f64::consts::FRAC_1_SQRT_2;
+        let c = [
+            [0.0, 5.0],
+            [-5.0, 5.0],
+            [-5.0, 0.0],
+            [-5.0, -5.0],
+            [0.0, -5.0],
+            [5.0, -5.0],
+            [5.0, 0.0],
+            [5.0, 5.0],
+            [0.0, 5.0],
+        ];
+        let (s, k) = (fmath::sin(twist), fmath::cos(twist));
+        let pts: Vec<[f64; 3]> = c
+            .iter()
+            .flat_map(|p| {
+                [
+                    [p[0], p[1], 2.0],
+                    [k * p[0] - s * p[1], s * p[0] + k * p[1], 8.0],
+                ]
+            })
+            .collect();
+        let wt = |i: usize| if i % 2 == 1 { FRAC_1_SQRT_2 } else { 1.0 };
+        let w: Vec<f64> = (0..9)
+            .flat_map(|i| [wt(i), if i == 3 { wt(i) * skew } else { wt(i) }])
+            .collect();
+        let knots = [
+            0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+        ];
+        NurbsSurface::new(
+            scx_nurbs::KnotVector::new(2, knots.to_vec()).unwrap(),
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(9, 2, pts).unwrap(),
+            Some(scx_nurbs_surface::Net::new(9, 2, w).unwrap()),
+        )
+        .unwrap()
+    }
+
+    fn upright() -> Cylinder {
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        Cylinder::new(frame.unwrap(), Length::from_mm(5.0), Sense::Forward).unwrap()
+    }
+
+    /// A net swept round the axis has the cylinder's iso lines, its points' and weights'
+    /// rows and columns read either way round; a twisted one, or one whose weights are no
+    /// product, does not, and its pieces are left to the general intersector.
+    #[test]
+    fn a_net_swept_round_the_axis_has_the_cylinders_iso_lines() {
+        let reach = 1e-5;
+        assert!(turned_net(&bore(0.0, 1.0), &upright(), ParamAxis::U, reach));
+        // Read the other way round, the rows are the heights.
+        assert!(!turned_net(
+            &bore(0.0, 1.0),
+            &upright(),
+            ParamAxis::V,
+            reach
+        ));
+        // A turn of the top row by 1e-3 rad moves its points 5e-3 off their columns.
+        assert!(!turned_net(
+            &bore(1e-3, 1.0),
+            &upright(),
+            ParamAxis::U,
+            reach
+        ));
+        // One weight off the product by a part in 1e9.
+        assert!(!turned_net(
+            &bore(0.0, 1.0 + 1e-9),
+            &upright(),
+            ParamAxis::U,
+            reach
+        ));
+    }
+
+    /// A band of the cylinder read whose sides are not iso lines (a slanted band: its image
+    /// in the net's uv is curved) is refused, typed, never joined straight in the net's uv.
+    #[test]
+    fn a_slanted_band_on_a_net_read_round_a_cylinder_is_refused() {
+        use scx_brep::Document;
+        let doc = Document::default();
+        let made = scx_testkit::bodies::made::cylinder(
+            upright().frame(),
+            Length::from_mm(5.0),
+            Length::from_mm(10.0),
+            &doc,
+        )
+        .unwrap();
+        let wall = made.body.face(made.faces.wall).unwrap();
+        let read = Surface::Cylinder(upright());
+        let turn = upright().from_step(Point2::new(TAU, 0.0)).x;
+        // Its sides along the axis lean: each runs a quarter turn while it climbs.
+        let slanted = [
+            Point2::new(0.0, 2.0),
+            Point2::new(0.25 * turn, 2.0),
+            Point2::new(0.5 * turn, 8.0),
+            Point2::new(0.25 * turn, 8.0),
+        ];
+        let got = round_uv(
+            wall,
+            Side::A,
+            &read,
+            &slanted,
+            1e-5,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert!(
+            matches!(
+                got,
+                Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                    site: NurbsSite::RoundOverlap,
+                    ..
+                }))
+            ),
+            "{got:?}"
+        );
+        assert!(iso_sides(&[
+            Point2::new(0.0, 2.0),
+            Point2::new(0.25 * turn, 2.0),
+            Point2::new(0.25 * turn, 8.0),
+            Point2::new(0.0, 8.0),
+        ]));
     }
 }
