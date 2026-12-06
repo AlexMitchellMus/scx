@@ -587,8 +587,8 @@ fn slug_text(root: &Path) -> Result<Vec<(String, String)>, String> {
         let lines: Vec<&str> = src.lines().collect();
         for (i, l) in lines.iter().enumerate() {
             for slug in bugs::slugs(l) {
-                let lo = i.saturating_sub(6);
-                let hi = (i + 7).min(lines.len());
+                let lo = i.saturating_sub(2);
+                let hi = (i + 2).min(lines.len());
                 let t = text.entry(slug.to_owned()).or_default();
                 for w in lines.get(lo..hi).unwrap_or_default() {
                     t.push_str(w);
