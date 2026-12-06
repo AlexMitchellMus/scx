@@ -42,6 +42,7 @@ mod projection_budget;
 mod recognition;
 mod region_boolean;
 mod region_sources;
+mod segment_curve;
 mod sketch_projection;
 mod spline;
 mod tangent_touch;
