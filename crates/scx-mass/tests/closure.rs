@@ -152,6 +152,104 @@ fn an_edge_recorded_on_one_side_is_closed_on_both() {
     }
 }
 
+/// An edge whose record is on itself alone is closed on its uses (PF1581): a Sampled curve's
+/// deviation is recorded on its edge and covers both pcurves' images (BO40a), which carry no
+/// bound of their own and may stand up to the zone off the curve. The loose block, its uses
+/// within the zone and each use's bound moved onto its edge, is the unit block from any
+/// reference. With the edges' records ignored (main before PF1581, here the same body with
+/// them cleared) its volume leaks to first order in the gap and moves with the reference: by
+/// 6.0e-4 for the block and 2.0e-3 for the cylinder over these references, at a gap of 5e-6.
+#[test]
+fn an_edge_recorded_on_itself_alone_is_closed() {
+    let offset = 5e-6;
+    let edge_only = |kind: Kind, keep: bool| {
+        let mut d = loose(kind, 0, 2, offset).unwrap();
+        // The top face's pcurves put back on their edges, so the gaps are not alike top and
+        // bottom and the faces' area vectors do not cancel along `z`, which the volume's
+        // flux reads.
+        let exact = loose(kind, 0, 2, 0.0).unwrap();
+        let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
+        let top = *faces
+            .iter()
+            .max_by(|&&a, &&b| {
+                // The lowest of the face's pcurves' starts.
+                let z = |f| {
+                    let face = exact.face(f).unwrap();
+                    face.loops()
+                        .flat_map(scx_brep::Loop::uses)
+                        .filter_map(|u| match u.geom() {
+                            scx_brep::UseGeom::Pcurve { curve, interval } => {
+                                Some(face.surface().point(curve.point(interval.min())).z)
+                            }
+                            scx_brep::UseGeom::Point(_) => None,
+                        })
+                        .fold(f64::INFINITY, f64::min)
+                };
+                z(a).total_cmp(&z(b))
+            })
+            .unwrap();
+        d.face_mut(top).unwrap().loops = exact.face(top).unwrap().record().loops.clone();
+        let mut on_edge = std::collections::BTreeMap::new();
+        for f in faces {
+            for u in d
+                .face_mut(f)
+                .unwrap()
+                .loops
+                .iter_mut()
+                .flat_map(|l| &mut l.uses)
+            {
+                if let Some(b) = u.bound.take() {
+                    let w: &mut f64 = on_edge.entry(u.edge).or_insert(0.0);
+                    *w = w.max(b.acc.length().mm());
+                }
+            }
+        }
+        for (&e, &w) in &on_edge {
+            d.edge_mut(e).unwrap().accuracy = keep.then(|| {
+                std::sync::Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(w)).unwrap(),
+                    basis: Basis::Measured,
+                })
+            });
+        }
+        let b = finish(d);
+        assert!(b.faces().all(|f| {
+            f.loops()
+                .flat_map(|l| l.uses())
+                .all(|u| u.bound().is_none())
+        }));
+        assert!(b.edges().all(|e| e.accuracy().is_some() == keep));
+        b
+    };
+    let abouts = [
+        ORIGIN,
+        Point3::new(5.0, -7.0, 3.0),
+        Point3::new(-40.0, 25.0, 60.0),
+    ];
+    for (kind, want) in [
+        (Kind::Block, solid::block(1.0, 1.0, 1.0).unwrap()),
+        (Kind::Cylinder, solid::cylinder(1.0, 2.0).unwrap()),
+    ] {
+        let want = want.moments.volume;
+        let name = kind.name();
+        let unread = edge_only(kind, false);
+        let leaks: Vec<f64> = abouts
+            .iter()
+            .map(|&about| measure(&unread, 1e-12, about).volume - want)
+            .collect();
+        let spread = leaks.iter().fold(f64::NEG_INFINITY, |m, &l| m.max(l))
+            - leaks.iter().fold(f64::INFINITY, |m, &l| m.min(l));
+        assert!(spread >= 10.0 * offset, "{name}: {leaks:?}");
+        let b = edge_only(kind, true);
+        for about in abouts {
+            let m = measure(&b, 1e-12, about);
+            let miss = (m.volume - want).abs();
+            assert!(miss <= 1e-12, "{name} about {about:?}: miss {miss:e}");
+            assert!(m.error.volume <= 1e-8, "{name}: {:e}", m.error.volume);
+        }
+    }
+}
+
 /// A gap wider than its edge's records shows in the error: each edge of the loose block
 /// recorded at 1e-6 on one use and, at `offset`, at nothing on the other. The closure still
 /// meets at the edges, but the error holds the tube of the width it found, not of the record.

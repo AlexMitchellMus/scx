@@ -357,9 +357,10 @@ fn a_round_with_a_sharp_tip_is_shaped_to_an_end() {
 /// A triangle of the loops' points lower than the chord is now left as it is (the pin's narrow
 /// rule, #17669): no edge is cut far past its natural points and the round faces are named
 /// narrow. The two boss walls, where the round's end curve meets the drum's top tangentially (a
-/// cusp), are still left out, refused as folded: their mend would repeat a point it has made,
-/// a sliver no point added or edge cut parts (PF727, the TESS TANGENT CUSP ruling; their
-/// matched points along the cusp are PF1553).
+/// cusp, its two vertices 4.5e-7 apart), are meshed too: a triangle of no more area than
+/// `(1e-3 chord)^2` is left as it is (the pin's floor, #15446), so the segments at the cusp's
+/// vertices are no longer halved toward them every cut round until the walls fold (PF1553; they
+/// were refused as folded under PF727's TESS TANGENT CUSP ruling).
 #[test]
 fn a_round_grazing_a_boss_is_not_cut_without_end() {
     let calls = super::calls_of(|name| {
@@ -379,17 +380,20 @@ fn a_round_grazing_a_boss_is_not_cut_without_end() {
             // The longest rail's natural points at the finer chord are 408.
             let most = m.edges.iter().map(|e| e.points.len()).max().unwrap_or(0);
             assert!(most < 500, "{share}: {most}");
-            let left: Vec<usize> = stats.unmeshed.iter().map(|r| r.face.index()).collect();
-            assert_eq!(left, [3, 5], "{share}");
-            for r in &stats.unmeshed {
-                assert!(
-                    matches!(
-                        r.reason,
-                        scx_tess::TessError::Defect(scx_tess::TessDefect::Folded { .. })
-                    ),
-                    "{share}: {r:?}"
-                );
-            }
+            assert!(stats.unmeshed.is_empty(), "{share}: {:?}", stats.unmeshed);
+            // The oracle finds no fold anywhere, the cusps' strips included.
+            let bad = violations(&m);
+            assert!(
+                !bad.iter()
+                    .any(|v| matches!(v, oracle::Violation::Fold { .. })),
+                "{share}: {bad:?}"
+            );
+            // The sliver between the cusp's two vertices, on the drum's top, is under the floor.
+            let top = stats.unshaped.iter().find(|u| u.face.index() == 0);
+            assert!(
+                top.is_some_and(|u| u.limits.contains(&scx_tess::ShapeLimit::Floor)),
+                "{share}: {top:?}"
+            );
             for face in [6, 7] {
                 let u = stats.unshaped.iter().find(|u| u.face.index() == face);
                 assert!(

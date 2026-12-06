@@ -59,7 +59,9 @@ members = [
 # benchmarks, are their own workspaces (80 QK14): no build of this one compiles, or needs, the
 # pin checkout. Build them by their manifests (`--manifest-path crates/scx-bench/Cargo.toml`);
 # their lints are copies of this workspace's (`cargo xtask lint` checks the copies).
-exclude = ["crates/scx-pin-record", "crates/scx-bench"]
+# `.scx-pin` is the gitignored link to the pin checkout they reach it by (`cargo xtask link-pin`):
+# excluded so cargo does not take the pin's crates, which sit under this directory, for members.
+exclude = ["crates/scx-pin-record", "crates/scx-bench", ".scx-pin"]
 # scx-difftest is built only when asked for (`-p scx-difftest`).
 default-members = [
     "crates/scx-num",
