@@ -729,7 +729,10 @@ impl<'a, 'b> March<'a, 'b> {
 /// one side at its extent's edge, exactly): solved there from `uv` as [`through`] solves an
 /// arc's end on a seam (PF1528), at the coincidence `tol`. Its uv on both surfaces, its
 /// point and the surfaces' gap there; `None` where `uv` is on no seam, will not solve, or
-/// solves further from the traced point `p` than [`through`] lets a point move.
+/// solves further from the traced point `p` than [`through`] lets a point move: the march's
+/// own [`THROUGH_MOVE`] coincidences (a traced point's sag at a seam cut is within the bar,
+/// eight of them), the limit `through` puts on a proved arc's end solved on the seam. A
+/// decision rule, not a retry: the end either moves once or stays as traced.
 /// Solved once for a seam node, the arcs on its two sides end at the same bits (row PF970).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn seam_point(

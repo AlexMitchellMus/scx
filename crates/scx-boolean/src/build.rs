@@ -875,8 +875,9 @@ type At = (FaceId, usize, usize);
 /// face covers the same points, and every loop is still written and checked by the exact
 /// writer, so slits that do not close them are refused like any other.
 ///
-/// Last, a group of two operands' pieces on one surface keeps the seam split among them
-/// ([`on_net`], PF970).
+/// A group of two operands' pieces on one surface whose pieces meet a period apart only
+/// within one operand face's pieces is decided up front: it keeps the seam as that face's
+/// pieces do ([`on_one_net`], PF970).
 #[allow(clippy::too_many_arguments)]
 fn splice(
     m: &mut Imprint,
@@ -902,6 +903,22 @@ fn splice(
             doc,
             Seams::Kept,
             &slits,
+            None,
+            budget,
+            stop,
+        )?
+        .map_err(refused);
+    }
+    if on_one_net(m, faces, survivor, kept) {
+        budget.charge(1)?;
+        return spliced(
+            m,
+            faces,
+            survivor,
+            kept,
+            doc,
+            Seams::KeptOnNet,
+            &[],
             None,
             budget,
             stop,
@@ -945,12 +962,7 @@ fn splice(
     // group's boundary, decided before any slit is tried.
     match run_on::plan(m, faces, survivor, zone, doc)? {
         run_on::Route::NotShape => {}
-        run_on::Route::Unproved => {
-            if let Some(got) = on_net(m, faces, survivor, kept, doc, budget, stop)? {
-                return late(m, got).map_err(refused);
-            }
-            return r.map_err(refused);
-        }
+        run_on::Route::Unproved => return r.map_err(refused),
         run_on::Route::Cut(cut) => {
             budget.charge(1)?;
             let cut = cut.map_err(refused)?;
@@ -995,49 +1007,54 @@ fn splice(
             got => return late(m, got).map_err(refused),
         }
     }
-    if let Some(got) = on_net(m, faces, survivor, kept, doc, budget, stop)? {
-        return late(m, got).map_err(refused);
-    }
     r.map_err(refused)
 }
 
-/// [`splice`]'s last step, where the steps before it leave the group's loops winding: pieces
-/// of two operands' faces on one surface, turned alike, share one uv, so the seam split among
-/// them stays where they meet a period apart, as one operand face's does on the retry (PF970:
-/// a thread's crest piece merged with the shank cylinder's pieces, the seam cut into more
-/// pieces than the slits try, where the seam's run-on is unproved). Last, so every group an
-/// earlier step writes keeps its loops. `None` where it does not apply or winds too.
-#[allow(clippy::too_many_arguments)]
-fn on_net(
-    m: &mut Imprint,
+/// Whether the group `faces` is two operands' pieces on one surface, turned alike (one uv),
+/// whose pieces meet a period apart only within one operand face's pieces, at one edge at
+/// least: the seam is that face's, split among its pieces, and the other operand's pieces
+/// join them at their own places (PF970: a thread's crest, winding round the shank's
+/// cylinder in one face, merged with the cylinder's pieces cut along its seam). Decided from
+/// the pieces' uses before any walk; the merge keeps that seam ([`Seams::KeptOnNet`]).
+fn on_one_net(
+    m: &Imprint,
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
-    doc: Document,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Result<Vec<LoopRecord>, PcurveWriteError>>, BooleanError> {
+) -> bool {
     if one_operand_face(faces, kept) || !one_surface(m, faces, survivor, kept) {
-        return Ok(None);
+        return false;
     }
-    budget.charge(1)?;
-    Ok(
-        match spliced(
-            m,
-            faces,
-            survivor,
-            kept,
-            doc,
-            Seams::KeptOnNet,
-            &[],
-            None,
-            budget,
-            stop,
-        )? {
-            Err(PcurveWriteError::Winds { .. }) => None,
-            got => Some(got),
-        },
-    )
+    let owner = |f: FaceId| kept.get(&f).map(|k| (k.side, k.of));
+    let mut uses: BTreeMap<EdgeId, Vec<(FaceId, Option<Point2>)>> = BTreeMap::new();
+    for &f in faces {
+        let Some(v) = m.draft.face(f) else {
+            return false;
+        };
+        for u in v.uses() {
+            uses.entry(u.record().edge)
+                .or_default()
+                .push((f, use_mid(u.geom())));
+        }
+    }
+    let mut seam_owner = None;
+    for (&e, at) in &uses {
+        let (Some(&(f, Some(p))), Some(&(g, Some(q))), 2) = (at.first(), at.get(1), at.len())
+        else {
+            continue;
+        };
+        if f == g || p.distance(q) <= SAME_UV || is_collapsed(m, e) {
+            continue;
+        }
+        let (Some(of), true) = (owner(f), owner(f) == owner(g)) else {
+            return false;
+        };
+        if seam_owner.is_some_and(|o| o != of) {
+            return false;
+        }
+        seam_owner = Some(of);
+    }
+    seam_owner.is_some()
 }
 
 /// How [`spliced`] treats edges inside a merged group whose two uses lie a period apart.
@@ -1047,7 +1064,7 @@ enum Seams {
     Joined,
     /// Kept as the face's seam where the group is one operand face's pieces.
     Kept,
-    /// Kept also where the group is two operands' pieces on one surface (PF970).
+    /// Kept also where the group is two operands' pieces on one surface ([`on_one_net`]).
     KeptOnNet,
 }
 
