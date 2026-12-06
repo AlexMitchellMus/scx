@@ -45719,3 +45719,52 @@ expected them refused Folded), the oracle finds no fold and the drum top is name
 
 retries: none (diff checked). slow-downs: none; the measured case is 3.3x cheaper; case-cost not
 run (per gate batch, by the coordinator). sampled: none. solidcore bugs: none. pin-shape: none.
+
+
+## ssi39 slice 1 as built (12-06, area-ssi39-1): PF1572, a screw wall against a coaxial cylinder in more cases
+
+`scx_ssi::analytic::screw::screw_cylinder` (the pin's `procedural_sweep::cylinder_section`, PF19-a4) took a pair only
+when the cylinder face went round a whole turn and the profile crossed the radius strictly inside a straight span, and
+answered `None` (the general intersector, which refuses a procedural face) when no helix was left. In the check
+(PF1563 routes procedural pairs here) that left 2,672 screw-wall/cylinder pairs `SsiRefused Procedural` in the five
+`scx-make` filters check-proc1 measured. Decided up front from the definitions, all exact:
+- **A cylinder face short of a whole turn** (2,680 asks): the net's row through a profile point turns it by exactly the
+  definition's angle `Screw::turn_at(t)`, so the angle about the axis along the helix is known in closed form and
+  monotone; each helix is cut to the face's angles turn by turn (`Turning::within`, bisection for each end, as the
+  heights' clip). A piece only touching the face's side (no length) is left out. Beyond the pin (its whole-turn test
+  keeps saved names' face order, an app concern scx already set aside for part-turn walls).
+- **A root at a span's end** (1,152 asks): the profile vertex there. Between two spans inside the face's window it is a
+  crossing when the radial distance's slope (sign of `r . d`) is the same on both sides; opposite (a crease of the wall
+  touching the cylinder) still goes the general way. At the window's end it is the face's side, its helix a crossing.
+  The row is now checked as arcs at the point's own distance from the axis, the residual added to the deviation
+  (the pin's sum, not a max).
+- **No root and the profile clear of the radius by more than the tolerance plus the surfaces' slack over the window**
+  (1,552 asks): `Intersection::Empty`, from each straight span's least and greatest distance from the axis over its
+  stretch in the window (`|a + d s|` is convex: least at the foot held to the stretch, greatest at an end).
+
+Mapping: pin `procedural_sweep::cylinder_section::intersect` -> `screw_cylinder` (ported, as before; the three cases
+above go beyond the pin, which answers them by its general SSI on the net); `line_crossings` -> `crossings` (ported;
+vertex and window-end roots now read). Ledger rows unchanged.
+
+Measured (side-channel probe of `scx-check` cross.rs `SsiRefused` by surface kinds, kept out of the commit; main
+ec30c578d vs branch, the five `scx-make` filters `screw elbow_tube revolve_axis_touch sweep_stations sweep_open`):
+screw/cylinder 2,672 -> 60; screw/screw 2,476, plane/screw 672, NURBS/revolution 14, plane/revolution 5, sweep/sweep 4,
+revolution/revolution 1, NURBS/NURBS 1 (Unresolved): unchanged. The 60 left: roots whose helices the face's heights or
+angles clip away entirely (`None`, the general way, as the pin). All 80 tests of the filters pass.
+
+Tests (scx-ssi analytic::tests): `a_screw_wall_clear_of_a_coaxial_cylinder_meets_it_nowhere`,
+`a_screw_wall_ending_on_a_coaxial_cylinder_meets_it_along_its_side`,
+`a_part_turn_cylinder_face_keeps_the_helix_within_its_angles`,
+`a_profile_vertex_on_the_radius_crosses_through_or_goes_the_general_way`. Changed on purpose:
+`a_screw_wall_meets_a_coaxial_cylinder_along_a_helix` no longer asserts `General` for the rod past the flank (it is now
+`Empty`, asserted in the first new test). None removed.
+
+sampled: none. retries: none (every case is chosen from the definitions before anything is solved; `None` still goes
+to the general intersector as every untaken pair did). solidcore bugs: none. pin-shape: none.
+
+Cost (instructions:u, one pinned core, one test thread, the five filters; main 9612c99aa vs the branch rebased on it):
+1,634,964,570,767 -> 1,690,649,527,481 (+3.4%), wall 150 s -> 174 s. slow-downs: that +3.4%, declared at
+`screw_cylinder` with `// perf:`: the check now scores helices for pairs it used to refuse at once. Not a pin
+comparison (the pin answers these pairs by SMLib on the net). Before the rebase, on ec30c578d,
+`screw::meeting_turns_end_near_a_whole_turn_half_on_the_axis` ran past 300 s on one core with this change (15.5 s on
+main then); on 9612c99aa it runs in 5.3 s, so something merged in between removed that cost. Watch it in CI.
