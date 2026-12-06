@@ -9,7 +9,10 @@
 //! NaN. The wire solve relies on it: a constraint whose residual does not change to first
 //! order where it starts (lines exactly parallel that must make an angle) gives a zero
 //! gradient, the step fails to lower the cost, and the solve nudges that start off
-//! ([`super::solve`]). A NaN there would end the solve instead.
+//! ([`solve_wires`](super::solve_wires)). A NaN there would end the solve instead.
+//!
+//! Public for SolidCraft's wire sketches (kernel `wire_solve` and `wire_dual`), which write
+//! their constraint residuals over the pin's `eval::constraint::{Num, N}`.
 
 use core::ops::{Add, Div, Mul, Neg, Sub};
 

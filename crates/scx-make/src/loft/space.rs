@@ -724,7 +724,10 @@ fn space_hit(
         let mut seed: Option<(f64, f64)> = None;
         for w in chords.windows(2) {
             let [q0, q1] = *w else { continue };
-            let (s, dist) = segment_nearest(pa, pb, q0, q1);
+            let SegmentsNearest {
+                along: s,
+                distance: dist,
+            } = segment_nearest(pa, pb, q0, q1);
             if seed.is_none_or(|(_, best)| dist < best) {
                 seed = Some((s, dist));
             }
@@ -782,9 +785,25 @@ fn space_hit(
     best.ok_or(LoftError::Defect(LoftDefect::Matching))
 }
 
+/// Where two segments come nearest ([`segment_nearest`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SegmentsNearest {
+    /// The share along the first segment, in `[0, 1]`, of its nearest point.
+    pub along: f64,
+    /// The distance between the two nearest points.
+    pub distance: f64,
+}
+
 /// The nearest points of the segments `p0 p1` and `q0 q1`: the share along the first, and
-/// their distance (Ericson, Real-Time Collision Detection §5.1.9).
-fn segment_nearest(p0: Point3, p1: Point3, q0: Point3, q1: Point3) -> (f64, f64) {
+/// their distance (Ericson, Real-Time Collision Detection §5.1.9). Where the segments are
+/// parallel the share is the one from the first's start (any share on the overlap is
+/// nearest); a segment of no length is its point.
+///
+/// Public for SolidCraft's guide-rail lofts (kernel `loft_rails`: `rail_points` and
+/// `rail_curve_hit` find where a rail polyline meets a section's segments), which called the
+/// pin's `sweep::railed::segment_segment_closest`; the space loft's rail stations use it here.
+#[must_use]
+pub fn segment_nearest(p0: Point3, p1: Point3, q0: Point3, q1: Point3) -> SegmentsNearest {
     let (d1, d2, r) = (p1 - p0, q1 - q0, p0 - q0);
     let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
     let (s, t) = if a <= f64::MIN_POSITIVE && e <= f64::MIN_POSITIVE {
@@ -814,8 +833,10 @@ fn segment_nearest(p0: Point3, p1: Point3, q0: Point3, q1: Point3) -> (f64, f64)
             (s, t)
         }
     };
-    let dist = (p0 + d1 * s).distance(q0 + d2 * t);
-    (s, dist)
+    SegmentsNearest {
+        along: s,
+        distance: (p0 + d1 * s).distance(q0 + d2 * t),
+    }
 }
 
 #[cfg(test)]

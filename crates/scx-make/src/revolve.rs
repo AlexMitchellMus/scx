@@ -1252,7 +1252,7 @@ fn pieces_of(
 /// A loop's runs as the revolve turns them: a run of arcs ([`arc_runs`]), or a run of
 /// segments of one curve (stored indices in loop order) that turns as one B-spline.
 enum Item {
-    Arcs(arc_runs::Run),
+    Arcs(arc_runs::ArcRun),
     Curve(Vec<usize>),
 }
 
@@ -1263,7 +1263,7 @@ enum Item {
 /// shares a segment with a run of one curve is broken into its segments. A loop that is one
 /// run all round is its two halves, so every run has two ends.
 fn curve_runs(
-    arcs: Vec<arc_runs::Run>,
+    arcs: Vec<arc_runs::ArcRun>,
     joins: &[bool],
     segments: &[Segment],
     open: bool,
@@ -1298,7 +1298,7 @@ fn curve_runs(
         if run.members.iter().any(|&i| owned(i)) {
             for &i in run.members.iter().filter(|&&i| !owned(i)) {
                 if let Some(&segment) = segments.get(i) {
-                    let lone = arc_runs::Run {
+                    let lone = arc_runs::ArcRun {
                         segment,
                         members: vec![i],
                     };

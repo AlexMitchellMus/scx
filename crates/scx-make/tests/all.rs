@@ -7,6 +7,7 @@ mod circle_seam;
 mod closed_form;
 mod closed_solids;
 mod coons_bicubic;
+mod direct_calls;
 mod editable_sheet;
 mod extrude;
 mod extrude_general;

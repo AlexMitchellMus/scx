@@ -7,20 +7,23 @@
 use scx_num::fmath;
 use scx_planar::{Segment, Sense};
 
-/// One segment of a joined loop and the stored indices of the segments it stands for, in
+/// One segment of a joined loop and the indices of the given segments it stands for, in
 /// the loop's order.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Run {
-    pub(crate) segment: Segment,
-    pub(crate) members: Vec<usize>,
+pub struct ArcRun {
+    /// The segment: a joined run's one arc or whole circle, or a segment as given.
+    pub segment: Segment,
+    /// The indices, into the loop given, of the segments it stands for (one for a segment
+    /// kept as given).
+    pub members: Vec<usize>,
 }
 
 /// The closed loop `segments` with every segment a run of its own.
-pub(crate) fn lone(segments: &[Segment]) -> Vec<Run> {
+pub(crate) fn lone(segments: &[Segment]) -> Vec<ArcRun> {
     segments
         .iter()
         .enumerate()
-        .map(|(i, &segment)| Run {
+        .map(|(i, &segment)| ArcRun {
             segment,
             members: vec![i],
         })
@@ -30,8 +33,19 @@ pub(crate) fn lone(segments: &[Segment]) -> Vec<Run> {
 /// The closed loop `segments` with each run of arcs of one circle that meet end to end (the
 /// same centre and sense, the end of one exactly the start of the next) joined into one arc.
 /// A loop that is all one such run is its whole circle, seamed at its first arc's start. A run
-/// whose arcs turn a whole time or more, other segments, and a lone segment are kept as given. A run may cross the loop's start.
-pub(crate) fn join_circle_arcs(segments: &[Segment]) -> Vec<Run> {
+/// whose arcs turn a whole time or more, other segments, and a lone segment are kept as given.
+/// A run may cross the loop's start.
+///
+/// Arcs join only where they share their circle and meet exactly, as a planar loop's
+/// segments share their vertices; the pin's `join_profile_arcs` asks the same identical
+/// circle, its `join_circle_runs` proves the meeting to a tolerance instead.
+///
+/// Public for SolidCraft's sweeps, which join a profile's arcs on one circle before a linear
+/// or rotational sweep so the run sweeps one wall (smlib `core::sweep` and `sweeps`, and the
+/// kernel's OCCT backend, through the pin's `sweep::join_circle_runs` / `join_profile_arcs`);
+/// a revolve here joins them itself (`RevolveOptions::join_arcs`).
+#[must_use]
+pub fn join_circle_arcs(segments: &[Segment]) -> Vec<ArcRun> {
     let n = segments.len();
     let lone = || lone(segments);
     let joins = |i: usize, j: usize| match (segments.get(i), segments.get(j)) {
@@ -66,7 +80,7 @@ pub(crate) fn join_circle_arcs(segments: &[Segment]) -> Vec<Run> {
             && let Some(seam) = (start - centre).normalized()
         {
             // seamed at the first arc's start, the loop's own vertex (PF1043)
-            return vec![Run {
+            return vec![ArcRun {
                 segment: Segment::circle_from(
                     centre,
                     fmath::hypot(start.x - centre.x, start.y - centre.y),
@@ -105,11 +119,11 @@ pub(crate) fn join_circle_arcs(segments: &[Segment]) -> Vec<Run> {
                     ..
                 }),
                 Some(&Segment::Arc { end, .. }),
-            ) if run.len() > 1 && turned(&run) < TURN_LIMIT => out.push(Run {
+            ) if run.len() > 1 && turned(&run) < TURN_LIMIT => out.push(ArcRun {
                 segment: Segment::arc(centre, start, end, sense),
                 members,
             }),
-            _ => out.extend(members.iter().zip(run).map(|(&i, segment)| Run {
+            _ => out.extend(members.iter().zip(run).map(|(&i, segment)| ArcRun {
                 segment,
                 members: vec![i],
             })),
@@ -164,7 +178,7 @@ mod tests {
         Segment::line(p(a.0, a.1), p(b.0, b.1))
     }
 
-    fn segments(runs: &[Run]) -> Vec<Segment> {
+    fn segments(runs: &[ArcRun]) -> Vec<Segment> {
         runs.iter().map(|r| r.segment).collect()
     }
 

@@ -737,12 +737,24 @@ fn refusals() {
         refusal(&sq, &m(1.0, 2.0, &[(0.0, 0.0), (1.0, 1.0)])),
         ScrewFault::Coils { .. }
     ));
+    // Past the pin's 1500 turns (`SCREW_MAX_TURNS`) refused before the stations are chosen.
     assert!(matches!(
         refusal(&sq, &m(1.0, 5000.0, &[])),
-        ScrewFault::TooFine { .. }
+        ScrewFault::TooManyTurns { turns } if turns == 5000.0
     ));
     assert!(matches!(
         refusal(&sq, &m(2.0, 5000.0, &[])),
+        ScrewFault::TooManyTurns { .. }
+    ));
+    // Under the cap, a profile far out needs more spans of each turn than the turns hold.
+    let far = [polygon(&[
+        [1e4, 0.0],
+        [1e4 + 1.0, 0.0],
+        [1e4 + 1.0, 1.0],
+        [1e4, 1.0],
+    ])];
+    assert!(matches!(
+        refusal(&far, &m(2.0, 1400.0, &[])),
         ScrewFault::TooFine { .. }
     ));
     let f = ScrewFault::Coils {

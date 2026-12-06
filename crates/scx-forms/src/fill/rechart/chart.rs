@@ -42,10 +42,21 @@ const MAX_POINTS: usize = 1 << 20;
 const MAX_KNOTS: usize = 1 << 14;
 /// The highest degree of a chart axis (the pin's 16).
 const MAX_DEGREE: usize = 16;
-/// The most controls of a source the evaluator takes (the pin's `eval::MAX_EVAL_POINTS`).
-const MAX_EVAL_POINTS: usize = 1 << 18;
-/// The most knots of a source axis the evaluator takes (the pin's `eval::MAX_EVAL_KNOTS`).
-const MAX_EVAL_KNOTS: usize = 1 << 12;
+/// The most controls of a source the evaluator takes (the pin's `eval::MAX_EVAL_POINTS`):
+/// past it [`Source::new`] is [`FormsError::TooLarge`].
+///
+/// Public for SolidCraft's geometry evaluation (geom `brep::eval` and `tess`), which refuses
+/// a net past the evaluator's bounds before it evaluates, as the pin's
+/// `solidcore_kernel::eval::plan::MAX_EVAL_POINTS` (the same value).
+pub const MAX_EVAL_POINTS: usize = 1 << 18;
+/// The most knots of a source axis the evaluator takes (the pin's `eval::MAX_EVAL_KNOTS` as
+/// it stood before the pin's #25446, which raised it to `1 << 18` so a spline of up to
+/// 131072 controls imports from STEP): past it [`Source::new`] is [`FormsError::TooLarge`].
+///
+/// Public for SolidCraft's geometry evaluation (geom `brep::eval` and `tess`), which refuses
+/// a net past the evaluator's bounds before it evaluates, as the pin's
+/// `solidcore_kernel::eval::plan::MAX_EVAL_KNOTS`.
+pub const MAX_EVAL_KNOTS: usize = 1 << 12;
 /// Even cells per axis of the distance check (the pin's `CHECK_CELLS`).
 const CHECK_CELLS: usize = 24;
 /// The most stations per axis of the distance check (the pin's `MAX_CHECK_STATIONS`).
@@ -701,6 +712,29 @@ mod tests {
         p: Vec<[f64; 3]>,
     ) -> NurbsSurface<3> {
         NurbsSurface::new(ku, kv, Net::new(nu, nv, p).unwrap(), None).unwrap()
+    }
+
+    /// A degree-1 strip with `n` controls along u (`n + 2` knots) and two along v.
+    fn strip(n: usize) -> NurbsSurface<3> {
+        let mut ku = vec![0.0];
+        ku.extend((0..n).map(|i| i as f64));
+        ku.push((n - 1) as f64);
+        let p = (0..n)
+            .flat_map(|i| [[i as f64, 0.0, 0.0], [i as f64, 1.0, 0.0]])
+            .collect();
+        polynomial(kv(1, &ku), kv(1, &[0., 0., 1., 1.]), n, 2, p)
+    }
+
+    /// The evaluator's public bounds (SolidCraft's geom refuses nets past them): a source
+    /// with an axis of [`MAX_EVAL_KNOTS`] knots is taken, one more is too large.
+    #[test]
+    fn a_source_past_the_evaluator_s_knot_bound_is_too_large() {
+        assert_eq!(MAX_EVAL_POINTS, 1 << 18);
+        assert!(Source::new(strip(MAX_EVAL_KNOTS - 2)).is_ok());
+        assert!(matches!(
+            Source::new(strip(MAX_EVAL_KNOTS - 1)),
+            Err(FormsError::TooLarge { .. })
+        ));
     }
 
     /// The pin's quarter cylinder on `[2, 6] x [-1, 3]`: a rational quadratic arc in u (net
