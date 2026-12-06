@@ -84,6 +84,7 @@ mod mixed_wrap;
 mod moved;
 mod near_straight;
 mod neighbour;
+mod notch_across_seam;
 mod notch_ball_zone;
 mod notch_equal_rounds;
 mod nurbs_support;
