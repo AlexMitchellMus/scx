@@ -17,6 +17,7 @@
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use scx_bodyq::face_normal_at;
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_mass::{RelAccuracy, area};
@@ -25,7 +26,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_surface::ruled_strip::{STRAY_SAMPLES, far_tolerance, ruling_angle};
@@ -279,6 +280,248 @@ fn a_circle_in_every_mode() {
         // the strip closes round: every side edge is shared
         let faces = body.faces().len();
         assert_eq!(shared(body), faces, "{r:?}");
+        // the rim moved along the axis is the cylinder itself, not its ruled NURBS form
+        let along = matches!(r.rulings, Rulings::Direction(_))
+            || (matches!(r.rulings, Rulings::Normal) && r.face == Some(top))
+            || (matches!(r.rulings, Rulings::Tangent) && r.face == Some(side));
+        assert_eq!(
+            body.faces()
+                .all(|f| matches!(f.record().surface, scx_surface::Surface::Cylinder(_))),
+            along,
+            "{r:?}"
+        );
+    }
+}
+
+/// The arc a cylinder (radius 40, its axis along y at z = 50) cuts in a 28 x 28 x 20 block's
+/// side `y = -14`, from `x = -14` to `14`: a strip 3 wide off it along the side's normal, and
+/// one continuing the cut face, are the same piece of the cylinder's surface, 3 x the arc
+/// 80 asin(14/40), out to `y = -17` (the pin's `an_edge_a_cut_left`, there measured on meshes
+/// to 2e-3; here exact).
+#[test]
+fn an_edge_a_cut_left() {
+    let d = doc();
+    let block = block(
+        &Frame::new(p(-14.0, -14.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap(),
+        [mm(28.0), mm(28.0), mm(20.0)],
+        &d,
+    )
+    .unwrap()
+    .body;
+    let tool = cylinder(
+        &Frame::new(p(0.0, -60.0, 50.0), v(0.0, 1.0, 0.0), v(1.0, 0.0, 0.0)).unwrap(),
+        mm(40.0),
+        mm(120.0),
+        &d,
+    )
+    .unwrap()
+    .body;
+    let cup = with_cx(|cx| boolean(&block, &tool, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let z = 50.0 - 40.0;
+    let rim = [edge_at(&cup, p(0.0, -14.0, z))];
+    let (side, cut) = (
+        face_through(&cup, p(0.0, -14.0, 5.0)),
+        face_through(&cup, p(0.0, 0.0, z)),
+    );
+    let want = 3.0 * 80.0 * (14.0f64 / 40.0).asin();
+    for r in [
+        strip(Rulings::Normal, 3.0, side),
+        strip(Rulings::Tangent, 3.0, cut),
+    ] {
+        let s = with_cx(|cx| ruled_strip(&cup, &rim, &r, cx)).unwrap();
+        let body = &s.done.body;
+        assert!(
+            rel(area_of(body), want) < 1e-9,
+            "{r:?}: {} vs {want}",
+            area_of(body)
+        );
+        let (lo, hi) = vertex_box(body);
+        assert!(
+            (lo.y + 17.0).abs() < 1e-9 && (hi.y + 14.0).abs() < 1e-9,
+            "{r:?}: {lo:?} {hi:?}"
+        );
+    }
+}
+
+/// The curve of `e` (a NURBS edge).
+fn nurbs_of(b: &Brep, e: EdgeId) -> NurbsCurve<3> {
+    let EdgeShape::Curve { curve, .. } = b.edge(e).unwrap().shape() else {
+        panic!("a curve edge")
+    };
+    let scx_curve::Curve::Nurbs(c) = curve else {
+        panic!("a NURBS edge: {curve:?}")
+    };
+    (**c).clone()
+}
+
+/// The interior knots of `c` repeated to its degree, once each.
+fn joints(c: &NurbsCurve<3>) -> Vec<f64> {
+    let d = c.domain();
+    let mut out: Vec<f64> = c
+        .knots()
+        .iter()
+        .copied()
+        .filter(|&k| k > d.min() && k < d.max() && c.knot_vector().multiplicity(k) >= c.degree())
+        .collect();
+    out.dedup();
+    out
+}
+
+/// The tangents of `c` just before and just after `t`.
+fn sides(c: &NurbsCurve<3>, t: f64) -> (Vec3, Vec3) {
+    let tan = |side| {
+        let [_, d] = c.derivs::<2>(t, side).unwrap();
+        v(d[0], d[1], d[2])
+    };
+    (tan(Approach::Below), tan(Approach::Above))
+}
+
+/// A sheet whose edge along u repeats its knot at 1/2 to the curve's degree (two cubic
+/// spans, as a loft's run through three sections is made of Béziers) and is smooth there (the
+/// rows C1 across 1/2). Off it the sheet's normal turns, so a strip is free (a far curve of its
+/// own). The strip takes the edge without that joint: one copy of the knot fewer, so one
+/// control point fewer, and its far curve has no corner at 1/2 (its one-sided tangents
+/// parallel, their lengths in the edge's ratio), along the normal and continuing the sheet
+/// alike. Handles for the edge's own control points are still taken, on its own knots. Two
+/// twists, one leaving the edge in no plane (the pin's
+/// `a_far_curve_is_smooth_where_its_edge_repeats_a_knot`, there on a loft: scx's `loft_blend`
+/// interpolates the run in one span, so the sheet is built here).
+#[test]
+fn a_far_curve_is_smooth_where_its_edge_repeats_a_knot() {
+    let u = || {
+        KnotVector::new(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0],
+        )
+        .unwrap()
+    };
+    let v = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let twists = [
+        [0.0, 0.2, 0.5, f64::NAN, 0.9, 1.1, 1.2],
+        [0.3, -0.1, 0.4, f64::NAN, 1.0, 0.6, 1.3],
+    ];
+    for (n, turns) in twists.into_iter().enumerate() {
+        let lift = [
+            0.0,
+            10.0 * n as f64,
+            0.0,
+            f64::NAN,
+            5.0,
+            -8.0 * n as f64,
+            3.0,
+        ];
+        let row = |i: usize| -> [[f64; 3]; 4] {
+            let (t, c) = (turns[i], lift[i]);
+            core::array::from_fn(|j| {
+                let j = j as f64;
+                [
+                    100.0 * i as f64,
+                    40.0 * j * t.cos(),
+                    40.0 * j * t.sin() + 5.0 * j * j + c,
+                ]
+            })
+        };
+        let mut rows: Vec<[[f64; 3]; 4]> =
+            (0..7).map(|i| row(if i == 3 { 2 } else { i })).collect();
+        // the middle row halfway between its neighbours: C1 across the joint at 1/2
+        rows[3] = core::array::from_fn(|j| {
+            core::array::from_fn(|k| 0.5 * (rows[2][j][k] + rows[4][j][k]))
+        });
+        let net = Net::new(7, 4, rows.concat()).unwrap();
+        let surface = NurbsSurface::new(u(), v(), net, None).unwrap();
+        let made = with_cx(|cx| scx_make::nurbs_sheet(surface, None, cx)).unwrap();
+        let (b, face) = (made.body, made.faces);
+        assert_eq!(b.faces().len(), 1);
+        // the edge v = 1, through the middle row's last point at u = 1/2
+        let [mx, my, mz] = rows[3][3];
+        let e = edge_at(&b, p(mx, my, mz));
+        let own = nurbs_of(&b, e);
+        let half = 0.5 * (own.domain().min() + own.domain().max());
+        assert_eq!(joints(&own), [half], "twist {n}: {:?}", own.knots());
+        let (before, after) = sides(&own, half);
+        let edge_ratio = before.length() / after.length();
+        let ends = [own.domain().min(), own.domain().max()]
+            .map(|t| own.point(t, Approach::Above).unwrap())
+            .map(|q| p(q[0], q[1], q[2]));
+        for rulings in [Rulings::Normal, Rulings::Tangent] {
+            let r = strip(rulings, 20.0, face);
+            let s = with_cx(|cx| ruled_strip(&b, &[e], &r, cx)).unwrap();
+            assert_eq!(s.free, [true], "{rulings:?} twist {n}");
+            let body = &s.done.body;
+            assert_eq!(body.faces().len(), 1, "{rulings:?} twist {n}");
+            // the far edge: neither end on the skin's edge
+            let far = body
+                .edges()
+                .find(|x| {
+                    [x.start().point(), x.end().point()]
+                        .iter()
+                        .all(|vx| ends.iter().all(|q| vx.distance(*q) > 1e-6))
+                })
+                .unwrap()
+                .id();
+            let far = nurbs_of(body, far);
+            assert!(
+                joints(&far).is_empty(),
+                "{rulings:?} twist {n}: {:?}",
+                far.knots()
+            );
+            assert_eq!(
+                far.points().len() + 1,
+                own.points().len(),
+                "{rulings:?} twist {n}"
+            );
+            let t = 0.5 * (far.domain().min() + far.domain().max());
+            let (fb, fa) = sides(&far, t);
+            let kink = fb.cross(fa).length() / (fb.length() * fa.length());
+            assert!(
+                kink <= 1e-6 && fb.dot(fa) > 0.0,
+                "{rulings:?} twist {n}: turns {kink} rad"
+            );
+            assert!(
+                rel(fb.length() / fa.length(), edge_ratio) <= 1e-6,
+                "{rulings:?} twist {n}: speeds {} vs {edge_ratio}",
+                fb.length() / fa.length()
+            );
+            let handles = with_cx(|cx| far_handles(&b, &[e], &r, cx)).unwrap();
+            let [Some(h)] = handles.as_slice() else {
+                panic!("one free strip: {handles:?}")
+            };
+            assert_eq!(h.len() + 3, own.points().len());
+            // handles for the edge's own control points: the edge's interior moved out to the
+            // default far curve's start, taken as they are on the edge's own knots
+            let shift = p(far.points()[0][0], far.points()[0][1], far.points()[0][2]) - ends[0];
+            let old: Vec<Point3> = own.points()[1..own.points().len() - 1]
+                .iter()
+                .map(|q| p(q[0], q[1], q[2]) + shift)
+                .collect();
+            let given = RuledStrip {
+                handles: vec![Some(old.clone())],
+                ..r.clone()
+            };
+            let kept = with_cx(|cx| ruled_strip(&b, &[e], &given, cx)).unwrap();
+            let kb = &kept.done.body;
+            let top = kb
+                .edges()
+                .find(|x| {
+                    [x.start().point(), x.end().point()]
+                        .iter()
+                        .all(|vx| ends.iter().all(|q| vx.distance(*q) > 1e-6))
+                })
+                .unwrap()
+                .id();
+            let top = nurbs_of(kb, top);
+            assert_eq!(top.knots(), own.knots(), "{rulings:?} twist {n}");
+            let inner = &top.points()[1..top.points().len() - 1];
+            assert!(
+                inner
+                    .iter()
+                    .zip(&old)
+                    .all(|(a, q)| p(a[0], a[1], a[2]).distance(*q) < 1e-9),
+                "{rulings:?} twist {n}: {inner:?}"
+            );
+        }
     }
 }
 

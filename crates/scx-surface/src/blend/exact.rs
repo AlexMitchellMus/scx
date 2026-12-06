@@ -1227,3 +1227,73 @@ pub fn linear(values: &[f64]) -> bool {
         (v - on).abs() <= ROUNDING * scale
     })
 }
+
+// ---------------------------------------------------------------- the revolution net
+
+/// A circular round of constant radius in the circle class, on a circle spine about the
+/// class's axis (ruled 12-06, "exact rational rounds, amended"; the pin's exact round of class
+/// `Circle` whose net is a revolution, `surface::procedural_blend::exact`): every station's
+/// section is the one at the spine's angle `0` turned about the axis by the station's angle,
+/// so the round is that section revolved, whatever kind the revolution is (a ring, horn or
+/// spindle torus, a sphere). A spine coaxial with the supports has the meridian plane at its
+/// angle `t` as its normal plane there, so the station at `t` is the ball in that plane,
+/// whatever the spine's own radius and height.
+///
+/// The meridian coordinates `(rho, h)` are about the axis point `o` along `a`; the point of
+/// the meridian `(rho, h)` at the spine's angle `t` is
+/// `o + h a + rho (cos t x + sin t y)`, `x` and `y` the spine's radial directions at the
+/// angles `0` and `pi/2` (its frame's `x`, and its `y` times its sense). `rho` may be below
+/// zero there: a spindle's section crosses the axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Revolved {
+    pub(super) o: Point3,
+    pub(super) a: Vec3,
+    pub(super) x: Vec3,
+    pub(super) y: Vec3,
+    /// The ball's centre in the meridian.
+    pub(super) centre: Point2,
+    pub(super) radius: f64,
+    /// The feet, support 0's first, in the meridian.
+    pub(super) feet: [Point2; 2],
+    /// The rounding at the problem's scale ([`analyse`]).
+    pub(super) tol: f64,
+}
+
+/// The blend as a revolved section ([`Revolved`]), decided from its definition: a circular
+/// section of constant radius, a [`Curve::Circle`] spine whose plane is square to the
+/// circle class's axis and whose centre is on it (to rounding), and the class's centre off
+/// the axis. `None` for every other blend, whose net is the Hermite net.
+pub(super) fn revolved(blend: &Blend) -> Option<Revolved> {
+    if blend.section != Section::Circle || !matches!(blend.size, Size::Constant(_)) {
+        return None;
+    }
+    let Curve::Circle(spine) = &blend.spine else {
+        return None;
+    };
+    let a = analyse(blend)?;
+    let Class::Circle(m) = a.class else {
+        return None;
+    };
+    let f = spine.frame();
+    if !parallel(*f.z(), m.a) || off_line(f.origin(), m.o, m.a) > a.tol || a.centre.x <= a.tol {
+        return None;
+    }
+    Some(Revolved {
+        o: m.o,
+        a: m.a,
+        x: *f.x(),
+        y: *f.y() * spine.sense().sign(),
+        centre: a.centre,
+        radius: a.radius,
+        feet: a.feet()?,
+        tol: a.tol,
+    })
+}
+
+impl Revolved {
+    /// The point of the meridian `(rho, h)` turned to the unit circle's point `(c, s)` (not
+    /// necessarily on the circle: a control point of an arc of it).
+    pub(super) fn turned(&self, q: Point2, c: f64, s: f64) -> Point3 {
+        self.o + self.a * q.y + (self.x * c + self.y * s) * q.x
+    }
+}

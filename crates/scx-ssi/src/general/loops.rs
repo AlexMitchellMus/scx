@@ -566,6 +566,11 @@ impl<'s> Survey<'s> {
         while let Some(p) = stack.pop() {
             budget.charge(1)?;
             stop.check()?;
+            // Pieces of very different sizes are evened before the plan (row PF1546).
+            if let Some(children) = self.evened(&p, budget, stop)? {
+                stack.extend(children.into_iter().rev());
+                continue;
+            }
             let split = match self.plan(&p, budget, stop) {
                 Ok(Ok(Some(plan))) => {
                     out.push(plan);
@@ -678,42 +683,89 @@ impl<'s> Survey<'s> {
         stop: &Stop,
     ) -> Result<Vec<PiecePair>, SsiError> {
         for w in [which, 1 - which] {
-            let piece = if w == 0 { p.a } else { p.b };
-            if piece.bbox.max_length() <= self.found.floor() {
-                continue;
+            if let Some(out) = self.split_on(p, w, budget, stop)? {
+                return Ok(out);
             }
-            let Some(halves) = self
-                .surfaces
-                .get(w)
-                .zip(self.found.extent(w))
-                .and_then(|(s, e)| halves(s, &piece.uv, e))
-            else {
-                continue;
-            };
-            let mut out = Vec::with_capacity(2);
-            for uv in halves {
-                budget.charge(1)?;
-                stop.check()?;
-                let made = if w == 0 {
-                    self.found.piece_of_a(uv)
-                } else {
-                    self.found.piece_of_b(uv)
-                };
-                let Some(h) = made else {
-                    return Err(p.unresolved());
-                };
-                let child = if w == 0 {
-                    PiecePair::new(h, p.b)
-                } else {
-                    PiecePair::new(p.a, h)
-                };
-                if !self.found.apart(&child) {
-                    out.push(child);
-                }
-            }
-            return Ok(out);
         }
         Err(p.unresolved())
+    }
+
+    /// The children of `pair` that are not proved apart with piece `w` halved, as
+    /// [`Survey::split`] halves it; `None` when that piece is at the resolution or its side
+    /// does not split in `f64`.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Unresolved`] where `pair` lies when a half's box cannot be enclosed;
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`] (one unit per child).
+    fn split_on(
+        &self,
+        p: &PiecePair,
+        w: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<PiecePair>>, SsiError> {
+        let piece = if w == 0 { p.a } else { p.b };
+        if piece.bbox.max_length() <= self.found.floor() {
+            return Ok(None);
+        }
+        let Some(halves) = self
+            .surfaces
+            .get(w)
+            .zip(self.found.extent(w))
+            .and_then(|(s, e)| halves(s, &piece.uv, e))
+        else {
+            return Ok(None);
+        };
+        let mut out = Vec::with_capacity(2);
+        for uv in halves {
+            budget.charge(1)?;
+            stop.check()?;
+            let made = if w == 0 {
+                self.found.piece_of_a(uv)
+            } else {
+                self.found.piece_of_b(uv)
+            };
+            let Some(h) = made else {
+                return Err(p.unresolved());
+            };
+            let child = if w == 0 {
+                PiecePair::new(h, p.b)
+            } else {
+                PiecePair::new(p.a, h)
+            };
+            if !self.found.apart(&child) {
+                out.push(child);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// The children of `pair` with its larger piece (by box) halved, when that piece is more
+    /// than twice the other's size, so that a halving leaves it no smaller than the other
+    /// (row PF1546); `None` when it is not, or cannot be halved.
+    ///
+    /// A pair of a coarse piece and a fine one (a loft's span against a fitted offset's)
+    /// otherwise goes to its plan, whose critical solve over the coarse piece sweeps it down
+    /// to the fine piece's scale, and halves it there only for the halves to sweep again, once
+    /// for every fine piece the coarse one is paired with. Evened, most parts are dropped by
+    /// [`Candidates::apart`] on the way down, before any plan. A choice of route decided from
+    /// the sizes alone, up front; the plans then answer the same pieces of the same surfaces.
+    ///
+    /// # Errors
+    ///
+    /// As [`Survey::split_on`].
+    fn evened(
+        &self,
+        p: &PiecePair,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<PiecePair>>, SsiError> {
+        let (la, lb) = (p.a.bbox.max_length(), p.b.bbox.max_length());
+        if la.max(lb) <= 2.0 * la.min(lb) {
+            return Ok(None);
+        }
+        self.split_on(p, larger(p), budget, stop)
     }
 
     /// Whether `pair`, which reached the critical solve, is proved apart by halving it, trying

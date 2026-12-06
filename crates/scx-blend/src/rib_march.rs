@@ -601,26 +601,46 @@ pub(crate) fn from_tangent_end(
             Point2::new(alpha, sigma)
         }
     };
-    // an odd order leaves the tangent end as `alpha ~ s^(k/2)`: `s = t^2` makes it analytic
-    // in `t` (the pin's; its order-1 arm of `transverse_start`, `s = t (lin + (1 - lin) t)`
-    // for a chamfer crossing at a slant, is not ported)
     let odd = order % 2 == 1;
     let zero_speed = odd && order > 1;
-    let sigma_at = |t: f64| sigma0 + (sigma1 - sigma0) * if odd { t * t } else { t };
+    let end0 = tan.uv[1];
+    let end1 = turned(1, end0, other.uv[1]);
+    // a section that leaves its end across the end surface at a small angle: a chamfer's
+    // section map without a knee, a round's knee halved where it is off (the pin's
+    // `transverse_start`, #24070; for contact order 1 or 2, and not for a zero-speed rib)
+    let slant = if zero_speed {
+        None
+    } else {
+        transverse_start(
+            &pair,
+            section,
+            order,
+            f0,
+            end0,
+            sigma1 - sigma0,
+            alpha1 - alpha0,
+        )
+    };
+    let lin = slant.map_or(0.0, |s| s.sigma_lin);
+    // an odd order leaves the tangent end as `alpha ~ s^(k/2)`: `s = t^2` makes it analytic
+    // in `t` (the pin's), and for a chamfer crossing at a slant `s = t (lin + (1 - lin) t)`
+    let share = |t: f64| {
+        if !odd {
+            t
+        } else if lin > 0.0 {
+            t * (lin + (1.0 - lin) * t)
+        } else {
+            t * t
+        }
+    };
+    let sigma_at = |t: f64| sigma0 + (sigma1 - sigma0) * share(t);
     // the exact point at `t` from a guess, on the other end's side of the tangent end
     let solve = |t: f64, alpha: f64, uv: Point2| {
         section_point(&pair, section, sigma_at(t), alpha, uv)
             .filter(|&(x, _, _)| (x - alpha0) * (alpha1 - alpha0) > 0.0)
     };
-    let end0 = tan.uv[1];
-    let end1 = turned(1, end0, other.uv[1]);
-    // a round that leaves its end across the end surface at a small angle bends at a knee
-    // near it: only the spans off the rib are halved, not every span (the pin's
-    // `transverse_start`, #24070)
-    // (a round's arm only: the pin's `transverse_start` is for contact order 1 or 2, and not
-    // for a zero-speed rib)
-    let knee =
-        order == 2 && transverse_knee(&pair, section, f0, end0, sigma1 - sigma0, alpha1 - alpha0);
+    // only the spans off the rib are halved, not every span, at a knee
+    let knee = slant.is_some_and(|s| s.adaptive);
     // a zero-speed rib's end conditions at the tangent end, and its spans halved where off
     let start = if zero_speed {
         Some(zero_speed_ends(&pair, section, sigma1 - sigma0, f0, end0).ok_or(Miss::Declined)?)
@@ -689,8 +709,8 @@ pub(crate) fn from_tangent_end(
         let end: Vec<[f64; 2]> = at.iter().map(|s| [s.2.x, s.2.y]).collect();
         let Some((d3, df, de)) = at.last().and_then(|&(t, x, e, _)| {
             let on = on_round(sigma_at(t), x);
-            // (ds/dt at t = 1: 2 where s = t^2)
-            let rate = (sigma1 - sigma0) * if odd { 2.0 } else { 1.0 };
+            // (ds/dt at t = 1: 2 where s = t^2, 2 - lin where s = t (lin + (1 - lin) t))
+            let rate = (sigma1 - sigma0) * if odd { 2.0 - lin } else { 1.0 };
             other_end_rate(&pair, section, rate, on, e)
         }) else {
             return Err(Miss::Declined);
@@ -851,76 +871,123 @@ fn halve(ts: &mut Vec<f64>, only: Option<&[usize]>) -> bool {
     true
 }
 
-/// Whether the round `pair.s[0]` leaves its tangent end (`f`, `e` on the two surfaces) across
-/// the end surface at a small angle instead of touching it, bent so that the rib has a knee
-/// near there (the pin's `transverse_start`, #24070, for a round: contact order 2).
+/// How a section leaves its tangent end across the end surface at a small angle
+/// ([`transverse_start`]).
+#[derive(Debug, Clone, Copy)]
+struct Slant {
+    /// The linear term of a chamfer's section map `s = t (lin + (1 - lin) t)` (`0` for a
+    /// round, whose section is taken at `s = t`).
+    sigma_lin: f64,
+    /// Whether the rib bends near the end: only the spans off it are halved.
+    adaptive: bool,
+}
+
+/// Whether the section of contact order `order` (1 or 2) of the blend `pair.s[0]` leaves its
+/// tangent end (`f`, `e` on the two surfaces) across the end surface at a small angle instead
+/// of touching it, and how its rib is taken there (the pin's `transverse_start`, #24070).
 ///
-/// With the round's section parameter `sigma` (its `section`-th) and the other `alpha`, the
-/// round's height over the end surface's tangent plane near the end is
-/// `h ≈ c * s^2 + h_a * da + h_aa * da^2 / 2` (`s` the section's share `[0, 1]` of
-/// `d_sigma`, `da` the share of `d_alpha`): where `h_a` (the round's `alpha` rate across the
-/// end surface) is not zero and `h_a` and `h_aa` both bend against `c`, `da(s)` turns at
-/// `s0 = |h_a| / sqrt(-2 h_aa c)`, close to the end for a shallow crossing.
-fn transverse_knee(
+/// With the blend's section parameter `sigma` (its `section`-th) and the other `alpha`, the
+/// blend's height over the end surface's tangent plane near the end is
+/// `h ≈ c * s^k + h_a * da + h_aa * da^2 / 2` (`s` the section's share `[0, 1]` of
+/// `d_sigma`, `da` the share of `d_alpha`), where `h_a` (the blend's `alpha` rate across the
+/// end surface) is not zero:
+/// - a chamfer (`k = 1`), where `h_a` and `h_aa` do not bend with `c`: the section taken at
+///   `s = t (lin + (1 - lin) t)` with `lin = 2 |h_a| / (sqrt(h_a^2 - 2 h_aa c) + |h_a|)` turns
+///   the discriminant of `da(s)` into the square `(1 + q t)^2`, so the rib has no knee in `t`
+///   (`lin` is `1` for a flat end surface, and goes to `0`, `s = t^2`, as `h_a` does); the
+///   spans off the rib are halved where `h_aa` bends it;
+/// - a round (`k = 2`), where `h_a` and `h_aa` both bend against `c`: `da(s)` turns at
+///   `s0 = |h_a| / sqrt(-2 h_aa c)`, close to the end for a shallow crossing, a knee whose
+///   spans off the rib are halved.
+///
+/// `None` for any other order, where the blend touches the end surface (`h_a` within
+/// `EFF_ZERO_SQRT` of its rate), either surface is singular there, or the signs do not
+/// hold: the pin's tests and constants.
+#[allow(clippy::too_many_arguments)]
+fn transverse_start(
     pair: &Pair<'_>,
     section: usize,
+    order: u32,
     f: Point2,
     e: Point2,
     d_sigma: f64,
     d_alpha: f64,
-) -> bool {
+) -> Option<Slant> {
+    if order != 1 && order != 2 {
+        return None;
+    }
     let [a, b] = pair.s;
     let ja = a.jet::<2>(f, [Approach::Above; 2]);
     let jb = b.jet::<2>(e, [Approach::Above; 2]);
-    let (Some(fu), Some(fv), Some(fuu), Some(fvv)) =
-        (ja.get(1, 0), ja.get(0, 1), ja.get(2, 0), ja.get(0, 2))
-    else {
-        return false;
-    };
-    let (Some(eu), Some(ev), Some(euu), Some(euv), Some(evv)) = (
-        jb.get(1, 0),
-        jb.get(0, 1),
-        jb.get(2, 0),
-        jb.get(1, 1),
-        jb.get(0, 2),
-    ) else {
-        return false;
-    };
-    let (f_alpha, f_ss, f_aa) = if section == 0 {
-        (fv, fuu, fvv)
+    let (fu, fv, fuu, fvv) = (ja.get(1, 0)?, ja.get(0, 1)?, ja.get(2, 0)?, ja.get(0, 2)?);
+    let (eu, ev, euu, euv, evv) = (
+        jb.get(1, 0)?,
+        jb.get(0, 1)?,
+        jb.get(2, 0)?,
+        jb.get(1, 1)?,
+        jb.get(0, 2)?,
+    );
+    let (f_sigma, f_alpha, f_ss, f_aa) = if section == 0 {
+        (fu, fv, fuu, fvv)
     } else {
-        (fu, fvv, fuu)
+        (fv, fu, fvv, fuu)
     };
     let normal = eu.cross(ev);
     let n_len = normal.length();
     if !(n_len.is_finite() && n_len > EFF_ZERO * eu.length() * ev.length()) {
-        return false;
+        return None;
     }
     let n = normal * (1.0 / n_len);
     let f_a_len = f_alpha.length();
     if !(f_a_len.is_finite() && f_a_len > EFF_ZERO) {
-        return false;
+        return None;
     }
     let h_a = f_alpha.dot(n);
     if !(h_a.is_finite() && h_a.abs() > EFF_ZERO_SQRT * f_a_len) {
-        return false;
+        return None;
     }
     // the second rate along the rail against the end surface's: the end surface taken along
-    // the tangential part of the round's alpha rate
+    // the tangential part of the blend's alpha rate
     let (g00, g01, g11) = (eu.dot(eu), eu.dot(ev), ev.dot(ev));
     let det = g00 * g11 - g01 * g01;
     if !(det.is_finite() && det > EFF_ZERO * g00 * g11) {
-        return false;
+        return None;
     }
     let tan = f_alpha - n * h_a;
     let (ru, rv) = (eu.dot(tan), ev.dot(tan));
     let (ua, va) = ((g11 * ru - g01 * rv) / det, (g00 * rv - g01 * ru) / det);
     let e_aa = euu * (ua * ua) + euv * (2.0 * ua * va) + evv * (va * va);
     let h_aa = (f_aa - e_aa).dot(n);
+    if !h_aa.is_finite() {
+        return None;
+    }
     let linear = h_a * d_alpha;
     let curved = (0.5 * h_aa * d_alpha * d_alpha).abs() > EFF_ZERO_SQRT * f_a_len * d_alpha.abs();
-    let c2 = 0.5 * f_ss.dot(n) * d_sigma * d_sigma;
-    h_aa.is_finite() && c2.is_finite() && curved && linear * c2 < 0.0 && h_aa * c2 < 0.0
+    if order == 1 {
+        let c1 = f_sigma.dot(n) * d_sigma;
+        if !(c1.is_finite() && linear * c1 < 0.0 && h_aa * c1 <= 0.0) {
+            return None;
+        }
+        let a = h_a.abs();
+        let prod = -2.0 * h_aa * c1;
+        let b = if prod > 0.0 { prod.sqrt() } else { 0.0 };
+        let denom = (a * a + b * b).sqrt() + a;
+        let sigma_lin = if denom.is_finite() && denom > 0.0 {
+            (2.0 * a / denom).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Some(Slant {
+            sigma_lin,
+            adaptive: curved,
+        })
+    } else {
+        let c2 = 0.5 * f_ss.dot(n) * d_sigma * d_sigma;
+        (c2.is_finite() && curved && linear * c2 < 0.0 && h_aa * c2 < 0.0).then_some(Slant {
+            sigma_lin: 0.0,
+            adaptive: true,
+        })
+    }
 }
 
 /// The round's point at section parameter `sigma` on the end surface (the pair's second),
@@ -1898,7 +1965,10 @@ mod tests {
         };
         let (f0, e0) = (start.1[0], start.1[1]);
         let (f1, _) = (far.1[0], far.1[1]);
-        assert!(transverse_knee(&pair, 0, f0, e0, f1.x - f0.x, f1.y - f0.y));
+        assert!(
+            transverse_start(&pair, 0, 2, f0, e0, f1.x - f0.x, f1.y - f0.y)
+                .is_some_and(|s| s.adaptive)
+        );
         let all = Extent2d::from_bounds(-1e3, -1e3, 1e3, 1e3).unwrap();
         let mut budget = Budget::new(1_000_000);
         let m = from_tangent_end(
@@ -1927,6 +1997,77 @@ mod tests {
         }
     }
 
+    /// A chamfer's flat section (the plane through `(10, 0, 0)` spanned by its section
+    /// `(-sin e, 0, cos e)` and its rail, about `(sin d, cos d, 0)`) leaving the end cylinder
+    /// `x^2 + y^2 = 100` at its rail end across it at a slant (`e = 4e-4`, `d = 2e-4`: its
+    /// normal within a thousandth of a radian of the cylinder's, so a tangent end). Along the
+    /// section the rib runs as `alpha ~ sqrt(s)` past a knee near `s = 2.5e-4`: the pin's
+    /// order-1 arm of `transverse_start` (#24070) takes the section at
+    /// `s = t (lin + (1 - lin) t)`, in which the rib has no knee, and halves only the spans off
+    /// it. The rib is built from its tangent end within the tolerance on both surfaces.
+    #[test]
+    fn a_chamfer_rib_crossing_its_end_at_a_slant_is_built_from_its_tangent_end() {
+        let end = cylinder(10.0);
+        let (e, d) = (4e-4_f64, 2e-4_f64);
+        let section = Vec3::new(-fmath::sin(e), 0.0, fmath::cos(e));
+        let rail = Vec3::new(fmath::sin(d), fmath::cos(d), 0.0);
+        let z = section.cross(rail);
+        let z = z * (1.0 / z.length());
+        let o = Point3::new(10.0, 0.0, 0.0);
+        let frame = Frame::new(o, z, section).unwrap();
+        let chamfer = Surface::Plane(Plane::new(frame));
+        // the other rail, two along the section: its crossing with the cylinder
+        let along = z.cross(section);
+        let q = o + section * 2.0;
+        let a = along.x * along.x + along.y * along.y;
+        let b = q.x * along.x + q.y * along.y;
+        let c = q.x * q.x + q.y * q.y - 100.0;
+        let v = (-b + (b * b - a * c).sqrt()) / a;
+        let far = q + along * v;
+        let ends = [feet(&chamfer, &end, o), feet(&chamfer, &end, far)];
+        let pair = Pair {
+            s: [&chamfer, &end],
+            dom: [None, None],
+            tol: TOL,
+        };
+        let (f0, e0, f1) = (ends[0].1[0], ends[0].1[1], ends[1].1[0]);
+        let ts = transverse_start(&pair, 0, 1, f0, e0, f1.x - f0.x, f1.y - f0.y).unwrap();
+        assert!(
+            ts.adaptive && 0.0 < ts.sigma_lin && ts.sigma_lin < 1.0,
+            "{ts:?}"
+        );
+        let round = Extent2d::from_bounds(0.0, -1e3, 2.0, 1e3).unwrap();
+        let mut budget = Budget::new(1_000_000);
+        let m = from_tangent_end(
+            &chamfer,
+            &end,
+            [None, None],
+            &round,
+            1,
+            ends,
+            TOL,
+            1e-6,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(m.tangent_end && m.gap <= TOL, "{}", m.gap);
+        let Curve::Nurbs(n) = &m.curve else {
+            panic!("no spline")
+        };
+        assert!(n.points().len() < 128, "{}", n.points().len());
+        for i in 0..=2000 {
+            let t = f64::from(i) / 2000.0;
+            let p = m.curve.point(t);
+            let off_end = ((p.x * p.x + p.y * p.y).sqrt() - 10.0).abs();
+            let off_chamfer = (p - o).dot(z).abs();
+            assert!(
+                off_end.max(off_chamfer) <= TOL,
+                "{off_end:e} {off_chamfer:e} at {t}"
+            );
+        }
+    }
+
     /// The untilted round touches the end cylinder: no knee.
     #[test]
     fn a_touching_round_has_no_knee() {
@@ -1945,7 +2086,7 @@ mod tests {
             tol: TOL,
         };
         let (_, [f0, e0]) = feet(&round, &end, Point3::new(10.0, 0.0, 0.0));
-        assert!(!transverse_knee(&pair, 0, f0, e0, 1.2, 0.5));
+        assert!(transverse_start(&pair, 0, 2, f0, e0, 1.2, 0.5).is_none());
     }
 
     /// The rib as `geom` asks it: marched from a tangent end, else between its ends.
@@ -2033,8 +2174,9 @@ mod tests {
     /// surfaces at their pcurves. A round within a thousandth of a radian of tangent is marched
     /// from its tangent end (the knee halved where it is off); a chamfer's ends are never
     /// tangent (its surface leaves the cylinder at 45 degrees), and wider angles are not, so
-    /// those are marched between their ends: the pin's quadratic section map for a chamfer
-    /// (contact order 1) has no counterpart here.
+    /// those are marched between their ends (the pin's quadratic section map for a chamfer,
+    /// contact order 1, is for a chamfer that meets its end surface within the tangent angle:
+    /// `a_chamfer_rib_crossing_its_end_at_a_slant_is_built_from_its_tangent_end`).
     #[test]
     fn ribs_at_a_shallow_transverse_crossing_are_built() {
         let chamfers = [(0.45, 0.25, 1e-5), (0.45, 1.0, 1e-6)]

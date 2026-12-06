@@ -207,7 +207,10 @@ fn anchor_within(planes: &[(f64, [f64; 2])], tol: f64) -> Option<f64> {
 fn reach(chamfer: &Chamfer) -> f64 {
     match *chamfer {
         Chamfer::Equal(d) => d.mm(),
-        Chamfer::Distances { first, second, .. } => first.mm().max(second.mm()),
+        // (at a right wedge a point's setback along one face is its offset from the other)
+        Chamfer::Distances { first, second, .. } | Chamfer::Offsets { first, second, .. } => {
+            first.mm().max(second.mm())
+        }
         Chamfer::DistanceAngle {
             distance, angle, ..
         } if angle < std::f64::consts::FRAC_PI_2 => {
