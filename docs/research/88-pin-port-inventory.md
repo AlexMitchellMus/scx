@@ -45404,3 +45404,20 @@ in the other; side-by-side pairs keep their plain crossing, as on main), and rul
   bounds, no pin sampling). slow-downs: none measured above noise (see the slice report); the proofs run only after a
   NoMeet refusal or at the OuterBoundary refusal, O(n^2) over a cycle's neighbours.
 - pin-shape: none.
+## blend-wrong2 port slice 1 as built (12-06, area-blend-wrong2-1): PF1562 lobe run-on volume
+
+**Which side was wrong.** On the lobe run-on cases (bulge 47 to 49.5) scx's round took off 1.6e-7 to 2.2e-7 more than the reference integral, against a claimed volume bound of about 1e-8. The geometry was right: every surface of the round is the exact torus or the input's own spline wall and top, the top's area matches exactly, the torus and wall areas to 4e-8. The volume itself was wrong, and it moved with the reference point: about the origin the excess was +2.6e-7 (49.5: +3.7e-7), about a point 100 above the disc -2.7e-6 (-3.8e-6). That is the mark of an open surface: the round's cut by the dipping spline wall is traced by the general intersector, and its two pcurves stand up to 3.6e-7 off the cut's curve, but neither use recorded it. Contract 01 §2.1 says a use with no bound is exact on its surface up to rounding; scx_mass closes an edge's uses only where one records a bound, so the gap leaked through the divergence theorem.
+
+**Change.** `scx_blend::geom::Rib::stands` (new): a traced cut's pcurves' certified distance from its curve, the larger of the two (the intersector's `Certificate::on_surface` residual, or the chart's gap through `scx_brep::chart_gap`, as a Boolean's section records them, QK3c). `insert` records it on every use of the rib's edge once the faces are written (`stands_off`, certified pcurve-on-surface), before the between-edges debts. Closed-form and marched ribs record nothing (`None`).
+
+**Results.** The excess goes to -2.4e-10 (bulge 47) and -6.6e-10 (49.5), the same about every reference. Recorded bounds 1.0e-6 to 2.5e-6, all certified and inside approx. blend_replay, fillets corpus, fillet pin tests and the rig's fillet and round lines show no category moves (one pin-test refusal, pt-258d210377461fd4, now names `geom_rib_trace` in place of `geom_rib_needs_general`; both unsupported, same rank).
+
+| pin | scx |
+|---|---|
+| `gap_closure` (#16735, closes every face onto its edges) | `Rib::stands` + `Insert::stands_off_all` record traced cuts' bounds; `scx_mass::face::closing` closes them |
+
+**Tests.** scx-difftest `t_blend_replay`: the reference check now covers 13 bulges (47 to 49.9) and holds 1e-8 (was 1e-6); `lobed_discs` and the capped-past-the-vertex check hold 1e-8 (were 1e-6); new `the_rounded_lobed_disc_has_one_volume_about_any_reference` (bulges 47 and 49.5, three far references within 1e-9; fails on main by 2.7e-6). Removed: none.
+
+**Cost.** Per traced cut edge, one certified pcurve-on-surface record per use in insert, and the volume's closing strips for those edges. Not measured with perf (see slow-downs).
+
+retries: none. sampled: none. solidcore bugs: none. pin-shape: none. slow-downs: added work above, not measured on the corpora (case-cost is the coordinator's per gate batch). Ledger: no pin fn decided.

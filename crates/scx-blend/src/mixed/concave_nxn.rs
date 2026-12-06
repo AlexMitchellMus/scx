@@ -438,6 +438,7 @@ pub(crate) fn corner(
                     on_face: None,
                     sampled: sampled.clone(),
                     grown: None,
+                    stands: None,
                 },
             };
         }

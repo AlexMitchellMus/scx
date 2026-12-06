@@ -4662,6 +4662,7 @@ fn once_routed(
         open,
         continued: Vec::new(),
         retried: Vec::new(),
+        stood: Vec::new(),
         stop: cx.stop,
         limit: cx.budget().limit(),
     };
@@ -5418,6 +5419,9 @@ struct Insert<'a> {
     /// The retries the edges made took on the way: a spoke traced by the general intersector
     /// whose answer owes PF1216's [`Owed::ScxRetry`] ([`corner::SpokePiece::owed`]).
     retried: Vec<Owed>,
+    /// Each traced cut's edge with its pcurves' certified distance from it ([`Rib::stands`]),
+    /// recorded on its uses once the faces are written (row `PF1562`).
+    stood: Vec<(EdgeId, f64)>,
     stop: &'a Stop,
     /// The work limit of the operation's settings: each inversion that is not metered by a
     /// caller's budget starts from it (PF1489).
@@ -6242,6 +6246,9 @@ impl Insert<'_> {
                     self.stands_off(face, id, off)?;
                 }
             }
+        }
+        for (id, off) in core::mem::take(&mut self.stood) {
+            self.stands_off_all(id, off)?;
         }
         self.owe_between(&new_edges)?;
         for f in all.iter().flatten() {
@@ -8214,6 +8221,26 @@ impl Insert<'_> {
         if let (Some(rec), Some(g)) = (rib.sampled.as_ref(), self.draft.edge_mut(id)) {
             g.accuracy = Some(Arc::clone(rec));
         }
+        if let Some(s) = rib.stands {
+            self.stood.push((id, s.mm()));
+        }
+    }
+
+    /// Records on every use of edge `id` that it is at most `off` from the edge (row
+    /// `PF1562`, a traced cut's [`Rib::stands`]): each pcurve within its own certified
+    /// residual, both at the larger, the bound the volume closes the edge at (01 §2.1).
+    fn stands_off_all(&mut self, id: EdgeId, off: f64) -> Result<(), InsertError> {
+        let Some(e) = self.draft.edge(id) else {
+            // an edge a later step replaced or removed has no uses to bound
+            return Ok(());
+        };
+        let mut faces: Vec<FaceId> = e.uses().flatten().map(|u| u.face().id()).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        for face in faces {
+            self.stands_off(face, id, off)?;
+        }
+        Ok(())
     }
 
     /// Records that `face`'s use of edge `id` is at most `off` from it, at any size: a use

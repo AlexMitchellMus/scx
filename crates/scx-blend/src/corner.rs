@@ -4716,6 +4716,7 @@ pub(crate) fn rib_on(
         on_blend: pcurve_of(curve, &f.surface, over, res).map_err(CornerError::Pcurve)?,
         on_face: None,
         sampled: None,
+        stands: None,
     })
 }
 
@@ -5167,6 +5168,7 @@ fn side_turn(
         on_blend,
         on_face: Some(on_face),
         sampled,
+        stands: None,
     };
     // the chain runs from rail 0's end: the cut first where rail 0 is the side rail
     let cut_first = i_deep == 0;
@@ -5484,6 +5486,7 @@ fn chord_side_turn(
         on_blend,
         on_face: Some(on_face),
         sampled: None,
+        stands: None,
     };
     // the chain runs from rail 0's end: the cut first where rail 0 is the side rail
     let cut_first = i_deep == 0;
