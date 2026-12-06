@@ -25,7 +25,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, UvSide};
+use scx_brep::{
+    Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide, LoopRecord, UvSide,
+};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -34,7 +36,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Contact, CurveSurfaceHit, Surface, intersect_curve};
+use scx_surface::{Contact, CurveSurfaceHit, Surface, intersect_curve, read_as};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::{ABOVE, coincidence, edge_foot, face_foot, recorded};
@@ -306,6 +308,59 @@ pub fn face_contains(
     on_face(body, face, p, &f, budget)
 }
 
+/// The foot of `p` on face `face`'s surface, when `p` lies within `tolerance` of the surface
+/// inside the face's outer boundary or on it, else `None`: [`face_contains`] against the
+/// outer loop alone, so a point over an opening an inner loop cuts (the mouth of a bore or a
+/// pocket) passes and one past the face's edge (in the notch of an L-shaped face) does not.
+/// The pin's `point_within_face_outline` (`query::face::p1`, PF1478). A face with no outer
+/// loop (holes in the whole domain: a band round a cylinder, a sphere with a hole) has no
+/// outline of its own and is read against all its loops, as [`face_contains`]; the pin reads
+/// its first loop there.
+///
+/// On the boundary is within coincidence of an outer edge (a face holds its own edges), as
+/// [`face_contains`] reads it. One unit of work for the foot, one per outer edge read.
+///
+/// # Errors
+///
+/// As [`face_uv`]; refused for a `tolerance` that is not finite and positive.
+pub fn point_within_face_outline(
+    body: &Brep,
+    face: FaceId,
+    p: Point3,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, BodyqError> {
+    let tol = finite(tolerance.mm())?;
+    if tol <= 0.0 {
+        return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
+    }
+    let foot = face_uv(body, face, p, budget, stop)?;
+    if foot.gap.mm() > tol {
+        return Ok(None);
+    }
+    let f = face_of(body, face)?;
+    let rec = f.record();
+    let outer = rec
+        .loops
+        .first()
+        .filter(|l| rec.loops.len() > 1 && l.is_outer(&rec.surface) == Some(true));
+    let (side, bounds) = match outer {
+        Some(outer) => {
+            // perf: the outline's boundary is enclosed afresh each call (a record of one
+            // loop keeps no cells): one loop's pcurves, no more than the face's own first read.
+            let outline = FaceRecord::new(rec.surface.clone(), rec.sides, vec![outer.clone()]);
+            (outline.contains_uv(foot.uv), std::slice::from_ref(outer))
+        }
+        None => (foot.side, rec.loops.as_slice()),
+    };
+    if side == Some(UvSide::Inside) {
+        return Ok(Some(foot.point));
+    }
+    let on = on_loop_edges(body, bounds, foot.point, budget)?;
+    Ok(on.then_some(foot.point))
+}
+
 fn on_face(
     body: &Brep,
     face: FaceId,
@@ -320,7 +375,17 @@ fn on_face(
     if foot.side == Some(UvSide::Inside) {
         return Ok(true);
     }
-    let mut edges: Vec<EdgeId> = f.uses().map(|u| u.edge().id()).collect();
+    on_loop_edges(body, &f.record().loops, p, budget)
+}
+
+/// Whether `p` is within coincidence of an edge of `loops`.
+fn on_loop_edges(
+    body: &Brep,
+    loops: &[LoopRecord],
+    p: Point3,
+    budget: &mut Budget,
+) -> Result<bool, BodyqError> {
+    let mut edges: Vec<EdgeId> = loops.iter().flat_map(|l| &l.uses).map(|u| u.edge).collect();
     edges.sort_unstable();
     edges.dedup();
     for id in edges {
@@ -520,10 +585,16 @@ pub struct LineHit {
 /// no single place and is left out. A place within coincidence of the face's boundary
 /// ([`UvSide::Near`]) is kept.
 ///
+/// Every surface kind is met: a NURBS face by the certified curve-surface search, a procedural
+/// (blend, sweep) face through its net within the zone, as the ray cast and the pick read it
+/// (`BO32c`, `BO32f`): a place is then the net's, within the net's bound of the definition.
+/// The pin's `face_line_hits` meets the face's stored NURBS form the same way.
+///
 /// # Errors
 ///
 /// Refused for a face the body does not have, a point that is not finite or a direction of no
-/// length; Unsupported for a NURBS face; Exhausted or Cancelled.
+/// length; Unsupported for a procedural face with no net within the zone over its box, or a
+/// NURBS meeting the search cannot decide; Exhausted or Cancelled.
 pub fn face_line_hits(
     body: &Brep,
     face: FaceId,
@@ -545,16 +616,10 @@ pub fn face_line_hits(
     let se = f
         .uv_box()
         .ok_or(BodyqError::Defect(BodyqDefect::NoUvBox { face }))?;
-    let found = intersect_curve(
-        &curve,
-        &ce,
-        f.surface(),
-        &se,
-        body.resolution(),
-        budget,
-        stop,
-    )
-    .map_err(|e| BodyqError::of_surface(e, face))?;
+    // A procedural face is met through its net (PF1474), as `pick` meets it.
+    let (target, _gap) = read_as(f.surface(), &se, body.resolution().zone().mm());
+    let found = intersect_curve(&curve, &ce, &target, &se, body.resolution(), budget, stop)
+        .map_err(|e| BodyqError::of_surface(e, face))?;
     let mut out = Vec::new();
     for h in found {
         if let CurveSurfaceHit::Point {
