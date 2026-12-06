@@ -46705,3 +46705,42 @@ twisted-cubic wall, `// perf:` at `scx_surface::health::certify_unfolded`; nets 
 nothing; case-cost not run (per gate batch, by the coordinator). sampled: none new (the health
 verdict stays `Owed::SurfaceHealth`). solidcore bugs: `check-folds-from-closed-net` (new, docs/12).
 pin-shape: none.
+
+## blend-split-d port slice 1 as built (12-06, area-blend-split-d-1): PF1597 rounds crossing past their free ends, in turns
+
+**What.** Two rounds whose rails cross only past free ends of both their edges (the neighbouring
+top edges of a block whose corners a sphere trims, SolidCraft #22798) were refused
+`blend_bands_cross`. The pin notes such crossings in its band check and builds the rounds in turns,
+the later one trimmed at the mitre where the two cylinders cross. scx now does the same. The second
+turn already built at the closed form on main (the earlier `RibNeedsGeneral` stop is gone), so only
+the detection and the turns were missing.
+
+**Mapping.**
+- `solidcore::blend::fillet_executive::session::FilletSession::bands_crossing_past_ends -> scx_blend::touch::meetings (TouchError::PastEnds) + InsertError::BandsCross::past_ends (whole)`: a crossing past free ends of both edges is noted, and the other pairs are judged on. Any other crossing still refuses at once, as the pin's band check does.
+- `solidcore::blend::fillet_executive::session::past_free_end -> scx_blend::insert::past_free_end (whole)`: a closed form. One `Curve::invert` against the edge's interval. An end that another blended edge meets is a corner, not a free end.
+- `solidcore_ops::blend::crossing_in_turns -> scx_blend::insert::crossing_in_turns (partial: the chamfers meeting near free ends, #19967, a chain per turn, are not ported)`: one turn per edge, in edge order, so the result does not depend on the order of selection. It is tried in `blend_uncut` where the pin tries it: after the carry-on (`blend_running_out`) and before the full round in turns.
+
+**Cases.** All 12 `fillets_pin_tests` calls of the pin test `rounds_whose_rails_cross_past_their_edges_ends_on_a_sphere_are_mitred` moved from refused `blend_bands_cross` to built at the pin's volume. They are four edges, two neighbours and two neighbours selected the other way round, each at the fit + 0.01 and at 2, at scales 1 and 40. The opposite pair never crosses and was already built. `fillets_count` and the rig's fillets cases are unchanged: the 18823 bands-overlap refusals stay refused, and a probe showed that no corpus or rig fillets case reaches the new path.
+
+**Cost (op only, instructions:u, one core, best of 3, release; the scx side includes the contract check and the volume).**
+
+| case | pin op | scx op | scx / pin |
+|---|---|---|---|
+| pt-658645cb (four edges, r 2) | 26,288M | 2,386M | 0.09 |
+| pt-5a2209f5 (two neighbours, r 2) | 10,318M | 1,282M | 0.12 |
+| pt-040d818b (two neighbours, fit + 0.01) | 19,406M | 1,206M | 0.06 |
+
+**Tests.** The pin test is ported as three tests in `pin_move_pm1_3cbd.rs`:
+- `all_four_top_edges_of_a_sphere_trimmed_block_crossing_past_their_ends_are_mitred`;
+- `two_neighbouring_top_edges_crossing_past_their_ends_are_mitred`;
+- `two_neighbouring_top_edges_selected_the_other_way_round_are_mitred`.
+
+Each checks scales 1 and 40, a solid at the closed form's volume to 1e-9, one made face per round, counts of the part plus one face, three edges and two vertices per round, the mitre at (30, 20) an ellipse, and that PinRetry is recorded. Absolute counts are not compared, because scx's part has 2 edges and 2 vertices fewer than the pin's: the pin splits its side circles at z = 12.5. The opposite pair and the radii below the crossing are already covered by `rounds_on_a_sphere_trimmed_blocks_*`.
+
+Removed on purpose: `neighbouring_rounds_crossing_past_their_ends_are_refused_at_the_crossing`. It proved that scx refused these rounds at the rails' crossing (30 - r, ±(20 - r), 25), and that refusal is what this slice removes.
+
+The gaps are in coord/test-gaps.md: the reversed order is never reached, and no case mixes a crossing past free ends with one that is not.
+
+retries: insert.rs `crossing_in_turns`, the pin's own crossing_in_turns. It runs only after a BandsCross refusal whose crossings all lie past free ends. Its turns are built in edge order, then reversed if a turn refuses, exactly the pin's two orders. Owed::PinRetry is recorded on every made face (RD64; removal PF1612). No other retry in the diff.
+slow-downs: none measured. The added work on other blends is the closed-form `past_free_end` (two inversions) at a crossing that refuses anyway, and, after a crossing past free ends, the remaining pairs are judged instead of stopping. No corpus or rig fillets case reaches either. Not measured on a refused corpus case, because none takes the new path. Case-cost is run per gate batch by the coordinator.
+sampled: none new (PinRetry only, above). solidcore bugs: none. `crossing-rounds-mitred` moves from "Differences by choice" to "Looked at and not bugs": the pin's mitre is the closed form, and scx now matches it. pin-shape: none.
