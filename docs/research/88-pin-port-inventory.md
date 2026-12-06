@@ -42413,3 +42413,32 @@ SolidCraft's SVG import calls the pin's `cubic_pieces` (and so `classify_cubic`)
 - No rig arm: `cubic_pieces` is an import query, not a traced modelling op.
 - retries: none (the halving is the pin's exact construction to its stated depth bound; diff checked for retry shapes). slow-downs: 1.46x the pin on the 321-cubic set (new API, no existing op changed); case-cost not run (batch case-cost, and nothing existing calls the new code). sampled: none. solidcore bugs: none found (no differing answer in 321 cubics); test 4's start-pair slip noted above, no verdict change.
 - pin-shape: `cubic_pieces` halves a refused piece at 1/2 blindly (ported for identical pieces); the scx-idiom alternative splits at the places the check fails (the speed's least, the radius crossings, already found by the certified search), for fewer pieces and fewer checks.
+## planar1 port slice 5 as built (12-06, area-planar1-5): PF1522, a shared stretch runs on to where the curves part
+
+- **What.** `scx_planar::crossings` of two images of one circular arc (fillets/851-fillet-arc-top-edge-9-5's hlr
+  drawing: the arcs share their start exactly, their apices and ends `1e-14` apart, weight `cos(pi/8)`) returned
+  `Undecided` on `[0.875, 1]` after about 1.2M leaves: an exact meet at the shared start, `F` signed (the curves
+  distinct, a rounding apart) on `(0, 0.5]`, a shared stretch where `F` is rounding on `[0.5, 0.875]`, and past it
+  leaves where `F'` is certified one-signed (no shared stretch by the old test) and the run of them too long for one
+  derivative bound. The shared stretch's ends were where the rounding first resolves a coefficient or a derivative,
+  not a geometric place.
+- **Now.** `Job::run` walks once holding each piece that would be isolated, and each piece that is not a shared
+  stretch itself but is proved within the resolution of the implicit curve and in its range (`Event::Held`); a
+  shared stretch then runs on through the held pieces beside it, forwards and back, as far as the curves are proved
+  within the resolution (`Job::creep` halves towards the stretch until a piece is proved so or is a leaf). Every
+  other held piece is walked exactly as before (the result changes only where a shared stretch was found). The 851
+  pair is now one overlap end to end, at both resolutions, both orders, both directions.
+- Not a pin port (solidcore's `hlr::crossings` samples chords at `1e-9` of the scale). No ledger key.
+- The hlr half: swap-hlr2's `visibility::joined` (the image ends of an edge's pieces put at its vertices' images, so
+  edges meeting at a vertex meet exactly on the screen) and its test
+  `edges_tangent_at_a_vertex_meet_exactly_on_the_screen`, landed as handed over (branch area-swap-hlr2-2, a3ba787ac).
+- Tests: scx-planar `crossings::arcs_rounding_apart_with_one_end_shared_are_one_overlap` (the 851 conics); scx-hlr
+  `visibility::tests::edges_tangent_at_a_vertex_meet_exactly_on_the_screen`. None removed.
+- sampled: none. retries: none (a held piece is walked once, by the same steps; the creep is a halving to the
+  resolution, not a second attempt). slow-downs: one `near` per piece that is neither isolated, one-signed nor a
+  shared stretch, and a clone of each held piece. Measured (instructions:u, one pinned core, best of 3): scx-planar's
+  crossing tests (`crossings`, `bezier_crossings`, `tangent_touch`, `pin_chord_touch`, the new test left out)
+  554.9M -> 559.3M (+0.78%); the whole scx-planar test program 37.32G -> 37.42G (+0.27%); the hlr census on
+  fillets/851-fillet-arc-top-edge-9-5 6.96G -> 0.050G, on fillets/cov-junction-y-junction-120-round 91.3M -> 90.8M.
+- hlr census (Crossing spans): cov-junction-y-junction-120-round 2 -> 0 (all-analytic body b22); 851 0 -> 0.
+  solidcore bugs: none. pin-shape: none.
