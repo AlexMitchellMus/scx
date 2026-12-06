@@ -43706,6 +43706,17 @@ refuses the ring, so there is no before figure for it.
 sampled: none new. retries: none. slow-downs: the double proof above (declared). solidcore
 bugs: none. pin-shape: none.
 
+## area sweep-solid2 port slice 1 as built
+
+Row BB2 (turn group), SD50 option (c), first step: whole faces.
+
+- `scx_make::sweep_turn_planes::turn`: the wholly front faces are joined along shared edges into patches (`patches`). A patch of two or more faces that every orbit meets at most once (`meets_once`) sweeps as one piece (`sweep_selected::turned_patch`), its walls only on the patch's rim; any other patch, and every cut face's front piece, sweeps face by face as before. Decided up front from the geometry; no fallback after a failure.
+- `meets_once` (exact, no sampling): the map to orbit space `(w, z)` (`w` the radius squared about the axis, `z` the height) is one to one and regular on each wholly front face and across the edges and vertices the patch's faces share, so it is one to one on the patch when the patch is a disc (single-loop faces, its rim one cycle through each vertex once, `V - E + F = 1`) and the rim's image is a simple closed curve. A segment's image is `z` linear and `w` quadratic in its parameter, so two rim edges meet in orbit space where one quadratic (heights matched along the steeper edge) vanishes; adjacent edges share the root at their vertex exactly. Margins of the resolution's zone in space on every side; a near meeting is not certified.
+- `sweep_selected::moved_patch`: `moved_piece` over a list of faces with their own sides; an edge two of the faces share gets near and far copies but no wall, and a vertex inside the patch only its moved copy (no path).
+- Pin: `turn_meets_once` (the pin's envelope certificate, convex solids of revolution about a parallel axis) is replaced by `sweep_revolved` (CO25); `meets_once` is its analogue for plane patches. The pin sweeps plane bodies face by face (`prism_embeds` + `union_all`), so the patch route is beyond the pin, taken to stop the union meeting the twin walls of two face pieces (SD50).
+- Cases: a skew cube (2 mm, 20 out, turned 0.6 rad; refused on main after 16-121 s, SD50) builds as one piece, solid, the slice truth to 1e-7. brep-bench bar facing the axis: builds, volume unchanged (37.74535410823479). Creased bar and bar end: still refused SsiPair (13.2G and 63.6G instructions:u for the whole case on the branch); their singular pairs stand on cut faces' pieces. Next step: join cut faces' front pieces into the patches (the creased bar's whole front patch is met twice by orbits past its outer face, so it needs a split into certified sub-patches).
+- retries: none. slow-downs: the certificate is O(rim edges^2) per patch, closed-form; measured whole-case counts above; main counts for the bench cases not measured (the runner needs a 20-minute rebuild per side on a loaded box).
+- sampled: none. solidcore bugs: none. pin-shape: none.
 ## sketch3 slice 1 as built (12-06): PF1306, rank at a tangency the solve stops short of
 
 Parity table PT1 GAP-WRONG: `construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=32`
