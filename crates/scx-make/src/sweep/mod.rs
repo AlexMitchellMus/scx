@@ -1104,7 +1104,7 @@ fn framed_open(
         // perf: a twist's procedural walls cost their certified net fit: a line 2 long
         // twisted a quarter turn up 10 costs 125.7M instructions against the app's 24.9M
         // station skin (5.1x; an end scale 0.93M against 4.9M, rails on the skin 0.65M
-        // against 5.1M); SD row asked (KC-18 item 4), as SD25 for regions.
+        // against 5.1M); SD59 (KC-18 item 4), as SD25 for regions.
         PathFrame::Shaped(shape) if !helical(path) => {
             along::build(chain, plane, path, shape, (&at, &placed), *doc)
         }
