@@ -13,8 +13,9 @@
 )]
 
 use scx_num::vector2d::Point2;
+use scx_planar::Segment;
 use scx_sheetmetal::{
-    JointId, MeetRefusal, Outline, Overrun, PanelId, Seg, SharedEdges, Zone, overlap_across,
+    JointId, MeetRefusal, Outline, Overrun, PanelId, SharedEdges, Zone, overlap_across,
     shared_edge_ways, zone_middle, zones_cross,
 };
 
@@ -25,12 +26,12 @@ fn p(x: f64, y: f64) -> Point2 {
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Outline {
     let c = [p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)];
     let segs = (0..4)
-        .map(|i| Seg::Line {
+        .map(|i| Segment::Line {
             start: c[i],
             end: c[(i + 1) % 4],
         })
         .collect();
-    Outline::new(segs, Vec::new()).unwrap()
+    Outline::of_segments(segs, Vec::new()).unwrap()
 }
 
 /// A bend's zone `w` wide along x from 0 to `len`, its near edge on y = 0.
@@ -107,15 +108,13 @@ fn a_curved_pieces_overrun_across_its_bend_is_read_off_the_curve_not_its_control
     // reaches only 17 (2 + 3/4 x 20, at its middle), so where it meets a part held from y 3 to 4
     // its far end lies 14 past where they first meet, not 19.
     let z = zone_along_x(10.0, 2.0);
-    let piece = Outline::new(
+    let piece = Outline::of_segments(
         vec![
-            Seg::Line {
+            Segment::Line {
                 start: p(1.0, 2.0),
                 end: p(9.0, 2.0),
             },
-            Seg::Cubic {
-                points: [p(9.0, 2.0), p(9.0, 22.0), p(1.0, 22.0), p(1.0, 2.0)],
-            },
+            Segment::cubic(p(9.0, 2.0), p(9.0, 22.0), p(1.0, 22.0), p(1.0, 2.0)),
         ],
         Vec::new(),
     )

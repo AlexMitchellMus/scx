@@ -71,7 +71,7 @@ move to one shared place, not new code (§5).
 | `Seg2::{Line, Arc, Cubic, Conic, Bezier}` | a | `scx_planar::profile::Seg2` (to `scx-profile`) | arc field `centre`; `Bezier(Bezier)` holds a checked degree 1..9 where the pin holds any `n` with an unused tail (§3.5) |
 | `MAX_BEZIER_DEGREE`, `MAX_BEZIER_CTRL` | a | the same constants in `scx_planar::profile` | |
 | `Loop2 { segs }` | a | `scx_planar::profile::Loop2 { segs }` | |
-| `Loop2::circle`, `circle_from(center, radius, start)`, `polygon` | b | checked: `Segment::circle`, `Segment::circle_from`; loose: none | B21 (or PF1589) |
+| `Loop2::circle`, `circle_from(center, radius, start)`, `polygon` | b | checked: `Segment::circle`, `Segment::circle_from`; loose: `Loop2::circle`, `circle_from`, `polygon` | B21 (built) |
 | `Region2 { outer, holes }`, `Region2::loops` | b | loose region is PF1589's | PF1589 |
 
 ### 3.2 `vec.rs`: `Vec2Geom`, `Vec3Geom`, free functions
@@ -185,7 +185,7 @@ the kernel's check; then `Segment` answers. Two differences hold for every row o
 | `Seg2Geom::bounds` (exact line and arc; curves off a 1e-3 polyline) | b | `Segment::bounds() -> Option<Extent2d>`; sheet metal `Seg::hull` until PF1609 | B15 (built): a box proved to hold the curve |
 | `Seg2Geom::length` (exact line and arc; Gauss-Legendre 16 x 5 for curves) | b | `Segment::length(tol) -> Option<Extent1d>` (an enclosure, sheet metal's bounds); `Segment::length_bound` | B22 (built) |
 | `Seg2Geom::MIN_SPLIT`, `split_at`, `part`, `split_half` | b | `Segment::split_at(s)`, `Segment::part(s0, s1)` (`split_half` is `split_at(0.5)`) | B17 (built): refuses a cut outside (0, 1) or a conic sliver whose ends round together, where the pin clamps to 1e-9 |
-| `Seg2Geom::closest_param`, `distance_to` | b | `polyline_closest` (polylines), `loop_nearest` (loop to loop) | B18 |
+| `Seg2Geom::closest_param`, `distance_to` | b | `Segment::closest_param(p)`, `Segment::distance_to(p)` (`Option`); `polyline_closest` (polylines), `loop_nearest` (loop to loop) | B18 (built): the curves' stationary places isolated by Bernstein subdivision, where the pin samples 64 places |
 | `Seg2Geom::area_term` | a | inside `Loop::signed_area` / `Region::area` (exact, with a bound) | D15 |
 | `Seg2Geom::chords(tol)`, `polyline(tol)` (Wang's bound, 2..4096 pieces) | b | `Segment::chord_count(tol)`, `Segment::polyline(tol)`, `MAX_POLYLINE_PIECES` | B19 (built); ellipse and hyperbola by proved second-derivative bounds |
 | `Loop2Geom::signed_area` | a | `Loop::signed_area`, `signed_area_bounded` | D15 |

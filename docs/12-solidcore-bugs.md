@@ -154,7 +154,6 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`no-round-join`](#no-round-join): offset walls come back sharp.
 - [`mitred-round-turn`](#mitred-round-turn): a round turning a sharp corner is mitred by default.
 - [`closing-round-to-tolerance`](#closing-round-to-tolerance): a round that closes to a point at its end is good to the tolerance, not to rounding.
-- [`crossing-rounds-mitred`](#crossing-rounds-mitred): rounds too big for the space between them are mitred.
 - [`coil-overlapping-itself`](#coil-overlapping-itself): a coil whose turns overlap.
 - [`bevelled-chamfer-corner`](#bevelled-chamfer-corner): a chamfer's corner is bevelled, not mitred.
 - [`blend-end-on-squarer-wall`](#blend-end-on-squarer-wall): a round under an overhanging block ends on one plane at each end, but not on the same one.
@@ -1429,10 +1428,6 @@ Neither answer is wrong, or the two were not asked the same thing.
 
 **A round that closes to a point at its end is good to the tolerance, not to rounding.** In the cases `report-fillet-concave-arc-and-front-top-edge-together-solver-residues`, at radius 2, 5 and 7, a concave round ends in a point where it rolls over a convex one. solidcore's volumes are 8.5e-5, 4.9e-4 and 1.3e-3 mm³ under an independent integral (9584.0539953, 9484.8707744 and 9368.9535799), which is 1.4e-7 of the body at most. scx's are within 2e-6. The step that loses it was not traced. Evidence: `fillets_count.txt`; research 88, "PF901 group 8 as built". Current pin.
 
-### `crossing-rounds-mitred`
-
-**Rounds too big for the space between them are mitred.** solidcore mitres two rounds that cross (#23105: volume 59677.6979 at radius 2). scx refuses them as too large. Evidence: `crates/scx-blend/tests/pin_move_pm1_3cbd.rs`. Current pin.
-
 ### `coil-overlapping-itself`
 
 **A coil whose turns overlap.** A rectangle from radius 5.438810721799221 to 6.438810721799221, 1.662592294022045 high, screwed two turns at pitch 0.5489166581800072 covers some places twice. The sweep covers itself, and the conformance suite it comes from expects a refusal. solidcore builds the union of the turns on purpose (#24205; 30 faces, volume 82.521678695893, which is the closed form `pi (R^2 - r^2)(height + pitch)`) and does not say that they overlap. scx builds the union of such coils too, this one included since PF969 (82.52167869589, 42 faces: the walls are split in more pieces than the pin's). Evidence: research 88, "PF656 as built", "PF940 as built" and "PF969 as built"; scx-make `screw::three_copies_over_the_height_in_two_turns_build_their_union`. Current pin.
@@ -1814,6 +1809,7 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 
 ## Looked at and not bugs
 
+- `crossing-rounds-mitred`: solidcore mitres two neighbouring rounds whose rails cross past their edges' free ends (#23105, SolidCraft #22798: 59677.6979 on all four top edges of the sphere-trimmed block at radius 2), and that is right: it is the block less both rounds' removal regions, the closed form. scx refused them until PF1597; it now builds them in turns as solidcore does, at the closed form (`crates/scx-blend/tests/pin_move_pm1_3cbd.rs`; research 88, "blend-split-d port slice 1 as built").
 - `12342-round-wall-and-ledge-edges-r5-refused`: solidcore's 9242.426134804868 is right. The case's closed form and a separate integration both agree. scx builds it since PF899b, at the same volume (research 88, "PF899b as built").
 - `3850-hole-through-wall-after-cross-cut`: solidcore's 32502.304465986 is right. The truth recorded with the case, 32502.3067, was 2.2e-3 too high.
 - `cone-side-broken-by-a-hole-shell-in-2-open-bottom`: the replay's truth was wrong and has been corrected (research 75).

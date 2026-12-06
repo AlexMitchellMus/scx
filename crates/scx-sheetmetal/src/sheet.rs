@@ -12,8 +12,9 @@ use crate::chart::Chart;
 use crate::joint::{Anchor, Corner, Cut, Datum, Joint, JointKind, Lap};
 use crate::refusal::{JointRefusal, PanelRefusal, Refusal, RuleRefusal};
 use crate::rule::{BendRule, RollNeutral};
-use crate::seg::{Seg, SegFault};
+use crate::seg::SegFault;
 use crate::surface::{Panel, Surface};
+use scx_planar::Segment;
 
 /// Most panels one development takes: a work limit, refused past it, never truncated.
 pub const MAX_PANELS: usize = 10_000;
@@ -305,12 +306,12 @@ impl Sheet {
                         || !rip.turns.iter().all(|t| t.is_finite())
                         || curves
                             .clone()
-                            .any(|s| s.check() == Err(SegFault::NotFinite))
+                            .any(|s| crate::seg::check_segment(s) == Err(SegFault::NotFinite))
                     {
                         return refuse(JointRefusal::RipNotFinite);
                     }
-                    let chained = |segs: &[Seg]| {
-                        segs.iter().all(|s| s.check().is_ok())
+                    let chained = |segs: &[Segment]| {
+                        segs.iter().all(|s| crate::seg::check_segment(s).is_ok())
                             && segs.windows(2).all(|w| match w {
                                 [a, b] => a.end() == b.start(),
                                 _ => true,
