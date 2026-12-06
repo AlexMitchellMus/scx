@@ -430,8 +430,11 @@ fn wholly_off(
 /// face beyond's surface (its side turned where the two faces' material lies on opposite
 /// sides of their surfaces; the pin's `roll_solver_surface`), the middle's seeded on that
 /// surface at its point nearest `contact`'s centre and each next one from the one before (the
-/// pin's `sections`), and each such side's contact lies on that face ([`on_face`]). A section
-/// not solved is not carried (the pin's failed trial, `probe`). The pin's `carried` and
+/// pin's `sections`), and each such side's contact lies on that face ([`on_face`]). A trial
+/// step that fails (a section not solved, no seed or blend on the face beyond, a contact the
+/// face cannot be read against) is not carried and owes [`Owed::PinRetry`]: the pin's own
+/// swallow, `carried` wrapping `carried_rolled` in `probe` (`tangent_rollover.rs`), which reads
+/// any failure of the trial as not carried. The pin's `carried` and
 /// `carried_rolled`; the fold of the face beyond's offset is [`offset_unfolded`], asked by
 /// [`decide`]. That the contact stays on the face between the sections is sampled
 /// ([`ROLL_BASIS`]), as for [`off_all_along`].
@@ -452,11 +455,17 @@ fn carried(
     stop: &Stop,
 ) -> Result<Retried<bool>, PlanError> {
     let not = Retried::clean(false);
+    // a step of the trial failed: not carried, the pin's `probe` swallowing the failure of
+    // `carried_rolled` (its `carried`), so the answer owes PinRetry
+    let failed = Retried {
+        value: false,
+        retried: Some(Owed::PinRetry),
+    };
     let Some(&RolledOver { edge: e, .. }) = rolled.first() else {
         return Ok(not);
     };
     let Ok((_, [a, z])) = curve_of(body, e) else {
-        return Ok(not);
+        return Ok(failed);
     };
     let solid_front = |x: scx_brep::Face<'_>| x.shell(FaceSide::Front).region().is_solid();
     let mut supports = contact.blend.supports().clone();
@@ -481,8 +490,8 @@ fn carried(
             Ok(i) => i.into_foot().at,
             Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
             Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
-            // no seed on the face beyond: no section there, as the pin's failed trial
-            Err(_) => return Ok(not),
+            // no seed on the face beyond: the trial fails, which the pin's `probe` swallows
+            Err(_) => return Ok(failed),
         };
         let turned = match (solid_front(off) != solid_front(beyond), support.side()) {
             (false, s) => s,
@@ -501,32 +510,33 @@ fn carried(
         contact.blend.size(),
         contact.blend.section(),
     ) else {
-        return Ok(not);
+        // the blend rolled on the faces beyond not made: the trial fails (the pin's
+        // `roll_solver_surface` erring inside `probe`)
+        return Ok(failed);
     };
     let tol = tolerance.mm();
-    let on = |station: &Station, budget: &mut Budget| -> Result<bool, PlanError> {
+    let on = |station: &Station, budget: &mut Budget| -> Result<Retried<bool>, PlanError> {
         for &(k, face) in &sides {
             let (Some(&uv), Some(&foot)) = (station.uv().get(k), station.feet().get(k)) else {
-                return Ok(false);
+                return Ok(not);
             };
-            if !on_face(body, face, uv, foot, station.bound() + tol, budget, stop)? {
-                return Ok(false);
+            let held = on_face(body, e, face, uv, foot, station.bound() + tol, budget, stop)?;
+            if !held.value {
+                return Ok(held);
             }
         }
-        Ok(true)
+        Ok(Retried::clean(true))
     };
     // a section not solved is not carried: the pin's own swallow (`ball_section_at` finding
     // none in its trial, RD11), so the answer owes PinRetry
-    let unsolved = Retried {
-        value: false,
-        retried: Some(Owed::PinRetry),
-    };
+    let unsolved = failed;
     budget.charge(1)?;
     let Ok(middle) = blend.station_from(contact.station.t(), seeds) else {
         return Ok(unsolved);
     };
-    if !on(&middle, budget)? {
-        return Ok(not);
+    let held = on(&middle, budget)?;
+    if !held.value {
+        return Ok(held);
     }
     // the sections either way from the middle, each solved from the one before
     let ts: Vec<f64> = (0..=SAMPLES)
@@ -544,8 +554,9 @@ fn carried(
             let Ok(station) = blend.station_from(t, seed) else {
                 return Ok(unsolved);
             };
-            if !on(&station, budget)? {
-                return Ok(not);
+            let held = on(&station, budget)?;
+            if !held.value {
+                return Ok(held);
             }
             seed = station.uv();
         }
@@ -554,50 +565,85 @@ fn carried(
 }
 
 /// Whether a contact at `uv` (its point `foot`) of `face`'s surface lies on `face`: inside its
-/// region, or within `grow` (the station's certified bound and the tolerance) of one of its
-/// edges, as the pin classifies a point within its tolerance (`classify`, where a point on
-/// the boundary is not off). A point the region cannot tell counts as on.
+/// region, near its boundary ([`UvSide::Near`], where the region's enclosures cannot tell: on
+/// the boundary, which the pin's `classify` reads as on, not `off`), or within `grow` (the
+/// station's certified bound and the tolerance) of one of its edges, as the pin classifies a
+/// point within its tolerance (`classify`, where a point on the boundary is not off).
+///
+/// A `uv` that is not finite is no contact: not on (the pin's `is_ball_at` reads a section
+/// whose miss is not a number as not the ball, so nothing is carried). An edge whose distance
+/// cannot be read (its curve's foot refused) makes the answer not on, owing
+/// [`Owed::PinRetry`]: the pin's `classify` erring there fails `carried_rolled`, which
+/// `carried`'s `probe` swallows as not carried. A collapsed edge is read at its point.
 ///
 /// # Errors
 ///
-/// The budget's and the stop's.
+/// The budget's and the stop's; an edge of `face`'s loops missing from the body.
+#[allow(clippy::too_many_arguments)] // the station's reads, and the asked edge for errors
 fn on_face(
     body: &Brep,
+    e: EdgeId,
     face: scx_brep::Face<'_>,
     uv: Point2,
     foot: Point3,
     grow: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, PlanError> {
+) -> Result<Retried<bool>, PlanError> {
+    if !(uv.x.is_finite() && uv.y.is_finite()) {
+        return Ok(Retried::clean(false));
+    }
+    // finite, so the region is asked (`side_on` refuses only a uv that is not)
     match crate::trace::side_on(face, uv, None) {
         Ok(UvSide::Outside) => {}
-        Ok(_) => return Ok(true),
-        Err(_) => return Ok(false),
+        Ok(UvSide::Inside | UvSide::Near) => return Ok(Retried::clean(true)),
+        Err(cause) => {
+            return Err(match cause {
+                TraceError::Exhausted(x) => PlanError::Exhausted(x),
+                TraceError::Stopped => PlanError::Stopped,
+                cause => PlanError::Read { edge: e, cause },
+            });
+        }
     }
+    let mut unread = false;
     for x in face.uses().map(|u| u.edge().id()) {
-        let Ok((curve, [a, z])) = curve_of(body, x) else {
-            continue;
+        let (curve, [a, z]) = match curve_of(body, x) {
+            Ok(c) => c,
+            // a collapsed edge is its point
+            Err(TraceError::Collapsed { .. }) => {
+                let Some(edge) = body.edge(x) else {
+                    continue;
+                };
+                if (edge.start().point() - foot).length() <= grow {
+                    return Ok(Retried::clean(true));
+                }
+                continue;
+            }
+            Err(cause) => return Err(PlanError::Read { edge: x, cause }),
         };
         budget.charge(1)?;
         let domain = Extent1d::new(a, z);
         match curve.invert_within(foot, domain.as_ref(), budget, stop) {
-            Ok(inv)
-                if match domain {
+            Ok(inv) => {
+                let d = match domain {
                     Some(d) => curve.foot_within(&d, foot, inv).distance,
                     None => inv.foot().distance,
-                } <= grow =>
-            {
-                return Ok(true);
+                };
+                if d <= grow {
+                    return Ok(Retried::clean(true));
+                }
             }
             Err(CurveError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
             Err(CurveError::Stopped) => return Err(PlanError::Stopped),
-            // farther off, or an edge whose distance is not read: it does not hold the point
-            // on the face
-            Ok(_) | Err(_) => {}
+            // the edge's distance not read: the pin's `classify` errs, and its `probe` reads
+            // the trial as not carried; another edge holding the point still decides it on
+            Err(_) => unread = true,
         }
     }
-    Ok(false)
+    Ok(Retried {
+        value: false,
+        retried: unread.then_some(Owed::PinRetry),
+    })
 }
 
 /// The intervals the edge is cut into to tell where the ball's contacts lie, its section
@@ -1405,6 +1451,45 @@ mod tests {
     /// section is the same and the side rolls onto the rim's cylinder from one segment's
     /// proof, not the sections (no sampled side); within the strip (`r = 0.8`) it does not
     /// roll, also without the sections' answer being needed.
+    /// `on_face` decides every contact: inside the top of a 4 x 4 box, past its edge by
+    /// less than the reach, and far past it are on, on and off, all clean; a contact whose uv
+    /// is not finite is no contact, off, owing nothing (row `PF1495`, blend-cases9 vet).
+    #[test]
+    fn a_contact_is_on_the_face_inside_or_near_an_edge_and_off_far_past_it() {
+        let body = prism(&[[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]);
+        let top = body
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if (p.frame().origin().z - L).abs() < 1e-9)
+            })
+            .unwrap();
+        let e = top.uses().next().unwrap().edge().id();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut on = |p: Point3, grow: f64| {
+            let uv = top
+                .surface()
+                .invert(p, None, None, &mut budget, &stop)
+                .unwrap()
+                .into_foot()
+                .at;
+            on_face(&body, e, top, uv, p, grow, &mut budget, &stop).unwrap()
+        };
+        assert_eq!(on(Point3::new(2.0, 2.0, L), 1e-6), Retried::clean(true));
+        assert_eq!(
+            on(Point3::new(4.0 + 1e-7, 2.0, L), 1e-6),
+            Retried::clean(true)
+        );
+        assert_eq!(on(Point3::new(5.0, 2.0, L), 1e-6), Retried::clean(false));
+        let nan = Point2::new(f64::NAN, 0.0);
+        let p = Point3::new(2.0, 2.0, L);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        assert_eq!(
+            on_face(&body, e, top, nan, p, 1e-6, &mut budget, &stop).unwrap(),
+            Retried::clean(false)
+        );
+    }
+
     #[test]
     fn a_roll_between_two_planes_is_proved_in_closed_form() {
         let body = prism(&[
