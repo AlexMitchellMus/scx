@@ -511,7 +511,14 @@ impl Read {
             let kind = match (e.shape(), fins.as_slice()) {
                 (EdgeShape::Collapsed, [_, ..]) => Kind::Collapsed,
                 (EdgeShape::Curve { curve, .. }, [one]) => {
-                    if image.is_none() && !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+                    let similar = || {
+                        body.face(one.face)
+                            .is_some_and(|f| moves_similar(f.surface()))
+                    };
+                    if image.is_none()
+                        && !matches!(curve, Curve::Line(_) | Curve::Circle(_))
+                        && !similar()
+                    {
                         return Err(bad());
                     }
                     Kind::Rim(one.face)
@@ -914,6 +921,18 @@ impl Read {
                 }
                 Err(fail())
             }
+            // Any other rim on a plane or sphere: its image is the rim moved by the offset's
+            // similarity (`certified_image`), at the rim's own parameter, so the normals sweep
+            // a plane where they and the rim lie in one, else the surface ruled between the rim
+            // and its image (row `PF1466`).
+            _ if moves_similar(&surface) => {
+                let at = ts.iter().copied().zip(ups);
+                match spline_rim::plane(curve, *interval, from, sign, at, SAME) {
+                    Some(p) => Ok(Wall::On(Surface::Plane(p))),
+                    None if spline_rim::rules(curve, *interval) => Ok(Wall::Ruled),
+                    None => Err(fail()),
+                }
+            }
             _ => Err(sheet(SheetWhy::Edge { edge: rim.edge })),
         }
     }
@@ -1273,6 +1292,13 @@ fn orient(body: &Brep, faces: &[FaceId]) -> Result<BTreeMap<FaceId, f64>, Offset
 }
 
 /// Whether two walls are one plane, facing one way.
+/// Whether the offset of `s` is a similarity of space (a plane's a translation, a sphere's a
+/// scaling about its centre), so that any rim curve on it has its image in closed form
+/// (`certified_image`).
+fn moves_similar(s: &Surface) -> bool {
+    matches!(s, Surface::Plane(_) | Surface::Sphere(_))
+}
+
 fn same_plane(a: &Wall, b: &Wall) -> bool {
     let (Wall::On(Surface::Plane(p)), Wall::On(Surface::Plane(q))) = (a, b) else {
         return false;
