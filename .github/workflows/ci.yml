@@ -153,6 +153,10 @@ jobs:
         env:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
         run: cargo nextest run --target ${{ matrix.target }} -p scx-num -p scx-algo --lib
+      - name: scx-epoch digest # the results epoch's hashing, pinned, on each host and target
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+        run: cargo nextest run --target ${{ matrix.target }} -p scx-epoch --lib
 
   difftest:
     needs: gate

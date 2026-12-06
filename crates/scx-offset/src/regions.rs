@@ -448,7 +448,7 @@ pub(crate) fn by_section(
             let ids = match *wall {
                 Wall::Face(f) => vec![f],
                 Wall::Split { before, after } => vec![before, after],
-                Wall::OnAxis => continue,
+                Wall::OnAxis | Wall::Buried => continue,
             };
             let from = traced(body, &reading, seg, d, &flat, tol);
             for f in ids {

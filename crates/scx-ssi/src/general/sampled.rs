@@ -488,6 +488,7 @@ fn touching(
     tol: f64,
 ) -> Option<Touching> {
     let mut frame: Option<(Vec3, f64)> = None;
+    let mut within_bar = None;
     for _ in 0..ONTO_STEPS {
         let [a, b] = [turn(surfaces[0], uv[0])?, turn(surfaces[1], uv[1])?];
         let (e, same) = if let Some(f) = frame {
@@ -523,24 +524,32 @@ fn touching(
         let moved = (a.su * du + a.sv * dv)
             .length()
             .max((b.su * ds + b.sv * dt).length());
-        if moved <= tol * CONTACT_STEP {
-            if d.length() > tol / 16.0 || plane.abs() > tol / 16.0 {
-                return None;
-            }
-            let [tu, tv, _, _] = solve4(&j, &[0.0, 0.0, 1.0, 0.0]).ok()?;
-            return Some(Touching {
+        let on_bar = d.length() <= tol / 16.0 && plane.abs() <= tol / 16.0;
+        let here = |j: &[[f64; 4]; 4]| {
+            let [tu, tv, _, _] = solve4(j, &[0.0, 0.0, 1.0, 0.0]).ok()?;
+            Some(Touching {
                 at: m,
                 uv,
                 d1: [(a.su, a.sv), (b.su, b.sv)],
                 along: Vec3::from((a.su * tu + a.sv * tv).normalized()?),
-            });
+            })
+        };
+        if moved <= tol * CONTACT_STEP {
+            return if on_bar { here(&j) } else { None };
+        }
+        // A point on both surfaces and the plane within the bar, as `onto`'s own Newton
+        // settles one: where the contact is of a higher order than the solve's (the two
+        // sections' curvatures equal there, rig 23057 tilted -1e-10 at the cylinder's rim),
+        // the steps along the branch do not shrink, though each lands within the bar.
+        if on_bar {
+            within_bar = here(&j).or(within_bar);
         }
         uv = [
             Point2::new(uv[0].x + du, uv[0].y + dv),
             Point2::new(uv[1].x + ds, uv[1].y + dt),
         ];
     }
-    None
+    within_bar
 }
 
 /// The share of the tolerance a step of [`touching`] moves its points by when it has settled.

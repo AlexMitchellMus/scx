@@ -9,8 +9,9 @@
 //!
 //! The pin builds a round of 3, the named fit 3.9704 and the chamfer fit 0.9774, all valid,
 //! with 6 faces, 11 edges and 7 vertices; the volumes below are the pin's (pin 303f928276).
-//! scx builds the round of 3 from the one piece; the two fits it builds where both pieces
-//! are asked. Larger sizes are refused by both. The pin names its fit (`TooLarge`) there;
+//! scx runs the asked edge on across the seam before it plans, as the pin does (PF1515), so
+//! the round of 3 and both fits build from the one piece as from both. Larger sizes are
+//! refused by both. The pin names its fit (`TooLarge`) there;
 //! scx refuses by another name (coord test-gaps line).
 
 #![allow(
@@ -185,9 +186,22 @@ fn a_round_of_the_flat_s_side_edge_runs_on_across_the_seam() {
     runs_on(&Size::Radius(mm(3.0)), 2_281.199_318_723);
 }
 
-/// At the pin's fits, asked on both pieces: the pin's volumes. Asked on one piece, scx still
-/// refuses these two (the round's End at the seam's vertex is refused as an overflow, not an
-/// End, so the run on is not asked; the pin runs on before it plans): coord test-gaps line.
+/// At the pin's fits, asked on the side piece alone: run on across the seam before the plan
+/// (PF1515), the pin's volumes and counts.
+#[test]
+fn the_round_at_the_pin_s_fit_runs_on_across_the_seam() {
+    runs_on(&Size::Radius(mm(3.970_440_963_887_304)), 2_248.518_916_113);
+}
+
+#[test]
+fn the_chamfer_at_the_pin_s_fit_runs_on_across_the_seam() {
+    runs_on(
+        &Size::Chamfer(Chamfer::Equal(mm(0.977_416_890_966_976_5))),
+        2_079.133_556_136,
+    );
+}
+
+/// At the pin's fits, asked on both pieces: the pin's volumes.
 #[test]
 fn the_round_at_the_pin_s_fit_on_both_pieces() {
     built(

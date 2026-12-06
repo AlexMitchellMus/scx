@@ -1928,50 +1928,14 @@ fn from_total_key(k: i64) -> f64 {
     f64::from_bits(k)
 }
 
-/// The centroid of a polygon's vertices.
-pub(crate) fn centroid(poly: &[Point2]) -> Option<Point2> {
-    let n = poly.len();
-    if n == 0 {
-        return None;
-    }
-    let (su, sv) = poly
-        .iter()
-        .fold((0.0, 0.0), |(su, sv), p| (su + p.x, sv + p.y));
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a polygon has at most eight vertices"
-    )]
-    let n = n as f64;
-    Some(Point2::new(su / n, sv / n))
-}
-
-/// Whether an overlap piece has width on `s` beyond `reach`: its centroid's point is
-/// farther than half of `reach` from the point at every side's middle. A piece the clip
-/// made within the coincidence of a line (patches that only touch) has none: the pin's
-/// one place or two, the larger tolerance and not their sum (@N3MI's survey).
-fn has_width(s: &Surface, poly: &[Point2], reach: f64) -> bool {
-    let Some(c) = centroid(poly) else {
-        return false;
-    };
-    let pc = s.point(c);
-    let n = poly.len();
-    (0..n).all(|i| {
-        let (Some(&p), Some(&q)) = (poly.get(i), poly.get((i + 1) % n)) else {
-            return false;
-        };
-        let m = Point2::new((p.x + q.x) * 0.5, (p.y + q.y) * 0.5);
-        s.point(m).distance(pc) > 0.5 * reach
-    })
-}
-
 /// Whether the faces' normals agree over `o`: at the first of a polygon's centroid and vertices
 /// where both have one (the polygons are matched vertex for vertex, so their centroids are
 /// one point too), or of the points beside a region the faces bound.
 fn same_sense(sa: &Surface, sb: &Surface, o: &SharedRegion) -> bool {
     let at: Vec<[Point2; 2]> = match o {
-        SharedRegion::Polygon(Overlap { on_a, on_b }) => centroid(on_a)
+        SharedRegion::Polygon(Overlap { on_a, on_b }) => analytic::centroid(on_a)
             .into_iter()
-            .zip(centroid(on_b))
+            .zip(analytic::centroid(on_b))
             .chain(on_a.iter().copied().zip(on_b.iter().copied()))
             .map(|(a, b)| [a, b])
             .collect(),
@@ -2685,7 +2649,7 @@ const fn joins(kind: NodeKind) -> bool {
 /// seam was dropped, or one whose seam edge lies elsewhere than where the box starts (a
 /// torus band with its seam on the inner side). None for a seam edge on the rim, which cuts
 /// the curve there as any edge does.
-fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
+pub(crate) fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
     let mut uses: Vec<_> = face
         .loops()
         .flat_map(|l| l.uses().map(Use::record))
@@ -3013,7 +2977,7 @@ fn pairs(
             .coincident
             .into_iter()
             .filter(|o| match o {
-                SharedRegion::Polygon(o) => has_width(sa, &o.on_a, reach),
+                SharedRegion::Polygon(o) => o.has_width(sa, reach),
                 SharedRegion::InBothFaces(_) => true,
             })
             .collect();
@@ -4309,8 +4273,17 @@ fn touch_end(points: [&[Point]; 2], ends: [Option<usize>; 2]) -> bool {
     }
 }
 
-/// Whether both ends of the piece of `curve` over `t` are within coincidence of a boundary
-/// edge of `of` (each [`Place::Boundary`]).
+/// Whether both ends of the piece of `curve` over `t`, judged along the boundary edge `e` of
+/// `of`, are on the boundary, as the pin's `ends_on_edge` reads an interval's ends against the
+/// edge it is judged along: an end at a point the merge holds on `e` (on it, or at one of its
+/// end vertices: the pin's end classified to the edge's vertex) is on it with no foot to take;
+/// another end is on the boundary where it is within coincidence of an edge of `of` (a
+/// [`Place::Boundary`]); and an open end, where stage 2's window closed beside `e` at the
+/// distance `read` the span was read at, is on it as [`left_at_rim`] reads it (the pin's
+/// unclassified end within the band of the edge, `xsect_tol_3d`). `PF1281`: a block's top
+/// edge tangent to a law round's end arc at the arc's corner vertex, within coincidence of the
+/// arc for 0.012 mm by the quadratic departure, from the vertex to an open end 1.03e-5 off the
+/// arc: the edge the pin marks the interval on.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn along_ends(
     ops: Operands<'_>,
@@ -4318,17 +4291,27 @@ fn along_ends(
     of: Of<'_>,
     curve: &Curve,
     t: Extent1d,
+    e: EdgeId,
+    ends: [Option<&Point>; 2],
+    read: f64,
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    for at in [t.min(), t.max()] {
-        if !matches!(
+    for (at, held) in [t.min(), t.max()].into_iter().zip(ends) {
+        if held.is_some_and(|q| held_on(ops, q, of.side, e)) {
+            continue;
+        }
+        if matches!(
             place(ops, ix, of, curve.point(at), acc, Want::First, budget, stop)?,
             Place::Boundary(_)
         ) {
-            return Ok(false);
+            continue;
         }
+        if held.is_none() && left_at_rim(ops, ix, of, e, curve, t, at, read, acc, budget, stop)? {
+            continue;
+        }
+        return Ok(false);
     }
     Ok(true)
 }
@@ -4346,7 +4329,8 @@ fn on_edge(
     curve: &Curve,
     t: Extent1d,
     e: EdgeId,
-    reach: f64,
+    ends: [Option<&Point>; 2],
+    (reach, read): (f64, f64),
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -4360,7 +4344,7 @@ fn on_edge(
     {
         return Ok(circle_on_arc(a, t, b, *interval, reach));
     }
-    along_ends(ops, ix, of, curve, t, acc, budget, stop)
+    along_ends(ops, ix, of, curve, t, e, ends, read, acc, budget, stop)
 }
 
 /// A bound on how far any point of `a` over `t` is from the circle `b`: exact but for rounding
@@ -4775,7 +4759,19 @@ fn lying(
             // its ends included, is a touch on that boundary (the pin's rule for a curve on a
             // coplanar face; 04 SS4's depth rule): the boundary edge stands for it.
             if let Some(e) = along
-                && on_edge(ops, ix, of[0], curve, t, e, reach, worst, budget, stop)?
+                && on_edge(
+                    ops,
+                    ix,
+                    of[0],
+                    curve,
+                    t,
+                    e,
+                    at,
+                    (reach, span.read),
+                    worst,
+                    budget,
+                    stop,
+                )?
             {
                 continue;
             }
