@@ -140,7 +140,7 @@ fn pick_one(
                 vertices.extend(edge.ends());
                 continue;
             }
-            let (distance, at) = edge_distance(body, edge, p, budget)?;
+            let (distance, at) = edge_distance(body, edge, p, budget, stop)?;
             if distance <= aperture + coincidence(body, recorded(edge.accuracy())) {
                 hits.push(Picked {
                     entity: Entity::Edge(id),
@@ -178,6 +178,7 @@ pub(crate) fn edge_distance(
     edge: Edge<'_>,
     p: Point3,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(f64, Point3), BodyqError> {
     let mut best: Option<(f64, Point3)> = None;
     let mut offer = |d: f64, q: Point3| {
@@ -185,7 +186,7 @@ pub(crate) fn edge_distance(
             best = Some((d, q));
         }
     };
-    if let Some((_, q, d)) = edge_foot(edge, p, budget, &Stop::new())? {
+    if let Some((_, q, d)) = edge_foot(edge, p, budget, stop)? {
         offer(d, q);
     }
     for id in edge.ends() {
@@ -230,7 +231,7 @@ pub(crate) fn face_distance(
             continue;
         }
         stop.check()?;
-        let (d, q) = edge_distance(body, edge, p, budget)?;
+        let (d, q) = edge_distance(body, edge, p, budget, stop)?;
         if best.is_none_or(|(b, _)| d < b) {
             best = Some((d, q));
         }

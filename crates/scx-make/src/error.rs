@@ -377,8 +377,16 @@ impl MakeError {
             }
             Self::Refused(_) | Self::SplineBody(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
+            // a spent budget or a set stop met in a surface or curve is a limit, not a fault
+            Self::Defect(
+                Defect::Surface(SurfaceError::Exhausted(_))
+                | Defect::Curve(CurveError::Exhausted(_)),
+            )
+            | Self::Full(_) => ErrorKind::Exhausted,
+            Self::Defect(
+                Defect::Surface(SurfaceError::Stopped) | Defect::Curve(CurveError::Stopped),
+            ) => ErrorKind::Cancelled,
             Self::Defect(_) => ErrorKind::Defect,
-            Self::Full(_) => ErrorKind::Exhausted,
             Self::Stopped(e) => e.kind(),
             Self::Loft(e) => e.kind(),
         }

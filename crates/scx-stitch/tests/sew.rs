@@ -913,3 +913,140 @@ fn a_face_the_body_does_not_hold_is_refused() {
         StitchError::Refused(StitchRefusal::NoSuchFace { face: f })
     );
 }
+
+/// The plane ring `r0 < r < r1` in `z = 0` cut along the +x ray: one face whose loop runs
+/// the outer arc from angle 0 to `2 pi - cut`, the cut's line in, the inner arc back, and the
+/// cut's line out (the 12-06 PF1467 case, its ruled strip continuing a cylinder's top).
+fn cut_ring(r0: f64, r1: f64, cut: f64) -> Brep {
+    use scx_brep::{Draft, EdgeUse, LoopRecord, RegionId, UseGeom};
+    use scx_curve::Circle;
+    use scx_num::vector2d::Point2;
+    let doc = Document::default();
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let circle =
+        |r: f64| Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap());
+    let end = 2.0 * PI - cut;
+    let at = |r: f64, t: f64| circle(r).point(t);
+    let mut d = Draft::new();
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let [p0, p1, q0, q1] = [at(r1, 0.0), at(r1, end), at(r0, 0.0), at(r0, end)]
+        .map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+    let mut edge = |curve: Curve, hi: f64, ends| {
+        d.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve,
+                interval: Extent1d::new(0.0, hi).unwrap(),
+            },
+            ends,
+        ))
+        .unwrap()
+    };
+    let line = |p: Point3, q: Point3| Curve::Line(Line::new(p, q - p).unwrap());
+    let outer = edge(circle(r1), end, [p0, p1]);
+    let inward = edge(line(at(r1, end), at(r0, end)), 1.0, [p1, q1]);
+    let inner = edge(circle(r0), end, [q0, q1]);
+    let outward = edge(line(at(r0, 0.0), at(r1, 0.0)), 1.0, [q0, p0]);
+    let uses = [
+        (outer, Sense::Forward),
+        (inward, Sense::Forward),
+        (inner, Sense::Reversed),
+        (outward, Sense::Forward),
+    ]
+    .map(|(e, s)| EdgeUse::new(e, s, UseGeom::Point(Point2::ORIGIN)))
+    .to_vec();
+    let f = d
+        .add_face(FaceRecord::new(
+            Surface::Plane(Plane::new(frame)),
+            [shell, shell],
+            vec![LoopRecord::new(uses)],
+        ))
+        .unwrap();
+    d.write_pcurves(f, &doc).unwrap();
+    finish(d)
+}
+
+/// The ring cut along a line is sewn into one face (PF1467, the pin's `StitchFaces` within
+/// one face): its two cut vertex pairs are one vertex each, its two cut edges one seam the
+/// face uses twice, so its free edges are the two circles; area pi (r1^2 - r0^2), closed form.
+#[test]
+fn a_ring_cut_along_a_line_is_sewn_into_one_face_with_a_seam() {
+    let zone = 1.0e-5;
+    // A cut exactly closed, one within coincidence, and one within the rig case's gap only.
+    for (cut, gap) in [
+        (0.0, None),
+        (0.3 * zone / 15.0, None),
+        (1.0e-4 / 15.0, Some(3.12e-4)),
+    ] {
+        let ring = cut_ring(10.0, 15.0, cut);
+        assert_eq!(open_edges(&ring).len(), 4);
+        let s = with_cx(|cx| match gap {
+            None => sew(&ring, Want::Closed, cx),
+            Some(g) => scx_stitch::sew_within(&ring, Length::from_mm(g), Want::Closed, cx),
+        })
+        .unwrap_or_else(|e| panic!("cut {cut}: {e:?}"));
+        let b = &s.done.body;
+        assert_eq!(counts(b), [1, 1, 3, 2], "cut {cut}");
+        assert_eq!(s.open.len(), 2, "cut {cut}: the two circles");
+        let seam: Vec<_> = b.edges().filter(|e| e.fins().len() == 2).collect();
+        assert_eq!(seam.len(), 1, "cut {cut}");
+        assert!(matches!(
+            seam[0].shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        ));
+        let f = b.faces().next().unwrap();
+        assert_eq!(
+            f.uses().filter(|u| u.record().edge == seam[0].id()).count(),
+            2
+        );
+        assert_eq!(s.report.identified.len(), 2, "cut {cut}");
+        assert_eq!(s.report.joined.len(), 1, "cut {cut}");
+        close(surface_area(b), PI * (225.0 - 100.0), "ring area");
+        // A sheet: the check's stitched scope (the contract is a solid's).
+        let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Stitched)).unwrap();
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "cut {cut}: {found:?}"
+        );
+    }
+}
+
+/// A sheet whose own cut is beyond coincidence is left as it is: nothing of one sheet is
+/// identified past its reach.
+#[test]
+fn a_ring_cut_wider_than_coincidence_is_left_open() {
+    let ring = cut_ring(10.0, 15.0, 1.0e-3);
+    let s = with_cx(|cx| sew(&ring, Want::Sheets, cx)).unwrap();
+    assert_eq!(counts(&s.done.body), [1, 1, 4, 4]);
+    assert_eq!(s.open.len(), 4);
+    assert!(s.report.identified.is_empty() && s.report.joined.is_empty());
+}
+
+/// Each sheet's own pass runs before the sheets are stitched, the second sheet's too: its
+/// merged vertices and its seam are named in the result's ids, under its operand.
+#[test]
+fn each_sheets_own_cut_is_sewn_and_named_in_the_result() {
+    let (a, b) = (cut_ring(10.0, 15.0, 0.0), cut_ring(20.0, 25.0, 0.0));
+    let s = with_cx(|cx| stitch(&[&a, &b], Want::Sheets, cx)).unwrap();
+    let body = &s.done.body;
+    assert_eq!(counts(body), [2, 2, 6, 4]);
+    assert_eq!(s.report.identified.len(), 4);
+    for (k, id) in s.report.identified.iter().enumerate() {
+        let operand = Operand::from_raw(u32::from(k >= 2));
+        assert!(id.members.iter().all(|m| m.0 == operand), "{id:?}");
+        assert_eq!(id.members.len(), 2);
+        assert!(body.vertex(id.vertex).is_some());
+    }
+    assert_eq!(s.report.joined.len(), 2);
+    for j in &s.report.joined {
+        assert_eq!(body.edge(j.edge).unwrap().fins().len(), 2);
+    }
+    close(
+        surface_area(body),
+        PI * (225.0 - 100.0 + 625.0 - 400.0),
+        "two rings",
+    );
+}

@@ -28,7 +28,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, ExactRound, NetFit, Section, Side, Size, SmoothOrder, Support};
 use scx_surface::{
-    BlendSurface, Cylinder, Definition, NetProof, Procedural, Sphere, Surface, Torus,
+    BlendSurface, Cylinder, Definition, NetProof, Procedural, Sphere, Surface, SurfaceError, Torus,
 };
 
 use super::error::{
@@ -211,11 +211,11 @@ impl Fillet {
         let blend = if still {
             None
         } else {
-            Some(rolling_blend(&ends, [&sa, &sb], size, section)?)
+            Some(rolling_blend(&ends, [&sa, &sb], size, section, cx)?)
         };
         // The exact classes first (80 §16): where the round is one, it is the closed form.
         let exact = match (&blend, smooth) {
-            (Some(b), false) => exact_round(b, &ends, [&sa, &sb], size, section)?,
+            (Some(b), false) => exact_round(b, &ends, [&sa, &sb], size, section, cx)?,
             _ => None,
         };
         let closed = match (edge, &exact) {
@@ -725,21 +725,38 @@ struct Ends<'a> {
     ring: Option<&'a Ring>,
 }
 
-/// The uv of `p` on `s`: the foot of its nearest point.
-fn uv_of(s: &Surface, p: Point3) -> Point2 {
-    s.invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
-        .map_or(Point2::new(f64::NAN, f64::NAN), |i| i.foot().at)
+/// The uv of `p` on `s`: the foot of its nearest point, NaN where the surface has none. A spent
+/// budget or a set stop ends the build instead (PF1489).
+fn uv_of(
+    s: &Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Point2, SheetBlendError> {
+    match s.invert(p, None, None, budget, stop) {
+        Ok(i) => Ok(i.foot().at),
+        Err(e @ (SurfaceError::Exhausted(_) | SurfaceError::Stopped)) => {
+            Err(SheetBlendError::Surface(e))
+        }
+        Err(_) => Ok(Point2::new(f64::NAN, f64::NAN)),
+    }
 }
 
 /// The rail of `contact` on `s`: the uv of the contact's point at every parameter. A seed
 /// only (the station is solved from it), so a line through two nearby points serves where the
 /// uv is linear in the parameter (a cylinder, cone, sphere or torus about the axis, a plane
 /// along a line); a plane across the axis gets its circle.
-fn rail_of(s: &Surface, contact: &Curve, t: f64) -> Result<Curve2, SheetBlendError> {
+fn rail_of(
+    s: &Surface,
+    contact: &Curve,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Curve2, SheetBlendError> {
     let defect = |why| SheetBlendError::Defect { why };
-    let at = |t: f64| uv_of(s, contact.point(t));
+    let mut at = |t: f64| uv_of(s, contact.point(t), &mut *budget, stop);
     let dt = 1e-3;
-    let (p, fwd, back) = (at(t), at(t + dt), at(t - dt));
+    let (p, fwd, back) = (at(t)?, at(t + dt)?, at(t - dt)?);
     // Whichever side does not cross the seam of a periodic uv.
     let step = |q: Point2| Vec2::new((q.x - p.x) / dt, (q.y - p.y) / dt);
     let d = [step(fwd), Vec2::new(-step(back).x, -step(back).y)]
@@ -751,8 +768,8 @@ fn rail_of(s: &Surface, contact: &Curve, t: f64) -> Result<Curve2, SheetBlendErr
     }
     if let (Surface::Plane(_), Curve::Circle(c)) = (s, contact) {
         // The circle in the plane's uv: centre at the axis, `x` to the point at `t = 0`.
-        let centre = uv_of(s, c.frame().origin());
-        let start = at(0.0);
+        let start = at(0.0)?;
+        let centre = uv_of(s, c.frame().origin(), budget, stop)?;
         let frame = Frame2::new(centre, Vec2::new(start.x - centre.x, start.y - centre.y))
             .ok_or_else(|| defect("a rail circle's frame"))?;
         let (rx, ry) = (p.x - centre.x, p.y - centre.y);
@@ -778,6 +795,7 @@ fn rolling_blend(
     sheets: [&Surface; 2],
     size: Size,
     section: Section,
+    cx: &Cx<'_>,
 ) -> Result<Blend, SheetBlendError> {
     let defect = |why| SheetBlendError::Defect { why };
     let spine = match (e.edge, e.ring) {
@@ -800,13 +818,14 @@ fn rolling_blend(
         (Edge::Turned(_), None) => return Err(defect("a turned edge without its ring")),
     };
     let t = 0.5 * (e.across.interval.min() + e.across.interval.max());
-    let support = |i: usize| -> Result<Support, SheetBlendError> {
+    let mut budget = cx.budget();
+    let mut support = |i: usize| -> Result<Support, SheetBlendError> {
         let (Some(&s), Some(contact)) = (sheets.get(i), e.contacts.get(i)) else {
             return Err(defect("a support's sheet"));
         };
         let foot = contact.curve.point(t);
         let n = s
-            .normal(uv_of(s, foot), [Approach::Above; 2])
+            .normal(uv_of(s, foot, &mut budget, cx.stop)?, [Approach::Above; 2])
             .ok_or_else(|| defect("a sheet's normal at its contact"))?;
         let side = if (e.sec.centre - foot).dot(Vec3::from(n)) >= 0.0 {
             Side::Front
@@ -816,7 +835,7 @@ fn rolling_blend(
         Ok(Support::new(
             Arc::new(s.clone()),
             side,
-            rail_of(s, &contact.curve, t)?,
+            rail_of(s, &contact.curve, t, &mut budget, cx.stop)?,
         ))
     };
     Blend::new([support(0)?, support(1)?], spine, size, section).map_err(|_| {
@@ -835,6 +854,7 @@ fn exact_round(
     sheets: [&Surface; 2],
     size: Size,
     section: Section,
+    cx: &Cx<'_>,
 ) -> Result<Option<ExactRound>, SheetBlendError> {
     if let Some(x) = blend.exact() {
         return Ok(Some(x));
@@ -843,7 +863,7 @@ fn exact_round(
         return Ok(None);
     }
     let fixed = Size::Constant(Length::from_mm(e.sec.radius));
-    Ok(rolling_blend(e, sheets, fixed, section)?.exact())
+    Ok(rolling_blend(e, sheets, fixed, section, cx)?.exact())
 }
 
 /// The rolling blend's face over the edge's interval and the section's `[0, 1]`: the net
@@ -870,8 +890,8 @@ fn rolling_face(
             across.interval,
             res,
             NetFit::Exact,
-            &mut Budget::unlimited(),
-            &Stop::new(),
+            &mut cx.budget(),
+            cx.stop,
         )
         .map_err(SheetBlendError::Net)?;
     let mut surface = BlendSurface::from(net.clone());
@@ -884,7 +904,7 @@ fn rolling_face(
     };
     let probe = Surface::Procedural(Arc::new(
         Procedural::new(Definition::Blend(surface.clone()))
-            .map_err(|e| SheetBlendError::Surface(scx_surface::SurfaceError::Procedural(e)))?,
+            .map_err(|e| SheetBlendError::Surface(SurfaceError::Procedural(e)))?,
     ));
     let toward = probe
         .normal(mid, [Approach::Above; 2])
@@ -899,7 +919,7 @@ fn rolling_face(
         surface = BlendSurface::placed(net, &scx_num::math::Affine::IDENTITY, [false, true])?;
     }
     let procedural = Procedural::new(Definition::Blend(surface))
-        .map_err(|e| SheetBlendError::Surface(scx_surface::SurfaceError::Procedural(e)))?;
+        .map_err(|e| SheetBlendError::Surface(SurfaceError::Procedural(e)))?;
     let proof = procedural.proof();
     let domain = procedural.net().domain();
     let bound = Bound::Box(Extent2d::from_intervals(

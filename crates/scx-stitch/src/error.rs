@@ -35,9 +35,12 @@ pub enum StitchError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StitchRefusal {
-    /// Two vertices of one sheet lie within coincidence of each other: the sheet breaks
-    /// vertex clearance (04's merged-points row, per operand as its step-4 amendment rules),
-    /// and the check reports the same pair. The lower id first.
+    /// Two vertices of one sheet lie within coincidence of each other where its own pass
+    /// cannot make them one: an edge joins them that may be shorter than twice their
+    /// distance (the pin squeezes it away; not ported), or, after the own pass, a raised
+    /// accuracy reaches another of its vertices. The sheet breaks vertex clearance (04's
+    /// merged-points row, per operand as its step-4 amendment rules), and the check reports
+    /// the same pair. The lower id first.
     VerticesWithinCoincidence {
         /// The sheet.
         operand: Operand,

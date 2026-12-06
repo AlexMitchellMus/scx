@@ -7,12 +7,14 @@
 use scx_bodyq::OnFace;
 use scx_brep::Document;
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_paths::{ProjectCause, project_onto_face};
+use scx_paths::project_onto_face as project_with;
+use scx_paths::{ProjectCause, Projection};
 use scx_planar::Segment;
 use scx_testkit::bodies::made::{block, cylinder};
 
@@ -39,6 +41,25 @@ fn length(p: &OnFace) -> f64 {
         Curve::Circle(c) => c.radius().mm() * (b - a),
         other => panic!("{other:?}"),
     }
+}
+
+/// The projection with the budget and stop of no limit.
+fn project_onto_face(
+    body: &scx_brep::Brep,
+    at: Point3,
+    frame: &Frame,
+    segs: &[Segment],
+    direction: Vec3,
+) -> Result<Projection, ProjectCause> {
+    project_with(
+        body,
+        at,
+        frame,
+        segs,
+        direction,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
 }
 
 fn cube() -> scx_brep::Brep {
@@ -207,4 +228,47 @@ fn a_line_parallel_to_a_cylinder_s_axis_lands_on_its_rulings() {
         }
     }
     assert_eq!(r.pieces.len(), 2, "a ruling each side");
+}
+
+/// PF1489: the projection spends the caller's budget and polls the caller's stop, in the
+/// inversions that find the face as in the projection itself.
+#[test]
+fn a_spent_budget_or_a_set_stop_ends_the_projection() {
+    let sketch = frame([0.0, 0.0, 20.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let segs = [Segment::line(Point2::new(-5.0, 5.0), Point2::new(5.0, 5.0))];
+    let (at, down) = (Point3::new(5.0, 5.0, 10.0), Vec3::new(0.0, 0.0, -1.0));
+    let spent = project_with(
+        &cube(),
+        at,
+        &sketch,
+        &segs,
+        down,
+        &mut Budget::new(0),
+        &Stop::new(),
+    );
+    assert!(
+        matches!(
+            spent,
+            Err(ProjectCause::Body(scx_bodyq::BodyqError::Exhausted { .. }))
+        ),
+        "{spent:?}"
+    );
+    let stop = Stop::new();
+    stop.set();
+    let stopped = project_with(
+        &cube(),
+        at,
+        &sketch,
+        &segs,
+        down,
+        &mut Budget::unlimited(),
+        &stop,
+    );
+    assert!(
+        matches!(
+            stopped,
+            Err(ProjectCause::Body(scx_bodyq::BodyqError::Cancelled))
+        ),
+        "{stopped:?}"
+    );
 }

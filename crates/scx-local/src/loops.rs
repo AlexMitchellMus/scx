@@ -29,7 +29,12 @@ pub(crate) fn plane_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
 pub(crate) fn draft_plane_loops(face: Face<'_, Drafting<'_>>) -> Option<Vec<Vec<Segment>>> {
     one_segment_a_use(pieces_with(face, None, |u| {
         let (a, b) = (u.start()?, u.end()?);
-        Some((u.edge()?.shape()?, [a.point(), b.point()], a.id() == b.id()))
+        Some((
+            u.edge()?.shape()?,
+            [a.point(), b.point()],
+            a.id() == b.id(),
+            [0.0; 2],
+        ))
     })?)
 }
 
@@ -47,7 +52,10 @@ fn one_segment_a_use(pieces: Vec<Vec<Vec<Segment>>>) -> Option<Vec<Vec<Segment>>
 
 /// Face `face`'s loops as plane segments, outer first, for a region check only: as
 /// [`plane_loops`], but a polynomial NURBS edge of degree at most 3 is read as its Bezier
-/// spans, several segments for the one use.
+/// spans, several segments for the one use, its first and last span ending at the use's
+/// vertices where the curve ends within the edge's or that vertex's recorded accuracy of them
+/// (a fitted edge the body holds to its accuracy, as a line or an arc is read between its
+/// vertices).
 pub(crate) fn plane_region_loops(face: Face<'_>, tol: f64) -> Option<Vec<Vec<Segment>>> {
     Some(
         plane_use_pieces(face, Some(tol))?
@@ -65,16 +73,29 @@ pub(crate) fn plane_region_loops(face: Face<'_>, tol: f64) -> Option<Vec<Vec<Seg
 fn plane_use_pieces(face: Face<'_>, arcs: Option<f64>) -> Option<Vec<Vec<Vec<Segment>>>> {
     pieces_with(face, arcs, |u| {
         let (a, b) = (u.start(), u.end());
-        Some((u.edge().shape(), [a.point(), b.point()], a.id() == b.id()))
+        let acc = |r: Option<&scx_num::Recorded>| r.map_or(0.0_f64, |r| r.acc.length().mm());
+        // Only the region check reads a fitted edge to its accuracy.
+        let held = |v: f64| if arcs.is_some() { v } else { 0.0 };
+        let edge = acc(u.edge().accuracy());
+        Some((
+            u.edge().shape(),
+            [a.point(), b.point()],
+            a.id() == b.id(),
+            [
+                held(edge.max(acc(a.accuracy()))),
+                held(edge.max(acc(b.accuracy()))),
+            ],
+        ))
     })
 }
 
-/// [`plane_use_pieces`] at any stage, each use's edge shape, end points and whether it is
-/// closed read by `ends`.
+/// [`plane_use_pieces`] at any stage, each use's edge shape, end points, whether it is closed
+/// and how far a NURBS edge's spans may end from each end point (moved onto it) read by
+/// `ends`.
 fn pieces_with<'a, S: Stage>(
     face: Face<'a, S>,
     arcs: Option<f64>,
-    ends: impl Fn(Use<'a, S>) -> Option<(&'a EdgeShape, [Point3; 2], bool)>,
+    ends: impl Fn(Use<'a, S>) -> Option<(&'a EdgeShape, [Point3; 2], bool, [f64; 2])>,
 ) -> Option<Vec<Vec<Vec<Segment>>>> {
     let Surface::Plane(pl) = face.surface() else {
         return None;
@@ -84,7 +105,7 @@ fn pieces_with<'a, S: Stage>(
     for lp in face.loops() {
         let mut uses = Vec::new();
         for u in lp.uses() {
-            let (shape, points, closed) = ends(u)?;
+            let (shape, points, closed, allow) = ends(u)?;
             let EdgeShape::Curve { curve, interval } = shape else {
                 return None;
             };
@@ -95,7 +116,17 @@ fn pieces_with<'a, S: Stage>(
                         let arc = Curve::Circle(circle);
                         vec![use_segment(&arc, u.sense(), points, closed, fr)?]
                     }
-                    _ => nurbs_spans(n, *interval, u.sense(), fr)?,
+                    _ => {
+                        let mut spans = nurbs_spans(n, *interval, u.sense(), fr)?;
+                        let [a, b] = points.map(|p| plane_point(fr, p));
+                        if let Some(first) = spans.first_mut() {
+                            onto(first, true, a, allow[0]);
+                        }
+                        if let Some(last) = spans.last_mut() {
+                            onto(last, false, b, allow[1]);
+                        }
+                        spans
+                    }
                 }
             } else {
                 vec![use_segment(curve, u.sense(), points, closed, fr)?]
@@ -105,6 +136,25 @@ fn pieces_with<'a, S: Stage>(
         loops.push(uses);
     }
     Some(loops)
+}
+
+/// `seg`'s start (or end) moved onto `p` where it lies no farther than `allow` from it: a
+/// line's or a Bezier span's end point (the span's control polygon's end, so the rest of the
+/// span moves by less). Any other kind is left as it is.
+fn onto(seg: &mut Segment, at_start: bool, p: Point2, allow: f64) {
+    let end = match seg {
+        Segment::Line { start, end } | Segment::Cubic { start, end, .. } => {
+            if at_start {
+                start
+            } else {
+                end
+            }
+        }
+        _ => return,
+    };
+    if end.distance(p) <= allow {
+        *end = p;
+    }
 }
 
 /// A polynomial NURBS edge over `interval` in the plane frame `fr`'s coordinates (an affine
@@ -1938,5 +1988,35 @@ mod tests {
         let centre = Point2::new(2e-5, 0.0);
         tiny.lobes[2] = vec![(Segment::arc(centre, o, o, Sense::Reversed), v)];
         assert!(matches!(refused(&tiny), Some(R::LoopsUnchecked { .. })));
+    }
+
+    /// A Bezier span or a line whose end lies within the allowance of the use's vertex ends
+    /// there (the region check reads a fitted edge to its recorded accuracy); one farther off,
+    /// or a span of another kind, is left as it is.
+    #[test]
+    fn a_span_end_moves_onto_its_vertex_only_within_the_allowance() {
+        let (a, b) = (Point2::new(0.0, 0.0), Point2::new(3.0, 0.0));
+        let off = Point2::new(3.0, 1.5e-4);
+        let mut cubic = Segment::Cubic {
+            start: a,
+            c1: Point2::new(1.0, 1.0),
+            c2: Point2::new(2.0, 1.0),
+            end: off,
+        };
+        onto(&mut cubic, false, b, 1e-4);
+        assert_eq!(cubic.end(), off);
+        onto(&mut cubic, false, b, 2e-4);
+        assert_eq!(cubic.end(), b);
+        assert_eq!(cubic.start(), a);
+        let mut line = Segment::Line {
+            start: Point2::new(-1e-4, 0.0),
+            end: b,
+        };
+        onto(&mut line, true, a, 2e-4);
+        assert_eq!(line.start(), a);
+        let o = Point2::new(1.0, 0.0);
+        let mut arc = Segment::arc(a, o, Point2::new(0.0, 1.0), Sense::Forward);
+        onto(&mut arc, true, Point2::new(1.0, 1e-5), 1.0);
+        assert_eq!(arc.start(), o);
     }
 }

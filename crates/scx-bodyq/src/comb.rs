@@ -242,6 +242,7 @@ pub fn comb_edge_near(
     body: &Brep,
     at: Point3,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<(f64, EdgeId)>, BodyqError> {
     crate::reach::finite_point(at)?;
     let mut coarse: Vec<(f64, EdgeId)> = body
@@ -251,7 +252,7 @@ pub fn comb_edge_near(
     coarse.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut best: Option<(f64, EdgeId)> = None;
     for &(far, id) in coarse.iter().take(PICK_REFINED) {
-        let d = match crate::edge_distance(body, id, at, budget) {
+        let d = match crate::edge_distance(body, id, at, budget, stop) {
             Ok(d) => d.mm(),
             Err(BodyqError::Unsupported(_)) => far,
             Err(e) => return Err(e),

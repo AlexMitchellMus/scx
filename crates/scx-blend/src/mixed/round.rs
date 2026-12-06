@@ -34,7 +34,7 @@ use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceError};
 
 use super::algebra::{self, Crv, MixedStep, Side, Srf, TwistTerm, V4};
 use super::{MixedEdges, MixedError, MixedVertices, chain_into, mixed_vertices, piece, segment};
@@ -677,16 +677,44 @@ fn start_dir(c: &Crv) -> Result<Vec3, MixedError> {
 }
 
 /// The unit normal of face `f` (the wall of `edge`'s blend) at its point nearest `p`.
-fn normal_at(body: &Brep, f: FaceId, p: Point3, edge: EdgeId) -> Result<Vec3, MixedError> {
+///
+/// # Errors
+///
+/// [`Halted::Exhausted`] and [`Halted::Stopped`] where `budget` runs out or `stop` is set
+/// (PF1489); any other refusal of the foot is [`MixedError::NotClosedForm`].
+fn normal_at(
+    body: &Brep,
+    f: FaceId,
+    p: Point3,
+    edge: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec3, Halted> {
+    let wall = body
+        .face(f)
+        .ok_or(MixedError::NotClosedForm { edge })?
+        .surface();
+    normal_on(wall, p, edge, budget, stop)
+}
+
+/// The unit normal of `s` at its foot of `p`.
+fn normal_on(
+    s: &Surface,
+    p: Point3,
+    edge: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec3, Halted> {
     let refuse = MixedError::NotClosedForm { edge };
-    let s = body.face(f).ok_or(refuse)?.surface();
-    let foot = s
-        .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
-        .map_err(|_| refuse)?;
+    let foot = s.invert(p, None, None, budget, stop).map_err(|e| match e {
+        SurfaceError::Exhausted(x) => Halted::Exhausted(x),
+        SurfaceError::Stopped => Halted::Stopped,
+        _ => Halted::Refused(refuse),
+    })?;
     let at = foot.foot().at;
     s.normal(at, [scx_nurbs::Approach::Above; 2])
         .map(UnitVec3::as_vec)
-        .ok_or(refuse)
+        .ok_or_else(|| refuse.into())
 }
 
 /// The concave blend's edge, a circle about `T`'s normal: its centre.
@@ -922,7 +950,7 @@ pub(crate) fn rounded(
             .normalized()
             .ok_or(step(MixedStep::ConcaveEdgeStraight))?
             .as_vec();
-        let n = normal_at(body, m.walls[1], sq, m.blends[1])?;
+        let n = normal_at(body, m.walls[1], sq, m.blends[1], budget, stop)?;
         let meridian = n
             .cross(omega.cross(rad))
             .normalized()
@@ -935,7 +963,7 @@ pub(crate) fn rounded(
         r = r - omega * r.dot(omega);
         algebra::dir(omega * (ma * c[3]) + r * (mb / rho))
     };
-    let f1n = normal_at(body, m.walls[0], sa, m.blends[0])?;
+    let f1n = normal_at(body, m.walls[0], sa, m.blends[0], budget, stop)?;
 
     let mut sides: [Side; 8] = Default::default();
     let set = |sides: &mut [Side; 8], i: usize, c: Crv, dir: Option<Crv>| {
@@ -1189,5 +1217,39 @@ mod tests {
         let got = trace_pin(&s, &g, ends, 1e-6, &mut fresh, &stop);
         assert!(matches!(got, Err(Halted::Stopped)), "{got:?}");
         assert_eq!(fresh.used(), 0);
+    }
+
+    /// The plane `z = 0` as one bilinear NURBS patch over `[-50, 50]^2`: a surface whose foot
+    /// is a certified search, charged to a budget and polled against a stop.
+    fn net_plane() -> Surface {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let knots = || KnotVector::new(1, vec![-50.0, -50.0, 50.0, 50.0]).unwrap();
+        let points = vec![
+            [-50.0, -50.0, 0.0],
+            [-50.0, 50.0, 0.0],
+            [50.0, -50.0, 0.0],
+            [50.0, 50.0, 0.0],
+        ];
+        let net = Net::new(2, 2, points).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(), knots(), net, None).unwrap(),
+        ))
+    }
+
+    /// PF1489: a wall's normal at the foot of a point is read under the caller's budget and
+    /// stop, not an unlimited one of its own.
+    #[test]
+    fn a_walls_normal_is_read_under_the_callers_budget_and_stop() {
+        let (s, p) = (net_plane(), Point3::new(1.0, 2.0, 0.5));
+        let edge = EdgeId::from_raw(0);
+        let ok = normal_on(&s, p, edge, &mut Budget::unlimited(), &Stop::new());
+        assert!(ok.is_ok(), "{ok:?}");
+        let spent = normal_on(&s, p, edge, &mut Budget::new(0), &Stop::new());
+        assert!(matches!(spent, Err(Halted::Exhausted(_))), "{spent:?}");
+        let stop = Stop::new();
+        stop.set();
+        let stopped = normal_on(&s, p, edge, &mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(Halted::Stopped)), "{stopped:?}");
     }
 }
