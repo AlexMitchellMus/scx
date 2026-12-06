@@ -185,7 +185,7 @@ fn seam_nodes_are_bit_equal_across_faces() {
 fn the_node_mesh_is_a_copy_of_the_mesh() {
     for (name, body) in bodies() {
         let p = display(&body, 0.05);
-        let n = p.node_mesh();
+        let n = p.node_mesh().unwrap();
         assert_eq!(n.positions.len(), p.vertex_count(), "{name}");
         assert_eq!(n.triangles.len(), p.mesh().triangles.len());
         let mut base = 0;
