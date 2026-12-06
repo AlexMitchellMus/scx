@@ -6,7 +6,7 @@
 //! and the corner is a patch of its sphere, which every round runs into on its section
 //! through the centre. Where four such planes meet on one edge instead, the shrunk
 //! polyhedron has an edge there that the body has not: the corner splits into two sphere
-//! patches and a round along that edge (row `BL29c`). Anything more split is refused by name.
+//! patches and a round along that edge (row `BL29c`). Anything more split takes the setback fill.
 //!
 //! Truths:
 //! - the octahedron `|x| + |y| + |z| <= a` rounded by `r` (brep-bench's
@@ -22,8 +22,10 @@
 //!   whose ridge is where the apex was, and the corner is a sphere about each end of the
 //!   ridge and the round about it (row `BL29c`); Steiner's formula over the hip roof gives
 //!   its volume and area; the same on `(±5, ±8, 0)` to `(0, 0, 9)` by 1, its ridge along y;
-//! - a ridge far under the resolution, and a pentagonal apex whose inner planes meet on more
-//!   than one edge, are refused by name (`blend_split_apex`).
+//! - a ridge no longer than the resolution's approximation is one ball, the hip roof's
+//!   truth less its sliver of ridge round; a ridge longer than that yet too short to build,
+//!   and a pentagonal apex whose inner planes meet on more than one edge, go to the setback
+//!   vertex blend (row `BL29c`, ruled 12-06), a fill and not the rolling ball.
 
 #![allow(
     clippy::unwrap_used,
@@ -36,8 +38,8 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, CornerEvent, CornerRoute, InsertError, Size, blend_with,
-    classify, plan,
+    BlendAsk, BlendOptions, Blended, CornerEvent, CornerRoute, InsertError, SetbackWhy, Size,
+    blend_with, classify, plan,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
@@ -124,6 +126,15 @@ fn route(body: &Brep, asks: &[BlendAsk], at: Point3) -> CornerRoute {
 fn accuracy() -> RelAccuracy {
     RelAccuracy::new(1e-12).unwrap()
 }
+
+/// How far, as a part of the truth, a one-ball corner over a ridge under the approximation
+/// stands from the hip roof's volume: the dropped ridge round's sliver (measured 1.1e-8;
+/// the pin's own build stands 1.1e-7 off).
+const SLIVER: f64 = 1e-7;
+
+/// How far, as a part of the truth, the setback fill at a ridge too short to build stands
+/// from the hip roof's volume: a different shape, not the rolling ball (measured 4.5e-4).
+const FILL_OFF: f64 = 1e-3;
 
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
@@ -371,27 +382,56 @@ fn a_pyramid_whose_ridge_runs_along_y_splits_the_same_way() {
 }
 
 #[test]
-fn a_pyramid_apex_whose_ridge_is_too_short_to_build_is_refused_by_name() {
+fn a_pyramid_apex_whose_ridge_is_under_the_approximation_takes_one_ball() {
     // a rectangle a hair off square: the planes inside meet on a ridge about 4.5e-6 long,
-    // far from one point (a part in 1e-6 of the radius) but under the shortest ridge built
-    // (100 times the resolution's approximation, 5e-4), so its round would be a sliver
-    let body = rect_pyramid(6.0 + 1e-5, 6.0, 12.0);
-    let asks = every_edge(&body, 1.5);
+    // far from one point (a part in 1e-6 of the radius) but no longer than the resolution's
+    // approximation (5e-6): one ball at the ridge's middle stands within half of it from
+    // every inner plane, so the corner is one sphere (the hip roof's ridge round, a sliver
+    // under the approximation, is the volume's whole difference from the truth)
+    let (a, b, h, r) = (6.0 + 1e-5, 6.0, 12.0, 1.5);
+    let body = rect_pyramid(a, b, h);
+    let asks = every_edge(&body, r);
     assert_eq!(
-        route(&body, &asks, p(0.0, 0.0, 12.0)),
-        CornerRoute::Unsupported {
-            event: CornerEvent::Ball,
-            row: "BL29c",
-        }
+        route(&body, &asks, p(0.0, 0.0, h)),
+        CornerRoute::Built(CornerEvent::Ball)
     );
-    let err = run(&body, &asks).unwrap_err();
-    assert!(matches!(err, InsertError::SplitApex { .. }), "{err:?}");
-    assert_eq!(err.name(), "blend_split_apex");
-    assert_eq!(err.row(), Some("BL29c"));
+    let built = built(&body, &asks);
+    let spheres = built
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .count();
+    assert_eq!((built.faces().count(), spheres), (18, 5));
+    let (want, _) = rect_pyramid_truth(a, b, h, r);
+    let (v, _) = measures(&built);
+    assert!((v - want).abs() <= SLIVER * want, "{v} against {want}");
 }
 
 #[test]
-fn a_pentagonal_pyramid_apex_whose_planes_meet_on_more_than_one_edge_is_refused_by_name() {
+fn a_pyramid_apex_whose_ridge_is_too_short_to_build_takes_the_setback_fill() {
+    // ten times further off square: the ridge, about 4.5e-5, is longer than the
+    // approximation yet under the shortest ridge built (100 times it, 5e-4), so its round
+    // would be a sliver; the setback vertex blend fills the corner instead (row BL29c, ruled
+    // 12-06). A fill, not the rolling ball: its volume stands off the hip roof's truth
+    let (a, b, h, r) = (6.0 + 1e-4, 6.0, 12.0, 1.5);
+    let body = rect_pyramid(a, b, h);
+    let asks = every_edge(&body, r);
+    assert_eq!(
+        route(&body, &asks, p(0.0, 0.0, h)),
+        CornerRoute::ViaSetback {
+            event: CornerEvent::Setback,
+            why: SetbackWhy::Crowded,
+            fallback: None,
+        }
+    );
+    let built = built(&body, &asks);
+    let (want, _) = rect_pyramid_truth(a, b, h, r);
+    let (v, _) = measures(&built);
+    assert_eq!(built.faces().count(), 25);
+    assert!((v - want).abs() <= FILL_OFF * want, "{v} against {want}");
+}
+
+#[test]
+fn a_pentagonal_pyramid_apex_whose_planes_meet_on_more_than_one_edge_takes_the_setback_fill() {
     // five supports with no inscribed sphere: the shrunk apex is a tree of edges
     let corners = [
         p(10.0, 0.0, 0.0),
@@ -413,11 +453,14 @@ fn a_pentagonal_pyramid_apex_whose_planes_meet_on_more_than_one_edge_is_refused_
     let asks = every_edge(&body, 1.0);
     assert_eq!(
         route(&body, &asks, p(0.0, 0.0, 12.0)),
-        CornerRoute::Unsupported {
-            event: CornerEvent::Ball,
-            row: "BL29c",
+        CornerRoute::ViaSetback {
+            event: CornerEvent::Setback,
+            why: SetbackWhy::Crowded,
+            fallback: None,
         }
     );
-    let err = run(&body, &asks).unwrap_err();
-    assert!(matches!(err, InsertError::SplitApex { .. }), "{err:?}");
+    // the setback vertex blend fills it (row BL29c, ruled 12-06), G1 to the rounds under
+    // the fill's certificate; the volume against the pin's own fill is in
+    // pf1297_pin_built_corners
+    assert_eq!(built(&body, &asks).faces().count(), 31);
 }

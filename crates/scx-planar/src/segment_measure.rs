@@ -215,7 +215,7 @@ impl Segment {
     /// minor over major (at most 1), the angle at its start and its signed sweep, by the
     /// parameter `c + M cos phi + ratio M_perp sin phi`. `None` for any other kind, or an
     /// ellipse whose axes do not make one.
-    fn conic_turn(&self) -> Option<(Point2, Vec2, f64, f64, f64)> {
+    pub(crate) fn conic_turn(&self) -> Option<(Point2, Vec2, f64, f64, f64)> {
         match *self {
             Self::Arc {
                 centre,

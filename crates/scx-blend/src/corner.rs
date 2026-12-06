@@ -14,8 +14,8 @@
 //! square to both, a suitcase corner: the torus the small ball sweeps about the large round's
 //! axis, row `BL13`; or four or more equal plane rounds of one convexity at a vertex of no
 //! other edge whose supports one ball touches, row `BL29b`, the shrunk solid's corner a
-//! point, where without one ball the corner splits and is [`CornerRoute::Unsupported`] with
-//! `BL29c`; or three equal rounds beside faces of which one or more is a cylinder, a cone or
+//! point, where without one ball the corner splits and goes to the setback vertex blend
+//! (`BL29c`); or three equal rounds beside faces of which one or more is a cylinder, a cone or
 //! a sphere, on the ball that touches all three, row `PF898`), and a corner where rounds of both convexities meet, built in two
 //! passes, the concave rounds first and the convex ones on that body (row `BL11`: each
 //! pass's corners are of one convexity, and the convex round ends on the fillet's tangent
@@ -201,7 +201,8 @@ pub enum CornerEvent {
     /// Three rounds of one convexity meet at a ball: three equal rounds on a sphere, or two
     /// equal rounds and a larger one square to both on a torus (a suitcase corner, row
     /// `BL13`); or four or more equal rounds whose supports one ball touches, on its sphere
-    /// (row `BL29b`; where none does, the corner splits and is refused, row `BL29c`). The
+    /// (row `BL29b`; where none does, the corner splits and the setback vertex blend fills
+    /// it, row `BL29c`). The
     /// one builder reads which from the rounds' radii.
     Ball,
     /// Rounds of both convexities meet: built concave first (row `BL11`).
@@ -708,7 +709,8 @@ pub fn classify(
         // four or more equal plane rounds and no other edge (row BL29b): one ball where the
         // planes `r` inside the faces meet in one point; four whose planes meet on one short
         // ridge instead, two balls and a round along it (row BL29c); else the corner splits
-        // further and is refused (BL29c)
+        // further and the setback vertex blend fills it (BL29c, ruled 12-06: a fill, not
+        // the rolling ball; the pin fills it with its own N-sided patch)
         CornerKind::Meet { bend: Some(_) }
             if blended.len() >= 4
                 && closed(CornerEvent::Ball, 0) == CornerRoute::Built(CornerEvent::Ball)
@@ -716,10 +718,7 @@ pub fn classify(
         {
             match apex {
                 Apex::One | Apex::Ridge(_) => CornerRoute::Built(CornerEvent::Ball),
-                Apex::Split => CornerRoute::Unsupported {
-                    event: CornerEvent::Ball,
-                    row: "BL29c",
-                },
+                Apex::Split => via(CornerEvent::Setback, SetbackWhy::Crowded),
             }
         }
         CornerKind::Meet { bend: Some(_) } => via(CornerEvent::Setback, SetbackWhy::Crowded),
@@ -2188,9 +2187,10 @@ fn apex_of(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> Opti
 ///   r` for each support's normal `c` into the cone ([`faced_cone`]), solved by least squares
 ///   and kept where every support's residual is within [`ONE_BALL`] of `r`: one ball;
 /// - [`Apex::Ridge`]: four supports whose planes `r` inside meet on one edge longer than
-///   `floor`, two balls and a round along that edge ([`ridge`]);
+///   `floor`, two balls and a round along that edge ([`ridge`]); one no longer than the
+///   approximation tolerance (`floor / RIDGE`) is [`Apex::One`];
 /// - [`Apex::Split`]: anything else (more supports whose planes meet on more than one
-///   edge, or a ridge shorter than `floor`).
+///   edge, or a ridge between the two lengths).
 ///
 /// `None` where the cone is not convex.
 fn shrunk_apex(
@@ -2224,17 +2224,23 @@ fn shrunk_apex(
             faces.push((f, c));
         }
     }
-    Some(ridge(at, &faces, r, floor).map_or(Apex::Split, Apex::Ridge))
+    Some(match ridge(at, &faces, r) {
+        Some(ridge) if ridge.span() > floor => Apex::Ridge(ridge),
+        // a ridge no longer than the approximation tolerance: one ball at the centres' mean
+        // stands within half of it from every inner plane, so the corner is one ball
+        Some(ridge) if ridge.span() <= floor / RIDGE => Apex::One,
+        _ => Apex::Split,
+    })
 }
 
 /// The ridge the planes `r` inside four supports (each its face and normal into the cone
-/// at `at`) meet on, where they meet on one edge longer than `floor` (row `BL29c`): the two
+/// at `at`) meet on, where they meet on one edge (row `BL29c`): the two
 /// supports `pair` whose inner planes cross on a line inside the other two, and on it the
 /// two points `centres` where each other support's inner plane cuts it, `third` the
 /// support each centre also touches. Every other inner plane must stand beyond `r`
 /// (by more than [`ONE_BALL`]) from each centre, so exactly one pair qualifies; `None`
-/// where none does (or both), or the edge is shorter than `floor`.
-fn ridge(at: Point3, faces: &[(FaceId, Vec3)], r: f64, floor: f64) -> Option<Ridge> {
+/// where none does (or both).
+fn ridge(at: Point3, faces: &[(FaceId, Vec3)], r: f64) -> Option<Ridge> {
     let [s0, s1, s2, s3] = *faces else {
         return None;
     };
@@ -2258,9 +2264,7 @@ fn ridge(at: Point3, faces: &[(FaceId, Vec3)], r: f64, floor: f64) -> Option<Rid
             }
         }
     }
-    let ridge = found?;
-    let [a, b] = ridge.centres;
-    ((a - b).length() > floor).then_some(ridge)
+    found
 }
 
 /// The solution of `m y = rhs`, `m` given by its columns (or, symmetric, its rows), by
@@ -2293,7 +2297,8 @@ enum Apex {
     One,
     /// One edge: two balls and a round along it (row `BL29c`).
     Ridge(Ridge),
-    /// More than one edge, or an edge too short to build: refused (row `BL29c`).
+    /// More than one edge, or an edge too short to build as a round yet longer than the
+    /// approximation tolerance: the setback vertex blend fills the corner (row `BL29c`).
     Split,
 }
 
@@ -2305,6 +2310,14 @@ struct Ridge {
     pair: [FaceId; 2],
     third: [FaceId; 2],
     centres: [Point3; 2],
+}
+
+impl Ridge {
+    /// The ridge's length, between its balls' centres.
+    fn span(&self) -> f64 {
+        let [a, b] = self.centres;
+        (a - b).length()
+    }
 }
 
 /// The shortest ridge built, as a multiple of the resolution's approximation: a shorter one
@@ -5054,9 +5067,12 @@ pub(crate) fn mitre(
             .map(|()| None);
     }
     // two analytic chamfers, or two analytic rounds on one curved support (rows `PF901`,
-    // `NP1`)
+    // `NP1`), or two tori on one plane support (row `PF1595`, [`crate::turn::exact_turn`])
     if let (Some(ea), Some(eb)) = (face_at(all, a)?.exact, face_at(all, b)?.exact)
-        && (crate::turn::chamfered([&ea, &eb]) || curved_shared(body, all, [a, b])?)
+        && (crate::turn::chamfered([&ea, &eb])
+            || curved_shared(body, all, [a, b])?
+            || (matches!((ea, eb), (ExactRound::Torus(_), ExactRound::Torus(_)))
+                && plane_shared(body, all, [a, b])?))
     {
         return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)
             .map(|()| None);

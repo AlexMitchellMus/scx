@@ -22,7 +22,7 @@ use scx_planar::{Region, Segment};
 use scx_sheetmetal::{
     Anchor, Bend, BendRule, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointId, JointKind,
     JointRefusal, Lap, MAX_JOINTS, MAX_PANELS, Material, Outline, Panel, PanelId, PanelRefusal,
-    Refusal, Relief, Rip, RollNeutral, RuleRefusal, Seg, Sheet, SheetCause, SheetError, SheetParts,
+    Refusal, Relief, Rip, RollNeutral, RuleRefusal, Sheet, SheetCause, SheetError, SheetParts,
     Surface, Tail, ZoneEnds,
 };
 
@@ -383,7 +383,7 @@ fn rips_are_checked_and_may_part_a_panel_from_itself() {
     );
     // The exact curves, end to end; a curve that is not finite, is no segment, or leaves a
     // gap is refused.
-    let line = |a: (f64, f64), b: (f64, f64)| Seg::Line {
+    let line = |a: (f64, f64), b: (f64, f64)| Segment::Line {
         start: Point2::new(a.0, a.1),
         end: Point2::new(b.0, b.1),
     };

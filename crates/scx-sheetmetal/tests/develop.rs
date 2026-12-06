@@ -23,11 +23,12 @@ use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
+use scx_planar::Segment;
 use scx_sheetmetal::{
     Aim, Anchor, Bend, BendMap, BendRule, BendSide, Corner, CornerRelief, Cut, Datum, Development,
     EdgeFrom, FitBound, Fitted, Joint, JointFrame, JointId, JointKind, JointRefusal, Lap, Material,
-    Outline, Panel, PanelId, PanelRefusal, Refusal, Relief, Rigid2, Rip, RollNeutral, Seg, Sheet,
-    SheetError, SheetParts, Side, Surface, Tail, ZoneEnds, develop,
+    Outline, Panel, PanelId, PanelRefusal, Refusal, Relief, Rigid2, Rip, RollNeutral, SegMeasure,
+    Sheet, SheetError, SheetParts, Side, Surface, Tail, ZoneEnds, develop,
 };
 
 const T: f64 = 2.0;
@@ -49,12 +50,12 @@ fn close(a: f64, b: f64) -> bool {
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Outline {
     let c = [p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)];
     let segs = (0..4)
-        .map(|i| Seg::Line {
+        .map(|i| Segment::Line {
             start: c[i],
             end: c[(i + 1) % 4],
         })
         .collect();
-    Outline::new(segs, Vec::new()).unwrap()
+    Outline::of_segments(segs, Vec::new()).unwrap()
 }
 
 fn plane(name: &str, region: Outline) -> Panel {
@@ -111,7 +112,7 @@ fn laid(sheet: &Sheet, anchors: &[(PanelId, Rigid2)]) -> Development {
 fn bounds(o: &Outline) -> Extent2d {
     o.outer()
         .iter()
-        .map(|s| s.hull().unwrap())
+        .map(|s| s.bounds().unwrap())
         .reduce(Extent2d::union)
         .unwrap()
 }
@@ -162,47 +163,54 @@ fn ba() -> f64 {
 fn a_rigid_motion_moves_every_kind_exactly_and_undoes() {
     let m = Rigid2::new(0.7, Vec2::new(3.0, -2.0)).unwrap();
     let segs = [
-        Seg::Line {
+        Segment::Line {
             start: p(1.0, 2.0),
             end: p(4.0, -1.0),
         },
-        Seg::Arc {
+        Segment::Arc {
             centre: p(0.0, 0.0),
             start: p(1.0, 0.0),
             end: p(0.0, 1.0),
             sense: Sense::Reversed,
         },
-        Seg::Conic {
-            start: p(1.0, 0.0),
-            apex: p(1.0, 1.0),
-            end: p(0.0, 1.0),
-            weight: 0.3,
-        },
-        Seg::Cubic {
-            points: [p(0.0, 0.0), p(1.0, 2.0), p(2.0, -1.0), p(3.0, 0.0)],
-        },
-        Seg::Bezier {
-            points: vec![
-                p(0.0, 0.0),
-                p(1.0, 1.0),
-                p(2.0, 0.0),
-                p(3.0, 1.0),
-                p(4.0, 0.0),
-            ],
-        },
+        Segment::conic(p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0), 0.3).unwrap(),
+        Segment::conic(p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0), 3.0).unwrap(),
+        Segment::cubic(p(0.0, 0.0), p(1.0, 2.0), p(2.0, -1.0), p(3.0, 0.0)),
+        Segment::bezier(&[
+            p(0.0, 0.0),
+            p(1.0, 1.0),
+            p(2.0, 0.0),
+            p(3.0, 1.0),
+            p(4.0, 0.0),
+        ])
+        .unwrap(),
     ];
     for s in &segs {
         let moved = s.moved(&m);
-        // Each control point moves as the point does; an arc's sense and a conic's weight stay.
+        // Each control point moves as the point does (an ellipse's box corners, worked out from
+        // its moved axes, within rounding); an arc's sense, an ellipse's ratio and a
+        // hyperbola's weight stay.
+        let exact = if matches!(s, Segment::Ellipse { .. }) {
+            4.0 * f64::EPSILON
+        } else {
+            0.0
+        };
         for (a, b) in s.control_points().iter().zip(moved.control_points().iter()) {
-            assert!(m.point(*a).distance(*b) == 0.0, "{s:?}");
+            assert!(m.point(*a).distance(*b) <= exact, "{s:?}");
         }
+        assert_eq!(
+            (m.point(s.start()), m.point(s.end())),
+            (moved.start(), moved.end())
+        );
         match (s, &moved) {
-            (Seg::Arc { sense: a, .. }, Seg::Arc { sense: b, .. }) => assert_eq!(a, b),
-            (Seg::Conic { weight: a, .. }, Seg::Conic { weight: b, .. }) => assert_eq!(a, b),
-            (Seg::Line { .. }, Seg::Line { .. })
-            | (Seg::Cubic { .. }, Seg::Cubic { .. })
-            | (Seg::Bezier { .. }, Seg::Bezier { .. }) => {}
+            (Segment::Arc { sense: a, .. }, Segment::Arc { sense: b, .. }) => assert_eq!(a, b),
+            (Segment::Ellipse { ratio: a, .. }, Segment::Ellipse { ratio: b, .. })
+            | (Segment::Hyperbola { weight: a, .. }, Segment::Hyperbola { weight: b, .. }) => {
+                assert_eq!(a, b);
+            }
+            (Segment::Line { .. }, Segment::Line { .. })
+            | (Segment::Cubic { .. }, Segment::Cubic { .. })
+            | (Segment::Bezier { .. }, Segment::Bezier { .. }) => {}
             _ => panic!("kind changed: {s:?} {moved:?}"),
         }
     }
@@ -466,7 +474,7 @@ fn a_cone_lays_out_as_a_sector_at_its_neutral_radii() {
         .outer()
         .iter()
         .filter_map(|s| match *s {
-            Seg::Arc {
+            Segment::Arc {
                 centre,
                 start,
                 end,
@@ -547,16 +555,16 @@ fn a_tube_of_rolls_opens_where_it_is_ripped() {
 /// shortened to meet it, so its area is `π 24.5² / 2` exactly. The ring is not cut.
 #[test]
 fn a_rip_along_an_arc_cuts_the_arc() {
-    let arc = |r: f64, sense| Seg::Arc {
+    let arc = |r: f64, sense| Segment::Arc {
         centre: p(0.0, 0.0),
         start: p(r, 0.0),
         end: p(-r, 0.0),
         sense,
     };
-    let disc = Outline::new(
+    let disc = Outline::of_segments(
         vec![
             arc(25.0, Sense::Forward),
-            Seg::Line {
+            Segment::Line {
                 start: p(-25.0, 0.0),
                 end: p(25.0, 0.0),
             },
@@ -564,14 +572,14 @@ fn a_rip_along_an_arc_cuts_the_arc() {
         Vec::new(),
     )
     .unwrap();
-    let ring = Outline::new(
+    let ring = Outline::of_segments(
         vec![
-            Seg::Line {
+            Segment::Line {
                 start: p(25.0, 0.0),
                 end: p(40.0, 0.0),
             },
             arc(40.0, Sense::Forward),
-            Seg::Line {
+            Segment::Line {
                 start: p(-40.0, 0.0),
                 end: p(-25.0, 0.0),
             },
@@ -612,7 +620,7 @@ fn a_rip_along_an_arc_cuts_the_arc() {
         .iter()
         .zip(&disc.from[0])
         .filter_map(|(s, from)| match *s {
-            Seg::Arc {
+            Segment::Arc {
                 centre, start, end, ..
             } => Some((centre, start, end, *from)),
             _ => None,
@@ -685,11 +693,11 @@ fn a_torn_end_breaks_at_its_closed_form_corner() {
         .collect();
     let star = 0.5_f64.atan2(0.5);
     let corner = p(want(star), setback - star * neutral);
-    let end: Vec<&Seg> = zone
+    let end: Vec<&Segment> = zone
         .region
         .outer()
         .iter()
-        .filter(|s| matches!(s, Seg::Cubic { .. }))
+        .filter(|s| matches!(s, Segment::Cubic { .. }))
         .collect();
     assert!(end.len() >= 2, "{:?}", zone.region);
     assert!(
@@ -699,7 +707,7 @@ fn a_torn_end_breaks_at_its_closed_form_corner() {
     );
     for s in &end {
         for i in 0..=16 {
-            let q = s.point_at(f64::from(i) / 16.0);
+            let q = s.at(f64::from(i) / 16.0);
             let d = truth
                 .iter()
                 .map(|t| t.distance(q))
@@ -719,9 +727,9 @@ fn an_outline_end_follows_the_sides_image() {
     let mut parts = bracket_parts(bend(FRAC_PI_2, Datum::Sharp, (0.0, 100.0)));
     let c = [p(0.0, 0.0), p(100.0, 0.0), p(110.0, 60.0), p(0.0, 60.0)];
     parts.panels[0].region = Some(
-        Outline::new(
+        Outline::of_segments(
             (0..4)
-                .map(|i| Seg::Line {
+                .map(|i| Segment::Line {
                     start: c[i],
                     end: c[(i + 1) % 4],
                 })
@@ -756,16 +764,16 @@ fn an_outline_end_follows_the_sides_image() {
     let [zone] = dev.zones() else {
         panic!("{:?}", dev.zones())
     };
-    let pieces: Vec<&Seg> = zone
+    let pieces: Vec<&Segment> = zone
         .region
         .outer()
         .iter()
-        .filter(|s| matches!(s, Seg::Cubic { .. }))
+        .filter(|s| matches!(s, Segment::Cubic { .. }))
         .collect();
     assert!(!pieces.is_empty(), "{:?}", zone.region);
     for s in pieces {
         for i in 0..=16 {
-            let q = s.point_at(f64::from(i) / 16.0);
+            let q = s.at(f64::from(i) / 16.0);
             let d = image
                 .iter()
                 .map(|t| t.distance(q))
@@ -1100,10 +1108,8 @@ fn a_curve_in_a_band_is_read_by_its_crossings() {
     );
     let mut parts = bracket_parts(bend(FRAC_PI_2, Datum::Sharp, (0.0, 100.0)));
     let mut outer = rect(0.0, 0.0, 100.0, 60.0).outer().to_vec();
-    outer[3] = Seg::Cubic {
-        points: [p(0.0, 60.0), p(0.0, 40.0), p(0.0, 20.0), p(0.0, 0.0)],
-    };
-    parts.panels[0].region = Some(Outline::new(outer, Vec::new()).unwrap());
+    outer[3] = Segment::cubic(p(0.0, 60.0), p(0.0, 40.0), p(0.0, 20.0), p(0.0, 0.0));
+    parts.panels[0].region = Some(Outline::of_segments(outer, Vec::new()).unwrap());
     let curved = laid(&sheet(parts), &at_origin(0));
     assert_eq!(curved.trims(), plain.trims());
 
@@ -1192,16 +1198,16 @@ fn a_cut_below_zero_runs_the_covering_panel_on_past_its_edge() {
 /// name; the same cut as a partial overlap is not refused for it.
 #[test]
 fn a_full_overlap_that_would_invert_an_arc_is_refused() {
-    let arc = |r: f64| Seg::Arc {
+    let arc = |r: f64| Segment::Arc {
         centre: p(0.0, 0.0),
         start: p(r, 0.0),
         end: p(-r, 0.0),
         sense: Sense::Forward,
     };
-    let disc = Outline::new(
+    let disc = Outline::of_segments(
         vec![
             arc(1.0),
-            Seg::Line {
+            Segment::Line {
                 start: p(-1.0, 0.0),
                 end: p(1.0, 0.0),
             },
@@ -1209,14 +1215,14 @@ fn a_full_overlap_that_would_invert_an_arc_is_refused() {
         Vec::new(),
     )
     .unwrap();
-    let ring = Outline::new(
+    let ring = Outline::of_segments(
         vec![
-            Seg::Line {
+            Segment::Line {
                 start: p(1.0, 0.0),
                 end: p(40.0, 0.0),
             },
             arc(40.0),
-            Seg::Line {
+            Segment::Line {
                 start: p(-40.0, 0.0),
                 end: p(-1.0, 0.0),
             },
@@ -1272,10 +1278,10 @@ fn a_full_overlap_that_would_invert_an_arc_is_refused() {
 /// (15, −20).
 fn slit_bracket(split: bool) -> Sheet {
     let chart = flange_chart();
-    let ring = |pts: &[(f64, f64)]| -> Vec<Seg> {
+    let ring = |pts: &[(f64, f64)]| -> Vec<Segment> {
         let c: Vec<Point2> = pts.iter().map(|&(x, y)| p(x, y)).collect();
         (0..c.len())
-            .map(|i| Seg::Line {
+            .map(|i| Segment::Line {
                 start: c[i],
                 end: c[(i + 1) % c.len()],
             })
@@ -1293,12 +1299,12 @@ fn slit_bracket(split: bool) -> Sheet {
         (100.0, -60.0),
         (100.0, -2.0),
     ]);
-    let plate = Outline::new(
+    let plate = Outline::of_segments(
         ring(&[(-60.0, -80.0), (140.0, -80.0), (140.0, 60.0), (-60.0, 60.0)]),
         vec![ring(&hole)],
     )
     .unwrap();
-    let flange = Outline::new(
+    let flange = Outline::of_segments(
         ring(&[(0.0, 0.0), (15.0, -20.0), (100.0, -20.0), (100.0, 0.0)]),
         Vec::new(),
     )
@@ -1338,7 +1344,7 @@ fn a_straight_side_split_at_a_vertex_bounds_the_band_as_one_side() {
             .iter()
             .find(|t| t.panel == PanelId::new(0))
             .map_or_else(Vec::new, |t| {
-                t.region.outer().iter().map(Seg::start).collect()
+                t.region.outer().iter().map(Segment::start).collect()
             })
     };
     let (whole, split) = (trim(false), trim(true));
