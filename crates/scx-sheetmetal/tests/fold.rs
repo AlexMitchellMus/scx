@@ -21,9 +21,10 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
 use scx_sheetmetal::{
     Aim, Anchor, Bend, BendRule, BendSide, Datum, Development, Fold, Joint, JointId, JointKind,
-    Lap, Material, Outline, Panel, PanelId, Refusal, Relief, Rigid2, Rigid3, Rip, RollNeutral, Seg,
+    Lap, Material, Outline, Panel, PanelId, Refusal, Relief, Rigid2, Rigid3, Rip, RollNeutral,
     Sheet, SheetError, SheetParts, Surface, Tail, ZoneEnds, develop, fold,
 };
 
@@ -52,12 +53,12 @@ fn near3(a: Point3, b: Point3) -> bool {
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Outline {
     let c = [p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)];
     let segs = (0..4)
-        .map(|i| Seg::Line {
+        .map(|i| Segment::Line {
             start: c[i],
             end: c[(i + 1) % 4],
         })
         .collect();
-    Outline::new(segs, Vec::new()).unwrap()
+    Outline::of_segments(segs, Vec::new()).unwrap()
 }
 
 fn plane(name: &str, region: Outline) -> Panel {
@@ -121,7 +122,7 @@ fn folded(sheet: &Sheet, dev: &Development) -> Fold {
 fn bounds(o: &Outline) -> Extent2d {
     o.outer()
         .iter()
-        .map(|s| s.hull().unwrap())
+        .map(|s| s.bounds().unwrap())
         .reduce(Extent2d::union)
         .unwrap()
 }

@@ -22,7 +22,7 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use crate::cross::{extent_along, extremes};
 use crate::develop::Zone;
 use crate::outline::Outline;
-use crate::seg::Seg;
+use scx_planar::Segment;
 
 /// How far (mm) a point may lie off a line and still lie on it, and how long a stretch two
 /// edges share must be to count: the planar booleans' rounding of the edges they cut.
@@ -146,7 +146,7 @@ pub fn overlap_across(
 
 /// The box of a loop: its segments' ends and their furthest points along `x` and `y` (the pin's
 /// `loop_box`). `None` for an empty loop.
-fn loop_box(segs: &[Seg]) -> Option<Extent2d> {
+fn loop_box(segs: &[Segment]) -> Option<Extent2d> {
     let ways = [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)];
     Extent2d::hull(segs.iter().flat_map(|s| extremes(s, &ways)))
 }
@@ -164,7 +164,7 @@ pub fn shared_edge_ways(a: &Outline, b: &Outline, zone: &Zone) -> Result<SharedE
         o.loops()
             .flatten()
             .filter_map(|s| match *s {
-                Seg::Line { start, end } => Some((start, end)),
+                Segment::Line { start, end } => Some((start, end)),
                 _ => None,
             })
             .collect()

@@ -14,8 +14,9 @@
 )]
 
 use scx_num::vector2d::{Point2, Vec2};
+use scx_planar::Segment;
 use scx_sheetmetal::{
-    CornerTailParent, Outline, ParentPart, Parents, Seg, retarget_corner_tail,
+    CornerTailParent, Outline, ParentPart, Parents, retarget_corner_tail,
     retarget_corner_tail_with_history, set_back_past, set_back_past_with_history,
 };
 
@@ -27,12 +28,12 @@ fn region(points: &[[f64; 2]]) -> Outline {
     let segs = points
         .iter()
         .zip(points.iter().cycle().skip(1))
-        .map(|(&[ax, ay], &[bx, by])| Seg::Line {
+        .map(|(&[ax, ay], &[bx, by])| Segment::Line {
             start: p(ax, ay),
             end: p(bx, by),
         })
         .collect();
-    Outline::new(segs, Vec::new()).unwrap()
+    Outline::of_segments(segs, Vec::new()).unwrap()
 }
 
 fn from(segment: usize, part: ParentPart) -> CornerTailParent {

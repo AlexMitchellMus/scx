@@ -30,7 +30,7 @@
 //! | `BeadFace { part, top: bool }`, `Across { left: bool, piece: usize }` | [`FormFace`] with a [`Skin`]; [`BeadPart`] with a [`CentreSide`], a [`BeadEnd`] and a [`BeadPiece`] |
 //! | `FormSurface::Extruded { a, b, mid, dir }`, an arc swept past the face by a pad | [`FormSurface::Cylinder`]: its axis and radius |
 //! | `bead_form`, `bead_outline`, `bead_note` | wait for the fold (SH5); [`BeadShape::faces`] is what they carry |
-//! | `bead_against`, `segment_in_region`, `line_in_chart` | not ported: they need containment over [`Seg`](crate::Seg) and a 3-D placement |
+//! | `bead_against`, `segment_in_region`, `line_in_chart` | not ported: they need containment over [`Segment`](scx_planar::Segment) and a 3-D placement |
 //! | `BeadRefusal::{Unplaced, Undecided}` | with those |
 //!
 //! No recursion.

@@ -1164,9 +1164,19 @@ fn a_tilted_chain_along_arcs_and_round_closed_paths_is_revolved() {
 ///   square).
 /// - The chain with a half circle over its top: tilted along the first its arc reaches past
 ///   the quarter's axis, the walls folding (refused [`Refusal::Law`] crossing, as square it is
-///   refused [`Refusal::TightArc`]); in the other two the gap between the runs' cuts runs past
-///   the path's end, which the gap filling does not take (refused
-///   [`Unsupported::CornerOnArc`]; the application builds `105.247780361`).
+///   refused [`Refusal::TightArc`]). In the other two (facing back up the line then the quarter, and
+///   its mirror) the plane cuts the line run's arc wall out to the path's start and back in:
+///   that run keeps the island between its rim and the plane near the chain's end, and the
+///   gap face closes across the rim with a straight edge on the line the rim's plane and the
+///   mitre plane share (kc-make9). Six faces: the runs `105.247779830`, the application's
+///   `105.247780361` (it keeps the island and sews over the gap, docs/12
+///   `sheet-arc-corner-sewn-over`), and the gap face `1.242699029`. The runs' truth, each
+///   wall's area integrated along the chain in closed form (a line run's generator from the
+///   rim to the plane, an arc run's turn from the plane to the arc's end), is
+///   `105.2477803068`: the application is `5.4e-8` from it, scx `4.8e-7` (`4.6e-9`
+///   relative), all on the arc run's wall of the chain's line, whose cut edges on the mitre
+///   plane carry their recorded accuracy (`1.0e-6` and `5.3e-7`, the Boolean's curve on the
+///   procedural revolution) and cover it; the line run is exact to the printed digits.
 #[test]
 fn a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side() {
     let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
@@ -1220,10 +1230,33 @@ fn a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side() {
         MakeError::Refused(Refusal::Law(_))
     ));
     for (pieces, facing_back) in [(&lca, true), (&acl, false)] {
-        assert!(matches!(
-            refused(&arched, &tilted(facing_back), pieces),
-            MakeError::Unsupported(Unsupported::CornerOnArc { corner: 0 })
-        ));
+        let (body, f) = swept_procedural(&arched, &tilted(facing_back), pieces);
+        assert_eq!(body.faces().len(), 6, "back {facing_back}");
+        assert_eq!(f.walls.len(), 2);
+        // the chain's end vertices' paths, the two rims (one cut in two by the plane) and the
+        // gap face's edge across the rim
+        assert_eq!(edges(&body), (18, 11));
+        let faces: Vec<f64> = body
+            .faces()
+            .map(|f| {
+                scx_mass::face_area(
+                    f,
+                    RelAccuracy::new(1e-11).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .value
+            })
+            .collect();
+        let gap = faces
+            .iter()
+            .copied()
+            .find(|a| (a - 1.242699029).abs() <= 1e-8)
+            .unwrap();
+        near(faces.iter().sum::<f64>() - gap, 105.247780361, 1e-8);
+        near(area_of(&body), 105.247779830 + 1.242699029, 1e-8);
     }
 }
 

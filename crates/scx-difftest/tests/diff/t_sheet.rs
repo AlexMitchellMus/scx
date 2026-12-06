@@ -479,7 +479,7 @@ impl Laid for ScxLaid {
             .flat(i)
             .outer()
             .iter()
-            .filter_map(sm::Seg::hull)
+            .filter_map(scx_planar::Segment::bounds)
             .reduce(scx_num::extent2d::Extent2d::union)
             .expect("a bounded outline");
         [b.x_min(), b.y_min(), b.x_max(), b.y_max()]
@@ -511,8 +511,8 @@ impl Laid for ScxLaid {
             .region
             .outer()
             .iter()
-            .filter(|s| !matches!(s, sm::Seg::Line { .. }))
-            .flat_map(|s| (0..=per).map(move |k| of2(s.point_at(k as f64 / per as f64))))
+            .filter(|s| !matches!(s, scx_planar::Segment::Line { .. }))
+            .flat_map(|s| (0..=per).map(move |k| of2(sm::SegMeasure::at(s, k as f64 / per as f64))))
             .collect()
     }
 
