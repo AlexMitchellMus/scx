@@ -872,6 +872,58 @@ fn parts(
     Some([(e0, s.box_over(e0)?), (e1, s.box_over(e1)?)])
 }
 
+/// `extent` with each end of a NURBS side moved in onto a knot line that lies inside it
+/// within the face's accuracy (row `PF1241`).
+///
+/// A face's window is read from its pcurves, which are only within the face's accuracy of
+/// its edges: an end a hair past a knot (a pcurve's `-4.4e-16` beside the knot at `0`, or
+/// `10 + 2.2e-13` beside the knot at `10`) is that knot as far as the face can tell. Left
+/// as it is, the knot cuts a sliver off the window. Where the other surface holds that knot
+/// line (a plane through a wall's knot), the whole sliver is within the coincidence, has no
+/// area to be a coincident patch, and its zero set cannot be told from its rim, so the pair
+/// stalls (`AlongRim`). Moved onto the knot, the line is the window's rim and is traced as
+/// one.
+///
+/// The strip left out is proved within `acc` of the knot line: its width in 3D is at most
+/// its width in the parameter times the certified bound of `|S_v|` (or `|S_u|`) over it
+/// (the mean value theorem, in interval arithmetic). `acc` is the face's own recorded
+/// accuracy, no new tolerance; an exact face (`acc` zero) has no strip moved. Other kinds of
+/// surface are returned as they are.
+pub(super) fn onto_knots(s: &Surface, extent: &Extent2d, acc: Accuracy) -> Extent2d {
+    let Surface::Nurbs(n) = s else {
+        return *extent;
+    };
+    let acc = acc.length().mm();
+    // Whether the strip of `extent` between `a` and `b` on `axis` is within `acc` of its
+    // sides: its parameter width times the bound of the partial across it.
+    let thin = |axis: ParamAxis, a: f64, b: f64| -> bool {
+        let strip = match axis {
+            ParamAxis::U => Extent2d::from_bounds(a, extent.y_min(), b, extent.y_max()),
+            ParamAxis::V => Extent2d::from_bounds(extent.x_min(), a, extent.x_max(), b),
+        };
+        let Some(jet) = strip.and_then(|e| s.jet1_over(e)) else {
+            return false;
+        };
+        let across = match axis {
+            ParamAxis::U => jet.su,
+            ParamAxis::V => jet.sv,
+        };
+        (across.norm() * (Ivl::from(b) - Ivl::from(a))).hi <= acc
+    };
+    let snap = |axis: ParamAxis, lo: f64, hi: f64| -> (f64, f64) {
+        let knots: Vec<f64> = n.knot_lines(axis, lo, hi).map(|k| k.at).collect();
+        let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
+            return (lo, hi);
+        };
+        let lo2 = if thin(axis, lo, first) { first } else { lo };
+        let hi2 = if thin(axis, last, hi) { last } else { hi };
+        if lo2 < hi2 { (lo2, hi2) } else { (lo, hi) }
+    };
+    let (u0, u1) = snap(ParamAxis::U, extent.x_min(), extent.x_max());
+    let (v0, v1) = snap(ParamAxis::V, extent.y_min(), extent.y_max());
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(*extent)
+}
+
 /// The distinct knots of a direction strictly inside `[lo, hi]`, on whichever copy of a closed
 /// net the range lies ([`NurbsSurface::knot_lines`](scx_nurbs_surface::NurbsSurface::knot_lines)),
 /// with `lo` and `hi` themselves as the ends.
