@@ -2,8 +2,9 @@
 //! The procedural surface of revolution's record (row `PF1086`): a spindle torus's outer arc
 //! revolved (scx-make's exact revolution of the arc, a rational quadratic generator) and a
 //! cubic B-spline profile read back as the same procedural surface, to the bit, in binary
-//! and in text, and so do their reversals in either direction. A line generator, which scx
-//! revolves to an analytic surface, has no record.
+//! and in text, and so do their reversals in either direction; so do a skew line's
+//! hyperboloid, a tilted circle's whole turn and an ellipse half in a meridian, as a STEP file
+//! revolves them on no quadric (row PF1509).
 
 #![allow(
     missing_docs,
@@ -15,13 +16,15 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Curve, Line};
+use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::sin_cos;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
-use scx_record::{ReadError, Reader, Record, Source, TextReader, TextWriter, WriteCause, Writer};
+use scx_record::{ReadError, Reader, Record, Source, TextReader, TextWriter, Writer};
 use scx_surface::{Procedural, Revolution, Surface};
 
 fn bin<T: Record>(v: &T) -> Vec<u8> {
@@ -100,6 +103,55 @@ fn surfaces() -> Vec<(&'static str, Surface)> {
             revolved(spindle_arc(), (0.0, 2.0), Point3::ORIGIN, Vec3::Z),
         ),
         (
+            "skew line (a hyperboloid, as a STEP file revolves it)",
+            revolved(
+                Curve::Line(
+                    Line::new(Point3::new(4.0, 0.0, 0.0), Vec3::new(0.0, 0.6, 1.0)).unwrap(),
+                ),
+                (0.0, 5.0),
+                Point3::ORIGIN,
+                Vec3::Z,
+            ),
+        ),
+        (
+            "tilted circle, whole turn",
+            revolved(
+                Curve::Circle(
+                    Circle::new(
+                        Frame::new(
+                            Point3::new(6.0, 0.0, 1.0),
+                            Vec3::new(0.3, 1.0, 0.0),
+                            Vec3::X,
+                        )
+                        .unwrap(),
+                        Length::from_mm(2.0),
+                        Sense::Forward,
+                    )
+                    .unwrap(),
+                ),
+                (0.0, core::f64::consts::TAU),
+                Point3::ORIGIN,
+                Vec3::Z,
+            ),
+        ),
+        (
+            "ellipse half, in a meridian",
+            revolved(
+                Curve::Ellipse(
+                    Ellipse::new(
+                        Frame::new(Point3::new(7.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap(),
+                        Length::from_mm(3.0),
+                        Length::from_mm(1.5),
+                        Sense::Forward,
+                    )
+                    .unwrap(),
+                ),
+                (-core::f64::consts::FRAC_PI_2, core::f64::consts::FRAC_PI_2),
+                Point3::ORIGIN,
+                Vec3::Z,
+            ),
+        ),
+        (
             "cubic",
             revolved(
                 cubic(),
@@ -137,28 +189,4 @@ fn a_revolution_reads_back_to_the_bit() {
             assert_eq!(txt(&back), t, "{name} {how} (text)");
         }
     }
-}
-
-/// A line generator has no record: scx revolves a line to a plane, cylinder or cone.
-#[test]
-fn a_line_generator_has_no_record() {
-    let line = Line::new(Point3::new(2.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 1.0)).unwrap();
-    let r = Revolution::new(
-        &Curve::Line(line),
-        Extent1d::new(0.0, 1.0).unwrap(),
-        Point3::ORIGIN,
-        Vec3::Z,
-    )
-    .unwrap();
-    let s = Surface::Procedural(Arc::new(Procedural::new(r).unwrap()));
-    let e = s.put(&mut Writer::new()).unwrap_err();
-    assert!(
-        matches!(
-            e.cause,
-            WriteCause::NoRecord {
-                record: "revolution_generator"
-            }
-        ),
-        "{e:?}"
-    );
 }

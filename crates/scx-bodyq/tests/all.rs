@@ -36,6 +36,7 @@ mod one_surface;
 mod outline_cuts;
 mod pick;
 mod pick_at;
+mod pick_by_points;
 mod plane_height_truth;
 mod project_onto_body;
 mod ray_edges;

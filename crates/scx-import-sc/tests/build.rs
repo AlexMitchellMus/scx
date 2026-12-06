@@ -542,10 +542,10 @@ fn definitions_a_face_keeps_are_returned_as_data() {
         [0., 0., 1., 0.],
         [0., 0., 0., 1.],
     ];
+    // (A polyline profile: no line, circle or spline, so no quadric is read from it.)
     let revolution = Surface::PlacedRevolution {
-        profile: Box::new(record::Curve::Line {
-            start: [2., 0., 0.],
-            end: [2., 0., 3.],
+        profile: Box::new(record::Curve::Polyline {
+            points: vec![[2., 0., 0.], [2., 0., 3.]],
         }),
         origin: [0.0; 3],
         axis: [0., 0., 1.],
@@ -1269,4 +1269,153 @@ fn an_offset_whose_net_is_not_it_is_refused() {
         cause(&folded, &net),
         ProceduralError::SelfIntersecting { .. }
     ));
+}
+
+/// A rigid placement: columns `c0, c1, c2` turned and `t` moved, column-major.
+fn placing(c: [[f64; 3]; 3], t: [f64; 3]) -> [[f64; 4]; 4] {
+    [
+        [c[0][0], c[0][1], c[0][2], 0.0],
+        [c[1][0], c[1][1], c[1][2], 0.0],
+        [c[2][0], c[2][1], c[2][2], 0.0],
+        [t[0], t[1], t[2], 1.0],
+    ]
+}
+
+/// The record's placed revolution at `(u, v)`: the profile's point at its parameter turned by
+/// the angle right-handed about the axis, then placed by `m`; `(u, v)` is (profile, angle)
+/// when `forward`.
+fn placed_point(
+    profile: &dyn Fn(f64) -> [f64; 3],
+    origin: [f64; 3],
+    axis: [f64; 3],
+    m: [[f64; 4]; 4],
+    forward: bool,
+) -> impl Fn(f64, f64) -> [f64; 3] {
+    move |u, v| {
+        let (t, a) = if forward { (u, v) } else { (v, u) };
+        let q = profile(t);
+        let k = Vec3::new(axis[0], axis[1], axis[2])
+            .normalized()
+            .unwrap()
+            .as_vec();
+        let w = Vec3::new(q[0] - origin[0], q[1] - origin[1], q[2] - origin[2]);
+        let r = w * cos(a) + k.cross(w) * sin(a) + k * (k.dot(w) * (1.0 - cos(a)));
+        let l = [origin[0] + r.x, origin[1] + r.y, origin[2] + r.z];
+        [0, 1, 2].map(|i| m[0][i] * l[0] + m[1][i] * l[1] + m[2][i] * l[2] + m[3][i])
+    }
+}
+
+/// SolidCraft's placed revolutions are the quadrics they sweep (the pin SolidCraft's `smlib`
+/// import `analytic`, through `scx_surface::revolved`): a line along the axis a cylinder,
+/// square to it a plane, slanted through it a cone, a circle centred on it a sphere and one in
+/// a plane through it a torus; placed by a rigid motion (a mirror among them), either way
+/// round, each with the record's normal.
+#[test]
+fn placed_revolutions_are_the_quadrics_they_sweep() {
+    let identity = placing([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], [0.0; 3]);
+    let turned = placing(
+        [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]],
+        [1.0, -2.0, 0.5],
+    );
+    let tipped = placing([[1., 0., 0.], [0., 0., 1.], [0., -1., 0.]], [0.0, 3.0, 0.0]);
+    let mirror = placing([[-1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], [0.0; 3]);
+    let line = |a: [f64; 3], b: [f64; 3]| {
+        (
+            record::Curve::Line { start: a, end: b },
+            Box::new(move |t: f64| [0, 1, 2].map(|i| a[i] + t * (b[i] - a[i])))
+                as Box<dyn Fn(f64) -> [f64; 3]>,
+        )
+    };
+    let circle = |c: [f64; 3], r: f64| {
+        // In the plane x z: x along +x, y along +z.
+        (
+            record::Curve::Circle {
+                frame: Frame {
+                    origin: c,
+                    x_axis: [1., 0., 0.],
+                    y_axis: [0., 0., 1.],
+                },
+                radius: r,
+            },
+            Box::new(move |t: f64| [c[0] + r * cos(t), c[1], c[2] + r * sin(t)])
+                as Box<dyn Fn(f64) -> [f64; 3]>,
+        )
+    };
+    let cases = [
+        ("cylinder", line([2., 0., 0.], [2., 0., 3.])),
+        ("plane", line([1., 0., 1.], [3., 0., 1.])),
+        ("cone", line([1., 0., 0.], [2., 0., 2.])),
+        ("sphere", circle([0., 0., 1.], 1.5)),
+        ("torus", circle([4., 0., 0.], 1.0)),
+    ];
+    let samples = [(0.3, 0.4), (0.6, 2.0), (0.9, 5.0)];
+    for (what, (profile, at)) in &cases {
+        for (m, placed) in [
+            (identity, "identity"),
+            (turned, "turned"),
+            (tipped, "tipped"),
+            (mirror, "mirror"),
+        ] {
+            for forward in [true, false] {
+                let s = Surface::PlacedRevolution {
+                    profile: Box::new(profile.clone()),
+                    origin: [0.0; 3],
+                    axis: [0., 0., 1.],
+                    matrix: m,
+                    forward,
+                };
+                let p = placed_point(at, [0.0; 3], [0., 0., 1.], m, forward);
+                let uv: Vec<(f64, f64)> = samples
+                    .iter()
+                    .map(|&(t, a)| if forward { (t, a) } else { (a, t) })
+                    .collect();
+                let how = format!("{what} {placed} forward {forward}");
+                agrees(s.clone(), &p, &uv, &how);
+                let (got, _) = surface(&face_of(s), 1e-9).unwrap();
+                let kind = match got {
+                    scx_surface::Surface::Plane(_) => "plane",
+                    scx_surface::Surface::Cylinder(_) => "cylinder",
+                    scx_surface::Surface::Cone(_) => "cone",
+                    scx_surface::Surface::Sphere(_) => "sphere",
+                    scx_surface::Surface::Torus(_) => "torus",
+                    _ => "other",
+                };
+                assert_eq!(kind, *what, "{how}");
+            }
+        }
+    }
+}
+
+/// A placed revolution that is no quadric, or placed by a matrix that is no rigid motion,
+/// keeps its form and its definition as before; one that is a quadric is built exactly, its
+/// definition not kept.
+#[test]
+fn a_placed_revolution_keeps_its_form_only_where_it_is_no_quadric() {
+    let mut rec = cylinder(2.0, 3.0);
+    let identity = placing([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], [0.0; 3]);
+    let wall = |matrix, start: [f64; 3], end: [f64; 3]| Surface::PlacedRevolution {
+        profile: Box::new(record::Curve::Line { start, end }),
+        origin: [0.0; 3],
+        axis: [0., 0., 1.],
+        matrix,
+        forward: true,
+    };
+    rec.faces[0].surface = wall(identity, [2., 0., 0.], [2., 0., 3.]);
+    let built = build_it(&rec).unwrap();
+    assert!(built.forms.is_empty() && built.stored.is_empty());
+    let (s, kept) = surface(&rec.faces[0], 1e-9).unwrap();
+    assert_eq!(kept, Kept::Exact);
+    assert!(matches!(s, scx_surface::Surface::Cylinder(_)));
+    let v = measures(&finished(&rec)).0;
+    near(v, PI * 4.0 * 3.0, 1e-7, "volume");
+    // A scaled placement (the profile at half size, doubled) is no rigid motion: kept.
+    let scaled = placing([[2., 0., 0.], [0., 2., 0.], [0., 0., 2.]], [0.0; 3]);
+    rec.faces[0].surface = wall(scaled, [1., 0., 0.], [1., 0., 1.5]);
+    let built = build_it(&rec).unwrap();
+    assert_eq!(built.forms[0].why, Why::PlacedRevolution);
+    assert_eq!(built.stored.len(), 1);
+    // A skew line sweeps a hyperboloid, no quadric the kernel holds: kept on its form.
+    rec.faces[0].surface = wall(identity, [2., -1., 0.], [2., 1., 3.]);
+    let built = build_it(&rec).unwrap();
+    assert_eq!(built.forms[0].why, Why::PlacedRevolution);
 }

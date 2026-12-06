@@ -58,7 +58,9 @@
 //! **Picking and stored references** (research 74 §44). [`pick_at`] returns every face, edge
 //! or vertex within an aperture of each point, sorted by (distance, id); [`still_names`] says
 //! which entities of a body descend, by the edits' [`Changes`](scx_brep::Changes), from stored
-//! references, and which of them carry the stored point.
+//! references, and which of them carry the stored point. [`pick_by_points`] chooses among
+//! [`pick_at`]'s candidates by the pin's rule: the nearest within the tolerance, a typed miss
+//! when none is or two are as near, each entity once in the order its first point picked it.
 //!
 //! **Picking along a ray** (research 74 §51). [`pick`] returns every face, edge or vertex within an
 //! aperture of a ray, sorted by (depth, id), as [`pick_at`] does for points.
@@ -131,6 +133,7 @@ mod one_surface;
 mod outline_cuts;
 mod pick;
 mod pick_at;
+mod pick_points;
 mod project;
 mod rays;
 mod reach;
@@ -207,6 +210,7 @@ pub use one_surface::{
 pub use outline_cuts::outline_cuts;
 pub use pick::{RayPicked, pick};
 pub use pick_at::{Picked, pick_at};
+pub use pick_points::{PickRule, PointPicks, Tie, pick_by_points};
 pub use project::{OnFace, STEPS, project_curve_onto_body};
 pub use rays::RAYS;
 pub use reach::Near;

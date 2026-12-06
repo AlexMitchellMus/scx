@@ -828,6 +828,7 @@ dependencies = [
  "scx-nurbs-surface",
  "scx-p21",
  "scx-planar",
+ "scx-record",
  "scx-repair",
  "scx-stitch",
  "scx-surface",
@@ -868,6 +869,7 @@ name = "scx-surfacing"
 version = "0.1.0"
 dependencies = [
  "scx-blend",
+ "scx-bodyq",
  "scx-brep",
  "scx-check",
  "scx-curve",
@@ -877,6 +879,7 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
+ "scx-planar",
  "scx-repair",
  "scx-stitch",
  "scx-surface",
