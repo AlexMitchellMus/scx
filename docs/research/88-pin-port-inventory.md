@@ -40439,6 +40439,41 @@ retries: none (the join is decided up front from the window and the lines' gap).
 - Differences: the chart is in the sheet's own parameters (length, angle) with the neutral surface from `RollNeutral`, not a world-placed surface at a depth; a sphere or torus has no case (a sheet's surface is a plane, roll or cone by type); `FlatEdge::{moved, mirrored}` and `develop_face` stay unmapped (they belong to the kernel's face development, not to `flatten_curves`).
 - Tests: the pin's ops `a_cylinder_chart_is_its_neutral_unrolling` and `curves_lie_flat_each_as_its_class_gives` ported into scx-sheetmetal tests/chart.rs.
 - sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none.
+sampled: the branches stay under the existing Owed::TracedSpan sampled refit (general/sampled.rs `refit`); the pole limit itself is exact. No new tag. retries: none. slow-downs: not measured, batch case-cost; the added work is one pole check per refit end and, at a pole, one foot or `pole_param_toward` plus `pole_normal`. solidcore bugs: none.
+
+## boolean13 port slice 4 as built (12-06): PF1280 part A, a touch along the net side's edge
+
+Case: booleans/23062-notch-through-thin-round-on-large-half-torus #7 ([Nurbs, Plane], SsiPair Unresolved size 4.2e-5; the pin builds it).
+
+Cause, traced: the general intersector's field path found the NURBS face tangent to the plane along a short valley lying on its net side's edge `v = 0`: two floors, u 0.248 to 0.25 and 0.25 to 0.252, every end at `v = 0`. `valley::chains` counts an end as open at the rim only where its grid line (`fixed`) is the side's bound, so the two outer ends, on the side but on interior grid lines, met no other floor and the chains were refused (`field.rs` `unresolved_at`).
+
+Fix: in `valley::chains`, an end that meets no other floor and lies along the rim (its `along` coordinate on the side's bound) is open at the rim too. An end that meets another floor still partners it, and a loose end inside the side is still refused.
+
+Mapping: no pin function of its own (the pin's NURBS x analytic route reaches this touch through its marcher's boundary starts); scx's valley chaining read the rim more narrowly than its own design. Partial for PF1280 part A.
+
+Rows: 23062 #7 builds; the whole case 23062-notch-through-thin-round-on-large-half-torus goes from unsupported #7 to built truth; booleans/cov-split-face-by-another-bodys-face goes from built unchecked to built truth.
+
+Not fixed: 23492-grooved-block #6/#10 ([Nurbs, Sphere]) fail in the same `chains`, but on sliver floors only a rounding wide (u 0.49999999999999745, 0.4999999999999987, 0.5) that `same_line` treats as one grid line, so an end finds three partners.
+
+Tests added (scx-ssi, valley.rs): `floors_ending_along_the_rim_chain_as_open_at_the_rim`, `a_loose_end_inside_the_side_is_refused`. None removed.
+
+sampled: none new. retries: none. slow-downs: not measured, batch case-cost (no added work: one comparison per unpartnered end). solidcore bugs: none.
+
+## boolean14 port slice 2 as built (12-06, area-boolean14-2): B13-4 with its regression fixed (PF1280 part A)
+
+B13-4 (boolean13 slice 4, cherry-picked unchanged: `valley::chains` reads an unpartnered floor end lying along the net side's rim as open there) failed CI on scx-make `planar_free_form_edges::a_cap_whose_free_form_edge_has_two_spans_slides_to_its_prism` (SsiPair [Nurbs, Nurbs] Uncertified at (10, 10, 5)).
+
+Cause, traced: the pair is the prism's cubic wall (net side, `v` 0 to 5) against the slid cap's wall over the cubic's first span (field side, a NURBS whose own domain is that span: net `u` 0 to 0.5). They are tangent along the rim `v = 5`. The valley floors run along the rim past the field face's end by one square (to `u` 0.50006), where the field side's implicit form goes on. With the rim rule that end is open, so `chains` now succeeds (before it refused, and the march built the cap). `Out::place` read the vertex past the end as inside: a NURBS surface ends at its domain, so the foot of a point past a side lies on that side and the inversion says `Inside` (residual 6.4e-4). The run was not cut at the field face's end, the branch ran 6.4e-4 past it, and the refit's end could not be solved onto both surfaces, so `Found::traced` refused it `Uncertified`.
+
+Fix (option c, no fallback): `field::past_end` reads a point whose foot lies on a side of a NURBS field side's own domain, and whose offset from the foot along that side's outward tangent is above its rounding, as outside, as an analytic kind's foot reads by its parameter alone. It is used for the valley floors' runs only (`Out::domain_ends`), since they are proved against the implicit form that runs past the face; the run is then clipped at the field face's end by the existing bisection (`Out::clip`). Crossing chains keep the old reading: applied there too it let the fitted-form route (`algebraic::trace`) answer `general::tests::region::a_crossing_away_from_a_shared_region_is_found` without its shared region, so it is not widened.
+
+Mapping: no pin function of its own (the pin's NURBS x NURBS tangent route marches from boundary starts); scx's field path read a point past a NURBS face's end as on it.
+
+Rows: as B13-4: booleans/23062-notch-through-thin-round-on-large-half-torus unsupported #7 -> built truth; booleans/cov-split-face-by-another-bodys-face built unchecked -> built truth. The scx-make two-span cap builds again (now by the field path, both halves refitted, sampled deviation 4.9e-6, TangentContact, plus the RD3 PinRetry warning it asserts).
+
+Tests: B13-4's `valley::tests::{floors_ending_along_the_rim_chain_as_open_at_the_rim, a_loose_end_inside_the_side_is_refused}`; the scx-make two-span cap test is the regression test of `past_end`. None removed.
+
+sampled: none new (the refit's TangentContact is the existing Owed on that path). retries: none. slow-downs: the two-span cap test 27.11G -> 37.94G instructions:u (1.40x; field path floors plus refit instead of the march; not a corpus case); `past_end` adds one jet evaluation per floor vertex whose foot lies on the field side's domain edge. Corpus: not measured, batch case-cost. solidcore bugs: none.
 
 ## blend-cases3 slice 1 as built (12-06): PF1458
 

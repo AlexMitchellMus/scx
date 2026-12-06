@@ -786,7 +786,18 @@ pub(super) fn chains(ne: &Extent2d, floors: &[Floor]) -> Option<Vec<Chain>> {
         .enumerate()
         .flat_map(|(k, f)| f.ends.iter().enumerate().map(move |(e, x)| (k, e, *x)))
         .collect();
+    // PF1280: an end that meets no other floor where it lies along the net side's rim (its
+    // point on the side, not its grid line across it: a touch at the side's edge, 23062 #7)
+    // is open at the rim too.
+    let along_rim = |e: &FloorEnd| {
+        if e.axis == 0 {
+            e.along <= ne.y_min() || e.along >= ne.y_max()
+        } else {
+            e.along <= ne.x_min() || e.along >= ne.x_max()
+        }
+    };
     let inside = |x: f64, s: [f64; 2]| x >= s[0] && x <= s[1];
+    let mut rim: Vec<bool> = ends.iter().map(|(_, _, x)| on_rim(x)).collect();
     // The partner of each end, by its index in `ends`.
     let mut partner: Vec<Option<usize>> = vec![None; ends.len()];
     for (i, (fi, _, a)) in ends.iter().enumerate() {
@@ -807,6 +818,7 @@ pub(super) fn chains(ne: &Extent2d, floors: &[Floor]) -> Option<Vec<Chain>> {
             .collect();
         match found.as_slice() {
             [j] => *partner.get_mut(i)? = Some(*j),
+            [] if along_rim(a) => *rim.get_mut(i)? = true,
             _ => return None,
         }
     }
@@ -823,15 +835,16 @@ pub(super) fn chains(ne: &Extent2d, floors: &[Floor]) -> Option<Vec<Chain>> {
     // Open chains from their rim ends first, then the loops.
     let starts: Vec<(usize, usize)> = ends
         .iter()
-        .filter(|(_, _, x)| on_rim(x))
-        .map(|&(f, e, _)| (f, e))
+        .zip(&rim)
+        .filter(|(_, r)| **r)
+        .map(|(&(f, e, _), _)| (f, e))
         .chain((0..floors.len()).map(|f| (f, 0)))
         .collect();
     for (f0, e0) in starts {
         if used.get(f0) != Some(&false) {
             continue;
         }
-        let open = on_rim(&floors.get(f0)?.ends.get(e0)?.clone());
+        let open = rim.get(index(f0, e0)).copied()?;
         let (mut f, mut from) = (f0, e0);
         let mut verts: Vec<(Point2, f64)> = Vec::new();
         let (mut sag, mut d2) = (0.0_f64, 0.0_f64);
@@ -891,5 +904,52 @@ impl Floor {
     /// Its first vertex.
     pub(super) fn first(&self) -> Option<Point2> {
         self.verts.first().map(|v| v.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::{Floor, FloorEnd, chains};
+    use crate::general::zeros::Open;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::vector2d::Point2;
+
+    fn floor(u: [f64; 2]) -> Floor {
+        let end = |fixed| FloorEnd {
+            axis: 0,
+            fixed,
+            along: 0.0,
+            span: [0.0, 0.003_906_25],
+            slack: 2.5e-2,
+        };
+        Floor {
+            verts: u.iter().map(|&x| (Point2::new(x, 0.0), 1e-6)).collect(),
+            ends: u.map(end),
+            sag: 0.0,
+            d2: 0.0,
+        }
+    }
+
+    /// PF1280 (23062 #7): a touch along the net side's edge, two floors on the side `v = 0`
+    /// meeting at `u = 0.25`; their outer ends lie on the side, not across it, and are open
+    /// at the rim, so the floors make one chain.
+    #[test]
+    fn floors_ending_along_the_rim_chain_as_open_at_the_rim() {
+        let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let floors = [floor([0.248_046_875, 0.25]), floor([0.25, 0.251_953_125])];
+        let out = chains(&ne, &floors).unwrap();
+        assert_eq!(out.len(), 1);
+        let c = out.first().unwrap();
+        assert!(matches!(c.ends, Some([Open::Rim, Open::Rim])));
+        assert_eq!(c.verts.len(), 4);
+    }
+
+    /// An end inside the side that meets no other floor is still refused.
+    #[test]
+    fn a_loose_end_inside_the_side_is_refused() {
+        let ne = Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap();
+        assert!(chains(&ne, &[floor([0.248_046_875, 0.25])]).is_none());
     }
 }
