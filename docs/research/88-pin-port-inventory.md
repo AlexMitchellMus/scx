@@ -46923,6 +46923,119 @@ sampled: none. retries: none. slow-downs: none known, not measured with a counte
 read that left the curve undecided; the added test, `Ruling::of` on every line against a screw sweep, is a few vector
 products). solidcore bugs: none. pin-shape: none.
 
+## PF1570 as built (12-06, boolean33 slice 1)
+
+WRONG-CLAIM. A record writer that met a bound which is no accuracy (NaN or infinite) wrote an exact one in its
+place: `unwrap_or(Accuracy::ZERO)` or a `None` record (read as exact). Each such writer in scx-boolean and
+scx-local now refuses typed, or takes the route it already takes for a bound past its bar; none records exact.
+
+- scx-boolean `faceface.rs`: a sampled branch's `Taken` is checked into `Measured` (an `Accuracy` and its owed
+  proof) where `traced` takes it; a deviation that is no accuracy is refused `SsiError::Uncertified`, as a
+  branch the samples did not pass already is. The owed path's `max` keeps a NaN side (it was dropped).
+  `sampled_record` and `worse` take `Measured`, so no record writer sees an `f64`.
+- scx-boolean `widened` returns `Result`: a non-finite bound, or a sum past `f64`, is the new
+  `BooleanUnsupported::Unbounded` (slug `unbounded`); it no longer leaves the side's accuracy as it was.
+- scx-boolean `imprint.rs`: `stated_record` refuses `Unbounded` (it gave `None`, an exact edge or pcurve bound);
+  vertex gaps and `record_gap` refuse `Unbounded` on a NaN or infinite gap (a NaN gap skipped the `>` test and
+  was left exact); `carried` takes a NaN distance as not within reach (not carried). `intersect.rs`'s copy of
+  `measured` is removed (one implementation, `imprint::measured`), its vertex gap handled the same way.
+- scx-local `replace.rs` `Sampled`: deviations are `Accuracy`; a refit branch whose deviation is none takes the
+  loose branch's existing `Uncertified` refusal. `replace/cap.rs`: `Cap::dev` is an `Accuracy`; a NaN sample
+  or corner distance is past `tol` (it passed the `>` test and `max` dropped it), so the gap does not close
+  (`GapDoesNotClose`, as for any distance past `tol`).
+- Left as they are, on purpose: `Option<Accuracy>` face/edge accuracies whose `None` means an exact entity
+  (`unwrap_or(Accuracy::ZERO)` in `build.rs`, `geom.rs`, `faceface.rs` pair setup); those read a record, not a
+  failed measurement.
+- mapping: none (no pin function; a claim fix).
+- tests: scx-boolean `faceface::unbounded_tests` (3: non-finite deviation has no record, join keeps the larger,
+  widening by a non-finite bound or past `f64` is `Unbounded`), `imprint::unbounded_tests` (1), scx-local
+  `cap::tests::a_nan_corner_is_no_cap_plane`. None removed.
+- sampled: none new. retries: none (the `Uncertified`/`GapDoesNotClose`/not-carried routes are the existing
+  answers for a bound past the bar, not a second try). slow-downs: none added (a few `is_nan` tests per record).
+- pin-shape: none.
+
+## PF1019 as built (12-06, boolean33 slice 2)
+
+The 12-06 stage-order ruling: corners the pair stage decides one are joined before `points::merge`, so stage 3
+runs once and no merge runs after face_face. `points::coincident_corners` (called from
+`boolean::interfere_pairs` between the contacts and the merge) takes each box-meeting pair of planar faces and asks
+the closed form the same question with the same inputs stage 4 asks it (`analytic::intersect` on the faces' uv
+boxes and recorded accuracies); the pairs it answers `Coincident` are the decided pairs. A vertex of `a` and one of
+`b`, each where exactly three planar faces meet with independent normals, are one corner when each face at the
+one has its own decided partner at the other and they are farther apart than every contact's reach (nearer ones
+the contacts already join). Their distance must be within the bound three coincident planes allow,
+`sqrt(3) |adj N|_F / |det N|` times the pairs' largest reach (each plane moved by at most its reach), so no
+far vertices join on a near-degenerate frame. Each such corner becomes a vertex-vertex contact; the merge then
+makes one point of it as of any contact (anchor `a`'s vertex, gap the distance, recorded `Measured`).
+
+- Moved: `near-coincident-boxes-b2a6bedeadac7d2e` (blocks 9.9999999997612e-6 apart in x; corners 1.00025e-5
+  apart): union and common in both orders build, pass the contract, and are within the resolution over the area
+  of the truth (union 62.70215304730464 against 62.70215507700043; common 62.70199041997694 against
+  62.70198839028115; with `b` first both give `b`'s block, as `blocks_a_hair_apart_unite_and_meet_within_the_resolution`
+  and the pin do). The differences refuse `ThinnerThanResolution` (was `Defect(Trace)`).
+- Not moved: `-fc7ea200423beafb` stays `Defect(Trace)`. Its y faces are 1.0000000000126e-5 apart, not coincident
+  by the pair test, so no corner there is decided one; the merge's contact chains already join three of that
+  side's four corner pairs (gap 1.0000005e-5) and not the fourth. That is the opposite fault (the merge joining
+  corners its pair decisions keep apart) and needs its own row.
+- mapping: none (the pin returns the first operand on another route; no pin function).
+- tests: `boxes_a_hair_apart::blocks_apart_by_the_resolution_itself` replaces
+  `blocks_apart_by_the_resolution_itself_are_known_refusals` on purpose: b2a6 now builds (asserted at the truth,
+  contract clean, differences refused typed); fc7e is still asserted as the known `Trace` refusal.
+- sampled: none. retries: none (a pre-pass decided up front from the geometry, not a second try).
+- slow-downs: added work (`// perf:` at `coincident_corners`): one closed-form plane-plane call per box-meeting
+  planar pair (stage 4 makes it again) and a vertex-by-vertex scan of each decided pair's two faces (corners
+  cached per vertex). Measured on b2a6 (instructions:u, one core, best of 3, op minus build): union 8.87M and
+  common 8.94M built, against 4.43M for main's `Trace` refusal and 44.9M for the pin's op.
+- pin-shape: none.
+
+## PF1574 as built (12-06, boolean34 slice 2)
+
+- Cause: in `-fc7ea200423beafb` the y faces stand 1.0000000000126e-5 apart, not coincident by the pair test. The
+  contacts and components were right; stage 3's `normalise` then snapped one block's edge member (the foot of the
+  other block's corner) onto that block's end vertex because it came out 9.9999999996e-6 from it by rounding, on
+  one corner of four (the other three at 1.0000000000126e-5). The face was cut inconsistently: `Defect(Trace)`.
+- Fix (`points::as_vertex`, boolean37's form): an edge member within coincidence of an end vertex
+  (`points::end_near`) no longer snaps to it where the contact's other member, read the same way (its vertex, the
+  end of its edge it is within coincidence of, else its edge point), stands farther from that end than the
+  contact's reach plus the rounding of copies (`scx_num::tol::rounding_of_copies` of the two points' largest
+  coordinate, as a contact distance is read). In fc7e each block corner's contacts with the other block's corner
+  and with that corner's edges read the corner itself, 5.0e-12 past the reach (the corners differ by 1e-8 in x
+  as well as 1.0000000000126e-5 in y), four orders above the rounding (about 1e-14 at 5 mm), so all four corners
+  stay apart alike. boolean34's first form compared the other member's own point with no rounding term; it
+  broke `scx-blend` `basin_walls::a_rail_resting_on_another_edge_ends_there` at a leg one zone past the slab's
+  front (crease boolean `Defect(Trace)` on operand 1 face 7): there the rail's end vertex stands one reach from
+  the interior of the front edge, measured 6.5e-17 to 1.3e-14 past by rounding alone over the four placements
+  (plain, scaled 0.31, turned, mirrored), and must stay that end. The rounding term alone was not enough: fc7e's
+  corner contact with the other block's edge, 2e-9 along it from that edge's corner, also measures 6.5e-17 past,
+  so that contact snapped while the corner-to-corner ones did not (Trace again); reading the other member's edge
+  point as the edge's end separates the two cases.
+  A member on the other operand's face (a foot on a surface: a sphere's pole beside a box face, a flat NURBS top)
+  is not compared; asking it too broke `api_cases::a_box_face_beside_a_spheres_poles_cuts_its_cap_whole` and
+  `nurbs::blocks_flush_with_a_flat_nurbs_top_are_built` (`Loops`). `normalise` takes the contacts it
+  normalises; `merge`, `split`, `cut_twice` and `split_chains` pass them.
+- Moved: fc7e union and common in either order build within the resolution over the area of the truth (contract
+  clean). The second block less the first refuses `ThinnerThanResolution`. The first less the second, a slab the
+  resolution thick within rounding, now refuses with the new `BooleanRefusal::ShorterThanResolution` (the
+  draft's finish found a result edge across the slab 9.999999999621e-6 long, under the 1e-5 allowed; a finer
+  resolution builds it). Before, every op on fc7e was `Defect(Trace)`.
+- New refusal: `build` maps the draft finish's `GeometryCause::EdgeTooShort` to
+  `Refused(ShorterThanResolution)`; every other finish cause stays `Defect(Build)`.
+- mapping: none (no pin function; the pin returns the first operand or an empty difference on another route,
+  docs/12 `boxes-a-hair-apart-difference-empty`).
+- tests: `boxes_a_hair_apart::blocks_apart_by_the_resolution_itself` now asserts fc7e built at the truth (union,
+  common, both orders) and the two typed refusals, in place of the known `Trace` refusal (on purpose).
+- sampled: none. retries: none.
+- slow-downs: b2a6 +0.30% (above, boolean37's form). boolean34's first form, one extra distance per edge member
+  within coincidence of an end vertex, measured (instructions:u, one core, best of 3, test program with and without the as_vertex change):
+  `blocks_a_hair_apart_unite_and_meet_within_the_resolution` 142.12M -> 142.20M (+0.05%),
+  `nurbs::blocks_flush_with_a_flat_nurbs_top_are_built` 36,224M -> 36,189M: within noise. fc7e had no built op
+  before (Trace).
+- pin-shape: none. solidcore bugs: none new.
+- Cost (boolean37, instructions:u, one core, best of 3, op minus the two blocks' build): fc7e union 15.58M and
+  common 15.07M for scx's op, against 39.07M and 39.08M for the pin's (`boolean_union`/`boolean_intersection` on
+  `create_box` blocks): 0.40x and 0.39x. Main refused fc7e (`Trace`) at 11.0M. The rule's own work, on b2a6
+  (built on both): union 10.897M -> 10.929M (+0.30%), common 10.984M -> 11.016M (+0.29%), from reading the other
+  member's edge end and the rounding of copies per edge member within coincidence of an end.
 ## sweep-spindle1 port slice 1 as built (12-06, area-sweep-spindle1-1): PF1604 a spindle arc swept round an arc piece
 
 - scx-make `sweep/walls.rs`: a plain sweep round an arc piece whose profile arc lies on a circle crossing the piece's axis outside the arc (a spindle torus's circle; #22569 `cusp_block` cut 3) no longer refuses `spindle_torus`. Its wall is the exact procedural `Revolution` of the arc (`Spindle::of`: the arc's NURBS form about the axis, rigid sections only), the closed-form view of the 12-05 PF1080(a) ruling, no new surface kind and no converted net. `Build::wall` sends it to `general_wall`, which writes the rims' pcurves as `AngleLine2` on the generator's arc parameter. An arc that ends on the axis (the revolution's pole, which the wall's loop does not pass) still refuses `SpindleTorus`.

@@ -19,7 +19,7 @@ use crate::geom::{Operands, Side};
 use crate::given::{Given, Incidences};
 use crate::imprint::{Imprint, imprint};
 use crate::pairs::face_pairs;
-use crate::points::{Point, merge};
+use crate::points::{Point, coincident_corners, merge};
 use crate::witness::refute_empty;
 
 /// Which Boolean.
@@ -363,7 +363,11 @@ pub(crate) fn interfere_pairs(
         .filter(|s| s.ranged)
         .map(|s| (s.side, s.edge))
         .collect();
-    let points = merge(ops, &found.touched, &found.contacts, budget, stop)?;
+    // Corners the pair stage decides one are one point from the start (PF1019).
+    let mut contacts = found.contacts;
+    let corners = coincident_corners(ops, &pairs, &found.touched, &contacts, stop)?;
+    contacts.extend(corners);
+    let points = merge(ops, &found.touched, &contacts, budget, stop)?;
     let mut spans = found.spans;
     spans.sort_by(|p, q| {
         (p.side, p.edge, p.face)
