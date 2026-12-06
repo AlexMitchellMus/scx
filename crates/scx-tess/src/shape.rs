@@ -94,6 +94,14 @@ fn scans(n: usize) -> u64 {
 /// caps' ring sides and the creases' sides it halves in the face. `budget` is charged
 /// for every segment and every point taken that a circumcentre is held against ([`scans`]).
 ///
+/// A triangle of the loops' points alone, with at most one side on an edge, that is lower than
+/// the `chord` over its longest side ([`narrower_than`]) lies where the face is narrower than
+/// the chord: two of its curves within the chord of each other, finer than the mesh resolves
+/// anything. The edge segments it encroaches on are not cut, as cutting would halve them round
+/// after round toward the sliver's width without widening it; it is left as it is and the face
+/// named [`ShapeLimit::Narrow`] (the pin's narrow rule in `shape`, #17669). An ear of one curve
+/// (two sides on the edge, its height that curve's sag) is cut as before.
+///
 /// # Errors
 ///
 /// [`CdtError::Lost`] for a triangle index out of range, [`CdtError::Exhausted`] when the budget
@@ -104,12 +112,14 @@ pub(crate) fn points(
     min: f64,
     scale: (f64, f64),
     zone: f64,
+    chord: f64,
     surface: &Surface,
     added: &mut Vec<(Point2, Point3)>,
     halve: &mut Vec<[u32; 2]>,
     budget: &mut Budget,
 ) -> Result<(), CdtError> {
     let segs = sorted_segments(s);
+    let mut edge_sides = None;
     let mut taken: Vec<(Point2, f64)> = Vec::new();
     let mut sides = None;
     for t in tris {
@@ -138,6 +148,10 @@ pub(crate) fn points(
         });
         let g = Point2::new((a.x + b.x + c.x) / 3.0, (a.y + b.y + c.y) / 3.0);
         let uv = Point2::new(cc.x / scale.0, cc.y / scale.1);
+        let narrow = narrower_than([pa, pb, pc], chord)
+            && edge_sides
+                .get_or_insert_with(|| EdgeSides::of(s))
+                .sliver(*t);
         // The point in space, found when first asked (a ring side's lens, or the crowd).
         let mut at = None;
         budget.charge(scans(s.segments.len()))?;
@@ -175,6 +189,9 @@ pub(crate) fn points(
                     } else if !halve.iter().any(|h| *h == [i, j] || *h == [j, i]) {
                         halve.push([i, j]);
                     }
+                } else if near && narrow {
+                    // Narrower than the chord: not cut (the pin's narrow rule).
+                    note(&mut s.limits, ShapeLimit::Narrow);
                 } else if near {
                     match cuttable(s, i, j, zone) {
                         Some(ends) => {
@@ -242,6 +259,64 @@ pub(crate) fn points(
         added.push((uv, at));
     }
     Ok(())
+}
+
+/// Whether the triangle `p` is lower than `chord` over its longest side: its smallest height,
+/// `|ab x ac| / longest`, is under `chord` (the pin's `narrower_than`).
+fn narrower_than(p: [Point3; 3], chord: f64) -> bool {
+    let [a, b, c] = p;
+    let longest = (b - a).length().max((c - b).length()).max((a - c).length());
+    (b - a).cross(c - a).length() < chord * longest
+}
+
+/// The face's edge segments (neither a crease's nor a pole cap's ring side), each its smaller
+/// index first, sorted, and which points are the loops' (the edges' points as gathered).
+struct EdgeSides {
+    sides: Vec<(u32, u32)>,
+    on_loop: Vec<bool>,
+}
+
+impl EdgeSides {
+    fn of(s: &Points) -> Self {
+        let key = |[i, j]: [u32; 2]| (i.min(j), i.max(j));
+        let mut not_edge: Vec<(u32, u32)> = s
+            .creases
+            .iter()
+            .copied()
+            .chain(s.ring.iter().map(|r| r.0))
+            .map(key)
+            .collect();
+        not_edge.sort_unstable();
+        let mut sides: Vec<(u32, u32)> = s
+            .segments
+            .iter()
+            .copied()
+            .map(key)
+            .filter(|k| not_edge.binary_search(k).is_err())
+            .collect();
+        sides.sort_unstable();
+        let mut on_loop = vec![false; s.uv.len()];
+        for &i in s.loops().flatten() {
+            if let Some(k) = on_loop.get_mut(i as usize) {
+                *k = true;
+            }
+        }
+        Self { sides, on_loop }
+    }
+
+    /// Whether `t` is of the loops' points alone with at most one side on an edge: a sliver
+    /// across the face where it is narrow, not an ear of one curve.
+    fn sliver(&self, t: [u32; 3]) -> bool {
+        let looped = t
+            .iter()
+            .all(|&i| self.on_loop.get(i as usize).copied().unwrap_or(false));
+        let [a, b, c] = t;
+        let on_edge = [(a, b), (b, c), (c, a)]
+            .into_iter()
+            .filter(|&(x, y)| self.sides.binary_search(&(x.min(y), x.max(y))).is_ok())
+            .count();
+        looped && on_edge <= 1
+    }
 }
 
 /// A round's triangles by their sides: each side its smaller index first, with the corner across
@@ -707,6 +782,9 @@ mod tests {
     use crate::cdt::CdtError;
     use crate::curved::Points;
 
+    /// The chord the rounds here are run at: below every triangle's height, so none is narrow.
+    const CHORD: f64 = 1e-3;
+
     /// Points at `xy`, in space at `z = 0`, and the plane they are on.
     fn flat(xy: &[(f64, f64)]) -> (Points, Surface) {
         let mut s = Points::default();
@@ -737,6 +815,7 @@ mod tests {
             0.15,
             scale,
             1e-6,
+            CHORD,
             on,
             &mut added,
             &mut Vec::new(),
@@ -844,6 +923,7 @@ mod tests {
                 0.15,
                 (1.0, 1.0),
                 1e-6,
+                CHORD,
                 &on,
                 &mut added,
                 &mut halve,
@@ -956,6 +1036,7 @@ mod tests {
                 0.2,
                 (1.0, 1.0),
                 1e-6,
+                CHORD,
                 &Surface::Plane(Plane::new(Frame::WORLD)),
                 &mut added,
                 &mut Vec::new(),

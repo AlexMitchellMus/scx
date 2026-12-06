@@ -4445,9 +4445,13 @@ impl Ctx<'_> {
         let reach = 4.0 * self.tol + self.run.bound();
         let tol = march.tol;
         // a tangent end's rib is solved from that end outward (row `PT11d`), else marched
-        let got = match crate::rib_march::from_tangent_end(
-            surface, fs, dom, re, ends, tol, reach, budget, self.stop,
-        ) {
+        let order = crate::rib_march::contact_order(self.run.blend());
+        let solved = order.map_or(Err(Miss::Declined), |k| {
+            crate::rib_march::from_tangent_end(
+                surface, fs, dom, re, k, ends, tol, reach, budget, self.stop,
+            )
+        });
+        let got = match solved {
             Err(Miss::Declined) => {
                 crate::rib_march::between(surface, fs, dom, ends, tol, reach, budget, self.stop)
             }

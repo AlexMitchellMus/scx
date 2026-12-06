@@ -21,23 +21,36 @@
 //! | `law_rulings` | [`Rulings::Angle`] with the ruled angle, mitred (whole) |
 //! | `law_strip` | [`ruled_strip_close`] with `far_tolerance` (whole); the pin's message rewording of a chain refusal is app level |
 //! | `sewn_to` (SMLib `sheet_of`, the face and edge counts) | [`scx_stitch::stitch`] with [`Want::Sheets`] and the same counts (whole) |
-//! | `law_up_to`, `law_up_to_body`, `keeps_far_edge`, `noted`, `kept_refusal`, `reached_body` | not yet: the up-to limits |
+//! | `law_up_to` (up to a plane, a face's surface or sketch curves' sweep) | [`law_up_to`] with a [`Tool`] (whole); turning the face or the sketch curves into a tool is app level |
+//! | `keeps_far_edge` (sampled points of a far edge near the cut) | [`law_up_to`]'s far-edge check by the trim's lineage: a piece of a far edge still in the cut (exact, no samples) |
+//! | `law_up_to_body`, `noted`, `kept_refusal`, `reached_body` | not yet: the up-to-a-body limit |
 //!
 //! The pin's body size (the diagonal of its vertices' box, 1 where that is empty) is kept for
 //! the far tolerance.
 
 use core::fmt;
 
-use scx_brep::op::{Cx, Done, Report, settle};
-use scx_brep::{Brep, EdgeId};
-use scx_num::extent3d::Extent3d;
-use scx_stitch::{NoItems, StitchError, Want, stitch};
-use scx_surface::ruled_strip::{far_tolerance, ruling_angle};
+use std::collections::BTreeSet;
 
-use crate::ruled::{RuledStrip, Rulings, StripError, ruled_strip_close};
+use scx_boolean::{BooleanError, Tool, trim_by};
+use scx_brep::op::{Cx, Done, OwedMark, Report, settle};
+use scx_brep::{Brep, EdgeId, Origin, VertexId};
+use scx_make::{MakeError, Refusal};
+use scx_num::cert::Owed;
+use scx_num::extent3d::Extent3d;
+use scx_num::vector3d::Point3;
+use scx_planar::{Degenerate, PlanarError};
+use scx_stitch::{NoItems, StitchError, Want, stitch};
+use scx_surface::ruled_strip::{Reach, far_tolerance, ruling_angle, up_to_target};
+
+use crate::ruled::{RuledStrip, Rulings, StripError, StripRefusal, ruled_strip_close};
 
 /// The farthest a law extension reaches (mm; the pin's `extend_surface` distance check).
 const MAX_DISTANCE: f64 = 1e6;
+
+/// How many body sizes a strip up to a target is first built long (the pin's `REACH` in
+/// `surface_extend.rs`): a target farther than that is not reached.
+pub const REACH: f64 = 50.0;
 
 /// What a law extension refuses, as data.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,6 +70,12 @@ pub enum LawRefusal {
     HoleEdge(EdgeId),
     /// The strip did not join the sheet along every picked edge.
     NotSewn,
+    /// Up to a target: the target never reaches the strip, wholly or in part (the piece kept
+    /// still holds part of the strip's far edge).
+    Missed,
+    /// Up to a target: the strip folds over itself (or its corners cut a strip away) before it
+    /// reaches the target, or so near that it can't be built.
+    FoldsBefore,
 }
 
 /// Why a law extension was not made.
@@ -69,6 +88,8 @@ pub enum LawError {
     Strip(StripError),
     /// The strip did not stitch to the sheet.
     Stitch(StitchError),
+    /// The strip was not trimmed by the target, other than by missing it.
+    Trim(BooleanError),
 }
 
 impl fmt::Display for LawRefusal {
@@ -92,6 +113,12 @@ impl fmt::Display for LawRefusal {
             Self::NotSewn => {
                 f.write_str("the extension can't be sewn to the surface along the picked edges")
             }
+            Self::Missed => f.write_str(
+                "the extension never reaches the target it extends up to (all along the edges)",
+            ),
+            Self::FoldsBefore => f.write_str(
+                "the strip would fold over itself before it reaches the target: use a smaller angle",
+            ),
         }
     }
 }
@@ -102,6 +129,7 @@ impl fmt::Display for LawError {
             Self::Refused(r) => write!(f, "law extension refused: {r}"),
             Self::Strip(e) => write!(f, "law extension's strip: {e}"),
             Self::Stitch(e) => write!(f, "law extension's sew: {e}"),
+            Self::Trim(e) => write!(f, "law extension's cut at the target: {e}"),
         }
     }
 }
@@ -155,6 +183,15 @@ pub fn law_extend(
     if !(distance.is_finite() && distance > 0.0 && distance <= MAX_DISTANCE) {
         return refused(LawRefusal::Distance(distance));
     }
+    let ruled = picked(body, edges, angle)?;
+    let mark = cx.scratch.owed_mark();
+    let strip = strip(body, edges, ruled, distance, cx)?;
+    sewn_to(body, &strip, edges.len(), mark, cx)
+}
+
+/// The ruled angle of a law extension at `angle`, once `edges` are checked as the pin's
+/// `picked_edges` checks them (some edge, each on the sheet's boundary and not of a hole).
+fn picked(body: &Brep, edges: &[EdgeId], angle: f64) -> Result<f64, LawError> {
     let Ok(ruled) = ruling_angle(angle) else {
         return refused(LawRefusal::Angle(angle));
     };
@@ -179,19 +216,41 @@ pub fn law_extend(
             return refused(LawRefusal::HoleEdge(e));
         }
     }
-    let mark = cx.scratch.owed_mark();
+    Ok(ruled)
+}
+
+/// The law strip alone off `edges` at the ruled angle `ruled`, `length` long (the pin's
+/// `law_strip`).
+fn strip(
+    body: &Brep,
+    edges: &[EdgeId],
+    ruled: f64,
+    length: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, LawError> {
     let r = RuledStrip::new(
-        distance,
+        length,
         Rulings::Angle {
             angle: ruled,
             reference: None,
         },
     );
-    let strip = ruled_strip_close(body, edges, &r, far_tolerance(size_of(body), distance), cx)?;
-    let strip = strip.done.body;
-    let mut done = stitch(&[body, &strip], Want::Sheets, cx)?.done;
+    let tol = far_tolerance(size_of(body), length);
+    Ok(ruled_strip_close(body, edges, &r, tol, cx)?.done.body)
+}
+
+/// `strip` stitched to `body` along the `count` edges it stands on (the pin's `sewn_to`), the
+/// notes owed since `mark` settled on the result.
+fn sewn_to(
+    body: &Brep,
+    strip: &Brep,
+    count: usize,
+    mark: OwedMark,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, LawError> {
+    let mut done = stitch(&[body, strip], Want::Sheets, cx)?.done;
     let faces = body.faces().len() + strip.faces().len();
-    let joined = done.body.edges().len() + edges.len() == body.edges().len() + strip.edges().len();
+    let joined = done.body.edges().len() + count == body.edges().len() + strip.edges().len();
     if done.body.faces().len() != faces || !joined {
         return refused(LawRefusal::NotSewn);
     }
@@ -204,4 +263,130 @@ pub fn law_extend(
         done.report = Report::new(warnings, rep.skipped, rep.raised, rep.work);
     }
     Ok(done)
+}
+
+/// Whether a strip refusal is one of a strip that folds over itself, or whose corners cut a
+/// strip away (the pin's `folds` in `law_up_to`): a shorter strip may not. A planar strip
+/// whose far edge has shrunk to a point (its face's profile refused with a segment too
+/// short) is one built so near its fold that it can't be: the pin's length search takes any
+/// strip that fails in its bisection as folded, and [`up_to_target`] asks the caller to name
+/// that failure here.
+const fn folds(e: &LawError) -> bool {
+    matches!(
+        e,
+        LawError::Strip(
+            StripError::Refused(StripRefusal::Folds { .. } | StripRefusal::CutAway { .. })
+                | StripError::Make(MakeError::Refused(Refusal::Profile(
+                    PlanarError::Degenerate {
+                        why: Degenerate::Short,
+                        ..
+                    }
+                )))
+        )
+    )
+}
+
+/// The sheet `body` with its boundary `edges` (one chain) extended by the law strip at `angle`
+/// up to `tool`: a plane, a face's surface (over its whole domain) or a sheet such as sketch
+/// curves swept along their normal (the pin's `extend_surface` in `ExtendMode::Law` up to a
+/// `SplitTool`, its `law_up_to`). The strip is built [`REACH`] body sizes long, trimmed by the
+/// tool keeping the piece on the edges (each edge's middle picks it), and stitched to `body`
+/// as [`law_extend`] stitches it; `body` itself is never cut.
+///
+/// A strip the tool misses, wholly or in part (a piece of the strip's far edge is still in
+/// the piece kept), is refused [`LawRefusal::Missed`]. Where the long strip folds over itself
+/// (or its corners cut a strip away) a shorter one is built by the pin's length search
+/// ([`up_to_target`]): only a target the strip reaches before it folds is taken, else
+/// [`LawRefusal::FoldsBefore`]. That search builds strips of other lengths after a fold
+/// refusal: the pin's retry, ported as written, and the result owes [`Owed::PinRetry`] when
+/// it ran more than one strip (RD62).
+///
+/// # Errors
+///
+/// - [`LawRefusal`]: the angle, no edges, an edge between two faces or of a hole, a miss, a
+///   fold before the target, a strip that does not join along every edge.
+/// - [`LawError::Strip`] as [`ruled_strip_close`] refuses other than by folding.
+/// - [`LawError::Trim`] as [`trim_by`] fails other than by a refusal (a refusal is a miss).
+/// - [`LawError::Stitch`] as [`stitch`] refuses.
+pub fn law_up_to(
+    body: &Brep,
+    edges: &[EdgeId],
+    angle: f64,
+    tool: Tool<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, LawError> {
+    let ruled = picked(body, edges, angle)?;
+    let mark = cx.scratch.owed_mark();
+    let size = size_of(body);
+    let reach = size.max(1e-6) * REACH;
+    let on_edges: Vec<Point3> = edges
+        .iter()
+        .map(|&e| {
+            scx_bodyq::edge_middle(body, e).ok_or(LawError::Refused(LawRefusal::NotBoundary(e)))
+        })
+        .collect::<Result<_, _>>()?;
+    let ends: Vec<Point3> = edges
+        .iter()
+        .filter_map(|&e| body.edge(e))
+        .flat_map(scx_brep::Edge::ends)
+        .filter_map(|v| body.vertex(v).map(scx_brep::Vertex::point))
+        .collect();
+    let mut tries = 0_usize;
+    let attempt = |length: f64| -> Result<Option<Brep>, LawError> {
+        tries += 1;
+        let long = strip(body, edges, ruled, length, cx)?;
+        let cut = match trim_by(&long, tool, &on_edges, cx) {
+            Ok(cut) => cut,
+            Err(BooleanError::Refused(_)) => return Ok(None),
+            Err(e) => return Err(LawError::Trim(e)),
+        };
+        if keeps_far_edge(&long, &cut, &ends, far_tolerance(size, length)) {
+            return Ok(None);
+        }
+        Ok(Some(cut.body))
+    };
+    // The pin's own retry (RD62): strips of other lengths after a fold refusal.
+    let reached = up_to_target(reach, attempt, folds)?;
+    if tries > 1 {
+        cx.scratch.owe(Owed::PinRetry, None);
+    }
+    let cut = match reached {
+        Reach::Cut(cut) => cut,
+        Reach::Missed => return refused(LawRefusal::Missed),
+        Reach::Folded => return refused(LawRefusal::FoldsBefore),
+    };
+    sewn_to(body, &cut, edges.len(), mark, cx)
+}
+
+/// Whether `cut`, the strip `long` trimmed at a target, still holds a piece of the strip's far
+/// edge, so the target missed the strip there (the pin's `keeps_far_edge`). A far edge is a
+/// boundary edge of `long` with neither end within `tol` of the picked edges' ends `ends`
+/// (the rulings' far ends and the far curves between them). The trim's changes are against
+/// `long`: a far edge kept is an edge of `cut` it did not create with the far edge's id, a
+/// piece of one an edge it created with the far edge among its origins. Read off the lineage,
+/// with no samples (the pin samples points of each far edge near the cut).
+fn keeps_far_edge(
+    long: &Brep,
+    cut: &Done<scx_boolean::NoItems>,
+    ends: &[Point3],
+    tol: f64,
+) -> bool {
+    let on_edge = |v: VertexId| {
+        long.vertex(v)
+            .map(scx_brep::Vertex::point)
+            .is_some_and(|p| ends.iter().any(|q| (p - *q).length() <= tol))
+    };
+    let far: BTreeSet<EdgeId> = long
+        .edges()
+        .filter(|e| e.fins().len() == 1 && !e.ends().into_iter().any(on_edge))
+        .map(scx_brep::Edge::id)
+        .collect();
+    cut.body
+        .edges()
+        .any(|e| match cut.changes.edges.origins(e.id()) {
+            None => far.contains(&e.id()),
+            Some(o) => o
+                .iter()
+                .any(|x| matches!(x, Origin::Edge(f) if far.contains(f))),
+        })
 }

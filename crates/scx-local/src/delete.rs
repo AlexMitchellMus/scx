@@ -2015,7 +2015,29 @@ fn close(
         let mixed = DeleteUnsupported::MixedLoops {
             faces: faces.to_vec(),
         };
-        return banded(work, faces, cycles, reach, plan, mixed.into());
+        return match banded(work, faces, cycles, reach, plan, mixed.into()) {
+            // No band closes the cycles together: the pin builds a patch per loop, and a loop
+            // whose neighbours never enclose it refuses the delete (PF1228).
+            Err(
+                e @ LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::MixedLoops {
+                    ..
+                })),
+            ) => {
+                for c in cycles {
+                    if prism::cycle_never_encloses(work.body, faces, c)?
+                        || prism::lone_plane(work.body, c)?
+                    {
+                        return Err(DeleteRefusal::GapDoesNotClose {
+                            faces: faces.to_vec(),
+                            why: NoClosure::NotEnclosed,
+                        }
+                        .into());
+                    }
+                }
+                Err(e)
+            }
+            r => r,
+        };
     };
     if let Some(patch) = round_ends(work, faces, c, reach, plan)? {
         return Ok(Reach::whole(patch));
@@ -2055,6 +2077,15 @@ fn close(
                 // extended-surface rebuild runs it on to its pole ([`extended::pole`]).
                 if let Some(reach) = extended::pole(work, c, plan, cx)? {
                     return Ok(reach);
+                }
+                // One neighbour round a NURBS surface's whole turn, its extension with no
+                // pole: the pin's one sheet keeps an open piece (PF1228).
+                if extended::lone_turn(work.body, c, cx)? {
+                    return Err(DeleteRefusal::GapDoesNotClose {
+                        faces: faces.to_vec(),
+                        why: NoClosure::NotEnclosed,
+                    }
+                    .into());
                 }
                 return Err(e.into());
             }

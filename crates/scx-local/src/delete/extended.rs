@@ -84,6 +84,7 @@ use scx_brep::{
 use scx_curve::{Curve, CurveError};
 use scx_make::Bound as Trim;
 use scx_num::budget::Exhausted;
+use scx_num::cert::Owed;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -163,7 +164,15 @@ pub(super) fn close(
             return Ok(None);
         }
         let face = body.face(r.face).ok_or_else(|| absent(r.face.into()))?;
-        if lp == 0 && face.record().loops.len() != 1 {
+        // A neighbour holding the gap on its outer loop may have holes of its own: the pin
+        // extends its surface and takes the face away (`manifold_xor`), which leaves the
+        // holes' discs as pieces that hold no gap edge, so `trim_patches` drops them. The
+        // ring here is the grown face less its outer loop alone (`ring`), the same kept
+        // pieces (PF1228). A face round its whole turn (`turned`) still takes one loop.
+        // perf: single_face_cyl_on_box_w_fillet_6/7 now build their rings and cut them before
+        // refusing TangentNeighbours as the pin: about 0.146 G instr:u more each than main's
+        // up-front NeighbourCount (whole replay case 0.070 G -> 0.216 G).
+        if lp == 0 && face.record().loops.len() != 1 && seam_uses(face.record()).is_some() {
             return Ok(None);
         }
         let Some(h) = ring_box(body, r.face)? else {
@@ -1028,6 +1037,50 @@ fn seam_uses(rec: &scx_brep::FaceRecord) -> Option<(usize, usize)> {
         }
     }
     found
+}
+
+/// Whether gap cycle `c` lies on one neighbour alone, a NURBS face round its surface's whole
+/// turn with its loop crossing the seam, whose extension leaves no pole: the pin's patch
+/// (`ext_surface_rebuild`: the surface extended past its open sides by `ext`, tangent
+/// continuous, a closed direction left, less the face) is one sheet, and every piece of it
+/// beyond the face runs out to a grown side that is off the loop and meets no other
+/// neighbour's, so it keeps an open piece and refuses [`NoClosure::NotEnclosed`]
+/// (`open_piece_limit`). Decided from the sides' kinds as [`extend_sides`] reads them before
+/// it grows any (one direction closed, neither open side collapsed), without building the
+/// band (PF1228, `single_loop_circle_defillet_2`: a fillet's
+/// foot ring). A collapsed side (a pole the band could close at) is not judged here.
+pub(super) fn lone_turn(body: &Brep, c: &[Bound], cx: &mut Cx<'_>) -> Result<bool, LocalError> {
+    use scx_nurbs_surface::closure::{Tol, closes};
+    use scx_nurbs_surface::{Boundary, ParamAxis};
+    let Some(first) = c.first() else {
+        return Ok(false);
+    };
+    if c.iter().any(|b| b.face != first.face) {
+        return Ok(false);
+    }
+    let face = body
+        .face(first.face)
+        .ok_or_else(|| absent(first.face.into()))?;
+    let surface = face.surface();
+    let Surface::Nurbs(n) = surface else {
+        return Ok(false);
+    };
+    if seam_uses(face.record()).is_none() {
+        return Ok(false);
+    }
+    // The closure test `extend_sides` reads, at the pin's scaled tolerance (sampled, as
+    // there).
+    cx.scratch
+        .owe(Owed::SurfaceClosure, Some(Entity::Face(first.face)));
+    let open = match (
+        closes(n, ParamAxis::U, Tol::Scaled),
+        closes(n, ParamAxis::V, Tol::Scaled),
+    ) {
+        (true, false) => [Boundary::VMin, Boundary::VMax],
+        (false, true) => [Boundary::UMin, Boundary::UMax],
+        _ => return Ok(false),
+    };
+    Ok(open.iter().all(|&side| !surface.collapsed_side(side)))
 }
 
 /// The ring of face `f`, round its surface's whole turn with its loop crossing the seam at

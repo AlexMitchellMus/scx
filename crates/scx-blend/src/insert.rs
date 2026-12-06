@@ -509,6 +509,30 @@ pub enum InsertError {
         /// The end face.
         face: FaceId,
     },
+    /// A convex round whose rail leaves its face partway across an edge concave there (a
+    /// wall standing on the face, a boss's foot): past it the rail runs on inside the body's
+    /// material, which no round of the asked section rolls on (the pin's `RoundIntoMaterial`,
+    /// `RailsFit::into_material`, PF1375). Answered where no fit names the size that keeps
+    /// the rails on their faces ([`InsertError::TooLarge`]).
+    IntoMaterial {
+        /// The asked edge.
+        edge: EdgeId,
+        /// The edge of the rail's face the rail leaves across.
+        across: EdgeId,
+        /// The face the rail leaves.
+        face: FaceId,
+    },
+    /// The convexity of the edge a convex round's rail leaves its face across (the
+    /// [`InsertError::IntoMaterial`] test) could not be read: the query's own answer, as the
+    /// pin propagates `is_concave_edge_at`'s error (PF1375).
+    Joint {
+        /// The asked edge.
+        edge: EdgeId,
+        /// The edge the rail leaves across.
+        across: EdgeId,
+        /// The query's cause.
+        cause: scx_bodyq::BodyqError,
+    },
     /// A support the blend consumes (its rails meet the edge across, row `BL33`) whose
     /// strip between two coincident edges has more loops in it, or a face with a loop in the
     /// strip a blend takes off it (a hole's mouth, row `PF677`): the rounds would swallow what
@@ -642,6 +666,7 @@ impl InsertError {
             | Self::NearStraight { .. }
             | Self::TooLarge { .. }
             | Self::TooSmall { .. }
+            | Self::IntoMaterial { .. }
             // a setback with no corner to set back is the caller's to fix
             | Self::ViaSetback {
                 why: SetbackWhy::AtEnd,
@@ -671,6 +696,7 @@ impl InsertError {
             Self::Fill { cause, .. } => cause.kind(),
             Self::EndFaces { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
+            Self::Joint { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } => cause.kind(),
@@ -715,10 +741,12 @@ impl InsertError {
             Self::CornerSolve { .. } => "blend_corner_solve",
             Self::Mitre { .. } => "blend_mitre",
             Self::Geom { cause, .. } => cause.name(),
+            Self::Joint { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "blend_unbounded",
             Self::AtSeam { .. } => "blend_rail_at_seam",
             Self::Trim { .. } => "blend_trim",
             Self::PastFace { .. } => "blend_past_face",
+            Self::IntoMaterial { .. } => "blend_into_material",
             Self::Consumed { .. } => "blend_consumed",
             Self::Ring { .. } => "blend_ring",
             Self::Strip { .. } => "blend_strip",
@@ -916,6 +944,14 @@ impl fmt::Display for InsertError {
             Self::PastFace { .. } => {
                 write!(f, "the edge does not reach the rib cut past the end face")
             }
+            Self::IntoMaterial { .. } => write!(
+                f,
+                "a round's rail leaves its face into the body's material, beyond a wall"
+            ),
+            Self::Joint { cause, .. } => write!(
+                f,
+                "the joint a round's rail leaves its face across cannot be read: {cause}"
+            ),
             Self::Consumed { loops, .. } => {
                 write!(
                     f,
@@ -1091,6 +1127,16 @@ fn blend_asked(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // a swept turn is a ball's: every ask a circular round, decided before anything is read
+    // (row `PF1376`, the pin's argument check; a chord has no swept turn to answer)
+    if opts.turn == crate::TurnChoice::Swept
+        && let Some(ask) = asks.iter().position(|a| {
+            a.section != scx_surface::blend::Section::Circle
+                || !matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_))
+        })
+    {
+        return Err(InsertError::Plan(PlanError::SweptNotRound { ask }));
+    }
     // a straight NURBS edge with no speed at an end is the line it is, by an even parameter,
     // before anything reads it (row `PF1211`)
     let straight = crate::still_line::straightened(body, asks, *cx.doc)?;
@@ -1855,6 +1901,16 @@ fn blend_turned(
                 _ => false,
             } =>
         {
+            Err(match faces_fit(body, asks, cx, FitScope::All) {
+                Ok(Some(refused)) => refused,
+                Ok(None) => e,
+                Err(stopped) => stopped,
+            })
+        }
+        // a round's rail into the material beyond a wall (the pin's `RoundIntoMaterial`,
+        // PF1375): refused naming the largest size whose rails stay on their faces, as the
+        // pin's `note_fit_on_its_faces` names it, else as it is
+        Err(e @ InsertError::IntoMaterial { .. }) => {
             Err(match faces_fit(body, asks, cx, FitScope::All) {
                 Ok(Some(refused)) => refused,
                 Ok(None) => e,
@@ -3923,6 +3979,83 @@ fn split_by_bend(plan: &Plan, asks: &[BlendAsk]) -> (Vec<BlendAsk>, Vec<BlendAsk
     (concave, convex)
 }
 
+/// The pin's `RoundIntoMaterial` (`rails_fit_their_faces_judged`, `is_concave_edge_at`,
+/// PF1375): the first rail of a convex chain whose section is not a chord that leaves its
+/// face partway, between its edge's ends ([`Overflow::Leaves`], not across a smooth seam nor
+/// across the run's own edge), across an edge concave at the crossing. Past it the rail would run on inside the
+/// material (a wall or a boss standing on the face), where the face the ball rolls on is not;
+/// the crease trim would build the round as if the wall were not there and leave the wall's
+/// foot hanging over it. The pin refuses it (naming the fit where one bounds it, which
+/// [`blend_turned`] adds), as here. A concave chain's overflow adds material and is the crease
+/// trim's (row `BL36d`); a chord (the pin's linear generator) is not judged so, as in the pin.
+/// The convexity is read at the crossing's edge parameter with no tangent band (the pin's zero
+/// angular tolerance); an edge it does not decide there is not judged into the material.
+fn into_material(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Result<(), InsertError> {
+    // the pin's zero angular tolerance: the least angle the reading takes (its band is open
+    // at zero); a smooth crossing is passed over before it is read
+    let smooth = f64::MIN_POSITIVE;
+    for o in plan.overflows() {
+        let Overflow::Leaves { chain, run, leave } = *o else {
+            continue;
+        };
+        let Some(planned) = plan.chains().get(chain) else {
+            continue;
+        };
+        if planned.bend() != Bend::Convex
+            || asks
+                .get(planned.ask())
+                .is_none_or(|a| a.section == scx_surface::blend::Section::Chord)
+            || leave.smooth()
+        {
+            continue;
+        }
+        let Some(r) = planned.trace().and_then(|t| t.runs().get(run)) else {
+            continue;
+        };
+        // only a rail that leaves between the edge's ends (the pin's `fit`): one that leaves
+        // at or past an end is the end's (a run-out, a cap, the end face's cut)
+        let between = match body.edge(r.edge()).map(scx_brep::Edge::shape) {
+            Some(EdgeShape::Curve { interval, .. }) => {
+                let [a, b] = leave.t();
+                a.min(b) > interval.min() && a.max(b) < interval.max()
+            }
+            _ => false,
+        };
+        if !between || leave.edge() == r.edge() {
+            continue;
+        }
+        // the face the rail leaves: a leave is made from its run's own rail faces
+        // (`leave::leaves`), so its rail always indexes them (`onto` is the face across, the
+        // wrong one to name)
+        let Some(&face) = r.faces().get(leave.rail()) else {
+            continue;
+        };
+        // the query's error is the refusal's, as the pin's `?` (stopped and out of budget as
+        // themselves), never read as "not concave"
+        let joint = scx_bodyq::convex_at_param(body, leave.edge(), leave.at(), smooth).map_err(
+            |cause| match cause {
+                scx_bodyq::BodyqError::Cancelled => InsertError::Stopped,
+                scx_bodyq::BodyqError::Exhausted { limit } => {
+                    InsertError::Exhausted(Exhausted { limit })
+                }
+                cause => InsertError::Joint {
+                    edge: r.edge(),
+                    across: leave.edge(),
+                    cause,
+                },
+            },
+        )?;
+        if joint == scx_bodyq::Convexity::Concave {
+            return Err(InsertError::IntoMaterial {
+                edge: r.edge(),
+                across: leave.edge(),
+                face,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// One pass of [`blend_with`]: `plan`'s chains inserted into one draft of `body`.
 ///
 /// A round ending on two end faces (row `BL14h`) is tried; where any step of the pass
@@ -3940,6 +4073,9 @@ fn once(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
+    // a convex round whose rail leaves its face into the material, beyond a wall (the pin's
+    // `RoundIntoMaterial`, PF1375): refused before any overflow is built
+    into_material(body, plan, asks)?;
     // a concave round wider than the face it rolls off, whose far edge is sharp and convex:
     // the ball rolls on that edge (row LP1-NG2), built whole
     if plan
