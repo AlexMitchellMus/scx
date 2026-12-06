@@ -45,7 +45,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::bezier::{elevate, split};
+use scx_nurbs::bezier::{elevate, product_matrix, split};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Definition, Generator, Motion, Plane, Procedural};
 
@@ -852,20 +852,110 @@ impl Ctx<'_> {
             }
             open = true;
         }
+        // A bit from `c` (on the extent) to `s` (past a side) is cut off where it is no
+        // longer than the margin, or where `s` is a root of a side the tolerance out (not the
+        // curve's own end) and the curve moves away from every side it is past at `s` all
+        // the way from `c` ([`leaves`]): a crossing, not a run along the side.
+        let cut_off = |c: f64, s: f64| -> Option<()> {
+            let (pc, ps) = (point(c)?, point(s)?);
+            if self.margin(pc, ps).is_some() {
+                return Some(());
+            }
+            let past: Vec<_> = core
+                .iter()
+                .filter(|&&(e, at, sg)| sg * ((ps - o).dot(e) - at) < 0.0)
+                .collect();
+            (s != a
+                && s != b
+                && !past.is_empty()
+                && past
+                    .iter()
+                    .all(|&&side| leaves(&spans, &knots, (o, side), [c, s]) == Some(true)))
+            .then_some(())
+        };
+        let on_extent = sides(self.rounding);
         let mut out = Vec::with_capacity(runs.len());
         for ([s0, s1], inner) in runs {
             if let Some([c0, c1]) = inner {
                 // Ends past the extent's own sides are no section of the faces: cut back to
-                // them, each bit no longer than the margin ([`Ctx::margin`]).
-                self.margin(point(s0)?, point(c0)?)?;
-                self.margin(point(c1)?, point(s1)?)?;
+                // them ([`Ctx::margin`], or a crossing).
+                cut_off(c0, s0)?;
+                cut_off(c1, s1)?;
                 out.push([c0, c1]);
+            } else if s0 == a && within(point(a)?, &on_extent) {
+                // The curve's end on a side (to rounding), leaving the extent from it: it
+                // meets the face at that end alone.
+                cut_off(a, s1)?;
+            } else if s1 == b && within(point(b)?, &on_extent) {
+                cut_off(b, s0)?;
             } else {
                 self.margin(point(s0)?, point(s1)?)?;
             }
         }
         Some(out)
     }
+}
+
+/// Whether the curve with Bezier `spans` over the breakpoints `knots` moves strictly away
+/// from the side `(e, at, sg)` of the plane frame at `o` (inside where
+/// `sg ((p - o) . e - at) >= 0`) from `from` to `to`: the derivative of the side's signed
+/// distance `h / w` (`h` the side's homogeneous function) has the numerator `h' w - h w'`,
+/// whose Bernstein
+/// coefficients over each piece of the bit all carry the sign of moving out. A sufficient
+/// test, exact in the control data; `None` where a piece cannot be split.
+fn leaves(
+    spans: &[scx_nurbs::bezier::HomogeneousSpan<3>],
+    knots: &[f64],
+    (o, (e, at, sg)): (Point3, (Vec3, f64, f64)),
+    [from, to]: [f64; 2],
+) -> Option<bool> {
+    let (lo, hi) = (from.min(to), from.max(to));
+    // Moving with the parameter (`to > from`) out of the side: `sg (h / w)'` below zero.
+    let out = if to > from { -sg } else { sg };
+    for (i, span) in spans.iter().enumerate() {
+        let (ta, tb) = (*knots.get(i)?, *knots.get(i + 1)?);
+        if tb <= lo || ta >= hi {
+            continue;
+        }
+        let hw: Vec<[f64; 2]> = span
+            .iter()
+            .map(|(p, w)| [(Vec3::from_array(*p) - o.to_vec() * *w).dot(e) - at * w, *w])
+            .collect();
+        let (xa, xb) = ((lo.max(ta) - ta) / (tb - ta), (hi.min(tb) - ta) / (tb - ta));
+        let right = if xb < 1.0 { split(&hw, xb).ok()?.0 } else { hw };
+        let part = if xa > 0.0 {
+            split(&right, xa / xb).ok()?.1
+        } else {
+            right
+        };
+        let n = part.len().checked_sub(1)?;
+        if n == 0 {
+            return Some(false);
+        }
+        let d: Vec<[f64; 2]> = part
+            .windows(2)
+            .map(|w| match w {
+                [p, q] => [q[0] - p[0], q[1] - p[1]],
+                _ => [0.0; 2],
+            })
+            .collect();
+        // `h' w - h w'`: degree `n - 1` times degree `n`, in Bernstein form (the factor `n`
+        // of the derivative dropped: only the signs are read).
+        let m = product_matrix(n - 1, n).ok()?;
+        for (k, row) in m.iter().enumerate() {
+            let mut c = 0.0;
+            for (j, &mk) in row.iter().enumerate() {
+                let pk = k.checked_sub(j).and_then(|x| part.get(x));
+                if let (Some(dj), Some(pk)) = (d.get(j), pk) {
+                    c += mk * (dj[0] * pk[1] - pk[0] * dj[1]);
+                }
+            }
+            if !(out * c > 0.0) {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
 }
 
 /// `p(s) / s` of a Bezier polynomial `p` with `p(0) = 0` (its first coefficient dropped):
