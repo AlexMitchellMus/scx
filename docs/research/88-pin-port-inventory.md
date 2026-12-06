@@ -43027,3 +43027,40 @@ and refuses more than two fins on an edge (EdgePending::Radial), which the touch
   recording the deviation (no per-face accuracy), so the zone is not used as the bound.
 - Refusals are typed: `SewFault` (Refused) and `SewUnsupported` (skew revolution, askew
   extrusion, an edge across a ruled face).
+
+## surfacing3 slice 1 as built (12-06): KC-24, the touching sew
+
+`scx_make::sew_touching(faces, near, cx)` ports the pin's SolidCraft kernel `sew.rs`
+`sew_touching`: as `sew`, but where four faces meet along a straight edge (planes, extruded arc
+walls, ruled walls) the faces are ordered round the edge and paired into two sheets, each its
+own edge.
+
+- Mapping (pin `kernel/src/sew.rs` -> `scx-make/src/sewn.rs`, all whole):
+  `sew_touching` -> `sew_touching`; `touching_sheets` -> `touching_sheets`; `edge_sheets` ->
+  `edge_sheets`; `leaving` -> `leaving`; `start_dir`, `plane_normal` -> same names;
+  `corner_fans` -> `corner_fans`; `split_vertex_fans` -> `split_vertex_fans`;
+  `join_touching_loops` -> `join_touching_loops`; `root`/`join` -> module `root`/`join`.
+  `sew_touching_traced` / `sew_touching_with_sources` (face sources for SolidCraft's history)
+  not ported: the adapter's (swap-time), `SewnFaces` already maps each made face to its
+  description.
+- Refusals: `SewFault::AmbiguousContact` (faces lying on each other, or wedges that do not
+  alternate: the pin's "ambiguous edge contact"), `SewFault::EdgeContactOnly` (pieces meeting
+  only along edges), `SewUnsupported::EdgeContact` (an edge three or five or more faces meet
+  along, or a face whose way off the edge is not decided).
+- **Pinch (coordinator ruling 12-06, SEW: A SOLID THAT TOUCHES ITSELF ALONG A LINE).** Where
+  the two sheet edges of a contact line still share a vertex once the vertex fans are split,
+  the solid's two wedges meet through that vertex: it pinches, and `scx_check` finds
+  `VertexNotManifold`. The pin builds it and SMLib passes it (docs/12
+  `check-passes-non-manifold-vertex`); scx refuses `SewFault::Pinch { a, b }` naming the line
+  (`pinch`, decided from the topology before assembly). The pin's own test
+  `a_cut_out_touching_the_outline_at_a_corner_caps_with_one_loop` is carried as
+  `a_cut_out_touching_the_outline_at_a_corner_is_refused_as_a_pinch` (expects the refusal, on
+  purpose). A contact line whose ends split into a vertex per fan is not refused; no test
+  reaches that path yet (test-gaps line).
+- Tests (crates/scx-make/tests/sew.rs): `faces_lying_on_each_other_at_an_edge_are_refused_as_ambiguous`,
+  `a_cut_out_touching_the_outline_at_a_corner_is_refused_as_a_pinch`,
+  `a_plate_of_many_holes_keeps_each_hole_a_loop_of_its_own`,
+  `boxes_touching_only_along_an_edge_are_refused` (pin tests ported; the last is new).
+- sampled: none. retries: none. slow-downs: the touching sew is a new entry; the plain sew's
+  cost is unchanged (the sheet and fan passes run only for `sew_touching`). solidcore bugs:
+  `check-passes-non-manifold-vertex` (third body added). pin-shape: none.

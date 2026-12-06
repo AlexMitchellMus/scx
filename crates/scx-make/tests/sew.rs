@@ -18,6 +18,7 @@ use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_make::{
     MAX_CHAIN_DEGREE, MAX_CHAIN_POINTS, MakeError, SewEdge, SewFace, SewFault, SewSurface, sew,
+    sew_touching,
 };
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -634,4 +635,125 @@ fn a_chain_read_either_way_by_a_wall_and_its_cap_is_one_edge() {
     let body = sewn(&faces).unwrap();
     clean(&body);
     assert_eq!(body.edges().count(), 9);
+}
+
+fn sewn_touching(faces: &[SewFace]) -> Result<Brep, MakeError> {
+    with_cx(|cx| sew_touching(faces, Length::from_mm(NEAR), cx)).map(|m| m.body)
+}
+
+fn ring(pts: &[(f64, f64)], z: f64) -> Vec<SewEdge> {
+    (0..pts.len())
+        .map(|i| {
+            let ((ax, ay), (bx, by)) = (pts[i], pts[(i + 1) % pts.len()]);
+            line(p(ax, ay, z), p(bx, by, z))
+        })
+        .collect()
+}
+
+fn down(l: Vec<SewEdge>) -> Vec<SewEdge> {
+    l.into_iter().rev().map(|e| e.reversed()).collect()
+}
+
+/// Two boxes sharing a face touch face to face: at each edge of that face two faces leave the
+/// same way and lie on each other, so which faces bound which box is ambiguous; the touching
+/// sew refuses rather than guess.
+#[test]
+fn faces_lying_on_each_other_at_an_edge_are_refused_as_ambiguous() {
+    let mut faces = box_faces(p(0., 0., 0.), Vec3::new(2.0, 3.0, 4.0));
+    faces.extend(box_faces(p(2., 0., 0.), Vec3::new(2.0, 3.0, 4.0)));
+    assert_eq!(fault(sewn_touching(&faces)), SewFault::AmbiguousContact);
+    // The plain sew refuses the four faces on one edge too.
+    assert_eq!(fault(sewn(&faces)), SewFault::Nonmanifold);
+}
+
+/// A 10 x 6 x 2 plate with a triangular cut-out whose corner touches the plate's edge x = 0
+/// at (0, 3): the plate touches itself along the line of that corner, where four walls meet,
+/// so it is not a manifold there and the touching sew refuses it (coordinator ruling 12-06).
+#[test]
+fn a_cut_out_touching_the_outline_at_a_corner_is_refused_as_a_pinch() {
+    let outline = [(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0), (0.0, 3.0)];
+    // Clockwise: a hole.
+    let hole = [(0.0, 3.0), (2.0, 3.5), (2.0, 2.5)];
+    let mut faces = vec![
+        plane(vec![ring(&outline, 2.0), ring(&hole, 2.0)]),
+        plane(vec![down(ring(&outline, 0.0)), down(ring(&hole, 0.0))]),
+    ];
+    for pts in [&outline[..], &hole[..]] {
+        for i in 0..pts.len() {
+            let ((ax, ay), (bx, by)) = (pts[i], pts[(i + 1) % pts.len()]);
+            faces.push(quad(
+                p(ax, ay, 0.0),
+                p(bx, by, 0.0),
+                p(bx, by, 2.0),
+                p(ax, ay, 2.0),
+            ));
+        }
+    }
+    // The pin builds it (each cap one loop through the corner twice) and SMLib's check passes
+    // it, but the solid pinches along the corner's line: both wedges of material meet through
+    // the corner's vertex on each cap, which is not a manifold (docs/12
+    // check-passes-non-manifold-vertex). The touching sew refuses it, naming the line.
+    let SewFault::Pinch { a, b } = fault(sewn_touching(&faces)) else {
+        panic!("not refused as a pinch");
+    };
+    let mut ends = [a, b];
+    ends.sort_by(|p, q| p.z.total_cmp(&q.z));
+    assert_eq!(ends, [p(0.0, 3.0, 0.0), p(0.0, 3.0, 2.0)]);
+    // The plain sew refuses it: four faces on one edge.
+    assert_eq!(fault(sewn(&faces)), SewFault::Nonmanifold);
+}
+
+/// A 40 x 40 x 1 plate with a grid of 400 square holes, as a perforated sheet's caps carry
+/// them: the holes touch nothing, so each cap keeps its outline and every hole as a loop of
+/// its own.
+#[test]
+fn a_plate_of_many_holes_keeps_each_hole_a_loop_of_its_own() {
+    let n = 20;
+    let side = 2.0 * n as f64;
+    let outline = vec![(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)];
+    let holes: Vec<Vec<(f64, f64)>> = (0..n)
+        .flat_map(|i| (0..n).map(move |j| (2.0 * i as f64 + 0.5, 2.0 * j as f64 + 0.5)))
+        .map(|(x, y)| vec![(x, y), (x, y + 1.0), (x + 1.0, y + 1.0), (x + 1.0, y)])
+        .collect();
+    let loops: Vec<&Vec<(f64, f64)>> = std::iter::once(&outline).chain(&holes).collect();
+    let mut faces = vec![
+        plane(loops.iter().map(|l| ring(l, 1.0)).collect()),
+        plane(loops.iter().map(|l| down(ring(l, 0.0))).collect()),
+    ];
+    for pts in &loops {
+        for i in 0..pts.len() {
+            let ((ax, ay), (bx, by)) = (pts[i], pts[(i + 1) % pts.len()]);
+            faces.push(quad(
+                p(ax, ay, 0.0),
+                p(bx, by, 0.0),
+                p(bx, by, 1.0),
+                p(ax, ay, 1.0),
+            ));
+        }
+    }
+    let body = sewn_touching(&faces).unwrap();
+    clean(&body);
+    assert_eq!(body.faces().count(), 2 + 4 + 4 * n * n);
+    assert_eq!(
+        body.faces()
+            .filter(|f| f.record().loops.len() == 1 + n * n)
+            .count(),
+        2,
+        "each cap: the outline and every hole"
+    );
+    assert_eq!(
+        body.vertices().count(),
+        8 * (1 + n * n),
+        "no vertex shared between loops"
+    );
+    let want = side * side - (n * n) as f64;
+    assert!((volume(&body) - want).abs() < 1e-9 * want);
+}
+
+/// Two boxes touching along one edge only make two bodies, which the touching sew refuses.
+#[test]
+fn boxes_touching_only_along_an_edge_are_refused() {
+    let mut faces = box_faces(p(0., 0., 0.), Vec3::new(2.0, 3.0, 4.0));
+    faces.extend(box_faces(p(2., 3., 0.), Vec3::new(2.0, 3.0, 4.0)));
+    assert_eq!(fault(sewn_touching(&faces)), SewFault::EdgeContactOnly);
 }

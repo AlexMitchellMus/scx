@@ -4,8 +4,8 @@
 //! clockwise) and its surface (the plane of the boundary, revolved from a line, extruded from
 //! an arc, or ruled between two Bézier chains). Ported from the pin's SolidCraft kernel
 //! `sew.rs` (`sew`, `welded`, `key`, `Builder`, `chain`, `ruled_pcurve`, `plane_of`,
-//! `revolved`, `outward`, `arc_curve`, `circumcentre`, `components`), for solids whose faces
-//! are known exactly, such as folded sheet metal.
+//! `revolved`, `outward`, `arc_curve`, `circumcentre`, `components`, `sew_touching`),
+//! for solids whose faces are known exactly, such as folded sheet metal.
 //!
 //! - **Coincidence from the caller.** Vertices and edges at the same places are shared: two
 //!   points are one vertex when they fall in one cell of a grid of `near`, or within `near` of
@@ -21,9 +21,14 @@
 //!   pieces share no vertex; a description that does not close, or whose pieces touch only at
 //!   a point, is refused by name ([`SewFault`]).
 //!
-//! Not yet ported (KC-24 slice 2): the pin's touching sew (`sew_touching`: four faces on one
-//! edge split into two sheets, vertex fans split, loops meeting at a vertex joined) and
-//! cavities (a closed piece whose faces face into a hollow of another).
+//! - **Touching along an edge** ([`sew_touching`], the pin's `touching_sheets`, `edge_sheets`,
+//!   `leaving`, `corner_fans`, `split_vertex_fans`, `join_touching_loops`): where four faces
+//!   meet along a straight edge, the faces bounding each wedge of material get an edge of
+//!   their own, each fan of faces at a point its own vertex, and a face's loops meeting at a
+//!   vertex become one loop through it twice.
+//!
+//! Not yet ported: cavities (a closed piece whose faces face into a hollow of another, the
+//! pin's `assemble` nesting).
 
 use core::fmt;
 use std::collections::BTreeMap;
@@ -309,6 +314,22 @@ pub enum SewFault {
     Open,
     /// Separate pieces of the faces share a vertex: bodies touching only at a point.
     VertexContact,
+    /// Faces meeting along an edge in the touching sew that cannot be told apart (two leaving
+    /// it the same way and turning alike, lying on each other), or whose wedges of material do
+    /// not alternate.
+    AmbiguousContact,
+    /// The touching sew's pieces meet only along edges: separate bodies, not one solid.
+    EdgeContactOnly,
+    /// The faces close one solid that touches itself along the line `a`-`b` (four faces on one
+    /// edge, one piece), its two wedges of material sharing a vertex there: the solid pinches,
+    /// so it is not a manifold. The pin keeps such a solid (docs/12
+    /// check-passes-non-manifold-vertex); scx refuses it.
+    Pinch {
+        /// One end of the line.
+        a: Point3,
+        /// The other end.
+        b: Point3,
+    },
 }
 
 impl fmt::Display for SewFault {
@@ -336,6 +357,12 @@ impl fmt::Display for SewFault {
             Self::Nonmanifold => write!(f, "more than two faces use one edge"),
             Self::Open => write!(f, "the faces do not close"),
             Self::VertexContact => write!(f, "bodies touch only at a vertex"),
+            Self::AmbiguousContact => write!(f, "ambiguous edge contact"),
+            Self::EdgeContactOnly => write!(f, "bodies touch only along an edge"),
+            Self::Pinch { a, b } => write!(
+                f,
+                "the solid touches itself along the line {a:?} to {b:?}: not a manifold"
+            ),
         }
     }
 }
@@ -363,6 +390,9 @@ pub enum SewUnsupported {
         /// The face.
         face: usize,
     },
+    /// In the touching sew, an edge more than two faces meet along that is not four faces of
+    /// planes, extruded arc walls and ruled walls.
+    EdgeContact,
 }
 
 impl fmt::Display for SewUnsupported {
@@ -379,6 +409,9 @@ impl fmt::Display for SewUnsupported {
                 )
             }
             Self::EdgeAcrossRuled { face } => write!(f, "face {face}: an edge across a ruled face"),
+            Self::EdgeContact => {
+                write!(f, "an edge contact of other than four flat or ruled faces")
+            }
         }
     }
 }
@@ -964,27 +997,463 @@ fn surface_of(
     }
 }
 
+/// A use of an edge in a description: face, loop, edge in the loop.
+type EdgeUse = (usize, usize, usize);
+/// A loop corner: face, loop, and the edge of the loop that starts there.
+type Corner = (usize, usize, usize);
+
+/// Below this angle (radians) two faces leave an edge the same way (the pin's `SAME_WAY`):
+/// tangent faces, ordered by their curvature.
+const SAME_WAY: f64 = 1e-6;
+
+/// Each contact edge use's sheet.
+type Sheets = BTreeMap<EdgeUse, usize>;
+/// Each corner's fan past the first.
+type Fans = BTreeMap<Corner, usize>;
+/// A straight edge's use and its ends.
+type LineUse = (EdgeUse, Point3, Point3);
+
+/// Where more than two faces meet along a straight edge, which faces bound each sheet of it
+/// (each sheet gets its own edge), and the vertex fans that follow (the pin's
+/// `touching_sheets`). Only edges on planes, extruded arc walls and ruled walls are looked at.
+fn touching_sheets(faces: &[SewFace], grid: Grid) -> Result<(Sheets, Fans), MakeError> {
+    let mut uses: BTreeMap<(Key, Key), Vec<LineUse>> = BTreeMap::new();
+    for (fi, face) in faces.iter().enumerate() {
+        if !matches!(
+            face.surface,
+            SewSurface::Plane | SewSurface::Extruded { .. } | SewSurface::Ruled { .. }
+        ) {
+            continue;
+        }
+        for (li, lp) in face.loops.iter().enumerate() {
+            for (ei, e) in lp.iter().enumerate() {
+                if let SewEdge::Line { a, b } = e {
+                    let (ka, kb) = (grid.key(*a), grid.key(*b));
+                    let k = if ka < kb { (ka, kb) } else { (kb, ka) };
+                    uses.entry(k).or_default().push(((fi, li, ei), *a, *b));
+                }
+            }
+        }
+    }
+    let mut sheets = BTreeMap::new();
+    for group in uses.values().filter(|g| g.len() > 2) {
+        for (sheet, pair) in edge_sheets(faces, group, grid)?.iter().enumerate() {
+            for u in pair {
+                sheets.insert(*u, sheet);
+            }
+        }
+    }
+    let fans = corner_fans(faces, &sheets, grid);
+    Ok((sheets, fans))
+}
+
+/// One face round a contact edge: its use, its start's cell, its turn, whether its material
+/// is on its counter-clockwise side, and the angle of its way in from the first face's.
+type Ray = (EdgeUse, Key, f64, bool, f64);
+
+/// The sheets of an edge four faces meet along, as the pairs of faces bounding each (the
+/// pin's `edge_sheets`): faces ordered round the edge by the way they leave it, tangent ones
+/// by how fast they turn; material and empty wedges alternate between them.
+fn edge_sheets(
+    faces: &[SewFace],
+    group: &[LineUse],
+    grid: Grid,
+) -> Result<[[EdgeUse; 2]; 2], MakeError> {
+    let contact = || unsupported(SewUnsupported::EdgeContact);
+    let (Some((_, a0, b0)), 4) = (group.first(), group.len()) else {
+        return Err(contact());
+    };
+    let t = if grid.key(*a0) < grid.key(*b0) {
+        *b0 - *a0
+    } else {
+        *a0 - *b0
+    };
+    let t = Vec3::from(t.normalized().ok_or_else(contact)?);
+    let tau = core::f64::consts::TAU;
+    let mut rays: Vec<Ray> = Vec::with_capacity(4);
+    let mut reference = None;
+    for (u, a, b) in group {
+        let face = faces.get(u.0).ok_or_else(contact)?;
+        let (into, turn, ccw) = leaving(face, *u, *a, *b, t).ok_or_else(contact)?;
+        let r: Vec3 = *reference.get_or_insert(into);
+        let angle = fmath::atan2(r.cross(into).dot(t), r.dot(into)).rem_euclid(tau);
+        let angle = if angle > tau - SAME_WAY { 0.0 } else { angle };
+        rays.push((*u, grid.key(*a), turn, ccw, angle));
+    }
+    rays.sort_by(|p, q| p.4.total_cmp(&q.4));
+    // Faces leaving the same way, by their turn (a total order on each).
+    for i in 1..rays.len() {
+        let mut j = i;
+        while let (Some(p), Some(q)) = (rays.get(j.wrapping_sub(1)), rays.get(j)) {
+            if q.4 - p.4 > SAME_WAY || p.2 <= q.2 {
+                break;
+            }
+            rays.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    let n = rays.len();
+    let wedges: Vec<(&Ray, &Ray)> = (0..n)
+        .filter_map(|i| Some((rays.get(i)?, rays.get((i + 1) % n)?)))
+        .collect();
+    // Each wedge's faces must use the edge in opposite directions, and be told apart (faces
+    // leaving the same way and turning alike lie on each other).
+    let same_way = |p: f64, q: f64| {
+        let gap = (q - p).rem_euclid(tau);
+        gap <= SAME_WAY || gap >= tau - SAME_WAY
+    };
+    let alike = |p: f64, q: f64| (p - q).abs() <= 1e-9 * p.abs().max(q.abs()).max(1e-9);
+    if wedges
+        .iter()
+        .any(|(p, q)| p.3 == q.3 || p.1 == q.1 || (same_way(p.4, q.4) && alike(p.2, q.2)))
+    {
+        return Err(refuse(SewFault::AmbiguousContact));
+    }
+    let mut it = wedges.iter().filter(|(p, _)| p.3).map(|(p, q)| [p.0, q.0]);
+    match (it.next(), it.next()) {
+        (Some(x), Some(y)) => Ok([x, y]),
+        _ => Err(refuse(SewFault::AmbiguousContact)),
+    }
+}
+
+/// How a face leaves the straight edge `a`→`b` it bounds (its use `u`), seen along `t` (the
+/// pin's `leaving`): the way into the face square to the edge, its turn (curvature, positive
+/// counter-clockwise about `t`; 0 for a plane or a ruled wall), and whether its material is on
+/// its counter-clockwise side. None for other faces, and for an extruded wall the edge is not
+/// a ruling of.
+fn leaving(face: &SewFace, u: EdgeUse, a: Point3, b: Point3, t: Vec3) -> Option<(Vec3, f64, bool)> {
+    let along = Vec3::from((b - a).normalized()?);
+    let (outward, centre) = match &face.surface {
+        SewSurface::Plane => (plane_normal(face)?, None),
+        SewSurface::Extruded {
+            a: sa,
+            b: sb,
+            mid,
+            dir,
+        } => {
+            let k = Vec3::from(dir.normalized()?);
+            // The pin's 1e-9: the edge along the extrusion.
+            if along.dot(k).abs() < 1.0 - 1e-9 {
+                return None;
+            }
+            let centre = circumcentre(*sa, *mid, *sb)?;
+            let radial = |p: Point3| {
+                let r = p - centre;
+                r - k * r.dot(k)
+            };
+            let r = radial(a);
+            let (p, out) = face.probe?;
+            let side = if radial(p).dot(out) < 0.0 { -1.0 } else { 1.0 };
+            (
+                Vec3::from(r.normalized()?) * side,
+                Some((centre, 1.0 / r.length())),
+            )
+        }
+        // A ruled wall standing on the edge: its normal there is square to the edge and to
+        // the way the next edge leaves the edge's end into the wall.
+        SewSurface::Ruled { .. } => {
+            let lp = face.loops.get(u.1)?;
+            let v = start_dir(lp.get((u.2 + 1) % lp.len())?)?;
+            (
+                Vec3::from(along.cross(v - along * v.dot(along)).normalized()?),
+                None,
+            )
+        }
+        SewSurface::Revolved { .. } => return None,
+    };
+    // A face's loops run counter-clockwise about its outward normal: it lies on their left.
+    let into = Vec3::from(outward.cross(along).normalized()?);
+    let left = t.cross(into);
+    let turn = match centre {
+        None => 0.0,
+        Some((c, curvature)) if (c - a).dot(left) > 0.0 => curvature,
+        Some((_, curvature)) => -curvature,
+    };
+    turn.is_finite()
+        .then_some((into, turn, left.dot(outward) < 0.0))
+}
+
+/// The way an edge leaves its start (the pin's `EdgeSpec::start_dir`); `None` when that
+/// cannot be told.
+fn start_dir(e: &SewEdge) -> Option<Vec3> {
+    let d = match e {
+        SewEdge::Line { a, b } => *b - *a,
+        // The circle through a, mid and b, inverted about a, is the line through the images of
+        // mid and b, which runs along the circle's tangent at a.
+        SewEdge::Arc { a, b, mid } => {
+            let (m, e) = (*mid - *a, *b - *a);
+            m * (1.0 / m.length_squared()) - e * (1.0 / e.length_squared())
+        }
+        SewEdge::Chain { ctrl, .. } => {
+            let first = *ctrl.first()?;
+            // The pin's 1e-12 mm: a control point on the first.
+            ctrl.iter()
+                .skip(1)
+                .map(|p| *p - first)
+                .find(|d| d.length() > 1e-12)?
+        }
+    };
+    d.normalized().map(Vec3::from)
+}
+
+/// The unit normal a planar face's outer loop runs counter-clockwise about (the pin's
+/// `plane_normal`), through arcs' midpoints and chains' control points.
+fn plane_normal(face: &SewFace) -> Option<Vec3> {
+    let n = face
+        .loops
+        .first()?
+        .iter()
+        .fold(Vec3::new(0.0, 0.0, 0.0), |n, e| {
+            let p = edge_points(e);
+            p.iter()
+                .zip(p.iter().skip(1))
+                .fold(n, |n, (a, b)| n + a.to_vec().cross(b.to_vec()))
+        });
+    n.normalized().map(Vec3::from)
+}
+
+/// Where the faces meeting at a point form several fans joined by no edge (two caps touching
+/// at a corner), the fan each corner there is in, from 1 for every fan past the first (the
+/// pin's `corner_fans`). Each fan gets its own vertex.
+fn corner_fans(
+    faces: &[SewFace],
+    sheets: &BTreeMap<EdgeUse, usize>,
+    grid: Grid,
+) -> BTreeMap<Corner, usize> {
+    type EdgeName = (Key, Key, Option<Key>, usize);
+    let id = |fi: usize, li: usize, ei: usize, e: &SewEdge| -> EdgeName {
+        let (a, b) = e.ends();
+        let (ka, kb) = (grid.key(a), grid.key(b));
+        let sheet = sheets.get(&(fi, li, ei)).copied().unwrap_or(0);
+        if ka <= kb {
+            (ka, kb, e.mid_key(grid), sheet)
+        } else {
+            (kb, ka, e.mid_key(grid), sheet)
+        }
+    };
+    let mut at: BTreeMap<Key, Vec<(Corner, [EdgeName; 2])>> = BTreeMap::new();
+    for (fi, f) in faces.iter().enumerate() {
+        for (li, l) in f.loops.iter().enumerate() {
+            let n = l.len();
+            for (ei, e) in l.iter().enumerate() {
+                let pi = (ei + n - 1) % n.max(1);
+                let Some(prev) = l.get(pi) else { continue };
+                let p = id(fi, li, pi, prev);
+                at.entry(grid.key(e.ends().0))
+                    .or_default()
+                    .push(((fi, li, ei), [p, id(fi, li, ei, e)]));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for corners in at.values().filter(|c| c.len() > 2) {
+        let mut parent: Vec<usize> = (0..corners.len()).collect();
+        let mut by_edge: BTreeMap<&EdgeName, usize> = BTreeMap::new();
+        for (k, (_, edges)) in corners.iter().enumerate() {
+            for e in edges {
+                match by_edge.get(e) {
+                    Some(&other) => join(&mut parent, k, other),
+                    None => {
+                        by_edge.insert(e, k);
+                    }
+                }
+            }
+        }
+        let mut fan_of_root: BTreeMap<usize, usize> = BTreeMap::new();
+        for (k, (corner, _)) in corners.iter().enumerate() {
+            let r = root(&mut parent, k);
+            let next = fan_of_root.len();
+            let fan = *fan_of_root.entry(r).or_insert(next);
+            if fan > 0 {
+                out.insert(*corner, fan);
+            }
+        }
+    }
+    out
+}
+
+/// Each vertex whose incident edges' faces form several fans gets a copy for each fan past
+/// the first (the pin's `split_vertex_fans`), so every vertex of the boundary is a manifold
+/// one.
+fn split_vertex_fans(points: &mut Vec<Point3>, edges: &mut [SplineEdge], users: &[Vec<usize>]) {
+    let mut at: Vec<Vec<usize>> = vec![Vec::new(); points.len()];
+    for (e, edge) in edges.iter().enumerate() {
+        for v in edge.ends {
+            if let Some(list) = at.get_mut(v)
+                && list.last() != Some(&e)
+            {
+                list.push(e);
+            }
+        }
+    }
+    for (v, incident) in at.iter().enumerate() {
+        let mut index: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut local: Vec<usize> = Vec::new();
+        let mut edge_face = Vec::with_capacity(incident.len());
+        for &e in incident {
+            let fs: Vec<usize> = users.get(e).map_or_else(Vec::new, |u| {
+                u.iter()
+                    .map(|f| {
+                        *index.entry(*f).or_insert_with(|| {
+                            local.push(local.len());
+                            local.len() - 1
+                        })
+                    })
+                    .collect()
+            });
+            for w in fs.windows(2) {
+                if let [a, b] = w {
+                    join(&mut local, *a, *b);
+                }
+            }
+            edge_face.push((e, fs.first().copied()));
+        }
+        let mut fan_of_root: BTreeMap<usize, usize> = BTreeMap::new();
+        for (e, f) in edge_face {
+            let Some(f) = f else { continue };
+            let r = root(&mut local, f);
+            let fan = if let Some(fan) = fan_of_root.get(&r) {
+                *fan
+            } else {
+                // The first fan keeps the vertex; each other gets a copy.
+                let fan = if fan_of_root.is_empty() {
+                    v
+                } else {
+                    let p = points.get(v).copied().unwrap_or(Point3::ORIGIN);
+                    points.push(p);
+                    points.len() - 1
+                };
+                fan_of_root.insert(r, fan);
+                fan
+            };
+            if let Some(edge) = edges.get_mut(e) {
+                for end in &mut edge.ends {
+                    if *end == v {
+                        *end = fan;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The first contact line whose two edges (one per sheet) still share a vertex once the
+/// vertex fans are split: there the solid's two wedges of material meet through one vertex,
+/// so it pinches along the line and is not a manifold (coordinator ruling 12-06, KC-24). A
+/// line whose ends split into a vertex per fan is two edges apart and not looked at.
+fn pinch(sheets: &Sheets, loops_of: &[Loops], built: &Builder) -> Option<(Point3, Point3)> {
+    let mut lines: BTreeMap<(Key, Key), Vec<usize>> = BTreeMap::new();
+    for &(fi, li, ei) in sheets.keys() {
+        let Some(&(e, _)) = loops_of
+            .get(fi)
+            .and_then(|l| l.get(li))
+            .and_then(|l| l.get(ei))
+        else {
+            continue;
+        };
+        let Some(&SplineEdge { ends: [va, vb], .. }) = built.edges.get(e) else {
+            continue;
+        };
+        let (ka, kb) = (
+            built.grid.key(built.point(va)),
+            built.grid.key(built.point(vb)),
+        );
+        let line = lines.entry((ka.min(kb), ka.max(kb))).or_default();
+        if !line.contains(&e) {
+            line.push(e);
+        }
+    }
+    lines.values().find_map(|line| {
+        let ends: Vec<[usize; 2]> = line
+            .iter()
+            .filter_map(|e| built.edges.get(*e).map(|edge| edge.ends))
+            .collect();
+        let shared = ends.iter().enumerate().any(|(i, p)| {
+            ends.iter()
+                .skip(i + 1)
+                .any(|q| p.iter().any(|v| q.contains(v)))
+        });
+        let [va, vb] = *ends.first()?;
+        shared.then(|| (built.point(va), built.point(vb)))
+    })
+}
+
+/// Each face's loops that meet at a vertex made one loop through it twice (the pin's
+/// `join_touching_loops`): the first loop up to the vertex, the other from the vertex round to
+/// it again, then the rest of the first. Each loop keeps its direction, and the outer loop
+/// stays first.
+fn join_touching_loops(loops_of: &mut [Loops], edges: &[SplineEdge]) {
+    let start = |&(e, sense): &(usize, Sense)| -> usize {
+        edges.get(e).map_or(usize::MAX, |edge| match sense {
+            Sense::Forward => edge.ends[0],
+            Sense::Reversed => edge.ends[1],
+        })
+    };
+    for loops in loops_of {
+        // Loops that share no vertex need no join: one pass says so.
+        let mut first: BTreeMap<usize, usize> = BTreeMap::new();
+        let shared = loops
+            .iter()
+            .enumerate()
+            .any(|(li, l)| l.iter().any(|u| *first.entry(start(u)).or_insert(li) != li));
+        if !shared {
+            continue;
+        }
+        'join: while loops.len() > 1 {
+            for a in 0..loops.len() {
+                for b in a + 1..loops.len() {
+                    let (Some(la), Some(lb)) = (loops.get(a), loops.get(b)) else {
+                        continue;
+                    };
+                    let at = la.iter().enumerate().find_map(|(ia, ua)| {
+                        let v = start(ua);
+                        lb.iter().position(|ub| start(ub) == v).map(|ib| (ia, ib))
+                    });
+                    let Some((ia, ib)) = at else { continue };
+                    let mut lb = loops.remove(b);
+                    if let Some(la) = loops.get_mut(a) {
+                        let rest = la.split_off(ia);
+                        let head: Vec<(usize, Sense)> = lb.drain(..ib).collect();
+                        la.extend(lb);
+                        la.extend(head);
+                        la.extend(rest);
+                    }
+                    continue 'join;
+                }
+            }
+            break;
+        }
+    }
+}
+
+/// The root of `i`'s set in a union-find forest, halving the path to it.
+fn root(parent: &mut [usize], mut i: usize) -> usize {
+    while let Some(&p) = parent.get(i).filter(|&&p| p != i) {
+        let up = parent.get(p).copied().unwrap_or(p);
+        if let Some(slot) = parent.get_mut(i) {
+            *slot = up;
+        }
+        i = p;
+    }
+    i
+}
+
+/// Joins the sets of `a` and `b`.
+fn join(parent: &mut [usize], a: usize, b: usize) {
+    let (ra, rb) = (root(parent, a), root(parent, b));
+    if let Some(slot) = parent.get_mut(ra) {
+        *slot = rb;
+    }
+}
+
 /// The connected groups of faces (joined through shared edges), as each face's group (the
 /// pin's `components`).
 fn components(faces: usize, users: &[Vec<usize>]) -> Vec<usize> {
-    fn root(parent: &mut [usize], mut i: usize) -> usize {
-        while let Some(&p) = parent.get(i).filter(|&&p| p != i) {
-            let up = parent.get(p).copied().unwrap_or(p);
-            if let Some(slot) = parent.get_mut(i) {
-                *slot = up;
-            }
-            i = p;
-        }
-        i
-    }
     let mut parent: Vec<usize> = (0..faces).collect();
     for u in users {
         for w in u.windows(2) {
             if let [a, b] = w {
-                let (ra, rb) = (root(&mut parent, *a), root(&mut parent, *b));
-                if let Some(slot) = parent.get_mut(ra) {
-                    *slot = rb;
-                }
+                join(&mut parent, *a, *b);
             }
         }
     }
@@ -1000,6 +1469,35 @@ fn components(faces: usize, users: &[Vec<usize>]) -> Vec<usize> {
 /// build does not make; [`MakeError::SplineBody`] for faces `finish` refuses;
 /// [`MakeError::Stopped`] when `cx` is stopped.
 pub fn sew(faces: &[SewFace], near: Length, cx: &Cx<'_>) -> Result<Made<SewnFaces>, MakeError> {
+    sew_impl(faces, near, false, cx)
+}
+
+/// [`sew`], where pieces of material may touch along straight edges (the pin's
+/// `sew_touching`): where four faces of planes, extruded arc walls or ruled walls meet along
+/// an edge, the faces bounding each wedge of material share an edge of their own (one per
+/// sheet, both between the same points), the faces meeting at a point form a vertex per fan,
+/// and a face's loops meeting at a vertex become one loop through it twice. A hole touching
+/// its outline at a corner, or a sheet folded onto itself, closes into one solid.
+///
+/// # Errors
+///
+/// As [`sew`]; also [`SewFault::AmbiguousContact`] for faces at an edge that cannot be told
+/// apart, [`SewFault::EdgeContactOnly`] for pieces meeting only along edges, and
+/// [`SewUnsupported::EdgeContact`] for other edges more than two faces meet along.
+pub fn sew_touching(
+    faces: &[SewFace],
+    near: Length,
+    cx: &Cx<'_>,
+) -> Result<Made<SewnFaces>, MakeError> {
+    sew_impl(faces, near, true, cx)
+}
+
+fn sew_impl(
+    faces: &[SewFace],
+    near: Length,
+    touching: bool,
+    cx: &Cx<'_>,
+) -> Result<Made<SewnFaces>, MakeError> {
     cx.stop.check()?;
     if !(near.mm() > 0.0 && near.mm().is_finite()) {
         return Err(refuse(SewFault::Coincidence { near: near.mm() }));
@@ -1034,6 +1532,14 @@ pub fn sew(faces: &[SewFace], near: Length, cx: &Cx<'_>) -> Result<Made<SewnFace
         }
     }
     cx.stop.check()?;
+    // Fans at a point are told apart only where contact is expected, as edge sheets are; the
+    // plain sew refuses bodies touching at a vertex.
+    let (sheets, fans) = if touching {
+        touching_sheets(faces, grid)?
+    } else {
+        (BTreeMap::new(), BTreeMap::new())
+    };
+    let fan = |c: Corner| fans.get(&c).copied().unwrap_or(0);
     let mut built = Builder {
         grid,
         points: Vec::new(),
@@ -1044,10 +1550,13 @@ pub fn sew(faces: &[SewFace], near: Length, cx: &Cx<'_>) -> Result<Made<SewnFace
     let mut loops_of: Vec<Loops> = Vec::with_capacity(faces.len());
     for (fi, f) in faces.iter().enumerate() {
         let mut loops = Vec::with_capacity(f.loops.len());
-        for l in &f.loops {
+        for (li, l) in f.loops.iter().enumerate() {
+            let n = l.len().max(1);
             let mut uses = Vec::with_capacity(l.len());
-            for e in l {
-                uses.push(built.edge(e, fi, 0, (0, 0))?);
+            for (ei, e) in l.iter().enumerate() {
+                let sheet = sheets.get(&(fi, li, ei)).copied().unwrap_or(0);
+                let ends = (fan((fi, li, ei)), fan((fi, li, (ei + 1) % n)));
+                uses.push(built.edge(e, fi, sheet, ends)?);
             }
             loops.push(uses);
         }
@@ -1068,6 +1577,17 @@ pub fn sew(faces: &[SewFace], near: Length, cx: &Cx<'_>) -> Result<Made<SewnFace
             }
         }
     }
+    if !sheets.is_empty() {
+        let group = components(faces.len(), &users);
+        if group.iter().any(|g| Some(g) != group.first()) {
+            return Err(refuse(SewFault::EdgeContactOnly));
+        }
+        split_vertex_fans(&mut built.points, &mut built.edges, &users);
+        if let Some((a, b)) = pinch(&sheets, &loops_of, &built) {
+            return Err(refuse(SewFault::Pinch { a, b }));
+        }
+    }
+    join_touching_loops(&mut loops_of, &built.edges);
     if users.iter().any(|u| u.len() > 2) {
         return Err(refuse(SewFault::Nonmanifold));
     }
