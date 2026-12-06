@@ -249,8 +249,9 @@ pub(crate) fn analyze_selected(
         };
         if n == done.rank + 1
             && jac.len() == done.rank + 1
-            && done.dependent.iter().all(met)
-            && blocked(system, &cons, &col, &vars, values, &jac, zone, size)?
+            && let [dep] = done.dependent.as_slice()
+            && met(dep)
+            && blocked(system, &cons, &col, &vars, values, &jac, dep, zone, size)?
         {
             done = Block {
                 rank: done.rank + 1,
@@ -404,15 +405,25 @@ fn orthonormal(vecs: impl Iterator<Item = Vec<f64>>, tiny: f64) -> Vec<Vec<f64>>
     basis
 }
 
-/// Whether the one first-order flex of a block whose rows have one met dependency is
+/// Whether the one first-order flex of a block whose rows have one met dependency `dep` is
 /// blocked at second order (research 79 SK9: two loci that touch, a double root). With `v`
-/// the unit null vector of `jac` and `h_i = v' H_i v` each row's second derivative along it
-/// (a central difference of the exact gradients), a curve `x + t v + t² w / 2` keeps every
-/// row to second order only when `J w = -h` has a solution, that is when `h` lies in the
-/// range of `J`. The flex is blocked when the part of `h` outside the range is more than
-/// rounding (`1e-6` of `|h|`) and lets the points move less than the block's `size` within
-/// the zone (`sqrt(2 zone / |h_perp|) < size`): the solution is isolated, the dependency
-/// is not a redundancy, and the rank is one more than first order counts.
+/// the unit null vector of the independent rows and `h_i = v' H_i v` each row's second
+/// derivative along it (a central difference of the exact gradients), a curve
+/// `x + t v + t² w / 2` keeps every row to second order only when `J w = -h` has a solution,
+/// that is when `h` lies in the range of `J`. That range is the complement of the dependency's
+/// left null vector `l` (`l_dep = 1`, `l_j = -a_j` over the rows it combines, so `l' J = 0`
+/// within the rank's `2E`), and the part of `h` outside it is `|l' h| / |l|`. The flex is
+/// blocked when that part is more than rounding (`1e-6` of `|h|`) and lets the points move
+/// less than the block's `size` within the zone (`sqrt(2 zone / |h_perp|) < size`): the
+/// solution is isolated, the dependency is not a redundancy, and the rank is one more than
+/// first order counts.
+///
+/// The null vector and the range both come from the rank walk's split into independent rows
+/// and the dependency, never from a fresh rounding-level test: a solve stops short of a
+/// double root (its convergence is linear there), where the dependent row is off the others
+/// by more than rounding but within the rank's `2E`. Read at rounding level, the rows would
+/// then span every direction, `h` would lie in the range and the null vector would be noise
+/// (PF1306: the pin's `touching_cluster_merges_are_left_to_lm`, dx = 32).
 #[allow(clippy::too_many_arguments)]
 fn blocked(
     system: &System,
@@ -421,12 +432,18 @@ fn blocked(
     vars: &[usize],
     values: &[f64],
     jac: &[Vec<f64>],
+    dep: &DependentRow,
     zone: f64,
     size: f64,
 ) -> Result<bool, RankError> {
     let n = vars.len();
     let tiny = 1e-9;
-    let rows = orthonormal(jac.iter().cloned(), tiny);
+    let independent = jac
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k != dep.row)
+        .map(|(_, r)| r.clone());
+    let rows = orthonormal(independent, tiny);
     // The null vector: the standard basis vector with the largest remainder off the rows.
     let mut v: Vec<f64> = Vec::new();
     for j in 0..n {
@@ -468,24 +485,18 @@ fn blocked(
         .zip(&jm)
         .map(|(a, b)| (dot(a, &v) - dot(b, &v)) / (2.0 * t))
         .collect();
-    // The range of J: its columns, orthonormalised.
-    let m = jac.len();
-    let cols = (0..n).map(|j| {
-        (0..m)
-            .map(|i| jac.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0))
-            .collect()
-    });
-    let range = orthonormal(cols, tiny);
-    let mut perp = h.clone();
-    for _ in 0..2 {
-        for q in &range {
-            let k = dot(&perp, q);
-            for (e, qe) in perp.iter_mut().zip(q) {
-                *e -= k * qe;
-            }
+    // The dependency's left null vector.
+    let mut left = vec![0.0; jac.len()];
+    if let Some(e) = left.get_mut(dep.row) {
+        *e = 1.0;
+    }
+    for &(k, a) in &dep.combination {
+        if let Some(e) = left.get_mut(k) {
+            *e -= a;
         }
     }
-    let (hn, pn) = (dot(&h, &h).sqrt(), dot(&perp, &perp).sqrt());
+    let (hn, ln) = (dot(&h, &h).sqrt(), dot(&left, &left).sqrt());
+    let pn = dot(&left, &h).abs() / ln;
     Ok(pn.is_finite() && pn > 1e-6 * hn && (2.0 * zone / pn).sqrt() < size)
 }
 
@@ -493,6 +504,8 @@ fn blocked(
 struct DependentRow {
     row: usize,
     by: Vec<usize>,
+    /// The row as a combination of the independent rows: `(row, coefficient)`.
+    combination: Vec<(usize, f64)>,
 }
 
 /// One block's rank, gap and dependent rows.
@@ -652,7 +665,12 @@ fn rank_block(jac: &[Vec<f64>], owner: &[usize], slack: f64) -> Block {
                 .filter(|((aj, bj), _)| aj.abs() * dot(bj, bj).sqrt() > 2.0 * e)
                 .filter_map(|(_, &r)| owner.get(r).copied())
                 .collect();
-            dependent.push(DependentRow { row: k, by });
+            let combination = basis_row.iter().copied().zip(a.iter().copied()).collect();
+            dependent.push(DependentRow {
+                row: k,
+                by,
+                combination,
+            });
         }
     }
     let walked = basis.len();

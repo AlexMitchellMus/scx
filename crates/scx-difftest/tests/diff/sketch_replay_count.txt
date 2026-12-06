@@ -103,7 +103,7 @@ construct_tests.rs::solved_fillet_stays_put_and_stays_in_its_corner_while_dragge
 construct_tests.rs::solved_floating_parts_are_not_floated skipped-D pin internals (propagation) or seed statistics
 construct_tests.rs::the_decomposition_graph_is_reused_across_rounds skipped-D pin internals (crate::) or seed statistics
 construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=31 match-truth dof 0
-construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=32 differs step 0: dof 1, wanted 0
+construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=32 match-truth dof 0
 construct_tests.rs::touching_loci_are_left_to_lm match-truth dof 0
 construct_tests.rs::triangle_edits_keep_the_apex_side_far_from_the_origin unsupported feature missing: offset curves pin=built
 construct_tests.rs::triconnected_linkage_still_solves_exactly match-truth dof 0
@@ -464,4 +464,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel match-truth nudged off parallel, square
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes match-truth end on z=0, q to (0,4,5), r to (1,-6,3), measures 30°
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch pin=app
-# totals 466, differs 1, match-pin 73, match-truth 175, refused-by-name 12, skipped-D 72, unsupported 133
+# totals 466, match-pin 73, match-truth 176, refused-by-name 12, skipped-D 72, unsupported 133

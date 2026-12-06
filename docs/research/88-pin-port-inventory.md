@@ -43639,3 +43639,39 @@ refuses the ring, so there is no before figure for it.
 
 sampled: none new. retries: none. slow-downs: the double proof above (declared). solidcore
 bugs: none. pin-shape: none.
+
+## sketch3 slice 1 as built (12-06): PF1306, rank at a tangency the solve stops short of
+
+Parity table PT1 GAP-WRONG: `construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=32`
+gave dof 1 where truth (and the pin) give 0. The scene: P fixed, P Q R a rigid triangle, Q-R
+at a horizontal distance 32 equal to |QR|. Turning the triangle about P, the offset is
+`32 cos θ`, so it holds only at θ = 0: an isolated double root, every point fixed, dof 0.
+
+Cause: `scx_sketch::rank`'s second-order test (`blocked`, research 79 SK9) took its null vector
+and the range of J from a fresh Gram-Schmidt at `1e-9` relative, not from the rank walk. The
+solve converges only linearly at a double root and stops about 1e-6 mm short of it, where the
+dependent row (the offset's) is off the distance row by more than `1e-9` but well within the
+rank's `2E`. Read at rounding level the four rows spanned every direction, so `h` lay in the
+"range" (`|h_perp|` ~ 5e-34, the "Open 2" of research 79 SK9 and SK10b) and the null vector was
+noise. Now both come from the walk's split: the null vector of the independent rows, and the
+part of `h` outside the range as `|l' h| / |l|` with `l` the dependency's left null vector
+(`l_dep = 1`, `l_j = -a_j` from the walk's combination). At the scene `l` pairs the offset row
+with the QR distance row, whose second derivative along the turn is `32 ω²` against the
+offset's 0, so the flex is blocked and the rank is full. The test is the same SK9 test, now
+consistent with the rank it corrects; it also needs exactly one dependent row (before it
+accepted none).
+
+Pin: the pin also reports dof 0 here, by its LM stopping 2.4e-4 off the tangency (max
+residual 8e-10), where its rank tolerance sees the offset row as independent; it has no
+second-order test. scx gives 0 at the solve's point and at the exact tangency.
+
+Mapping: none (scx's own rank analysis; no pin function ported).
+
+Tests added: `scx-sketch` `memory::touching_cluster_fixes_its_points` (dx 32 and 31 from the
+pin's start, dof 0 at the solve's point; at the exact tangency rank full and no redundancy).
+Replay row `#dx=32` moves differs -> match-truth. None removed.
+
+Cost: no added work. The branch runs only on a component with one surplus null direction and
+one met dependent row, as before; it now orthonormalises one row fewer and drops the column
+Gram-Schmidt. sampled: none. retries: none. slow-downs: none (no added work). solidcore bugs:
+none. pin-shape: none.
