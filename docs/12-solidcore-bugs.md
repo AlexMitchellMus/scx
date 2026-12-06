@@ -64,6 +64,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
 - [`concave-fill-hole-filled`](#concave-fill-hole-filled): a hole under a concave round's fill is filled in.
+- [`law-round-on-closed-rim-invalid`](#law-round-on-closed-rim-invalid): a varying radius law round on a cylinder's closed rim gives a body that fails solidcore's own check and is far too small.
 - [`fillet1019-feature-body-volume-low`](#fillet1019-feature-body-volume-low): the feature body of `fillet1019`'s three rounds (and of its top round alone) is 4.1e-7 (1.4e-6) too small, though the base matches.
 - [`sheet-sweep-mitre-past-line-end`](#sheet-sweep-mitre-past-line-end): an open sheet sweep whose corner's mitre plane passes the far end of the next line inside the section gives an unsewn sheet, though its walls turn inside out there.
 
@@ -667,6 +668,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the same surface (volume 2.9306740147105375 against the pin's 2.9306740147105366), kept for parity; `scx_check` reports the crease (`Crease`, Sampled). PF980 mends the field.
 - Evidence: `scx-make/src/loft/leave.rs::a_leave_creases_a_circle_at_its_knots_as_the_pin_does`; research 88, "PF123 slice 4 as built".
 - Seen: current pin.
+
+### `law-round-on-closed-rim-invalid`
+
+**A varying radius law round on a cylinder's closed rim gives a body that fails solidcore's own check and is far too small.**
+
+- Input: a cylinder of radius 20 and height 10, its top rim (one closed edge) rounded by the cross-section radius law of degree 2, knots 0 0 0 1 1 1 and radii 3 4 3 from the rim's vertex at angle 0 (`solidcore_ops::blend::fillet_variable_from`); also with a hole or a boss of radius 0.5 about (0, 18) in the round's band.
+- Truth: each section square to the rim lies in a plane through the axis, the spandrel of the law's radius `3 + 2 u (1 - u)` (`u` the angle over a turn) there, so the cylinder less its round is `4000 pi` less the spandrels turned about the axis at their centroids, angle by angle (Pappus): 12277.351955881 (Simpson's rule); with the hole or boss the column between the top and the round under the disc out or in (12276.021340752, 12279.162933405).
+- solidcore: builds a body of 4 faces and volume 8432.345644218 in all three cases, which its check does not pass (`check(CheckLevel::All)` not valid).
+- scx: the closed form to 1e-9, the feature kept (`crates/scx-blend/tests/keep_features.rs`, `features_in_a_rim_law_round_s_band_are_kept`).
+- Evidence: a run of the pin and research 88, "blend-session10 port slice 1 as built".
+- Seen: current pin (`303f928276`).
 
 ### `kept-hole-in-rim-band-loses-void`
 
