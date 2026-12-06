@@ -21,7 +21,9 @@
 //!   ([`Waits::Seamless`]), and a `VERTEX_LOOP` no seam took waits ([`Waits::VertexLoop`]).
 
 use core::f64::consts::{FRAC_PI_2, PI};
-use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
+use scx_brep::{
+    Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, OnSurface, ShellId, VertexId, VertexRecord,
+};
 use scx_curve::arcs::Arcs;
 use scx_curve::{ChartKind, Circle, Curve, Curve2, Ellipse, Line, OnChart};
 use scx_num::budget::{Budget, Stop};
@@ -1244,7 +1246,7 @@ impl Assembler<'_> {
                 }
                 // A torus face that is the outside of its loops: the torus less what they
                 // enclose, its two seams round the rest as its outer bound.
-                if let Some(at) = self.torus_outside(fi, &surface, &nat, &lifted)
+                if let Some(at) = self.torus_outside(fi, &surface, &nat, &lifted, work)?
                     && let Some(f) = self.faces.get(fi)
                 {
                     let natural = f.natural;
@@ -1450,25 +1452,31 @@ impl Assembler<'_> {
         surface: &Surface,
         nat: &[Vec<(EdgeId, Sense)>],
         lifted: &[Lifted],
-    ) -> Option<Point2> {
+        work: &mut Work<'_>,
+    ) -> Result<Option<Point2>> {
         let Surface::Torus(torus) = surface else {
-            return None;
+            return Ok(None);
         };
         if torus.pole().is_some() || nat.is_empty() {
-            return None;
+            return Ok(None);
         }
         let sides = [ShellId::from_raw(0); 2];
+        let near = self.near_proofs(surface, nat, work)?;
         for l in nat {
-            let records = self
-                .draft
-                .exact_loops(surface, core::slice::from_ref(l), self.doc)
-                .ok()?;
-            if FaceRecord::new(surface.clone(), sides, records).is_bounded_region() != Some(false) {
-                return None;
+            let Ok(written) =
+                self.draft
+                    .exact_loops_proved(surface, core::slice::from_ref(l), &near, self.doc)
+            else {
+                return Ok(None);
+            };
+            if FaceRecord::new(surface.clone(), sides, written.records).is_bounded_region()
+                != Some(false)
+            {
+                return Ok(None);
             }
         }
         if !self.patch_beside(fi, |g| matches!(g, Surface::Torus(_))) {
-            return None;
+            return Ok(None);
         }
         let (major, minor) = (torus.major().mm(), torus.minor().mm());
         let reach = self.allowance();
@@ -1493,8 +1501,41 @@ impl Assembler<'_> {
             }
             widest_free(&spans, 4.0 * tol)
         };
-        let (x, y) = (free(0, major - minor)?, free(1, minor)?);
-        Some(Point2 { x, y })
+        Ok(free(0, major - minor)
+            .zip(free(1, minor))
+            .map(|(x, y)| Point2 { x, y }))
+    }
+
+    /// The proofs that the edges of `loops` lie near `surface`, as the gap pass proves them
+    /// ([`Assembler::edge_gap`]), so that the exact writer places an edge whose form lies off
+    /// the surface past the allowance but within its proved gap (#25133: a ring cut flat whose
+    /// flat's edge is a spline 1.3e-4 mm off the torus, past the file's 1e-5 mm), as the face's
+    /// own records are written later. The gap pass proves them again for the face's records.
+    fn near_proofs(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        work: &mut Work<'_>,
+    ) -> Result<Vec<OnSurface>> {
+        let zone = self.doc.resolution().zone().mm();
+        let mut near = Vec::new();
+        for &(e, _) in loops.iter().flatten() {
+            let Some(edge) = self.edges.iter().find(|x| x.id == e) else {
+                continue;
+            };
+            // perf: each edge's gap to the torus proved here and again by the gap pass,
+            // only for a torus face whose loops wind round neither way.
+            let (_, proved) = Self::edge_gap(
+                zone,
+                edge.entity,
+                (edge.id, &edge.curve, edge.interval),
+                surface,
+                work.budget,
+                work.stop,
+            )?;
+            near.extend(proved);
+        }
+        Ok(near)
     }
 
     /// A face sharing an edge with face `fi` settles its loops' way round (the pin's

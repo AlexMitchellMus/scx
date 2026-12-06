@@ -153,51 +153,65 @@ pub fn flat_corners(s: &Surface) -> Vec<Point3> {
 /// first; the first crease found.
 pub(super) fn crease(s: &NurbsSurface<3>) -> Option<Flaw> {
     [ParamAxis::U, ParamAxis::V].into_iter().find_map(|axis| {
-        let p = s.degree(axis);
-        let (t0, t1) = ends(s, axis);
-        let kv = s.knot_vector(axis);
-        let knots: Vec<f64> = kv
-            .breakpoints()
-            .filter(|&(t, m)| t0 < t && t < t1 && m >= p)
-            .map(|(t, _)| t)
-            .collect();
-        if knots.is_empty() {
-            return None;
+        full_knots(s, axis)
+            .into_iter()
+            .find(|&knot| creased_at(s, axis, knot))
+            .map(|knot| Flaw::Crease { axis, knot })
+    })
+}
+
+/// The interior knots of `axis` repeated at least the degree, increasing: where test 4 reads
+/// `s` ([`crease`]).
+fn full_knots(s: &NurbsSurface<3>, axis: ParamAxis) -> Vec<f64> {
+    let p = s.degree(axis);
+    let (t0, t1) = ends(s, axis);
+    s.knot_vector(axis)
+        .breakpoints()
+        .filter(|&(t, m)| t0 < t && t < t1 && m >= p)
+        .map(|(t, _)| t)
+        .collect()
+}
+
+/// Whether `s` creases across the iso line at `knot` of `axis` as test 4 reads it ([`crease`]):
+/// at one of the lines [`join_lines`] reads, the one-sided tangents along `axis` turn by more
+/// than half a degree and the one-sided normals by more than one degree. Sampled as the pin's
+/// `CalculateContinuities` is (owed [`Owed::SurfaceHealth`](scx_num::cert::Owed::SurfaceHealth)):
+/// a crease between the lines read is not seen. A knot that is not a full one is never creased
+/// (its iso lines are C1).
+#[must_use]
+pub fn creased_at(s: &NurbsSurface<3>, axis: ParamAxis, knot: f64) -> bool {
+    if !full_knots(s, axis).contains(&knot) {
+        return false;
+    }
+    let (_, w1) = ends(s, other(axis));
+    join_lines(s, axis).into_iter().any(|w| {
+        let side = |a| {
+            let mut sides = [a, a];
+            if let Some(x) = sides.get_mut(index(other(axis))) {
+                *x = inward(w, w1);
+            }
+            sides
+        };
+        let uv = uv_of(axis, knot, w);
+        let (Some(below), Some(above)) = (
+            partials_from(s, uv, side(Approach::Below)),
+            partials_from(s, uv, side(Approach::Above)),
+        ) else {
+            return false;
+        };
+        let k = index(axis);
+        let (Some(&tb), Some(&ta)) = (below.get(k), above.get(k)) else {
+            return false;
+        };
+        let (lb, la) = (tb.length(), ta.length());
+        if lb <= EFF_ZERO || la <= EFF_ZERO || tb.dot(ta) > COS_HALF_DEG * lb * la {
+            return false;
         }
-        let across = join_lines(s, axis);
-        let (_, w1) = ends(s, other(axis));
-        knots.into_iter().find_map(|knot| {
-            let creased = across.iter().any(|&w| {
-                let side = |a| {
-                    let mut sides = [a, a];
-                    if let Some(x) = sides.get_mut(index(other(axis))) {
-                        *x = inward(w, w1);
-                    }
-                    sides
-                };
-                let uv = uv_of(axis, knot, w);
-                let (Some(below), Some(above)) = (
-                    partials_from(s, uv, side(Approach::Below)),
-                    partials_from(s, uv, side(Approach::Above)),
-                ) else {
-                    return false;
-                };
-                let k = index(axis);
-                let (Some(&tb), Some(&ta)) = (below.get(k), above.get(k)) else {
-                    return false;
-                };
-                let (lb, la) = (tb.length(), ta.length());
-                if lb <= EFF_ZERO || la <= EFF_ZERO || tb.dot(ta) > COS_HALF_DEG * lb * la {
-                    return false;
-                }
-                let [bu, bv] = below;
-                let [au, av] = above;
-                let (nb, na) = (bu.cross(bv), au.cross(av));
-                let (mb, ma) = (nb.length(), na.length());
-                mb > EFF_ZERO && ma > EFF_ZERO && nb.dot(na) <= COS_ONE_DEG * mb * ma
-            });
-            creased.then_some(Flaw::Crease { axis, knot })
-        })
+        let [bu, bv] = below;
+        let [au, av] = above;
+        let (nb, na) = (bu.cross(bv), au.cross(av));
+        let (mb, ma) = (nb.length(), na.length());
+        mb > EFF_ZERO && ma > EFF_ZERO && nb.dot(na) <= COS_ONE_DEG * mb * ma
     })
 }
 

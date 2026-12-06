@@ -26,7 +26,10 @@
 //!
 //! **Clear.** A pair of pieces is dropped when
 //!
-//! - their boxes are further apart than `allowed`;
+//! - their boxes are further apart than `allowed`, or their heights off the frame's plane are
+//!   (each piece's height enclosed over its box and, about its middle, by the mean value
+//!   theorem: two edges round a thin tube lie side by side in the frame's plane and apart
+//!   along its normal, row `PF1541`);
 //! - they leave a shared vertex with no chord of one along a chord of the other (the enclosed
 //!   derivatives' cross product or scalar product is clear of zero): they meet there only;
 //! - `D` is clear of zero over the window, or is monotone with one sign at both ends;
@@ -347,6 +350,15 @@ impl<'a> Graph<'a> {
         let bend = dd
             .map(|dd| (along(f.n, dd) * dx - dy * along(f.t, dd)) / (dx * dx * dx))
             .filter(|b| b.is_finite());
+        // The height's mean value form about the middle too: across an arc's piece the
+        // height off the frame's plane varies at second order where the box's does at first
+        // (two edges round a tube, apart along its normal, PF1541).
+        let m = lo + 0.5 * (hi - lo);
+        let off = Ivl::new(round_down(lo - m), round_up(hi - m));
+        let z = meet(
+            f.at(f.up, p),
+            f.at(f.up, b.curve.point_over(Ivl::from(m))) + along(f.up, d) * off,
+        );
         let mut g = Self {
             curve: b.curve,
             frame: f,
@@ -357,7 +369,7 @@ impl<'a> Graph<'a> {
             right,
             slope: dy / dx,
             bend,
-            z: f.at(f.up, p),
+            z,
         };
         if !g.slope.is_finite() || !left.0.is_finite() || !right.0.is_finite() {
             return None;
@@ -798,6 +810,11 @@ impl Pair<'_, '_> {
                 && let Some(ga) = Graph::new(a, pa.lo, pa.hi, pa.ends, f)
                 && let Some(gb) = Graph::new(b, pb.lo, pb.hi, pb.ends, f)
             {
+                // Heights off the frame's plane further apart than the allowance: the pieces
+                // are, in space (module doc, **Clear**).
+                if round_down((ga.z - gb.z).mig() * (1.0 - FRAME)) > self.allowed {
+                    continue;
+                }
                 let Some(w) = Window::new(&ga, &gb) else {
                     continue;
                 };

@@ -127,7 +127,7 @@ pub(super) fn loft_rails_within(
     }
     let res = doc.resolution().zone().mm();
     let guides = Railed::new(&plan, rails, crossed, fit, res, budget, stop)?;
-    guided(&plan, &guides, tolerance, *doc, budget, stop)
+    guided(&plan, &guides, tolerance, cx, budget)
 }
 
 /// [`loft_rails`] on to the point `apex`: the loft from the one `section` to `apex` (the plain
@@ -191,7 +191,7 @@ fn loft_rails_to_point_within(
     )?;
     let res = doc.resolution().zone().mm();
     let guides = Railed::new(&plan, rails, crossed, fit, res, budget, stop)?;
-    guided(&plan, &guides, tolerance, *doc, budget, stop)
+    guided(&plan, &guides, tolerance, cx, budget)
 }
 
 /// The rails as their crossings are found.

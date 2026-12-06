@@ -37,6 +37,10 @@
 //!   there: on that wall exactly the net's, on the wall ending there within both nets'
 //!   bounds of it, since both are within their bound of the one definition curve.
 //! - **Caps** are the profile at each end, in the planes square to the path there.
+//! - **A chain** ([`Profile::Chain`], [`sweep_open`](crate::sweep_open), KC-18 item 2) has
+//!   its walls alone, as one sheet with no caps: an open chain's run has one more vertex than
+//!   walls, each end vertex's path on the one wall ending there, and its rims at the path's
+//!   two ends the sheet's free edges with those paths.
 //!
 //! The pin builds a sweep with laws by skinning sections at stations (`sweep_stations`),
 //! which carries no bound between them, and refuses an arc with an end scale ("ledger
@@ -55,7 +59,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
-use scx_planar::{Region, Segment};
+use scx_planar::Segment;
 use scx_surface::{
     Carry, Cone, Cylinder, PathMotion, Plane, Procedural, ProceduralError, Surface, SurfaceError,
     Sweep,
@@ -65,10 +69,10 @@ use super::{LawFault, Orientation, Placement, Shape};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
-use crate::extrude::{given, loops_of, segment_nurbs};
+use crate::extrude::{given, segment_nurbs};
 use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
 use crate::screw::{arc_nurbs, circle_nurbs};
-use crate::sweep::walls::{Run, SweepFaces, farthest, rail_length};
+use crate::sweep::walls::{Profile, Run, SweepFaces, farthest, rail_length};
 
 /// One wall: its generator (running against the loop), the generator's range, and the
 /// generator placed at the path's end over the same range.
@@ -115,6 +119,8 @@ struct Lp {
     starts: Vec<Point3>,
     ends: Vec<Point3>,
     given: Vec<usize>,
+    /// An open chain's run: one more vertex than walls, its two end vertices free.
+    open: bool,
 }
 
 /// A procedural error from a motion already checked: the caller's defect never, ours.
@@ -127,7 +133,8 @@ fn interval(a: f64, b: f64) -> Result<Extent1d, MakeError> {
 }
 
 /// Sweeps `profile`, placed in `plane`'s `x, y` plane at the path's start, along the smooth
-/// open `path` of lines and arcs by `shape` (perpendicular), with `end` the end's placement.
+/// open `path` of lines and arcs by `shape` (perpendicular), with `end` the end's placement:
+/// a region's walls and caps as a solid, a chain's walls alone as one sheet.
 ///
 /// # Errors
 ///
@@ -143,7 +150,7 @@ fn interval(a: f64, b: f64) -> Result<Extent1d, MakeError> {
 ///   take.
 /// - A [`Defect`] when a surface or the body does not finish, or [`MakeError::Full`].
 pub(super) fn build(
-    profile: &Region,
+    profile: Profile<'_>,
     plane: &Frame,
     path: &Path,
     shape: &Shape,
@@ -191,10 +198,11 @@ pub(super) fn build(
     // The profile at its largest stays off every arc's axis: a twist turns it, so its
     // farthest point is the reach in every direction.
     short_pieces(profile, &lift, path, (at, placed), zone)?;
+    let chain = matches!(profile, Profile::Chain(_));
 
     // A parallel profile's sections lie in parallel planes the path crosses one way, so no
     // two meet; one square to the path turns about an arc's axis, which it must not reach.
-    let outer = profile.outer().segments();
+    let outer = profile.outer();
     clear_of_axes(
         path,
         farthest(outer) * shape.end_scale.max(1.0),
@@ -219,8 +227,7 @@ pub(super) fn build(
     // Points whose hull holds the profile as drawn: a line's ends, a curve's control points
     // (positive weights, so the curve lies in their hull).
     let mut hull: Vec<Point3> = Vec::new();
-    for (lp, turned, id) in loops_of(profile) {
-        let segments = lp.segments();
+    for (segments, turned, id) in profile.loops() {
         let n = segments.len();
         let mut walls = Vec::with_capacity(n);
         for (i, s) in segments.iter().enumerate() {
@@ -312,14 +319,28 @@ pub(super) fn build(
             }
             walls.push(wall);
         }
-        let starts: Vec<Point3> = segments.iter().map(|s| lift(s.start())).collect();
-        let ends: Vec<Point3> = segments.iter().map(|s| place(s.start())).collect();
+        // an open chain's last vertex: its last segment's end
+        let open = profile.open();
+        let last = segments.last().filter(|_| open).map(Segment::end);
+        let starts: Vec<Point3> = segments
+            .iter()
+            .map(Segment::start)
+            .chain(last)
+            .map(lift)
+            .collect();
+        let ends: Vec<Point3> = segments
+            .iter()
+            .map(Segment::start)
+            .chain(last)
+            .map(place)
+            .collect();
         let given = (0..n).map(|i| given(id, turned, n, i).segment).collect();
         loops.push(Lp {
             walls,
             starts,
             ends,
             given,
+            open,
         });
     }
 
@@ -333,7 +354,11 @@ pub(super) fn build(
     let motion = PathMotion::carried(path.clone(), carry, shape.twist, shape.end_scale, res)
         .map_err(procedural)?;
     let along = interval(0.0, length)?;
-    let mut asm = Assembly::new(&doc)?;
+    let mut asm = if chain {
+        Assembly::one_sheet(&doc)?
+    } else {
+        Assembly::new(&doc)?
+    };
     let mut faces = Vec::with_capacity(loops.len());
     let mut start_rims: Vec<Vec<EdgeId>> = Vec::with_capacity(loops.len());
     let mut end_rims: Vec<Vec<EdgeId>> = Vec::with_capacity(loops.len());
@@ -356,6 +381,8 @@ pub(super) fn build(
             continue;
         }
         let n = lp.walls.len();
+        // vertices: one a wall round a closed loop, one more along an open chain
+        let nv = if lp.open { n + 1 } else { n };
         let mut surfaces = Vec::with_capacity(n);
         for w in &lp.walls {
             let s = Sweep::new(&w.generator, w.range, motion.clone())
@@ -363,30 +390,41 @@ pub(super) fn build(
                 .map_err(procedural)?;
             surfaces.push(Arc::new(s));
         }
-        let mut v0: Vec<VertexId> = Vec::with_capacity(n);
-        let mut v1: Vec<VertexId> = Vec::with_capacity(n);
+        let mut v0: Vec<VertexId> = Vec::with_capacity(nv);
+        let mut v1: Vec<VertexId> = Vec::with_capacity(nv);
         for (a, b) in lp.starts.iter().zip(&lp.ends) {
             v0.push(asm.vertex(*a)?);
             v1.push(asm.vertex(*b)?);
         }
         let at = |v: &[VertexId], i: usize| {
-            v.get(i % n.max(1))
+            v.get(i % nv.max(1))
                 .copied()
                 .ok_or(MakeError::Defect(Defect::Interval))
         };
         // Vertex `j`'s path, along the wall whose generator starts there, `j - 1` (segment
         // `j - 1` ends at vertex `j`), or `j` for generators with the loop: the point's exact
         // path piece by piece where the motion has one (`PathMotion::rail`), one edge per
-        // piece; otherwise one edge on the row of that wall's net.
-        let mut paths: Vec<Vec<Rail>> = Vec::with_capacity(n);
-        for j in 0..n {
-            let w = if with { j } else { (j + n - 1) % n };
+        // piece; otherwise one edge on the row of that wall's net. An open chain's end vertex
+        // with no wall starting there is the end of the one wall ending there.
+        let mut paths: Vec<Vec<Rail>> = Vec::with_capacity(nv);
+        for j in 0..nv {
+            let (w, from_end) = match (with, lp.open) {
+                (true, true) if j == n => (n - 1, true),
+                (false, true) if j == 0 => (0, true),
+                (true, _) => (j, false),
+                (false, _) => ((j + n - 1) % n, false),
+            };
             let (s, wall) = surfaces
                 .get(w)
                 .zip(lp.walls.get(w))
                 .ok_or(MakeError::Defect(Defect::Interval))?;
+            let v = if from_end {
+                wall.range.max()
+            } else {
+                wall.range.min()
+            };
             let (first, last) = (at(&v0, j)?, at(&v1, j)?);
-            let rail = if let Some(pieces) = motion.rail(wall.generator.point(wall.range.min())) {
+            let rail = if let Some(pieces) = motion.rail(wall.generator.point(v)) {
                 let k = pieces.len();
                 let mut out = Vec::with_capacity(k);
                 let mut from = first;
@@ -408,7 +446,7 @@ pub(super) fn build(
             } else {
                 let row = s
                     .net()
-                    .iso(ParamAxis::V, wall.range.min())
+                    .iso(ParamAxis::V, v)
                     .map_err(|e| procedural(ProceduralError::Net(e)))?;
                 vec![Rail {
                     edge: asm.edge(Curve::Nurbs(Arc::new(row)), along, [first, last])?,
@@ -447,7 +485,7 @@ pub(super) fn build(
             let (p_lo, p_hi) = if with { (i, i + 1) } else { (i + 1, i) };
             let rail = |k: usize| {
                 paths
-                    .get(k % n.max(1))
+                    .get(k % nv.max(1))
                     .ok_or(MakeError::Defect(Defect::Interval))
             };
             let along_at =
@@ -489,6 +527,24 @@ pub(super) fn build(
         end_rims.push(rims1);
     }
 
+    let walls = vec![
+        faces
+            .into_iter()
+            .map(|l: Vec<FaceId>| l.into_iter().map(crate::Wall::Face).collect())
+            .collect(),
+    ];
+    // A chain's walls alone: no caps, its rims the sheet's free edges at the path's ends.
+    if chain {
+        return Ok(Made {
+            body: asm.finish()?,
+            faces: SweepFaces {
+                start: None,
+                end: None,
+                walls,
+                basis: None,
+            },
+        });
+    }
     // The caps: the start's front back along the path's way, the end's on along it. The
     // rims run against each loop, which is clockwise seen from the start cap's front (with
     // it, for a parallel profile drawn facing back, whose loops are counter-clockwise seen
@@ -528,12 +584,7 @@ pub(super) fn build(
         faces: SweepFaces {
             start: Some(start),
             end: Some(end_cap),
-            walls: vec![
-                faces
-                    .into_iter()
-                    .map(|l: Vec<FaceId>| l.into_iter().map(crate::Wall::Face).collect())
-                    .collect(),
-            ],
+            walls,
             basis: None,
         },
     })
@@ -786,7 +837,7 @@ pub(super) fn clear_of_axes(
 /// from below, each certified by `rail_length`. `lift` puts a profile point in space. Shared
 /// by the exact route and the skin.
 pub(super) fn short_pieces(
-    profile: &Region,
+    profile: Profile<'_>,
     lift: &dyn Fn(Point2) -> Point3,
     path: &Path,
     (at, placed): (&[f64], &[Placement]),
@@ -799,10 +850,11 @@ pub(super) fn short_pieces(
     let joints: Vec<f64> = path.joints().map(|(_, f, _)| f).chain([1.0]).collect();
     // The path's own point with the vertices: the plain route's edges along a line piece
     // are exactly the piece long, whatever the twist does to a vertex.
-    let vertices: Vec<Point3> = core::iter::once(profile.outer())
-        .chain(profile.holes())
-        .flat_map(|l| l.segments().iter().map(|s| lift(s.start())))
-        .chain([lift(Point2::new(0.0, 0.0))])
+    let vertices: Vec<Point3> = profile
+        .vertices()
+        .into_iter()
+        .chain([Point2::new(0.0, 0.0)])
+        .map(lift)
         .collect();
     for (p, ends) in joints.windows(2).enumerate() {
         let [f0, f1] = *ends else { continue };

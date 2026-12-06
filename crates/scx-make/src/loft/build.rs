@@ -21,6 +21,24 @@
 //! that is the skin over `u` in `[j, j + 1]`; the first and last sections are closed by plane
 //! caps.
 //!
+//! **Faces at the skin's creases (#24630).** A wall is cut into faces where the skin creases
+//! inside it: at a knot of full multiplicity that is a joint of some section (a slot's half
+//! circle is two conic spans) and where the sections' joints do not match, so the skin is not
+//! G1 across it ([`creased_at`], test 4 of the surface check, the pin's
+//! `create_faces_from_surface`, which splits its skin at the knots where it is at most G1). A
+//! knot every section is smooth across in the same way (a circle's quarter joints, in every
+//! circle loft) keeps its wall whole. Each face carries its wall's sources.
+//!
+//! **A net that turns back across the sections (#23853, #24630).** Where a face's control
+//! net turns back on itself along or across the sections though the skin runs on (sections
+//! that widen by a jump; an interior row between crossing shapes, an upright ellipse, a flat
+//! slot and another upright ellipse, made of the sections with weights of both signs), every
+//! span across the sections is halved by knot insertion, at most [`REFINE_ACROSS`] times, while
+//! one does ([`refined_across`], the pin's `refined_across_sections` and `net_turns_back`). Knot
+//! insertion keeps the surface and brings the net to it; the surface check then reads the
+//! refined net with no tolerance changed. Each face's net is read as the face is cut, so a
+//! turn only where two faces meet is not refined.
+//!
 //! **Ends.** A [`LoftEnd::Square`] end leaves its section square to the section's plane, the
 //! pin's `skin_ends`: each control point's boundary derivative is `weight |Q - P| / dv` along
 //! the plane's normal, `Q` the neighbouring section's control point, `dv` the parameter step
@@ -46,13 +64,15 @@ use scx_brep::op::Raise;
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent2d::Extent2d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::CompatibleCurves;
 use scx_nurbs::fit::End as Held;
-use scx_nurbs_surface::NurbsSurface;
 use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound};
+use scx_surface::{creased_at, net_turns_back};
 
 use super::connect::SectionPoint;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
@@ -64,7 +84,7 @@ use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::slab::{SectionPlane, skinned};
 use crate::Made;
 use crate::assembly::Assembly;
-use crate::error::MakeError;
+use crate::error::{Defect, MakeError};
 use crate::sweep::rail::Rail;
 
 /// The highest degree of a skin across its sections.
@@ -244,7 +264,7 @@ fn loft_within(
             MakeError::Loft(LoftError::Refused(LoftRefusal::InsideOut))
         )
     };
-    match made(&plan, *doc) {
+    match made(&plan, cx) {
         // The first step runs against the rest of the loft (the module's rule).
         Err(e) if inside_out(&e) => {
             let to = Holds {
@@ -253,7 +273,7 @@ fn loft_within(
                 ..Holds::default()
             };
             let plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
-            let back = made(&plan, *doc)?;
+            let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
             // returns the inside-out loft): the loft refused InsideOut and is made again the
             // other way round (Way::Back). Kept: the way is not decidable before the skin is
@@ -314,19 +334,22 @@ fn loft_to_point_within(
     // Several walls are not refused: they meet only where they are built to (the doc above,
     // PF1047).
     let plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
-    made(&plan, *cx.doc)
+    made(&plan, cx)
 }
 
 /// The plain loft's body of `plan`.
-fn made(plan: &Plan, doc: Document) -> Result<Made<LoftFaces>, MakeError> {
-    let (body, faces) = plan.body(doc, &plan.plain.surface)?;
+fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
+    let (body, faces) = plan.body(*cx.doc, &plan.plain.surface)?;
+    if let Some(owed) = faces.cuts.owed {
+        cx.scratch.owe(owed, None);
+    }
     Ok(Made {
         body,
         faces: LoftFaces {
             start: faces.start,
             end: faces.end,
             walls: faces.walls,
-            sources: plan.sources.clone(),
+            sources: faces.cuts.sources(&plan.sources),
             certificate: LoftCertificate {
                 through: plan.plain.through,
                 wires: plan.v.len(),
@@ -364,6 +387,47 @@ pub(super) struct Written {
     pub(super) start: Option<FaceId>,
     pub(super) end: Option<FaceId>,
     pub(super) walls: Vec<FaceId>,
+    /// Where the walls are cut into faces ([`Plan::cuts`]).
+    pub(super) cuts: Cuts,
+}
+
+/// Where a skin's walls are cut into faces: at every wall's ends and inside a wall where the
+/// skin creases (the module doc, "Faces at the skin's creases").
+pub(super) struct Cuts {
+    /// The faces' bounds in `u`, increasing, the skin's ends among them: face `i` is the skin
+    /// over `[us[i], us[i + 1]]`.
+    pub(super) us: Vec<f64>,
+    /// The wall each face is part of.
+    pub(super) of: Vec<usize>,
+    /// [`Owed::SurfaceHealth`] where a full knot inside a wall was read smooth by the sampled
+    /// test and left uncut: the face may crease between the lines the test reads.
+    pub(super) owed: Option<Owed>,
+}
+
+impl Cuts {
+    /// `sources` ([`LoftFaces::sources`], one entry per wall for each section) with one entry
+    /// per face: each face names its wall's.
+    pub(super) fn sources(&self, sources: &[Vec<Vec<usize>>]) -> Vec<Vec<Vec<usize>>> {
+        sources
+            .iter()
+            .map(|walls| {
+                self.of
+                    .iter()
+                    .filter_map(|&j| walls.get(j).cloned())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The faces whose `u` bounds meet `[lo, hi]`, increasing.
+    pub(super) fn meeting(&self, lo: f64, hi: f64) -> Vec<usize> {
+        self.us
+            .windows(2)
+            .enumerate()
+            .filter(|(_, w)| matches!(w, &[a, b] if *a <= hi && lo <= *b))
+            .map(|(i, _)| i)
+            .collect()
+    }
 }
 
 impl Plan {
@@ -497,12 +561,13 @@ impl Plan {
             return Err(LoftError::Defect(LoftDefect::Matching).into());
         };
         let dom = skin.domain();
-        // Wall `j`'s part of every section is over `[j, j + 1]`.
-        let us: Vec<f64> = (0..=self.walls()).map(|j| j as f64).collect();
+        let cuts = self.cuts(skin);
+        let refined = refined_across(skin, &cuts.us)?;
+        let skin = refined.as_ref().unwrap_or(skin);
         let mut asm = Assembly::new(&doc)?;
         let Cells { faces: walls, rows } = Grid {
             skin,
-            us: &us,
+            us: &cuts.us,
             vs: &[dom.y_min(), dom.y_max()],
             round: true,
             across: false,
@@ -532,6 +597,7 @@ impl Plan {
                 start: Some(start),
                 end,
                 walls,
+                cuts,
             },
         ))
     }
@@ -544,14 +610,15 @@ impl Plan {
         &self,
         doc: Document,
         skin: &NurbsSurface<3>,
-    ) -> Result<(Brep, Vec<FaceId>), MakeError> {
+    ) -> Result<(Brep, Vec<FaceId>, Cuts), MakeError> {
         let dom = skin.domain();
-        // Wall `j`'s part of every section is over `[j, j + 1]`.
-        let us: Vec<f64> = (0..=self.walls()).map(|j| j as f64).collect();
+        let cuts = self.cuts(skin);
+        let refined = refined_across(skin, &cuts.us)?;
+        let skin = refined.as_ref().unwrap_or(skin);
         let mut asm = Assembly::one_sheet(&doc)?;
         let Cells { faces: walls, .. } = Grid {
             skin,
-            us: &us,
+            us: &cuts.us,
             vs: &[dom.y_min(), dom.y_max()],
             round: true,
             across: false,
@@ -564,8 +631,96 @@ impl Plan {
             flat: None,
         }
         .write(&mut asm)?;
-        Ok((asm.finish()?, walls))
+        Ok((asm.finish()?, walls, cuts))
     }
+
+    /// Where `skin`'s walls are cut into faces: wall `j`'s part of every section is over
+    /// `[j, j + 1]`, and inside it the skin is cut at each knot of full multiplicity where it
+    /// creases (the module doc, "Faces at the skin's creases").
+    pub(super) fn cuts(&self, skin: &NurbsSurface<3>) -> Cuts {
+        let p = skin.degree(ParamAxis::U);
+        let inner: Vec<f64> = skin
+            .knot_vector(ParamAxis::U)
+            .breakpoints()
+            .filter(|&(t, m)| m >= p && t > 0.0 && t < self.walls() as f64 && t != t.floor())
+            .map(|(t, _)| t)
+            .collect();
+        let mut owed = None;
+        let mut us = vec![0.0];
+        let mut of = Vec::new();
+        for j in 0..self.walls() {
+            let (lo, hi) = (j as f64, (j + 1) as f64);
+            for &t in inner.iter().filter(|&&t| lo < t && t < hi) {
+                // perf: test 4 at each full knot inside a wall: +4.9% on a loft of three circles
+                // (5.16M -> 5.42M instructions, their quarter knots read and left whole).
+                if creased_at(skin, ParamAxis::U, t) {
+                    us.push(t);
+                    of.push(j);
+                } else {
+                    // Owed::SurfaceHealth: read smooth by test 4's samples, as the pin's
+                    // CalculateContinuities reads it, and left in one face.
+                    owed = Some(Owed::SurfaceHealth);
+                }
+            }
+            us.push(hi);
+            of.push(j);
+        }
+        Cuts { us, of, owed }
+    }
+}
+
+/// How many times [`refined_across`] halves every span across the sections at most: the pin's
+/// `REFINE_ACROSS_SECTIONS` (three halvings bound the extra control points).
+const REFINE_ACROSS: usize = 3;
+
+/// `skin` (`u` along its sections, `v` across them) with a knot at the middle of every span
+/// across the sections, up to [`REFINE_ACROSS`] times, while the net of one of its faces (the
+/// skin over `[us[i], us[i + 1]]`) turns back along a row or a column
+/// ([`net_turns_back`], each read as open); `None` where none does, or for a skin of degree 1
+/// across, whose net is the skin (the module doc, "A net that turns back across the
+/// sections"). The pin's `refined_across_sections` with its `net_turns_back`.
+fn refined_across(
+    skin: &NurbsSurface<3>,
+    us: &[f64],
+) -> Result<Option<NurbsSurface<3>>, MakeError> {
+    if skin.degree(ParamAxis::V) < 2 {
+        return Ok(None);
+    }
+    let failed = |e| MakeError::from(LoftError::from(e));
+    let turns_back = |s: &NurbsSurface<3>| -> Result<bool, MakeError> {
+        let dom = s.domain();
+        for w in us.windows(2) {
+            let &[u0, u1] = w else { continue };
+            let cell = Extent2d::from_bounds(u0, dom.y_min(), u1, dom.y_max())
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            if net_turns_back(&s.restrict(&cell).map_err(failed)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let mut refined: Option<NurbsSurface<3>> = None;
+    for _ in 0..REFINE_ACROSS {
+        let current = refined.as_ref().unwrap_or(skin);
+        if !turns_back(current)? {
+            break;
+        }
+        let knots: Vec<f64> = current
+            .knot_vector(ParamAxis::V)
+            .breakpoints()
+            .map(|(t, _)| t)
+            .collect();
+        let mut next = current.clone();
+        for w in knots.windows(2) {
+            let &[a, b] = w else { continue };
+            let mid = a + (b - a) * 0.5;
+            if a < mid && mid < b {
+                next = next.insert_knot(ParamAxis::V, mid, 1).map_err(failed)?;
+            }
+        }
+        refined = Some(next);
+    }
+    Ok(refined)
 }
 
 /// The skin through `wires` at the parameters `v` that leaves and reaches the `placed` sections

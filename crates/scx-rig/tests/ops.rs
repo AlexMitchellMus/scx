@@ -265,7 +265,7 @@ fn an_open_revolve_is_its_walls_as_a_sheet() {
 /// walls along their one line (cov-sweep-line-along-a-line-plane: a line 10 long along 20,
 /// one plane wall); round two quarter arcs of one circle about z, the profile turned about
 /// that axis (757's slanted line, here round half a turn: half the frustum wall, one face);
-/// along a bent path, not mapped yet.
+/// along a bent path, the chain's walls mitred at the corner (KC-18, `sweep_point_path_open`).
 #[test]
 fn an_open_sweep_along_a_line_or_round_an_axis_is_its_walls() {
     let sweep = |profile: &str, path: &str| {
@@ -296,10 +296,9 @@ fn an_open_sweep_along_a_line_or_round_an_axis_is_its_walls() {
         line([0.0; 3], [0.0, 0.0, 5.0]),
         line([0.0, 0.0, 5.0], [5.0, 0.0, 10.0]),
     ]);
-    assert!(matches!(
-        go("sweep", &sweep(&strip, &bent), &[]),
-        Err(Land::Unsupported(w)) if w == "sweep open path"
-    ));
+    // any other path: the chain's walls along it (KC-18), one face a piece, mitred
+    let b = go("sweep", &sweep(&strip, &bent), &[]).unwrap();
+    assert_eq!(b.faces().len(), 2);
 }
 
 fn round(centre: [f64; 3], axis: [f64; 3], reference: [f64; 3], r: f64) -> String {

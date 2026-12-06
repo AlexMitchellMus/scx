@@ -181,7 +181,13 @@ const DIFFERS: [(&str, &str); 4] = [
 /// 23751.739187507 (the pin's own volume to 1e-9); the round adds the pin test's
 /// `fin_top_round_volume(-0.62, 0.93)`, the torus over the fin's top by Simpson's rule at 4000
 /// steps between the angles where the rail passes each side's root, 0.259765683.
-const TRUTHS: [(&str, usize, f64, f64); 13] = [
+///
+/// `pt-5f9ad03b90549727#0` and `pt-5dd9286d12aa2c90#0` (the pin's #15767 case 2 test at
+/// r4 10, d 1.4 and 2, row `PF1495`, `bug:rim-round-on-foot-round-refused-on-recorded-body`):
+/// no closed form of the volume; the pin's own build on its own model, 31658.749214567 and
+/// 31638.816646247, whose rails its test checks against their closed forms at 1e-4. The pin
+/// run on the recorded body refuses both.
+const TRUTHS: [(&str, usize, f64, f64); 15] = [
     (
         "4365-fillet-top-outline-chain-ending-at-boss",
         3,
@@ -240,6 +246,8 @@ const TRUTHS: [(&str, usize, f64, f64); 13] = [
     ),
     ("851-fillet-arc-then-top-front", 3, 9524.343805690, ACCURACY),
     ("pt-66197eecf85b9978", 0, 23751.998953190, ACCURACY),
+    ("pt-5f9ad03b90549727", 0, 31658.749214567, ACCURACY),
+    ("pt-5dd9286d12aa2c90", 0, 31638.816646247, ACCURACY),
 ];
 const OPS: [&str; 5] = [
     "blend_dropping",

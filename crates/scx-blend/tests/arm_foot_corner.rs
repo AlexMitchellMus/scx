@@ -415,3 +415,117 @@ fn boss_area(b: &Brep) -> f64 {
         })
         .sum()
 }
+
+/// The arm, boss, foot round and the corner round `r4` (the pin's `arm_boss_and_foot_round`).
+fn arm_boss_foot_corner(r4: f64) -> Brep {
+    let b = arm_boss_foot();
+    let corner = edge_at(&b, [-36.0, -65.0, 2.5]);
+    round("the corner", &b, corner, r4)
+}
+
+/// The edge of `b` passing nearest `p` (its curve sampled along its interval), within 1e-4.
+fn edge_near(b: &Brep, p: [f64; 3]) -> EdgeId {
+    let q = Point3::new(p[0], p[1], p[2]);
+    let mut best = (f64::INFINITY, None);
+    for e in b.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let n = 2000;
+            for i in 0..=n {
+                let t = interval.min()
+                    + (interval.max() - interval.min()) * f64::from(i) / f64::from(n);
+                let d = (curve.point(t) - q).length();
+                if d < best.0 {
+                    best = (d, Some(e.id()));
+                }
+            }
+        }
+    }
+    assert!(best.0 < 1e-2, "no edge near {q:?}: {}", best.0);
+    best.1.unwrap()
+}
+
+/// The rim of the arm's top (the pin's `top_rim`): on y = -65, on the corner's round, on
+/// x = -36 to W, and on from W between x = -36 and the foot round.
+fn top_rim(b: &Brep, r4: f64) -> Vec<EdgeId> {
+    use core::f64::consts::FRAC_1_SQRT_2;
+    let rho = 23.0 - 5.0 * FRAC_1_SQRT_2;
+    [
+        [-15.5, -65.0, 5.0],
+        [
+            -36.0 + r4 - r4 * FRAC_1_SQRT_2,
+            -65.0 - r4 + r4 * FRAC_1_SQRT_2,
+            5.0,
+        ],
+        [-36.0, (-65.0 - r4 + top_end_on_side()) / 2.0, 5.0],
+        [
+            -36.0,
+            -90.0 + (rho * rho - 18.0 * 18.0).sqrt(),
+            10.0 - 5.0 * FRAC_1_SQRT_2,
+        ],
+    ]
+    .iter()
+    .map(|&p| edge_near(b, p))
+    .collect()
+}
+
+/// The rim of the arm's top rounded `d` along [`top_rim`] on [`arm_boss_foot_corner`]: the
+/// built body and the volume it takes off.
+fn rim_round(r4: f64, d: f64) -> Result<(Brep, f64), scx_blend::InsertError> {
+    let b = arm_boss_foot_corner(r4);
+    let ask = BlendAsk {
+        edges: top_rim(&b, r4),
+        size: Size::Radius(mm(d)),
+        section: Section::Circle,
+    };
+    let got = with_cx(|cx| blend(&b, &[ask], cx))?.done.body;
+    let off = vol(&b) - vol(&got);
+    Ok((got, off))
+}
+
+/// The pin's #15767 case 2 (`a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it`,
+/// row `PF1495`): where the top's contact of the ball rounding the rim at V = (-36, -65 - r4)
+/// lies inside the foot round's contact circle, `(18 - d)^2 + (25 - r4)^2 < 23^2`, the round's
+/// rail along x = -36 lies off the top the whole length from V to W and is rolled over onto
+/// the foot round (the pin's `sides_wholly_off`); the corner round's rail on the top rolls on
+/// onto the foot round where it meets the contact circle, joining it at V. The top keeps all
+/// but the sliver between the edge, the contact circle and that rail. Built, a solid with the
+/// pin's 16 faces, taking off the pin's volume (its blend, measured
+/// on the pin's own model of the same part, `vol(before) - vol(after)`) within 1e-4: both
+/// trace the rails on the foot round, which the pin's test checks at 1e-4 of the closed form.
+/// Two edges and a vertex more than the pin's 16 faces, 37 edges and 23 vertices, both from
+/// how the parts are made, not the blend: [`arm_boss_foot_corner`]'s boss has its seam at
+/// (-54, -108), splitting the base circle there (the pin's model has it on the line x = -36,
+/// at vertices it has anyway), and the W-down link's face ends at its width's zero at
+/// (-36, -90, 10) on a collapsed rib (scx's end of a rib of no length; the pin closes the
+/// triangle at the vertex). (9, 2.5) is the next row: the trace refuses the section of width
+/// zero at (-36, -90, 10).
+#[test]
+fn a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it() {
+    for (r4, d, pin) in [
+        (9.0, 1.6, 31657.574177308 - 31632.262407679),
+        (9.0, 2.0, 31657.574177308 - 31618.069177098),
+        (10.0, 1.4, 31677.961351785 - 31658.749214567),
+        (10.0, 2.0, 31677.961351785 - 31638.816646247),
+    ] {
+        let case = format!("r4 {r4} d {d}");
+        assert!(
+            (18.0 - d) * (18.0 - d) + (25.0 - r4) * (25.0 - r4) < 23.0 * 23.0,
+            "{case}"
+        );
+        let (got, off) = rim_round(r4, d).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        assert_eq!(class(&got), Class::Solid, "{case}");
+        assert_eq!(
+            [
+                got.faces().count(),
+                got.edges().count(),
+                got.vertices().count()
+            ],
+            [16, 39, 24],
+            "{case}"
+        );
+        assert!(
+            (off - pin).abs() < 1e-4,
+            "{case}: took off {off}, the pin {pin}"
+        );
+    }
+}

@@ -1673,8 +1673,18 @@ Evidence: a pin probe of both placements, rounded and extended (research 88, "of
 - The truth: on a corner along +z (line to (0, 5, 15)) the chain lies along the corner's axis, so it lies in the mitre plane and the walls are the arc's (Pappus, 2 x 5 pi / 2) and the line's (2 x 10): 35.707963, one sheet of two faces sharing one edge. On a corner onto the skew direction (1, 0, 1) / sqrt 2, the arc's run reaches the mitre plane on the arc's walls and the line's run on its lead. A chain end 1 out from the joint meets the plane at (1, -0.674, -0.046) on the one side and (1, -0.707, 0) on the other, relative to the joint: 0.056 apart, by closed form.
 - The application (each run swept with leads, cut with whole planes, sewn at ten times the record's tolerance) gives, on the +z corner, 3 faces and 11 edges, 10 of them free, area 37.909965. On the skew corner it gives 3 faces and 11 edges with 2 shared, area 35.718443: it sews edges 0.056 apart.
 - scx (`scx_make::sweep_open`, KC-18 item 1, the 12-06 ruling) builds the +z corner as one sheet, area 35.707963 to 1e-9, its check clean (`scx-make sweep_open::corners_next_to_arcs_where_the_runs_meet`). Since PF1536 (kc-make4) it builds the skew corner too, never sewing over the gap: the gap between the two runs' cuts is filled with a face of the mitre plane copying both cuts' edges, as the solid sweep's union does (`sweep_open::corners_next_to_arcs_where_the_runs_part_are_filled`, areas to 1e-9 against the closed form).
+- The same happens on a free-form path (`sweep_sheet_point_path_with`, a strip from (0, 0) to (0, 1) on the plane x = 0, along a cubic Bezier (0, 0, 0), (0, 0, 3), (2, 0, 6), (4, 0, 9) of length 9.989983, then a corner onto a polyline to (4, 5, 9)): the truth is 2 x (9.989983 + 5) = 29.979966, the profile lying in the corner's mitre plane; the application gives 3 faces and 11 edges, 10 of them free, area 32.181980. scx (`scx_paths::sweep_point_path_open`, kc-make5 slice 2) builds one sheet of 2 faces, area to 1e-5 against the closed form (`scx-paths path_sweep::a_chain_along_a_free_form_path_is_one_sheet`).
 
-Evidence: a probe of the application's `sweep_sheet` on the current pin (research 88, "kc-make3 slice 1 as built").
+Evidence: a probe of the application's `sweep_sheet` on the current pin (research 88, "kc-make3 slice 1 as built"; the free-form case "kc-make5 slice 2 as built").
+
+### `rim-round-on-foot-round-refused-on-recorded-body`
+
+**The pin's #15767 case 2 rim round, which its own test builds, is refused as too large (naming 0.5244) when the pin is run on the recorded body.** The body is the pin's `arm_boss_and_foot_round(10)` (`solidcore-ops/tests/tangent_rollover.rs`): an arm whose corner is rounded 10, standing on a boss whose foot is rounded; the arm top's rim (on y = -65, on the corner round, on x = -36 to W and on from W) is rounded 1.4 and 2.
+- The truth is the pin test's own: `a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it` builds (10, 1.4) and (10, 2) with and without the SolidCraft fixes, valid, and checks the rails on x = -36, on the foot round and on the corner round against their closed forms at 1e-4. On its own model the pin's blend takes off 19.212137218 (1.4) and 39.144705538 (2), from 31677.961351785.
+- The pin run on the recorded body (the pin-test capture, `fillets_pin_tests_pin.txt`, re-recorded at the current pin) refuses both `too large: the largest Radius that fits is 0.5244042395995399`.
+- scx (row `PF1495`) builds both on the recorded body, to 31658.749194 (1.4) and 31638.816636 (2): within 2.1e-5 and 1.0e-5 of the pin's own build (relative 6.6e-10, 3.2e-10), with the pin's 16 faces (`fillets_pin_tests_count.txt` `pt-5f9ad03b90549727#0`, `pt-5dd9286d12aa2c90#0`; `scx-blend arm_foot_corner`).
+
+Evidence: the pin's volumes on its own model (research 88, "blend-cases8 port slice 1 as built") and its recorded answers. Current pin.
 
 ## Fixed in solidcore
 
