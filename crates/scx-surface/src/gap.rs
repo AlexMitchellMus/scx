@@ -1829,9 +1829,11 @@ pub fn pcurve_edge_gap(
         return distance(search(&field, &cuts, aim, budget, stop));
     }
     // A first pass for a pcurve that is the edge's curve through the surface's own chart:
-    // a Bernstein bound per span, no search (74 §109).
+    // a Bernstein bound per span, no search (74 §109); on a plane, also for the projected
+    // B-spline that shares the curve's knots (PF1512).
     if budget.remaining() >= chart::spans_in(curve, (lo, hi))
         && let Some(g) = chart::self_gap(surface, pcurve, curve, (lo, hi), aim.reach())
+            .or_else(|| chart::plane_spline_gap(surface, pcurve, curve, (lo, hi)))
     {
         let b = Bracket {
             lower: 0.0,
