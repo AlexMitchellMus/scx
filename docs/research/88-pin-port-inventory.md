@@ -40182,3 +40182,16 @@ SolidCraft's `extrude{draft != 0, corner}` is solidcore-ops `sweep::extrude` wit
   - One row is lower. fillets/19684 now gets past its extrude, and its #7 `blend_dropping` lands as input: "several edges at its place". The pin has no result for it (rig=none).
 - Tests (scx-rig): `a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_one_wall`, `a_quarter_disc_with_a_rational_quarter_arc_extrudes_to_its_quarter_cylinder`, and PF1400's own tests. None removed.
 - retries: none. sampled: none. solidcore bugs: none. slow-downs: no kernel code changed. `t_rig` ran in 172 s wall on a 24-core host.
+
+## newcalls2 slice 1 as built (12-06): PF1397 TrimmedFace
+
+- Pin (303f928276): `topology::face::p4::TrimmedFace` (`new`, `uv_bounds`, `v_spans`, `sample`, `boundary_samples`) and the ops wrapper `measure::TrimmedFace` with `Body::with_trimmed_face`, which SolidCraft's overhang measure calls.
+- scx: `scx_bodyq::trimmed_face(&Brep, FaceId) -> TrimmedFace` with `uv_bounds`, `v_spans(u, budget, stop)`, `sample(uv) -> FaceSample`, `boundary_samples(n, stop)`; `BOUNDARY_SAMPLES` is the pin's `2..=257`.
+- Differences, by design:
+  - A view of `&Brep`: no lock, no trim preparation (a body's face always has its pcurves).
+  - Box: `Face::uv_extent` (the extent the loops reach), as the pin's hull of the trim curves.
+  - `v_spans`: the iso-u line is cut at certified meetings with each pcurve (monotone pieces halved to adjacent floats; along-the-line and touch pieces cut at their ends), and pieces placed by `Face::contains_uv` at their middles. Pieces too short to place (`Near`) are left out, as the pin leaves out its On intervals. A rectangular trim is its whole box (the pin's shortcut).
+  - `sample`: a NURBS pole's normal is its limit (`NurbsSurface::pole_normal`) approached from the box middle; a cone's apex has `normal: None` (typed, no default). A both-sides-solid face is refused `NoMaterialSide` (the pin: `None`); a sheet faces along its surface normal (the pin's upward use).
+  - Typed errors instead of the ops wrapper's `Option`.
+- Tests: the pin's `trimmed_face_spans_keep_both_sides_of_a_round_hole` and `trimmed_face_samples_curvature_and_outward_normal_on_a_cylinder` ported (tests/trimmed_face.rs), plus the rectangular trim, refusals and a sphere's poles.
+- retries: none (the pole normal is a route chosen by the point: no normal of its own there). slow-downs: not measured: new query, no rig or corpus case reaches it; `v_spans` charges one unit per pcurve piece looked at. sampled: none. solidcore bugs: none.
