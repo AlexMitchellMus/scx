@@ -126,6 +126,7 @@ mod overlap;
 mod quadric;
 mod screw;
 mod section;
+mod spindle;
 mod swept;
 mod touch;
 
@@ -319,6 +320,11 @@ pub fn intersect(
 ) -> Closed<Intersection> {
     let [acc_a, acc_b] = acc;
     let tol = coincident(res, acc_a, acc_b);
+    // The apple and the lemon of one spindle torus, each a procedural revolution. perf: two
+    // definition matches per pair, a spindle view each only for a circle revolution.
+    if let Some(x) = spindle::parts(a, ae, b, be, tol.mm()) {
+        return Closed::Solved(x);
+    }
     match (a, b) {
         // One net (the pin's `base_coincidence_check`, whose first test is one surface): the
         // patches are one surface wherever both extents reach. Elsewhere the net meets itself

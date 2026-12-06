@@ -1119,3 +1119,52 @@ fn a_cylinder_joined_to_its_tilted_bend_runs_into_the_pole_on_the_boundary() {
     let want = 9.016_945_889_652_078;
     assert!((v - want).abs() < 1e-8 * want, "{v} against {want}");
 }
+
+/// rig sweeps/23057's call #2: the part of the profile disc past the bend's axis revolved
+/// with it (the lemon of the spindle torus whose apple the bend's outer wall is).
+fn lemon_past_the_bend_axis(tilt: f64) -> Brep {
+    let a = format!(
+        r#""axis": [-1.0, {:?}, 0.0], "center": [2.0, 0.0, 0.0], "radius": 1.0, "reference": [{:?}, -1.0, 0.0]"#,
+        -tilt, tilt
+    );
+    let x = 2.0 - 0.6 * tilt;
+    let (half, far) = (2.214_297_435_588_180_4, 4.068_887_871_591_405);
+    let revolve = format!(
+        r#"{{"angle": 1.3962634015956294, "cap": true, "direction": [0.0, 0.0, 1.0],
+        "origin": [2.0, 0.6, 0.0], "profile": [
+        {{"line": {{"start": [{x:?}, 0.6, -0.7999999999999998], "end": [{x:?}, 0.6, 0.8000000000000007]}}}},
+        {{"arc": {{{a}, "start": {half:?}, "end": {far:?}}}}}]}}"#
+    );
+    go("revolve", &revolve, &[]).unwrap()
+}
+
+/// rig sweeps/23057-square call #4: the join of call #3 joined to the lemon. The bend's
+/// outer wall and the lemon's are the apple and the lemon of one spindle torus, which meet at
+/// its apexes only (the pin's two tori whose tube ranges touch at their ends); the lemon lies
+/// inside the bend, so the volume is call #3's, the case's closed form.
+/// Before, the pair refused (`SsiPair` Procedural x Procedural, unresolved at the apex).
+#[test]
+fn the_bend_joined_to_its_lemon_touches_it_at_the_apexes_only() {
+    let (cylinder, bend) = bend_tighter_than_the_profile(0.0);
+    let lemon = lemon_past_the_bend_axis(0.0);
+    let joined = go("boolean", r#"{"op": "union"}"#, &[&cylinder, &bend]).unwrap();
+    let b = go("boolean", r#"{"op": "union"}"#, &[&joined, &lemon]).unwrap();
+    let v = volume(&b);
+    let want = 9.016_945_889_652_078;
+    assert!((v - want).abs() < 1e-8 * want, "{v} against {want}");
+}
+
+/// rig sweeps/23057 tilted -1e-10, call #3: the same join tilted the other way. The walls
+/// touch along the profile circle, and the traced branch of contact ends at the circle's top
+/// on the cylinder's rim, where both sections' curvatures across the branch are nil: the
+/// contact solve's steps along the branch do not shrink there, though each lands within the
+/// bar. The end is the first such point, as the crossing solve settles one. Before, the
+/// branch's refit refused (`SsiPair` Procedural x Procedural).
+#[test]
+fn a_cylinder_joined_to_its_bend_tilted_back_settles_the_contact_at_the_rim() {
+    let (cylinder, bend) = bend_tighter_than_the_profile(-1e-10);
+    let b = go("boolean", r#"{"op": "union"}"#, &[&cylinder, &bend]).unwrap();
+    let v = volume(&b);
+    let want = 9.016_945_889_652_078;
+    assert!((v - want).abs() < 1e-8 * want, "{v} against {want}");
+}
