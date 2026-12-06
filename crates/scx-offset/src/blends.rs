@@ -51,6 +51,7 @@ use scx_brep::op::{Cx, Done, Report, record_owed};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, VertexId};
 use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
+use scx_local::Offsetting;
 use scx_local::blend::{Identified, Recognised, RoundKind};
 use scx_num::cert::Owed;
 use scx_num::fmath;
@@ -703,7 +704,7 @@ fn exact_radius(
 pub(crate) fn with_blends(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    open: &BTreeSet<FaceId>,
+    offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let mut carried = found(body, asks, Moves::Offset, cx)?;
@@ -732,13 +733,13 @@ pub(crate) fn with_blends(
     }
     let rounds: Vec<FaceId> = rounds.into_iter().map(|(f, _)| f).collect();
     if carried.is_empty() {
-        return extend_resolved(body, &rest, &rounds, open, cx).map(Some);
+        return extend_resolved(body, &rest, &rounds, offsetting, cx).map(Some);
     }
     follow(body, &carried, cx, |removed, cx| {
         if rest.is_empty() {
             return Ok(None);
         }
-        let off = extend_resolved(removed, &rest, &rounds, open, cx)?;
+        let off = extend_resolved(removed, &rest, &rounds, offsetting, cx)?;
         Ok(Some((off.body, off.changes, off.report.work)))
     })
     .map(Some)

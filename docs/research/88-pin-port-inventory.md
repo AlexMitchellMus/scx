@@ -48217,3 +48217,134 @@ print it). Left in scx-cadir: the reader's id index (`index.rs`, whose refusals 
 `Cause`s over scx-step's types) and every check; the optional std-only validity check of the
 request is not built here (it needs its own cause type and is a design of its own; a row if
 SolidCraft asks for it). No serde (docs/07 §11). No pin function (scx-only layout).
+## PF1179 boolean38 slice 1 as built (12-06, area-boolean38-1, from area-boolean36-1)
+
+Every site now reads the one coincidence reach (the tolerance plus the rounding of copies at the
+operands' size). A tie is decided once. No per-site allowance was added and no tolerance was raised.
+
+- Splice records the gaps of a joined top's straight runs the way write_loops does (plane_run_gap,
+  then the loops are written again), inside the existing splice chain (Owed::ScxRetry PF1251). It
+  covers both the exact writer and the fitted one.
+- Joined runs: two lines, or two pieces of one curve, claim the larger accuracy of the two, with the
+  bases joined. Before, join_plan refused pieces whose accuracies differed, and a one-curve join
+  dropped the kept piece's accuracy.
+- arc_gap carries a running bound on its rounding, from |D| and the radii. It no longer reads the
+  centres' coordinates. Its certified error is now below the rounding-of-copies term, so a circle
+  1e-5 off an arc is on it (test circle_on_arc_decides_a_tie_at_the_reach).
+- crossing_runs: a window's middle must be within the reach, not the reach plus the end gaps. Before,
+  the end ruling's gap counted as slack. This matches edge_end's band rule.
+
+Tests:
+- Un-ignored: boss_over_edge (scx-boolean) and pin_fix_pf44 overhang (scx-offset).
+- zone_apart: the tie window is the rounding of copies, and the stray [12,27,18] allowance is gone.
+- rim_touch_hole: at 1e-5 inside, the rims touch in both turns. The pin answers no contact, so this
+  is a parity difference at an exact tie (flagged).
+- boxes_a_hair_apart: union and common build in both orders, matching the truths within zone x area.
+- run_along: the 1e-5 case is a touch that owes nothing, which leaves a RunAlongSampled coverage gap
+  (test-gaps).
+
+## PF1179 boolean40 slice 1 as built (12-06, area-boolean40-1, WIP)
+
+Coordinator ruling (a): scx-check reads the boolean's coincidence reach.
+
+- `scx_check::cross::pair`: `allowed = coincidence_reach_3d(res, acc_a, acc_b, size)`, `size` the
+  largest coordinate of the body's box, and the closed forms get that reach as both accuracies
+  (as `scx_boolean::geom::Operands::closed_form`). One rule kernel-wide: the check no longer flags
+  as crossing what the boolean decided is one place.
+- `arc_gap`, `circle_on_arc` and `distance_range` (with `conic_terms`) moved from scx-boolean to
+  `scx_curve::circle_gap`, one implementation. The checker's `beside` bound reads them for a
+  circle piece beside a circular edge: within the allowance over the whole piece, the bound is
+  the closed-form gap (whole circle) or the allowance (arc). So the coplanar pin discs of
+  `pin_move_pm1_8c::a_bottom_moves_past_two_pins_overlapping_by_the_zone` (faces 8/14, depth
+  bracket [9.9958e-6, 1.00022e-5] at the search's width) are decided as touching: their true
+  overlap is 1e-5 to rounding, inside the reach (1e-5 + 7.1e-15). That test passes.
+- `faces_cross::a_void_poking_through_its_wall_is_found_past_its_reach_only` and
+  `faces_cross_nurbs::a_void_poking_through_its_wall_is_found_on_nurbs_twins`: they pinned the
+  allowance at exactly the tolerance; they now follow the one reach (tolerance plus the rounding
+  of copies at the body's box).
+
+Ruling (b), open: `crossing_loops::a_cones_top_moved_past_a_hole_touching_its_rim_opens_or_stays_blind`
+still fails on this branch (rim touch kept at 8.79999). Parity flag (#18301, beside rim_touch_hole):
+at the 1e-5 tie the boolean makes the cone's top one loop pinched at the touch vertex; the pin
+reads no contact (two loops). The offset fix is on `area-boolean40-2-wip` (not for merge): the
+pin's `split_moved_face_pinches` decision made up front (walls_meet at the coincidence reach),
+which passes that test but makes pin_fix_pf44's boss-overhang shells refuse at the gate.
+
+retries: none added (the existing refused-then-parted route in scx-local is untouched on slice 1).
+slow-downs: not measured. Added work: one `circle_on_arc` + `arc_gap` closed form per circle-vs-circle
+`beside` call in the checker (replacing nothing; the search runs as before where it does not settle).
+sampled: none. solidcore bugs: none (the rim tie is a parity difference by ruling, not a pin bug).
+
+## PF1179 boolean41 slice 1 as built (12-06, area-boolean41-1)
+
+Ruling (b): a moved face's touch at the coincidence reach is parted up front, as the pin's
+`split_moved_face_pinches` (solidcraft#18301, #24992), and only where the pin runs it.
+
+- `scx_local::replace::touches_parting` / `pinch_at`: before a replacement moves anything, each
+  vertex a replaced face's loops pass more than once (not a seam's end) is checked: the point of the
+  face's new surface nearest the vertex is dropped on every other face there (a wall moved too: its
+  new surface), within the coincidence reach of the vertex's recorded accuracy
+  (`within_coincidence_tol`, the pin's `within_contact_tol` at the vertex's tolerance). Walls that
+  all pass there keep the touch (the pin's `walls_meet`, `kept_pinch` now reads the same fn); a wall
+  that leaves parts it (`crate::part::part` limited to those vertices). The parted body is judged as
+  the refused-then-parted route was (`replace_parted`), with an offset's crossing loops left to
+  `resolve_crossing_loops` (`Crossings::Left`), as on a body with no touch.
+- `scx_local::Offsetting { Faces, Body { open } }` (new, on `replace_faces_opened`): the pin splits
+  pinches only in `OffsetOperation::LocalOperation` (`do_extended_offset`); its shell and solid
+  offset split none. scx-offset threads it through the join (`offset_faces_by` = Faces: the public
+  `offset_faces`, draft's standing boss; `offset_body_by` / `offset_faces_opened` = Body: shell,
+  thin, consumed, drop, the feature split, `offset_sheet`). `Join::Round`'s extended base (no pin
+  operation) reads as Faces. This is the later pin step the WIP lacked: pin_fix_pf44's
+  boss-overhang shells (V8, face 1 against the coplanar lens at z 25) are a shell, where the pin
+  parts nothing; parted, the gate refused face 1 (`TopologyChanges[1]`). Not parted, they build as on
+  slice 1.
+- Partial against the pin: `sides_offset_apart` (the two sides' face normals compared with their
+  proved bounds against the vertex tolerance over the move) and `cut_pinched_loop`'s orientation
+  test (two outer lobes left as they are) are not ported; `pinch_at` reads every face at the vertex
+  (the pin: the faces across each side's first and last edge use) and drops on each surface whole
+  (the pin extends each wall by twice the drop). A touch whose walls are tangent along the line is
+  kept by `pinch_at` too (the foot lies on both walls), which is what the normal test keeps.
+
+Parity difference (#18301, beside rim_touch_hole, ruling (b)): at the 1e-5 tie
+(`a_cones_top_moved_past_a_hole_touching_its_rim_opens_or_stays_blind`, x 8.79999) the boolean makes
+the cone's top one loop pinched at the touch vertex (the rims touch within the reach, PF1179
+ruling); the pin reads no contact and keeps two loops. scx builds the issue's bodies: moved +8 the hole
+opens through the side (52946.19784613412 within the notch's 5.33e-6), moved -8 it stays blind
+(1e-9). scx gets there by parting the touch up front; the pin never had one.
+
+Tests: `crossing_loops::a_cones_top_moved_past_a_hole_touching_its_rim_opens_or_stays_blind` passes
+(both turns, both directions); `pin_fix_pf44::a_boss_overhanging_the_outer_edge_{below_the_resolution,by_the_contact_tolerance,past_the_resolution}_shells`
+pass. None removed.
+
+retries: none added. The up-front part is decided from the geometry before the replacement runs; a
+LoopOpen defect is not routed into the rerun. The existing refused-then-parted rerun in
+`replace_parting` (on `NonManifold` or `GapDoesNotClose`, from before PF1179) keeps its trigger; its
+judge now leaves an offset's crossing loops to the caller as the up-front route does
+(`Crossings::Left`, where it refused `LoopsCross` before).
+slow-downs: the up-front scan (`touches_parting`: one `pinch_at` per vertex of each replaced face,
+which inverts onto surfaces only at a touch) measured as instructions:u on one pinned core, best of 3,
+whole test files with the scan on against the scan short-circuited (a local patch, not committed):
+scx-local `move_faces::` 260039192356 -> 260041845727 (+0.001%), `draft::` 222038294276 ->
+222040264148 (+0.0009%), `replace::` 553369880 -> 553816564 (+0.08%); scx-offset `offset_faces::`
+15184170842 -> 15184170873 (+0.0000%), `draft_standing::` 15956647609 -> 15959103498 (+0.015%).
+`crossing_loops::` 4585710598 -> 10554260402 (2.30x) is not the scan: without the part its cone test
+refuses early (LoopOpen) and with it the cone builds both turns. Corpus case-cost: not run by the
+builder (12-06 COMPUTE: batch case-cost by the coordinator).
+sampled: none. solidcore bugs: none (the rim tie is a parity difference by ruling).
+pin-shape: none.
+
+PF1179 boolean44 slice 1 (12-06, area-boolean44-1): the boolean41 slice rebased onto main, checked
+and costed (slow-downs above). Removed guard (ruling 12-06 PF1179/PF1574): PF1574's test in
+`scx_boolean::points::as_vertex`, which kept an edge member off its end vertex where the contact's
+other member stood past the contact's reach plus the rounding of copies from that end, is gone; an
+edge member within coincidence of an end is that end, as before PF1574. fc7e's faces
+(1.0000000000126e-5 apart) are coincident under the one reach (1.00000000354e-5), so the guard was
+a second rule. Conditions met: fc7e union and common build in both orders within the resolution
+over the truth's area (`boxes_a_hair_apart::blocks_apart_by_the_resolution_itself`; the pin returns
+the first operand for both, within the same bound); PF1574's other tests
+(`basin_walls::a_rail_resting_on_another_edge_ends_there`,
+`api_cases::a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`,
+`nurbs::blocks_flush_with_a_flat_nurbs_top_are_built`) pass unchanged; fc7e a less b now refuses
+`ThinnerThanResolution` (was `ShorterThanResolution`): the pin answers an empty body there (docs/12
+`boxes-a-hair-apart-difference-empty`), so both are refusals of a slab thinner than the resolution,
+and the kind now matches b less a.

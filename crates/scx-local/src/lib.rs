@@ -92,8 +92,8 @@ pub use project_trim::{
 pub use reach::SupportReach;
 pub use remove::{NoItems, Removal, remove_faces, remove_faces_keeping};
 pub use replace::{
-    ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces, replace_faces_crossing,
-    replace_faces_given, replace_faces_opened, touching_loops_hold,
+    Offsetting, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
+    replace_faces_crossing, replace_faces_given, replace_faces_opened, touching_loops_hold,
 };
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};

@@ -34,7 +34,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_ssi::analytic::{self, Intersection, Overlap};
+use scx_ssi::analytic::{Intersection, Overlap};
 use scx_ssi::general::CurveBound;
 use scx_surface::{Closed, Cylinder, Plane, Surface, SurfaceKind};
 
@@ -184,13 +184,11 @@ impl Readings {
             widened(acc_a, ga)?.unwrap_or(Accuracy::ZERO),
             widened(acc_b, gb)?.unwrap_or(Accuracy::ZERO),
         ];
-        let Closed::Solved(met) = analytic::intersect(
-            a.surface,
-            a.over,
-            b.surface,
-            b.over,
-            wide,
-            ops.a.resolution(),
+        let Closed::Solved(met) = ops.closed_form(
+            [a.surface, b.surface],
+            [a.over, b.over],
+            Some(wide[0]),
+            Some(wide[1]),
         ) else {
             return Ok(None);
         };
