@@ -1603,8 +1603,12 @@ impl<'a> Search<'a> {
         let at = at.point();
         let apart = cross(away, dc);
         let sine = dot(apart, apart).sqrt().mig();
+        if sine <= 0.0 {
+            // `C'` may be parallel to a `B`: the curve arrives along a meridian's line.
+            return self.along_meridian_at_pole((axis, side, pole), x, ts, s, away, dc);
+        }
         let spread = Ivl::from(mag(at)) * Ivl::from(mag(away)) * Ivl::from(mag(dc));
-        if sine <= 0.0 || (spread / Ivl::from(sine)).hi > self.tol {
+        if (spread / Ivl::from(sine)).hi > self.tol {
             return false;
         }
         let reach = if crosses {
@@ -1649,6 +1653,91 @@ impl<'a> Search<'a> {
             turning: false,
             near: 0.0,
             at: s,
+            uv,
+            edge: false,
+            crease: false,
+        });
+        true
+    }
+
+    /// [`Self::at_pole`] where `B x C'` does not exclude zero over the box: the curve may
+    /// arrive at the pole `P` along the line of one of the sheet's meridians (23057: the
+    /// profile circle of one revolve running on, past the other's pole, as its generator).
+    /// The polar bound then has no sine, so the sides of the meeting are read instead: with
+    /// `h = v - v0` of one sign on the patch (the pole a side of the domain) and the box's
+    /// `t` on one side of `r`, the end of the box nearest the curve's nearest parameter `s`
+    /// to `P`, a meeting has `h B - (t - r) C' = (C(r) - P) - e` with `|e| <= tol`. Where
+    /// `h (t - r) (B . C')` is never positive over the enclosures, the cross term of its
+    /// square is never negative, so `|t - r| |C'| <= d + tol` with `d = |C(r) - P|`, and the
+    /// sheet's point is within `d + tol` of `P`: the curve is near the sheet only about `r`,
+    /// held to `d <= tol`. Where that stretch holds an end of the curve the meeting is that
+    /// end, read as a crossing there (as [`Self::at_pole`] reads a touch it cannot tell from a
+    /// crossing); a stretch clear of the curve's range proves the box empty; elsewhere it stays
+    /// undecided. A second exact bound picked by which enclosure excludes zero, not a retry.
+    #[allow(clippy::too_many_arguments)]
+    fn along_meridian_at_pole(
+        &mut self,
+        (axis, side, pole): (ParamAxis, f64, Point3),
+        x: &[Ivl; 3],
+        ts: Ivl,
+        s: f64,
+        away: V3,
+        dc: V3,
+    ) -> bool {
+        let [_, _, t] = *x;
+        // the end of the box nearest `s`, so that `t - r` keeps one sign over the box
+        let r = if s >= t.hi || (s > t.lo && t.hi - s <= s - t.lo) {
+            t.hi
+        } else {
+            t.lo
+        };
+        let lead = if r == t.hi { -1.0 } else { 1.0 };
+        let d = self.n.domain();
+        let from_min = match axis {
+            ParamAxis::U => side == d.x_min(),
+            ParamAxis::V => side == d.y_min(),
+        };
+        let sign = if from_min { lead } else { -lead };
+        let along = dot(away, dc);
+        // `h (t - r) (B . C') <= 0` everywhere
+        let apart = if sign > 0.0 {
+            along.hi <= 0.0
+        } else {
+            along.lo >= 0.0
+        };
+        if !apart {
+            return false;
+        }
+        let o = [pole.x, pole.y, pole.z];
+        let (from, _) = self.curve(Ivl::from(r), o);
+        let gap = mag(from);
+        let speed = dot(dc, dc).sqrt().mig();
+        if !(gap <= self.tol && speed > 0.0) {
+            return false;
+        }
+        let reach = ((Ivl::from(gap) + Ivl::from(self.tol)) / Ivl::from(speed)).hi;
+        let range = self.range;
+        let (lo, hi) = ((r - reach).max(ts.lo), (r + reach).min(ts.hi));
+        if hi < range.lo || lo > range.hi {
+            return true;
+        }
+        if range.lo < lo && hi < range.hi {
+            return false;
+        }
+        // the curve's end the stretch holds
+        let at = if lo <= range.lo { range.lo } else { range.hi };
+        let [u, v, _] = *x;
+        let uv = match axis {
+            ParamAxis::U => Point2::new(side, v.mid()),
+            ParamAxis::V => Point2::new(u.mid(), side),
+        };
+        self.roots.push(Root { t: at, uv });
+        self.stretches.push(Stretch {
+            lo: lo.max(range.lo),
+            hi: hi.min(range.hi),
+            turning: false,
+            near: 0.0,
+            at,
             uv,
             edge: false,
             crease: false,
