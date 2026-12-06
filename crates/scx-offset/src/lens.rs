@@ -45,6 +45,13 @@
 //! of radius 10 and height 20 whose top rim is cut by the cylinder of radius 100 about the
 //! axis along `y` through `(56.2, 0, -56.2)`, all moved in by `d`, empty from `d ≈ 2.341`.
 //!
+//! **A lens on a sphere, a cylinder or a cone with its material outside** (a notch the round
+//! solid cuts in its neighbours' rim, its edges still convex: research 88 "offset-exec4 slice
+//! 1 as built"): moved in, the round solid grows and the meet moves away from it, so the lens
+//! goes once the moved meet keeps out of the grown solid ([`hollow_lens`], [`Ring::near`]);
+//! for a cylinder of radius 10 and height 20 less the cone of radius `10.5 + z/2` about the
+//! vertical through `(-30, 0)`, from `d ≈ 1.309`.
+//!
 //! A face the asked planes close as they pass it, by the pin's offset of faces' reading
 //! ([`crate::passes::closes`]: a chamfer beside a block's top lowered past it), is no lens
 //! here: the passes squeeze it out with every face closing beside it, where deleting it alone
@@ -61,7 +68,9 @@
 //! inner side, which is checked ([`Lens::inside`]: every face's extent along `n`, planes,
 //! cylinders and cones by their edges, a sphere by its ball, a NURBS face by its net, at most
 //! `P'`'s height; for a round lens every face's distance from the centre or axis, read the
-//! same way, at most the moved radius). A deletion refused, or an offset not shown inside, is
+//! same way, at most the moved radius; for one with its material outside every face's extent
+//! along the normal of the grown solid's tangent plane at the meet's nearest point at least
+//! the plane's level, [`About::tangent`]). A deletion refused, or an offset not shown inside, is
 //! [`OffsetUnsupported::TopologyChanges`] naming the lens.
 //!
 //! The pin decides the event from its edges' trims (neither curve reaches the third offset at
@@ -69,8 +78,9 @@
 //! mated before the offset, the event decided from the closed-form meet and proved on the
 //! result. The pin's `empty::collapsed` removes, after the offset, a plane face whose straight
 //! edges' hull is a line within the tolerance; here such a face is a strip or a lens that the
-//! up-front test takes. Not built: a lens on a cone, a torus or a NURBS face, or on a sphere
-//! or cylinder with its material outside; a strip on a curved face; a concave lens (a notch's
+//! up-front test takes. Not built: a lens on a torus or a NURBS face; a round lens whose meet
+//! is not a circle, or (material outside) whose axis is not along the circle's; a strip on a
+//! curved face; a concave lens (a notch's
 //! ceiling: the shell builds the pin's slotted frustum by its own route); other neighbour
 //! pairs; and a collapsed face of other shapes.
 
@@ -536,6 +546,9 @@ fn round_lens(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)], tol: f64) -> 
         About::Cone(_, _, k) => (1.0 + k * k).sqrt(),
         About::Point(_) | About::Line(..) => 1.0,
     };
+    if away < 0.0 {
+        return hollow_lens(body, f, asks, (about, radius, stretch), tol);
+    }
     let moved = radius + asked(asks, f.id()) * stretch;
     if away <= 0.0 || moved <= tol {
         return None;
@@ -550,6 +563,37 @@ fn round_lens(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)], tol: f64) -> 
     (before > radius + tol && after <= moved + tol).then_some(Side::Round {
         about,
         radius: moved,
+    })
+}
+
+/// The side of the concave lens `f` on a sphere, a cylinder or a cone with its material outside
+/// (a notch the round solid cuts in its neighbours' rim: research 88 "offset-exec4 slice 1 as
+/// built"), moved by `asks`, where its offset is empty. Moved in, the round solid grows (its
+/// radius, or a cone's level, by `-δ` over the cosine of its half-angle) and the neighbours'
+/// meet moves away from it: the lens goes once the moved meet lies wholly outside the grown
+/// solid. So: the meet before the move dips into the round solid (its least distance from the
+/// centre or axis, or a cone's least level, less than the face's radius) and once moved keeps
+/// out of the grown one, each read in closed form ([`Ring::near`]). `about`, `radius` and
+/// `stretch` are the face's centre or axis, radius and level per unit of offset. `None` for
+/// other faces, and where the least distance is not closed form.
+fn hollow_lens(
+    body: &Brep,
+    f: Face<'_>,
+    asks: &[(FaceId, Length)],
+    (about, radius, stretch): (About, f64, f64),
+    tol: f64,
+) -> Option<Side> {
+    // The outward normal points to the centre or axis: an offset out (positive) shrinks it.
+    let moved = radius - asked(asks, f.id()) * stretch;
+    if moved <= tol {
+        return None;
+    }
+    let pair = lens_of(f)?;
+    let (before, _) = meet_circle(body, pair, &[])?.near(about)?;
+    let (after, u) = meet_circle(body, pair, asks)?.near(about)?;
+    (before < radius - tol && after >= moved - tol).then(|| {
+        let (n, level) = about.tangent(u, moved);
+        Side::Clear { n, level }
     })
 }
 
@@ -574,6 +618,24 @@ impl About {
                 (v - w * w.dot(v)).length()
             }
             About::Cone(q, w, k) => About::Line(q, w).from(p) - k * w.dot(p - q),
+        }
+    }
+
+    /// The plane tangent to the round solid of radius `radius` about it (a cone's: its level
+    /// at most `radius`) facing the unit direction `u` (square to the axis for a cylinder or
+    /// cone): its unit normal `n`, pointing away from the solid, and level `n·p`. The solid,
+    /// convex, lies wholly at or below that level. For a cone of slope `k` the tangent plane
+    /// along the ruling over `u` has the normal `(u - k w)/√(1 + k²)` and the level
+    /// `n·q + radius/√(1 + k²)`: at a point `q + ρ e + t w` of the solid
+    /// `n·(p - q) = (ρ (e·u) - k t)/√(1 + k²) <= (ρ - k t)/√(1 + k²) <= radius/√(1 + k²)`.
+    fn tangent(self, u: Vec3, radius: f64) -> (Vec3, f64) {
+        match self {
+            About::Point(o) | About::Line(o, _) => (u, u.dot(o.to_vec()) + radius),
+            About::Cone(q, w, k) => {
+                let s = (1.0 + k * k).sqrt();
+                let n = (u - w * k) * (1.0 / s);
+                (n, n.dot(q.to_vec()) + radius / s)
+            }
         }
     }
 }
@@ -636,6 +698,45 @@ impl Ring {
                     t * t
                 };
                 ((part(a) + part(b)).sqrt(), false)
+            }
+        }
+    }
+
+    /// The least distance of the whole circle from `about` (for a cone, the level's least
+    /// value), exact, with the unit direction from the centre, or square to the axis, towards
+    /// that nearest point: for a centre `o`, `√(h² + (ρ - r)²)` with `h` and `ρ` the parts of
+    /// `c - o` along and across `m`, towards the point of the circle nearest `o`'s foot on its
+    /// plane; for an axis along `m` lying outside the circle, `|(c - q)⊥| - r` (less `k t` at
+    /// the centre for a cone), towards `(c - q)⊥`. `None` for any other axis, an axis through
+    /// or within the circle, or a centre on the circle's own axis (no one nearest point).
+    fn near(self, about: About) -> Option<(f64, Vec3)> {
+        let Ring { c, m, r } = self;
+        match about {
+            About::Point(o) => {
+                let v = c - o;
+                let h = v.dot(m);
+                let across = v - m * h;
+                let rho = across.length();
+                let toward = across.normalized()?.as_vec();
+                let u = (c - toward * r - o).normalized()?.as_vec();
+                Some(((h * h + (rho - r) * (rho - r)).sqrt(), u))
+            }
+            About::Line(q, w) | About::Cone(q, w, _) => {
+                if !w.is_parallel_to(m, EFF_ZERO_RAD) {
+                    return None;
+                }
+                let v = c - q;
+                let across = v - w * w.dot(v);
+                let rho = across.length();
+                if rho <= r {
+                    return None;
+                }
+                let u = across.normalized()?.as_vec();
+                let k = match about {
+                    About::Cone(_, _, k) => k,
+                    About::Point(_) | About::Line(..) => 0.0,
+                };
+                Some((rho - r - k * w.dot(v), u))
             }
         }
     }
@@ -713,6 +814,10 @@ enum Side {
     /// A sphere, cylinder or cone with its material inside: within `radius` of `about` (for
     /// a cone, at a level at most `radius`).
     Round { about: About, radius: f64 },
+    /// A sphere, cylinder or cone with its material outside (a concave lens): the grown round
+    /// solid lies at or below `level` along `n` ([`About::tangent`]), and the offset must lie
+    /// at or above it.
+    Clear { n: Vec3, level: f64 },
 }
 
 /// An empty lens deleted ([`empty`]).
@@ -737,6 +842,7 @@ impl Lens {
         let within = |f: Face<'_>| match self.side {
             Side::Plane { n, height } => extent(f, n).is_some_and(|(_, hi)| hi <= height + tol),
             Side::Round { about, radius } => far(f, about).is_some_and(|r| r <= radius + tol),
+            Side::Clear { n, level } => extent(f, n).is_some_and(|(lo, _)| lo >= level - tol),
         };
         if done.faces().all(within) {
             Ok(())
@@ -755,6 +861,35 @@ mod tests {
     use scx_testkit::bodies::made::block;
 
     use super::*;
+
+    /// The least level of a circle from a parallel cone's axis and the tangent plane there: the
+    /// circle of radius 8 about `(0, 0, 18)` and the cone about the vertical through
+    /// `(-30, 0, -1)` of radius `12 + z/2` (slope 0.5) nearest at `(-8, 0, 18)`, level
+    /// `22 - 0.5·19 = 12.5`; the plane through the cone's ruling over `+x` holds every point of
+    /// that ruling and no point of the cone above it.
+    #[test]
+    fn a_circles_least_level_from_a_cone_and_its_tangent_plane() {
+        let ring = Ring {
+            c: Point3::new(0.0, 0.0, 18.0),
+            m: Vec3::Z,
+            r: 8.0,
+        };
+        let cone = About::Cone(Point3::new(-30.0, 0.0, -1.0), Vec3::Z, 0.5);
+        let (level, u) = ring.near(cone).unwrap();
+        assert!((level - 12.5).abs() < 1e-12);
+        assert!((u - Vec3::X).length() < 1e-15);
+        let (n, top) = cone.tangent(u, 12.0);
+        for t in [-1.0, 0.0, 7.0, 30.0] {
+            let on = Point3::new(-30.0 + 12.0 + 0.5 * t, 0.0, t - 1.0);
+            assert!((n.dot(on.to_vec()) - top).abs() < 1e-12);
+            let across = Point3::new(-30.0, 12.0 + 0.5 * t, t - 1.0);
+            assert!(n.dot(across.to_vec()) < top);
+        }
+        // An axis within the circle, or across it, has no one nearest point.
+        let inside = About::Line(Point3::new(1.0, 0.0, 0.0), Vec3::Z);
+        assert!(ring.near(inside).is_none());
+        assert!(ring.near(About::Line(Point3::ORIGIN, Vec3::X)).is_none());
+    }
 
     /// PF1489: a block's faces are convex along every edge, read under the context's own
     /// budget: a spent one ends the read as an error, not as a face that is not convex.
