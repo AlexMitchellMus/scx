@@ -47569,3 +47569,14 @@ none. pin-shape: none.
 **Cost** (instructions:u, best of 3, op only): kept hole under law 7 -> 9: scx 10.19G vs pin 0.568G (17.9x; main refused at 0.305G), nearly all in the cut path's Boolean R0 ∩ B (SD91, `// perf: SD91`); kept boss: scx 0.694G vs pin 1.833G (0.38x); law band short of the hole (refused/left on both): main 0.4249G -> branch 0.4256G (+0.18%, one contact read).
 
 retries: none (a law whose band cannot be read is not kept, and the blend reads the same law and gives its own answer; not a retry). slow-downs: SD91. sampled: none. solidcore bugs: none. pin-shape: none.
+## blend-session8 port slice 2 as built (12-06): PF1076 polynomial NURBS bosses
+
+**Gap.** A boss whose footprint has a polynomial NURBS edge (a spline boss) took the blend as it is and refused `Consumed`: its column's walls met the boss's tangentially at a span joint and the Boolean refused the pair (PF1282). B18-1 fixed that pair.
+
+**Route.** `footprint` reads a polynomial NURBS use (degree 3 or less) as its Bezier spans in the use's sense with `scx_local::nurbs_spans` (now public; the one reading shared with `scx_local::loops`), so the boss's column is built from them and the boss is kept as `R ∪ (B ∩ C)`.
+
+**Tests** (`tests/keep_features.rs`): `a_spline_boss_in_the_band_takes_the_blend_as_it_is` is removed on purpose and replaced by `a_spline_boss_in_the_band_is_kept`. The old test asserted the `Consumed` refusal, which this slice lifts. The new test checks the four-span cubic boss 5 tall under the round r 8 against its closed form: the rounded block, plus the area x 5, plus the column under the round, all by Green's theorem along the spans. The pin has no spline keep_features test, so there was none to port.
+
+**Cost** (instructions:u, best of 3, op only): spline boss: 47.73G on the branch vs 0.325G for main's refusal, almost all of it in the Boolean's NURBS-NURBS enclosure (SD92, `// perf: SD92`). The pin figure is owed: the probe has no spline extrude.
+
+retries: none. slow-downs: SD92. sampled: none. solidcore bugs: none. pin-shape: none.

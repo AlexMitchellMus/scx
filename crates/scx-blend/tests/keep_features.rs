@@ -1096,14 +1096,17 @@ fn a_spline_hole_in_the_band_is_kept() {
     assert_near_closed_form(v, rounded_r8() - (5.0 * area - taken));
 }
 
-/// The same loop as a boss 5 tall on the top is not kept yet: the Boolean refuses the
-/// column's walls where they meet the boss's at a span joint (a singular pair of NURBS
-/// faces, tried 12-05), so the blend takes it as it is and refuses it as consumed, as before.
+/// The same loop as a boss 5 tall on the top is kept (PF1076): its column is read from the
+/// footprint's Bezier spans. The closed form is the rounded block plus the boss's area x 5
+/// and the column between the top and the round under the footprint, by Green's theorem
+/// along the spans as for the hole.
 #[test]
-fn a_spline_boss_in_the_band_takes_the_blend_as_it_is() {
+fn a_spline_boss_in_the_band_is_kept() {
     let body = op(&the_block(), &spline_prism(20.0, 5.0), BooleanOp::Union);
-    let err = rounded(&body, 8.0).expect_err("refused");
-    assert!(matches!(err, InsertError::Consumed { .. }), "{err:?}");
+    let (v, _) = rounded(&body, 8.0).unwrap();
+    let area = over_spline(|y| y);
+    let taken = over_spline(round_r8_depth_integral);
+    assert_near_closed_form(v, rounded_r8() + 5.0 * area + taken);
 }
 
 /// The volume of the cylinder `x0, y0` radius 2 from z = 15 up under the block's front top
