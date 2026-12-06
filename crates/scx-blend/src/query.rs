@@ -12,6 +12,7 @@
 use scx_bodyq::{Turn, turn_at};
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Sense;
 use scx_num::vector3d::Vec3;
 
 use crate::TraceError;
@@ -19,7 +20,9 @@ use crate::chain::{curve_of, read};
 
 /// The two faces of `edge`, each with its outward unit normal at the edge's middle dotted
 /// with `dir`: the larger number is the face `dir` points out of more. The faces are in the
-/// edge's fin order. The work is two foot inversions.
+/// pin's order ([`outward`]): first the face whose loop, seen from outside, runs against the
+/// edge. A caller breaking a tie by the first face then picks the face the pin picks. The
+/// work is two foot inversions.
 ///
 /// # Errors
 ///
@@ -36,8 +39,14 @@ pub fn edge_faces_along(
     Ok(outward(body, edge, budget, stop)?.map(|(face, n)| (face, n.dot(dir))))
 }
 
-/// The two faces of `edge` in its fin order, each with its outward unit normal at the edge's
-/// middle (the pin's `chamfer_side::outward`). The work is two foot inversions.
+/// The two faces of `edge`, each with its outward unit normal at the edge's middle (the pin's
+/// `chamfer_side::outward`), in the pin's `chamfer_side::faces_along` order (row `PF1380`).
+/// The first face is the face of the edge's blend edge use (`GetBlendEdgeuse`): its use on
+/// the material's side runs with the edge, so its loop seen from outside runs against the
+/// edge. A probe of the pin's `edge_faces_along` on a block (every edge, ties along the three
+/// axes) puts that face first every time. Where both faces lean alike along a chooser's
+/// direction, the first is the one a two-sided chamfer takes its first size on, as in the
+/// pin. The work is two foot inversions.
 ///
 /// # Errors
 ///
@@ -51,12 +60,30 @@ pub(crate) fn outward(
     let (_, [a, b]) = curve_of(body, edge)?;
     let r = read(body, edge, 0.5 * (a + b), budget, stop)?;
     let mut out = [(r.faces[0], r.n[0]), (r.faces[1], r.n[1])];
-    for slot in &mut out {
+    let mut runs_with = [false; 2];
+    let fins: Vec<_> = body
+        .edge(edge)
+        .ok_or(TraceError::NoEdge { edge })?
+        .fins()
+        .collect();
+    for (slot, with) in out.iter_mut().zip(&mut runs_with) {
         let face = body.face(slot.0).ok_or(TraceError::NotTwoFaces { edge })?;
         // the natural normal points out of the material where the material is behind it
-        if face.shell(FaceSide::Front).region().is_solid() {
+        let inward = face.shell(FaceSide::Front).region().is_solid();
+        if inward {
             slot.1 = -slot.1;
         }
+        // the face's use runs with the edge in its natural sense; seen from outside, it
+        // runs the other way where the natural normal points into the material
+        let fin = fins
+            .iter()
+            .find(|f| f.face == slot.0)
+            .ok_or(TraceError::NotTwoFaces { edge })?;
+        *with = (fin.sense == Sense::Forward) != inward;
+    }
+    // the pin's first face is the one whose loop, seen from outside, runs against the edge
+    if runs_with[0] && !runs_with[1] {
+        out.swap(0, 1);
     }
     Ok(out)
 }

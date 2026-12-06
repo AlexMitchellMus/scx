@@ -6,7 +6,9 @@
 
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
-use scx_planar::{LoopPlacement, PlacementError, Segment, loop_nearest, placement};
+use scx_planar::{
+    LoopPlacement, PlacementError, Segment, carrier_crossings, loop_nearest, placement,
+};
 
 const TOL: f64 = 1e-7;
 
@@ -230,5 +232,42 @@ fn the_least_distance_refuses_as_the_placement() {
     assert_eq!(
         loop_nearest(&c, &cubic, TOL),
         Err(PlacementError::NotLineOrArc)
+    );
+}
+
+// The pin's `segment_crossings_are_where_the_lines_or_circles_meet` (solidcore-ops
+// tests/prism.rs), for `carrier_crossings` (row PF1396).
+#[test]
+fn carrier_crossings_are_where_the_lines_or_circles_meet() {
+    let p = Point2::new;
+    let x = carrier_crossings(
+        &Segment::line(p(0.0, 0.0), p(2.0, 2.0)),
+        &Segment::line(p(0.0, 2.0), p(2.0, 0.0)),
+    )
+    .unwrap();
+    assert_eq!(x.len(), 1);
+    assert!(x[0].distance(p(1.0, 1.0)) < 1e-12, "{x:?}");
+    let parallel = carrier_crossings(
+        &Segment::line(p(0.0, 0.0), p(1.0, 0.0)),
+        &Segment::line(p(0.0, 1.0), p(1.0, 1.0)),
+    );
+    assert_eq!(parallel, Some(Vec::new()));
+    let circle = Segment::circle(p(0.0, 0.0), 1.0, Sense::Forward);
+    let mut x = carrier_crossings(&circle, &Segment::line(p(-2.0, 0.0), p(2.0, 0.0))).unwrap();
+    x.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(x.len(), 2);
+    assert!(
+        x[0].distance(p(-1.0, 0.0)) < 1e-12 && x[1].distance(p(1.0, 0.0)) < 1e-12,
+        "{x:?}"
+    );
+    // the carriers are unbounded: the lines' segments miss, their lines meet at (5, 5)
+    let far = carrier_crossings(
+        &Segment::line(p(0.0, 0.0), p(1.0, 1.0)),
+        &Segment::line(p(10.0, 0.0), p(9.0, 1.0)),
+    )
+    .unwrap();
+    assert!(
+        far.len() == 1 && far[0].distance(p(5.0, 5.0)) < 1e-12,
+        "{far:?}"
     );
 }

@@ -2930,6 +2930,9 @@ fn pairs(
                     }
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
                     out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
+                    // The tracing's own retry (PF1216, `Owed::ScxRetry`), owed by the result
+                    // built from the answer as a sampled answer's proof is.
+                    out.sampled.extend(traced.owed.map(|owed| ([fa, fb], owed)));
                     Found::traced(traced, res, seams, [na, nb], owed, budget, stop)
                         .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
                 }

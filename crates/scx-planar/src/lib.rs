@@ -68,6 +68,8 @@ mod fit;
 mod general;
 mod inward;
 mod join;
+pub mod line_split;
+mod nurbs_segments;
 mod offset;
 mod placement;
 pub mod point_identity;
@@ -109,12 +111,14 @@ pub use inward::{InwardBoundError, inward_bound, inward_bound_along};
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };
+pub use nurbs_segments::{NurbsSegmentsError, nurbs_segments};
 pub use offset::{
     Above, Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PastError,
     PieceCarrier, PlanPiece, PlanRef, PlanRing, Section, offset, offset_within,
 };
 pub use placement::{
-    LoopPlacement, MAX_PIECES as MAX_PLACEMENT_PIECES, PlacementError, loop_nearest, placement,
+    LoopPlacement, MAX_PIECES as MAX_PLACEMENT_PIECES, PlacementError, carrier_crossings,
+    loop_nearest, placement,
 };
 pub use polyline::{
     PolylineClosest, PolylineCrossings, PolylineError, PolylineMeet, PolylineOverlap,
@@ -135,10 +139,10 @@ pub use sketch_projection::{
     COLLAPSE, ControlSpline, EDGE_WORK, EdgeRead, MIN_LENGTH, PARALLEL, PlaneRelation, SketchImage,
     SketchPiece, SketchProjectionError, circle_edge, circle_plane, classify_control,
     classify_control_at_plane, classify_pieces, coalesce_linear, cylinder_projection, edge_segment,
-    edge_segments, has_parallel_projection, line_or_point, one_arc_chain, plane_relation,
-    project_arcs, project_beziers, project_control, project_edge_curve, project_ellipse,
-    project_fit, project_full_ellipse, project_points, projection_scale, read_in_plane,
-    split_spline_at,
+    edge_segments, end_tangent_circle, has_parallel_projection, line_or_point, one_arc_chain,
+    plane_relation, project_arcs, project_beziers, project_control, project_edge_curve,
+    project_ellipse, project_fit, project_full_ellipse, project_points, projection_scale,
+    read_in_plane, split_spline_at,
 };
 pub use stack::{Directed, Stack, StackCorner, StackSource};
 pub use transform::{

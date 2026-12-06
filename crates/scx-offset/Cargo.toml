@@ -32,6 +32,8 @@ scx-nurbs = { path = "../scx-nurbs" }
 scx-planar = { path = "../scx-planar" }
 # offset_sheets' stitch of the offset faces (OF7).
 scx-stitch = { path = "../scx-stitch" }
+# thicken's crease between faces not both planes: the meet of their offsets (PF1049).
+scx-ssi = { path = "../scx-ssi" }
 scx-surface = { path = "../scx-surface" }
 # A thin feature's NURBS faces read by their control nets (the pin's #23953).
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }

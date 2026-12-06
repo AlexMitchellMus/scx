@@ -187,7 +187,7 @@ fn two_pins_a_zone_apart_join_a_plate() {
 /// the turn (PF783).
 #[test]
 fn a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run() {
-    let (mut fails, mut open, mut unproven, mut stray) = (Vec::new(), 0, 0, 0);
+    let (mut fails, mut stray) = (Vec::new(), 0);
     for (k, turn) in Turn::all().iter().enumerate() {
         let slab = turn.block([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]);
         let low = turn.block([-1.0, 0.0, 10.0], [2.0, 2.0, 2.0]);
@@ -198,25 +198,11 @@ fn a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run() {
                 for swap in [false, true] {
                     let made = union(&slab, first, swap).and_then(|b| union(&b, then, swap));
                     let case = format!("turn {k}, step {z} zones, {order}, swap {swap}");
-                    // Open (PF605): the step within 1e-9 of one zone, in the turned frame. The pin
-                    // builds the one it was asked, exactly one, with both tops.
+                    // The step within 1e-9 of one zone, in the turned frame: the tie. Each
+                    // run of the two tops' rims reads one verdict (PF605 step 1), so every
+                    // order builds; the pin builds the one it was asked, exactly one, with
+                    // both tops.
                     let at_zone = k == 1 && (z - 1.0).abs() < 1e-9;
-                    if at_zone && made.as_ref().is_err_and(|e| e.starts_with("Defect(Trace")) {
-                        open += 1;
-                        continue;
-                    }
-                    // A step 1e-10 under one zone: since PF990 the two tops' front edges run
-                    // along each other, and in two of the four orders one top's plane takes
-                    // the other's edge, its certified distance straddling the zone: unproven,
-                    // not a defect (PF1022).
-                    if at_zone
-                        && made
-                            .as_ref()
-                            .is_err_and(|e| e.starts_with("Unsupported(Pcurve"))
-                    {
-                        unproven += 1;
-                        continue;
-                    }
                     let slack = match (k, z < 1.0 + 1e-9) {
                         (_, false) => 0.0,
                         (0, true) => 4.0 * s,
@@ -246,7 +232,36 @@ fn a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run() {
         }
     }
     assert!(fails.is_empty(), "{} {fails:#?}", fails.len());
-    assert_eq!(open, 24, "the open rows");
-    assert_eq!(unproven, 2, "the rows at the tie whose pcurve is unproven");
-    assert_eq!(stray, 2, "the rows at the tie with a vertex left");
+    assert_eq!(stray, 32, "the rows at the tie with a vertex left");
+}
+
+/// PF605 step 1: #22458's shelf (`pf48_49`'s `a_shifted_shelf_joins_across_the_coincidence_window`)
+/// at exactly d = 1e-5, upright and turned, both orders. Each shelf corner on the pocket's
+/// rim reads the verdict of the straight run it ends (the shelf's rim along the wall's, the
+/// shelf's edge along the wall's plane), so the corners of one run answer alike; the pin
+/// builds all four joined (3968, 16 faces). Turned, the corners once read apart and the
+/// union refused `NearWithoutBoundary`.
+#[test]
+fn a_shelf_at_the_resolution_joins_upright_and_turned() {
+    let d = 1e-5;
+    for (k, turn) in Turn::all().iter().enumerate() {
+        let doc = scx_brep::Document::default();
+        let pocketed = boolean(
+            &turn.block([0.0; 3], [20.0; 3]),
+            &turn.block([2.0; 3], [16.0, 16.0, 18.0]),
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let shelf = turn.block([2.0 - d, 8.0, 2.0], [16.0, 2.0, 18.0]);
+        for swap in [false, true] {
+            let made = union(&pocketed, &shelf, swap);
+            let case = format!("turn {k}, swap {swap}");
+            assert_eq!(fault(&made, 3968.0, 36.0 * d), None, "{case}");
+            let b = made.unwrap();
+            let got = [b.faces().count(), b.edges().count(), b.vertices().count()];
+            assert_eq!(got, [16, 36, 24], "{case}");
+        }
+    }
 }

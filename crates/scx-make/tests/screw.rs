@@ -1467,3 +1467,63 @@ fn the_pins_dip_is_refused_and_its_bulge_builds() {
         assert_on_screw(&b, &plain(), 1.0, 8.0, 3.0, &[], &bulge, approx());
     }
 }
+
+/// PF1045 rest: a general curve touching the axis only at an end builds, as the pin's screw
+/// takes it (its `refuse_crossing` refuses only a curve past the axis): a cubic from one end
+/// of a line on the axis round to its other end, and a quartic Bézier from a lone vertex on
+/// it. A cubic reaching the axis tangent to it (its control point beside that end on the axis
+/// too) is refused: the control-point bound cannot tell it from one running along the axis.
+#[test]
+fn a_general_curve_touching_the_axis_at_an_end_builds() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let dome = vec![
+        Seg::Gen(Segment::cubic(
+            p(0.0, -1.0),
+            p(2.0, -0.5),
+            p(2.0, 0.5),
+            p(0.0, 1.0),
+        )),
+        Seg::Line([0.0, 1.0], [0.0, -1.0]),
+    ];
+    let point = vec![
+        Seg::Gen(
+            Segment::bezier(&[
+                p(0.0, 0.0),
+                p(1.0, -0.5),
+                p(2.0, -1.0),
+                p(2.5, -0.5),
+                p(3.0, -1.0),
+            ])
+            .unwrap(),
+        ),
+        Seg::Line([3.0, -1.0], [3.0, 1.0]),
+        Seg::Line([3.0, 1.0], [0.0, 0.0]),
+    ];
+    for (what, profile) in [("dome", &dome), ("point", &point)] {
+        let want = pappus(profile, 0.75);
+        for walls in [Walls::Pieces, Walls::Joined] {
+            let b = make(
+                std::slice::from_ref(profile),
+                &plain(),
+                &motion(8.0, 0.75, &[], walls),
+            );
+            assert_volume(&b, &plain(), want, &format!("{what} {walls:?}"));
+            assert_on_screw(&b, &plain(), 1.0, 8.0, 0.75, &[], profile, approx());
+        }
+    }
+    let tangent = vec![
+        Seg::Line([0.0, -1.0], [2.0, -1.0]),
+        Seg::Line([2.0, -1.0], [2.0, 1.0]),
+        Seg::Gen(Segment::cubic(
+            p(2.0, 1.0),
+            p(1.0, 1.0),
+            p(0.0, 0.0),
+            p(0.0, -1.0),
+        )),
+    ];
+    let got = refusal(
+        std::slice::from_ref(&tangent),
+        &motion(8.0, 0.75, &[], Walls::Pieces),
+    );
+    assert!(matches!(got, ScrewFault::Axis { .. }), "{got:?}");
+}

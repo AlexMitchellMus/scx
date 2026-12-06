@@ -184,7 +184,7 @@ pub(crate) fn loops_of(region: &Region) -> impl Iterator<Item = (&scx_planar::Lo
 /// region runs the loop, from `given` in the order [`Region::new`] was given it (a missing
 /// entry `false`). Turned, region segment `k` is given segment `n - 1 - k`, and the one
 /// before it given segment `n - k`, which goes on it when given `n - k` joins.
-fn joins_in_loop(given: &[bool], turned: bool, n: usize) -> Vec<bool> {
+pub(crate) fn joins_in_loop(given: &[bool], turned: bool, n: usize) -> Vec<bool> {
     let at = |i: usize| given.get(i % n.max(1)).copied().unwrap_or(false);
     (0..n)
         .map(|k| if turned { at(n - k) } else { at(k) })
@@ -194,7 +194,7 @@ fn joins_in_loop(given: &[bool], turned: bool, n: usize) -> Vec<bool> {
 /// The runs of a loop of `n` segments (`joins` in loop order): each its segments' indices in
 /// loop order, a run starting at a segment that does not join the one before it. A loop
 /// whose every segment joins is one run from segment 0.
-fn runs_of(joins: &[bool], n: usize) -> Vec<Vec<usize>> {
+pub(crate) fn runs_of(joins: &[bool], n: usize) -> Vec<Vec<usize>> {
     let joined = |i: usize| joins.get(i).copied().unwrap_or(false);
     let Some(first) = (0..n).find(|&i| !joined(i)) else {
         return if n == 0 {
@@ -459,20 +459,30 @@ fn joined_run(
     Ok([bot, tip])
 }
 
-/// A piece of a run at height `z` as the exact NURBS curve it is: a line as its degree-1
-/// span, an arc as the circle's rational quadratic pieces (an ellipse arc with equal axes),
-/// any other as [`general_curve`]. A whole circle is a loop of its own, never a piece.
+/// A piece of a run at height `z` as the exact NURBS curve it is ([`piece_nurbs`]).
 fn piece_curve(
     place: &Place,
     s: &Segment,
     z: f64,
     at: SegmentRef,
 ) -> Result<NurbsCurve<3>, MakeError> {
+    piece_nurbs(s, &|p| place.at(p, z).to_array(), at)
+}
+
+/// A piece of a run, its points carried by the affine `lift`, as the exact NURBS curve it
+/// is: a line as its degree-1 span, an arc as the circle's rational quadratic pieces (an
+/// ellipse arc with equal axes), any other as [`segment_nurbs`]. A whole circle is a loop of
+/// its own, never a piece ([`Unsupported::Segment`]).
+pub(crate) fn piece_nurbs<const D: usize>(
+    s: &Segment,
+    lift: &impl Fn(Point2) -> [f64; D],
+    at: SegmentRef,
+) -> Result<NurbsCurve<D>, MakeError> {
     match *s {
         Segment::Line { start, end } => {
             let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0])
                 .map_err(scx_curve::CurveError::Nurbs)?;
-            let pts = vec![place.at(start, z).to_array(), place.at(end, z).to_array()];
+            let pts = vec![lift(start), lift(end)];
             Ok(NurbsCurve::new(k, pts, None).map_err(scx_curve::CurveError::Nurbs)?)
         }
         Segment::Arc {
@@ -489,10 +499,10 @@ fn piece_curve(
                 end,
                 sense,
             };
-            general_curve(place, &ellipse, z, at)
+            segment_nurbs(&ellipse, lift, at)
         }
         Segment::Circle { .. } => Err(MakeError::Unsupported(Unsupported::Segment(at))),
-        _ => general_curve(place, s, z, at),
+        _ => segment_nurbs(s, lift, at),
     }
 }
 

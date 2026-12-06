@@ -29,9 +29,9 @@
 //!   hyperbola arc or a Bézier sweeps the procedural sweep of its exact NURBS form
 //!   (`segment_nurbs`) over `[0, 1]`. Its reach (side of the axis, clearance, height) is the
 //!   certified extent of that form ([`scx_curve::Curve2::extent_over`]) widened by the
-//!   resolution, as the pin decides on Bézier hulls (`reaches_past`). It may not touch the
-//!   axis: one reaching it is [`ScrewFault::Axis`] (the pin also takes one touching only at
-//!   an end).
+//!   resolution, as the pin decides on Bézier hulls (`reaches_past`). It may touch the axis
+//!   only at an end, every other control point of its form off it (`touches_at_an_end`);
+//!   one reaching it otherwise is [`ScrewFault::Axis`].
 //! - **Caps** are the region placed at each end of the turn, in the meridian planes there.
 //! - **The fronts face away from the solid.** A hole sweeps an inner wall of the same
 //!   shell, which the caps join to the outer walls.
@@ -853,10 +853,7 @@ fn axis_runs(
     zone: f64,
 ) -> Result<(), MakeError> {
     let on = |p: Point2| p.x.abs() <= zone;
-    let start = |s: &Segment| match *s {
-        Segment::Line { start, .. } | Segment::Arc { start, .. } => on(start),
-        _ => false,
-    };
+    let start = |s: &Segment| !matches!(s, Segment::Circle { .. }) && on(s.start());
     let along = |s: &Segment| matches!(*s, Segment::Line { start, end } if on(start) && on(end));
     let mut runs = 0;
     for (l, lp) in loops.iter().enumerate() {
@@ -876,11 +873,39 @@ fn axis_runs(
 
 /// Whether segment `s`, on the side `side` of the axis and reaching it, touches it only at an
 /// end (within `zone`): a line always, an arc only from an end and not reaching it inside.
+///
+/// Any other curve (PF1045; the pin's screw takes one touching the axis only at an end, its
+/// `refuse_crossing` refusing only a curve past it) when an end is on the axis and every
+/// other control point of its exact NURBS form ([`segment_nurbs`]) is more than `zone` off
+/// the axis on `side`. The curve is a convex combination of its control points with
+/// positive weights, so away from its ends it keeps more than `zone` off: decided on the
+/// form, not sampled. A bound, not the exact touch: a curve leaving the axis tangent to it
+/// (its second control point on the axis too) is refused though it touches only at its end.
 fn touches_at_an_end(s: &Segment, side: f64, zone: f64) -> bool {
     match *s {
         Segment::Line { .. } => true,
         Segment::Arc { start, end, .. } => {
             (start.x.abs() <= zone || end.x.abs() <= zone) && inner_clearance(s, side) > zone
+        }
+        _ if s.is_general() => {
+            let at = SegmentRef {
+                in_loop: LoopId::Outer,
+                segment: 0,
+            };
+            let Ok(c) = segment_nurbs(s, &|p: Point2| [p.x, p.y], at) else {
+                return false;
+            };
+            let pts = c.points();
+            let n = pts.len();
+            let on = |p: &[f64; 2]| p[0].abs() <= zone;
+            let off = |p: &[f64; 2]| side * p[0] > zone;
+            let (Some(first), Some(last)) = (pts.first(), pts.last()) else {
+                return false;
+            };
+            (on(first) || on(last))
+                && (on(first) || off(first))
+                && (on(last) || off(last))
+                && pts.iter().take(n - 1).skip(1).all(off)
         }
         _ => false,
     }
@@ -916,7 +941,8 @@ fn inner_clearance(s: &Segment, side: f64) -> f64 {
     }
 }
 
-/// `s` with its ends moved by `snap` (an arc keeps its centre).
+/// `s` with its ends moved by `snap` (an arc keeps its centre, an ellipse arc its ellipse,
+/// a cubic, a hyperbola arc or a Bézier its inner control points).
 fn snapped(s: &Segment, snap: impl Fn(Point2) -> Point2) -> Segment {
     match *s {
         Segment::Line { start, end } => Segment::line(snap(start), snap(end)),
@@ -926,6 +952,39 @@ fn snapped(s: &Segment, snap: impl Fn(Point2) -> Point2) -> Segment {
             end,
             sense,
         } => Segment::arc(centre, snap(start), snap(end), sense),
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start,
+            end,
+            sense,
+        } => Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start: snap(start),
+            end: snap(end),
+            sense,
+        },
+        Segment::Cubic { start, c1, c2, end } => Segment::cubic(snap(start), c1, c2, snap(end)),
+        Segment::Hyperbola {
+            start,
+            apex,
+            end,
+            weight,
+        } => Segment::Hyperbola {
+            start: snap(start),
+            apex,
+            end: snap(end),
+            weight,
+        },
+        Segment::Bezier(b) => Segment::Bezier(
+            b.reversed()
+                .with_end(snap(b.start()))
+                .reversed()
+                .with_end(snap(b.end())),
+        ),
         other => other,
     }
 }
@@ -1443,7 +1502,7 @@ fn wall(
             })
         }
         // An ellipse arc, a cubic, a hyperbola arc or a Bézier: its exact NURBS form (PF1045).
-        // It never touches the axis (the checks refuse that), so no end is on it.
+        // It touches the axis only at an end (`touches_at_an_end`), snapped onto it.
         _ => {
             let s = if along { *s } else { s.reversed() };
             let curve = unit_domain(segment_nurbs(&s, &|p| lift(p).to_array(), at)?)?;
@@ -1453,7 +1512,7 @@ fn wall(
                 form: Form::Nurbs(curve),
                 start: lift(s.start()),
                 axial: None,
-                start_on_axis: false,
+                start_on_axis: on(s.start()),
                 on_axis: false,
             })
         }

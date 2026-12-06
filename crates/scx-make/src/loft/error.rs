@@ -285,6 +285,23 @@ pub enum LoftRefusal {
     /// the first and the other way over most of the loft. [`loft`](super::loft) has then been made
     /// both ways round; a loft to a point or along rails or guides is made one way only.
     InsideOut,
+    /// A sweep through stations joined at its ends whose last section is not its first,
+    /// started at one of its joints and running the same way (within the resolution), or that
+    /// has fewer than three stations, open sections or a first section in no plane
+    /// ([`sweep_stations`](super::sweep_stations) with [`StationEnds::Joined`](super::StationEnds::Joined)).
+    NotJoined,
+    /// A sweep through stations needs from two to
+    /// [`MAX_STATIONS`](super::MAX_STATIONS) stations.
+    StationCount {
+        /// How many were given.
+        count: usize,
+    },
+    /// A station's map is not finite, moves the origin past `MAX_COORD`, stretches an axis to
+    /// 1e6 or more, or is not proved regular (the pin's `maps_ok`).
+    StationMap {
+        /// Which station.
+        station: usize,
+    },
     /// Sections on parallel planes whose skin at their chord lengths leaves the slab beside an
     /// end section and comes back through that section's inside, so the wall would cross the end
     /// face, while the skin at the planes' heights swings farther out of the slab or the
@@ -571,6 +588,9 @@ impl LoftError {
             Self::Refused(LoftRefusal::NotParallel) => "loft_hull_not_parallel",
             Self::Refused(LoftRefusal::FreeForm { .. }) => "loft_hull_free_form",
             Self::Refused(LoftRefusal::InsideOut) => "loft_inside_out",
+            Self::Refused(LoftRefusal::NotJoined) => "loft_not_joined",
+            Self::Refused(LoftRefusal::StationCount { .. }) => "loft_station_count",
+            Self::Refused(LoftRefusal::StationMap { .. }) => "loft_station_map",
             Self::Refused(LoftRefusal::BackThroughEnd) => "loft_back_through_end",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
@@ -807,6 +827,19 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::InsideOut) => write!(
                 f,
                 "the loft is inside out: its first step runs against the rest of it"
+            ),
+            Self::Refused(LoftRefusal::NotJoined) => write!(
+                f,
+                "the sweep's last section is not its first started at one of its joints, so its ends cannot be joined"
+            ),
+            Self::Refused(LoftRefusal::StationCount { count }) => write!(
+                f,
+                "a sweep through stations needs from 2 to {} stations, not {count}",
+                super::MAX_STATIONS
+            ),
+            Self::Refused(LoftRefusal::StationMap { station }) => write!(
+                f,
+                "station {station}'s map is not finite, too large or not proved regular"
             ),
             Self::Refused(LoftRefusal::ApexNotAhead) => write!(
                 f,

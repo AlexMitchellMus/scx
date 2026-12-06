@@ -97,9 +97,16 @@ pub enum BuildCause {
     FormBackward,
     /// An intersection curve: a traced curve with only its leader. Unsupported (86 Q13).
     IntersectionCurve,
-    /// An open (sheet) shell's face used backward: its surface would have to be turned over.
-    /// Unsupported.
-    BackwardSheetFace,
+    /// An open (sheet) shell's face used backward that could not be turned over
+    /// ([`scx_brep::Draft::turn_over`]): a sheet shell of a solid region, an edge of more than
+    /// two fins, or a pcurve that could not follow the turned surface. The kind and stable name
+    /// are the turn's own ([`scx_brep::ReverseError`]).
+    BackwardSheetFace {
+        /// The turn's refusal kind.
+        kind: ErrorKind,
+        /// The turn's refusal name.
+        why: &'static str,
+    },
     /// A face two shells use. Unsupported.
     SharedFace,
     /// A vertex loop at a pole of its face's surface that no edge loop of the face passes
@@ -126,10 +133,10 @@ impl BuildCause {
             Self::Offset(e) => e.kind(),
             Self::Pcurve(e) => e.kind(),
             Self::TableFull(e) => e.kind(),
-            Self::IntersectionCurve
-            | Self::BackwardSheetFace
-            | Self::SharedFace
-            | Self::PoleVertexLoop => ErrorKind::Unsupported,
+            Self::BackwardSheetFace { kind, .. } => *kind,
+            Self::IntersectionCurve | Self::SharedFace | Self::PoleVertexLoop => {
+                ErrorKind::Unsupported
+            }
             Self::NotRightHanded
             | Self::DegeneratePlane
             | Self::FormOffLabel { .. }
@@ -155,7 +162,7 @@ impl BuildCause {
             Self::FormDirection => "form_direction",
             Self::FormBackward => "form_backward",
             Self::IntersectionCurve => "intersection_curve",
-            Self::BackwardSheetFace => "backward_sheet_face",
+            Self::BackwardSheetFace { .. } => "backward_sheet_face",
             Self::SharedFace => "shared_face",
             Self::PoleVertexLoop => "pole_vertex_loop",
             Self::Pcurve(_) => "pcurve",
@@ -190,7 +197,9 @@ impl fmt::Display for BuildCause {
             Self::IntersectionCurve => {
                 f.write_str("an intersection curve has no constructor from its leader")
             }
-            Self::BackwardSheetFace => f.write_str("a sheet's face used backward is not built yet"),
+            Self::BackwardSheetFace { why, .. } => {
+                write!(f, "a sheet's face used backward was not turned over: {why}")
+            }
             Self::SharedFace => f.write_str("a face used by two shells is not built yet"),
             Self::PoleVertexLoop => {
                 f.write_str("a vertex loop at a pole no edge loop passes would need a seam")

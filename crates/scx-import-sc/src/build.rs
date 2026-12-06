@@ -60,7 +60,8 @@ use std::sync::Arc;
 use scx_brep::op::Raise;
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FittedUse, Given,
-    LoopRecord, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    LoopRecord, PcurveWriteError, RegionId, ReverseError, ShellId, ShellRecord, TransformError,
+    UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -96,6 +97,29 @@ pub fn curve(edge: &record::Edge, allowance_mm: f64) -> Result<EdgeCurve, BuildE
 /// As [`curve`], for a face.
 pub fn surface(face: &record::Face, allowance_mm: f64) -> Result<(Surface, Kept), BuildError> {
     geom::surface(face, allowance_mm, &mut Budget::unlimited(), &Stop::new())
+        .map_err(|c| BuildError::at(Site::Body, c))
+}
+
+/// The bound a record stores for an offset face whose definition is `definition` and whose net
+/// (its form, the face's `nurbs`) is `net` (pin `blend_definition::offset_bound`, which
+/// SolidCraft calls when it moves a record's numbers itself): the bound this reader proves on
+/// these very numbers ([`surface`]'s offset, [`scx_surface::Offset::from_net`]), so a record
+/// moved outside the kernel, its numbers moved by the mover's own rounding, reads back as
+/// stored. It is the definition's stated bound where the moved numbers prove within it, and
+/// the proof's own, tighter than any point surely past, where they do not; the pin re-proves
+/// from scratch in both cases. Either way the reader takes it.
+///
+/// # Errors
+///
+/// [`BuildError`] at [`Site::Body`]: [`BuildCause::Structure`] for a net that is no spline,
+/// [`BuildCause::Offset`] for a definition its net is surely not within (the stated bound
+/// broken by a point surely past it), a net past the base's domain, or a fold; and the
+/// causes of making the base and the net from their numbers.
+pub fn offset_bound(
+    definition: &record::blend::OffsetDefinitionRecord,
+    net: &record::Surface,
+) -> Result<f64, BuildError> {
+    geom::offset_bound(definition, net, &mut Budget::unlimited(), &Stop::new())
         .map_err(|c| BuildError::at(Site::Body, c))
 }
 
@@ -160,6 +184,11 @@ pub struct Built {
     /// the edge's reach, with that use's bound raised to the gap measured ([`Basis::Measured`];
     /// see [`build_as`]); empty under [`Trust::Exact`].
     pub raised: Vec<Raise>,
+    /// The faces (positions in the record) an open shell uses backward, turned over so that
+    /// each one's front is the record's side ([`Draft::turn_over`]): their surfaces are the
+    /// record's reversed along `v`, so a definition kept for one ([`Built::stored`]) is the
+    /// record's, not turned. Empty under [`Layout::Sheets`], which does not read `forward`.
+    pub turned: Vec<u32>,
 }
 
 /// A tolerance's half within this much (relative) of the document's zone is the zone: the
@@ -382,6 +411,7 @@ pub fn build_as(
     let mut stored = Vec::new();
     let mut fitted = Vec::new();
     let mut raised = Vec::new();
+    let mut turned = Vec::new();
     for (fi, f) in body.faces.iter().enumerate() {
         let site = Site::Face(fi as u32);
         let sides = match uses.get(fi).map(Vec::as_slice) {
@@ -389,8 +419,14 @@ pub fn build_as(
                 let sh = index.shells.get(*s).ok_or_else(|| missing(site))?.inside;
                 [sh, sh]
             }
-            Some([(s, forward)]) => sides(body, &plan, &index, *s, *forward)
-                .ok_or_else(|| BuildError::at(site, BuildCause::BackwardSheetFace))?,
+            Some([(s, forward)]) => {
+                let (sides, turn) =
+                    sides(body, &plan, &index, *s, *forward).ok_or_else(|| missing(site))?;
+                if turn {
+                    turned.push(fi as u32);
+                }
+                sides
+            }
             _ => return Err(BuildError::at(site, BuildCause::SharedFace)),
         };
         let (surf, kept) =
@@ -497,6 +533,28 @@ pub fn build_as(
             after,
         }));
     }
+    if let Some(&first) = turned.first() {
+        let ids: Vec<FaceId> = turned
+            .iter()
+            .filter_map(|&fi| index.faces.get(fi as usize).copied())
+            .collect();
+        draft.turn_over(doc, &ids).map_err(|e| {
+            let at = match &e {
+                ReverseError::NotSheet { face } => index.faces.iter().position(|f| f == face),
+                ReverseError::Pcurve(TransformError::Pcurve { face, .. }) => {
+                    index.faces.iter().position(|f| f == face)
+                }
+                _ => None,
+            };
+            BuildError::at(
+                Site::Face(at.map_or(first, |p| p as u32)),
+                BuildCause::BackwardSheetFace {
+                    kind: e.kind(),
+                    why: e.name(),
+                },
+            )
+        })?;
+    }
     Ok(Built {
         draft,
         index,
@@ -504,15 +562,25 @@ pub fn build_as(
         stored,
         fitted,
         raised,
+        turned,
     })
 }
 
 /// The two sides of a face the shell `s` uses `forward`: `[front, back]`, front the side its
-/// natural normal points to. `None` for an open shell's face used backward.
-fn sides(body: &Brep, plan: &Plan, index: &Index, s: usize, forward: bool) -> Option<[ShellId; 2]> {
+/// natural normal points to, and whether the face is to be turned over once built. An open
+/// shell (one region lists it: a sheet's) has the face on both sides; one it uses backward is
+/// turned over ([`Draft::turn_over`]), so that its front is the record's side, as the pin's
+/// reader turns it (`backward_sheet_faces`, `Brep::sided`, `Body::turn_over_listed`).
+fn sides(
+    body: &Brep,
+    plan: &Plan,
+    index: &Index,
+    s: usize,
+    forward: bool,
+) -> Option<([ShellId; 2], bool)> {
     let ids = *index.shells.get(s)?;
     match ids.outside {
-        None => forward.then_some([ids.inside, ids.inside]),
+        None => Some(([ids.inside, ids.inside], !forward)),
         Some(outside) => {
             // The normal points out of the material: out of a solid region the shell encloses
             // (into the region around it), into a void it encloses.
@@ -523,11 +591,14 @@ fn sides(body: &Brep, plan: &Plan, index: &Index, s: usize, forward: bool) -> Op
             } else {
                 (outside, ids.inside)
             };
-            Some(if forward {
-                [normal, other]
-            } else {
-                [other, normal]
-            })
+            Some((
+                if forward {
+                    [normal, other]
+                } else {
+                    [other, normal]
+                },
+                false,
+            ))
         }
     }
 }

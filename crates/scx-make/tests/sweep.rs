@@ -24,7 +24,8 @@ use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, EdgeShape, FaceSide};
 use scx_curve::Curve;
 use scx_make::{
-    MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, Wall, sweep,
+    LawFault, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, Wall,
+    sweep,
 };
 
 /// The plain sweep: no law.
@@ -703,8 +704,13 @@ fn refuses_mitres_that_meet() {
     assert_mass(&b, tube(4.0, 8.0, 21.5, true), "zig");
 }
 
+/// A misplaced plain profile along a line is carried from where it lies (PF1046, the pin's
+/// `sweep_along_segments`): off the start, the unit square's prism `10`; tilted, every
+/// plane `z = c` holds its shadow, `cos(tilt) * 10` (to the walls' nets, 1e-7). One whose plane holds the path's tangent
+/// would sweep in its own plane into nothing; the pin refuses it since #23661, here as a
+/// crossing law.
 #[test]
-fn refuses_a_misplaced_profile() {
+fn a_misplaced_profile_is_carried_or_refused_edge_on() {
     let pieces = polyline(&[Point3::ORIGIN, p3(0.0, 0.0, 10.0)]);
     let off = Frame::new(
         p3(0.5, 0.0, 0.0),
@@ -712,24 +718,27 @@ fn refuses_a_misplaced_profile() {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let e = refusal(&[square(1.0)], &off, &pieces);
-    assert!(
-        matches!(e, MakeError::Refused(Refusal::Placement { .. })),
-        "{e:?}"
-    );
+    let carried = |frame: &Frame| {
+        let m = sweep(
+            &region(&[square(1.0)]),
+            frame,
+            &path(&pieces),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        assert_closed(&m.body, 2, 2);
+        measure(&m.body).volume
+    };
+    let near = |got: f64, want: f64| assert!((got - want).abs() <= 1e-7 * want, "{got} {want}");
+    near(carried(&off), 10.0);
     let tilted = Frame::new(
         Point3::ORIGIN,
         Vec3::new(0.1, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let e = refusal(&[square(1.0)], &tilted, &pieces);
-    assert!(
-        matches!(e, MakeError::Refused(Refusal::Placement { .. })),
-        "{e:?}"
-    );
-    // A profile whose plane holds the path's tangent would sweep in its own
-    // plane into nothing; the pin refuses it since #23661.
+    near(carried(&tilted), 10.0 / 1.01_f64.sqrt());
     let edge_on = Frame::new(
         Point3::ORIGIN,
         Vec3::new(1.0, 0.0, 0.0),
@@ -738,7 +747,10 @@ fn refuses_a_misplaced_profile() {
     .unwrap();
     let e = refusal(&[square(1.0)], &edge_on, &pieces);
     assert!(
-        matches!(e, MakeError::Refused(Refusal::Placement { .. })),
+        matches!(
+            e,
+            MakeError::Refused(Refusal::Law(LawFault::Crossing { .. }))
+        ),
         "{e:?}"
     );
 }

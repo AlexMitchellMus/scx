@@ -3388,10 +3388,11 @@ fn the_lobed_disc_is_capped_past_the_vertex_where_the_spline_leaves_nearly_along
             (want - pin).abs() <= 2e-9,
             "bulge {bulge}: want {want} pin {pin}"
         );
-        // the pin is within 1e-9 of the integral; scx within 1.3e-6, as at 49.5 and 49.525,
-        // which built before
+        // the pin is within 1e-9 of the integral; scx within 2.2e-7 (1.2e-6 before its
+        // field branches' spans were measured at their thirds, PF1170 c), inside the 1e-6 the
+        // pin's replay of these discs holds
         assert!(
-            (removed - want).abs() <= 2e-6,
+            (removed - want).abs() <= 1e-6,
             "bulge {bulge}: removed {removed} against {want}"
         );
     }

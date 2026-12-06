@@ -1128,21 +1128,89 @@ fn a_free_form_sweep_reports_its_placements() {
     assert!((s.middle - 0.5).abs() <= 0.5 / 16.0, "middle {}", s.middle);
 }
 
-/// A path that starts off the profile's plane is still refused: the pin would carry the
-/// profile rigidly from where it lies; here it must lie on the path's start.
+/// A path of lines and arcs that starts off the profile's plane carries the profile rigidly
+/// from where it lies, as the pin does (PF1046): the unit disc square to the line but 1 ahead
+/// of its start moves 10 along it (`10 pi`), then turns a quarter about the arc's axis, which
+/// its centroid is 10 from across the plane (`pi / 2 * pi * 10`).
 #[test]
-fn a_path_starting_off_the_profile_plane_is_refused() {
+fn a_path_starting_off_the_profile_plane_is_carried_from_where_it_lies() {
     let (region, plane) = disc_off_origin(p3(1.0, 3.0, 0.0));
-    let e = run(|cx| {
-        sweep_point_path(
-            &region,
-            &plane,
-            &line_then_quarter(),
-            &PathFrame::Shaped(Shape::PLAIN),
-            cx,
-            &mut Budget::unlimited(),
-        )
-        .unwrap_err()
-    });
-    assert_eq!(e.name(), "placement", "{e:?}");
+    let (body, faces) = swept(&region, &plane, &line_then_quarter());
+    assert_eq!((faces.basis, faces.stations), (None, 0));
+    solid(&body);
+    near(volume(&body), 10.0 * PI + 5.0 * PI * PI, 1e-9, "carried");
+}
+
+/// Shape laws through a corner of lines (PF1275, SolidCraft's `cornered_controlled`): the
+/// exact sweep has no walls for them, so the runs are skinned and mitred as a free-form
+/// path's are. A square (area 1) up 10 and across 10, twisted a quarter turn: every section
+/// is the square, its centroid on the path, so the volume is `20` through the mitre. An
+/// upright one (to `(1, 1, 0)`) turns with the corner by 45 degrees off its law and back
+/// along the run after it: the same volume.
+#[test]
+fn shape_laws_through_a_corner_of_lines_are_skinned() {
+    let path = PointPath::polyline(vec![
+        p3(0.0, 0.0, 0.0),
+        p3(0.0, 0.0, 10.0),
+        p3(10.0, 0.0, 10.0),
+    ]);
+    let start = plane(Point3::ORIGIN, Vec3::Z);
+    let sq = Region::new(square(0.5), Vec::new(), doc().resolution()).unwrap();
+    let twisted = Shape {
+        twist: PI / 2.0,
+        ..Shape::PLAIN
+    };
+    let (body, basis, _) = sweep(&sq, &start, &path, twisted).unwrap();
+    assert_eq!(basis, SAMPLED);
+    solid(&body);
+    near(volume(&body), 20.0, 1e-6, "twisted");
+    let upright = Shape {
+        orientation: Orientation::Direction {
+            along: Vec3::new(1.0, 1.0, 0.0).normalized().unwrap(),
+            least_sine: 1e-3,
+        },
+        ..Shape::PLAIN
+    };
+    let (body, basis, _) = sweep(&sq, &start, &path, upright).unwrap();
+    assert_eq!(basis, SAMPLED);
+    solid(&body);
+    // the skin through the stations turning back is within 3.3e-6 of the truth here (the
+    // straight twisted runs within 1e-6): sampled, owing PathSkin
+    near(volume(&body), 20.0, 1e-5, "upright");
+    // the plain sweep along the same corner is still the exact one
+    let (_, basis, stations) = sweep(&sq, &start, &path, Shape::PLAIN).unwrap();
+    assert_eq!((basis, stations), (None, 0));
+}
+
+/// Shape laws round a closed path of arcs (PF1275): a square (area 4) kept upright to
+/// `(0, 1, 1)` round a circle of radius 10 in `z = 0`, its centroid on the path, has
+/// Pappus's volume `4 * 20 pi`; an end scale never lands the last section on the first.
+#[test]
+fn shape_laws_round_a_closed_path_of_arcs_are_skinned() {
+    let a = p3(10.0, 0.0, 0.0);
+    let ring = PointPath {
+        pieces: vec![PathPiece::Segs(vec![
+            arc_through(a, p3(0.0, 10.0, 0.0), p3(-10.0, 0.0, 0.0)),
+            arc_through(p3(-10.0, 0.0, 0.0), p3(0.0, -10.0, 0.0), a),
+        ])],
+    };
+    let start = plane(a, Vec3::Y);
+    let sq = Region::new(square(1.0), Vec::new(), doc().resolution()).unwrap();
+    let upright = Shape {
+        orientation: Orientation::Direction {
+            along: Vec3::new(0.0, 1.0, 1.0).normalized().unwrap(),
+            least_sine: 1e-3,
+        },
+        ..Shape::PLAIN
+    };
+    let (body, basis, _) = sweep(&sq, &start, &ring, upright).unwrap();
+    assert_eq!(basis, SAMPLED);
+    solid(&body);
+    near(volume(&body), 80.0 * PI, 1e-6, "ring");
+    let grown = Shape {
+        end_scale: 1.5,
+        ..upright
+    };
+    let e = sweep(&sq, &start, &ring, grown).unwrap_err();
+    assert_eq!(e.name(), "closed_turned", "{e:?}");
 }

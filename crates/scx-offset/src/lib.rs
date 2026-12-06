@@ -18,6 +18,7 @@
 
 mod apex;
 mod blends;
+mod bridge;
 mod closes;
 mod consumed;
 mod draft;
@@ -35,6 +36,7 @@ mod outline;
 mod passes;
 mod planar;
 mod reach;
+mod read_nets;
 mod regions;
 mod revolved;
 mod round;
