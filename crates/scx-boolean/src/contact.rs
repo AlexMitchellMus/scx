@@ -981,8 +981,10 @@ fn ef(
         }))?;
     // A procedural face is read through its net, the reach widened by its bound (BO32),
     // unless the intersector reads it by its own closed form (a turned line's hyperboloid,
-    // BB2): the exact quadric decides an edge lying on it, where the net leaves it undecided.
-    let (surface, gap) = if scx_surface::reads_exactly(fc.surface()) {
+    // BB2): the exact quadric decides an edge lying on it, where the net leaves it undecided;
+    // and for a circle on a revolution's axis in a plane through it (a ball's seam), the
+    // generator against the circle's sphere (PF1551).
+    let (surface, gap) = if scx_surface::reads_exactly_along(curve, interval, fc.surface()) {
         (std::borrow::Cow::Borrowed(fc.surface()), 0.0)
     } else {
         read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm())
