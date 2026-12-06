@@ -48998,6 +48998,79 @@ sampled: none. retries: none. slow-downs: none measured. solidcore bugs: none. p
 - Left: the round at d = -1.1e-5 (Corner End(RunsOut)): the join is right (Solid, closed form), but the vertex\x27s end face is the 1.1e-5 sliver of the block\x27s x = 0 face, and the top rail leaves onto the side face beyond it, so `runout::end_face` finds no single end face. Ruled 12-06 (coordinator): left refused on purpose, a parity flag of BO44-1's class (the pin's join holds the 1.1e-5 gap as a touch, one seam, and rounds that). Asserted by scx-blend `hair_off_end::the_round_past_the_contact_rule_outside_is_refused`; building it (a run-out end over the strip and the side beyond it, beyond the pin) is PF1665 (L).
 - sampled: none. retries: none. slow-downs: no added pass (one more term under a square root in `conic_off_line`, one min in `bridged`); op cost not measured against the pin (the three rows were refused on main; batch case-cost by the coordinator). solidcore bugs: none. pin-shape: none.
 
+## stepped-chamfer1 port slice 1 as built (12-06)
+
+PF1212: in stepped_chamfers curved_part at 0.25, scx built 19/46/29 faces/edges/vertices
+against the pin's 18/43/27. The extra face was a needless split. The two faces lie on one
+blend surface (the cove-slope chamfer's net). Their areas sum to the area of the pin's single
+net face F16 (0.785094), and the pin builds that piece as one face: its Join
+(`join::rolled_sides`) extends the next link's face back to the rolled rail's ball.
+
+How it happened: above the step, the wall's chamfer rolls off the wall onto the cove, over
+their smooth seam, before it reaches the vertex. The PF1006/PF1017 pass in `trace_links`
+looks for the section of the slope link's spine that holds the other link's ball at that
+crossing (`closed::still::held`). That section lies past the vertex, and the slope link's
+spine ended at the join, so no section was found. The plan then built the BL47b roll-on
+piece as a face of its own.
+
+The change has two parts:
+- `trace::rolls_onto` reads, from topology alone, the joins where the link across may roll
+  onto this link's face: a joint the chain does not turn at, one shared face, and an edge at
+  the joint that parts the two other faces.
+- At such joins, the centre-curve spine is marched on past the join by the reach, as past an
+  open end, and the run still ends where it was asked to. `held` then finds the section past
+  the join, both links meet there, and the result is one face. This matches the pin's
+  counts, and the volume is still within the faces' claimed zone of the pin's.
+
+Not done: the turned and mirrored frames. There, Transform drops the slope edge's certified
+accuracy record. The PF1144 centre route is chosen only for edges that carry the record, so
+the spine stays the edge's own spline and those frames still give 19/46/29 (PF1628, tier P).
+Two other routes were tried and backed out because they broke rails_cross and ladder_fold
+tests:
+- sending every rolled-onto spline join to the centre curve (6 tests failed);
+- letting `held` look past the spine's domain (2 tests failed).
+
+retries: none. slow-downs: the extra centre-curve march at rolled-onto joins (see the slice
+report for the numbers). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## check15 port slice 1 as built (12-06)
+
+PF1629 (blocks PF1212). With PF1212's centre-spine join, 1207's r0.5 round (`fillets/1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3`) builds one net face, F9, where main built two: F9 plus the BL47b roll-on piece F11. The check then refused 3 pairs where main refused 1.
+
+The join is correct. F9 now meets the straight round's cylinder F10 on edge e25. That edge is an exact quarter circle, given as a rational quadratic (weights 1, 1/sqrt 2, 1, centred on F10's axis, radius 0.5). Main's roll-on piece met F10 on a `Circle` with an `AngleLine` pcurve. On the branch, the pcurve is the cylinder chart of the rational arc (`OnChart`). Its enclosure over the whole quarter turn is unbounded, because the arc's control box touches the axis. So F10's uv box (built from 4-piece enclosures) runs 0.028 rad past the edge's ends.
+
+`band::proved` stretched the outermost pieces out to the box's ends, which gave a slack of 0.085 mm against an allowance of 1e-5 at every count up to 512. F9/F10 was therefore never banded, and the pair was refused as procedural.
+
+The check fix is in scx-check `cross/band.rs` `proved`. At each count, wherever the pieces' reach (the hull of their pcurve enclosures) falls short of an end of the box by more than the allowance allows (gap times the along-side speed, plus the side's accuracy, at least the allowance), the side band is cut to the reach at that end. The box's strip past it is asked with the rest of the box. This is the existing "short edges" rule (PF1503), decided per count instead of from the whole pcurve's enclosure, which `band_of` could not use here.
+
+Proof: every point of the cut band's side lies within a piece's reach. Each piece's slack still bounds its distance from an image of the pcurve, because the parameters known to be reached are those between its neighbours' end images, as before. The proof's other terms are unchanged. The strip past the cut lies outside the band and is asked like any other box.
+
+The fix only adds proofs. Where the cut applies, stretching the piece to the box end gives `slack >= gap * speed`, so `da >= slack + acc >= allowance`, and such a band could never be proved before. Cases that were proved before keep their route. F9/F10 is now decided in 4 asks.
+
+Left over (row PF1653, tier P): F1/F9 and F2/F9 are refused `Unresolved` near the bar corner, where the straight bar edge comes in. The tube's first two of 16 pieces drop there and are asked whole. F2/F9 is main's own refusal. F1/F9 is new because the merged edge e20 is longer (it takes in main's e24), so its dropped stretch is longer. Starting at more pieces was tried and not kept: F1/F9 was still refused at 32, 64 and 128 pieces and decided only at 256 (check 3 s -> 18 s), and F2/F9 was never decided. Main's other undecided pair, F7/F11 at the allowance, is gone along with F11. The total is 2 undecided pairs on the branch and 2 on main (ruled 12-06: land).
+
+retries: none. slow-downs: see the slice report (round + check of r0-5#3, main vs branch). sampled: none. solidcore bugs: none. pin-shape: none.
+
+Not ready (WIP): PF1212's run-on at rolled-onto joins also fires in run_out's tiles (the line and the corner arc of the wall's foot, a tangent chain whose two other faces meet at a smooth seam). At the fit radius 1/2 the arc's round should have no extent and refuse, naming the radius that fits (PassesOverEndFace). With the run-on it builds a piece instead, and the finish refuses EdgeTooShort (7.3e-8), so `passes_over` is never asked. Two scx-blend tests fail: `run_out::a_round_ending_on_a_ridge_names_the_largest_ball_along_its_end_faces_crossing` and `run_out::a_round_passing_over_the_face_it_ends_on_is_refused_naming_the_radius_that_fits`. The pin test pt-2e57669b827b73cc#0 is very likely the same. The PF1017 pass is not reached there (no crossing ball), and clamping the run's limit at the join to the centres' own limit does not change it, so the difference comes from the longer spine's fit.
+
+## stepped-chamfer2 port slice 1 as built (12-06)
+
+PF1212 + PF1629, landed together: stepped-chamfer1's PF1212 commit and check15's band reach cut (both above), rebased on main, plus the fix for the run_out blocker that held them.
+
+The blocker: `trace::rolls_onto` read the joins where the link across may roll onto this link's face from topology alone. It also fired in run_out's tiles, at the joint where the line of the wall's foot runs on into the corner arc: the two other faces (the wall's front and its corner cylinder) meet there at a smooth vertical seam. The spine was then marched on past the join, and at r 1/2 the corner arc's round built a piece whose finish refused EdgeTooShort (7.3e-8) instead of the round failing in the trace and being refused PassesOverEndFace naming the radius that fits. Two tests failed: `run_out::a_round_ending_on_a_ridge_names_the_largest_ball_along_its_end_faces_crossing` and `run_out::a_round_passing_over_the_face_it_ends_on_is_refused_naming_the_radius_that_fits`.
+
+The fix is an up-front geometric condition, narrower than the topology: `trace::leans_toward`. The seam must leave the joint leaning toward the link across, by more than the zone over the blend's size (the cosine of the angle between the seam's and the link across's tangents leaving the joint, times the size, past the zone). Only then does the link across's rail, standing off its edge by about the size, meet the seam before the joint, so that its ball touches this link's face past this link's end. A seam square to the chain is met by both rails at the joint's own section, so there is nothing past the joint to reach. Measured at the joints that fire (tangents leaving the joint):
+- run_out tiles: cosine 0 to 6e-15 (the seam is square to the chain): no run-on, as on main, and both tests pass;
+- stepped_chamfers curved part: cosine 0.796 at the joint where the wall's chamfer rolls onto the cove (the slope link runs on, 18/43/27 as before); -0.796 seen from the other link (no run-on, nor needed); 0 at the step's other joint;
+- 1207 r0.5: see the slice report (rig test `rig_1207_r0_5_blend_pairs_banded_on_their_nets` unchanged: 2 Unresolved, F9/F10 decided).
+
+With PF1628 on main (Transform keeps the certified record), the turned and mirrored frames now give 18/43/27 too, and `stepped_chamfers::a_chamfer_cut_by_a_curved_side_face_stays_on_that_face` asks it in every frame.
+
+The sign picks one side only. A joint where the seam leans toward the link across rolls this link on; seen from the other link, the same seam leans away, and that link keeps to its edge. Before, both links ran on there.
+
+Not a tolerance change, and not a retry: the condition is decided from the tangents before the run, and the zone is the body's own resolution. The stand-off is taken as the size. It is exact for a chamfer. A round between faces at an acute angle stands off farther, so the true crossing lies farther from the joint than the test reads; this matters only where the cosine is under zone/size, and there the crossing lies within the zone times the stand-off ratio (cot of half the faces' angle for a round) of the joint.
+
+retries: none. slow-downs, measured as instructions:u of the test alone, one pinned core, best of 3, main f2b09bc8f -> branch (one host): `stepped_chamfers::a_chamfer_cut_by_a_curved_side_face_stays_on_that_face` (3 frames x 2 sizes, round and checks) 11.50e9 -> 15.35e9 (+33.5%): PF1212's march of the centre curve past the rolled-onto joint, now in every frame since PF1628; `t_rig::rig_1207_r0_5_blend_pairs_banded_on_their_nets` (round and check) 64.56e9 -> 60.07e9 (-7.0%); the two run_out tests 16.01e9 -> 16.01e9 and 2.405e9 -> 2.401e9 (unchanged: no run-on at the square seam). The narrowing itself only removes work (one link per rolled joint instead of both, none at square seams). Pin op for the curved part: not measured. Corpora: not measured (batch case-cost). sampled: none. solidcore bugs: none. pin-shape: none.
 ## blend-ball1 port slice 1 as built (12-06, area-blend-ball1-1): PF1292, the ball judged along its edge
 
 **What.** The pin's `ball_is_regular_scan` (asked of every blend by `refuse_irregular_balls`)

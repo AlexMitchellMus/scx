@@ -511,14 +511,19 @@ fn band_of(
     let sides = [a, b];
     let mut n = FIRST_PIECES;
     while n <= MAX_PIECES {
-        if let Verdict::Proved(tubes) = proved(curve, (t0, t1), closed, &sides, n, allowed, budget)?
+        if let Verdict::Proved(tubes, stretches) =
+            proved(curve, (t0, t1), closed, &sides, n, allowed, budget)?
         {
             let [ta, tb] = tubes;
-            let strip = |s: &Side<'_>, t: Vec<Extent2d>| match s.kind {
-                Kind::Side { band, .. } => Strip::Side(band),
+            let [sa, sb] = stretches;
+            let strip = |s: &Side<'_>, t: Vec<Extent2d>, st: Option<(f64, f64)>| match s.kind {
+                Kind::Side { band, .. } => Strip::Side(Band {
+                    along: st.or(band.along),
+                    ..band
+                }),
                 Kind::Tube(_) => Strip::Tube(t),
             };
-            return Some([strip(&sides[0], ta), strip(&sides[1], tb)]);
+            return Some([strip(&sides[0], ta, sa), strip(&sides[1], tb, sb)]);
         }
         n *= 2;
     }
@@ -600,8 +605,10 @@ pub(super) fn image_gap(
 
 /// The bands' verdict at one count of pieces.
 enum Verdict {
-    /// Proved, with each side's tube boxes (empty for a side band).
-    Proved([Vec<Extent2d>; 2]),
+    /// Proved, with each side's tube boxes (empty for a side band) and the stretch each
+    /// side band is cut to where the pieces' reach falls short of its box's ends (`None`
+    /// where it is not cut there: [`proved`], row `PF1629`).
+    Proved([Vec<Extent2d>; 2], [Option<(f64, f64)>; 2]),
     /// Not proved at this count.
     Not,
 }
@@ -628,7 +635,13 @@ fn proved(
     let mut pieces: [Vec<Piece>; 2] = [Vec::with_capacity(n), Vec::with_capacity(n)];
     let mut far = 0.0f64;
     let mut tubes: [Vec<Extent2d>; 2] = [Vec::new(), Vec::new()];
-    for ((s, out), tube_boxes) in sides.iter().zip(pieces.iter_mut()).zip(tubes.iter_mut()) {
+    let mut stretches: [Option<(f64, f64)>; 2] = [None, None];
+    for (((s, out), tube_boxes), stretch) in sides
+        .iter()
+        .zip(pieces.iter_mut())
+        .zip(tubes.iter_mut())
+        .zip(stretches.iter_mut())
+    {
         let (surface, pcurve, band, uv, off) = match &s.kind {
             Kind::Side {
                 surface,
@@ -670,11 +683,29 @@ fn proved(
             .collect();
         let low = reach.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
         let high = reach.iter().map(|r| r.1).fold(f64::NEG_INFINITY, f64::max);
+        // Where the pieces' reach falls short of an end of the box by more than the
+        // allowance allows, the band is cut there to the reach and the box's strip past it
+        // is asked with the rest, as for a short edge (module doc, "Short edges"): the
+        // whole pcurve's enclosure can be far wider than its reach (a quarter turn's chart
+        // of a rational arc, whose control box meets the axis), so `band_of` cannot tell
+        // (row `PF1629`). Taken out to the box's end, the piece's slack would hold that
+        // shortfall at any count. Decided from the enclosures before anything is asked.
+        let falls_short = |gap: f64| {
+            band.along.is_none()
+                && (Ivl::from(gap.max(0.0)) * Ivl::from(speed)).hi + s.acc >= allowed
+        };
+        let (cut_lo, cut_hi) = (falls_short(low - a0), falls_short(a1 - high));
+        if cut_lo || cut_hi {
+            *stretch = Some((
+                if cut_lo { low } else { low.min(a0) },
+                if cut_hi { high } else { high.max(a1) },
+            ));
+        }
         for r in &mut reach {
-            if r.0 == low {
+            if r.0 == low && !cut_lo {
                 r.0 = r.0.min(a0);
             }
-            if r.1 == high {
+            if r.1 == high && !cut_hi {
                 r.1 = r.1.max(a1);
             }
         }
@@ -795,7 +826,7 @@ fn proved(
             }
         }
     }
-    Some(Verdict::Proved(tubes))
+    Some(Verdict::Proved(tubes, stretches))
 }
 
 /// Bounds on how far into the two bands, in their parameters, a point of both faces lies,
