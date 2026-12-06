@@ -98,8 +98,79 @@ pub fn read_as<'s>(surface: &'s Surface, uv: &Extent2d, zone: f64) -> (Cow<'s, S
         {
             return (Cow::Owned(Surface::Nurbs(Arc::new(net.clone()))), bound);
         }
+        // A box a whole number of periods from the net's knots (a face on a turned wall
+        // whose first side sits on the seam, read one period up): the same points a period
+        // on, so the net with its knots moved by those periods is the surface there, exactly.
+        if let Some((shifted, bound)) = whole_periods(surface, p, window)
+            && bound <= zone
+        {
+            return (Cow::Owned(Surface::Nurbs(Arc::new(shifted))), bound);
+        }
     }
     (Cow::Borrowed(surface), 0.0)
+}
+
+/// [`read_as`]'s read of a box `uv` that lies a whole number of periods from the net's knots'
+/// box in a periodic direction: the net with that direction's knots moved by those periods
+/// (the surface's points a period on are its own, so the moved net stands for the surface
+/// over `uv` as the net does over the box moved back), and the net's bound there (with
+/// [`past_the_seam`]'s strip where the moved-back box pokes a little past a period's end).
+/// `None` where no direction is so placed or the moved-back box is not read either.
+fn whole_periods(
+    surface: &Surface,
+    p: &crate::Procedural,
+    uv: Extent2d,
+) -> Option<(NurbsSurface<3>, f64)> {
+    use scx_nurbs_surface::ParamAxis;
+    let d = surface.domain();
+    let net = p.net();
+    let have = net.domain();
+    let steps = |dom: ParamDomain, e: Extent1d, h: Extent1d| match dom {
+        ParamDomain::Periodic { period, .. } if period > 0.0 => {
+            let k = ((e.min() - h.min()) / period).round();
+            (k != 0.0 && k.is_finite()).then_some(k * period)
+        }
+        _ => None,
+    };
+    let du = steps(d.u, uv.x_interval(), have.x_interval());
+    let dv = steps(d.v, uv.y_interval(), have.y_interval());
+    if du.is_none() && dv.is_none() {
+        return None;
+    }
+    let (su, sv) = (du.unwrap_or(0.0), dv.unwrap_or(0.0));
+    let back = Extent2d::from_bounds(
+        uv.min().x - su,
+        uv.min().y - sv,
+        uv.max().x - su,
+        uv.max().y - sv,
+    )?;
+    let (bound, gap) = if let Some((_, bound)) = p.net_over(&back) {
+        (bound, 0.0)
+    } else {
+        let (cut, strip) = past_the_seam(surface, net, back)?;
+        (p.net_over(&cut)?.1, strip)
+    };
+    let moved = |axis: ParamAxis, by: f64| {
+        let kv = net.knot_vector(axis);
+        scx_nurbs::KnotVector::new(
+            kv.degree(),
+            net.knots(axis).iter().map(|k| k + by).collect(),
+        )
+        .ok()
+    };
+    let mut shifted = NurbsSurface::new(
+        moved(ParamAxis::U, su)?,
+        moved(ParamAxis::V, sv)?,
+        net.points().clone(),
+        net.weights().cloned(),
+    )
+    .ok()?;
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        if net.period(axis).is_some() {
+            shifted = shifted.with_period(axis).ok()?;
+        }
+    }
+    Some((shifted, bound + gap))
 }
 
 /// A box `uv` that pokes past one end of a periodic direction's period `[base, base +

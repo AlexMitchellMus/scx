@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{Circle, Curve, Line};
-use scx_make::{GordonFaces, GordonFit, PatchError, PatchRefusal, PatchSide, gordon};
+use scx_make::{GordonFaces, GordonFit, PatchError, PatchRefusal, PatchSide, gordon, loft_curves};
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -540,4 +540,62 @@ fn one_curve_across_opposite_ends_or_an_end_and_partway_is_refused() {
         refusal(&mixed, &[arch(0.0)]),
         PatchRefusal::CrossEndAndPartway
     );
+}
+
+/// The pin's `curves_one_way_that_end_in_one_point_loft_to_a_side_that_is_that_point`
+/// (#25336, solidcraft#24714): two lines one way that end in one point, `(0, -30, 0)`, the
+/// second's end stored one unit in the last place of 140 away in every coordinate: the sides
+/// of a flat triangle with corners `(-90, -80, 140)` and `(90, -80, 140)`. The loft has three
+/// sides, and the side where the lines meet is the first line's end, stored once: every control
+/// point of that side of the net is that point bit for bit, so the net has a pole there and not
+/// a side 2.8e-14 long pointing where the rounding left it. The far side runs between the
+/// lines' own starts, the surface is the triangle's plane, and each line lies on it within its
+/// proved bound.
+#[test]
+fn curves_one_way_that_end_in_one_point_loft_to_a_side_that_is_that_point() {
+    let (a, b, top) = (
+        p(-90.0, -80.0, 140.0),
+        p(90.0, -80.0, 140.0),
+        p(0.0, -30.0, 0.0),
+    );
+    let e = 140.0_f64.next_up() - 140.0;
+    let apart = p(e, -30.0 - e, e);
+    assert!(top.distance(apart) > 0.0 && top.distance(apart) < 1.0e-13);
+    let m = loft_curves(
+        &[line(a, top), line(b, apart)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let s = nurbs_of(&m.body, m.faces.face);
+    let net = s.points();
+    let (n, k) = (net.nrows(), net.ncols());
+    let pt = |i: usize, j: usize| *net.get(i, j).unwrap();
+    let sides: [Vec<[f64; 3]>; 4] = [
+        (0..k).map(|j| pt(0, j)).collect(),
+        (0..k).map(|j| pt(n - 1, j)).collect(),
+        (0..n).map(|i| pt(i, 0)).collect(),
+        (0..n).map(|i| pt(i, k - 1)).collect(),
+    ];
+    let one_point = |side: &Vec<[f64; 3]>| side.iter().all(|q| *q == [0.0, -30.0, 0.0]);
+    assert_eq!(
+        sides.iter().filter(|side| one_point(side)).count(),
+        1,
+        "{sides:?}"
+    );
+    let corners = [pt(0, 0), pt(n - 1, 0), pt(0, k - 1), pt(n - 1, k - 1)].map(Point3::from_array);
+    for q in [a, b] {
+        assert!(
+            corners.iter().any(|c| c.distance(q) <= zone()),
+            "{q:?} is no corner of the net: {corners:?}"
+        );
+    }
+    // the plane through a, b and top: every control point on it
+    let normal = (b - a).cross(top - a).normalized().unwrap();
+    for q in net.points() {
+        let d = (Point3::from_array(*q) - a).dot(*normal).abs();
+        assert!(d <= 1e-9, "{q:?} is {d} off the triangle's plane");
+    }
+    for c in &m.faces.curves {
+        assert!(bounded(*c) <= zone(), "{c:?}");
+    }
 }

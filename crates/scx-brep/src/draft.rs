@@ -321,6 +321,18 @@ impl Draft {
         Ok(id)
     }
 
+    /// For each shell of `ids`, whether it is closed and encloses a positive volume on its
+    /// region's side (a solid's material shell), decided as `finish`'s orientation check
+    /// decides it: `Some(false)` for a negative one (a piece laid out as a solid that is
+    /// really a cavity's lining), `None` when it is not closed, has no volume to the
+    /// arithmetic's precision, or the rules cannot decide it. For a builder that lays out
+    /// pieces before it knows which enclose which (the pin's flux sign in its sew's
+    /// `assemble`).
+    #[must_use]
+    pub fn shells_enclose(&self, ids: &[ShellId]) -> Vec<Option<bool>> {
+        check::shells_enclose(&self.t, ids)
+    }
+
     // Writing.
 
     /// The region's record, to write.

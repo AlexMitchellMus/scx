@@ -1500,7 +1500,16 @@ fn only_corners(
             CurveSurfaceHit::Point { point, contact, .. } => {
                 *contact == Crossing::Crossing && at.iter().any(|p| p.distance(*point) <= work.tol)
             }
-            CurveSurfaceHit::Overlap { .. } => false,
+            // A piece on the other wall whose two ends lie within the tolerance of one corner
+            // is that corner: the arc ends there on the other wall. Two holes overlapping on
+            // the side's seam meet at a corner solved on the seam, and the wall's arc then
+            // reaches it at its own turn's start, where the piece is a few roundings long
+            // (PF1528).
+            CurveSurfaceHit::Overlap { t } => {
+                let [p, q] = [arc.curve.point(t.min()), arc.curve.point(t.max())];
+                at.iter()
+                    .any(|c| c.distance(p) <= work.tol && c.distance(q) <= work.tol)
+            }
         };
         if !hits.iter().all(here) {
             return Ok(false);
@@ -1875,7 +1884,19 @@ fn seam_crossings(
                 let (Some(a), Some(b)) = (arc.stops.first(), arc.stops.last()) else {
                     return Err(LocalDefect::Boundary.into());
                 };
-                let on = within(&arc.curve, a.0, foot.at);
+                // A hit within the tolerance of the arc's end is at that end: where the end is
+                // the curve's turn start (a corner solved on the side's seam, PF1528), the
+                // foot can fall a rounding before it and be taken round a whole turn.
+                let at_end = |s: &(f64, Node, usize)| -> Result<bool, LocalError> {
+                    Ok(places.at(body, s.1)?.distance(point) <= work.tol)
+                };
+                let on = if at_end(a)? {
+                    a.0
+                } else if at_end(b)? {
+                    b.0
+                } else {
+                    within(&arc.curve, a.0, foot.at)
+                };
                 if foot.distance > work.tol || on < a.0 || on > b.0 {
                     continue;
                 }
