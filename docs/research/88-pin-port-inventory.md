@@ -45450,6 +45450,33 @@ pieces meet G0: each other along the spokes `C M_i`, and each chamfer along the 
 - solidcore bugs: none new.
 - pin-shape: none.
 
+## blend-wrong2 port slice 1 as built (12-06, area-blend-wrong2-1): PF1562 lobe run-on volume
+
+**Which side was wrong.** On the lobe run-on cases (bulge 47 to 49.5) scx's round took off 1.6e-7 to 2.2e-7 more than the reference integral, against a claimed volume bound of about 1e-8. The geometry was right: every surface of the round is the exact torus or the input's own spline wall and top, the top's area matches exactly, the torus and wall areas to 4e-8. The volume itself was wrong, and it moved with the reference point: about the origin the excess was +2.6e-7 (49.5: +3.7e-7), about a point 100 above the disc -2.7e-6 (-3.8e-6). That is the mark of an open surface: the round's cut by the dipping spline wall is traced by the general intersector, and its two pcurves stand up to 3.6e-7 off the cut's curve, but neither use recorded it. Contract 01 §2.1 says a use with no bound is exact on its surface up to rounding; scx_mass closes an edge's uses only where one records a bound, so the gap leaked through the divergence theorem.
+
+**Change.** `scx_blend::geom::Rib::stands` (new): a traced cut's pcurves' certified distance from its curve, the larger of the two (the intersector's `Certificate::on_surface` residual, or the chart's gap through `scx_brep::chart_gap`, as a Boolean's section records them, QK3c). `insert` records it on every use of the rib's edge once the faces are written (`stands_off`, certified pcurve-on-surface), before the between-edges debts. Closed-form and marched ribs record nothing (`None`).
+
+**Results.** The excess goes to -2.4e-10 (bulge 47) and -6.6e-10 (49.5), the same about every reference. Recorded bounds 1.0e-6 to 2.5e-6, all certified and inside approx. blend_replay, fillets corpus, fillet pin tests and the rig's fillet and round lines show no category moves (one pin-test refusal, pt-258d210377461fd4, now names `geom_rib_trace` in place of `geom_rib_needs_general`; both unsupported, same rank).
+
+| pin | scx |
+|---|---|
+| `gap_closure` (#16735, closes every face onto its edges) | `Rib::stands` + `Insert::stands_off_all` record traced cuts' bounds; `scx_mass::face::closing` closes them |
+
+**Tests.** scx-difftest `t_blend_replay`: the reference check now covers 13 bulges (47 to 49.9) and holds 1e-8 (was 1e-6); `lobed_discs` and the capped-past-the-vertex check hold 1e-8 (were 1e-6); new `the_rounded_lobed_disc_has_one_volume_about_any_reference` (bulges 47 and 49.5, three far references within 1e-9; fails on main by 2.7e-6). Removed: none.
+
+**Cost.** Per traced cut edge, one certified pcurve-on-surface record per use in insert, and the volume's closing strips for those edges. Not measured with perf (see slow-downs).
+
+retries: none. sampled: none. solidcore bugs: none. pin-shape: none. slow-downs: added work above, not measured on the corpora (case-cost is the coordinator's per gate batch). Ledger: no pin fn decided.
+
+## blend-wrong2 port slice 2 as built (12-06, area-blend-wrong2-1): PF1377 roll-overs across the end face
+
+**Truth.** The six pin-test roll-overs whose seam crosses the end face (pin `tangent_rollover.rs::a_round_whose_roll_over_crosses_the_end_face_stays_refused_naming_the_radius_reaching_its_side_edge`) were UNDECIDED: the pin refuses all six `TooLarge`, scx builds them. A new oracle, scx-difftest `t_fillets/rollover.rs`, integrates the volume the rolling ball takes off. A point is taken off when it is farther than r from every centre that fits. The centres are the intersection of the half-space r above the cut plane and the section eroded by r, both convex. The distance to that set is the projection onto one of them, or the nearest point of their spine curve (scan plus golden section). Each y-slice's area between the plane and the ball's reach is taken by Gauss-Legendre in a cosine variable; the slice limits are closed form, and the arc part is closed form too. The slices are summed by adaptive Gauss-Legendre over the 32 between the end faces. The oracle is checked against the straight stretch's section `(1 - pi/4) r^2 sqrt(1 + s^2)` to 1e-10.
+
+**Decisions.** scx is right on all six. Removed volume against truth: pt-2c67ca2e1cd04406 -2.2e-13, pt-6d530d9364573fab 6.0e-14, pt-81e094b4426e3dfc -2.2e-11, pt-9e77ae63d633f203 -1.6e-11, pt-d87d10212735939a -1.4e-13, pt-f3d913601ada4a64 -2.4e-13. The pin's refusal is its gap, recorded in docs/12 as `roll-over-across-end-face-refused`.
+
+**Tests.** `t_fillets::rollover::the_roll_over_oracle_holds_the_straight_round_s_section` and `t_fillets::rollover::the_roll_overs_across_the_end_face_take_off_the_rolling_ball_s_volume` (1e-9 relative to max(1, volume); about 3 s). Removed: none. No code change in scx.
+
+retries: none. sampled: none. slow-downs: none (tests only). solidcore bugs: roll-over-across-end-face-refused (new). pin-shape: none. Ledger: no pin fn decided.
 ## boolean30 slice 1 as built (12-06, area-boolean30-1): PF970, an M8 thread on the shank
 
 **Case.** The conformance case `thread-runout-m8-on-the-shank`: a shank turned about z (radius 4 to `z = 7.5`, a cone to the runout radius 3.3234... at `z = 10.625`, then that radius to 18.125) and a trapezoid thread (root 3.1984..., crest 4, pitch 1.25) screwed 9.5 turns and cut to the can of radius 5 from `z = 6.25` to 15.625. Main refused every operation at the thread's flank (`Unsupported(Nurbs)`, `PointInFace`).

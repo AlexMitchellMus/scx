@@ -281,6 +281,15 @@ pub struct Rib {
     /// (row `PT10c`): the face takes on the continued surface with this rib (an analytic one
     /// is its own continuation); `None` for a cut within the face.
     pub(crate) grown: Option<Extent2d>,
+    /// A traced cut's pcurves' certified distance from its curve, the larger of the two
+    /// (row `PF1562`): the general intersector's residual of each pcurve on its surface
+    /// ([`scx_ssi::general::Certificate::on_surface`]), or for a chart's inverse the chart's
+    /// gap of the curve's distance from the surface ([`scx_brep::chart_gap`]), as a
+    /// Boolean's section records them (`QK3c`). Both of the rib's uses record it (01 §2.1:
+    /// a form not exact on its surface carries a bound, even inside the resolution, so the
+    /// volume closes the gap between the two faces). `None` for a closed-form or marched
+    /// rib.
+    pub(crate) stands: Option<Length>,
 }
 
 impl Rib {
@@ -2654,6 +2663,8 @@ struct CutPiece {
     /// [`scx_ssi::general::Traced::owed`]): what the rib owes, and its certificate's bound
     /// from both surfaces, which the rib's edge records ([`Rib::sampled`]).
     owed: Option<(Owed, Length)>,
+    /// A traced piece's pcurves' certified distance from its curve ([`Rib::stands`]).
+    stands: Option<Length>,
 }
 
 impl Ctx<'_> {
@@ -3436,6 +3447,7 @@ impl Ctx<'_> {
             on_blend,
             on_face: None,
             sampled: None,
+            stands: None,
         })
     }
 
@@ -3612,6 +3624,7 @@ impl Ctx<'_> {
             on_blend,
             on_face: None,
             sampled,
+            stands: None,
         })
     }
 
@@ -3782,6 +3795,7 @@ impl Ctx<'_> {
                 on_blend: self.pcurve(full.curve(), surface, over)?,
                 on_face: Some(self.pcurve(full.curve(), fs, over)?),
                 sampled: None,
+                stands: None,
             })
         };
         let (lo, hi) = (piece(o.min(), tq)?, piece(tq, o.max())?);
@@ -4508,6 +4522,7 @@ impl Ctx<'_> {
                     on_blend,
                     on_face: Some(on_face),
                     sampled: Some(record),
+                    stands: None,
                 }))
             }
             Err(Miss::Exhausted(x)) => Err(GeomError::Exhausted(x)),
@@ -4629,6 +4644,7 @@ impl Ctx<'_> {
                 on_face: Some(on_face),
                 sampled,
                 grown,
+                stands: piece.stands,
             });
         }
         Err(general)
@@ -4834,6 +4850,7 @@ impl Ctx<'_> {
                         traced: None,
                         loose: false,
                         owed: None,
+                        stands: None,
                     })
                     .collect())
             }
@@ -4870,11 +4887,25 @@ impl Ctx<'_> {
                         || c.on_surface
                             .iter()
                             .any(|o| matches!(o, TracedOn::Within(w) if !(*w <= within)));
+                    let stands = [surface, fs]
+                        .into_iter()
+                        .zip(c.on_surface)
+                        .map(|(s, o)| {
+                            let on = match o {
+                                TracedOn::Within(w) => w.mm(),
+                                TracedOn::Exact => 0.0,
+                            };
+                            let chart = scx_brep::chart_gap(s, c.curve.to_surfaces())
+                                .map_or(0.0, Length::mm);
+                            on.max(chart)
+                        })
+                        .fold(0.0, f64::max);
                     out.push(CutPiece {
                         curve: Curve::Nurbs(b.curve),
                         traced: Some(b.pcurves),
                         loose,
                         owed: retried.map(|o| (o, c.curve.to_surfaces())),
+                        stands: Some(Length::from_mm(stands)),
                     });
                 }
                 Ok(out)
@@ -5232,6 +5263,7 @@ impl Ctx<'_> {
                 ),
                 on_face: None,
                 sampled: None,
+                stands: None,
             })
         };
         let mut out = Vec::with_capacity(2);
