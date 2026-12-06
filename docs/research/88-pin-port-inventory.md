@@ -38842,6 +38842,14 @@ sampled: none (the thumbweight is the certificate's proved enclosure). retries: 
 - Many missing decisions are refusals of built pin cases that scx already names (BL10, BL12, BL22b, BL29c, RailsCross, NotPlane/ConeWall, WireInFaceShell, VerticesWithinCoincidence, TouchBesideSheet). The ledger called those functions ported or replaced anyway.
 - retries: none. slow-downs: none (ledger/doc only). sampled: none. solidcore bugs: none.
 
+## blend-partials3 port slice 2 as built (12-06): PF1192 (a)
+- `fillet_geom::p5::calc_rail_limited_fillet_pair` / `split_end_rail` -> `scx_blend::turn::stepped_mitre` (partial: two nets now built; two analytic chamfers at a bevel still refused `Turn`, no case reaches them). Two chamfer nets on one cove that share no support, or whose side rails reach the step apart (`corner::mitre`), are stepped as the analytic + net pair is. `turn::stepped` admits the two-nets pair.
+- Which face is split: `turn::split_of`, the pin's `adjust_topology_nx2_with` rule (the face whose other side rail ends nearer the vertex is split, the farther kept), one rule for every pair. On every analytic + net case built the analytic face is the farther, so the exactness shortcut was dropped. Ends at one distance (the pin splits nothing) are refused `Apart`.
+- A kept net is read on its net continued past its box (`beyond` + `widen`), its rail keeps its row, and its cut by the side face is always marched (`march_on`); the closed form stays for an analytic face on a plane.
+- Case: `stepped_chamfers::tilted(k)`, the step part with the wide block's front tilted about the turn's line. Pin probe (bp1-pinprobe `stepped`) volumes, all valid: k 0.05 d 1 32960.769058043; k 0.1 d 0.5/1/1.5 32712.566723904 / 32702.745388031 / 32686.723090100; k 0.2 d 1 32186.640470951. scx builds all five sound at those volumes (1e-9 relative). k -0.1: the pin's pick fails, not tested.
+- Cost (op only, instructions, part built without and with the chamfer, difference): k 0.1 d 1 scx 1.80G vs pin 0.37G (4.9x); the existing analytic + net pair (k 0) scx 0.80G vs pin 0.33G (2.4x). Declared `// perf:` at the cut. No corpus case reaches the route (batch case-cost).
+- tests: `stepped_chamfers::two_chamfer_nets_on_one_cove_meet_on_their_rails_crossings` (new, five placements). None removed.
+- retries: none. sampled: none (the seam is the existing `Owed::RibTrace` march). slow-downs: op 4.9x the pin (above). solidcore bugs: none.
 ## blend-trace4 port slice 1 as built (12-06): PF1246, a curved edge with no speed at an end
 
 Branch `area-blend-trace4-1`. The pie's top arc written as `arc(t^2)` (a rational quartic whose first two control points are one, so `C'(t0) = 0`) rounded r 1 built as Trace Folds at `t = 1.9e-6` on main. It now builds at either still end and takes off the Pappus truth `(1 - pi/4)(pi/2)(9 + (1/6)/(1 - pi/4))`. The volume is 782.102502019721 to 1e-9, the pin's value.
