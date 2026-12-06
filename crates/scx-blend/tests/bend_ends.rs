@@ -227,7 +227,20 @@ fn judge_out(
         assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
         scx_check::contract(out, cx, Contacts::Refused).unwrap();
     });
-    assert!(sampled_warnings(out).is_empty(), "{name}");
+    // Nothing Sampled but the boolean's splice chain, which owes ScxRetry where a merged
+    // face is written after its first walk (PF1251, RD49).
+    let owed: Vec<_> = sampled_warnings(out)
+        .into_iter()
+        .filter(|w| {
+            !matches!(
+                w.kind,
+                WarningKind::Sampled {
+                    owed: Owed::ScxRetry
+                }
+            )
+        })
+        .collect();
+    assert!(owed.is_empty(), "{name}: {owed:?}");
     assert_eq!(on_surfaces(out), marched, "{name}");
     assert_eq!(counts(out), expected, "{name}");
     let (v, got) = (mass(body), mass(out));

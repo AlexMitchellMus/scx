@@ -11,6 +11,31 @@
 //! rounding (as [`super::InVolume`]), so the face is a function of the net, the placement
 //! and the flips and a record of those reads back as the same face; continuing it along
 //! `u` is an edit of the net, which certifies only the spans it adds.
+//!
+//! **Across** (the pin's `surface::extend::blend::blend_extended`, its across-`t` branch,
+//! PF1203). A face may run past the section's feet: [`BlendSurface::across`] is the section's
+//! `t` range then, past `[0, 1]`, and the net is the base net continued Natural past each
+//! foot it reaches over ([`SideRows::grown`], the same polynomial on the homogeneous rows),
+//! in the blend's own frame, before the flips and the placement. [`BlendNet`] is unchanged:
+//! it keeps the certified section. The bound past a foot is the pin's
+//! `max(eps, eps G + rounding) (1 + gamma_2)`, `eps` the section's certified bound,
+//! `rounding` the continuation's ([`scx_nurbs_surface::SideExtension::extension`]) and
+//! `G = T_m(x) (max W max V) / (min W min V)` ([`growth`]), `x = |2 te - t0 - t1| / (t1 - t0)`
+//! for the end `te` over the source's `[t0, t1]`.
+//!
+//! Why `G` encloses the gap. At a fixed `s` the map `(s, t)` is separable, so with `W` the
+//! section's weight and `V` the net's, `E = V (W S) - W (V B)` is one polynomial in `t` of
+//! degree `m = d_S + d_B` (the section's degree in `t`, chord 1, circle 2, plus the net's
+//! degree in `v`). On the source's range `|E| <= max W max V eps` by its certified bound;
+//! past it, by Chebyshev's extremal property, any polynomial of degree `m` is at most its
+//! largest value there times `T_m(x)`; and `|S - B| = |E| / (W V)` with every weight
+//! positive (the continued net's least weight is checked, its convex hull bounds `V` from
+//! below; `W` is 1 for the chord, `1 - 2 t (1 - t) (1 - c)` for the circle, at least 1 off
+//! `(0, 1)`). So `G` rests on three things: `eps` certified (an unproven net's bound stays
+//! infinite), `S` and `B` single polynomials in `t` of those degrees over the source (an
+//! exact chord or single circular arc, a net of one span down `v`), and the weights
+//! positive. A Gⁿ section (its thumbweight's enclosure is owed), a two-arc circle and a
+//! conic are refused by name.
 
 use std::sync::Arc;
 
@@ -26,9 +51,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
+use scx_num::certified::gamma;
+use scx_nurbs_surface::{Boundary, ExactContinuity, Growth, SideRows};
+
 use super::ProceduralError;
 use super::base::mapped_net;
-use crate::blend::BlendNet;
+use crate::blend::{BlendNet, Section};
 use crate::error::SurfaceError;
 
 /// A blend's face: its net, placed (module docs).
@@ -37,6 +65,18 @@ pub struct BlendSurface {
     base: Arc<BlendNet>,
     place: Affine,
     flip: [bool; 2],
+    /// The section's `t` range past its feet (`[0, 1]` and more), in the base net's `v`;
+    /// `None` on the section itself (module docs, "Across"). Everything that rebuilds a face
+    /// from [`BlendSurface::base`], [`BlendSurface::place`] and [`BlendSurface::flip`]
+    /// carries it or declines the face up front (PF1203):
+    /// - the record (`scx_record::blend`) writes and reads it;
+    /// - scx-offset `surface::identity` (a blend's offset as a blend) declines a face with it
+    ///   up front, so the face's offset is [`crate::Definition::Offset`] of the whole face;
+    /// - scx-offset `net::offset_net`, scx-blend `stand_in::surface_stands_for` and
+    ///   `offset::folded` here read an offset's placement and flips, not a blend's: they keep
+    ///   the offset's base surface whole, this field with it;
+    /// - [`BlendSurface::extended`] along the spine refuses a face with it.
+    across: Option<Extent1d>,
     net: Arc<NurbsSurface<3>>,
     bound: f64,
 }
@@ -64,12 +104,158 @@ impl BlendSurface {
             flip: [false, false],
             net: Arc::new(base.net().clone()),
             bound: base.bound().unwrap_or(f64::INFINITY),
+            across: None,
             base,
         }
     }
 
+    /// [`BlendSurface::placed`] past the section's feet to `across` (module docs, "Across"),
+    /// or on the section itself where `across` is `None`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`BlendSurface::placed`] and of [`BlendSurface::across_to`];
+    /// [`SurfaceError::WeightVanishes`] where a weight of the continued net is not positive.
+    pub fn placed_across(
+        base: BlendNet,
+        place: &Affine,
+        flip: [bool; 2],
+        across: Option<Extent1d>,
+    ) -> Result<Self, SurfaceError> {
+        let base = Arc::new(base);
+        match across {
+            None => Self::of(base, place, flip),
+            Some(r) => Self::across_of(base, place, flip, r)?
+                .map(|(s, _)| s)
+                .ok_or(SurfaceError::WeightVanishes { workable: None }),
+        }
+    }
+
+    /// The face of `base` placed by `place` and `flip`, past the feet to `across`, and the
+    /// rounding bound of the rows made past them; `None` where a weight of the continued net
+    /// is not positive. The net is continued in the blend's own frame, before the flips and
+    /// the placement, so a face read back from its record is the face written, bit for bit.
+    fn across_of(
+        base: Arc<BlendNet>,
+        place: &Affine,
+        flip: [bool; 2],
+        across: Extent1d,
+    ) -> Result<Option<(Self, f64)>, SurfaceError> {
+        let Some((grown, extension)) = Self::unplaced(base).across_to(across)? else {
+            return Ok(None);
+        };
+        Ok(Some((grown.placed_as(place, flip)?, extension)))
+    }
+
+    /// This unplaced face continued past the feet to `across` (module docs, "Across"), and
+    /// the largest rounding bound of the rows made past a foot; `None` where a weight of the
+    /// continued net is not positive.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::NotExtendable`] across `v` for a range short of the feet, and for a
+    /// section the bound does not cover (a Gⁿ, conic or two-arc one, or a net of more than
+    /// one span down `v`); [`SurfaceError::NotExact`] where the continued net overflows;
+    /// those of [`SideRows::of`] and [`SideRows::grown`].
+    fn across_to(self, across: Extent1d) -> Result<Option<(Self, f64)>, SurfaceError> {
+        let refuse = |kind| SurfaceError::NotExtendable {
+            axis: ParamAxis::V,
+            kind,
+        };
+        let source = &*self.net;
+        let v = source.domain().y_interval();
+        let (t0, t1) = (v.min(), v.max());
+        if !(across.min() <= t0 && t1 <= across.max()) {
+            return Err(refuse("blend section, to a range short of its feet"));
+        }
+        let kv = source.knot_vector(ParamAxis::V);
+        let mut ends = kv.knots().to_vec();
+        ends.dedup();
+        if ends.len() != 2 {
+            return Err(refuse(
+                "blend section past its feet, a net of more than one span down v",
+            ));
+        }
+        // the section's order (the pin's) and degree in t
+        let (order, section_degree) = match self.base.blend().section() {
+            Section::Chord => (0, 1),
+            Section::Circle => (1, 2),
+            Section::Smooth { .. } => {
+                return Err(refuse(
+                    "blend section past its feet, a G^n one (its thumbweight's enclosure is owed)",
+                ));
+            }
+            Section::Conic(_) => {
+                return Err(refuse("blend section past its feet, a conic one"));
+            }
+        };
+        let m = section_degree + kv.degree();
+        let eps = self.bound;
+        let (v_hi, _) = net_weights(source);
+        let mut net = source.clone();
+        let (mut rounding, mut grown) = (0.0_f64, Vec::with_capacity(2));
+        for (side, te) in [
+            (Boundary::VMin, across.min()),
+            (Boundary::VMax, across.max()),
+        ] {
+            let e = if side == Boundary::VMin {
+                t0 - te
+            } else {
+                te - t1
+            };
+            if e <= 0.0 {
+                continue;
+            }
+            let x = match SideRows::of(&net, side)?.grown(ExactContinuity::Natural, e)? {
+                Growth::Grown(x) => *x,
+                Growth::WeightNotPositive => return Ok(None),
+                Growth::Unproved => return Err(SurfaceError::NotExact { workable: None }),
+            };
+            net = x.surface;
+            rounding = rounding.max(x.extension);
+            grown.push((te, x.extension));
+        }
+        let (_, v_lo) = net_weights(&net);
+        if !(v_lo > 0.0 && v_hi.is_finite()) {
+            return Ok(None);
+        }
+        let mut bound = eps;
+        for (te, extension) in grown {
+            let x = (2.0 * te - t0 - t1).abs() / (t1 - t0);
+            let ext = if te < t0 { [te, t0] } else { [t1, te] };
+            let w = section_weight_range(order, [t0, t1], ext);
+            let g = growth(m, x, w, (v_hi, v_lo));
+            bound = bound.max(eps.max(eps * g + extension) * (1.0 + gamma(2)));
+        }
+        Ok(Some((
+            Self {
+                net: Arc::new(net),
+                bound,
+                across: Some(across),
+                ..self
+            },
+            rounding,
+        )))
+    }
+
+    /// This face continued past the feet to `across` instead (its placement and flips kept),
+    /// and the rounding bound of the rows made past a foot; `None` where a weight of the
+    /// continued net is not positive.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`BlendSurface::placed_across`].
+    pub(crate) fn across_by(&self, across: Extent1d) -> Result<Option<(Self, f64)>, SurfaceError> {
+        Self::across_of(Arc::clone(&self.base), &self.place, self.flip, across)
+    }
+
     fn of(base: Arc<BlendNet>, place: &Affine, flip: [bool; 2]) -> Result<Self, SurfaceError> {
-        let mut s = Self::unplaced(base);
+        Self::unplaced(base).placed_as(place, flip)
+    }
+
+    /// This unplaced face (no flips, no placement) flipped by `flip` and placed by `place`.
+    fn placed_as(self, place: &Affine, flip: [bool; 2]) -> Result<Self, SurfaceError> {
+        let mut s = self;
         for (axis, f) in [ParamAxis::U, ParamAxis::V].into_iter().zip(flip) {
             if f {
                 s = s.reversed(axis);
@@ -170,7 +356,22 @@ impl BlendSurface {
     /// overflows; [`SurfaceError::Procedural`] with [`ProceduralError::NotFinite`] where a
     /// certified bound grows past finite.
     pub(crate) fn transformed(&self, a: &Affine) -> Result<Self, SurfaceError> {
-        Self::of(Arc::clone(&self.base), &(*a * self.place), self.flip)
+        let base = Arc::clone(&self.base);
+        let place = *a * self.place;
+        match self.across {
+            None => Self::of(base, &place, self.flip),
+            // the same net past the feet as this face's: its weights were positive
+            Some(r) => Self::across_of(base, &place, self.flip, r)?
+                .map(|(s, _)| s)
+                .ok_or(SurfaceError::WeightVanishes { workable: None }),
+        }
+    }
+
+    /// The section's `t` range past the feet, in the base net's `v` (`None`: the section
+    /// itself).
+    #[must_use]
+    pub const fn across(&self) -> Option<Extent1d> {
+        self.across
     }
 
     /// The face over a domain covering `to`: along `u` (the spine) the net edited to the
@@ -195,6 +396,13 @@ impl BlendSurface {
         if have.min() <= want.min() && want.max() <= have.max() {
             return Ok(None);
         }
+        // the spine edit rebuilds the net on the section only (PF1203)
+        if self.across.is_some() {
+            return Err(SurfaceError::NotExtendable {
+                axis: ParamAxis::U,
+                kind: "blend spine, on a face continued past its feet",
+            });
+        }
         let wide = have.union(want);
         // The surface's u is the spine's t, negated where flipped.
         let along = if self.flip[0] {
@@ -209,4 +417,60 @@ impl BlendSurface {
             .map_err(|e| SurfaceError::Procedural(ProceduralError::BlendNet(e)))?;
         Self::placed(base, &self.place, self.flip).map(Some)
     }
+}
+
+/// `T_m(x) (max W max V) / (min W min V)`, rounded up (the pin's
+/// `blend::fillet_section::continuation::growth`): the growth of a distance proved on the
+/// section's range at the farthest point `x` of its continuation, `m` the sum of the
+/// section's and the net's degrees in `t`, `w` and `v` the (largest, least) of the section's
+/// weight ([`section_weight_range`]) and the net's ([`net_weights`]).
+fn growth(m: usize, x: f64, (w_hi, w_lo): (f64, f64), (v_hi, v_lo): (f64, f64)) -> f64 {
+    chebyshev(m, x) * (w_hi * v_hi) / (w_lo * v_lo) * (1.0 + gamma(4 * m + 16))
+}
+
+/// The section's weight `W(t)` of order `order` (0 the chord, 1 the circle; the pin's
+/// `continuation::section_weight_range` for those): its largest value over `certified`, the
+/// `t` range the distance is proved on, and its least over `ext`, the continuation's. The
+/// chord's is 1; the circle's `1 - 2 t (1 - t) (1 - c)` is at most `1 + 2 max(0, t (t - 1))`
+/// (1 on `[0, 1]`) and at least 1 off `(0, 1)`, above 1/2 on it.
+fn section_weight_range(order: u32, certified: [f64; 2], ext: [f64; 2]) -> (f64, f64) {
+    if order == 0 {
+        return (1.0, 1.0);
+    }
+    let off = |t: f64| (t * (t - 1.0)).max(0.0);
+    let hi = 1.0 + 2.0 * off(certified[0]).max(off(certified[1]));
+    let lo = if ext[0] < 1.0 && ext[1] > 0.0 {
+        0.5
+    } else {
+        1.0
+    };
+    (hi, lo)
+}
+
+/// `T_m(x)` for `x >= 1` (`|x|` taken), by its recurrence (every term positive and
+/// increasing there), rounded up (the pin's `continuation::chebyshev`).
+fn chebyshev(m: usize, x: f64) -> f64 {
+    let x = x.abs().max(1.0);
+    if m == 0 {
+        return 1.0;
+    }
+    let (mut prev, mut cur) = (1.0_f64, x);
+    for _ in 1..m {
+        let next = 2.0 * x * cur - prev;
+        prev = cur;
+        cur = next;
+    }
+    cur * (1.0 + gamma(3 * m + 3))
+}
+
+/// The largest and least control weight of a net (1 for a polynomial one): the `V` of
+/// [`growth`] (the pin's `continuation::net_weights`).
+fn net_weights(net: &NurbsSurface<3>) -> (f64, f64) {
+    net.weights().map_or((1.0, 1.0), |w| {
+        w.points()
+            .iter()
+            .fold((0.0_f64, f64::INFINITY), |(hi, lo), &x| {
+                (hi.max(x), lo.min(x))
+            })
+    })
 }

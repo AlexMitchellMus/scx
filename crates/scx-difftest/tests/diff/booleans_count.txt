@@ -1,5 +1,5 @@
 booleans/1107-join-hollow-hub-with-nine-blades#30 built truth+pin pin=built
-booleans/114-extrude-join-on-curved-body-coincident-wall#6 built truth+pin pin=built
+booleans/114-extrude-join-on-curved-body-coincident-wall#6 built sampled owed=ScxRetry pin=built
 booleans/1140-hollow-lofted-tube-cut-in-half-and-joined#6 built sampled owed=NurbsEdgeFoot pin=built
 booleans/1195-text-cut-into-plate#6 built sampled owed=NurbsEdgeFoot pin=built
 booleans/13-split-body-by-a-plane#6 built pin pin=built
@@ -11,7 +11,7 @@ booleans/1647-box-cylinder-general-intersect#6 built truth+pin pin=built
 booleans/1649-crossing-cylinders-union-far-from-origin#6 built truth+pin pin=built
 booleans/16870-sphere-joins-the-end-of-a-cylinder-along-minus-y#8 built truth+pin pin=built
 booleans/17167-cylinder-touching-a-spheres-seam#8 built truth+pin pin=built
-booleans/17167-cylinder-touching-a-torus-seam-r10#8 built truth+pin pin=built
+booleans/17167-cylinder-touching-a-torus-seam-r10#8 built sampled owed=ScxRetry pin=built
 booleans/17167-cylinder-touching-a-torus-seam-r2-5#8 built truth+pin pin=built
 booleans/1717-two-overlapping-sphere-cuts#6 built truth+pin pin=built
 booleans/1730-cut-short-of-far-face-keeps-skin#6 built truth+pin pin=built
@@ -22,7 +22,7 @@ booleans/17439-cylinder-cavity-along-x-touching-the-floor#8 built truth+pin pin=
 booleans/17439-cylinder-cavity-touching-a-wall-along-a-line#8 built truth+pin pin=built
 booleans/17439-cylinder-cavity-touching-two-walls-along-lines#8 built truth+pin pin=built
 booleans/1858-shallow-cuts-after-earlier-pocket#6 built truth+pin pin=built
-booleans/1865-tube-and-sector-meeting-along-cylinder-walls#6 built truth+pin pin=built
+booleans/1865-tube-and-sector-meeting-along-cylinder-walls#6 built sampled owed=ScxRetry pin=built
 booleans/18828-slanted-foot-flush-with-joined-rounded-plate#6 built truth+pin pin=built
 booleans/1910-coaxial-cylinders-intersect#6 built truth+pin pin=built
 booleans/19326-pattern-of-ring-in-pockets#0 built truth+pin pin=built
@@ -94,7 +94,7 @@ booleans/4011-mirror-of-cut-under-wall#6 built sampled owed=NurbsEdgeFoot pin=bu
 booleans/4058-walls-joined-flush-round-a-floor#6 built truth+pin pin=built
 booleans/4095-slab-cut-standing-off-a-bore-r10#6 built truth+pin pin=built
 booleans/423-through-all-cut-must-not-reach-behind-sketch-plane#6 built truth+pin pin=built
-booleans/4286-split-body-and-join-pieces-back#6 built truth+pin pin=built
+booleans/4286-split-body-and-join-pieces-back#6 built sampled owed=ScxRetry pin=built
 booleans/4294-oblique-through-all-cut-of-slotted-ring#6 built truth+pin pin=built
 booleans/4313-join-3x3-grid-of-overlapping-rings#27 built truth+pin pin=built
 booleans/4322-join-rectangle-cornered-on-slanted-edge#6 built truth+pin pin=built

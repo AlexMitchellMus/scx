@@ -107,7 +107,7 @@ use scx_surface::{
 };
 
 use crate::closed::{Pole, constant2, constant3};
-use crate::corner::CornerError;
+use crate::corner::{CornerError, OpenEnd};
 use crate::plan::Seam;
 use crate::rib_march::Miss;
 use crate::{CornerKind, EndKind, JoinKind, Leave, Plan, Run, TraceEnd};
@@ -1371,6 +1371,10 @@ enum EndAt {
     /// An open end whose free edges leave the vertex's section on one plane (row `BCE3-1`):
     /// the round cut by that plane is the rib, its ends on the free edges.
     OpenCut(VertexId, Frame),
+    /// An open end whose free edges leave the vertex's section on no one plane (row
+    /// `BCE5-1`): the pin's uv conic or Hermite between the rails' ends, each on its free
+    /// edge, whose unit tangent there toward the vertex is given in support order.
+    OpenHermite(VertexId, [Vec3; 2]),
     /// A smooth vertex's cap on the plane square to the edge, whose rails cross it apart from
     /// the vertex's spine parameter (row `PF973`): the round cut by that plane is the rib. The
     /// face is the cap's first support, named in a refusal.
@@ -1842,17 +1846,17 @@ fn ready(
     let capped = [0, 1].map(|end| {
         capped.get(end).copied().unwrap_or(false) && seams.get(end).is_some_and(Option::is_none)
     });
-    // an open end whose free edges leave the vertex's section, both on one plane (row
-    // BCE3-1, the pin's `calc_fillet_end`): the round cut by that plane, each rail ending
-    // where it crosses it, on its free edge
-    let mut open_cut: [Option<(Frame, [f64; 2])>; 2] = [None, None];
+    // an open end whose free edges leave the vertex's section (the pin's `calc_fillet_end`):
+    // both on one plane, the round cut by that plane (row BCE3-1); on no one plane, the pin's
+    // uv conic or Hermite (row BCE5-1). Each rail ends on its free edge
+    let mut open_cut: [Option<OpenEnd>; 2] = [None, None];
     let at = open_cut.iter_mut().zip(capped).zip(kinds).zip(tv);
-    for ((((slot, cap), kind), t), v) in at.zip([verts.0, verts.1]) {
+    for (end, ((((slot, cap), kind), t), v)) in at.zip([verts.0, verts.1]).enumerate() {
         if cap
             && kind == Some(CornerKind::End(EndKind::Open))
             && open_on_free_edges(body, run, e, v, t, 4.0 * tol + run.bound()).is_err()
         {
-            *slot = crate::corner::open_cut(body, run, e, v, tol);
+            *slot = crate::corner::open_end(body, run, (e, v, end), tol, budget, stop)?;
         }
     }
     // the spine's length per unit of its parameter, a straight one's where a cap is on an end face
@@ -1882,7 +1886,7 @@ fn ready(
                     continue;
                 }
                 let on = plane.and_then(|(f, ts)| Some((f, *ts.get(j)?)));
-                let cut = open.and_then(|(_, ts)| ts.get(j).copied());
+                let cut = open.and_then(|o| o.ts().get(j).copied());
                 let t = on.map(|(_, t)| t).or(cut).unwrap_or(t);
                 let reached = match at {
                     TraceEnd::Boundary {
@@ -2142,8 +2146,10 @@ fn ready(
             }
             let t = if end == 0 { ta.min(tb) } else { ta.max(tb) };
             if kind == Some(CornerKind::End(EndKind::Open)) {
-                if let Some((frame, _)) = open_cut.get(end).copied().flatten() {
-                    return Ok(EndAt::OpenCut(v, frame));
+                match open_cut.get(end).copied().flatten() {
+                    Some(OpenEnd::Cut(frame, _)) => return Ok(EndAt::OpenCut(v, frame)),
+                    Some(OpenEnd::Hermite(_, toward)) => return Ok(EndAt::OpenHermite(v, toward)),
+                    None => {}
                 }
                 open_on_free_edges(body, run, e, v, t, 4.0 * tol + run.bound())?;
                 return Ok(EndAt::Open(v, t));
@@ -3200,6 +3206,10 @@ impl Ctx<'_> {
                         budget,
                     )?,
                 },
+                EndAt::OpenHermite(vertex, toward) => FaceEnd::Open {
+                    vertex,
+                    rib: self.open_hermite(&surface, &rails, (end, vertex), toward, budget)?,
+                },
                 EndAt::OnPlane(vertex, f) => FaceEnd::Capped {
                     vertex,
                     rib: self.plane_cut(&surface, round_box(&rails), &rails, end, f, budget)?,
@@ -3327,6 +3337,7 @@ impl Ctx<'_> {
                 | EndAt::Capped(vertex, ..)
                 | EndAt::Open(vertex, _)
                 | EndAt::OpenCut(vertex, _)
+                | EndAt::OpenHermite(vertex, _)
                 | EndAt::OnPlane(vertex, _)
                 | EndAt::Square(vertex, ..)
                 | EndAt::Spoke(vertex, ..)
@@ -3518,6 +3529,55 @@ impl Ctx<'_> {
         .ok_or(general)?;
         let plane = Surface::Plane(Plane::new(frame));
         self.cut_through_on(surface, &re, f, (&plane, raw), p, None, budget)
+    }
+
+    /// An open end whose free edges lie on no one plane (row `BCE5-1`, the pin's
+    /// `calc_fillet_end_with_lookup`): the pin's uv conic or Hermite on `surface` from rail
+    /// 0's end to rail 1's ([`crate::open_end::uv_curve`]), leaving rail 0's end along its free
+    /// edge toward `vertex` and reaching rail 1's along its free edge away from it (`toward`,
+    /// each edge's unit tangent toward the vertex, dropped into uv), as the pin orients its
+    /// side edges' tangents. The pcurve is that curve; the 3D curve its image
+    /// ([`crate::open_end::lift`]: exact on a plane, else a fit owing
+    /// [`Owed::OpenEndLift`]).
+    fn open_hermite(
+        &self,
+        surface: &Surface,
+        rails: &[FaceRail; 2],
+        (end, vertex): (usize, VertexId),
+        toward: [Vec3; 2],
+        budget: &mut Budget,
+    ) -> Result<Rib, GeomError> {
+        budget.charge(1)?;
+        let off = GeomError::OpenOffSection {
+            edge: self.edge(),
+            vertex,
+        };
+        let uv = |r: &FaceRail| {
+            let o = r.over();
+            r.on_blend.point(if end == 0 { o.min() } else { o.max() })
+        };
+        let [r0, r1] = rails;
+        let (a, b) = (uv(r0), uv(r1));
+        let da = crate::open_end::dropped(surface, a, toward[0]).ok_or(off)?;
+        let db = crate::open_end::dropped(surface, b, -toward[1]).ok_or(off)?;
+        let on_blend = crate::open_end::uv_curve(a, b, da, db).ok_or(off)?;
+        let over = Extent1d::new(0.0, 1.0).ok_or(off)?;
+        let (curve, sampled) = crate::open_end::lift(
+            surface, &on_blend, over, self.tol, budget, self.stop,
+        )
+        .map_err(|m| match m {
+            crate::open_end::LiftMiss::Exhausted(x) => GeomError::Exhausted(x),
+            crate::open_end::LiftMiss::Stopped => GeomError::Stopped,
+            crate::open_end::LiftMiss::Unbuilt => off,
+        })?;
+        Ok(Rib {
+            grown: None,
+            curve,
+            over,
+            on_blend,
+            on_face: None,
+            sampled,
+        })
     }
 
     /// A crest end (row `NG4`, #23675, the pin's `cap_end_whose_rail_misses_side_edge`):
@@ -5214,6 +5274,10 @@ impl Ctx<'_> {
                         rib: self.square_cut(&net, Some(re), &rails, end, (f, frame), budget)?,
                     }
                 }
+                EndAt::OpenHermite(vertex, toward) => FaceEnd::Open {
+                    vertex,
+                    rib: self.open_hermite(&surface, &rails, (end, vertex), toward, budget)?,
+                },
                 EndAt::OnPlane(vertex, f) => {
                     let general = GeomError::RibNeedsGeneral { edge: e, face: f };
                     let (net, re) = exact_net(&surface).ok_or(general)?;
@@ -5903,9 +5967,6 @@ fn in_box(at: Point2, b: &Extent2d, periods: [Option<f64>; 2]) -> bool {
     fits(at.x, b.x_interval(), periods[0]) && fits(at.y, b.y_interval(), periods[1])
 }
 
-/// Rail `r`'s point at the run's end `end`.
-/// The NURBS net a procedural round's points are exactly ([`Procedural::exact_net`]), as a
-/// surface the intersectors read, over its domain: the same points at the same `uv`, so a
 /// How a rib is marched where it has no closed form: the tolerance, mm, and the debt its
 /// record owes (`None`: the march's own, [`Owed::RibTrace`] or [`Owed::RibTangentEnd`]).
 #[derive(Debug, Clone, Copy)]
@@ -5914,6 +5975,8 @@ struct March {
     owed: Option<Owed>,
 }
 
+/// The NURBS net a procedural round's points are exactly ([`Procedural::exact_net`]), as a
+/// surface the intersectors read, over its domain: the same points at the same `uv`, so a
 /// cut traced on it and its pcurve there are the cut and pcurve on the round (row `BL7p`).
 pub(crate) fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
     let Surface::Procedural(p) = round else {
@@ -5924,6 +5987,7 @@ pub(crate) fn exact_net(round: &Surface) -> Option<(Surface, Extent2d)> {
     Some((Surface::Nurbs(Arc::new(net.clone())), d))
 }
 
+/// Rail `r`'s point at the run's end `end`.
 fn rail_end(r: &FaceRail, end: usize) -> Point3 {
     let o = r.over();
     r.curve().point(if end == 0 { o.min() } else { o.max() })
