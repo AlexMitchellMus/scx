@@ -48080,6 +48080,37 @@ none measurable on the fillets corpus or blend_replay; case-cost per gate batch 
 sampled: none new (NurbsEdgeFoot and CoincidentRange are the Booleans' existing tags). solidcore
 bugs: none. pin-shape: none.
 
+## offset-exec4 port slice 1 as built (12-06): PF1265, a round lens with its material outside past its vanishing
+
+Branch `area-offset-exec4-1`. A cylinder r10 h20 less the cone about the vertical through x = -30 of radius 10.5 + z/2 (a lens on the cone, its material outside, off the top rim at x = -10), shelled closed by d. Past d = 0.5/(1.5 - sqrt(1.25)) ≈ 1.309 the moved rim's point nearest the cone's axis, (-(10 - d), 0, 20 - d), leaves the cone grown by d, the lens's offset is empty and the cavity is the moved cylinder alone.
+
+| d | pin | scx before | scx now | closed form (body less the moved cylinder) |
+|---|---|---|---|---|
+| 1.31 | 2159.251090258 | refused TopologyChanges [0, 2, 6] | 2159.251090258 | 2159.251090258 |
+| 2 | 3065.505751269 | refused | 3065.505751269 | 3065.505751269 |
+| 2.5 | 3631.777827079 | refused | 3631.777827079 | 3631.777827079 |
+| 3 | 4127.364068183 | refused | 4127.364068183 | 4127.364068183 |
+
+Pin route: `empty_lens::eliminate_empty_lenses` decides from the edges' trims, whatever the face's surface or side, and mates the neighbours across it. scx's route (`scx_offset::lens`) decides up front in closed form and proves the result, as for the lenses with material inside:
+- `hollow_lens` (from `round_lens` where the face's material is outside): the moved round solid grows (radius, or a cone's level, by -d over the cosine of the half-angle). The lens is empty where the meet of the neighbours (`meet_circle`) dips into the round solid before the move and keeps out of the grown one after it. Both read by `Ring::near`, the circle's least distance from a centre, or from an axis along its normal lying outside it (less k t at the centre for a cone), exact, with the direction towards the nearest point.
+- The lens's edges are still convex (the round solid's surface curves the other way, but the notch's dihedral angles are under 180°), so `convex` gates it as before.
+- Proof on the offset (`Lens::inside`, `Side::Clear`): every face's extent along the normal of the grown solid's tangent plane at that nearest point is at or above the plane's level (`About::tangent`; for a cone of slope k, the normal (u - k w)/sqrt(1 + k²), the level n·q + R'/sqrt(1 + k²)). The solid is convex, so it lies wholly below the plane, and the offset of the body without the lens misses it: the inward offset of W less a solid is the offset of W less the grown solid, so nothing is cut. The plane test is tight here, as the nearest point of the rim is the offset's extreme point along the normal.
+- The ball cut with its material outside (`a_ball_cut_rim_lens_with_its_material_outside_shells`, d = 1 and 2, past its vanishing at about 0.864) now takes the same route; its volumes are unchanged.
+
+Not built: tori, NURBS; a round lens whose meet is not a circle, or, with material outside, whose axis is not along the circle's normal (`Ring::near` gives `None`, the face-by-face offset runs as before).
+
+Tests: `offset_topology::a_cone_cut_rim_lens_with_its_material_outside_shelled_past_its_offset_goes` (fails on main; the pin's volumes, the closed form, seven faces, the same bytes twice); `lens::tests::a_circles_least_level_from_a_cone_and_its_tangent_plane`. Pin tests: `empty_lens.rs` has no unit tests of its own; no difftest replay is marked unsupported for it.
+
+Cost (instructions:u, one pinned core, best of 3, the op alone: the run with `shell` less the run without it; the pin's probe in release, scx's test program):
+
+| case | pin | main | branch |
+|---|---|---|---|
+| cone, d = 2 | 12110.2M built | 552.5M refused | 37.4M built |
+| cone, d = 3 | 11221.3M built | 640.1M refused | 37.2M built |
+| ball, d = 1 | refused | 2839.1M built | 32.2M built |
+| ball, d = 2 | refused | 2423.7M built | 32.2M built |
+
+retries: none. slow-downs: none (the ball cases are 75-88 times cheaper; the new read is one closed-form test per round face with its material outside that is a lens). sampled: none. solidcore bugs: none. pin-shape: none.
 ## kc-make10 slice 1 as built (12-06): KC-18 rest, the corner between two arcs' truth, the unsewn sheet past a line's end
 
 Test and docs only; no kernel change, no ledger keys.
@@ -48167,3 +48198,22 @@ retries: none. slow-downs: none measured over the pin (0.15x); added work is one
 - Moved: seam_turn's extruded spline cylinder under a flat B-spline cap goes from 1 SsiRefused Procedural (wall against cap) to nothing undecided, as the B-spline wall already was. t_rig (`rig_corpus_progress`, local) passes: the gate held, no line worse.
 - Tests: new `seam_turn::an_extruded_wall_under_a_spline_cap_checks_clean` (B-spline and extruded wall, full check: no finding, nothing undecided, Solid). `spline_cylinder_as` now goes through `spline_cylinder_topped(extruded, top)`, with the same body where `top` is None. Removed: none.
 - sampled: none. retries: none (the route is chosen from the definition before any work). slow-downs: extrusion pairs that refused at once are now asked: declared `// perf:` at `as_asked`; the new test's full check takes 0.085 s for both walls. Corpora: not measured (left to the batch case-cost). solidcore bugs: none. pin-shape: none.
+## cadir-model1 slice 1 as built (12-06): PF1645, scx-cadir-model
+
+SolidCraft's kernel seam hands a body between kernels as a CADIR `Model` and must build with
+another kernel only, so naming `Model` may not pull in scx's kernel crates. The model's data
+types and keys move to a new crate, `scx-cadir-model`, with no dependencies (std only, layer 0,
+listed in layers.txt right after scx-num): `model.rs`, `geometry.rs` and `key.rs`
+move unchanged (`Model`, `Body`, `BodyKind`, `Region`, `Shell`, `Face`, `FaceLoops`, `Loop`,
+`Boundary`, `Coedge`, `Edge`, `EdgeCarrier`, `Vertex`, `Sense`, `LengthUnit`, `Curve`,
+`CurveCarrier`, `Surface`, `SurfaceCarrier`, `NurbsCurve`, `NurbsSurface`, `Frame`,
+`Placement`, `Kind`, `key`, `entity`, `Model::id_of`). scx-cadir re-exports every type and the
+`geometry`, `key` and `model` modules, so every existing path (`scx_cadir::Model`,
+`scx_cadir::key::key`, `scx_cadir::model::Face`) is unchanged; no code outside scx-cadir changes.
+scx-epoch lists the new crate among the kernel crates (its source can change a body).
+
+A move, not a redesign: no behaviour change. `Kind` keeps its `Display` (scx-cadir's causes
+print it). Left in scx-cadir: the reader's id index (`index.rs`, whose refusals are scx-cadir
+`Cause`s over scx-step's types) and every check; the optional std-only validity check of the
+request is not built here (it needs its own cause type and is a design of its own; a row if
+SolidCraft asks for it). No serde (docs/07 §11). No pin function (scx-only layout).
