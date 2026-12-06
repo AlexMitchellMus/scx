@@ -119,8 +119,13 @@ fn owes_run_along(body: &Brep) -> bool {
     })
 }
 
+/// A cylinder sunk exactly the coincidence (1e-5) into a block's top: a tie, decided once as
+/// every site reads the one reach (PF1179), so the wall touches the top along its lowest
+/// ruling. The union is the closed form, and nothing is read along an edge by samples alone:
+/// before PF1179 one site read the tie as a crossing and another as along it, and the result
+/// owed `RunAlongSampled`.
 #[test]
-fn a_cylinder_sunk_the_coincidence_into_a_block_owes_its_run_along() {
+fn a_cylinder_sunk_the_coincidence_into_a_block_touches_it() {
     let doc = Document::default();
     let (r, d) = (5.0, 1e-5);
     let bk = block(
@@ -148,7 +153,7 @@ fn a_cylinder_sunk_the_coincidence_into_a_block_owes_its_run_along() {
     let want = 12000.0 + 1250.0 * core::f64::consts::PI - 40.0 * segment;
     let v = volume(&u);
     assert!((v - want).abs() <= 1e-9 * want, "volume {v}, want {want}");
-    assert!(owes_run_along(&u), "{:?}", sampled_warnings(&u));
+    assert!(!owes_run_along(&u), "{:?}", sampled_warnings(&u));
 }
 
 /// One tube of WR-580: radius 16, `length` along its axis from `base`, the axis Z turned

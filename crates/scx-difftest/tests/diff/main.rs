@@ -45,6 +45,7 @@ pub mod t_curve;
 pub mod t_curve_query;
 pub mod t_curve_surface;
 pub mod t_defeature_replay;
+pub mod t_ellipse_rim;
 pub mod t_extent;
 pub mod t_fillets;
 pub mod t_gsolve;

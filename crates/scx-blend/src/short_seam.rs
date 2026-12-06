@@ -3,9 +3,11 @@
 //! and `seam_point_farthest_from_plane`, `fillet_corner/topology/join.rs`, solidcraft#21940;
 //! row `PF1`).
 //!
-//! A closed edge rounded whole meets itself at its one vertex `v`, a Join. Where the one other
+//! A closed edge rounded whole meets itself at its one vertex `v`, a Join (or a closed chain's
+//! two links meet there, a rim split into two edges, row `PF1599`). Where the one other
 //! edge there is a seam of the round's support `F` (both its fins on `F`), `F` a sphere, that
-//! runs from `v` to a pole (a vertex no other edge reaches but the pole's collapsed one), and
+//! runs from `v` to a pole (a vertex on the sphere's axis no other edge reaches but the pole's
+//! collapsed one, where the body records one), and
 //! the round's other support `G` is a plane, the seam may lie wholly inside the band the round
 //! takes off `F`: the round's contact line on `F` never crosses it, and nothing stands between
 //! the round's ends there. The seam then goes with the band, and so do the pole's edge and
@@ -24,7 +26,10 @@
 //!
 //! **Only these supports.** The pin reads the seam of a sphere against a plane only, and so
 //! does this. A seam that runs over the sphere's top and back down reaches the contact line
-//! and stays a side edge.
+//! and stays a side edge, unless (row `PF1100`) the seam runs on over the top in pieces that
+//! meet outside the band, each meeting a point where another face only touches the sphere
+//! (kept as a loop of that face's collapsed edge) or, in a body that records no touch there
+//! (row `PF1599`: the pin's own Boolean records none), a vertex that goes with the seam.
 //!
 //! **Cost.** Only a closed edge's corner with one other edge reads it: a few edge and face
 //! lookups and one closed form.
@@ -52,6 +57,10 @@ pub(crate) struct ShortSeam {
     /// collapsed edge of the other face that touches the sphere there. The sphere keeps it
     /// as a loop of that edge alone.
     pub(crate) touches: Vec<(VertexId, EdgeId)>,
+    /// Where the seam's pieces meet over the top, outside the band, with no other face's
+    /// edge there (a body that records no touch, as the pin's own Boolean leaves it): the
+    /// vertex goes with the seam.
+    pub(crate) joints: Vec<VertexId>,
 }
 
 /// The seams at `v` that lie inside the band the round of the closed edge `e` (of bend
@@ -109,7 +118,7 @@ fn short_of_rails(
     // the sphere's top to it, the seam's pieces meeting at points where another face only
     // touches the sphere (a collapsed edge of its own, row `PF1100`)
     let mut pieces = vec![seam];
-    let mut touch_at: Vec<(VertexId, EdgeId)> = Vec::new();
+    let mut touch_at: Vec<(VertexId, Option<EdgeId>)> = Vec::new();
     let mut from = v;
     let mut piece = s;
     let (far, collapsed) = loop {
@@ -138,10 +147,18 @@ fn short_of_rails(
                 EdgeShape::Curve { .. } => return None,
             }
         }
-        match (next, own.is_empty(), other.as_slice()) {
-            (None, false, []) => break (far, own),
-            (Some(x), true, &[touch]) => {
-                touch_at.push((far, touch));
+        // a pole with no collapsed edge of its own (a body that records none, as the pin's
+        // Boolean leaves it) is a pole where its point is the sphere's, checked below
+        match (next, other.as_slice()) {
+            (None, []) => break (far, own),
+            (Some(x), &[]) if own.is_empty() => {
+                touch_at.push((far, None));
+                pieces.push(x.id());
+                from = far;
+                piece = x;
+            }
+            (Some(x), &[touch]) if own.is_empty() => {
+                touch_at.push((far, Some(touch)));
                 pieces.push(x.id());
                 from = far;
                 piece = x;
@@ -156,6 +173,11 @@ fn short_of_rails(
     let o = plane.frame().origin();
     let n = *plane.frame().z();
     let zone = body.resolution().zone().mm();
+    // the far end is the sphere's pole: on its axis, a radius from its centre
+    let axis = sphere.frame().z().as_vec();
+    if (pole.point() - centre).cross(axis).length() > zone {
+        return None;
+    }
     // `F`'s normal toward the ball: out of the material for a concave round, into it for a
     // convex one
     let solid_front = face_f.shell(FaceSide::Front).region().is_solid();
@@ -174,6 +196,7 @@ fn short_of_rails(
         Some(n.dot(p + m * radius - o).abs() < radius)
     };
     let mut touches = Vec::with_capacity(touch_at.len());
+    let mut joints = Vec::new();
     if touch_at.is_empty() {
         let p = farthest_from_plane(centre, r, at_v, pole.point(), o, n)?;
         if !inside(p)? {
@@ -212,7 +235,10 @@ fn short_of_rails(
             if inside(p)? {
                 return None;
             }
-            touches.push((w, touch));
+            match touch {
+                Some(touch) => touches.push((w, touch)),
+                None => joints.push(w),
+            }
         }
     }
     Some(ShortSeam {
@@ -222,6 +248,7 @@ fn short_of_rails(
         pole: far,
         collapsed,
         touches,
+        joints,
     })
 }
 

@@ -48,6 +48,7 @@ mod blend;
 pub mod boost_line;
 mod chart;
 pub mod chart_invert;
+pub mod circle_gap;
 mod close_gap;
 mod conic;
 pub mod cubic;

@@ -206,16 +206,12 @@ fn blocks_a_hair_apart_unite_and_meet_within_the_resolution() {
 /// (`ThinnerThanResolution`). solidcore returns the first operand for the union and the common,
 /// within the same bound, and empty differences (docs/12 `boxes-a-hair-apart-difference-empty`).
 ///
-/// fc7e (`PF1574`): its y faces, 1.0000000000126e-5 apart, are not coincident by the pair
-/// stage's test. A member of one block's edge, the foot of the other's corner, came out
-/// 9.9999999996e-6 from that block's own corner by rounding on one corner of four, and was
-/// snapped onto it, cutting the face twice (`Trace`). A member now snaps to an end vertex only
-/// where its contact's other member is within the contact's reach of it too, up to the
-/// rounding of copies (`points::as_vertex`), so all four corners stay apart alike. The union and the common in
-/// either order come back within the resolution over the area of the truth. The first block
-/// less the second is a slab the resolution thick within rounding, whose edges across it come
-/// out a hair under the resolution: refused (`ShorterThanResolution`); the second less the
-/// first, slivers thinner than it, `ThinnerThanResolution`.
+/// fc7e (`PF1574`, PF1179): its y faces, 1.0000000000126e-5 apart, are within the one
+/// coincidence reach (the resolution plus the rounding of copies at the blocks' size), so the
+/// pair stage reads them coincident, as b2a6's (before PF1179 they were apart, and one corner
+/// of four was snapped onto its end by rounding: `Trace`). The union and the common in either
+/// order come back within the resolution over the area of the truth; both differences, slabs
+/// thinner than the resolution, are refused (`ThinnerThanResolution`).
 #[test]
 fn blocks_apart_by_the_resolution_itself() {
     let b2a6 = (
@@ -299,7 +295,7 @@ fn blocks_apart_by_the_resolution_itself() {
     assert!(
         matches!(
             e,
-            BooleanError::Refused(BooleanRefusal::ShorterThanResolution)
+            BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
         ),
         "fc7e a less b: {e:?}"
     );

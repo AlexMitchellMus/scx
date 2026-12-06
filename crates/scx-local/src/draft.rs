@@ -403,6 +403,7 @@ pub fn draft_faces(
         images: BTreeMap::new(),
         finish: Finish::Oriented,
         open: BTreeSet::new(),
+        pinches: crate::replace::Pinches::Part,
     };
     let (replaced, touched) = match replace_open(body, &with, known, cx) {
         // The sides may meet and consume a face: the roof route (`roof` module docs).

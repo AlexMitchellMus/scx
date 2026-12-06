@@ -20,7 +20,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Size, TurnChoice, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, CornerError, EndFaceStep, InsertError, Size, TurnChoice, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
@@ -153,6 +155,56 @@ fn two_rounds_at_a_cut_corner_mitre_and_end_on_the_cut_face() {
                 (v - want).abs() <= 1e-7 * want,
                 "r {r} {turn:?}: {v} against {want}"
             );
+        }
+    }
+}
+
+/// Rounds the two top edges at the cut vertex by `r` (the one along y, on W) and `q` (the one
+/// along x, on C), Mitre.
+fn rounded_two(body: &Brep, edges: [EdgeId; 2], r: f64, q: f64) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = |e: EdgeId, size: f64| BlendAsk {
+        edges: vec![e],
+        size: Size::Radius(Length::from_mm(size)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    blend_with(body, &[ask(edges[0], r), ask(edges[1], q)], &opts, &mut cx).map(|d| d.done.body)
+}
+
+/// PF1630: the pin's `EndFaceMitreCreaseLeavesRound`. With unequal rounds, `R` on W and
+/// `q < R` on C, the crease leaves the small round where it reaches that round's rail on C
+/// (`y = 0`, `z = 2 - q`): on the large round's cylinder there, at `x = R - sqrt(2 R q - q^2)`.
+/// That is inside C (short of F, `x + z = 2`) exactly when `x > q`, so for `R > q (2 + sqrt 2)`:
+/// the crease leaves the round before F and the mitre is refused (the pin's check). Below
+/// that bound the mitre is built. Either edge the large one.
+#[test]
+fn a_crease_that_leaves_the_small_round_inside_its_wall_is_refused() {
+    let (body, edges) = cut_block();
+    let q = 0.25;
+    let bound = q * (2.0 + core::f64::consts::SQRT_2);
+    for big in [0.5, 0.6, 0.8] {
+        assert!(big < bound);
+        for pair in [[edges[0], edges[1]], [edges[1], edges[0]]] {
+            let out = rounded_two(&body, pair, big, q).unwrap();
+            assert_eq!(class(&out), Class::Solid, "R {big}");
+        }
+    }
+    for big in [0.9, 1.0] {
+        assert!(big > bound);
+        for pair in [[edges[0], edges[1]], [edges[1], edges[0]]] {
+            match rounded_two(&body, pair, big, q) {
+                Err(InsertError::CornerSolve {
+                    cause: CornerError::EndFace(EndFaceStep::CreaseLeavesRound),
+                    ..
+                }) => {}
+                other => panic!("R {big}: {:?}", other.map(|_| ())),
+            }
         }
     }
 }

@@ -70,7 +70,7 @@ use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side};
-use crate::split_faces::distance_range;
+use scx_curve::circle_gap::distance_range;
 
 /// Two directions closer than this, in radians, are one: the chords decide.
 const TIE: f64 = 1e-7;
@@ -910,21 +910,11 @@ impl Build<'_> {
                     refused
                 });
             }
-            let shape = self.draft.edge(edge).map(|v| v.geometry().shape.clone());
-            // PF605 step 1: a straight edge along a plane is one run, its verdict read once
-            // from both ends (`contact::plane_run_gap`), as the contact stage matched it: within
-            // the coincidence as a whole when an end is, its ends' spread no wider than the
-            // rounding of copies. Its gap is the farther end's distance.
-            if let Some(EdgeShape::Curve {
-                curve: Curve::Line(l),
-                interval,
-            }) = &shape
-                && let Some(gap) = crate::contact::plane_run_gap(l, interval, surface, miss, within)
-            {
-                self.record_gap(edge, gap)?;
+            if record_plane_run(&mut self.draft, edge, miss, surface, within)? {
                 recorded.push(edge);
                 continue;
             }
+            let shape = self.draft.edge(edge).map(|v| v.geometry().shape.clone());
             let gap = match shape {
                 Some(EdgeShape::Curve { curve, interval }) => {
                     let aim = Aim::Width(self.doc.resolution().zone().mm() / 64.0);
@@ -961,35 +951,14 @@ impl Build<'_> {
         }
     }
 
-    /// The coincidence of the draft's `edge` with `operand`'s face `f`, widened by the gap its
-    /// end vertices record ([`ends_gap`]).
+    /// The coincidence of the draft's `edge` with `operand`'s face `f` ([`met`]).
     fn met(&self, edge: EdgeId, operand: scx_brep::Operand, f: FaceId) -> f64 {
-        let view = self.draft.edge(edge);
-        let acc = view.and_then(|v| crate::geom::recorded(v.accuracy()));
-        let ends = ends_gap(&self.draft, [edge]);
-        let side = if operand == Side::A.operand() {
-            Side::A
-        } else {
-            Side::B
-        };
-        let face = self.ops.of(side).face(f).and_then(scx_brep::Face::accuracy);
-        self.ops.coincidence(acc, face) + ends
+        met(self.ops, &self.draft, edge, operand, f)
     }
 
-    /// Records the measured distance `mm` as `edge`'s accuracy. A Sampled edge stays Sampled
-    /// (its gap joins the record it has).
+    /// Records the measured distance `mm` as `edge`'s accuracy ([`record_gap`]).
     fn record_gap(&mut self, edge: EdgeId, mm: f64) -> Result<(), BooleanError> {
-        let g = self
-            .draft
-            .edge_mut(edge)
-            .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
-        let basis = g
-            .accuracy
-            .as_ref()
-            .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
-        let r = measured(mm).ok_or_else(unbounded)?;
-        g.accuracy = Some(Arc::new(Recorded { basis, ..*r }));
-        Ok(())
+        record_gap(&mut self.draft, edge, mm)
     }
 
     /// The pcurve a use `u` of `b`'s piece `p`, written as `a`'s edge, has on that edge's
@@ -2011,6 +1980,71 @@ pub(crate) fn pole_use(
         .map_err(draft_defect)?;
     seen.insert((again, forward));
     Ok(again)
+}
+
+/// PF605 step 1: where the writer found the draft's `edge` off `surface` by `miss`, and
+/// it is a straight edge along a plane, one run, its verdict read once from both ends
+/// (`contact::plane_run_gap`) as the contact stage matched it: within `within` as a whole
+/// when an end is, its ends' spread no wider than the rounding of copies. Its gap, the
+/// farther end's distance, is recorded as its accuracy; whether it was. Read by the loops
+/// writer (`Build::write_loops`) and by `build`'s splice of a merged face, so an
+/// edge both stages met is recorded alike.
+pub(crate) fn record_plane_run(
+    draft: &mut Draft,
+    edge: EdgeId,
+    miss: f64,
+    surface: &Surface,
+    within: f64,
+) -> Result<bool, BooleanError> {
+    let shape = draft.edge(edge).map(|v| v.geometry().shape.clone());
+    let Some(EdgeShape::Curve {
+        curve: Curve::Line(l),
+        interval,
+    }) = &shape
+    else {
+        return Ok(false);
+    };
+    let Some(gap) = crate::contact::plane_run_gap(l, interval, surface, miss, within) else {
+        return Ok(false);
+    };
+    record_gap(draft, edge, gap)?;
+    Ok(true)
+}
+
+/// The coincidence of the draft's `edge` with `operand`'s face `f`, widened by the gap its
+/// end vertices record ([`ends_gap`]).
+pub(crate) fn met(
+    ops: Operands<'_>,
+    draft: &Draft,
+    edge: EdgeId,
+    operand: scx_brep::Operand,
+    f: FaceId,
+) -> f64 {
+    let view = draft.edge(edge);
+    let acc = view.and_then(|v| crate::geom::recorded(v.accuracy()));
+    let ends = ends_gap(draft, [edge]);
+    let side = if operand == Side::A.operand() {
+        Side::A
+    } else {
+        Side::B
+    };
+    let face = ops.of(side).face(f).and_then(scx_brep::Face::accuracy);
+    ops.coincidence(acc, face) + ends
+}
+
+/// Records the measured distance `mm` as `edge`'s accuracy. A Sampled edge stays Sampled
+/// (its gap joins the record it has).
+fn record_gap(draft: &mut Draft, edge: EdgeId, mm: f64) -> Result<(), BooleanError> {
+    let g = draft
+        .edge_mut(edge)
+        .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+    let basis = g
+        .accuracy
+        .as_ref()
+        .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
+    let r = measured(mm).ok_or_else(unbounded)?;
+    g.accuracy = Some(Arc::new(Recorded { basis, ..*r }));
+    Ok(())
 }
 
 /// The largest gap the end vertices of the draft's `edges` record. A merged point's gap is

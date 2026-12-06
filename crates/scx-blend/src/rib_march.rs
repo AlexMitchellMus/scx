@@ -28,6 +28,8 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
+use scx_num::tol::within_contact_tol;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -104,6 +106,69 @@ pub(crate) struct Marched {
     /// [`Owed::ScxRetry`](scx_num::cert::Owed::ScxRetry) where the march closed on its
     /// tangent end after a step failed (RD53), for the caller's record.
     pub(crate) owed: Option<scx_num::cert::Owed>,
+    /// The end surface's standoff `lambda0` from the tangent end the rib was solved with
+    /// ([`Standoff`]), `None` for the rib of the surfaces as they are. [`Self::gap`] then
+    /// holds it: the pcurve on the end surface is up to `|lambda0|` from the curve.
+    pub(crate) standoff: Option<f64>,
+}
+
+/// The standoff of the end surface at a tangent end whose seam the model holds as a touch
+/// (the pin's `tangent_end_rib::Standoff`, #20421).
+///
+/// Where the end face stands off the support's face by up to what the model allows between
+/// their seam and the end face (a side a hair inside or outside a cylinder's tangent plane,
+/// joined along one line at the touch), the tangent end `P` is on the round and `lambda0`
+/// off the end surface along its unit normal `n` at `P`'s foot. The round then meets the end
+/// surface on a curve that misses `P`: no curve from `P` lies on both near `P`. The rib of
+/// such an end is the round's against the end surface moved to the touch, the move taken
+/// off toward the far rail: at the rib's parameter `t` the point `X` of the round's section
+/// with `X + lambda(t) n` on the end surface, `lambda(t) = lambda0 (1 - t^power)`. It passes
+/// through `P`, where it is a true tangent end, and ends on both surfaces at the far rail;
+/// every point of it is within `|lambda0|` of the end surface.
+#[derive(Debug, Clone, Copy)]
+struct Standoff {
+    /// The end surface's unit normal at the tangent end's foot.
+    n: Vec3,
+    /// The end surface's foot less the tangent end, along `n`.
+    lambda0: f64,
+    /// The contact order, twice it where the section runs as `t^2` (an odd order): `q` at
+    /// least the order keeps the along offset's law `alpha ~ s^(k/2)` at `P`.
+    power: i32,
+}
+
+impl Standoff {
+    /// `lambda(t) n`, the move of the end surface at the rib's parameter `t`.
+    fn shift(&self, t: f64) -> Vec3 {
+        self.n * (self.lambda0 * (1.0 - fmath::powi(t, self.power)))
+    }
+
+    /// The standoff of the end surface (the pair's second) at the tangent end `p`, its foot
+    /// `foot` there (the pin's `standoff_at`): where it is past what two copies of one point
+    /// differ by in rounding and within `allow`, what the model allows between the seam and
+    /// the end face; `None` otherwise, or where the end surface has no normal there or the
+    /// order has no power.
+    fn at(pair: &Pair<'_>, order: u32, p: Point3, foot: Point2, allow: f64) -> Option<Self> {
+        if allow.is_nan() || allow <= 0.0 {
+            return None;
+        }
+        let e = pair.eval(1, foot)?;
+        let normal = e.su.cross(e.sv);
+        let length = normal.length();
+        if length.is_nan() || length <= 0.0 {
+            return None;
+        }
+        let n = normal * (1.0 / length);
+        let lambda0 = (e.p - p).dot(n);
+        let size = e.p.max_dimension().max(p.max_dimension());
+        let odd = order % 2 == 1;
+        let power = i32::try_from(order)
+            .ok()?
+            .checked_mul(if odd { 2 } else { 1 })?;
+        let allow = Length::from_mm(allow);
+        let held = !within_contact_tol(lambda0.abs(), Length::ZERO, size)
+            && within_contact_tol(lambda0.abs(), allow, size);
+        held.then_some(Self { n, lambda0, power })
+    }
 }
 
 /// A point of both surfaces: its parameters on each, its place, and the surfaces there.
@@ -311,14 +376,21 @@ impl Pair<'_> {
         curve: &NurbsCurve<3>,
         on: [&NurbsCurve<2>; 2],
         over: (f64, f64),
+        standoff: Option<&Standoff>,
     ) -> Option<f64> {
         let mut gap: f64 = 0.0;
         for i in 0..=PARTS {
             let t = over.0 + (over.1 - over.0) * (f64::from(i) / f64::from(PARTS));
             let [x, y, z] = curve.point(t, Approach::Above).ok()?;
+            let x = Point3::new(x, y, z);
             for (k, c) in on.iter().enumerate() {
                 let [u, v] = c.point(t, Approach::Above).ok()?;
-                let off = self.eval(k, Point2::new(u, v))?.p - Point3::new(x, y, z);
+                // the pcurve on the end surface against the rib's foot there ([`Standoff`])
+                let to = match standoff {
+                    Some(s) if k == 1 => x + s.shift(t),
+                    _ => x,
+                };
+                let off = self.eval(k, Point2::new(u, v))?.p - to;
                 gap = gap.max(off.length());
             }
         }
@@ -512,6 +584,7 @@ pub(crate) fn from_tangent_end(
     ends: [(Point3, [Point2; 2]); 2],
     tol: f64,
     reach: f64,
+    allow: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Marched, Miss> {
@@ -547,9 +620,26 @@ pub(crate) fn from_tangent_end(
     } else {
         (start, fin, p0, p1)
     };
-    for (st, p) in [(tan, p_tan), (other, p_other)] {
-        touching(&pair, st, p, reach)?;
-    }
+    touching(&pair, other, p_other, reach)?;
+    // the tangent end on both surfaces, or on the round with the end surface standing off it
+    // by a standoff the model allows ([`Standoff`]): which rib is decided here, from the
+    // tangent end's feet, before any is solved. (The pin solves the rib of the surfaces as
+    // they are first and takes the standoff's where that is not certified; its end check
+    // refuses that rib wherever the end surface stands off past the tolerance, where scx
+    // takes the standoff's at once, and scx keeps the plain rib within it.)
+    let standoff = match touching(&pair, tan, p_tan, reach) {
+        Ok(_) => None,
+        Err(miss) => {
+            let [on_a, _] = tan.at;
+            let on_round = (on_a.p - p_tan).length() <= tol
+                && pair.inside(0, tan.uv[0])
+                && pair.inside(1, tan.uv[1]);
+            if !on_round {
+                return Err(miss);
+            }
+            Some(Standoff::at(&pair, order, p_tan, tan.uv[1], allow).ok_or(miss)?)
+        }
+    };
     // the section parameter: the ends on the round's two rails across it
     let across = |x: f64, y: f64, lo: f64, hi: f64| {
         let slack = 1e-6 * (hi - lo).abs().max(1.0);
@@ -608,7 +698,7 @@ pub(crate) fn from_tangent_end(
     // a section that leaves its end across the end surface at a small angle: a chamfer's
     // section map without a knee, a round's knee halved where it is off (the pin's
     // `transverse_start`, #24070; for contact order 1 or 2, and not for a zero-speed rib)
-    let slant = if zero_speed {
+    let slant = if zero_speed || standoff.is_some() {
         None
     } else {
         transverse_start(
@@ -638,10 +728,11 @@ pub(crate) fn from_tangent_end(
     // a zero-speed rib's points settled ([`settled`]), where the residual stop leaves them off
     let solve = |t: f64, alpha: f64, uv: Point2| {
         let sigma = sigma_at(t);
-        section_point(&pair, section, sigma, alpha, uv)
+        let shift = standoff.map(|s| s.shift(t));
+        section_point(&pair, section, sigma, alpha, uv, shift)
             .map(|p| {
                 if zero_speed {
-                    settled(&pair, section, sigma, p)
+                    settled(&pair, section, sigma, p, shift)
                 } else {
                     p
                 }
@@ -771,10 +862,12 @@ pub(crate) fn from_tangent_end(
                 return Err(Miss::Declined);
             };
             let q3 = Point3::new(q3[0], q3[1], q3[2]);
+            // the rib's foot on the end surface: its point, or that point moved by the standoff
+            let foot = standoff.map_or(exact, |s| exact + s.shift(t));
             let d = (q3 - exact)
                 .length()
                 .max((on_a.p - exact).length())
-                .max((on_b.p - exact).length());
+                .max((on_b.p - foot).length());
             if d.is_nan() || d > tol {
                 off.push(i);
                 if zero_speed {
@@ -796,7 +889,7 @@ pub(crate) fn from_tangent_end(
                 return Err(Miss::Declined);
             };
             let d = pair
-                .apart(&c3, [&cf, &ce], (*t0, *t1))
+                .apart(&c3, [&cf, &ce], (*t0, *t1), standoff.as_ref())
                 .ok_or(Miss::Declined)?;
             if d.is_nan() || d > tol {
                 off.push(i);
@@ -843,13 +936,17 @@ pub(crate) fn from_tangent_end(
         } else {
             (c3, cf, ce)
         };
+        // with a standoff the pcurve on the end surface stands up to `|lambda0|` off the
+        // curve, beyond its fit to the moved rib's foot
+        let lambda0 = standoff.map(|s| s.lambda0);
         return Ok(Marched {
             over: c3.domain(),
             curve: Curve::Nurbs(Arc::new(c3)),
             on: [Curve2::Nurbs(Arc::new(cf)), Curve2::Nurbs(Arc::new(ce))],
-            gap,
+            gap: gap + lambda0.map_or(0.0, f64::abs),
             tangent_end: true,
             owed: None,
+            standoff: lambda0,
         });
     }
     Err(Miss::Declined)
@@ -1003,13 +1100,15 @@ fn transverse_start(
 /// by Newton on (`alpha`, the round's other parameter; the end surface's uv) from the
 /// guesses, at most [`SECTION_STEPS`] steps (the pin's `tangent_end_rib_point`). Returns
 /// `(alpha, end uv, point)`, or `None` where it does not converge or the system is
-/// singular.
+/// singular. With `shift` (a standoff's `lambda(t) n` at this section, [`Standoff`]) the point
+/// is the round's point `X` with `X + shift` on the end surface.
 fn section_point(
     pair: &Pair<'_>,
     section: usize,
     sigma: f64,
     alpha: f64,
     uv: Point2,
+    shift: Option<Vec3>,
 ) -> Option<(f64, Point2, Point3)> {
     let (mut alpha, mut uv) = (alpha, uv);
     for step in 0..SECTION_STEPS {
@@ -1020,11 +1119,12 @@ fn section_point(
         };
         let f = pair.eval(0, on)?;
         let e = pair.eval(1, uv)?;
-        let r = f.p - e.p;
+        let r = shift.map_or(f.p, |m| f.p + m) - e.p;
         let d_alpha = if section == 0 { f.sv } else { f.su };
         let scale = f.p.x.abs().max(f.p.y.abs()).max(f.p.z.abs()).max(1.0);
         if r.length() <= 4e-12 * scale && step > 0 {
-            return Some((alpha, uv, e.p));
+            // the rib's point: on both surfaces, or with a standoff the round's
+            return Some((alpha, uv, if shift.is_some() { f.p } else { e.p }));
         }
         let (eu, ev) = (e.su * -1.0, e.sv * -1.0);
         let n = eu.cross(ev);
@@ -1057,6 +1157,7 @@ fn settled(
     section: usize,
     sigma: f64,
     (alpha, uv, x): (f64, Point2, Point3),
+    shift: Option<Vec3>,
 ) -> (f64, Point2, Point3) {
     let at = |y: [f64; 3]| -> Result<scx_algo::krawczyk::Linearised<3>, core::convert::Infallible> {
         let [a, u, v] = y;
@@ -1069,7 +1170,7 @@ fn settled(
             return Ok(None);
         };
         let f_a = if section == 0 { f.sv } else { f.su };
-        let r = f.p - e.p;
+        let r = shift.map_or(f.p, |m| f.p + m) - e.p;
         let col = |c: Vec3| [c.x, c.y, c.z];
         Ok(Some((
             [r.x, r.y, r.z],
@@ -1080,7 +1181,9 @@ fn settled(
     match scx_algo::krawczyk::newton(start, at) {
         Ok(Some([a, u, v])) if [a, u, v] != start => {
             let e = Point2::new(u, v);
-            pair.eval(1, e).map_or((alpha, uv, x), |q| (a, e, q.p))
+            // (with a standoff the rib's point is the round's, `shift` back)
+            pair.eval(1, e)
+                .map_or((alpha, uv, x), |q| (a, e, shift.map_or(q.p, |m| q.p - m)))
         }
         _ => (alpha, uv, x),
     }
@@ -1502,6 +1605,7 @@ fn polyline(rib: &Rib, tangent_end: bool) -> Option<Marched> {
         gap: rib.gap,
         tangent_end,
         owed: rib.retried.then_some(scx_num::cert::Owed::ScxRetry),
+        standoff: None,
     })
 }
 
@@ -1846,6 +1950,7 @@ mod tests {
                 ends.map(|q| feet(&a, b, q)),
                 TOL,
                 1e-6,
+                0.0,
                 &mut Budget::new(1_000_000),
                 &Stop::new(),
             );
@@ -1949,6 +2054,7 @@ mod tests {
                     ends,
                     TOL,
                     1e-6,
+                    0.0,
                     &mut budget,
                     &Stop::new(),
                 )
@@ -2033,6 +2139,7 @@ mod tests {
             [start, far],
             TOL,
             1e-6,
+            0.0,
             &mut budget,
             &Stop::new(),
         )
@@ -2100,6 +2207,7 @@ mod tests {
             ends,
             TOL,
             1e-6,
+            0.0,
             &mut budget,
             &Stop::new(),
         )
@@ -2156,6 +2264,7 @@ mod tests {
             ends,
             tol,
             1e-6,
+            0.0,
             &mut budget,
             &stop,
         );
@@ -2323,6 +2432,7 @@ mod tests {
             [o, far],
             TOL,
             1e-6,
+            0.0,
             &mut budget,
             &Stop::new(),
         )
@@ -2359,6 +2469,7 @@ mod tests {
             [o, far],
             TOL,
             1e-6,
+            0.0,
             &mut budget,
             &Stop::new(),
         );
@@ -2421,5 +2532,106 @@ mod tests {
             uv[0].abs() < 1e-12 && (uv[1] - 2.0 / 1.4).abs() < 1e-12,
             "{uv:?}"
         );
+    }
+
+    /// The pin's `standoff_surfaces` (#20421): the quarter cylinder `z = r - sqrt(r^2 - x^2)`
+    /// (section `u`, along `v`) and the biquadratic `z = x^2 / (4 r) + y^2 / r + d` touching it
+    /// at the origin when `d` is 0, lifted by `d` along its normal there, as the end face of a
+    /// seam held as a touch stands off the tangent end. They meet on
+    /// `y^2 = r z - x^2 / 4 - r d`, which misses the origin. Returned with the rib's other
+    /// end, on the rail `x = z = r`.
+    fn standoff_surfaces(r: f64, d: f64) -> (Surface, Surface, Point3) {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let (y0, y1) = (-r, r);
+        let mut pts = Vec::new();
+        for q in [[0.0, 0.0], [r, 0.0], [r, r]] {
+            pts.push([q[0], y0, q[1]]);
+            pts.push([q[0], y1, q[1]]);
+        }
+        let fillet = net(3, 2, pts, Some(vec![1.0, 1.0, w, w, 1.0, 1.0]));
+        let (c, b) = (1.0 / (4.0 * r), 1.0 / r);
+        let bern =
+            |k: f64, x0: f64, h: f64| [k * x0 * x0, k * x0 * (x0 + h), k * (x0 + h) * (x0 + h)];
+        let (x0, hx, hy) = (-0.25 * r, 1.5 * r, 2.0 * r);
+        let (zx, zy) = (bern(c, x0, hx), bern(b, y0, hy));
+        let halves = [0.0, 0.5, 1.0];
+        let mut pts = Vec::new();
+        for (fx, zi) in halves.iter().zip(zx) {
+            for (fy, zj) in halves.iter().zip(zy) {
+                pts.push([x0 + hx * fx, y0 + hy * fy, zi + zj + d]);
+            }
+        }
+        let end = net(3, 3, pts, None);
+        let other = Point3::new(r, ((r - c * r * r - d) / b).sqrt(), r);
+        (fillet, end, other)
+    }
+
+    /// A tangent end whose end surface stands off it by `d`, past the tolerance, either way
+    /// (the pin's `a_rib_at_a_standoff_within_what_the_model_allows_is_the_rib_of_that_standoff`,
+    /// at a tolerance under `|d|`: scx keeps the plain rib within it). With no standoff
+    /// allowed, or less than the surface's, no rib from it is solved. With the standoff
+    /// allowed it is the rib of the end surface moved to the tangent end, the move taken off
+    /// toward the other rail (`lambda(t) = lambda0 (1 - t^2)`, contact order 2): from the
+    /// tangent end to the other end exactly, the curve and the round's pcurve within the
+    /// tolerance of the closed-form rib at the same parameter, the end surface's within it
+    /// of that rib's foot, and the gap it reports holding the standoff.
+    #[test]
+    fn a_rib_at_a_standoff_within_what_the_model_allows_is_the_rib_of_that_standoff() {
+        let (tol, r) = (1e-6, 1.0);
+        let p = Point3::new(0.0, 0.0, 0.0);
+        let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        for d in [-4e-6, 4e-6] {
+            let (fillet, end, other) = standoff_surfaces(r, d);
+            let ends = [feet(&fillet, &end, p), feet(&fillet, &end, other)];
+            let solve = |allow: f64| {
+                from_tangent_end(
+                    &fillet,
+                    &end,
+                    [None, None],
+                    &unit,
+                    2,
+                    ends,
+                    tol,
+                    1e-6,
+                    allow,
+                    &mut Budget::new(10_000_000),
+                    &Stop::new(),
+                )
+            };
+            for allow in [0.0, 0.5 * f64::abs(d)] {
+                assert_eq!(solve(allow).err(), Some(Miss::Declined), "{d:e} {allow:e}");
+            }
+            let m = solve(2e-5).unwrap_or_else(|e| panic!("{d:e}: {e:?}"));
+            let lambda0 = m.standoff.unwrap();
+            assert!(
+                (lambda0.abs() - d.abs()).abs() <= 1e-15,
+                "{d:e}: {lambda0:e}"
+            );
+            assert!(
+                m.gap >= d.abs() && m.gap <= tol + d.abs(),
+                "{d:e}: {:e}",
+                m.gap
+            );
+            // (the ends to the interpolation's rounding)
+            for (t, q) in [(m.over.min(), p), (m.over.max(), other)] {
+                let off = (m.curve.point(t) - q).length();
+                assert!(off <= 1e-15, "{d:e} at {t}: {off:e}");
+            }
+            for i in 0..=1000 {
+                let t = f64::from(i) / 1000.0;
+                // the closed-form rib: on the round's section `t`, with the point
+                // `d (1 - t^2)` above it on the end surface
+                let q = fillet.point(Point2::new(t, 0.5));
+                let y2 = r * q.z - q.x * q.x / 4.0 - r * d * t * t;
+                let x = Point3::new(q.x, y2.max(0.0).sqrt(), q.z);
+                let foot = x + Vec3::new(0.0, 0.0, d * (1.0 - t * t));
+                let [on_a, on_b] = [fillet.point(m.on[0].point(t)), end.point(m.on[1].point(t))];
+                let off = (m.curve.point(t) - x)
+                    .length()
+                    .max((on_a - x).length())
+                    .max((on_b - foot).length());
+                assert!(off <= tol, "{d:e} at {t}: {off:e}");
+            }
+        }
     }
 }

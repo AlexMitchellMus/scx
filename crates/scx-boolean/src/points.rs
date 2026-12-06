@@ -40,9 +40,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Closed, Surface};
 
-use crate::contact::{Contact, Member, On, Touched, size_of};
+use crate::contact::{Contact, Member, On, Touched};
 use scx_num::budget::{Budget, Stop};
-use scx_num::tol::rounding_of_copies;
 
 use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::{Operands, Side, recorded, surface_foot};
@@ -541,45 +540,18 @@ fn end_near(
 }
 
 /// The vertex of `side` contact `c`'s member there is (step 1's reading): its own, or an end
-/// of its edge within coincidence of it ([`end_near`]), unless the contact's other member,
-/// read the same way, stands past the contact's reach from that end (`PF1574`). Reading the
-/// member as the end makes the end and the other member one place, so that is decided as two
-/// vertices are, by their own distance, not by the edge point's alone: the edge point is the
-/// other member's foot, rounded, and where the other member lies one reach from the end (two
-/// faces a hair past the resolution apart, `boxes_a_hair_apart` fc7e) that rounding alone read
-/// three corners as one place and the fourth as two, against the pair stage's reading of the
-/// faces as apart.
+/// of its edge within coincidence of it ([`end_near`]). PF1179: every site reads the one
+/// coincidence reach, so two blocks' faces a hair past the resolution apart
+/// (`boxes_a_hair_apart` fc7e, 1.0000000000126e-5) are coincident at the pair stage, and their
+/// corners are read as the pairs decide (`coincident_corners`); `PF1574`'s test of the other
+/// member against the end (past the reach plus the rounding of copies), which kept the fourth
+/// corner apart where the pair stage read the faces apart, kept corners 1.0000125e-5 apart off
+/// their ends where the pairs read the faces coincident (c9bc/dbdf case 2), and is gone.
 fn as_vertex(ops: Operands<'_>, side: Side, c: &Contact) -> Option<VertexId> {
     let m = member(c, side);
     match m.on {
         On::Vertex(v) => Some(v),
-        On::Edge { edge, .. } => {
-            let end = end_near(ops, side, edge, m.point)?;
-            // The other member's place on its own boundary: its vertex, or the end of its
-            // edge it is (fc7e: the foot of one block's corner on the other's edge lies 2e-9
-            // along it from that edge's own corner, which stands 5e-12 past the reach), else
-            // its edge point (`basin_walls`: a chamfer rail one zone past the slab's front edge
-            // is read against that edge's interior). One on its face is a foot on a surface (a
-            // sphere's pole beside a box face, a flat NURBS top), whose distance to the end says
-            // nothing of the boundary: not compared.
-            let other = member(c, side.other());
-            let place = match other.on {
-                On::Vertex(v) => ops.of(side.other()).vertex(v).map(scx_brep::Vertex::point),
-                On::Edge { edge: oe, .. } => Some(
-                    end_near(ops, side.other(), oe, other.point)
-                        .map_or(other.point, scx_brep::Vertex::point),
-                ),
-                On::Face { .. } => None,
-            };
-            // Past the reach by more than the rounding of copies, as a contact's distance is
-            // read ([`rounding_of_copies`]): the basin rail's end measures 6.5e-17 to 1.3e-14
-            // past the front edge by rounding alone and stays that end.
-            let apart = place.is_some_and(|p| {
-                p.distance(end.point())
-                    > c.reach + rounding_of_copies(size_of(&[p, end.point()])).mm()
-            });
-            (!apart).then(|| end.id())
-        }
+        On::Edge { edge, .. } => end_near(ops, side, edge, m.point).map(scx_brep::Vertex::id),
         On::Face { .. } => None,
     }
 }
