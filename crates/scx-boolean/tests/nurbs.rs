@@ -16,7 +16,7 @@ use std::sync::Arc;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
-use scx_check::Contacts;
+use scx_check::{Contacts, Undecided};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -27,6 +27,7 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{Net, ParamAxis};
+use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_testkit::bodies::made;
 use scx_testkit::ssi_truth::{bicylinder_volume, sphere_lens_volume, t_union_volume};
@@ -136,6 +137,14 @@ fn volume(body: &Brep) -> Result<f64, String> {
     )
     .map(|e| e.value)
     .map_err(|e| format!("{e:?}"))
+}
+
+/// The full check's findings on `body`.
+fn full_found(body: &Brep) -> scx_check::Findings {
+    let doc = Document::default();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::check(body, &mut cx, scx_check::Scope::Full).unwrap()
 }
 
 /// Holds `body` to the full check: no violation and nothing undecided.
@@ -750,7 +759,9 @@ fn equal_tubes_written_as_nurbs_cross_in_ellipses() {
 /// resolution's zone of one: an equal tube whose wall is pushed out by a little more than
 /// that at one point, so that a cylinder between still is, crosses in ellipses as before, and
 /// each edge made on it records the wall's distance from the cylinder; pushed out further,
-/// the pair is the general intersector's, as before, and it stops at the tangency.
+/// the pair is the general intersector's, which traces it through the tangency since its
+/// edge touches are decided (PF1256 part 2): the union is within the dent's bound of the
+/// closed form, and the full check finds nothing wrong.
 #[test]
 fn a_tube_is_read_as_a_cylinder_up_to_half_the_zone() {
     let doc = Document::default();
@@ -761,8 +772,8 @@ fn a_tube_is_read_as_a_cylinder_up_to_half_the_zone() {
     let half = 0.5 * doc.resolution().zone().mm();
     for inside in [true, false] {
         let d = half * if inside { 1.2 } else { 1.5 };
-        let a = dented(&a, d);
-        for (a, b) in [(&a, &b), (&b, &a)] {
+        let dent = dented(&a, d);
+        for (a, b) in [(&dent, &b), (&b, &dent)] {
             match run(a, b, BooleanOp::Union, doc) {
                 Ok(body) if inside => {
                     checked(&body);
@@ -777,7 +788,36 @@ fn a_tube_is_read_as_a_cylinder_up_to_half_the_zone() {
                         "an edge records {worst} for a wall {d} out"
                     );
                 }
-                Err(e) if !inside => assert_eq!(e.name(), "ssi_pair", "{e:?}"),
+                Ok(body) => {
+                    checked(&body);
+                    let (v, want) = (volume(&body).unwrap(), 2.0 * can - both);
+                    // the dent moves the wall by at most `d` (one control point moved `d`,
+                    // its basis at most 1), so the union's volume moves by at most `d`
+                    // times the wall's area
+                    let bound = d * 2.0 * PI * r * h + 1e-9 * want;
+                    assert!((v - want).abs() <= bound, "{v} want {want} within {bound}");
+                    // The full check finds nothing wrong and leaves the four pairs of the
+                    // wall and the other tube's faces meeting at the two tangency points
+                    // undecided (the general intersector refuses each there, a contact
+                    // within the coincidence: G-25). Asked in one order only: it takes
+                    // about 50 s.
+                    if std::ptr::eq(a, &dent) {
+                        let found = full_found(&body);
+                        assert!(found.list.is_empty(), "{:?}", found.list);
+                        assert_eq!(found.undecided.len(), 4, "{:?}", found.undecided);
+                        assert!(
+                            found.undecided.iter().all(|u| matches!(
+                                u,
+                                Undecided::SsiRefused {
+                                    cause: SsiError::Unresolved { .. },
+                                    ..
+                                }
+                            )),
+                            "{:?}",
+                            found.undecided
+                        );
+                    }
+                }
                 other => panic!("{d}: {other:?}"),
             }
         }
