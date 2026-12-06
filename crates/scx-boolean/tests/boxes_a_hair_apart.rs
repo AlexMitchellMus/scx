@@ -12,7 +12,7 @@
 // The operands' geometry and the truth the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
-use scx_boolean::{BooleanDefect, BooleanError, BooleanOp, BooleanRefusal, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -206,11 +206,16 @@ fn blocks_a_hair_apart_unite_and_meet_within_the_resolution() {
 /// (`ThinnerThanResolution`). solidcore returns the first operand for the union and the common,
 /// within the same bound, and empty differences (docs/12 `boxes-a-hair-apart-difference-empty`).
 ///
-/// fc7e stays a known refusal (`Trace`): its y faces, 1.0000000000126e-5 apart, are not
-/// coincident by the pair stage's test, so its corners there are not decided one; yet the
-/// merge's contact chains join three of the four corner pairs on that side (gap 1.0000005e-5)
-/// and not the fourth, and the face is then cut twice beside that edge. It waits for its own
-/// row (the merge joining corners its pair decisions keep apart).
+/// fc7e (`PF1574`): its y faces, 1.0000000000126e-5 apart, are not coincident by the pair
+/// stage's test. A member of one block's edge, the foot of the other's corner, came out
+/// 9.9999999996e-6 from that block's own corner by rounding on one corner of four, and was
+/// snapped onto it, cutting the face twice (`Trace`). A member now snaps to an end vertex only
+/// where its contact's other member is within the contact's reach of it too, up to the
+/// rounding of copies (`points::as_vertex`), so all four corners stay apart alike. The union and the common in
+/// either order come back within the resolution over the area of the truth. The first block
+/// less the second is a slab the resolution thick within rounding, whose edges across it come
+/// out a hair under the resolution: refused (`ShorterThanResolution`); the second less the
+/// first, slivers thinner than it, `ThinnerThanResolution`.
 #[test]
 fn blocks_apart_by_the_resolution_itself() {
     let b2a6 = (
@@ -276,13 +281,34 @@ fn blocks_apart_by_the_resolution_itself() {
     }
     let (sa, ob, sb) = fc7e;
     let (a, b) = (blk([0.0; 3], sa), blk(ob, sb));
+    let area = 2.0 * (sa[0] * sa[1] + sa[1] * sa[2] + sa[0] * sa[2]);
+    let common: f64 = (0..3)
+        .map(|k| sa[k].min(ob[k] + sb[k]) - ob[k].max(0.0))
+        .product();
+    let union = sa.iter().product::<f64>() + sb.iter().product::<f64>() - common;
     for (x, y) in [(&a, &b), (&b, &a)] {
-        for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
-            let e = run(x, y, op).unwrap_err();
+        for (op, want) in [(BooleanOp::Union, union), (BooleanOp::Intersect, common)] {
+            let v = run(x, y, op).unwrap_or_else(|e| panic!("fc7e {op:?}: {e:?}"));
             assert!(
-                matches!(e, BooleanError::Defect(BooleanDefect::Trace { .. })),
-                "fc7e {op:?}: {e:?}"
+                (v - want).abs() <= zone * area,
+                "fc7e {op:?}: {v} against {want}"
             );
         }
     }
+    let e = run(&a, &b, BooleanOp::Subtract).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BooleanError::Refused(BooleanRefusal::ShorterThanResolution)
+        ),
+        "fc7e a less b: {e:?}"
+    );
+    let e = run(&b, &a, BooleanOp::Subtract).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
+        ),
+        "fc7e b less a: {e:?}"
+    );
 }

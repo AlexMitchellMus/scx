@@ -108,6 +108,11 @@ pub enum BooleanRefusal {
         /// `a`'s face, then `b`'s.
         faces: [FaceId; 2],
     },
+    /// The result needs an edge no longer than the document's resolution allows: a solid whose thickness is the resolution within rounding (two
+    /// blocks whose faces stand the resolution apart, the first less the second, `PF1574`),
+    /// whose edges across it come out a hair under. No body of that resolution holds it; a
+    /// finer document's resolution builds it.
+    ShorterThanResolution,
     /// A piece of `operand`'s face `face` lies within coincidence of the other operand's
     /// face `against` at every point the classification tried across it, though stage 4
     /// did not find the two faces coincident: the wall or gap between them is thinner than
@@ -602,6 +607,7 @@ impl BooleanError {
                 "thinner_than_resolution"
             }
             Self::Refused(BooleanRefusal::ThinWall { .. }) => "thin_wall",
+            Self::Refused(BooleanRefusal::ShorterThanResolution) => "shorter_than_resolution",
             Self::Refused(BooleanRefusal::NoOperands) => "no_operands",
             Self::Refused(BooleanRefusal::TooManyOperands { .. }) => "too_many_operands",
             Self::Refused(BooleanRefusal::Cut(_)) => "cut_refused",
@@ -760,6 +766,9 @@ impl fmt::Display for BooleanError {
                 f,
                 "{operand}: {face} lies within the resolution of the other operand's {against} across it: a wall thinner than the resolution"
             ),
+            Self::Refused(BooleanRefusal::ShorterThanResolution) => {
+                f.write_str("the result needs an edge shorter than the resolution allows")
+            }
             Self::Refused(BooleanRefusal::NoOperands) => f.write_str("no operands to merge"),
             Self::Refused(BooleanRefusal::TooManyOperands { count }) => {
                 write!(f, "{count} operands: a merge takes at most 64")

@@ -579,7 +579,7 @@ fn run_within(d: &[f64], size: f64, reach: f64) -> Option<bool> {
 }
 
 /// The largest coordinate of `ps`.
-fn size_of(ps: &[Point3]) -> f64 {
+pub(crate) fn size_of(ps: &[Point3]) -> f64 {
     ps.iter()
         .flat_map(|p| [p.x, p.y, p.z])
         .fold(0.0, |m: f64, x| m.max(x.abs()))
