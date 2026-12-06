@@ -63,6 +63,7 @@ mod shell_smooth_vertex;
 mod shell_spurs;
 mod shell_tight_corner;
 mod slant_cut_round;
+mod swept_bar_shell;
 mod thicken_closed;
 mod thicken_creases;
 mod thicken_off_iso;
