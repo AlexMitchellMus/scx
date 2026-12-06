@@ -5,8 +5,8 @@
 //!
 //! **When.** One gap cycle over two, or five or more, neighbours (or four whose collapse meets
 //! tangent), each along one run of the cycle on the one loop it has or on one inner loop (its
-//! disc), every neighbour a plane or a cylinder that leaves part of its
-//! turn open (its edges any curves); neighbours on one surface share one parameterisation,
+//! disc), every neighbour a plane, a cylinder that leaves part of its
+//! turn open, or a NURBS surface (its edges any curves); neighbours on one surface share one parameterisation,
 //! keep apart from one another and leave part of a cylinder's turn open together. This is
 //! decided from the topology and the surfaces' kinds alone, before any geometry is built
 //! ([`super::close`] takes it where no exact closure takes the cycle by shape: for two, where
@@ -47,7 +47,12 @@
 //!    names is tested in its own frame (`flat_apart`).
 //!
 //! A cylinder's ring grows along its axis by `ext` and round it by `ext` of arc, at most a
-//! quarter of the turn the face leaves open (the pin's `analytic_extended_sides`). The region
+//! quarter of the turn the face leaves open (the pin's `analytic_extended_sides`). A NURBS
+//! neighbour's ring is its surface extended by `ext` past every side of its domain, tangent
+//! continuous, a closed direction or a pole left ([`scx_surface::extend_sides`], the pin's
+//! `extended_sides` with `Continuity::Tangent`): the ring is that whole surface less the face,
+//! the source's net and parameters kept inside so the face's pcurves stand, and a neighbour
+//! whose new loop is built on it takes the extended surface. The region
 //! check after the build (`bounds_region`) reads planes only; a cylinder's pieces are judged
 //! by the body check.
 //!
@@ -57,7 +62,7 @@
 //! closed edge (a ball's flat) runs on to its pole ([`pole`]), from `close`'s one-neighbour
 //! arm.
 //!
-//! Not yet: the rings of cones, spheres, tori and NURBS faces otherwise; a whole-turn
+//! Not yet: the rings of cones, spheres, tori and procedural faces otherwise; a whole-turn
 //! cylinder alone on its gap, or a whole-turn face with others on its surface; neighbours on
 //! one surface that touch; a disc sharing its surface with another neighbour.
 
@@ -67,7 +72,9 @@ use std::sync::Arc;
 use scx_bodyq::{BodyqError, Tangency, tangent_between};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, LoopRecord, UseGeom, VertexId, VertexRecord};
+use scx_brep::{
+    Brep, EdgeId, EdgeShape, Entity, FaceId, LoopRecord, UseGeom, VertexId, VertexRecord,
+};
 use scx_curve::{Curve, CurveError};
 use scx_make::Bound as Trim;
 use scx_num::budget::Exhausted;
@@ -80,7 +87,7 @@ use scx_num::frame::Sense;
 use scx_num::invert::Inversion;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Surface, same_surface};
+use scx_surface::{ContinueAs, Surface, extend_sides, same_surface};
 
 use super::{
     Bound, DeleteRefusal, DeleteUnsupported, Ins, NoClosure, Plan, Reach, bound_curves, bound_use,
@@ -210,6 +217,9 @@ pub(super) fn close(
         rings.push(r);
     }
     // 2. Each ring cut by the others.
+    // perf: a NURBS ring tangent to a plane ring (box_with_large_fillet_2/4) spends about
+    // 10 G instr:u in the general SSI before it refuses the pair Unresolved at the sheet's rim
+    // (main refused at 0.6 G, before any ring); PF1514.
     let mut cut: Vec<Brep> = Vec::with_capacity(rings.len());
     for (i, r) in rings.iter().enumerate() {
         let tools: Vec<Tool<'_>> = rings
@@ -489,8 +499,15 @@ pub(super) fn close(
         }
         plan.touched.insert(r.face);
         // The built region is checked for a plane (`bounds_region` reads planes only).
-        if matches!(nth(&rings, ri)?.surface, Surface::Plane(_)) {
-            plan.apart.insert(r.face, None);
+        match &nth(&rings, ri)?.surface {
+            Surface::Plane(_) => {
+                plan.apart.insert(r.face, None);
+            }
+            // The new loop runs on the extension: the face takes the extended surface.
+            s @ Surface::Nurbs(_) => {
+                plan.wide.insert(r.face, s.clone());
+            }
+            _ => {}
         }
         let ed = plan.edits.entry((r.face, first.lp)).or_default();
         ed.out.extend(r.bounds.iter().map(|b| b.pos));
@@ -519,16 +536,18 @@ pub(super) fn close(
 }
 
 /// Face `f`'s region in its surface's uv, where the face is one whose ring this closure
-/// builds (step 1): on a plane, on a cylinder short of the whole turn, or round the whole
+/// builds (step 1): on a plane, on a cylinder short of the whole turn, round the whole
 /// turn of a cylinder with its one loop crossing the seam ([`turned`]), each of its edges a
-/// curve. `None` for other kinds (the rings of cones, spheres, tori and NURBS faces wait), a
-/// collapsed edge, or a region whose extent is not found.
+/// curve, or on a NURBS surface. `None` for other kinds (the rings of cones, spheres, tori and
+/// procedural faces wait), a collapsed edge, or a region whose extent is not found.
 fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
     // A face round its surface's whole turn, its loop crossing the seam (`turned`).
     let round = seam_uses(face.record()).is_some();
     let open = match face.surface() {
-        Surface::Plane(_) => None,
+        // A NURBS face is extended past every side of its domain (`ring`), a closed
+        // direction left.
+        Surface::Plane(_) | Surface::Nurbs(_) => None,
         Surface::Cylinder(c) if !round => Some(core::f64::consts::TAU * c.radius().mm()),
         Surface::Cylinder(_) if round => None,
         _ => return Ok(None),
@@ -669,7 +688,20 @@ fn ring(
         }
     }
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-    let surface = face.surface().clone();
+    let mut surface = face.surface().clone();
+    // A NURBS face's surface extended past every side of its domain by `ext`, tangent
+    // continuous, its own net and parameters kept inside (the pin's `extended_sides` with
+    // `Continuity::Tangent`, [`scx_surface::extend_sides`]): the ring is the whole extended
+    // surface, as the pin makes its face from the extended surface. A disc is not grown.
+    let mut whole: Option<Extent2d> = None;
+    if disc.is_none() && matches!(surface, Surface::Nurbs(_)) {
+        let grown = extend_sides(&surface, ContinueAs::Tangent, ext)?;
+        for o in grown.owed {
+            cx.scratch.owe(o, Some(Entity::Face(f)));
+        }
+        surface = grown.surface;
+        whole = Some(grown.to);
+    }
     // A cylinder grows round its axis by `ext` of arc, but no more than a quarter of the
     // turn the face leaves open (the pin's `analytic_extended_sides`: it never laps itself).
     let du = match &surface {
@@ -678,9 +710,12 @@ fn ring(
         }
         _ => ext,
     };
-    let grown = uv
-        .expanded_vec(Vec2::new(du, ext))
-        .ok_or(LocalDefect::NoBox)?;
+    let grown = match whole {
+        Some(to) => to,
+        None => uv
+            .expanded_vec(Vec2::new(du, ext))
+            .ok_or(LocalDefect::NoBox)?,
+    };
     let made = scx_make::face(&surface, &Trim::Box(grown), cx)
         .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
     // Each face's loop, copied in reverse: a hole of the grown face.

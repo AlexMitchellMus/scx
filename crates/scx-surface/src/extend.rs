@@ -24,6 +24,7 @@
 //! | `Surface::extended_by_distance` (`surface/extend.rs`), Natural mode on the NURB | [`extend_by_distance`]: the length across the side at its middle met by the continued middle iso curve's arc length, then [`extend`] to that box |
 //! | its Tangent, Curvature and Ruled modes (a requested continuity, the boundary piece mirrored or a ruled span) | [`scx_nurbs_surface::SideRows::grown`] on the NURB, one side by a parameter step, with the pin's rounding bound; [`extend_by_distance`] does not take these modes yet |
 //! | `extended_sides` (`surface/extend.rs`) on an analytic kind's NURB | the analytic kind itself, its face domain widened |
+//! | `extended_sides` (`surface/extend/sides.rs`, `extended_in_turn`) on a B-spline | [`extend_sides`]: [`extend_by_distance_at`] side by side |
 //! | `extended_by_margin`, `shortest_across` (`offset_executive/reach.rs`) | [`extend_by_margin`]: a face's box grown by a length, asked again where the rows narrow (rows `PT80`, `PT80c`) |
 
 use std::sync::Arc;
@@ -42,6 +43,9 @@ use crate::procedural::{Definition, Offset, Procedural};
 use crate::{Result, Surface, SurfaceError};
 
 mod mirror;
+mod sides;
+
+pub use sides::{ExtendedSides, SideGrown, extend_sides};
 
 /// A surface over a wider domain ([`extend`]): the surface and where continued pieces meet
 /// the old ones.
