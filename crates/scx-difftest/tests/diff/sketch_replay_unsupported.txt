@@ -9,7 +9,7 @@ circle_edge_tests.rs::the_dimensions_need_circles_or_arcs|unsupported|feature mi
 circle_edge_tests.rs::the_dimensions_survive_a_round_trip_and_a_renumbering|unsupported|feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 coincident_tangent_tests.rs::a_tangent_is_never_failing_while_the_sketch_is_solved|unsupported|feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 coincident_tangent_tests.rs::an_infeasible_tangent_joint_names_the_tangent_too|unsupported|constraint kind missing: Radius, PointLineDistance ; curve kind: Arc|refused
-coincident_tangent_tests.rs::constraint_residual_still_shows_a_violated_tying_constraint|unsupported|constraint kind missing: Tangent ; curve kind: Circle|built
+coincident_tangent_tests.rs::constraint_residual_still_shows_a_violated_tying_constraint|unsupported|feature missing: one constraint's residual at given values (the pin's constraint_residual; scx-sketch names residuals only of unmet constraints after a solve, PF1362 slice 2 open)|built
 construct_rounds_tests.rs::a_dimensioned_radius_is_seeded_with_nothing_given|skipped-D|pin internals (the seed's radius table); scx's Diameter is a Radius of half the value, eliminated as known
 construct_rounds_tests.rs::a_dimensioned_radius_is_seeded|skipped-D|pin internals (the seed's radius table); scx's Diameter is a Radius of half the value, eliminated as known
 construct_rounds_tests.rs::an_axis_aligned_line_angle_turned_half_a_turn_is_built_along_it|skipped-D|pin internals (seed_of) or seed statistics
@@ -122,14 +122,14 @@ tests.rs::a_closed_contour_repeating_an_end_position_far_in_still_fits|skipped-D
 tests.rs::a_degree_nine_control_spline_stays_exact_and_closes_a_profile_exactly|unsupported|curve kind missing: Spline|built
 tests.rs::a_fillet_folded_through_flat_is_refused_like_a_fold|unsupported|feature missing: sketch fillets and patterns (curves rebuilt from their corners)|built
 tests.rs::a_fillet_follows_its_corner_when_the_corner_mirrors|unsupported|feature missing: sketch fillets and patterns (curves rebuilt from their corners)|built
-tests.rs::a_fillet_the_solve_leaves_in_place_keeps_its_short_arc_against_a_mirrored_reference|unsupported|constraint kind missing: Tangent, Radius ; curve kind: Arc|built
+tests.rs::a_fillet_the_solve_leaves_in_place_keeps_its_short_arc_against_a_mirrored_reference|unsupported|feature missing: fillet sense against a reference (the pin's solve_sensed swaps or mirrors an arc's ends after a solve; scx-sketch holds no curve record, PF1362 slice 2 open)|built
 tests.rs::a_fit_point_inserted_into_a_closed_spline_keeps_it_closed|unsupported|curve kind missing: Spline|built
 tests.rs::a_fit_point_inserted_into_a_spline_keeps_the_curve_through_its_points|unsupported|curve kind missing: Spline|built
 tests.rs::a_letter_merged_with_its_counter_is_the_filled_letter|unsupported|feature missing: text outlines (scx-sketch has no text curves)|built
 tests.rs::a_loose_spline_tangent_to_an_arc_at_a_corner_leaves_the_loop_whole|unsupported|curve kind missing: Spline (Arc and Circle exist since SK10; a profile or corner query, not a solve)|built
 tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_corner_mirrors|unsupported|feature missing: sketch fillets and patterns (curves rebuilt from their corners)|built
-tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends|unsupported|constraint kind missing: Tangent, Radius ; curve kind: Arc|built
-tests.rs::a_mirrored_fillet_over_three_quarters_of_a_turn_stays_the_arc_its_lines_leave|unsupported|constraint kind missing: Tangent, Radius ; curve kind: Arc|built
+tests.rs::a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends|unsupported|feature missing: fillet sense against a reference (the pin's solve_sensed swaps or mirrors an arc's ends after a solve; scx-sketch holds no curve record, PF1362 slice 2 open)|built
+tests.rs::a_mirrored_fillet_over_three_quarters_of_a_turn_stays_the_arc_its_lines_leave|unsupported|feature missing: fillet sense against a reference (the pin's solve_sensed swaps or mirrors an arc's ends after a solve; scx-sketch holds no curve record, PF1362 slice 2 open)|built
 tests.rs::a_pierce_constraint_remaps_its_point|skipped-D|pin internals (ConstraintKind::remap, the document model's renumbering); no solve
 tests.rs::a_point_removed_from_a_spline_goes_and_the_curve_keeps_the_others|unsupported|curve kind missing: Spline|built
 tests.rs::a_point_the_duplicate_fold_could_hide_is_kept|skipped-D|pin internals (crate::) or seed statistics
@@ -141,7 +141,7 @@ tests.rs::a_spline_extends_to_a_new_end_unless_the_end_is_joined|unsupported|cur
 tests.rs::a_spline_keeps_its_joined_ends_and_closing_point|unsupported|curve kind missing: Spline|built
 tests.rs::a_spline_with_its_own_knots_is_its_spans_exactly|unsupported|curve kind missing: Spline|built
 tests.rs::a_straight_contour_fits_through_its_two_ends_alone|skipped-D|pin internals (crate::) or seed statistics
-tests.rs::a_tangent_to_an_ellipse_or_a_conic_touches_and_never_crosses|unsupported|constraint kind missing: Tangent, Radius ; curve kind: Circle, Conic, Ellipse|built
+tests.rs::a_tangent_to_an_ellipse_or_a_conic_touches_and_never_crosses|unsupported|curve kind missing: Ellipse, Conic (Tangent and Radius exist)|built
 tests.rs::a_v_contour_fits_within_the_tolerance_around_its_corner|skipped-D|pin internals (crate::) or seed statistics
 tests.rs::a_view_edge_saves_as_the_drawings_edge_reference|unsupported|feature missing: links to outside geometry|built
 tests.rs::bezier_distance_measures_a_point_off_a_straight_piece|skipped-D|pin internals (crate::) or seed statistics
@@ -162,7 +162,6 @@ tests.rs::merging_adjacent_regions|unsupported|feature missing: merge_regions an
 tests.rs::near_overlaps_that_are_not_one_path_keep_their_regions|unsupported|curve kind missing: Spline (Arc and Circle exist since SK10; a profile or corner query, not a solve)|built
 tests.rs::pattern_checks_do_not_search_ids_per_reference|skipped-D|the application's sketch pattern record and its id checks, outside scx-sketch; PatternRadius is EqualRadius
 tests.rs::pattern_upkeep_does_not_search_ids_per_copy|skipped-D|pin internals (ID_SEARCHES counter) or seed statistics
-tests.rs::profiles_split_at_crossings_and_touch_points|unsupported|constraint kind missing: Tangent, Radius ; curve kind: Circle|built
 tests.rs::projected_boundary_keeps_its_pieces_when_only_stations_go|skipped-D|pin internals (crate::) or seed statistics
 tests.rs::pruning_drops_exactly_the_patterns_that_lost_a_curve|unsupported|feature missing: sketch fillets and patterns (curves rebuilt from their corners)|built
 tests.rs::rebuilt_projection_keeps_the_lines_drawn_on_it|skipped-D|pin internals (crate::) or seed statistics

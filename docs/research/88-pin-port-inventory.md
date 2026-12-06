@@ -43675,3 +43675,36 @@ Cost: no added work. The branch runs only on a component with one surplus null d
 one met dependent row, as before; it now orthonormalises one row fewer and drops the column
 Gram-Schmidt. sampled: none. retries: none. slow-downs: none (no added work). solidcore bugs:
 none. pin-shape: none.
+
+## sketch3 slice 2 as built (12-06): PF1362, the "Tangent" replay rows
+
+The six rows parity table PT2 counted as "constraint kind missing: Tangent" were listed from
+an old scan: scx-sketch has had `TangentLine`/`TangentCircles` (and `Radius`) since SK10. Each
+was read again:
+
+- `tests.rs::profiles_split_at_crossings_and_touch_points`: now replayed as two profile rows.
+  `#crossing` (a line across a circle): two half discs of 50π, match-truth. `#belt` (two
+  circles, r 20 and 10, joined by two lines tangent to both, their ends held on the circles):
+  the two discs and the band, match-truth (3 profiles, total over 500π, the test's own bar).
+  The second circle's centre is free, so the band's area depends on where the solve leaves it:
+  the pin keeps it at d = 49.88 (band 741.27), scx at d about 45.9 (band 623.68); both are exact
+  belts, the band matching the closed form for its d.
+- `a_fillet_the_solve_leaves_in_place_keeps_its_short_arc_against_a_mirrored_reference`,
+  `a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends`,
+  `a_mirrored_fillet_over_three_quarters_of_a_turn_stays_the_arc_its_lines_leave`: these test
+  the pin's `solver.rs` `solve_sensed`/`settle`/`turn`/`swap_arc_ends`/`mirror_arc` (an arc's
+  stored ends swapped or mirrored after a solve, judged against a reference). scx-sketch
+  solves variables and holds no curve record with arc ends, so the rule has no home there yet;
+  reason reworded, still unsupported. Open: whether it belongs in scx-sketch (a post-solve
+  query over arcs given as centre/end points) or in the SolidCraft adapter.
+- `coincident_tangent_tests.rs::constraint_residual_still_shows_a_violated_tying_constraint`:
+  the pin's `constraint_residual` (one constraint's residual at the stored values) has no
+  public scx-sketch counterpart (`worst` is crate-private; the solve names residuals only of
+  unmet constraints). Reworded, still unsupported.
+- `a_tangent_to_an_ellipse_or_a_conic_touches_and_never_crosses`: curve kinds Ellipse and
+  Conic are missing (PF1366, parked); reworded.
+
+Mapping: none ported (replay rows only). Tests added: the two profile rows above; none
+removed. Replay census: match-truth 176 -> 178, unsupported 133 -> 132, totals 466 -> 467.
+sampled: none. retries: none. slow-downs: none (test rows only). solidcore bugs: none.
+pin-shape: none.

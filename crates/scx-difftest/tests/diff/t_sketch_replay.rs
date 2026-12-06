@@ -3866,6 +3866,69 @@ fn profile_cases() -> Vec<ProfileCase> {
     use std::f64::consts::PI;
     let mut out = Vec::new();
 
+    // PF1362: a line across a circle gives two half discs; a belt (two circles joined by two
+    // lines tangent to both, their ends held on the circles) gives the two discs and the band
+    // between them.
+    {
+        let mut s = Scene::new();
+        let k = s.circle(0, 10.0);
+        let (a, b) = (s.pt(-15.0, 0.0), s.pt(15.0, 0.0));
+        let l = s.line(a, b);
+        s.add(C::Rad(k, 10.0));
+        s.add(C::Fix(a));
+        s.add(C::Fix(b));
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_split_at_crossings_and_touch_points#crossing",
+            scene: s,
+            pieces: vec![Piece::Circle(k), Piece::Line(l)],
+            resolution: 1e-4,
+            want: plain(&[(PI * 50.0, 1e-6), (PI * 50.0, 1e-6)]),
+        });
+    }
+    {
+        let mut s = Scene::new();
+        let c1 = s.circle(0, 20.0);
+        let o2 = s.pt(50.0, 0.0);
+        let c2 = s.circle(o2, 10.0);
+        let (a1, b1) = (s.pt(3.0, 19.0), s.pt(47.0, 13.0));
+        let (a2, b2) = (s.pt(1.0, -22.0), s.pt(44.0, -8.0));
+        let (l1, l2) = (s.line(a1, b1), s.line(a2, b2));
+        for (p, k) in [(a1, c1), (b1, c2), (a2, c1), (b2, c2)] {
+            s.add(C::OnCirc(p, k));
+        }
+        for (l, k) in [(l1, c1), (l1, c2), (l2, c1), (l2, c2)] {
+            s.add(C::TanLineCirc(l, k));
+        }
+        s.add(C::Rad(c1, 20.0));
+        s.add(C::Rad(c2, 10.0));
+        out.push(ProfileCase {
+            key: "tests.rs::profiles_split_at_crossings_and_touch_points#belt",
+            scene: s,
+            pieces: vec![
+                Piece::Circle(c1),
+                Piece::Circle(c2),
+                Piece::Line(l1),
+                Piece::Line(l2),
+            ],
+            resolution: 1e-4,
+            want: want_with(&[], |found| {
+                let areas: Vec<f64> = found.iter().map(|p| p.region.area()).collect();
+                let total: f64 = areas.iter().sum();
+                let mut d = Vec::new();
+                if areas.len() != 3 {
+                    d.push(format!(
+                        "{} profiles {areas:.6?}, wanted the two discs and the band",
+                        areas.len()
+                    ));
+                }
+                if total <= PI * 500.0 {
+                    d.push(format!("total {total}, wanted over {}", PI * 500.0));
+                }
+                d
+            }),
+        });
+    }
+
     // A square standing on a longer line, a line hanging across it 2e-5 from the corner.
     {
         let mut s = Scene::new();
