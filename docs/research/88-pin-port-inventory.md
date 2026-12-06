@@ -42034,3 +42034,47 @@ SolidCraft's kernel crate closes a matched Forms tool by `patch_edges_on_face` (
   sense flip read from the form's normal). slow-downs: one `revolved` per placed-revolution face (closed form plus, for
   a rational spline profile, `spline_circle`'s control-point proof) and `sampled_on`'s check of the form, as for an analytic label.
   solidcore bugs: none. pin-shape: none.
+
+### kc-make1 slice 1 as built (2026-12-06): KC-21 sheet side, KC-17 loft hole pairing
+
+SolidCraft's kernel crate (pin 303f928276, `crates/kernel/src`) did both of these itself; they move into scx so the
+swap adapter only forwards (kernel-crate audit part 2).
+
+**KC-21, the side of a sheet.** Not GOES: scx sheets keep a side (each face's normal, which `scx_offset::thicken`
+and the sheet blends read), and scx's makers do not give SolidCraft's. Measured in `tests/sheet_side.rs`:
+`revolve_open` faces each wall by its segment as drawn, so a clockwise square faces in on all four walls; `loft_sheet`
+faces the way the sections run, so circles given last first, or clockwise, face in. SolidCraft turns the faces of an
+uncapped revolve (`faced_by_curves`) and an uncapped loft (`faced_at_section`) to the curve's direction crossed with
+the sketch normal, counter-clockwise for a closed profile. Now `scx_make::face_by_profile(body, frame, profile, cx)`
+does that: each segment sampled at its middle, judged by `scx_bodyq::faces_against`, the faces against turned by
+`Draft::turn_over` (face ids kept); a body with a solid region is left as it is (the app's closed-shell rule).
+`scx_make::turned_about_y` gives a partial revolve's start frame, where its profile lies on the sheet.
+`scx_bodyq::faces_against` judged no sheet face (its `outward_normal` refuses a face with no material side), so it
+said nothing on sheets; it now judges each face by `face_normal_at` (out of the material; a sheet face by its own
+upward side), as the pin's `Query::faces_against` reads a sheet face's forward normal. Solid faces are judged as
+before. `Polycurve::signed_area` (scx-planar) is new, for the closed-profile rule.
+
+- `surfaces.rs faced_by_curves -> scx_make::sheet_side::face_by_profile (whole)`
+- `surfaces.rs faced_at_section -> scx_make::sheet_side::face_by_profile (whole: the first section's plane and segments)`
+
+**KC-17, loft hole pairing.** `scx_make::loft::pair_holes(&[HoledSection], res)` gives, per section, its holes in
+paired order for `loft_capped_loops` (which pairs hole k with hole k): the app's nearest scaled centroid (offset from
+the outer centroid over sqrt of the outer area), matched in the canonical order (the app's `loft_reversed`: the step
+from the first outer centroid to the last has a positive largest component); a tie within the app's 1e-9 or a hole
+taken twice is refused `LoftRefusal::HolesAmbiguous`, more than the app's 128 holes `LoftRefusal::TooManyHoles`,
+unequal counts `LoftRefusal::Loops`. Centroids and areas are the loft's own closed forms (`section::area_centroid`).
+
+- `build.rs loft_regions_by (pairing) -> scx_make::loft::holes::pair_holes (whole)`
+- `build.rs loft_reversed (order only) -> scx_make::loft::holes::reversed (partial: its same-plane refusal is the loft's own)`
+
+**Tests.** scx-make `sheet_side::an_open_revolve_faces_the_side_its_curves_give`,
+`an_open_loft_faces_the_side_its_first_section_gives` (ported from the app's `revolve_sheet_faces_follow_the_curves`,
+`loft_sheet_faces_follow_the_first_section`; samples inside each wall, and the makers' own sides asserted);
+`loft_holes::{holes_pair_by_their_scaled_place, a_tie_is_refused, a_hole_taken_twice_is_refused,
+counts_are_checked_first, no_holes_pair_to_nothing}` (the app has no pairing unit test; its loft-region tests loft
+through it). None removed. Rig: no arm; the rig traces solidcore calls, and both steps ran in SolidCraft before them.
+
+sampled: none. retries: none. slow-downs: not measured (new entries no existing case reaches); `faces_against` now
+takes one foot per face (`face_normal_at`) where it took `face_uv` and then `outward_normal`. solidcore bugs: none.
+pin-shape: `face_by_profile` turns faces after the maker builds them (the app's shape); the scx-idiom alternative is a
+side option on `revolve_open`/`loft_sheet` so the walls are written facing it, saving the judgement and the turn.
