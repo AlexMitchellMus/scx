@@ -62,13 +62,13 @@ mod bridges;
 mod cornered;
 mod gap;
 mod placed;
-pub use placed::re_origin;
+pub use placed::{re_origin, re_origin_chain};
 mod ends;
 pub(crate) mod rail;
 pub mod skin;
 mod walls;
 
-pub use bridges::sweep_path;
+pub use bridges::{sweep_path, sweep_path_reaching};
 pub use rail::{Rail, RailFault};
 pub use walls::SweepFaces;
 
@@ -486,6 +486,13 @@ pub fn placement_at_corner(
 #[must_use]
 pub fn profile_reach(profile: &Region) -> f64 {
     walls::farthest(profile.outer().segments())
+}
+
+/// The farthest a point of the chain `chain` is from its plane's origin: [`profile_reach`]
+/// for an open sweep's chain ([`sweep_open`]).
+#[must_use]
+pub fn chain_reach(chain: &Polycurve) -> f64 {
+    walls::farthest(chain.segments())
 }
 
 /// The shape laws at a station (module docs), `corner` the path's corner there if any.
@@ -978,8 +985,8 @@ pub fn sweep_open(
         }
         // perf: round an arc the procedural walls' certified net fit dominates: the bent
         // chain tilted 0.1 round a quarter bend costs 370.8M instructions against the app's
-        // 5.1M SMLib revolution (72x; up a line 1.7M against 7.4M); SD row asked (KC-18
-        // item 2). The pin's per-piece exact extrusions and revolutions would remove it.
+        // 5.1M SMLib revolution (72x; up a line 1.7M against 7.4M); SD55 (KC-18 item
+        // 2). The pin's per-piece exact extrusions and revolutions would remove it.
         let frame = PathFrame::Shaped(Shape::PLAIN);
         let at = fractions(path, &frame, doc)?;
         let stops: Vec<Stop> = at.iter().copied().map(Stop::At).collect();
