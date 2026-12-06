@@ -148,6 +148,14 @@ impl Polycurve {
         self.closed
     }
 
+    /// The area it encloses, positive when counter-clockwise, for a closed one (as
+    /// [`Loop::signed_area`]); for an open one, the area between it and the chord back from
+    /// its end to its start.
+    #[must_use]
+    pub fn signed_area(&self) -> f64 {
+        signed_area(&self.segments).0
+    }
+
     /// The resolution it was built at.
     #[must_use]
     pub const fn resolution(&self) -> Resolution {
