@@ -323,7 +323,7 @@ fn a_segments_control_box_bounds_its_distance_from_below() {
         end: p(4.0, 0.0),
     };
     assert_eq!(segment_control_box_dist2(&cubic, p(2.0, 1.0)), 0.0);
-    let hyperbola = Segment::hyperbola(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 2.0).unwrap();
+    let hyperbola = Segment::rational(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 2.0).unwrap();
     let bezier = Segment::bezier(&[
         p(0.0, 0.0),
         p(1.0, 2.0),

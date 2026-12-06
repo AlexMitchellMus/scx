@@ -67,6 +67,40 @@ const NEAR: f64 = 0.1;
 /// `None` where the tangent lines are parallel or a tangent is zero (the pin's
 /// `line_line_closest_point` refusal), or the curve is not finite.
 pub(crate) fn uv_curve(start: Point2, end: Point2, ds: Vec2, de: Vec2) -> Option<Curve2> {
+    match interpolant(start, end, ds, de)? {
+        Interpolant::Line => Line2::through(start, end).ok().map(Curve2::Line),
+        Interpolant::Bezier { points, weights } => {
+            let p = points.len().checked_sub(1)?;
+            let knots: Vec<f64> = std::iter::repeat_n(0.0, p + 1)
+                .chain(std::iter::repeat_n(1.0, p + 1))
+                .collect();
+            let knots = KnotVector::new(p, knots).ok()?;
+            let points = points.iter().map(|q| [q.x, q.y]).collect();
+            let curve = NurbsCurve::new(knots, points, weights).ok()?;
+            Some(Curve2::Nurbs(Arc::new(curve)))
+        }
+    }
+}
+
+/// The pin's `interpolate_endpts_and_tangents` as one Bezier segment over `[0, 1]`
+/// ([`uv_curve`] for the cases).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Interpolant {
+    /// The straight line from start to end.
+    Line,
+    /// The conic (three points; weights only for the circular arc, end weights 1) or the
+    /// cubic Hermite (four points).
+    Bezier {
+        /// The control points.
+        points: Vec<Point2>,
+        /// The weights, `None` where all are 1.
+        weights: Option<Vec<f64>>,
+    },
+}
+
+/// [`uv_curve`]'s curve as Bezier control points (shared with the concave N x N corner's side
+/// on its plane face, `crate::mixed::concave_nxn`).
+pub(crate) fn interpolant(start: Point2, end: Point2, ds: Vec2, de: Vec2) -> Option<Interpolant> {
     let unit = |v: Vec2| {
         let l = v.length();
         if l > 0.0 { v / l } else { v }
@@ -78,7 +112,7 @@ pub(crate) fn uv_curve(start: Point2, end: Point2, ds: Vec2, de: Vec2) -> Option
     if dist > EFF_ZERO {
         let c = chord / dist;
         if 1.0 - c.dot(ds).abs() < EFF_ZERO && 1.0 - c.dot(de).abs() < EFF_ZERO {
-            return Line2::through(start, end).ok().map(Curve2::Line);
+            return Some(Interpolant::Line);
         }
     }
     // the tangent lines' crossing, `start + t1 ds = end + t2 de`
@@ -89,16 +123,14 @@ pub(crate) fn uv_curve(start: Point2, end: Point2, ds: Vec2, de: Vec2) -> Option
     let t1 = (chord.x * de.y - chord.y * de.x) / cross;
     let t2 = (chord.x * ds.y - chord.y * ds.x) / cross;
     let conic = t1 * t2 < -EFF_ZERO && t1.abs() > NEAR * dist && t2.abs() > NEAR * dist;
-    let curve = if conic {
+    let (points, weights) = if conic {
         let mid = start + ds * t1;
-        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).ok()?;
-        let points = vec![[start.x, start.y], [mid.x, mid.y], [end.x, end.y]];
         let weights = ((t1 + t2).abs() < EFF_ZERO_SQRT).then(|| {
             // the arc's middle weight, the cosine of the start tangent's angle to the chord
             let w = (chord / dist).dot(ds).clamp(-1.0, 1.0);
             vec![1.0, w, 1.0]
         });
-        NurbsCurve::new(knots, points, weights).ok()?
+        (vec![start, mid, end], weights)
     } else {
         let (mut a1, mut a2) = (t1.abs(), t2.abs());
         if a1 < a2 * NEAR {
@@ -109,17 +141,11 @@ pub(crate) fn uv_curve(start: Point2, end: Point2, ds: Vec2, de: Vec2) -> Option
         }
         let sum = a1 + a2;
         let (v0, v1) = (ds * (dist * a1 / sum), de * (dist * a2 / sum));
-        let (p1, p2) = (start + v0 / 3.0, end - v1 / 3.0);
-        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).ok()?;
-        let points = vec![
-            [start.x, start.y],
-            [p1.x, p1.y],
-            [p2.x, p2.y],
-            [end.x, end.y],
-        ];
-        NurbsCurve::new(knots, points, None).ok()?
+        (vec![start, start + v0 / 3.0, end - v1 / 3.0, end], None)
     };
-    Some(Curve2::Nurbs(Arc::new(curve)))
+    let finite = points.iter().all(|q| q.x.is_finite() && q.y.is_finite())
+        && weights.iter().flatten().all(|w| w.is_finite());
+    finite.then_some(Interpolant::Bezier { points, weights })
 }
 
 /// `t` dropped into the uv of `surface` at `uv`: the `(a, b)` with `a S_u + b S_v` nearest

@@ -144,6 +144,61 @@ pub(super) fn hypot(x: f64, y: f64) -> f64 {
     hypot_slow(x, y, s, h, l)
 }
 
+/// The unit vector `(x, y) / sqrt(x^2 + y^2)`, each component correctly rounded (to nearest,
+/// ties to even), for finite `x` and `y` not both zero; any magnitude (no overflow or
+/// underflow on the way). PF1607, research 95 D1.
+///
+/// With `mx` the larger magnitude and `mn` the smaller:
+/// - `mn <= 2^-60 mx` (also `mn = 0`): the ratio `t = mn / mx` is at most `2^-60`, so the
+///   true components are `sign 1 / sqrt(1 + t^2)`, within `2^-121` below 1 (and 1 rounds
+///   them: the half-gap below 1 is `2^-54`), and `sign t (1 - e)` with `0 <= e <= 2^-121`.
+///   The second is `t` correctly rounded (one division) unless a midpoint lies in
+///   `(t (1 - e), t]`: for a normal result none can (a quotient of two 53-bit significands
+///   that is not a midpoint lies at least `2^-108` relative from one, and none is one, a
+///   midpoint having 54 significant bits); for a subnormal one the gap from a midpoint to
+///   any other such quotient is at least `2^-1128`, above `t e < 2^-1143`, so only `t`
+///   equal to a midpoint matters, decided exactly ([`accurate::is_midpoint_ratio`]), and
+///   rounds toward zero (the true value lies just below it).
+/// - otherwise, scaled by `2^-exponent(mx)` (exact: both scaled values are normal), the
+///   double-double root `(h, l)` of the sum of the exact squares (as [`hypot`]), and each
+///   component `c / (h + l)` in double-double, rounded once when its test ([`UNIT_ERR`])
+///   passes. When it fails (within about `2^-98` of a midpoint), the exact search
+///   ([`accurate::unit_exact`]) compares `c^2` with `mid^2 (x^2 + y^2)` for the midpoints
+///   either side, exactly: one deterministic answer, decided as part of the algorithm.
+pub(crate) fn unit2(x: f64, y: f64) -> (f64, f64) {
+    let (a, b) = (x.abs(), y.abs());
+    let x_larger = a >= b;
+    let (mx, mn) = if x_larger { (a, b) } else { (b, a) };
+    let (big, small) = if mn <= mx * dd::pow2(-60) {
+        let t = mn / mx;
+        let small = if t < f64::MIN_POSITIVE && t > 0.0 && accurate::is_midpoint_ratio(mn, mx, t) {
+            // t is a midpoint, rounded to even; the true value lies just below it.
+            accurate::below_midpoint(mn, mx, t)
+        } else {
+            t
+        };
+        (1.0, small)
+    } else {
+        let k = -dd::exponent(mx);
+        let (sx, sn) = (dd::scale(mx, k), dd::scale(mn, k));
+        let sum = dd::add(two_prod(sx, sx), two_prod(sn, sn));
+        let root = dd::sqrt(sum);
+        let comp = |c: f64| {
+            let (qh, ql) = dd::div((c, 0.0), root);
+            dd::round_or(qh, ql, UNIT_ERR, || accurate::unit_exact(c, sx, sn, qh))
+        };
+        (comp(sx), comp(sn))
+    };
+    let (ux, uy) = if x_larger { (big, small) } else { (small, big) };
+    (ux.copysign(x), uy.copysign(y))
+}
+
+/// The relative error of [`unit2`]'s double-double quotient, twice its bound of `2^-99`: the
+/// root as [`HYPOT_ERR`] states (within `2^-103` of the true root), and the division's
+/// correction step (its residual exact to `2^-106`, the root's low part and the final
+/// division adding below `2^-104`).
+const UNIT_ERR: f64 = 3.155_443_620_884_047_2e-30; // 2^-98
+
 /// [`hypot`]'s scaled roots, and the exact search when the test fails.
 #[inline(never)]
 fn hypot_slow(x: f64, y: f64, s: i32, h: f64, l: f64) -> f64 {
@@ -264,6 +319,53 @@ mod tests {
             let (a, b) = (dd::scale(3.0 * k, e), dd::scale(4.0 * k, e));
             check(a, b);
             check(dd::scale(3.0, e), dd::scale(4.0, e));
+        }
+    }
+
+    /// `unit2` against the exact reference, bit for bit, component by component: random
+    /// pairs over the exponent range (subnormals, the scaled path and the `2^-60` branch),
+    /// pairs one ulp apart, Pythagorean pairs (exact units), lengths past `f64::MAX`, and
+    /// tiny ratios whose quotient is a subnormal midpoint (the exact check).
+    #[test]
+    fn unit2_rounds_correctly() {
+        let mut r = Rng::new(0x1607_2d17);
+        let check = |a: f64, b: f64| {
+            let (ux, uy) = unit2(a, b);
+            for (c, got) in [(a, ux), (b, uy)] {
+                let want = scx_testkit::mp::unit_component(c, a, b).unwrap();
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "unit2({a:e}, {b:e}) at {c:e}"
+                );
+            }
+        };
+        for i in 0..count(20_000) {
+            let a = log_uniform(&mut r, -1074.0, 1023.0);
+            let b = match i % 4 {
+                0 => log_uniform(&mut r, -1074.0, 1023.0),
+                1 => ulps(a.abs(), (r.next_u64() % 1_000) as i64),
+                2 => a * log_uniform(&mut r, -70.0, 0.0),
+                _ => log_uniform(&mut r, -3.0, 3.0),
+            };
+            check(a, b);
+        }
+        for (a, b) in [
+            (3.0, 4.0),
+            (-5.0, 12.0),
+            (f64::MAX, f64::MAX),
+            (-f64::MAX, f64::MAX / 3.0),
+            (1.0, f64::MIN_POSITIVE),
+            (5e-324, 5e-324),
+            (5e-324, 0.0),
+            (0.0, -7.0),
+            // 3 2^-1074 / 2 = 1.5 2^-1074: a subnormal midpoint; the unit lies just below.
+            (2.0, 3.0 * 5e-324),
+            (-2.0, -5.0 * 5e-324),
+            (4.0, 6.0 * 5e-324),
+        ] {
+            check(a, b);
+            check(b, a);
         }
     }
 

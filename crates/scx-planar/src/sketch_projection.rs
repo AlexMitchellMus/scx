@@ -1499,13 +1499,13 @@ fn bezier_segment(span: &NurbsCurve<3>, start: Point2, end: Point2) -> Option<Se
 /// is [`crate::conic_ellipse`]'s exact construction from the span's control points, which
 /// certifies its own rounding.
 ///
-/// A middle weight past 1 is a hyperbola's arc ([`Segment::Hyperbola`], its rational form as
+/// A middle weight past 1 is a hyperbola's arc ([`Segment::Conic`], its rational form as
 /// it is), and a weight of exactly 1 a parabola, the polynomial quadratic of the same control
-/// points raised exactly to its [`Segment::Cubic`].
+/// points raised exactly to its [`Segment::Cubic`]. Below 1, an ellipse whose axes are not
+/// certified (within [`crate::conic_ellipse`]'s margin of 1) is held as its rational form
+/// too, as the pin reads it as its `Seg2::Conic` (PF1614).
 ///
-/// `None` for any other span, and for a weight within [`crate::conic_ellipse`]'s margin below
-/// 1 (an ellipse too near a parabola for its axes to be certified; the pin reads it as its
-/// `Seg2::Conic`).
+/// `None` for any other span.
 fn conic_segment(span: &[([f64; 3], f64)], start: Point2, end: Point2) -> Option<Segment> {
     let [(h0, w0), (h1, w1), (h2, w2)] = *span else {
         return None;

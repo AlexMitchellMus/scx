@@ -89,6 +89,7 @@ mod crease;
 mod crease_net;
 mod crease_trim;
 mod crossing_ends;
+mod end_face;
 mod end_fits;
 mod error;
 mod fill;

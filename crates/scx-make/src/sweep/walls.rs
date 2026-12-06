@@ -1980,7 +1980,7 @@ pub(super) fn farthest(segments: &[Segment]) -> f64 {
                     most = most.max(fmath::hypot(q.x, q.y));
                 }
             }
-            Segment::Hyperbola { apex, end, .. } => {
+            Segment::Conic { apex, end, .. } => {
                 for q in [apex, end] {
                     most = most.max(fmath::hypot(q.x, q.y));
                 }

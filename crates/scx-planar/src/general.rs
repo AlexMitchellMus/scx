@@ -28,6 +28,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
+use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, UnitVec2};
 use scx_profile::{MAX_BEZIER_CTRL, sub_bezier};
 
@@ -303,7 +304,7 @@ impl Param {
                     IP::exact(end),
                 ],
             },
-            Segment::Hyperbola {
+            Segment::Conic {
                 start,
                 apex,
                 end,
@@ -566,7 +567,7 @@ fn end_radii(seg: &Segment) -> Option<(f64, f64)> {
             radius(start, c1, c2, 3.0, 1.0),
             radius(end, c2, c1, 3.0, 1.0),
         )),
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,
@@ -820,7 +821,7 @@ pub(crate) fn area_term(seg: &Segment, o: Point2) -> (f64, f64) {
             }
             (0.5 * sum, 0.5 * mag)
         }
-        Segment::Hyperbola {
+        Segment::Conic {
             start,
             apex,
             end,
@@ -828,25 +829,13 @@ pub(crate) fn area_term(seg: &Segment, o: Point2) -> (f64, f64) {
         } => {
             // The chord's term plus the region between the arc and its chord: the triangle
             // `start, apex, end` times `f(w) = w (w - acosh(w) / sqrt(w^2 - 1)) / (w^2 - 1)`
-            // (2/3 at w = 1, a parabola's segment), signed as the triangle runs.
+            // (2/3 at w = 1, a parabola's segment), signed as the triangle runs
+            // ([`conic_share`]).
             let (a, b) = (start - o, end - o);
             let chord = 0.5 * (a.x * b.y - a.y * b.x);
             let (u, v) = (apex - start, end - start);
             let tri = 0.5 * (u.x * v.y - u.y * v.x);
-            let w = weight;
-            let r2 = (w - 1.0) * (w + 1.0);
-            let f = if r2 < 1e-2 {
-                // near a parabola the closed form cancels: with `r^2 = w^2 - 1`,
-                // `(w - asinh(r) / r) / r^2 = 1 / (w + 1) - sum_(k>=1) (-1)^k c_k r^(2k-2)`,
-                // `c_k = (2k)! / (4^k k!^2 (2k + 1))`; the first term left out is below 1e-11
-                let series = 1.0 / 6.0
-                    - r2 * (3.0 / 40.0
-                        - r2 * (5.0 / 112.0 - r2 * (35.0 / 1152.0 - r2 * 63.0 / 2816.0)));
-                w * (1.0 / (w + 1.0) + series)
-            } else {
-                let root = r2.sqrt();
-                w * (w - fmath::ln(w + root) / root) / r2
-            };
+            let f = conic_share(weight);
             let mag = 0.5 * (a.x * b.y).abs() + 0.5 * (a.y * b.x).abs() + 4.0 * tri.abs();
             (chord + f * tri, mag)
         }
@@ -893,7 +882,7 @@ pub(crate) fn cubic_turns_less_than_half(seg: &Segment) -> bool {
         Segment::Cubic { start, c1, c2, end } => legs_turn_less_than_half(&[start, c1, c2, end]),
         // a hyperbola arc lies in its triangle: its tangent turns from the first leg to the
         // second, less than a half turn where the legs are proved to turn
-        Segment::Hyperbola {
+        Segment::Conic {
             start, apex, end, ..
         } => {
             let d0 = IP::exact(apex).sub(IP::exact(start));
@@ -965,7 +954,7 @@ pub(crate) fn degenerate(seg: &Segment, res: f64) -> Option<crate::error::Degene
             }
             None
         }
-        Segment::Cubic { .. } | Segment::Hyperbola { .. } | Segment::Bezier(_) => {
+        Segment::Cubic { .. } | Segment::Conic { .. } | Segment::Bezier(_) => {
             (!cubic_turns_less_than_half(seg)).then_some(Degenerate::Turns)
         }
         _ => None,
@@ -990,6 +979,41 @@ pub fn smooth_joint(a: &Segment, b: &Segment) -> bool {
     let cross = (t.x * u.y - t.y * u.x) / (lt * lu);
     let dot = t.x * u.x + t.y * u.y;
     cross.abs() <= SMOOTH && dot > 0.0
+}
+
+/// Whether the joint from `a`'s end to `b`'s start is smooth for walls moved off the
+/// segments along their left normals by at most `moved` (a taper's offset at its top):
+/// [`smooth_joint`], or the unit tangents `t_a`, `t_b` there with `moved |t_a - t_b|`
+/// within the resolution's zone.
+///
+/// `moved |t_a - t_b|` is the distance between the two walls' moved ends at the joint
+/// (`moved |n_a - n_b|`, the normals turned from the tangents alike): the gap a corner
+/// rule would fill, at its widest at the top. Read as smooth, the walls share the seam
+/// along the bisector `n` of their normals, and each wall's moved end stands
+/// `moved |n_a - n| = moved |t_a - t_b| / (2 cos(theta / 4))` from it: at most `0.55` of the
+/// zone for any turn `theta` the rule admits (under a quarter turn, the tangents' dot
+/// product positive), about half of it for a small one. That is within the resolution, so
+/// the turn is one the resolution cannot tell from none, and no corner is built in it. The
+/// pin's `add_corner` (`curve/composite_curve/p2.rs`) adds no corner where the moved ends
+/// are within its section tolerance (twice the zone) of each other, which would leave a
+/// wall up to the zone from the shared seam; this rule keeps the gap itself within the zone.
+/// Two lines read only [`smooth_joint`]: their moved lines' meet is exact at any turn, so
+/// their corner is built there. So does a `moved` that is not finite.
+#[must_use]
+pub fn smooth_joint_moved(a: &Segment, b: &Segment, moved: f64, res: Resolution) -> bool {
+    if smooth_joint(a, b) {
+        return true;
+    }
+    if matches!((a, b), (Segment::Line { .. }, Segment::Line { .. })) {
+        return false;
+    }
+    let (t, u) = (a.derivative_at(1.0), b.derivative_at(0.0));
+    let (lt, lu) = (t.length(), u.length());
+    if !(lt > 0.0 && lu > 0.0 && moved.is_finite()) {
+        return false;
+    }
+    let gap = fmath::hypot(t.x / lt - u.x / lu, t.y / lt - u.y / lu);
+    t.x * u.x + t.y * u.y > 0.0 && moved.abs() * gap <= res.zone().mm()
 }
 
 /// What [`walls_apart`] proved.
@@ -1181,7 +1205,7 @@ pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerC
         let smooth: Vec<bool> = segs
             .iter()
             .zip(segs.iter().cycle().skip(1))
-            .map(|(a, b)| smooth_joint(a, b))
+            .map(|(a, b)| smooth_joint_moved(a, b, offset, region.resolution()))
             .collect();
         // Chains start after a corner (anywhere when every joint is smooth).
         let start = smooth.iter().position(|&s| !s).map_or(0, next);
@@ -1631,4 +1655,64 @@ fn within_half_turn(dirs: &[(f64, f64)]) -> bool {
         prev = Some((x, y));
     }
     prev.is_some() && hi - lo < core::f64::consts::PI - CONE_MARGIN
+}
+
+/// The share of its control triangle's area that a conic arc of middle weight `w` (above 0;
+/// end weights 1) cuts off its chord: `f(w) = w (w - acosh(w) / sqrt(w^2 - 1)) / (w^2 - 1)`
+/// above 1, 2/3 at 1 (a parabola's segment), and below 1 its continuation
+/// `w (acos(w) / s - w) / s^2`, `s = sqrt(1 - w^2)` (an ellipse's arc, PF1614). The one
+/// place it is worked out (the area moments in `segment_measure` read it too, through
+/// [`conic_share_lift`]).
+pub(crate) fn conic_share(w: f64) -> f64 {
+    conic_share_lift(w).0
+}
+
+/// [`conic_share`] and the centroid's lift: in the standard frame (ends `(-1, 0)`, `(1, 0)`,
+/// apex `(0, 1)`, the triangle's area 1) the region between the arc and its chord has area
+/// `f` and first moment about the chord `m = (f - 2/3) / k`, `k = 1 - 1 / w^2`; the lift is
+/// `m / f`, how far up the median from the chord's middle to the apex the centroid lies.
+///
+/// Error: with `r^2 = w^2 - 1` (either sign), `f = w (1 / (w + 1) + 1/6 - r^2 T)` and
+/// `m = w^2 (1 / (2 (w + 1)) + 1/6 - w (w + 1) T) / (w + 1)`, where
+/// `T = sum_(k>=2) (-1)^k c_k r^(2k-4)` and `c_k = C(2k, k) / (4^k (2k + 1))`: no cancellation
+/// as `w -> 1`. For `|r^2| < 1/20` the series is cut after `c_13` ([`SHARE_SERIES`]); the
+/// first term left out is below `c_14 / 20^12 < 2e-18`, so each is within a few ulps. Outside,
+/// the closed forms lose at most `3 eps / |r^2| < 7e-15` relatively to the cancellation in
+/// `w - acosh(w) / r` (or `acos(w) / s - w`), and `f - 2/3` (above `|r^2| / 5` there) loses
+/// at most `5e-13` relatively more, so the lift is within 1e-13. Checked against 45-digit
+/// truths on both sides of each switch (tests `conic_held`).
+/// `c_2 .. c_13` of [`conic_share_lift`]'s series, `c_k = C(2k, k) / (4^k (2k + 1))`.
+const SHARE_SERIES: [f64; 12] = [
+    3.0 / 40.0,
+    5.0 / 112.0,
+    35.0 / 1152.0,
+    63.0 / 2816.0,
+    231.0 / 13312.0,
+    143.0 / 10240.0,
+    6435.0 / 557_056.0,
+    12155.0 / 1_245_184.0,
+    46189.0 / 5_505_024.0,
+    88179.0 / 12_058_624.0,
+    676_039.0 / 104_857_600.0,
+    1_300_075.0 / 226_492_416.0,
+];
+
+pub(crate) fn conic_share_lift(w: f64) -> (f64, f64) {
+    let r2 = (w - 1.0) * (w + 1.0);
+    let k = r2 / (w * w);
+    if r2.abs() < 0.05 {
+        let t = SHARE_SERIES.iter().rev().fold(0.0, |acc, &c| c - r2 * acc);
+        let f = w * (1.0 / (w + 1.0) + 1.0 / 6.0 - r2 * t);
+        let m = w * w * (0.5 / (w + 1.0) + 1.0 / 6.0 - w * (w + 1.0) * t) / (w + 1.0);
+        (f, m / f)
+    } else {
+        let f = if r2 > 0.0 {
+            let root = r2.sqrt();
+            w * (w - fmath::ln(w + root) / root) / r2
+        } else {
+            let s2 = -r2;
+            w * (fmath::acos(w) / s2.sqrt() - w) / s2
+        };
+        (f, (f - 2.0 / 3.0) / k / f)
+    }
 }

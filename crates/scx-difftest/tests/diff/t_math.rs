@@ -308,10 +308,15 @@ diff!(
         m::math::plane_offset_square_to(&m::mt(t), m::p3(o), m::v3(n), m::v3(ax))
     }
 );
-diff!(centroid_and_mean_radius, recorded, |l: List<P>| {
-    let pts: Vec<_> = l.0.iter().map(|&p| m::p2(p)).collect();
-    m::math::centroid_and_mean_radius(&pts)
-});
+diff!(
+    centroid_and_mean_radius,
+    recorded,
+    pin_defect = crate::pin_defects::centroid_and_mean_radius,
+    |l: List<P>| {
+        let pts: Vec<_> = l.0.iter().map(|&p| m::p2(p)).collect();
+        m::math::centroid_and_mean_radius(&pts)
+    }
+);
 /// Point sets whose distance sums overflow (the random pools do not draw them).
 const CENTROID_EDGES: &[&[P]] = &[
     &[[f64::MAX, 0.0], [-f64::MAX, 0.0]],

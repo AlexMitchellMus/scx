@@ -318,6 +318,8 @@ impl State {
         let max_steps = 50 * (m + n) + 1000;
         for _ in 0..max_steps {
             *steps = steps.saturating_add(1);
+            // perf: SD89, every held row is read again at each step: memory-bound on large
+            // degenerate programmes (thousands of steps over thousands of rows)
             let mut p = m;
             let mut worst = -tol;
             for i in 0..m {

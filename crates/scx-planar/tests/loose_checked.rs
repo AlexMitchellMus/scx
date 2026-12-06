@@ -113,14 +113,21 @@ fn a_conic_takes_the_one_kind_its_weight_gives() {
     };
     assert_eq!(kind(&conic(0.5)), Ok(SegmentKind::Ellipse));
     assert_eq!(kind(&conic(1.0)), Ok(SegmentKind::Cubic));
-    assert_eq!(kind(&conic(2.0)), Ok(SegmentKind::Hyperbola));
+    assert_eq!(kind(&conic(2.0)), Ok(SegmentKind::Conic));
     assert_eq!(
         kind(&conic(0.0)),
         Err(LooseFault::Degenerate(Degenerate::Weight))
     );
     assert_eq!(kind(&conic(f64::NAN)), Err(LooseFault::NotFinite));
-    // within the certified construction's margin below 1: not certified, not refused as bad
-    assert_eq!(kind(&conic(1.0 - 1e-9)), Err(LooseFault::Conic));
+    // the pin's check_regions floor: a weight not above 1e-9 is no conic
+    assert_eq!(
+        kind(&conic(1e-10)),
+        Err(LooseFault::Degenerate(Degenerate::Weight))
+    );
+    // within the certified construction's margin below 1: the ellipse is not certified, so
+    // the conic is held as its rational form, exactly (PF1614)
+    assert_eq!(kind(&conic(1.0 - 1e-9)), Ok(SegmentKind::Conic));
+    assert_eq!(kind(&conic(1.0 - 1e-7)), Ok(SegmentKind::Conic));
 }
 
 #[test]

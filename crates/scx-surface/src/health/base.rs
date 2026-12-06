@@ -153,9 +153,16 @@ pub fn flat_corners(s: &Surface) -> Vec<Point3> {
 /// first; the first crease found.
 pub(super) fn crease(s: &NurbsSurface<3>) -> Option<Flaw> {
     [ParamAxis::U, ParamAxis::V].into_iter().find_map(|axis| {
-        full_knots(s, axis)
+        let knots = full_knots(s, axis);
+        if knots.is_empty() {
+            return None;
+        }
+        // the lines are the same at every knot: read once per axis, not once per knot (each
+        // takes iso lines of the whole net; row PF1615)
+        let lines = join_lines(s, axis);
+        knots
             .into_iter()
-            .find(|&knot| creased_at(s, axis, knot))
+            .find(|&knot| creased_on(s, axis, knot, &lines))
             .map(|knot| Flaw::Crease { axis, knot })
     })
 }
@@ -183,8 +190,14 @@ pub fn creased_at(s: &NurbsSurface<3>, axis: ParamAxis, knot: f64) -> bool {
     if !full_knots(s, axis).contains(&knot) {
         return false;
     }
+    creased_on(s, axis, knot, &join_lines(s, axis))
+}
+
+/// [`creased_at`] at a full knot `knot` of `axis`, read on the lines `lines` ([`join_lines`]
+/// of `s` along `axis`).
+fn creased_on(s: &NurbsSurface<3>, axis: ParamAxis, knot: f64, lines: &[f64]) -> bool {
     let (_, w1) = ends(s, other(axis));
-    join_lines(s, axis).into_iter().any(|w| {
+    lines.iter().any(|&w| {
         let side = |a| {
             let mut sides = [a, a];
             if let Some(x) = sides.get_mut(index(other(axis))) {

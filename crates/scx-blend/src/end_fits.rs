@@ -74,14 +74,19 @@ pub(crate) fn overflow(
     for (chain, (planned, faces)) in plan.chains().iter().zip(faces).enumerate() {
         for blend in faces {
             for (k, end) in blend.ends().iter().enumerate() {
-                let (vertex, cuts) = match end {
-                    FaceEnd::Cut { vertex, face, rib } => (*vertex, vec![(*face, rib)]),
+                let (vertex, cuts, shared) = match end {
+                    FaceEnd::Cut { vertex, face, rib } => (*vertex, vec![(*face, rib)], &[][..]),
                     FaceEnd::Cuts {
                         vertex,
                         cuts,
+                        edges,
                         spoke: None,
                         ..
-                    } => (*vertex, cuts.iter().map(|(f, r)| (*f, r)).collect()),
+                    } => (
+                        *vertex,
+                        cuts.iter().map(|(f, r)| (*f, r)).collect(),
+                        &edges[..],
+                    ),
                     _ => continue,
                 };
                 // an end at a vertex of three edges only, as the pin's (row `PF1003`): at
@@ -118,7 +123,7 @@ pub(crate) fn overflow(
                         continue;
                     };
                     at.own = w;
-                    let met = at.leaves(near, budget, stop)?;
+                    let met = at.leaves(near, shared, budget, stop)?;
                     if met.is_some()
                         || (planned.bend() == Bend::Convex
                             && at.cut_off(face, vertex, budget, stop)?)
@@ -235,10 +240,15 @@ impl<'a> At<'a> {
         })
     }
 
-    /// The first of `near` ([`beside`]) that meets the rib between its ends.
+    /// The first of `near` ([`beside`]) that meets the rib between its ends. An edge of
+    /// `shared`, which the end's cuts meet on, is re-ended at its crossing nearest the rib's
+    /// ends (the cuts' meeting, [`crate::geom`]'s crossing placed on the three faces' common
+    /// point, #3062): that crossing is the end's own, wherever along the edge a grazing round
+    /// reads it, and only its others are asked.
     fn leaves(
         &self,
         near: Vec<Edge<'_>>,
+        shared: &[EdgeId],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<EdgeId>, InsertError> {
@@ -246,7 +256,8 @@ impl<'a> At<'a> {
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
                 continue;
             };
-            if self.meets(curve, interval, budget, stop)? {
+            let own = shared.contains(&edge.id());
+            if self.meets(curve, interval, own, budget, stop)? {
                 return Ok(Some(edge.id()));
             }
         }
@@ -292,7 +303,7 @@ impl<'a> At<'a> {
             else {
                 continue;
             };
-            if !self.meets(&Curve::Line(line), &over, budget, stop)? {
+            if !self.meets(&Curve::Line(line), &over, false, budget, stop)? {
                 return Ok(true);
             }
         }
@@ -334,16 +345,18 @@ impl<'a> At<'a> {
     }
 
     /// Whether `curve` over `interval`, on the end face's surface, meets the rib between its
-    /// ends. A crossing not settled answers no (module docs).
+    /// ends, its crossing nearest the rib's ends left out where `own` ([`At::leaves`]). A
+    /// crossing not settled answers no (module docs).
     fn meets(
         &self,
         curve: &Curve,
         interval: &Extent1d,
+        own: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, InsertError> {
         let mut share = Budget::new(WORK.min(budget.remaining()));
-        let met = self.meets_within(curve, interval, &mut share, stop);
+        let met = self.meets_within(curve, interval, own, &mut share, stop);
         budget.charge(share.used())?;
         match met {
             Ok(met) => Ok(met),
@@ -356,10 +369,11 @@ impl<'a> At<'a> {
         &self,
         curve: &Curve,
         interval: &Extent1d,
+        own: bool,
         share: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Unsettled> {
-        let hits = intersect_curve(
+        let mut hits = intersect_curve(
             curve,
             interval,
             self.surface,
@@ -368,6 +382,26 @@ impl<'a> At<'a> {
             share,
             stop,
         )?;
+        if own {
+            let from_ends = |h: &CurveSurfaceHit| match h {
+                CurveSurfaceHit::Point { point, .. } => self
+                    .ends
+                    .iter()
+                    .map(|e| (*e - *point).length())
+                    .fold(f64::INFINITY, f64::min),
+                CurveSurfaceHit::Overlap { .. } => f64::INFINITY,
+            };
+            let nearest = hits
+                .iter()
+                .enumerate()
+                .map(|(i, h)| (from_ends(h), i))
+                .filter(|(d, _)| d.is_finite())
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, i)| i);
+            if let Some(i) = nearest {
+                hits.remove(i);
+            }
+        }
         for hit in hits {
             let met = match hit {
                 CurveSurfaceHit::Point { point, t, .. } => {

@@ -665,8 +665,9 @@ impl Seg {
             }),
             Segment::Ellipse { start, end, .. } if start == end => None,
             Segment::Ellipse { .. } | Segment::Cubic { .. } => Free::of(s).map(Self::Free),
-            // a hyperbola too near a parabola for its centre ([`Free::of`]) is refused by kind
-            Segment::Hyperbola { .. } | Segment::Bezier(_) => {
+            // a hyperbola too near a parabola for its centre, or a held ellipse arc (weight
+            // below 1, its axes not certified: PF1614), is refused by kind ([`Free::of`])
+            Segment::Conic { .. } | Segment::Bezier(_) => {
                 Some(Free::of(s).map(Self::Free).ok_or_else(|| s.kind())?)
             }
             _ => return Err(s.kind()),

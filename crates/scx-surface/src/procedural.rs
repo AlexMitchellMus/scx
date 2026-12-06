@@ -1805,6 +1805,23 @@ impl Procedural {
         }
     }
 
+    /// A revolution's parallel at the generator's `v`, in intervals:
+    /// `S(u, v) = K + R cos phi + Q sin phi` for `u` the parameter of the angle `phi` on the
+    /// turn's quarter arcs ([`TURN`]), with `K` the parallel's centre on the axis, `R` the
+    /// generator's point less `K` and `Q = Z x R`: the definition's own turn
+    /// ([`Revolution::at`], linear in the cosine and sine), so every point of the parallel is
+    /// enclosed, rounding included. `None` for any other definition (row `PF1620`: the gap of
+    /// a rim's angle line, `gap` module doc).
+    pub(crate) fn parallel(&self, v: f64) -> Option<(Point3<Ivl>, Vec3<Ivl>, Vec3<Ivl>)> {
+        let Definition::Revolution(r) = &self.def else {
+            return None;
+        };
+        let g = r.profile.point(Ivl::from(v), v);
+        let rad = r.radial(g - r.origin.map(Ivl::lift));
+        let z = r.axis.as_vec().map(Ivl::lift);
+        Some((g - rad, rad, z.cross(rad)))
+    }
+
     /// The generator; `None` for an in-volume surface, which has none.
     fn profile(&self) -> Option<&Profile> {
         match &self.def {
