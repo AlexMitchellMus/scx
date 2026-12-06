@@ -1133,13 +1133,25 @@ fn spine_series(blend: &Blend, ts: Ivl, side: Approach) -> SpineSer {
     )
 }
 
-/// The station's system at the feet's series `x`: its value and the feet.
+/// Why a station's series is not enclosed over a box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unenclosed {
+    /// A support's unit normal (`0` or `1`): its partials' cross product holds zero over the
+    /// box, so the normal's series is not finite.
+    Normal(usize),
+    /// Anything else: a support's piece or kind, the Jacobian, the contraction, a
+    /// coefficient.
+    Other,
+}
+
+/// The station's system at the feet's series `x`: its value and the feet;
+/// [`Unenclosed`] where a series is not finite.
 fn system_series(
     blend: &Blend,
     homes: [Point2; 2],
     x: &[Ser; 4],
     spine: &SpineSer,
-) -> Option<([Ser; 4], Feet<Ser>)> {
+) -> Result<([Ser; 4], Feet<Ser>), Unenclosed> {
     let [s1, s2] = blend.supports();
     let [u1, v1, u2, v2] = *x;
     let [h1, h2] = homes;
@@ -1149,8 +1161,8 @@ fn system_series(
         let k = Ser::lift(s.side().sign()) / n.dot(n).sqrt();
         Some((p, n * k))
     };
-    let (p1, m1) = foot(s1, h1, u1, v1)?;
-    let (p2, m2) = foot(s2, h2, u2, v2)?;
+    let (p1, m1) = foot(s1, h1, u1, v1).ok_or(Unenclosed::Other)?;
+    let (p2, m2) = foot(s2, h2, u2, v2).ok_or(Unenclosed::Other)?;
     // the spine's series to the feet's order: no coefficient past it is read
     let n = x.iter().map(Ser::order).max().unwrap_or(K);
     let (c, d, t) = *spine;
@@ -1191,7 +1203,17 @@ fn system_series(
             ))
         }),
     };
-    f.iter().all(Ser::is_finite).then_some((f, feet))
+    if f.iter().all(Ser::is_finite) {
+        return Ok((f, feet));
+    }
+    let finite = |m: &Vec3<Ser>| m.x.is_finite() && m.y.is_finite() && m.z.is_finite();
+    Err(if !finite(&m1) {
+        Unenclosed::Normal(0)
+    } else if !finite(&m2) {
+        Unenclosed::Normal(1)
+    } else {
+        Unenclosed::Other
+    })
 }
 
 fn dot_ivl(a: [f64; 4], b: [Ivl; 4]) -> Ivl {
@@ -1238,19 +1260,22 @@ fn station_solved(
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
     let spine = spine_series(blend, ts, side);
-    let x = feet_series(blend, homes, &spine, ov, order)?;
-    system_series(blend, homes, &x, &spine).map(|(_, feet)| Solved {
-        x,
-        feet,
-        spine,
-        homes,
-    })
+    let x = feet_series(blend, homes, &spine, ov, order).ok()?;
+    system_series(blend, homes, &x, &spine)
+        .ok()
+        .map(|(_, feet)| Solved {
+            x,
+            feet,
+            spine,
+            homes,
+        })
 }
 
 /// The feet's parameters' Taylor coefficients `x_0 .. x_K` about each `t` of `ts`, per
 /// unknown (`u1, v1, u2, v2`), enclosed (module docs, step 2): the rail's certificate reads
 /// the same series the net's does (row BL6). Only the first `order` are worked; from there
 /// on each coefficient is the whole line. `side` as in [`station::spine_over`].
+/// [`Unenclosed`] where the series is not enclosed.
 pub(super) fn feet_coefficients(
     blend: &Blend,
     ts: Ivl,
@@ -1258,7 +1283,7 @@ pub(super) fn feet_coefficients(
     ov: &Over,
     side: Approach,
     order: usize,
-) -> Option<[[Ivl; K]; 4]> {
+) -> Result<[[Ivl; K]; 4], Unenclosed> {
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
     let spine = spine_series(blend, ts, side);
@@ -1274,7 +1299,7 @@ pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<[Ivl; 
     let homes = [Point2::new(a, b), Point2::new(c, d)];
     let spine = spine_series(blend, ts, Approach::Above);
     let xs = x.map(|v| Ser::constant(Ivl::from(v)));
-    let (f, _) = system_series(blend, homes, &xs, &spine)?;
+    let (f, _) = system_series(blend, homes, &xs, &spine).ok()?;
     Some(f.map(|s| s.at(1)))
 }
 
@@ -1285,11 +1310,12 @@ fn feet_series(
     spine: &SpineSer,
     ov: &Over,
     order: usize,
-) -> Option<[Ser; 4]> {
+) -> Result<[Ser; 4], Unenclosed> {
     let y = ov
         .columns
         .map(|col| col.map(Ivl::mid))
-        .inverse_of_columns()?;
+        .inverse_of_columns()
+        .ok_or(Unenclosed::Other)?;
     // E = I - Y J, J by columns: (Y J)[i][k] = row i of Y . column k of J
     let mut e = [[Ivl::from(0.0); 4]; 4];
     for (i, (er, yr)) in e.iter_mut().zip(&y).enumerate() {
@@ -1312,7 +1338,7 @@ fn feet_series(
         .map(|d| (d, scaled_contraction(&e, &d)))
         .filter(|&(_, n)| n < 1.0);
     if !(norm < 1.0) && scaled.is_none() {
-        return None;
+        return Err(Unenclosed::Other);
     }
     let order = order.clamp(1, K);
     let mut x = ov.root.map(|r| Ser::constant(r).to_order(order));
@@ -1344,14 +1370,14 @@ fn feet_series(
                 .fold(Ivl::from(0.0), |s, (&eik, b)| s + eik * b);
             let v = -yci + spread;
             if !v.is_finite() {
-                return None;
+                return Err(Unenclosed::Other);
             }
             if let Some(slot) = xi.c.get_mut(k) {
                 *slot = v;
             }
         }
     }
-    Some(x)
+    Ok(x)
 }
 
 // ------------------------------------------------------------------- the stations

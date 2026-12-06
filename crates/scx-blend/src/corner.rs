@@ -4697,6 +4697,10 @@ impl fmt::Display for CornerError {
                     match reason {
                         crate::turn::SectionMiss::NoEnds => "its stations miss the ends",
                         crate::turn::SectionMiss::NoStation => "a station does not settle",
+                        crate::turn::SectionMiss::Grazes => {
+                            "the rails' crossing does not settle: they graze, and the Join over \
+                             the gap (row PF1613) is not built"
+                        }
                         crate::turn::SectionMiss::NotProved => "its rib is not proved on both nets",
                     }
                 )

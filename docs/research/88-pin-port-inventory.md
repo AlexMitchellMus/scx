@@ -47145,3 +47145,57 @@ vertex cases; every kind against a 20001-sample scan, never farther) and scx-pro
 `loop_constructors_follow_the_pin`. None removed. sampled: none. retries: none. slow-downs: none (new readers, no
 callers yet; at most four quartics per ellipse arc, one degree-17 polynomial for a degree-9 Bezier, against the
 pin's 65 point evaluations plus Newton). solidcore bugs: none. pin-shape: none.
+## blend-split-a2 port slice 1 as built (12-06): PF1594 trace past a B-spline wall's end
+
+**What.** The 13911 planar-loop rounds (12 fillets_pin_tests cases) refused `trace_rail` with
+`rail_no_series`. A certified trace's least step (`CONTRACTION / row_rate`) was longer than the
+whole step, so the first try was the last. Its span box ran past the B-spline wall's domain, where
+the wall is its end piece's polynomial continued (`station::in_piece`). Over that box the wall's
+normal enclosure held zero. `Tracer::knot_aimed` now halves a try at or under the least step only
+when it was refused for exactly that reason: `RailError::NoSeries { past: true }`, which is
+`net::Unenclosed::Normal(i)` from `feet_coefficients` over a box that `breaks::past_domain` says
+runs past support `i`'s NURBS domain. The halving uses the same 24 tries and the same certified
+test, and the answer stays inside the asked step: adaptive step control (12-05 RD17 ruling), not a
+retry. Every other least-step refusal is still the march's answer. The successor WIP halved every
+`NoSeries` and made three cases worse. Narrowed this way, 0157961 and
+cov-fillet-exact-cylinders-touching-at-a-point-r1#3 keep main's result: their `NoSeries` have other
+causes, and the box stays inside the domain.
+
+Coordinator ruling (B), 12-06: pt-63b3a26ffac56e55 now traces and reaches `turn.rs` `section_mitre`.
+There `Sections::meet` at the rails' crossing does not settle, because the rails graze. That refusal
+is the new `SectionMiss::Grazes`, the pin's NO_STATION at the first station. `InsertError::CornerSolve`
+with it is kind Unsupported, row PF1613: the pin builds this corner as a Join over the gap
+(`blend_corner::join_gap`), which scx lacks. Every other CornerSolve stays a Defect. This is a
+classification change only.
+
+**Mapping.** No pin function ported. The pin's `blend_corner::join_gap` (PF1613) is still owed.
+
+**Class changes** (fillets_pin_tests; fillets, rig fillets/: none):
+
+| case | main | branch |
+|---|---|---|
+| pt-20fd, 9575, a41d, a746, b0ac, ee07, f58f | unsupported trace_rail | unsupported blend_mitre |
+| pt-7cb8, d1e3 (size 0.05), bd13, da99 | unsupported trace_rail | unsupported trace_stalled |
+| pt-63b3 | unsupported trace_rail | unsupported PF1613: blend_corner_solve |
+
+**Cost** (cpu_core instructions:u, one P core, best of 3, the case alone through
+`pin_tests_fillets_progress`, main bb9e33caa vs branch). All of these were refused before and are
+refused after:
+20fd 5,011M -> 50,953M; 63b3 6,949M -> 23,104M; 7cb8 2,566M -> 4,077M; 9575 4,647M -> 74,883M;
+a41d 4,269M -> 47,369M; a746 4,240M -> 47,553M; b0ac 5,418M -> 62,083M; bd13 4,820M -> 5,131M;
+d1e3 2,970M -> 4,480M; da99 4,410M -> 4,721M; ee07 7,360M -> 52,606M; f58f 4,674M -> 76,163M.
+Unchanged: 0157961 29,620M -> 29,619M, 00927897 665M -> 664M. The cause is that the rails now
+trace to the end, so the nets (`blend::net::ser` series) and the mitre's intersector (`scx_ssi`
+march certify) run before the corner refuses. No early exact test can refuse these at main's
+cost: the corner is decided only once both rounds exist, and PF1613 builds it there.
+
+**Tests.** Added `scx-surface blend::tests::a_box_past_a_nurbs_patch_runs_past_its_domain_and_an_analytic_never_does`
+and `scx-difftest t_fillets::the_grazing_near_straight_corner_waits_for_the_join_over_the_gap`
+(63b3 is Unsupported naming PF1613; PF1613 changes it). fillets_pin_tests_count.txt was re-blessed
+(12 rows, same rank). Removed: none.
+
+retries: none (the halving is adaptive step control under the RD17 ruling, decided by the refusal's
+typed cause; checked the diff for retry shapes).
+slow-downs: 11 refused cases run further before they refuse, 1.06x-16.3x main (listed above);
+SD row requested. case-cost not run (per gate batch, by the coordinator).
+sampled: none. solidcore bugs: none. pin-shape: none.
