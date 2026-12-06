@@ -4,6 +4,7 @@
 
 mod arc_upright_turn;
 mod arm_foot_corner;
+mod ball_regular;
 mod ball_wider;
 mod bands_cross;
 mod basin_walls;
@@ -22,6 +23,7 @@ mod chamfer_angle;
 mod chamfer_apex;
 mod chamfer_band_scale;
 mod chamfer_corner;
+mod chamfer_end_disc;
 mod chamfer_notched_loop;
 mod chamfer_offsets;
 mod chamfer_on_arc;

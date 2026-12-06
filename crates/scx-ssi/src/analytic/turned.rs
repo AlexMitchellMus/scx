@@ -139,12 +139,11 @@ fn solve(
         else {
             return Closed::General;
         };
-        curves.push(IntersectionCurve {
-            curve: Curve::Circle(circle),
-            span: Extent1d::new(0.0, TAU).unwrap_or_else(|| unreachable!()),
+        curves.push(IntersectionCurve::new(
+            Curve::Circle(circle),
+            Extent1d::new(0.0, TAU).unwrap_or_else(|| unreachable!()),
             contact,
-            near: Length::ZERO,
-        });
+        ));
     }
     Closed::Solved(Intersection::pieces(curves, points))
 }

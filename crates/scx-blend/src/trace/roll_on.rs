@@ -27,6 +27,7 @@ use super::{FOCAL, Run, TraceEnd, Tracer, curvature_toward, placeholder};
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, RailSpan, Side, Size, Support, rail_curve};
 
@@ -369,6 +370,7 @@ fn march_piece(
                 face: *face,
                 offset,
                 fits: 1.0 / kk,
+                sampled: Some(Owed::BallNotEnclosed),
             });
         }
         // the rolled-on foot is the run's at its certified crossing, on the seam: it may read

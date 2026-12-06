@@ -694,7 +694,7 @@ pt-8b48a432e594b060#0 built - pin=built -
 pt-8b67c23c30d21e10#0 built sampled pin=built owed=RibTrace
 pt-8bf500d6f18466e7#0 built - pin=built -
 pt-8cace4039a399a26#0 built - pin=built -
-pt-8d024e2f5657e09f#0 failed - pin=built blend_corner_solve
+pt-8d024e2f5657e09f#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(37) })
 pt-8d2b4ab9148ffae9#0 built - pin=built -
 pt-8d47ecfd8f612c0f#0 built - pin=built -
 pt-8d93a82a4c1a99ea#0 built - pin=built -
@@ -1080,7 +1080,7 @@ pt-d8daa340e55448a7#0 built - pin=built -
 pt-d8e5a94180013d9e#0 built - pin=built -
 pt-d8e6e3fca69b323a#0 built - pin=built -
 pt-d9f318c1503888b6#0 built - pin=built -
-pt-da065d23e5b038c4#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-da065d23e5b038c4#0 built - pin=built -
 pt-da3b7aaf39a738e9#0 built - pin=built -
 pt-da999b44b9727544#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = -0.0000015086720555648374: its step has shrunk to 0.00000001530858335386198 and the leg takes too many spans)
 pt-da9de2e449bbad24#0 unsupported - pin=refused BL10: blend_corner End(RunsOut)

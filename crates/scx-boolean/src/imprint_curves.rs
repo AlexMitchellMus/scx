@@ -373,6 +373,7 @@ pub(crate) fn imprint_kept(
                 pcurves: [k.pcurve.clone(), None],
                 sampled: None,
                 stated: None,
+                gaps: [None, None],
                 near: Length::ZERO,
             })
             .collect(),

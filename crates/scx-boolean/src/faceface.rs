@@ -116,6 +116,10 @@ pub(crate) struct Section {
     /// the edge as its recorded accuracy and to the uses as their bounds. `None` for the
     /// closed forms' curves, which are exact but for `near`.
     pub(crate) stated: Option<Stated>,
+    /// Each side's pcurve gap where a closed form gave the pcurve with its curve
+    /// ([`scx_ssi::analytic::GivenPcurve::gap`]): the use's bound, as `stated`'s is for a
+    /// traced one. `None` elsewhere.
+    pub(crate) gaps: [Option<Length>; 2],
     /// How far the section may stand from a closed form's curve where that is an exact pair's
     /// answer to a near one ([`IntersectionCurve::near`]): the edge's recorded accuracy. Zero
     /// for every other curve.
@@ -2329,7 +2333,12 @@ impl Found {
             _ => return None,
         };
         Some(Self {
-            given: vec![[None, None]; curves.len()],
+            // The pcurves a closed form knows exactly (a plane against a screwed line wall,
+            // PF1577); stage 5 fits the rest.
+            given: curves
+                .iter()
+                .map(|(c, _)| c.pcurves.clone().map(|p| p.map(|p| p.curve)))
+                .collect(),
             sampled: vec![None; curves.len()],
             stated: vec![None; curves.len()],
             curves,
@@ -2357,6 +2366,11 @@ impl Found {
     /// net's uv (stage 5 fits one).
     fn read(answer: &Answer) -> Option<Self> {
         let mut found = Self::closed(answer.met.clone())?;
+        // A pcurve in the reading's uv is none in the net's.
+        found.given.fill([None, None]);
+        for (c, _) in &mut found.curves {
+            c.pcurves = [None, None];
+        }
         let stated = answer.bound().map(|curve| Stated {
             curve,
             on_surface: [0.0; 2],
@@ -2634,12 +2648,7 @@ impl Found {
             .into_iter()
             .map(|a| {
                 let span = a.curve.domain();
-                let c = IntersectionCurve {
-                    curve: Curve::Nurbs(Arc::new(a.curve)),
-                    span,
-                    contact: a.contact,
-                    near: Length::ZERO,
-                };
+                let c = IntersectionCurve::new(Curve::Nurbs(Arc::new(a.curve)), span, a.contact);
                 (c, a.closed)
             })
             .collect();
@@ -3776,6 +3785,7 @@ fn sections(
                     pcurves: pcurves.clone(),
                     sampled: sampled.map(sampled_record),
                     stated,
+                    gaps: c.pcurves.each_ref().map(|p| p.as_ref().map(|p| p.gap)),
                     near: c.near,
                 });
             }

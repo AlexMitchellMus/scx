@@ -2476,12 +2476,8 @@ impl Work<'_, '_> {
                 {
                     let fit = Arc::new(fit);
                     sampled.curves.push((Arc::clone(&fit), dev));
-                    let piece = IntersectionCurve {
-                        span: fit.domain(),
-                        curve: Curve::Nurbs(fit),
-                        contact,
-                        near: Length::ZERO,
-                    };
+                    let span = fit.domain();
+                    let piece = IntersectionCurve::new(Curve::Nurbs(fit), span, contact);
                     pieces.push((piece, b.ends));
                     continue;
                 }
@@ -2491,12 +2487,7 @@ impl Work<'_, '_> {
                     .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
                 return Err(SsiError::Uncertified { at });
             }
-            let piece = IntersectionCurve {
-                curve: Curve::Nurbs(b.curve),
-                span,
-                contact,
-                near: Length::ZERO,
-            };
+            let piece = IntersectionCurve::new(Curve::Nurbs(b.curve), span, contact);
             pieces.push((piece, b.ends));
         }
         let (pieces, joined) = nodes::through(pieces, &t.nodes);
