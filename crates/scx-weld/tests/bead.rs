@@ -1808,7 +1808,10 @@ fn the_pair_angle_and_the_inside_corners_of_a_solid_corner() {
 fn an_outside_edge_has_no_corner_and_a_wrong_pair_is_named() {
     let c = corner(FRAC_PI_2);
     with_cx(|cx| {
-        assert_eq!(inside_corners(&c.body, c.outside, cx).unwrap(), Vec::<[FaceId; 2]>::new());
+        assert_eq!(
+            inside_corners(&c.body, c.outside, cx).unwrap(),
+            Vec::<[FaceId; 2]>::new()
+        );
         assert!(matches!(
             pair_angle(&c.body, c.outside, None, cx),
             Err(JointError::NotInsideCorner { .. })
@@ -1844,6 +1847,9 @@ fn an_l_of_sheets_has_its_right_angle_and_a_flat_sheet_none() {
     let flat = corner(PI - 1e-12);
     let body = sheet_of(&flat, [flat.floor, flat.wall], false);
     with_cx(|cx| {
-        assert_eq!(inside_corners(&body, flat.edge, cx).unwrap(), Vec::<[FaceId; 2]>::new());
+        assert_eq!(
+            inside_corners(&body, flat.edge, cx).unwrap(),
+            Vec::<[FaceId; 2]>::new()
+        );
     });
 }

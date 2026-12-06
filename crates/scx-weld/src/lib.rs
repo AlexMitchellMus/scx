@@ -62,7 +62,9 @@ pub use bead::{Bead, BeadFaces, Joint, NoItems, bead};
 pub use beads::{BeadJoint, BeadsError, CornerBuild, Weld, beads};
 pub use corner::CornerWhy;
 pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported, JointFailure};
-pub use joints::{JointError, inside_corners, pair_angle};
+pub use joints::{
+    FaceJoint, JointError, between_angle, inside_corners, joints_between, meet_angle, pair_angle,
+};
 pub use run::{BeadEnd, BeadRun, BeadSpan};
 pub use section::{Crown, Legs, Section};
 pub use symbol::{Facing, Input, Side, SymbolError, WeldContour, contour_mark, v_groove_height};

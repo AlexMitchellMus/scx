@@ -1153,8 +1153,8 @@ solidcore::blend::weld_bead::ends_reached	solidcore-blend	blend/weld_bead.rs	121
 solidcore::blend::weld_bead::beads_among_with	solidcore-blend	blend/weld_bead.rs	1276	12	weld	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::blend::weld_bead::beads_among_with_notices	solidcore-blend	blend/weld_bead.rs	1295	146	weld	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::blend::weld_bead::pair_angle	solidcore-blend	blend/weld_bead.rs	1946	12	weld	ported	scx_weld::pair_angle	JUDGED	newcalls1-3	newcalls1 slice 3 (12-06): read at the edge middle as bead_pair; typed JointError (NoPair, NotInsideCorner, FaceInCorner, NotOnEdge)
-solidcore::blend::weld_bead::joints_between	solidcore-blend	blend/weld_bead.rs	1982	48	weld	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::blend::weld_bead::overlap_in_part	solidcore-blend	blend/weld_bead.rs	2039	24	weld	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::blend::weld_bead::joints_between	solidcore-blend	blend/weld_bead.rs	1982	48	weld	ported	scx_weld::joints_between	JUDGED	newcalls1-3	newcalls1 slice 3 (12-06): each edge of either face foot::faces_meet (FootBlend::of_faces sides) accepts; repeats within the larger of the parts' resolution zones dropped; typed JointError
+solidcore::blend::weld_bead::overlap_in_part	solidcore-blend	blend/weld_bead.rs	2039	24	weld	ported	scx_weld::joints_between	JUDGED	newcalls1-3	newcalls1 slice 3 (12-06): private overlap_in_part, nearest point by Curve::invert_within over the joint; JointError::OverlapInPart
 solidcore::blend::weld_bead::inside_corners	solidcore-blend	blend/weld_bead.rs	2078	22	weld	ported	scx_weld::inside_corners	JUDGED	newcalls1-3	newcalls1 slice 3 (12-06): every face read first, then pairs in face-list order; no-corner pairs skipped
 solidcore::blend::weld_bead::CornerEnd::flat	solidcore-blend	blend/weld_bead.rs	2199	6	weld	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::blend::weld_bead::against_back_of	solidcore-blend	blend/weld_bead.rs	2216	16	weld	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -1413,12 +1413,12 @@ solidcore::sweep::swept_volume::flat_wall	solidcore-sweep	sweep/swept_volume.rs	
 solidcore_ops::bead::beads_with	solidcore-ops	bead.rs	90	58	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::bead::weld_body	solidcore-ops	bead.rs	254	77	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::bead::weld_among	solidcore-ops	bead.rs	389	150	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::bead::between_angle	solidcore-ops	bead.rs	546	22	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::bead::meet_angle	solidcore-ops	bead.rs	574	25	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::bead::meet_joints	solidcore-ops	bead.rs	601	32	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_ops::bead::between_angle	solidcore-ops	bead.rs	546	22	ops	ported	scx_weld::between_angle	JUDGED	newcalls1-3	newcalls1 slice 3 (12-06): angle at the middle of the given joint on the sides FootBlend::of_faces reads (pin angle_of)
+solidcore_ops::bead::meet_angle	solidcore-ops	bead.rs	574	25	ops	ported	scx_weld::meet_angle	JUDGED	newcalls1-3	newcalls1 slice 3 (12-06): angle at the middle of the first joints_between joint (pin angle_of)
+solidcore_ops::bead::meet_joints	solidcore-ops	bead.rs	601	32	ops	replaced	scx_weld::joints_between	JUDGED	newcalls1-3	newcalls1 slice 3 (12-06): ops record-index plumbing over joints_between
 solidcore_ops::bead::no_meeting	solidcore-ops	bead.rs	635	6	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::bead::between_joint	solidcore-ops	bead.rs	643	17	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::bead::angle_of	solidcore-ops	bead.rs	663	20	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_ops::bead::between_joint	solidcore-ops	bead.rs	643	17	ops	replaced	scx_weld::FaceJoint	JUDGED	newcalls1-3	newcalls1 slice 3 (12-06): ops record-index plumbing; the joint is a FaceJoint
+solidcore_ops::bead::angle_of	solidcore-ops	bead.rs	663	20	ops	ported	scx_weld::between_angle	JUDGED	newcalls1-3	newcalls1 slice 3 (12-06): via foot::faces_angle
 solidcore_ops::bead::first_refused	solidcore-ops	bead.rs	686	10	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::bead::bead_end	solidcore-ops	bead.rs	697	7	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::bead::inside_corners	solidcore-ops	bead.rs	714	19	ops	replaced	scx_weld::inside_corners	JUDGED	newcalls1-3	newcalls1 slice 3 (12-06): ops forwarder (record order indices)

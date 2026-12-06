@@ -1,8 +1,11 @@
-// Ported from solidcore `solidcore/crates/solidcore-blend/src/blend/weld_bead.rs` (`pair_angle`,
-// `inside_corners`) and `solidcore-ops/src/bead.rs` (their forwarders) at pin 303f928276.
-//! Where a bead can lie, read from a part without building one: the inside corners at an
-//! edge ([`inside_corners`]) and the angle between a corner's two faces ([`pair_angle`]).
-//! Both only read the body.
+// Written for solidcorex. Apache-2.0.
+// A port of solidcore `solidcore/crates/solidcore-blend/src/blend/weld_bead.rs` (`pair_angle`,
+// `inside_corners`, `joints_between`, `overlap_in_part`) and `solidcore-ops/src/bead.rs`
+// (their forwarders) at pin 303f928276.
+//! Where a bead can lie, read from parts without building one: the inside corners at an
+//! edge ([`inside_corners`]), the angle between a corner's two faces ([`pair_angle`]), and
+//! the joints where a face of one part meets a face of another ([`joints_between`]). Each
+//! only reads its parts.
 //!
 //! Each corner is read at the middle of the edge, as the pin's `bead_pair` reads it, and as
 //! [`bead`](crate::bead()) reads the corner it builds in: the direction from the edge into
@@ -14,15 +17,18 @@ use core::fmt;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::invert::Inversion;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
 use crate::bead::{Material, in_corner, sheet_side};
 use crate::error::BeadError;
-use crate::foot::{dropped, normal_at, use_into};
+use crate::foot::{dropped, faces_angle, faces_meet, normal_at, use_into};
 
 /// Why a joint query has no answer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,6 +78,25 @@ pub enum JointError {
         /// The face.
         face: FaceId,
     },
+    /// A part is under another resolution than the context's document.
+    OtherDocument,
+    /// The face is not in its part.
+    NoFace {
+        /// The face asked.
+        face: FaceId,
+    },
+    /// The two faces asked are one face of one part.
+    SameFace {
+        /// The face.
+        face: FaceId,
+    },
+    /// Two joints of the faces share a stretch without being one joint (an end of one lies
+    /// on the other away from its ends): refused rather than welded twice over it.
+    OverlapInPart,
+    /// The two faces do not meet along the joint given in an inside corner.
+    NotJoint,
+    /// The nearest point of a joint's curve to another joint's end could not be found.
+    Search,
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the work.
@@ -91,6 +116,12 @@ impl JointError {
             Self::NotInsideCorner { .. } => "not_inside_corner",
             Self::FaceInCorner { .. } => "face_in_corner",
             Self::Unread { .. } => "unread",
+            Self::OtherDocument => "other_document",
+            Self::NoFace { .. } => "no_face",
+            Self::SameFace { .. } => "same_face",
+            Self::OverlapInPart => "overlap_in_part",
+            Self::Search => "search",
+            Self::NotJoint => "not_joint",
             Self::Exhausted(_) => "exhausted",
             Self::Stopped => "stopped",
         }
@@ -320,4 +351,189 @@ pub fn inside_corners(
         }
     }
     Ok(corners)
+}
+
+/// A joint where two faces meet: a curve and the piece of it they meet along, as
+/// [`BeadJoint::Faces`](crate::BeadJoint::Faces) takes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceJoint {
+    /// The curve, an edge's.
+    pub curve: Curve,
+    /// The edge's interval on it.
+    pub interval: Extent1d,
+}
+
+/// The joints between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` (the pin's
+/// `joints_between`, #15130): each edge of either face that lies on the other face in an
+/// inside corner ([`bead_between`](crate::BeadJoint::Faces)'s test of the two faces along
+/// it), as the edge's curve over the edge's interval. The first face's edges come first,
+/// then the second's that are not one of them again: the same ends and middle within the
+/// larger of the two parts' resolution zones. A rod standing on a plate meets it along its
+/// foot's circle; a web on a base along its foot's line.
+///
+/// # Errors
+///
+/// [`JointError::OtherDocument`] for a part under another resolution than `cx`'s document,
+/// [`JointError::NoFace`], [`JointError::SameFace`]; [`JointError::OverlapInPart`] for two
+/// joints that share a stretch without being one; the budget's and the caller's stop. An
+/// edge with no curve, and one that the two faces do not meet along in an inside corner,
+/// is no joint and is skipped.
+pub fn joints_between(
+    parts: [&Brep; 2],
+    faces: [FaceId; 2],
+    cx: &Cx<'_>,
+) -> Result<Vec<FaceJoint>, JointError> {
+    let mut budget = cx.budget();
+    check_parts(parts, faces, cx)?;
+    let [a, b] = parts;
+    let [f, g] = faces;
+    let tol = a.resolution().zone().mm().max(b.resolution().zone().mm());
+    let mut found: Vec<(FaceJoint, [Point3; 3])> = Vec::new();
+    for (on, id) in [(a, f), (b, g)] {
+        let face = on.face(id).ok_or(JointError::NoFace { face: id })?;
+        for u in face.uses() {
+            cx.stop.check().map_err(|_| JointError::Stopped)?;
+            let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                continue;
+            };
+            let interval = *interval;
+            match faces_meet(parts, faces, curve, interval, &mut budget, cx) {
+                Ok(()) => {}
+                // the statement that the edge is not a joint of the two faces
+                Err(BeadError::Refused(_) | BeadError::Unsupported(_)) => continue,
+                Err(BeadError::Exhausted(x)) => return Err(JointError::Exhausted(x)),
+                Err(BeadError::Stopped) => return Err(JointError::Stopped),
+                Err(BeadError::Defect(_)) => return Err(JointError::Unread { face: id }),
+            }
+            let ends = [
+                curve.point(interval.min()),
+                curve.point(0.5 * (interval.min() + interval.max())),
+                curve.point(interval.max()),
+            ];
+            let [p, m, q] = ends;
+            let again = found.iter().any(|(_, [p2, m2, q2])| {
+                m.distance(*m2) <= tol
+                    && ((p.distance(*p2) <= tol && q.distance(*q2) <= tol)
+                        || (p.distance(*q2) <= tol && q.distance(*p2) <= tol))
+            });
+            if again {
+                continue;
+            }
+            let joint = FaceJoint {
+                curve: curve.clone(),
+                interval,
+            };
+            for (other, at) in &found {
+                if overlap_in_part((&joint, ends), (other, *at), tol, &mut budget, cx)? {
+                    return Err(JointError::OverlapInPart);
+                }
+            }
+            found.push((joint, ends));
+        }
+    }
+    Ok(found.into_iter().map(|(j, _)| j).collect())
+}
+
+/// Whether two joints, each with its start, middle and end, share a stretch without being
+/// the same joint: an end of either lies on the other (within `tol`) away from both of the
+/// other's ends (the pin's `overlap_in_part`). Joints that only touch at an end, or lie
+/// apart, do not. Symmetric in the two joints.
+fn overlap_in_part(
+    (c, [p, _, q]): (&FaceJoint, [Point3; 3]),
+    (d, [p2, _, q2]): (&FaceJoint, [Point3; 3]),
+    tol: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, JointError> {
+    for (end, on, [s, e]) in [
+        (p, d, [p2, q2]),
+        (q, d, [p2, q2]),
+        (p2, c, [p, q]),
+        (q2, c, [p, q]),
+    ] {
+        if end.distance(s) <= tol || end.distance(e) <= tol {
+            continue;
+        }
+        let near = match on
+            .curve
+            .invert_within(end, Some(&on.interval), budget, cx.stop)
+        {
+            // nearest inside the joint: on it when within `tol`
+            Ok(Inversion::Inside(foot)) => foot.distance <= tol,
+            // the nearest is past an end, which lies further than `tol` from `end`
+            Ok(Inversion::Outside(_)) => false,
+            Err(scx_curve::CurveError::Exhausted(x)) => return Err(JointError::Exhausted(x)),
+            Err(scx_curve::CurveError::Stopped) => return Err(JointError::Stopped),
+            Err(_) => {
+                return Err(JointError::Unread {
+                    face: FaceId::from_raw(0),
+                });
+            }
+        };
+        if near {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The angle (radians, in `(0, π)`) between `faces[0]` of `parts[0]` and `faces[1]` of
+/// `parts[1]` at the middle of `joint`, where they meet in an inside corner (the pin's
+/// `between_angle`): the angle a throat's legs are read at.
+///
+/// # Errors
+///
+/// [`JointError::OtherDocument`], [`JointError::NoFace`], [`JointError::SameFace`];
+/// [`JointError::NotJoint`] where the faces do not meet along `joint` in an inside corner;
+/// the budget's and the caller's stop.
+pub fn between_angle(
+    parts: [&Brep; 2],
+    faces: [FaceId; 2],
+    joint: &FaceJoint,
+    cx: &Cx<'_>,
+) -> Result<f64, JointError> {
+    let mut budget = cx.budget();
+    check_parts(parts, faces, cx)?;
+    faces_angle(parts, faces, &joint.curve, joint.interval, &mut budget, cx).map_err(|e| match e {
+        BeadError::Exhausted(x) => JointError::Exhausted(x),
+        BeadError::Stopped => JointError::Stopped,
+        _ => JointError::NotJoint,
+    })
+}
+
+/// The angle between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` at the middle of
+/// the first joint [`joints_between`] finds, or `None` where they meet along no edge of
+/// either (the pin's `meet_angle`).
+///
+/// # Errors
+///
+/// Those of [`joints_between`] and [`between_angle`].
+pub fn meet_angle(
+    parts: [&Brep; 2],
+    faces: [FaceId; 2],
+    cx: &Cx<'_>,
+) -> Result<Option<f64>, JointError> {
+    match joints_between(parts, faces, cx)?.first() {
+        Some(j) => between_angle(parts, faces, j, cx).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The checks [`joints_between`] and [`between_angle`] make first.
+fn check_parts(parts: [&Brep; 2], faces: [FaceId; 2], cx: &Cx<'_>) -> Result<(), JointError> {
+    let res = cx.doc.resolution();
+    if parts.iter().any(|b| b.resolution() != res) {
+        return Err(JointError::OtherDocument);
+    }
+    let [a, b] = parts;
+    let [f, g] = faces;
+    if core::ptr::eq(a, b) && f == g {
+        return Err(JointError::SameFace { face: f });
+    }
+    for (on, id) in [(a, f), (b, g)] {
+        if on.face(id).is_none() {
+            return Err(JointError::NoFace { face: id });
+        }
+    }
+    Ok(())
 }
