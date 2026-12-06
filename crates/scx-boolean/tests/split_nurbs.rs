@@ -233,3 +233,63 @@ fn a_nurbs_face_by_a_nurbs_tube_and_a_plane_crossing_on_it() {
         same(&pair[..1], &pair[1..]);
     }
 }
+
+#[test]
+fn a_nurbs_face_by_a_nurbs_tube_tangent_at_a_crossing_and_a_plane() {
+    // PF1256: the tube of radius 2 about y = 3, z = 5 touches the half tube at (0, 5, 5),
+    // where the two surfaces are tangent and their intersection, a figure eight, crosses
+    // itself; z = 5 runs through the node too. Six pieces: each lobe halved by z = 5, and the
+    // face outside the lobes halved. A lobe on the r 5 face at angle phi from +x spans
+    // z = 5 +- sqrt(4 - (5 sin phi - 3)^2); with 5 sin phi = 3 + 2 sin psi its area is
+    // the integral of 8 cos^2 psi / cos phi over psi in [-pi/2, pi/2] (Simpson below), and
+    // each half is half of it.
+    let b = half_tube();
+    let f = faces(&b);
+    let c = Cylinder::new(
+        frame([-20.0, 3.0, 5.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let tube = nurbs_sheet(
+        &Surface::Cylinder(c),
+        Extent2d::from_bounds(0.0, 0.0, 4.0 * PI, 40.0).unwrap(),
+    );
+    let z5 = plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0]);
+    let done = run(|cx| split_faces(&b, &f, &[sheet_tool(&tube), Tool::Surface(&z5)], cx)).unwrap();
+    let lobe = {
+        let g = |psi: f64| {
+            let s = (3.0 + 2.0 * scx_num::fmath::sin(psi)) / 5.0;
+            let c = (1.0 - s * s).sqrt();
+            if c > 0.0 {
+                {
+                    let cp = scx_num::fmath::cos(psi);
+                    8.0 * cp * cp / c
+                }
+            } else {
+                0.0
+            }
+        };
+        let n = 20_000;
+        let h = PI / f64::from(n);
+        let sum: f64 = (0..=n)
+            .map(|i| {
+                let w = if i == 0 || i == n {
+                    1.0
+                } else if i % 2 == 1 {
+                    4.0
+                } else {
+                    2.0
+                };
+                w * g(-PI / 2.0 + f64::from(i) * h)
+            })
+            .sum();
+        sum * h / 3.0
+    };
+    let half = lobe / 2.0;
+    let rest = (50.0 * PI - 2.0 * lobe) / 2.0;
+    same(
+        &piece_areas(&done, f[0]),
+        &[half, half, half, half, rest, rest],
+    );
+}

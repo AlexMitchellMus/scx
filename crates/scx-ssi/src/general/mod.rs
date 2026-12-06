@@ -326,7 +326,7 @@ fn traced_here(
                 Vec::new()
             } else {
                 let res = found.floor();
-                match touch_end([a, b], [ae, be], at, size.mm(), res, budget, stop) {
+                match touch_end([a, b], [ae, be], at, size.mm(), res, budget, stop)? {
                     Some((t, touch_end::Contact::Crossing)) => vec![t],
                     _ => return Err(e),
                 }
@@ -471,37 +471,51 @@ fn settled(
     // order of the operands.
     let mut singular: Option<(Point3, SingularKind)> = None;
     let mut untraced: Option<Point3> = None;
-    // On the touch route (row PF1102), every node the survey cannot resolve is classified
-    // here, before the march: a proved crossing joins the touch ends, anything else keeps
-    // the survey's refusal.
+    // Every node the survey cannot resolve is classified here, before the march: a proved
+    // crossing joins the touch ends, anything else keeps the survey's refusal (row PF1102;
+    // on every route since PF1256: where neither side has an implicit form, a piece edge
+    // through a tangent crossing, a double root its seed solve cannot isolate, refused the
+    // NURBS pair outright, where the pin reports the crossing and traces the branches
+    // through it).
     let mut ends: Vec<TouchEnd> = touch.to_vec();
     let (plans, aside) = if search {
         survey.plans_beside(budget, stop)?
-    } else if touch.is_empty() {
-        (survey.plans(budget, stop)?, Vec::new())
     } else {
         let res = found.floor();
-        let mut node = |at: Point3, size: f64, budget: &mut Budget| match touch_end(
-            [a, b],
-            [ae, be],
-            at,
-            size,
-            res,
-            budget,
-            stop,
-        ) {
-            Some((t, touch_end::Contact::Crossing)) => {
-                if !ends
-                    .iter()
-                    .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
-                {
-                    ends.push(t);
+        // The judge answers only yes or no; the budget or the stop running out in it ends
+        // the survey with that error (the answer never depends on the budget).
+        let mut ended: Option<SsiError> = None;
+        let planned = {
+            let mut node = |at: Point3, size: f64, budget: &mut Budget| match touch_end(
+                [a, b],
+                [ae, be],
+                at,
+                size,
+                res,
+                budget,
+                stop,
+            ) {
+                Ok(Some((t, touch_end::Contact::Crossing))) => {
+                    if !ends
+                        .iter()
+                        .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
+                    {
+                        ends.push(t);
+                    }
+                    true
                 }
-                true
-            }
-            _ => false,
+                Ok(_) => false,
+                Err(e) => {
+                    ended.get_or_insert(e);
+                    false
+                }
+            };
+            survey.plans_with(&mut node, budget, stop)
         };
-        (survey.plans_with(&mut node, budget, stop)?, Vec::new())
+        if let Some(e) = ended {
+            return Err(e);
+        }
+        (planned?, Vec::new())
     };
     let touch = ends.as_slice();
     let mut add = |s: &Seed| {
