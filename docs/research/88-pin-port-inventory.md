@@ -42406,6 +42406,53 @@ SolidCraft's kernel crate offset a sketch loop itself (`build.rs` `offset_loop`,
 
 sampled: none (the app's sampled meet is replaced by a proved crossing). retries: none; the swallowed-line rounds are the app's event update (each round removes at least one line, at most as many rounds as lines), not a retry; index defaults (`unwrap_or` on in-range `get`) are not fallbacks. slow-downs: new op; one cubic's certified offset fit costs about 2.0G instructions outward and 0.9G inward (whole test, one core) against the app's 16-sample fit (not measured, far smaller): `// perf:` at the call, SD row asked. solidcore bugs: none. pin-shape: none.
 
+## boolean20 port slice 1 as built (12-06)
+
+**PF902.** The chamfer of the block's upright edge at (0, 0) by 5, with a pocket (2.5, 2.5)-(6.5, 6.5) from z 5 up: the crease trim subtracts the corner prism x + y < 5, whose slanted face the pocket's upright edge (2.5, 2.5, 5..10) touches along its length. That face's first inside point fell on the edge, `point_class` gave up on a point on an edge or vertex of the other operand, and the Boolean stopped at `Defect(Classify { operand: 1 })`. A point on the other operand's boundary says nothing of the side a piece lies on: the pin's `classify_remaining` (boolean/merge/p4.rs) asks a face's edges in turn and takes the next on such a point (#6472). scx now does the same with the piece's further inside points (`across`, which already did so for a point on a face of the other): `point_class` goes to `across` on an edge or vertex, and `across` passes over a point on any boundary entity. The subtraction builds (12 faces, 3795 = 4000 - 80 - 125) and the chamfer is refused as `RollWhy::Blocked`, as at every other pocket depth; the true result is non-manifold (docs/12 `pocket-corner-on-chamfer-line-non-manifold`, where the pin builds a body with the edge loose in the chamfer face).
+
+Mapping: `solidcore::boolean::merge::p4::classify_remaining -> scx_boolean::classify::{point_class, across}` (whole for this rule; the ledger note records it).
+
+**PF956.** Test gap only: `faceface::seams` is reached from the unit tests (`pub(crate)`). `tests/seams.rs`: `a_seam_off_the_box_rim_keeps_the_period` (the made torus, boxes on and half a turn off each seam, and short of a turn) and `a_torus_with_one_seam_keeps_the_other_period` (the torus's half kept by x > 0, which holds only its latitude seam).
+
+**Tests.** Added `scx-boolean/tests/pocket_on_cutter.rs` `a_cutter_face_touched_along_a_pocket_edge_is_placed` (fails on main with the defect; from 6 as the control). Changed `scx-blend/tests/end_section.rs` `a_chamfer_that_opens_a_pocket_is_refused`: the half-deep pocket moves from the `InsertError::Crease` assertion into the `Blocked` loop (on purpose: the refusal now has the cause the other depths have). Rig: booleans/ and fillets/ lines identical to rig_count.
+
+**Cost.** The chamfer alone, `instructions:u`, one core, best of 3, less setup: main 81.22M (refused `Crease`), branch 82.53M (refused `Blocked`): +1.6%, the trim's Boolean now finishing before the roll check refuses. No other case reaches the new path (rig unchanged).
+
+sampled: none. retries: `classify.rs` `across`: inside points asked in turn until one is in a region, as the pin's `classify_remaining` edge loop (a point on the other's boundary is not an answer; existing loop, now also entered from an edge or vertex hit); declared, not tagged (a choice among candidate points by a decided answer, as `by_middles`), for the coordinator's ruling. slow-downs: the PF902 chamfer +1.6% over main (refused both sides); corpora not measured (batch case-cost). solidcore bugs: `pocket-corner-on-chamfer-line-non-manifold` (existing; scx line updated). pin-shape: none.
+## kc-make2 slice 1 as built (2026-12-06): KC-20 open loft sections in planes and in space together
+
+SolidCraft's Surface Loft through 3D sketch curves (pin 303f928276, `crates/kernel/src/surfaces.rs`
+`open_space_sections`) matched mixed planar and 3D open sections itself before handing solidcore the runs; it moves
+into scx so the swap adapter only forwards (kernel-crate audit part 2).
+
+**Now.** `scx_make::loft::loft_open_space(&[OpenSection], cx)` lofts open sections each `OpenSection::Flat(Section)`
+(as `loft_open` takes it) or `OpenSection::Space(SpaceSection)` (curves end to end as `PatchSide`s, with optional
+joins: the spans of one 3D sketch curve). Without joins on any section, a section with fewer pieces has its longest
+(the last of equal ones) halved until counts match: a planar piece by length, exactly as `loft_open` does (the app
+halves a segment at its own middle; kept scx's, as kc-make1 noted), a piece in space at the middle of its parameter
+(the app's `split_curve_half`; also scx's `section_runs` halving, now one helper `runs::halves` with `runs::longest`).
+With joins, the runs are matched by `strip_runs` (the app's `loft_runs`). Each section is turned when its ends lie
+nearer the previous section's the other way round (`runs_against`, the app's same test). The rows go to the sheet
+writer `loft_open` uses; sources are (section, given curve). Closed sections are refused `SectionClosed` by name (the
+app refuses them "not supported yet"). `open_space_curves(&[OpenSection], cx)` gives the matched sections as
+`CurveSection`s (plane kept for a planar one) for `loft_rails_space`: the app's rail route (`railed(&matched, ..)`).
+All-planar input gives `loft_open`'s sheet exactly (test).
+
+- `surfaces.rs open_space_sections -> scx_make::loft::mixed::{loft_open_space, open_space_curves} (whole; numbering
+  by (section, curve) instead of the app's running offset)`
+
+**Tests.** scx-make `loft_open_space::{planar_sections_only_are_loft_open, a_planar_section_with_fewer_pieces_is_halved_against_one_in_space,
+a_section_in_space_is_halved_and_turned, the_spans_of_one_curve_in_space_are_one_wall,
+closed_empty_or_lone_sections_are_refused}` (each held to `loft_open` or to `loft_sheet` through the sections
+matched by hand); `loft_rails_space::a_planar_and_a_space_section_matched_follow_two_rails` (the mixed part of the
+app's `loft_sheet_space_follows_one_two_and_three_rails`, now through `open_space_curves`; its bounds kept, certified
+within 1e-3). None removed. Rig: no arm; the rig traces solidcore calls, and the matching ran in SolidCraft before
+them.
+
+sampled: none. retries: none. slow-downs: not measured (a new entry no existing case reaches; the matching is
+`loft_open`'s per piece, plus one Gauss length per piece in space per halving, as `section_runs` does).
+solidcore bugs: none. pin-shape: none.
+
 ## blend-roll7 slice 1 as built (12-06): PF1515, seams run on before the plan
 
 The pin's parameter setup (`fillet_executive/p2.rs`, #2864) runs every asked edge of a constant size on across the seams' vertices it reaches before anything is planned. scx did it only after a first blend refused `End(AtSmooth | RunsOut)`, and blended again (RD55, `Owed::ScxRetry`). Now `insert::blend_seams` walks once, up front, and blends once; the retry and its tag are gone.
@@ -42445,3 +42492,14 @@ SolidCraft's SVG import calls the pin's `cubic_pieces` (and so `classify_cubic`)
 - **Rig.** 23057 tilted 1e-9, 1e-10 and -1e-10: `unsupported #4 boolean ssi_pair` -> `built truth` (9.016945889652078, Pappus closed form in the case). All four 23057 variants now build truth.
 - **Tests.** scx-ssi `analytic::tests::a_plane_through_a_spindle_toruss_axis_cuts_its_parts_along_meridians` (two frames: the whole apple in two apex-to-apex arcs; a lemon wedge at its end meridian, the plane on it and 3e-10 either side, one arc; a wedge the plane misses but at the apexes, two `Tangent` points; every piece on the torus, in the plane, along `n_s x n_plane`; a plane 1e-3 off the axis not read so). scx-rig `the_tilted_bend_joined_to_its_lemon_cuts_it_along_meridians_at_the_caps` (op #4 of the three tilted cases, volume against the closed form). No test removed. No pin test (the pin's plane/torus section has no test on a revolve snapped within tolerance).
 - sampled: none (closed form). retries: none (a route chosen up front from the definition and the plane's position; `None` falls to the existing kinds' route, no second method after a refusal). slow-downs: one `Tube::of` (a definition match, a spindle view for a circle revolution only, a point evaluation) per procedural-revolution x plane pair before the kinds' regions; op not measured against the pin (the pin's rows for 23057 #3/#4 record `unsupported operand made by boolean`, no pin op to time); case-cost by the coordinator's batch. solidcore bugs: none. pin-shape: none.
+## bench2 port slice 1 as built (12-06, area-bench2-1): BB3 census, cases scx builds by existing operations
+
+The BB3/BB8 brep-bench cases were rerun on main (4b549d3b1) through the brep-bench scx runner, brought to the current API, with recipes rewritten where the runner refused in its own words. Graded against the cases' closed forms at the bench's 1e-6:
+
+- **Built on main as the runner already wrote them:** sweep/helical-pipe, spline/revolved-cubic-dome, tangent/paraboloid-tip-on-face, nurbs/flat-bspline-slabs-united.
+- **Built on main by an existing operation the runner did not use:** spline/pipe-on-planar-cubic, pipe-on-twisted-cubic, square-on-planar-cubic (`scx_paths::sweep_point_path` along one `SpaceBezier` span; the pin's curve sweep, Sampled `Owed::PathSkin`; volume and area within 6e-10); geometry/periodic-bspline-ring (the periodic quadratic B-spline as its four parabolic spans raised to cubics, revolved whole: exact); loft/square-spire-on-four-guides (each wall is `x = g(z)` between its two ridges, so the spire is the common of the profile `|x| <= g(z)` extruded along y and along x; volume exact, area 9e-9).
+- **Refused on main (later slices):** boolean/elbow-tighter-than-its-tube (the disk cut at the axis, as SolidCraft's runner builds it, then the union refuses at the spindle apex (0, +-2 sqrt 19, 0) where the turned face and a leg's cylinder meet: singular SSI); tangent/ball-in-a-paraboloid-cup (osculating contact at the paraboloid's tip, curvature radius 5 both); sweep/helical-pipe-round-ends (balls on the pipe's end disks, tangent along each end circle); nurbs/drum-in-a-nurbs-sleeve (the bore net is read as the cylinder, PF907, but `reading::own_uv` takes only nets under half a turn, so the full-round coincident pair goes to the general intersector); integration/utah-teapot (a proved join waits on nurbs_foot).
+- **Runner, not kernel:** sweep/helical-pipe-forty-turns builds; the runner's mesh chord (5e-4 V/A, 2.5e-4 mm on a 2.5 m tube) asks over 4e6 lattice points of one face, past scx-tess's `MAX_POINTS`.
+- scx's check reports `SurfaceFlaw Folds` (Sampled, `Owed::SurfaceHealth`, the pin's test 5) on the twisted-cubic pipe's wall, whose truth does not fold (inner wall radius 2.3 > 0); the measures are right. Not chased here.
+
+Tests added (truths from the cases' closed forms): crates/scx-paths/tests/cubic_path.rs (3), scx-make revolve_cubic `a_periodic_spline_section_turned_a_whole_turn_is_a_closed_ring`, scx-make spire.rs `a_square_spire_is_the_common_of_two_cubic_extrusions`. No pin function mapped (test-only). sampled: none new (the path skin's existing `Owed::PathSkin`). retries: none. slow-downs: none (no code changed). pin-shape: none.

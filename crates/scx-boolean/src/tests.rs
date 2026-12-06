@@ -36,6 +36,7 @@ mod nary;
 mod nonmanifold;
 mod own_edge;
 mod sampled_span;
+mod seams;
 mod stage6;
 mod support;
 mod tangent;

@@ -414,10 +414,12 @@ fn a_chamfer_that_opens_a_pocket_is_refused() {
         let e = at.edge(&lipped, [0.0, 50.0, 0.0], [0.0, 50.0, 30.0]);
         opens(&lipped, e, 4.5, "the lipped wall");
         // a pocket whose corner is on the line would touch the chamfer along its upright edge
-        // (bug:pocket-corner-on-chamfer-line-non-manifold)
+        // (bug:pocket-corner-on-chamfer-line-non-manifold); half as deep as the edge is long,
+        // the trim's Boolean once stopped at the middle of that upright edge (PF902)
         for pocket in [
             at.slab([2.5, 2.5], [6.5, 6.5], [6.0, 12.0]),
             at.prism(&[[2.5, 2.5], [6.0, 3.0], [3.0, 6.0]], [6.0, 12.0]),
+            at.slab([2.5, 2.5], [6.5, 6.5], [5.0, 12.0]),
         ] {
             let touched = cut(&block, &pocket);
             assert!(matches!(
@@ -425,14 +427,6 @@ fn a_chamfer_that_opens_a_pocket_is_refused() {
                 RollWhy::Blocked { .. }
             ));
         }
-        // half as deep as the edge is long, the trim's Boolean cannot place the middle of the
-        // pocket's upright edge and refuses first
-        let touched = cut(&block, &at.slab([2.5, 2.5], [6.5, 6.5], [5.0, 12.0]));
-        let r = chamfer(&touched, edge(&touched), 5.0);
-        assert!(
-            matches!(r, Err(InsertError::Crease { .. })),
-            "the pocket half as deep: {r:?}"
-        );
         let along = cut(
             &block,
             &at.prism(&[[3.0, 2.0], [6.0, 6.0], [2.0, 3.0]], [6.0, 12.0]),
