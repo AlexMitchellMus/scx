@@ -952,7 +952,7 @@ fn swept(
             // filled (kc-make7: the arriving run's fitted cut on a procedural revolution against
             // the leaving run's lead): the bent chain tilted 0.1, up then a quarter facing back,
             // 35.1G instructions against the app's 81M (430x, the stitch 2.4 s of it; the app
-            // sews over the gap), its mirror 29.2G (both refused before); SD row asked for
+            // sews over the gap), its mirror 29.2G (both refused before); SD87 for
             parts.extend(gaps.into_iter().map(|body| Part {
                 body,
                 walls: Vec::new(),

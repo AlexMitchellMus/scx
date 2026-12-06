@@ -713,7 +713,7 @@ fn crosses_one_way(
             // perf: the walls this lets through cost far over the pin's (the arched chain round
             // a quarter facing back 23.35G instructions against 117.7M, 198x; line, quarter,
             // line 90.14G against 197.2M; two quarters 69.10G against 277.0M), in the oblique
-            // walls' certified fit (SD25); SD row asked. The test itself is about 38k.
+            // walls' certified fit (SD25); SD93. The test itself is about 38k.
             Err(e) => {
                 let (ex, ey) = (pl.apply(*plane.x()), pl.apply(*plane.y()));
                 // rigid: the chain's points where the walls place them, distances kept
