@@ -96,3 +96,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+## The pin's `CheckLevel::All` and scx's `Scope::Full`
+
+The pin's `Body::check` runs SMLib's `ValidatePointers` and `AssertValid` at a level:
+`Basic` (0, topology and pointers), `Geometry` (1, the gaps against tolerances) and `All`
+(2, every test, the slow ones too). The tests below are the ones only `All` runs (each
+gated `SM_ASSERT_TEST_NEED(.., 2)` in the pin's `topology/brep/validation/assert_valid`),
+by the pin's class and test number, with what answers each in scx. The lower levels'
+tests are the structure scx-brep's `finish` refuses (`StructureCause`, `GeometryCause`)
+and the gap findings every scope asks.
+
+| Pin test (level 2) | What it asks | scx |
+|---|---|---|
+| Vertex 1 | the largest gap of a vertex to its edges and faces, past the local intersection tolerance | `Finding::VertexOffEdge` and `Finding::TubeNotClear` (every scope), `Finding::WideVertex` (`Scope::Full`) |
+| Edge 13 | the edge's curve against its faces' surfaces, past twice the edge tolerance | `Finding::EdgeOffFace` (every scope) |
+| Face 32 | the face has coincident vertices | `Finding::VerticesWithinCoincidence` (every scope, over the whole body) |
+| Face 33, 34 | the face has coincident edges | `Finding::EdgesOverlap` (`Scope::Full`) |
+| Face 38 | the face's loops are not disjoint in its uv | `Finding::LoopsCross` (`Scope::Full`, read in space, so a seam or pole does not hide a crossing) |
+| Face 29 | the outer loop crosses a periodic surface's seam | `finish` refuses it: a loop across a seam without the seam edge is open in uv (`GeometryCause::LoopOpenInUv`) |
+| Face 31 | a face seam is not represented by an edge | as Face 29: the seam edge is in the loop, or the loop is open in uv |
+| Face 36 | a face seam has a near miss | no finding of its own: a seam edge's uses lie on the seam's iso-line, and a use off its edge is `Finding::PcurveOffEdge` |
+| Face, the surface's own `AssertValid` | a NURBS surface fit to carry a face (points, curves, internal poles, degenerate rows, a doubling-back net) | `Finding::SurfaceFlaw` (every scope; sampled, `Owed::SurfaceHealth`) |
+| Edgeuse, the trim's `SmBSplineCurve::AssertValid` tests 11 and 13 | a NURBS uv trim that moves too slowly or turns too sharply | `Finding::TrimShape` (`Scope::Full`; sampled, `Owed::TrimShape`) |
+
+`Face 37` (inner loops nest inside the outer loop and outside each other) runs at every
+level in the pin; scx asks it in every scope (`Finding::LoopNotNested`). scx also asks what
+no SMLib level does: the radial order of faces round an edge (`Finding::RadialOrder`, every
+scope), and under `Scope::Full` faces crossing (`Finding::FacesCross`) and shells touching
+where no topology holds the contact (`Finding::ShellsTouch`).
