@@ -48686,6 +48686,48 @@ readings and nesting certified). solidcore bugs: none. pin-shape: none.
 - Cost: scx op (difftest run of the case less one matching nothing, instructions:u, one pinned core, best of 3, includes volume and checks): 457.9M (pt-8645), 446.7M (pt-92f9); main refused both. Pin op: not measured (pin-cost.sh has no driver for the pin-test captures).
 - sampled: none. retries: none (the up-front plan choice, no fallback). slow-downs: not measured beyond the op above (batch case-cost); the added work is one chain lookup at a two-link Join and one axis check per pole. solidcore bugs: none. pin-shape: none.
 
+## brep-transform1 port slice 2 as built (12-06)
+
+Slice 1 (area-brep-transform1-1) was the same change stacked on stepped-chamfer1's PF1212;
+slice 2 is it alone on main, so it does not wait on PF1212.
+
+PF1628: `Draft::transform` turned every certified record into `Unproven` under any map but
+the identity, and then dropped an edge's or a vertex's record at or under the resolution.
+So a turned or mirrored body lost the edge accuracy records the unmoved one keeps, and the
+blend's PF1144 centre route (chosen for spline edges that carry a record, `trace.rs`
+`fit_open_end`) went another way in those frames: stepped_chamfers curved_part gave the
+pin's 18/43/27 unmoved but 19/46/29 turned and mirrored.
+
+A similarity (rigid motion, mirror, uniform scale) maps every distance by its scale exactly.
+Now under a similarity:
+- an edge's and a vertex's certificate stays `Certified`, its bound times the scale, and is
+  kept at any size, as the identity keeps it;
+- a use's certificate stays `Certified` where its pcurve was carried exactly (kept, mapped
+  by the `UvMap`, or moved onto the new parameter); a pcurve made again by `pcurve_of` reads
+  other geometry, so its certificate is still kept as `Unproven` (`use_image` now says how
+  it carried each pcurve, `Carried::{Exact, Remade}`).
+Under a map that is not a similarity nothing changes (`Unproven`, Frobenius-scaled, dropped
+within the resolution). The map's own rounding of the coordinates is not added to a kept
+bound: it is taken as the curve and surface edits take it (within `SIMILAR`, 16 eps), as the
+transform already did for every other record.
+
+Pin route: the pin's transform moves the geometry and keeps its tolerances; it has no
+certificates, so this is scx-only bookkeeping that makes scx's routing frame-independent,
+as the pin's is.
+
+Tests: transform `a_similarity_keeps_certified_records` (rigid, mirror, x8, x1/8 keep every
+edge, vertex and use certificate with the scaled bound; a shear keeps none as a proof);
+stepped_chamfers `a_chamfer_cut_by_a_curved_side_face_stays_on_that_face` is unchanged
+here (19/46/29 in every frame on main): with PF1212 stacked on this change it gives the
+pin's 18/43/27 in every frame (checked on slice 1), so the assert flips with whichever of
+the two lands second.
+
+Seen, not changed: `Draft::reverse` copies a use's bound unchanged even where `use_image`
+remade the pcurve, so a certificate can outlive the pcurve it read (reported to the
+coordinator for a row).
+
+retries: none. slow-downs: none added (the same records, one enum per use; no new work).
+sampled: none. solidcore bugs: none. pin-shape: none.
 ## blend-split-f2 port slice 2 as built (PF1599, 12-06): a crest's cap told apart at its own station
 
 **Case.** `pt-42d6ef380d7e8781#0`, the pin's `the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail` at bulge 48.2 (#23675, the lobed disc, round 0.5 on lobe 0's top arc), on the pin's recorded body. The pin builds it at V=75544.878289; main refused it `blend_too_large`, naming a fit of 0.48876. scx's own construction of the same bulge (blend replay `#bulge48.2`) already built it.

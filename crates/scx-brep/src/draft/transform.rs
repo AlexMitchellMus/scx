@@ -25,8 +25,15 @@
 //! - **Accuracy.** A distance grows by at most the map's largest scale: for a similarity
 //!   its scale, otherwise the Frobenius norm of its linear part (an upper bound). Every
 //!   recorded bound is that times its reach (the recorded one, or the resolution for
-//!   `None`), kept as `None` at or under the resolution. A certificate read the old
-//!   geometry, so under any map but the identity it is kept as `Unproven`, scaled.
+//!   `None`), kept as `None` at or under the resolution. A similarity (a rigid motion, a
+//!   mirror, a uniform scale) maps every distance by its scale exactly, so a certificate on
+//!   an edge or a vertex, and on a use whose pcurve the map carried exactly (kept, or mapped
+//!   by the `UvMap`), stays certified with its bound times the scale, and is kept at any
+//!   size, as the identity keeps it (row PF1628: the record says the edge is a fit, which
+//!   routes the blend's trace, so a turned body routes as the unmoved one). The map's own
+//!   rounding of the coordinates is taken as the curve and surface edits take it (within
+//!   [`SIMILAR`]), not added to the bound. Under any other map, and for a pcurve made again,
+//!   the certificate read other geometry, so it is kept as `Unproven`, scaled.
 //!
 //! - **Refit (04 row 128, FT6).** A cylinder, cone, sphere or torus under a map that is not
 //!   a similarity has no image of its kind. Its face becomes the exact NURBS image
@@ -209,10 +216,11 @@ type Result<T> = core::result::Result<T, TransformError>;
 /// edits take it (research 63 §3.9).
 const SIMILAR: f64 = 16.0 * f64::EPSILON;
 
-/// How far the map can stretch a distance: the scale of a similarity (one within
-/// [`SIMILAR`] of one, so a rigid motion leaves every bound as it was), and otherwise the
-/// Frobenius norm of the linear part, which is at least its largest singular value.
-fn stretch(a: &Affine) -> f64 {
+/// How far the map can stretch a distance, and whether it is a similarity: the scale of a
+/// similarity (one within [`SIMILAR`] of one, so a rigid motion leaves every bound as it
+/// was), and otherwise the Frobenius norm of the linear part, which is at least its largest
+/// singular value.
+fn stretch(a: &Affine) -> (f64, bool) {
     let axes = [a.x_axis(), a.y_axis(), a.z_axis()];
     let similar = axes.iter().enumerate().all(|(i, p)| {
         axes.iter().skip(i + 1).all(|q| {
@@ -222,9 +230,9 @@ fn stretch(a: &Affine) -> f64 {
     });
     if similar {
         let k = axes.iter().map(|v| v.length()).sum::<f64>() / 3.0;
-        if (k - 1.0).abs() <= SIMILAR { 1.0 } else { k }
+        (if (k - 1.0).abs() <= SIMILAR { 1.0 } else { k }, true)
     } else {
-        axes.iter().map(|v| v.dot(*v)).sum::<f64>().sqrt()
+        (axes.iter().map(|v| v.dot(*v)).sum::<f64>().sqrt(), false)
     }
 }
 
@@ -237,13 +245,15 @@ fn mirrors(a: &Affine) -> bool {
 /// The recorded bounds after the map.
 struct Bounds {
     grow: f64,
+    /// The map is a similarity: it scales every distance by `grow` exactly.
+    similar: bool,
     zone: Length,
     /// `None`'s image where the map stretches: one record shared by every entity.
     widened_zone: Option<Arc<Recorded>>,
 }
 
 impl Bounds {
-    fn new(grow: f64, zone: Length) -> Option<Self> {
+    fn new((grow, similar): (f64, bool), zone: Length) -> Option<Self> {
         let widened = zone * grow;
         let widened_zone = if grow > 1.0 {
             Some(Arc::new(Recorded {
@@ -255,35 +265,44 @@ impl Bounds {
         };
         Some(Self {
             grow,
+            similar,
             zone,
             widened_zone,
         })
     }
 
-    /// The image of an edge's or a vertex's record: [`Bounds::map_use`]'s, `None` where the map
-    /// took it within the resolution (never for a Sampled record: dropping it would read as a
-    /// bound).
+    /// The image of an edge's or a vertex's record: [`Bounds::map_use`]'s for geometry the map
+    /// carried exactly, `None` where the map changed it and took it within the resolution
+    /// (never for a Sampled record: dropping it would read as a bound; never for a certificate
+    /// a similarity keeps: the identity keeps it at any size, module docs).
     fn map(&self, rec: Option<&Arc<Recorded>>, entity: Entity) -> Result<Option<Arc<Recorded>>> {
+        let image = self.map_use(rec, entity, Carried::Exact)?;
         let changed =
             rec.is_some_and(|r| self.grow != 1.0 || matches!(r.basis, Basis::Certified(_)));
-        let image = self.map_use(rec, entity)?;
         Ok(image.filter(|r| {
-            !changed || r.acc.length().mm() > self.zone.mm() || r.basis.owed().is_some()
+            !changed
+                || r.acc.length().mm() > self.zone.mm()
+                || r.basis.owed().is_some()
+                || matches!(r.basis, Basis::Certified(_))
         }))
     }
 
     /// A use's bound after the map, kept at any size: a use's `None` says its pcurve is exact
-    /// (01 §2.1). `Overflow` naming `entity` where the scaled bound is not finite.
+    /// (01 §2.1). A certificate stays one under a similarity where `carried` is
+    /// [`Carried::Exact`] (module docs). `Overflow` naming `entity` where the scaled bound is
+    /// not finite.
     fn map_use(
         &self,
         rec: Option<&Arc<Recorded>>,
         entity: Entity,
+        carried: Carried,
     ) -> Result<Option<Arc<Recorded>>> {
         let Some(rec) = rec else {
             return Ok(self.widened_zone.clone());
         };
+        let keeps_cert = self.similar && carried == Carried::Exact;
         let certified = matches!(rec.basis, Basis::Certified(_));
-        if self.grow == 1.0 && !certified {
+        if self.grow == 1.0 && (!certified || keeps_cert) {
             return Ok(Some(Arc::clone(rec)));
         }
         let acc = rec.acc.length() * self.grow;
@@ -292,6 +311,7 @@ impl Bounds {
             c
         };
         let basis = match rec.basis {
+            Basis::Certified(c) if keeps_cert => Basis::Certified(scaled(c)),
             Basis::Certified(c) | Basis::Unproven(c) => Basis::Unproven(scaled(c)),
             b => b,
         };
@@ -420,21 +440,34 @@ impl Draft {
                                         face: id,
                                         edge: u.edge,
                                     })?;
-                                let bound = bounds.map_use(u.bound.as_ref(), u.edge.into())?;
+                                // The reach a made pcurve keeps to reads the use's bound as
+                                // a pcurve made again takes it (the certificate is kept
+                                // only where the pcurve was carried exactly).
+                                let remade = bounds.map_use(
+                                    u.bound.as_ref(),
+                                    u.edge.into(),
+                                    Carried::Remade,
+                                )?;
                                 // The pcurve is made to the larger of the use's and
                                 // the edge's bounds: either can part it from the surface.
                                 let reach = bounds
-                                    .reach(bound.as_ref())
+                                    .reach(remade.as_ref())
                                     .max(bounds.reach(image.accuracy.as_ref()));
                                 // `pcurve_of` reads the approximation tolerance, half the zone.
                                 // A reach is at least the zone, so the fallback to the document's
                                 // resolution never fires.
                                 let res = Resolution::new(reach * 2.0)
                                     .unwrap_or_else(|| doc.resolution());
-                                let geom = if refit {
-                                    refit_use(id, u, image)?
+                                let (geom, carried) = if refit {
+                                    (refit_use(id, u, image)?, Carried::Exact)
                                 } else {
                                     use_image(id, u, image, &surface, &uv, res)?
+                                };
+                                let bound = match carried {
+                                    Carried::Exact => {
+                                        bounds.map_use(u.bound.as_ref(), u.edge.into(), carried)?
+                                    }
+                                    Carried::Remade => remade,
                                 };
                                 let mut out = EdgeUse::new(u.edge, u.sense, geom);
                                 out.bound = bound;
@@ -489,7 +522,16 @@ impl Draft {
     }
 }
 
-/// A use's image in its moved face's uv (module docs, Parameters).
+/// How a use's pcurve came through the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Carried {
+    /// Kept, or mapped by the `UvMap` (or onto the moved parameter): `S'(p'(t)) = A S(p(t))`.
+    Exact,
+    /// Made again by `pcurve_of` on the moved curve and surface.
+    Remade,
+}
+
+/// A use's image in its moved face's uv (module docs, Parameters), and how it was carried.
 pub(super) fn use_image(
     face: FaceId,
     u: &EdgeUse,
@@ -497,15 +539,15 @@ pub(super) fn use_image(
     surface: &Surface,
     uv: &UvMap,
     res: Resolution,
-) -> Result<UseGeom> {
+) -> Result<(UseGeom, Carried)> {
     let kind = || TransformError::PcurveKind { face, edge: u.edge };
     let (curve, interval) = match &u.geom {
-        UseGeom::Point(p) => return Ok(UseGeom::Point(uv.apply(*p))),
+        UseGeom::Point(p) => return Ok((UseGeom::Point(uv.apply(*p)), Carried::Exact)),
         UseGeom::Pcurve { curve, interval } => (curve, *interval),
     };
     let unshifted = edge.shift == ParamShift::NONE;
     if unshifted && near_identity(uv) {
-        return Ok(u.geom.clone());
+        return Ok((u.geom.clone(), Carried::Exact));
     }
     if unshifted && let Curve2::Line(l) = curve {
         let [[p, q], [r, s]] = uv.matrix();
@@ -518,16 +560,22 @@ pub(super) fn use_image(
             edge: u.edge,
             cause,
         })?;
-        return Ok(UseGeom::Pcurve {
-            curve: Curve2::Line(line),
-            interval,
-        });
+        return Ok((
+            UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                interval,
+            },
+            Carried::Exact,
+        ));
     }
     if unshifted && let Some(mapped) = mapped(curve, uv, &surface.domain()) {
-        return Ok(UseGeom::Pcurve {
-            curve: mapped,
-            interval,
-        });
+        return Ok((
+            UseGeom::Pcurve {
+                curve: mapped,
+                interval,
+            },
+            Carried::Exact,
+        ));
     }
     let EdgeShape::Curve {
         curve: moved,
@@ -543,10 +591,13 @@ pub(super) fn use_image(
     })?;
     let at = uv.apply(start(curve, interval, u.sense));
     let made = aligned(made, *over, u.sense, at, &surface.domain()).ok_or_else(kind)?;
-    Ok(UseGeom::Pcurve {
-        curve: made,
-        interval: *over,
-    })
+    Ok((
+        UseGeom::Pcurve {
+            curve: made,
+            interval: *over,
+        },
+        Carried::Remade,
+    ))
 }
 
 /// `uv` applied to `curve` where the image is of the same kind with the same parameter
