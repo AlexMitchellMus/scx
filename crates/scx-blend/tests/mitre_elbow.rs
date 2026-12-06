@@ -273,3 +273,29 @@ fn a_joint_split_at_its_side_points_rounds_to_two_lenses() {
         );
     }
 }
+
+/// The joint wherever the cylinders' seams cut it (as one closed edge, or cut off the side
+/// points): the blend first cuts it at the side points, where its faces are tangent and the
+/// crease changes sign (`tangent_split`), and the round is the same two lenses, with the
+/// truth's volume whatever the layout. A seam's vertex inside a lens is a plain join, so the
+/// lens is two faces there.
+#[test]
+fn a_joint_is_cut_at_its_tangent_points_wherever_its_seams_lie() {
+    let r = 10.0;
+    for (bend, rho, seams) in [
+        (90.0, 1.0, [0.0, 0.0]),
+        (90.0, 3.0, [0.0, 0.0]),
+        (90.0, 1.0, [0.5, 0.5]),
+        (60.0, 3.0, [0.3, -1.1]),
+        (120.0, 1.0, [0.5, 0.5]),
+    ] {
+        let b = f64::to_radians(bend);
+        let body = elbow(r, b, seams[0], seams[1]);
+        let (_, v) = rounded(&body, b, rho);
+        let t = truth(r, b, rho);
+        assert!(
+            (v - t).abs() < 1e-7,
+            "bend {bend} rho {rho} seams {seams:?}: {v} against {t}"
+        );
+    }
+}

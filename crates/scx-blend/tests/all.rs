@@ -147,6 +147,7 @@ mod slant_rim;
 mod slot_by_wide_sheet;
 mod slotted_hole;
 mod smooth_end_crease;
+mod smooth_end_twice;
 mod sphere_cliff;
 mod sphere_rim_seam;
 mod spindle_round;

@@ -371,8 +371,9 @@ pub enum LoftRefusal {
         /// Which section.
         section: usize,
     },
-    /// A lofted sheet's sections meet at a point inside it, or at an end of some of them
-    /// only: its faces would touch themselves there.
+    /// A lofted sheet's sections meet at a point inside a wall, or at an end of some of them
+    /// only: its faces would touch themselves there. (Where every section passes through one
+    /// point at a joint of their curves, the sheet is split there instead, PF946.)
     SectionsMeet {
         /// The parameters of the skin there, along the sections and across them.
         at: [f64; 2],

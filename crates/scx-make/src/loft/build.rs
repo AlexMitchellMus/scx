@@ -499,6 +499,7 @@ impl Plan {
             points: Points {
                 rows: [None, self.apex],
                 columns: [None, None],
+                inner: Vec::new(),
             },
             flat: None,
         }
@@ -546,6 +547,7 @@ impl Plan {
             points: Points {
                 rows: [None, self.apex],
                 columns: [None, None],
+                inner: Vec::new(),
             },
             flat: None,
         }

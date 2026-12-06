@@ -9,9 +9,11 @@
 //! tangents run along the chord, a conic through the tangent lines' crossing where it lies
 //! between the ends and not near either, else a cubic Hermite. That uv curve is the rib's
 //! pcurve on the round; its 3D curve is its image ([`lift`]): exact on a plane (a chamfer),
-//! whose uv is affine; on any other round the cubic fit of the image, certified against the
-//! round's NURBS form and recorded owing [`Owed::OpenEndLift`], as the pin lifts it with
-//! `LiftCurve` to a tenth of its approximation tolerance.
+//! whose uv is affine, and on every round with an exact NURBS form (a cylinder, a torus, an
+//! exact net) by Bernstein composition (row `SD17`); only on a net with no exact form the
+//! cubic fit of the image, certified against the net and recorded owing
+//! [`Owed::OpenEndLift`]. The pin lifts it with `LiftCurve` to a tenth of its approximation
+//! tolerance everywhere.
 //!
 //! The curve depends on the round's uv: it is the pin's where the round's uv is an affine
 //! image of the pin's fillet surface's (a cylinder round whose quarter arc runs from rail to
@@ -21,17 +23,20 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::trig::Trig;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
+use scx_nurbs::bezier::bezier_spans;
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
+
+use crate::mixed::algebra::{self, Crv};
 
 /// The pin's `EFF_ZERO` (`solidcore-kernel/src/math.rs`): the least chord, and the margin of
 /// the conic test's sign.
@@ -146,12 +151,16 @@ pub(crate) enum LiftMiss {
 }
 
 /// The 3D curve of `uv` over `over` on `surface` (a rib's pcurve on its round), and its
-/// record where it is a fit: on a plane its exact image (a line's line, a NURBS's control
-/// points carried over, the plane's uv being affine), no record; else the cubic fit of
-/// `t -> S(uv(t))` ([`fit_within`], through its end points) with a certified same-parameter
-/// bound within half `tol` of the round's NURBS form over the curve's box, recorded at that
-/// bound: certified where that form is exact (an analytic round, a net that is exact), else
-/// plus the net's own bound and owing [`Owed::OpenEndLift`].
+/// record where it is a fit:
+///
+/// - on a plane its exact image (a line's line, a NURBS's control points carried over, the
+///   plane's uv being affine), no record;
+/// - on a round whose NURBS form over the curve's box is exact (an analytic round, a net that
+///   is exact) its exact image by Bernstein composition (row `SD17`, [`image`]), no record;
+/// - else (a procedural round with no exact net) the cubic fit of `t -> N(uv(t))`
+///   ([`fit_within`], through its end points) with a certified same-parameter bound within
+///   half `tol` of the net `N`, recorded at that bound plus the net's own and owing
+///   [`Owed::OpenEndLift`].
 ///
 /// # Errors
 ///
@@ -202,8 +211,12 @@ pub(crate) fn lift(
     // a procedural round with no exact net has a NURBS form only within the net's bound;
     // every other round's form is exact (`Surface::to_nurbs`)
     let approximate = matches!(surface, Surface::Procedural(p) if p.exact_net().is_none());
+    if !approximate {
+        let exact = image(&net, uv, over).ok_or(LiftMiss::Unbuilt)?;
+        return Ok((Curve::Nurbs(Arc::new(exact)), None));
+    }
     let pad = match surface {
-        Surface::Procedural(p) if approximate => p.bound(),
+        Surface::Procedural(p) => p.bound(),
         _ => 0.0,
     };
     let source = OnRound {
@@ -227,23 +240,49 @@ pub(crate) fn lift(
     }
     let bound = Length::from_mm(fitted.bound + pad);
     let acc = Accuracy::new(bound).ok_or(LiftMiss::Unbuilt)?;
-    let basis = if approximate {
-        // sampled: the fit is certified against the net's NURBS form only; owed, the rib's
-        // gap from the round itself proved (Owed::OpenEndLift; the pin's `LiftCurve`)
-        Basis::Sampled {
-            owed: Owed::OpenEndLift,
-        }
-    } else {
-        // the fit's bound is certified against the round's exact NURBS form
-        Basis::Certified(Cert {
-            claim: Claim::CurveOnSurfaces,
-            bound,
-            method: Method::Interval,
-            reads: Reads::NONE,
-        })
+    // sampled: the fit is certified against the net's NURBS form only; owed, the rib's gap
+    // from the round itself proved (Owed::OpenEndLift; the pin's `LiftCurve`)
+    let basis = Basis::Sampled {
+        owed: Owed::OpenEndLift,
     };
     let record = Recorded { acc, basis };
     Ok((Curve::Nurbs(Arc::new(fitted.curve)), Some(Arc::new(record))))
+}
+
+/// `N(uv(t))` over `over` exactly (row `SD17`): `uv` (a line, or a NURBS curve over its whole
+/// domain `over`) and the NURBS form `net` as their Bezier pieces in homogeneous coordinates,
+/// `uv` cut where it crosses the net's breaks, and on each piece `W^(p+q) N^h(U/W, V/W)` by
+/// Bernstein products ([`algebra::compose`]): a rational curve of degree `d (p + q)` for `uv`
+/// of degree `d` on a net of degrees `p, q`, exact to rounding. `None` where `over` is not a
+/// NURBS curve's domain or the algebra refuses (a net not clamped, a weight not positive).
+fn image(net: &NurbsSurface<3>, uv: &Curve2, over: Extent1d) -> Option<NurbsCurve<3>> {
+    let pc = match uv {
+        Curve2::Line(l) => {
+            let (a, b) = (l.point(over.min()), l.point(over.max()));
+            Crv {
+                brk: vec![over.min(), over.max()],
+                seg: vec![vec![[a.x, a.y, 0.0, 1.0], [b.x, b.y, 0.0, 1.0]]],
+            }
+        }
+        Curve2::Nurbs(n) => {
+            if n.domain() != over {
+                return None;
+            }
+            let seg = bezier_spans(n)?
+                .into_iter()
+                .map(|span| span.into_iter().map(|([u, v], w)| [u, v, 0.0, w]).collect())
+                .collect();
+            let brk = n.knot_vector().breakpoints().map(|(k, _)| k).collect();
+            Crv { brk, seg }
+        }
+        _ => return None,
+    };
+    if pc.brk.len() != pc.seg.len() + 1 {
+        return None;
+    }
+    let srf = algebra::srf_from_nurbs(net).ok()?;
+    let composed = algebra::compose(&srf, &pc).ok()?;
+    algebra::crv_to_nurbs(&composed).ok()
 }
 
 /// `t -> N(uv(t))`, the round's NURBS form at the rib's pcurve, the fit's source.
@@ -422,5 +461,85 @@ mod tests {
         let (a, b) = (Point2::new(0.0, 0.0), Point2::new(1.0, 0.0));
         assert!(uv_curve(a, b, Vec2::new(0.0, 1.0), Vec2::new(0.0, 1.0)).is_none());
         assert!(uv_curve(a, b, Vec2::new(0.0, 0.0), Vec2::new(0.0, 1.0)).is_none());
+    }
+
+    /// Row `SD17`: on a cylinder and a torus (exact NURBS forms) the rib's 3D curve is the
+    /// uv curve's exact image, across the forms' breaks (past a quarter turn), with no
+    /// record: every point is the surface's at the uv point to rounding, and the degree is
+    /// the uv curve's times the form's degree sum.
+    #[test]
+    fn a_rib_on_a_cylinder_or_a_torus_is_its_uv_curves_exact_image() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_surface::{Cylinder, Torus};
+        let mm = Length::from_mm;
+        let cylinder =
+            Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap());
+        let torus =
+            Surface::Torus(Torus::new(Frame::WORLD, mm(20.0), mm(2.0), Sense::Forward).unwrap());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        // the torus's parameters are in turns, its form within one turn: the box stays inside
+        for (surface, start, end, deg_sum) in [
+            (&cylinder, Point2::new(0.0, 0.0), Point2::new(5.0, 3.0), 3),
+            (&torus, Point2::new(0.1, 0.1), Point2::new(0.4, 0.3), 4),
+        ] {
+            for (ds, de, d) in [
+                // the conic through the tangent lines' crossing, and the cubic Hermite
+                (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), 2),
+                (Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0), 3),
+            ] {
+                let uv = uv_curve(start, end, ds, de).unwrap();
+                assert_eq!(nurbs(&uv).degree(), d);
+                let (curve, record) = lift(
+                    surface,
+                    &uv,
+                    over,
+                    1e-6,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert!(record.is_none());
+                let Curve::Nurbs(c) = &curve else {
+                    panic!("{curve:?}")
+                };
+                assert_eq!(c.degree(), d * deg_sum);
+                for i in 0..=64 {
+                    let t = f64::from(i) / 64.0;
+                    let want = surface.point(uv.point(t));
+                    let got = curve.point(t);
+                    assert!(got.distance(want) < 1e-12, "{t}: {got:?} {want:?}");
+                }
+            }
+        }
+    }
+
+    /// A line in uv on a cylinder lifts to its exact image too: a helix piece, degree 3.
+    #[test]
+    fn a_uv_line_on_a_cylinder_lifts_exactly() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_surface::Cylinder;
+        let cylinder = Surface::Cylinder(
+            Cylinder::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).unwrap(),
+        );
+        let uv =
+            Curve2::Line(Line2::through(Point2::new(0.0, 0.0), Point2::new(4.0, 1.0)).unwrap());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let (curve, record) = lift(
+            &cylinder,
+            &uv,
+            over,
+            1e-6,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(record.is_none());
+        for i in 0..=32 {
+            let t = f64::from(i) / 32.0;
+            let want = cylinder.point(uv.point(t));
+            assert!(curve.point(t).distance(want) < 1e-12, "{t}");
+        }
     }
 }

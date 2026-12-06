@@ -332,7 +332,13 @@ impl Stack {
         if met < 1 {
             return Ok(None);
         }
-        let cuts = meets(&segments, &atoms, step, met, res, budget, stop)?;
+        // A strand on two copies is placed by one of them, so the copies it is asked about
+        // lie up to twice as far from it: each segment is cut by every copy that far, so a
+        // piece moved by any step asked ends where a piece of that copy ends (PF969: three
+        // copies over the profile's height, two turns, left a piece moved by three steps
+        // ending inside another's, its side undecided).
+        let span = reach.min(2 * met);
+        let cuts = meets(&segments, &atoms, step, span, res, budget, stop)?;
         let mut points = Points {
             step,
             folded: Vertices::new(zone),
@@ -357,9 +363,7 @@ impl Stack {
         }
         let mut stack = Self {
             step,
-            // A strand on two copies is placed by one of them, so the copies it is asked
-            // about lie up to twice as far from it.
-            span: reach.min(2 * met),
+            span,
             points: points.places,
             strands: Vec::new(),
         };
@@ -773,6 +777,21 @@ mod tests {
             let (pieces, a) = area(&s, 0..=n - 1);
             assert_eq!(pieces, 1);
             assert_near(a, n as f64 * one - (n - 1) as f64 * overlap);
+        }
+    }
+
+    /// PF969: three copies reach over the region's height but only two are met. A side's
+    /// piece moved by the farthest step asked must still end where another copy's piece
+    /// does, so every side is decided and each stack's area is `1 x (h + (n - 1) p)`.
+    #[test]
+    fn copies_asked_beyond_those_met_cut_the_sides_they_cover() {
+        let (h, p) = (1.662592294022045, 0.5489166581800072);
+        let r = polygon(&[(0.0, 5.0), (0.0, 6.0), (h, 6.0), (h, 5.0)]);
+        let s = arrange(&r, p, 2).unwrap().unwrap();
+        for n in 1..=3_i64 {
+            let (pieces, a) = area(&s, 0..=n - 1);
+            assert_eq!(pieces, 1);
+            assert_near(a.abs(), h + (n - 1) as f64 * p);
         }
     }
 
