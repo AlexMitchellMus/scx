@@ -20,6 +20,12 @@
 //!   else is a vertex loop. The edge, vertex and face accuracies the body records are the
 //!   model's per-entity tolerances (STEP has none); the model's own tolerance is the body's
 //!   resolution.
+//! - **Pcurves** (PF1649). A use's pcurve is written on its coedge where it is exact on the
+//!   face's surface and the model can state it in the written carrier's own chart: on a plane
+//!   and a NURBS surface as it is (a line, a circle, an ellipse or a NURBS curve); on a cylinder,
+//!   a cone, a sphere and a torus as the line it is in STEP's radians chart (a line in angle and
+//!   height, or a line along a length). Everything else is left out, never fitted: a fitted
+//!   pcurve, a procedural face's, and a pcurve no line in that chart.
 //!
 //! The model is in millimetres. Ids are `b`, `r`, `sh`, `f`, `l`, `ce`, `e`, `v`, `c` and `s`
 //! (body, region, shell, face, loop, coedge, edge, vertex, curve, surface) and a count, in the
@@ -27,6 +33,7 @@
 
 mod carrier;
 mod error;
+mod pcurve;
 
 use std::collections::BTreeMap;
 
@@ -467,6 +474,14 @@ impl<'a> Writer<'a> {
     ) -> Result<String, WriteError> {
         let (surface, agrees, bound) = self.surface(face)?;
         let fid = id("f", self.model().faces.len());
+        // The chart the uses' exact pcurves are written in (PF1649): none for a procedural
+        // surface, written by its definition or as its net.
+        let chart = self
+            .out
+            .model
+            .surfaces
+            .last()
+            .and_then(|w| pcurve::Chart::of(face.surface(), &w.carrier));
         // Loop 0 is the outer loop when the region of the face is bounded (not holes in the
         // whole domain).
         let outer_first = face.record().is_bounded_region() != Some(false);
@@ -491,12 +506,20 @@ impl<'a> Writer<'a> {
                     continue;
                 };
                 let along = (u.sense() == Way::Forward) == natural_out;
+                // An exact pcurve the chart states; never fitted (PF1649).
+                let pcurve = match (u.geom(), &chart) {
+                    (UseGeom::Pcurve { curve, .. }, Some(ch)) if u.bound().is_none() => {
+                        ch.pcurve(curve)
+                    }
+                    _ => None,
+                };
                 let cid = id("ce", self.model().coedges.len());
                 self.model().coedges.push(Coedge {
                     id: cid.clone(),
                     owner_loop: lid.clone(),
                     edge: e,
                     sense: sense(along),
+                    pcurve,
                 });
                 ring.push(cid);
             }
