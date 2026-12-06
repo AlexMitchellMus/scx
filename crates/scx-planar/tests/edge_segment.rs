@@ -259,7 +259,7 @@ fn read_spans(c: &Curve, over: Extent1d) -> Option<Vec<Segment>> {
         let q = c.point(t);
         p(q.x, q.y)
     };
-    edge_segments(c, over, &xy(3.0), [at(over.min()), at(over.max())], ZONE).map(|r| r.segments)
+    edge_segments(c, over, &xy(3.0), [at(over.min()), at(over.max())], ZONE)
 }
 
 /// The Bezier `[a, b, c, d]` at `t`.
@@ -291,6 +291,39 @@ fn one_span_reads_as_edge_segment_reads_it() {
     );
 }
 
+/// PF1207: the span count chooses the route up front. An edge of several spans that is one
+/// line, or one circle's arc, as a whole reads as that one segment and is never read span by
+/// span (the pin's `line_span` over every span and `proved` come before `span_by_span`).
+#[test]
+fn several_spans_that_are_one_line_or_arc_read_as_it() {
+    let q = |x: f64, y: f64| [x, y, 3.0];
+    let line = nurbs(
+        2,
+        vec![0., 0., 0., 0.3, 0.6, 1., 1., 1.],
+        vec![q(0., 0.), q(1., 0.), q(2., 0.), q(3., 0.), q(4., 0.)],
+        None,
+    );
+    assert_eq!(
+        read_spans(&line, whole(&line)),
+        Some(vec![Segment::line(p(0., 0.), p(4., 0.))])
+    );
+    // the half circle about (0, 0) of radius 2, two rational quadratic spans
+    let w = FRAC_1_SQRT_2;
+    let half = nurbs(
+        2,
+        vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.],
+        vec![q(2., 0.), q(2., 2.), q(0., 2.), q(-2., 2.), q(-2., 0.)],
+        Some(vec![1., w, 1., w, 1.]),
+    );
+    let got = read_spans(&half, whole(&half)).unwrap();
+    let [Segment::Arc { .. }] = got.as_slice() else {
+        panic!("{got:?}")
+    };
+    assert_eq!(got[0].start(), p(2., 0.));
+    assert_eq!(got[0].end(), p(-2., 0.));
+    assert!(got[0].point_at(0.5).distance(p(0., 2.)) < 1e-12);
+}
+
 /// The pin's two-span #22818 piece (`a_short_piece_of_a_large_polynomial_spline_stays_free_form`
 /// with `each_span`): the 2.9 mm cubic split exactly at its middle `(0, 720)` reads as two
 /// cubics meeting there, each the half it is (the de Casteljau halves), either way along.
@@ -315,11 +348,6 @@ fn two_polynomial_spans_read_as_two_cubics() {
     let two = read_spans(&c, whole(&c)).unwrap();
     assert_eq!(two.len(), 2, "{two:?}");
     assert!(two.iter().all(|s| matches!(s, Segment::Cubic { .. })));
-    // the read span by span is the pin's retry after the whole read refused (RD3)
-    let at = |t: f64| p(c.point(t).x, c.point(t).y);
-    let over = whole(&c);
-    let read = edge_segments(&c, over, &xy(3.0), [at(over.min()), at(over.max())], ZONE);
-    assert_eq!(read.unwrap().retried, Some(scx_num::cert::Owed::PinRetry));
     assert_eq!(two[0].end(), p(0.0, 720.0));
     assert_eq!(two[1].start(), p(0.0, 720.0));
     for (k, s) in two.iter().enumerate() {

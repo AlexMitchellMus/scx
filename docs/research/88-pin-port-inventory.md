@@ -44983,3 +44983,26 @@ that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records
   25 spine parameters through the map), `only_coaxial_rounds_are_revolved`.
 - sampled: none. retries: none. slow-downs: none added (not called by any op yet).
 - pin-shape: none.
+
+## planar1 slice 1 as built (12-06): PF1207, edge reads choose their route up front
+
+`scx_planar::edge_segments` read a NURBS edge whole (`edge_segment`) and, where that refused, read it again span by
+span, repeating the plane and end checks and the form build; it carried `Owed::PinRetry` (RD3). The pin's
+`prism::read::read_pieces` chain `proved.or_else(free_form).or_else(span_by_span)` is not a re-ask: `free_form`
+reads one span only and `span_by_span` two or more, and `proved` (after the line test over every span) is the exact
+test of whether the whole edge is one line or arc. So scx now makes the checks once (`edge_form`) and chooses by
+span count: one span is `edge_segment`'s read (`read_whole`: `line_or_arc`, else `one_span`); several spans are one
+line or arc where the whole edge is proved one (`line_or_arc`), else `span_by_span`. Segments are unchanged for
+every input. `EdgeRead` and its `retried` flag are gone, with the owed plumbing they fed (`PlanarFaceOn::owed`,
+`face_region_reading`'s owed, `section_regions`' and `sweep_solid::face_region`'s `Scratch::owe`).
+
+- mapping: pin `prism::read::read_pieces` -> `scx_planar::sketch_projection::edge_segments` (partial, as before;
+  route now up front); `prism::read::span_by_span` -> `span_by_span` (whole; chosen by span count).
+- tests: `several_spans_that_are_one_line_or_arc_read_as_it` (new: a two-span degree-2 line reads as one line, a
+  two-span rational half circle as one arc). Changed on purpose: `two_polynomial_spans_read_as_two_cubics` and
+  `polynomial_spans_past_degree_three_read_one_by_one` no longer assert `retried == PinRetry`;
+  `a_cap_bounded_by_a_two_span_edge_is_read_span_by_span` no longer asserts `owed == PinRetry` (it now checks the
+  other cap's one cubic); the sweep cap test asserts no `PinRetry` warning where it asserted one.
+- sampled: none. retries: one removed (RD3: the span-by-span read after the whole read refused); none added.
+- slow-downs: none; work removed (a multi-span edge's plane check, end checks and form build ran twice). Not measured.
+- pin-shape: none.
