@@ -656,9 +656,11 @@ fn rig_021_blend_faces_are_asked_as_their_nets() {
 /// arc, whose enclosure over the whole quarter turn is unbounded, so the cylinder's uv box
 /// runs past the edge's ends; the band there is cut to the pieces' reach (PF1629) and the
 /// pair is decided, not refused as procedural.
-/// The two refused pairs left are the bar top plane (F1) and the NURBS bar face (F2) against
+/// The two refused pairs left were the bar top plane (F1) and the NURBS bar face (F2) against
 /// F9, `Unresolved` near the corner where the straight bar edge comes in: the tube's end run
-/// there drops and is asked whole (the corner class, row PF1653).
+/// there drops and was asked whole (the corner class). PF1653: the corner ball at a vertex
+/// the pair shares an edge through, read on the blend's net and reaching past the dropped
+/// run, takes the run out of the asks: both are decided, and nothing is left undecided.
 #[test]
 fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
     let (found, refused) = round_then_cross(
@@ -667,25 +669,8 @@ fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
         3,
     );
     assert!(found.list.is_empty(), "{:?}", found.list);
-    assert_eq!(refused.len(), 2, "{:?}", found.undecided);
-    assert!(
-        refused
-            .iter()
-            .all(|c| matches!(c, scx_ssi::SsiError::Unresolved { .. })),
-        "{refused:?}"
-    );
-    // Every refused pair is a bar face against the merged net face: the pair across the
-    // merged joint (F9, F10) is decided.
-    assert!(
-        found.undecided.iter().all(|u| matches!(
-            u,
-            scx_check::Undecided::SsiRefused { a, b, .. }
-                if a.index() <= 2 && b.index() == 9
-        )),
-        "{:?}",
-        found.undecided
-    );
-    assert_eq!(found.undecided.len(), 2, "{:?}", found.undecided);
+    assert!(refused.is_empty(), "{:?}", found.undecided);
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
 /// Run `cases` on every core (big stacks, as deep chains need), in case order. A case taking
