@@ -30,7 +30,7 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 
-use crate::profile::{Bezier, MAX_BEZIER_DEGREE, Seg2};
+use scx_profile::{Bezier, MAX_BEZIER_DEGREE, Seg2};
 
 /// Most points a spline takes (the pin's `MAX_CONTROLS`).
 pub const MAX_SPLINE_POINTS: usize = 16_384;

@@ -41,10 +41,10 @@ use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_nurbs::{KnotVector, NurbsCurve, NurbsError};
 
-use crate::profile::MAX_BEZIER_DEGREE;
 use crate::spline::{
     Closure, MAX_SPLINE_POINTS, SplineError, clamped_knots, effective_degree, fit_beziers,
 };
+use scx_profile::MAX_BEZIER_DEGREE;
 
 /// The largest ratio of a control spline's largest weight to its smallest.
 pub const MAX_WEIGHT_RATIO: f64 = 1e12;
