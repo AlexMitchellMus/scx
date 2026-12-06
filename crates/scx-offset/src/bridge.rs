@@ -389,4 +389,35 @@ mod tests {
             near(vol(&done.body), solid - cavity, &format!("seam {seam}"));
         }
     }
+
+    /// PF1283: the box 0 <= x <= 10, |y| <= 6, 0 <= z <= 14, its top edge at y = 6 rounded 3,
+    /// less the hole r 2.5 about x = 5, y = 0, shelled 1 inward open at its top. The hole's
+    /// wall moves out to a tube r 3.5 that crosses the round's step under the open top
+    /// (y = 3): the tube passes through the step wall, down through the round and back up
+    /// (`scx_local` crossing's chain). The step route builds what the bridge builds
+    /// (`tests/shell_round_to_hole.rs` holds that to the pin's closed form, 867.724484031).
+    #[test]
+    fn a_hole_s_tube_crossing_the_step_cuts_through_the_round_below() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let block = scx_make::block(&at([0.0, -6.0, 0.0], 0.0), [10.0, 12.0, 14.0].map(mm), cx)
+            .unwrap()
+            .body;
+        let b = rounded(
+            &block,
+            3.0,
+            |p| (p.y - 6.0).abs() < 1e-9 && (p.z - 14.0).abs() < 1e-9,
+            cx,
+        );
+        let hole = scx_make::cylinder(&at([5.0, 0.0, -1.0], 0.6131), mm(2.5), mm(16.0), cx)
+            .unwrap()
+            .body;
+        let b = boolean(&b, &hole, BooleanOp::Subtract, cx).unwrap().body;
+        let top = level(&b, 14.0);
+        let bridged = shell_bridged(&b, &[top], mm(-1.0), cx).unwrap().unwrap();
+        let stepped = hollow(&b, &[top], mm(-1.0), Join::Extend, cx).unwrap();
+        near(vol(&stepped.body), vol(&bridged.body), "r 3");
+        near(vol(&stepped.body), 867.724484031, "r 3 against the pin");
+    }
 }
