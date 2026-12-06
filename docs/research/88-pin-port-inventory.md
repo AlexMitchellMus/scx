@@ -43864,6 +43864,71 @@ is wrong (3 faces, 10 free edges, area 32.181980; docs/12 `sheet-arc-corner-sewn
 and the stitch of the runs, which the app skips (`// perf:` at `sheets`; not split further; SD56).
 solidcore bugs: `sheet-arc-corner-sewn-over` (extended: the free-form case). pin-shape: none.
 
+
+## blend-port1 port slice 1 as built (12-06, area-blend-port1-1): PF1290 strip, PF1291 free cap cells
+
+Ledger-audit rows PF1290 (`trim_sheet_into`) and PF1291 (`finish_nx1_end`), both left
+partial with what remains named in the ledger.
+
+**PF1290, a strip below resolution (#2404).** The pin asks before its crease trim whether an
+edge of the body runs along the kept sheet between the body's tolerance and the trim's off it,
+and refuses `StripBelowResolution` with the least constant size less a thousand edge
+tolerances. scx's crease trim already refused those bodies, as `Loose`: the region takes the
+unresolvable strip and the body comes apart. Now, once the Boolean leaves more solids than the
+body had, `crease::strip_below_resolution` looks for the edge of the body that lies within the
+coincidence distance (the resolution, or a recorded accuracy where larger) of the region's
+round at its quarter points but off it by more than the two accuracies and the points' rounding
+(an edge on the round is a boss hanging by that edge, still `Loose`: `end_section`), its foot on
+the round's face, on the side the round keeps; found,
+the refusal is `RollWhy::StripBelowResolution { edge, strip, fits }` with the pin's fit
+(`crease::strip_fit`; laws name none). Asked only after the Boolean, so no built body changes
+and no built case pays for it. The window is scx's resolution, not the pin's tolerances: the
+pin refuses strips 2.1e-5 to 7e-5 high that scx resolves, and scx builds them to the closed
+form (docs/12 `strip-refused-above-resolution`).
+
+- `trim_at_creases::FilletSession::strip_below_resolution -> scx_blend::crease::strip_below_resolution` (whole; asked after the Boolean, not before: changes no built body)
+- `trim_at_creases::FilletSession::note_fit_of_the_strip -> scx_blend::crease::strip_fit` (whole)
+- `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease::crease` (partial: cone walls along a straight edge, concave chains whose section changes, vertices of over three edges)
+
+**PF1291, the free cap's neighbours.** The free cap is proved the body's boundary by showing
+every face near the cap's triangle clear of it; the closed forms took planes, cylinders along
+or square to the cap's plane, spheres and one-sided NURBS nets, and refused the rest (cones,
+tori, tilted cylinders) where the pin builds the cap. `free_cap::Triangle::clear_over_cells`
+decides any other face over cells of its uv box: a cell the face is proved off, or whose
+certified surface box lies on one side of the plane or casts a shadow apart from the triangle,
+holds none of it; a cell proved wholly in the face whose shadow lies inside the triangle and
+whose surface is on both sides of the plane is a witness that the face crosses it. At most
+`CELLS` (1024) cells, halved across the longer side (the halving now one helper, `halves`,
+shared with the sweep's `Frame::face`). It also clears a face whose surface crosses the cap
+past its edges. The pin proves nothing here: it builds the cap and checks the body.
+
+- `nx1_end::FilletCorner::finish_nx1_end -> scx_blend::free_cap` (partial: curved end faces in `squarest_end_face`, the pick where the end face is the rail's own face; the plane case is `free_cap::end_plane`)
+
+**Cases.** No traced SolidCraft or corpus case reaches either change (the rows came from the
+ledger audit); t_rig and t_fillets were run on the branch (see the slice report). The pin's
+#2404 bridged-block tests are the cases.
+
+**Tests added.** `strip_below_resolution.rs` (3, the pin's three bridged-block tests: strips
+over the resolution build their closed form, including the three chamfers and three rounds the
+pin refuses; strips within it are refused by name with the pin's fit, which builds the closed
+form), `free_cap::tests::cones_tilted_cylinders_and_tori_are_decided_over_cells` (a cone beside
+the cap, across it and stopping short of its plane; a tilted cylinder behind and through it; a
+torus clear and crossing). Pin tests: `a_chamfer_leaving_a_strip_the_part_resolves_builds`,
+`a_chamfer_leaving_a_strip_below_resolution_is_refused_with_the_size_that_keeps_it`,
+`a_round_keeps_the_strip_it_resolves_and_refuses_the_one_it_does_not` ported (their refused
+sizes over 1e-5 changed on purpose to built); the bossed-can tests of #2404 are the sweep's
+stitch, not this row (not portable here). None removed.
+
+**Cost.** Built cases: unchanged (the strip test runs only on the `Loose` refusal path; the
+cells run only for a face the closed forms leave unproved, which refused before). Refused
+cases: the strip test adds three closed-form inversions per body edge (30 edges on the bridged
+block) after the Boolean; an unproved free-cap face adds up to 1024 certified boxes. Not
+measured by count: no case reaches either path besides the new tests.
+
+sampled: none new (the strip fit is a fit, under `FIT_BASIS`). retries: none (the cells are an
+adaptive subdivision by an enclosure; the strip test names a refusal already made, it re-asks
+nothing). slow-downs: the refused-path work above, not measured. solidcore bugs:
+`strip-refused-above-resolution` (new). pin-shape: none.
 ## kc-make5 slice 3 as built (2026-12-06): KC-18 item 4, an open chain by shape laws or rails
 
 SolidCraft's `sweep_sheet_with` (pin 303f928276 `crates/kernel/src/surfaces.rs`) takes a `SweepControl`: a twist, an

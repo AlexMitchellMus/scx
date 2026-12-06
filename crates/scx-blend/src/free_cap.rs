@@ -30,8 +30,14 @@
 //! whose control net lies on one closed side of `P` (positive weights, the face within the
 //! net's domain) in the hull of its control points on `P`, which must lie across a line
 //! from `T`. Each line or point must miss open `T` by more than the resolution's
-//! approximation tolerance. Anything else (a cone, a torus, a procedural face, a cylinder
-//! tilted to `P`, a sphere or net through `P`) is not proved and refused.
+//! approximation tolerance. Any other face (a cone, a torus, a procedural face, a cylinder
+//! tilted to `P`, a sphere or net through `P`, or a face whose surface crosses `T` past its
+//! edges) is decided over cells of its uv box (row `PF1291`, [`Triangle::clear_over_cells`]):
+//! each cell the face is proved off, or whose certified surface box lies on one side of `P`
+//! or casts on `P` a shadow apart from `T`, holds none of it; a cell proved wholly in the face
+//! whose shadow lies inside `T` and whose surface is on both sides of `P` is a witness that
+//! the face crosses `T`. The pin proves nothing here (it builds the cap and checks the body);
+//! a face neither proved clear nor crossing within the cells is not proved and refused.
 //!
 //! **On an end face's plane** (row `PF922`). Where two plane end faces meet at the end and
 //! neither side edge lies along the other's end face, the cap is on the squarer end face's
@@ -365,13 +371,17 @@ fn proved(body: &Brep, e: EdgeId, cap: &Cap) -> bool {
 }
 
 /// Whether every face whose box meets `tri`'s box is proved clear of it: its surface, or
-/// where `bounded` (a cap on an end face's plane, row `PF922`) the face within its edges too.
+/// where `bounded` (a cap on an end face's plane, row `PF922`) the face within its edges too,
+/// or else the face over cells of its uv box ([`Triangle::clear_over_cells`], row `PF1291`).
 /// The end face not taken stands across the cap there, beyond the vertex, so its plane
 /// crosses the triangle while the face does not.
 fn clear(body: &Brep, tri: &Triangle, bounded: bool) -> bool {
     Extent3d::hull([tri.o, tri.feet[0], tri.feet[1]]).is_some_and(|bx| {
-        body.faces_meeting(bx)
-            .all(|f| tri.clear_of(f.surface(), f.uv_box()) || (bounded && tri.clear_of_face(f, bx)))
+        body.faces_meeting(bx).all(|f| {
+            tri.clear_of(f.surface(), f.uv_box())
+                || (bounded && tri.clear_of_face(f, bx))
+                || tri.clear_over_cells(f)
+        })
     })
 }
 
@@ -720,30 +730,39 @@ impl Frame {
             if f.contains_uv(m) == Some(scx_brep::UvSide::Inside) && self.holds(s.point(m)) {
                 return Sweep::Obstructed;
             }
-            let (lo, hi) = (cell.min(), cell.max());
-            let halves = if hi.x - lo.x >= hi.y - lo.y {
-                let c = lo.x.midpoint(hi.x);
-                (lo.x < c && c < hi.x).then(|| {
-                    [
-                        Extent2d::from_bounds(lo.x, lo.y, c, hi.y),
-                        Extent2d::from_bounds(c, lo.y, hi.x, hi.y),
-                    ]
-                })
-            } else {
-                let c = lo.y.midpoint(hi.y);
-                (lo.y < c && c < hi.y).then(|| {
-                    [
-                        Extent2d::from_bounds(lo.x, lo.y, hi.x, c),
-                        Extent2d::from_bounds(lo.x, c, hi.x, hi.y),
-                    ]
-                })
-            };
-            match halves {
-                Some([Some(p), Some(q)]) => cells.extend([p, q]),
-                _ => return Sweep::Unproven,
+            match halves(cell) {
+                Some(two) => cells.extend(two),
+                None => return Sweep::Unproven,
             }
         }
         Sweep::Clear
+    }
+}
+
+/// `cell` halved across its longer side; `None` where the middle is not strictly inside
+/// (the cell no wider than the rounding allows).
+fn halves(cell: Extent2d) -> Option<[Extent2d; 2]> {
+    let (lo, hi) = (cell.min(), cell.max());
+    let two = if hi.x - lo.x >= hi.y - lo.y {
+        let c = lo.x.midpoint(hi.x);
+        (lo.x < c && c < hi.x).then(|| {
+            [
+                Extent2d::from_bounds(lo.x, lo.y, c, hi.y),
+                Extent2d::from_bounds(c, lo.y, hi.x, hi.y),
+            ]
+        })
+    } else {
+        let c = lo.y.midpoint(hi.y);
+        (lo.y < c && c < hi.y).then(|| {
+            [
+                Extent2d::from_bounds(lo.x, lo.y, hi.x, c),
+                Extent2d::from_bounds(lo.x, c, hi.x, hi.y),
+            ]
+        })
+    };
+    match two {
+        Some([Some(p), Some(q)]) => Some([p, q]),
+        _ => None,
     }
 }
 
@@ -1050,6 +1069,64 @@ impl Triangle {
             }
             _ => false,
         }
+    }
+
+    /// Whether face `f` misses the open triangle, decided over cells of its uv box (row
+    /// `PF1291`): a cell the face's region is proved off ([`scx_brep::Face::side_of_cell`]),
+    /// or whose certified surface box ([`Surface::box_over`], grown by the face's recorded
+    /// accuracy) lies wholly on one side of the plane or casts on it a shadow (the hull of
+    /// its corners in the plane) [`Self::apart`] from the triangle, holds none of it. A cell
+    /// proved wholly in the face, its shadow [`Self::holds`] inside the triangle, with surface
+    /// points (its uv corners) farther than the tolerance on both sides of the plane, is a
+    /// witness: the face is connected over it and crosses the plane inside, so it is not
+    /// clear. Other cells are halved across their longer side, at most [`CELLS`] in all
+    /// (the pin's adaptive subdivision by an enclosure, as [`Frame::face`]; no retry).
+    ///
+    /// A face touching the plane along a line near the triangle (a support's spoke) is left
+    /// unproved by its cells: the closed forms of [`Self::clear_of`] take those.
+    fn clear_over_cells(&self, f: scx_brep::Face<'_>) -> bool {
+        let Some(uv) = f.uv_box() else {
+            return false;
+        };
+        let s = f.surface();
+        let grow = f.accuracy().map_or(0.0, |x| x.length().mm());
+        let mut cells = vec![uv];
+        let mut left = CELLS;
+        while let Some(cell) = cells.pop() {
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+            let side = f.side_of_cell(cell);
+            if side == Some(scx_brep::UvSide::Outside) {
+                continue;
+            }
+            let Some(over) = s.box_over(cell).and_then(|b| b.expanded(grow)) else {
+                return false;
+            };
+            let corners = over.corners();
+            let off = corners.map(|q| (q - self.o).dot(self.n));
+            if off.iter().all(|&d| d > 0.0) || off.iter().all(|&d| d < 0.0) {
+                continue;
+            }
+            let shadow = corners.map(|q| self.flat(q));
+            if self.apart(&shadow) {
+                continue;
+            }
+            if side == Some(scx_brep::UvSide::Inside) && shadow.iter().all(|&q| self.holds(q)) {
+                let (lo, hi) = (cell.min(), cell.max());
+                let at = [(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)]
+                    .map(|(x, y)| (s.point(Point2::new(x, y)) - self.o).dot(self.n));
+                if at.iter().any(|&d| d > self.tol) && at.iter().any(|&d| d < -self.tol) {
+                    return false;
+                }
+            }
+            match halves(cell) {
+                Some(two) => cells.extend(two),
+                None => return false,
+            }
+        }
+        true
     }
 
     /// Whether the plane face `f` misses the open triangle, in the box `bx`, by its edges
@@ -1435,5 +1512,67 @@ mod tests {
         // a box over the cap
         assert!(!t.clear_of(&plane, bx(-1.0, -1.0, 1.0, 1.0)));
         assert!(!t.clear_of(&plane, None));
+    }
+    /// Face `f` of `body`.
+    fn face_of(body: &Brep, f: FaceId) -> scx_brep::Face<'_> {
+        body.face(f).expect("face")
+    }
+
+    /// Row `PF1291`: faces the closed forms do not take (a cone, a tilted cylinder, a torus),
+    /// decided over their uv cells: clear where they pass beside the cap, not where they cross
+    /// it (a witness cell), and a crossing surface whose face stops short of the cap is clear.
+    #[test]
+    fn cones_tilted_cylinders_and_tori_are_decided_over_cells() {
+        use scx_brep::Document;
+        use scx_num::frame::Frame as F;
+        use scx_num::units::Length;
+        use scx_testkit::bodies::made;
+        let t = tri();
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        // a cone square to the cap's plane, through it in a circle of radius 1.5 about
+        // (x, z) = (3, 3): 2.83 from the triangle's long side, clear
+        let cone = |at: Point3, radii: [f64; 2]| {
+            let frame = F::new(at, y, x).expect("frame");
+            made::cone(&frame, radii.map(mm), mm(2.0), &doc).expect("cone")
+        };
+        let beside = cone(Point3::new(3.0, -1.0, 3.0), [2.0, 1.0]);
+        assert!(!t.clear_of(face_of(&beside.body, beside.faces.wall).surface(), None));
+        assert!(t.clear_over_cells(face_of(&beside.body, beside.faces.wall)));
+        // the same about (0.6, 0.6): its circle crosses the triangle's inside
+        let across = cone(Point3::new(0.6, -1.0, 0.6), [0.6, 0.2]);
+        assert!(!t.clear_over_cells(face_of(&across.body, across.faces.wall)));
+        // the same whose wall stops short of the plane (y from 0.5 to 2.5): clear
+        let short = cone(Point3::new(0.6, 0.5, 0.6), [0.6, 0.2]);
+        assert!(t.clear_over_cells(face_of(&short.body, short.faces.wall)));
+        // a cylinder tilted to the plane (axis (1, 1, 0)), passing the triangle's corner
+        // behind the vertex, clear; and the same through the triangle, not
+        let tilted = |at: Point3| {
+            let frame =
+                F::new(at, Vec3::new(1.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).expect("frame");
+            made::cylinder(&frame, mm(0.5), mm(4.0), &doc).expect("cylinder")
+        };
+        let behind = tilted(Point3::new(-3.0, -2.0, -1.0));
+        let wall = face_of(&behind.body, behind.faces.wall);
+        assert!(!t.clear_of(wall.surface(), None));
+        assert!(t.clear_over_cells(wall));
+        let through = tilted(Point3::new(-1.3, -2.0, 0.6));
+        assert!(!t.clear_over_cells(face_of(&through.body, through.faces.wall)));
+        // a torus whose axis is the plane's normal, its equator in the plane: it meets the
+        // plane in two circles about its centre, radii 3.7 and 4.3 about the vertex, clear of
+        // the triangle; about (x, z) = (1.4, 0.3), major 0.9, its inner circle of radius 0.6
+        // crosses the triangle, not
+        let torus = |at: Point3, major: f64| {
+            let frame = F::new(at, y, x).expect("frame");
+            made::torus(&frame, mm(major), mm(0.3), &doc).expect("torus")
+        };
+        let far = torus(Point3::new(0.0, 0.0, 0.0), 4.0);
+        let ring = far.body.faces().next().expect("face");
+        assert!(!t.clear_of(ring.surface(), None));
+        assert!(t.clear_over_cells(ring));
+        let near = torus(Point3::new(1.4, 0.0, 0.3), 0.9);
+        assert!(!t.clear_over_cells(near.body.faces().next().expect("face")));
     }
 }
