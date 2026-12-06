@@ -786,9 +786,144 @@ fn sheet(
     leaves: Option<[Leave; 2]>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    let (body, mut walls, _) = written(&[(rows, round)], degree, leaves, None, cx)?;
+    let (body, mut walls, _) = written(&[(rows, round)], degree, leaves, None, None, cx)?;
     let faces = walls.pop().ok_or(LoftError::Defect(LoftDefect::Matching))?;
     Ok(Made { body, faces })
+}
+
+/// The solid swept through closed `sections` given curve by curve, of degree `degree` across
+/// them, whose last section is its first started at one of its joints: the skin, open across
+/// the sections as [`loft_sheet`]'s, closes on itself there, its last row's edges the first
+/// row's (the pin's `sweep_stations` with `Ends::Joined`, whose open skin's end loops
+/// `SmApiStitchIntoSolid` joins). The sections are turned and started as [`loft_sheet`]'s; the
+/// last is then taken as the first started at that joint, exactly.
+///
+/// The work is [`loft_sheet`]'s, with one comparison of the last section's pieces with the
+/// first's at each of its joints.
+///
+/// # Errors
+///
+/// As [`loft_sheet`] with no leaves, and [`LoftRefusal::NotJoined`] for fewer than three
+/// sections, a section that is open or a point, a first section in no plane (its winding about
+/// the way the sweep travels is read from its plane), or a last section that is not the first
+/// started at one of its joints and running the same way within the resolution (decided before
+/// the skin is made), or whose faces' cuts along the sections do not repeat at that joint.
+pub(super) fn loft_joined(
+    sections: &[Vec<PatchSide>],
+    degree: usize,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftSheet>, MakeError> {
+    let not = || MakeError::from(LoftError::Refused(LoftRefusal::NotJoined));
+    let (mut chains, _) = chains(sections, degree, [Leave::default(); 2], cx)?;
+    let zone = cx.doc.resolution().zone().mm();
+    let closed =
+        |c: &Chain| c.point.is_none() && c.ends(End::Start).distance(c.ends(End::End)) <= zone;
+    if chains.len() < 3 || !chains.iter().all(closed) {
+        return Err(not());
+    }
+    // Wound as a capped loft's outer loop: the first section counter-clockwise about the way
+    // the sweep travels from it, every section turned round together (`capped`'s rule), so
+    // the closed skin faces out.
+    let Some((_, n)) = chains.first().map(|c| c.area(zone)).transpose()?.flatten() else {
+        return Err(not());
+    };
+    if let [a, b, ..] = &*chains
+        && n.dot(middle_of(b) - middle_of(a)) < 0.0
+    {
+        for c in &mut chains {
+            c.reverse();
+        }
+    }
+    turn(&mut chains, Starts::Nearest, zone)?;
+    let (Some(first), Some(last)) = (chains.first(), chains.last()) else {
+        return Err(not());
+    };
+    let shift = restart(first, last, zone).ok_or_else(not)?;
+    let mut pieces = first.pieces.clone();
+    pieces.rotate_left(shift);
+    // the last section's own curves stay its pieces' sources
+    let sources: Vec<SectionCurve> = last.pieces.iter().map(|&(_, s)| s).collect();
+    if let Some(last) = chains.last_mut() {
+        last.pieces = pieces
+            .into_iter()
+            .zip(sources)
+            .map(|((c, _), s)| (c, s))
+            .collect();
+    }
+    let rows = chains
+        .into_iter()
+        .map(|c| c.row(true, zone))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (body, mut walls, _) = written(&[(&rows, true)], degree, None, None, Some(shift), cx)?;
+    let faces = walls.pop().ok_or(LoftError::Defect(LoftDefect::Matching))?;
+    Ok(Made { body, faces })
+}
+
+/// The joint `s` of `first` at which `last` is `first` started: piece `k` of `last` is piece
+/// `k + s` of `first` (round it), on the same knots, every control point within `zone` and
+/// every weight within [`SAME_WEIGHTS`]. `None` where there is no such joint.
+fn restart(first: &Chain, last: &Chain, zone: f64) -> Option<usize> {
+    let m = first.pieces.len();
+    if last.pieces.len() != m {
+        return None;
+    }
+    let same = |a: &NurbsCurve<3>, b: &NurbsCurve<3>| {
+        a.knot_vector() == b.knot_vector()
+            && a.points().len() == b.points().len()
+            && together(a.points(), b.points(), zone)
+            && match (a.weights(), b.weights()) {
+                (None, None) => true,
+                (Some(p), Some(q)) => p
+                    .iter()
+                    .zip(q)
+                    .all(|(x, y)| (x - y).abs() <= SAME_WEIGHTS * x),
+                _ => false,
+            }
+    };
+    (0..m).find(|&s| {
+        last.pieces.iter().enumerate().all(|(k, (c, _))| {
+            first
+                .pieces
+                .get((k + s) % m)
+                .is_some_and(|(f, _)| same(c, f))
+        })
+    })
+}
+
+/// The columns of `us` (a closed skin's cuts along its sections, the domain's ends among
+/// them) that `pieces` (a shift along the sections, in pieces of a joined loft's rows) moves
+/// each on by: every cut moved on by `pieces`, round the domain, must be a cut, and every
+/// column the width of the one it lands on.
+///
+/// # Errors
+///
+/// [`LoftRefusal::NotJoined`] where the cuts do not repeat so.
+fn columns_on(us: &[f64], pieces: f64) -> Result<usize, MakeError> {
+    let not = || MakeError::from(LoftError::Refused(LoftRefusal::NotJoined));
+    let n = us.len().saturating_sub(1);
+    let (Some(&lo), Some(&hi)) = (us.first(), us.last()) else {
+        return Err(not());
+    };
+    let on = |u: f64| {
+        let w = u + pieces;
+        if w >= hi { w - (hi - lo) } else { w }
+    };
+    // exactly the same cut, a zero of either sign being the one zero
+    let eq = |a: f64, b: f64| (a + 0.0).total_cmp(&(b + 0.0)).is_eq();
+    let shift = us
+        .iter()
+        .take(n)
+        .position(|&u| eq(u, on(lo)))
+        .ok_or_else(not)?;
+    for j in 0..n {
+        let (Some(&u), Some(&to)) = (us.get(j), us.get((j + shift) % n)) else {
+            return Err(not());
+        };
+        if !eq(on(u), to) {
+            return Err(not());
+        }
+    }
+    Ok(shift)
 }
 
 /// [`written`]'s body, each loop's walls, and the caps.
@@ -797,12 +932,14 @@ type Written = (Brep, Vec<LoftSheet>, [Option<FaceId>; 2]);
 /// [`sheet`] through each loop's rows, written into one body; with `caps` a solid, the first
 /// rows' and the last rows' plane caps (each a point of its plane and the cap's outward normal,
 /// or none at a row that is a point), each one face bounded by every loop's row there, the
-/// first loop's the outer one.
+/// first loop's the outer one. With `joined`, the one loop's last row is its first started
+/// that many pieces on ([`loft_joined`]): the skin closes across on it into a solid.
 fn written(
     loops: &[(&[Row], bool)],
     degree: usize,
     leaves: Option<[Leave; 2]>,
     caps: Option<[Option<(Point3, Vec3)>; 2]>,
+    joined: Option<usize>,
     cx: &mut Cx<'_>,
 ) -> Result<Written, MakeError> {
     let zone = cx.doc.resolution().zone().mm();
@@ -814,7 +951,7 @@ fn written(
             v,
             mut made,
             across,
-        } = free_sheet(rows, round, degree, zone, cx.stop)?;
+        } = free_sheet(rows, round, degree, joined, zone, cx.stop)?;
         if let Some(leaves) = leaves {
             cx.stop.check()?;
             made = left(&wires, &v, &made.surface, leaves)?;
@@ -824,9 +961,9 @@ fn written(
         skins.push((made, points, across, met));
     }
     let doc = *cx.doc;
-    let mut asm = match caps {
-        Some(_) => Assembly::new(&doc)?,
-        None => Assembly::one_sheet(&doc)?,
+    let mut asm = match (caps, joined) {
+        (Some(_), _) | (None, Some(_)) => Assembly::new(&doc)?,
+        (None, None) => Assembly::one_sheet(&doc)?,
     };
     let mut walls = Vec::with_capacity(loops.len());
     let mut edges = Vec::with_capacity(loops.len());
@@ -851,12 +988,17 @@ fn written(
             .filter_map(|&(u, p)| Some((us.iter().position(|x| x.total_cmp(&u).is_eq())?, p)))
             .collect();
         let vs = bounds(domain.y_min(), ParamAxis::V, domain.y_max());
+        let shift = match joined {
+            Some(pieces) => columns_on(&us, pieces as f64)?,
+            None => 0,
+        };
         let cells = Grid {
             skin: &surface,
             us: &us,
             vs: &vs,
             round,
             across,
+            shift,
             points,
             flat: Some(zone),
         }
@@ -1027,7 +1169,7 @@ pub fn loft_capped_loops<L: AsRef<[S]>, S: AsRef<[PatchSide]>>(
         .iter()
         .map(|(r, round)| (r.as_slice(), *round))
         .collect();
-    let (body, mut walls, caps) = written(&of, degree, None, Some(caps), cx)?;
+    let (body, mut walls, caps) = written(&of, degree, None, Some(caps), None, cx)?;
     let holes = walls.split_off(1.min(walls.len()));
     let outer = walls.pop().ok_or(LoftError::Defect(LoftDefect::Matching))?;
     Ok(Made {
@@ -1202,7 +1344,7 @@ pub(super) fn free_sheet_of(
     let zone = cx.doc.resolution().zone().mm();
     // The sheet the leaves condition: starts kept, as `loft_sheet` under leaves.
     let (rows, round) = rows(chains, Starts::Kept, zone)?;
-    Ok((free_sheet(&rows, round, degree, zone, cx.stop)?, feet))
+    Ok((free_sheet(&rows, round, degree, None, zone, cx.stop)?, feet))
 }
 
 /// [`FreeSheet`] through `rows` of degree `degree` across them (or one less than their count).
@@ -1210,6 +1352,7 @@ fn free_sheet(
     rows: &[Row],
     round: bool,
     degree: usize,
+    joined: Option<usize>,
     zone: f64,
     stop: &Stop,
 ) -> Result<FreeSheet, MakeError> {
@@ -1219,9 +1362,10 @@ fn free_sheet(
         same_seam(&curves)?;
     }
     let mut wires = CompatibleCurves::from_curves(&curves).map_err(LoftError::from)?;
-    // A sheet whose last section is its first closes across them.
-    let across = rows.len() > 2 && returns(&wires, zone);
-    if across {
+    // A sheet whose last section is its first closes across them; a joined one's last row is
+    // its first started at another joint, made so by `joined_rows`.
+    let across = joined.is_some() || (rows.len() > 2 && returns(&wires, zone));
+    if across && joined.is_none() {
         if let [first, .., last] = curves.as_mut_slice() {
             last.clone_from(first);
         }

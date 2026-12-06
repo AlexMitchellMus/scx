@@ -19,7 +19,9 @@ use common::fixtures::*;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_curve::Curve;
-use scx_import_sc::build::{BuildCause, BuildError, Built, Kept, Why, build, curve, surface};
+use scx_import_sc::build::{
+    BuildCause, BuildError, Built, Kept, Why, build, curve, offset_bound, surface,
+};
 use scx_import_sc::record::blend::{
     BlendDefinition, NurbsSurfaceRecord, OffsetDefinitionRecord, ParameterMapRecord,
 };
@@ -1172,6 +1174,60 @@ fn an_offset_is_built_by_its_definition() {
             assert!(got.dot(n) > 1.0 - 1e-6, "{what}: {got:?} and {n:?}");
         }
     }
+}
+
+/// The pin's `a_moved_sheet_stores_its_readers_proof_of_the_moved_numbers` (#24991, through
+/// `blend_definition::offset_bound`): a record moved outside the kernel (here every number of
+/// the base and the net translated 10 000 along x, rounded by the move) stores the bound this
+/// reader proves for the moved numbers, and the face reads back with that bound, bit for bit.
+/// The unmoved record's bound is its stated one; a net that is no spline is refused.
+#[test]
+fn a_moved_offset_stores_its_readers_proof_of_the_moved_numbers() {
+    let (o, net) = parabola_offset();
+    let numbers = |o: &OffsetDefinitionRecord, net: &NurbsSurface<3>| {
+        offset_face(o, net).nurbs.expect("a net")
+    };
+    assert_eq!(
+        offset_bound(&o, &numbers(&o, &net)).unwrap().to_bits(),
+        o.bound.to_bits()
+    );
+    let shift = |p: [f64; 3]| [p[0] + 10_000.0, p[1], p[2]];
+    let mut moved = o.clone();
+    moved.base.points = o.base.points.iter().map(|&p| shift(p)).collect();
+    let moved_net = NurbsSurface::new(
+        net.knot_vector(ParamAxis::U).clone(),
+        net.knot_vector(ParamAxis::V).clone(),
+        Net::new(
+            net.points().nrows(),
+            net.points().ncols(),
+            net.points().points().iter().map(|&p| shift(p)).collect(),
+        )
+        .unwrap(),
+        None,
+    )
+    .unwrap();
+    let bound = offset_bound(&moved, &numbers(&moved, &moved_net)).unwrap();
+    assert!(bound.is_finite() && bound >= o.bound, "{bound}");
+    moved.bound = bound;
+    let (surf, kept) = surface(&offset_face(&moved, &moved_net), 1e-9).unwrap();
+    assert_eq!(kept, Kept::Defined { same_uv: true });
+    let scx_surface::Surface::Procedural(p) = &surf else {
+        panic!("not by its definition")
+    };
+    assert_eq!(p.bound().to_bits(), bound.to_bits());
+    let e = offset_bound(
+        &o,
+        &Surface::Plane {
+            origin: [0.0; 3],
+            u_axis: [1.0, 0.0, 0.0],
+            v_axis: [0.0, 1.0, 0.0],
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        e.cause,
+        BuildCause::Structure(StructureCause::FormOnWrongKind)
+    );
 }
 
 /// An offset's net must be what its record says: one moved past the stated bound, one past the

@@ -28,6 +28,7 @@ pub const MAPPED: &[&str] = &[
     "revolve",
     "sweep",
     "loft",
+    "sweep_stations",
     "make_sphere",
     "boolean",
     "boolean_tagged",
@@ -77,6 +78,7 @@ pub fn run(op: &str, params: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> 
         "revolve" => none(cx, revolve),
         "sweep" => none(cx, sweep),
         "loft" => none(cx, loft),
+        "sweep_stations" => none(cx, sweep_stations),
         "make_sphere" => none(cx, sphere),
         "boolean" | "boolean_tagged" => boolean(op, params, &bodies(inputs), cx),
         "union_all" => union_all(&bodies(inputs), cx),
@@ -373,31 +375,134 @@ fn shell(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land>
     .map_err(|e| landed(e.kind(), e.name()))
 }
 
-/// `loft` (sections, degree, cap): `scx_make::loft::loft` through the sections, each a closed
-/// planar loop of profile pieces, free at both ends. scx's skin is of degree one less than
-/// the sections' count, at most cubic: a traced degree other than that, and an open
-/// (uncapped) loft, are not mapped yet.
+/// `loft` (sections, degree, cap), the pin's two routes (its skin primitive's
+/// `has_nonplanar_wire`): with every section a closed loop in a plane and capped,
+/// `scx_make::loft::loft` through them, free at both ends, its skin of degree one less than
+/// the sections' count, at most cubic (a traced degree other than that is not mapped yet);
+/// with a section in no plane, the sections given curve by curve,
+/// `scx_make::loft::loft_capped` at the traced degree (its end sections must lie in planes,
+/// as the pin's caps need); uncapped, `scx_make::loft::loft_sheet` through them.
 fn loft(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     let sections = get(p, "sections")
         .as_array()
         .ok_or_else(|| input("loft", "sections"))?;
-    if get(p, "cap").as_bool() == Some(false) {
-        return Err(Land::Unsupported("loft open".into()));
-    }
-    let n = sections.len();
-    if get(p, "degree").as_u64() != Some((n.saturating_sub(1)).min(3) as u64) {
-        return Err(Land::Unsupported("loft degree".into()));
-    }
+    let cap = get(p, "cap").as_bool() != Some(false);
+    let degree = get(p, "degree")
+        .as_u64()
+        .and_then(|d| usize::try_from(d).ok())
+        .ok_or_else(|| input("loft", "degree"))?;
     let zone = cx.doc.resolution().zone().mm();
-    let mut out = Vec::new();
-    for s in sections {
-        let frame = plane_of(&points(s)).ok_or_else(|| input("loft", "section not planar"))?;
-        out.push(scx_make::loft::Section::new(
-            frame,
-            segments(s, &frame, zone)?,
-        ));
+    let planes: Option<Vec<Frame>> = sections.iter().map(|s| section_plane(s, zone)).collect();
+    // a section of several loops (holes) goes curve by curve, as the pin's faces with holes
+    let looped = sections
+        .iter()
+        .map(|s| crate::space::sides(s).map(|v| crate::space::loops(v, zone)))
+        .collect::<Result<Vec<_>, _>>();
+    let one_loop = looped
+        .as_ref()
+        .map_or(true, |l| l.iter().all(|loops| loops.len() == 1));
+    // planar one-loop sections whose pieces the plane loft takes go to it; others (sections in
+    // no plane, holes, NURBS pieces it does not take) curve by curve, the pin's wire route
+    let planar = match planes {
+        Some(planes) if cap && one_loop => {
+            if degree != sections.len().saturating_sub(1).min(3) {
+                return Err(Land::Unsupported("loft degree".into()));
+            }
+            let mut out = Vec::new();
+            for (s, frame) in sections.iter().zip(planes) {
+                match segments(s, &frame, zone) {
+                    Ok(segs) => out.push(scx_make::loft::Section::new(frame, segs)),
+                    Err(Land::Unsupported(_)) => break,
+                    Err(e) => return Err(e),
+                }
+            }
+            (out.len() == sections.len()).then_some(out)
+        }
+        _ => None,
+    };
+    if let Some(out) = planar {
+        return made(scx_make::loft::loft(&out, &scx_make::loft::Loft::new(), cx));
     }
-    made(scx_make::loft::loft(&out, &scx_make::loft::Loft::new(), cx))
+    let loops = looped?;
+    if !one_loop {
+        // sections with holes: each loop lofted through its own curves, the ends capped by
+        // faces bounded by all their loops (the pin's skin through faces)
+        if !cap {
+            return Err(Land::Unsupported("loft open with holes".into()));
+        }
+        return made(scx_make::loft::loft_capped_loops(&loops, degree, cx));
+    }
+    let sides: Vec<_> = loops.into_iter().flatten().collect();
+    if cap {
+        made(scx_make::loft::loft_capped(&sides, degree, cx))
+    } else {
+        let free = [scx_make::loft::Leave::default(); 2];
+        made(scx_make::loft::loft_sheet(&sides, degree, free, cx))
+    }
+}
+
+/// `sweep_stations` (profile, stations, ends): `scx_make::loft::sweep_stations`, the profile's
+/// curves in space placed by each station's affine map (`m`, the images of the axes, and `t`,
+/// the image of the origin), ended open, capped or joined.
+fn sweep_stations(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    let profile = crate::space::sides(get(p, "profile"))?;
+    let stations = get(p, "stations")
+        .as_array()
+        .ok_or_else(|| input("sweep_stations", "stations"))?
+        .iter()
+        .map(|s| {
+            let m = get(s, "m").as_array()?;
+            let [x, y, z] = m else {
+                return None;
+            };
+            Some(scx_num::math::Affine::from_axes(
+                vector(x)?,
+                vector(y)?,
+                vector(z)?,
+                point(get(s, "t"))?,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| input("sweep_stations", "stations"))?;
+    let ends = match get(p, "ends").as_str() {
+        Some("open") => scx_make::loft::StationEnds::Open,
+        Some("capped") => scx_make::loft::StationEnds::Capped,
+        Some("joined") => scx_make::loft::StationEnds::Joined,
+        _ => return Err(input("sweep_stations", "ends")),
+    };
+    made(scx_make::loft::sweep_stations(
+        &profile, &stations, ends, cx,
+    ))
+}
+
+/// The plane `section` lies in, within `zone`: through its points ([`plane_of`]), or where
+/// they fix none (a whole circle: its centre and its one end), its first arc's; every point
+/// within `zone` of it and every arc about its normal. `None` for a section in no plane.
+fn section_plane(section: &Json, zone: f64) -> Option<Frame> {
+    let arcs: Vec<&Json> = section
+        .as_array()?
+        .iter()
+        .filter_map(|piece| field(piece, "arc"))
+        .collect();
+    let pts = points(section);
+    let frame = plane_of(&pts).or_else(|| {
+        let a = arcs.first()?;
+        Frame::new(
+            point(get(a, "center"))?,
+            vector(get(a, "axis"))?,
+            vector(get(a, "reference"))?,
+        )
+    })?;
+    let z = frame.z().as_vec();
+    let on = pts
+        .iter()
+        .all(|&q| (q - frame.origin()).dot(z).abs() <= zone);
+    let about = arcs.iter().all(|a| {
+        vector(get(a, "axis"))
+            .and_then(Vec3::normalized)
+            .is_some_and(|v| v.as_vec().dot(z).abs() >= 1.0 - 1e-9)
+    });
+    (on && about).then_some(frame)
 }
 
 /// A frame in the plane through `pts` (Newell's normal about their mean), its x towards the
