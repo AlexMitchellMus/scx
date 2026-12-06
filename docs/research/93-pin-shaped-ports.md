@@ -78,6 +78,7 @@ like solidcore. They are not shaped like scx (see `01-architecture.md` and `07-c
 | PS46 | make | face_by_profile turns revolved/lofted sheet faces after the maker builds them | a side option on revolve_open/loft_sheet so walls are written facing the right way | drops the judge-and-turn pass | KCM-1, KC-21 |
 
 - PS47 (DCS5-1, scx-curve cubic_pieces): a refused cubic is halved blindly at 1/2 as the pin does; scx idiom splits where the certified check failed (already found by the search), giving fewer pieces and checks.
+- PS48 (SG2-3, scx-taper extrude_footed): the straight foot is a prism and a taper joined by one union across the knee, with faces traced back to roles, as the app builds it; scx idiom is one staged taper build with a zero-draft first stage, which needs no Boolean and no face tracing.
 Pending (decided when the slice lands):
 
 - **PF1465** (thicken loft-sheet creases): if the pin's march is ported, the alternative is a
