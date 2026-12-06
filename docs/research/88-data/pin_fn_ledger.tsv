@@ -299,11 +299,11 @@ solidcore::topology::edgeuse::p3::curve_face_gap_bound	solidcore-kernel	topology
 solidcore::topology::edgeuse::p3::evaluate_binormal_in	solidcore-kernel	topology/edgeuse/p3.rs	4233	441	brep	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::topology::face::p2::sampled_trim_gap	solidcore-kernel	topology/face/p2.rs	3834	53	brep	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::topology::face::p3::notify_loops	solidcore-kernel	topology/face/p3.rs	521	90	brep	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::topology::face::p4::TrimmedFace::new	solidcore-kernel	topology/face/p4.rs	511	39	brep	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::topology::face::p4::TrimmedFace::uv_bounds	solidcore-kernel	topology/face/p4.rs	552	5	brep	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::topology::face::p4::TrimmedFace::v_spans	solidcore-kernel	topology/face/p4.rs	562	31	brep	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::topology::face::p4::TrimmedFace::sample	solidcore-kernel	topology/face/p4.rs	599	49	brep	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::topology::face::p4::TrimmedFace::boundary_samples	solidcore-kernel	topology/face/p4.rs	653	26	brep	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::topology::face::p4::TrimmedFace::new	solidcore-kernel	topology/face/p4.rs	511	39	brep	ported	scx_bodyq::trimmed_face	JUDGED	newcalls2-1	newcalls2 slice 1 (12-06): box = Face::uv_extent; both-sides-solid refused NoMaterialSide; sheet faces along its normal
+solidcore::topology::face::p4::TrimmedFace::uv_bounds	solidcore-kernel	topology/face/p4.rs	552	5	brep	ported	scx_bodyq::TrimmedFace::uv_bounds	JUDGED	newcalls2-1	newcalls2 slice 1 (12-06)
+solidcore::topology::face::p4::TrimmedFace::v_spans	solidcore-kernel	topology/face/p4.rs	562	31	brep	ported	scx_bodyq::TrimmedFace::v_spans	JUDGED	newcalls2-1	newcalls2 slice 1 (12-06): line cut at certified pcurve meetings, pieces placed by Face::contains_uv; rectangular trim whole box
+solidcore::topology::face::p4::TrimmedFace::sample	solidcore-kernel	topology/face/p4.rs	599	49	brep	ported	scx_bodyq::TrimmedFace::sample	JUDGED	newcalls2-1	newcalls2 slice 1 (12-06): NURBS pole: limit normal from the box middle; cone apex normal None
+solidcore::topology::face::p4::TrimmedFace::boundary_samples	solidcore-kernel	topology/face/p4.rs	653	26	brep	ported	scx_bodyq::TrimmedFace::boundary_samples	JUDGED	newcalls2-1	newcalls2 slice 1 (12-06): collapsed use gives its one point
 solidcore::topology::loopuse::face_notify_edit_loops	solidcore-kernel	topology/loopuse.rs	1144	26	brep	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::topology::vertex::added_span	solidcore-kernel	topology/vertex.rs	1647	9	brep	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::topology::vertex::added_span_reaches	solidcore-kernel	topology/vertex.rs	1677	13	brep	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -1532,13 +1532,13 @@ solidcore_ops::fuel::polar_boxes_built	solidcore-ops	fuel.rs	98	3	ops	unmapped		
 solidcore_ops::hlr::prepare_unless_freeform	solidcore-ops	hlr.rs	342	8	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::hlr::silhouettes_on	solidcore-ops	hlr.rs	423	19	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::line_split::opposed_segment_splits	solidcore-ops	line_split.rs	17	14	ops	replaced	scx_planar::line_split::opposed_segment_splits	JUDGED	PF1387	area-swap-recheck1-1 (12-06): forwarder of the kernel line_split
-solidcore_ops::measure::TrimmedFace::uv_bounds	solidcore-ops	measure.rs	131	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::measure::TrimmedFace::v_spans	solidcore-ops	measure.rs	136	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::measure::TrimmedFace::sample	solidcore-ops	measure.rs	141	8	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::measure::TrimmedFace::boundary_samples	solidcore-ops	measure.rs	151	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_ops::measure::TrimmedFace::uv_bounds	solidcore-ops	measure.rs	131	3	ops	replaced	scx_bodyq::TrimmedFace::uv_bounds	JUDGED	newcalls2-1	newcalls2 slice 1 (12-06): forwarder; typed errors instead of Option
+solidcore_ops::measure::TrimmedFace::v_spans	solidcore-ops	measure.rs	136	3	ops	replaced	scx_bodyq::TrimmedFace::v_spans	JUDGED	newcalls2-1	newcalls2 slice 1 (12-06): forwarder; typed errors instead of Option
+solidcore_ops::measure::TrimmedFace::sample	solidcore-ops	measure.rs	141	8	ops	replaced	scx_bodyq::TrimmedFace::sample	JUDGED	newcalls2-1	newcalls2 slice 1 (12-06): forwarder; typed errors instead of Option
+solidcore_ops::measure::TrimmedFace::boundary_samples	solidcore-ops	measure.rs	151	3	ops	replaced	scx_bodyq::TrimmedFace::boundary_samples	JUDGED	newcalls2-1	newcalls2 slice 1 (12-06): forwarder; typed errors instead of Option
 solidcore_ops::measure::Body::face_principal_curvatures_at	solidcore-ops	measure.rs	2157	35	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::measure::Body::point_within_face_outline	solidcore-ops	measure.rs	2313	17	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::measure::Body::with_trimmed_face	solidcore-ops	measure.rs	2551	17	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_ops::measure::Body::with_trimmed_face	solidcore-ops	measure.rs	2551	17	ops	replaced	scx_bodyq::trimmed_face	JUDGED	newcalls2-1	newcalls2 slice 1 (12-06): no lock or trim preparation: a view of &Brep
 solidcore_ops::measure::plane_normal	solidcore-ops	measure.rs	2772	24	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::offset::room_of_proved	solidcore-ops	offset.rs	492	8	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::offset::room_answer	solidcore-ops	offset.rs	502	9	ops	replaced	scx_offset::shell::wall	JUDGED	PI-ops	the room test's answer as the op's: scx reads the offset's typed collapse as the wall's room (WallTooThin), with no face open also at exactly the room (PF1439, swap-offset4 12-06); new at pin 303f928276 (repin1)
@@ -28028,7 +28028,7 @@ solidcore_ops::offset::room	solidcore-ops	offset.rs	485	3	ops	ported	scx_offset:
 solidcore_ops::offset::replace	solidcore-ops	offset.rs	473	8	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces; stale at pin 303f928276 (repin1): gone from the pin
 solidcore_ops::offset::shell	solidcore-ops	offset.rs	549	3	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
 solidcore_ops::offset::offset_faces	solidcore-ops	offset.rs	621	41	ops	ported	scx_offset::join::offset_faces	JUDGED	R8	distinct name elsewhere in scx; body changed at pin 303f928276 (repin1, speed, naming or layout only): #25854
-solidcore_ops::offset::thicken	solidcore-ops	offset.rs	746	27	ops	partial	scx_offset::thicken::thicken	JUDGED	PI-ops	thicken via the shell executive: scx_offset::thicken. Multi-face sheets creased between faces not both planes built where the offsets meet in closed form (PF1049 slice 1, 12-06); left: traced (NURBS) crease meets, creases sharp over part of their length (pin #15282 hood corner), closed creases, Mixed spline sheets (PF715)
+solidcore_ops::offset::thicken	solidcore-ops	offset.rs	746	27	ops	partial	scx_offset::thicken::thicken	JUDGED	PI-ops	thicken via the shell executive: scx_offset::thicken. Multi-face sheets creased between faces not both planes built where the offsets meet in closed form (PF1049 slice 1, 12-06), or, with no closed form, along the general intersector's traced branch (certified, or Sampled Owed::TracedSpan by the pin's span test; PF1049 slice 3, 12-06); left: creases sharp over part of their length (pin #15282 hood corner), closed creases, rims whose walls cross the other layer at a crease end, Mixed spline sheets (PF715)
 solidcore_ops::offset::offset_sheet	solidcore-ops	offset.rs	841	12	ops	ported	scx_offset::shell::offset_sheet	JUDGED	R8	distinct name elsewhere in scx; body changed at pin 303f928276 (repin1, speed, naming or layout only): #25854
 solidcore_ops::offset::mark_moved	solidcore-ops	offset.rs	903	9	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
 solidcore_ops::offset::moved_faces	solidcore-ops	offset.rs	915	17	ops	ported	scx_offset::join::offset_faces	JUDGED	PI-ops	shell, thicken and offset of faces with room checks: scx-offset offset_faces
