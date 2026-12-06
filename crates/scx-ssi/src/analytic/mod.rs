@@ -40,6 +40,10 @@
 //!   the radius (`screw.rs`, row `PF19-a4`);
 //! - a spindle torus part and a cylinder carrying one of its end meridians straight on (a
 //!   leg on a bend): that meridian, tangent (`spindle.rs`, row PF1551);
+//! - two tubes of one radius whose centre lines touch (a ring torus and a cylinder on a
+//!   tangent of its centre circle, or two ring tori on parallel axes whose level centre
+//!   circles touch), where the extents keep out the crossing curve: the shared meridian,
+//!   tangent (`bend.rs`, row PF1571);
 //! - two patches of one NURBS net (the same knots, weights, points and period): coincident
 //!   over the rectangles of uv both extents share, the pin's first test in
 //!   `base_coincidence_check` (one surface); [`Closed::General`] where none has width (row
@@ -125,6 +129,7 @@
 //! of either's uv.
 
 mod band;
+mod bend;
 mod clip;
 mod coaxial;
 mod extruded;
@@ -384,6 +389,11 @@ pub fn intersect(
                     .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
             }
         }
+        // Two tubes of one radius whose centre lines touch: a straight leg on a bend, or two
+        // bends in a row (PF1571). perf: a few dot products per pair of these kinds.
+        (Surface::Torus(_), Surface::Cylinder(_) | Surface::Torus(_))
+        | (Surface::Cylinder(_), Surface::Torus(_)) => bend::meridian(a, ae, b, be, tol.mm())
+            .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
         _ => coaxial::coaxial(a, ae, b, be, tol),
     }
 }

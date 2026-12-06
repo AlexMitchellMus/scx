@@ -778,3 +778,266 @@ fn a_leg_on_a_spindle_toruss_end_meridian_touches_it_along_the_meridian() {
         }
     }
 }
+
+/// A ring torus and a cylinder of its tube's radius on a tangent of its centre circle (a
+/// straight leg on a bend, PF1571, brep-bench's bull-nose run along a line and on round an
+/// arc) meet along the meridian through the tangent point alone, tangent, where the extents
+/// keep out the two crossing branches (`bend.rs`): the leg carrying the end meridian on
+/// (any tube), the leg run back over the torus with the tube's inner half (the branches are on
+/// the outer) or with the cylinder's outer quarter (the bull-nose's pair, the branches touching
+/// the meridian at its lowest point), at either end, in either order, on a tilted torus too.
+/// A leg standing off the tangent or of another radius, and extents that may hold a branch
+/// (the cylinder's inner half over the tube's outer half), are not read so.
+#[test]
+fn a_leg_on_a_ring_torus_bend_touches_it_along_the_meridian() {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_surface::Torus;
+    // The cylinder's angles: whole, or the quarter from its lowest line out (away from the
+    // torus's axis) or in.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Around {
+        Whole,
+        OuterQuarter,
+        InnerQuarter,
+    }
+    let tilted = frame([20.0, 10.0, -1.0], [0.1, 0.2, 1.0], [1.0, 0.0, 0.0]);
+    let world = frame([20.0, 10.0, -1.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]);
+    let (big, small) = (8.5, 0.5);
+    for f in [world, tilted] {
+        let (o, z) = (f.origin(), f.z().as_vec());
+        let t = Torus::new(
+            f,
+            Length::from_mm(big),
+            Length::from_mm(small),
+            Sense::Forward,
+        )
+        .unwrap();
+        let torus = Surface::Torus(t);
+        // tube extents (v in turns from the outer equator): whole, inner lower quarter, outer
+        // lower quarter
+        for (v0, v1) in [(0.0, 1.0), (0.5, 0.75), (0.75, 1.0)] {
+            let inner = v0 >= 0.5 && v1 <= 0.75;
+            for (u, away) in [(0.0, -1.0), (0.25, 1.0)] {
+                let te = Extent2d::from_bounds(0.0, v0, 0.25, v1).unwrap();
+                let q = torus.point(Point2::new(u, 0.0));
+                let w = q - o;
+                let radial = (w - z * w.dot(z)).normalized().unwrap().as_vec();
+                let along = z.cross(radial) * away;
+                let m = o + radial * big;
+                let leg = |from: f64, to: f64, r: f64, gap: f64, around: Around| {
+                    // x down: the angle 0 on the lowest line, a quarter on to `radial` (the
+                    // outer quarter, axis `radial x z`) or against it (inner, `z x radial`)
+                    let k = z.cross(radial);
+                    let axis = if around == Around::InnerQuarter {
+                        k
+                    } else {
+                        -k
+                    };
+                    let fr = Frame::new(m + along * gap, axis, -z).unwrap();
+                    let c = Cylinder::new(fr, Length::from_mm(r), Sense::Forward).unwrap();
+                    let (lo, hi) = if axis.dot(along) > 0.0 {
+                        (from, to)
+                    } else {
+                        (-to, -from)
+                    };
+                    let width = if around == Around::Whole {
+                        TAU
+                    } else {
+                        FRAC_PI_2
+                    };
+                    let e = Extent2d::from_bounds(0.0, lo, width * r, hi).unwrap();
+                    (Surface::Cylinder(c), e)
+                };
+                // (from, to, radius, gap, angles, the answer: the meridian's arc between
+                // tube angles (in turns), no curve, or not read so)
+                let lower = if inner { None } else { Some((0.75, 1.0)) };
+                let cases = [
+                    (0.0, 20.0, small, 0.0, Around::Whole, Some(Some((v0, v1)))),
+                    (
+                        -0.5,
+                        20.0,
+                        small,
+                        0.0,
+                        Around::Whole,
+                        inner.then_some(Some((v0, v1))),
+                    ),
+                    (
+                        -20.0,
+                        0.0,
+                        small,
+                        0.0,
+                        Around::Whole,
+                        inner.then_some(Some((v0, v1))),
+                    ),
+                    (-20.0, 0.0, small, 0.0, Around::OuterQuarter, Some(lower)),
+                    (
+                        -20.0,
+                        0.0,
+                        small,
+                        0.0,
+                        Around::InnerQuarter,
+                        inner.then_some(Some((v0, v1))),
+                    ),
+                    (0.0, 20.0, small, 0.1, Around::Whole, Some(None)),
+                    (0.0, 20.0, 0.6, 0.0, Around::Whole, None),
+                ];
+                for (from, to, r, gap, around, want) in cases {
+                    let (cyl, ce) = leg(from, to, r, gap, around);
+                    for first in [true, false] {
+                        let got = if first {
+                            super::bend::meridian(&torus, &te, &cyl, &ce, 1e-9)
+                        } else {
+                            super::bend::meridian(&cyl, &ce, &torus, &te, 1e-9)
+                        };
+                        let what = format!("{v0} {v1} {u} {from} {to} {gap} {r}");
+                        let (Some(got), Some(want)) = (got.clone(), want) else {
+                            assert!(got.is_none() && want.is_none(), "{what} {got:?}");
+                            continue;
+                        };
+                        if want.is_none() && matches!(got, Closed::Solved(Intersection::Empty)) {
+                            continue;
+                        }
+                        let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+                            panic!("{what} {got:?}");
+                        };
+                        let at = |v: f64| {
+                            let (sn, cs) = fmath::sin_cos(v * TAU);
+                            m + (radial * cs + z * sn) * small
+                        };
+                        let Some((w0, w1)) = want else {
+                            // the leg short of the meridian; the inner quarter against the
+                            // outer quarter meets at the meridian's lowest point alone
+                            assert!(curves.is_empty(), "{what} {curves:?}");
+                            for p in &points {
+                                assert!(p.point.distance(at(0.75)) < 1e-9, "{what} {p:?}");
+                            }
+                            continue;
+                        };
+                        assert!(points.is_empty(), "{what} {points:?}");
+                        assert_eq!(curves.len(), 1, "{what} {curves:?}");
+                        let c = &curves[0];
+                        assert_eq!(c.contact, super::Contact::Tangent);
+                        // the arc runs between the extents' tube angles
+                        let (e0, e1) = (at(w0), at(w1));
+                        let ends = [c.span.min(), c.span.max()].map(|s| c.curve.point(s));
+                        let hit = |a: Point3, b: Point3| a.distance(b) < 1e-9;
+                        assert!(
+                            (hit(ends[0], e0) && hit(ends[1], e1))
+                                || (hit(ends[0], e1) && hit(ends[1], e0)),
+                            "{ends:?}"
+                        );
+                        for k in 0..=8 {
+                            let s =
+                                c.span.min() + (c.span.max() - c.span.min()) * f64::from(k) / 8.0;
+                            let p = c.curve.point(s);
+                            // on the meridian circle, in its plane
+                            assert!(((p - m).length() - small).abs() < 1e-12, "{p:?}");
+                            assert!((p - o).dot(along).abs() < 1e-12, "{p:?}");
+                        }
+                        // the full dispatch gives the same answer
+                        let full = if first {
+                            intersect(&torus, &te, &cyl, &ce, acc(), res())
+                        } else {
+                            intersect(&cyl, &ce, &torus, &te, acc(), res())
+                        };
+                        assert!(
+                            matches!(&full, Closed::Solved(Intersection::Pieces { curves, .. }) if curves.len() == 1),
+                            "{full:?}"
+                        );
+                    }
+                }
+            }
+            // more than half a turn with the carrying leg: the tube's inner half only
+            let wide = Extent2d::from_bounds(0.0, v0, 0.6, v1).unwrap();
+            let q = torus.point(Point2::new(0.0, 0.0));
+            let radial = ((q - o) - z * (q - o).dot(z))
+                .normalized()
+                .unwrap()
+                .as_vec();
+            let along = -z.cross(radial);
+            let fr = Frame::new(o + radial * big, along, radial).unwrap();
+            let c = Cylinder::new(fr, Length::from_mm(small), Sense::Forward).unwrap();
+            let ce = Extent2d::from_bounds(0.0, 0.0, TAU * small, 20.0).unwrap();
+            let got = super::bend::meridian(&torus, &wide, &Surface::Cylinder(c), &ce, 1e-9);
+            assert_eq!(got.is_some(), inner);
+        }
+    }
+}
+
+/// Two ring tori of one tube radius on parallel axes whose level centre circles touch (two
+/// bends in a row, PF1571: the bull-nose's corner at the join of the line and the arc
+/// against the corner's sweep round the arc) meet along the meridian through the touch point
+/// alone, tangent, where the extents keep out the crossing curve (`bend.rs`), outside and
+/// inside, in either order; with the crossing curve's halves on the same side of the
+/// meridian's plane they are not read so.
+#[test]
+fn two_ring_tori_bends_in_a_row_touch_along_the_meridian() {
+    use scx_surface::Torus;
+    let torus = |o: [f64; 3], x: [f64; 3], big: f64| {
+        let f = frame(o, [0.0, 0.0, 1.0], x);
+        Surface::Torus(
+            Torus::new(
+                f,
+                Length::from_mm(big),
+                Length::from_mm(0.5),
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
+    };
+    let ext = |u: [f64; 2], v: [f64; 2]| Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap();
+    // The corner: R 1.5 about (20, 0), u from +y over -x, its outer lower quarter.
+    let a = torus([20.0, 0.0, -1.0], [0.0, 1.0, 0.0], 1.5);
+    let ae = ext([0.0, 0.5], [0.75, 1.0]);
+    let outer = torus([20.0, 10.0, -1.0], [0.0, -1.0, 0.0], 8.5);
+    let inner = torus([20.0, -7.0, -1.0], [0.0, 1.0, 0.0], 8.5);
+    let (bottom, out) = (Point3::new(20.0, 1.5, -1.5), Point3::new(20.0, 2.0, -1.0));
+    // (the other torus, its extent, whether the meridian is the answer)
+    let cases = [
+        // outside, round the arc towards +x, its inner lower quarter: the sweep's wall
+        (&outer, ext([0.0, 0.25], [0.5, 0.75]), true),
+        // outside, its outer lower quarter, on the corner's side: the curve may be there
+        (&outer, ext([-0.25, 0.0], [0.75, 1.0]), false),
+        // inside, its outer lower quarter on the corner's side
+        (&inner, ext([0.0, 0.25], [0.75, 1.0]), true),
+        // inside, its inner lower quarter on the corner's side
+        (&inner, ext([0.0, 0.25], [0.5, 0.75]), false),
+    ];
+    for (b, be, want) in cases {
+        for first in [true, false] {
+            let got = if first {
+                super::bend::meridian(&a, &ae, b, &be, 1e-9)
+            } else {
+                super::bend::meridian(b, &be, &a, &ae, 1e-9)
+            };
+            let Some(got) = got else {
+                assert!(!want, "{be:?}");
+                continue;
+            };
+            assert!(want, "{be:?} {got:?}");
+            let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+                panic!("{got:?}");
+            };
+            assert!(points.is_empty(), "{points:?}");
+            assert_eq!(curves.len(), 1, "{curves:?}");
+            let c = &curves[0];
+            assert_eq!(c.contact, super::Contact::Tangent);
+            let ends = [c.span.min(), c.span.max()].map(|s| c.curve.point(s));
+            let hit = |p: Point3, q: Point3| p.distance(q) < 1e-9;
+            assert!(
+                (hit(ends[0], bottom) && hit(ends[1], out))
+                    || (hit(ends[0], out) && hit(ends[1], bottom)),
+                "{ends:?}"
+            );
+            for k in 0..=8 {
+                let s = c.span.min() + (c.span.max() - c.span.min()) * f64::from(k) / 8.0;
+                let p = c.curve.point(s);
+                assert!((p.x - 20.0).abs() < 1e-12, "{p:?}");
+                assert!(
+                    (p.distance(Point3::new(20.0, 1.5, -1.0)) - 0.5).abs() < 1e-12,
+                    "{p:?}"
+                );
+            }
+        }
+    }
+}
