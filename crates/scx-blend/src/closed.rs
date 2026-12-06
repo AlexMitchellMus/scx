@@ -1487,12 +1487,9 @@ fn crossings(
             let Some(domain) = Extent1d::new(c.interval[0], c.interval[1]) else {
                 return Ok(None);
             };
-            let inv = match c.curve.invert_within(point, Some(&domain), budget, stop) {
-                Ok(i) => i,
-                Err(scx_curve::CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-                Err(scx_curve::CurveError::Stopped) => return Err(TraceError::Stopped),
-                Err(_) => return Ok(None),
-            };
+            // a failed inversion is the step's refusal, not no foot (row `PF1555`)
+            let inv =
+                crate::foot::on_curve(c.curve.invert_within(point, Some(&domain), budget, stop))?;
             let foot = *inv.foot();
             let gap = up(foot.distance);
             let vertex = leave::near_vertex(c, point, lb + c.accuracy);

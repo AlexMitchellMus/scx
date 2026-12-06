@@ -35,15 +35,16 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2, Line};
-use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::{Closed, Plane, Surface, SurfaceError};
+use scx_surface::{Closed, Plane, Surface};
 
 use crate::crease_trim::{Creased, Cut, end_plane, slab};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, closed_region};
@@ -566,12 +567,11 @@ fn section(
         return Ok(plane);
     }
     let tol = res.approx().mm();
-    // The foot's uv; a spent budget or a set stop ends the build, any other refusal is no foot.
-    let mut uv = |surface: &Surface, q: Point3| match surface.invert(q, None, None, budget, stop) {
-        Ok(i) => Ok(Some(i.foot().at)),
-        Err(SurfaceError::Exhausted(x)) => Err(InsertError::from(x)),
-        Err(SurfaceError::Stopped) => Err(InsertError::from(Stopped)),
-        Err(_) => Ok(None),
+    // The foot's uv; a spent budget or a set stop ends the build, an undecided foot is none
+    // and any other failure is the build's refusal (row `PF1555`).
+    let mut uv = |surface: &Surface, q: Point3| -> Result<Option<Point2>, InsertError> {
+        let inverted = surface.invert(q, None, None, budget, stop);
+        Ok(crate::foot::on_surface(inverted)?.map(|i| i.foot().at))
     };
     let mut around = |surface: &Surface| -> Result<Option<Extent2d>, InsertError> {
         let (Some(a), Some(b)) = (uv(surface, from)?, uv(surface, to)?) else {

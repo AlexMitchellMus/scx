@@ -608,6 +608,9 @@ pub enum InsertError {
     Exhausted(Exhausted),
     /// The caller stopped the blend.
     Stopped,
+    /// A foot the step needs was not read: its inversion failed for a cause other than the
+    /// budget or a stop, which is not "no foot" (row `PF1555`).
+    Foot(crate::Unread),
     /// A new face runs through the cavity behind a wall (row `BL40`).
     BreaksThrough(Box<crate::room::BreaksThrough>),
     /// Two rounds at a turn so near straight that their mitre's place is not certified
@@ -720,6 +723,7 @@ impl InsertError {
             | Self::Lineage(_) => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
+            Self::Foot(cause) => cause.kind(),
         }
     }
 
@@ -770,6 +774,7 @@ impl InsertError {
             Self::Lineage(_) => "blend_lineage",
             Self::Exhausted(_) => "blend_exhausted",
             Self::Stopped => "blend_stopped",
+            Self::Foot(_) => "blend_foot",
             Self::BreaksThrough(_) => "blend_breaks_through",
             Self::NearStraight { .. } => "blend_near_straight",
             Self::TooLarge { .. } => "blend_too_large",
@@ -993,6 +998,7 @@ impl fmt::Display for InsertError {
             Self::Lineage(cause) => write!(f, "{cause}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the blend was stopped"),
+            Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
             Self::BreaksThrough(b) => match b.fit() {
                 Some(fit) => write!(
                     f,
@@ -9271,20 +9277,18 @@ impl Insert<'_> {
         for (e, q) in ends.iter_mut().zip([at, to]) {
             e.0 = q;
             for (k, s) in [&ss, &fs].into_iter().enumerate() {
-                let foot = match s.invert(
+                // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+                let inverted = s.invert(
                     q,
                     None,
                     dom.get(k).copied().flatten().as_ref(),
                     budget,
                     self.stop,
-                ) {
-                    Ok(i) => i.into_foot(),
-                    Err(scx_surface::SurfaceError::Exhausted(x)) => {
-                        return Err(InsertError::Exhausted(x));
-                    }
-                    Err(scx_surface::SurfaceError::Stopped) => return Err(InsertError::Stopped),
-                    Err(_) => return Ok(None),
+                );
+                let Some(i) = crate::foot::on_surface(inverted)? else {
+                    return Ok(None);
                 };
+                let foot = i.into_foot();
                 if let Some(slot) = e.1.get_mut(k) {
                     *slot = foot.at;
                 }
@@ -9378,12 +9382,10 @@ impl Insert<'_> {
             return Ok(None);
         };
         let longer = Curve::Nurbs(Arc::new(longer));
-        let foot = match longer.invert_within(to, Some(&wide), budget, self.stop) {
-            Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f,
-            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
-            Err(_) => return Ok(None),
-        };
+        // a failed inversion is the step's refusal, not no foot (row `PF1555`)
+        let (Inversion::Inside(f) | Inversion::Outside(f)) =
+            crate::foot::on_curve(longer.invert_within(to, Some(&wide), budget, self.stop))?;
+        let foot = f;
         if !(foot.distance <= self.reach) {
             return Ok(None);
         }
@@ -11600,12 +11602,13 @@ fn invert_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Inversion>, InsertError> {
-    match curve.invert_within(p, Some(interval), budget, stop) {
-        Ok(inv) => Ok(Some(inv)),
-        Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
-        Err(CurveError::Stopped) => Err(InsertError::Stopped),
-        Err(_) => Ok(None),
-    }
+    // a failed inversion is the step's refusal, not no foot (row `PF1555`)
+    Ok(Some(crate::foot::on_curve(curve.invert_within(
+        p,
+        Some(interval),
+        budget,
+        stop,
+    ))?))
 }
 
 /// The distance from `p` to its foot on `curve` within `interval`, `None` where the foot
@@ -11766,7 +11769,9 @@ fn curved_piece(
         let i = match curve.invert_within(p, Some(interval), &mut budget, stop) {
             Ok(i) => i,
             Err(CurveError::Stopped) => return Err(InsertError::Stopped),
-            Err(_) => return Ok(None),
+            Err(CurveError::Exhausted(_)) => return Ok(None),
+            // any other failure is the step's refusal, not no piece (row `PF1555`)
+            Err(e) => return Err(InsertError::Foot(crate::Unread::Curve(e))),
         };
         let f = curve.foot_within(interval, p, i);
         if f.distance > tol {

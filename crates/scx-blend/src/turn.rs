@@ -1227,12 +1227,12 @@ fn marched_mitre(
     let mut ends = [(n.x, [origin; 2]), (c, [origin; 2])];
     for (q, uv) in &mut ends {
         for (slot, (s, d)) in uv.iter_mut().zip(n.s.into_iter().zip(n.d)) {
-            *slot = match s.invert(*q, None, Some(&d), budget, stop) {
-                Ok(i) => i.into_foot().at,
-                Err(SurfaceError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
-                Err(SurfaceError::Stopped) => return Err(CornerError::Stopped),
-                Err(_) => return Ok(None),
+            // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+            let Some(i) = crate::foot::on_surface(s.invert(*q, None, Some(&d), budget, stop))?
+            else {
+                return Ok(None);
             };
+            *slot = i.into_foot().at;
         }
     }
     let tol = res.approx().mm();
