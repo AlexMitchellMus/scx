@@ -8,16 +8,18 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_brep::{
-    Brep, Carry, Changes, Document, EdgeShape, Face, FaceRecord, FaceSide, Touch, TransformError,
-    UseGeom, carry,
+    Brep, Carry, Changes, Document, Edge, EdgeShape, Face, FaceRecord, FaceSide, Touch,
+    TransformError, UseGeom, Vertex, carry,
 };
 use scx_curve::Curve2;
+use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::math::Affine;
-use scx_num::units::{Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::pcurve_of;
 use scx_testkit::bodies::{Kind, generate};
@@ -54,7 +56,7 @@ fn mirror() -> Affine {
 
 /// Every point of the body to compare: vertices, and nine samples along each edge.
 fn samples(b: &Brep) -> Vec<Point3> {
-    let mut out: Vec<Point3> = b.vertices().map(scx_brep::Vertex::point).collect();
+    let mut out: Vec<Point3> = b.vertices().map(Vertex::point).collect();
     for e in b.edges() {
         if let EdgeShape::Curve { curve, interval } = e.shape() {
             for i in 0..=8 {
@@ -406,6 +408,91 @@ fn bounds_scale_with_the_map() {
     // A rigid motion leaves every bound as it was.
     let (r, _) = moved(&b, &rigid());
     assert!(r.edges().all(|e| e.accuracy().is_none()));
+}
+
+/// Row PF1628: a similarity keeps a certificate. Every edge, vertex and use of a block given a
+/// certified bound well inside the resolution: a rigid motion and a mirror keep each one as
+/// it was, a uniform scale keeps it certified with its bound times the scale (down as well
+/// as up: the identity keeps it at any size), and a map that is not a similarity keeps none
+/// as a proof (the certificate read other geometry: `Unproven`, or within the resolution
+/// gone).
+#[test]
+fn a_similarity_keeps_certified_records() {
+    let bound = 1.0e-9;
+    let rec = |mm: f64| {
+        Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Certified(Cert {
+                claim: Claim::CurveOnSurfaces,
+                bound: Length::from_mm(mm),
+                method: Method::Interval,
+                reads: Reads::NONE,
+            }),
+        })
+    };
+    let b = body(Kind::Block, 1, 1);
+    let mut d = b.edit();
+    let (es, vs, fs): (Vec<_>, Vec<_>, Vec<_>) = (
+        b.edges().map(Edge::id).collect(),
+        b.vertices().map(Vertex::id).collect(),
+        b.faces().map(Face::id).collect(),
+    );
+    for e in es {
+        d.edge_mut(e).unwrap().accuracy = Some(rec(bound));
+    }
+    for v in vs {
+        d.vertex_mut(v).unwrap().accuracy = Some(rec(bound));
+    }
+    for f in fs {
+        for u in d
+            .face_mut(f)
+            .unwrap()
+            .loops
+            .iter_mut()
+            .flat_map(|l| &mut l.uses)
+        {
+            u.bound = Some(rec(bound));
+        }
+    }
+    let b = d.finish(&doc()).unwrap().0;
+    let records = |m: &Brep| {
+        let mut all: Vec<Option<Recorded>> = m.edges().map(|e| e.accuracy().copied()).collect();
+        all.extend(m.vertices().map(|v| v.accuracy().copied()));
+        all.extend(m.faces().flat_map(|f| {
+            f.loops()
+                .flat_map(|l| l.uses().map(|u| u.bound().copied()).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        }));
+        all
+    };
+    let n = records(&b).len();
+    assert!(n > 0 && records(&b).iter().all(|r| *r == Some(*rec(bound))));
+    for (name, a, k) in [
+        ("rigid", rigid(), 1.0),
+        ("mirror", mirror(), 1.0),
+        ("up", scale(8.0), 8.0),
+        ("down", scale(0.125), 0.125),
+    ] {
+        let got = records(&moved(&b, &a).0);
+        assert_eq!(got.len(), n, "{name}");
+        for r in got {
+            let r = r.unwrap_or_else(|| panic!("{name}: a record dropped"));
+            let Basis::Certified(c) = r.basis else {
+                panic!("{name}: {:?}", r.basis);
+            };
+            assert_eq!(r.acc.length().mm(), bound * k, "{name}");
+            assert_eq!(c.bound.mm(), bound * k, "{name}");
+        }
+    }
+    let shear = Affine::from_axes(
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.6, 1.3, 0.0),
+        Vec3::new(0.2, -0.4, 0.7),
+        Point3::new(1.0, 2.0, 3.0),
+    );
+    for r in records(&moved(&b, &shear).0).into_iter().flatten() {
+        assert!(!matches!(r.basis, Basis::Certified(_)), "shear: {r:?}");
+    }
 }
 
 /// A body mapped there and back keeps no more than the first trip gave it: a use's record is

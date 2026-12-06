@@ -5,7 +5,7 @@
 //! nothing, or an entity of the wrong kind, is the reader's to refuse; the types do not prevent
 //! it, so a test can build any hostile model directly.
 
-use crate::geometry::{Curve, Placement, Surface};
+use crate::geometry::{Curve, Pcurve, Placement, Surface};
 
 /// A neutral model: the entities of one source, by kind, in the source's order.
 #[derive(Clone, Debug, PartialEq)]
@@ -206,6 +206,9 @@ pub struct Coedge {
     pub edge: String,
     /// Whether it runs the edge from its start to its end.
     pub sense: Sense,
+    /// Its image in its face's surface carrier's chart, where the source states one exactly;
+    /// `None` where it states none (a reader then makes its own from the edge and the surface).
+    pub pcurve: Option<Pcurve>,
 }
 
 /// An edge: a piece of a curve between two vertices.

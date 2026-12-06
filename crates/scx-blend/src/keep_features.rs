@@ -28,9 +28,8 @@
 //! the Boolean's; none is written twice.
 //!
 //! **Decided before the blend** ([`ahead`]), on the pin's step 1 and the band's closed form:
-//! an asked edge whose round is the same in every section (of one size, or a law on a
-//! straight edge between planes), either
-//! straight between two faces each a plane or a cylinder about a line along it, or a closed
+//! an asked edge whose round is the same in every section (of one size; a law's is read as
+//! below), either straight between two faces each a plane or a cylinder about a line along it, or a closed
 //! circle on a plane square to its axis whose other face turns about that axis (a rim); on
 //! each of its faces, a loop holding no asked edge whose rim edges are all concave (a boss) or
 //! all convex (a cut), its faces cut off from the rest of the body by the rim; the footprint
@@ -49,9 +48,15 @@
 //! the band misses the footprint the Boolean's set is the blend's). A constant round's
 //! footprint astride its contact line takes the blend as it is, the cliff overflow's route
 //! (the pin builds an astride pocket and refuses an astride boss in its overflow, before its
-//! sections). A law on a rim or on a
-//! curved support is not read. On a
-//! curved support only a cut is kept (the pin's sections keep a cut on any support, and the
+//! sections). Any other law's band (on a rim, on a curved support, or along an edge
+//! `LawWidth` does not read) is read per footprint as the band of the round of the law's
+//! greatest value over the footprint's span (along a straight edge, or of angle about a rim's
+//! axis; [`widest`]: the band widens with the size), its contact read at the edge as for one
+//! size, and keeps a footprint whose near side, towards the edge, lies inside it, its far side
+//! running on as it likes (on a cylinder along the edge: some of it inside the arc), the
+//! pin's sections keeping it whatever the size (PF1076). Where that reading is wider than the
+//! law's band at the footprint, the footprint takes the Boolean's set, which is the blend's
+//! where the band misses it. On a curved support only a cut is kept (the pin's sections keep a cut on any support, and the
 //! Boolean here does the same). A boss stands only on a plane. One whose walls keep inside its
 //! footprint's column (planes and cylinders along the normal, cones about it narrowing away
 //! from the face, capped by planes square to it) is put back by that column; one leaving it
@@ -307,19 +312,19 @@ pub(crate) fn ahead(
                 Err(_) => return Err(InsertError::Stopped),
             };
             let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
-            // a law's band narrows and widens with it: its greatest width over the footprint is
-            // read from the law's certified range (a straight `Curve::Line` edge only, whose
-            // parameter runs with the length along it; a law on a rim is not read)
-            let law = match (&ask.size, along) {
-                (Size::Law(l), Along::Line(dir)) => {
-                    let Some(w) =
-                        LawWidth::of(l, edge, e.ends(), curve, *interval, dir, &contact, a)
-                    else {
-                        continue;
-                    };
-                    Some(w)
+            // a law's band narrows and widens with it. On a plane along a straight
+            // `Curve::Line` edge (whose parameter runs with the length along it) its greatest
+            // width over the footprint is read from the law's certified range and the wedge
+            // (`LawWidth`); any other law's band is read per footprint, as the band of the
+            // law's greatest value over the footprint's span (`widest`)
+            let law = match &ask.size {
+                Size::Law(l) => Some(l),
+                _ => None,
+            };
+            let strip = match (law, along) {
+                (Some(l), Along::Line(dir)) => {
+                    LawWidth::of(l, edge, e.ends(), curve, *interval, dir, &contact, a)
                 }
-                (Size::Law(_), Along::Ring { .. }) => continue,
                 _ => None,
             };
             for (k, &support) in contact.faces.iter().enumerate() {
@@ -331,36 +336,92 @@ pub(crate) fn ahead(
                 };
                 let normal = plane(support).map(|f| Vec3::from(f.z()));
                 // the band on a plane, or on a curved support the round runs along (module
-                // docs); none on any other support
-                let band = match (along, normal, face.surface()) {
-                    (Along::Line(dir), Some(_), _) => Band::strip(a, b, dir, foot, law),
-                    // a law's band on a curved support is not read
-                    _ if law.is_some() => continue,
-                    (Along::Ring { centre, axis }, Some(_), _) => Band::ring(centre, axis, a, foot),
-                    (Along::Line(dir), None, Surface::Cylinder(c)) => {
-                        let Some(band) = Band::arc(a, b, dir, foot, c.frame().origin(), zone)
+                // docs); none on any other support. A law's is read per footprint below,
+                // unless it is a strip `LawWidth` reads.
+                let surface = face.surface();
+                let band = match (along, normal, strip) {
+                    (Along::Line(dir), Some(_), Some(w)) => {
+                        Some(Band::strip(a, b, dir, foot, Across::Law(w)))
+                    }
+                    _ if law.is_some() => {
+                        if band_of(along, normal.is_some(), surface, (a, b), foot, zone, true)
+                            .is_none()
+                        {
+                            continue;
+                        }
+                        None
+                    }
+                    _ => {
+                        let Some(band) =
+                            band_of(along, normal.is_some(), surface, (a, b), foot, zone, false)
                         else {
                             continue;
                         };
-                        band
+                        Some(band)
                     }
-                    (
-                        Along::Ring { centre, axis },
-                        None,
-                        Surface::Cylinder(_) | Surface::Cone(_),
-                    ) => Band::slab(centre, axis, a, foot),
-                    _ => continue,
                 };
                 for l in face.loops() {
                     if l.uses().any(|u| asked.contains(&u.edge().id())) {
                         continue;
                     }
                     budget.charge(1)?;
+                    // a law's band over this footprint: the band of a constant round of the
+                    // law's greatest value over the footprint's span, read on its near side
+                    let widened;
+                    let band = match (&band, law) {
+                        (Some(band), _) => band,
+                        (None, Some(edge_law)) => {
+                            let Some(size) = loop_box(l).and_then(|footbox| {
+                                widest(edge_law, edge, e.ends(), curve, *interval, a, footbox)
+                            }) else {
+                                continue;
+                            };
+                            let read = crate::trace::contact(
+                                body,
+                                edge,
+                                &size,
+                                ask.section,
+                                cx.doc.resolution().approx(),
+                                &mut budget,
+                                cx.stop,
+                            );
+                            let wide = match read {
+                                Ok(read) => {
+                                    retried = retried.or(read.retried);
+                                    let Some(c) = read.value else {
+                                        continue;
+                                    };
+                                    c
+                                }
+                                Err(TraceError::Exhausted(x)) => {
+                                    return Err(InsertError::Exhausted(x));
+                                }
+                                Err(_) => return Err(InsertError::Stopped),
+                            };
+                            let feet = wide.station.feet();
+                            let Some(&foot) = wide
+                                .faces
+                                .iter()
+                                .position(|&f| f == support)
+                                .and_then(|i| feet.get(i))
+                            else {
+                                continue;
+                            };
+                            let Some(b) =
+                                band_of(along, normal.is_some(), surface, (a, b), foot, zone, true)
+                            else {
+                                continue;
+                            };
+                            widened = b;
+                            &widened
+                        }
+                        (None, None) => continue,
+                    };
                     let rim: Vec<_> = l.uses().map(|u| u.edge().id()).collect();
                     let foot = match normal {
-                        Some(normal) => footprint(l, &band, normal, zone)
+                        Some(normal) => footprint(l, band, normal, zone)
                             .map(|(frame, segs, footbox)| (Some((normal, frame, segs)), footbox)),
-                        None => curved_footprint(l, &band, zone).map(|footbox| (None, footbox)),
+                        None => curved_footprint(l, band, zone).map(|footbox| (None, footbox)),
                     };
                     let Some(foot) = foot else {
                         continue;
@@ -458,6 +519,139 @@ impl Along {
     }
 }
 
+/// The band on a support (a plane where `plane`, else `surface`) of a round running `along`
+/// the edge `a`..`b` with its contact there at `foot` (module docs): a strip or a ring on a
+/// plane, an arc on a cylinder along a straight edge, a slab on a cylinder or cone about a
+/// rim's axis; `None` on any other support. A law's band (`near`, at its greatest value over
+/// a footprint, [`widest`]) is read on its near side ([`Across`]).
+fn band_of(
+    along: Along,
+    plane: bool,
+    surface: &Surface,
+    (a, b): (Point3, Point3),
+    foot: Point3,
+    zone: f64,
+    near: bool,
+) -> Option<Band> {
+    match (along, plane, surface) {
+        (Along::Line(dir), true, _) => {
+            let across = if near {
+                Across::Near(false)
+            } else {
+                Across::Whole
+            };
+            Some(Band::strip(a, b, dir, foot, across))
+        }
+        (Along::Ring { centre, axis }, true, _) => Some(Band::ring(centre, axis, a, foot, near)),
+        (Along::Line(dir), false, Surface::Cylinder(c)) => {
+            Band::arc(a, b, dir, foot, c.frame().origin(), zone, near)
+        }
+        (Along::Ring { centre, axis }, false, Surface::Cylinder(_) | Surface::Cone(_)) => {
+            Some(Band::slab(centre, axis, a, foot, near))
+        }
+        _ => None,
+    }
+}
+
+/// The box of loop `l`'s edges; `None` where an edge has none.
+fn loop_box(l: scx_brep::Loop<'_>) -> Option<Extent3d> {
+    let mut boxed = scx_num::extent3d::Hull3d::EMPTY;
+    for u in l.uses() {
+        boxed.add_extent(u.edge().bounding_box()?);
+    }
+    boxed.finish()
+}
+
+/// The constant size of the law `l`'s greatest value (a bound from its certified range) over
+/// the span of the edge `edge` (of `ends`, along `curve` over `interval`, from `a`) a
+/// footprint of box `footbox` lies along: on a [`Curve::Line`] the box's span along it, on a
+/// [`Curve::Circle`] the box's span of angle about its axis (the box seen along the axis is
+/// the hull of its corners, so its corners' angles bound it, where they span less than a half
+/// turn); else, or past a half turn, the whole edge. The band of that size is as wide as the
+/// law's anywhere over the footprint (its width grows with the size). `None` for a law not
+/// on the edge or a range not read.
+fn widest(
+    l: &crate::EdgeLaw,
+    edge: scx_brep::EdgeId,
+    ends: [scx_brep::VertexId; 2],
+    curve: &Curve,
+    interval: scx_num::extent1d::Extent1d,
+    a: Point3,
+    footbox: Extent3d,
+) -> Option<Size> {
+    let (ta, tb) = (interval.min(), interval.max());
+    let law = l.on(edge, [ta, tb], ends).ok()?;
+    let whole = vec![[ta, tb]];
+    let spans = match curve {
+        Curve::Line(_) => {
+            let d = curve.point(tb) - a;
+            let length = d.length();
+            if length.is_nan() || length <= 0.0 {
+                whole
+            } else {
+                let dir = d / length;
+                let (lo, hi) = corners(footbox)
+                    .into_iter()
+                    .map(|c| ((c - a).dot(dir) / length).clamp(0.0, 1.0))
+                    .fold((1.0_f64, 0.0_f64), |(lo, hi), s| (lo.min(s), hi.max(s)));
+                vec![[ta + lo * (tb - ta), ta + hi.max(lo) * (tb - ta)]]
+            }
+        }
+        Curve::Circle(c) => {
+            let f = c.frame();
+            let (o, x, y): (Point3, Vec3, Vec3) = (f.origin(), f.x().into(), f.y().into());
+            let sign = c.sense().sign();
+            let mut angles = Vec::with_capacity(8);
+            for p in corners(footbox) {
+                let w = p - o;
+                let (u, v) = (w.dot(x), sign * w.dot(y));
+                if scx_num::fmath::hypot(u, v) <= 0.0 {
+                    angles.clear();
+                    break;
+                }
+                angles.push(scx_num::fmath::atan2(v, u));
+            }
+            angles.sort_by(f64::total_cmp);
+            // the least arc holding every angle: the circle less its widest gap
+            let turn = 2.0 * core::f64::consts::PI;
+            let gap = |i: usize| match (angles.get(i), angles.get(i + 1)) {
+                (Some(p), Some(q)) => q - p,
+                (Some(p), None) => angles.first().map_or(turn, |q| q + turn - p),
+                _ => 0.0,
+            };
+            let widest_gap = (0..angles.len()).max_by(|&i, &j| gap(i).total_cmp(&gap(j)));
+            match widest_gap {
+                Some(i) if turn - gap(i) < 0.5 * turn => {
+                    let start = angles.get((i + 1) % angles.len()).copied().unwrap_or(0.0);
+                    let len = turn - gap(i);
+                    // into the edge's parameter, a turn from `ta`
+                    let t0 = ta + (start - ta).rem_euclid(turn);
+                    let mut out = vec![[t0, (t0 + len).min(tb)]];
+                    if t0 + len > tb {
+                        out.push([ta, ta + (t0 + len - tb)]);
+                    }
+                    out
+                }
+                _ => whole,
+            }
+        }
+        _ => whole,
+    };
+    let mut most = f64::NEG_INFINITY;
+    for [t0, t1] in spans {
+        let r = law.range(t0, t1.max(t0))?;
+        most = most.max(r.lo).max(r.hi);
+    }
+    if !(most.is_finite() && most > 0.0) {
+        return None;
+    }
+    let size = Length::from_mm(most);
+    Some(match l.measure() {
+        scx_surface::blend::Measure::Radius => Size::Radius(size),
+        scx_surface::blend::Measure::ChordWidth => Size::ChordWidth(size),
+    })
+}
+
 /// The part of a support a round takes (its band). The round is the same in every section
 /// ([`Along`]), so its band runs between the asked edge and the line of the ball's contact,
 /// both the section's points carried along the edge or turned about the axis.
@@ -476,9 +670,8 @@ enum Band {
         x: Vec3,
         /// Each slab's unit direction and span.
         slabs: Vec<(Vec3, [f64; 2])>,
-        /// A law round's width across a strip (its second slab, whose far side it then
-        /// replaces), read along the first.
-        law: Option<LawWidth>,
+        /// How the last slab (across from the edge) is read.
+        across: Across,
     },
     /// A rim round's on its plane: the ring between the edge's circle and the circle of the
     /// ball's contact.
@@ -491,7 +684,29 @@ enum Band {
         x: Vec3,
         /// The ring's inner and outer radius.
         radii: [f64; 2],
+        /// For a law's band, read on its near side: whether the edge's circle is the outer
+        /// one (`None`: the footprint lies whole in the ring).
+        near: Option<bool>,
     },
+}
+
+/// How a band's last slab, the one across from the edge, keeps a footprint ([`Band::holds`]).
+#[derive(Clone, Copy)]
+enum Across {
+    /// Whole inside, by more than the zone each side.
+    Whole,
+    /// A law's strip: across from the edge the footprint starts inside the law's greatest
+    /// width over its span along the edge, and runs on as it likes.
+    Law(LawWidth),
+    /// A law's band at its greatest value over the footprint ([`widest`]): the footprint's
+    /// near side, the one towards the edge (at the slab's high end where `true`), lies inside
+    /// by more than the zone; its far side runs on as it likes (astride, as [`Self::Law`]).
+    Near(bool),
+    /// A law's arc on a cylinder at its greatest value over the footprint: some of the
+    /// footprint lies past the plane through the edge and the contact ruling, inside the arc
+    /// (on the support the arc is the set of points past that plane, so its near side then
+    /// does too).
+    Cap,
 }
 
 /// A law's band width along a straight edge between planes: the setback at the wedge is the
@@ -582,19 +797,19 @@ fn grow(span: &mut [f64; 2], lo: f64, hi: f64) {
 
 impl Band {
     /// A straight round's band on a plane: from the edge `a`..`b` along `dir` to the contact
-    /// line through `foot`.
-    /// A law's band (`law`) narrows and widens along the edge.
-    fn strip(a: Point3, b: Point3, dir: Vec3, foot: Point3, law: Option<LawWidth>) -> Self {
+    /// line through `foot`, its far slab read as `across` says (a law's band narrows and
+    /// widens along the edge).
+    fn strip(a: Point3, b: Point3, dir: Vec3, foot: Point3, across: Across) -> Self {
         let w = foot - a;
-        let across = w - dir * w.dot(dir);
-        let width = across.length();
-        let into = if width > 0.0 { across / width } else { across };
+        let off = w - dir * w.dot(dir);
+        let width = off.length();
+        let into = if width > 0.0 { off / width } else { off };
         let (s, t) = (0.0_f64, (b - a).dot(dir));
         Self::Slabs {
             at: a,
             x: dir,
             slabs: vec![(dir, [s.min(t), s.max(t)]), (into, [0.0, width])],
-            law,
+            across,
         }
     }
 
@@ -602,7 +817,8 @@ impl Band {
     /// (the edge's): from the edge `a`..`b` to the contact ruling through `foot`, the arc
     /// between them being on the far side from the axis of the plane through both rulings.
     /// `None` where that plane holds the axis or lies within `zone` of it at the rulings (a
-    /// half turn or more, or no width).
+    /// half turn or more, or no width). A law's (`near`) is read as [`Across::Cap`].
+    #[allow(clippy::too_many_arguments)]
     fn arc(
         a: Point3,
         b: Point3,
@@ -610,6 +826,7 @@ impl Band {
         foot: Point3,
         origin: Point3,
         zone: f64,
+        near: bool,
     ) -> Option<Self> {
         let edge = a + dir * (foot - a).dot(dir);
         let chord = foot - edge;
@@ -632,25 +849,30 @@ impl Band {
             at: edge,
             x: dir,
             slabs: vec![(dir, [s.min(t), s.max(t)]), (n, [0.0, f64::INFINITY])],
-            law: None,
+            across: if near { Across::Cap } else { Across::Whole },
         })
     }
 
     /// A rim round's band on a cylinder or cone about `axis` through `centre`: between the
-    /// heights along the axis of the edge's point `on` and of the contact `foot`.
-    fn slab(centre: Point3, axis: Vec3, on: Point3, foot: Point3) -> Self {
+    /// heights along the axis of the edge's point `on` and of the contact `foot`. A law's
+    /// (`near`) is read on its near side, the edge's height.
+    fn slab(centre: Point3, axis: Vec3, on: Point3, foot: Point3, near: bool) -> Self {
         let (h, k) = ((on - centre).dot(axis), (foot - centre).dot(axis));
         Self::Slabs {
             at: centre,
             x: axis,
             slabs: vec![(axis, [h.min(k), h.max(k)])],
-            law: None,
+            across: if near {
+                Across::Near(h >= k)
+            } else {
+                Across::Whole
+            },
         }
     }
 
     /// The ring about `axis` through `centre`, between the circle through `on` and the one
-    /// through `foot`.
-    fn ring(centre: Point3, axis: Vec3, on: Point3, foot: Point3) -> Self {
+    /// through `foot`. A law's (`near`) is read on its near side, the edge's circle.
+    fn ring(centre: Point3, axis: Vec3, on: Point3, foot: Point3, near: bool) -> Self {
         let off = |p: Point3| {
             let w = p - centre;
             w - axis * w.dot(axis)
@@ -663,6 +885,7 @@ impl Band {
             axis,
             x,
             radii: [r.min(contact), r.max(contact)],
+            near: near.then_some(r >= contact),
         }
     }
 
@@ -753,31 +976,35 @@ impl Band {
     }
 
     /// Whether the band keeps a footprint of `reach`: it lies strictly inside, by more than
-    /// `zone`; or, in a law's strip, across from the edge it starts inside the law's greatest
-    /// width over the footprint's span along the edge and runs on past the contact line
-    /// wherever it likes (astride: the pin's sections keep it whatever the size, and the
-    /// Boolean's set is the same wherever the band misses it).
+    /// `zone`; or, in a law's band ([`Across`], the ring's `near`), across from the edge it
+    /// starts inside the law's greatest width over the footprint's span along the edge and
+    /// runs on past the contact wherever it likes (astride: the pin's sections keep it
+    /// whatever the size, and the Boolean's set is the same wherever the band misses it).
     fn holds(&self, reach: &Reach, zone: f64) -> bool {
+        let inside = |x: f64, [lo, hi]: [f64; 2]| x > lo + zone && x < hi - zone;
         match self {
-            Self::Slabs { slabs, law, .. } => {
+            Self::Slabs { slabs, across, .. } => {
                 // a law's strip is read across once the footprint's span along the edge is
                 // inside the ends (the slabs are tested in order)
                 let along = reach.0.first();
-                slabs
-                    .iter()
-                    .zip(&reach.0)
-                    .enumerate()
-                    .all(|(i, ((_, [lo, hi]), r))| match law {
-                        Some(l) if i == 1 => along
+                let last = slabs.len().saturating_sub(1);
+                slabs.iter().zip(&reach.0).enumerate().all(
+                    |(i, (&(_, [lo, hi]), r))| match across {
+                        Across::Law(l) if i == 1 => along
                             .and_then(|s| l.greatest(*s))
-                            .is_some_and(|most| r[0] > lo + zone && r[0] < most - zone),
+                            .is_some_and(|most| inside(r[0], [lo, most])),
+                        Across::Near(at_hi) if i == last => {
+                            inside(if *at_hi { r[1] } else { r[0] }, [lo, hi])
+                        }
+                        Across::Cap if i == last => r[1] > lo + zone,
                         _ => r[0] > lo + zone && r[1] < hi - zone,
-                    })
+                    },
+                )
             }
-            Self::Ring { radii, .. } => reach
-                .0
-                .first()
-                .is_some_and(|r| r[0] > radii[0] + zone && r[1] < radii[1] - zone),
+            Self::Ring { radii, near, .. } => reach.0.first().is_some_and(|r| match near {
+                Some(outer) => inside(if *outer { r[1] } else { r[0] }, *radii),
+                None => r[0] > radii[0] + zone && r[1] < radii[1] - zone,
+            }),
         }
     }
 }
@@ -1471,7 +1698,10 @@ pub(crate) fn blend_kept(
         // perf: SD91: under a law round this Boolean (the round's NURBS face against the
         // planes it is tangent to) costs about 32x the round itself, 17.9x the pin's whole op
         // for a kept hole under a law round 7 -> 9 (10.19G vs 0.568G instructions), 24.8x
-        // for a hole astride a law round 0.2 -> 12.2's contact line (15.06G vs 0.608G)
+        // for a hole astride a law round 0.2 -> 12.2's contact line (15.06G vs 0.608G); the
+        // whole op 12.9x the pin's for a hole in a law round 3 -> 5's band on a cylinder
+        // (11.07G vs 0.860G) and 2.3x for a hole in a rim law round 3 -> 4 -> 3's band
+        // (55.92G vs 24.42G, the pin's body invalid; the round alone 8.83G)
         let step = boolean(&at, body, BooleanOp::Intersect, cx)
             .map_err(|e| refuse(face)(KeepError::Boolean(e)))?;
         let mapped = operand_origins(step.changes, |e| vec![live(&at, e)]);

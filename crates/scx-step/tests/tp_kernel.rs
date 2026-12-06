@@ -958,8 +958,9 @@ fn a_body_built_by_raising_its_accuracy_is_not_kept_as_surfaces() {
 /// body with it; a refused one is either still refused with the same cause (no face builds
 /// alone, or they cannot be sewn) or a sheet that keeps that cause, whose faces and faces left
 /// out are the body's faces, each once. At this commit `rod_doubled_edge` comes in as a sheet
-/// of 4 faces (3 refused alone and left out) and `closed-spline-cylinder` (its one face
-/// refused) stays refused. `ruled-spline-patch-reparametrised` (1 face left out) and
+/// of 4 faces (3 refused alone and left out) and `closed-spline-cylinder` as a sheet of 3 (the
+/// face its refusal names left out, the pin's first round, though it builds alone), with no
+/// retry round. `ruled-spline-patch-reparametrised` (1 face left out) and
 /// `rounded-cube-conic-corners` (13) come in as sheets too, but take 11 s and 32 s (their
 /// refused builds alone take 6 s and 13 s), so they are not run here.
 #[test]
@@ -1003,6 +1004,7 @@ fn refused_fixture_bodies_come_in_as_sheets_of_their_faces() {
                 assert_eq!(now.kind, scx_step::SolidOrSheet::Sheet, "{p:?}");
                 let s = now.surfaces.as_ref().unwrap();
                 assert_eq!(s.refused, was.why, "{p:?}");
+                assert_eq!(s.retries, 0, "{p:?}");
                 let mut file: Vec<u64> = body
                     .shells
                     .iter()
@@ -1027,4 +1029,37 @@ fn refused_fixture_bodies_come_in_as_sheets_of_their_faces() {
         sheets > 0,
         "no fixture is refused any more: pick a refused one"
     );
+}
+
+/// The pin's first left-out round (PF1642 slice 2, `surface_part`): the face a solid's
+/// refusal names is left out even where it builds alone, with that refusal as its cause.
+/// `closed-spline-cylinder`'s solid is refused for a face whose loop winds round its surface
+/// with no seam edge; alone that face builds, but it is left out and the other three come in
+/// as one sheet, with no retry round.
+#[test]
+fn the_face_a_solids_refusal_names_is_left_out_though_it_builds_alone() {
+    let p = "../scx-difftest/tests/data/pin-cases/step-fixtures/closed-spline-cylinder.step";
+    let ex = parse(&std::fs::read_to_string(p).unwrap())
+        .unwrap()
+        .exchange;
+    let plain = imported(&ex);
+    let why = plain.unbuilt[0].why.clone();
+    let BuildError::Pending { entity, .. } = why else {
+        panic!("{why:?}")
+    };
+    let imp = imported_as_surfaces(&ex);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let s = imp.built[0].surfaces.as_ref().unwrap();
+    assert_eq!(s.retries, 0);
+    assert_eq!(s.left_out.len(), 1, "{:?}", s.left_out);
+    assert_eq!(s.left_out[0].why, why);
+    let face = imp.read.bodies[0]
+        .shells
+        .iter()
+        .flat_map(|sh| &sh.faces)
+        .find(|f| f.entity == entity || f.surface == entity)
+        .unwrap()
+        .entity;
+    assert_eq!(s.left_out[0].entity, face);
+    assert_eq!(imp.built[0].faces.len(), 3);
 }

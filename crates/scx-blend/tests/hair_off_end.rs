@@ -7,7 +7,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, CornerKind, EndKind, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -136,13 +136,16 @@ fn tangent_box_round_volume(d: f64) -> f64 {
 /// (5e-6) the rib is the rib of that standoff; each row builds one valid solid with the
 /// closed-form volume within 1e-9 relative (the round's end moves by at most the standoff,
 /// 1e-5 over an end face under 15 mm^2: 3e-9 of the volume at most). The pin's rows on
-/// scx's own join, but 9e-6 and 1e-5, which it refuses (`LooseSpan`), and -1.1e-5, past its
-/// contact rule outside, which ends the round otherwise; the pin's own joins of all twelve are
+/// scx's own join (9e-6 and 1e-5 since PF1654 bridged the rim's grazing gap to the block's
+/// corner), but -1.1e-5, past its contact rule outside, which ends the round otherwise
+/// (`End(RunsOut)`, [`the_round_past_the_contact_rule_outside_is_refused`]); the pin's own joins of all twelve are
 /// the difftest's `fillets_pin_tests` cases (pt-10898b49, 13e58fe4, 7f6f21ee, ec4d5a98 among
 /// them), built at the pin's volume.
 #[test]
 fn a_round_ends_on_a_side_a_hair_off_its_cylinders_tangent_plane() {
-    for d in [0.0, 1e-10, 1e-9, 1e-7, 1e-6, -1e-9, -1e-7, -1e-6, -9e-6] {
+    for d in [
+        0.0, 1e-10, 1e-9, 1e-7, 1e-6, 9e-6, 1e-5, -1e-9, -1e-7, -1e-6, -9e-6,
+    ] {
         let b = tangent_box(d);
         let edges = top_arcs(&b);
         assert!(!edges.is_empty(), "{d:e}");
@@ -160,4 +163,36 @@ fn a_round_ends_on_a_side_a_hair_off_its_cylinders_tangent_plane() {
         let (v, want) = (vol(&got), tangent_box_round_volume(d));
         assert!(((v - want) / want).abs() < 1e-9, "{d:e}: {v} {want}");
     }
+}
+
+/// At -1.1e-5, past the coincidence reach outside (1.00000000354e-5, BO44-1), scx's join keeps
+/// the box's x = 0 face as a strip 1.1e-5 wide between the cylinder and the side: the join is
+/// right (one valid solid at the closed form, scx-boolean `tangent_block`). The pin's join holds
+/// that gap as a touch, one seam (its wider contact, a parity flag of BO44-1's class), and
+/// rounds it. Here the round's end vertex has only the strip across its end, and the top's rail
+/// leaves onto the side beyond it, so no single end face cuts the round: refused `End(RunsOut)`
+/// on purpose (ruled 12-06, PF1654). Building it needs a run-out end over the strip and the side
+/// beyond it, beyond the pin: PF1665 (L). When that lands, this row joins the one above.
+#[test]
+fn the_round_past_the_contact_rule_outside_is_refused() {
+    let d = -1.1e-5;
+    let b = tangent_box(d);
+    let edges = top_arcs(&b);
+    assert!(!edges.is_empty());
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(2.0)),
+        section: Section::Circle,
+    };
+    let got = with_cx(|cx| blend(&b, &[ask], cx));
+    assert!(
+        matches!(
+            got,
+            Err(InsertError::Corner {
+                kind: CornerKind::End(EndKind::RunsOut),
+                ..
+            })
+        ),
+        "{got:?}"
+    );
 }
