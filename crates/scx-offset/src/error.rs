@@ -496,12 +496,11 @@ impl fmt::Display for OffsetDefect {
             Self::Lineage(e) => write!(f, "a lineage was refused: {e}"),
             Self::Transform(e) => write!(f, "the sheet could not be moved: {e}"),
             Self::Geometry => f.write_str("a curve or surface of the result could not be made"),
-            Self::NotFinite { owed } => {
-                write!(
-                    f,
-                    "a sampled meet ({owed:?}) deviates by no finite distance"
-                )
-            }
+            Self::NotFinite { owed } => f.write_str(if *owed == Owed::CreaseStations {
+                "a crease met station by station deviates by no finite distance"
+            } else {
+                "a traced crease image deviates by no finite distance"
+            }),
         }
     }
 }
