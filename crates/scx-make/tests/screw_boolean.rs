@@ -18,8 +18,8 @@ use scx_brep::op::PlainCx;
 use scx_bodyq::{PointClass, classify_point, pick};
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean, boolean_all};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
-use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind};
-use scx_curve::Curve;
+use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind, UseGeom};
+use scx_curve::{Curve, Curve2};
 use scx_make::{Screw, ScrewAxis, Span, Turn, block, cylinder, extrude, revolve, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -266,6 +266,60 @@ fn a_grooved_rod_meets_the_flanks_along_exact_helices() {
     assert!(
         helices >= 2,
         "the flanks meet the rod along helices: {helices}"
+    );
+    // The pin's trims on the flank (row `PF1578`): each helix the rod shares with a flank is a
+    // row of the flank's net, so the flank's pcurve of it is that row's straight uv line (the
+    // pin's iso line, two points). The pin's wall is its net; scx's is the screw's definition,
+    // which the net (and so the row) follows within the net's bound, so the line lifts onto
+    // the helix within a certified bound the use records: the wall's own.
+    let mut straight = 0;
+    for face in cut.faces() {
+        let s: &Surface = face.surface();
+        let Surface::Procedural(wall) = s else {
+            continue;
+        };
+        for u in face.uses() {
+            let EdgeShape::Curve {
+                curve: curve @ Curve::Nurbs(_),
+                interval,
+            } = u.edge().shape()
+            else {
+                continue;
+            };
+            let on_rod = cut.faces().any(|f| {
+                matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 4.2).abs() <= 1e-12)
+                    && f.uses().any(|w| w.edge().id() == u.edge().id())
+            });
+            if !on_rod {
+                continue;
+            }
+            let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                panic!("a flank use of a rod helix with no pcurve")
+            };
+            let Curve2::Line(_) = pc else {
+                panic!("the flank's pcurve of a rod helix is no uv line: {pc:?}")
+            };
+            let acc = u.bound().map_or(0.0, |r| r.acc.length().mm());
+            // The wall's bound, and the rounding the certificate adds (2e-14 here).
+            assert!(
+                acc <= wall.bound() + 1e-12,
+                "the use records {acc}, past the wall's bound {}",
+                wall.bound()
+            );
+            for i in 0..=64 {
+                let t = interval.min() + interval.length() * f64::from(i) / 64.0;
+                let gap = (s.point(pc.point(t)) - curve.point(t)).length();
+                assert!(
+                    gap <= acc,
+                    "the uv line lifts {gap} off the helix at {t}, past {acc}"
+                );
+            }
+            straight += 1;
+        }
+    }
+    assert!(
+        straight >= 2,
+        "the flanks meet the rod along straight trims: {straight}"
     );
 }
 

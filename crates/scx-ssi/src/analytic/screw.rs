@@ -32,7 +32,7 @@
 //! | `seam_cuts`: the helix cut at the cylinder face's seam | not needed: the seam edge meets the wall at a point, and the boolean cuts each curve at its points |
 //! | a cylinder face short of a whole turn goes the general way | taken: the helix cut at the face's angles ([`Turning`]), beyond the pin |
 //! | a wall of less than a whole turn goes the general way (to keep saved names' face order) | taken: the order is the app's, and a part turn's helix is as exact |
-//! | the wall's uv line as its pcurve | the curve only, as every closed form here (63 §4.2) |
+//! | the wall's uv line as its pcurve | the curve only, as every closed form here (63 §4.2): the writer's [`scx_surface::pcurve_of`] gives each helix the row's uv line on the wall (its procedural iso branch, PF1135), certified within the wall's bound: the pin's wall is the net, scx's the definition the net follows (row `PF1578`) |
 //! | the deviation `residual + off radius + 2 ARC_SLACK R + misaligned + rounding` | the same, with the net's bound, within the tolerance or `None` |
 
 // `!(x <= bound)` is the test that refutes a NaN too.
