@@ -36,6 +36,11 @@ use scx_surface::blend::Section;
 /// The agreement asked of scx, relative: the pin's two fix settings differ by 7.5e-8.
 const PIN_AGREES: f64 = 1e-6;
 
+/// How far, as a part of the pin's volume, scx's setback fill may stand from the pin's own
+/// fill at a corner neither fills with the rolling ball: the fills' shapes differ (measured
+/// 4.9e-4 at three of four rounds on the octahedron).
+const FILLS_APART: f64 = 1e-3;
+
 fn p(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
 }
@@ -114,6 +119,17 @@ fn built(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, pin: f64) {
         (v - pin).abs() < PIN_AGREES * pin,
         "{v} against the pin's {pin}"
     );
+}
+
+/// The blend of `asks` on `body`, checked a solid.
+fn filled(body: &Brep, asks: &[BlendAsk]) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend_with(body, asks, &BlendOptions::default(), &mut cx).unwrap();
+    let report = scx_check::check(&out.done.body, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    out.done.body
 }
 
 /// The pentagonal pyramid of `crowded_ball`, whose planes `r` inside its sides meet on more
@@ -398,22 +414,56 @@ fn three_chamfers_at_a_skew_apex_build_the_half_space_polytope() {
     skew_pyramid_chamfers(&[(0, 1.0), (1, 1.3), (2, 0.8)], 251.398_961_099_075);
 }
 
-/// The same three edges rounded by 1. The pin builds it (12 faces).
+/// The same three edges rounded by 1: the setback vertex blend fills the corner, its hole
+/// creased across the sharp edge (as a turn's). The pin builds it (12 faces) with its own
+/// three-sided patch where the rails cross, no setback: a fill either way, not the rolling
+/// ball, so the volumes differ by the fills' shapes.
 #[test]
-#[ignore = "PF1297: scx refuses EndFaces (ViaSetback Ball, Crowded) at the far end, the pin builds it"]
-fn three_of_four_rounds_at_an_octahedron_vertex_build_as_the_pin_s() {
+fn three_of_four_rounds_at_an_octahedron_vertex_take_the_setback_fill() {
     let (body, v) = octa(10.0);
     let three = vec![
         edge(&body, v[4], v[0]),
         edge(&body, v[4], v[1]),
         edge(&body, v[4], v[2]),
     ];
-    built(
-        &body,
-        &[round(three, 1.0)],
-        &BlendOptions::default(),
-        1_329.489_350_370_805,
+    let out = filled(&body, &[round(three, 1.0)]);
+    // 8 planes, 3 rounds and the fill's 6 pieces (the pin: 8, 3 and 1)
+    assert_eq!(out.faces().count(), 17);
+    let (v, pin) = (vol(&out), 1_329.489_350_370_805);
+    assert!(
+        (v - pin).abs() < FILLS_APART * pin,
+        "{v} against the pin's {pin}"
     );
+}
+
+/// Three of the skew pyramid's four apex edges rounded by 1: the same setback fill, the
+/// rails beside the sharp edge reaching it apart. Beyond the pin, which refuses it (its
+/// tangent field's ends 0.06 apart).
+#[test]
+fn three_of_four_rounds_at_a_skew_apex_take_the_setback_fill() {
+    let c = [
+        p(5.0, 5.0, 0.0),
+        p(-5.0, 5.0, 0.0),
+        p(-5.0, -5.0, 0.0),
+        p(5.0, -5.0, 0.0),
+        p(1.0, 0.5, 8.0),
+    ];
+    let rings: [&[usize]; 5] = [
+        &[3, 2, 1, 0],
+        &[0, 1, 4],
+        &[1, 2, 4],
+        &[2, 3, 4],
+        &[3, 0, 4],
+    ];
+    let body = solid(&c, &rings);
+    let three = (0..3).map(|i| edge(&body, c[4], c[i])).collect();
+    let out = filled(&body, &[round(three, 1.0)]);
+    // 5 planes, 3 rounds and the fill's 6 pieces
+    assert_eq!(out.faces().count(), 14);
+    // no truth for a fill: below the pyramid (800/3) and above it less the three rounds'
+    // whole wedges (measured 262.607373436018)
+    let v = vol(&out);
+    assert!(v < 800.0 / 3.0 && v > 262.0, "{v}");
 }
 
 /// PF1298: every octahedron edge chamfered, the top's edges to +x and +y by 1.75 and the rest

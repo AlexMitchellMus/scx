@@ -46923,6 +46923,34 @@ sampled: none. retries: none. slow-downs: none known, not measured with a counte
 read that left the curve undecided; the added test, `Ruling::of` on every line against a screw sweep, is a few vector
 products). solidcore bugs: none. pin-shape: none.
 
+## blend-corner2 port slice 4 as built (12-06, area-blend-corner2-4)
+
+PF1297, three or more rounds of one convexity with one sharp edge at the vertex (the pin's crowded round corner,
+before refused `EndFaces { ViaSetback { Ball, Crowded } }`): the setback hole now takes it, so the setback vertex blend
+fills it.
+
+- `setback::hole`: one sharp edge is taken at a turn (as before) and at a meeting of three or more rounds of one
+  convexity. `turn_hole` generalises: from the first round beside the sharp edge `C` each round shares a face with the
+  next, the last's other face `C`'s other face; the hole is each round's section, a parabola on each shared face, and
+  the creased spring across `C` (row `BL14f`'s). Two rounds give the turn's hole exactly as before (same order).
+- The fill is the setback fill's (G1 under its certificate); a fill, not the rolling ball. The pin fills the corner
+  with its own three-sided patch where the rails cross, with no setback.
+- results: three of four octahedron top edges rounded by 1: scx 1328.841189765677, 17 faces (8 planes, 3 rounds, the
+  fill's 6 pieces); the pin 1329.489350370805, 12 faces (4.9e-4 apart: the fills' shapes). Three of the skew
+  pyramid's four apex edges by 1: scx 262.607373436018, 14 faces; beyond pin (the pin refuses it, `EndsApart` 0.06 in
+  its tangent field).
+- rig: `fillets/23648-cone-rim-notched-beside-its-seam-r0-1` step 7 (blend_dropping), refused `blend_via_setback`
+  before, now builds: 7.413021483 against the case's analytic band [7.4117001, 7.4141868] (the rig counts it
+  `built unchecked`, as it reads only a scalar truth); rig_count.txt updated.
+- mapping: `fillet_executive::session::faces_corner_geometry` (partial: crowded round corners with one sharp edge
+  built; RailsCross, BL10 and BL12 left).
+- tests (`pf1297_pin_built_corners`): `three_of_four_rounds_at_an_octahedron_vertex_build_as_the_pin_s` (ignored)
+  becomes `three_of_four_rounds_at_an_octahedron_vertex_take_the_setback_fill` (Solid, 17 faces, the pin's volume to
+  1e-3, `FILLS_APART`); new `three_of_four_rounds_at_a_skew_apex_take_the_setback_fill` (Solid, 14 faces, volume
+  bounds).
+- sampled: none. retries: none. slow-downs: none (refused cases now build; two-round turns take the same hole).
+- solidcore bugs: none new (the skew refusal is the pin's tangent-field gap, recorded here as beyond pin).
+- pin-shape: none (scx's own setback fill).
 ## blend-split-f port slice 1 as built (PF1599, 12-06): a round rolled onto a taller boss crosses the boss's seam
 
 **Row.** PF1599 (PF1371 split F): six `fillets_pin_tests` cases from `tangent_rollover` (a round on a plate's edge rolled over onto a boss taller than the round, the boss cylinder's seam inside the strip the roll takes) refused `blend_too_large`; the pin builds all six.

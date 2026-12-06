@@ -420,7 +420,8 @@ fn end_on(s: &EdgeSetback, face: FaceId) -> Option<Point3> {
 /// # Errors
 ///
 /// [`HoleError::Setback`] where the setbacks have no closed form;
-/// [`HoleError::SharpEdge`] for a vertex with an edge that is not rounded;
+/// [`HoleError::SharpEdge`] for a vertex with an edge that is not rounded, except one such
+/// edge at a turn or among three or more rounds of one convexity ([`turn_hole`]);
 /// [`HoleError::NotCircle`] for a round whose section is neither an arc of a radius or a
 /// chord width nor a chord of a constant size (at a turn or a join, an arc of a radius);
 /// [`HoleError::Pinched`] for a setback at the least on a face;
@@ -467,7 +468,12 @@ pub(crate) fn hole(
         return join_hole(body, plan, asks, corner, opts);
     }
     if let Some(&edge) = corner.others().first() {
-        if corner.kind() == CornerKind::Turn && corner.others().len() == 1 {
+        let chain = match corner.kind() {
+            CornerKind::Turn => true,
+            CornerKind::Meet { bend: Some(_) } => corner.blended().len() >= 3,
+            _ => false,
+        };
+        if chain && corner.others().len() == 1 {
             circles()?;
             return turn_hole(body, plan, asks, corner, opts, edge);
         }
@@ -860,6 +866,11 @@ fn join_hole(
 /// `B`'s section, and across `C` the creased spring ([`SpringForm::Crease`]) through the
 /// point `C*` at `C`'s setback, where the sharp edge now ends.
 ///
+/// Three or more rounds of one convexity with one sharp edge (row `PF1297`, the pin's
+/// crowded corner) are the same hole with more rounds between: from `A` on one face of `C`
+/// each round shares a face with the next, the last's other face `C`'s other face, and
+/// between each two a parabola on the face they share.
+///
 /// `C`'s least setback is the farther of the points where the two rails' lines meet it;
 /// its default is `max(1.5 r, least + r/4)` with `r` the larger radius, as a round's; an
 /// asked one is honoured above the least.
@@ -875,49 +886,64 @@ fn turn_hole(
     let bad_loop = HoleError::NoLoop { vertex: v };
     let not_taken = HoleError::SharpEdge { edge: sharp };
     let sets = setbacks(body, plan, asks, corner, opts)?;
-    let [sa, sb] = <[EdgeSetback; 2]>::try_from(sets).map_err(|_| bad_loop)?;
     let at = body
         .vertex(v)
         .map(scx_brep::Vertex::point)
         .ok_or(bad_loop)?;
-    let top = *sa
-        .faces
-        .iter()
-        .find(|f| sb.faces.contains(f))
-        .ok_or(bad_loop)?;
-    let other = |s: &EdgeSetback| s.faces.iter().copied().find(|f| *f != top).ok_or(bad_loop);
-    let (fa, fb) = (other(&sa)?, other(&sb)?);
     let on: Vec<FaceId> = body
         .edge(sharp)
         .ok_or(not_taken)?
         .fins()
         .map(|f| f.face)
         .collect();
-    if fa == fb || on.len() != 2 || !on.contains(&fa) || !on.contains(&fb) {
+    let [on0, on1] = <[FaceId; 2]>::try_from(on).map_err(|_| not_taken)?;
+    if on0 == on1 {
+        return Err(not_taken);
+    }
+    // the chain from the first round (in the setbacks' order) beside `C`, each round with
+    // the face it comes from and the face it goes on to
+    let mut from = sets
+        .iter()
+        .find_map(|s| s.faces.iter().copied().find(|f| *f == on0 || *f == on1))
+        .ok_or(not_taken)?;
+    let fa = from;
+    let mut chain: Vec<(EdgeSetback, [FaceId; 2])> = Vec::with_capacity(sets.len());
+    for _ in 0..sets.len() {
+        let s = sets
+            .iter()
+            .find(|s| s.faces.contains(&from) && !chain.iter().any(|(t, _)| t.edge == s.edge))
+            .ok_or(bad_loop)?;
+        let to = s
+            .faces
+            .iter()
+            .copied()
+            .find(|f| *f != from)
+            .ok_or(bad_loop)?;
+        chain.push((*s, [from, to]));
+        from = to;
+    }
+    let fb = from;
+    if fa == fb || !(fa == on0 && fb == on1 || fa == on1 && fb == on0) {
         return Err(not_taken);
     }
     let c = away(body, sharp, v).ok_or(not_taken)?;
-    let aa = away(body, sa.edge, v).ok_or(HoleError::NoCentre { edge: sa.edge })?;
-    let ab = away(body, sb.edge, v).ok_or(HoleError::NoCentre { edge: sb.edge })?;
     let end = |s: &EdgeSetback, f: FaceId| end_on(s, f).ok_or(bad_loop);
-    let sections = [
-        section(
-            sa.edge,
-            aa,
-            at + aa * sa.chosen.mm(),
-            [end(&sa, fa)?, end(&sa, top)?],
-            [fa, top],
-        )?,
-        section(
-            sb.edge,
-            ab,
-            at + ab * sb.chosen.mm(),
-            [end(&sb, top)?, end(&sb, fb)?],
-            [top, fb],
-        )?,
-    ];
+    let mut axes = Vec::with_capacity(chain.len());
+    let mut sections = Vec::with_capacity(chain.len());
+    for (s, faces) in &chain {
+        let a = away(body, s.edge, v).ok_or(HoleError::NoCentre { edge: s.edge })?;
+        let ends = [end(s, faces[0])?, end(s, faces[1])?];
+        sections.push(section(s.edge, a, at + a * s.chosen.mm(), ends, *faces)?);
+        axes.push(a);
+    }
     let r = sections.iter().fold(0.0_f64, |m, x| m.max(x.size().mm()));
-    let scale = sa.chosen.mm().max(sb.chosen.mm()).max(r);
+    let scale = chain.iter().fold(r, |m, (s, _)| m.max(s.chosen.mm()));
+    let (Some((sa, _)), Some((sb, _)), Some(&aa), Some(&ab)) =
+        (chain.first(), chain.last(), axes.first(), axes.last())
+    else {
+        return Err(bad_loop);
+    };
+    let (sa, sb) = (*sa, *sb);
     let room = 1e-12 * scale.max(1.0);
     // where round R's rail on face f, P + a t, meets C, at + c u: with w = P - at and
     // k = a.c, u = (w.c - k w.a) / (1 - k²); the rail end is past it (t < 0)
@@ -1007,19 +1033,29 @@ fn turn_hole(
         base: cut,
         base_at: 0.5,
     };
-    let parabola = spring(
-        top,
-        [sa.edge, sb.edge],
-        [end(&sa, top)?, end(&sb, top)?],
-        [aa, ab],
-        scale,
-    )?;
-    let [xa, xb] = sections;
+    // a parabola on the face each round shares with the next, then the crease back
+    let mut springs = Vec::with_capacity(chain.len());
+    for (k, pair) in chain.windows(2).enumerate() {
+        let [(si, [_, top]), (sj, _)] = pair else {
+            return Err(bad_loop);
+        };
+        let (Some(&ai), Some(&aj)) = (axes.get(k), axes.get(k + 1)) else {
+            return Err(bad_loop);
+        };
+        springs.push(spring(
+            *top,
+            [si.edge, sj.edge],
+            [end(si, *top)?, end(sj, *top)?],
+            [ai, aj],
+            scale,
+        )?);
+    }
+    springs.push(crease);
     Ok(SetbackHole {
         vertex: v,
-        setbacks: vec![sa, sb],
-        sections: vec![xa, xb],
-        springs: vec![parabola, crease],
+        setbacks: chain.iter().map(|(s, _)| *s).collect(),
+        sections,
+        springs,
     })
 }
 
