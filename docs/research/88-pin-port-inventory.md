@@ -43025,4 +43025,4 @@ the pin's result; this slice clears both for that face.
 
 Pin mapping: none (no ledger key).
 
-sampled: none. retries: none (the doubling cut in `leaving()` and the hole growth are sizes chosen up front from speed bounds, not retries after a refusal). slow-downs: check work units as above (17346 +0.24%, 1207 +0.02%, 22186 down, 2903 equal); instructions:u below; corpora by the batch case-cost. solidcore bugs: none. pin-shape: none.
+sampled: none. retries: none (the doubling cut in `leaving()` and the hole growth are sizes chosen up front from speed bounds, not retries after a refusal). slow-downs: check work units as above (17346 +0.24%, 1207 +0.02%, 22186 down, 2903 equal); instructions:u for the whole rig case (op and check, one core, best of 3), main -> branch: 22186-free-caps-on-a-through-opening 89,046 M -> 89,115 M (+0.08%), 17346 19,270 M -> 19,286 M (+0.08%), 1207 r0-5 79,031 M -> 79,038 M (+0.01%); corpora by the batch case-cost. solidcore bugs: none. pin-shape: none.
