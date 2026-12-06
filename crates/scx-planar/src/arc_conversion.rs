@@ -29,7 +29,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::{eft, fmath};
 
 use crate::fit::{FitError, FitOptions, fit_path};
-use crate::recognition::{EllipseScalar, Vector2, conic_ellipse, loop_circle, loop_ellipse};
+use crate::recognition::{EllipseScalar, conic_ellipse, loop_circle, loop_ellipse};
 use scx_profile::{Loop2, MAX_BEZIER_DEGREE, Seg2};
 
 fn next_up(x: f64) -> f64 {
@@ -1683,7 +1683,7 @@ fn bulge_raw(
         return Err(BulgeError::PastHalfTurn);
     }
     let chord = to - from;
-    let length = chord.length_hypot();
+    let length = chord.length();
     if !chord.is_finite() || !length.is_finite() || length == 0.0 {
         return Err(BulgeError::ZeroChord);
     }
@@ -1781,7 +1781,7 @@ pub fn arc_fields_finite(a0: f64, a1: f64) -> bool {
 /// Whether an axis has a finite nonzero Euclidean length.
 #[must_use]
 pub fn axis_nonzero(axis: Vec2) -> bool {
-    axis.is_finite() && axis.length_hypot().is_finite() && axis.length_hypot() > 0.0
+    axis.is_finite() && axis.length().is_finite() && axis.length() > 0.0
 }
 
 /// Whether the interval difference is finite.

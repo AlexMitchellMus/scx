@@ -47231,6 +47231,74 @@ vertex cases; every kind against a 20001-sample scan, never farther) and scx-pro
 `loop_constructors_follow_the_pin`. None removed. sampled: none. retries: none. slow-downs: none (new readers, no
 callers yet; at most four quartics per ellipse arc, one degree-17 polynomial for a degree-9 Bezier, against the
 pin's 65 point evaluations plus Newton). solidcore bugs: none. pin-shape: none.
+
+## values-map2 port slice 2 as built (12-06, area-values-map2-2): PF1607 2-D lengths by hypot
+
+`Vec2::length` (and so `Point2::distance`) is `fmath::hypot(x, y)`, and `Vec2::normalized` divides
+by it, in place of `sqrt(x*x + y*y)`: correctly rounded, no overflow past 1e154 or underflow
+below 1e-154 (owner-approved, PF1607). `normalized` keeps its `length_squared` thresholds
+(`EFF_ZERO_SQ`, the near-unit test) and loses its overflow rescale (hypot needs none). 3-D is
+unchanged. scx-planar's crate-private `recognition::Vector2::length_hypot` (the same
+`fmath::hypot`) is gone; its callers read `Vec2::length`, same bits. Research 95 D1 is updated.
+
+Cost (instructions:u, one pinned core, scx-planar `tests/all.rs`, before = slice 1 tip): the
+whole program 40,346,768,192 -> 40,864,875,617 (+1.28%). All of it is in two test oracles
+that take the brute-force distance from 21 points to 4,001 curve samples per moved side
+(`loop_offset::a_cubic_side_moves_to_its_offset_and_its_corners_are_carried_on` 2,024,728,810 ->
+2,335,271,866, `a_cubic_side_moved_inward_is_cut_where_it_crosses_its_moved_neighbours`
+893,002,706 -> 1,100,031,436); perf shows `hypot` called only from the test closure there.
+Every other planar test moved by under 2,000 instructions (recognition 220,605,054 ->
+220,639,167, arc_conversion 286,216,067 -> 286,214,953). Per call, `hypot` costs more than
+one `sqrt` of the sum; a hot loop of 2-D distances pays it.
+
+Tests: the existing vector2d `normalized_edge_cases` (overflowing square keeps its direction)
+holds; none added or removed. sampled: none. retries: none. slow-downs: `Vec2::length` per call
+(hypot vs sqrt), +1.28% on the scx-planar test program, all in test oracles; corpora not measured
+(case-cost runs per gate batch). solidcore bugs: none. pin-shape: none.
+
+## hypot1 slice 1 as built (12-06, area-hypot1-1): PF1607 correctly rounded unit vectors, truth test
+
+Takes over values-map2's PF1607 commit (above). `Vec2::normalized` now rounds each component of
+the unit vector correctly, once (`fmath::unit2`, owner ruling (B): the most correct result wins),
+in place of dividing by the rounded `hypot`: a double-double quotient `c / |v|` from the scaled
+exact squares, kept when Ziv's test (`dd::round_or`, bound `2^-98`) proves the rounding, else
+decided exactly by `accurate::unit_exact` (a Big comparison of `c^2` with `mid^2 (x^2 + y^2)`).
+The exact decision is part of the algorithm, not a retry (same answer, one path). A component
+below `2^-60` of the other is `t = mn / mx` (its subnormal exact-midpoint case decided exactly)
+and the larger is 1. Any finite length works (the old `normalized` lost a vector past
+`f64::MAX`: it gave `(0, 0)`; now `(MAX, MAX)` gives `(FRAC_1_SQRT_2, FRAC_1_SQRT_2)` and
+`(MAX, 1)` gives `(1, 1/MAX)`). Near-unit vectors (within `5e-25` of length 1) pass through
+unchanged, as before: they are their own correct rounding.
+
+Recorded suites (t_curve circle2/ellipse2 new/point/jet, t_open_conic hyperbola2_jet and
+parabola2_jet, t_math centroid_and_mean_radius, t_vector v2_unitize): re-recorded once after
+the change, recorder bodies unchanged. Only those 10 rows changed (t_curve 6, t_open_conic 2,
+t_math 1, t_vector 1); the `_new` rows record the frame, whose axis is the unit vector. They keep the pin's answers in full where scx moved and judge them
+within tolerance. `diff::t_hypot_truth` carries the correctness claim over each test's own
+pool, against a double-double truth (about `2^-100`): unit axes and `v2_unitize` within half
+an ulp and never farther than the pin's `sqrt(x*x + y*y)` way (0 farther in every pool;
+v2_unitize 23 nearer, 63 as near); centroid mean radius never farther (6 nearer, 29 as near);
+evaluated points and jets within 4 ulps (8 for the hyperbola) of their terms' scale, counts
+printed (they round again after the axis, so either side may land nearer). t_vector
+v2_lengths and v2_distance laws now read the exact correctly rounded `hypot` (testkit `mp`).
+t_math centroid_and_mean_radius gains a pin-defect judge (`pin_defects::centroid_and_mean_radius`):
+on 5 pool inputs a distance squares past `f64::MAX`, the pin refuses and scx answers; the judge
+holds scx to the double-double truth (within 4 ulps) and requires the pin's way to overflow.
+
+Cost (instructions per call, one pinned core, loop subtracted): `Vec2::length` 14 -> 176,
+`Point2::distance` 18 -> 176, `Vec2::normalized` 60 -> 305 (SD88). Most of it is the
+software fused multiply-add of `two_prod` on x86_64 without the `fma` target feature and the
+double-double root. Tried (owner's bounded try): plain `sqrt(x*x + y*y)` with a Dekker-split
+residual check, double-double only when undecided (83% of random inputs decided early, same
+bits on the 20k mp pairs): 175 per call, no gain, so it was dropped. scx-planar test program
+(instructions:u, one pinned core, before = PF1591 tip, so it holds values-map2's `length` change
+too): 46,757,652,168 -> 47,336,319,497 (+1.24%).
+
+Tests added: vector2d `normalized_past_f64_max_keeps_its_direction`, root `unit2_rounds_correctly`
+(20k random pairs and edge pairs, bit-exact against `mp::unit_component`), difftest
+`t_hypot_truth` (10 tests), the centroid pin-defect judge. None removed. sampled: none. retries: none (the exact decision
+is the algorithm's own). slow-downs: as above, SD88. solidcore bugs: none (the pin's
+three-rounding unit is less accurate, not wrong). pin-shape: none.
 ## blend-split-h port slice 1 as built (12-06)
 
 Row `PF1601` (PF1371 split H): the pin test `a_notch_s_round_and_chamfer_end_across_the_cylinder_s_seam`
