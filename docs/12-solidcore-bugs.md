@@ -1676,6 +1676,15 @@ Evidence: a pin probe of both placements, rounded and extended (research 88, "of
 
 Evidence: a probe of the application's `sweep_sheet` on the current pin (research 88, "kc-make3 slice 1 as built").
 
+### `rim-round-on-foot-round-refused-on-recorded-body`
+
+**The pin's #15767 case 2 rim round, which its own test builds, is refused as too large (naming 0.5244) when the pin is run on the recorded body.** The body is the pin's `arm_boss_and_foot_round(10)` (`solidcore-ops/tests/tangent_rollover.rs`): an arm whose corner is rounded 10, standing on a boss whose foot is rounded; the arm top's rim (on y = -65, on the corner round, on x = -36 to W and on from W) is rounded 1.4 and 2.
+- The truth is the pin test's own: `a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it` builds (10, 1.4) and (10, 2) with and without the SolidCraft fixes, valid, and checks the rails on x = -36, on the foot round and on the corner round against their closed forms at 1e-4. On its own model the pin's blend takes off 19.212137218 (1.4) and 39.144705538 (2), from 31677.961351785.
+- The pin run on the recorded body (the pin-test capture, `fillets_pin_tests_pin.txt`, re-recorded at the current pin) refuses both `too large: the largest Radius that fits is 0.5244042395995399`.
+- scx (row `PF1495`) builds both on the recorded body, to 31658.749194 (1.4) and 31638.816636 (2): within 2.1e-5 and 1.0e-5 of the pin's own build (relative 6.6e-10, 3.2e-10), with the pin's 16 faces (`fillets_pin_tests_count.txt` `pt-5f9ad03b90549727#0`, `pt-5dd9286d12aa2c90#0`; `scx-blend arm_foot_corner`).
+
+Evidence: the pin's volumes on its own model (research 88, "blend-cases8 port slice 1 as built") and its recorded answers. Current pin.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

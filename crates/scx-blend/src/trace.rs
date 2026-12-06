@@ -1361,7 +1361,8 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
 /// trace solves there, before it is told against the faces. The pin reads the contact in
 /// the edge's middle section the same way, before its trace (`cylinder_rollover_supports`,
 /// #15767). `None` where the run there is on both faces (the closed form took it) or the
-/// trace refuses before its first station.
+/// trace refuses before its first station; a station not solved owes
+/// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) ([`At::Unsolved`]).
 ///
 /// # Errors
 ///
@@ -1375,8 +1376,8 @@ pub(crate) fn contact(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Option<Contact>>, TraceError> {
-    let mut out = None;
-    let retried = contacts_at(
+    let mut out = Retried::clean(None);
+    let asked = contacts_at(
         body,
         e,
         size,
@@ -1385,26 +1386,42 @@ pub(crate) fn contact(
         &[None],
         budget,
         stop,
-        |c| {
-            out = c;
+        |at| {
+            out = match at {
+                At::Contact(c) => Retried::clean(Some(*c)),
+                At::None => Retried::clean(None),
+                At::Unsolved => Retried {
+                    value: None,
+                    retried: Some(Owed::PinRetry),
+                },
+            };
             false
         },
     )?;
-    Ok(Retried {
-        value: out,
-        retried,
-    })
+    out.retried = out.retried.or(asked);
+    Ok(out)
+}
+
+/// What [`contacts_at`] finds at one station.
+#[derive(Debug, Clone)]
+pub(crate) enum At {
+    /// The ball's station there.
+    Contact(Box<Contact>),
+    /// Decided: no station there (the closed form took the run, a foot outside its face, or
+    /// a ball whose offset folds over one of the faces, [`TraceError::TooTight`]: no ball of
+    /// the size touches that face from its side; row `PF1495`, a round over a corner round
+    /// narrower than it).
+    None,
+    /// The ask or the run refused there other than by the budget or the stop: the pin's
+    /// `ball_section_at` finding none (RD11). The pin's own swallow, so a caller whose answer
+    /// rests on it owes [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry).
+    Unsolved,
 }
 
 /// [`contact`] at each station of `at` in turn (the edge's middle where `None`, else the
 /// edge parameter given), each handed to `each` until it answers `false`. The pin solves its
-/// ball's section along the edge the same way before its trace (`sides_wholly_off`).
-///
-/// A station whose ask or run is refused other than by the budget or the stop is handed on
-/// as none, as the pin's `ball_section_at` finding none returns `None` (RD11): the pin's own
-/// swallow, so the answer is [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry) for the
-/// caller to note, as it is where the chain's wedge owes it (RD16); `None` where neither.
-/// A foot outside its face ([`TraceError::StartsOutside`]) is a decided none, owing nothing.
+/// ball's section along the edge the same way before its trace (`sides_wholly_off`). The
+/// answer is what the ask itself owes, `None` where nothing.
 ///
 /// # Errors
 ///
@@ -1419,11 +1436,11 @@ pub(crate) fn contacts_at(
     at: &[Option<f64>],
     budget: &mut Budget,
     stop: &Stop,
-    mut each: impl FnMut(Option<Contact>) -> bool,
+    mut each: impl FnMut(At) -> bool,
 ) -> Result<Option<Owed>, TraceError> {
     let Ok(chain) = Chain::new(body, &[e]) else {
         for _ in at {
-            if !each(None) {
+            if !each(At::None) {
                 break;
             }
         }
@@ -1440,33 +1457,35 @@ pub(crate) fn contacts_at(
         rims: &rims,
         stop,
     };
-    // the pin's own swallow of a station it cannot solve (RD11)
-    let swallowed = Some(Owed::PinRetry);
-    let (ask, mut retried) = match first.ask(budget) {
-        Ok(Some(ask)) => (Some(ask.value), ask.retried),
-        // a foot outside its face is decided (no station there), not refused
-        Ok(None) | Err(TraceError::StartsOutside { .. }) => (None, None),
+    // `None` where the ask is decided empty, `Err` where it refused (every station unsolved)
+    let mut owed = None;
+    let ask = match first.ask(budget) {
+        Ok(Some(ask)) => {
+            owed = ask.retried;
+            Ok(Some(ask.value))
+        }
+        Ok(None) | Err(TraceError::StartsOutside { .. } | TraceError::TooTight { .. }) => Ok(None),
         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-        Err(_) => (None, swallowed),
+        Err(_) => Err(()),
     };
     for &t in at {
-        let read = ask
-            .as_ref()
-            .map_or(Ok(None), |ask| ask.run::<AtFirst>(t, [None; 2], budget));
-        let c = match read {
-            Ok(c) => c,
-            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-            Err(TraceError::StartsOutside { .. }) => None,
-            Err(_) => {
-                retried = swallowed;
-                None
-            }
+        let found = match &ask {
+            Err(()) => At::Unsolved,
+            Ok(None) => At::None,
+            Ok(Some(ask)) => match ask.run::<AtFirst>(t, [None; 2], budget) {
+                Ok(Some(c)) => At::Contact(Box::new(c)),
+                Ok(None) | Err(TraceError::StartsOutside { .. } | TraceError::TooTight { .. }) => {
+                    At::None
+                }
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                Err(_) => At::Unsolved,
+            },
         };
-        if !each(c) {
+        if !each(found) {
             break;
         }
     }
-    Ok(retried)
+    Ok(owed)
 }
 
 /// The ball's first station on the surfaces of an edge's two faces ([`contact`]).
@@ -2179,6 +2198,11 @@ fn run<R: Reach>(
             tol,
         };
         if closed::still::stands(&ask, budget, stop)? {
+            return Ok(out);
+        }
+        // so does any ask's centre on a face as wide as its offset there (a chamfer's as
+        // wide as a corner round, its offset point on the round's axis at every station)
+        if collapses_on_a_face(&tracer, seeds, at.offsets) {
             return Ok(out);
         }
     }
@@ -3540,6 +3564,37 @@ fn wider_than_a_face(
         }
     }
     least
+}
+
+/// Whether the centre of a ball with offsets `offsets` off its supports (each from its foot at
+/// `seeds`, along the normal on the support's side) lies on the centre, the axis or the tube's
+/// circle of a face that is a round by its definition ([`round_of`]) within the tolerance:
+/// that face's offset collapses there, its contact is a whole circle (a sphere's: all of it),
+/// and the centre stands still along the edge (row `PF1495`; the pin's
+/// `classify_ball_on_collapsed_offset`, [`closed::still`] for a round of circular section,
+/// here any section: a chamfer as wide as a corner round, solidcraft#2719). [`contact`]
+/// reads no station there, decided.
+fn collapses_on_a_face(tracer: &Tracer<'_>, seeds: [Point2; 2], offsets: [f64; 2]) -> bool {
+    tracer
+        .blend
+        .supports()
+        .iter()
+        .zip(seeds)
+        .zip(offsets)
+        .any(|((s, uv), r)| {
+            let surface = s.surface();
+            let Some(n) = surface.normal(uv, ABOVE) else {
+                return false;
+            };
+            let p = surface.point(uv);
+            let Some((centre, _)) = round_of(surface, p, tracer.tol) else {
+                return false;
+            };
+            // the centre (the foot moved by the offset along the normal on the support's side)
+            // at the face's own centre, within the tolerance
+            let centre_at = p + n.as_vec() * (s.side().sign() * r);
+            (centre_at - centre).length() <= tracer.tol
+        })
 }
 
 /// The centre nearest `p` and the radius of a face that curves by one over its radius across

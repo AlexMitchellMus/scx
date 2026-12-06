@@ -71,6 +71,7 @@ use std::sync::Arc;
 use crate::chain::curve_of;
 use crate::plan::{Character, character};
 use crate::retried::Retried;
+use crate::trace::At;
 use crate::{PlanError, Size, TraceError};
 
 /// A side of an asked edge that rolls over: the face it rolls off, the face beyond it rolls
@@ -176,6 +177,9 @@ pub(crate) fn decide(
             if faces.contains(&b) || found.iter().any(|(y, _)| *y == x) {
                 continue;
             }
+            if planes_apart(face.surface(), body.face(b).map(scx_brep::Face::surface)) {
+                continue;
+            }
             if character(body, x, r, budget, stop)? == Character::Smooth {
                 found.push((x, b));
             }
@@ -190,11 +194,44 @@ pub(crate) fn decide(
         TraceError::Stopped => PlanError::Stopped,
         cause => PlanError::Read { edge: e, cause },
     };
-    let read =
-        crate::trace::contact(body, e, size, section, tolerance, budget, stop).map_err(read_err)?;
-    out.retried = out.retried.or(read.retried);
-    let Some(contact) = read.value else {
-        return Ok(out);
+    let mut middle = At::None;
+    let asked = crate::trace::contacts_at(
+        body,
+        e,
+        size,
+        section,
+        tolerance,
+        &[None],
+        budget,
+        stop,
+        |at| {
+            middle = at;
+            false
+        },
+    )
+    .map_err(read_err)?;
+    out.retried = out.retried.or(asked);
+    let contact = match middle {
+        At::Contact(c) => *c,
+        At::None => return Ok(out),
+        // the middle's section not solved: no side rolls (the pin's sections stop at a
+        // section they cannot solve, `sides_wholly_off`). That answer owes the pin's swallow
+        // (RD11) only where it rests on it: a face with candidates whose contact is on it, or
+        // decided to have none, at another section rolls nothing whatever the middle reads
+        // perf: up to SAMPLES station solves per face with candidates, only where the middle
+        // section is not solved (row PF1495)
+        At::Unsolved => {
+            for (&f, found) in faces.iter().zip(&candidates) {
+                if found.is_empty() {
+                    continue;
+                }
+                let along = off_all_along(body, e, size, section, tolerance, f, budget, stop)?;
+                if along.value || along.retried.is_some() {
+                    out.retried = Some(Owed::PinRetry);
+                }
+            }
+            return Ok(out);
+        }
     };
     // the sides rolled here, for the joint trial below
     let mut here: Vec<RolledOver> = Vec::new();
@@ -334,6 +371,18 @@ pub(crate) fn decide(
         }
     }
     Ok(out)
+}
+
+/// Whether `a` and `b` are planes that are not parallel: every edge between them is sharp,
+/// decided from their normals without reading the edge ([`character`]'s rule reads
+/// `|n0 x n1|` there, the cross of the unit normals, against `chain::ROUNDING`; twice that
+/// here, so an edge tangent off the planes' line by up to sixty degrees still reads sharp).
+/// A box's side edges at the asked edge's ends are so passed over (row `PF1495`).
+fn planes_apart(a: &Surface, b: Option<&Surface>) -> bool {
+    let (Surface::Plane(p), Some(Surface::Plane(q))) = (a, b) else {
+        return false;
+    };
+    p.frame().z().cross(*q.frame().z()).length() >= 2.0 * crate::chain::ROUNDING
 }
 
 /// Row `PF1157`: whether the contact (foot `k` of `contact`, on `face`) is off `face` at every
@@ -566,7 +615,9 @@ pub const ROLL_BASIS: Basis = Basis::Sampled {
 
 /// Whether the ball's contact on face `f`'s surface lies off `f` at every section of edge `e`
 /// at the cuts of [`SAMPLES`] but the middle, which [`decide`] read (the pin's
-/// `sides_wholly_off`). A section not solved, or not on `f`'s surface, is not off. The
+/// `sides_wholly_off`). A section not on `f`'s surface, or decided to have none, is not off,
+/// and one such decides the answer however the others read; a section not solved, where every
+/// other is off, is not off either and owes [`Owed::PinRetry`] (the pin's own swallow). The
 /// sections only propose the roll: the certified trace on the face beyond and its leaves
 /// prove the rail on that face, as at the middle. That the contact is off `f` between the
 /// sections is sampled ([`ROLL_BASIS`]).
@@ -598,13 +649,28 @@ fn off_all_along(
         .map(|i| Some(a + (z - a) * f64::from(i) / f64::from(SAMPLES)))
         .collect();
     let mut off = true;
+    let mut unsolved = false;
     let mut failed = None;
-    let retried =
+    let asked =
         crate::trace::contacts_at(body, e, size, section, tolerance, &at, budget, stop, |c| {
-            let uv = c.and_then(|c| {
-                let k = c.faces.iter().position(|g| *g == f)?;
-                c.station.uv().get(k).copied()
-            });
+            let c = match c {
+                At::Contact(c) => *c,
+                // not solved: the rest are still asked, as one section on `f` decides the
+                // answer whatever this one would have been
+                At::Unsolved => {
+                    unsolved = true;
+                    return true;
+                }
+                At::None => {
+                    off = false;
+                    return false;
+                }
+            };
+            let uv = c
+                .faces
+                .iter()
+                .position(|g| *g == f)
+                .and_then(|k| c.station.uv().get(k).copied());
             off = match uv.map(|uv| crate::trace::side_on(face, uv, None)) {
                 Some(Ok(side)) => side == UvSide::Outside,
                 Some(Err(cause)) => {
@@ -619,9 +685,17 @@ fn off_all_along(
     if let Some(cause) = failed {
         return Err(read_err(cause));
     }
+    // off at every section solved, but one not solved: the pin's sections stop there and roll
+    // nothing (`sides_wholly_off`, its `ball_section_at` finding none, RD11)
+    if off && unsolved {
+        return Ok(Retried {
+            value: false,
+            retried: Some(Owed::PinRetry),
+        });
+    }
     Ok(Retried {
         value: off,
-        retried,
+        retried: asked,
     })
 }
 
