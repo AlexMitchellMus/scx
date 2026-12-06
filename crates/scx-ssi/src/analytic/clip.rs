@@ -388,6 +388,69 @@ enum Region {
     },
     /// A line revolved about a skew axis.
     Hyperboloid(Hyperboloid),
+    /// One part of a spindle torus ([`Spindle`]).
+    Spindle(Spindle),
+}
+
+/// One part of a spindle torus (`small > big`, [`scx_surface::SpindlePart`]) over an
+/// extent: the angle about the axis in `u`, and in `t` the tube angle about the part's tube
+/// centre (on the point's side of the axis for the apple, across it for the lemon), `0`
+/// furthest from the axis, running up `z`; `t` runs from apex to apex without wrapping.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Spindle {
+    pub(super) axes: Axes,
+    pub(super) big: f64,
+    pub(super) small: f64,
+    pub(super) lemon: bool,
+    pub(super) u: [f64; 2],
+    pub(super) t: [f64; 2],
+    /// `1` where the surface's normal is the torus formula's ([`scx_surface::SpindleView::formula_normal`]), `-1` where it is turned.
+    pub(super) sign: f64,
+}
+
+impl Spindle {
+    /// The tube centre's offset from the axis along the point's radial direction: `big` on
+    /// the apple, `-big` on the lemon.
+    fn centre(&self) -> f64 {
+        if self.lemon { -self.big } else { self.big }
+    }
+
+    /// The point's distance from the axis, and its radial and axial offsets from the part's
+    /// tube centre in its meridian half-plane.
+    fn meridian(&self, p: Point3) -> (f64, f64, f64) {
+        let [x, y, z] = self.axes.local(p);
+        let rho = fmath::hypot(x, y);
+        (rho, rho - self.centre(), z)
+    }
+
+    /// The tube angle of a point of the part.
+    pub(super) fn tube_angle(&self, p: Point3) -> f64 {
+        let (_, k, z) = self.meridian(p);
+        fmath::atan2(z, k)
+    }
+
+    fn contains(&self, p: Point3, tol: f64) -> bool {
+        let [x, y, _] = self.axes.local(p);
+        let (rho, k, z) = self.meridian(p);
+        let around = rho <= tol || angle_within(fmath::atan2(y, x), self.u, tol / rho);
+        around
+            && (fmath::hypot(k, z) - self.small).abs() <= tol
+            && within(fmath::atan2(z, k), self.t, tol / self.small)
+    }
+
+    /// The normal at a point of the part, `None` on the axis.
+    pub(super) fn normal(&self, p: Point3) -> Option<Vec3> {
+        let [x, y, z] = self.axes.local(p);
+        let rho = fmath::hypot(x, y);
+        if rho == 0.0 {
+            return None;
+        }
+        let k = rho - self.centre();
+        // Away from the tube centre on the apple; towards it on the lemon (the formula's).
+        let out = self.axes.vec([x / rho * k, y / rho * k, z]);
+        let turn = if self.lemon { -self.sign } else { self.sign };
+        Some(out * turn)
+    }
 }
 
 /// The STEP extent of a revolution kind over `e`, from its uv map (monotone in each
@@ -460,6 +523,10 @@ impl Region {
                 Point2::new(u, v)
             }
             Self::Hyperboloid(h) => h.step_of(p),
+            Self::Spindle(k) => {
+                let [x, y, _] = k.axes.local(p);
+                Point2::new(fmath::atan2(y, x).rem_euclid(TAU), k.tube_angle(p))
+            }
             Self::Revolved { axes, kind, .. } => {
                 let [x, y, z] = axes.local(p);
                 let rho = fmath::hypot(x, y);
@@ -478,6 +545,7 @@ impl Region {
         match self {
             Self::Plane(r) => r.contains(p, tol),
             Self::Hyperboloid(h) => h.contains(p, tol),
+            Self::Spindle(k) => k.contains(p, tol),
             Self::Revolved { axes, kind, u, v } => {
                 let [x, y, z] = axes.local(p);
                 let rho = fmath::hypot(x, y);
@@ -501,14 +569,10 @@ impl Region {
         match self {
             Self::Plane(r) => r.sides(out),
             Self::Hyperboloid(h) => h.sides(out),
+            // The tube-angle sides are the meridian's own, [`Raw::sides`].
+            Self::Spindle(k) => around_sides(&k.axes, k.u, out),
             Self::Revolved { axes, kind, u, v } => {
-                let [u0, u1] = *u;
-                if u1 - u0 < FULL_TURN {
-                    for a in [u0, u1] {
-                        let (s, c) = fmath::sin_cos(a);
-                        out.push(Side::through(axes.y * c - axes.x * s, axes.o));
-                    }
-                }
+                around_sides(axes, *u, out);
                 let height = |h: f64| Side::through(axes.z, axes.o + axes.z * h);
                 match *kind {
                     Revolved::Cylinder => out.extend(v.map(height)),
@@ -542,6 +606,17 @@ impl Region {
     }
 }
 
+/// The sides of an angle range `u` about the axes' `z`: none for a whole turn, else the
+/// planes through the axis at its two ends.
+fn around_sides(axes: &Axes, [u0, u1]: [f64; 2], out: &mut Vec<Side>) {
+    if u1 - u0 < FULL_TURN {
+        for a in [u0, u1] {
+            let (s, c) = fmath::sin_cos(a);
+            out.push(Side::through(axes.y * c - axes.x * s, axes.o));
+        }
+    }
+}
+
 /// Where a surface's normal comes from.
 #[derive(Clone, Copy, Debug)]
 enum Normal<'a> {
@@ -551,6 +626,8 @@ enum Normal<'a> {
     Kind(&'a Surface),
     /// A hyperboloid's, from the equation its region holds.
     Hyperboloid,
+    /// A spindle torus part's, from the tube centre its region holds.
+    Spindle,
 }
 
 /// One surface of a pair: its extent as a region and its normal.
@@ -577,6 +654,14 @@ impl<'a> Part<'a> {
         }
     }
 
+    /// One part of a spindle torus over its extent.
+    pub(super) fn spindle(k: Spindle) -> Self {
+        Self {
+            normal: Normal::Spindle,
+            region: Region::Spindle(k),
+        }
+    }
+
     /// `s` over `e`; `None` for a NURBS surface.
     pub(super) fn of(s: &'a Surface, e: &Extent2d) -> Option<Self> {
         Some(match s {
@@ -595,6 +680,12 @@ impl<'a> Part<'a> {
             Normal::Hyperboloid => {
                 return match &self.region {
                     Region::Hyperboloid(h) => Some(h.normal(p)),
+                    _ => None,
+                };
+            }
+            Normal::Spindle => {
+                return match &self.region {
+                    Region::Spindle(k) => k.normal(p),
                     _ => None,
                 };
             }
