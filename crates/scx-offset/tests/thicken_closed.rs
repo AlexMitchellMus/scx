@@ -9,10 +9,9 @@
 //!
 //! Not ported: the inside-out cube (an scx body has no inward-facing closed shell to start
 //! from: the record reader orients a closed shell), and the pin's error names (`NoRoom`,
-//! `Argument`): scx refuses by its own typed causes, asserted here as refusals. Nor the pin's
-//! refusal of a wall exactly as thick as the room inside a ball or a cube (`-10`, symmetric
-//! `20`): scx's shell gives back the solid there (the cavity is empty), while it refuses the
-//! torus's exact case; that difference is recorded as a gap, not asserted.
+//! `Argument`): scx refuses by its own typed causes, asserted here as refusals. A wall
+//! exactly as thick as the room inside (a ball or a cube, `-10`, symmetric `20`) is refused
+//! as the pin refuses it (PF1439): scx names the wall's room, [`OffsetError::WallTooThin`].
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -191,6 +190,29 @@ fn a_closed_thicken_past_the_room_inside_is_refused() {
             thicken_closed(&ring(), t, sym).is_err(),
             "torus t {t} sym {sym}"
         );
+    }
+}
+
+/// PF1439: a wall exactly as thick as the room inside leaves a cavity of no volume; the pin's
+/// room test shows no cavity there (`NoRoom`), and scx refuses it as the wall's room. The
+/// torus's exact case is refused in both already (above).
+#[test]
+fn a_closed_thicken_of_exactly_the_room_inside_is_refused() {
+    for (b, t, sym, label) in [
+        (ball(), -10.0, false, "sphere -10"),
+        (ball(), 20.0, true, "sphere sym 20"),
+        (cube(), -10.0, false, "cube -10"),
+        (cube(), 20.0, true, "cube sym 20"),
+    ] {
+        match thicken_closed(&b, t, sym) {
+            Err(OffsetError::WallTooThin { asked, .. }) => {
+                assert!(
+                    (asked.mm() - t.abs()).abs() < 1e-12,
+                    "{label}: asked {asked:?}"
+                );
+            }
+            other => panic!("{label}: {:?}", other.map(|b| b.faces().count())),
+        }
     }
 }
 
