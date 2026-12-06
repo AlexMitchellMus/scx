@@ -74,6 +74,7 @@ mod loop_offset;
 mod loose;
 mod nurbs_segments;
 mod offset;
+mod pinch;
 mod placement;
 pub mod point_identity;
 mod polyline;

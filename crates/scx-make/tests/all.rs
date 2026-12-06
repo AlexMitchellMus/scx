@@ -66,6 +66,7 @@ mod pipe_seam;
 mod planar_free_form_edges;
 mod prism;
 mod profile_curves;
+mod profile_pinches;
 mod radial;
 mod record;
 mod relations;

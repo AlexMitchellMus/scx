@@ -149,6 +149,8 @@ pub struct RevolveSheetFaces {
 ///
 /// # Errors
 ///
+/// - [`Unsupported::Profile`] ([`scx_planar::PlanarError::Pinched`]) for a region with a pinch
+///   (`Region::with_pinches`), not held here yet.
 /// - [`Refusal::Resolution`] when the region was built at a resolution other than `doc`'s.
 /// - [`Refusal::Turn`] for a partial turn whose angles are not finite, not increasing, a
 ///   whole turn or more apart, or whose caps the region's farthest point does not take
@@ -215,6 +217,8 @@ pub fn revolve_joined(
     options: RevolveOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
+    // a pinch (`Region::with_pinches`) is not held here yet: refused by name
+    region.unpinched()?;
     let doc = cx.doc;
     cx.stop.check()?;
     let plan = Plan::new(
@@ -251,6 +255,8 @@ pub fn revolve_sheet(
     turn: Turn,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveSheetFaces>, MakeError> {
+    // a pinch (`Region::with_pinches`) is not held here yet: refused by name
+    region.unpinched()?;
     let doc = cx.doc;
     cx.stop.check()?;
     let plan = Plan::new(

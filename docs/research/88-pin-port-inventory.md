@@ -48695,6 +48695,90 @@ the site), the pieces read twice where the first loop runs clockwise, `join` run
 inside its planar_faces/extrude/revolve ops with no separable count. sampled: none (plane,
 readings and nesting certified). solidcore bugs: none. pin-shape: none.
 
+## region-curves2 slice 1 as built (12-06, PF1656): loops touching at one point, kept apart as a pinch
+
+The pin's `p2::join_touching_loops` (WR-405) joins a hole that touches another loop at a
+vertex into that loop, so the face's one loop passes the point twice and hides the touch.
+RC1-1 refused it (`CurveRegionsError::Touching`). scx now holds the touch as what it is: the
+loops stay apart and the region records the point as a certified pinch.
+
+- `scx_planar::Region::with_pinches(outer, holes, res)`: as `Region::new`, except that loops
+  may meet at a pinch, a point where a segment of two or more loops starts exactly (each
+  loop passing it once). The new `pinch` module certifies each one. The contact test
+  excuses the pinch only as a shared joint of those loops (`shared_joints`), so it is the
+  loops' only contact. The rays (each segment leaving or arriving there) are read where
+  they cross a circle of twice the joint reach about the pinch, sorted counter-clockwise by
+  certified orientation, and the loops' wedges are proved not to interleave (`Crossing`
+  if they do, `Touching` if undecided or a ray does not reach the circle). Loops whose
+  pinches close a ring would cut the region in two and are refused `Touching` (no one
+  face). With no pinch, `with_pinches` is `new`. `Region::new` is unchanged: it builds no
+  pinch, and the same loops refuse `Touching` there.
+- `Region::pinches()`, `Region::pinch_rays(k)` (the certified ccw order),
+  `Region::walks()` (the boundary as a B-rep face takes it: scx_brep allows no two loops
+  of a face to share a vertex, `VertexOnTwoLoops`, ISO 10303-42, so loops through a pinch
+  are one walk, which takes the next clockwise ray at each pinch), and
+  `Region::unpinched()` (`PlanarError::Pinched { at }`, kind Unsupported) for consumers
+  that hold each loop apart.
+- `curve_regions`: ends that come within the zone of one another in a group of more than
+  two (a circle's seam counting two) become one exact vertex taken from the inputs (the
+  seam where there is exactly one, else the end of the least segment), with no new
+  constant, and every member is checked to lie within the zone of it (`pinch_vertices`).
+  Chains passing a pinch twice are cut there into loops (`cut_at`). `nest` uses
+  `with_pinches` only when the read found a pinch.
+- `scx_make::extrude_joined` / `extrude` (via `extrude_into`): each pinch has one vertex
+  at each height, shared by the loops through it, so their uprights there are one edge
+  that carries every wall through the pinch. Its fins are set in the region's certified
+  ray order (`Assembly::set_fins`), not by `scx_boolean::order_fins`: on #9216's six
+  tangent walls `order_fins` gave an order the finish refused (`SidesDisagree`). The caps
+  are bounded by the region's walks. `extrude_walls` (the sheet of walls alone) refuses
+  `Pinched`.
+- Typed refusals (`Pinched`) where a consumer does not hold a pinch yet:
+  `scx_make::{revolve_joined, revolve_sheet}` (and so `revolve`, `revolve_with`),
+  `screw`, `screw_holds_axis`, `sweep`, `block_with_cavity`, `extrude_walls`;
+  `scx_planar::{boolean, boolean_chorded, boolean_with_sources, regions_overlap}` and
+  `Stack::new` (`RegionBooleanError::Pinched`). Every other `&Region` consumer is
+  unchanged. No caller outside `region_of_curves` builds a pinched region, so none can be
+  handed one yet.
+
+Mapping: `p2::join_touching_loops` -> `scx_planar::Region::with_pinches` (+ `walks`,
+`pinch_rays`) and `curve_regions::{pinch_vertices, cut_at}` and the pinch vertices in
+`scx_make::extrude` (partial: extrusion holds pinches, revolve refuses `Pinched`, a ring
+of pinches refuses `Touching`, a pinch on a general (ellipse/spline) ray refuses
+`Touching`).
+
+Counts differ from the pin on purpose. The pin's joined loop stands one upright per loop at
+the pinch, all coincident. scx stands one, carrying every wall through the pinch in radial
+order (one vertex at each cap). #24569: faces `curves + 2`, edges `2 curves + points`,
+vertices `2 points` with points `12 + circles`. #9216: 31 pieces in five loops, three
+through the pinch: faces 33, edges 91, vertices 58. Also, its pieces are given one by one:
+the pin's case joins the arcs of one circle first (`join_arcs`), so scx has a wall per
+piece there.
+
+Tests: scx-planar `tests/curve_pinches.rs` (4): a hole touching the outer loop at a vertex
+(`new` refuses, `with_pinches` builds with area 92 and `unpinched` names the point), two
+holes meeting at a vertex (bow tie area 88; a ray into the other's wedge refused
+`Crossing`), a circle tangent to a side at the side's vertex (area `100 - 9 pi`, also by
+Green over the pieces as drawn; its seam a quarter turn away refused `Touching`), and the
+Boolean refusing a pinched operand. scx-make `tests/profile_pinches.rs` (3): the pin's
+`a_loop_round_circles_touching_its_sides_from_inside_cuts_them_out` (#24569, all 12
+variants) and `holes_touching_at_a_tangent_point_extrude_to_a_valid_solid` (#9216). Each
+is checked as one solid by `scx_check` Full (no finding, nothing undecided), with volume
+`A h` at 1e-9 against the area by Green's theorem over the input curves in closed form
+(the pin's `area_bounded`), plus pinch counts and the counts above. The third test is a
+revolve of the pinched #24569 profile, refused `Pinched` at the pinch. No test removed.
+
+retries: none. slow-downs: on the no-pinch path, `Region::new` and extrusion add only
+empty-slice checks (the pinch lookups), and `region_of_curves` adds one sort and sweep of
+the piece ends (`pinch_vertices`, `// perf:` at the site); measured below. With pinches:
+the wedge check (a few certified orientations per ray), one walk, and one fin order per
+pinch, in place of the pin's join. Measured (instructions:u, one pinned core, best of 3,
+scx-make test program on its base and on the branch, same host): `extrude::` (19 tests)
+12011.10M -> 12011.46M (+0.003%), `extrude_runs::` 1661.96M -> 1661.98M (+0.001%),
+`profile_curves::` (region_of_curves then extrusion, 12 tests) 1223.55M -> 1223.79M
+(+0.02%, the end sort). sampled: none (pinch, rays, wedges and order are
+certified). solidcore bugs: none. pin-shape: none (one walk through the pinch is
+scx_brep's face form, not the pin's joined loop).
+
 ## blend-split-f2 port slice 1 as built (PF1599, 12-06): a turned sphere's rim split in two edges, its seam over the top with no touch recorded
 
 **Cases.** `pt-86450fdcc46646df#0` and `pt-92f9afe6c037f4b1#0`, the pin's `a_round_on_a_turned_spheres_rim_builds` (#21940): the socket of a sphere (r 0.975) on a plate, turned a quarter about z and then 0.01 and 0.1 rad about x, its rim rounded 0.3. The pin builds both at V=21.146073; main refused both `blend_too_large` (fit 0 and 0.098).

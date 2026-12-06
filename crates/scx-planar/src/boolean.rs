@@ -94,7 +94,9 @@ pub enum RegionBooleanError {
     TouchAtResolution,
     /// A traced loop touches itself, or a hole its outer loop, at a point (a disc tangent
     /// inside a square's side leaves the square less the disc pinched at the touch): the
-    /// outline is decided, but a region holds no such loop.
+    /// outline is decided, but a region holds no such loop. An operand with a pinch
+    /// (`Region::with_pinches`) is refused the same way: the arrangement does not take one
+    /// yet.
     Pinched,
 }
 
@@ -261,6 +263,10 @@ fn arrange_boolean(
     stop: &Stop,
     ask: Ask,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
+    // an operand with a pinch (`Region::with_pinches`) is not arranged yet
+    if a.iter().chain(b).any(|r| !r.pinches().is_empty()) {
+        return Err(RegionBooleanError::Pinched);
+    }
     let chord = ask != Ask::Exact;
     let tracked = ask == Ask::Sources;
     let general = a.iter().chain(b).any(|r| {
