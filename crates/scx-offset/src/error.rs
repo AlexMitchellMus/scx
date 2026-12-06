@@ -345,6 +345,9 @@ pub enum BlendWhy {
     /// it does not come off the body, move with a moved support, or go back on the drafted
     /// or moved one, whole.
     Standing,
+    /// A NURBS round's section across its rails is not read: the middle of a rail does not
+    /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
+    NoSection,
 }
 
 /// How two loops of a face of the offset meet without crossing ([`OffsetError::WallsTouch`]).

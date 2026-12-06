@@ -47,12 +47,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{BlendAsk, Size as AskSize};
-use scx_brep::Changes;
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Report, record_owed};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, VertexId};
+use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, Recognised, RoundKind};
+use scx_num::cert::Owed;
+use scx_num::fmath;
 use scx_num::units::Length;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, Section, Size};
 use scx_surface::{Definition, Surface, same_surface};
 
@@ -167,6 +171,11 @@ fn found(
             // An asked torus is offset as itself (its offset is a torus), as before #22859.
             Surface::Torus(t) if !asked.contains_key(&f) => {
                 analytic(body, f, t.minor(), (&asked, moves, &mut linked), cx)?
+            }
+            // A NURBS round beside a moved face follows it as the pin's offset follows one
+            // (row `PF1448`); only under an offset, and never asked itself.
+            Surface::Nurbs(_) if moves == Moves::Offset && !asked.contains_key(&f) => {
+                sampled(body, f, &asked, cx)?
             }
             _ => None,
         };
@@ -532,6 +541,102 @@ fn analytic(
     Ok(Some(([s1, s2], AskSize::Radius(radius), Section::Circle)))
 }
 
+/// A NURBS face beside an asked face read as a round at samples, the pin's way (its
+/// `OffsetFacesExecutive::collect`, through `identify_fillet`; row `PF1448`): a round alone
+/// (no other round across its ends), its ribs rational arcs of one radius, between two faces
+/// that meet at an angle. It is taken off and made again at that radius on its supports' new
+/// edge, as the pin puts it back; the body is recorded owing [`Owed::FilletRibs`] (in
+/// [`follow`]), the proof that its ribs between the samples are the round's.
+///
+/// Every other reading leaves it an ordinary face, as before NURBS rounds were followed: a
+/// face that is no round, a chain, a round of another section or of a varying radius, one
+/// whose supports are not two, and a half round between parallel faces (the pin's
+/// `at_an_angle`, which skips it too). The pin refuses the chains and other sections
+/// (`OffsetFacesRefusal::Unsupported`); scx keeps its ordinary offset there, so no case that
+/// built before refuses.
+///
+/// **Cost.** Only a NURBS face across an edge of an asked face is read: `identify`'s sampled
+/// test (its rails' tangency proofs and its ribs at the knots), and for a round two
+/// inversions onto it.
+fn sampled(
+    body: &Brep,
+    f: FaceId,
+    asked: &BTreeMap<FaceId, Length>,
+    cx: &mut Cx<'_>,
+) -> Result<Read, OffsetError> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    let beside = face.uses().any(|u| {
+        u.edge()
+            .fins()
+            .any(|n| n.face != f && asked.contains_key(&n.face))
+    });
+    if !beside {
+        return Ok(None);
+    }
+    let chain = match scx_local::blend::identify(body, f, cx) {
+        Ok(Recognised::Found(chain)) => chain,
+        Ok(_) => return Ok(None),
+        Err(e) => return Err(OffsetError::Local(e)),
+    };
+    let ([g], [Some(radius)], [on]) = (chain.faces(), chain.circles(), chain.supports()) else {
+        return Ok(None);
+    };
+    let mut on = on.iter().copied();
+    let (Some(s1), Some(s2), None) = (on.next(), on.next(), on.next()) else {
+        return Ok(None);
+    };
+    if *g != f || !(asked.contains_key(&s1) || asked.contains_key(&s2)) {
+        return Ok(None);
+    }
+    // The pin's `at_an_angle`: the round's normals at its two rails, within its 2 degree
+    // tangency (`TANGENCY_TOL_DEG`) of parallel either way, are a half round's.
+    let (n1, n2) = (rail_normal(body, f, s1, cx)?, rail_normal(body, f, s2, cx)?);
+    let limit = fmath::cos(PIN_TANGENCY_DEG.to_radians());
+    let cos = n1.dot(n2);
+    if !(cos > -limit && cos < limit) {
+        return Ok(None);
+    }
+    Ok(Some((
+        [s1, s2],
+        AskSize::Radius(Length::from_mm(*radius)),
+        Section::Circle,
+    )))
+}
+
+/// The pin's offset rail tangency, degrees (`offset_faces::TANGENCY_TOL_DEG`).
+const PIN_TANGENCY_DEG: f64 = 2.0;
+
+/// The normal of the round `f` at the middle of an edge it shares with `support` (one of its
+/// rails), as the pin reads it at a rail's middle.
+///
+/// # Errors
+///
+/// [`BlendWhy::NoSection`] where the point does not invert onto the round, as the pin refuses
+/// (`BlendSectionNotFound`).
+fn rail_normal(body: &Brep, f: FaceId, support: FaceId, cx: &Cx<'_>) -> Result<Vec3, OffsetError> {
+    let no_section = || unsupported(f, BlendWhy::NoSection);
+    let face = body.face(f).ok_or_else(no_section)?;
+    let edge = face
+        .uses()
+        .map(scx_brep::Use::edge)
+        .find(|e| e.fins().any(|n| n.face == support))
+        .ok_or_else(no_section)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Err(no_section());
+    };
+    let p = curve.point(interval.min() + interval.length() / 2.0);
+    let surface = face.surface();
+    let foot = surface
+        .invert(p, None, None, &mut cx.budget(), cx.stop)
+        .map_err(|_| no_section())?;
+    surface
+        .normal(foot.foot().at, [Approach::Above; 2])
+        .map(scx_num::math::UnitVec3::as_vec)
+        .ok_or_else(no_section)
+}
+
 /// Whether an edge of a round runs along it, as its contacts do: a line of a cylinder, a circle
 /// of a torus.
 fn rules(round: &Surface, edge: &EdgeShape) -> bool {
@@ -670,6 +775,16 @@ fn follow<K>(
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<(Brep, Changes, u64)>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
     let gone: Vec<FaceId> = carried.iter().map(|c| c.face).collect();
+    // sampled: a NURBS round is carried only as read at samples ([`sampled`]): its ribs
+    // between them are not shown to be the round put back (Owed::FilletRibs; the pin's
+    // identify_fillet::test_for_fillet_surface_u_or_v).
+    let mark = cx.scratch.owed_mark();
+    let ribs = |c: &Carried| {
+        matches!(
+            body.face(c.face).map(scx_brep::Face::surface),
+            Some(Surface::Nurbs(_))
+        )
+    };
     let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
     let mut work = removed.report.work;
     let (moved, changes) = match step(&removed.body, cx)? {
@@ -682,6 +797,8 @@ fn follow<K>(
     };
     let mut blend_asks: Vec<BlendAsk> = Vec::with_capacity(carried.len());
     let mut asks_linked: Vec<bool> = Vec::with_capacity(carried.len());
+    // the asks that put back a round read at samples
+    let mut asks_sampled: Vec<bool> = Vec::with_capacity(carried.len());
     for (i, c) in carried.iter().enumerate() {
         let no_edge = || unsupported(c.face, BlendWhy::NoEdge);
         // Blends between the same two faces left their edges there together: alike, one blend
@@ -727,22 +844,37 @@ fn follow<K>(
             continue;
         }
         asks_linked.push(linked);
+        // (alike rounds between the same two faces share this ask)
+        let shared =
+            |o: &&Carried| o.supports == c.supports || o.supports == [c.supports[1], c.supports[0]];
+        asks_sampled.push(ribs(c) || (alike && carried.iter().filter(shared).any(ribs)));
         blend_asks.push(BlendAsk {
             edges,
             size,
             section: c.section,
         });
     }
-    if blend_asks.is_empty() {
+    let mut out = if blend_asks.is_empty() {
         gate(&moved, cx)?;
-        return Ok(Done::new(moved, changes, Report::empty(work)));
+        Done::new(moved, changes, Report::empty(work))
+    } else {
+        let made = scx_blend::blend(&moved, &blend_asks, cx).map_err(OffsetError::Reblend)?;
+        for m in &made.made {
+            if asks_sampled.get(m.ask()) == Some(&true) {
+                cx.scratch
+                    .owe(Owed::FilletRibs, Some(Entity::Face(m.face())));
+            }
+        }
+        let done = made.done;
+        gate(&done.body, cx)?;
+        let work = work.saturating_add(done.report.work);
+        let changes = changes.then(done.changes, &done.body, |o| o);
+        Done::new(done.body, changes, Report::empty(work))
+    };
+    if let Some(warnings) = record_owed(&mut out.body, cx.scratch, mark) {
+        out.report.warnings.extend(warnings);
     }
-    let made = scx_blend::blend(&moved, &blend_asks, cx).map_err(OffsetError::Reblend)?;
-    let done = made.done;
-    gate(&done.body, cx)?;
-    let work = work.saturating_add(done.report.work);
-    let changes = changes.then(done.changes, &done.body, |o| o);
-    Ok(Done::new(done.body, changes, Report::empty(work)))
+    Ok(out)
 }
 
 /// The edges of `moved` between the two faces that taking the blends off `body` made: several

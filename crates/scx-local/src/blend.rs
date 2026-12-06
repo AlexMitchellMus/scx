@@ -196,6 +196,8 @@ pub struct FilletChain {
     kinds: Vec<RoundKind>,
     hows: Vec<Identified>,
     definitions: Vec<Option<Blend>>,
+    circles: Vec<Option<f64>>,
+    supports: Vec<BTreeSet<FaceId>>,
     closed: bool,
     how: Identified,
 }
@@ -233,6 +235,23 @@ impl FilletChain {
         &self.definitions
     }
 
+    /// Each face's section as a circle of one radius, in the order of [`FilletChain::faces`]:
+    /// that radius for a cylinder or torus round, a stored constant circle, and a NURBS round
+    /// whose ribs are all rational arcs of one radius within the zone (the pin's
+    /// `IdentifyFillet` cross section `0` at a constant radius, read at samples); none for a
+    /// cone, a ball, a chord or conic section, or a NURBS round of any other rib shape.
+    #[must_use]
+    pub fn circles(&self) -> &[Option<f64>] {
+        &self.circles
+    }
+
+    /// Each face's support faces, the faces across its rails (none for a ball), in the order
+    /// of [`FilletChain::faces`].
+    #[must_use]
+    pub fn supports(&self) -> &[BTreeSet<FaceId>] {
+        &self.supports
+    }
+
     /// How it was recognised: the weakest of [`FilletChain::hows`].
     #[must_use]
     pub const fn how(&self) -> Identified {
@@ -249,6 +268,16 @@ impl FilletChain {
         }
     }
 }
+
+/// A face of a chain as [`identify`] reads it: its kind, how it was read, its definition, its
+/// circle's radius and its supports.
+type Seen = (
+    RoundKind,
+    Identified,
+    Option<Blend>,
+    Option<f64>,
+    BTreeSet<FaceId>,
+);
 
 /// The chain of rounds through `face` (the module docs), or why `face` is not a fillet.
 /// A read: the body is not changed.
@@ -283,7 +312,7 @@ pub fn identify(
     if let Local::Not(why) = first {
         return Ok(Recognised::NotRecognised { why });
     }
-    let mut seen: BTreeMap<FaceId, (RoundKind, Identified, Option<Blend>)> = BTreeMap::new();
+    let mut seen: BTreeMap<FaceId, Seen> = BTreeMap::new();
     let mut todo = vec![face];
     let mut closed = true;
     while let Some(f) = todo.pop() {
@@ -292,7 +321,16 @@ pub fn identify(
         }
         match r.local(f)? {
             Local::Round(round) => {
-                seen.insert(f, (round.kind, round.how, round.definition.clone()));
+                seen.insert(
+                    f,
+                    (
+                        round.kind,
+                        round.how,
+                        round.definition.clone(),
+                        round.circle,
+                        round.supports.clone(),
+                    ),
+                );
                 for &(e, g) in &round.transverse {
                     match r.joins(&round, e, g)? {
                         Join::Joins => todo.push(g),
@@ -308,7 +346,16 @@ pub fn identify(
                 }
             }
             Local::Ball { rounds, .. } => {
-                seen.insert(f, (RoundKind::Sphere, Identified::ByPredicate, None));
+                seen.insert(
+                    f,
+                    (
+                        RoundKind::Sphere,
+                        Identified::ByPredicate,
+                        None,
+                        None,
+                        BTreeSet::new(),
+                    ),
+                );
                 todo.extend(rounds);
             }
             // Never: a face is pushed only once it is known to be a round or a ball.
@@ -319,11 +366,15 @@ pub fn identify(
     let mut kinds = Vec::with_capacity(seen.len());
     let mut hows = Vec::with_capacity(seen.len());
     let mut definitions = Vec::with_capacity(seen.len());
-    for (f, (kind, how, definition)) in seen {
+    let mut circles = Vec::with_capacity(seen.len());
+    let mut supports = Vec::with_capacity(seen.len());
+    for (f, (kind, how, definition, circle, on)) in seen {
         faces.push(f);
         kinds.push(kind);
         hows.push(how);
         definitions.push(definition);
+        circles.push(circle);
+        supports.push(on);
     }
     let how = hows
         .iter()
@@ -335,6 +386,8 @@ pub fn identify(
         kinds,
         hows,
         definitions,
+        circles,
+        supports,
         closed,
         how,
     }))
@@ -374,6 +427,8 @@ struct Round {
     kind: RoundKind,
     /// The constant radius (none for a cone).
     radius: Option<f64>,
+    /// The radius of its section where that is a circle of one radius ([`FilletChain::circles`]).
+    circle: Option<f64>,
     /// The support faces of each side.
     supports: BTreeSet<FaceId>,
     /// Each transverse edge and its other face.
@@ -475,6 +530,10 @@ impl Reader<'_, '_, '_> {
         Ok(Local::Round(Box::new(Round {
             kind: RoundKind::Nurbs,
             radius: round.radius,
+            // the pin's cross section 0 (`rlFilletCrossSection`): every rib a rational arc
+            circle: round
+                .radius
+                .filter(|_| round.shape == Some(nurbs::Shape::Circular)),
             supports,
             transverse,
             how: Identified::Sampled,
@@ -610,6 +669,7 @@ impl Reader<'_, '_, '_> {
         Ok(Local::Round(Box::new(Round {
             kind,
             radius,
+            circle: radius,
             supports,
             transverse,
             how,
@@ -910,6 +970,7 @@ fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
     Local::Round(Box::new(Round {
         kind: RoundKind::Blend,
         radius,
+        circle: radius.filter(|_| blend.section() == Section::Circle),
         supports: a.into_iter().chain(c).collect(),
         transverse,
         how: Identified::Stored,

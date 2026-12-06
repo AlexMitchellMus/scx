@@ -40439,6 +40439,14 @@ retries: none (the join is decided up front from the window and the lines' gap).
 - Differences: the chart is in the sheet's own parameters (length, angle) with the neutral surface from `RollNeutral`, not a world-placed surface at a depth; a sphere or torus has no case (a sheet's surface is a plane, roll or cone by type); `FlatEdge::{moved, mirrored}` and `develop_face` stay unmapped (they belong to the kernel's face development, not to `flatten_curves`).
 - Tests: the pin's ops `a_cylinder_chart_is_its_neutral_unrolling` and `curves_lie_flat_each_as_its_class_gives` ported into scx-sheetmetal tests/chart.rs.
 - sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none.
+
+## swap offset 7 slice 1 as built (12-06, area-swap-offset7-1): a NURBS round follows its moved wall (PF1448)
+
+- **Pin**: `solidcore::offset::offset_faces::OffsetFacesExecutive::collect` reads every face beside a moved face with `identify_fillet` (at samples, 2 deg tangency) and reblends a circular one at its radius on the moved faces; it refuses a non-circle section or a varying radius and skips a half round between parallel faces.
+- **scx**: `scx_offset::blends::found` gains a `sampled` route for a NURBS face beside an asked face (not itself asked): `scx_local::blend::identify` reads it as a lone `Sampled` round, circular at one radius (`FilletChain::circles`), with two supports (`FilletChain::supports`), one of them moved, at an angle by the pin's 2 deg. It is then taken off and made again like an analytic round, and the made round owes `Owed::FilletRibs`, recorded by `record_owed`. Where the pin refuses (a NURBS chain, another section), scx keeps the ordinary offset (a parity divergence: it builds what the pin refuses).
+- **Seam**: `scx_local::blend::nurbs::tangent` read a full-circle rail on a closed NURBS round over the net's own seam, so `seam_angle` stayed undecided and the round was not recognised (NoRails). A closed NURBS side is now read in two halves, each over the net with its seam moved opposite (`reseamed`: `NurbsSurface::seam_moved` to the middle of the knot span half a turn away; a crease stays; a seam that cannot be moved is not tangent).
+- **Rows**: rig shell/3468 differs truth 1e-2 -> built truth; booleans/cov-split-face-by-another-bodys-face built unchecked -> built truth.
+- **Tests**: `scx-offset/tests/offset_nurbs_round.rs` (block + boss, foot rounded by 2, the torus put on a closed NURBS net): read across the seam; boss wall offset by +-1 equals the Pappus closed form to 1e-6 and owes FilletRibs.
 ## swap thicken1 port slice 1 as built (12-06, area-swap-thicken1-1): thicken of spline sheets on several surfaces (PF715)
 
 The pin thickens any sheet through its shell executive. scx's `thicken` refused a sheet with a spline face whose other faces were on another surface (`SheetWhy::Mixed`), and a crease with a spline face on either side.
