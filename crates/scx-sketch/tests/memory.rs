@@ -167,3 +167,57 @@ fn a_bad_reference_is_refused() {
         Err(SolveError::Reference(_))
     ));
 }
+
+/// P fixed; P Q R a rigid triangle; Q-R at a horizontal distance. At 32, the length of QR,
+/// it holds only with QR level (the triangle turned onto it is a tangency, a double root):
+/// the points are fixed, dof 0. At 31 it holds at two crossings, each fixed at first order.
+/// Pin test `construct_tests.rs::touching_cluster_merges_are_left_to_lm` (PF1306).
+#[test]
+fn touching_cluster_fixes_its_points() {
+    for dx in [32.0, 31.0] {
+        let mut s = System::new();
+        let (p, q, r) = (s.fixed_point(), s.point(), s.point());
+        let truth = [(10.0, 10.0), (-2.0, -20.0), (30.0, -20.0)];
+        let d = |i: usize, j: usize| {
+            let (a, b): ((f64, f64), (f64, f64)) = (truth[i], truth[j]);
+            scx_num::fmath::hypot(a.0 - b.0, a.1 - b.1)
+        };
+        dist(&mut s, p, q, d(0, 1));
+        dist(&mut s, q, r, d(1, 2));
+        dist(&mut s, p, r, d(0, 2));
+        s.add(Constraint::HorizontalDistance {
+            a: q,
+            b: r,
+            distance: dx,
+        })
+        .unwrap();
+        let mut x = vec![0.0; s.len_vars()];
+        put(&mut x, p, (10.0, 10.0));
+        put(&mut x, q, (0.0, -21.0));
+        put(&mut x, r, (31.0, -17.0));
+        let solved = from(&s, &x, &x).unwrap();
+        let rank = |v: &[f64]| {
+            analyze(
+                &s,
+                v,
+                Resolution::DEFAULT,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let a = rank(&solved.values);
+        assert_eq!(a.dof(), 0, "dx {dx}: {a:?}");
+        if dx == 32.0 {
+            let mut t = x.clone();
+            put(&mut t, q, truth[1]);
+            put(&mut t, r, truth[2]);
+            let a = rank(&t);
+            assert_eq!(
+                (a.dof(), a.redundant.len()),
+                (0, 0),
+                "at the tangency: {a:?}"
+            );
+        }
+    }
+}
