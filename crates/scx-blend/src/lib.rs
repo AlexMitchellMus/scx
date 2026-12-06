@@ -143,7 +143,8 @@ mod vertex_chamfer;
 mod wedge;
 
 pub use carried::{
-    CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, slab_outline,
+    CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, plane_face_survives,
+    rolled_off_other_face, slab_outline,
 };
 pub use chain::{Chain, Link, sides};
 pub use corner::curved::certify::CurvedFillWhy;
