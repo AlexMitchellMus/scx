@@ -19,17 +19,23 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 use std::sync::Arc;
 
 use scx_brep::Document;
+use scx_curve::Curve;
 use scx_make::loft::{
-    CurveSection, LoftError, LoftRefusal, SpaceEnds, SpaceLoft, SpaceSkin, loft_rails_space,
+    CurveSection, LoftError, LoftRefusal, OpenSection, Section, SpaceEnds, SpaceLoft, SpaceSection,
+    SpaceSkin, loft_rails_space, open_space_curves,
 };
-use scx_make::{Made, MakeError, RailFit};
+use scx_make::{Made, MakeError, PatchSide, RailFit};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::fit::{End, Param, interpolate, parameters};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::NurbsSurface;
+use scx_planar::Segment;
 use scx_surface::Surface;
 use scx_surface::certificate::SpanBound;
 
@@ -347,6 +353,39 @@ fn pin_space_sheet_follows_one_two_and_three_rails() {
         plane: Some((Point3::ORIGIN, UnitVec3::Y)),
     };
     let m = lofted(&[flat, s2], &[r_left, r_right], RailFit::Scale, tol).unwrap();
+    assert_certified(&m, 2, tol);
+    for (k, r) in [&left, &right].into_iter().enumerate() {
+        let w = worst(&m, r);
+        assert!(w < 0.05, "mixed rail {k}: worst {w}");
+    }
+}
+
+// The mixed part of the pin's `loft_sheet_space_follows_one_two_and_three_rails` (application
+// `loft_rails_tests.rs`) as the application gives it: a planar section and one in space, matched by
+// `open_space_curves` (the application's `open_space_sections`, KC-20) and held to two rails.
+#[test]
+fn a_planar_and_a_space_section_matched_follow_two_rails() {
+    let xz = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let line = Segment::line(Point2::new(-40.0, -4.0), Point2::new(40.0, -4.0));
+    let s2 = pin_section(40.0).curve;
+    let on = Extent1d::new(s2.knots()[0], s2.knots()[s2.knots().len() - 1]).unwrap();
+    let given = [
+        OpenSection::Flat(Section::new(xz, vec![line])),
+        OpenSection::Space(SpaceSection::new(vec![PatchSide::new(
+            Curve::Nurbs(s2.into()),
+            on,
+        )])),
+    ];
+    let sections = open_space_curves(&given, &PlainCx::new().cx(&fine())).unwrap();
+    assert_eq!(sections[0].plane, Some((Point3::ORIGIN, -UnitVec3::Y)));
+    assert_eq!(sections[1].plane, None);
+    let (left, right) = (
+        rail_pts(-40.0, -50.0, -4.0, -4.0),
+        rail_pts(40.0, 55.0, -4.0, -4.0),
+    );
+    let rails = [polyline(left.clone()), polyline(right.clone())];
+    let tol = 1e-3;
+    let m = lofted(&sections, &rails, RailFit::Scale, tol).unwrap();
     assert_certified(&m, 2, tol);
     for (k, r) in [&left, &right].into_iter().enumerate() {
         let w = worst(&m, r);
