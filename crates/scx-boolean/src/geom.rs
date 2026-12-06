@@ -105,19 +105,29 @@ impl<'a> Operands<'a> {
     /// resolution and the two accuracies it is given, so both are given as that reach, and
     /// two walls a tie apart (two cylinders overlapping by exactly the contact tolerance) are
     /// read as the boolean's other sites read them.
+    ///
+    /// # Errors
+    ///
+    /// [`BooleanUnsupported::Unbounded`] where the
+    /// reach is no accuracy (not finite): the pair is never read at the given accuracies in
+    /// its place (PF1657, as PF1632 refuses a grown accuracy that is none).
     pub(crate) fn closed_form(
         self,
         [a, b]: [&Surface; 2],
         [ae, be]: [&Extent2d; 2],
         p: Option<Accuracy>,
         q: Option<Accuracy>,
-    ) -> Closed<Intersection> {
-        let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)));
-        let acc = reach.map_or_else(
-            || [p.unwrap_or(Accuracy::ZERO), q.unwrap_or(Accuracy::ZERO)],
-            |r| [r, r],
-        );
-        analytic::intersect(a, ae, b, be, acc, self.a.resolution())
+    ) -> Result<Closed<Intersection>, BooleanError> {
+        let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
+            .ok_or_else(crate::imprint::unbounded)?;
+        Ok(analytic::intersect(
+            a,
+            ae,
+            b,
+            be,
+            [reach, reach],
+            self.a.resolution(),
+        ))
     }
 }
 
