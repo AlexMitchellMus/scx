@@ -2115,7 +2115,10 @@ pub(crate) fn cliff_face(body: &Brep, plan: &Plan, cap: &Cap) -> Option<FaceId> 
 /// How a cap's spoke finds its support's next edge at the vertex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Next {
-    /// The support's one edge at the vertex besides the round's (row `BL10`).
+    /// The support's one edge at the vertex besides the round's (row `BL10`); for a smooth
+    /// End's cap ([`CapOn::Held`]) where the support passes through the vertex more than
+    /// once (not across a seam's vertex, `chain::across_seam_vertex`), the one beside the
+    /// round's in its loop, as [`Next::InLoop`] finds it, its spoke kinds still `BL10`'s.
     One,
     /// The edge beside the round's in the support's loop at the vertex: the edge that
     /// bounds the same sector of the support there, where the support passes through the
@@ -2664,6 +2667,7 @@ pub(crate) fn cap_by(
 ) -> Option<Cap> {
     let tol = body.resolution().approx().mm();
     let next_rule = next;
+    let cap_on = on;
     // a piece rolled on over a seam to this end (row PF1002) is capped, not the run, and the
     // seam it crossed bounds the round, not the cap
     let (run, seam) = planned_of(plan, e)?.run_ending(e, v)?;
@@ -2728,14 +2732,32 @@ pub(crate) fn cap_by(
         let w = foot - point;
         let d = w.length();
         let on: Vec<EdgeId> = match next {
-            Next::One => others
-                .iter()
-                .copied()
-                .filter(|&x| {
-                    body.edge(x)
-                        .is_some_and(|g| g.fins().any(|f| f.face == face))
-                })
-                .collect(),
+            Next::One => {
+                let mut on: Vec<EdgeId> = others
+                    .iter()
+                    .copied()
+                    .filter(|&x| {
+                        body.edge(x)
+                            .is_some_and(|g| g.fins().any(|f| f.face == face))
+                    })
+                    .collect();
+                // a smooth End's support passing through the vertex more than once: the pin
+                // cuts it by the cap's plane whatever its edges (`make_end_at_smooth_vertex`,
+                // `calc_end_cap_edges`), so the spoke lies in the sector the rail is on, the one
+                // the round's edge bounds, whose other edge is the one beside it in the loop.
+                // Not where the edge runs on across a seam's vertex (a support's own seam is
+                // its second pass there): the pin builds no cap there (`calc_end_edge_geom`'s
+                // `runs_on_across_seam`, #2864), and neither is one built here
+                if on.len() > 1
+                    && matches!(cap_on, CapOn::Held)
+                    // (an edge missing from the body gives no cap, as main's `None`: not a
+                    // fallback, the same answer either way)
+                    && crate::chain::across_seam_vertex(body, e, v).ok()?.is_none()
+                {
+                    on.retain(|&x| in_loop(body, face, v, e) == Some(x));
+                }
+                on
+            }
             Next::InLoop => in_loop(body, face, v, e).into_iter().collect(),
         };
         let [next] = on.as_slice() else {
