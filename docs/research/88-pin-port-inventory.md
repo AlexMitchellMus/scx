@@ -48003,3 +48003,9 @@ slow-downs: refused calls ask the carry-on's plan: +4.06G over fillets_pin_tests
 none measurable on the fillets corpus or blend_replay; case-cost per gate batch (coordinator).
 sampled: none new (NurbsEdgeFoot and CoincidentRange are the Booleans' existing tags). solidcore
 bugs: none. pin-shape: none.
+## cusp1 port slice 2 as built (12-06, area-cusp1-2): PF1622 closed by CK14-1, cusp_block noisy seeds re-read
+
+- Cause found before CK14-1: the spindle's pcurves were already written in closed form (meridians' AngleLine for the cut-2 torus meridian lying 6e-10 off the tool's generator, rims' AngleLine along u); pcurve_edge_gap read the procedural face through its net, and an enclosure outside the net's box (a generator overshoot of 1.27e-11 in v where the edge's merged ends run 2.4e-11 rad past the generator; a rim written a whole period up in u) was unbounded, so the writer refused PastReach, mapped to `no_exact_pcurve`. CK14-1 (PF1620 slice 1) certifies both shapes against the definition: on main 06d496324 no seed refuses `no_exact_pcurve`. No code change in this slice.
+- Main now: seed 22 both orders and seed 12 (second tool first) build at 7/15/10, volume within 2.6e-12 relative of the tools' closed sum. The rest refuse `thinner_than_resolution` (7, 8, 4 both ways; 12, 2, 3, 28, 33, 32 one way) or `ssi_pair` (14 both ways; 28, 33, 2, 32, 3 the other way): new rows for the coordinator.
+- Tests: `a_cusp_swept_onto_a_coaxial_cylinder_cuts_through_sketch_rounding` (new, runs: 22 both, 12 [1, 0]); `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding` keeps the remaining seeds and orders, ignored with the new causes. None removed.
+- Mapping: none. retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs: none. pin-shape: none.
