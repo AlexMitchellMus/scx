@@ -1371,11 +1371,7 @@ pub(crate) fn blend_kept(
         at = step.body;
     }
     let report = reported(&at, work);
-    Ok(Blended {
-        done: Done::new(at, changes, report),
-        made,
-        fills,
-    })
+    Ok(Blended::new(Done::new(at, changes, report), made, fills))
 }
 
 /// The eight corners of a box.

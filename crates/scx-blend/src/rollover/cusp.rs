@@ -214,11 +214,11 @@ pub(crate) fn roll(
     }));
     let mut fills = first.fills;
     fills.extend(second_fills);
-    let both = Blended {
-        done: Done::new(out.clone(), changes, crate::insert::reported(&out, work)),
+    let both = Blended::new(
+        Done::new(out.clone(), changes, crate::insert::reported(&out, work)),
         made,
         fills,
-    };
+    );
     Ok(Rolled::Built(Box::new(renamed(both, plan))))
 }
 

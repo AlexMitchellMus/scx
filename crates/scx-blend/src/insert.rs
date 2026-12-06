@@ -133,6 +133,19 @@ pub struct Blended {
     pub fills: Vec<MadeFill>,
 }
 
+impl Blended {
+    /// The blend that made `done`: the faces `made` and the setback corners `fills`, in plan
+    /// order.
+    #[must_use]
+    pub(crate) const fn new(
+        done: Done<NoItems>,
+        made: Vec<MadeFace>,
+        fills: Vec<MadeFill>,
+    ) -> Self {
+        Self { done, made, fills }
+    }
+}
+
 impl Outcome for Blended {
     fn body(&self) -> &Brep {
         &self.done.body
@@ -1109,11 +1122,11 @@ fn blend_asked(
     }
     let changes = clean.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, done.report.work);
-    Ok(Blended {
-        done: Done::new(done.body, changes, report),
+    Ok(Blended::new(
+        Done::new(done.body, changes, report),
         made,
         fills,
-    })
+    ))
 }
 
 /// [`blend_with`] on a body with no split of one surface where asked edges meet: its closed
@@ -1176,11 +1189,11 @@ fn blend_off(
     let Blended { done, made, fills } = blend_placed(&off.body, &off.asks, opts, cx)?;
     let changes = off.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, work + done.report.work);
-    Ok(Blended {
-        done: Done::new(done.body, changes, report),
+    Ok(Blended::new(
+        Done::new(done.body, changes, report),
         made,
         fills,
-    })
+    ))
 }
 
 /// [`blend_off`] of a single open round on its turned body, each turned seam put back
@@ -1193,15 +1206,11 @@ fn blend_turned_back(
 ) -> Result<Blended, InsertError> {
     let Blended { done, made, fills } = blend_off(off, opts, 0, cx)?;
     let Some((body, back)) = crate::seam_pieces::seams_back(&done.body, turned, cx) else {
-        return Ok(Blended { done, made, fills });
+        return Ok(Blended::new(done, made, fills));
     };
     let changes = done.changes.then(back, &body, |o| o);
     let report = reported(&body, done.report.work);
-    Ok(Blended {
-        done: Done::new(body, changes, report),
-        made,
-        fills,
-    })
+    Ok(Blended::new(Done::new(body, changes, report), made, fills))
 }
 
 /// [`blend_with`] on a body whose chains split no seam: a law cut at its breaks first.
@@ -1228,11 +1237,11 @@ pub(crate) fn blend_placed(
     }
     let changes = split.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, done.report.work);
-    Ok(Blended {
-        done: Done::new(done.body, changes, report),
+    Ok(Blended::new(
+        Done::new(done.body, changes, report),
         made,
         fills,
-    })
+    ))
 }
 
 /// [`blend_placed`] on a body whose asked edges have no interior tangent point: a law cut at
@@ -1259,11 +1268,11 @@ fn blend_lawful(
     }
     let changes = cut.changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, done.report.work);
-    Ok(Blended {
-        done: Done::new(done.body, changes, report),
+    Ok(Blended::new(
+        Done::new(done.body, changes, report),
         made,
         fills,
-    })
+    ))
 }
 
 /// [`blend_with`] on a body whose asked laws are each one piece on its edge: in two turns
@@ -1531,11 +1540,11 @@ fn full_round_in_turns(
     }
     let _ = record_owed(&mut body, cx.scratch, mark);
     let report = reported(&body, work);
-    Ok(Some(Blended {
-        done: Done::new(body, changes, report),
+    Ok(Some(Blended::new(
+        Done::new(body, changes, report),
         made,
         fills,
-    }))
+    )))
 }
 
 /// (pins #24186, #24756) Chamfers some of whose edges turn over
@@ -1705,11 +1714,11 @@ fn in_turns(
         at = done.body;
     }
     let report = reported(&at, work);
-    Ok(Blended {
-        done: Done::new(at, changes.unwrap_or_default(), report),
+    Ok(Blended::new(
+        Done::new(at, changes.unwrap_or_default(), report),
         made,
         fills,
-    })
+    ))
 }
 
 /// [`blend_with`] of `asks` at once, run on across seams where a round's end there is refused.
@@ -2972,11 +2981,11 @@ fn others_then_trimmed(
     let mut every = first.fills;
     every.extend(fills);
     let report = reported(&out, budget.used() + first.done.report.work);
-    Ok(Some(Blended {
-        done: Done::new(out, changes, report),
-        made: all,
-        fills: every,
-    }))
+    Ok(Some(Blended::new(
+        Done::new(out, changes, report),
+        all,
+        every,
+    )))
 }
 
 /// How near two new vertices at one old vertex are one (and a new edge's curve to a vertex
@@ -3197,11 +3206,11 @@ fn on_edited(
     let Blended { done, made, fills } = blend_once(edited, asks, opts, cx)?;
     let changes = first.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, budget.used() + done.report.work);
-    Ok(Blended {
-        done: Done::new(done.body, changes, report),
+    Ok(Blended::new(
+        Done::new(done.body, changes, report),
         made,
         fills,
-    })
+    ))
 }
 
 /// [`blend_once`]'s `plan` through its `routes`: one pass, or at a Mixed corner the concave
@@ -3294,14 +3303,14 @@ fn passes(
         };
         let mut out = out;
         let _ = record_owed(&mut out, cx.scratch, mark);
-        return Ok(Blended {
-            done: {
+        return Ok(Blended::new(
+            {
                 let report = reported(&out, budget.used());
                 Done::new(out, changes, report)
             },
             made,
             fills,
-        });
+        ));
     }
     // the pin's Mixed corner of rounds (row PT15f, pin #22151) is refused before either
     // pass traces, as the pin refuses it before it builds either round
@@ -3345,14 +3354,14 @@ fn passes(
                     one_pass(plan, asks, routes).ok_or(InsertError::WrapSeam { vertex })?;
                 let (out, changes, made, fills) =
                     once(body, plan, asks, &routes, opts, budget, cx)?;
-                return Ok(Blended {
-                    done: {
+                return Ok(Blended::new(
+                    {
                         let report = reported(&out, budget.used());
                         Done::new(out, changes, report)
                     },
                     made,
                     fills,
-                });
+                ));
             }
             for &(ask, arc, asked) in &found {
                 if let Some(a) = part.get_mut(ask) {
@@ -3408,14 +3417,14 @@ fn passes(
         }
     }
     made.sort_by_key(|m| m.chain);
-    Ok(Blended {
-        done: {
+    Ok(Blended::new(
+        {
             let report = reported(&at, budget.used());
             Done::new(at, changes, report)
         },
         made,
         fills,
-    })
+    ))
 }
 
 /// `b` with the notes made since `mark` (a run-out plan's, PF1204) settled on its body, its report's
@@ -3427,11 +3436,7 @@ fn settled(b: Blended, cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark) -> Blended
         Some(_) => reported(&body, report.work),
         None => report,
     };
-    Blended {
-        done: Done::new(body, changes, report),
-        made,
-        fills,
-    }
+    Blended::new(Done::new(body, changes, report), made, fills)
 }
 
 /// A blend's report of `work` units: a warning for each entity of `body` that is Sampled
