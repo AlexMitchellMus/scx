@@ -4886,9 +4886,12 @@ pub(crate) fn mitre(
             .map(|()| None);
     }
     // two analytic chamfers, or two analytic rounds on one curved support (rows `PF901`,
-    // `NP1`)
+    // `NP1`), or two tori on one plane support (row `PF1595`, [`crate::turn::exact_turn`])
     if let (Some(ea), Some(eb)) = (face_at(all, a)?.exact, face_at(all, b)?.exact)
-        && (crate::turn::chamfered([&ea, &eb]) || curved_shared(body, all, [a, b])?)
+        && (crate::turn::chamfered([&ea, &eb])
+            || curved_shared(body, all, [a, b])?
+            || (matches!((ea, eb), (ExactRound::Torus(_), ExactRound::Torus(_)))
+                && plane_shared(body, all, [a, b])?))
     {
         return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)
             .map(|()| None);

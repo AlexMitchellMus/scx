@@ -247,7 +247,12 @@ const fn chamfer(f: &ExactRound) -> bool {
 /// edge either leave their supports at one point, as [`closes`] reads it, or leave apart
 /// where one round is a cylinder and the other's side face a plane, which cuts it
 /// ([`exact_side_turn`]); or a cylinder and a torus on one plane support whose rails leave
-/// apart, the torus cut by the cylinder's side face, a plane.
+/// apart, the torus cut by the cylinder's side face, a plane; or two tori on one plane
+/// support (row `PF1595`: a half torus's flat rim and a notch's top arc, a boss's rim and a
+/// notch's), met as on a curved support: where their side rails leave at one point, the two
+/// rounds marched ([`exact_mitre`]); where they leave apart, the deeper cut by the
+/// shallower's side face, a plane or a quadric ([`exact_side_turn`], the cut marched as the
+/// pin marches every side face).
 pub(crate) fn exact_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let Some(s) = sides(body, plan, corner) else {
         return false;
@@ -274,7 +279,11 @@ pub(crate) fn exact_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         (ExactRound::Torus(_), ExactRound::Cylinder(_)) => plane(s.side[1]),
         _ => false,
     };
-    (curved && (s.close || cut)) || (flat && !s.close && torus_cut)
+    // two tori on a plane support (row `PF1595`): the pin's `calc_nx2_vert_fillet_x_fillet`
+    // meets the two rounds whatever they are, and its `FilletXSideFace` cuts the deeper by
+    // the shallower's side face whatever that is
+    let tori = matches!((ea, eb), (ExactRound::Torus(_), ExactRound::Torus(_)));
+    (curved && (s.close || cut)) || (flat && !s.close && torus_cut) || (flat && tori)
 }
 
 /// The two runs at a sharp-1 turn read beside its sharp edge: each run's analytic form,
