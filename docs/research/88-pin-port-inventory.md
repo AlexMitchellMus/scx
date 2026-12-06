@@ -40209,3 +40209,14 @@ no assertion is made on it.
 sampled: none. retries: none (the mitre is decided from topology and planes before any build;
 the face order of a mitred step is chosen up front). slow-downs: one more vertex scan per step
 end (`mitre_shared`), not measured, batch case-cost. solidcore bugs: none.
+
+**PF1278 (shell RimSplits), closed as no gap.** `ShellWhy::RimSplits` is written only in the
+direct writer (`shell::inward`/`outward`), and `shell::direct` hands it a `Rim::Hole` only
+when the open face and its offset are one loop each on one surface: an open face with a hole
+(or an offset that keeps several loops) is never written directly; it goes to the Boolean
+(`by_boolean`), as the pin's `shell_brep_full`, which sets no rule on the open face's loops.
+So the refusal is not reached from any input. Test:
+`crossing_loops::a_plate_open_at_its_holed_top_shells_either_way` (#854's plate, its top
+holed, shelled 1.5 outward: the grown box 43 x 43 x 11.5 less the hole at r 0.5, less the
+plate, to 1e-9; inward is the 1442 case beside it). sampled: none. retries: none.
+slow-downs: none (test only). solidcore bugs: none.
