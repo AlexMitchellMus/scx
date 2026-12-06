@@ -2,7 +2,7 @@
 //! The rig's traced calls through scx, on closed forms.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use std::f64::consts::{FRAC_PI_3, FRAC_PI_4, PI, TAU};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4, PI, TAU};
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
@@ -217,6 +217,89 @@ fn a_rectangle_revolved_whole_is_its_ring() {
         "origin": [0.0, 0.0, 0.0], "profile": {p}}}"#
     );
     close(volume(&go("revolve", &sixth, &[]).unwrap()), want / 6.0);
+}
+
+/// An open (uncapped) revolve: the walls alone (`scx_make::revolve_open`). sweeps/4250's
+/// stepped open profile turned whole is four walls, one per line; the rectangle turned a
+/// sixth uncapped is a band of four walls open at its two ends; turned whole it stays the
+/// closed ring (capped or not, the same solid).
+#[test]
+fn an_open_revolve_is_its_walls_as_a_sheet() {
+    let rev = |p: &str, angle: f64| {
+        format!(
+            r#"{{"angle": {angle:?}, "cap": false, "direction": [0.0, 0.0, -1.0],
+            "origin": [0.0, 0.0, 0.0], "profile": {p}}}"#
+        )
+    };
+    let steps = list(&[
+        line([10.0, 0.0, 0.0], [20.0, 0.0, 0.0]),
+        line([20.0, 0.0, 0.0], [20.0, 0.0, 10.0]),
+        line([20.0, 0.0, 10.0], [30.0, 0.0, 10.0]),
+        line([30.0, 0.0, 10.0], [30.0, 0.0, 20.0]),
+    ]);
+    let b = go("revolve", &rev(&steps, TAU), &[]).unwrap();
+    assert_eq!(b.faces().len(), 4);
+    assert_eq!(b.shells().len(), 1);
+    let rect = list(&[
+        line([8.0, 0.0, -1.0], [12.0, 0.0, -1.0]),
+        line([12.0, 0.0, -1.0], [12.0, 0.0, 1.0]),
+        line([12.0, 0.0, 1.0], [8.0, 0.0, 1.0]),
+        line([8.0, 0.0, 1.0], [8.0, 0.0, -1.0]),
+    ]);
+    let band = go("revolve", &rev(&rect, FRAC_PI_3), &[]).unwrap();
+    assert_eq!(
+        (
+            band.faces().len(),
+            band.edges().len(),
+            band.vertices().len()
+        ),
+        (4, 12, 8)
+    );
+    close(
+        volume(&go("revolve", &rev(&rect, TAU), &[]).unwrap()),
+        PI * (144.0 - 64.0) * 2.0,
+    );
+}
+
+/// An open (uncapped) sweep by the pin's routes: along two collinear lines, the profile's
+/// walls along their one line (cov-sweep-line-along-a-line-plane: a line 10 long along 20,
+/// one plane wall); round two quarter arcs of one circle about z, the profile turned about
+/// that axis (757's slanted line, here round half a turn: half the frustum wall, one face);
+/// along a bent path, not mapped yet.
+#[test]
+fn an_open_sweep_along_a_line_or_round_an_axis_is_its_walls() {
+    let sweep = |profile: &str, path: &str| {
+        format!(r#"{{"cap": false, "frame": "follow", "path": {path}, "profile": {profile}}}"#)
+    };
+    let strip = list(&[line([0.0; 3], [10.0, 0.0, 0.0])]);
+    let up = list(&[
+        line([0.0; 3], [0.0, 0.0, 5.0]),
+        line([0.0, 0.0, 5.0], [0.0, 0.0, 20.0]),
+    ]);
+    let b = go("sweep", &sweep(&strip, &up), &[]).unwrap();
+    assert_eq!(
+        (b.faces().len(), b.edges().len(), b.vertices().len()),
+        (1, 4, 4)
+    );
+    let quarter = |start: f64| {
+        format!(
+            r#"{{"arc": {{"axis": [0.0, 0.0, 1.0], "center": [0.0, 0.0, 0.0], "radius": 20.0,
+            "reference": [1.0, 0.0, 0.0], "start": {start:?}, "end": {:?}}}}}"#,
+            start + FRAC_PI_2
+        )
+    };
+    let round = list(&[quarter(0.0), quarter(FRAC_PI_2)]);
+    let slant = list(&[line([20.0, 0.0, 0.0], [30.0, 0.0, 10.0])]);
+    let b = go("sweep", &sweep(&slant, &round), &[]).unwrap();
+    assert_eq!(b.faces().len(), 1);
+    let bent = list(&[
+        line([0.0; 3], [0.0, 0.0, 5.0]),
+        line([0.0, 0.0, 5.0], [5.0, 0.0, 10.0]),
+    ]);
+    assert!(matches!(
+        go("sweep", &sweep(&strip, &bent), &[]),
+        Err(Land::Unsupported(w)) if w == "sweep open path"
+    ));
 }
 
 fn round(centre: [f64; 3], axis: [f64; 3], reference: [f64; 3], r: f64) -> String {

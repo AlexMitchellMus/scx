@@ -230,6 +230,21 @@ impl Wedge {
         }
         Ok((self.c + m * (2.0 * self.r * self.r / mm), half))
     }
+
+    /// Where the tangents at the feet meet, square to the radii `a` and `b` whatever their
+    /// lengths (two unequal offsets, row `PF1391`): `c + a + t ((b - a) . b) / (t . b)`
+    /// with `t = (a x b) x a` (the pin's `tangent_conic`). Refused as [`Wedge::apex`] is,
+    /// by the cosine of the angle between the radii.
+    fn apex_of_tangents(&self) -> Result<Vec3, SectionError> {
+        let (a, b) = (self.a, self.b);
+        let cos = a.dot(b) / sqrt(a.dot(a) * b.dot(b));
+        let half = sqrt(0.5 * (1.0 + cos));
+        if !(half > 1.0e-12 && half < 1.0 - 1.0e-15) {
+            return Err(SectionError::NoWedge { cos });
+        }
+        let t = a.cross(b).cross(a);
+        Ok(self.c + a + t * ((b - a).dot(b) / t.dot(b)))
+    }
 }
 
 impl Blend {
@@ -261,7 +276,10 @@ impl Blend {
             Section::Circle => circle(&Wedge::of(station)).map(plain),
             Section::Conic(rho) => {
                 let wedge = Wedge::of(station);
-                let (apex, _) = wedge.apex(wedge.a, wedge.b)?;
+                let apex = match station.offsets() {
+                    [r1, r2] if r1 != r2 => wedge.apex_of_tangents()?,
+                    _ => wedge.apex(wedge.a, wedge.b)?.0,
+                };
                 let k = rho.get() / (1.0 - rho.get());
                 let points = [vec(f1), apex, vec(f2)];
                 Ok(plain(bezier(&points, Some(vec![1.0, k, 1.0]))?))

@@ -270,7 +270,7 @@ pub(crate) fn run_pairs(
 
 /// The pairs whose boxes meet, and every pair with a face that has no box, each once, the
 /// lower id first, in order.
-fn pairs(body: &Brep) -> Vec<(FaceId, FaceId)> {
+pub(crate) fn pairs(body: &Brep) -> Vec<(FaceId, FaceId)> {
     let mut set = BTreeSet::new();
     let mut unboxed = Vec::new();
     for a in body.faces() {

@@ -111,7 +111,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use super::breaks;
 use super::section::SectionMemo;
 use super::station::{self, Over, SizeAt};
-use super::{Blend, NetJoint, Section, SectionError, Station, StationError, TangentClose};
+use super::{Blend, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose};
 use crate::Surface;
 
 mod deboor;
@@ -426,7 +426,13 @@ enum Layout {
     Chord,
     Arc,
     TwoArcs,
-    Conic(f64),
+    /// A conic of middle weight `k`; `apart` where the centre stands off the supports by
+    /// unequal offsets (the pin's two-distance fillet, row `PF1391`), whose apex is read
+    /// from the feet's normals alone ([`apex_of_tangents`]).
+    Conic {
+        k: f64,
+        apart: bool,
+    },
     Smooth(usize),
 }
 
@@ -435,7 +441,7 @@ impl Layout {
     const fn controls(self) -> usize {
         match self {
             Self::Chord => 2,
-            Self::Arc | Self::Conic(_) => 3,
+            Self::Arc | Self::Conic { .. } => 3,
             Self::TwoArcs => 5,
             Self::Smooth(n) => 3 * n + 2,
         }
@@ -557,6 +563,15 @@ fn apex_by_normals<T: Field>(c: Vec3<T>, m: Vec3<T>, n: Vec3<T>, r: T) -> (Vec3<
     (c - s * (T::lift(2.0) * r / ss), ss.root() / T::lift(2.0))
 }
 
+/// Where the tangents at the feet `f1` and `f2` meet, square to the unit normals `m1` and
+/// `m2` in their plane: `f1 + t ((f2 - f1) . m2) / (t . m2)` with `t = (m1 x m2) x m1`
+/// along the tangent at `f1` (the pin's `tangent_conic`, `fillet_solver/p2.rs`), whatever
+/// the offsets the normals were read at. [`apex`] for equal offsets.
+fn apex_of_tangents<T: Field>(f1: Vec3<T>, f2: Vec3<T>, m1: Vec3<T>, m2: Vec3<T>) -> Vec3<T> {
+    let t = m1.cross(m2).cross(m1);
+    f1 + t * ((f2 - f1).dot(m2) / t.dot(m2))
+}
+
 /// The control points of `layout` at the feet `feet`, about the origin `o`; `None` for a
 /// Gⁿ section (read from [`Blend::section_at`]), or a touch circle whose `m'` is not known.
 fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom<T>>> {
@@ -599,8 +614,12 @@ fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom
             let (p, h) = tip(a, b, m1, m2);
             vec![hom(f1, one), hom(p, h), hom(f2, one)]
         }
-        Layout::Conic(k) => {
-            let (p, _) = tip(a, b, m1, m2);
+        Layout::Conic { k, apart } => {
+            let p = if apart {
+                apex_of_tangents(f1, f2, m1, m2)
+            } else {
+                tip(a, b, m1, m2).0
+            };
             vec![hom(f1, one), hom(p, T::lift(k)), hom(f2, one)]
         }
         Layout::TwoArcs => {
@@ -841,7 +860,7 @@ impl Blend {
 fn radius_at(blend: &Blend, t: f64) -> f64 {
     station::solve(blend, t).map_or_else(
         |_| match blend.size() {
-            super::Size::Law(law) => law.at(t),
+            Size::Law(law) => law.at(t),
             _ => f64::NAN,
         },
         |s| s.radius(),
@@ -2061,7 +2080,10 @@ impl Blend {
         match self.section() {
             Section::Chord => Layout::Chord,
             Section::Circle => Layout::Arc,
-            Section::Conic(rho) => Layout::Conic(rho.get() / (1.0 - rho.get())),
+            Section::Conic(rho) => Layout::Conic {
+                k: rho.get() / (1.0 - rho.get()),
+                apart: matches!(self.size(), Size::Offsets([a, b]) if a != b),
+            },
             Section::Smooth { order, .. } => Layout::Smooth(super::section::order_of(order)),
         }
     }
