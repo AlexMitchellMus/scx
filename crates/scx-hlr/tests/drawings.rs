@@ -825,10 +825,9 @@ fn the_named_parts_draw_with_no_uncertain_span() {
             r.lines, r.spans, r.visible, r.hidden, r.pending, r.unsupported
         );
     }
-    // What is pending is step 5's, and named: a torus's contour, and the T-pipe's edges, which
-    // are NURBS curves (the intersection of two cylinders of different radii) with no exact
-    // image yet. Every other part has no pending span at all.
-    let waits_on_step_five = |name: &str| name.contains("torus") || name == "tpipe";
+    // What is pending is step 5's, and named: a torus's contour. Every other part has no
+    // pending span at all, the T-pipe's NURBS saddle included (drawn as chords, PF1462).
+    let waits_on_step_five = |name: &str| name.contains("torus");
     let offenders: Vec<_> = worst
         .iter()
         .filter(|(name, r)| {
@@ -1021,4 +1020,81 @@ fn an_edge_waits_on_an_unknown_outline_only_inside_its_box() {
     }
     assert!(outside > 0, "spans outside the box are decided");
     assert!(inside > 0, "spans inside the box are hidden or wait");
+}
+
+// ---- spline edges (PF1462) ----------------------------------------------------------------
+
+/// The span of the ray from `q` towards the eye (along `-sight`) inside the closed cylinder of
+/// radius `r` about the axis `k` (0, 1, 2 for x, y, z) through the origin, between `lo` and
+/// `hi` along it; `None` when it misses, only grazes it (a chord under a micron) or holds no
+/// more of the ray than 1e-5 beyond `q`.
+fn cylinder_span(q: Point3, sight: Vec3, k: usize, r: f64, lo: f64, hi: f64) -> Option<(f64, f64)> {
+    let (qa, da) = ([q.x, q.y, q.z], [-sight.x, -sight.y, -sight.z]);
+    let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+    let a = da[i] * da[i] + da[j] * da[j];
+    let (mut s0, mut s1) = (f64::NEG_INFINITY, f64::INFINITY);
+    if a > 1e-300 {
+        let b = qa[i] * da[i] + qa[j] * da[j];
+        let c = qa[i] * qa[i] + qa[j] * qa[j] - r * r;
+        let disc = b * b - a * c;
+        if disc <= 0.0 || 2.0 * disc.sqrt() / a.sqrt() < 1e-6 {
+            return None;
+        }
+        s0 = (-b - disc.sqrt()) / a;
+        s1 = (-b + disc.sqrt()) / a;
+    } else if qa[i] * qa[i] + qa[j] * qa[j] > r * r {
+        return None;
+    }
+    if da[k].abs() > 1e-300 {
+        let (u, w) = ((lo - qa[k]) / da[k], (hi - qa[k]) / da[k]);
+        s0 = s0.max(u.min(w));
+        s1 = s1.min(u.max(w));
+    } else if qa[k] < lo || qa[k] > hi {
+        return None;
+    }
+    // the saddle is a fitted curve: its points lie on the cylinders to its fit, not exactly,
+    // so a ray leaving one passes inside it for a few nanometres
+    (s1 > 1e-5 && s1 - s0 > 1e-5).then_some((s0, s1))
+}
+
+/// The pin's spline edges (`hlr.rs` `screen_samples`, docs/drawing-hlr.md "Spline and
+/// intersection edges"): the T-pipe (a z cylinder of radius 2 over `[-10, 10]` and a y branch
+/// of radius 1.5 over `[0, 10]`) has a NURBS saddle edge, the two cylinders' quartic, which
+/// hidden lines draw as chords of its exact points. In twelve views every span of every line
+/// is decided and agrees at nine points with the closed form: a point is hidden where the ray
+/// to the eye enters either cylinder. The drawing owes the chords' proof.
+#[test]
+fn a_tpipes_saddle_edge_is_drawn_and_agrees_with_the_closed_form() {
+    let pipe = common::booleans()
+        .into_iter()
+        .find(|n| n.name == "tpipe")
+        .unwrap();
+    let body = &pipe.bodies[0].0;
+    assert!(body.edges().any(|e| matches!(
+        e.shape(),
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(_),
+            ..
+        }
+    )));
+    let bodies = [(body, Frame::WORLD)];
+    let mut drawn = 0;
+    for dir in spread(12) {
+        let sight = unit(dir);
+        let d = draw(&bodies, &view(dir));
+        assert!(
+            d.owed.contains(&scx_num::cert::Owed::SplineChords),
+            "{sight:?}"
+        );
+        agrees(&bodies, &d, sight, |q| {
+            cylinder_span(q, sight, 2, 2.0, -10.0, 10.0).is_some()
+                || cylinder_span(q, sight, 1, 1.5, 0.0, 10.0).is_some()
+        });
+        drawn += d
+            .lines
+            .iter()
+            .filter(|l| matches!(l.source, Source::Edge(e) if matches!(body.edge(e).unwrap().shape(), EdgeShape::Curve { curve: Curve::Nurbs(_), .. })))
+            .count();
+    }
+    assert!(drawn >= 12, "{drawn}");
 }

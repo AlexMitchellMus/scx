@@ -644,7 +644,7 @@ fn on_rim(
         };
         budget.charge(1)?;
         match curve.invert_within(p, Extent1d::new(a, b).as_ref(), budget, stop) {
-            Ok(inv) if inv.foot().distance <= ask.tol => return Ok(true),
+            Ok(inv) if super::edge_distance(curve, [a, b], p, &inv) <= ask.tol => return Ok(true),
             Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
             Err(CurveError::Stopped) => return Err(TraceError::Stopped),
             Ok(_) | Err(_) => {}

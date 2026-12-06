@@ -63,7 +63,7 @@ feature_executive/generated::fillet_group_inset_cube_1x3fillet_rb23 match-pin pi
 feature_executive/generated::fillet_group_inset_cube_3x1fillet_rb11 refused-by-name Refused:Delete:LoopNotPlanar
 feature_executive/generated::fillet_group_inset_cube_3x1fillet_rb23 match-pin pin_volume+features_match
 feature_executive/generated::fillet_group_torii_fillet_b_rb11 refused-by-name Refused:Delete:LoopNotPlanar
-feature_executive/generated::fillet_group_torii_fillet_b_rb23 unsupported Unsupported:Delete:NeighbourCount pin=built
+feature_executive/generated::fillet_group_torii_fillet_b_rb23 match-pin pin_volume+features_unsupported_0_Boolean:Unsupported:SsiPair
 feature_executive/generated::fillet_group_torii_fillet_rb11 unsupported not-replayed-the_pin_makes_no_feature_of_an_add
 feature_executive/generated::fillet_group_torii_fillet_rb23 unsupported not-replayed-the_pin_makes_no_feature_of_an_add
 feature_executive/generated::no_ops_defillet unsupported not-replayed-0_defeature_calls
@@ -120,7 +120,7 @@ feature_executive/generated::single_face_fillet1019_2 refused-by-name Refused:De
 feature_executive/generated::single_face_fillet1019_3 match-pin pin_volume+features_match
 feature_executive/generated::single_face_fillet1019_4 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_fillet1019_5 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
-feature_executive/generated::single_face_fillet1019_6 unsupported Unsupported:Delete:MeetsOtherFaces pin=built
+feature_executive/generated::single_face_fillet1019_6 match-pin pin_volume+features_differ_0_2e-6
 feature_executive/generated::single_face_fillet1019_7 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_fillet1019_8 match-pin pin_volume+truth_features_match
 feature_executive/generated::single_face_filleted_box_0 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
@@ -159,7 +159,7 @@ feature_executive/upstream::extended_surface_1_inset_cube_1x1fillet match-pin pi
 feature_executive/upstream::extended_surface_2_inset_cube_1x2fillet match-pin pin_volume+features_match
 feature_executive/upstream::extended_surface_3_inset_cube_1x3fillet match-pin pin_volume+features_match
 feature_executive/upstream::extended_surface_4_inset_cube_3x1fillet match-pin pin_volume+features_match
-feature_executive/upstream::extended_surface_5_flathead_screw_top unsupported Unsupported:Delete:Junction pin=built
+feature_executive/upstream::extended_surface_5_flathead_screw_top match-pin pin_volume+features_match
 feature_executive/upstream::extended_surface_6_brep1 match-pin pin_volume+features_match
 feature_executive/upstream::extended_surface_7_LShape_I match-pin pin_volume+features_unsupported_0_Boolean:Unsupported:SsiPair
 feature_executive/upstream::extended_surface_7_LShape_I_feat_rb0 match-pin pin_volume+features_match

@@ -3262,7 +3262,10 @@ fn blend_metered(
 /// The pin's lead is each ask that overflows alone and in the call of every ask. An Off
 /// chain is read at its edge's middle from its own edge, faces and size (the trace's first
 /// station), so it is off alone exactly where it is off in `plan`: the two are one test
-/// here, decided before anything is built.
+/// here, decided before anything is built. The pin's unclassified lead (#10843: an edge whose
+/// blend alone fails in its trace, not a refusal, goes as the call of every edge found it)
+/// has no counterpart: nothing is blended alone to classify, so no ask is unclassified (the
+/// #10843 plate, `tests/overflow_first.rs`).
 ///
 /// Not yet the pin's: its second pass is handed the lead's faces, so where what is left
 /// meets them it is blended as one blend with them; here the second pass is a blend of its
@@ -3286,9 +3289,20 @@ fn overflow_first(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Blended>, InsertError> {
+    // an ask goes first when a chain off its face holds one of its edges: a chain links
+    // asks of one size and section that run on into each other (row `PF1299`, #10843: a
+    // plate's top outline asked one edge per ask is one chain, named by its first ask)
     let lead_of = |i: usize| {
         plan.overflows().iter().any(|o| match *o {
-            Overflow::Off { chain, .. } => plan.chains().get(chain).is_some_and(|c| c.ask() == i),
+            Overflow::Off { chain, .. } => plan.chains().get(chain).is_some_and(|c| {
+                c.ask() == i
+                    || asks.get(i).is_some_and(|a| {
+                        c.chain()
+                            .links()
+                            .iter()
+                            .any(|l| a.edges.contains(&l.edge()))
+                    })
+            }),
             _ => false,
         })
     };
@@ -3441,14 +3455,16 @@ fn overflow_first(
 /// The pairs of asks (their indices in `asks`) whose rounds are mitred at a face's concave
 /// corner: the fork's mitred pairs (tangency-labs/smlib `9ba2b12`, the pin's `mitred_edges`, an
 /// Nx2 corner whose `IsMitre` is set by the mixed-convexity mitre, WR-642). Here a
-/// [`CornerKind::Turn`] of two asks whose sharp edges all bend the other way from the two
-/// rounds, read from the plan before anything is built.
+/// [`CornerKind::Turn`] of two asks at a vertex of three edges whose third edge is sharp and
+/// bends the other way from the two rounds, read from the plan before anything is built. The
+/// pin sets `IsMitre` only there (`FilletCorner` topology, `total == 3` with
+/// `mixed_convexity`): a turn at a vertex of four or more edges is two rounds mitred on one
+/// fillet-by-fillet edge, not paired (row `PF1271`, slice 3).
 ///
-/// Not the pin's: a corner set to bevel, whose mitre the pin pairs too, and the pin's
-/// `overflow_end_pairs` (an overflowing round's end section running off its end face past a
+/// Not the pin's: the pin's `overflow_end_pairs` (an overflowing round's end section running off its end face past a
 /// side run's far vertex, paired with the asked edge there on the rail's face), which the pin
 /// reads from its classified rails and scx finds only once the ends are built
-/// ([`crate::end_fits`]). Both are row `PF1438`'s rest.
+/// ([`crate::end_fits`]). It is row `PF1438`'s rest.
 ///
 /// # Errors
 ///
@@ -3469,7 +3485,8 @@ fn mitred_asks(
         else {
             continue;
         };
-        if pa.ask() == pb.ask() || pa.bend() != pb.bend() {
+        // the pin's mitre: a vertex of three edges, the third bending the other way
+        if pa.ask() == pb.ask() || pa.bend() != pb.bend() || c.others().len() != 1 {
             continue;
         }
         let size = asks.get(pa.ask()).map_or(0.0, |x| x.size.scale().mm());
@@ -4468,6 +4485,7 @@ fn once_routed(
         continued: Vec::new(),
         retried: Vec::new(),
         stop: cx.stop,
+        limit: cx.budget().limit(),
     };
     ins.whole_spokes()?;
     // a Mixed corner's vertices off its rails, before any edge finds its ends (row BL65)
@@ -5223,6 +5241,9 @@ struct Insert<'a> {
     /// whose answer owes PF1216's [`Owed::ScxRetry`] ([`corner::SpokePiece::owed`]).
     retried: Vec<Owed>,
     stop: &'a Stop,
+    /// The work limit of the operation's settings: each inversion that is not metered by a
+    /// caller's budget starts from it (PF1489).
+    limit: u64,
 }
 
 /// A rail whose end or meetings rest on samples (row `PF853`): its chain, face and rail, the
@@ -7072,40 +7093,45 @@ impl Insert<'_> {
         next: EdgeId,
         from: Point3,
         to: Point3,
-    ) -> Option<(Curve, Extent1d, bool)> {
-        let EdgeShape::Curve { curve, interval } = &self.draft.edge(next)?.geometry().shape else {
-            return None;
+    ) -> Result<Option<(Curve, Extent1d, bool)>, InsertError> {
+        let Some(EdgeShape::Curve { curve, interval }) =
+            self.draft.edge(next).map(|e| &e.geometry().shape)
+        else {
+            return Ok(None);
         };
         let Curve::Line(l) = curve else {
             // a curved next edge in the cap's plane (the pin's `side_edge_in_cap`): its piece,
             // reversed where it runs from the vertex to the foot, its pcurves then not reused
             let tol = self.res.approx().mm();
-            let (mut budget, stop) = (Budget::new(PIECE_WORK), Stop::new());
+            let mut budget = Budget::new(PIECE_WORK);
             let mut at = [0.0; 2];
             for (slot, p) in at.iter_mut().zip([from, to]) {
-                let i = curve
-                    .invert_within(p, Some(interval), &mut budget, &stop)
-                    .ok()?;
+                // the piece's own work cap spent is no piece; a set stop ends the insert (PF1489)
+                let i = match curve.invert_within(p, Some(interval), &mut budget, self.stop) {
+                    Ok(i) => i,
+                    Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                    Err(_) => return Ok(None),
+                };
                 if i.foot().distance > tol {
-                    return None;
+                    return Ok(None);
                 }
                 *slot = i.foot().at;
             }
             let [a, b] = at;
-            return if a < b {
-                Some((curve.clone(), Extent1d::new(a, b)?, true))
+            return Ok(if a < b {
+                Extent1d::new(a, b).map(|over| (curve.clone(), over, true))
             } else {
-                Some((curve.reversed(), Extent1d::new(-a, -b)?, false))
-            };
+                Extent1d::new(-a, -b).map(|over| (curve.reversed(), over, false))
+            });
         };
         let d = l.direction();
         let at = |p: Point3| (p - l.origin()).dot(d) / d.dot(d);
         let (a, b) = (at(from), at(to));
         let tol = self.res.approx().mm();
         if !((l.point(a) - from).length() <= tol && (l.point(b) - to).length() <= tol) {
-            return None;
+            return Ok(None);
         }
-        Some((Curve::Line(*l), Extent1d::new(a, b)?, true))
+        Ok(Extent1d::new(a, b).map(|over| (Curve::Line(*l), over, true)))
     }
 
     /// The pcurve the edge `e` has on `face`: a piece of `e` at `e`'s own parameter reads the
@@ -7338,7 +7364,7 @@ impl Insert<'_> {
             // next edge's pcurve on the face past it is the spoke's too (an extruded NURBS
             // wall's ruling has a closed form only at the wall's own parameter)
             let piece = match s.kind {
-                SpokeKind::Split => self.piece_of_next(s.next, at, cap.point),
+                SpokeKind::Split => self.piece_of_next(s.next, at, cap.point)?,
                 _ => None,
             };
             let of_next = piece.as_ref().is_some_and(|p| p.2);
@@ -8735,7 +8761,7 @@ impl Insert<'_> {
             surface(&*self.draft, tb.support)?,
             surface(&*self.draft, tb.end_face)?,
         );
-        let mut budget = Budget::unlimited();
+        let mut budget = Budget::new(self.limit);
         let (id, [on_x, on_p], over) = if matches!(curve, Curve::Nurbs(_)) {
             self.continued(
                 n,

@@ -106,7 +106,7 @@ pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use erode::{ErodeError, Eroded, eroded, eroding_copies};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
-pub use general::{Clearance, smooth_joint, walls_apart};
+pub use general::{Clearance, CornerCut, smooth_joint, walls_apart, walls_apart_cut};
 pub use inward::{InwardBoundError, inward_bound, inward_bound_along};
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,

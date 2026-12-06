@@ -55,7 +55,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, FaceId, VertexId};
 use scx_make::loft::{Loft, Section, loft};
 use scx_make::polyhedron;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stopped};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
@@ -63,7 +63,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceError};
 
 use crate::crease::{oriented, own};
 use crate::trace::Chord;
@@ -199,13 +199,24 @@ pub(crate) fn crease_trim(
     };
     let w = w.body;
     let probe = middle;
-    let round = w.faces().find(|f| {
-        f.surface()
-            .invert(probe, None, None, &mut Budget::unlimited(), cx.stop)
-            .is_ok_and(|inv| (f.surface().point(inv.foot().at) - probe).length() <= tol)
+    // the face holding the probe: a spent budget or a set stop ends the trim (PF1489); any other
+    // refusal of an inversion is a face that does not hold it
+    let mut round = None;
+    for f in w.faces() {
+        let inv = match f.surface().invert(probe, None, None, budget, cx.stop) {
+            Ok(inv) => inv,
+            Err(SurfaceError::Exhausted(x)) => return Err(x.into()),
+            Err(SurfaceError::Stopped) => return Err(Stopped.into()),
+            Err(_) => continue,
+        };
+        if (f.surface().point(inv.foot().at) - probe).length() <= tol
             && !matches!(f.surface(), Surface::Plane(_))
-    });
-    let Some(round) = round.map(scx_brep::Face::id) else {
+        {
+            round = Some(f.id());
+            break;
+        }
+    }
+    let Some(round) = round else {
         return Ok(None);
     };
     budget.charge(1)?;

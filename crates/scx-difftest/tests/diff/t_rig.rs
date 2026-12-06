@@ -86,7 +86,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Every traced case file, by key order.
-fn case_files() -> Vec<(String, PathBuf)> {
+pub(super) fn case_files() -> Vec<(String, PathBuf)> {
     let root = crate::pin_cases::kernel_cases();
     let mut paths = Vec::new();
     walk(&root, &mut paths);

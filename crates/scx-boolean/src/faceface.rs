@@ -2378,14 +2378,29 @@ impl Found {
                 (Some(p), Some(q)) => joined_on(p, q),
                 _ => None,
             });
+            // Both ends at one point: a nodal pair's lobe, from its crossing node round
+            // through the seam and back to it (PF1256), is a loop in space, closed as at a
+            // rim join; the crossing's merged point then cuts it ([`branches`]).
+            let d = curve.domain();
+            let at = |t: f64| curve.point(t, Approach::Above).ok();
+            let closed =
+                matches!((at(d.min()), at(d.max())), (Some(p), Some(q)) if dist(p, q) <= tol.mm());
             let merged = Arc3 {
                 curve,
                 pcurves,
                 stated: a.stated.max(b.stated),
                 contact: a.contact,
-                ends: [a.ends[0], b.ends[1]],
-                rims: [a.rims[0], b.rims[1]],
-                closed: false,
+                ends: if closed {
+                    [None, None]
+                } else {
+                    [a.ends[0], b.ends[1]]
+                },
+                rims: if closed {
+                    [false, false]
+                } else {
+                    [a.rims[0], b.rims[1]]
+                },
+                closed,
                 sampled: worse(a.sampled, b.sampled),
             };
             let (lo, hi) = (i.min(j), i.max(j));
