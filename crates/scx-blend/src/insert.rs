@@ -324,6 +324,15 @@ pub enum InsertError {
         /// Why.
         cause: scx_local::LocalError,
     },
+    /// An asked edge's end vertex where the body touches itself was not split by its fans
+    /// before the blend, or not joined again after it (row `PF1564`, the pin's
+    /// `SplitBlendedVertexFans` / `JoinBlendedVertexFans`).
+    Fans {
+        /// The vertex.
+        vertex: VertexId,
+        /// Why.
+        cause: scx_local::LocalError,
+    },
     /// A corner no builder here takes: a join onto a cliff other than a plane cliff
     /// (`BL12`), an end that runs out or
     /// a smooth end with no plane cap (`BL10`), or an end the geometry left to the corner step at a
@@ -700,7 +709,7 @@ impl InsertError {
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } => cause.kind(),
-            Self::Flatten { cause, .. } => cause.kind(),
+            Self::Flatten { cause, .. } | Self::Fans { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -725,6 +734,7 @@ impl InsertError {
             Self::Crease { .. } => "blend_crease",
             Self::Kept { .. } => "blend_kept_feature",
             Self::Flatten { .. } => "blend_flatten",
+            Self::Fans { .. } => "blend_fans",
             Self::Corner { .. } => "blend_corner",
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
@@ -926,6 +936,10 @@ impl fmt::Display for InsertError {
                     "a feature in a round's band is not kept: {cause} (row PT202)"
                 )
             }
+            Self::Fans { cause, .. } => write!(
+                f,
+                "the vertex where the body touches itself is not split by its fans: {cause} (row PF1564)"
+            ),
             Self::Flatten { cause, .. } => write!(
                 f,
                 "the NURBS planes at the corner at the vertex are not put on their planes: {cause} (row BL60)"
@@ -1095,7 +1109,18 @@ pub fn blend_with(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mark = cx.scratch.owed_mark();
-    match blend_asked(body, asks, opts, cx) {
+    // an asked edge's end where the body touches itself, split by its fans first and joined
+    // again after (row `PF1564`, the pin's `SplitBlendedVertexFans`)
+    let split = crate::blended_fans::split(body, asks, cx)?;
+    let (body, blended) = match &split {
+        None => (body, blend_asked(body, asks, opts, cx)),
+        Some(s) => (
+            &s.body,
+            blend_asked(&s.body, asks, opts, cx)
+                .and_then(|done| crate::blended_fans::join(s.changes.clone(), &s.points, done, cx)),
+        ),
+    };
+    match blended {
         // a corner refused at a vertex where a face beside an asked edge closes to a point:
         // that face is why (row `NG8`, the pin's `narrowed`)
         Err(refused @ InsertError::Corner { .. }) => Err(crate::narrowing::named(

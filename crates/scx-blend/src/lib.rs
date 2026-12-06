@@ -77,6 +77,7 @@
 
 mod angle;
 mod apart;
+mod blended_fans;
 mod carried;
 mod carry_on;
 mod chain;
