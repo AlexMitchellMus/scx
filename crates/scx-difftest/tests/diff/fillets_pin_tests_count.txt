@@ -9,7 +9,7 @@ pt-0157961e8bbe9232#0 setback - pin=built NotPlanar
 pt-01a99365b71ed8b2#0 built - pin=built -
 pt-01b838cbca0dcddc#0 built - pin=built -
 pt-0205497aba73ea27#0 built - pin=built -
-pt-0245edd76a2deeed#0 built - pin=refused -
+pt-0245edd76a2deeed#0 built MISSED pin=refused owed=ScxRetry
 pt-02d8f851d61f0934#0 refused - pin=refused plan_trace trace_rolls_past_end (every position of the rolling ball on the edge's faces lies past an end of the edge (at (0.0000000000000004163336342344337, 41.42678590025888, 4.5)): a radius below 1.9406862682775246 has a section between the ends)
 pt-034fcdcae814542d#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(15) })
 pt-03563bbd57602ba1#0 built - pin=built -

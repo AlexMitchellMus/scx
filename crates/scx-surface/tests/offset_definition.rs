@@ -317,3 +317,42 @@ fn an_offset_answers_from_the_side_asked_at_a_c0_knot_of_its_base() {
         }
     }
 }
+
+/// PF1052: the pin's certified sheet offset of its parabola base (`sheets.rs` `parabola`, one
+/// span, 20 high) at 2 refuses `NotConverged` at a tolerance of 1e-13, where "Certify geometry"
+/// off builds a sampled net (probed on the pin at 303f928276). Under "Certify geometry" on,
+/// SolidCraft's default, no net claims a bound it has not proved: scx's offset states its
+/// certified bound, within the aim where the fit reaches it and as it is where not, and a
+/// consumer asking the aim (`scx_offset::certified_offset_net`) refuses the looser one
+/// (`NotCertified`).
+#[test]
+fn an_offset_net_states_its_certified_bound_never_a_sampled_one() {
+    let pts = [(-10.0, 0.0), (0.0, 10.0), (10.0, 0.0)]
+        .iter()
+        .flat_map(|&(x, y)| [[x, y, 0.0], [x, y, 20.0]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, pts).unwrap(),
+        None,
+    )
+    .unwrap();
+    let base = Surface::Nurbs(Arc::new(n));
+    let made = |aim: f64| {
+        let mut budget = Budget::new(50_000_000);
+        Offset::new(
+            base.clone(),
+            mm(2.0),
+            boxed(0.0, 0.0, 1.0, 1.0),
+            aim,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
+        .bound()
+    };
+    assert!(made(1e-7) <= 1e-7);
+    let tight = made(1e-13);
+    assert!(tight.is_finite() && tight > 1e-13, "{tight}");
+}

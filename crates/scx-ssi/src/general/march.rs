@@ -137,8 +137,13 @@
 //! farthest within the step bound at the last kept one along the points' chords; each is
 //! solved onto both surfaces on the plane across the points' chord there, and may move by
 //! at most eight coincidences. An open arc's ends are the traced points themselves, as the
-//! cubic keeps them: the edges and vertices they meet were placed there. The vertices are then proved as the march's own are. A point that
-//! will not solve or a span that will not prove gives no branch.
+//! cubic keeps them: the edges and vertices they meet were placed there. Each span's
+//! Hermite arc is then measured against the curve at its thirds, solved there on the planes
+//! across it to the step's share of the coincidence ([`FIT`]), and cut at them while it is
+//! off by more and cutting still brings it nearer (row PF1170 c): the step bound reads the curvature at one end only, and where
+//! it grows along the span the arc stood several times that share off the curve. The vertices
+//! are then proved as the march's own are. A point that will not solve or a span that will
+//! not prove gives no branch.
 
 use std::sync::Arc;
 
@@ -788,6 +793,18 @@ fn through_in(
         let Some((v, f)) = m.through_vert(pts, j, closed)? else {
             return Ok(None);
         };
+        // The step bound reads the curvature at the last kept vertex alone; where the curve
+        // bends more along the span, its Hermite arc leaves the curve by more than the step
+        // was sized for. The arc is measured against the curve at its thirds and the span cut
+        // there while it is off by more than that share of the coincidence (row PF1170 c).
+        // perf: two corrector solves per kept span, and the cut spans' own (case-cost total
+        // 1.035x; up to 5.3x on a small boolean, SD rows).
+        if let Some(&last) = verts.last() {
+            let Some(between) = m.through_thirds(last, v, f64::INFINITY)? else {
+                return Ok(None);
+            };
+            verts.extend(between);
+        }
         verts.push(v);
         fr = f;
         i = j;
@@ -805,6 +822,9 @@ fn through_in(
     let b = match m.branch(run, 0, false) {
         Ok(Some(b)) => b,
         Err(e @ (SsiError::Stopped | SsiError::Budget(_))) => return Err(e),
+        // The proof's refusal is handed up as `None`: the field path then writes its dense
+        // cubic, scx's own fallback, and its answer owes `Owed::ScxRetry` (PF1216, tagged at
+        // `field::proved`'s caller).
         Ok(None) | Err(_) => return Ok(None),
     };
     // The march orients a branch as the points are oriented; where it turned an open one
@@ -1146,6 +1166,97 @@ impl March<'_, '_> {
         Ok(Some((Self::vert(&st, &fr, sign), fr)))
     }
 
+    /// The vertices [`through`] puts between the kept vertices `a` and `b`, in order: none
+    /// where the Hermite arc between them is within [`FIT`] of the coincidence of the curve at
+    /// its thirds (the points solved onto both surfaces on the planes across the arc there,
+    /// from the uvs as far between theirs: an arc's error from its end tangents' lengths
+    /// peaks near them, from the curve's bending at its middle, which they straddle), else
+    /// those two points and the vertices each third needs in turn. A third is not cut again
+    /// where its arc is no nearer the curve than the whole one's was (the miss is then not the
+    /// arc's to mend: cutting in three takes an arc's error to about an eightieth), nor a span
+    /// no longer than the resolution; the certificate bounds each either way. A third that
+    /// will not solve leaves its span uncut, as the step bound sized it: the measure only
+    /// adds vertices, and a span it cannot read is proved as it stands (a refusal here sent
+    /// the branch to the field path's dense fallback, bulge 48.05 and 2708 #3). A third cut in
+    /// is oriented along the arc there.
+    fn through_thirds(
+        &mut self,
+        a: Vert,
+        b: Vert,
+        before: f64,
+    ) -> Result<Option<Vec<Vert>>, SsiError> {
+        if (b.p - a.p).length() <= self.res {
+            return Ok(Some(Vec::new()));
+        }
+        let arc = Hermite::new(a.p, a.t, b.p, b.t);
+        let mut solved = [None, None];
+        let mut off = 0.0_f64;
+        for (k, s) in [1.0 / 3.0, 2.0 / 3.0].into_iter().enumerate() {
+            self.budget.charge(1)?;
+            self.stop.check()?;
+            let x0 = arc.point(s);
+            let Some(d) = arc.derivs(s).0.normalized() else {
+                return Ok(Some(Vec::new()));
+            };
+            let [aa, ab] = a.uv;
+            let [ba, bb] = b.uv;
+            let guess = [aa + (ba - aa) * s, ab + (bb - ab) * s];
+            let fix = Fix::Plane {
+                x0,
+                n: Vec3::from(d),
+            };
+            // Measured solved to the share of the coincidence it is measured against, on its
+            // plane and onto both surfaces, so the corrector's own stop does not read as the
+            // arc's error.
+            let Corr::Done(st) = self.correct_to(guess, fix, FIT * self.tol, FIT * self.tol) else {
+                return Ok(Some(Vec::new()));
+            };
+            off = off.max((st.p - x0).length());
+            if let Some(v) = solved.get_mut(k) {
+                *v = Some((st.uv, fix, Vec3::from(d)));
+            }
+        }
+        if off <= FIT * self.tol || off >= before {
+            return Ok(Some(Vec::new()));
+        }
+        // The two thirds are cut in: each is placed onto both surfaces to rounding, as the
+        // traced points the march keeps are, a few Newton steps on from its measured point
+        // (only here, not for a span left uncut). A vertex cut in here is the curve's own
+        // point, and a curve on a plane stays on it to rounding (one solved only to the share
+        // stood off it by up to 4e-11, past the exact pcurve test, and its edge's gap search
+        // then ran out of work, pf87 edge 12).
+        let mut at = [a; 2];
+        for (v, third) in at.iter_mut().zip(solved) {
+            let Some((uv, fix, along)) = third else {
+                return Ok(Some(Vec::new()));
+            };
+            let Corr::Done(st) = self.correct_to(uv, fix, FIT * self.tol, 0.0) else {
+                return Ok(Some(Vec::new()));
+            };
+            let Some(fr) = frame(&st) else {
+                return Ok(Some(Vec::new()));
+            };
+            // Oriented along the arc at its third, the normal of the plane it was solved on,
+            // not along `a`'s tangent: where the curve turns past a right angle between `a`
+            // and the third, `a`'s tangent read it backwards, and the arc from it then looped
+            // back onto `a`, so each cut put a third at `a` again and the span was cut down
+            // to rounding (a cut ball shelled, pf44: 1734 vertices on one branch, spans down
+            // to 7e-12, against 330 so oriented; the shell's check then ran for hours).
+            let sign = if fr.t.dot(along) >= 0.0 { 1.0 } else { -1.0 };
+            *v = Self::vert(&st, &fr, sign);
+        }
+        let [p, q] = at;
+        let mut out = Vec::new();
+        for (x, y, last) in [(a, p, Some(p)), (p, q, Some(q)), (q, b, None)] {
+            let Some(between) = self.through_thirds(x, y, off)? else {
+                return Ok(None);
+            };
+            out.extend(between);
+            out.extend(last);
+        }
+        Ok(Some(out))
+    }
+
     fn side(&self, k: usize) -> &Side<'_> {
         let [a, b] = &self.sides;
         if k == 0 { a } else { b }
@@ -1276,7 +1387,14 @@ impl March<'_, '_> {
     }
 
     /// Newton from `uv` on the system with `fix` (module docs).
-    fn correct(&self, mut uv: [Point2; 2], fix: Fix) -> Corr {
+    fn correct(&self, uv: [Point2; 2], fix: Fix) -> Corr {
+        self.correct_to(uv, fix, self.tol, self.tol)
+    }
+
+    /// [`Self::correct`] with the fix met to the coincidence `fix_tol` and the surfaces'
+    /// gap closed to `gap_tol` (never below the rounding of the points' size) in place of the
+    /// march's.
+    fn correct_to(&self, mut uv: [Point2; 2], fix: Fix, fix_tol: f64, gap_tol: f64) -> Corr {
         if let Fix::Edge { k, axis, at } = fix {
             set_coord(&mut uv, k, axis, at);
         }
@@ -1295,7 +1413,7 @@ impl March<'_, '_> {
                 (Some(a), Some(b)) => a.cross(b).length(),
                 _ => return Corr::Failed,
             };
-            let gtol = (0.25 * self.tol * sin).max(floor);
+            let gtol = (0.25 * gap_tol * sin).max(floor);
             let (res4, row4) = match fix {
                 Fix::Plane { x0, n } => (
                     (st.p - x0).dot(n),
@@ -1315,7 +1433,7 @@ impl March<'_, '_> {
                 }
             };
             let fix_ok = match fix {
-                Fix::Plane { .. } => res4.abs() <= 0.25 * self.tol,
+                Fix::Plane { .. } => res4.abs() <= 0.25 * fix_tol,
                 Fix::Edge { .. } => true,
             };
             if st.gap <= gtol && fix_ok {

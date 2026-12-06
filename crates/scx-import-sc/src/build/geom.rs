@@ -525,6 +525,20 @@ fn offset(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Surface, Kept), B> {
+    let (made, same_uv) = defined_offset(o, net, budget, stop)?;
+    Ok((
+        Surface::Procedural(std::sync::Arc::new(made)),
+        Kept::Defined { same_uv },
+    ))
+}
+
+/// [`offset`]'s procedural surface, and whether it has the net's uv.
+fn defined_offset(
+    o: &OffsetDefinitionRecord,
+    net: NurbsSurface<3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Procedural, bool), B> {
     let ParameterMapRecord { a, b, swapped } = o.map;
     let mut n = if swapped { net.swapped() } else { net };
     let mut turned = Vec::new();
@@ -546,10 +560,19 @@ fn offset(
     }
     let made = turned.into_iter().fold(made, |p, axis| p.reversed(axis).0);
     let same_uv = !swapped && a == [0.0; 2] && b.iter().all(|b| b.abs() == 1.0);
-    Ok((
-        Surface::Procedural(std::sync::Arc::new(made)),
-        Kept::Defined { same_uv },
-    ))
+    Ok((made, same_uv))
+}
+
+/// The bound [`offset`] proves for the definition `o` and the net record `net`
+/// ([`crate::build::offset_bound`]).
+pub(crate) fn offset_bound(
+    o: &OffsetDefinitionRecord,
+    net: &record::Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, B> {
+    let n = nurbs_surface(net).ok_or(B::Structure(record::StructureCause::FormOnWrongKind))??;
+    Ok(defined_offset(o, n, budget, stop)?.0.bound())
 }
 
 /// `n` with each knot `t` along `axis` at `a + b t`, `b > 0`.

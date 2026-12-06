@@ -13,6 +13,7 @@
 
 use scx_brep::{Document, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
@@ -103,7 +104,16 @@ fn a_block_touching_a_torus_on_its_seam_leaves_the_touch_to_the_edges() {
     for gap in [0.0, 5e-6] {
         let Case { pairs, t, b, f } = torus_and_block(gap);
         assert!(pairs.contains(&(t.face, b.sides[2])), "gap {gap}");
-        assert_eq!(f.unwrap(), FaceFace::default(), "gap {gap}");
+        // the other sides' pairs with the torus are traced, and where the march's proof of a
+        // crossing run refused and the dense cubic wrote it they owe scx's own retry (PF1216):
+        // owed only, no section, touch or foot is kept from them
+        let mut f = f.unwrap();
+        assert!(
+            f.sampled.iter().all(|(_, o)| *o == Owed::ScxRetry),
+            "gap {gap}: {f:?}"
+        );
+        f.sampled.clear();
+        assert_eq!(f, FaceFace::default(), "gap {gap}");
     }
 }
 

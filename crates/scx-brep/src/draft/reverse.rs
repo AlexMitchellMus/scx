@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A sheet turned over (research 75 MK17; the pin's `reverse_sheet`, `SmFace::SwapUV` on each
-//! face): [`Draft::reverse_sheet`].
+//! face): [`Draft::reverse_sheet`]; some of its faces turned over alone (the pin's
+//! `Body::turn_over_listed`, which its record reader uses for a face an open shell uses
+//! backward): [`Draft::turn_over`].
 //!
 //! Each face's normal is the other way at every point, and nothing else moves.
 //!
@@ -117,10 +119,36 @@ impl Draft {
     /// edge of more than two fins, an edge with no curve yet, or a pcurve that cannot follow
     /// the reversed surface.
     pub fn reverse_sheet(&mut self, doc: &Document) -> Result<(), ReverseError> {
+        let all: Vec<FaceId> = self.t.faces.iter().map(|(id, _)| id).collect();
+        self.turn_over(doc, &all)
+    }
+
+    /// Turns each of `faces` over, as [`Draft::reverse_sheet`] turns every face (module docs),
+    /// leaving the draft's other faces as they are: the pin's `Body::turn_over_listed`, which
+    /// the record's reader uses for a face an open shell uses backward. Each listed face must be
+    /// a sheet face; an edge of a listed face may have at most two fins. A face listed twice is
+    /// turned once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::reverse_sheet`], for the listed faces and their edges; a face the draft does
+    /// not have is [`ReverseError::NotSheet`].
+    pub fn turn_over(&mut self, doc: &Document, faces: &[FaceId]) -> Result<(), ReverseError> {
         if let Some(&edge) = self.pending.first() {
             return Err(ReverseError::Pcurve(TransformError::Pending { edge }));
         }
-        for (id, f) in self.t.faces.iter() {
+        let mut picked: Vec<FaceId> = Vec::with_capacity(faces.len());
+        for &id in faces {
+            if !picked.contains(&id) {
+                picked.push(id);
+            }
+        }
+        for &id in &picked {
+            let f = self
+                .t
+                .faces
+                .get(id)
+                .ok_or(ReverseError::NotSheet { face: id })?;
             let [a, b] = f.sides;
             let solid = |s| {
                 self.t
@@ -133,12 +161,31 @@ impl Draft {
                 return Err(ReverseError::NotSheet { face: id });
             }
         }
-        if let Some((edge, _)) = self.t.adjacency.iter().find(|(_, a)| a.fins.len() > 2) {
-            return Err(ReverseError::NonManifold { edge });
+        for &id in &picked {
+            let f = self
+                .t
+                .faces
+                .get(id)
+                .ok_or(ReverseError::NotSheet { face: id })?;
+            for u in f.loops.iter().flat_map(|l| &l.uses) {
+                if self
+                    .t
+                    .adjacency
+                    .get(u.edge)
+                    .is_some_and(|a| a.fins.len() > 2)
+                {
+                    return Err(ReverseError::NonManifold { edge: u.edge });
+                }
+            }
         }
         let zone = doc.resolution().zone();
         let mut done = Vec::new();
-        for (id, f) in self.t.faces.iter() {
+        for &id in &picked {
+            let f = self
+                .t
+                .faces
+                .get(id)
+                .ok_or(ReverseError::NotSheet { face: id })?;
             let (surface, uv) = f.surface.reversed(ParamAxis::V);
             let mut loops = Vec::with_capacity(f.loops.len());
             for l in &f.loops {
