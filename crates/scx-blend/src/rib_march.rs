@@ -635,8 +635,17 @@ pub(crate) fn from_tangent_end(
     };
     let sigma_at = |t: f64| sigma0 + (sigma1 - sigma0) * share(t);
     // the exact point at `t` from a guess, on the other end's side of the tangent end
+    // a zero-speed rib's points settled ([`settled`]), where the residual stop leaves them off
     let solve = |t: f64, alpha: f64, uv: Point2| {
-        section_point(&pair, section, sigma_at(t), alpha, uv)
+        let sigma = sigma_at(t);
+        section_point(&pair, section, sigma, alpha, uv)
+            .map(|p| {
+                if zero_speed {
+                    settled(&pair, section, sigma, p)
+                } else {
+                    p
+                }
+            })
             .filter(|&(x, _, _)| (x - alpha0) * (alpha1 - alpha0) > 0.0)
     };
     // only the spans off the rib are halved, not every span, at a knee
@@ -1031,6 +1040,50 @@ fn section_point(
         );
     }
     None
+}
+
+/// A rib point of [`section_point`] with its Newton steps continued until they settle
+/// ([`scx_algo::krawczyk::newton`]: the step no longer shrinks), or the point as it is where
+/// they fail or do not move it (the pin's `settled_point`, #17744, row `PF1567`). The residual
+/// stop leaves `alpha` off by the residual over the system's least singular value, which
+/// vanishes toward a tangent end: on the peg's G3 front round a station at `t = 1/16` stood
+/// 3e-5 off along the rail (its standoff from the front face 5e-11 for the `s^5` law's 3e-12),
+/// and no station count fitted the rib past it. The pin settles on the faces it encloses;
+/// scx settles a zero-speed rib's points ([`from_tangent_end`]), the rib whose system
+/// vanishes at its end: settled everywhere, a cusp's roll-over on a cylinder's net
+/// (`rails_cross`) moved a point onto a rail's knot line.
+fn settled(
+    pair: &Pair<'_>,
+    section: usize,
+    sigma: f64,
+    (alpha, uv, x): (f64, Point2, Point3),
+) -> (f64, Point2, Point3) {
+    let at = |y: [f64; 3]| -> Result<scx_algo::krawczyk::Linearised<3>, core::convert::Infallible> {
+        let [a, u, v] = y;
+        let on = if section == 0 {
+            Point2::new(sigma, a)
+        } else {
+            Point2::new(a, sigma)
+        };
+        let (Some(f), Some(e)) = (pair.eval(0, on), pair.eval(1, Point2::new(u, v))) else {
+            return Ok(None);
+        };
+        let f_a = if section == 0 { f.sv } else { f.su };
+        let r = f.p - e.p;
+        let col = |c: Vec3| [c.x, c.y, c.z];
+        Ok(Some((
+            [r.x, r.y, r.z],
+            [col(f_a), col(e.su * -1.0), col(e.sv * -1.0)],
+        )))
+    };
+    let start = [alpha, uv.x, uv.y];
+    match scx_algo::krawczyk::newton(start, at) {
+        Ok(Some([a, u, v])) if [a, u, v] != start => {
+            let e = Point2::new(u, v);
+            pair.eval(1, e).map_or((alpha, uv, x), |q| (a, e, q.p))
+        }
+        _ => (alpha, uv, x),
+    }
 }
 
 /// A zero-speed rib's second derivatives in `t` at the tangent end ([`from_tangent_end`], an
