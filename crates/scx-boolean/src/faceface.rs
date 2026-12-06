@@ -4309,8 +4309,17 @@ fn touch_end(points: [&[Point]; 2], ends: [Option<usize>; 2]) -> bool {
     }
 }
 
-/// Whether both ends of the piece of `curve` over `t` are within coincidence of a boundary
-/// edge of `of` (each [`Place::Boundary`]).
+/// Whether both ends of the piece of `curve` over `t`, judged along the boundary edge `e` of
+/// `of`, are on the boundary, as the pin's `ends_on_edge` reads an interval's ends against the
+/// edge it is judged along: an end at a point the merge holds on `e` (on it, or at one of its
+/// end vertices: the pin's end classified to the edge's vertex) is on it with no foot to take;
+/// another end is on the boundary where it is within coincidence of an edge of `of` (a
+/// [`Place::Boundary`]); and an open end, where stage 2's window closed beside `e` at the
+/// distance `read` the span was read at, is on it as [`left_at_rim`] reads it (the pin's
+/// unclassified end within the band of the edge, `xsect_tol_3d`). `PF1281`: a block's top
+/// edge tangent to a law round's end arc at the arc's corner vertex, within coincidence of the
+/// arc for 0.012 mm by the quadratic departure, from the vertex to an open end 1.03e-5 off the
+/// arc: the edge the pin marks the interval on.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn along_ends(
     ops: Operands<'_>,
@@ -4318,17 +4327,27 @@ fn along_ends(
     of: Of<'_>,
     curve: &Curve,
     t: Extent1d,
+    e: EdgeId,
+    ends: [Option<&Point>; 2],
+    read: f64,
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    for at in [t.min(), t.max()] {
-        if !matches!(
+    for (at, held) in [t.min(), t.max()].into_iter().zip(ends) {
+        if held.is_some_and(|q| held_on(ops, q, of.side, e)) {
+            continue;
+        }
+        if matches!(
             place(ops, ix, of, curve.point(at), acc, Want::First, budget, stop)?,
             Place::Boundary(_)
         ) {
-            return Ok(false);
+            continue;
         }
+        if held.is_none() && left_at_rim(ops, ix, of, e, curve, t, at, read, acc, budget, stop)? {
+            continue;
+        }
+        return Ok(false);
     }
     Ok(true)
 }
@@ -4346,7 +4365,8 @@ fn on_edge(
     curve: &Curve,
     t: Extent1d,
     e: EdgeId,
-    reach: f64,
+    ends: [Option<&Point>; 2],
+    (reach, read): (f64, f64),
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -4360,7 +4380,7 @@ fn on_edge(
     {
         return Ok(circle_on_arc(a, t, b, *interval, reach));
     }
-    along_ends(ops, ix, of, curve, t, acc, budget, stop)
+    along_ends(ops, ix, of, curve, t, e, ends, read, acc, budget, stop)
 }
 
 /// A bound on how far any point of `a` over `t` is from the circle `b`: exact but for rounding
@@ -4775,7 +4795,19 @@ fn lying(
             // its ends included, is a touch on that boundary (the pin's rule for a curve on a
             // coplanar face; 04 SS4's depth rule): the boundary edge stands for it.
             if let Some(e) = along
-                && on_edge(ops, ix, of[0], curve, t, e, reach, worst, budget, stop)?
+                && on_edge(
+                    ops,
+                    ix,
+                    of[0],
+                    curve,
+                    t,
+                    e,
+                    at,
+                    (reach, span.read),
+                    worst,
+                    budget,
+                    stop,
+                )?
             {
                 continue;
             }
