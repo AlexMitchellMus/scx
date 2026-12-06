@@ -1,0 +1,45 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 3
+            }
+          ]
+        },
+        "kind": "chord",
+        "sizes": [
+          3.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-82d5714f18ce06f7",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::a_closed_chord_round_is_smooth_across_its_seam"
+  ],
+  "records": "bodies/34f7b475ec361c17.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

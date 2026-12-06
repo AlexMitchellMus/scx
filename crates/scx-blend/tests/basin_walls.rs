@@ -209,15 +209,9 @@ fn sound(b: &Brep) {
         assert_eq!(report.class, Class::Solid, "{report:?}");
         scx_check::contract(b, cx, Contacts::Refused).unwrap();
     });
-    // certified: nothing recorded on the body owes a proof, but for the insert's declared
-    // re-plan (row PF1204, `Owed::ScxRetry`), which the uneven corners take
-    let retry = scx_brep::op::WarningKind::Sampled {
-        owed: scx_num::cert::Owed::ScxRetry,
-    };
-    let owed: Vec<_> = scx_brep::op::sampled_warnings(b)
-        .into_iter()
-        .filter(|w| w.kind != retry)
-        .collect();
+    // certified: nothing recorded on the body owes a proof (the uneven corners' run-out is
+    // decided up front, row PF1204, so no retry is owed either)
+    let owed = scx_brep::op::sampled_warnings(b);
     assert!(owed.is_empty(), "{owed:?}");
     let zone = b.resolution().zone().mm();
     for f in b.faces() {
@@ -1067,12 +1061,12 @@ fn rounds_that_fit_the_rim_at_uneven_corners_hold_far_from_the_origin() {
     }
 }
 
-/// The same rounds reach the run-out by the insert's re-plan (row `PF1204`, RD2): the first
-/// pass is refused at the uneven corners and the plan is made again with the leaves past the
-/// end face run out. That is scx's retry, not the pin's, so the result owes `Owed::ScxRetry`
-/// and its report warns of it; a single straight round, planned once, owes nothing.
+/// The same rounds run out at the uneven corners by a route decided before anything is built
+/// (row `PF1204`, `insert.rs` `runs_out_first`, which replaced scx's re-plan after a refused
+/// first pass): nothing is tried twice, so neither the result nor its report owes
+/// `Owed::ScxRetry`, and the rounds are the run-out's (the far-from-origin test's volumes).
 #[test]
-fn rounds_run_out_at_uneven_corners_by_a_re_plan_record_the_retry() {
+fn rounds_run_out_at_uneven_corners_decided_up_front_owe_no_retry() {
     use scx_brep::op::{WarningKind, sampled_warnings};
     use scx_num::cert::Owed;
     let retried = WarningKind::Sampled {
@@ -1083,24 +1077,12 @@ fn rounds_run_out_at_uneven_corners_by_a_re_plan_record_the_retry() {
     let es: Vec<_> = (0..4).map(|k| rim(&body, b, k)).collect();
     let done = run(&body, es, 0.5, Section::Circle).unwrap().done;
     assert!(
-        done.report.warnings.iter().any(|w| w.kind == retried),
+        !done.report.warnings.iter().any(|w| w.kind == retried),
         "{:?}",
         done.report.warnings
     );
-    assert!(
-        sampled_warnings(&done.body)
-            .iter()
-            .any(|w| w.kind == retried)
-    );
-    assert!(!sampled_warnings(&body).iter().any(|w| w.kind == retried));
-    let one = run(&body, vec![rim(&body, b, 0)], 0.5, Section::Circle)
-        .unwrap()
-        .done;
-    assert!(
-        !sampled_warnings(&one.body)
-            .iter()
-            .any(|w| w.kind == retried)
-    );
+    assert!(sampled_warnings(&done.body).is_empty());
+    sound(&done.body);
 }
 
 /// The opening of a skewed basin: its corners at the top, counter-clockwise from the front

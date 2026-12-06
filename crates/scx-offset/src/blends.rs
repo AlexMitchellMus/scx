@@ -592,6 +592,7 @@ fn exact_radius(
 pub(crate) fn with_blends(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    open: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let mut carried = found(body, asks, Moves::Offset, cx)?;
@@ -620,13 +621,13 @@ pub(crate) fn with_blends(
     }
     let rounds: Vec<FaceId> = rounds.into_iter().map(|(f, _)| f).collect();
     if carried.is_empty() {
-        return extend_resolved(body, &rest, &rounds, cx).map(Some);
+        return extend_resolved(body, &rest, &rounds, open, cx).map(Some);
     }
     follow(body, &carried, cx, |removed, cx| {
         if rest.is_empty() {
             return Ok(None);
         }
-        let off = extend_resolved(removed, &rest, &rounds, cx)?;
+        let off = extend_resolved(removed, &rest, &rounds, open, cx)?;
         Ok(Some((off.body, off.changes, off.report.work)))
     })
     .map(Some)

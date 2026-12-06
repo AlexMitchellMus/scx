@@ -1,0 +1,45 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 10
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          3.75
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-cd7e3bdbf56db433",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/tangent_rollover.rs::the_app_built_narrowing_wall_wider_than_its_cylinder_stays_refused_naming_the_radius_on_the_wall"
+  ],
+  "records": "bodies/b5aab0588928bf17.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

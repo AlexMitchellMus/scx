@@ -401,6 +401,7 @@ pub fn draft_faces(
         given: wall::given_edges(body, &leans, &draft),
         images: BTreeMap::new(),
         finish: Finish::Oriented,
+        open: BTreeSet::new(),
     };
     let (replaced, touched) = match replace_open(body, &with, known, cx) {
         // The sides may meet and consume a face: the roof route (`roof` module docs).
@@ -999,6 +1000,7 @@ fn break_through(
         sampled: None,
         noded: Vec::new(),
         held: crate::delete::Held::WORLD,
+        open: BTreeSet::new(),
     };
     let drafted: BTreeSet<FaceId> = moves.iter().map(|(f, _)| *f).collect();
     for &(d, mv) in moves {

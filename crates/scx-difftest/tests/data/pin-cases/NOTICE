@@ -28,6 +28,14 @@ What is here, and where it comes from at the pin:
                    read by t_booleans' wedge-over-groove truth test; atomic_seed2_b27.bodies.json.gz:
                    read by t_past_end's past-an-end tests (#14846).
 
+  pin_tests/       not copied: written by running the pin's own tests (solidcore-ops'
+                   tests/, at the pin) with their op calls captured (crates/scx-pin-record/
+                   capture). Each <area>/pt-<hash>.json is one call in the case format above,
+                   naming the pin tests that make it in "from_pin_test"; <area>/bodies/ holds the
+                   input records, written by the pin's Body::to_record, which cases share. They
+                   are derived from solidcore's tests (Apache-2.0, as above). sync-pin-cases
+                   leaves this directory alone; rerun the capture on a pin move.
+
 Do not edit these files. On a pin move, check the new pin out beside this repository
 (for example ../sc-wt/scx-pin-<commit>), run `cargo xtask sync-pin-cases --pin <dir>`, update the commit above, PIN in
 crates/scx-difftest/build.rs and in xtask, and re-record (`cargo xtask sync-pin-cases --check`

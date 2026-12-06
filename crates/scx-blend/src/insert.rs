@@ -2687,17 +2687,86 @@ fn chamfer_bands_fit(
     Ok(least)
 }
 
-/// One blend of `asks` ([`blend_with`] without the size search).
-/// Row `BL23`: whether `e` refuses the roll or crease of a leave of `plan` past its planar
-/// end face ([`Plan::beyond`]).
-fn past_end_face(plan: &Plan, e: &InsertError) -> bool {
-    match e {
-        InsertError::Unrolled { overflow, .. } => matches!(
-            **overflow,
-            Overflow::Leaves { chain, run, leave } if plan.beyond(chain, run, &leave)
-        ),
-        _ => false,
+/// Row `PF1204`: whether [`once`] on `plan` would refuse a leave past its planar end face
+/// ([`Plan::beyond`]), so that leave runs out at the end face from the start
+/// ([`crate::plan::plan_run_out`]). Decided before anything is built, from the route `once`
+/// takes and the leave's rounds and end cuts, as the pin decides an end face's trim from the
+/// corner up front (`fillet_corner/p3.rs` `adjust_topology_nx2_with`, research 88 `PF985`).
+/// The analytic roll ([`plan_overflow`]) takes the plan's overflows in order and refuses the
+/// first leave it does not cut off ([`RollWhy::Partway`]); where that leave is past its end
+/// face and comes before any round off its face:
+/// - on the crease trim's route (every corner built here), the roll declines and the crease
+///   trim decides: run out where it refuses that leave at its rounds or end cuts
+///   ([`crate::crease::beyond_refused`]: an end cut with a gap at an uneven turn, or one that
+///   would run on past the end face);
+/// - on the routed path with no setback corner, the roll's refusal is that leave's: run out.
+///
+/// `false` everywhere else, where `once` decides as before: a round off its face rolled
+/// first, an unsupported corner, a corner refusal, a closed round at a tangent cliff.
+#[allow(clippy::too_many_arguments)]
+fn runs_out_first(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    if !plan.has_beyond()
+        || routes
+            .iter()
+            .any(|(_, r)| matches!(r, CornerRoute::Unsupported { .. }))
+        || matches!(plan.corners(), [c] if c.kind() == CornerKind::Join(JoinKind::Cliff))
+        || refuse_corners(body, plan, asks, opts, routes).is_err()
+    {
+        return Ok(false);
     }
+    // the first overflow the analytic roll does not pass over: a leave past its end face here
+    let first = plan.overflows().iter().find(|o| match **o {
+        Overflow::Leaves { chain, run, leave } => {
+            !crate::overflow::past_cap(body, plan, chain, run, &leave)
+                && !crate::overflow::past_nxn(body, plan, asks, chain, run, &leave)
+        }
+        Overflow::Off { .. } | Overflow::End { .. } => true,
+        Overflow::Unsettled { .. } => false,
+    });
+    let Some(&Overflow::Leaves { chain, run, leave }) = first else {
+        return Ok(false);
+    };
+    if !plan.beyond(chain, run, &leave) {
+        return Ok(false);
+    }
+    let two = plan.corners().iter().zip(routes).any(|(c, (_, r))| {
+        *r == CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace)) && c.others().len() == 3
+    });
+    let built = routes
+        .iter()
+        .all(|(_, r)| matches!(r, CornerRoute::Built(_)));
+    // the crease trim's route: every corner built here and a leave it is for (with an end's
+    // or an unsettled overflow it is not, and the routed path decides)
+    if !two
+        && built
+        && let Some(o) = crate::crease::leaves(body, plan)
+    {
+        return match o {
+            Overflow::Leaves { chain, run, leave } if plan.beyond(chain, run, &leave) => {
+                crate::crease::beyond_refused(body, plan, asks, o, budget, cx)
+            }
+            _ => Ok(false),
+        };
+    }
+    // the routed path: its setback corners' fills come first, and a refusal with an edge at
+    // two end faces, or at a plane turn, is named by the corner
+    let plane = plan.corners().iter().zip(routes).any(|(c, (_, r))| {
+        *r == CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
+            && crate::turn::plane_turn(body, plan, c)
+    });
+    Ok(!two
+        && !plane
+        && !routes
+            .iter()
+            .any(|(_, r)| matches!(r, CornerRoute::ViaSetback { .. })))
 }
 
 /// Whether `e` is the crease's refusal of a chamfer off its face whose links are not lines
@@ -3152,37 +3221,32 @@ fn passes(
         .iter()
         .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
     {
-        // where the re-plan's note (PF1204) begins: settled on whichever result follows it
+        // where the run-out plan's notes begin: settled on whichever result follows it
         let mark = cx.scratch.owed_mark();
-        // whether the blend was tried again on another plan, whose chains `plan` does not hold
-        let mut replanned = false;
-        let tried = match once(body, plan, asks, routes, opts, budget, cx) {
-            // row BL23: a rail leaving past its planar end face whose roll or crease is
-            // refused runs out at the end face instead (row BL35's end); a blend the roll
-            // builds keeps its route
-            // Retry, declared (row PF1204, RD2, Owed::ScxRetry, recorded on the result when it
-            // runs): an scx re-plan, not the pin's, which decides the end face's trim from the
-            // corner up front. On a refused roll or crease of a leave past the end face this
-            // re-plans with that leave run out and passes again. The up-front rule (a beyond
-            // leave runs out where its end cut would gap or run on past the end face, research 88
-            // area-blend-roll5) is not built yet.
-            // perf: the second plan and pass are paid by every blend that reaches here (PF1204)
-            Err(e) if past_end_face(plan, &e) => {
-                replanned = true;
-                cx.scratch.owe(Owed::ScxRetry, None);
-                let plan = crate::plan::plan_run_out(body, asks, tolerance, plan, budget, cx.stop)
-                    .map_err(InsertError::Plan)?;
-                let routes = route(body, &plan, asks, opts);
-                if routes
-                    .iter()
-                    .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed))
-                {
-                    Err(e)
-                } else {
-                    once(body, &plan, asks, &routes, opts, budget, cx)
-                }
-            }
-            made => made,
+        // row BL23, PF1204: a rail leaving past its planar end face that the first route
+        // would refuse runs out at the end face instead (row BL35's end), decided before
+        // anything is built ([`runs_out_first`]); a blend that route builds keeps its route.
+        // Where the run-out plan's corners are Mixed (taken apart below, not here), the plan
+        // as made answers.
+        // perf: the decision reads the leave's rounds and end cuts once more, and a plan that
+        // runs out is made twice (PF1204)
+        let ran_out = if runs_out_first(body, plan, asks, routes, opts, budget, cx)? {
+            let plan = crate::plan::plan_run_out(body, asks, tolerance, plan, budget, cx.stop)
+                .map_err(InsertError::Plan)?;
+            let routes = route(body, &plan, asks, opts);
+            (!routes
+                .iter()
+                .any(|(_, r)| *r == CornerRoute::Built(CornerEvent::Mixed)))
+            .then_some((plan, routes))
+        } else {
+            None
+        };
+        // whether the blend was planned again with its leaves run out, whose chains `plan`
+        // does not hold
+        let replanned = ran_out.is_some();
+        let tried = match &ran_out {
+            Some((plan, routes)) => once(body, plan, asks, routes, opts, budget, cx),
+            None => once(body, plan, asks, routes, opts, budget, cx),
         };
         let (out, changes, made, fills) = match tried {
             // row BL63c: a round off its face from the start whose links are not lines
@@ -3354,7 +3418,7 @@ fn passes(
     })
 }
 
-/// `b` with the notes made since `mark` (a re-plan's, PF1204) settled on its body, its report's
+/// `b` with the notes made since `mark` (a run-out plan's, PF1204) settled on its body, its report's
 /// warnings read again where any was. Costs nothing where none was made.
 fn settled(b: Blended, cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark) -> Blended {
     let Blended { done, made, fills } = b;

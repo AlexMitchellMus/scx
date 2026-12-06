@@ -88,6 +88,7 @@ pub fn prism(
         solids.push(extrude_into(
             &mut asm,
             region,
+            &[],
             &place,
             [lo, hi],
             start < end,

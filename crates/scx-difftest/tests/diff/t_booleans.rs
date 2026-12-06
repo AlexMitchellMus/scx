@@ -428,8 +428,22 @@ fn calls() -> Vec<Call> {
 
 /// The Boolean calls of the cases whose names pass `wanted`.
 fn calls_of(wanted: impl Fn(&str) -> bool) -> Vec<Call> {
+    calls_in(case_files(), wanted)
+}
+
+/// The pin's own Boolean tests' calls, captured as cases (`pin_tests/booleans`, parity table
+/// source 2): run by [`pin_tests_booleans_progress`], never in the rig's corpus.
+fn pt_calls() -> Vec<Call> {
+    let mut paths = Vec::new();
+    walk(&crate::pin_cases::pin_tests().join("booleans"), &mut paths);
+    paths.sort();
+    calls_in(paths, chosen)
+}
+
+/// The Boolean calls of the case files `paths` whose names pass `wanted`.
+fn calls_in(paths: Vec<PathBuf>, wanted: impl Fn(&str) -> bool) -> Vec<Call> {
     let mut out = Vec::new();
-    for p in case_files() {
+    for p in paths {
         let case: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         let name = case["case"].as_str().unwrap().to_owned();
         if !wanted(&name) {
@@ -1023,6 +1037,96 @@ pub fn record() {
 }
 // pin driver: end
 
+/// The record of the pin's landings on the pin tests' captured calls ([`pt_calls`]).
+const PT_PIN_RECORD: &str = "booleans_pin_tests_pin.txt";
+const PT_COUNT_FILE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/diff/booleans_pin_tests_count.txt"
+);
+const PT_COUNT: &str = include_str!("booleans_pin_tests_count.txt");
+
+/// Records the pin's landing on every captured pin-test call (the recorder's
+/// `booleans_pin_tests`), with the corpus's driver ([`record`]'s).
+#[cfg(scx_pin_recorder)]
+pub fn record_pin_tests() {
+    let cs = pt_calls();
+    if cs.is_empty() {
+        return;
+    }
+    let pins = Pins::open("booleans_pin_tests", PT_PIN_RECORD, &PIN_DRIVERS);
+    pin_cache::par(
+        &cs,
+        || {
+            ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
+                .unwrap();
+        },
+        |c| pins.record(&c.key, pin_inputs(c), || guarded(|| pin_run(c)), enc_land),
+    );
+    pins.finish();
+}
+
+/// A category's rank for [`pin_tests_booleans_progress`]'s gate.
+fn pt_rank(cat: &str) -> u8 {
+    match cat {
+        "built" => 3,
+        "refused" | "unsupported" => 2,
+        "failed" => 1,
+        _ => 0,
+    }
+}
+
+/// The pin's own Boolean tests' calls (parity table source 2), scx beside the pin's recorded
+/// landing. A count line is `key scx-category pin=<pin's category>`: the table parity work
+/// reads, not a judgement (the cases carry no truth). It fails only when a call lands in a
+/// worse category than `booleans_pin_tests_count.txt` records; `SCX_BLESS_BOOLEANS=1`
+/// rewrites the file.
+#[test]
+fn pin_tests_booleans_progress() {
+    let cs = pt_calls();
+    if cs.is_empty() {
+        return;
+    }
+    let rows = run_all_in(&cs, "booleans_pin_tests", PT_PIN_RECORD);
+    let mut count = String::new();
+    for r in &rows {
+        let _ = writeln!(
+            count,
+            "{} {} pin={}",
+            r.key,
+            r.scx.category(),
+            r.pin.category()
+        );
+    }
+    eprintln!("booleans pin tests: {} calls", rows.len());
+    if std::env::var_os(BLESS).is_some() {
+        std::fs::write(PT_COUNT_FILE, &count).unwrap();
+        return;
+    }
+    let blessed: BTreeMap<&str, &str> = PT_COUNT
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split(' ');
+            Some((w.next()?, w.next()?))
+        })
+        .collect();
+    let fails: Vec<String> = rows
+        .iter()
+        .filter(|r| {
+            blessed
+                .get(r.key.as_str())
+                .is_some_and(|c| pt_rank(r.scx.category()) < pt_rank(c))
+        })
+        .map(|r| {
+            format!(
+                "{}: lands worse than {PT_COUNT_FILE:?} records: {}",
+                r.key,
+                r.scx.why()
+            )
+        })
+        .collect();
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
 // ---------------------------------------------------------------------------------------
 // The run
 
@@ -1049,7 +1153,12 @@ fn guarded(f: impl FnOnce() -> Land) -> Land {
 }
 
 fn run_all(cs: &[Call]) -> Vec<Row> {
-    let pins = Pins::open("booleans", PIN_RECORD, &PIN_DRIVERS);
+    run_all_in(cs, "booleans", PIN_RECORD)
+}
+
+/// [`run_all`] with the pin's answers from the record `file` of recorder `name`.
+fn run_all_in(cs: &[Call], name: &str, file: &str) -> Vec<Row> {
+    let pins = Pins::open(name, file, &PIN_DRIVERS);
     let next = AtomicUsize::new(0);
     let rows: Mutex<Vec<Option<Row>>> = Mutex::new((0..cs.len()).map(|_| None).collect());
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());

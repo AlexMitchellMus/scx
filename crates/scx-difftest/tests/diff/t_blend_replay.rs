@@ -15,9 +15,10 @@
 //!   (`Basis::Sampled`, 04 §1 12-01), ranked below `built truth`; off the closed form it lands
 //!   `differs` like any build;
 //! - `refused <name>`: refused by a stable error name (a pass where the pin's test asks for a
-//!   refusal);
+//!   refusal); a blend's refusal ends ` pin=refused` where the test asks for it, ` pin=built`
+//!   where the test builds (for the parity table);
 //! - `unsupported <what>`: an input constructor or an option scx does not have, or a blend scx
-//!   names unsupported;
+//!   names unsupported (a blend's, ending ` pin=...` as a refusal does);
 //! - `differs <what> <relative error>`: built, but off the closed form (or the contract).
 //!
 //! **The gate.** The test fails when a case's line differs from the file's: it lands lower
@@ -429,18 +430,23 @@ fn scx_volume(b: &Brep) -> Result<f64, String> {
     }
 }
 
-/// The blend of `body`, judged against `want`.
+/// The blend of `body`, judged against `want`. A refusal or an unsupported blend carries what
+/// the pin's test expects (` pin=refused` where it asks for the refusal, else ` pin=built`), so
+/// the parity table tells a refusal both share from one where the pin builds.
 fn blend(body: &Brep, asks: &[BlendAsk], opts: &BlendOptions, want: &Want) -> Out {
-    match blend_body(body, asks, opts) {
-        Ok(b) => judge(&b, want),
-        Err(Err(o)) => match (want, o) {
-            (Want::Refusal, Out::Refused(w)) => Out::Refused(w),
-            (_, o) => o,
-        },
-        Err(Ok(e)) => match (want, landed(&e)) {
-            (_, o @ (Out::Refused(_) | Out::Unsupported(_))) => o,
-            (_, o) => o,
-        },
+    let landed = match blend_body(body, asks, opts) {
+        Ok(b) => return judge(&b, want),
+        Err(Err(o)) => o,
+        Err(Ok(e)) => landed(&e),
+    };
+    let pin = match want {
+        Want::Refusal => "refused",
+        Want::Volume(..) => "built",
+    };
+    match landed {
+        Out::Refused(w) => Out::Refused(format!("{w} pin={pin}")),
+        Out::Unsupported(w) => Out::Unsupported(format!("{w} pin={pin}")),
+        o => o,
     }
 }
 

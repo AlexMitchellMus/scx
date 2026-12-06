@@ -219,6 +219,7 @@ pub fn loft_centerline_sheet(
                 start: None,
                 end: None,
                 walls,
+                sources: s.plan.sources.clone(),
                 certificate: s.certificate,
             },
         })
@@ -242,6 +243,7 @@ fn loft_centerline_within(
             start: faces.start,
             end: faces.end,
             walls: faces.walls,
+            sources: s.plan.sources.clone(),
             certificate: s.certificate,
         },
     })

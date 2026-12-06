@@ -31,7 +31,10 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{Entity, VertexId};
+use scx_brep::{EdgeId, EdgeShape, Entity, VertexId};
+use scx_curve::{Curve, CurveError};
+use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::contact::{Contact, Member, On, Touched};
@@ -86,7 +89,12 @@ impl Sets {
 
 /// The components of `contacts`, each a list of contact indices in order, the components
 /// in order of their lowest index.
-fn components(contacts: &[Contact]) -> Vec<Vec<usize>> {
+fn components(
+    ops: Operands<'_>,
+    contacts: &[Contact],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Vec<usize>>, BooleanError> {
     let mut sets = Sets((0..contacts.len()).collect());
     // Shared vertices.
     let mut first: BTreeMap<(Side, VertexId), usize> = BTreeMap::new();
@@ -129,11 +137,288 @@ fn components(contacts: &[Contact]) -> Vec<Vec<usize>> {
             }
         }
     }
+    // A tangent contact of two edges and a contact of one of them with an end vertex of the
+    // other, joined along the stretch between them that the two edges share.
+    for (i, c) in contacts.iter().enumerate() {
+        if !c.tangent {
+            continue;
+        }
+        for (j, d) in contacts.iter().enumerate() {
+            if i != j
+                && sets.find(i) != sets.find(j)
+                && one_touch(ops, contacts, c, d, budget, stop)?
+            {
+                sets.join(i, j);
+            }
+        }
+    }
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for i in 0..contacts.len() {
         groups.entry(sets.find(i)).or_default().push(i);
     }
-    groups.into_values().collect()
+    Ok(groups.into_values().collect())
+}
+
+/// Whether the tangent contact `c` of two edges and the contact `d` are one touch: `d` holds
+/// `c`'s edge of one side and an end vertex of `c`'s edge of the other side, the hit's
+/// tangency is at the vertex (the angle between the edges proved smaller there:
+/// [`tangent_at_end`]), the other edge stays on one side of the first
+/// over the piece from `c`'s foot to the vertex (no other contact of the two lies inside it),
+/// and that piece is proved within `c`'s reach of the first edge ([`piece_near`]). A tangent
+/// hit is placed only to within the stretch along which the two edges are within coincidence
+/// of each other (a double root), so where that stretch reaches the vertex, the hit is the
+/// touch the vertex already makes; two points there would cut a sliver no body holds. Two
+/// edges crossing at the vertex are not one touch even where the piece stays in reach: there
+/// `c` is a tangency of its own along the piece (PF983's 4.003 ledge round, whose arc runs
+/// parallel to the wall round's arc 1.5e-6 off at the hit, 1e-3 from the corner where the two
+/// are 7.5e-4 radians apart). The tangent form of the pin's one proto vertex per crossing
+/// (`is_same_edge_face_crossing`, #17595), which proves a piece in the band the same way.
+/// Where the piece is in reach but neither angle is proved nonzero (the two may be tangent at
+/// both points), whether the hit is the vertex's touch is not decided:
+/// [`BooleanRefusal::TouchUndecided`].
+fn one_touch(
+    ops: Operands<'_>,
+    contacts: &[Contact],
+    c: &Contact,
+    d: &Contact,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for side in Side::BOTH {
+        let other = side.other();
+        let (On::Edge { edge: e, t: te }, On::Edge { edge: g, t: tg }) =
+            (member(c, side).on, member(c, other).on)
+        else {
+            return Ok(false);
+        };
+        let (On::Edge { edge: e2, .. }, On::Vertex(v)) = (member(d, side).on, member(d, other).on)
+        else {
+            continue;
+        };
+        if e2 != e {
+            continue;
+        }
+        let (Some(ee), Some(ge)) = (ops.of(side).edge(e), ops.of(other).edge(g)) else {
+            continue;
+        };
+        let (
+            EdgeShape::Curve {
+                curve: ec,
+                interval: ei,
+            },
+            EdgeShape::Curve {
+                curve: gc,
+                interval: gi,
+            },
+        ) = (ee.shape(), ge.shape())
+        else {
+            continue;
+        };
+        let [v0, v1] = ge.ends();
+        let tv = if v == v0 {
+            gi.min()
+        } else if v == v1 {
+            gi.max()
+        } else {
+            continue;
+        };
+        // g stays on one side of e over the piece: no other contact of the two edges lies
+        // inside it (the hits are every meeting of the two, so a crossing between would be one)
+        let (lo, hi) = (tg.min(tv), tg.max(tv));
+        if contacts.iter().any(|k| {
+            !core::ptr::eq(k, c)
+                && !core::ptr::eq(k, d)
+                && matches!(member(k, side).on, On::Edge { edge, .. } if edge == e)
+                && matches!(member(k, other).on, On::Edge { edge, t } if edge == g && lo < t && t < hi)
+        }) {
+            continue;
+        }
+        // the tangency the hit stands for is at v ([`tangent_at_end`])
+        let foot = ec
+            .invert_within(gc.point(tv), Some(ei), budget, stop)
+            .map_err(|x| curve_error(x, e, side))?
+            .foot()
+            .at;
+        let at_end = tangent_at_end(ec, ei, (foot, te), gc, (tv, tg), tv == gi.max(), c.reach);
+        if at_end == AtEnd::Apart {
+            continue;
+        }
+        // the distance to the edge, not to its curve run on: a foot outside the edge's
+        // interval gives way to the nearer end (a point of the edge, so still a bound)
+        let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
+            let inv = ec
+                .invert_within(p, Some(ei), budget, stop)
+                .map_err(|x| curve_error(x, e, side))?;
+            Ok(if inv.is_inside() {
+                inv.foot().distance
+            } else {
+                let [s, t] = [ei.min(), ei.max()].map(|t| ec.point(t).distance(p));
+                s.min(t)
+            })
+        };
+        if piece_near(gc, (tg, tv), c.reach, &near, budget).map_err(|x| match x {
+            PieceError::Boolean(b) => b,
+            PieceError::Curve(x) => curve_error(x, g, other),
+        })? {
+            if at_end == AtEnd::Undecided {
+                return Err(BooleanError::Refused(BooleanRefusal::TouchUndecided {
+                    operand: other.operand(),
+                    vertex: v,
+                    edge: e,
+                }));
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// An enclosure of the squared sine of the angle between `g`'s direction at `tg` (from
+/// `approach` at a knot) and `e`'s over every parameter of `e` within `reach` of `te` along it
+/// (by `e`'s speed at `te`: the stretch a foot on `e` is placed within many times over).
+/// `None` where `e` has no speed there or the stretch is empty.
+fn sine2(
+    ec: &Curve,
+    ei: &Extent1d,
+    te: f64,
+    gc: &Curve,
+    tg: f64,
+    approach: scx_nurbs::Approach,
+    reach: f64,
+) -> Option<Ivl> {
+    let dg = gc.jet_over::<Ivl, 1>(Ivl::new(tg, tg), approach).d[0];
+    let speed = ec.jet::<1>(te, scx_nurbs::Approach::Above).d[0].length();
+    if speed.is_nan() || speed <= 0.0 {
+        return None;
+    }
+    let w = reach / speed;
+    let (a, b) = ((te - w).max(ei.min()), (te + w).min(ei.max()));
+    if a.is_nan() || b.is_nan() || a >= b {
+        return None;
+    }
+    let de = ec.enclose_jet_over(a, b).d[0];
+    let x = dg.cross(de);
+    Some(x.dot(x) / (dg.dot(dg) * de.dot(de)))
+}
+
+/// Where the tangency a hit stands for lies, against an end of the edge it is on
+/// ([`tangent_at_end`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AtEnd {
+    /// At the end: the angle between the edges is proved smaller there than at the hit.
+    At,
+    /// Not at the end: the angle is not proved smaller there (it may be proved larger, or
+    /// the two not compared), or an enclosure could not be taken.
+    Apart,
+    /// Neither angle is proved nonzero: both points may be tangent, and which one the hit
+    /// stands for is not decided.
+    Undecided,
+}
+
+/// Whether the tangency the hit at `tg` on `g` stands for is at `g`'s end `tv` (`at_max`: its
+/// upper end), `ev` and `eh` the parameters on `e` of the vertex's foot and of the hit: the
+/// angle between the two edges proved smaller at the vertex than at the hit ([`AtEnd::At`]).
+/// Along the short piece between them the angle turns one way (no contact of the two lies
+/// inside it, checked by the caller), so its zero, the tangency, lies on the side where it is
+/// smaller; where it is not proved smaller at the vertex (PF983: the edges cross there,
+/// 7.5e-4 radians against 4e-16 at the hit), the hit is a tangency of its own. Where neither
+/// angle is proved nonzero, [`AtEnd::Undecided`]. Enclosures compared, no angle constant.
+fn tangent_at_end(
+    ec: &Curve,
+    ei: &Extent1d,
+    (ev, eh): (f64, f64),
+    gc: &Curve,
+    (tv, tg): (f64, f64),
+    at_max: bool,
+    reach: f64,
+) -> AtEnd {
+    let end = if at_max {
+        scx_nurbs::Approach::Below
+    } else {
+        scx_nurbs::Approach::Above
+    };
+    let (Some(sv), Some(sh)) = (
+        sine2(ec, ei, ev, gc, tv, end, reach),
+        sine2(ec, ei, eh, gc, tg, scx_nurbs::Approach::Above, reach),
+    ) else {
+        return AtEnd::Apart;
+    };
+    if sv.hi < sh.lo {
+        AtEnd::At
+    } else if sv.lo <= 0.0 && sh.lo <= 0.0 {
+        AtEnd::Undecided
+    } else {
+        AtEnd::Apart
+    }
+}
+
+/// A curve error of a search on `edge` of `side`.
+fn curve_error(e: CurveError, edge: EdgeId, side: Side) -> BooleanError {
+    match e {
+        CurveError::Exhausted(x) => BooleanError::of_budget(x),
+        CurveError::Stopped => BooleanError::Cancelled,
+        _ => crate::geom::nurbs_at(edge, side),
+    }
+}
+
+/// An error of [`piece_near`].
+enum PieceError {
+    Boolean(BooleanError),
+    Curve(CurveError),
+}
+
+/// Most times [`piece_near`] halves a part of a piece: parts down to 1/1024 of it (the pin's
+/// `MAX_CROSSING_HALVINGS`).
+const PIECE_HALVINGS: u32 = 10;
+
+/// Whether every point of `curve` between the parameters `ends` (either order) is proved
+/// within `reach` of what `near` measures the distance to (an upper bound: the distance to a
+/// point found). A point of a part is no farther than either end's distance plus the arc to
+/// that end, so the whole part is within half the sum of the two ends' distances and its
+/// length, proved by [`Curve::length_at_most`]. A part not proved is halved, at most
+/// [`PIECE_HALVINGS`] deep; an end past `reach` ends the proof. The pin's
+/// `edge_piece_in_face_band` (#17595), to a curve instead of a face.
+fn piece_near(
+    curve: &Curve,
+    ends: (f64, f64),
+    reach: f64,
+    near: &dyn Fn(Point3, &mut Budget) -> Result<f64, BooleanError>,
+    budget: &mut Budget,
+) -> Result<bool, PieceError> {
+    let (lo, hi) = (ends.0.min(ends.1), ends.0.max(ends.1));
+    let d = |t: f64, budget: &mut Budget| near(curve.point(t), budget).map_err(PieceError::Boolean);
+    let (dlo, dhi) = (d(lo, budget)?, d(hi, budget)?);
+    let mut todo = vec![(lo, hi, dlo, dhi, 0_u32)];
+    while let Some((a, b, da, db, depth)) = todo.pop() {
+        if !(da <= reach && db <= reach) {
+            return Ok(false);
+        }
+        let limit = 2.0 * reach - da - db;
+        let range = Extent1d::new(a, b);
+        let proved = match range {
+            Some(r) if b > a => {
+                curve
+                    .length_at_most(r, limit, 64)
+                    .map_err(PieceError::Curve)?
+                    == Some(true)
+            }
+            _ => true,
+        };
+        if proved {
+            continue;
+        }
+        if depth >= PIECE_HALVINGS {
+            return Ok(false);
+        }
+        budget
+            .charge(1)
+            .map_err(|x| PieceError::Boolean(BooleanError::of_budget(x)))?;
+        let m = 0.5 * (a + b);
+        let dm = d(m, budget)?;
+        todo.push((a, m, da, dm, depth + 1));
+        todo.push((m, b, dm, db, depth + 1));
+    }
+    Ok(true)
 }
 
 /// One side's members of a component, normalised (step 1 of the module's method), in key
@@ -400,7 +685,7 @@ fn split_chains(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Vec<usize>>, BooleanError> {
-    let mut todo = components(contacts);
+    let mut todo = components(ops, contacts, budget, stop)?;
     todo.reverse();
     let mut out = Vec::new();
     'next: while let Some(g) = todo.pop() {

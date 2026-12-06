@@ -140,14 +140,7 @@ fn sound(case: &str, b: &Brep, want: f64) {
     assert!(report.list.is_empty(), "{case}: {report:?}");
     assert!(report.undecided.is_empty(), "{case}: {report:?}");
     with_cx(|cx| scx_check::contract(b, cx, Contacts::Refused)).unwrap();
-    // the insert's declared re-plan (row PF1204, `Owed::ScxRetry`) aside
-    let retry = scx_brep::op::WarningKind::Sampled {
-        owed: scx_num::cert::Owed::ScxRetry,
-    };
-    assert!(
-        sampled_warnings(b).iter().all(|w| w.kind == retry),
-        "{case}"
-    );
+    assert!(sampled_warnings(b).is_empty(), "{case}");
     let got = vol(b);
     assert!(
         (got - want).abs() <= 1e-9 * want,

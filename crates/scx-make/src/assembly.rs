@@ -253,6 +253,11 @@ impl<'d> Assembly<'d> {
     }
 
     /// Checks the draft and finishes it. A refusal is the constructor's own defect.
+    /// The document the body is written for.
+    pub(crate) const fn doc(&self) -> &'d Document {
+        self.doc
+    }
+
     pub(crate) fn finish(self) -> Result<Brep, MakeError> {
         match self.draft.finish(self.doc) {
             Ok((body, _changes)) => Ok(body),

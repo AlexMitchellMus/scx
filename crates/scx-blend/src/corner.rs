@@ -4482,8 +4482,17 @@ pub(crate) fn mitre(
     if let (Some(pa), Some(pb)) = (plane_of(face_at(all, a)?), plane_of(face_at(all, b)?)) {
         return chord_mitre(body, all, v, [a, b], [pa, pb], reach, res).map(|()| None);
     }
-    // two nets (chamfers or chords on curved supports, row `BL9n`)
+    // two nets (chamfers or chords on curved supports, row `BL9n`); two that share no
+    // support, stepped (row `PF1192` a, the pin's `calc_rail_limited_fillet_pair`)
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
+        let apart = || -> Result<bool, CornerError> {
+            let [xa, xb] = crate::turn::side_ends(all, [a, b])?;
+            Ok(!((xa - xb).length() <= reach))
+        };
+        if crate::turn::share_no_support(all, [a, b])? || apart()? {
+            return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop)
+                .map(|()| None);
+        }
         return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
     }
     // an analytic chamfer and a net: met on the analytic one's surface where their side

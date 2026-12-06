@@ -246,6 +246,22 @@ fn corpus() -> PathBuf {
     crate::pin_cases::kernel_cases().join("fillets")
 }
 
+/// The pin's own blend tests' calls, captured as cases (`pin_tests/fillets`, parity table
+/// source 2): run by [`pin_tests_fillets_progress`] beside the rig's corpus, never in it.
+fn pt_corpus() -> PathBuf {
+    crate::pin_cases::pin_tests().join("fillets")
+}
+
+/// The calls of [`pt_corpus`] whose names pass [`chosen`]: none while it has no directory.
+fn pt_calls() -> Vec<Call> {
+    let dir = pt_corpus();
+    if dir.is_dir() {
+        calls_in(&dir, chosen)
+    } else {
+        Vec::new()
+    }
+}
+
 /// One blend call of a case.
 struct Call {
     case: String,
@@ -410,11 +426,11 @@ fn rank(cat: &str, v: Verdict) -> u8 {
 // ---------------------------------------------------------------------------------------
 // The corpus
 
-fn records(case: &Json) -> serde_json::Map<String, Json> {
+fn records(dir: &Path, case: &Json) -> serde_json::Map<String, Json> {
     let Some(name) = case["records"].as_str() else {
         return serde_json::Map::new();
     };
-    let gz = std::fs::File::open(corpus().join(name)).unwrap();
+    let gz = std::fs::File::open(dir.join(name)).unwrap();
     let mut text = String::new();
     flate2::read::GzDecoder::new(gz)
         .read_to_string(&mut text)
@@ -435,7 +451,12 @@ fn calls() -> Vec<Call> {
 
 /// The calls of the cases whose names (their files' too) `want` takes.
 fn calls_of(want: impl Fn(&str) -> bool) -> Vec<Call> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(corpus())
+    calls_in(&corpus(), want)
+}
+
+/// The calls of the cases in `dir` whose names `want` takes.
+fn calls_in(dir: &Path, want: impl Fn(&str) -> bool) -> Vec<Call> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
@@ -446,7 +467,7 @@ fn calls_of(want: impl Fn(&str) -> bool) -> Vec<Call> {
     for p in paths {
         let case: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         let name = case["case"].as_str().unwrap().to_owned();
-        let recs = records(&case);
+        let recs = records(dir, &case);
         let mut source: BTreeMap<String, String> =
             recs.keys().map(|k| (k.clone(), k.clone())).collect();
         let steps = case["calls"].as_array().cloned().unwrap_or_default();
@@ -1131,6 +1152,41 @@ pub fn record() {
 }
 // pin driver: end
 
+/// The record of the pin's landings on the pin tests' captured calls ([`pt_corpus`]).
+const PT_PIN_RECORD: &str = "fillets_pin_tests_pin.txt";
+const PT_BLESS_FILE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/diff/fillets_pin_tests_count.txt"
+);
+const PT_COUNT: &str = include_str!("fillets_pin_tests_count.txt");
+
+/// Records the pin's landing on every captured pin-test call (the recorder's
+/// `fillets_pin_tests`), with the corpus's driver ([`record`]'s).
+#[cfg(scx_pin_recorder)]
+pub fn record_pin_tests() {
+    let cs = pt_calls();
+    if cs.is_empty() {
+        return;
+    }
+    let pins = Pins::open("fillets_pin_tests", PT_PIN_RECORD, &PIN_DRIVERS);
+    pin_cache::par(
+        &cs,
+        || {
+            ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
+                .unwrap();
+        },
+        |c| {
+            pins.record(
+                &pin_key(c),
+                pin_inputs(c),
+                || guarded(|| pin_run(c)),
+                enc_land,
+            )
+        },
+    );
+    pins.finish();
+}
+
 // ---------------------------------------------------------------------------------------
 // The run
 
@@ -1174,7 +1230,12 @@ fn live(line: &str) {
 }
 
 fn run_all(cs: &[Call]) -> Vec<Row> {
-    let pins = Pins::open("fillets", PIN_RECORD, &PIN_DRIVERS);
+    run_all_in(cs, "fillets", PIN_RECORD)
+}
+
+/// [`run_all`] with the pin's answers from the record `file` of recorder `name`.
+fn run_all_in(cs: &[Call], name: &str, file: &str) -> Vec<Row> {
+    let pins = Pins::open(name, file, &PIN_DRIVERS);
     let next = AtomicUsize::new(0);
     let rows: Mutex<Vec<Option<Row>>> = Mutex::new((0..cs.len()).map(|_| None).collect());
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -1691,6 +1752,75 @@ fn fillets_corpus_progress() {
             ));
         }
     }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// The pin's own blend tests' calls (parity table source 2), scx beside the pin's recorded
+/// landing. A count line is `key scx-category pin=<pin's category> <cause>`: the table parity
+/// work reads, not a judgement (the cases carry no truth). It fails only when a call lands in a
+/// worse category than `fillets_pin_tests_count.txt` records; `SCX_BLESS_FILLETS=1` rewrites
+/// the file.
+#[test]
+fn pin_tests_fillets_progress() {
+    let cs = pt_calls();
+    if cs.is_empty() {
+        return;
+    }
+    let rows = run_all_in(&cs, "fillets_pin_tests", PT_PIN_RECORD);
+    let mut table = String::new();
+    let mut count = String::new();
+    for r in &rows {
+        let _ = writeln!(table, "{}", row_line(r));
+        let _ = writeln!(
+            count,
+            "{} {} {} pin={} {}{}",
+            r.key,
+            r.scx.category(),
+            verdict_name(r.verdict),
+            r.pin.category(),
+            cause(&r.scx),
+            differs(&r.scx, &r.pin).map_or_else(String::new, |[s, p]| format!(
+                " differs={}",
+                bucket(rel(s, p))
+            ))
+        );
+    }
+    let out = Path::new(option_env!("CARGO_TARGET_TMPDIR").unwrap_or(env!("OUT_DIR")))
+        .join("fillets_pin_tests_outcomes.txt");
+    std::fs::write(&out, &table).unwrap();
+    eprintln!("fillets pin tests: {} calls", rows.len());
+    if std::env::var_os(BLESS).is_some() {
+        std::fs::write(PT_BLESS_FILE, &count).unwrap();
+        return;
+    }
+    let blessed: BTreeMap<&str, (&str, &str)> = PT_COUNT
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split(' ');
+            Some((w.next()?, (w.next()?, w.next()?)))
+        })
+        .collect();
+    let fails: Vec<String> = rows
+        .iter()
+        .filter(|r| {
+            blessed.get(r.key.as_str()).is_some_and(|(c, v)| {
+                let v = match *v {
+                    "truth" => Verdict::Met,
+                    "MISSED" => Verdict::Missed,
+                    "sampled" => Verdict::Sampled,
+                    _ => Verdict::None,
+                };
+                rank(r.scx.category(), r.verdict) < rank(c, v)
+            })
+        })
+        .map(|r| {
+            format!(
+                "{}: lands worse than {PT_BLESS_FILE:?} records: {}",
+                r.key,
+                r.scx.why()
+            )
+        })
+        .collect();
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 

@@ -407,9 +407,22 @@ pub fn spline_pcurve(
     if !(within.is_finite() && within > 0.0) {
         return Err(PcurveFitError::Aim { within });
     }
-    if matches!(surface, Surface::Procedural(_)) {
-        return Err(PcurveFitError::ProceduralFace);
-    }
+    // A blend's surface is exactly its net ([`Procedural::exact_net`](crate::Procedural::exact_net)):
+    // the same points at the same uv, so its pcurve is the one fitted on that NURBS surface,
+    // as the pin fits one on its blend's B-spline skin. Any other procedural surface is a fit
+    // within a bound, which a pcurve is not fitted to.
+    // perf: one copy of the net per fit.
+    let as_net;
+    let surface = match surface {
+        Surface::Procedural(p) => match p.exact_net() {
+            Some(n) => {
+                as_net = Surface::Nurbs(Arc::new(n.clone()));
+                &as_net
+            }
+            None => return Err(PcurveFitError::ProceduralFace),
+        },
+        s => s,
+    };
     // A curve seen off the surface past the aim (or where its nearest point is not found)
     // is asked at once whether it is off past the aim, before any fit is made.
     let off = seen_off(curve, surface, over, within, budget, stop);
