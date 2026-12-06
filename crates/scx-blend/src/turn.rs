@@ -684,6 +684,7 @@ pub(crate) fn rib_on_net(
         on_face: None,
         sampled: None,
         stands: None,
+        standoff: None,
     })
 }
 
@@ -810,6 +811,7 @@ pub(crate) fn net_mitre(
                     on_face: None,
                     sampled: sampled.clone(),
                     stands: None,
+                    standoff: None,
                 },
             };
         }
@@ -991,6 +993,7 @@ pub(crate) fn net_side_turn(
             },
         })),
         stands: None,
+        standoff: None,
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
@@ -1034,6 +1037,7 @@ pub(crate) fn net_side_turn(
             on_face: None,
             sampled: sampled.clone(),
             stands: None,
+            standoff: None,
         };
         let new_end = match (is_large, cut.take()) {
             (true, Some(cut)) => FaceEnd::SideCut {
@@ -2044,6 +2048,7 @@ fn end_exact(
                 on_face: None,
                 sampled: Some(Arc::clone(rec)),
                 stands: None,
+                standoff: None,
             },
             None => crate::corner::rib_on(f, curve, over, res)?,
         };
@@ -3045,6 +3050,7 @@ fn exact_side_turn(
                     }))
                 },
                 stands: None,
+                standoff: None,
             }
         }
         Cut::Marched => {
@@ -3065,6 +3071,7 @@ fn exact_side_turn(
                     },
                 })),
                 stands: None,
+                standoff: None,
             }
         }
     };
@@ -3124,6 +3131,7 @@ fn exact_side_turn(
         on_face: None,
         sampled: sampled.clone(),
         stands: None,
+        standoff: None,
     };
     if let Some(e) = f.ends.get_mut(shallow.2) {
         *e = FaceEnd::Rounded {
@@ -3155,6 +3163,7 @@ fn exact_side_turn(
         on_face: None,
         sampled,
         stands: None,
+        standoff: None,
     };
     if let Some(e) = f.ends.get_mut(deep.2) {
         *e = FaceEnd::SideCut {
@@ -3401,6 +3410,7 @@ pub(crate) fn stepped_mitre(
         on_face: None,
         sampled: Some(Arc::clone(&sampled)),
         stands: None,
+        standoff: None,
     };
     let net_end = if shared {
         FaceEnd::Rounded {
@@ -3429,6 +3439,7 @@ pub(crate) fn stepped_mitre(
             on_face: Some(on_face),
             sampled: None,
             stands: None,
+            standoff: None,
         };
         FaceEnd::SideCut {
             vertex: v,
@@ -3450,6 +3461,7 @@ pub(crate) fn stepped_mitre(
                 over: cut_over,
                 sampled: Some(rec),
                 stands: None,
+                standoff: None,
             },
             None,
         )
@@ -3477,6 +3489,7 @@ pub(crate) fn stepped_mitre(
                 over: cut_over,
                 sampled: None,
                 stands: None,
+                standoff: None,
             },
             fitted,
         )
@@ -3678,6 +3691,7 @@ pub(crate) fn curved_apex(
                     on_face: None,
                     sampled: Some(Arc::clone(rec)),
                     stands: None,
+                    standoff: None,
                 },
                 None => crate::corner::rib_on(f, curve, *over, res)?,
             };

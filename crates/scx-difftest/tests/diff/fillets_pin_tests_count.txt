@@ -57,7 +57,7 @@ pt-0e03cd694865b1aa#0 built - pin=built -
 pt-0e482cf0ed648cad#0 built - pin=built -
 pt-0ee5e1dbae048f75#0 built - pin=built -
 pt-0f62e6b09128aa7a#0 built - pin=built -
-pt-10898b492b94b063#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-10898b492b94b063#0 built sampled pin=built owed=RibTangentEnd
 pt-10ab0efe0539999f#0 built - pin=built -
 pt-10c7c933beaca4e0#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 0.7 off it at the edge: an offset below 0.6351576204063241 fits)
 pt-112e14470e7f5c97#0 built - pin=built -
@@ -75,7 +75,7 @@ pt-13a20d764d5c5b14#0 unsupported - pin=refused plan_trace trace_stalled (along 
 pt-13aa8a3102f67432#0 refused - pin=refused blend_too_large
 pt-13d2f6e682a7698b#0 built - pin=built -
 pt-13e40f2bfbb1bf1f#0 built - pin=built -
-pt-13e58fe4ccea878d#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-13e58fe4ccea878d#0 built sampled pin=built owed=RibTangentEnd
 pt-13ea84ea89d027b0#0 refused - pin=refused blend_too_large
 pt-142d8057cca9d1f2#0 built - pin=built -
 pt-14326f7703628d53#0 built - pin=built -
@@ -616,7 +616,7 @@ pt-7e3bde424bfffe00#0 built - pin=built -
 pt-7e4a6214141e5476#0 built - pin=built -
 pt-7e9fe38b6665d55a#0 refused - pin=refused blend_too_large
 pt-7f6da52e3f7130f6#0 built - pin=built -
-pt-7f6f21eec9eda4eb#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-7f6f21eec9eda4eb#0 built sampled pin=built owed=RibTangentEnd
 pt-8017e134989c69e0#0 built - pin=built -
 pt-801bcddb6871a063#0 built sampled pin=built owed=RibTrace
 pt-8054e292a6e03be8#0 built - pin=built -
@@ -1167,7 +1167,7 @@ pt-ebb8fa0a2ee3e79a#0 built - pin=built -
 pt-ebc9c42f652e75ea#0 built - pin=built -
 pt-ebcb52383aa62097#0 built - pin=built -
 pt-ec4228645a388ca2#0 built - pin=refused -
-pt-ec4d5a984d7b5a87#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-ec4d5a984d7b5a87#0 built sampled pin=built owed=RibTangentEnd
 pt-ecd5a13b40bcc7b0#0 refused - pin=refused blend_too_large
 pt-ecd92cbf6113ea77#0 built - pin=built -
 pt-ecf559e960a48e5a#0 built - pin=built -
