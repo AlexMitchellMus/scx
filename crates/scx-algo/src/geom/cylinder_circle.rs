@@ -174,6 +174,9 @@ impl Cylinder {
 /// parameters along `line_vec` where the line, dropped into the circle's plane, meets the
 /// circle. Empty when the dropped direction is shorter than `EFF_ZERO` times the radius
 /// (the pin's error, which its only caller here made empty).
+// dup: scx-ssi analytic::coaxial::line_circle, scx-planar placement::line_circle and
+// boolean::line_circle. Kept apart: those are 2D, and the scx-ssi one also classifies
+// touches against its own tolerance and slack; this is the pin's 3D band rule.
 fn line_coplanar_circle_hits(
     line_pnt: Point3,
     line_vec: Vec3,
