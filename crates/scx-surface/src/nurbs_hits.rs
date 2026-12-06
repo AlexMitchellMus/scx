@@ -878,6 +878,10 @@ struct Search<'a> {
     /// The sides of the surface that are exactly one point, each with its fixed parameter and
     /// the point.
     poles: Vec<(ParamAxis, f64, Point3)>,
+    /// For `u` then `v`, the domain's width where the surface closes on itself across that
+    /// direction ([`seam_periods`]): a foot at one end of the domain is the same point at the
+    /// other.
+    seams: [Option<f64>; 2],
     roots: Vec<Root>,
     stretches: Vec<Stretch>,
     pending: Vec<Pending>,
@@ -965,6 +969,7 @@ impl<'a> Search<'a> {
             curve_box,
             pieces,
             poles: poles(n),
+            seams: seam_periods(n),
             roots: Vec::new(),
             stretches: Vec::new(),
             pending: Vec::new(),
@@ -1813,6 +1818,18 @@ impl<'a> Search<'a> {
             return Ok(false);
         };
         let hit = |t: f64, uv: Point2, d: f64| -> bool {
+            // a foot found across a seam is the point on the clip's side of it (PF1280)
+            let (uv, d) = match self.across_seam(uv) {
+                Some(w) if !domain.contains_point(uv, 0.0) => {
+                    let q = self.n.point(w.to_array(), [Approach::Above; 2]);
+                    let p = self.c.point(t);
+                    match q {
+                        Ok(q) => (w, (p - Point3::from(q)).length()),
+                        Err(_) => (uv, d),
+                    }
+                }
+                _ => (uv, d),
+            };
             let inside = domain.contains_point(uv, 0.0);
             let n = nurbs_normal(self.n, uv, [Approach::Above; 2]);
             let dir = self.c.tangent_dir(t, Approach::Above);
@@ -2335,6 +2352,63 @@ impl<'a> Search<'a> {
     }
 }
 
+/// For `u` then `v`, the domain's width where the net closes on itself across that direction:
+/// its knots clamped at both ends and its first and last rows (columns for `v`) of control
+/// points and weights the same numbers, so the surface along the domain's first side is the
+/// one along its last, point for point at the same other parameter. `None` otherwise.
+fn seam_periods(n: &NurbsSurface<3>) -> [Option<f64>; 2] {
+    let net = n.points();
+    let (rows, cols) = (net.nrows(), net.ncols());
+    let same = |a: (usize, usize), b: (usize, usize)| {
+        net.get(a.0, a.1) == net.get(b.0, b.1)
+            && n.weights().map(|w| w.get(a.0, a.1)) == n.weights().map(|w| w.get(b.0, b.1))
+    };
+    let d = n.domain();
+    [
+        (ParamAxis::U, d.x_interval()),
+        (ParamAxis::V, d.y_interval()),
+    ]
+    .map(|(axis, span)| {
+        let knots = n.knots(axis);
+        let degree = n.degree(axis);
+        let clamped = clamped_at(knots, degree, false) && clamped_at(knots, degree, true);
+        let closed = rows > 1
+            && cols > 1
+            && match axis {
+                ParamAxis::U => (0..cols).all(|j| same((0, j), (rows - 1, j))),
+                ParamAxis::V => (0..rows).all(|i| same((i, 0), (i, cols - 1))),
+            };
+        (clamped && closed).then(|| span.max() - span.min())
+    })
+}
+
+impl Search<'_> {
+    /// `uv` moved by a period across a seam ([`Self::seams`]) where it lies past one side of
+    /// the clip in a closed direction and the move brings it nearer the clip, then clamped
+    /// into the clip in that direction: the same point of the surface but for the gap the
+    /// clamp makes, which the caller measures. `None` where no direction moves.
+    fn across_seam(&self, uv: Point2) -> Option<Point2> {
+        let mut out = [uv.x, uv.y];
+        let mut moved = false;
+        for ((x, clip), period) in out.iter_mut().zip(self.clip).zip(self.seams) {
+            let Some(period) = period else { continue };
+            if clip.lo <= *x && *x <= clip.hi {
+                continue;
+            }
+            let gap = |y: f64| (clip.lo - y).max(y - clip.hi);
+            let best = [*x - period, *x + period]
+                .into_iter()
+                .filter(|&y| gap(y) < gap(*x))
+                .min_by(|a, b| gap(*a).total_cmp(&gap(*b)));
+            if let Some(y) = best {
+                *x = y.clamp(clip.lo, clip.hi);
+                moved = true;
+            }
+        }
+        moved.then(|| Point2::new(out[0], out[1]))
+    }
+}
+
 /// The sides of `n` that are exactly one point: the axis each is fixed on, its parameter and
 /// the point.
 fn poles(n: &NurbsSurface<3>) -> Vec<(ParamAxis, f64, Point3)> {
@@ -2476,5 +2550,49 @@ mod tests {
         assert_eq!(held_in(outside, y), None);
         let below = [Ivl::new(0.25, 0.5), Ivl::new(1.0, 1.5)];
         assert_eq!(held_in(below, y), None);
+    }
+
+    /// A net is closed across a direction only where its knots are clamped at both ends and
+    /// its first and last rows (columns) are the same numbers, weights too (PF1280): a
+    /// triangle tube of degree 1 closes across `u`, not across `v`; moving one point of its
+    /// last row, or one weight, opens it, and so does an unclamped knot vector under the same
+    /// rows.
+    #[test]
+    fn a_seam_needs_the_same_first_and_last_rows() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let ring = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [1.0, 0.0]];
+        let clamped = vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0];
+        let tube = |nudge: f64, weight: f64, ku: Vec<f64>| {
+            let mut points = Vec::new();
+            for (i, [x, y]) in ring.iter().enumerate() {
+                for z in [0.0, 1.0] {
+                    let x = if i == 3 && z > 0.0 { x + nudge } else { *x };
+                    points.push([x, *y, z]);
+                }
+            }
+            let mut weights = vec![1.0; 8];
+            weights[7] = weight;
+            NurbsSurface::new(
+                KnotVector::new(1, ku).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(4, 2, points).unwrap(),
+                Some(Net::new(4, 2, weights).unwrap()),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            seam_periods(&tube(0.0, 1.0, clamped.clone())),
+            [Some(3.0), None]
+        );
+        // the knots clamped, the rows not the same
+        assert_eq!(
+            seam_periods(&tube(1e-12, 1.0, clamped.clone())),
+            [None, None]
+        );
+        assert_eq!(seam_periods(&tube(0.0, 2.0, clamped)), [None, None]);
+        // the rows the same, the knots not clamped (a uniform, periodic-style vector)
+        let uniform = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        assert_eq!(seam_periods(&tube(0.0, 1.0, uniform)), [None, None]);
     }
 }

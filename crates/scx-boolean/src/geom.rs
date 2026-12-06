@@ -11,7 +11,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
 
-use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
+use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 
 /// Which operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -128,7 +128,7 @@ pub(crate) fn surface_foot(
     let foot = face
         .surface()
         .invert(p, None, Some(&uv_box), budget, stop)
-        .map_err(|e| BooleanError::of_surface(e, operand, face.id()))?
+        .map_err(|e| BooleanError::of_surface(e, operand, face.id(), NurbsSite::SurfaceFoot))?
         .into_foot();
     Ok((foot.at, foot.point, foot.distance))
 }
@@ -154,16 +154,17 @@ impl EdgeFoot {
     pub(crate) const fn certified(self, edge: EdgeId, side: Side) -> Result<Self, BooleanError> {
         match self.owed {
             None => Ok(self),
-            Some(_) => Err(nurbs_at(edge, side)),
+            Some(_) => Err(nurbs_at(edge, side, NurbsSite::EdgeFoot)),
         }
     }
 }
 
-/// [`BooleanUnsupported::Nurbs`] at `edge` of `side`.
-pub(crate) const fn nurbs_at(edge: EdgeId, side: Side) -> BooleanError {
+/// [`BooleanUnsupported::Nurbs`] at `edge` of `side`, refused by `site`.
+pub(crate) const fn nurbs_at(edge: EdgeId, side: Side, site: NurbsSite) -> BooleanError {
     BooleanError::Unsupported(BooleanUnsupported::Nurbs {
         operand: side.operand(),
         at: Entity::Edge(edge),
+        site,
     })
 }
 
@@ -212,7 +213,7 @@ pub(crate) fn edge_foot(
         .map_err(|e| match e {
             CurveError::Exhausted(x) => BooleanError::of_budget(x),
             CurveError::Stopped => BooleanError::Cancelled,
-            _ => nurbs_at(edge.id(), side),
+            _ => nurbs_at(edge.id(), side, NurbsSite::CurveSearch),
         })?;
     if !inv.is_inside() {
         return Ok(None);

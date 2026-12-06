@@ -168,6 +168,58 @@ pub enum BooleanRefusal {
     Dropped(DroppedRefusal),
 }
 
+/// The stage that refused a NURBS or procedural face or edge
+/// ([`BooleanUnsupported::Nurbs`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NurbsSite {
+    /// The point-in-face test of a face bounded by a NURBS edge.
+    PointInFace,
+    /// An edge's hits on a face's surface (the edge's or the surface's NURBS read).
+    EdgeSurface,
+    /// A point's foot on a face's surface (an inversion) that the surface did not answer.
+    SurfaceFoot,
+    /// A cut curve's image on a face's surface that the surface did not answer.
+    CurveOnSurface,
+    /// A new face's loops written over a NURBS edge.
+    Imprint,
+    /// A procedural face whose net cannot stand for it in the face-face stage.
+    Traced,
+    /// A cell's side read by a body query on the other operand.
+    Classify,
+    /// A point's foot on a curved NURBS edge that owes a proof.
+    EdgeFoot,
+    /// A kept region's side read by a body query in the trim.
+    Trim,
+    /// A search on a NURBS edge's curve (a foot, an inversion or a certificate) that failed.
+    CurveSearch,
+    /// A later stage's defect after a point was placed on a curved NURBS edge.
+    AfterFoot,
+    /// Work past a sampled range on a NURBS edge that ran out of budget.
+    Ranged,
+}
+
+impl NurbsSite {
+    /// A word for the stage.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::PointInFace => "point in face",
+            Self::EdgeSurface => "edge on surface",
+            Self::SurfaceFoot => "surface foot",
+            Self::CurveOnSurface => "curve on surface",
+            Self::Imprint => "imprint",
+            Self::Traced => "traced face",
+            Self::Classify => "classify",
+            Self::EdgeFoot => "edge foot",
+            Self::Trim => "trim",
+            Self::CurveSearch => "curve search",
+            Self::AfterFoot => "after a foot",
+            Self::Ranged => "past a sampled range",
+        }
+    }
+}
+
 /// What this method does not answer yet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -180,6 +232,8 @@ pub enum BooleanUnsupported {
         operand: Operand,
         /// The face or edge.
         at: Entity,
+        /// The stage that could not read it.
+        site: NurbsSite,
     },
     /// A pair of analytic faces whose surfaces meet in a curve with no closed form here
     /// (72 §5.2, a quartic say): step 5's marcher answers it. The faces are `a`'s, then
@@ -592,7 +646,12 @@ impl BooleanError {
     }
 
     /// The error a surface's inversion or intersection gave at `face` of `operand`.
-    pub(crate) const fn of_surface(e: SurfaceError, operand: Operand, face: FaceId) -> Self {
+    pub(crate) const fn of_surface(
+        e: SurfaceError,
+        operand: Operand,
+        face: FaceId,
+        site: NurbsSite,
+    ) -> Self {
         match e {
             SurfaceError::Exhausted(x) => Self::of_budget(x),
             SurfaceError::Stopped => Self::Cancelled,
@@ -600,6 +659,7 @@ impl BooleanError {
                 Self::Unsupported(BooleanUnsupported::Nurbs {
                     operand,
                     at: Entity::Face(face),
+                    site,
                 })
             }
             _ => Self::Defect(BooleanDefect::Surface { operand, face }),
@@ -844,8 +904,9 @@ impl fmt::Display for BooleanError {
                 ),
                 InterferenceUnsupported::Query(u) => write!(f, "{}", BodyqError::Unsupported(u)),
             },
-            Self::Unsupported(BooleanUnsupported::Nurbs { operand, at }) => {
-                write!(f, "{operand}: {at}: NURBS geometry is not intersected yet")
+            Self::Unsupported(BooleanUnsupported::Nurbs { operand, at, site }) => {
+                let site = site.name();
+                write!(f, "{operand}: {at}: NURBS geometry is not intersected yet ({site})")
             }
             Self::Unsupported(BooleanUnsupported::SsiPair {
                 a,
