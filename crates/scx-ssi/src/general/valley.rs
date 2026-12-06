@@ -213,7 +213,7 @@ pub(super) fn piece(
                     // also crosses the field side's extended surface) is no part of the
                     // faces' intersection: the square is split, so the parts outside go by
                     // their boxes. One inside the face ends the piece as before.
-                    // perf: SD row requested (PF815): the wide wall builds at 0.58G against the
+                    // perf: SD52 (PF815): the wide wall builds at 0.58G against the
                     // pin's 0.15G op (3.7x), the deep squares split down until their boxes leave
                     // the window; it was refused at 0.10G.
                     Test::Deep(at) if q.depth < MAX_DEPTH && outside(&at, m) => break,

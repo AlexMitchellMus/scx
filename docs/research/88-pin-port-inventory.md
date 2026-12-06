@@ -43235,6 +43235,6 @@ inside out (test-gaps line, pin `sewing_preserves_inward_cavity_orientation` fir
 
 **Tests.** `a_wall_touches_a_cylinder_along_a_line`: the wide wall is now the line (was: asserts `Unresolved`). New: `a_wide_wall_crossing_inside_the_window_is_not_left_out`. With the window two radians each side, the second crossing is inside the face, and the answer is refused or holds a crossing, never the tangency alone. Removed: none.
 
-**Cost** (instructions:u, one pinned core). Wide wall alone: main 0.10G (refused), branch 0.58G (built), the pin's op 0.15G (3.7x the pin, a slow-down; `// perf:` at the site, SD row requested). Other tangent tests are unchanged within 0.003% (`a_wall_moved_off_its_tangency...` 17.5602G -> 17.5608G, `a_dip_is_a_contact_only...` 100.467G -> 100.469G).
+**Cost** (instructions:u, one pinned core). Wide wall alone: main 0.10G (refused), branch 0.58G (built), the pin's op 0.15G (3.7x the pin, a slow-down; `// perf:` at the site, SD52). Other tangent tests are unchanged within 0.003% (`a_wall_moved_off_its_tangency...` 17.5602G -> 17.5608G, `a_dip_is_a_contact_only...` 100.467G -> 100.469G).
 
 sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
