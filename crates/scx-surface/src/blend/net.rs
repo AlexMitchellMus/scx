@@ -115,9 +115,11 @@ use super::{Blend, NetJoint, Section, SectionError, Size, Station, StationError,
 use crate::Surface;
 
 mod deboor;
+mod revolve;
 mod ser;
 mod smooth;
 mod square;
+pub use revolve::Leader;
 pub use square::ExtrusionRound;
 
 pub(super) use ser::K;
@@ -135,6 +137,10 @@ const MAX_DEPTH: usize = 12;
 /// The sampled parameters per span along `u` (fractions of the span) and along `v`.
 const SAMPLE_U: [f64; 3] = [0.25, 0.5, 0.75];
 const SAMPLE_V: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+/// The least `cos(theta / 2)` of a circular section of angle `theta` held as one rational
+/// quadratic arc: below it (past about 113°) the section is two arcs ([`Layout::TwoArcs`]).
+const WIDE: f64 = 0.55;
 
 /// How many times its own extent a net must stand from the origin to count as far
 /// ([`BlendNet::far_sampled`]): the mass crate's rule for moving a net face to its own
@@ -218,8 +224,14 @@ pub struct SpanBound {
 impl SpanBound {
     /// The span `lo..hi`; `None` where it has no width.
     fn new(lo: f64, hi: f64, proof: SpanProof) -> Option<Self> {
+        Self::led(Extent1d::new(lo, hi)?, lo, hi, proof)
+    }
+
+    /// The span over the spine parameters `along` and the net's `u` from `lo` to `hi`
+    /// ([`Leader`]); `None` where `u` has no width.
+    fn led(along: Extent1d, lo: f64, hi: f64, proof: SpanProof) -> Option<Self> {
         Some(Self {
-            along: Extent1d::new(lo, hi)?,
+            along,
             uv: Extent2d::from_bounds(lo, 0.0, hi, 1.0)?,
             proof,
         })
@@ -231,7 +243,8 @@ impl SpanBound {
         self.along
     }
 
-    /// The span's region of the net's uv: its spine parameters by `[0, 1]`.
+    /// The span's region of the net's uv: its `u` by `[0, 1]`, `u` its spine parameters but
+    /// on a revolution net ([`Leader`]).
     #[must_use]
     pub const fn uv(&self) -> Extent2d {
         self.uv
@@ -2010,6 +2023,8 @@ pub struct BlendNet {
     joints: Vec<NetJoint>,
     /// Whether its spans were certified or sampled ([`Blend::to_nurbs_sampled`]).
     how: How,
+    /// How the net's `u` runs along the spine.
+    leader: Leader,
     net: NurbsSurface<3>,
 }
 
@@ -2532,11 +2547,11 @@ fn wide_angle(blend: &Blend, cuts: &[f64]) -> bool {
             let f = station_feet(blend, &s);
             if f.vanishes {
                 let [m1, m2] = f.m;
-                return (m1 + m2).length() / 2.0 < 0.55;
+                return (m1 + m2).length() / 2.0 < WIDE;
             }
             let [f1, f2] = f.f;
             let m = (f1 - f.c) + (f2 - f.c);
-            sqrt(m.dot(m)) / (2.0 * f.r) < 0.55
+            sqrt(m.dot(m)) / (2.0 * f.r) < WIDE
         })
     })
 }
@@ -2828,6 +2843,24 @@ fn build(
     joints: Vec<NetJoint>,
     how: How,
 ) -> Result<BlendNet, NetError> {
+    let mut net = build_led(blend, along, tolerance, layout, done, how, Leader::Spine)?;
+    net.fit = fit;
+    net.joints = joints;
+    Ok(net)
+}
+
+/// [`build`] for a net whose `u` runs along the spine by `leader`: the spans' `t` are `u`,
+/// and the run `along` is in spine parameters, its ends' `u` the first and last knots to the
+/// bit. With [`Leader::Spine`] the net is [`build`]'s; with no joints and an exact fit.
+fn build_led(
+    blend: &Blend,
+    along: Extent1d,
+    tolerance: f64,
+    layout: Layout,
+    done: &[Laid],
+    how: How,
+    leader: Leader,
+) -> Result<BlendNet, NetError> {
     let cols = layout.controls();
     let mut ku = Vec::new();
     let mut weighted = Vec::new();
@@ -2857,17 +2890,35 @@ fn build(
                 weights.push(w);
             }
         }
-        spans.push(SpanBound::new(lo, hi, span.proof).ok_or(NetError::Refused)?);
+        // the spine parameters of the span's ends: the run's own at its ends
+        let ta = if i == 0 { along.min() } else { leader.t(lo) };
+        let tb = if i + 1 == done.len() {
+            along.max()
+        } else {
+            leader.t(hi)
+        };
+        let span_along = match leader {
+            Leader::Spine => Extent1d::new(lo, hi),
+            Leader::Arcs(_) => Extent1d::new(ta, tb),
+        };
+        spans.push(
+            span_along
+                .and_then(|a| SpanBound::led(a, lo, hi, span.proof))
+                .ok_or(NetError::Refused)?,
+        );
     }
     let first = done.first().map_or(f64::NAN, |s| s.t[0]);
     let last = done.last().map_or(f64::NAN, |s| s.t[1]);
     for (run, knot) in [(along.min(), first), (along.max(), last)] {
-        if run != knot {
+        if leader.u(run) != knot {
             return Err(NetError::Ends { run, knot });
         }
     }
     // equal in value, so this settles only a zero's sign
-    let along = Extent1d::new(first, last).ok_or(NetError::Refused)?;
+    let along = match leader {
+        Leader::Spine => Extent1d::new(first, last).ok_or(NetError::Refused)?,
+        Leader::Arcs(_) => along,
+    };
     ku.extend([last; 4]);
     let rows = weighted.len() / cols.max(1);
     let (pv, kv) = layout.knots();
@@ -2894,11 +2945,12 @@ fn build(
         blend: blend.clone(),
         along,
         tolerance,
-        fit,
+        fit: NetFit::Exact,
         layout,
         spans,
-        joints,
+        joints: Vec::new(),
         how,
+        leader,
         net,
     })
 }
@@ -3112,6 +3164,8 @@ impl BlendNet {
             spans,
             joints,
             how,
+            // a record holds no leader yet: its parts are a Hermite net's
+            leader: Leader::Spine,
             net,
         };
         let open = n.open(along).ok_or(NetError::Parts(PartsCause::Proof))?;
@@ -3247,6 +3301,13 @@ impl BlendNet {
     #[must_use]
     pub const fn net(&self) -> &NurbsSurface<3> {
         &self.net
+    }
+
+    /// How the net's `u` runs along the spine: the spine parameter itself, or on a revolution
+    /// net its angle's arcs parameter ([`Blend::to_nurbs_revolved`]).
+    #[must_use]
+    pub const fn leader(&self) -> Leader {
+        self.leader
     }
 
     /// The spans in order, each with its certificate.
@@ -3569,6 +3630,13 @@ impl BlendNet {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, NetError> {
+        if self.leader != Leader::Spine {
+            // exact, from the definition: built afresh over the new run
+            return self
+                .blend
+                .to_nurbs_revolved(along, self.tolerance)?
+                .ok_or(NetError::Refused);
+        }
         if !self.joints.is_empty() {
             // a joined net's runs are each a cut blend: built afresh over the new run
             return self.blend.nurbs_across(

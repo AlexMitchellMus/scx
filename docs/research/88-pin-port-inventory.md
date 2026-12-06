@@ -44543,3 +44543,34 @@ under `cliff-overflow-round-into-wall-refused`.
 
 sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs:
 `cliff-overflow-round-into-wall-refused` (boss case added).
+## check6 port slice 1 as built (12-06)
+
+PF1552 by the 12-06 "exact rational rounds, amended" ruling (R1). The circle-class round (a circular section of
+constant radius on a `Curve::Circle` spine coaxial with its supports' common axis: ring, horn and spindle tori)
+now has an exact rational revolution net, `Blend::to_nurbs_revolved` (scx-surface `blend/net/revolve.rs`),
+decided from the definition by `blend::exact::revolved` (the class's analysis plus the spine's coaxiality). The
+net is the section at the spine's angle 0 (its exact arc or two arcs, as the Hermite net's sections) turned about
+the axis by the pin's NURBS-compatible quarter arcs (`Arcs::turn(2 pi)`, `Arcs::bezier`), one span per quarter, raised
+exactly to cubic in `u` so it has the Hermite net's form (degree 3, interior knots of multiplicity 3). Each span is
+`SpanProof::Certified` with its control data's rounding bound (`gamma(18)` of the terms' magnitudes, step 5's
+`(max dX + R max dw) / w~`); no Owed.
+
+Open choice settled: the spine stays `Curve::Circle` by angle and the net carries a per-span map, not a rational
+NURBS spine with an affine map as the pin. The map is `scx_curve::arcs::Arcs` (`u = arcs.parameter(t)`,
+`t = arcs.angle(u)`), already scx's exact NURBS-compatible angle map: `closed::rigid`, `analytic_rail` and every
+`Curve::Circle` rail stay as they are, and a circle rail's pcurve on the net is an exact `Curve2::AngleLine`
+(no new curve kind). A NURBS spine would change the blend definition, the rails and every `Curve::Circle` match.
+`BlendNet::leader()` (`Leader::Spine` | `Leader::Arcs`) carries the map; `SpanBound::along` stays in spine
+parameters and `SpanBound::uv` in the net's `u`. `BlendNet::edited` rebuilds a revolution net exactly.
+
+Not yet chosen by `Blend::to_nurbs`: slice 2 makes `to_nurbs` take it for the class and moves every consumer
+that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records) holds no leader yet.
+
+- mapping: pin `blend::fillet_solver::p4::c3_try_analytic` -> `Blend::to_nurbs_revolved` (partial: circle class
+  only, not wired); `procedural_blend::exact::ExactClass::of_spine` -> `blend::exact::revolved` (whole);
+  `ExactRound::create` -> `to_nurbs_revolved` (partial); `ExactRound::leader_map` -> `blend::net::Leader` (whole).
+- tests: `a_spindle_rounds_revolution_net_is_exact` (PF1552's post rim, r 6 in a radius-10 cavity: 3 spans for
+  270 deg as the pin, 4 for the turn, points on the spindle to the rounding bound, feet equal to the station's at
+  25 spine parameters through the map), `only_coaxial_rounds_are_revolved`.
+- sampled: none. retries: none. slow-downs: none added (not called by any op yet).
+- pin-shape: none.
