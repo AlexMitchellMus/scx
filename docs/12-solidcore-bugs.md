@@ -1649,6 +1649,15 @@ Evidence: a pin probe of the round at seven radii (research 88, "blend-cases3 sl
 
 Evidence: a pin probe (`topology::read_solids`) of the four files (research 88, "swap-audit2 slice 3 as built"). Current pin.
 
+### `round-offset-corner-tube-short`
+
+**A solid shrunk by 2 with rounded joins comes out 3.47 mm3 short of material where a blind hole sits 1.5 from two sides at once.** The body is a 40 x 30 x 20 block less a blind hole r 5 from its top down to z = 10, its axis at (6.5, 6.5); the call is the pin's `offset_solid(body, -2, round)`, whose result is the cavity of a closed shell 2 thick.
+- The truth is the erosion: the block moved in by 2 (sharp at its convex edges) less the hole dilated by the ball (r 7 down to its floor, a quarter torus to the disc at z = 8), cut by the side offsets x = 2 and y = 2. Each section is the disc less two segments plus their overlap, in closed form; the torus zone by tanh-sinh quadrature split at its kink. Shell (body less cavity) 9391.829824066466.
+- The pin builds the shell 9388.361595217479 (cavity 13826.240241385). The same section with the hole one side away (axis at (6.5, 15), cut by x = 2 only) agrees with the closed form to 1e-15 (9565.499294768377), and the extended join at the corner too (9409.361567747135 against 9409.361567747137): only the rounded tube cut by both sides is short.
+- scx (row `PF1524`) rounds every piece of the floor circle the extended join splits and builds 9391.829824066464 (`scx-offset shell_open_features::a_block_with_a_hole_in_its_corner_shells_closed_rounded_to_its_closed_form`).
+
+Evidence: a pin probe of both placements, rounded and extended (research 88, "offset10 slice 1 as built"). Current pin.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

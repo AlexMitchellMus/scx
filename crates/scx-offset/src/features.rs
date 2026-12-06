@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The feature split (row `PF1277`, rulings 12-06 "PF1277 feature split"): an inward closed
+//! The feature split (row `PF1277`, rulings 12-06 "PF1277 feature split"): an inward
 //! shell whose offset changes topology because a pocket's grown walls break through the
 //! body's own offset (a hole close to a rim, rig 19692).
 //!
@@ -24,32 +24,85 @@
 //! turn, so grown pockets that run into each other (six holes on a ring) need no union of
 //! their own.
 //!
+//! **Through features** (row `PF1485`). The flood stops at a far rim: a hole loop of another
+//! face, which keeps its outer loop, with a convex edge (a hole drilled from one face out
+//! through another); a hole loop with no convex edge (a boss's foot) is crossed. The piece
+//! then leaves the body across `F`'s loop and each far rim only, and its deletion drops every
+//! one of those loops. Every far rim must be convex along its whole length too; a piece that
+//! runs through to a rim convex only in part declines the split (the shell's refusal stands).
+//!
 //! **Where.** It is tried only where the shell's offset refuses with `TopologyChanges` and
-//! the shell's other routes declined. Only a closed shell (no open face) takes this route.
-//! Bodies that build today keep their route. A step that refuses returns `None`, and the
+//! the shell's other routes declined. An open shell takes it too (row `PF1485`): its cavity
+//! opens through the open faces, so `A`'s cavity is `A`'s offset with the same faces open
+//! (`offset_faces_opened`), and the identity holds because no feature has an open face (a
+//! feature with one is not split) and the wall beside an open face is the distance to the
+//! other faces, which the features' walls are. A feature's far rim may lie on an open face:
+//! the deletion drops that loop, the open face keeps its id, and the grown feature runs past
+//! it. Bodies that build today keep their route. A step that refuses returns `None`, and the
 //! caller's refusal stands. The pin resolves the same bodies by merging its raw offset with
 //! itself (`SmMerge::PiecewiseMerge`). That self-merge is the route not taken here: it is
 //! row PF1491.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{ConvexAlong, convex_along};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, EdgeId, FaceId};
 use scx_local::LocalError;
 use scx_num::budget::Budget;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 
 use crate::error::OffsetError;
-use crate::join::{Join, offset_faces_by};
+use crate::join::{Join, offset_faces_by, offset_faces_opened};
 use crate::shell::{Shelled, solid_boolean};
 
-/// The faces of each pocket of `body` (module docs); empty where there is none.
-pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Vec<Vec<FaceId>> {
-    let mut found: Vec<Vec<FaceId>> = Vec::new();
+/// Whether `lp` is a hole of its face that leaves the face its outer loop when dropped: it
+/// runs as a hole does (`is_outer` is `Some(false)`) and another loop of the face runs as the
+/// outer one (`Some(true)`). A through feature's far rim is such a loop (module docs); a tube's
+/// end circles, which close in no uv region, are not.
+fn hole_of(body: &Brep, face: FaceId, lp: usize) -> bool {
+    let Some(f) = body.face(face) else {
+        return false;
+    };
+    let surface = f.surface();
+    let mut this = false;
+    let mut outer = false;
+    for (i, l) in f.loops().enumerate() {
+        let turn = l.record().is_outer(surface);
+        if i == lp {
+            this = turn == Some(false);
+        } else {
+            outer |= turn == Some(true);
+        }
+    }
+    this && outer
+}
+
+/// One feature of the body: its faces, and whether it runs through to a far rim.
+pub(crate) struct Feature {
+    faces: Vec<FaceId>,
+    through: bool,
+}
+
+/// The faces of each feature of `body` (module docs); empty where there is none. `None` where
+/// a piece runs through to a far rim that is not convex along its whole length: such a piece
+/// is no through feature, and the split declines rather than offsetting it as part of `A`
+/// (the shell's refusal stands).
+pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Option<Vec<Feature>> {
+    let mut found: Vec<Feature> = Vec::new();
     let mut budget = Budget::unlimited();
+    // Whether an edge is convex along its whole length, each edge asked once.
+    let mut seen: BTreeMap<EdgeId, bool> = BTreeMap::new();
+    let mut convex = |seen: &mut BTreeMap<EdgeId, bool>, e: EdgeId| {
+        *seen.entry(e).or_insert_with(|| {
+            matches!(
+                convex_along(body, e, EFF_ZERO_RAD, &mut budget, cx.stop),
+                Ok(ConvexAlong::Convex)
+            )
+        })
+    };
     let mut taken: BTreeSet<FaceId> = BTreeSet::new();
     let total = body.faces().len();
     for f in body.faces() {
@@ -71,8 +124,10 @@ pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Vec<Vec<FaceId>> {
             if seeds.is_empty() || seeds.iter().any(|s| taken.contains(s)) {
                 continue;
             }
-            // Flood from across the loop without crossing `F`.
+            // Flood from across the loop without crossing `F`, stopping at a far rim: a hole
+            // loop of another face (`hole_of`), met where a through feature leaves.
             let mut piece: BTreeSet<FaceId> = seeds.iter().copied().collect();
+            let mut far: BTreeMap<FaceId, (usize, BTreeSet<EdgeId>)> = BTreeMap::new();
             let mut stack = seeds;
             let mut bounded = true;
             while let Some(g) = stack.pop() {
@@ -86,36 +141,74 @@ pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Vec<Vec<FaceId>> {
                         if x.face == fid {
                             // An edge shared with `F` must lie on this loop.
                             bounded &= rim.contains(&e.id());
-                        } else if piece.insert(x.face) {
-                            stack.push(x.face);
+                        } else if x.face == g || piece.contains(&x.face) {
+                        } else if let Some((at, _)) = far.get(&x.face) {
+                            // A far rim face is left across that one loop only.
+                            let on = body
+                                .face(x.face)
+                                .and_then(|h| h.loops().nth(*at))
+                                .is_some_and(|l| l.uses().any(|v| v.edge().id() == e.id()));
+                            bounded &= on;
+                        } else {
+                            let at = body.face(x.face).and_then(|h| {
+                                h.loops()
+                                    .position(|l| l.uses().any(|v| v.edge().id() == e.id()))
+                            });
+                            match at {
+                                Some(at) if hole_of(body, x.face, at) => {
+                                    let mut edges = BTreeSet::new();
+                                    if let Some(l) =
+                                        body.face(x.face).and_then(|h| h.loops().nth(at))
+                                    {
+                                        edges.extend(l.uses().map(|v| v.edge().id()));
+                                    }
+                                    // A hole loop with no convex edge (a boss's foot) is
+                                    // crossed: the face beyond belongs to the piece.
+                                    if edges.iter().any(|&d| convex(&mut seen, d)) {
+                                        far.insert(x.face, (at, edges));
+                                    } else {
+                                        piece.insert(x.face);
+                                        stack.push(x.face);
+                                    }
+                                }
+                                _ => {
+                                    piece.insert(x.face);
+                                    stack.push(x.face);
+                                }
+                            }
                         }
                     }
                 }
             }
             // Something of the body stays beside `F`: another loop of it, or another face.
-            let stays = loops > 1 || piece.len() + 1 < total;
-            if !bounded || !stays || piece.contains(&fid) {
+            let stays = loops > 1 || piece.len() + far.len() + 1 < total;
+            if !bounded || !stays || piece.contains(&fid) || far.keys().any(|h| piece.contains(h)) {
                 continue;
             }
-            let opens = rim.iter().all(|&e| {
-                matches!(
-                    convex_along(body, e, EFF_ZERO_RAD, &mut budget, cx.stop),
-                    Ok(ConvexAlong::Convex)
-                )
-            });
+            let opens = rim.iter().all(|&e| convex(&mut seen, e));
+            if opens
+                && !far
+                    .values()
+                    .all(|(_, e)| e.iter().all(|&d| convex(&mut seen, d)))
+            {
+                return None;
+            }
             if opens {
                 taken.extend(piece.iter().copied());
-                found.push(piece.into_iter().collect());
+                found.push(Feature {
+                    faces: piece.into_iter().collect(),
+                    through: !far.is_empty(),
+                });
             }
         }
     }
-    found
+    Some(found)
 }
 
-/// The inward closed shell of `body` by the wall `thickness` (negative), built as the body
-/// less `A`'s inward offset less `B`'s outward offset (module docs). `None` where the body has
-/// no pocket, a face is open, or a step refuses (the caller's refusal stands). A stop or an
-/// exhausted budget is returned.
+/// The inward shell of `body` by the wall `thickness` (negative), built as the body less
+/// `A`'s inward offset (open through `opened`) less `B`'s outward offset (module docs). `None`
+/// where the body has no feature, or a step refuses (the caller's refusal stands). A stop or
+/// an exhausted budget is returned.
 ///
 /// # Errors
 ///
@@ -127,14 +220,21 @@ pub(crate) fn shell_by_features(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    if thickness.mm() >= 0.0 || !opened.is_empty() {
+    if thickness.mm() >= 0.0 {
         return Ok(None);
     }
     let kept = |e: OffsetError| match e {
         OffsetError::Stopped | OffsetError::Exhausted => Err(e),
         _ => Ok(None),
     };
-    let pieces = pockets(body, cx);
+    // A feature with an open face is no feature of the shell: its faces are the wall's.
+    let Some(found) = pockets(body, cx) else {
+        return Ok(None);
+    };
+    let pieces: Vec<Feature> = found
+        .into_iter()
+        .filter(|p| p.faces.iter().all(|f| !opened.contains(f)))
+        .collect();
     let delete = |faces: &[FaceId], cx: &mut Cx<'_>| match scx_local::delete_faces(body, faces, cx)
     {
         Ok(d) => Ok(Some(d)),
@@ -142,11 +242,14 @@ pub(crate) fn shell_by_features(
         Err(_) => Ok(None),
     };
     // Each pocket's deletion alone, kept for its material; a piece whose deletion refuses is
-    // not a pocket.
+    // not a pocket. A through feature whose deletion refuses would stay in `A`, whose offset
+    // then meets the same change of topology: the split declines at once.
     let mut alone = Vec::new();
     for piece in pieces {
-        if let Some(one) = delete(&piece, cx)? {
-            alone.push((piece, one));
+        match delete(&piece.faces, cx)? {
+            Some(one) => alone.push((piece.faces, one)),
+            None if piece.through => return Ok(None),
+            None => {}
         }
     }
     if alone.is_empty() {
@@ -157,12 +260,21 @@ pub(crate) fn shell_by_features(
         return Ok(None);
     };
     let a = filled.body;
+    // The open faces are kept by the deletions (a feature's rim face loses only that loop).
+    if opened.iter().any(|&o| a.face(o).is_none()) {
+        return Ok(None);
+    }
     let mut work = filled.report.work;
     // perf: per pocket a deletion, a Boolean, an offset and a Boolean, and one offset of `A`
     // and a Boolean for the shell, against the one offset and one Boolean of the shell's own
     // route; taken only where that route refused (`TopologyChanges`).
-    let a_asks: Vec<(FaceId, Length)> = a.faces().map(|f| (f.id(), thickness)).collect();
-    let inner = match offset_faces_by(&a, &a_asks, join, cx) {
+    let a_asks: Vec<(FaceId, Length)> = a
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !opened.contains(f))
+        .map(|f| (f, thickness))
+        .collect();
+    let inner = match offset_faces_opened(&a, &a_asks, opened, join, cx) {
         Ok(o) => o,
         Err(e) => return kept(e),
     };
