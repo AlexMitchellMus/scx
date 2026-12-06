@@ -1278,6 +1278,65 @@ mod self_chart {
         assert!(g.upper >= 3e-6 && g.upper <= 3e-6 + 1e-12, "{}", g.upper);
     }
 
+    /// The cubic of [`a_plane_bounds_the_height`], heights `h` off the plane at its points.
+    fn off_plane(f: &Frame, h: [f64; 6]) -> Curve {
+        let xy = [
+            (0.0, 0.0),
+            (0.5, 0.2),
+            (1.0, 0.1),
+            (1.5, 0.4),
+            (2.0, 0.0),
+            (2.4, 0.3),
+        ];
+        cubic(
+            f,
+            &core::array::from_fn::<_, 6, _>(|i| (xy[i].0, xy[i].1, h[i])),
+        )
+    }
+
+    #[test]
+    fn a_projected_spline_on_a_plane_bounds_the_height_in_closed_form() {
+        // A NURBS edge's pcurve on a plane is its projection, with the curve's knots
+        // (`on_plane`): S(p(t)) - C(t) is then the B-spline of the points' heights, so the
+        // largest height bounds it with no search (PF1512, 16806's plane edge).
+        let f = tilted();
+        let s = plane(f);
+        let o = over(0.0, 2.0);
+        let c = off_plane(&f, [3e-6, 3e-6, -3e-6, 3e-6, 1e-6, 3e-6]);
+        let p = pcurve_of(&c, &s, o, coarse()).unwrap();
+        assert!(matches!(p, Curve2::Nurbs(_)), "{p:?}");
+        let g = chart::plane_spline_gap(&s, &p, &c, (0.0, 2.0)).unwrap();
+        assert!(g.upper >= 3e-6 && g.upper <= 3e-6 + 1e-12, "{}", g.upper);
+        assert_eq!(g.spans, 2);
+        // The search is not needed: the whole answer costs the two spans.
+        let mut budget = Budget::new(2);
+        let aim = Aim::Decide {
+            allowance: 1e-5,
+            width: 0.5e-5,
+        };
+        let b = pcurve_edge_gap(&s, &p, &c, &o, aim, &mut budget, &Stop::new()).unwrap();
+        assert_eq!(b.exceeds(1e-5), Some(false));
+        // Over part of the curve, only the spans it meets are read.
+        let g = chart::plane_spline_gap(&s, &p, &c, (0.0, 0.5)).unwrap();
+        assert_eq!(g.spans, 1);
+    }
+
+    #[test]
+    fn a_plane_pcurve_with_other_knots_is_left_to_the_search() {
+        let f = tilted();
+        let s = plane(f);
+        let o = over(0.0, 2.0);
+        let c = off_plane(&f, [0.0; 6]);
+        // The same curve with a knot inserted: same points in space, other control points.
+        let Curve::Nurbs(n) = &c else { unreachable!() };
+        let more = n.insert_knot(0.5, 1).unwrap();
+        let p = pcurve_of(&Curve::Nurbs(Arc::new(more)), &s, o, coarse()).unwrap();
+        assert!(chart::plane_spline_gap(&s, &p, &c, (0.0, 2.0)).is_none());
+        // Off the curve's domain, it is not answered either.
+        let p = pcurve_of(&c, &s, o, coarse()).unwrap();
+        assert!(chart::plane_spline_gap(&s, &p, &c, (-1.0, 2.0)).is_none());
+    }
+
     /// A rational quadratic quarter arc of radius `r` about `f`'s axis at height `h`, its
     /// middle point moved out by `bow` (exact for `bow = 0`).
     fn quarter(f: &Frame, r: f64, h: f64, bow: f64) -> Curve {

@@ -2629,10 +2629,13 @@ fn rolls_across(
     Ok(smooth.iter().any(|(e, _)| *e == seam))
 }
 
-/// Row `PF1087`: the first open end of `[ta, tb]` (not a join) whose section in the edge's
-/// own plane there, solved from the edge's own point there, has both feet on their faces, with those feet: where
-/// the trace starts on the centre curve, as the pin traces it from its first section
-/// (`c3_trace_start`). `None` where neither end has one.
+/// Row `PF1087`: the first open end of `[ta, tb]`, or of a link joined at both ends either end
+/// (row `PF1495`: an inner link of a chain whose rail leaves its face partway), whose section
+/// in the edge's own plane there, solved from the edge's own point there, has both feet on
+/// their faces, with those feet: where the trace starts on the centre curve, as the pin traces
+/// each edge from its end sections, joined or not (`c3_trace_start`). `None` where neither
+/// end has one. Decided from the ends in a fixed order, each section asked once (not a retry:
+/// a start chosen from where the feet lie, as `started`'s candidate stations).
 fn end_on_faces(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
@@ -2642,10 +2645,16 @@ fn end_on_faces(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, [Point2; 2])>, TraceError> {
-    for (t, join) in ends.into_iter().zip(joins) {
-        if join.is_some() {
-            continue;
-        }
+    // the open ends; a link joined at both ends (an inner link of an open chain), its joined
+    // ends (the pin traces each edge from its end sections, joined or not: `c3_trace_start`;
+    // row PF1495, the partly rim round). A link with an open end keeps to it: its joined end
+    // is the neighbouring link's to reach
+    let inner = joins.iter().all(Option::is_some);
+    let at = ends
+        .into_iter()
+        .zip(joins)
+        .filter_map(|(t, join)| (inner || join.is_none()).then_some(t));
+    for t in at {
         let here = read(tracer.body, tracer.edge, t, budget, stop)?;
         if here.faces != reading.faces {
             continue;

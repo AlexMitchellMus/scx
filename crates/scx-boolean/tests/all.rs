@@ -4,6 +4,7 @@
 
 mod algebra;
 mod apex_on_wall;
+mod apex_sectors;
 mod api_cases;
 mod bo29_operands;
 mod bore_wall;
@@ -29,12 +30,14 @@ mod imprint_curves;
 mod interference;
 mod intersect;
 mod join;
+mod lens_near_pole;
 mod lumps;
 mod mass_memo;
 mod merge;
 mod nodal_mass;
 mod nurbs;
 mod ops_cases;
+mod pf1241;
 mod pf48_49;
 mod pf983;
 mod pm14_boolean;

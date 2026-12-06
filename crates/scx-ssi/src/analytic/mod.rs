@@ -25,8 +25,9 @@
 //! - two cylinders with parallel axes, a cone and a cone or cylinder with parallel axes
 //!   touching or apart, two cones with parallel axes whose walls slope alike, and two
 //!   cylinders or cones sharing an inscribed
-//!   sphere (Miller-Goldman, two cylinders of one radius whose axes meet among them): the
-//!   off-axis pairs below (research 73 §4.2);
+//!   sphere (Miller-Goldman, two cylinders of one radius whose axes meet among them), and two
+//!   cones sharing an apex (generators through it): the off-axis pairs below (research 73
+//!   §4.2);
 //! - a sphere and a cylinder or ring torus off its axis, where they touch or stand apart:
 //!   the touch point or nothing (the off-axis pairs below, BO22);
 //! - a sphere and a cylinder through its centre with the sphere's radius more than the
@@ -129,6 +130,7 @@ mod section;
 mod spindle;
 mod swept;
 mod touch;
+mod turned;
 
 pub use nodal::tangent_tee;
 use section::Order;
@@ -324,6 +326,11 @@ pub fn intersect(
     // definition matches per pair, a spindle view each only for a circle revolution.
     if let Some(x) = spindle::parts(a, ae, b, be, tol.mm()) {
         return Closed::Solved(x);
+    }
+    // A sphere centred on a NURBS revolution's axis: the generator against the sphere
+    // (PF1551). perf: one definition match per pair with a sphere.
+    if let Some(x) = turned::sphere_revolution(a, ae, b, be, tol) {
+        return x;
     }
     match (a, b) {
         // One net (the pin's `base_coincidence_check`, whose first test is one surface): the

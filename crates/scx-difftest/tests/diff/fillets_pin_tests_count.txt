@@ -3,13 +3,13 @@ pt-00898e766f7c904d#0 built sampled pin=built owed=RailMeetings
 pt-00927897da02a1ad#0 built - pin=built -
 pt-009540615f8725b1#0 setback - pin=built NotPlanar
 pt-00d896bac967b809#0 built - pin=built -
-pt-00f46baa24a6ffc1#0 built - pin=refused -
+pt-00f46baa24a6ffc1#0 refused - pin=refused blend_too_large
 pt-013a0a0f3d764773#0 built - pin=built -
 pt-0157961e8bbe9232#0 setback - pin=built NotPlanar
 pt-01a99365b71ed8b2#0 built - pin=built -
 pt-01b838cbca0dcddc#0 built - pin=built -
 pt-0205497aba73ea27#0 built - pin=built -
-pt-0245edd76a2deeed#0 built MISSED pin=refused owed=ScxRetry
+pt-0245edd76a2deeed#0 refused - pin=refused blend_too_large
 pt-02d8f851d61f0934#0 refused - pin=refused plan_trace trace_rolls_past_end (every position of the rolling ball on the edge's faces lies past an end of the edge (at (0.0000000000000004163336342344337, 41.42678590025888, 4.5)): a radius below 1.9406862682775246 has a section between the ends)
 pt-034fcdcae814542d#0 built sampled pin=built owed=ScxRetry
 pt-03563bbd57602ba1#0 built - pin=built -
@@ -195,7 +195,7 @@ pt-2b72cca215cbd1ef#0 built - pin=built -
 pt-2b7ce7c31cf7462c#0 unsupported - pin=refused BL16: blend_unrolled Interacts
 pt-2ba5b69ddfeb725f#0 built - pin=built -
 pt-2bd1d470eb839545#0 built - pin=built -
-pt-2c4d3a792d9f75db#0 unsupported - pin=refused PT8b: blend_turn_refused
+pt-2c4d3a792d9f75db#0 refused - pin=refused plan_swept_not_round
 pt-2c52c2afec08ebb1#0 built - pin=built -
 pt-2c6324af02f676a4#0 built - pin=built -
 pt-2c67ca2e1cd04406#0 built - pin=refused -
@@ -426,7 +426,7 @@ pt-5b4988869801b3ab#0 refused - pin=refused BL16: blend_unrolled Folds
 pt-5b68dde1de8dab01#0 built - pin=built -
 pt-5b7e3d6f2676e41d#0 built - pin=built -
 pt-5b8cc60bb7220394#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
-pt-5b9b183d8d7394cc#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-5b9b183d8d7394cc#0 built sampled pin=built owed=VanishingNet
 pt-5ba3e9d103f3c406#0 built - pin=refused -
 pt-5bbcc790c6add5fb#0 built - pin=built -
 pt-5bdfce33b0ed979e#0 refused - pin=built blend_bands_cross
@@ -834,7 +834,7 @@ pt-a7fdbd608fdfce27#0 built - pin=built -
 pt-a8149a29ed226a70#0 built - pin=built -
 pt-a8574ebb2c45238e#0 unsupported - pin=built plan_read trace_no_foot (the face has no foot or normal at the edge)
 pt-a87b8ccd831fc813#0 built - pin=built -
-pt-a8921c73b81b8ce2#0 built - pin=refused -
+pt-a8921c73b81b8ce2#0 refused - pin=refused plan_swept_not_round
 pt-a9066e2166363ce9#0 built - pin=built -
 pt-a909e066246e6c3a#0 unsupported - pin=refused BL16: blend_unrolled Concave
 pt-a9456de27a4f966c#0 built - pin=built -
@@ -1028,7 +1028,7 @@ pt-ce9214c310907398#0 refused - pin=built blend_too_large
 pt-cea35836e499d522#0 built - pin=built -
 pt-cea9daea290576ae#0 built - pin=built -
 pt-ceaf418d4d0d2a75#0 built - pin=built -
-pt-ceca70cc14310bd5#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-ceca70cc14310bd5#0 built sampled pin=built owed=VanishingNet
 pt-ced17184575dec60#0 built - pin=built -
 pt-cf22f1d1e0285d7d#0 built - pin=built -
 pt-cf40112f4980d717#0 refused - pin=built blend_bands_cross
@@ -1054,7 +1054,7 @@ pt-d247d4ffe9d756e9#0 built - pin=built -
 pt-d2a3be4979db0d0c#0 built - pin=built -
 pt-d2ac03ddd1e5476d#0 built - pin=built -
 pt-d2b2604bcc07dba2#0 built - pin=built -
-pt-d2c8784184fdaed1#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-d2c8784184fdaed1#0 built sampled pin=built owed=VanishingNet
 pt-d30e6338096b58f7#0 refused - pin=refused blend_too_large
 pt-d3245f0460c846b5#0 built - pin=built -
 pt-d35549516be9439c#0 built - pin=built - differs=1e-4
