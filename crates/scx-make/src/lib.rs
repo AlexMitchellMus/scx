@@ -113,6 +113,7 @@ pub use spline_body::{
     BodyKind, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace, SplinePcurve,
     spline_body,
 };
+pub use sweep::skin::{MapFault, halves, mapped, section_frame};
 pub use sweep::{
     LawFault, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Needed, Orientation, PathFrame, Placement,
     Rail, RailFault, RailFit, RailGuide, Rails, Shape, SweepFaces, fractions, has_walls,

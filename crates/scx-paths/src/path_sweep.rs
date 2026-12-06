@@ -67,9 +67,10 @@
 //! - **Guide rails** (`scx_make::PathFrame::Railed`) place the profile at the stations as the
 //!   exact sweep's law does (`scx_make::RailGuide`, the pin's `controlled_stations`): the
 //!   station's plane square to the path meets each rail once, and the profile follows and is
-//!   sized by the line across to the rail, or between the two. They take this route along lines
-//!   and arcs as well (the exact sweep has no walls for rails), with at least a rail's control
-//!   points less one stations. A rail that only stretches the profile across
+//!   sized by the line across to the rail, or between the two. Along a smooth open path of lines
+//!   and arcs they take `scx_make::sweep`'s own skin of the same stations (PF1044, its
+//!   sections built by the same `scx_make::mapped`); along a free-form, cornered or closed
+//!   path this route, with at least a rail's control points less one stations. A rail that only stretches the profile across
 //!   (`RailFit::Stretch`) makes its sections affine images of it, not similar ones: each
 //!   section is the profile carried into a frame on it by that map, its arcs ellipse arcs, and
 //!   a whole circle is cut in halves at its seam and the opposite point in every section, so
@@ -107,9 +108,9 @@ use scx_brep::op::Cx;
 use scx_curve::{Circle, Curve, CurveError, Line};
 use scx_make::loft::{Leave, Loft, Section, loft, loft_sheet};
 use scx_make::{
-    G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, PatchSide, PathFrame,
-    Placement, Rail, RailFit, RailGuide, Rails, Refusal, Shape, Station, Stop, corner_turn,
-    is_smooth_joint, placement_at, placement_at_corner, profile_reach, sheet,
+    G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
+    PathFrame, Placement, Rail, RailFit, RailGuide, Rails, Refusal, Shape, Station, Stop,
+    corner_turn, is_smooth_joint, placement_at, placement_at_corner, profile_reach, sheet,
 };
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Owed};
@@ -274,7 +275,7 @@ pub fn sweep_point_path(
     // anywhere, shape laws along a smooth open path); shape laws through corners or round a
     // closed path take the skin below (PF1275), decided up front.
     let exact = match (free, frame) {
-        (false, PathFrame::Shaped(_)) => {
+        (false, _) => {
             let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
             scx_make::has_walls(&p, frame, res).then_some(p)
         }
@@ -290,7 +291,7 @@ pub fn sweep_point_path(
         return Ok(Made {
             body: made.body,
             faces: PathSwept {
-                basis: None,
+                basis: made.faces.basis,
                 stations: 0,
                 placed: [a, b, c],
                 middle: 0.5,
@@ -489,119 +490,19 @@ fn cap(region: &Region, end: &Placed, cx: &mut Cx<'_>) -> Result<Brep, PathSweep
     Ok(sheet(&[placed], &f, cx)?.body)
 }
 
-/// `segments` carried by `map`, an affine map of their plane (`z` kept): an arc's image is
-/// the circle's or ellipse's `Circle::transformed` gives; a whole circle's must be a circle
-/// (one stretched is cut in halves first, `halves`).
+/// `segments` carried by `map` (`scx_make::mapped`, the one rule the exact sweep's skin
+/// takes), its faults as this sweep's causes.
 fn mapped(segments: &[Segment], map: &Affine) -> Result<Vec<Segment>, PathSweepCause> {
-    let make = |e: CurveError| PathSweepCause::Make(e.into());
-    let flat = |q: Point2| Point3::new(q.x, q.y, 0.0);
-    let p = |q: Point2| {
-        let r = map.apply(flat(q));
-        Point2::new(r.x, r.y)
-    };
-    // the image of the circle about `centre` through `from`, run in `sense`
-    let image = |centre: Point2, from: Point2, sense: Sense| -> Result<Curve, PathSweepCause> {
-        let frame = Frame::new(
-            flat(centre),
-            Vec3::new(0.0, 0.0, 1.0),
-            flat(from) - flat(centre),
-        )
-        .ok_or(PathSweepCause::Station)?;
-        let radius = Length::from_mm(centre.distance(from));
-        let circle = Circle::new(frame, radius, sense).map_err(make)?;
-        Ok(circle.transformed(map).map_err(make)?.0)
-    };
-    let arc = |curve: &Curve, start: Point2, end: Point2| -> Result<Segment, PathSweepCause> {
-        let centre = |f: &Frame| Point2::new(f.origin().x, f.origin().y);
-        match curve {
-            Curve::Circle(c) => Ok(Segment::Arc {
-                centre: centre(c.frame()),
-                start,
-                end,
-                sense: c.sense(),
-            }),
-            Curve::Ellipse(e) => {
-                let x = e.frame().x().as_vec() * e.semi_x().mm();
-                Ok(Segment::Ellipse {
-                    centre: centre(e.frame()),
-                    major: Vec2::new(x.x, x.y),
-                    ratio: e.semi_y().mm() / e.semi_x().mm(),
-                    start,
-                    end,
-                    sense: e.sense(),
-                })
-            }
-            _ => Err(PathSweepCause::Segment),
-        }
-    };
-    let mut out = Vec::with_capacity(segments.len());
-    for s in segments {
-        match *s {
-            Segment::Line { start, end } => out.push(Segment::Line {
-                start: p(start),
-                end: p(end),
-            }),
-            Segment::Arc {
-                centre,
-                start,
-                end,
-                sense,
-            } => out.push(arc(&image(centre, start, sense)?, p(start), p(end))?),
-            Segment::Circle {
-                centre,
-                radius: _,
-                seam: _,
-                sense,
-            } => {
-                let Curve::Circle(c) = image(centre, s.start(), sense)? else {
-                    return Err(PathSweepCause::Segment);
-                };
-                // the image's seam, where its frame's x runs from the centre
-                let x = c.frame().x().as_vec();
-                out.push(Segment::Circle {
-                    centre: p(centre),
-                    radius: c.radius().mm(),
-                    seam: Vec2::new(x.x, x.y)
-                        .normalized()
-                        .ok_or(PathSweepCause::Segment)?,
-                    sense,
-                });
-            }
-            _ => return Err(PathSweepCause::Segment),
-        }
-    }
-    Ok(out)
+    scx_make::mapped(segments, map).map_err(|e| match e {
+        MapFault::Segment(_) => PathSweepCause::Segment,
+        MapFault::Frame => PathSweepCause::Station,
+        MapFault::Curve(c) => PathSweepCause::Make(c.into()),
+    })
 }
 
-/// `region` with each whole circle as its two halves from its seam.
+/// `region` with each whole circle as its two halves from its seam (`scx_make::halves`).
 fn halves(region: &Region, res: Resolution) -> Result<Region, PathSweepCause> {
-    let split = |segments: &[Segment]| -> Vec<Segment> {
-        segments
-            .iter()
-            .flat_map(|s| match *s {
-                Segment::Circle {
-                    centre,
-                    radius,
-                    seam: dir,
-                    sense,
-                } => {
-                    let seam = s.start();
-                    let far = scx_planar::circle_point(centre, dir, -radius, 0.0);
-                    vec![
-                        Segment::arc(centre, seam, far, sense),
-                        Segment::arc(centre, far, seam, sense),
-                    ]
-                }
-                other => vec![other],
-            })
-            .collect()
-    };
-    Region::new(
-        split(region.outer().segments()),
-        region.holes().iter().map(|h| split(h.segments())).collect(),
-        res,
-    )
-    .map_err(PathSweepCause::Cap)
+    scx_make::halves(region, res).map_err(PathSweepCause::Cap)
 }
 
 /// What places the profile at a free-form path's stations: the shape laws, or guide rails
@@ -1240,16 +1141,7 @@ impl Placed {
     /// A frame on the section, its x the image of the profile's, and the map of the profile's
     /// plane into that frame's own (`z` kept): a scaling for a square section.
     fn local(&self) -> Result<(Frame, Affine), PathSweepCause> {
-        let f =
-            Frame::new(self.origin, self.x.cross(self.y), self.x).ok_or(PathSweepCause::Station)?;
-        let (fx, fy) = (f.x().as_vec(), f.y().as_vec());
-        let map = Affine::from_axes(
-            Vec3::new(self.x.length(), 0.0, 0.0),
-            Vec3::new(self.y.dot(fx), self.y.dot(fy), 0.0),
-            Vec3::new(0.0, 0.0, 1.0),
-            Point3::new(0.0, 0.0, 0.0),
-        );
-        Ok((f, map))
+        scx_make::section_frame(self.origin, self.x, self.y).ok_or(PathSweepCause::Station)
     }
 
     /// The map of the profile's plane (`x`, `y` of the world) onto the section.

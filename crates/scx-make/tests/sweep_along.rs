@@ -14,14 +14,12 @@
     clippy::float_cmp
 )]
 
-use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, FaceSide};
-use scx_make::{
-    LawFault, MakeError, Orientation, Path, PathFrame, Piece, Refusal, Shape, Unsupported, sweep,
-};
+use scx_make::{LawFault, MakeError, Orientation, Path, PathFrame, Piece, Refusal, Shape, sweep};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -212,33 +210,8 @@ fn a_twisted_square_has_the_prism_volume() {
 }
 
 #[test]
-fn a_helix_with_laws_and_a_profile_reaching_the_axis_are_refused_by_name() {
-    // a helix piece: its procedural net does not certify in reasonable time (CO31)
-    let rise = 5.0 / TAU;
-    let helix = path(&[Piece::Helix {
-        centre: p(0.0, 0.0, 0.0),
-        axis: UnitVec3::Z,
-        start: p(10.0, 0.0, 0.0),
-        angle: TAU,
-        rise,
-    }]);
-    let plane = Frame::new(p(10.0, 0.0, 0.0), Vec3::new(0.0, 10.0, rise), Vec3::X).unwrap();
-    let disk = region(
-        vec![Segment::circle(Point2::new(0.0, 0.0), 1.0, Sense::Forward)],
-        Vec::new(),
-    );
-    let e = sweep(
-        &disk,
-        &plane,
-        &helix,
-        &shaped(0.0, 0.5),
-        &mut PlainCx::new().cx(&doc()),
-    )
-    .unwrap_err();
-    assert_eq!(
-        e,
-        MakeError::Unsupported(Unsupported::HelixPiece { piece: 0 })
-    );
+fn a_profile_reaching_the_axis_is_refused_by_name() {
+    // (a helix piece is skinned: `sweep_skin.rs`)
     // a square of half-width 9 grown to 4 times reaches past the bend's axis
     let r = region(square(9.0), Vec::new());
     let e = sweep(
