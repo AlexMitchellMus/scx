@@ -660,7 +660,9 @@ pub(crate) fn cornered(
             .map_err(surface_err)?;
             exact(spindle(&made)?)
         }
-        geom::Surface::RectangularTrimmed { .. } => Err(NotMade::Waits(Waits::TrimmedSurface)),
+        // The basis surface (the pin's `map_surface_in`): the trim is the face's loops. A face
+        // on it is built through [`untrimmed`], which also turns its normal by the senses.
+        geom::Surface::RectangularTrimmed { basis, .. } => cornered(basis, rec, corners, reach),
         geom::Surface::Replica {
             parent,
             transformation,
@@ -740,6 +742,26 @@ pub(crate) fn reaches(s: &geom::Surface) -> bool {
         geom::Surface::Offset { basis, .. } => reaches(basis),
         _ => false,
     }
+}
+
+/// The surface under any `RECTANGULAR_TRIMMED_SURFACE`s around `s` (PF1476; the pin's
+/// `map_surface_in` reads the basis: a face's loops are its trim), and whether its normal is
+/// the basis's turned: each trim whose `usense` and `vsense` differ runs one parameter against
+/// the basis's, so its normal `S_u x S_v` is the basis's reversed (ISO 10303-42 4.4.39). The
+/// pin reads the basis and ignores the senses.
+pub(crate) fn untrimmed(mut s: &geom::Surface) -> (&geom::Surface, bool) {
+    let mut turned = false;
+    while let geom::Surface::RectangularTrimmed {
+        basis,
+        u_sense,
+        v_sense,
+        ..
+    } = s
+    {
+        turned ^= u_sense != v_sense;
+        s = basis;
+    }
+    (s, turned)
 }
 
 /// Whether `s` is a `TOROIDAL_SURFACE` whose tube reaches its axis (`minor >= |major|`): a
