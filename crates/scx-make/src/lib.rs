@@ -94,8 +94,8 @@ pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};
 pub use radial::{RadialCone, RadialFaces, radial};
 pub use revolve::{
-    RevolveFaces, RevolveOptions, RevolveSheetFaces, Turn, Wall, revolve, revolve_sheet,
-    revolve_with,
+    RevolveFaces, RevolveOptions, RevolveSheetFaces, Turn, Wall, revolve, revolve_joined,
+    revolve_sheet, revolve_with,
 };
 pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Which, ruled};
 pub use screw::{LawPoint, MeetingFault, Screw, ScrewAxis, ScrewFaces, ScrewFault, Walls, screw};
