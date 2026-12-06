@@ -33,6 +33,10 @@
 //! A piece whose box fails either claim is not banded. Pieces may drop only in a run at
 //! each end of the edge (where another edge of the loop comes in at the vertex), each at
 //! most [`END_RUN`] of the pieces; otherwise the tube is not taken at this count.
+//!
+//! For the asks the pieces' boxes are merged into a few boxes inside their union ([`merged`],
+//! row `PF1617`): the face less them and the band's part against the other face are then
+//! asked in far fewer boxes than one per piece and its fragments.
 
 use scx_brep::{EdgeUse, Face, UseGeom};
 use scx_curve::Curve2;
@@ -48,6 +52,13 @@ use super::{Piece, WIDEST, axes};
 /// The most pieces, as a share of the count, that may drop from the tube at each end of the
 /// edge. A choice of method: the dropped ends are asked with the rest of the box.
 const END_RUN: usize = 8;
+
+/// The margin a merged box of the asks keeps about the pcurve, as a share of the narrowest
+/// piece's box across it less its enclosure (both bands): an eighth of one side's band. A
+/// choice of method, measured on rig 1207 r0-5 (row `PF1617`): a half kept runs of two or
+/// three pieces; no margin left the rest of the face asked up to the pcurve, slower than
+/// the unmerged tube.
+const MARGIN: f64 = 0.0625;
 
 /// A tube's pieces for the proof and its uv boxes for the asks, disjoint.
 pub(super) type Laid = (Vec<Piece>, Vec<Extent2d>);
@@ -92,6 +103,88 @@ fn g_of(b: Extent2d, d: Vec2, sense: f64) -> Ivl {
         Ivl::new(b.y_min(), b.y_max()),
     );
     (x * Ivl::from(d.y) - y * Ivl::from(d.x)) * Ivl::from(sense)
+}
+
+/// `b`'s range along `axis` (0 for `u`, 1 for `v`).
+fn span(b: Extent2d, axis: usize) -> (f64, f64) {
+    if axis == 0 {
+        (b.x_min(), b.x_max())
+    } else {
+        (b.y_min(), b.y_max())
+    }
+}
+
+/// The box `along` x `cross`, `along` taken on `axis`.
+fn boxed(axis: usize, along: (f64, f64), cross: (f64, f64)) -> Option<Extent2d> {
+    if axis == 0 {
+        Extent2d::from_bounds(along.0, cross.0, along.1, cross.1)
+    } else {
+        Extent2d::from_bounds(cross.0, along.0, cross.1, along.1)
+    }
+}
+
+/// The tube's boxes for the asks (row `PF1617`): a few boxes inside the union of the pieces'
+/// boxes, made disjoint, from the pieces' boxes and their pcurve enclosures in order.
+///
+/// A run of consecutive pieces `j..k` is taken as one box `A x C`: along an axis, `A` the hull
+/// of the boxes' ranges, each overlapping the hull of those before it (so their union is the
+/// hull); across it, `C` the meet of their ranges. Every point `(a, c)` of it has `a` in some
+/// box's range along and `c` in that box's range across, so lies in that box: inside the
+/// union, proved as the boxes are. A run grows while `C` holds the pcurve's enclosures over
+/// it with a margin ([`MARGIN`]): what the merged box leaves of a piece's box lies that far
+/// from the pcurve, and is asked with the rest of the face. Of the two axes the longer run is
+/// taken; a run of one piece is its own box. The pieces' proof is unchanged: the asks leave
+/// out less (only the merged boxes), never more.
+fn merged(laid: &[(Extent2d, Extent2d)]) -> Vec<Extent2d> {
+    let hull = |x: (f64, f64), y: (f64, f64)| (x.0.min(y.0), x.1.max(y.1));
+    // The margin across `across`, from the piece's box and enclosure.
+    let margin = |(b, e): (Extent2d, Extent2d), across: usize| {
+        let (b, e) = (span(b, across), span(e, across));
+        (MARGIN * ((b.1 - b.0) - (e.1 - e.0))).max(0.0)
+    };
+    let mut runs: Vec<Extent2d> = Vec::new();
+    let mut k = 0;
+    while let Some(&start) = laid.get(k) {
+        let (mut best, mut end) = (start.0, k + 1);
+        for axis in [0, 1] {
+            let (mut along, mut cross) = (span(start.0, axis), span(start.0, 1 - axis));
+            let mut curve = span(start.1, 1 - axis);
+            let mut room = margin(start, 1 - axis);
+            let mut last = k + 1;
+            for &piece in laid.get(k + 1..).unwrap_or_default() {
+                let a = span(piece.0, axis);
+                if a.0 > along.1 || a.1 < along.0 {
+                    break;
+                }
+                let c = span(piece.0, 1 - axis);
+                let c = (cross.0.max(c.0), cross.1.min(c.1));
+                let p = hull(curve, span(piece.1, 1 - axis));
+                let r = room.min(margin(piece, 1 - axis));
+                if c.0 > p.0 - r || c.1 < p.1 + r {
+                    break;
+                }
+                (along, cross, curve, room) = (hull(along, a), c, p, r);
+                last += 1;
+            }
+            if last > end
+                && let Some(b) = boxed(axis, along, cross)
+            {
+                (best, end) = (b, last);
+            }
+        }
+        runs.push(best);
+        k = end;
+    }
+    let mut boxes: Vec<Extent2d> = Vec::new();
+    for b in runs {
+        let fresh = boxes.iter().fold(vec![b], |left, &done| {
+            left.into_iter()
+                .flat_map(|x| super::super::corner::less(x, done))
+                .collect()
+        });
+        boxes.extend(fresh);
+    }
+    boxes
 }
 
 impl Tube<'_> {
@@ -218,17 +311,14 @@ impl Tube<'_> {
             return Ok(None);
         }
         let mut pieces = Vec::with_capacity(last + 1 - first);
-        let mut boxes: Vec<Extent2d> = Vec::new();
-        for (p, b) in kept.into_iter().flatten() {
-            let fresh = boxes.iter().fold(vec![b], |left, &done| {
-                left.into_iter()
-                    .flat_map(|x| super::super::corner::less(x, done))
-                    .collect()
-            });
-            boxes.extend(fresh);
-            pieces.push(p);
+        let mut laid = Vec::with_capacity(last + 1 - first);
+        for (k, kept) in kept.into_iter().enumerate() {
+            if let (Some((p, b)), Some(&e)) = (kept, encl.get(k)) {
+                laid.push((b, e));
+                pieces.push(p);
+            }
         }
-        Ok(Some((pieces, boxes)))
+        Ok(Some((pieces, merged(&laid))))
     }
 
     /// Piece `k`'s proof data and box (module doc); `None` when a claim fails.
@@ -345,5 +435,54 @@ impl Tube<'_> {
             },
             b,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn b(x0: f64, y0: f64, x1: f64, y1: f64) -> Extent2d {
+        Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| unreachable!())
+    }
+
+    fn left_of(x: Extent2d, holes: &[Extent2d]) -> Vec<Extent2d> {
+        holes.iter().fold(vec![x], |left, &h| {
+            left.into_iter()
+                .flat_map(|y| super::super::super::corner::less(y, h))
+                .collect()
+        })
+    }
+
+    /// A tube's boxes along a sloped pcurve (row PF1617) merge into a few for the asks: each
+    /// inside the union of the pieces' boxes, disjoint, and holding the pcurve.
+    #[test]
+    fn a_tubes_boxes_merge_into_a_few_inside_their_union() {
+        // Pieces along `v = u / 10`, one long, enclosures 0.1 high, bands 1 each side.
+        let laid: Vec<_> = (0..16)
+            .map(|k| {
+                let (x, y) = (f64::from(k), 0.1 * f64::from(k));
+                (b(x, y - 1.0, x + 1.0, y + 1.1), b(x, y, x + 1.0, y + 0.1))
+            })
+            .collect();
+        let pieces: Vec<_> = laid.iter().map(|l| l.0).collect();
+        let m = merged(&laid);
+        assert!((2..=4).contains(&m.len()), "{m:?}");
+        for x in &m {
+            assert!(left_of(*x, &pieces).is_empty(), "{x:?} outside the pieces");
+        }
+        for (i, x) in m.iter().enumerate() {
+            for y in m.iter().skip(i + 1) {
+                assert!(
+                    x.intersect(*y)
+                        .is_none_or(|z| z.x_length() * z.y_length() == 0.0)
+                );
+            }
+        }
+        for (_, e) in &laid {
+            assert!(left_of(*e, &m).is_empty(), "{e:?} not held");
+        }
+        // A run of one piece is its own box.
+        assert_eq!(merged(laid.get(..1).unwrap_or_default()).len(), 1);
     }
 }

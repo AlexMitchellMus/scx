@@ -447,8 +447,9 @@ fn band_of(
             return None;
         }
         // perf: a tube turns a pair refused at once (procedural, unbanded) into one asked as
-        // nets in many boxes (1207 r0-5#3: 31 to 108 asks a pair; round and check 39.7e9 ->
-        // 69.8e9 instructions; PF1603 slice 1, SD row).
+        // nets in many boxes (1207 r0-5#3: 31 to 108 asks a pair, 5 to 55 with the tube's
+        // boxes merged; round and check 39.7e9 -> 69.8e9 -> 64.0e9 instructions; PF1603,
+        // PF1617, SD81).
         // A pcurve that is not a side of the box gets a tube along it at a smooth joint
         // (module doc, "Tubes"), on a surface open in both directions. A crease keeps
         // today's route: asked whole.

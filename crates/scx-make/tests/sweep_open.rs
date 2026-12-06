@@ -1164,9 +1164,19 @@ fn a_tilted_chain_along_arcs_and_round_closed_paths_is_revolved() {
 ///   square).
 /// - The chain with a half circle over its top: tilted along the first its arc reaches past
 ///   the quarter's axis, the walls folding (refused [`Refusal::Law`] crossing, as square it is
-///   refused [`Refusal::TightArc`]); in the other two the gap between the runs' cuts runs past
-///   the path's end, which the gap filling does not take (refused
-///   [`Unsupported::CornerOnArc`]; the application builds `105.247780361`).
+///   refused [`Refusal::TightArc`]). In the other two (facing back up the line then the quarter, and
+///   its mirror) the plane cuts the line run's arc wall out to the path's start and back in:
+///   that run keeps the island between its rim and the plane near the chain's end, and the
+///   gap face closes across the rim with a straight edge on the line the rim's plane and the
+///   mitre plane share (kc-make9). Six faces: the runs `105.247779830`, the application's
+///   `105.247780361` (it keeps the island and sews over the gap, docs/12
+///   `sheet-arc-corner-sewn-over`), and the gap face `1.242699029`. The runs' truth, each
+///   wall's area integrated along the chain in closed form (a line run's generator from the
+///   rim to the plane, an arc run's turn from the plane to the arc's end), is
+///   `105.2477803068`: the application is `5.4e-8` from it, scx `4.8e-7` (`4.6e-9`
+///   relative), all on the arc run's wall of the chain's line, whose cut edges on the mitre
+///   plane carry their recorded accuracy (`1.0e-6` and `5.3e-7`, the Boolean's curve on the
+///   procedural revolution) and cover it; the line run is exact to the printed digits.
 #[test]
 fn a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side() {
     let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
@@ -1220,10 +1230,33 @@ fn a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side() {
         MakeError::Refused(Refusal::Law(_))
     ));
     for (pieces, facing_back) in [(&lca, true), (&acl, false)] {
-        assert!(matches!(
-            refused(&arched, &tilted(facing_back), pieces),
-            MakeError::Unsupported(Unsupported::CornerOnArc { corner: 0 })
-        ));
+        let (body, f) = swept_procedural(&arched, &tilted(facing_back), pieces);
+        assert_eq!(body.faces().len(), 6, "back {facing_back}");
+        assert_eq!(f.walls.len(), 2);
+        // the chain's end vertices' paths, the two rims (one cut in two by the plane) and the
+        // gap face's edge across the rim
+        assert_eq!(edges(&body), (18, 11));
+        let faces: Vec<f64> = body
+            .faces()
+            .map(|f| {
+                scx_mass::face_area(
+                    f,
+                    RelAccuracy::new(1e-11).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .value
+            })
+            .collect();
+        let gap = faces
+            .iter()
+            .copied()
+            .find(|a| (a - 1.242699029).abs() <= 1e-8)
+            .unwrap();
+        near(faces.iter().sum::<f64>() - gap, 105.247780361, 1e-8);
+        near(area_of(&body), 105.247779830 + 1.242699029, 1e-8);
     }
 }
 
@@ -1325,4 +1358,60 @@ fn a_chain_whose_plane_holds_the_path_direction() {
             MakeError::Refused(Refusal::Placement { .. })
         ));
     }
+}
+
+/// KC-18 item 3 (kc-make9): a tilted chain at a corner between two arcs, a quarter about `x`
+/// through `(0, -5, 0)` then a corner onto a quarter about `x` through `(0, -10, 5)` turning on
+/// up ([`tilted`]'s frame facing the way). Each side carries a point to the mitre plane along
+/// its arc only where its own section at the joint stands past the plane, else along its lead,
+/// and the two leads carry every point to one trace (module `sweep::gap`). The bent chain
+/// `(0,0)-(0,4)-(3,4)` and the arched chain reach the plane on both leads: the runs meet, four
+/// faces, the application's `137.735525165` and `181.173292034` (scx `137.735524964` and
+/// `181.173291562`, within the Boolean's recorded accuracy of the cuts on the procedural
+/// revolutions, as at the corner next to one arc). The bent chain drawn downwards
+/// `(0,0)-(0,-4)-(3,-4)` reaches it on both arcs: the gap is filled, eight faces, the area of
+/// its mirror facing back (the application's `87.427691626`, which scx builds as it stands).
+#[test]
+fn a_tilted_chain_at_a_corner_between_two_arcs_reaches_the_plane_on_each_side_its_own_way() {
+    let first = Piece::Arc {
+        centre: p3(0.0, -5.0, 0.0),
+        axis: Vec3::X.normalized().unwrap(),
+        start: Point3::ORIGIN,
+        angle: FRAC_PI_2,
+    };
+    let second = Piece::Arc {
+        centre: p3(0.0, -10.0, 5.0),
+        axis: Vec3::X.normalized().unwrap(),
+        start: p3(0.0, -5.0, 5.0),
+        angle: FRAC_PI_2,
+    };
+    let aca = [first, second];
+    let arched = Polycurve::new(
+        vec![
+            Segment::line(Point2::new(0.0, 0.0), Point2::new(0.0, 4.0)),
+            Segment::arc(
+                Point2::new(1.5, 4.0),
+                Point2::new(0.0, 4.0),
+                Point2::new(3.0, 4.0),
+                scx_num::frame::Sense::Reversed,
+            ),
+        ],
+        doc().resolution(),
+    )
+    .unwrap();
+    let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
+    let down = chain(&[[0.0, 0.0], [0.0, -4.0], [3.0, -4.0]]);
+    for (profile, want, faces) in [
+        (&bent, 137.735525165, 4),
+        (&arched, 181.173292034, 4),
+        (&down, 87.427691626, 8),
+    ] {
+        let (body, f) = swept_procedural(profile, &tilted(false), &aca);
+        near(area_of(&body), want, 1e-8);
+        assert_eq!(body.faces().len(), faces);
+        assert_eq!(f.walls.len(), 2);
+    }
+    // the downward chain facing back is the bent one facing the way, mirrored
+    let (body, _) = swept_procedural(&down, &tilted(true), &aca);
+    near(area_of(&body), 137.735525165, 1e-8);
 }

@@ -64,6 +64,7 @@ use std::sync::Arc;
 
 use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, ShellId, UseGeom, VertexId};
 use scx_curve::arcs::Arcs;
+use scx_curve::nurbs_form::FormMap;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Ellipse, Line2};
 use scx_num::cert::Basis;
 use scx_num::certified::{Bounded, UNDERFLOW_ROOT, Verdict, gamma};
@@ -136,7 +137,8 @@ pub struct SweepFaces {
 ///   closed path that doubles back where it closes.
 /// - [`Unsupported::HelixPiece`], [`Unsupported::CornerOnArc`], [`Unsupported::Segment`] for
 ///   a profile segment of a kind with no exact NURBS form, and [`Unsupported::SpindleTorus`]
-///   for a profile arc whose circle crosses an arc piece's axis outside it.
+///   for a profile arc whose circle crosses an arc piece's axis outside it and which ends on
+///   that axis (one clear of it is swept as its exact revolution).
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub(crate) fn build(
     profile: &Region,
@@ -1115,18 +1117,7 @@ fn wall(
             // A tilted section's segment (kc-make7) is in general skew to the axis: a line
             // sweeps a hyperboloid, an arc a surface no torus; each is the exact revolution
             // of its form in the section.
-            Run::Arc { foot, axis, .. } => {
-                let generator = nurbs_rim(place, s, at)?.reversed();
-                let range = generator.domain();
-                let defect = |e: ProceduralError| {
-                    MakeError::Defect(Defect::Surface(SurfaceError::Procedural(e)))
-                };
-                let rev = Revolution::new(&Curve::Nurbs(Arc::new(generator)), range, foot, axis)
-                    .map_err(defect)?;
-                Ok(Surface::Procedural(Arc::new(
-                    Procedural::new(rev).map_err(defect)?,
-                )))
-            }
+            Run::Arc { foot, axis, .. } => revolved_rim(place, s, at, foot, axis),
         };
     }
     let frame = |o: Point3, z: Vec3, x: Vec3| {
@@ -1220,13 +1211,106 @@ fn wall(
                             Length::from_mm(0.5 * (cr + r)),
                             g.sense,
                         )?))
-                    } else {
+                    } else if rh(s.start()).0.abs() <= zone || rh(s.end()).0.abs() <= zone {
+                        // An end on the axis would be the revolution's pole, which this
+                        // wall's loop does not pass (only a torus's, sphere's or cone's).
                         Err(MakeError::Unsupported(Unsupported::SpindleTorus { at }))
+                    } else {
+                        // A spindle torus's arc (its circle crosses the axis outside the
+                        // arc; the profile is kept off the axis above, so the arc is clear
+                        // of it): the exact revolution of the arc's rational quadratic form
+                        // about the axis, as the pin's B-spline surface swept from the arc's
+                        // NURBS (#22569 cusp_block cut 3; PF1604). No torus holds it.
+                        // both rims circles: the sections rigid (no mitre's ellipse)
+                        let spindle = if to.rigid {
+                            Spindle::of(from, &g)?
+                        } else {
+                            None
+                        };
+                        let Some(spindle) = spindle else {
+                            return Err(MakeError::Unsupported(Unsupported::SpindleTorus { at }));
+                        };
+                        revolution(spindle.generator, foot, axis)
                     }
                 }
                 _ => Err(MakeError::Unsupported(Unsupported::Segment(at))),
             }
         }
+    }
+}
+
+/// The exact revolution about the line through `foot` along `axis` of segment `s` placed by
+/// `place` ([`nurbs_rim`]), run against the segment so the surface's normal is the wall's
+/// front: a tilted section's segment on an arc piece (kc-make7), and a profile arc whose
+/// circle crosses the axis outside it (a spindle torus's arc, PF1604).
+fn revolved_rim(
+    place: &Place,
+    s: &Segment,
+    at: SegmentRef,
+    foot: Point3,
+    axis: Vec3,
+) -> Result<Surface, MakeError> {
+    revolution(nurbs_rim(place, s, at)?.reversed(), foot, axis)
+}
+
+/// The exact revolution of `generator` over its domain about the line through `foot` along
+/// `axis`.
+fn revolution(generator: NurbsCurve<3>, foot: Point3, axis: Vec3) -> Result<Surface, MakeError> {
+    let range = generator.domain();
+    let defect =
+        |e: ProceduralError| MakeError::Defect(Defect::Surface(SurfaceError::Procedural(e)));
+    let rev =
+        Revolution::new(&Curve::Nurbs(Arc::new(generator)), range, foot, axis).map_err(defect)?;
+    Ok(Surface::Procedural(Arc::new(
+        Procedural::new(rev).map_err(defect)?,
+    )))
+}
+
+/// A spindle torus's arc on an arc piece (PF1604): its wall's generator, the exact NURBS form
+/// of the circle of the arc's rim edge in the piece's start section (as [`Build::rim`] writes
+/// it: a circle in the section's plane from the arc's counter-clockwise first end, over
+/// `[0, sweep]`), run against the segment so the revolution's normal is the wall's front.
+/// The form's parameter is its [`Arcs`] parameter of the circle's angle ([`FormMap::Arcs`]),
+/// so each rim edge's pcurve on the wall is an angle line in `v`.
+struct Spindle {
+    /// The form, over its domain: `v_start` at its max, the segment's start.
+    generator: NurbsCurve<3>,
+    /// The form's arcs.
+    arcs: Arcs,
+    /// How the generator circle's angle runs against the rim edge's parameter `t`: `-t`
+    /// ([`Sense::Reversed`]) for a counter-clockwise arc, `t` for a clockwise one.
+    sense: Sense,
+}
+
+impl Spindle {
+    /// The generator of arc `g` in the rigid section `place`; `None` for a section that is
+    /// not rigid (a mitre, whose rim is an ellipse).
+    fn of(place: &Place, g: &Arc2) -> Result<Option<Self>, MakeError> {
+        if !place.rigid {
+            return Ok(None);
+        }
+        let frame = Frame::new(
+            place.point(g.centre),
+            place.ex.cross(place.ey),
+            place.dir(g.from),
+        )
+        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        let sense = g.sense.reversed();
+        let circle = Curve::Circle(Circle::new(frame, Length::from_mm(g.radius), sense)?);
+        let over = match sense {
+            Sense::Forward => Extent1d::new(0.0, g.sweep),
+            Sense::Reversed => Extent1d::new(-g.sweep, 0.0),
+        }
+        .ok_or(MakeError::Defect(Defect::Interval))?;
+        let form = circle.nurbs_form(over)?;
+        let FormMap::Arcs(arcs) = form.map else {
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        Ok(Some(Self {
+            generator: Arc::unwrap_or_clone(form.curve),
+            arcs,
+            sense,
+        }))
     }
 }
 
@@ -2156,7 +2240,11 @@ impl<'p, 'd> Build<'p, 'd> {
         // pcurves written out (a ruled wall's rail may run against its `v`)
         let seg = self.segment(l, i)?;
         let tilted_curve = self.plan.oblique && !matches!(seg, Segment::Line { .. });
-        if seg.is_general() || tilted_curve || self.oblique_arc(p) {
+        // a spindle torus's arc on an arc piece: the revolution of its circle's form (PF1604)
+        let spindle = matches!(seg, Segment::Arc { .. })
+            && matches!(surface, Surface::Procedural(_))
+            && matches!(self.plan.runs.get(p), Some(Run::Arc { .. }));
+        if seg.is_general() || tilted_curve || self.oblique_arc(p) || spindle {
             return self.general_wall(p, l, i, surface, sides);
         }
         let whole = self.plan.sections.len() == 1;
@@ -2248,7 +2336,18 @@ impl<'p, 'd> Build<'p, 'd> {
         let start = self.rail(p, l, i)?;
         let end = self.rail(p, l, i + 1)?;
         let (_, place) = self.section(p)?;
-        let along = nurbs_rim(&place, &self.segment(l, i)?, self.at(l, i)?)?.domain();
+        let seg = self.segment(l, i)?;
+        let along = nurbs_rim(&place, &seg, self.at(l, i)?)?.domain();
+        // A spindle torus's arc (PF1604): its rims are circles over `[0, sweep]`, each the
+        // generator's angle line `v = arcs(-+t)`.
+        let spindle = match (run, arc2(&seg)) {
+            (Run::Arc { .. }, Some(g)) if !self.plan.oblique => {
+                let edge =
+                    Extent1d::new(0.0, g.sweep).ok_or(MakeError::Defect(Defect::Interval))?;
+                Spindle::of(&place, &g)?.map(|sp| (sp, edge))
+            }
+            _ => None,
+        };
         let record = match run {
             Run::Line => ruled_loop(along, [0.0, 1.0], [bottom, top], [start, end])?,
             Run::Arc { angle, .. } => {
@@ -2260,8 +2359,34 @@ impl<'p, 'd> Build<'p, 'd> {
                 };
                 let turn = Extent1d::new(0.0, angle).ok_or(MakeError::Defect(Defect::Interval))?;
                 let defect = |e| MakeError::Defect(Defect::Curve(e));
-                // A rim at `u`: `v = -t` over the rim curve's domain.
+                // The generator's `v` at the segment's start and end: the reversed rim's
+                // domain's ends, or the spindle generator's.
+                let (v_start, v_end) = match &spindle {
+                    Some((sp, _)) => {
+                        let d = sp.generator.domain();
+                        (d.max(), d.min())
+                    }
+                    None => (-along.min(), -along.max()),
+                };
+                // A rim at `u`: `v = -t` over the rim curve's domain, or a spindle arc's
+                // angle line over its circle's.
                 let rim = |(e, sense): (EdgeId, Sense), u: f64, use_sense: Sense| {
+                    let (curve, interval) = match &spindle {
+                        Some((sp, edge)) => (
+                            Curve2::AngleLine(
+                                AngleLine2::new(sp.arcs, AngleAxis::V, 0.0, sp.sense, u, 0.0)
+                                    .map_err(defect)?,
+                            ),
+                            *edge,
+                        ),
+                        None => (
+                            Curve2::Line(
+                                Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, -1.0))
+                                    .map_err(defect)?,
+                            ),
+                            along,
+                        ),
+                    };
                     Ok::<_, MakeError>(EdgeUse::new(
                         e,
                         if use_sense == Sense::Forward {
@@ -2269,13 +2394,7 @@ impl<'p, 'd> Build<'p, 'd> {
                         } else {
                             sense.reversed()
                         },
-                        UseGeom::Pcurve {
-                            curve: Curve2::Line(
-                                Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, -1.0))
-                                    .map_err(defect)?,
-                            ),
-                            interval: along,
-                        },
+                        UseGeom::Pcurve { curve, interval },
                     ))
                 };
                 // A rail at `v`, in its own parameter (the angle from the start section).
@@ -2298,9 +2417,9 @@ impl<'p, 'd> Build<'p, 'd> {
                 };
                 LoopRecord::new(vec![
                     rim(bottom, 0.0, Sense::Forward)?,
-                    rail(end, -along.max(), Sense::Forward)?,
+                    rail(end, v_end, Sense::Forward)?,
                     rim(top, end_u, Sense::Reversed)?,
-                    rail(start, -along.min(), Sense::Reversed)?,
+                    rail(start, v_start, Sense::Reversed)?,
                 ])
             }
         };

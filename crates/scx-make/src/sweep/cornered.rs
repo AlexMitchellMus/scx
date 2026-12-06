@@ -488,6 +488,8 @@ struct Planned {
     post: f64,
     t0: UnitVec3,
     t1: UnitVec3,
+    /// The run's free rims, at the open path's start and end ([`gap::Rim`]).
+    rims: (Option<gap::Rim>, Option<gap::Rim>),
 }
 
 /// Whether the two runs at the cut corner `m` meet on one curve of its mitre plane: each
@@ -664,6 +666,31 @@ fn swept(
         let exit = cut(run.exit, end, t1)?;
         let pre = entry.map_or(Ok(0.0), |m| section(start).lead(&m, false))?;
         let post = exit.map_or(Ok(0.0), |m| section(end).lead(&m, true))?;
+        // the free rims (an open path's ends): the section's plane there, facing the run
+        let rim = |at: Point3, (x, y): (Vec3, Vec3), into: Vec3| {
+            let n = x.cross(y);
+            gap::Rim {
+                at,
+                x,
+                y,
+                inward: if n.dot(into) < 0.0 { -n } else { n },
+            }
+        };
+        let open_end = !c.closed;
+        let rims = (
+            (open_end && run.entry.is_none()).then(|| rim(a0, (px, py), t0.as_vec())),
+            match (open_end, run.exit) {
+                (true, None) => {
+                    let turn = frames(&core, &[Stop::At(1.0)])
+                        .map_err(|e| MakeError::Defect(Defect::Station(e)))?
+                        .first()
+                        .ok_or(MakeError::Defect(Defect::Interval))?
+                        .turn;
+                    Some(rim(b1, (turn.apply(px), turn.apply(py)), -t1.as_vec()))
+                }
+                _ => None,
+            },
+        );
         planned.push(Planned {
             entry,
             exit,
@@ -677,6 +704,7 @@ fn swept(
             post,
             t0,
             t1,
+            rims,
         });
     }
 
@@ -700,6 +728,7 @@ fn swept(
                 y: p.end.2,
                 tangent: p.t1.as_vec(),
                 arc: p.given.last().and_then(arc),
+                rim: p.rims.0,
             };
             parted.push((m, k, side));
         }
@@ -709,6 +738,7 @@ fn swept(
                 y: p.start.2,
                 tangent: p.t0.as_vec(),
                 arc: p.given.first().and_then(arc),
+                rim: p.rims.1,
             };
             leaving.insert(m.corner, (k, side));
         }
@@ -729,6 +759,7 @@ fn swept(
             post,
             t0,
             t1,
+            rims,
         } = p;
         let Some(&s) = run.pieces.first() else {
             continue;
@@ -799,12 +830,37 @@ fn swept(
             Profile::Chain(chain) => {
                 // the sheet trimmed by each box's face on its mitre plane, keeping what a point
                 // of the run's own walls picks: the chain's middle placed halfway along the core
-                let keep = core_point(&core, chain, start)?;
+                let mut keep = vec![core_point(&core, chain, start)?];
+                // and, at the run's free rim (an open path's end), each vertex of the chain
+                // standing on the kept side of the mitre plane: where the plane cuts the
+                // walls out to the rim and back (a stretch reaching the plane past the
+                // path's end), what lies between the rim and the plane beyond is the run's
+                // too, an island the first point does not reach (kc-make9)
+                let cut_at = |m: Option<Mitre>, exit: bool| -> Result<_, MakeError> {
+                    m.map(|m| m.frame().map(|(n, ..)| (m.at, if exit { n } else { -n })))
+                        .transpose()
+                };
+                for (r, m) in [
+                    (rims.0, cut_at(exit, true)?),
+                    (rims.1, cut_at(entry, false)?),
+                ] {
+                    let (Some(r), Some((at, cut))) = (r, m) else {
+                        continue;
+                    };
+                    for s in chain.segments() {
+                        for q in [s.start(), s.end()] {
+                            let p = r.at + r.x * q.x + r.y * q.y;
+                            if (p - at).dot(cut) < -zone {
+                                keep.push(p);
+                            }
+                        }
+                    }
+                }
                 let mut body = made.body;
                 let mut steps = Vec::with_capacity(boxes.len());
                 for (frame, size) in &boxes {
                     let face = mitre_face(frame, size, res, cx)?;
-                    let done = trim(&body, &face, &[keep], cx).map_err(joined)?;
+                    let done = trim(&body, &face, &keep, cx).map_err(joined)?;
                     steps.push(done.changes);
                     body = done.body;
                 }

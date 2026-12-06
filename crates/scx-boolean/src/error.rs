@@ -108,6 +108,11 @@ pub enum BooleanRefusal {
         /// `a`'s face, then `b`'s.
         faces: [FaceId; 2],
     },
+    /// The result needs an edge no longer than the document's resolution allows: a solid whose thickness is the resolution within rounding (two
+    /// blocks whose faces stand the resolution apart, the first less the second, `PF1574`),
+    /// whose edges across it come out a hair under. No body of that resolution holds it; a
+    /// finer document's resolution builds it.
+    ShorterThanResolution,
     /// A piece of `operand`'s face `face` lies within coincidence of the other operand's
     /// face `against` at every point the classification tried across it, though stage 4
     /// did not find the two faces coincident: the wall or gap between them is thinner than
@@ -324,6 +329,9 @@ pub enum BooleanUnsupported {
     /// resolution, a point on an operand's boundary the other's pieces do not name, or a
     /// result whose loops are no region (a hole touching its outer loop at a point).
     PlanarUndecided,
+    /// A measured or stated bound that is no accuracy (NaN or infinite): no record can
+    /// state it, and none is claimed exact in its place (PF1570).
+    Unbounded,
     /// Curves given to [`imprint_curves`](crate::imprint_curves) that wait for the fitter or
     /// for crossings on curved faces.
     Cut(CutUnsupported),
@@ -593,11 +601,13 @@ impl BooleanError {
             Self::Refused(BooleanRefusal::BadProfile { .. }) => "bad_profile",
             Self::Unsupported(BooleanUnsupported::PlanarEdge { .. }) => "planar_edge",
             Self::Unsupported(BooleanUnsupported::PlanarUndecided) => "planar_undecided",
+            Self::Unsupported(BooleanUnsupported::Unbounded) => "unbounded",
             Self::Refused(BooleanRefusal::FalseFact { .. }) => "false_fact",
             Self::Refused(BooleanRefusal::ThinnerThanResolution { .. }) => {
                 "thinner_than_resolution"
             }
             Self::Refused(BooleanRefusal::ThinWall { .. }) => "thin_wall",
+            Self::Refused(BooleanRefusal::ShorterThanResolution) => "shorter_than_resolution",
             Self::Refused(BooleanRefusal::NoOperands) => "no_operands",
             Self::Refused(BooleanRefusal::TooManyOperands { .. }) => "too_many_operands",
             Self::Refused(BooleanRefusal::Cut(_)) => "cut_refused",
@@ -741,6 +751,9 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::PlanarUndecided) => {
                 f.write_str("the planar Boolean's crossings or result cannot be settled")
             }
+            Self::Unsupported(BooleanUnsupported::Unbounded) => {
+                f.write_str("a measured or stated bound is not finite: no accuracy records it")
+            }
             Self::Refused(BooleanRefusal::ThinnerThanResolution { faces: [fa, fb] }) => write!(
                 f,
                 "{fa} and {fb} meet within the resolution and the result is the solid between them, thinner than it"
@@ -753,6 +766,9 @@ impl fmt::Display for BooleanError {
                 f,
                 "{operand}: {face} lies within the resolution of the other operand's {against} across it: a wall thinner than the resolution"
             ),
+            Self::Refused(BooleanRefusal::ShorterThanResolution) => {
+                f.write_str("the result needs an edge shorter than the resolution allows")
+            }
             Self::Refused(BooleanRefusal::NoOperands) => f.write_str("no operands to merge"),
             Self::Refused(BooleanRefusal::TooManyOperands { count }) => {
                 write!(f, "{count} operands: a merge takes at most 64")
