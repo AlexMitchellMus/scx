@@ -143,7 +143,7 @@ pt-21e3068137050e67#0 built - pin=built -
 pt-2266daf482f8f1c7#0 built sampled pin=built owed=PinRetry
 pt-226f8f0dc38e566e#0 built - pin=built -
 pt-22ebfd456322adb5#0 built - pin=built -
-pt-230b5544787b2cc4#0 built - pin=built -
+pt-230b5544787b2cc4#0 built sampled pin=built owed=ScxRetry
 pt-2393895814193d8a#0 built - pin=built -
 pt-23a60f4c08bc1bf2#0 built - pin=built -
 pt-23f420415a132867#0 built - pin=built -
