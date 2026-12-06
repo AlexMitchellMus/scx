@@ -159,7 +159,7 @@ pub(crate) fn holds(sheet: &Brep, p: Point3, zone: f64) -> bool {
 }
 
 /// The vertex of `sheet` within `zone` of `p`, the nearest.
-fn near_vertex(sheet: &Brep, p: Point3, zone: f64) -> Option<VertexId> {
+pub(crate) fn near_vertex(sheet: &Brep, p: Point3, zone: f64) -> Option<VertexId> {
     sheet
         .vertices()
         .map(|v| (v.point().distance(p), v.id()))
