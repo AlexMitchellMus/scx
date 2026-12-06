@@ -41725,3 +41725,69 @@ Tests: scx-hlr `visibility::a_torus_contour_is_drawn_and_its_spans_agree_with_ra
 - Tests: scx-ssi `valley::tests::a_long_row_of_floors_chains_through_lines_a_rounding_apart`. None removed.
 - sampled: none. retries: none. slow-downs: none added (one sort of the ends per field side); measured above.
 - solidcore bugs: check-passes-non-manifold-vertex. pin-shape: none.
+
+## sweep-gaps1 port slice 1 as built (12-06, area-sweep-gaps1-1): a plain sweep corner next to an arc piece (KC-3)
+
+- **What.** A plain sweep through a corner next to an arc piece was `Unsupported::CornerOnArc`: the mitre plane
+  cuts the arc's walls (cone, sphere, torus) in curves that are not conics, so the closed-form mitre of
+  `sweep/walls.rs` cannot meet there. SolidCraft's kernel crate (`smlib_sweeps::cornered`, with
+  `corner_mitre_lead` and `mitre_cutter`) sweeps each run apart, cuts each by a box at its mitre and unites the
+  runs. That route now lives in scx-make `sweep/cornered.rs`, decided up front from the path (`takes`: a corner
+  whose neighbour piece is an arc, or a closed path closing on such a corner) and entered from `ends::plain`.
+  Only corners next to an arc cut the path; corners between lines stay inside a run and keep the closed-form
+  mitre (SolidCraft cuts at every corner). Each run is swept with straight leads past its cut corners (lead
+  `behind / cos(angle/2)` with SolidCraft's margin, its 1e-6 mm read as the zone), then loses both mitre boxes in
+  one `boolean_all` Subtract; the runs are united neighbours first in a balanced tree (`joined_runs`). The box
+  is SolidCraft's: local, fitted in the corner's frame and padded for the next arc's turn, so a run that curls
+  back past its own mitre plane far from the corner keeps what lies there (#13543). Walls are carried through
+  the cuts and unions by face lineage (`ends::kept`/`taken`, factored out of `ends::carried`); a wall the cuts
+  take whole is the new `Unsupported::CornerWallLost`, a failed cut or union `Unsupported::CornerJoin`.
+- **Exact mitre?** Not taken: the mitre curve on an arc's wall is a plane-torus/cone/sphere curve, which scx
+  has no closed form for (curves have no procedural arm before the swap, rulings 12-06 CURVES), so an exact
+  mitre in `walls` would build the same intersection curve the Boolean builds. Box-and-union it is.
+- **Mapping.** app `smlib_sweeps::cornered` -> `scx_make::sweep::cornered::plain` (partial: only arc-adjacent
+  corners cut; the history/roles naming is SweepFaces by piece, not SolidCraft's seeds); `corner_mitre_lead`
+  -> `Section::lead` (whole); `mitre_cutter` -> `Section::cutter` (whole, scx_make::block for the box);
+  `joined_runs`/`union_tree` -> `cornered::unite` loop (whole); `mitre_of` -> `Mitre::frame` (whole);
+  `reach_along` -> `Section::reach` over `walls::reach` (duplicate of walls::reach, exact for lines, arcs,
+  circles); `smooth_runs` -> `cornered::runs` (partial: cuts only at arc corners); `arc_spec` -> inline.
+- **Tests.** scx-make tests/sweep.rs: `refuses_a_corner_on_an_arc` removed on purpose (it proved the refusal this
+  slice replaces; its path is now `a_corner_on_an_arc_is_mitred_by_its_runs`, against a closed form of the
+  cut runs' area); `a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_volume` (port of SolidCraft's
+  `non_coplanar_arc_corner_trims_cleanly_along_corner_axis`, #23185); `a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs`
+  (closed D, closing corner on the arc, closed form). SolidCraft's #13543 and the two #23185 closed-path tests
+  have corners between lines only, which scx's walls take in closed form: already covered by the walls route.
+- sampled: none new (the mitre curves are the Boolean's). retries: none. slow-downs: a refused kind now builds;
+  each run costs one walls build, one Subtract (two boxes) and one Union per extra run, as SolidCraft's route.
+  solidcore bugs: none. pin-shape: the mitre box with SolidCraft's padding constants (1.1, 1e-3, 0.05) is ported
+  as written; the scx-idiom alternative is an exact local cutter bounded by the run's own section sweep, or an
+  exact mitre once curves get the procedural arm; gain: no heuristic padding.
+
+## sweep-gaps1 port slice 2 as built (12-06, area-sweep-gaps1-1): a profile drawn part way along a cornered or closed path (KC-2)
+
+- **What.** A plain profile whose plane misses the start of a path with a corner (or a closed path) was
+  `Refusal::Placement`. SolidCraft's kernel crate (`smlib_sweeps::at_path_start` with `carried_through`,
+  `nearest_on_path`, `nearest_piece`) finds where the profile's plane crosses the path nearest the profile's
+  middle and carries the profile back to the start by the sweep's own motion. scx-make `sweep/placed.rs`
+  (`carried_back`) now does this, decided up front in `sweep()` for a plain profile, a path that is not smooth,
+  and a plane off the start: the crossings are exact per piece (a line's by its ends' heights, an arc's two
+  circle roots within its angle; SolidCraft samples 64 points a piece and bisects), the station at the nearest
+  crossing gives the rotation-minimising turn there (equal to `carried_through` past lines, arcs and corners), and
+  its inverse carries the plane back; the profile is then moved in the carried plane so the origin is the start
+  (`re_origin`, moved here from scx-paths so both use one copy). The body follows the whole path and passes
+  through the profile where it was drawn.
+- **Not ported.** A plane that misses the path altogether (SolidCraft carries it back from the nearest point
+  to travel beside the path): the walls need the plane through the start, so it stays `Refusal::Placement`.
+  `turning_check`/`path_starts_in` (SolidCraft's crossing check for a profile the path starts in): scx's walls
+  have their own checks. Smooth open paths keep scx's PF1046 route (the profile swept rigidly from where it lies),
+  which differs from SolidCraft's carry-back; left as is pending a ruling.
+- **Mapping.** app `at_path_start` -> `scx_make::sweep::placed::carried_back` (partial: crossing case only);
+  `carried_through`/`carried_along` -> `frames` station turn, inverted (whole: same motion); `nearest_on_path`,
+  `nearest_piece` -> `placed::crossings` + nearest by distance to the profile's middle (whole for lines and
+  arcs, exact roots); `profile_at_path_start` (pin, #1450) -> `scx_make::re_origin` (moved from scx-paths).
+- **Tests.** scx-make tests/sweep.rs: `a_profile_drawn_part_way_along_a_cornered_path_sweeps_the_whole_path`
+  (SolidCraft's `a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it`, its corner case: same
+  volume, area and first moment as the triangle drawn at the start); `a_profile_drawn_on_a_closed_path_is_carried_back_from_the_crossing_nearest_it`
+  (square path, plane crossing two legs); `a_profile_whose_plane_misses_a_cornered_path_is_refused`. Removed: none.
+- sampled: none (exact crossings). retries: none. slow-downs: one `frames` call per crossing (a handful) before a
+  case that was refused; nothing on cases that built. solidcore bugs: none. pin-shape: none.

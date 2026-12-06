@@ -280,10 +280,12 @@ pub enum Unsupported {
         /// The path piece.
         piece: usize,
     },
-    /// A sweep's corner next to an arc piece: the mitre plane cuts the arc's walls (a cone,
-    /// sphere or torus) in curves that are not conics, which are not made yet. Corner `j`
-    /// is [`Stop::Corner`](crate::Stop::Corner)`(j)`; a closed path's closing corner is the
-    /// one after the path's last.
+    /// A sweep's corner next to an arc piece, met by the walls in closed form: the mitre
+    /// plane cuts the arc's walls (a cone, sphere or torus) in curves that are not conics.
+    /// [`sweep`](crate::sweep()) no longer returns it: it decides such a path up front and
+    /// sweeps it run by run, cut back to the mitres and united (module `sweep::cornered`).
+    /// Corner `j` is [`Stop::Corner`](crate::Stop::Corner)`(j)`; a closed path's closing
+    /// corner is the one after the path's last.
     CornerOnArc {
         /// The corner.
         corner: usize,
@@ -302,6 +304,18 @@ pub enum Unsupported {
     /// A wall of a sweep whose ends lie back to back has no face left after the union of its
     /// two stretches (the other stretch covers it).
     EndsWallLost {
+        /// The path piece.
+        piece: usize,
+    },
+    /// A plain sweep through a corner next to an arc piece is swept run by run, each run cut
+    /// back to its mitre planes and the runs united (SolidCraft's `cornered`, module
+    /// `sweep::cornered`); a cut or the union was not made: the Boolean's cause, whose kind it
+    /// keeps.
+    CornerJoin(BooleanError),
+    /// A wall of a plain sweep through a corner next to an arc piece has no face left after
+    /// its run is cut back to its mitre planes and the runs are united (the mitre takes it
+    /// whole).
+    CornerWallLost {
         /// The path piece.
         piece: usize,
     },
@@ -365,7 +379,9 @@ impl MakeError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(Refusal::Screw(ScrewFault::Meeting(e))) => e.kind(),
-            Self::Unsupported(Unsupported::EndsJoin(e) | Unsupported::SkinHole(e)) => e.kind(),
+            Self::Unsupported(
+                Unsupported::EndsJoin(e) | Unsupported::SkinHole(e) | Unsupported::CornerJoin(e),
+            ) => e.kind(),
             Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Exhausted(_))) => {
                 ErrorKind::Exhausted
             }
@@ -436,6 +452,8 @@ impl MakeError {
             Self::Unsupported(Unsupported::SkinHole(_)) => "skin_hole",
             Self::Unsupported(Unsupported::EndsOverlap(_)) => "ends_overlap",
             Self::Unsupported(Unsupported::EndsWallLost { .. }) => "ends_wall_lost",
+            Self::Unsupported(Unsupported::CornerJoin(_)) => "corner_join",
+            Self::Unsupported(Unsupported::CornerWallLost { .. }) => "corner_wall_lost",
             Self::Defect(Defect::Station(_)) => "station",
             Self::Defect(Defect::Surface(_)) => "surface",
             Self::Defect(Defect::Curve(_)) => "curve",
@@ -612,6 +630,14 @@ impl fmt::Display for MakeError {
                 f,
                 "the wall along path piece {piece} is lost in the union of a sweep whose ends lie back to back"
             ),
+            Self::Unsupported(Unsupported::CornerJoin(e)) => write!(
+                f,
+                "the runs of a sweep through a corner next to an arc piece were not cut and united: {e}"
+            ),
+            Self::Unsupported(Unsupported::CornerWallLost { piece }) => write!(
+                f,
+                "the wall along path piece {piece} is lost to a mitre of a sweep through a corner next to an arc piece"
+            ),
             Self::Defect(Defect::Station(e)) => write!(f, "a sweep's station: {e}"),
             Self::Defect(Defect::Surface(e)) => write!(f, "a surface of the body: {e}"),
             Self::Defect(Defect::Curve(e)) => write!(f, "a curve of the body: {e}"),
@@ -645,7 +671,9 @@ impl core::error::Error for MakeError {
             Self::Stopped(e) => Some(e),
             Self::Loft(e) => Some(e),
             Self::SplineBody(e) => Some(e),
-            Self::Unsupported(Unsupported::EndsJoin(e) | Unsupported::SkinHole(e)) => Some(e),
+            Self::Unsupported(
+                Unsupported::EndsJoin(e) | Unsupported::SkinHole(e) | Unsupported::CornerJoin(e),
+            ) => Some(e),
             Self::Unsupported(Unsupported::EndsOverlap(e)) => Some(e),
             Self::Refused(_)
             | Self::Unsupported(_)

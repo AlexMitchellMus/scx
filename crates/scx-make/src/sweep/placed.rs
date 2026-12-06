@@ -1,0 +1,173 @@
+// Written for solidcorex. Apache-2.0.
+//! A plain profile drawn part way along a path with a corner or round a closed one, carried
+//! back to the path's start (SolidCraft's `smlib_sweeps::at_path_start` with
+//! `carried_through`; kernel-crate audit KC-2).
+//!
+//! The walls sweep from the path's start ([`Refusal::Placement`] for a profile elsewhere).
+//! A profile whose plane misses the start but crosses the path is carried back from the
+//! crossing nearest it (the mean of its segments' middles) to the start by the sweep's own
+//! motion, inverted: the path's rotation-minimising frame, turned through each corner (as
+//! SolidCraft's `carried_through` turns it, by the least turn between the directions). The
+//! swept body then follows the whole path and passes through the profile where it lies.
+//!
+//! The crossings are exact: a line's by its ends' heights, an arc's by the circle's two
+//! roots of `h(c) + r (A cos t + B sin t) = 0` within its angle (SolidCraft samples each
+//! piece at 64 points and bisects). The carried plane holds the start; the profile is then
+//! moved in it so the plane's origin is the start ([`re_origin`]), every point where it was.
+//!
+//! Not ported: a profile whose plane misses the path altogether, which SolidCraft carries back
+//! from the path's nearest point to travel beside it; the walls need the profile's plane through
+//! the start, so it stays [`Refusal::Placement`].
+
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::vector2d::Vec2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+
+use crate::error::{Defect, MakeError};
+use crate::frames::{Path, Piece, Rotation, Stop, frames};
+
+/// `region` and `plane` moved so the plane's origin is `start`, where `start` lies on the
+/// plane (within `zone`) but more than `zone` from its origin: the region translated in its
+/// plane by as much the other way, every point of the profile where it was (the pin's
+/// `profile_at_path_start`, #1450). `None` where nothing moves or `start` is off the plane.
+///
+/// # Errors
+///
+/// The region's refusal of the moved loops ([`MakeError::Refused`]), or a
+/// [`Defect::PlaneFrame`].
+pub fn re_origin(
+    region: &Region,
+    plane: &Frame,
+    start: Point3,
+    zone: f64,
+) -> Result<Option<(Region, Frame)>, MakeError> {
+    let d = start - plane.origin();
+    let (a, b) = (d.dot(plane.x().as_vec()), d.dot(plane.y().as_vec()));
+    if d.dot(plane.z().as_vec()).abs() > zone || fmath::hypot(a, b) <= zone {
+        return Ok(None);
+    }
+    let by = Vec2::new(-a, -b);
+    let moved = |l: &[Segment]| l.iter().map(|s| s.translated(by)).collect::<Vec<_>>();
+    let holes = region.holes().iter().map(|h| moved(h.segments())).collect();
+    let region = Region::new(moved(region.outer().segments()), holes, region.resolution())?;
+    let origin = plane.origin() + plane.x().as_vec() * a + plane.y().as_vec() * b;
+    let plane = Frame::new(origin, plane.z().as_vec(), plane.x().as_vec())
+        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    Ok(Some((region, plane)))
+}
+
+/// Where `plane` crosses `piece`, as fractions of the piece's length.
+fn crossings(piece: &Piece, plane: &Frame) -> Vec<f64> {
+    let (o, n) = (plane.origin(), plane.z().as_vec());
+    let height = |q: Point3| (q - o).dot(n);
+    match *piece {
+        Piece::Line { from, to } => {
+            let (h0, h1) = (height(from), height(to));
+            if (h0 <= 0.0) != (h1 <= 0.0) || h0 == 0.0 {
+                let t = if h0 == h1 { 0.0 } else { h0 / (h0 - h1) };
+                vec![t.clamp(0.0, 1.0)]
+            } else {
+                Vec::new()
+            }
+        }
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => {
+            let w = start - centre;
+            let r = w.length();
+            let Some(u) = w.normalized() else {
+                return Vec::new();
+            };
+            let u = u.as_vec();
+            let v = axis.as_vec().cross(u);
+            let (a, b) = (u.dot(n), v.dot(n));
+            let big = fmath::hypot(a, b) * r;
+            let hc = height(centre);
+            if big.is_nan() || big <= 0.0 || hc.abs() > big {
+                return Vec::new();
+            }
+            let base = fmath::atan2(b, a);
+            let spread = fmath::acos((-hc / big).clamp(-1.0, 1.0));
+            let mut out = Vec::new();
+            for t in [base - spread, base + spread] {
+                let t = t.rem_euclid(core::f64::consts::TAU);
+                if t <= angle {
+                    out.push(t / angle);
+                }
+            }
+            out
+        }
+        // a helix piece is refused by the walls before any placement matters
+        Piece::Helix { .. } => Vec::new(),
+    }
+}
+
+/// The profile carried back to `path`'s start from the crossing of its `plane` nearest it
+/// (module docs), moved in the carried plane so its origin is the start; a profile in a
+/// plane through the start only moved in it; `None` where nothing moves or the plane misses
+/// the path.
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place or a frame is not made, or [`re_origin`]'s.
+pub(super) fn carried_back(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+) -> Result<Option<(Region, Frame)>, MakeError> {
+    let station = |f: f64| {
+        frames(path, &[Stop::At(f)])
+            .map_err(|e| MakeError::Defect(Defect::Station(e)))?
+            .first()
+            .copied()
+            .ok_or(MakeError::Defect(Defect::Interval))
+    };
+    let start = station(0.0)?.at;
+    if (start - plane.origin()).dot(plane.z().as_vec()).abs() <= zone {
+        // drawn in a plane through the start: only moved in it
+        return re_origin(profile, plane, start, zone);
+    }
+    // the profile's middle: the mean of its segments' middles, as SolidCraft takes it
+    let segs: Vec<&Segment> = core::iter::once(profile.outer())
+        .chain(profile.holes())
+        .flat_map(scx_planar::Loop::segments)
+        .collect();
+    let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
+    let mut sum = Vec3::ZERO;
+    for s in &segs {
+        let q = s.point_at(0.5);
+        sum += x * q.x + y * q.y;
+    }
+    let count = f64::from(u32::try_from(segs.len().max(1)).unwrap_or(u32::MAX));
+    let centre = plane.origin() + sum * (1.0 / count);
+    let total: f64 = path.joints().map(|(p, _, _)| p.length()).sum();
+    let mut best: Option<(f64, f64)> = None;
+    let mut before = 0.0;
+    for (p, _, _) in path.joints() {
+        let len = p.length();
+        for t in crossings(p, plane) {
+            let f = ((before + t * len) / total).clamp(0.0, 1.0);
+            let d = station(f)?.at.distance(centre);
+            if best.is_none_or(|(_, b)| d < b) {
+                best = Some((f, d));
+            }
+        }
+        before += len;
+    }
+    let Some((f, _)) = best else {
+        return Ok(None);
+    };
+    let st = station(f)?;
+    let back: Rotation = st.turn.inverse();
+    let origin = start + back.apply(plane.origin() - st.at);
+    let carried = Frame::new(origin, back.apply(plane.z().as_vec()), back.apply(x))
+        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    re_origin(profile, &carried, start, zone)
+        .map(|moved| Some(moved.unwrap_or_else(|| (profile.clone(), carried))))
+}
