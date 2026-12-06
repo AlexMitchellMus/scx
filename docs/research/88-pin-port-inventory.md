@@ -48720,3 +48720,21 @@ readings and nesting certified). solidcore bugs: none. pin-shape: none.
 **Cost** (scx-iges test programs, one test each, instructions:u, one pinned core, best of 3, main vs branch): trimmed box 13.844M -> 13.798M, six patches 27.763M -> 27.704M, analytic round trips 1364.45M -> 1364.25M (the pointer-field scan is cheaper than main's every-parameter scan). The added structure read is two passes over the entities. Pin op not measured: the pin's importer is in SolidCraft's kernel crate, which the pin probes do not drive.
 
 sampled: none. retries: none. slow-downs: none measured (above). solidcore bugs: none. pin-shape: none.
+
+## iges-asm1 port slice 2 as built (PF1643, 12-06): IGES colours on import and export
+
+**Row.** PF1643 (tier P, SolidCraft swap gap, gist triage PF-new-j): scx-iges read and wrote no colours. The pin (`crates/kernel/src/iges_in.rs` `color_of`, `write_shell`, `brep`, `translate`; `iges_out.rs` `W::color`, `shell`, `top_level`) reads and writes them. SolidCraft's kernel crate, so no `pin_fn_ledger.tsv` rows. Stacked on slice 1 (KS-64).
+
+**Built, import.** `to_step::colour_of` (the pin's `color_of`): a directory entry's colour number 1-8 (the specification's black, red, green, blue, yellow, magenta, cyan, white) or a pointer to a 314 (percentages / 100, clamped to [0, 1]); a pointer to anything else, or a 314 that does not read, is no colour and refuses nothing. Read for each B-rep face (510), each trimmed, bounded or bare surface face (144, 143, 128) and each solid (186), and written as a `STYLED_ITEM` on the restated `ADVANCED_FACE` or solid by `scx_step::write::style` (the STEP writer's style chain, made public for it; one implementation, the same chain the pin wrote by hand). No IGES-only form: the consumer reads colours with `scx_step::presentation::presentation(&translated.exchange)` by entity and maps face entities with `Built::faces`. Differs from the pin on purpose: components stay f64 (the pin rounded through f32), and a 314's name (CNAME) becomes the colour's name (the pin dropped it).
+
+**Built, export.** `scx_iges::Body` gains `colour` and `faces` (as `scx_step::write::Body`, with a `Body::new` constructor): the body colour marks its 186/514 top-level entities, a face colour its 510, each through one 314 per distinct colour (and name), status `00000200`, an unnamed colour's CNAME left out. A face colour naming a face the body does not have is refused `BodyCause::NotItsFace` (as the STEP writer). IGES has no transparency: opacity is not written.
+
+- `pin iges_in.rs::color_of -> scx_iges::to_step::colour_of` (whole; plus CNAME).
+- `pin iges_in.rs::write_shell` (styles), `brep` (solid colour), `brep_face`, `trimmed`, `sew` (colour carried), `translate` (style chain) `-> scx_iges::to_step` same functions + `scx_step::write::style` (whole).
+- `pin iges_out.rs::W::color -> scx_iges::write::W::colour` + `W::paint` (whole; plus CNAME); `shell`, `top_level`, `layout` status `-> scx_iges::write` (whole).
+
+**Tests** (`tests/iges.rs`): ported `colour_definitions_are_unnamed_independent_definitions` (with the pin's `round_trip` colour check); added `face_colours_and_named_body_colours_round_trip`, `a_colour_on_a_face_the_body_does_not_have_is_refused`, `trimmed_surfaces_carry_their_directory_colours` (number, named 314 clamped, pointer to a non-colour). Removed: none.
+
+**Cost** (scx-iges test programs, instructions:u, one pinned core, best of 3, slice 1 vs slice 2, files with no colours): trimmed box 13.799M -> 13.801M, six patches 27.703M -> 27.716M, analytic round trips 1364.25M -> 1364.14M (one directory read per face; noise level). Pin op not measured (SolidCraft kernel crate, no pin probe drives it).
+
+sampled: none. retries: none. slow-downs: none measured. solidcore bugs: none. pin-shape: none.

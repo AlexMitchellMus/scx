@@ -43,7 +43,7 @@ use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
 
 pub use error::{BodyCause, Unwritable, WriteError};
-pub use style::{BadColour, Colour};
+pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, layout, sheet};
 pub use validation::Validation;
 
@@ -537,7 +537,7 @@ pub fn write(
                 .collect();
             if let Some(c) = b.colour {
                 for &item in &items {
-                    styled.push(style::style(&mut w, item, c)?);
+                    styled.push(style(&mut w, item, c)?);
                 }
             }
             for (f, c) in b.faces {
@@ -551,7 +551,7 @@ pub fn write(
                 b.body.face(*f).ok_or_else(not_its)?;
                 // A face no shell uses is not written, so it has nothing to style (as the pin).
                 if let Some(&(_, id)) = written.faces.iter().find(|x| x.0 == *f) {
-                    styled.push(style::style(&mut w, id, c)?);
+                    styled.push(style(&mut w, id, c)?);
                 }
             }
             let layer = b.layer.trim();
