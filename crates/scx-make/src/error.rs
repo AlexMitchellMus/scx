@@ -226,6 +226,11 @@ pub enum Unsupported {
     Profile(PlanarError),
     /// A profile segment of a kind this constructor does not sweep yet.
     Segment(SegmentRef),
+    /// An oblique trim segment of a NURBS face whose edge, the surface restricted to the
+    /// line, cannot be formed: a knot it crosses where the surface is not continuous, the
+    /// restriction's limits, or the sheet's oblique work budget
+    /// ([`scx_brep::iso_face::OBLIQUE_WORK`]).
+    ObliqueTrim(scx_nurbs_surface::parameter_line::ParameterLineError),
     /// Two regions of a sheet overlap, touch or cross: they would merge in the plane
     /// first, which [`sheet`](crate::sheet) does not do ([`prism`](crate::prism) unites
     /// them).
@@ -418,6 +423,7 @@ impl MakeError {
             Self::Refused(Refusal::Resolution { .. }) => "resolution",
             Self::Unsupported(Unsupported::Profile(_)) => "profile_undecided",
             Self::Unsupported(Unsupported::Segment(_)) => "segment_kind",
+            Self::Unsupported(Unsupported::ObliqueTrim(_)) => "oblique_trim",
             Self::Refused(Refusal::Annulus { .. }) => "annulus",
             Self::Refused(Refusal::ZeroRadii) => "zero_radii",
             Self::Refused(Refusal::NoRegions) => "no_regions",
@@ -507,6 +513,9 @@ impl fmt::Display for MakeError {
             }
             Self::Unsupported(Unsupported::Segment(at)) => {
                 write!(f, "{at} is of a kind not swept yet")
+            }
+            Self::Unsupported(Unsupported::ObliqueTrim(e)) => {
+                write!(f, "an oblique trim's edge cannot be formed: {e}")
             }
             Self::Refused(Refusal::Annulus { outer, inner }) => write!(
                 f,
