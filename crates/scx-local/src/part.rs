@@ -136,7 +136,12 @@ fn pairs(
 
 /// `body` with the touches parted that a replacement of its faces by `new` takes apart;
 /// `None` where it has none, or none that parts (module docs).
-pub(crate) fn part(body: &Brep, new: &BTreeMap<FaceId, Surface>, cx: &Cx<'_>) -> Option<Parted> {
+pub(crate) fn part(
+    body: &Brep,
+    new: &BTreeMap<FaceId, Surface>,
+    only: Option<&BTreeSet<VertexId>>,
+    cx: &Cx<'_>,
+) -> Option<Parted> {
     let mut touching: BTreeSet<EdgeId> = BTreeSet::new();
     let mut at: BTreeSet<VertexId> = BTreeSet::new();
     for &f in new.keys() {
@@ -153,9 +158,15 @@ pub(crate) fn part(body: &Brep, new: &BTreeMap<FaceId, Surface>, cx: &Cx<'_>) ->
     let mut ends: BTreeMap<EdgeId, [VertexId; 2]> = BTreeMap::new();
     if touching.is_empty() {
         at = passed_twice(body, &at)?;
+        if let Some(only) = only {
+            at.retain(|v| only.contains(v));
+        }
         if at.is_empty() {
             return None;
         }
+    } else if only.is_some() {
+        // Walls touching along an edge are parted only where the replacement is refused.
+        return None;
     } else {
         at.clear();
     }

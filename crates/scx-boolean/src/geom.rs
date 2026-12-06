@@ -6,10 +6,14 @@ use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Recorded};
 use scx_num::extent1d::Extent1d;
-use scx_num::units::{Accuracy, coincident};
+use scx_num::extent2d::Extent2d;
+use scx_num::tol::coincidence_reach_3d;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
+use scx_ssi::analytic::{self, Intersection};
+use scx_surface::{Closed, Surface};
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 
@@ -61,15 +65,59 @@ impl<'a> Operands<'a> {
         }
     }
 
-    /// The coincidence distance of two entities of accuracies `p` and `q`, in mm: the
-    /// largest of the operation's resolution and the two (one document, so one resolution).
+    /// The coincidence reach of two entities of accuracies `p` and `q`, in mm: the largest
+    /// of the operation's resolution and the two (one document, so one resolution), and the
+    /// rounding of the copies past it ([`coincidence_reach_3d`], PF1179), so a distance at
+    /// the tolerance that one site reads a few roundings past it (a boss exactly the contact
+    /// tolerance over a block's edge) is within it at every site, as the pin's
+    /// `within_coincidence_tol` and `within_contact_tol` read it.
+    ///
+    /// `size` is the largest coordinate either operand reaches ([`Self::size`]), one value
+    /// for the whole operation rather than each site's own points: a bound on every place's
+    /// coordinates, so the reach covers the rounding of any copy, and every site that reads
+    /// one pair of accuracies reads the same reach, so a tie is decided once (a site
+    /// measuring at its own points would read a reach of its own, a few roundings apart).
     pub(crate) fn coincidence(self, p: Option<Accuracy>, q: Option<Accuracy>) -> f64 {
-        coincident(
+        coincidence_reach_3d(
             self.a.resolution(),
             p.unwrap_or(Accuracy::ZERO),
             q.unwrap_or(Accuracy::ZERO),
+            self.size(),
         )
         .mm()
+    }
+
+    /// The largest coordinate either operand reaches: the size [`Self::coincidence`]'s
+    /// rounding of copies is read at. Both bodies' boxes are cached on first read. An
+    /// operand with no box (empty, or reaching infinity) adds nothing.
+    pub(crate) fn size(self) -> f64 {
+        [self.a, self.b]
+            .iter()
+            .filter_map(|b| b.bounding_box())
+            .flat_map(|e| [e.min(), e.max()])
+            .flat_map(|p| [p.x, p.y, p.z])
+            .fold(0.0, |m: f64, x| m.max(x.abs()))
+    }
+
+    /// Where two faces' surfaces `a` over `ae` and `b` over `be` meet in closed form
+    /// ([`analytic::intersect`]), read at the pair's coincidence reach ([`Self::coincidence`]
+    /// of accuracies `p` and `q`, PF1179): the intersector's tolerance is the largest of the
+    /// resolution and the two accuracies it is given, so both are given as that reach, and
+    /// two walls a tie apart (two cylinders overlapping by exactly the contact tolerance) are
+    /// read as the boolean's other sites read them.
+    pub(crate) fn closed_form(
+        self,
+        [a, b]: [&Surface; 2],
+        [ae, be]: [&Extent2d; 2],
+        p: Option<Accuracy>,
+        q: Option<Accuracy>,
+    ) -> Closed<Intersection> {
+        let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)));
+        let acc = reach.map_or_else(
+            || [p.unwrap_or(Accuracy::ZERO), q.unwrap_or(Accuracy::ZERO)],
+            |r| [r, r],
+        );
+        analytic::intersect(a, ae, b, be, acc, self.a.resolution())
     }
 }
 

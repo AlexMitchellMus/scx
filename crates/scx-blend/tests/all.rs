@@ -59,6 +59,7 @@ mod foot_past_top;
 mod full_round;
 mod g2_corner_insert;
 mod geom;
+mod hair_off_end;
 mod hole_rim;
 mod hole_rim_on_chamfer;
 mod hollow;

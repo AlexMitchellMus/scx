@@ -530,24 +530,32 @@ fn leave_fenced(
                     if form.is_none() && iso.is_none() {
                         return Err(undecided);
                     }
-                    // only across a smooth seam, the double root the system cannot prove
+                    // across a smooth seam, the double root the system cannot prove; or across
+                    // a seam whose faces meet at a kink too slight for the system to prove
+                    // its near-double root (a drafted wall's fit, only G0 across its knots, row
+                    // PF1602): read across the edge's fence or the support's iso line, which
+                    // hold whatever the angle there, wherever the trace runs, and not taken as
+                    // smooth
                     let scale = lv.station(bracket[0], budget)?.offsets();
                     let scale = scale[0].abs().max(scale[1].abs());
-                    match crate::sides(body, c.edge, scale, budget, stop) {
-                        Err(TraceError::Smooth { .. }) => {}
+                    let smooth = match crate::sides(body, c.edge, scale, budget, stop) {
+                        Err(TraceError::Smooth { .. }) => true,
                         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-                        _ => return Err(undecided),
-                    }
+                        Ok(_) => false,
+                        Err(_) => return Err(undecided),
+                    };
                     let gauge = match (&form, iso) {
                         (Some(form), _) => Gauge::Form(form),
-                        (None, Some((axis, at))) if seams => Gauge::Iso { axis, at },
+                        (None, Some((axis, at))) if seams || !smooth => Gauge::Iso { axis, at },
                         // a curved support's smooth seam is read only where `seams` reads
                         // them, as a cylinder's ruling and a torus's parallel are: this pass
                         // finds no crossing there, as with an analytic face's double root
                         (None, Some(_)) => continue,
                         (None, None) => return Err(undecided),
                     };
-                    fenced.push(k);
+                    if smooth {
+                        fenced.push(k);
+                    }
                     match lv.by_forms(
                         &candidates,
                         &[(k, gauge)],

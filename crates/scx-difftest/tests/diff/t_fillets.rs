@@ -188,7 +188,15 @@ const DIFFERS: [(&str, &str); 4] = [
 /// no closed form of the volume; the pin's own build on its own model, 31658.749214567 and
 /// 31638.816646247, whose rails its test checks against their closed forms at 1e-4. The pin
 /// run on the recorded body refuses both.
-const TRUTHS: [(&str, usize, f64, f64); 15] = [
+///
+/// `pt-86450fdcc46646df#0` and `pt-92f9afe6c037f4b1#0` (the pin's
+/// `a_round_on_a_turned_spheres_rim_builds`, #21940, the socket of the sphere turned a quarter
+/// about z and then 0.01 and 0.1 rad about x, row `PF1599`): the plate `5 r` square and `r`
+/// thick (r = 0.975) less the half ball, `25 r^3 - 2/3 pi r^3`, less the ring a round of 0.3
+/// takes off where the ball meets the plate's face through its centre (the pin's
+/// `sphere_on_plane_round`): 21.230274639 - 0.084201229 = 21.146073410. The turn moves only
+/// the seam and the poles, not the volume.
+const TRUTHS: [(&str, usize, f64, f64); 17] = [
     (
         "4365-fillet-top-outline-chain-ending-at-boss",
         3,
@@ -249,6 +257,8 @@ const TRUTHS: [(&str, usize, f64, f64); 15] = [
     ("pt-66197eecf85b9978", 0, 23751.998953190, ACCURACY),
     ("pt-5f9ad03b90549727", 0, 31658.749214567, ACCURACY),
     ("pt-5dd9286d12aa2c90", 0, 31638.816646247, ACCURACY),
+    ("pt-86450fdcc46646df", 0, 21.146073410325, ACCURACY),
+    ("pt-92f9afe6c037f4b1", 0, 21.146073410325, ACCURACY),
 ];
 const OPS: [&str; 5] = [
     "blend_dropping",
