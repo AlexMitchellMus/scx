@@ -437,9 +437,18 @@ fn pair(
             }
         }
     }
-    // A plane meeting a NURBS face only on sides of its domain, from the nets (`side`
-    // module doc): every common point is on that face's boundary, so no crossing.
-    if side::meets_on_sides_only(a.surface(), b.surface()) {
+    // A plane meeting a NURBS face only next to sides of its domain, from the nets (`side`
+    // module doc): every common point is within the allowance of that face's boundary, so
+    // no crossing.
+    let accs_mm = accs.map(|acc| acc.length().mm());
+    let faces = [a, b];
+    let fits = |k: usize, strip, room| {
+        let (Some(&face), Some(&acc)) = (faces.get(k), accs_mm.get(k)) else {
+            return false;
+        };
+        side::boundary_within(face, strip, acc, zone, room, budget)
+    };
+    if side::meets_near_sides_only(a.surface(), b.surface(), allowed, fits) {
         return Ok(());
     }
     // The closed-form intersection: one unit.
@@ -487,7 +496,6 @@ fn pair(
         // apart, so the first face less all its bands is asked against the other as the
         // strips cut it, and each band of the first against the second less that edge's band.
         // Decided before anything is asked.
-        let accs_mm = accs.map(|acc| acc.length().mm());
         let bands = band::banded(body, [a, b], [ea, eb], &shared, allowed, accs_mm, budget);
         let rest = bands.iter().fold(vec![ia_box], |boxes, [band_a, _]| {
             boxes.into_iter().flat_map(|bx| band_a.beyond(bx)).collect()
