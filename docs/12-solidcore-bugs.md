@@ -120,6 +120,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`surface-join-ignores-second-knots-across`](#surface-join-ignores-second-knots-across): joining two surfaces whose knots across the joint differ moves the second one off itself.
 - [`deform-kept-tangent-turns-end-over`](#deform-kept-tangent-turns-end-over): moving a spline's end while asking for the tangent it already has turns the end over.
 - [`deform-rational-end-tangent-weighted`](#deform-rational-end-tangent-weighted): moving a rational spline's end with a tangent asked gives another tangent.
+- [`spline-corner-side`](#spline-corner-side): the closest point of a control spline at a corner gets its side from whichever span was searched first.
 
 **Solver, boxes and queries**
 
@@ -1172,6 +1173,15 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: `NurbsSurface::joined` refuses the pair (`LinesUnpaired`). A caller makes the knots compatible first.
 - Evidence: a probe of the pin's `join` on these nets; research 88, "surface port slice 3 as built".
 - Seen: current pin.
+
+### `spline-corner-side`
+
+**At a corner of a control spline (a polyline's vertex, or a knot held `degree` times), the side of the query the pin's `bspline_closest` reports follows whichever of the two spans meeting there it searched first.** Its signed distance takes the tangent of the span its best point came from. Where the two spans' tangents put the query on opposite sides, the answer flips with the order its boxes sort in. The query is then in the corner's normal cone, outside the bend: on the right of a left turn, so the distance is negative there.
+- Example: the open uniform degree-1 spline through (-5.575, -4.112) (-1.388, -9.244) (9.693, -2.215) (-0.232, -3.410) (9.615, -6.526) (-7.991, 4.233) (5.294, 0.515) (-6.714, 7.122), queried at (7.351, 1.229). The foot is the vertex (5.294, 0.515), where the line turns left by about 150 degrees. The pin gives +2.177204; the truth is -2.177204.
+- Of 3000 random splines (degrees 1 to 9, open, closed and given knots), 17 feet at corners differ in sign only; the other 2983 agree to 1e-9 with the same gradient flag.
+- scx (`scx_curve::planar_closest::bspline_closest`) reads both tangents at a corner foot and takes the side outside the bend where they disagree (`a_corner_foot_is_outside_the_bend`). Where they agree, the answer is the pin's.
+
+Evidence: a pin probe of `curve::fit_projection::bspline_closest` on those 3000 cases and research 88, "sketch2 port slice 1 as built". Current pin.
 
 ## Solver, boxes and queries
 
