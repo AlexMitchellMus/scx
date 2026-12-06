@@ -324,3 +324,43 @@ fn a_pole_of_order_four_is_meshed_with_its_triangles_mean_normal_and_named() {
         );
     }
 }
+
+/// The display plan of the order-`n` patch solid: face 0's pole nodes.
+fn plan_poles(n: usize) -> Vec<scx_tess::PoleRule> {
+    let (body, _) = patch_solid(n);
+    let chord = 0.002 * L * 3f64.sqrt();
+    let spec = TessSpec::new(Length::from_mm(chord), body.resolution()).unwrap();
+    let (p, _) =
+        scx_tess::display_plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let face = p.faces.iter().find(|f| f.face.index() == 0).unwrap();
+    // Every pole node is fixed, at the pole's point.
+    for q in &face.poles {
+        let k = q.node as usize;
+        assert!(k < face.fixed.len());
+        assert_eq!(face.fixed[k], Point3::new(0.0, 0.0, 0.0));
+    }
+    face.poles.iter().map(|q| q.rule).collect()
+}
+
+/// The plan side of the pin's `a_pole_of_order_two_or_three_has_the_exact_limit_normal_per_triangle`:
+/// a pole of order three is a `PoleNode` with the limit rule on each triangle's copy (the
+/// shader's step does not give its normal), along the collapsed parameter.
+#[test]
+fn a_plans_pole_of_order_three_is_named_with_the_limit_rule() {
+    let rules = plan_poles(3);
+    assert!(!rules.is_empty());
+    assert!(
+        rules
+            .iter()
+            .all(|r| matches!(r, scx_tess::PoleRule::Limit { .. })),
+        "{rules:?}"
+    );
+}
+
+/// The plan side of the pin's `a_pole_of_order_four_is_meshed_with_its_triangles_mean_normal_and_named`:
+/// the refused limit is one `Averaged` node.
+#[test]
+fn a_plans_pole_of_order_four_is_one_averaged_node() {
+    let rules = plan_poles(4);
+    assert_eq!(rules, vec![scx_tess::PoleRule::Averaged]);
+}

@@ -42318,6 +42318,12 @@ Swap row KC-6 (kernel-crate audit): three body queries SolidCraft's kernel crate
 - `nurbs_sheet` -> `scx_make::nurbs_sheet` (already). `planar_supported` / `nurbs_region_sheet_with_planar_support` -> `scx_nurbs_surface::planar_chart::PlanarTensor` (ledger `face_surface::planar_tensor` partial): not in this slice. `recharted` / `fitted_*` -> SolidCraft `fill::rechart_tensor`, audit SCX-HAS (scx_surfacing fill, scx_mass rechart); its distance is sampled in SolidCraft: not moved here. `tspline_sheet` / `patch_faces`: next slice.
 - Tests (scx-make `tests/face_nurbs.rs`): `an_oblique_trim_on_a_parallelogram_patch_has_half_its_area` (closed-form area, edges on pcurves to 1e-12), `an_oblique_trim_across_a_knot_of_the_cylinder_lies_on_its_pcurve` (rational, crossing the quarter knot, valid sheet). Changed on purpose: `what_is_not_an_iso_line_box_is_refused_by_name` no longer asserts that a triangle with a slanted side is refused `Unsupported::Segment` (it is now made; the arc, box and seam refusals stay). No test removed.
 - sampled: none. retries: none. slow-downs: none to existing work (only trims that were refused now build; each oblique edge charges its restriction to the budget). solidcore bugs: none. pin-shape: none.
+
+## kc-surf1 port slice 4 as built (12-06, area-kc-surf1-4): KC-5 patch sheet (T-spline Bézier elements)
+- `tspline.rs patch_faces` (and `tspline_sheet`'s irregular branch) -> `scx_surfacing::patches::patch_sheet` (new): tensor patches each over its whole domain, its box in one shared parameter plane (a T-spline's Bézier elements, made by the app's own T-spline type). One face per patch by scx-brep's iso-line writer, each side cut at the other patches' corners on its line (SolidCraft's keys by parameter bits, `-0` read as `0`), then `scx_stitch::stitch(.., Want::Sheets)` makes the coincident corners and pieces one, proved; a pair it cannot prove is left open in the report, never guessed. Edges are exact iso-curves of each patch, pcurves the side segments; the front follows each surface's normal as SolidCraft's. SolidCraft's tolerance (`max(1e-6 diagonal, 1e-5)`) is the document's resolution. Typed `PatchSheetError { Empty, Patch { patch, error }, Stitch }`.
+- `tspline_sheet`'s regular branch (one tensor face) stays the adapter's choice: `scx_make::nurbs_sheet` of the T-spline's tensor surface (the T-spline type is SolidCraft's, `solidcraft_geom::tspline`). With slice 3 (region sheets), KC-5 is moved but for `planar_supported` (PlanarTensor, ledger partial) and the fitted recharts (fill, SCX-HAS).
+- Tests (scx-surfacing `tests/fill.rs`): `patches_meeting_at_a_t_junction_sew_into_the_whole_saddle` (three pieces of one bilinear saddle at a T-junction: three faces, ten edges, seven open on the rim, none left by the stitch, area the whole saddle's to 1e-10; empty refused). SolidCraft's T-spline tests (`tspline.rs` `tests`) need its T-spline type: not ported (test-gaps line). No test removed.
+- sampled: none. retries: none. slow-downs: none (a new op). solidcore bugs: none. pin-shape: none.
 ### kc-make1 slice 2 as built (2026-12-06): PF1368 a loft section's line of no length
 
 **Was.** A loft section holding a line whose two ends are one point (a corner drawn twice) was refused
@@ -42748,6 +42754,46 @@ SolidCraft's welds (doc `weld_edge`, `weld_spot`, `weld_fusion`, `weld_projectio
 - sampled: none. retries: none. slow-downs: none added (the change admits a case that refused before; the check is
   one angle test per arc). solidcore bugs: none. pin-shape: none.
 
+## sweep-gaps2 port slice 2 as built (12-06, area-sweep-gaps2-2): exact round walls on a straight twist/scale sweep (KC-4 part 1)
+
+- **What.** A whole circle of the profile centred on a straight path's line (every piece a line on the start's line,
+  the profile square to it) keeps its wall exactly under a twist and an end scale: a cylinder, or a cone under an end
+  scale, its seam the straight line between its seam points at the two ends (the end rim starts at the untwisted
+  seam point; the end cap's loop is the same circle). Decided up front from the geometry (`along::Round`), no
+  Boolean, no fallback. The rest of the profile keeps the procedural walls.
+- **Against SolidCraft.** The app (`smlib_sweeps::sweep_controlled` with `straight_axis`, `circle_on_axis`,
+  `skinned_controlled`) only does this without an end scale: it skins the profile without its on-axis holes and cuts
+  them back as cylinders by one Boolean each, sweeps an all-circles profile untwisted, and falls back to skinning
+  everything when either fails (two catch-and-retry sites, not ported: scx's route is decided before building). Under
+  an end scale the app skins; scx's cone is the exact wall (each section's circle grows linearly with the length).
+- **Mapping.** app `straight_axis` -> `along::build` `straight` (whole); app `circle_on_axis` -> `Round` (whole,
+  whole circles; arcs centred on the line inside a loop stay procedural, as the app skins them); app
+  `skinned_controlled` bore cut -> `along::round_wall` (replaced: the wall is the cylinder from the start); app's two
+  fallbacks -> not needed (route decided up front).
+- **Tests.** New scx-make tests/sweep_round_walls.rs: `a_twisted_square_keeps_its_bore_a_cylinder` (app case shape:
+  square with an on-axis hole, quarter twist; hole wall a Cylinder, volume `A L`, scx_check clean),
+  `a_twisted_scaled_ring_is_two_cones` (both walls Cones, the frustums' difference to 1e-9, clean),
+  `a_bore_off_the_line_is_swept_as_before` (procedural). Rig sweeps (98 cases): no line worse; 3 lines that were
+  `unsupported #4` (23057 bend cases) now built truth on this branch's main (not attributed to this slice).
+- **Cost.** `a_twisted_square_keeps_its_bore_a_cylinder`, instructions:u, one core, best of 3: main's sweep alone
+  68.90 G (procedural hole wall); this slice's sweep + volume + check 1.59 G.
+- sampled: none. retries: none. slow-downs: none (faster where it applies). solidcore bugs: none. pin-shape: none.
+
+## sweep-gaps2 port slice 3 as built (12-06, area-sweep-gaps2-3): a tapered extrusion with a straight foot (KC-4 part 2)
+
+- **What.** `scx_taper::extrude_footed(region, frame, span, taper, foot, cx)`: straight walls for `foot`, then walls
+  sloping from the knee at `atan(d tan(a) / (d - f))`, so the end cap lands where the plain taper over the whole span
+  puts it. Built as SolidCraft builds it: the foot's prism (`scx_make::extrude`), the sloped part (`extrude`), one
+  union Boolean across the knee; every face traced to its role (`FootedFaces`, walls `[loop][seg] = [foot, slope]`).
+  A foot not strictly inside the span is refused (`FootedError::Foot`). scx-taper now depends on scx-boolean (layers
+  order already allows it).
+- **Mapping.** app `smlib_sweeps::extrude` foot branch (791-826) -> `scx_taper::footed` (whole, the union route; the
+  rig arm for the app's footed extrude is not wired: the rig has no foot param yet).
+- **Tests.** New scx-taper tests/footed.rs: `a_footed_square_taper_is_a_prism_under_a_frustum` (volume prism + frustum
+  to 1e-9, 10 faces, foot walls square planes), `a_foot_reaching_the_end_is_refused`.
+- sampled: none. retries: none. slow-downs: none (new op; one Boolean as the app). solidcore bugs: none.
+  pin-shape: union of two solids across the knee (the app's shape); the scx-idiom alternative is one staged taper
+  build with a zero-draft first stage (scx-taper `plan` stages), which would skip the Boolean and its face tracing.
 ## dc-scx6 slice 2 as built (12-06, area-dc-scx6-2): PF1531, SolidCraft's non-display uses of EvalSurface
 
 SolidCraft uses solidcore's display evaluator `EvalSurface` (`solidcore_tess`, from kernel `eval::plan`) as a general exact evaluator in four places outside the display path (coord review 94, M1). Each needs only what `scx_surface::Surface` already gives, in the face's own uv, so this row builds no second evaluator form and waits on nothing from tess-plan2's `form.rs`. One helper was missing and is added: `Surface::chart_parameters`.
@@ -42771,3 +42817,29 @@ What each use needs, and its scx counterpart:
 The proposal was "overlap with a kept side of the other ring"; on _7 the other ring keeps no side over that stretch (its kept side ends at y 23.58), so the overlap rule does not reach it. Lying on the sheet is the condition the data shows.
 
 Rows moved: fillet1019_4 and _7, NotEnclosed -> TangentNeighbours (the pin's reason). No other replay row moved. Cost: only on paths already refusing NotEnclosed; one surface foot per side and ring first, then the smoothness, then the trim. Instructions, best of 3: fillet1019_4 1.853e9 -> 1.878e9 (+1.3%), fillet1019_7 1.090e9 -> 1.166e9 (+7%), inset_cube_1x1fillet_5 1.696e8 -> 1.697e8.
+## tess-plan2 port slice 3 as built (12-06): plan.rs (WG-J)
+
+- `scx_tess::display_plan(body, spec, budget, stop) -> (TessPlan, PlanStats)`: one mesher run with corner capture
+  on (`face::Capture`), then emission. The plan's mesh is `plan`'s bit for bit (tested on five primitives at two
+  chords); `plan`, `tessellate` and isoparms keep capture off or as before.
+- Corner capture (review B2): `curved::TriCorners { uv, pole: [CornerPole; 3] }` in `Points::corners`, pushed at
+  the curved and planar emissions (after the flip swap), truncated in `back`, cleared per cut round, and spliced
+  round `replace` (which now returns the face's old span). `AtPole::Limit` carries the foot and the order (m2), so
+  emission asks the surface nothing again.
+- `TessPlan { mesh: Arc<Mesh>, surfaces, faces }`, `FacePlan { face, surface, uv, index, fixed, normals, flip,
+  triangles, poles, gap }`, `PoleNode`, `PoleRule { Limit { along, reach }, Averaged, Middle }`, `NodeMesh`;
+  `mesh()`, `node_mesh()` (a copy, M3), `edges()`/`edge_faces()` by body edge index (m6),
+  `faces_with_triangles`, `vertex_count`, `transformed` (a reflection turns triangles and `flip`, as
+  `Mesh::transformed`; the pin refuses it). `PlanStats` gains `unformed`, `approximated`, `sampled_forms`.
+- Nodes keyed by (mesh index, uv bits) in first-appearance order, fixed by membership (body vertex, edge polyline
+  point, pole); an averaged pole is one node. `flip` read from the mesh at the face's first corner off a pole.
+- Poles: a first-order limit corner is a copy per triangle at its foot; the CPU twin of the shader
+  (`PlanSurface::shader_normal`: `stable_normal`, `collapsed_boundary`, `available_step`, the stepping loop) must
+  agree with the mesh corner normal within `SHADER_AGREEMENT` = 1e-3 (ruling "TESS PLAN POLE TWIN BOUND"), else
+  the node is a `PoleNode::Limit`; order 2-3 always `Limit`; refused `Averaged`; no limit `Middle` (new: the pin
+  calls the evaluator's `Degenerate` a `PoleNode` too).
+- Tests: `tests/display_plan.rs` (8: mesh bit for bit, nodes on forms with the mesh's normals, seam nodes, node
+  mesh a copy, determinism, edges by index, moved and mirrored plans, sphere poles drawn by the shader);
+  `tests/poles.rs` (+2: order three named `Limit`, order four one `Averaged` node).
+- Not done here (gaps): the B2 capture test on mend/lenient/flat-removal/`replace` corpus cases, LOD approximant
+  drop, the pin's `tests/pole.rs` cone apex and closed-spline cases, `mesher/tests.rs` plan fields.

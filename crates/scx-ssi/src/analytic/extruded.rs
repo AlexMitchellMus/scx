@@ -273,18 +273,17 @@ pub(super) fn across(
     meet(&sweep, plane, pe, tol, order)
 }
 
-/// A ruled net's pair of control points along the sweep at one generator index, with
-/// their weights when rational.
-type Rung = ([f64; 3], [f64; 3], Option<[f64; 2]>);
-
-/// The section of a NURBS surface that is an extrusion, by `plane` (row `PF543`): the pin's
-/// `IsNurbSurfaceSurfOfExtrusion` recognises a B-spline surface of degree one and two rows
-/// in one direction whose rows differ by one vector, and intersects it as the extrusion. Here
-/// the two rows `B` and `T` over `[lo, hi]`, with `D = T_0 - B_0`, make the surface
-/// `B(t) + s D + s (T(t) - B(t) - D)` (`s` the place in `[lo, hi]`), within
-/// `max |T_i - B_i - D|` of the extrusion `B(t) + s D` (equal weights in each pair; the
-/// convex hull); that bound and the section's rounding within `tol` give [`carried`]'s
-/// answer for the extrusion. `None` otherwise.
+/// The section of a NURBS surface that is an extrusion, by `plane` (rows `PF543`, `PF1514`): the
+/// pin's `IsNurbSurfaceSurfOfExtrusion` recognises a B-spline surface whose rows along one
+/// direction are translates of each other, and intersects it as the extrusion. Here the net is
+/// of degree one in the sweep direction, its `k` columns `C_j` at the Greville places `g_j` (the
+/// sweep knots `lo = g_0 < ... < g_{k-1} = hi`); with `E = (C_{k-1,0} - C_{0,0}) / (hi - lo)` the
+/// surface is within `max |C_{j,i} - C_{0,i} - (g_j - lo) E|` of the extrusion
+/// `C_0(t) + (s - lo) E` (weights along each row equal but for rounding, whose drift is
+/// added; the convex hull of each span); that
+/// bound and the section's rounding within `tol` give [`carried`]'s answer for the extrusion.
+/// Two columns is scx's own extrude; more is a ruled net grown along its sweep
+/// (`scx_surface::extend_sides`, the extended closure's NURBS rings). `None` otherwise.
 pub(super) fn ruled(
     n: &NurbsSurface<3>,
     se: &Extent2d,
@@ -293,57 +292,79 @@ pub(super) fn ruled(
     tol: f64,
     order: Order,
 ) -> Option<Intersection> {
-    let (gen_axis, sweep_axis, swapped) = if n.degree(ParamAxis::V) == 1 && n.points().ncols() == 2
-    {
+    let (gen_axis, sweep_axis, swapped) = if n.degree(ParamAxis::V) == 1 {
         (ParamAxis::U, ParamAxis::V, false)
-    } else if n.degree(ParamAxis::U) == 1 && n.points().nrows() == 2 {
+    } else if n.degree(ParamAxis::U) == 1 {
         (ParamAxis::V, ParamAxis::U, true)
     } else {
         return None;
     };
     let sk = n.knots(sweep_axis);
-    let (lo, hi) = (*sk.first()?, *sk.last()?);
-    if !(sk.len() == 4 && lo < hi) {
+    // Degree one: the column places are the knots between the doubled ends.
+    let places = sk.get(1..sk.len().checked_sub(1)?)?;
+    let (lo, hi) = (*places.first()?, *places.last()?);
+    if !(places.len() >= 2 && lo < hi && places.windows(2).all(|w| matches!(w, [a, b] if a < b))) {
         return None;
     }
-    let pair = |i: usize| -> Option<Rung> {
-        let ((a, b), w) = if swapped {
-            (
-                (*n.points().get(0, i)?, *n.points().get(1, i)?),
-                n.weights().map(|w| Some([*w.get(0, i)?, *w.get(1, i)?])),
-            )
-        } else {
-            (
-                (*n.points().get(i, 0)?, *n.points().get(i, 1)?),
-                n.weights().map(|w| Some([*w.get(i, 0)?, *w.get(i, 1)?])),
-            )
-        };
-        Some((a, b, w.flatten()))
-    };
-    let count = if swapped {
-        n.points().ncols()
+    let (count, cols) = if swapped {
+        (n.points().ncols(), n.points().nrows())
     } else {
-        n.points().nrows()
+        (n.points().nrows(), n.points().ncols())
     };
-    let (b0, t0, _) = pair(0)?;
-    let d = Vec3::new(t0[0] - b0[0], t0[1] - b0[1], t0[2] - b0[2]);
+    if cols != places.len() {
+        return None;
+    }
+    let at = |i: usize, j: usize| -> Option<([f64; 3], Option<f64>)> {
+        let (r, c) = if swapped { (j, i) } else { (i, j) };
+        let w = match n.weights() {
+            Some(w) => Some(*w.get(r, c)?),
+            None => None,
+        };
+        Some((*n.points().get(r, c)?, w))
+    };
+    let (first, _) = at(0, 0)?;
+    let (last, _) = at(0, cols - 1)?;
+    let along =
+        Vec3::new(last[0] - first[0], last[1] - first[1], last[2] - first[2]) * (1.0 / (hi - lo));
     let mut bottom = Vec::with_capacity(count);
     let mut weights = n.weights().map(|_| Vec::with_capacity(count));
     let mut off = 0.0_f64;
+    let mut drift = 0.0_f64;
+    let (mut lows, mut highs) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for i in 0..count {
-        let (b, t, w) = pair(i)?;
-        if let (Some(ws), Some([wb, wt])) = (weights.as_mut(), w) {
-            if wb != wt {
-                return None;
+        let (b, wb) = at(i, 0)?;
+        for (j, &g) in places.iter().enumerate().skip(1) {
+            let (t, wt) = at(i, j)?;
+            if let (Some(wb), Some(wt)) = (wb, wt) {
+                if !(wb > 0.0 && wt > 0.0) {
+                    return None;
+                }
+                drift = drift.max((wt / wb - 1.0).abs());
             }
-            ws.push(wb);
+            for ((lo, hi), (x, y)) in lows.iter_mut().zip(highs.iter_mut()).zip(t.iter().zip(b)) {
+                *lo = lo.min(*x).min(y);
+                *hi = hi.max(*x).max(y);
+            }
+            let gap = Vec3::new(t[0] - b[0], t[1] - b[1], t[2] - b[2]) - along * (g - lo);
+            off = off.max(gap.length());
         }
-        let gap = Vec3::new(t[0] - b[0], t[1] - b[1], t[2] - b[2]) - d;
-        off = off.max(gap.length());
+        if let (Some(ws), Some(w)) = (weights.as_mut(), wb) {
+            ws.push(w);
+        }
         bottom.push(b);
     }
+    // Weights along a row equal but for rounding (an extension's rows are built by arithmetic):
+    // each point of the net is a convex combination of its control points, and moving the
+    // weights by at most the relative `drift` moves the combination's coefficients by at most
+    // `2 drift / (1 - drift)` in sum, so the point by that times the net's diameter
+    // (`diam`, enclosing the translates too, which lie within `off` of the net's points).
+    if drift > 1e-9 {
+        return None;
+    }
+    let ([l0, l1, l2], [h0, h1, h2]) = (lows, highs);
+    let diam = Vec3::new(h0 - l0, h1 - l1, h2 - l2).length() + off;
+    off += 2.0 * drift / (1.0 - drift) * diam;
     let c = NurbsCurve::new(n.knot_vector(gen_axis).clone(), bottom, weights).ok()?;
-    let along = d * (1.0 / (hi - lo));
     let (us, vs) = ([se.min().x, se.max().x], [se.min().y, se.max().y]);
     let (u, v) = if swapped { (vs, us) } else { (us, vs) };
     let sweep = Sweep {

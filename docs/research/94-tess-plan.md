@@ -295,8 +295,12 @@ mesh keeps the exact definition, unchanged.
 - **The CPU twin of the shader's normal logic (M4, ruled).** `form.rs` ports the shader's pole handling:
   `collapsed_boundary` (a node on a collapsed side only when its parameter equals the end knot exactly and the
   boundary is clamped) and the stepping loop that takes the normal a little inside. A test runs it on every
-  corpus face drawn on the GPU: at each split pole copy, the twin's normal is within the pin's `TURN` of that
-  triangle's mesh corner normal. In emission the same check decides: a copy outside it makes the face's pole a
+  corpus face drawn on the GPU: at each split pole copy, the twin's normal is within `SHADER_AGREEMENT` (1e-3,
+  the shader's own agreement bound between two steps) of that triangle's mesh corner normal. Amended 12-06 (ruling
+  "TESS PLAN POLE TWIN BOUND"): the pin's `TURN` (1e-6) compares two exact normals, but the shader steps
+  `h = 1e-4 (1 + max(|u|, |v|))` inside, so even a sphere pole's drawn normal is about 1e-4 off the exact limit,
+  and 1e-6 would send every pole face to the CPU. The stepping loop is the GPU's rule emulated as written, not a
+  retry (no Owed tag). In emission the same check decides: a copy outside it makes the face's pole a
   `PoleNode` (the face goes to the CPU), never a wrong normal on screen. The face box is not padded along a pole
   direction (§6), so the exact-equality test holds by construction.
 - The mesh's corner normals do not change. As in the pin, SolidCraft rejects faces with `PoleNode`s on the

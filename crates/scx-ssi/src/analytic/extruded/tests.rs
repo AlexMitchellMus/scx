@@ -358,6 +358,86 @@ fn a_ruled_net_of_two_rows_one_vector_apart_is_cut_as_its_extrusion() {
     assert!(matches!(got, Closed::General), "{got:?}");
 }
 
+#[test]
+fn a_ruled_net_grown_along_its_sweep_is_cut_as_its_extrusion() {
+    // The two-row net of the test above grown along its sweep (PF1514: the extended
+    // closure's NURBS ring, `extend_sides`): four columns at the places 0, 1/4, 3/5 and 1, each
+    // the arc moved by its place times `4 E`, is the same surface and the same section.
+    let (c, along, s, se) = leaning_arc();
+    let d = along * 4.0;
+    let places = [0.0, 0.25, 0.6, 1.0];
+    let grown = |shift: &dyn Fn(usize, usize) -> f64, drift: f64| {
+        let pts: Vec<[f64; 3]> = c
+            .points()
+            .iter()
+            .enumerate()
+            .flat_map(|(i, p)| {
+                places.iter().enumerate().map(move |(j, &g)| {
+                    let g = g + shift(i, j);
+                    [p[0] + g * d.x, p[1] + g * d.y, p[2] + g * d.z]
+                })
+            })
+            .collect();
+        // Each column's weights scaled by `1 + j drift`: rounding in an extension's arithmetic.
+        let w: Vec<f64> = c
+            .weights()
+            .unwrap()
+            .iter()
+            .flat_map(|&w| (0..4_u8).map(move |j| w * (1.0 + f64::from(j) * drift)))
+            .collect();
+        let rows = c.points().len();
+        let net = scx_nurbs_surface::NurbsSurface::new(
+            c.knot_vector().clone(),
+            KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.6, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(rows, 4, pts).unwrap(),
+            Some(scx_nurbs_surface::Net::new(rows, 4, w).unwrap()),
+        )
+        .unwrap();
+        Surface::Nurbs(Arc::new(net))
+    };
+    let pe = rect(-10.0, -10.0, 10.0, 10.0);
+    let unit = rect(0.0, 0.0, 1.0, 1.0);
+    let want = one_curve(intersect(&s, &se, &wall_at(1.5), &pe, acc(1e-6), res(1e-6)));
+    let straight = grown(&|_, _| 0.0, 0.0);
+    let got = one_curve(intersect(
+        &straight,
+        &unit,
+        &wall_at(1.5),
+        &pe,
+        acc(1e-6),
+        res(1e-6),
+    ));
+    assert_eq!(got.span, want.span);
+    let (Curve::Nurbs(a), Curve::Nurbs(b)) = (&got.curve, &want.curve) else {
+        panic!("{got:?}")
+    };
+    for (p, q) in a.points().iter().zip(b.points()) {
+        for k in 0..3 {
+            assert!((p[k] - q[k]).abs() < 1e-12);
+        }
+    }
+    // One inner column moved along the vector by more than the tolerance: still a ruled
+    // surface of translates, but not linear in its sweep parameter, so not this extrusion.
+    let uneven = grown(&|_, j| if j == 2 { 1e-3 } else { 0.0 }, 0.0);
+    let got = intersect(&uneven, &unit, &wall_at(1.5), &pe, acc(1e-6), res(1e-6));
+    assert!(matches!(got, Closed::General), "{got:?}");
+    // Weights along a row apart by rounding (the PF1514 ring's differ in the last bits): the
+    // drift's bound is added and the section is the same; apart by more, not this extrusion.
+    let rounded = grown(&|_, _| 0.0, 4.0 * f64::EPSILON);
+    let got = one_curve(intersect(
+        &rounded,
+        &unit,
+        &wall_at(1.5),
+        &pe,
+        acc(1e-6),
+        res(1e-6),
+    ));
+    assert_eq!(got.span, want.span);
+    let reweighted = grown(&|_, _| 0.0, 1e-6);
+    let got = intersect(&reweighted, &unit, &wall_at(1.5), &pe, acc(1e-6), res(1e-6));
+    assert!(matches!(got, Closed::General), "{got:?}");
+}
+
 fn ruled_points(c: &NurbsCurve<3>, d: Vec3) -> Vec<[f64; 3]> {
     c.points()
         .iter()

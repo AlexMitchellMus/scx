@@ -24,9 +24,11 @@
 
 mod error;
 mod extrude;
+mod footed;
 mod writer;
 
 pub use error::{TaperDefect, TaperError, TaperRefusal, TaperUnsupported};
 pub use extrude::{SQUARE_COS, Taper, TaperFaces, extrude, span_along};
+pub use footed::{FootedError, FootedFaces, extrude_footed};
 pub use scx_make::Span;
 pub use scx_planar::Corner;

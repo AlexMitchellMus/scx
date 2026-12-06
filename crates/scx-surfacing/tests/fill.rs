@@ -394,3 +394,68 @@ fn picks_that_are_not_one_open_loop_fail_at_the_patch() {
         "{c:?}"
     );
 }
+
+/// Row KC-5: [`scx_surfacing::patches::patch_sheet`] (SolidCraft's `tspline_sheet` /
+/// `patch_faces`) on three pieces of one bilinear saddle laid as a T-junction: one piece below
+/// two, its top side cut at the others' shared corner. The sheet is one open shell with ten
+/// edges (each inner piece shared once), none left open between patches, and its area is the
+/// whole saddle's.
+#[test]
+fn patches_meeting_at_a_t_junction_sew_into_the_whole_saddle() {
+    use scx_mass::{MassSpec, mass};
+    use scx_num::extent2d::Extent2d;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surfacing::patches::{PatchSheetError, patch_sheet};
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap();
+    let net = Net::new(
+        2,
+        2,
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 4.0],
+        ],
+    )
+    .unwrap();
+    let whole = NurbsSurface::new(k(), k(), net, None).unwrap();
+    let piece = |s0, s1, t0, t1| {
+        whole
+            .restrict(&Extent2d::from_bounds(s0, t0, s1, t1).unwrap())
+            .unwrap()
+    };
+    let patches = [
+        piece(0.0, 2.0, 0.0, 1.0),
+        piece(0.0, 1.0, 1.0, 2.0),
+        piece(1.0, 2.0, 1.0, 2.0),
+    ];
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let sewn = patch_sheet(&patches, &mut plain.cx(&doc)).unwrap();
+    assert!(sewn.report.left.is_empty(), "{:?}", sewn.report.left);
+    let body = &sewn.done.body;
+    assert_eq!(body.faces().count(), 3);
+    assert_eq!(body.edges().count(), 10);
+    // Only the outer boundary (seven pieces) stays open.
+    assert_eq!(open_edges(body).len(), 7);
+    let area = |b: &Brep| {
+        let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap()).with_about(Point3::ORIGIN);
+        mass(
+            b,
+            &spec,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .area
+    };
+    let one = scx_make::nurbs_sheet(whole.clone(), None, &mut plain.cx(&doc)).unwrap();
+    let (got, want) = (area(body), area(&one.body));
+    assert!((got - want).abs() <= 1e-10 * want, "{got} vs {want}");
+    assert_eq!(
+        patch_sheet(&[], &mut plain.cx(&doc)).map(|_| ()),
+        Err(PatchSheetError::Empty)
+    );
+}

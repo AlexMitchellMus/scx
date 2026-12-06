@@ -553,8 +553,13 @@ fn off_pole(uv: [Point2; 3], pole: [bool; 3]) -> Option<Point2> {
 
 /// The normal a triangle's corner on a pole gets ([`pole_normal`]).
 enum AtPole {
-    /// The surface's limit normal along the triangle's way in.
-    Limit(Vec3),
+    /// The surface's limit normal along the triangle's way in, at the triangle's own point
+    /// of the pole (`foot`), and the pole's order there (an analytic pole's is one).
+    Limit {
+        normal: Vec3,
+        foot: Point2,
+        order: usize,
+    },
     /// The net's limit was refused (a pole of order above three, or one its enclosure cannot
     /// read): the corner takes the mean of the face's triangles' normals there
     /// ([`average_poles`]), and the face is named in [`crate::PlanStats::averaged_poles`].
@@ -589,7 +594,11 @@ fn net_of(surface: &Surface) -> Option<&NurbsSurface<3>> {
 fn pole_normal(surface: &Surface, uv: Point2, off: Point2, g: Point2, reach: f64) -> AtPole {
     if let Some(net) = net_of(surface) {
         return match net_limit(net, uv, off, reach) {
-            Ok(n) => AtPole::Limit(n),
+            Ok((normal, foot, order)) => AtPole::Limit {
+                normal,
+                foot,
+                order,
+            },
             Err(e) => AtPole::Refused(e),
         };
     }
@@ -624,7 +633,11 @@ fn pole_normal(surface: &Surface, uv: Point2, off: Point2, g: Point2, reach: f64
         let mid = surface.normal(g, [Approach::Above; 2])?.as_vec();
         Some(if n.dot(mid) < 0.0 { -n } else { n })
     };
-    limit().map_or(AtPole::None, AtPole::Limit)
+    limit().map_or(AtPole::None, |normal| AtPole::Limit {
+        normal,
+        foot,
+        order: 1,
+    })
 }
 
 /// [`pole_normal`] on a net: the foot is `uv` with the parameter the net is collapsed along
@@ -635,7 +648,7 @@ fn net_limit(
     uv: Point2,
     off: Point2,
     reach: f64,
-) -> Result<Vec3, NurbsSurfaceError> {
+) -> Result<(Vec3, Point2, usize), NurbsSurfaceError> {
     let collapse = net.collapse([uv.x, uv.y], reach)?;
     let foot = if collapse.along(ParamAxis::U) {
         Point2::new(off.x, uv.y)
@@ -646,7 +659,7 @@ fn net_limit(
     };
     let n = net.pole_normal([foot.x, foot.y], [off.x - foot.x, off.y - foot.y], reach)?;
     let [x, y, z] = n.normal;
-    Ok(Vec3::new(x, y, z))
+    Ok((Vec3::new(x, y, z), foot, n.order))
 }
 
 /// Gives each corner of `averaged` (a triangle's index in `mesh`, the mesh index of its pole
@@ -793,10 +806,36 @@ pub(crate) struct Points {
     /// Each triangle the faces' meshing wrote, with its corners' `uv`, when asked for
     /// (the display isoparm lines, [`crate::isoparms`]).
     pub(crate) written: Option<Vec<Written>>,
+    /// Each mesh triangle's corners ([`TriCorners`]), when a display plan asks: one per
+    /// triangle of the mesh being made, always.
+    pub(crate) corners: Option<Vec<TriCorners>>,
     /// Whether the face is filled leniently ([`Lenient::Yes`]): set by a display plan for
     /// one face meshed again after its boundary was refused for crossing itself
     /// ([`crate::face::plan`]).
     pub(crate) lenient: Lenient,
+}
+
+/// A mesh triangle's corners in its face's own `uv`, in the mesh's order of corners, and
+/// which are on a pole: kept, when a display plan asks, beside `Mesh::normals` and changed at
+/// the same places, so the `n`th is always the mesh's `n`th triangle's (research 94 §4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TriCorners {
+    pub(crate) uv: [Point2; 3],
+    pub(crate) pole: [CornerPole; 3],
+}
+
+/// How a mesh triangle's corner came by its normal at a pole: the mesher's own answer, kept
+/// for a display plan so it asks nothing of the surface again (research 94 §8).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CornerPole {
+    /// Not on a pole.
+    Off,
+    /// The surface's limit along the triangle's way in ([`AtPole::Limit`]), at its foot.
+    Limit { foot: Point2, order: usize },
+    /// The net refused the limit: the mean of the face's normals there ([`AtPole::Refused`]).
+    Averaged,
+    /// No limit points: the normal at the triangle's middle ([`AtPole::None`]).
+    Middle,
 }
 
 /// A triangle written to the mesh for `face`, as the mesh has it (in its order of corners): its
@@ -1515,10 +1554,16 @@ pub(crate) fn refine(
     for t in tris {
         let mut ids = [0u32; 3];
         let mut normals = [Vec3::ZERO; 3];
+        let mut kinds = [CornerPole::Off; 3];
         let c = corners(s, t).ok_or_else(lost)?;
         let g = middle(c.uv, c.pole);
         let off = off_pole(c.uv, c.pole);
-        for ((m, n), l) in ids.iter_mut().zip(normals.iter_mut()).zip(t) {
+        for (((m, n), kind), l) in ids
+            .iter_mut()
+            .zip(normals.iter_mut())
+            .zip(kinds.iter_mut())
+            .zip(t)
+        {
             let l = l as usize;
             let slot = s.mesh.get_mut(l).ok_or_else(lost)?;
             *m = if let Some(i) = *slot {
@@ -1541,8 +1586,16 @@ pub(crate) fn refine(
             let on_pole = s.pole.get(l).copied().unwrap_or(false);
             let normal = if on_pole {
                 match off.map(|o| pole_normal(surface, uv, o, g, zone)) {
-                    Some(AtPole::Limit(n)) => Some(n),
+                    Some(AtPole::Limit {
+                        normal,
+                        foot,
+                        order,
+                    }) => {
+                        *kind = CornerPole::Limit { foot, order };
+                        Some(normal)
+                    }
                     Some(AtPole::Refused(reason)) => {
+                        *kind = CornerPole::Averaged;
                         // Its place in the mesh: the triangles pushed so far.
                         averaged.push((mesh.triangles.len(), *m));
                         let at = *s.at.get(l).ok_or_else(lost)?;
@@ -1550,7 +1603,10 @@ pub(crate) fn refine(
                         // Any normal: the mean replaces it.
                         Some(Vec3::ZERO)
                     }
-                    Some(AtPole::None) | None => None,
+                    Some(AtPole::None) | None => {
+                        *kind = CornerPole::Middle;
+                        None
+                    }
                 }
             } else {
                 // On a crease the normal is the side's the triangle is on.
@@ -1597,6 +1653,20 @@ pub(crate) fn refine(
                 Written::new(id, [p, r, q], [x, z, y], [i, k, j])
             } else {
                 Written::new(id, [p, q, r], [x, y, z], [i, j, k])
+            });
+        }
+        if let Some(k) = s.corners.as_mut() {
+            let ([x, y, z], [i, j, l]) = (c.uv, kinds);
+            k.push(if flip {
+                TriCorners {
+                    uv: [x, z, y],
+                    pole: [i, l, j],
+                }
+            } else {
+                TriCorners {
+                    uv: [x, y, z],
+                    pole: [i, j, l],
+                }
             });
         }
         let [a, b, c] = ids;
