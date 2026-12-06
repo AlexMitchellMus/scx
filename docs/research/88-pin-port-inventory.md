@@ -42830,3 +42830,12 @@ What each use needs, and its scx counterpart:
   `tests/poles.rs` (+2: order three named `Limit`, order four one `Averaged` node).
 - Not done here (gaps): the B2 capture test on mend/lenient/flat-removal/`replace` corpus cases, LOD approximant
   drop, the pin's `tests/pole.rs` cone apex and closed-spline cases, `mesher/tests.rs` plan fields.
+
+## tess-plan2 port slice 4 as built (12-06): adapter notes, ledger, cone apex (WG-J)
+
+- 94 §13 gains the as-built adapter notes (accessors for the packer, `FacePlan::index`/`gap`, `PoleRule::Middle`,
+  the twin bound, reflections in `transformed`, `NodeMesh` conversion, the new stats).
+- Ledger: `mesher::poles::Face::into_eval` replaced by `form_of`; `kernel_form` not-needed (one surface type).
+  Pin `lib.rs::a_plans_surfaces_are_built_and_read_through_this_crate`: covered by `tests/display_plan.rs`, which
+  reads every plan type through `scx_tess`.
+- Test: `a_cone_apex_is_split_per_triangle` (plan side of the pin's `a_cone_apex_has_the_limit_normal_of_each_of_its_triangles`).

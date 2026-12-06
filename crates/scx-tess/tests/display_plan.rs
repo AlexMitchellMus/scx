@@ -290,3 +290,48 @@ fn a_spheres_poles_are_drawn_by_the_shader() {
         assert!(checked > 0);
     }
 }
+
+/// The plan side of the pin's `a_cone_apex_has_the_limit_normal_of_each_of_its_triangles`: a
+/// cone's apex is split per triangle at its foot (one fixed copy per way in), each copy
+/// either drawn by the shader within its agreement of the mesh's limit normal or named a
+/// `Limit` pole node; every node on the form.
+#[test]
+fn a_cone_apex_is_split_per_triangle() {
+    let body = cone(&at(), [mm(4.0), mm(0.0)], mm(10.0), &Document::default())
+        .unwrap()
+        .body;
+    let p = display(&body, 0.01);
+    on_forms("cone", &p);
+    let m = p.mesh();
+    let mut tri = 0;
+    let mut copies = 0;
+    for face in &p.faces {
+        let Some(s) = face.surface else {
+            tri += face.triangles.len();
+            continue;
+        };
+        let s = &p.surfaces[s as usize];
+        for (t, local) in face.triangles.iter().enumerate() {
+            for (c, &k) in local.iter().enumerate() {
+                let i = face.index[k as usize];
+                if face.index.iter().filter(|j| **j == i).count() < 3 {
+                    continue;
+                }
+                copies += 1;
+                assert!((k as usize) < face.fixed.len());
+                let named = face.poles.iter().any(|q| q.node == k);
+                if !named {
+                    let n = s.shader_normal(face.uv[k as usize]).unwrap();
+                    let n = if face.flip { -n } else { n };
+                    let mesh_n = m.normals[tri + t][c].normalized().unwrap().as_vec();
+                    assert!(
+                        (n - mesh_n).length() <= SHADER_AGREEMENT,
+                        "{n:?} {mesh_n:?}"
+                    );
+                }
+            }
+        }
+        tri += face.triangles.len();
+    }
+    assert!(copies > 0);
+}
