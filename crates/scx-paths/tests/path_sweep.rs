@@ -1128,17 +1128,28 @@ fn a_free_form_sweep_reports_its_placements() {
     assert!((s.middle - 0.5).abs() <= 0.5 / 16.0, "middle {}", s.middle);
 }
 
-/// A path of lines and arcs that starts off the profile's plane carries the profile rigidly
-/// from where it lies, as the pin does (PF1046): the unit disc square to the line but 1 ahead
-/// of its start moves 10 along it (`10 pi`), then turns a quarter about the arc's axis, which
-/// its centroid is 10 from across the plane (`pi / 2 * pi * 10`).
+/// A path of lines and arcs that starts off the profile's plane carries the profile back to
+/// its start, as SolidCraft does (12-06 ruling; the pin carried it on from where it lies,
+/// PF1046): the unit disc square to the line 1 along it sweeps the whole path, 10 along the
+/// line (`10 pi`), then a quarter about the arc's axis 10 from its centroid
+/// (`pi / 2 * pi * 10`).
 #[test]
-fn a_path_starting_off_the_profile_plane_is_carried_from_where_it_lies() {
+fn a_path_starting_off_the_profile_plane_carries_the_profile_back_to_its_start() {
     let (region, plane) = disc_off_origin(p3(1.0, 3.0, 0.0));
     let (body, faces) = swept(&region, &plane, &line_then_quarter());
     assert_eq!((faces.basis, faces.stations), (None, 0));
     solid(&body);
     near(volume(&body), 10.0 * PI + 5.0 * PI * PI, 1e-9, "carried");
+    // it covers the path exactly: its start cap on the plane x = 0 at the path's start, its
+    // end cap on y = 10 at the path's end (PF1046's carry started at x = 1 and ended on y = 11)
+    let (lo_x, hi_y) = body
+        .vertices()
+        .map(scx_brep::Vertex::point)
+        .fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q.x), b.max(q.y)));
+    assert!(
+        lo_x.abs() <= 1e-9 && (hi_y - 10.0).abs() <= 1e-9,
+        "x from {lo_x}, y to {hi_y}"
+    );
 }
 
 /// Shape laws through a corner of lines (PF1275, SolidCraft's `cornered_controlled`): the

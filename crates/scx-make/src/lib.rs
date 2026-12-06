@@ -55,6 +55,7 @@ mod ruled;
 mod screw;
 mod sheet;
 mod sheet_blend;
+mod sheet_side;
 mod sphere;
 mod spline_body;
 mod sweep;
@@ -112,6 +113,7 @@ pub use sheet_blend::{
     blend_edges, fillet_crossing, fillet_sheets, open_section_turns, point_frames, section_frames,
     section_frames_outward,
 };
+pub use sheet_side::{SideError, face_by_profile, turned_about_y};
 pub use sphere::{SphereFaces, sphere};
 pub use spline_body::{
     BodyKind, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace, SplinePcurve,

@@ -871,3 +871,46 @@ fn a_line_on_a_patch_up_to_its_crease_overlaps_it_to_the_crease() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(got[0].0.abs() <= 4.0 * TOL, "{got:?}");
 }
+
+/// A cubic profile `(0,0) (1,1) (2,1) (3,0)` swept along z from 0 to 5 (degree 1 along v).
+fn extruded_wall() -> (Surface, Extent2d) {
+    let mut points = Vec::new();
+    for [x, y] in [[0.0, 0.0], [1.0, 1.0], [2.0, 1.0], [3.0, 0.0]] {
+        for z in [0.0, 5.0] {
+            points.push([x, y, z]);
+        }
+    }
+    let n = NurbsSurface::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(4, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let se = n.domain();
+    (Surface::from(n), se)
+}
+
+/// `PF1282`: a line along an extruded wall's sweep, through the profile's end (the patch's
+/// straight side) or its middle, lies on the wall over the wall's height only (z 0..5, t 5..10
+/// of a line from z = -5), read in the cross-section before any search
+/// (`nurbs_hits::extruded`); one beside the profile by more than the tolerance meets nothing.
+#[test]
+fn a_line_along_an_extruded_wall_lies_on_it_over_its_height() {
+    let (s, se) = extruded_wall();
+    let ce = Extent1d::new(0.0, 15.0).unwrap();
+    for (x, y) in [(0.0, 0.0), (3.0, 0.0), (1.5, 0.75)] {
+        let got = hits(&line([x, y, -5.0], [0.0, 0.0, 1.0]), &ce, &s, &se).unwrap();
+        match got.as_slice() {
+            [CurveSurfaceHit::Overlap { t }] => assert!(
+                (t.min() - 5.0).abs() < 1e-9 && (t.max() - 10.0).abs() < 1e-9,
+                "{x} {y}: {t:?}"
+            ),
+            other => panic!("{x} {y}: {other:?}"),
+        }
+    }
+    for (x, y) in [(1.5, 0.75 + 2.0 * TOL), (-1.0, 0.0)] {
+        let got = hits(&line([x, y, -5.0], [0.0, 0.0, 1.0]), &ce, &s, &se).unwrap();
+        assert!(got.is_empty(), "{x} {y}: {got:?}");
+    }
+}

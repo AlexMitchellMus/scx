@@ -29,8 +29,9 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::Boundary;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, Sphere, Surface, SurfaceError, Torus,
-    extend, extend_by_distance, extend_by_distance_at, extend_by_margin, extend_offset_by_distance,
+    Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, SideGrown, Sphere, Surface, SurfaceError,
+    Torus, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
+    extend_offset_by_distance, extend_sides,
 };
 
 fn frame() -> Frame {
@@ -1319,4 +1320,104 @@ fn a_middle_radius_gn_round_past_a_foot_is_refused_by_name() {
         ),
         "{err:?}"
     );
+}
+
+/// The pin's triangle `(x, y) -> (x, y + x v)`, `x = 2u`, its corner (a pole) at u = 0.
+fn triangle() -> Surface {
+    let points = [0.0, 1.0, 2.0]
+        .iter()
+        .flat_map(|&x| [[x, 0.0, 0.0], [x, x, 0.0]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// Ported from the pin (`every_side_extends_in_turn_and_closed_or_collapsed_sides_are_left`,
+/// its triangle; `sides_extended_in_turn_each_meet_the_distance_at_the_face`): the pole's side
+/// is left, the others extended in turn, each v side meeting the distance at the face's middle
+/// (u = 0.5) though the u side before it widened the surface there; the source's net is kept
+/// inside, bit for bit. Natural and Tangent alike.
+#[test]
+fn sides_extended_in_turn_leave_the_pole_and_meet_the_distance_at_the_face() {
+    let t = triangle();
+    let d = 0.5;
+    for how in [ContinueAs::Natural, ContinueAs::Tangent] {
+        let e = extend_sides(&t, how, d).unwrap();
+        assert_eq!(
+            e.sides,
+            [
+                SideGrown::Collapsed,
+                SideGrown::Extended,
+                SideGrown::Extended,
+                SideGrown::Extended
+            ],
+            "{how:?}"
+        );
+        assert!(
+            e.to.x_min() == 0.0 && e.to.x_max() > 1.0,
+            "{how:?} {:?}",
+            e.to
+        );
+        assert!(
+            e.to.y_min() < 0.0 && e.to.y_max() > 1.0,
+            "{how:?} {:?}",
+            e.to
+        );
+        let at = |u: f64, v: f64| e.surface.point(Point2::new(u, v));
+        for (v_face, v_end) in [(0.0, e.to.y_min()), (1.0, e.to.y_max())] {
+            let reach = at(0.5, v_end).distance(at(0.5, v_face));
+            assert!((reach - d).abs() <= 1e-6 * d, "{how:?} {v_face}: {reach}");
+        }
+        for p in grid(&boxed(0.0, 0.0, 1.0, 1.0)) {
+            assert_eq!(e.surface.point(p), t.point(p), "{how:?} {p:?}");
+        }
+    }
+}
+
+/// A square tube, closed round u: its u sides are left (an extension would lap it), its v
+/// sides extended (the pin's full-turn cone in the same test).
+#[test]
+fn sides_extended_in_turn_leave_a_closed_direction() {
+    let ring = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+    let points = ring
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(5, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let s = Surface::Nurbs(Arc::new(n));
+    let e = extend_sides(&s, ContinueAs::Tangent, 0.25).unwrap();
+    assert_eq!(
+        e.sides,
+        [
+            SideGrown::Closed,
+            SideGrown::Closed,
+            SideGrown::Extended,
+            SideGrown::Extended
+        ]
+    );
+    assert_eq!(e.to.x_interval(), boxed(0.0, 0.0, 4.0, 1.0).x_interval());
+    let z = |v: f64| e.surface.point(Point2::new(0.5, v)).z;
+    assert!((z(e.to.y_min()) + 0.25).abs() <= 1e-6 && (z(e.to.y_max()) - 1.25).abs() <= 1e-6);
+}
+
+/// Only a NURBS surface is extended side by side: an analytic kind is its callers' to grow.
+#[test]
+fn sides_extended_in_turn_refuse_an_analytic_kind() {
+    let p = Surface::Plane(Plane::new(frame()));
+    assert!(matches!(
+        extend_sides(&p, ContinueAs::Tangent, 1.0),
+        Err(SurfaceError::NotExtendable { .. })
+    ));
 }

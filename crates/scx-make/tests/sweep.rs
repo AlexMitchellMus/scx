@@ -703,8 +703,9 @@ fn refuses_mitres_that_meet() {
     assert_mass(&b, tube(4.0, 8.0, 21.5, true), "zig");
 }
 
-/// A misplaced plain profile along a line is carried from where it lies (PF1046, the pin's
-/// `sweep_along_segments`): off the start, the unit square's prism `10`; tilted, every
+/// A misplaced plain profile along a line: off the start in a plane through it, moved in
+/// its plane to the start, the unit square's prism `10`; tilted at the start, carried from
+/// where it lies (PF1046, the pin's `sweep_along_segments`): tilted, every
 /// plane `z = c` holds its shadow, `cos(tilt) * 10` (to the walls' nets, 1e-7). One whose plane holds the path's tangent
 /// would sweep in its own plane into nothing; the pin refuses it since #23661, here as a
 /// crossing law.
@@ -923,6 +924,64 @@ fn a_profile_drawn_part_way_along_a_cornered_path_sweeps_the_whole_path() {
         (got.first - want.first).length() <= 1e-9 * want.first.length(),
         "first moment"
     );
+}
+
+/// SolidCraft's `a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it`
+/// itself: up a line and on round a quarter bend tangent to it, a smooth open path, the
+/// triangle drawn half way up the line sweeps the body the triangle drawn at the start
+/// sweeps (the 12-06 ruling: SolidCraft's body, where the pin carried the profile on from
+/// where it lies, PF1046).
+#[test]
+fn a_profile_drawn_part_way_along_a_smooth_path_sweeps_the_whole_path() {
+    let pieces = [
+        line(p3(-20.0, -15.0, 0.0), p3(-20.0, 15.0, 0.0)),
+        Piece::Arc {
+            centre: p3(-15.0, 15.0, 0.0),
+            axis: unit(0.0, 0.0, -1.0),
+            start: p3(-20.0, 15.0, 0.0),
+            angle: FRAC_PI_2,
+        },
+    ];
+    let want = measure_to(&triangle_at(-15.0, &pieces).unwrap(), 1e-9).unwrap();
+    let got = measure_to(&triangle_at(0.0, &pieces).unwrap(), 1e-9).unwrap();
+    assert_within(got.volume, got.error.volume, want.volume, "volume");
+    assert_within(got.area, got.error.area, want.area, "area");
+    assert!(
+        (got.first - want.first).length() <= 1e-9 * want.first.length(),
+        "first moment"
+    );
+}
+
+/// The body of a profile drawn part way along a smooth open path covers the path exactly
+/// (rulings 12-06 SWEEP: PROFILE PART WAY ALONG A SMOOTH OPEN PATH): the unit square drawn
+/// square to a line of 10 at 4 along it runs from the line's start to its end, `z` in
+/// `[0, 10]` (PF1046's carry from where it lies ran `[4, 14]`), the prism `10`.
+#[test]
+fn a_profile_drawn_part_way_along_a_line_covers_the_line_exactly() {
+    let pieces = polyline(&[Point3::ORIGIN, p3(0.0, 0.0, 10.0)]);
+    let at = Frame::new(
+        p3(0.0, 0.0, 4.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = sweep(
+        &region(&[square(1.0)]),
+        &at,
+        &path(&pieces),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let zs: Vec<f64> = m.body.vertices().map(|v| v.point().z).collect();
+    let (lo, hi) = zs
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), &z| (a.min(z), b.max(z)));
+    assert!(
+        lo.abs() <= 1e-12 && (hi - 10.0).abs() <= 1e-12,
+        "z in [{lo}, {hi}]"
+    );
+    assert_volume(&m.body, 10.0, "prism");
 }
 
 /// The same round a closed path: a triangle drawn on the second leg of a square, its plane
