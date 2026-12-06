@@ -97,17 +97,17 @@ feature_executive/generated::single_face_box_with_large_fillet_4 refused-by-name
 feature_executive/generated::single_face_box_with_large_fillet_5 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_box_with_large_fillet_6 match-pin pin_volume+features_match
 feature_executive/generated::single_face_cyl_on_box_w_fillet_0 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
-feature_executive/generated::single_face_cyl_on_box_w_fillet_1 unsupported Unsupported:Delete:MixedLoops pin=refused
+feature_executive/generated::single_face_cyl_on_box_w_fillet_1 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_cyl_on_box_w_fillet_2 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_cyl_on_box_w_fillet_3 refused-by-name Refused:Delete:GapDoesNotClose:OuterBoundary
 feature_executive/generated::single_face_cyl_on_box_w_fillet_4 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_cyl_on_box_w_fillet_5 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
-feature_executive/generated::single_face_cyl_on_box_w_fillet_6 unsupported Unsupported:Delete:NeighbourCount pin=refused
-feature_executive/generated::single_face_cyl_on_box_w_fillet_7 unsupported Unsupported:Delete:NeighbourCount pin=refused
+feature_executive/generated::single_face_cyl_on_box_w_fillet_6 refused-by-name Refused:Delete:GapDoesNotClose:TangentNeighbours
+feature_executive/generated::single_face_cyl_on_box_w_fillet_7 refused-by-name Refused:Delete:GapDoesNotClose:TangentNeighbours
 feature_executive/generated::single_face_cyl_on_box_w_fillet_8 match-pin pin_volume+features_match
 feature_executive/generated::single_face_defillet_0 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_defillet_1 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
-feature_executive/generated::single_face_defillet_2 unsupported Unsupported:Delete:MixedLoops pin=refused
+feature_executive/generated::single_face_defillet_2 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_defillet_3 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_defillet_4 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_defillet_5 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
@@ -136,7 +136,7 @@ feature_executive/generated::single_face_filleted_box_9 match-pin pin_volume+fea
 feature_executive/generated::single_face_flathead_screw_top_0 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_flathead_screw_top_1 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_flathead_screw_top_2 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
-feature_executive/generated::single_face_flathead_screw_top_3 unsupported Unsupported:Delete:MixedLoops pin=refused
+feature_executive/generated::single_face_flathead_screw_top_3 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_flathead_screw_top_4 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_flathead_screw_top_5 unsupported Unsupported:Delete:Junction pin=refused
 feature_executive/generated::single_face_flathead_screw_top_6 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
@@ -150,7 +150,7 @@ feature_executive/generated::single_face_inset_cube_1x1fillet_6 refused-by-name 
 feature_executive/generated::single_face_inset_cube_1x1fillet_7 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_face_inset_cube_1x1fillet_8 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/generated::single_face_inset_cube_1x1fillet_9 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
-feature_executive/generated::single_loop_circle_defillet_2 unsupported Unsupported:Delete:NeighbourCount pin=refused
+feature_executive/generated::single_loop_circle_defillet_2 refused-by-name Refused:Delete:GapDoesNotClose:NotEnclosed
 feature_executive/generated::single_loop_outer_defillet_2 refused-by-name Refused:Delete:GapDoesNotClose:NoMeet
 feature_executive/mitred_rounds::mitred_rounds_box_top_r3 match-pin pin_volume+features_match
 feature_executive/upstream::add_by_faces_extrusion match-pin pin_volume+features_match

@@ -22,13 +22,15 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, FaceId, FaceSide};
+use scx_brep::{Brep, EdgeId, FaceId, FaceSide};
 use scx_num::expansion::Expansion;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use crate::error::LocalError;
 use crate::replace::absent;
+
+use super::{Bound, bound_use};
 
 /// An exact vector: each component an [`Expansion`].
 type Exact = [Expansion; 3];
@@ -204,4 +206,61 @@ pub(super) fn never_encloses(
         side = s;
     }
     Ok(side != 0)
+}
+
+/// Whether gap cycle `c` alone is one no patch on its neighbours closes, where the gap has
+/// other cycles too: the pin builds a patch per loop and refuses the whole delete when one
+/// loop's patch keeps an open piece (`open_piece_limit`,
+/// [`NoClosure::NotEnclosed`](super::NoClosure::NotEnclosed)). The cycle is exactly one loop of one deleted plane
+/// face (its edges that loop's), and its neighbours all hold one direction `d`
+/// ([`never_encloses`] with that face alone). The flux argument above then holds for the
+/// cycle on its own: the loop is simple and planar, so its projection along `d` bounds a
+/// signed area of the loop's area times the face normal's part along `d`, not zero, while
+/// any patch on the neighbours projects onto curves (PF1228).
+pub(super) fn cycle_never_encloses(
+    body: &Brep,
+    faces: &[FaceId],
+    c: &[Bound],
+) -> Result<bool, LocalError> {
+    let mut edges = BTreeSet::new();
+    for b in c {
+        edges.insert(bound_use(body, b)?.edge);
+    }
+    let neighbours: BTreeSet<FaceId> = c.iter().map(|b| b.face).collect();
+    for &g in faces {
+        let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+        for lp in &face.record().loops {
+            let own: BTreeSet<EdgeId> = lp.uses.iter().map(|u| u.edge).collect();
+            if lp.uses.len() == c.len() && own == edges {
+                return never_encloses(body, &[g], &neighbours);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether gap cycle `c` is the whole outer loop of its one neighbour, a plane: the pin's
+/// patch for that loop is the plane grown past the face less the face (`ext_surface_rebuild`),
+/// one sheet whose grown rim is off the loop and meets no other neighbour's, so it keeps an
+/// open piece and refuses [`NoClosure::NotEnclosed`](super::NoClosure::NotEnclosed)
+/// (`open_piece_limit`): decided from the topology and the kind alone (PF1228,
+/// `single_face_flathead_screw_top_3`: the shank's floor disc).
+pub(super) fn lone_plane(body: &Brep, c: &[Bound]) -> Result<bool, LocalError> {
+    let Some(first) = c.first() else {
+        return Ok(false);
+    };
+    if c.iter().any(|b| b.face != first.face || b.lp != 0) {
+        return Ok(false);
+    }
+    let face = body
+        .face(first.face)
+        .ok_or_else(|| absent(first.face.into()))?;
+    if !matches!(face.surface(), Surface::Plane(_)) {
+        return Ok(false);
+    }
+    Ok(face
+        .record()
+        .loops
+        .first()
+        .is_some_and(|lp| lp.uses.len() == c.len()))
 }

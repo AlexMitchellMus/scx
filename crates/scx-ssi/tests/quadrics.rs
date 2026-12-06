@@ -1348,3 +1348,185 @@ fn cones_sloping_alike_past_the_tolerance_are_general() {
         assert!(got.as_solved().is_none(), "{got:?}");
     }
 }
+
+// ------------------------------------------------------- cones sharing an apex (PF1557)
+
+/// The nappe of a cone of half-angle `half` about `z` from its apex at `apex` out to the
+/// height `h` along `z`, in sense `s` (its frame's z is `z` times `s`, so either sense is
+/// the same wall). The frame stands a unit up the axis, where the radius is `tan half`.
+fn nappe(apex: Point3, z: Vec3, half: f64, h: f64, s: Sense) -> Side {
+    let zs = if s == Sense::Forward { z } else { -z };
+    cone(
+        frame(apex + z, zs, square_to(z)),
+        fmath::tan(half),
+        half,
+        s,
+        TURN,
+        [-1.0, h - 1.0],
+    )
+}
+
+/// How far `q` lies from the double cone of half-angle `half` about `z` at `apex`.
+fn off_nappe(q: Point3, apex: Point3, z: Vec3, half: f64) -> f64 {
+    let t = q - apex;
+    let along = t.dot(z).abs();
+    let across = t.cross(z).length();
+    (across * fmath::cos(half) - along * fmath::sin(half)).abs()
+}
+
+/// `z` turned by `deg` about `y`.
+fn turned_about_y(deg: f64) -> Vec3 {
+    let a = deg.to_radians();
+    v(fmath::sin(a), 0.0, fmath::cos(a))
+}
+
+/// Every order and sense of the two nappes (apex at the origin, `a` about `z`, `b` about
+/// `z` turned `deg` about `y`, both out to height `h`): the generators each answer gives,
+/// each from the apex to an extent's end, on both cones within rounding (a tangent one within
+/// the tolerance), with `contact`.
+fn apex_lines(half: [f64; 2], deg: f64, h: f64, contact: Contact) -> Vec<Vec<Vec3>> {
+    let o = p(0.0, 0.0, 0.0);
+    let (za, zb) = (v(0.0, 0.0, 1.0), turned_about_y(deg));
+    let a = |s: Sense| nappe(o, za, half[0], h, s);
+    let b = |s: Sense| nappe(o, zb, half[1], h, s);
+    let mut all = Vec::new();
+    for got in each_order(&a, &b, TOL) {
+        let (curves, points) = pieces("apex", got);
+        assert!(points.is_empty(), "{points:?}");
+        let mut dirs = Vec::new();
+        for c in &curves {
+            assert_eq!(c.contact, contact, "{c:?}");
+            let (p0, p1) = (c.curve.point(c.span.min()), c.curve.point(c.span.max()));
+            let (near, far) = if p0.distance(o) < p1.distance(o) {
+                (p0, p1)
+            } else {
+                (p1, p0)
+            };
+            assert!(near.distance(o) <= 1e-9, "{near:?}");
+            // A tangent generator lies within the tolerance of both (the depth rule).
+            let on = if contact == Contact::Tangent {
+                TOL
+            } else {
+                1e-9
+            };
+            for q in samples(c, 16) {
+                assert!(off_nappe(q, o, za, half[0]) <= on, "{q:?}");
+                assert!(off_nappe(q, o, zb, half[1]) <= on, "{q:?}");
+            }
+            // It runs out to the nearer extent's end: a height `h` up one axis.
+            let up = far.to_vec().dot(za).max(far.to_vec().dot(zb));
+            let top = far.to_vec().dot(za).min(far.to_vec().dot(zb));
+            assert!(
+                (up - h).abs() <= 1e-9 && top <= h + 1e-9,
+                "{far:?} ends at {up}"
+            );
+            dirs.push(*far.to_vec().normalized().unwrap());
+        }
+        dirs.sort_by(|x, y| x.y.total_cmp(&y.y));
+        all.push(dirs);
+    }
+    all
+}
+
+/// brep-bench's `singular/sectors-sharing-an-apex`: two 45 degree cones with a common apex,
+/// axes 60 degrees apart, meet along the two generators `d` with `d . z_a = d . z_b =
+/// cos 45`, `d = (1 / sqrt 6, +- 1 / sqrt 3, 1 / sqrt 2)`, `z_b` in the `x z` plane. The general method was left an undecided region at the apex
+/// (Miller-Goldman has no sphere there). Both sizes, every order and sense.
+#[test]
+fn cones_sharing_an_apex_meet_along_two_generators() {
+    let q = FRAC_PI_4;
+    let want = [
+        v(1.0 / 6f64.sqrt(), -1.0 / 3f64.sqrt(), 0.5f64.sqrt()),
+        v(1.0 / 6f64.sqrt(), 1.0 / 3f64.sqrt(), 0.5f64.sqrt()),
+    ];
+    for h in [10.0 * fmath::cos(q), 100.0 * fmath::cos(q)] {
+        for dirs in apex_lines([q, q], 60.0, h, Contact::Transversal) {
+            assert_eq!(dirs.len(), 2, "{dirs:?}");
+            for (d, w) in dirs.iter().zip(want) {
+                assert!((*d - w).length() <= 1e-12, "{d:?} against {w:?}");
+            }
+        }
+    }
+}
+
+/// Unequal half-angles, 30 and 50 degrees, axes 60 apart (`20 <= 60 <= 80`): two
+/// generators; 30 and 50 degrees with axes 10 apart (inside `|30 - 50|`) and 30 and 30 with
+/// axes 70 apart (past `30 + 30`): the apex alone, where both extents hold it.
+#[test]
+fn cones_sharing_an_apex_with_unequal_half_angles() {
+    let (a, b) = (30f64.to_radians(), 50f64.to_radians());
+    for dirs in apex_lines([a, b], 60.0, 5.0, Contact::Transversal) {
+        assert_eq!(dirs.len(), 2, "{dirs:?}");
+    }
+    let o = p(0.0, 0.0, 0.0);
+    for (half, deg) in [([a, b], 10.0), ([a, a], 70.0)] {
+        let x = |s: Sense| nappe(o, v(0.0, 0.0, 1.0), half[0], 5.0, s);
+        let y = |s: Sense| nappe(o, turned_about_y(deg), half[1], 5.0, s);
+        for got in each_order(&x, &y, TOL) {
+            let (curves, points) = pieces("apex alone", got);
+            assert!(curves.is_empty(), "{curves:?}");
+            let [x] = points.as_slice() else {
+                panic!("{points:?}");
+            };
+            assert_eq!(x.contact, Contact::Tangent);
+            assert!(x.point.distance(o) <= 1e-12, "{x:?}");
+        }
+    }
+}
+
+/// Two 30 degree cones whose axes are 60 degrees apart touch along the one generator
+/// between the axes, `d` at 30 degrees from each; turned `1e-9` rad either way the lens
+/// (or gap) is still within the tolerance over the extent: one tangent generator. Turned
+/// 1e-6 rad closer, two generators; 1e-6 rad farther, the apex alone.
+#[test]
+fn cones_sharing_an_apex_tangent_along_a_generator() {
+    let a = 30f64.to_radians();
+    let want = turned_about_y(30.0);
+    for turn in [0.0f64, 1e-9, -1e-9] {
+        let deg = 60.0 + turn.to_degrees();
+        for dirs in apex_lines([a, a], deg, 5.0, Contact::Tangent) {
+            let [d] = dirs.as_slice() else {
+                panic!("{dirs:?}");
+            };
+            assert!((*d - want).length() <= 1e-8, "{d:?}");
+        }
+    }
+    let closer = 60.0 - 1e-6f64.to_degrees();
+    for dirs in apex_lines([a, a], closer, 5.0, Contact::Transversal) {
+        assert_eq!(dirs.len(), 2, "{dirs:?}");
+    }
+    let o = p(0.0, 0.0, 0.0);
+    let farther = 60.0 + 1e-6f64.to_degrees();
+    let x = |s: Sense| nappe(o, v(0.0, 0.0, 1.0), a, 5.0, s);
+    let y = |s: Sense| nappe(o, turned_about_y(farther), a, 5.0, s);
+    for got in each_order(&x, &y, TOL) {
+        let (curves, points) = pieces("apart", got);
+        assert!(curves.is_empty(), "{curves:?}");
+        assert_eq!(points.len(), 1, "{points:?}");
+    }
+}
+
+/// One axis: the same cone twice is one surface (`Coincident`); a steeper cone on the same
+/// axis and apex meets it at the apex alone.
+#[test]
+fn cones_sharing_an_apex_and_an_axis() {
+    let o = p(0.0, 0.0, 0.0);
+    let z = v(0.0, 0.0, 1.0);
+    let q = FRAC_PI_4;
+    let x = |s: Sense| nappe(o, z, q, 5.0, s);
+    for got in each_order(&x, &x, TOL) {
+        assert!(
+            matches!(got.as_solved(), Some(Intersection::Coincident(_))),
+            "{got:?}"
+        );
+    }
+    let y = |s: Sense| nappe(o, z, 1.0, 5.0, s);
+    for got in each_order(&x, &y, TOL) {
+        let (curves, points) = pieces("one axis", got);
+        assert!(curves.is_empty(), "{curves:?}");
+        let [x] = points.as_slice() else {
+            panic!("{points:?}");
+        };
+        assert!(x.point.distance(o) <= 1e-12, "{x:?}");
+    }
+}

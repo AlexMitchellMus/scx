@@ -96,7 +96,7 @@ pub use section::{
 };
 pub use split::{Sides, SplitRefusal, SplitUnsupported, Tool, split};
 pub use split_faces::split_faces;
-pub use trim::{TrimRefusal, split_sheet, trim};
+pub use trim::{TrimRefusal, split_sheet, trim, trim_by};
 pub use trim_dropped::{DroppedRefusal, DroppedUnsupported, Source, trim_by_dropped_curves};
 
 #[cfg(test)]

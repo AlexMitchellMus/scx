@@ -306,6 +306,28 @@ fn a_chamfered_block_top_over_five_walls_is_not_enclosed() {
     ));
 }
 
+/// A frame (a square block with a square hole through it) whose top is deleted (PF1228):
+/// two gap cycles, no band closes them, and the pin builds a patch per loop. The outer
+/// loop's four walls hold the vertical lines and the top's normal is vertical, so that loop
+/// never closes and the delete is refused as not enclosed (the pin's `open_piece_limit`),
+/// not as mixed loops.
+#[test]
+fn a_frame_top_over_walls_round_two_loops_is_not_enclosed() {
+    let m = extrude(
+        polygon(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]),
+        vec![polygon(&[[3.0, 3.0], [3.0, 7.0], [7.0, 7.0], [7.0, 3.0]])],
+        2.0,
+    );
+    let err = delete(&m.body, &[m.faces.end]).unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+            faces: vec![m.faces.end],
+            why: NoClosure::NotEnclosed,
+        }))
+    );
+}
+
 #[test]
 fn bad_input_is_refused() {
     let block = block_at([0.0; 3], [10.0; 3]);
