@@ -46101,6 +46101,39 @@ sampled: none new (the rib stays `Owed::RibTangentEnd` where not certified). ret
 Newton run to its settled step per point, no retry). slow-downs: see the slice report.
 solidcore bugs: none. pin-shape: none.
 
+## ssi41 port slice 1 as built (PF1586, 12-06): a torus and a parallel cylinder touching on the plane of their axes
+
+**Row.** PF1586 (boolean35, the pin's #22569 cusp at cut 2). The tool's torus (the curved triangle's arc swept along the block's top arc, R 56, r 30) touches the block's back-arc cylinder (r 18, axis parallel to the torus's, 68 = R + r - 18 from it) at one point, the cusp, at a corner of both faces' extents. `analytic::intersect` answered `General` and the general method refused `Unresolved` (box 5.4e-6 at the cusp). The pin answers the pair with its general intersector; it has no closed form for it, so there is no pin function to map (no ledger key moves).
+
+**Built** (`scx-ssi` `analytic/mirrored.rs`, called from `quadric::pair` after the sphere touch):
+- Both surfaces are mirror images of themselves across the plane `P` through the two axes, and a point's side of `P` is the sign of `sin` of its angle about either axis measured from `P`. So where the torus's extent lies on one closed side of `P` and the cylinder's on the other, every common point of the extents lies on `P`. There the torus is its two meridian circles and the cylinder its two rulings, at `d + r` and `d - r` from the torus's axis. Each ruling meets the meridian in its half-plane by `coaxial::line_circle` (now `pub(super)`, one implementation): two crossings (`Transversal` points, each the foot of a curve that leaves `P` square to it on the side neither extent holds), a touch (`Tangent`, the depth rule) or none. The points are clipped to both extents.
+- A side holds when the extent's angles pass `P` by no more than the coordinates' rounding (64 eps times their size, as the sphere touch's): the cusp's faces end on `P` 2e-15 rad past it. Axes tilted by more than the tolerance over the cylinder's reach, a ring torus not given, or extents on one side are not this pair (the quartic; `General` as before). A miss between the tolerance and its tilt-widened slack is `General`.
+- Decided up front from the geometry; no retry, no tolerance raised, nothing sampled.
+
+**Result.** Cut 2 of the pin's `cusp_block` builds: one solid of 8 faces, 17 edges and 11 vertices, removing the two tools' volumes to 1e-9 relative. The pin's block has [9, 19, 12]: it keeps the two tools' pieces of the one torus as two faces split along the outer equator from the ball to the cusp. scx's boolean leaves one torus face there (one face, one edge, one vertex fewer, the same solid); the test asserts scx's counts with that note.
+- How far the cusp test gets: cut 3's first tool is not made. Its arc (radius 30, about a centre 12 from the back arc's axis) swept along the back arc is a spindle torus, and scx-make's sweep walls refuse it (`Unsupported("spindle_torus")`, `sweep/walls.rs`), before any of #22569's contact sites. `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding` stays ignored with that cause. That is scx-make's sweep, not this area: a new row is suggested.
+
+**Cost.** The two cut-2 subtractions, op only (instructions:u, one pinned core, best of 3, the run with the subtractions minus the run that only makes their tools): pin 3,010.9 M (release build); scx 208.4 M (test profile), 0.07x the pin. On main the cut refused. The new arm adds one form match per curved off-axis pair before the nodal and touch arms (a few instructions; not measured separately).
+
+**Tests.** Added: scx-ssi `quadrics::a_torus_and_a_parallel_cylinder_on_opposite_sides_meet_on_the_plane_of_their_axes` (the cusp's touch at a corner of both extents, pressed in or missed by half the tolerance, apart past it, two transversal points where both rulings cross the meridian, `General` for extents on one side, both orders, a rigid motion), `analytic::mirrored::tests::a_range_lies_on_one_side_of_the_plane_or_neither`, and scx-rig `ops::a_cusp_blocks_second_cut_touches_its_back_arc_at_the_cusp` (cut 2 with its counts and the tools' volumes removed). Changed: the cusp test's cut-2 counts to scx's and its ignore cause. Removed: none. Pin tests: #22569's cusp test is already ported (ignored, now past cut 2); not portable further until the spindle sweep is made.
+
+sampled: none. retries: none. slow-downs: none measured; the new arm's match is the only added work on other pairs. solidcore bugs: none. pin-shape: none.
+
+## ssi41 port slice 2 as built (PF1585, 12-06): w4 and w5, a node's branches across a seam edge either side of a knot
+
+**Row.** PF1585 (boolean35): the 17118 wedges 4 and 5 less the grooved target refused `SsiPair Cylinder-Cylinder Unresolved` beside the internal tangency. Each pair is w1's (PF1093) turned about the target: the r5 wedge cylinder against the r1 groove cylinder, axes 12.94 degrees apart, common perpendicular `5 - 1` within 1e-13, so they touch inside at the node P on the wedge's u-max rim and on the groove's seam. The pin traces it (its test builds all ten wedges); it has no rule of this shape to map, so no ledger key moves.
+
+**Why scx refused.** The field path's `link` (`general/zeros.rs`) refused a crossing at the groove's seam piece edge. P lies 2.0e-14 (w4) and 2.7e-14 (w5) before the seam (w3, which built, 1.2e-14), at a knot of the pieces' edge, so the node's two branches cross the edge 7.8e-6 apart on its two segments either side of that knot. From the piece across, the port at the same bits on the port's own segment and the other branch's port on the neighbouring segment were both within the slack. PF1148's rule picks the same-bits port only when both lie on one segment, so the crowd was refused.
+
+**Built.** The PF1148 rule also takes two ports of one edge of the piece across (the same line and side) on the port's own segment and the segment sharing its end at the same bits, with the node's floor apart as before; the match is the port at the same bits on the port's own segment (the exact filter now asks the same span bits too, which the one-segment case already had). A crowd at a corner of pieces (ports on different lines) stays refused. A decision on the ports' bits, no tolerance, no retry, nothing sampled.
+
+**Result.** w4 and w5 each trace in either order to the same two branches, certified to the intersection with no owed proof: w4's within 6.6e-5 (under the coincidence, 9e-5), w5's longer branch within 1.84e-4, twice the coincidence, which the edge records as its bound. Wedges 4 and 5 less the grooved target build: each cut is `V(w) - V(t & w)` within 1e-9 relative, `w & t` equals `t & w`, `scx_check` finds nothing and the contract holds (`wedges_4_and_5_less_the_grooved_target_keep_their_volume` runs).
+
+**Cost.** Not measured against the pin: the wedge cut's op on the pin needs the 17118 model in a pin probe, not built in this slice. On main the cut refused. The rule adds two passes over the found ports (two at most) per refused crowd only.
+
+**Tests.** Added: scx-ssi `wedge::w4_and_w5_trace_in_either_order` (both pairs, both orders, the groove's extent moved a period). Un-ignored: scx-difftest `t_booleans::wedges_4_and_5_less_the_grooved_target_keep_their_volume`. Removed: none.
+
+sampled: none. retries: none. slow-downs: not measured against the pin (above); the rule's extra work is two port checks per crowd that was refused. solidcore bugs: none. pin-shape: none.
 ## tess-shape5 port slice 1 as built (12-06, area-tess-shape5-1): strip cuts at a tangent cusp, a failed mend leaves its face (PF1587)
 
 **Cause.** With the floor in (TS4-1), 16654#12 at 0.001 diag still refused the boss walls f3/f5
