@@ -75,6 +75,7 @@ like solidcore. They are not shaped like scx (see `01-architecture.md` and `07-c
 | PS43 | sweep | a sweep corner next to an arc piece is swept run by run, cut back by SolidCraft's padded mitre box (1.1, 1e-3, 0.05) and united | an exact mitre on the torus/cone/sphere wall once curves get a procedural arm | drops heuristic padding and two Booleans per run | SG1-1, KC-3 |
 | PS44 | nurbs | reduce_to_points removes knots greedily on the pin's linked list of units with a heap, one certified deviation check at the end | a span tree of removals reusing remove_knots' per-span certificates | each removal certified on its own | DC1-2, DC-411 |
 | PS45 | surfacing | ruled strip far curve is the pin's weighted least-squares fit through the rulings' ends (Owed 156) | a certified offset/procedural far curve with a bound | retires Owed 156, exact far edge | SF1-1, KC-23 |
+| PS46 | make | face_by_profile turns revolved/lofted sheet faces after the maker builds them | a side option on revolve_open/loft_sheet so walls are written facing the right way | drops the judge-and-turn pass | KCM-1, KC-21 |
 
 Pending (decided when the slice lands):
 
