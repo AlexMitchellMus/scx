@@ -78,7 +78,7 @@ use scx_surface::certificate::SpanBound;
 
 use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds};
 use super::gordon::{
-    CROSS_DEGREE, Strand, loft_curves_within, loft_face_of, loft_strands, skin_surface,
+    CROSS_DEGREE, Strand, loft_curves_within, loft_face_of, loft_strands, met_ends, skin_surface,
 };
 use super::{PatchError, PatchRefusal, PatchSide, PatchUnsupported, defect};
 use crate::Made;
@@ -203,7 +203,7 @@ fn loft_curves_across_within(
         }
     }
     let (skin, tols) = held_skin(&strands, &v_at, &across, budget, stop)?;
-    let surface = skin_surface(&skin)?;
+    let surface = met_ends(skin_surface(&skin)?, &strands, doc.resolution().zone().mm())?;
     let mut checks = Vec::new();
     for (e, (a, tol)) in across.iter().zip(tols).enumerate() {
         let (Some(a), Some(tol)) = (a, tol) else {

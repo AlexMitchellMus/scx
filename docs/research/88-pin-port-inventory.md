@@ -43013,3 +43013,49 @@ the pin's result; this slice clears both for that face.
 - Still open for 4567: the margin extension of the side faces (PF1512, swap-misc5-2's Ruled route, now to go
   through `extend_sides`): with misc5-2 applied and this slice, 4567 is next refused at face 5, a fold at
   `u = 2.21` inside its Natural margin extension (box to 1.0, extension to 2.39), not on the face.
+
+## make2 port slice 1 as built (12-06, area-make2-1): G-18 PF91, PF112, PF120, PF948 (scx-make)
+
+Each scx-make sub-item of the four rows was checked against main first by running the pin PR's own case.
+
+- **Already built on main (pin case passes or is covered):** #25022 (`tests/sweep_back_to_back.rs`), #24563
+  (`tests/sweep_collinear_upright.rs`), #24503 solid and open sheet (`loft_centerline`, `loft_centerline_sheet`,
+  local-make slices 3 and 8), #24502 (`tests/loft_dome.rs`), #24886 (PF123's `loft::runs`, `tests/loft_runs.rs`),
+  #25232 (the upright route is the perpendicular sweep, which refuses `TightArc`; the pin's case is now a test:
+  `sweep_collinear_upright::an_upright_section_reaching_past_a_closed_paths_corner_centres_is_refused`, plain and
+  upright about +z and -z, w = 2.1 and 3 refused at piece 1 with reach w and radius 2, w = 1.9 Pappus to 1e-9).
+- **#25021** (near-straight cubic extruded as itself): passes on main. A segment says what it is; a cubic within the
+  zone of its chord is that line (`Segment::exact_form`), never an arc. New test
+  `extrude::a_nearly_straight_cubic_span_extrudes_as_itself_either_way_round`: 6/12/8, no cylinder, clean check,
+  volume to the pin's exact rational within the zone times chord times height.
+- **#24715** (a polygon corner on a turn's axis): main failed with `Defect(Pcurve(PoleNeedsEdge))`. The cone a slanted
+  profile side sweeps round an arc piece closes to its apex on the axis; `sweep::walls::wall` passed a pole by a
+  collapsed edge only on a torus or sphere. A cone's apex is its pole, so the cone takes the collapsed edge too. Pin
+  route: `ends_on_axis` moves a line's end within the tolerance onto the axis; scx already takes a vertex within the
+  zone of the axis as on it. New `tests/sweep_axis_corner.rs` (the pin's three tests): the holed hexagon with the
+  solver's and exact corners and a million from the origin, clean, Pappus to 1e-9; counts 23 faces, 27 vertices and
+  50 edges (the pin's 48 plus the collapsed apex edge of each of the two cones); the rectangle with its top side on
+  the axis (13/25/14, passed on main).
+- **#25336** (boundary loft whose curves end in one point): ported `Network::meet` as
+  `patch::gordon::met_ends`, run on the skin of `loft_curves` and `loft_curves_across`: where every curve ends
+  within the zone of the first curve's end, every control point of that side is that point, so the net has a pole
+  there and not a rounding-sized side. The curves' bounds are taken after the move. Test
+  `gordon::curves_one_way_that_end_in_one_point_loft_to_a_side_that_is_that_point` (the pin's two lines a unit in
+  the last place apart). Not ported: the pin test's offset `certify_regular` part (test-gaps line).
+- **PF948** (coil ending 1.02 resolutions past 3 turns, off the axis): `screw::meeting` measured each corner's helical
+  path, but an edge along the axis keeps none of the rise, so its copy on the next plane lies `r` per radian from
+  it: 0.992 resolutions, unsplit (`EdgesOverlap`). The limit now takes, over the exposed strands' ends off the
+  axis, `hypot(r, lambda |t.x| / |t|)` per radian (`meeting::apart`: the turn about the axis plus the part of the
+  rise square to the edge), so the coil refuses `LastTurn`, as the pin refuses it. The exposed strands are the ones
+  the cylinder test already lists (no second `sides` pass). Test `screw::meeting_turns_end_near_a_whole_turn_off_the_axis`
+  now asserts the refusal, and that 1.02 resolutions at the edge along the axis builds clean.
+- **Open, slice 2: #24630** (circle, upright ellipses, flat slot): scx builds it, but `scx_check` finds `Crease` at
+  knots 1.5 and 3.5 and `Folds` on the two walls over the slot's half circles: a half circle is two rational
+  quadratic spans with a C0 joint, so the skin has a full-multiplicity knot there that only the slot section is G1
+  across. The pin splits the faces at the union of the sections' breaks (8 faces, 18 edges, 12 vertices). The pin's
+  test is drafted and held out until that split is ported.
+- **Not scx-make (other areas):** PF112's #25328, #25122, #25083, #25133/#25278, #25286, #24024; PF120's #25491,
+  #24491.
+- retries: none. slow-downs: none found (the walls and gordon changes add no work on the cases they leave alone; the
+  meeting limit adds two point and derivative evaluations per exposed strand on the meeting route, no new pass).
+  sampled: none. solidcore bugs: none. pin-shape: none.

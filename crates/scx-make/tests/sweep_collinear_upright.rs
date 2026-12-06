@@ -316,3 +316,69 @@ fn an_upright_least_sine_out_of_range_is_refused_on_a_square_path() {
         );
     }
 }
+
+/// The `2w` x 1 rectangle centred on the origin, `w` along the profile's x axis.
+fn across(w: f64) -> Region {
+    let p = [[-w, -0.5], [w, -0.5], [w, 0.5], [-w, 0.5]];
+    let segs = (0..4)
+        .map(|i| Segment::line(Point2::from(p[i]), Point2::from(p[(i + 1) % 4])))
+        .collect();
+    Region::new(segs, vec![], doc().resolution()).unwrap()
+}
+
+/// The closed 40 x 20 rectangle about the origin in z = 0 with R2 corners about +z, from the
+/// middle of its lower side heading +x.
+fn rounded_rectangle() -> Vec<Piece> {
+    let arc = |c: [f64; 2], s: [f64; 2]| Piece::Arc {
+        centre: p3(c[0], c[1], 0.0),
+        axis: UnitVec3::Z,
+        start: p3(s[0], s[1], 0.0),
+        angle: FRAC_PI_2,
+    };
+    vec![
+        line(p3(0.0, -10.0, 0.0), p3(18.0, -10.0, 0.0)),
+        arc([18.0, -8.0], [18.0, -10.0]),
+        line(p3(20.0, -8.0, 0.0), p3(20.0, 8.0, 0.0)),
+        arc([18.0, 8.0], [20.0, 8.0]),
+        line(p3(18.0, 10.0, 0.0), p3(-18.0, 10.0, 0.0)),
+        arc([-18.0, 8.0], [-18.0, 10.0]),
+        line(p3(-20.0, 8.0, 0.0), p3(-20.0, -8.0, 0.0)),
+        arc([-18.0, -8.0], [-20.0, -8.0]),
+        line(p3(-18.0, -10.0, 0.0), p3(0.0, -10.0, 0.0)),
+    ]
+}
+
+/// The pin's `an_upright_section_reaching_past_a_closed_paths_corner_centres_is_refused`
+/// (#25232, solidcraft#23824): round the closed 40 x 20 rectangle with R2 corners in z = 0,
+/// kept upright about +z or -z (square to the path's plane) or swept plain, a `2w` x 1
+/// rectangle centred on the path with `w` = 2.1 or 3 reaches past the corner centres and is
+/// refused at the first corner (piece 1) with reach `w` and radius 2; with `w` = 1.9 it is
+/// the solid of `2 w L`, `L = 2 (40 - 4) + 2 (20 - 4) + 4 pi` (Pappus: the centroid on the
+/// path).
+#[test]
+fn an_upright_section_reaching_past_a_closed_paths_corner_centres_is_refused() {
+    let at = plane(p3(0.0, -10.0, 0.0), Vec3::X, Vec3::Y);
+    let length = 2.0 * (40.0 - 4.0) + 2.0 * (20.0 - 4.0) + 4.0 * PI;
+    for frame in [PLAIN, upright(UnitVec3::Z), upright(-UnitVec3::Z)] {
+        for w in [2.1, 3.0] {
+            let e = swept(&across(w), &at, &rounded_rectangle(), &frame).unwrap_err();
+            let MakeError::Refused(Refusal::TightArc {
+                piece,
+                radius,
+                reach,
+            }) = e
+            else {
+                panic!("{frame:?}, half width {w}: {e:?}");
+            };
+            assert_eq!(piece, 1, "{frame:?}, half width {w}");
+            assert!((radius - 2.0).abs() <= 1e-12, "{radius}");
+            assert!((reach - w).abs() <= 1e-12, "{reach} vs {w}");
+        }
+        let w = 1.9;
+        let (b, _) = swept(&across(w), &at, &rounded_rectangle(), &frame)
+            .unwrap_or_else(|e| panic!("{frame:?}, half width {w}: {e:?}"));
+        let [v, _] = measure(&b);
+        let want = 2.0 * w * length;
+        assert!((v - want).abs() <= 1e-9 * want, "{frame:?}: {v} vs {want}");
+    }
+}
