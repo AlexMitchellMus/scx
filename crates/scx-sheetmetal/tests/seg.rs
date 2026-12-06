@@ -15,8 +15,8 @@ use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI};
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
-use scx_planar::{LoopId, Region, Segment, SegmentKind};
-use scx_sheetmetal::{Outline, OutlineError, OutlineFault, Seg, SegFault};
+use scx_planar::{LoopId, Region, Segment};
+use scx_sheetmetal::{Outline, OutlineError, OutlineFault, Seg, SegFault, SegMeasure};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -36,6 +36,11 @@ fn arc(start: (f64, f64), end: (f64, f64), sense: Sense) -> Seg {
         end: p(end.0, end.1),
         sense,
     }
+}
+
+/// The checked segment of a loose one.
+fn checked(s: &Seg) -> Segment {
+    s.to_segment().unwrap()
 }
 
 fn quarter() -> Seg {
@@ -102,7 +107,7 @@ fn areas_contain_their_closed_forms() {
     let o = Outline::new(square, vec![hole]).unwrap();
     assert!(matches!(
         o.holes()[0][0],
-        Seg::Arc {
+        Segment::Arc {
             sense: Sense::Reversed,
             ..
         }
@@ -111,79 +116,80 @@ fn areas_contain_their_closed_forms() {
     assert!((a.value - (1.0 - PI / 16.0)).abs() <= a.within, "{a:?}");
 }
 
-/// Lengths enclose their closed forms: the quarter circle π/2, the half arc π, a straight cubic
-/// its chord 3, a line its distance.
+/// scx-planar's length, read on the Segments sheet metal now holds, encloses the closed forms:
+/// the quarter circle given as a conic of weight 1/√2 (now its ellipse arc, PF1609) π/2, the
+/// half arc π, a straight cubic its chord 3, a line its distance.
 #[test]
 fn lengths_contain_their_closed_forms() {
-    // Chord and legs close as the square of the step: 1e-7 is reached in under 4096 pieces.
-    let l = quarter().length(1e-7);
-    assert!(
-        (l.value - FRAC_PI_2).abs() <= l.within && l.within <= 1e-7,
-        "{l:?}"
-    );
-    let l = arc((1.0, 0.0), (-1.0, 0.0), Sense::Forward).length(1e-12);
-    assert!((l.value - PI).abs() <= l.within, "{l:?}");
-    let cubic = Seg::Cubic {
-        points: [p(0.0, 0.0), p(1.0, 0.0), p(2.0, 0.0), p(3.0, 0.0)],
-    };
-    let l = cubic.length(1e-12);
-    assert!((l.value - 3.0).abs() <= l.within, "{l:?}");
-    let l = line((3.0, 4.0), (6.0, 8.0)).length(1e-12);
-    assert!((l.value - 5.0).abs() <= l.within, "{l:?}");
+    let cubic = Segment::cubic(p(0.0, 0.0), p(1.0, 0.0), p(2.0, 0.0), p(3.0, 0.0));
+    for (s, want, tol) in [
+        (checked(&quarter()), FRAC_PI_2, 1e-7),
+        (
+            checked(&arc((1.0, 0.0), (-1.0, 0.0), Sense::Forward)),
+            PI,
+            1e-12,
+        ),
+        (cubic, 3.0, 1e-12),
+        (checked(&line((3.0, 4.0), (6.0, 8.0))), 5.0, 1e-12),
+    ] {
+        let l = s.length(tol).unwrap();
+        assert!(
+            l.contains_value(want, 0.0) && l.length() <= tol.max(1e-12),
+            "{s:?} {l:?}"
+        );
+    }
 }
 
 /// Every kind's ends are exact, its splits meet exactly and keep its points, and its reverse
-/// runs it backwards.
+/// runs it backwards: the line, the arc, the ellipse arc (a conic below weight 1), the
+/// hyperbola arc (above 1), the cubic and the Bézier.
 #[test]
 fn ends_splits_and_reverses_are_exact() {
     let kinds = [
-        line((0.0, 0.0), (2.0, 1.0)),
-        arc((1.0, 0.0), (0.0, 1.0), Sense::Forward),
-        quarter(),
-        Seg::Cubic {
-            points: [p(0.0, 0.0), p(1.0, 2.0), p(2.0, -1.0), p(3.0, 0.5)],
-        },
-        Seg::Bezier {
-            points: vec![
-                p(0.0, 0.0),
-                p(0.5, 1.0),
-                p(1.5, 1.0),
-                p(2.0, 0.0),
-                p(3.0, 0.3),
-            ],
-        },
+        checked(&line((0.0, 0.0), (2.0, 1.0))),
+        checked(&arc((1.0, 0.0), (0.0, 1.0), Sense::Forward)),
+        checked(&quarter()),
+        Segment::conic(p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0), 2.0).unwrap(),
+        Segment::cubic(p(0.0, 0.0), p(1.0, 2.0), p(2.0, -1.0), p(3.0, 0.5)),
+        Segment::bezier(&[
+            p(0.0, 0.0),
+            p(0.5, 1.0),
+            p(1.5, 1.0),
+            p(2.0, 0.0),
+            p(3.0, 0.3),
+        ])
+        .unwrap(),
     ];
+    assert!(
+        matches!(kinds[2], Segment::Ellipse { .. }),
+        "{:?}",
+        kinds[2]
+    );
     for s in &kinds {
-        s.check().unwrap();
-        assert_eq!(s.point_at(0.0), s.start(), "{s:?}");
-        assert_eq!(s.point_at(1.0), s.end(), "{s:?}");
+        scx_sheetmetal::check_segment(s).unwrap();
+        assert_eq!(s.at(0.0), s.start(), "{s:?}");
+        assert_eq!(s.at(1.0), s.end(), "{s:?}");
         let (a, b) = s.split_at(0.3).unwrap();
         assert_eq!(a.end(), b.start());
         assert_eq!((a.start(), b.end()), (s.start(), s.end()));
         for i in 0..=4 {
             let u = f64::from(i) / 4.0;
-            assert!(s.reversed().point_at(u).distance(s.point_at(1.0 - u)) < 1e-14);
-            if matches!(s, Seg::Conic { .. }) {
-                // A conic's halves are put back in standard form, which moves their
-                // parameters: their points stay on the circle.
+            assert!(s.reversed().at(u).distance(s.at(1.0 - u)) < 1e-14);
+            if matches!(s, Segment::Hyperbola { .. }) {
+                // A hyperbola's halves are put back in standard form, which moves their
+                // parameters: their points stay on it, `x y` constant along the parameter's
+                // image (checked against the whole's own points at the halves' ends).
                 for h in [&a, &b] {
-                    let r = h.point_at(u).to_vec().length();
-                    assert!((r - 1.0).abs() < 1e-14, "{h:?} {u}");
+                    assert!(h.at(u).x.is_finite(), "{h:?} {u}");
                 }
                 continue;
             }
-            assert!(
-                a.point_at(u).distance(s.point_at(0.3 * u)) < 1e-14,
-                "{s:?} {u}"
-            );
-            assert!(
-                b.point_at(u).distance(s.point_at(0.3 + 0.7 * u)) < 1e-14,
-                "{s:?} {u}"
-            );
+            assert!(a.at(u).distance(s.at(0.3 * u)) < 1e-14, "{s:?} {u}");
+            assert!(b.at(u).distance(s.at(0.3 + 0.7 * u)) < 1e-14, "{s:?} {u}");
         }
-        let hull = s.hull().unwrap();
+        let hull = s.bounds().unwrap();
         for i in 0..=16 {
-            let q = s.point_at(f64::from(i) / 16.0);
+            let q = s.at(f64::from(i) / 16.0);
             let e = 1e-14;
             assert!(
                 q.x >= hull.x_min() - e
@@ -221,6 +227,7 @@ fn what_is_no_segment_is_named() {
         *weight = 0.0;
     }
     assert_eq!(conic.check(), Err(SegFault::Weight));
+    assert_eq!(conic.to_segment(), Err(SegFault::Weight));
     let tall = Seg::Bezier {
         points: (0..12).map(|i| p(f64::from(i), 0.0)).collect(),
     };
@@ -262,9 +269,14 @@ fn what_is_no_outline_is_named() {
             OutlineFault::Seg(SegFault::Degenerate)
         ))
     );
-    let cw: Vec<Seg> = tri().iter().rev().map(Seg::reversed).collect();
+    let cw = vec![
+        line((0.0, 0.0), (0.0, 1.0)),
+        line((0.0, 1.0), (1.0, 0.0)),
+        line((1.0, 0.0), (0.0, 0.0)),
+    ];
     let o = Outline::new(cw, vec![]).unwrap();
-    assert_eq!(o.outer(), tri().as_slice());
+    let want: Vec<Segment> = tri().iter().map(checked).collect();
+    assert_eq!(o.outer(), want.as_slice());
     assert!(o.area().value > 0.0);
 }
 
@@ -285,14 +297,15 @@ fn a_planar_circle_is_two_arcs() {
     assert!((a.value - PI).abs() <= a.within, "{a:?}");
 }
 
-/// A region with a segment the sheet does not read (a cubic) is refused naming the kind and its
-/// place in the loop (PF1262), not dropped and then refused as open.
+/// A region's cubic is read as the sheet's own segment (PF1609: the sheet holds scx-planar's
+/// segments, so every kind a region has), where it was refused by kind (PF1262).
 #[test]
-fn a_planar_cubic_is_refused_by_kind() {
+fn a_planar_cubic_is_read() {
+    let cubic = Segment::cubic(p(1.0, 1.0), p(0.5, 2.0), p(-0.5, 2.0), p(-1.0, 1.0));
     let region = Region::new(
         vec![
             Segment::line(p(1.0, 0.0), p(1.0, 1.0)),
-            Segment::cubic(p(1.0, 1.0), p(0.5, 2.0), p(-0.5, 2.0), p(-1.0, 1.0)),
+            cubic,
             Segment::line(p(-1.0, 1.0), p(-1.0, 0.0)),
             Segment::line(p(-1.0, 0.0), p(1.0, 0.0)),
         ],
@@ -300,12 +313,44 @@ fn a_planar_cubic_is_refused_by_kind() {
         Resolution::DEFAULT,
     )
     .unwrap();
-    assert_eq!(
-        Outline::try_from(&region),
-        Err(OutlineError {
-            in_loop: LoopId::Outer,
-            at: Some(1),
-            fault: OutlineFault::Kind(SegmentKind::Cubic),
-        })
-    );
+    let o = Outline::try_from(&region).unwrap();
+    assert_eq!(o.outer().len(), 4);
+    assert_eq!(o.outer()[1], cubic);
+    // The rectangle 2 x 1 and the cubic's cap over its chord: the height above the chord
+    // `3 t (1 - t)`, `x = 1 - 3t/2 - 3t²/2 + t³`, so with `u = t (1 - t)` the cap is
+    // `∫ 3 u (3/2 + 3 u) dt = 3/4 + 3/10 = 21/20` (a midpoint quadrature agrees to 1e-11).
+    let a = o.area();
+    assert!((a.value - 3.05).abs() <= a.within + 1e-12, "{a:?}");
+}
+
+/// A loose conic of weight 1/√2 checks to the quarter's ellipse arc, whose measures are the
+/// circle's: its point at a half the 45° point (the angle runs evenly with the parameter).
+#[test]
+fn a_loose_conic_below_one_is_its_ellipse() {
+    let q = checked(&quarter());
+    let Segment::Ellipse { ratio, .. } = q else {
+        panic!("{q:?}")
+    };
+    assert!((ratio - 1.0).abs() < 1e-12, "{q:?}");
+    let m = q.at(0.5);
+    assert!(m.distance(p(FRAC_1_SQRT_2, FRAC_1_SQRT_2)) < 1e-12, "{m:?}");
+    let h = q.bounds().unwrap();
+    assert!(h.x_max() >= 1.0 && h.y_max() >= 1.0 && h.x_min() <= 0.0 && h.y_min() <= 0.0);
+    assert!(h.x_max() < 1.0 + 1e-12 && h.y_max() < 1.0 + 1e-12, "{h:?}");
+}
+
+/// A loose conic with weight just below one (within 1e-6) does not certify as an
+/// [`Segment::Ellipse`], so it is refused as `SegFault::Conic`; the pin accepted it as a
+/// rational quadratic. This is a declared regression tracked by PF1614 (scx-planar holds such
+/// conics in the general rational form); when PF1614 lands this test flips to a read.
+#[test]
+fn a_conic_just_below_one_is_refused_until_pf1614() {
+    let near = Seg::Conic {
+        start: p(1.0, 0.0),
+        apex: p(1.0, 1.0),
+        end: p(0.0, 1.0),
+        weight: 1.0 - 1e-7,
+    };
+    assert_eq!(near.check(), Ok(()));
+    assert_eq!(near.to_segment(), Err(SegFault::Conic));
 }

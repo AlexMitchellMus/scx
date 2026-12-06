@@ -15,7 +15,8 @@ use core::f64::consts::FRAC_PI_3;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
-use scx_sheetmetal::{ContourRefusal, ContourSide, Seg, offset_contour};
+use scx_planar::Segment;
+use scx_sheetmetal::{ContourRefusal, ContourSide, offset_contour};
 
 const SMOOTH: f64 = 1e-6;
 const T: f64 = 2.0;
@@ -24,12 +25,12 @@ fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
 }
 
-fn line(a: Point2, b: Point2) -> Seg {
-    Seg::Line { start: a, end: b }
+fn line(a: Point2, b: Point2) -> Segment {
+    Segment::Line { start: a, end: b }
 }
 
-fn arc(centre: Point2, start: Point2, end: Point2, sense: Sense) -> Seg {
-    Seg::Arc {
+fn arc(centre: Point2, start: Point2, end: Point2, sense: Sense) -> Segment {
+    Segment::Arc {
         centre,
         start,
         end,
@@ -37,12 +38,12 @@ fn arc(centre: Point2, start: Point2, end: Point2, sense: Sense) -> Seg {
     }
 }
 
-fn ends(s: &Seg) -> (Point2, Point2) {
+fn ends(s: &Segment) -> (Point2, Point2) {
     (s.start(), s.end())
 }
 
 /// Every shifted piece starts where the one before it ends: one point, not two near ones.
-fn end_to_end(out: &[Seg]) {
+fn end_to_end(out: &[Segment]) {
     for (a, b) in out.iter().zip(out.iter().skip(1)) {
         assert_eq!(a.end(), b.start(), "{out:?}");
     }
@@ -64,7 +65,7 @@ fn a_sharp_corner_at_an_arc_meets_where_the_shifted_line_and_circle_cross() {
     let (a, b) = ends(&out[0]);
     assert!(a.distance(p(0.0, 1.0)) < 1e-12, "{a:?}");
     assert!(b.distance(p(80f64.sqrt(), 1.0)) < 1e-12, "{b:?}");
-    let Seg::Arc {
+    let Segment::Arc {
         centre,
         start,
         end,
@@ -167,9 +168,7 @@ fn bad_profiles_are_refused_where_they_fail() {
     );
     let curve = [
         line(p(0.0, 0.0), p(10.0, 0.0)),
-        Seg::Cubic {
-            points: [p(10.0, 0.0), p(12.0, 0.0), p(14.0, 2.0), p(14.0, 4.0)],
-        },
+        Segment::cubic(p(10.0, 0.0), p(12.0, 0.0), p(14.0, 2.0), p(14.0, 4.0)),
     ];
     assert_eq!(
         offset_contour(&curve, 1.0, T, ContourSide::Right, SMOOTH),

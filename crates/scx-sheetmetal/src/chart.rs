@@ -29,8 +29,9 @@ use crate::hermite::{self, ROUNDING};
 use crate::outline::Outline;
 use crate::refusal::PanelRefusal;
 use crate::rule::RollNeutral;
-use crate::seg::{Seg, arc_angles};
+use crate::seg::{SegMeasure, arc_angles};
 use crate::surface::Surface;
+use scx_planar::Segment;
 
 /// How close a curve's flat image is followed where the chart does not keep its kind: above 0
 /// and finite.
@@ -87,7 +88,7 @@ pub enum Chart {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Followed {
     /// The segments, end to end from the image of the curve's start to its end's.
-    pub segs: Vec<Seg>,
+    pub segs: Vec<Segment>,
     /// No point of them lies further than this (mm) from the image at the same place: rounding
     /// alone where the chart keeps the curve's kind. Above the [`Aim`] only where the curve took
     /// [`hermite::MAX_PIECES`] pieces.
@@ -194,9 +195,9 @@ impl Chart {
     /// On a cone, [`PanelRefusal::ConeApex`] where the neutral surface would pass its apex
     /// within the segment's box, and [`PanelRefusal::ConeSpiral`] where no finite bound on its
     /// image's derivatives is had.
-    pub fn follow(&self, seg: &Seg, aim: Aim) -> Result<Followed, PanelRefusal> {
+    pub fn follow(&self, seg: &Segment, aim: Aim) -> Result<Followed, PanelRefusal> {
         if let Self::Cone { shift, .. } = *self
-            && !seg.hull().is_some_and(|h| h.x_min() + shift > 0.0)
+            && !seg.bounds().is_some_and(|h| h.x_min() + shift > 0.0)
         {
             return Err(PanelRefusal::ConeApex);
         }
@@ -215,7 +216,7 @@ impl Chart {
     pub fn flatten(&self, outline: &Outline, aim: Aim) -> Result<Flat, PanelRefusal> {
         if let Self::Cone { shift, .. } = *self {
             for lp in outline.loops() {
-                let mut boxes = lp.iter().map(Seg::hull);
+                let mut boxes = lp.iter().map(Segment::bounds);
                 if !boxes.all(|h| h.is_some_and(|h| h.x_min() + shift > 0.0)) {
                     return Err(PanelRefusal::ConeApex);
                 }
@@ -228,7 +229,7 @@ impl Chart {
                 outline
                     .outer()
                     .iter()
-                    .filter_map(Seg::hull)
+                    .filter_map(Segment::bounds)
                     .reduce(Extent2d::union),
             ) && (b.y_max() - b.y_min()) * scale - TAU > OVERLAP_TOL / (b.x_max() + shift)
             {
@@ -237,7 +238,7 @@ impl Chart {
         }
         let mut deviation = 0.0_f64;
         let mut from = Vec::new();
-        let mut map_loop = |lp: &[Seg]| -> Result<Vec<Seg>, PanelRefusal> {
+        let mut map_loop = |lp: &[Segment]| -> Result<Vec<Segment>, PanelRefusal> {
             let (mut segs, mut origin) = (Vec::new(), Vec::new());
             for (i, s) in lp.iter().enumerate() {
                 let f = self.follow_placed(s, aim)?;
@@ -264,10 +265,10 @@ impl Chart {
     }
 
     /// [`Chart::follow`] past its apex check.
-    fn follow_placed(&self, seg: &Seg, aim: Aim) -> Result<Followed, PanelRefusal> {
+    fn follow_placed(&self, seg: &Segment, aim: Aim) -> Result<Followed, PanelRefusal> {
         match *self {
             Self::Plane => Ok(Followed {
-                segs: vec![seg.clone()],
+                segs: vec![*seg],
                 deviation: 0.0,
             }),
             Self::Roll { radius } => Ok(self.roll(seg, radius)),
@@ -275,46 +276,84 @@ impl Chart {
         }
     }
 
-    /// A segment on a roll: its control points mapped, an arc first made exact conics of at most
-    /// a quarter turn.
-    fn roll(&self, seg: &Seg, radius: f64) -> Followed {
+    /// A segment on a roll, whose map `(x, y) -> (x, y radius)` is affine: a line's, a
+    /// hyperbola's, a cubic's and a Bézier's control points mapped; an arc's pieces of at most a
+    /// quarter turn (the pin's conic pieces) each the exact arc of the ellipse it maps to, its
+    /// angle kept as its parameter; an ellipse arc the ellipse its axes map to, put on its
+    /// principal axes (its parameter shifted by a constant angle, so kept as a fraction).
+    fn roll(&self, seg: &Segment, radius: f64) -> Followed {
         let m = |p: Point2| self.point(p);
-        let segs = match seg {
-            &Seg::Line { start, end } => vec![Seg::Line {
-                start: m(start),
-                end: m(end),
-            }],
-            &Seg::Arc {
+        let mv = |v: Vec2| Vec2::new(v.x, v.y * radius);
+        let segs = match *seg {
+            Segment::Line { start, end } => vec![Segment::line(m(start), m(end))],
+            Segment::Arc { .. } | Segment::Circle { .. } => {
+                let (Some((centre, r, _, sweep)), Some(round)) =
+                    (crate::seg::circle_frame(seg), crate::seg::Round::of(seg))
+                else {
+                    // Both read every arc and circle; were it not so, the infinite
+                    // deviation refuses the follow rather than dropping the segment.
+                    return Followed {
+                        segs: vec![*seg],
+                        deviation: f64::INFINITY,
+                    };
+                };
+                let sense = if sweep < 0.0 {
+                    Sense::Reversed
+                } else {
+                    Sense::Forward
+                };
+                round
+                    .pieces()
+                    .into_iter()
+                    .map(|(a, _, b, _)| {
+                        Segment::ellipse(m(centre), Vec2::new(r, 0.0), radius, [m(a), m(b)], sense)
+                    })
+                    .collect()
+            }
+            Segment::Ellipse {
                 centre,
                 start,
                 end,
                 sense,
-            } => arc_as_conics(centre, start, end, sense)
-                .into_iter()
-                .map(|(a, apex, b, w)| Seg::Conic {
-                    start: m(a),
-                    apex: m(apex),
-                    end: m(b),
-                    weight: w,
-                })
-                .collect(),
-            &Seg::Conic {
+                ..
+            } => match crate::seg::ellipse_frame(seg) {
+                Some((_, ma, na, _, _)) => {
+                    let (ma, na) = (mv(ma), mv(na));
+                    // The principal axes of `c + M' cos φ + N' sin φ`: at `φ*` with
+                    // `tan 2φ* = 2 M'·N' / (|M'|² − |N'|²)`.
+                    let phi = 0.5 * fmath::atan2(2.0 * ma.dot(na), ma.dot(ma) - na.dot(na));
+                    let (s, c) = fmath::sin_cos(phi);
+                    let major = ma * c + na * s;
+                    let minor = na * c - ma * s;
+                    vec![Segment::ellipse(
+                        m(centre),
+                        major,
+                        minor.length() / major.length(),
+                        [m(start), m(end)],
+                        sense,
+                    )]
+                }
+                None => vec![*seg],
+            },
+            Segment::Hyperbola {
                 start,
                 apex,
                 end,
                 weight,
-            } => vec![Seg::Conic {
+            } => vec![Segment::Hyperbola {
                 start: m(start),
                 apex: m(apex),
                 end: m(end),
                 weight,
             }],
-            Seg::Cubic { points } => vec![Seg::Cubic {
-                points: points.map(m),
-            }],
-            Seg::Bezier { points } => vec![Seg::Bezier {
-                points: points.iter().copied().map(m).collect(),
-            }],
+            Segment::Cubic { start, c1, c2, end } => {
+                vec![Segment::cubic(m(start), m(c1), m(c2), m(end))]
+            }
+            Segment::Bezier(b) => {
+                let points: Vec<Point2> = b.controls().iter().copied().map(m).collect();
+                Segment::bezier(&points).map_or_else(Vec::new, |s| vec![s])
+            }
+            _ => vec![*seg],
         };
         let far = seg
             .control_points()
@@ -367,13 +406,13 @@ fn image_slack(r: f64, turn: f64) -> f64 {
 /// A segment on a cone: a ruling (a line of one angle) is a line, a circle round the axis (a
 /// line of one distance) arcs about the apex, and any other curve is followed by proved cubic
 /// pieces ([`proved`]).
-fn cone(seg: &Seg, shift: f64, scale: f64, aim: Aim) -> Result<Followed, PanelRefusal> {
+fn cone(seg: &Segment, shift: f64, scale: f64, aim: Aim) -> Result<Followed, PanelRefusal> {
     let chart = Chart::Cone { shift, scale };
-    if let Seg::Line { start: a, end: b } = *seg {
+    if let Segment::Line { start: a, end: b } = *seg {
         if a.y == b.y {
             let r = (a.x + shift).abs().max((b.x + shift).abs());
             return Ok(Followed {
-                segs: vec![Seg::Line {
+                segs: vec![Segment::Line {
                     start: chart.point(a),
                     end: chart.point(b),
                 }],
@@ -416,7 +455,7 @@ fn ring(chart: &Chart, a: Point2, b: Point2, shift: f64, scale: f64) -> Option<F
         let &[start, end] = w else {
             return None;
         };
-        let arc = Seg::Arc {
+        let arc = Segment::Arc {
             centre,
             start,
             end,
@@ -424,7 +463,7 @@ fn ring(chart: &Chart, a: Point2, b: Point2, shift: f64, scale: f64) -> Option<F
         };
         let [_, _, sweep] = arc_angles(centre, start, end, sense);
         let miss = (sweep - turn / n as f64).abs();
-        if arc.check().is_err() || miss.is_nan() || miss >= FRAC_PI_2 {
+        if crate::seg::check_segment(&arc).is_err() || miss.is_nan() || miss >= FRAC_PI_2 {
             return None;
         }
         segs.push(arc);
@@ -446,7 +485,7 @@ fn ring(chart: &Chart, a: Point2, b: Point2, shift: f64, scale: f64) -> Option<F
 /// is proved on its own ([`Proof`]), within `aim` less the rounding of the cuts that made it.
 fn proved(
     chart: &Chart,
-    seg: &Seg,
+    seg: &Segment,
     shift: f64,
     s: f64,
     aim: f64,
@@ -476,12 +515,12 @@ const OVERLAP_TOL: f64 = 1e-6;
 /// `seg` cut in halves, and those in halves, while the halves' own starting counts
 /// ([`Proof::start`]) sum to fewer than their whole's, to at most [`MAX_CUTS`] deep; each part
 /// with how many cuts made it. A line or an arc, whose rates are even, stays whole.
-fn parts(seg: &Seg, shift: f64, s: f64, aim: f64) -> Vec<(Seg, u32)> {
+fn parts(seg: &Segment, shift: f64, s: f64, aim: f64) -> Vec<(Segment, u32)> {
     let mut out = Vec::new();
-    let mut todo = vec![(seg.clone(), 0_u32)];
+    let mut todo = vec![(*seg, 0_u32)];
     while let Some((part, depth)) = todo.pop() {
-        let even = matches!(part, Seg::Line { .. } | Seg::Arc { .. });
-        let start = |p: &Seg| Proof::of(p, shift, s).map(|f| f.start(aim));
+        let even = matches!(part, Segment::Line { .. } | Segment::Arc { .. });
+        let start = |p: &Segment| Proof::of(p, shift, s).map(|f| f.start(aim));
         let halves = if even || depth >= MAX_CUTS {
             None
         } else {
@@ -502,17 +541,17 @@ fn parts(seg: &Seg, shift: f64, s: f64, aim: f64) -> Vec<(Seg, u32)> {
     out
 }
 
-/// At least how far one cut ([`Seg::split_at`]) moves a part's image from the image of the
+/// At least how far one cut ([`Segment::split_at`]) moves a part's image from the image of the
 /// stretch of `seg` it stands for: the rounding of the cut's points and weight, generously
 /// `8 · ROUNDING` of the furthest control point, carried by the chart's rate at most
 /// `max(s R, 1)` at the hull's furthest `R`.
-fn cut_slack(seg: &Seg, shift: f64, s: f64) -> f64 {
+fn cut_slack(seg: &Segment, shift: f64, s: f64) -> f64 {
     let far = seg
         .control_points()
         .iter()
         .map(|p| p.to_vec().length())
         .fold(0.0, f64::max);
-    let widest = seg.hull().map_or(f64::INFINITY, |h| {
+    let widest = seg.bounds().map_or(f64::INFINITY, |h| {
         (h.x_min() + shift).abs().max((h.x_max() + shift).abs())
     });
     8.0 * ROUNDING * far * (s * widest).max(1.0) * (1.0 + ROUNDING)
@@ -531,7 +570,7 @@ fn cut_slack(seg: &Seg, shift: f64, s: f64) -> f64 {
 /// Each piece's bound adds the rounding of its ends' points and rates and of the segment's own
 /// points ([`hermite::Rates::slack`]) carried by the chart.
 struct Proof<'a> {
-    seg: &'a Seg,
+    seg: &'a Segment,
     shift: f64,
     s: f64,
     rates: hermite::Rates,
@@ -541,9 +580,9 @@ struct Proof<'a> {
 }
 
 impl<'a> Proof<'a> {
-    fn of(seg: &'a Seg, shift: f64, s: f64) -> Option<Self> {
+    fn of(seg: &'a Segment, shift: f64, s: f64) -> Option<Self> {
         let rates = hermite::rates(seg)?;
-        let hull = seg.hull()?;
+        let hull = seg.bounds()?;
         Some(Self {
             seg,
             shift,
@@ -555,7 +594,7 @@ impl<'a> Proof<'a> {
                 .max((hull.x_max() + shift).abs())
                 * (1.0 + ROUNDING),
             line: match *seg {
-                Seg::Line { start, end } => Some((start, end - start)),
+                Segment::Line { start, end } => Some((start, end - start)),
                 _ => None,
             },
         })
@@ -570,7 +609,7 @@ impl<'a> Proof<'a> {
             r(t0).max(r(t1)) * up + ROUNDING * (a.x.abs() + shift.abs() + d.x.abs())
         } else {
             let [c1, ..] = self.rates.bounds;
-            let x0 = self.seg.point_at(t0).x;
+            let x0 = self.seg.at(t0).x;
             let near = ((x0 + shift).abs() + c1 * (t1 - t0) + self.rates.slack) * up;
             near.min(self.widest)
         }
@@ -614,8 +653,8 @@ impl<'a> Proof<'a> {
         let nodes = hermite::nodes(|t0, t1| self.off(t0, t1), self.start(aim), aim)
             .ok_or(PanelRefusal::ConeSpiral)?;
         let at = |t: f64| {
-            let q = self.seg.point_at(t);
-            (chart.point(q), chart.push(q, self.seg.derivative(t)), t)
+            let q = self.seg.at(t);
+            (chart.point(q), chart.push(q, self.seg.derivative_at(t)), t)
         };
         let ends: Vec<(Point2, Vec2, f64)> = nodes.params.iter().map(|&t| at(t)).collect();
         let segs = ends
