@@ -839,16 +839,23 @@ fn through_in(
     };
     // The march orients a branch as the points are oriented; where it turned an open one
     // round (a middle chord across the normals' turn), its ends are not the points' ends.
+    // The ends are told apart in both charts, not in space: a run cut at a periodic seam
+    // at both ends (a closed curve the seam crosses once) starts and ends at one point,
+    // each end on its own side of the seam, and in space rounding alone told them apart
+    // (PF1528).
     if !closed {
-        let start = b
-            .curve
-            .points()
-            .first()
-            .map(|q| Point3::new(q[0], q[1], q[2]));
-        let (Some(s), Some(a), Some(z)) = (start, pts.first(), pts.last()) else {
+        let t0 = b.curve.knots().first().copied();
+        let (Some(t0), Some(a), Some(z)) = (t0, pts.first(), pts.last()) else {
             return Ok(None);
         };
-        if (s - a.1).length() > (s - z.1).length() {
+        let off = |uv: &[Point2; 2]| {
+            b.pcurves
+                .iter()
+                .zip(uv)
+                .map(|(c, q)| (c.point(t0) - *q).length())
+                .fold(0.0, f64::max)
+        };
+        if off(&a.0) > off(&z.0) {
             return Ok(None);
         }
     }
@@ -1148,10 +1155,19 @@ impl March<'_, '_> {
         let Some(st) = self.state(uv) else {
             return Ok(None);
         };
-        // An open run's end is the traced rim point itself, as the cubic keeps it: the
-        // edges and vertices it meets were placed there. Inside, the point is solved again
-        // on a plane across the neighbour chord.
-        let st = if !closed && (i == 0 || i + 1 == n) {
+        // An open run's end on the rim is the traced rim point itself, as the cubic keeps it:
+        // the edges and vertices it meets were placed there. One on a periodic seam is solved
+        // on the seam line (PF1528): the trace cuts there on its chord, off both surfaces by
+        // up to the chord's sag, and no span ending at that point proves once it is shorter
+        // than the resolution. Inside, the point is solved again on a plane across the
+        // neighbour chord.
+        let end = !closed && (i == 0 || i + 1 == n);
+        let st = if let Some(fix) = end.then(|| self.on_seam(&uv)).flatten() {
+            let Corr::Done(st) = self.correct(uv, fix) else {
+                return Ok(None);
+            };
+            st
+        } else if end {
             Box::new(State { p, ..st })
         } else {
             let Some(d) = dir.normalized() else {
@@ -1174,6 +1190,23 @@ impl March<'_, '_> {
         };
         let sign = if fr.t.dot(dir) >= 0.0 { 1.0 } else { -1.0 };
         Ok(Some((Self::vert(&st, &fr, sign), fr)))
+    }
+
+    /// The seam line `uv` lies on, as the fix that solves a point on it: an extent edge of a
+    /// side whose two edges on that axis are one curve of points.
+    fn on_seam(&self, uv: &[Point2; 2]) -> Option<Fix> {
+        (0..2).find_map(|k| {
+            let sd = self.side(k);
+            (0..2).find_map(|axis| {
+                let x = coord(uv, k, axis);
+                let on = x == sd.lo(axis) || x == sd.hi(axis);
+                (on && sd.seam.get(axis).copied().unwrap_or(false)).then_some(Fix::Edge {
+                    k,
+                    axis,
+                    at: x,
+                })
+            })
+        })
     }
 
     /// The vertices [`through`] puts between the kept vertices `a` and `b`, in order: none
