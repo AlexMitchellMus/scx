@@ -1764,6 +1764,15 @@ Evidence: a pin probe of `swept_volume` and `swept_volume_along` at the current 
 
 Evidence: the pin's `arc_build` and its own sweep table (`solidcore-sweep` `prism/tests.rs`) at the current pin (research 88, "values1 port slice 3 as built").
 
+### `arc-chord-sliver-accepted`
+
+**The pin's profile check accepts a loop of an arc and its chord that is thinner than the zone tolerance along its whole length.** `check_regions` (`prism/profile.rs`) refuses an arc only by its radius and sweep (`smallest_arc_sweep`), and its touch test leaves out everything within the joints' reach; an arc of radius 1e8 and sweep 1.7e-8 rad (its sagitta 3.8e-9) or of radius 1 and sweep 5e-6 at the zone 1e-7 (sagitta 3e-12) is closed by its chord into a "region" of no width.
+- The truth: every point of such a loop is within the zone of another part of it; at that tolerance it bounds nothing, and the solid built from it is a sheet of thickness under the zone.
+- scx (row `PF1605`, values1 slice 5): `Region::new` and `Loop::new` refuse a closed loop of two lines or arcs on the same two joints whose middles lie within the resolution (`PlanarError::Touching`, the two segments): both segments are symmetric about the bisector of their chord, so the middles are where they are farthest apart. `scx-planar loose_contract::arcs_build_and_refuse_by_their_sweep_as_the_pin_checks_them`, `the_check_holds_the_resolution_it_is_given`, `a_lens_thinner_than_the_zone_is_refused` and `pin_ports::a_short_arc_against_the_resolution` hold it.
+- Not covered yet: a sliver of three or more segments, or one made of conics or Beziers, still passes when it lies within the joints' reach (coord/test-gaps.md).
+
+Evidence: the pin's sweep table and `the_profile_check_holds_the_building_kernels_zone_tolerance` (`solidcore-sweep` `prism/tests.rs`) at the current pin (research 88, "values1 port slice 5 as built").
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

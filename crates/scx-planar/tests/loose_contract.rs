@@ -11,6 +11,7 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, TAU};
 
+use scx_num::fmath;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_planar::{Loop2, Region, Region2, Seg2};
@@ -136,21 +137,29 @@ fn arcs_build_and_refuse_by_their_sweep_as_the_pin_checks_them() {
         // refused by both
         let mut refused = vec![0.0, 0.5 * ZONE / r, TAU + 2.0 * ZONE / r, 7.0];
         if r == 1.0 {
-            // at r 1 the floor sweeps are within the zone: too short for both. (At r 1e8 the
-            // floor is SMLib's; the arc and its chord lie within the zone of each other there,
-            // which scx's contact test does not yet refuse: reported, not asserted.)
+            // at r 1 the floor sweeps are within the zone: too short for both.
             refused.extend([0.99 * floor, smallest]);
         }
         // the pin's closed circle: scx's circle, the arc alone (the pin's closing line, under
         // the zone, is a degenerate segment scx refuses beside a circle)
         let closed = [TAU, TAU + 0.5 * ZONE / r, TAU - 0.5 * ZONE / r];
         // an arc for both, closed by its chord
-        let open = [1.01 * smallest, TAU - 1.01 * win, 2.0];
+        let open = [TAU - 1.01 * win, 2.0, 1.2 * (8.0 * ZONE / r).sqrt()];
+        // built by the pin, refused by scx (on purpose, docs/12 `arc-chord-sliver-accepted`):
+        // the arc and its chord lie within the zone of each other along their whole length
+        let sliver = [1.01 * smallest, 0.9 * (8.0 * ZONE / r).sqrt()];
         // refused by the pin inside SMLib's near-turn window, built by scx (on purpose)
         let window = [TAU - 2.0 * ZONE / r, TAU - 0.99 * win];
         for sweep in refused.iter().flat_map(|&s| [s, -s]) {
             assert!(
                 builds(&pin_loop(sweep), ZONE).is_err(),
+                "r {r}, sweep {sweep}"
+            );
+        }
+        for sweep in sliver.iter().flat_map(|&s| [s, -s]) {
+            assert_eq!(
+                builds(&pin_loop(sweep), ZONE),
+                Err("Touching"),
                 "r {r}, sweep {sweep}"
             );
         }
@@ -186,24 +195,101 @@ fn an_arc_on_a_circle_within_the_zone_is_refused() {
 }
 
 /// The pin's `the_profile_check_holds_the_building_kernels_zone_tolerance`: at r 1 a sweep of
-/// 5e-6 closed by its chord is refused at the zone 1e-5 and builds at 1e-7.
+/// 5e-6 closed by its chord is refused at the zone 1e-5 and builds at 1e-7. scx refuses it at
+/// 1e-7 too, on purpose (PF1605, docs/12 `arc-chord-sliver-accepted`): its sagitta, 3e-12, is
+/// under that zone. A sweep of 5e-3 (sagitta 3e-6) holds the resolution instead: refused at
+/// 1e-5, built at 1e-7.
 #[test]
 fn the_check_holds_the_resolution_it_is_given() {
-    let seg = Seg2::Arc {
-        centre: p(0.0, 0.0),
-        radius: 1.0,
-        start: 0.5,
-        sweep: 5e-6,
+    let pin_loop = |sweep: f64| {
+        let seg = Seg2::Arc {
+            centre: p(0.0, 0.0),
+            radius: 1.0,
+            start: 0.5,
+            sweep,
+        };
+        let (Some(a), Some(b)) = (seg.start(), seg.end()) else {
+            panic!("a finite arc has ends");
+        };
+        Region2::new(
+            Loop2 {
+                segs: vec![seg, Seg2::Line { a: b, b: a }],
+            },
+            Vec::new(),
+        )
     };
-    let (Some(a), Some(b)) = (seg.start(), seg.end()) else {
-        panic!("a finite arc has ends");
+    assert!(builds(&pin_loop(5e-6), ZONE).is_err());
+    assert_eq!(builds(&pin_loop(5e-6), 1e-7), Err("Touching"));
+    assert_eq!(builds(&pin_loop(5e-3), ZONE), Err("Touching"));
+    assert_eq!(builds(&pin_loop(5e-3), 1e-7), Ok(()));
+}
+
+/// PF1605: a loop of two arcs on the same chord (a lens) whose middles are within the zone
+/// lies within the zone of itself along its whole length: refused as touching, as the outer
+/// loop or as a hole. A lens whose middles are farther apart builds. The chord is 2 long and
+/// the upper arc of radius 1e8, so every point is within the joints' reach.
+#[test]
+fn a_lens_thinner_than_the_zone_is_refused() {
+    let c = 1.0;
+    // An arc from (c, 0) over to (-c, 0) when `up`, else from (-c, 0) under to (c, 0),
+    // bulging `sag` from the chord.
+    let arc = |sag: f64, up: bool| {
+        let radius = (c * c + sag * sag) / (2.0 * sag);
+        let d = radius - sag;
+        let sweep = core::f64::consts::PI - 2.0 * fmath::atan2(d, c);
+        if up {
+            Seg2::Arc {
+                centre: p(0.0, -d),
+                radius,
+                start: fmath::atan2(d, c),
+                sweep,
+            }
+        } else {
+            Seg2::Arc {
+                centre: p(0.0, d),
+                radius,
+                start: fmath::atan2(-d, -c),
+                sweep,
+            }
+        }
     };
-    let region = Region2::new(
-        Loop2 {
-            segs: vec![seg, Seg2::Line { a: b, b: a }],
-        },
-        Vec::new(),
+    let up_sag = c * c / 2e8;
+    let lens = |down_sag: f64| Loop2 {
+        segs: vec![arc(up_sag, true), arc(down_sag, false)],
+    };
+    let square = Loop2 {
+        segs: vec![
+            Seg2::Line {
+                a: p(-10.0, -10.0),
+                b: p(10.0, -10.0),
+            },
+            Seg2::Line {
+                a: p(10.0, -10.0),
+                b: p(10.0, 10.0),
+            },
+            Seg2::Line {
+                a: p(10.0, 10.0),
+                b: p(-10.0, 10.0),
+            },
+            Seg2::Line {
+                a: p(-10.0, 10.0),
+                b: p(-10.0, -10.0),
+            },
+        ],
+    };
+    let thin = 0.5 * ZONE;
+    let wide = 4.0 * ZONE;
+    assert_eq!(
+        builds(&Region2::new(lens(thin), Vec::new()), ZONE),
+        Err("Touching")
     );
-    assert!(builds(&region, ZONE).is_err());
-    assert_eq!(builds(&region, 1e-7), Ok(()));
+    assert_eq!(builds(&Region2::new(lens(wide), Vec::new()), ZONE), Ok(()));
+    assert_eq!(
+        builds(&Region2::new(square.clone(), vec![lens(thin)]), ZONE),
+        Err("Touching")
+    );
+    assert_eq!(
+        builds(&Region2::new(square, vec![lens(wide)]), ZONE),
+        Ok(())
+    );
 }
