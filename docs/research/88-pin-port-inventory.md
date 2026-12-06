@@ -46830,3 +46830,19 @@ Tests: scx-surface `intersect::ruling::tests::a_line_on_an_end_ruling_square_to_
 sampled: none. retries: none. slow-downs: none known, not measured with a counter (the closed form replaces a net
 read that left the curve undecided; the added test, `Ruling::of` on every line against a screw sweep, is a few vector
 products). solidcore bugs: none. pin-shape: none.
+
+## blend-split-f port slice 1 as built (PF1599, 12-06): a round rolled onto a taller boss crosses the boss's seam
+
+**Row.** PF1599 (PF1371 split F): six `fillets_pin_tests` cases from `tangent_rollover` (a round on a plate's edge rolled over onto a boss taller than the round, the boss cylinder's seam inside the strip the roll takes) refused `blend_too_large`; the pin builds all six.
+
+**Why scx refused.** The roll re-ends the boss foot arc past the seam's vertex, but `Insert::reend_across_seams` (the pin's 63c7962, `side_edgeuse_across_seam_vertex`) ran only at a corner (`key == v`), so the arc's re-end found no edge at the rail's end. Run for a roll too, the seam is not crossed by the rail at all: its foot lies inside the strip, and the pin re-ends the seam where the turned-back cap (the pin's `turned_back_arc`) crosses it, so the seam runs from the cap up the boss and the seam's foot vertex goes.
+
+**Built.** `reend_across_seams` takes the rounded edge's vertex as `key` for a roll. A seam whose foot no new vertex at `key` reaches (`Insert::crossed_at`) is held (`capped`) instead of re-ended. `cap_rolled_back` then splits the analytic cap at each held seam it crosses (`Insert::cap_across_seams`): the cap/seam crossing is one proved pair zero strictly inside the cap (else the rib route takes it, as before), the seam re-ends there, the seam's run in the boss face's loop is lifted and put back after the cap piece that ends there, and each cap piece on the boss gets its pcurve shifted a whole period across the seam (`homed`). A NURBS cap over a held seam still refuses.
+
+**Result.** All six build at the pin's volume (250896, 6f5a40 32242.906255; 41be00, 88593 32141.147045; 5d635b 32036.737225; ce9214 32089.288234), still through the existing rib-trace route (sampled, owed=RibTrace). Two cases that built sampled through the rib route (650647, 79ebed, V 69003015.307675, the pin's) now build through insert, certified. pt-258d (unsupported) changes its reason from `geom_rib_needs_general` to `geom_rib_trace`.
+
+**Cost.** Whole process, instructions:u, one core: scx 1.12-1.14e9 on the six cases (harness overhead about 4.5e7) against the pin probe's 4.5-6.9e8, about 1.6-2.5x, nearly all of it the existing rib-trace route; the slice adds one curve/curve pair zero per held seam.
+
+**Tests.** Added: scx-blend `arm_foot_corner::a_round_rolled_onto_a_taller_boss_crosses_the_boss_seam` (seam at 359 degrees, r 26, 27, 28, 30; at 357 degrees, r 28, 30: valid solid, closed-form volume within 1e-6, a rail through the pin's angle at z 0.5, 2.5 and 4.5, a vertex at the seam's foot on the cap, the boss area), with the two pin bodies as scx_record fixtures. Removed: none.
+
+sampled: none new (the six take the existing RibTrace route). retries: none. slow-downs: about 1.6-2.5x the pin's instructions on the six cases (previously refused), from the existing rib-trace route; the slice's own work is one pair zero per held seam. solidcore bugs: none. pin-shape: none.
