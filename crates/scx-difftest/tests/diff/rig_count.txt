@@ -222,13 +222,13 @@ booleans/22816-hole-through-a-variable-round-on-a-frustums-rim refused #3 fillet
 booleans/22816-hole-through-a-variable-round-on-a-frustums-rim#0 revolve built pin=built
 booleans/22816-hole-through-a-variable-round-on-a-frustums-rim#3 fillet_variable refused plan_trace pin=built
 booleans/22816-hole-through-a-variable-round-on-a-frustums-rim#4 extrude built pin=built
-booleans/23062-notch-through-thin-round-on-large-half-torus unsupported #7 boolean_tagged ssi_pair rig=pass
+booleans/23062-notch-through-thin-round-on-large-half-torus built truth rig=pass
 booleans/23062-notch-through-thin-round-on-large-half-torus#0 make_torus built pin=built
 booleans/23062-notch-through-thin-round-on-large-half-torus#1 extrude built pin=built
 booleans/23062-notch-through-thin-round-on-large-half-torus#2 boolean_tagged built pin=built
 booleans/23062-notch-through-thin-round-on-large-half-torus#5 blend_dropping built pin=built
 booleans/23062-notch-through-thin-round-on-large-half-torus#6 extrude built pin=built
-booleans/23062-notch-through-thin-round-on-large-half-torus#7 boolean_tagged unsupported ssi_pair pin=built
+booleans/23062-notch-through-thin-round-on-large-half-torus#7 boolean_tagged built pin=built
 booleans/23492-grooved-block-less-a-half-ball-on-the-grooves-end-disc unsupported #6 boolean_tagged ssi_pair rig=pass
 booleans/23492-grooved-block-less-a-half-ball-on-the-grooves-end-disc#0 extrude built pin=built
 booleans/23492-grooved-block-less-a-half-ball-on-the-grooves-end-disc#1 sweep built pin=built
@@ -502,7 +502,7 @@ booleans/cov-project-sphere-silhouette-then-extrude built unchecked bodies untra
 booleans/cov-project-sphere-silhouette-then-extrude#0 make_sphere built pin=built
 booleans/cov-split-face-by-a-sketch-circle built truth rig=pass
 booleans/cov-split-face-by-a-sketch-circle#3 split_faces built pin=built
-booleans/cov-split-face-by-another-bodys-face built unchecked rig=pass
+booleans/cov-split-face-by-another-bodys-face built truth rig=pass
 booleans/cov-split-face-by-another-bodys-face#0 extrude built pin=built
 booleans/cov-split-face-by-another-bodys-face#4 split_faces built pin=built
 booleans/fragmented-hemisphere-cut-at-hex-corners built truth rig=none

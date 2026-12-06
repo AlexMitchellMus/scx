@@ -1151,6 +1151,10 @@ struct Out<'a> {
     bar: f64,
     /// The resolution: points nearer are one point.
     floor: f64,
+    /// A point whose foot is on a side of a NURBS field side's own domain and that lies past
+    /// it is outside ([`past_end`]): set for the valley floors, which are proved against the
+    /// field side's implicit form, and that runs on past the face's end (PF1280).
+    domain_ends: bool,
 }
 
 impl Out<'_> {
@@ -1169,7 +1173,13 @@ impl Out<'_> {
         // A cone's implicit form has the other nappe too. The foot of a point there is the
         // apex, which the cone's extent may end at, so it reads as inside; it is not on the
         // surface (#24728).
-        let inside = matches!(inv, Inversion::Inside(_)) && !past_apex(self.fs, p, self.bar);
+        // A NURBS side ends at its domain, so the foot of a point past a side is on that
+        // side and reads as inside; on a valley floor that point is not on the surface
+        // (PF1280: a tangent floor running past the field face's end, where the implicit
+        // form goes on).
+        let inside = matches!(inv, Inversion::Inside(_))
+            && !past_apex(self.fs, p, self.bar)
+            && !(self.domain_ends && past_end(self.fs, p, inv.foot().at, inv.foot().point));
         let foot = inv.into_foot();
         Ok(Placed {
             uv,
@@ -1313,6 +1323,37 @@ fn past_apex(fs: &Surface, p: Point3, bar: f64) -> bool {
     };
     let h = (p - c.pole().point).dot(c.frame().z().as_vec()) * c.sense().sign();
     h * c.slope().signum() < -bar
+}
+
+/// Whether `p`, whose foot on the NURBS surface `fs` is `foot` at `q`, lies past a side of
+/// the surface's domain that `q` is on: its offset from the foot along that side's outward
+/// tangent is above its rounding, as an analytic kind's foot, its closed form past any
+/// extent, reads as outside there by its parameter alone.
+fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> bool {
+    let Surface::Nurbs(n) = fs else {
+        return false;
+    };
+    let d = n.domain();
+    let off = p - foot;
+    let rounding = gamma(16) * p.max_dimension().max(foot.max_dimension());
+    let sides = [
+        (q.x <= d.x_min(), 0, -1.0),
+        (q.x >= d.x_max(), 0, 1.0),
+        (q.y <= d.y_min(), 1, -1.0),
+        (q.y >= d.y_max(), 1, 1.0),
+    ];
+    sides.into_iter().filter(|s| s.0).any(|(_, axis, out)| {
+        // The one-sided partial from inside the domain.
+        let toward = if out > 0.0 {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let j = fs.jet::<1>(q, [toward; 2]);
+        let t = if axis == 0 { j.get(1, 0) } else { j.get(0, 1) };
+        t.and_then(Vec3::normalized)
+            .is_some_and(|t| off.dot(Vec3::from(t)) * out > rounding)
+    })
 }
 
 fn clamp_to(q: Point2, e: &Extent2d) -> Point2 {
@@ -3069,6 +3110,7 @@ pub(super) fn traced(
         nside,
         bar,
         floor,
+        domain_ends: false,
     };
     let found = match touches(&out, &near, &arcs, tol, budget, stop) {
         Ok(t) => t,
@@ -3185,18 +3227,28 @@ pub(super) fn traced(
             }
         }
     }
+    // The valley floors are read against the field face's own domain end (PF1280).
+    let floors_out = Out {
+        domain_ends: true,
+        ..out
+    };
     for chain in &tangent {
         if chain.verts.len() < 2 {
             continue;
         }
-        for (run, cuts, closed) in
-            runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?
-        {
+        for (run, cuts, closed) in runs(
+            &floors_out,
+            chain,
+            &mut traced.nodes,
+            &mut crossings,
+            budget,
+            stop,
+        )? {
             let first = run.first().map(|v| (v.p, v.uv, v.q));
-            let built = match prepared(&out, run, cuts, closed) {
+            let built = match prepared(&floors_out, run, cuts, closed) {
                 Some((vs, ends)) => {
                     let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
-                    branch(&out, vs, ends, closed, chain, CurveBound::ToSurfaces)?
+                    branch(&floors_out, vs, ends, closed, chain, CurveBound::ToSurfaces)?
                         .map(|b| (b, hull))
                 }
                 None => None,
