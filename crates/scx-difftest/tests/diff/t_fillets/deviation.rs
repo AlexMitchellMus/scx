@@ -357,7 +357,9 @@ fn a_round_with_a_sharp_tip_is_shaped_to_an_end() {
 /// A triangle of the loops' points lower than the chord is now left as it is (the pin's narrow
 /// rule, #17669): no edge is cut far past its natural points and the round faces are named
 /// narrow. The two boss walls, where the round's end curve meets the drum's top tangentially (a
-/// cusp), are still left out, named: their mend repeats a split it has made (PF727, 88).
+/// cusp), are still left out, refused as folded: their mend would repeat a point it has made,
+/// a sliver no point added or edge cut parts (PF727, the TESS TANGENT CUSP ruling; their
+/// matched points along the cusp are PF1553).
 #[test]
 fn a_round_grazing_a_boss_is_not_cut_without_end() {
     let calls = super::calls_of(|name| {
@@ -379,6 +381,15 @@ fn a_round_grazing_a_boss_is_not_cut_without_end() {
             assert!(most < 500, "{share}: {most}");
             let left: Vec<usize> = stats.unmeshed.iter().map(|r| r.face.index()).collect();
             assert_eq!(left, [3, 5], "{share}");
+            for r in &stats.unmeshed {
+                assert!(
+                    matches!(
+                        r.reason,
+                        scx_tess::TessError::Defect(scx_tess::TessDefect::Folded { .. })
+                    ),
+                    "{share}: {r:?}"
+                );
+            }
             for face in [6, 7] {
                 let u = stats.unshaped.iter().find(|u| u.face.index() == face);
                 assert!(

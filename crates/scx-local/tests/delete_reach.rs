@@ -243,7 +243,7 @@ fn parallel_supports_never_meet_and_a_bad_reach_is_refused() {
         matches!(
             err,
             LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
-                why: NoClosure::NoMeet,
+                why: NoClosure::NotEnclosed,
                 ..
             }))
         ),
