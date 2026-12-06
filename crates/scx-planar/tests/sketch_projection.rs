@@ -24,11 +24,24 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::spline::Closure;
 use scx_planar::{
     ControlSpline, Seg2, SketchImage, SketchPiece, SketchProjectionError, circle_plane,
-    classify_control, classify_pieces, coalesce_linear, line_or_point, one_arc_chain,
-    plane_relation, project_arcs, project_beziers, project_ellipse, project_fit, project_points,
-    split_spline_at,
+    classify_control, coalesce_linear, line_or_point, one_arc_chain, plane_relation, project_arcs,
+    project_beziers, project_ellipse, project_fit, project_points, split_spline_at,
 };
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+
+/// [`scx_planar::classify_pieces`] under an unlimited budget and a clear stop.
+fn classify_pieces(
+    t: &Frame,
+    pieces: &[SketchPiece],
+    limit: usize,
+    max: f64,
+) -> Result<Vec<SketchImage>, SketchProjectionError> {
+    let (mut b, s) = (
+        scx_num::budget::Budget::unlimited(),
+        scx_num::budget::Stop::new(),
+    );
+    scx_planar::classify_pieces(t, pieces, limit, max, &mut b, &s)
+}
 
 fn xy(z: f64) -> Frame {
     Frame::new(
