@@ -40327,3 +40327,11 @@ sampled: crates/scx-offset/src/thicken.rs `traced_meet` (loose branch only), Owe
 - Partial: a NURBS net whose turn runs in v, and the pin's analytic-meridian promotion in `recognise_placed_revolution_from_net`, are not read: `false` where the pin may say `true`.
 - Tests: the pin's `same_revolution_matches_rotated_and_reversed_halves_and_rejects_opposite_sides` ported (scx-surface tests/same_revolution.rs; the reversed half's outward side is `false` here, the pin's `forward` flip); plus self, turned, reversed-axis, own-net and other-kind cases.
 - retries: none (`nr.revolution().ok()?` and `NurbsCurve::new(..).ok()` are "not a revolution read here" -> false, decided outcomes, not retries). slow-downs: not measured: new query, no case reaches it; proved_together charges the caller's budget. sampled: none. solidcore bugs: none.
+
+## newcalls2 slice 3 as built (12-06): PF1395 flatten_curves and FlatEdge
+
+- Pin (303f928276): ops `develop::{chart_point, chart_param, chart_jacobian, flatten_curves}` over the kernel's `develop::chart::Chart` (plane, cylinder, cone at a depth) and `develop::face::{flat_edge, FlatEdge}` with `develop::spiral` for a cone's curves. SolidCraft's only caller is its sheet-metal flat chart (`feature-sheet-metal/src/flat/chart.rs`), on axis-placed surfaces.
+- scx: already `scx_sheetmetal::Chart` (SH2): `point`, `param`, `push` (the Jacobian applied to a direction), `follow` (one curve: [`Followed`] segments plus a proved deviation) and `flatten` (an outline). A line, arc, conic or Bézier keeps its kind where the chart keeps it; a cone's other curves are Hermite cubics within the `Aim`. No new code: 36 ledger rows set `replaced` (rule newcalls2-3).
+- Differences: the chart is in the sheet's own parameters (length, angle) with the neutral surface from `RollNeutral`, not a world-placed surface at a depth; a sphere or torus has no case (a sheet's surface is a plane, roll or cone by type); `FlatEdge::{moved, mirrored}` and `develop_face` stay unmapped (they belong to the kernel's face development, not to `flatten_curves`).
+- Tests: the pin's ops `a_cylinder_chart_is_its_neutral_unrolling` and `curves_lie_flat_each_as_its_class_gives` ported into scx-sheetmetal tests/chart.rs.
+- sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none.

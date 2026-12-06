@@ -416,3 +416,57 @@ fn past_the_piece_limit_the_bound_reached_is_recorded() {
     // A step without a bound that cannot be halved is the one refusal.
     assert_eq!(nodes(|_, _| None, 1, 1.0), None);
 }
+
+/// PF1395, from the pin's ops `a_cylinder_chart_is_its_neutral_unrolling` (tests/develop.rs):
+/// a roll of neutral radius 10.5 (radius 10 laid 0.5 out) maps (length 4, angle 1/4) to
+/// (4, 2.625) and back, exact; its derivative is diag(1, 10.5). The pin's (u, v) is (angle,
+/// length); a sheet's parameters are (length, angle).
+#[test]
+fn a_roll_chart_is_its_neutral_unrolling() {
+    let chart = Chart::Roll { radius: 10.5 };
+    assert_eq!(chart.point(p(4.0, 0.25)), p(4.0, 2.625));
+    assert_eq!(chart.param(p(4.0, 2.625), 0.0), p(4.0, 0.25));
+    let at = p(4.0, 0.25);
+    assert_eq!(
+        chart.push(at, scx_num::vector2d::Vec2::new(1.0, 0.0)),
+        scx_num::vector2d::Vec2::new(1.0, 0.0)
+    );
+    assert_eq!(
+        chart.push(at, scx_num::vector2d::Vec2::new(0.0, 1.0)),
+        scx_num::vector2d::Vec2::new(0.0, 10.5)
+    );
+    assert!(Aim::new(Length::from_mm(0.0)).is_none());
+    assert!(Aim::new(Length::from_mm(f64::NAN)).is_none());
+}
+
+/// PF1395, from the pin's ops `curves_lie_flat_each_as_its_class_gives` (`flatten_curves`):
+/// curves laid one by one need not meet. On the roll a line stays a line, (0, 0)-(3, 0.5) going
+/// to (0, 0)-(3, 5.25); on a cone a ruling stays a line and a line across both parameters is
+/// followed by cubic pieces within the aim. (The pin's sphere refusal has no case here: a
+/// sheet's surface is a plane, a roll or a cone by type.)
+#[test]
+fn curves_lie_flat_each_as_its_class_gives() {
+    let aim = Aim::new(Length::from_mm(1e-6)).unwrap();
+    let roll = Chart::Roll { radius: 10.5 };
+    let got = roll.follow(&line((0.0, 0.0), (3.0, 0.5)), aim).unwrap();
+    assert_eq!(got.segs, vec![line((0.0, 0.0), (3.0, 5.25))]);
+    let got = roll.follow(&line((9.0, 1.0), (7.0, 1.0)), aim).unwrap();
+    assert_eq!(got.segs, vec![line((9.0, 10.5), (7.0, 10.5))]);
+
+    let cone = Chart::Cone {
+        shift: 0.0,
+        scale: 0.3_f64.sin(),
+    };
+    let ruling = cone.follow(&line((5.0, 0.4), (8.0, 0.4)), aim).unwrap();
+    assert!(
+        matches!(ruling.segs.as_slice(), [Seg::Line { .. }]),
+        "{ruling:?}"
+    );
+    let across = cone.follow(&line((5.0, 0.0), (8.0, 1.0)), aim).unwrap();
+    assert!(
+        across.segs.len() > 1 && across.segs.iter().all(|s| matches!(s, Seg::Cubic { .. })),
+        "{across:?}"
+    );
+    assert!(across.deviation <= 1e-6, "{}", across.deviation);
+    assert_eq!(across.segs[0].start(), cone.point(p(5.0, 0.0)));
+}
