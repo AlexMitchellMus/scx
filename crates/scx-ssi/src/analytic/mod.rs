@@ -367,7 +367,8 @@ pub fn intersect(
 
 /// The section of `s` over `se` by `plane` over `pe` (module docs), within `tol`'s zone:
 /// the curves run along `n_s x n_plane`. [`Closed::General`] for a NURBS surface (but a
-/// ruled net of two rows one vector apart, cut across as its extrusion, PF543) and the
+/// ruled net whose columns along its degree-one sweep are translates along one vector, cut
+/// as its extrusion, PF543, PF1514) and the
 /// cases in the module docs' table.
 ///
 /// `tol` is a [`Resolution`], finite and above zero by construction, as [`intersect`]'s
