@@ -227,6 +227,99 @@ fn a_march_that_meets_no_seed_at_the_rim_is_stalled_there() {
 }
 
 #[test]
+fn a_shallow_exit_short_of_the_corner_ends_at_the_corner_seed() {
+    // The pin's `short_of_shallow_crossing` at the march's rim exit. Two NURBS planes meet
+    // in a line that leaves the square z = 0 across its rim y = 1 at x = 0.3, at a shallow
+    // angle (slope 0.01 to the rim). The far seed is the corner as another solve would put
+    // it: on the rim, `gap` past the exit along it, so off the line by gap sin(theta) and
+    // past the seed coincidence of the exit. Without it the march stalls at the exit.
+    let s: f64 = 0.01;
+    let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let a = Surface::Nurbs(Arc::new(
+        Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]))
+            .to_nurbs(&e)
+            .unwrap(),
+    ));
+    // B holds the line through (0.3, 1, 0) along (1, -s, 0), tilted 45 degrees about it;
+    // its v axis is k (-dy, dx, -1).
+    let len = (1.0 + s * s).sqrt();
+    let (dx, dy) = (1.0 / len, -s / len);
+    let k = core::f64::consts::FRAC_1_SQRT_2;
+    let be = Extent2d::from_bounds(-1.0, -1.0, 2.0, 1.0).unwrap();
+    let bf = frame(
+        [0.3, 1.0, 0.0],
+        [s / len * k, 1.0 / len * k, k],
+        [dx, dy, 0.0],
+    );
+    let b = Surface::Nurbs(Arc::new(Plane::new(bf).to_nurbs(&be).unwrap()));
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
+    let survey = super::Survey::new(&a, &e, &b, &be, acc(), res(), &mut budget, &stop).unwrap();
+    let plans = survey.plans(&mut budget, &stop).unwrap();
+    let mut seeds: Vec<super::Seed> = plans.iter().flat_map(|p| p.seeds.clone()).collect();
+    seeds.sort_by(|p, q| q.point.x.total_cmp(&p.point.x));
+    assert_eq!(seeds.len(), 2, "{plans:?}");
+    let tol = survey.candidates().tolerance();
+    // the exit seed, moved `gap` along the rim past the exit: off the line by gap * s
+    let exit = seeds.pop().unwrap();
+    assert!(
+        (exit.point - Point3::new(0.3, 1.0, 0.0)).length() <= 1e-9,
+        "{exit:?}"
+    );
+    let gap = 0.5 * tol / s;
+    assert!(gap > super::march::NEAR * tol);
+    let p = Point3::new(0.3 - gap, 1.0, 0.0);
+    let q = p - Point3::new(0.3, 1.0, 0.0);
+    let ub = scx_num::vector2d::Point2::new(q.x * dx + q.y * dy, (q.y * dx - q.x * dy) * k);
+    let corner = super::Seed::found(p, [scx_num::vector2d::Point2::new(p.x, p.y), ub], exit.site);
+    let walk = |seeds: &[super::Seed], budget: &mut Budget| {
+        super::march::march(
+            [&a, &b],
+            [&e, &be],
+            seeds,
+            &[],
+            &[],
+            &[],
+            tol,
+            1e-9,
+            false,
+            budget,
+            &stop,
+        )
+    };
+    // Past the reach of 2 tol / sin(theta) the seed is another point: the march stalls.
+    let far = Point3::new(0.3 - 5.0 * gap, 1.0, 0.0);
+    let fq = far - Point3::new(0.3, 1.0, 0.0);
+    let fb = scx_num::vector2d::Point2::new(fq.x * dx + fq.y * dy, (fq.y * dx - fq.x * dy) * k);
+    let beyond = super::Seed::found(
+        far,
+        [scx_num::vector2d::Point2::new(far.x, far.y), fb],
+        exit.site,
+    );
+    let stalled = walk(&[seeds[0], beyond], &mut budget).err().unwrap();
+    assert!(matches!(stalled, SsiError::Stalled { .. }), "{stalled:?}");
+    // Within it, the arc ends at the corner seed.
+    let m = walk(&[seeds[0], corner], &mut budget).unwrap();
+    let ends: Vec<Point3> = m
+        .branches
+        .iter()
+        .flat_map(|b| {
+            let ks = b.curve.knots();
+            [ks[0], ks[ks.len() - 1]].map(|u| {
+                let [x, y, z] = b.curve.point(u, scx_nurbs::Approach::Above).unwrap();
+                Point3::new(x, y, z)
+            })
+        })
+        .collect();
+    // the end is the corner seed's point (between its two surfaces' points, each within
+    // the coincidence of it), not the exit
+    assert!(
+        ends.iter().any(|e| (*e - p).length() <= tol),
+        "{ends:?} {p:?}"
+    );
+}
+
+#[test]
 fn the_budget_is_charged_before_the_stop_is_polled() {
     let pair = tpipe();
     let mut none = Budget::new(0);

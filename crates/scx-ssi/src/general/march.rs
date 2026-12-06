@@ -191,7 +191,7 @@ const THROUGH_WORK: u64 = 2;
 const THROUGH_BASE: u64 = 64;
 
 /// A seed within this many coincidences of a step's span is on it.
-const NEAR: f64 = 4.0;
+pub(super) const NEAR: f64 = 4.0;
 
 /// The most steps one walk takes, as the pin's trace (`MAX_TRACE_POINTS`: upstream fails a
 /// trace on its 5000th point, "the tolerance is too small or a surface is poorly defined").
@@ -2180,17 +2180,29 @@ impl March<'_, '_> {
                         continue;
                     }
                     // The rim: the exit must be at a seed, or on a curve the answer holds there.
-                    let Some(i) = self.seed_at(&next) else {
-                        let (v, n) = self
-                            .along_end(&next, nfr.t * sign)?
-                            .ok_or_else(|| stalled(next.p, h))?;
-                        verts.push(v);
-                        runs.push(Run {
-                            verts,
-                            start: run_start,
-                            end: Cut::Node(n),
-                        });
-                        return Ok(runs);
+                    let (next, nfr, i) = if let Some(i) = self.seed_at(&next) {
+                        (next, nfr, i)
+                    } else {
+                        if let Some((v, n)) = self.along_end(&next, nfr.t * sign)? {
+                            verts.push(v);
+                            runs.push(Run {
+                                verts,
+                                start: run_start,
+                                end: Cut::Node(n),
+                            });
+                            return Ok(runs);
+                        }
+                        // A shallow exit short of a corner (the pin's
+                        // `short_of_shallow_crossing`): the arc ends at the corner seed.
+                        let Some(i) = self.shallow_seed(&next, nfr.t, k, axis, h) else {
+                            return Err(stalled(next.p, h));
+                        };
+                        let at = self.seeds.get(i).map(|s| s.uv);
+                        let corner = at.and_then(|uv| self.state(uv));
+                        let Some((c, cfr)) = corner.and_then(|c| frame(&c).map(|f| (c, f))) else {
+                            return Err(stalled(next.p, h));
+                        };
+                        (c, cfr, i)
                     };
                     let Some(s) = self.seeds.get(i) else {
                         return Err(stalled(next.p, h));
@@ -2215,6 +2227,45 @@ impl March<'_, '_> {
             last_h = Some(h);
             steps += 1;
         }
+    }
+
+    /// The corner seed an arc that leaves surface `k`'s extent across `axis` at `e`, with
+    /// unit tangent `t`, at a shallow angle, stops short of (the pin's
+    /// `short_of_shallow_crossing`, ported to the march's exit): an unused rim seed within
+    /// the last step `h`, on the arc's line through `e` within [`NEAR`] coincidences, and
+    /// along it no farther than the two tubes of radius `tol` about the arc and the rim
+    /// meet, `gap sin(theta) <= 2 tol` for the angle `theta` between the arc and the rim.
+    /// There the exit's place along the rim is only known to `tol / sin(theta)`, and the
+    /// corner, where the other surface's rim crosses this one's, is where the arc ends.
+    fn shallow_seed(&self, e: &State, t: Vec3, k: usize, axis: usize, h: f64) -> Option<usize> {
+        let j = e.j.get(k)?;
+        // the rim is the iso-line of `axis`: it runs along the other partial
+        let rim = if axis == 0 { j.sv } else { j.su };
+        let (rl, tl) = (rim.length(), t.length());
+        if rl <= 0.0 || tl <= 0.0 {
+            return None;
+        }
+        let sin = t.cross(rim).length() / (rl * tl);
+        let mut best: Option<(f64, usize)> = None;
+        for (i, s) in self.seeds.iter().enumerate() {
+            if s.used || s.rim.is_none() {
+                continue;
+            }
+            let d = s.point - e.p;
+            let gap = d.length();
+            if gap > h || gap * sin > 2.0 * self.tol {
+                continue;
+            }
+            let along = d.dot(t) / tl;
+            let off = (gap * gap - along * along).max(0.0).sqrt();
+            if off > NEAR * self.tol {
+                continue;
+            }
+            if best.is_none_or(|(b, j)| gap < b || (gap == b && i < j)) {
+                best = Some((gap, i));
+            }
+        }
+        best.map(|(_, i)| i)
     }
 
     /// The seed nearest the exit point `e`, within `NEAR` coincidences.

@@ -46,7 +46,7 @@ use scx_num::vector3d::Vec3;
 use scx_num::vector3d::{Point3, Vec3 as V3};
 use scx_surface::Surface;
 
-use crate::along::{Edge, Field, Num, Tm, thresholds};
+use crate::along::{self, Edge, Field, Num, Tm, thresholds};
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::joint::{Convexity, convex_mid};
 
@@ -89,14 +89,23 @@ pub enum ConvexAlong {
     },
 }
 
-/// One face across the edge: its normal field and the signs that turn the field's `n0`
-/// into the face's normal into the material and into its natural normal times the edge's
-/// run along its use.
-struct Side {
-    field: Field,
-    /// `m = into * n0`.
+/// How one face's normal is read along the edge.
+enum Normal<'a> {
+    /// A closed-form field of the curve's point: its `n0`.
+    Field(Field),
+    /// A face with no field (a NURBS face, a blend): its natural unit normal read at its use's
+    /// pcurve point on its NURBS form, the pin's route (`convex_at`'s `face_use_normal`).
+    Use(along::Side<'a>),
+}
+
+/// One face across the edge: how its normal is read and the signs that turn the read normal
+/// `n` (a field's `n0`, a use's natural normal) into the face's normal into the material
+/// and into its natural normal times the edge's run along its use.
+struct Side<'a> {
+    normal: Normal<'a>,
+    /// `m = into * n`.
     into: f64,
-    /// `w = n0 x C' * cross`: the face's natural normal crossed with the edge's direction
+    /// `w = n x C' * cross`: the face's natural normal crossed with the edge's direction
     /// along its use.
     cross: f64,
 }
@@ -122,8 +131,14 @@ enum Piece {
 ///
 /// Refused for an edge the body does not have, a collapsed edge, an edge with fewer than
 /// two faces, a smooth angle out of range ([`Tolerance`](BodyqRefusal::Tolerance)).
-/// Unsupported for more than two faces or a NURBS face. Exhausted or cancelled by `budget`
-/// and `stop`.
+/// Unsupported for more than two faces, or a face with neither a closed-form field nor a
+/// NURBS form read through its use's pcurve. Exhausted or cancelled by `budget` and `stop`.
+///
+/// A NURBS face (or a blend, its surface its placed net) is read through its use, as the
+/// pin's `query::edge_turn::convex_at` reads `face_use_normal`: its natural normal at the
+/// pcurve's point, enclosed over each piece as a Taylor model ([`crate::net_use`]), the
+/// pieces cut at the pcurves' knots too. The same knife-edge rule decides each piece; a
+/// piece that does not decide down to the depth is `Undecided`, never a sample.
 pub fn convex_along(
     body: &Brep,
     edge: EdgeId,
@@ -135,8 +150,6 @@ pub fn convex_along(
         return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
     }
     let run = Edge::of(body, edge)?;
-    // its normals are read from the faces' fields: a face read through its use is refused
-    run.faces.fields()?;
     let e = body
         .edge(edge)
         .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
@@ -151,7 +164,7 @@ pub fn convex_along(
             }));
         }
     };
-    let side = |fin: Fin| -> Result<Result<Side, ConvexAlong>, BodyqError> {
+    let side = |fin: Fin| -> Result<Result<Side<'_>, ConvexAlong>, BodyqError> {
         let face = body
             .face(fin.face)
             .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
@@ -164,17 +177,18 @@ pub fn convex_along(
         if front == back {
             return Ok(Err(ConvexAlong::NoMaterial { face: fin.face }));
         }
-        let (field, sense) =
-            Field::of(face.surface()).ok_or(BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-                at: Entity::Face(fin.face),
-            }))?;
         let run = if fin.sense == Sense::Forward {
             1.0
         } else {
             -1.0
         };
+        // a use's normal is read natural (sign 1), a field's `n0` turned by its sense
+        let (normal, sense) = match Field::of(face.surface()) {
+            Some((field, sense)) => (Normal::Field(field), sense),
+            None => (Normal::Use(along::Side::net(body, edge, fin, 1.0)?), 1.0),
+        };
         Ok(Ok(Side {
-            field,
+            normal,
             into: if front { sense } else { -sense },
             cross: sense * run,
         }))
@@ -205,8 +219,15 @@ pub fn convex_along(
     let (chord2, _) = thresholds(smooth);
     let reach = (Ivl::from(chord2.lo).sqrt() / Ivl::from(3.0).sqrt()).lo;
 
-    let mut stack: Vec<(f64, f64, u8)> = run
-        .pieces()
+    let uses: Vec<&along::Side<'_>> = sides
+        .iter()
+        .filter_map(|s| match &s.normal {
+            Normal::Use(u) => Some(u),
+            Normal::Field(_) => None,
+        })
+        .collect();
+    let first = run.pieces_with(uses);
+    let mut stack: Vec<(f64, f64, u8)> = first
         .into_iter()
         .rev()
         .map(|(lo, hi)| (lo, hi, 0))
@@ -242,11 +263,9 @@ pub fn convex_along(
 }
 
 /// The piece `[lo, hi]`'s verdict from its Taylor models.
-fn on_piece(run: &Edge<'_>, sides: &[Side; 2], reach: f64, lo: f64, hi: f64) -> Piece {
-    let Some((p, dp)) = run.piece(lo, hi) else {
-        return Piece::Open;
-    };
-    let Some(([gx, gy, gz], [ab, ba])) = measure(sides, p, dp) else {
+fn on_piece(run: &Edge<'_>, sides: &[Side<'_>; 2], reach: f64, lo: f64, hi: f64) -> Piece {
+    let pd = run.piece(lo, hi);
+    let Some(([gx, gy, gz], [ab, ba])) = measure(sides, pd.as_ref(), lo, hi) else {
         return Piece::Open;
     };
     if [gx, gy, gz].iter().all(|g| g.range().mag() < reach) {
@@ -271,15 +290,25 @@ fn on_piece(run: &Edge<'_>, sides: &[Side; 2], reach: f64, lo: f64, hi: f64) -> 
     }
 }
 
-/// `m_a - m_b`'s coordinates, and `w_b . m_a` and `w_a . m_b`, at the curve's point `p`
-/// with derivative `dp`; `None` where a field has no direction there.
-fn measure<T: Num>(sides: &[Side; 2], p: Vec3<T>, dp: Vec3<T>) -> Option<([T; 3], [T; 2])> {
+/// `m_a - m_b`'s coordinates, and `w_b . m_a` and `w_a . m_b`, over `[lo, hi]` from the
+/// curve's point and derivative models `pd`; `None` where a normal has no direction there.
+fn measure(
+    sides: &[Side<'_>; 2],
+    pd: Option<&(Vec3<Tm>, Vec3<Tm>)>,
+    lo: f64,
+    hi: f64,
+) -> Option<([Tm; 3], [Tm; 2])> {
+    let (_, dp) = pd?;
+    let normal = |s: &Side<'_>| match &s.normal {
+        Normal::Field(f) => Some(f.foot(pd?.0)?.n0),
+        Normal::Use(u) => u.normal_model(pd, lo, hi),
+    };
     let [a, b] = sides;
-    let (na, nb) = (a.field.foot(p)?.n0, b.field.foot(p)?.n0);
-    let (ma, mb) = (na * T::num(a.into), nb * T::num(b.into));
+    let (na, nb) = (normal(a)?, normal(b)?);
+    let (ma, mb) = (na * Tm::num(a.into), nb * Tm::num(b.into));
     let (wa, wb) = (
-        na.cross(dp) * T::num(a.cross),
-        nb.cross(dp) * T::num(b.cross),
+        na.cross(*dp) * Tm::num(a.cross),
+        nb.cross(*dp) * Tm::num(b.cross),
     );
     let gap = ma - mb;
     Some(([gap.x, gap.y, gap.z], [wb.dot(ma), wa.dot(mb)]))

@@ -277,3 +277,61 @@ fn a_block_with_a_hole_beside_its_side_shells_closed_rounded_to_its_closed_form(
 fn a_block_with_a_hole_in_its_corner_shells_closed_rounded_to_its_closed_form() {
     shells_round_to(&holed_block(6.5, 6.5), 9_391.829_824_066_466);
 }
+
+/// A block 60 x 30 x 20 less two blind holes r 5 down from its top to `z = 10`, 12 apart on
+/// `y = 15` at `x = 24` and `x = 36`.
+fn twin_holed_block() -> Brep {
+    with_cx(|cx| {
+        let up = |x: f64, y: f64, z: f64| {
+            Frame::new(
+                Point3::new(x, y, z),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap()
+        };
+        let mut b = scx_make::block(&up(0.0, 0.0, 0.0), [60.0, 30.0, 20.0].map(mm), cx)
+            .unwrap()
+            .body;
+        for x in [24.0, 36.0] {
+            let drill = scx_make::cylinder(&up(x, 15.0, 10.0), mm(5.0), mm(11.0), cx)
+                .unwrap()
+                .body;
+            b = scx_boolean::boolean(&b, &drill, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+        }
+        b
+    })
+}
+
+/// The twin-holed block shelled closed by 2 with the extended join (row `PF1508`, the
+/// rounded test's companion): the holes grown to r 7 run into each other (12 apart), so the
+/// offset refuses the change of topology; the extended shell builds it before the feature
+/// split is asked. The cavity is the
+/// block moved in, `56 26 16`, less the two grown holes' union, `2 pi 49 - lens(7, 7, 12)`,
+/// over `z` 8..18. Closed form: the body `60 30 20 - 2 pi 25 10` less that cavity,
+/// 14114.353091340778; the pin's extended offset (`offset_solid`) gives 14114.353091340781.
+#[test]
+fn a_block_with_two_holes_close_together_shells_closed_to_its_closed_form() {
+    let out = with_cx(|cx| shell(&twin_holed_block(), &[], mm(-2.0), Join::Extend, cx))
+        .unwrap()
+        .body;
+    let v = vol(&out);
+    let want = 14_114.353_091_340_778;
+    assert!((v - want).abs() <= 1e-9 * want, "{v} != {want}");
+}
+
+/// The same with rounded joins (row `PF1508`): the rounded offset refuses the change of
+/// topology, the block is no prism, and the shell is built by the feature split with
+/// `Join::Round` (its only test there). The
+/// holes' floors (convex rims of the material they take away) grow by the ball: a grown
+/// hole's section at height `z` is the disc of radius `rho = 5 + sqrt(4 - (10 - z)^2)` over
+/// `z` 8..10, then 7. Closed form: the body less the block moved in less the discs' union
+/// (`2 pi rho^2 - lens(rho, rho, 12)` once `rho > 6`), by tanh-sinh quadrature split there:
+/// 14052.52081040286. The pin's rounded offset refuses this block (`Unsound`,
+/// `NotManifoldSolid`): scx builds past the pin here, held to the closed form.
+#[test]
+fn a_block_with_two_holes_close_together_shells_closed_rounded_to_its_closed_form() {
+    shells_round_to(&twin_holed_block(), 14_052.520_810_402_86);
+}
