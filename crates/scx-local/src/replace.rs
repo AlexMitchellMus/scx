@@ -199,12 +199,6 @@ pub enum ReplaceUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// The new surfaces meet tangent along an edge and no crossing places its vertices:
-    /// every curve at a vertex touches the surfaces it would be cut by.
-    TangentMeet {
-        /// The edge.
-        edge: EdgeId,
-    },
     /// The general surface intersection of a pair with a NURBS side, or of an analytic
     /// pair with no closed form here, could not answer:
     /// its own cause, or `Uncertified` for a branch whose certificate is looser than half
@@ -2382,28 +2376,39 @@ impl Work<'_, '_> {
         let old = vx.point();
         let mut faces: BTreeSet<FaceId> = BTreeSet::new();
         // Candidates in order: unchanged edges, carried or given edges, seams, new sections.
-        let mut cands: Vec<(u8, Curve, Vec<FaceId>)> = Vec::new();
+        // Each with the run of an unchanged edge of a curved face that stays, whose hits on it
+        // come first.
+        let mut cands: Vec<(u8, Curve, Vec<FaceId>, Option<Extent1d>)> = Vec::new();
         for e in vx.edges() {
             let id = e.id();
             let fins = self.around(id)?;
             faces.extend(&fins);
             if let Some(NewCurve::Carried(c, _) | NewCurve::Given(c)) = curves.get(&id) {
-                cands.push((1, c.clone(), fins));
+                cands.push((1, c.clone(), fins, None));
                 continue;
             }
             if !changed.contains(&id) {
-                if let EdgeShape::Curve { curve, .. } = &e.geometry().shape {
-                    cands.push((0, curve.clone(), fins));
+                if let EdgeShape::Curve { curve, interval } = &e.geometry().shape {
+                    // The arc of a curved face that stays: a surface crossing it cuts the face
+                    // back along it (PF1430).
+                    let kept_curved = fins.iter().any(|f| {
+                        !self.new.contains_key(f)
+                            && body
+                                .face(*f)
+                                .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
+                    });
+                    let run = kept_curved.then_some(*interval);
+                    cands.push((0, curve.clone(), fins, run));
                 }
                 continue;
             }
             match curves.get(&id) {
-                Some(NewCurve::Seam(c)) => cands.push((2, c.clone(), fins)),
+                Some(NewCurve::Seam(c)) => cands.push((2, c.clone(), fins, None)),
                 Some(NewCurve::Pieces(ps, _)) => {
                     if let Some(c) = nearest_piece(ps, old, &mut self.feet, self.budget, self.stop)
                     {
                         let c = self.along(e, v, ps).unwrap_or(c);
-                        cands.push((3, c, fins));
+                        cands.push((3, c, fins, None));
                     }
                 }
                 _ => {}
@@ -2420,7 +2425,7 @@ impl Work<'_, '_> {
         // A vertex inside one section (two edges between the same two faces, such as a seam's
         // end once the seam has left it) has no third face to place it: it goes to its foot on
         // the section (#24728; the pin takes a smooth vertex's image).
-        if let [(3, c, around), (3, d, other)] = cands.as_slice()
+        if let [(3, c, around, _), (3, d, other, _)] = cands.as_slice()
             && faces.len() == 2
             && [around, other].map(Vec::len) == [2, 2]
             && faces
@@ -2433,7 +2438,7 @@ impl Work<'_, '_> {
         }
         // Of the sections, one through a crossing node first: the surfaces nearly touch there,
         // and any other section of one of them meets the other at next to no angle.
-        cands.sort_by_key(|(rank, c, _)| (*rank, !self.noded.iter().any(|n| nodes::is(c, n))));
+        cands.sort_by_key(|(rank, c, _, _)| (*rank, !self.noded.iter().any(|n| nodes::is(c, n))));
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         // Two hits as far from the old point as each other (a line cutting a circle either
@@ -2450,13 +2455,13 @@ impl Work<'_, '_> {
         let mut found: Option<Point3> = None;
         let mut touch: Option<Point3> = None;
         let mut undecided = false;
-        'cands: for (_, c, fins) in &cands {
+        'cands: for (_, c, fins, run) in &cands {
             for &t in &targets {
                 if fins.contains(&t) {
                     continue;
                 }
                 let s = self.surface_of(t)?.clone();
-                match self.hit_contact(c, &s, old, &prefer, corners) {
+                match self.hit_contact(c, &s, (old, run.as_ref()), &prefer, corners) {
                     Ok(Some((p, HitContact::Crossing))) => {
                         found = Some(p);
                         break 'cands;
@@ -2479,7 +2484,7 @@ impl Work<'_, '_> {
             // A vertex partway along one section, with no curve to cross it: its nearest
             // point there.
             None => match (all.as_slice(), cands.first()) {
-                ([_, _], Some((3, c, _))) => {
+                ([_, _], Some((3, c, _, _))) => {
                     let t = self
                         .feet
                         .invert(c, old, None, self.budget, self.stop)?
@@ -2643,17 +2648,20 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
         Ok(self
-            .hit_contact(c, s, old, prefer.as_slice(), corners)?
+            .hit_contact(c, s, (old, None), prefer.as_slice(), corners)?
             .map(|(p, _)| p))
     }
 
     /// [`hit_toward`](Self::hit_toward), with how the curve meets the surface there. Hits as
-    /// near the first of `prefer` as each other too are told apart by the next.
+    /// near the first of `prefer` as each other too are told apart by the next. With `run`,
+    /// the interval of an unchanged edge of a curved face that stays, hits on the run come
+    /// first: a surface that crosses the face's arc cuts the face back there (a plane turned
+    /// into a round it was tangent to cuts the round's arc, not the circle past it, PF1430).
     fn hit_contact(
         &mut self,
         c: &Curve,
         s: &Surface,
-        old: Point3,
+        (old, run): (Point3, Option<&Extent1d>),
         prefer: &[Point3],
         corners: &[Point3; 8],
     ) -> Result<Option<(Point3, HitContact)>, LocalError> {
@@ -2682,15 +2690,30 @@ impl Work<'_, '_> {
         };
         self.calls += 1;
         let hits = intersect_curve(c, &ce, s, &se, self.res, self.budget, self.stop)?;
+        let mut on_run = Vec::new();
         let points: Vec<(Point3, HitContact)> = hits
             .iter()
             .filter_map(|h| match h {
-                CurveSurfaceHit::Point { point, contact, .. } => Some((*point, *contact)),
+                CurveSurfaceHit::Point {
+                    t, point, contact, ..
+                } => {
+                    on_run.push(run.is_some_and(|r| self.on_run(c, r, *t)));
+                    Some((*point, *contact))
+                }
                 CurveSurfaceHit::Overlap { .. } => None,
             })
             .collect();
-        // The hits nearest `old`, then of those the nearest to each of `prefer` in turn.
-        let mut tied = points;
+        // The hits on the run, if any; of those the nearest `old`, then of those the nearest
+        // to each of `prefer` in turn.
+        let mut tied = if on_run.contains(&true) {
+            points
+                .into_iter()
+                .zip(on_run)
+                .filter_map(|(p, on)| on.then_some(p))
+                .collect()
+        } else {
+            points
+        };
         let nearest = |tied: &[(Point3, HitContact)], q: Point3| {
             tied.iter()
                 .min_by(|a, b| a.0.distance(q).total_cmp(&b.0.distance(q)))
@@ -2708,6 +2731,21 @@ impl Work<'_, '_> {
             by = q;
         }
         Ok(best)
+    }
+
+    /// Whether `c`'s parameter `t` lies on `run` (a periodic curve's taken round its period),
+    /// within the tolerance along the curve.
+    fn on_run(&self, c: &Curve, run: &Extent1d, t: f64) -> bool {
+        let speed = c.jet::<1>(t, Approach::Above).d[0].length();
+        let slack = self.tol / speed.max(f64::MIN_POSITIVE);
+        let on = |t: f64| t >= run.min() - slack && t <= run.max() + slack;
+        match c.domain() {
+            ParamDomain::Periodic { period, .. } if period > 0.0 => {
+                let t = run.min() + (t - run.min()).rem_euclid(period);
+                on(t) || on(t - period)
+            }
+            _ => on(t),
+        }
     }
 
     /// Two traced pieces of a closed section joined end to end where the edge's ends `ends`

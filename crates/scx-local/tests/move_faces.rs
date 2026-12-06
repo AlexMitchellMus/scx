@@ -284,9 +284,9 @@ fn a_side_moved_into_its_round_has_its_closed_form_volume() {
     // y = 15 + sqrt(0.99).
     let m = rounded();
     let side = m.faces.walls[0][1];
-    let round = m.faces.walls[0][2];
-    let torn = refused(mv(&m.body, &[side], t(-0.1, 0.0, 0.0)));
-    assert_eq!(torn, MoveRefusal::TouchesBlend { faces: vec![round] });
+    // `move_faces` meets the moved side with the round that stays (PF1430): the same body.
+    let want = 20.0 * (19.9 * 20.0 - 4.9 * 5.0 + quarter_disc(5.0, 4.9));
+    moved(&m.body, &[side], t(-0.1, 0.0, 0.0), want);
     let by = Affine::translation(Vec3::new(-0.1, 0.0, 0.0));
     let (plane, _) = m
         .body
@@ -296,7 +296,6 @@ fn a_side_moved_into_its_round_has_its_closed_form_volume() {
         .transformed(&by)
         .unwrap();
     let done = replace(&m.body, &[(side, plane)]);
-    let want = 20.0 * (19.9 * 20.0 - 4.9 * 5.0 + quarter_disc(5.0, 4.9));
     close(vol(&done.body), want);
     let y = 15.0 + 0.99_f64.sqrt();
     assert!(
@@ -1036,4 +1035,54 @@ fn a_face_turned_about_a_picked_point_then_slid_keeps_its_closed_forms() {
         let slid = moved(&turned.body, &[east(&m)], t(2.0, 0.0, 0.0), 1200.0);
         assert_eq!(class(&slid.body), Class::Solid);
     }
+}
+
+/// The pin's `transform_face` on the north wall of [`rounded`] (PF1430): its local operation
+/// keeps the round's cylinder and meets the moved plane again, or steps it, or refuses. Each
+/// volume is the pin's (303f928276, `ops::offset::transform_face`, the same block rounded by
+/// `blend`), and the closed form where there is one.
+#[test]
+fn a_wall_moved_rigidly_beside_its_round_follows_the_pins_local_operation() {
+    let m = rounded();
+    let north = m.faces.walls[0][3];
+    let round = m.faces.walls[0][2];
+    let before = 8000.0 - 20.0 * (25.0 - 25.0 * PI / 4.0);
+    close(vol(&m.body), before);
+    let checked = |by: Motion| {
+        let done = mv(&m.body, &[north], by).unwrap();
+        assert_eq!(class(&done.body), Class::Solid);
+        done
+    };
+    // Lifted 2 and 0.5 off the round: a step wall from the round's ruling, over x in [0, 15].
+    // The pin: 8492.699081699 and 8042.699081699, 8 faces.
+    for d in [2.0, 0.5] {
+        let done = moved(&m.body, &[north], t(0.0, d, 0.0), before + 20.0 * 15.0 * d);
+        assert_eq!(done.body.faces().len(), 8);
+    }
+    // Lowered 1 into the round: y = 19 cuts it at x = 15 + 3. The pin: 7551.823804500.
+    let want = 20.0 * (20.0 * 19.0 - 4.0 * 5.0 + quarter_disc(5.0, 4.0));
+    close(want, 7_551.823_804_5);
+    moved(&m.body, &[north], t(0.0, -1.0, 0.0), want);
+    // Turned 5 degrees down about the west edge (x = 0, y = 20): it cuts the round. The pin:
+    // 7624.060105397.
+    let about = |deg: f64| Motion::Rotate {
+        point: Point3::new(0.0, 20.0, 0.0),
+        axis: unit(0.0, 0.0, 1.0),
+        angle: deg * DEG,
+    };
+    let down = checked(about(-5.0));
+    assert!((vol(&down.body) - 7_624.060_105_397).abs() <= 1e-6);
+    // Turned 5 degrees up: off the round and turned, nothing closes the gap. The pin refuses
+    // `LooseTangentEdge`, 15 sin 5° apart.
+    let MoveRefusal::LooseTangentEdge { gap, .. } = refused(mv(&m.body, &[north], about(5.0)))
+    else {
+        panic!("not a loose tangent edge")
+    };
+    close(gap, 15.0 * scx_num::fmath::sin(5.0 * DEG));
+    // Slid along its own plane: no change, the body as it was.
+    let same = mv(&m.body, &[north], t(0.0, 0.0, 1.0)).unwrap();
+    close(vol(&same.body), before);
+    // An offset of the wall still tears the round (ruling F): the pin's offset reblends.
+    let torn = refused(mv(&m.body, &[north], Motion::Offset(mm(1.0))));
+    assert_eq!(torn, MoveRefusal::TouchesBlend { faces: vec![round] });
 }

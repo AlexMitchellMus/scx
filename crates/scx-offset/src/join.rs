@@ -66,7 +66,7 @@ use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
 use scx_surface::Surface;
 
 use crate::error::{
-    JoinWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
+    OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
 };
 use crate::faces::offsets_by;
 use crate::meets::{Meet, meet_surface};
@@ -527,14 +527,7 @@ fn resolve(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let changes = OffsetError::changes_topology;
-    let resolvable = changes(&refused)
-        || matches!(
-            refused,
-            OffsetError::Unsupported(OffsetUnsupported::Join {
-                why: JoinWhy::Tangent,
-                ..
-            }) | OffsetError::Local(_)
-        );
+    let resolvable = changes(&refused) || matches!(refused, OffsetError::Local(_));
     if !resolvable {
         return Err(refused);
     }
@@ -599,10 +592,6 @@ fn replaced(
             }
         }
         LocalError::Unsupported(LocalCause::Replace(u)) => match u {
-            ReplaceUnsupported::TangentMeet { edge } => unsupported(OffsetUnsupported::Join {
-                edge: Some(edge),
-                why: JoinWhy::Tangent,
-            }),
             ReplaceUnsupported::Procedural { face } => {
                 unsupported(OffsetUnsupported::Kind { face })
             }
