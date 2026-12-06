@@ -38,7 +38,7 @@ use scx_brep::{
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::Basis;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -46,8 +46,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{
-    EdgeRead, Region, RegionBooleanError, RegionOp, Segment, boolean_chorded, edge_segment,
-    edge_segments,
+    Region, RegionBooleanError, RegionOp, Segment, boolean_chorded, edge_segment, edge_segments,
 };
 use scx_surface::{Plane, Surface};
 
@@ -187,8 +186,7 @@ fn read(
 ) -> Result<Vec<Piece>, BooleanError> {
     let mut out = Vec::new();
     for face in body.faces() {
-        // `WithCubics` reads no edge span by span: nothing is owed
-        let (region, edges, _) = face_region_edges(face, side, frame, res, Reads::WithCubics)?;
+        let (region, edges) = face_region_edges(face, side, frame, res, Reads::WithCubics)?;
         out.push(Piece {
             face: face.id(),
             region,
@@ -208,10 +206,6 @@ pub struct PlanarFaceOn {
     pub outward: Option<Vec3>,
     /// The face as a region of the plane's frame, holes included.
     pub region: Region,
-    /// [`Owed::PinRetry`] where an edge of several free-form spans was read span by span
-    /// after its whole read refused (the pin's retry in `prism::read::read_pieces`, RD3):
-    /// the caller notes it on its operation.
-    pub owed: Option<Owed>,
 }
 
 /// Every planar face of `body` lying in `plane` (every vertex and every circle's or
@@ -224,7 +218,7 @@ pub struct PlanarFaceOn {
 ///
 /// [`BooleanUnsupported::PlanarEdge`] for an edge of such a face not read exactly as a line,
 /// an arc, an ellipse arc or a cubic, or span by span as those (an edge of several free-form
-/// spans, PF1479: [`PlanarFaceOn::owed`]), and [`BooleanRefusal::BadProfile`] for one whose loops are no region at the
+/// spans, PF1479), and [`BooleanRefusal::BadProfile`] for one whose loops are no region at the
 /// resolution.
 pub fn planar_faces_on(body: &Brep, plane: &Plane) -> Result<Vec<PlanarFaceOn>, BooleanError> {
     let res = body.resolution();
@@ -241,12 +235,11 @@ pub fn planar_faces_on(body: &Brep, plane: &Plane) -> Result<Vec<PlanarFaceOn>, 
         {
             continue;
         }
-        let (region, owed) =
-            match face_region_reading(face, Side::A, frame, res, Reads::WithEllipses) {
-                Ok(r) => r,
-                Err(BooleanError::Refused(BooleanRefusal::NotCoplanarSheet { .. })) => continue,
-                Err(e) => return Err(e),
-            };
+        let region = match face_region_reading(face, Side::A, frame, res, Reads::WithEllipses) {
+            Ok(r) => r,
+            Err(BooleanError::Refused(BooleanRefusal::NotCoplanarSheet { .. })) => continue,
+            Err(e) => return Err(e),
+        };
         let solid = |side| face.shell(side).region().is_solid();
         let natural = *own.frame().z();
         let outward = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
@@ -258,7 +251,6 @@ pub fn planar_faces_on(body: &Brep, plane: &Plane) -> Result<Vec<PlanarFaceOn>, 
             face: face.id(),
             outward,
             region,
-            owed,
         });
     }
     Ok(out)
@@ -278,21 +270,19 @@ pub(crate) enum Reads {
 }
 
 /// `face` of `side` as a region of the plane `frame`, each loop's uses as the curves `reads`
-/// names, each in the plane within the zone; [`Owed::PinRetry`] where an edge was read span
-/// by span ([`Reads::WithEllipses`] only).
+/// names, each in the plane within the zone.
 pub(crate) fn face_region_reading(
     face: scx_brep::Face<'_>,
     side: Side,
     frame: &Frame,
     res: Resolution,
     reads: Reads,
-) -> Result<(Region, Option<Owed>), BooleanError> {
-    face_region_edges(face, side, frame, res, reads).map(|(region, _, owed)| (region, owed))
+) -> Result<Region, BooleanError> {
+    face_region_edges(face, side, frame, res, reads).map(|(region, _)| region)
 }
 
-/// A face read as a region: the region, each use's edge with the segment it reads as, and
-/// [`Owed::PinRetry`] where an edge was read span by span.
-type FaceReading = (Region, Vec<(EdgeId, Segment)>, Option<Owed>);
+/// A face read as a region: the region, and each use's edge with the segment it reads as.
+type FaceReading = (Region, Vec<(EdgeId, Segment)>);
 
 /// [`face_region_reading`], with each use's edge and the segment it reads as.
 fn face_region_edges(
@@ -303,7 +293,6 @@ fn face_region_edges(
     reads: Reads,
 ) -> Result<FaceReading, BooleanError> {
     let zone = res.zone().mm();
-    let mut owed = None;
     let id = face.id();
     let off = |at| {
         BooleanError::Refused(BooleanRefusal::NotCoplanarSheet {
@@ -411,8 +400,8 @@ fn face_region_edges(
                 // `prism::read::read_pieces`): read along the edge's curve, then turned the
                 // way the use runs. A region (`WithEllipses`: the pin's sheet, section and
                 // planar-face reads, `planar_pieces(.., each_span = true)`) reads an edge of
-                // several spans span by span after the whole read refused (`edge_segments`,
-                // the pin's own retry, Owed::PinRetry, RD3; PF1479). The planar Boolean reads
+                // several spans span by span (`edge_segments`, the route chosen from the
+                // span count, PF1479, PF1207). The planar Boolean reads
                 // the one segment alone: it puts each cut cubic back as its edge's curve. One
                 // it cannot read exactly stays refused, and so does an ellipse where only
                 // cubics are read.
@@ -423,28 +412,18 @@ fn face_region_edges(
                         Reads::WithEllipses => edge_segments(curve, *interval, frame, ends, zone),
                         Reads::WithCubics => edge_segment(curve, *interval, frame, ends, zone)
                             .filter(|g| !matches!(g, Segment::Ellipse { .. }))
-                            .map(|g| EdgeRead {
-                                segments: vec![g],
-                                retried: None,
-                            }),
+                            .map(|g| vec![g]),
                     }
                     // a hyperbola arc or a Bézier past degree 3 has no chords here yet
                     .filter(|r| {
-                        r.segments
-                            .iter()
+                        r.iter()
                             .all(|g| !matches!(g, Segment::Hyperbola { .. } | Segment::Bezier(_)))
                     })
                     .ok_or_else(|| unsupported(edge.id()))?;
-                    owed = owed.or(read.retried);
                     if forward {
-                        segs.extend(read.segments.into_iter().map(|g| (edge.id(), g)));
+                        segs.extend(read.into_iter().map(|g| (edge.id(), g)));
                     } else {
-                        segs.extend(
-                            read.segments
-                                .iter()
-                                .rev()
-                                .map(|g| (edge.id(), g.reversed())),
-                        );
+                        segs.extend(read.iter().rev().map(|g| (edge.id(), g.reversed())));
                     }
                 }
                 _ => return Err(unsupported(edge.id())),
@@ -463,7 +442,7 @@ fn face_region_edges(
             face: id,
         })
     })?;
-    Ok((region, edges, owed))
+    Ok((region, edges))
 }
 
 // ---------------------------------------------------------------------------------------

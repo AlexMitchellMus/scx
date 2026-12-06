@@ -235,12 +235,8 @@ fn polynomial_spans_past_degree_three_read_one_by_one() {
     );
     let over = whole(&c);
     let read = edge_segments(&c, over, &xy(), [at(&c, 0.0), at(&c, 1.0)], ZONE).unwrap();
-    assert!(
-        read.retried.is_some(),
-        "a read span by span is the pin's retry"
-    );
-    let [first, second] = read.segments.as_slice() else {
-        panic!("{:?}", read.segments)
+    let [first, second] = read.as_slice() else {
+        panic!("{read:?}")
     };
     assert!(matches!(first, Segment::Bezier(_)) && matches!(second, Segment::Bezier(_)));
     assert_eq!(first.end(), second.start());
