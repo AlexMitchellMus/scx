@@ -41758,3 +41758,32 @@ Tests: scx-hlr `visibility::a_torus_contour_is_drawn_and_its_spans_agree_with_ra
 **Cost** (instructions:u, one core, best of 3, op alone: the run less the run without the op). Lean 1.5, drop 2, r 2.5: main refuses at 0.51M; the branch builds at 22.74M; the pin's op (fillet and stitch) is 96.05M, so 0.24 of the pin.
 
 sampled: none. retries: none (the route is decided from the plan before the roll). slow-downs: none measured beyond the refused case now building (0.51M refused -> 22.74M built); corpora by the batch case-cost. solidcore bugs: none. pin-shape: none.
+## dc-scx3 port slice 2 as built (12-06): SH-4 swept-quadric recognition, public in scx-surface
+
+- **Moved.** The STEP reader's private recognition of a revolution or extrusion (`scx_step::geom::swept`, the pin's
+  `topology::swept` `revolution_of`, `revolved`, `extruded`, `canonical`) is now `scx_surface::{revolved, extruded}`
+  on a `SweptCurve` (the curve, the middle of its used piece, its piece), with `SweptError` (`Unbounded`: no quadric
+  and no box to make the procedural or NURBS form over; `Placement`; `Curve`; `Surface`). `spline_circle` moved with
+  it (`scx_surface::spline_circle`, public). scx-step keeps only the file reading (`generator`, `trim_at`,
+  `vector_mm`) and maps `Unbounded` to its `Waits::Revolution`/`Extrusion`; `circle_edge` stays in scx-step on the
+  moved `spline_circle`. No arithmetic changed.
+- **New use.** scx-import-sc builds a schema-4 `placed_revolution` face that is a quadric as that quadric
+  (`build::geom::placed_quadric`, the pin SolidCraft's `smlib` import `analytic::Revolution`): a rigid placing matrix
+  (columns unit and square within 1e-9, a mirror reversing the axis), the profile placed (line, circle, spline,
+  rational spline), recognised by `revolved` within the record's allowance, its sense the form's normal where the face
+  has a form (else the record's `S_u x S_v` by the `forward` rule), the form checked on it as on any analytic label
+  (`sampled_on`), `Kept::Exact`, pcurves fitted. A matrix that is no rigid motion, another profile kind or a revolution
+  that is no quadric keeps its form and stored definition as before.
+- Not ported: the pin's `turn_frame`, `first_turn`, `pcurve_box`, `trimmed`, `analytic_uv` (SMLib's degree domains and
+  turned-over faces); its extruded-circle spline rule (a cylinder from a two-row rational spline): the spline is held
+  exactly and `scx_surface::recognize` proves it a cylinder where an op asks.
+- Tests: scx-surface `swept_quadric::{a_line_or_circle_turns_into_its_quadric,
+  a_sweep_that_is_no_quadric_without_a_box_is_unbounded}`; scx-import-sc
+  `build::{placed_revolutions_are_the_quadrics_they_sweep, a_placed_revolution_keeps_its_form_only_where_it_is_no_quadric}`
+  (5 kinds x 4 placements x both `forward`, normals checked against the record's `S_u x S_v`). Changed:
+  `build::definitions_a_face_keeps_are_returned_as_data` now keeps a polyline profile (its line along the axis is now a
+  cylinder, built exactly), on purpose. scx-step's swept tests run unchanged on the moved code. None removed.
+- sampled: none. retries: none (a recognition that fails keeps the form, as before; no second attempt except the one
+  sense flip read from the form's normal). slow-downs: one `revolved` per placed-revolution face (closed form plus, for
+  a rational spline profile, `spline_circle`'s control-point proof) and `sampled_on`'s check of the form, as for an analytic label.
+  solidcore bugs: none. pin-shape: none.
