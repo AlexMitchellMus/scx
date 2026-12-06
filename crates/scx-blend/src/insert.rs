@@ -1202,6 +1202,12 @@ fn blend_asked(
     if let Some(refused) = crate::keeps_nothing::keeps_nothing(body, asks, cx)? {
         return Err(refused);
     }
+    // chamfers whose bands reach past each other across an edge not asked, in two passes:
+    // decided from the geometry before the band check, which refuses them as overlapping
+    // (the pin refuses there, then builds them in turns: `crossing_in_turns`, #19967)
+    if let Some(made) = crossing_ends_in_turns(body, asks, opts, cx)? {
+        return Ok(made);
+    }
     // chamfer bands on a plane they share that overlap, refused before the build naming the
     // fit (the pin's `refuse_overlapping_bands` with its planar certificate)
     if let Some(refused) = bands_before(body, asks, cx)? {
