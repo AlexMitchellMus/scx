@@ -39,7 +39,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::Segment;
-use scx_surface::Inversion;
+use scx_surface::{Inversion, SurfaceError};
 
 use crate::error::Caused;
 
@@ -171,19 +171,24 @@ fn curve_of(frame: &Frame, s: &Segment) -> Result<(Curve, Extent1d), ProjectCaus
 
 /// The curves `segs` of `frame`'s plane projected along `direction` (from them toward the face)
 /// onto the face of `body` holding `face_at`, each image cut to the face (see the
-/// [module](self)).
+/// [module](self)). The caller's `budget` and `stop` meter every inversion and the projection
+/// (PF1489).
 ///
 /// # Errors
 ///
 /// [`ProjectCause`]: input out of range, no face at the point, a segment kind that is not
 /// taken, the projection's refusals and [`Empty`](ProjectCause::Empty) when nothing lands on the
 /// face.
+///
+/// The caller's `budget` and `stop` meter every inversion and the projection (PF1489).
 pub fn project_onto_face(
     body: &Brep,
     face_at: Point3,
     frame: &Frame,
     segs: &[Segment],
     direction: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Projection, ProjectCause> {
     let along = direction
         .normalized()
@@ -197,17 +202,20 @@ pub fn project_onto_face(
         .bounding_box()
         .map_or(0.0, |b| (b.max() - b.min()).length())
         .max(1e-9);
-    let mut budget = Budget::unlimited();
-    let stop = Stop::new();
     // The face the point is on: the nearest whose region holds the foot.
     let mut best: Option<(f64, FaceId)> = None;
     for f in body.faces() {
         let domain = f.uv_box();
-        let Ok(Inversion::Inside(foot) | Inversion::Outside(foot)) =
-            f.surface()
-                .invert(face_at, None, domain.as_ref(), &mut budget, &stop)
-        else {
-            continue;
+        let foot = match f
+            .surface()
+            .invert(face_at, None, domain.as_ref(), budget, stop)
+        {
+            Ok(Inversion::Inside(foot) | Inversion::Outside(foot)) => foot,
+            // A spent budget or a set stop ends the projection; any other refusal is a face
+            // the point is not on.
+            Err(SurfaceError::Exhausted(x)) => return Err(ProjectCause::Body(x.into())),
+            Err(SurfaceError::Stopped) => return Err(ProjectCause::Body(BodyqError::Cancelled)),
+            Err(_) => continue,
         };
         let d = foot.point.distance(face_at);
         if d <= size * 1e-3 + 1e-6
@@ -222,16 +230,8 @@ pub fn project_onto_face(
     for s in segs {
         let (curve, extent) = curve_of(frame, s)?;
         pieces.extend(
-            project_curve_onto_body(
-                body,
-                Some(&[face]),
-                &curve,
-                extent,
-                along,
-                &mut budget,
-                &stop,
-            )
-            .map_err(ProjectCause::Body)?,
+            project_curve_onto_body(body, Some(&[face]), &curve, extent, along, budget, stop)
+                .map_err(ProjectCause::Body)?,
         );
     }
     if pieces.is_empty() {

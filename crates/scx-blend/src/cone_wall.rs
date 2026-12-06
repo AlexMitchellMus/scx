@@ -35,7 +35,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2, Line};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -43,7 +43,7 @@ use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::{Closed, Plane, Surface};
+use scx_surface::{Closed, Plane, Surface, SurfaceError};
 
 use crate::crease_trim::{Creased, Cut, end_plane, slab};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, closed_region};
@@ -220,7 +220,7 @@ pub(crate) fn cone_wall(
         .iter()
         .filter_map(|f| body.face(*f).map(|x| x.surface().clone()))
         .collect();
-    let Some(written) = write(&Pieces {
+    let pieces = Pieces {
         spine: &spine,
         stations,
         frames: [f0, f1],
@@ -232,7 +232,11 @@ pub(crate) fn cone_wall(
         res: cx.doc.resolution(),
         tol,
         doc: cx.doc,
-    }) else {
+    };
+    let Some(sections) = sections(&pieces, budget, cx.stop)? else {
+        return Ok(None);
+    };
+    let Some(written) = write(&pieces, sections) else {
         return Ok(None);
     };
     let Written {
@@ -342,24 +346,15 @@ struct Written {
 /// `W` written by the region writer ([`closed_region`], the module docs); `None` where a
 /// piece does not build.
 #[allow(clippy::too_many_lines)]
-fn write(p: &Pieces<'_>) -> Option<Written> {
+fn write(p: &Pieces<'_>, cuts: Vec<Placed>) -> Option<Written> {
     let [r0, r1] = p.rails;
     let [rib0, rib1] = p.ribs;
     let (Some(sa), Some(sb)) = (p.supports.first(), p.supports.get(1)) else {
         return None;
     };
     // the vertices: the edge's points at the stations (0, 1), and the rails' ends (2 + 2j + k)
-    let [a0, a1] = p.stations.map(|t| p.spine.point(t));
-    let rail_end = |r: &FaceRail, k: usize| {
-        let o = r.over();
-        r.curve().point(if k == 0 { o.min() } else { o.max() })
-    };
-    let [e00, e01, e10, e11] = [
-        rail_end(r0, 0),
-        rail_end(r0, 1),
-        rail_end(r1, 0),
-        rail_end(r1, 1),
-    ];
+    let ([a0, a1], [e00, e01, e10, e11]) = spots(p);
+    let caps_on = p.frames.map(|f| Surface::Plane(Plane::new(f)));
     let vertices = [a0, a1, e00, e01, e10, e11];
     let vr = |j: usize, k: usize| 2 + 2 * j + k;
     let mut edges: Vec<RegionEdge> = Vec::with_capacity(9);
@@ -397,15 +392,11 @@ fn write(p: &Pieces<'_>) -> Option<Written> {
     });
     // the caps' sections of each support, from the edge's point to the rail's end: (edge,
     // forward) for support 0 at the start and the end, then support 1's
-    let caps_on = p.frames.map(|f| Surface::Plane(Plane::new(f)));
     let mut sections: Vec<(usize, bool)> = Vec::with_capacity(4);
-    for (j, s, ends_j) in [(0, sa, [e00, e01]), (1, sb, [e10, e11])] {
-        for (k, (cap, (from, to))) in caps_on
-            .iter()
-            .zip([a0, a1].into_iter().zip(ends_j))
-            .enumerate()
-        {
-            let (curve, over, forward) = section(s, cap, from, to, p.res)?;
+    let mut pieces = cuts.into_iter();
+    for j in 0..2 {
+        for k in 0..2 {
+            let (curve, over, forward) = pieces.next()?;
             let vs = if forward {
                 [k, vr(j, k)]
             } else {
@@ -500,53 +491,109 @@ fn write(p: &Pieces<'_>) -> Option<Written> {
     })
 }
 
+/// A section's curve, the span of it that is the cut, and whether it runs from the edge's point
+/// to the rail's end.
+type Placed = (Curve, Extent1d, bool);
+
+/// The edge's points at the stations, and the rails' ends (rail 0's start and end, then
+/// rail 1's).
+fn spots(p: &Pieces<'_>) -> ([Point3; 2], [Point3; 4]) {
+    let [r0, r1] = p.rails;
+    let rail_end = |r: &FaceRail, k: usize| {
+        let o = r.over();
+        r.curve().point(if k == 0 { o.min() } else { o.max() })
+    };
+    (
+        p.stations.map(|t| p.spine.point(t)),
+        [
+            rail_end(r0, 0),
+            rail_end(r0, 1),
+            rail_end(r1, 0),
+            rail_end(r1, 1),
+        ],
+    )
+}
+
+/// The caps' sections of each support, from the edge's point to the rail's end, support 0's
+/// at the start and the end of the edge, then support 1's ([`section`]); `None` where one is
+/// not found.
+///
+/// # Errors
+///
+/// A spent budget or a stop (PF1489): the inversions that place the section's ends are metered
+/// and cancelled by the caller's.
+fn sections(
+    p: &Pieces<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Placed>>, InsertError> {
+    let (Some(sa), Some(sb)) = (p.supports.first(), p.supports.get(1)) else {
+        return Ok(None);
+    };
+    let ([a0, a1], [e00, e01, e10, e11]) = spots(p);
+    let caps_on = p.frames.map(|f| Surface::Plane(Plane::new(f)));
+    let mut cuts = Vec::with_capacity(4);
+    for (s, ends_j) in [(sa, [e00, e01]), (sb, [e10, e11])] {
+        for (cap, (from, to)) in caps_on.iter().zip([a0, a1].into_iter().zip(ends_j)) {
+            let Some(cut) = section(s, cap, (from, to), p.res, budget, stop)? else {
+                return Ok(None);
+            };
+            cuts.push(cut);
+        }
+    }
+    Ok(Some(cuts))
+}
+
 /// The section of the support `s` by the cap's plane `cap`, from `from` (the edge's point)
 /// to `to` (the rail's end): a line on a plane, else the closed form's curve whose span holds
 /// both, over the piece between them, and whether the curve runs from `from` to `to`.
 fn section(
     s: &Surface,
     cap: &Surface,
-    from: Point3,
-    to: Point3,
+    (from, to): (Point3, Point3),
     res: Resolution,
-) -> Option<(Curve, Extent1d, bool)> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Placed>, InsertError> {
     if let Surface::Plane(_) = s {
-        return Some((
-            Curve::Line(Line::through(from, to).ok()?),
-            Extent1d::new(0.0, 1.0)?,
-            true,
-        ));
+        let plane = (|| {
+            Some((
+                Curve::Line(Line::through(from, to).ok()?),
+                Extent1d::new(0.0, 1.0)?,
+                true,
+            ))
+        })();
+        return Ok(plane);
     }
     let tol = res.approx().mm();
-    let uv = |surface: &Surface, q: Point3| {
-        surface
-            .invert(
-                q,
-                None,
-                None,
-                &mut Budget::unlimited(),
-                &scx_num::budget::Stop::new(),
-            )
-            .ok()
-            .map(|i| i.foot().at)
+    // The foot's uv; a spent budget or a set stop ends the build, any other refusal is no foot.
+    let mut uv = |surface: &Surface, q: Point3| match surface.invert(q, None, None, budget, stop) {
+        Ok(i) => Ok(Some(i.foot().at)),
+        Err(SurfaceError::Exhausted(x)) => Err(InsertError::from(x)),
+        Err(SurfaceError::Stopped) => Err(InsertError::from(Stopped)),
+        Err(_) => Ok(None),
     };
-    let around = |surface: &Surface| {
-        let (a, b) = (uv(surface, from)?, uv(surface, to)?);
+    let mut around = |surface: &Surface| -> Result<Option<Extent2d>, InsertError> {
+        let (Some(a), Some(b)) = (uv(surface, from)?, uv(surface, to)?) else {
+            return Ok(None);
+        };
         let pad = 0.5 * ((a.x - b.x).abs().max((a.y - b.y).abs())) + tol;
-        Extent2d::from_bounds(
+        Ok(Extent2d::from_bounds(
             a.x.min(b.x) - pad,
             a.y.min(b.y) - pad,
             a.x.max(b.x) + pad,
             a.y.max(b.y) + pad,
-        )
+        ))
     };
-    let (se, ce) = (around(s)?, around(cap)?);
+    let (Some(se), Some(ce)) = (around(s)?, around(cap)?) else {
+        return Ok(None);
+    };
     let Closed::Solved(Intersection::Pieces { curves, .. }) =
         analytic::intersect(s, &se, cap, &ce, [Accuracy::ZERO; 2], res)
     else {
-        return None;
+        return Ok(None);
     };
-    curves.into_iter().find_map(|piece| {
+    Ok(curves.into_iter().find_map(|piece| {
         let at = |q: Point3| {
             let f = piece.curve.invert(q, Some(&piece.span)).ok()?;
             let f = f.foot();
@@ -555,5 +602,55 @@ fn section(
         let (t0, t1) = (at(from)?, at(to)?);
         let over = Extent1d::new(t0.min(t1), t0.max(t1))?;
         Some((piece.curve, over, t0 <= t1))
-    })
+    }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::*;
+
+    /// The plane `z = 0` as one bilinear NURBS patch over `[-50, 50]^2`: a support whose foot
+    /// is a certified search, charged to a budget and polled against a stop.
+    fn net_plane() -> Surface {
+        let knots = || KnotVector::new(1, vec![-50.0, -50.0, 50.0, 50.0]).unwrap();
+        let points = vec![
+            [-50.0, -50.0, 0.0],
+            [-50.0, 50.0, 0.0],
+            [50.0, -50.0, 0.0],
+            [50.0, 50.0, 0.0],
+        ];
+        let net = Net::new(2, 2, points).unwrap();
+        Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(knots(), knots(), net, None).unwrap(),
+        ))
+    }
+
+    /// PF1489: the inversions that place a section's ends on a curved support are metered by
+    /// the caller's budget and cancelled by its stop, not an unlimited one of their own.
+    #[test]
+    fn a_sections_ends_are_placed_under_the_callers_budget_and_stop() {
+        let support = net_plane();
+        let cap = Surface::Plane(Plane::new(Frame::WORLD));
+        let ends = (Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0));
+        let res = scx_brep::Document::default().resolution();
+        let ok = section(
+            &support,
+            &cap,
+            ends,
+            res,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert!(ok.is_ok(), "{ok:?}");
+        let spent = section(&support, &cap, ends, res, &mut Budget::new(0), &Stop::new());
+        assert!(matches!(spent, Err(InsertError::Exhausted(_))), "{spent:?}");
+        let stop = Stop::new();
+        stop.set();
+        let stopped = section(&support, &cap, ends, res, &mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
+    }
 }

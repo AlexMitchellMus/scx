@@ -102,6 +102,7 @@ fn closest_on(
     edge: EdgeId,
     p: Point3,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<EdgeClosest, BodyqError> {
     let e = body.edge(edge).ok_or_else(|| no_edge(edge))?;
     let EdgeShape::Curve { interval, .. } = e.shape() else {
@@ -124,7 +125,7 @@ fn closest_on(
         e.start().point().distance(p),
     );
     keep(e.end().point(), interval.max(), e.end().point().distance(p));
-    if let Some((t, q, d)) = edge_foot(e, p, budget, &Stop::new())? {
+    if let Some((t, q, d)) = edge_foot(e, p, budget, stop)? {
         keep(q, t, d);
     }
     best.ok_or(BodyqError::Defect(BodyqDefect::NoEdgeBox { edge }))
@@ -142,9 +143,10 @@ pub fn edge_closest_point(
     edge: EdgeId,
     p: Point3,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<EdgeClosest, BodyqError> {
     finite_point(p)?;
-    closest_on(body, edge, p, budget)
+    closest_on(body, edge, p, budget, stop)
 }
 
 /// The nearest point of edge `edge` to `p` for the members of a set: a collapsed edge is its
@@ -154,13 +156,14 @@ fn edge_nearest(
     edge: EdgeId,
     p: Point3,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(Point3, f64), BodyqError> {
     let e = body.edge(edge).ok_or_else(|| no_edge(edge))?;
     if matches!(e.shape(), EdgeShape::Collapsed) {
         let q = e.start().point();
         return Ok((q, q.distance(p)));
     }
-    let c = closest_on(body, edge, p, budget)?;
+    let c = closest_on(body, edge, p, budget, stop)?;
     Ok((c.point, c.distance.mm()))
 }
 
@@ -177,9 +180,10 @@ pub fn edge_distance(
     edge: EdgeId,
     p: Point3,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Length, BodyqError> {
     finite_point(p)?;
-    edge_nearest(body, edge, p, budget).map(|(_, d)| Length::from_mm(d))
+    edge_nearest(body, edge, p, budget, stop).map(|(_, d)| Length::from_mm(d))
 }
 
 /// The foot of a point on a face's surface, and where it lies against the face.
@@ -305,7 +309,7 @@ pub fn face_contains(
     stop: &Stop,
 ) -> Result<bool, BodyqError> {
     let f = face_uv(body, face, p, budget, stop)?;
-    on_face(body, face, p, &f, budget)
+    on_face(body, face, p, &f, budget, stop)
 }
 
 /// The foot of `p` on face `face`'s surface, when `p` lies within `tolerance` of the surface
@@ -357,7 +361,7 @@ pub fn point_within_face_outline(
     if side == Some(UvSide::Inside) {
         return Ok(Some(foot.point));
     }
-    let on = on_loop_edges(body, bounds, foot.point, budget)?;
+    let on = on_loop_edges(body, bounds, foot.point, budget, stop)?;
     Ok(on.then_some(foot.point))
 }
 
@@ -367,6 +371,7 @@ fn on_face(
     p: Point3,
     foot: &FaceUv,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, BodyqError> {
     let f = face_of(body, face)?;
     if foot.gap.mm() > coincidence(body, f.accuracy()) {
@@ -375,7 +380,7 @@ fn on_face(
     if foot.side == Some(UvSide::Inside) {
         return Ok(true);
     }
-    on_loop_edges(body, &f.record().loops, p, budget)
+    on_loop_edges(body, &f.record().loops, p, budget, stop)
 }
 
 /// Whether `p` is within coincidence of an edge of `loops`.
@@ -384,13 +389,14 @@ fn on_loop_edges(
     loops: &[LoopRecord],
     p: Point3,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, BodyqError> {
     let mut edges: Vec<EdgeId> = loops.iter().flat_map(|l| &l.uses).map(|u| u.edge).collect();
     edges.sort_unstable();
     edges.dedup();
     for id in edges {
         let Some(e) = body.edge(id) else { continue };
-        let (_, d) = edge_nearest(body, id, p, budget)?;
+        let (_, d) = edge_nearest(body, id, p, budget, stop)?;
         if d <= coincidence(body, recorded(e.accuracy())) {
             return Ok(true);
         }
@@ -421,7 +427,7 @@ pub fn faces_at(
             continue;
         }
         let foot = face_uv(body, f.id(), p, budget, stop)?;
-        if on_face(body, f.id(), p, &foot, budget)? {
+        if on_face(body, f.id(), p, &foot, budget, stop)? {
             out.push((foot.gap, f.id()));
         }
     }
@@ -522,7 +528,7 @@ pub fn closest_to_point(
     };
     for id in edges {
         stop.check()?;
-        let (point, d) = edge_nearest(body, id, p, budget)?;
+        let (point, d) = edge_nearest(body, id, p, budget, stop)?;
         keep(Nearest {
             member: Entity::Edge(id),
             point,
@@ -549,7 +555,7 @@ pub fn closest_to_point(
         loop_edges.dedup();
         let mut near: Option<(Point3, f64)> = None;
         for e in loop_edges {
-            let (q, d) = edge_nearest(body, e, p, budget)?;
+            let (q, d) = edge_nearest(body, e, p, budget, stop)?;
             if near.is_none_or(|(_, b)| d < b) {
                 near = Some((q, d));
             }
