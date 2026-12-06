@@ -258,3 +258,66 @@ fn patches_that_continue_each_other_share_nothing() {
         );
     }
 }
+
+/// The wall `(a cos t, b sin t, z)` over `z` in `0..height`: the rational quadratic of the
+/// ellipse in four quarter spans from `(a, 0)`, counter-clockwise or the other way round, risen
+/// along the frame's `z`, as an extrusion of a sketched ellipse records it.
+fn elliptic_wall(f: &Frame, [a, b]: [f64; 2], height: f64, counter: bool) -> Patch {
+    let s = if counter { 1.0 } else { -1.0 };
+    let section = [
+        [a, 0.0],
+        [a, s * b],
+        [0.0, s * b],
+        [-a, s * b],
+        [-a, 0.0],
+        [-a, -s * b],
+        [0.0, -s * b],
+        [a, -s * b],
+        [a, 0.0],
+    ];
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for (i, [x, y]) in section.iter().enumerate() {
+        for z in [0.0, height] {
+            let p = f.origin() + *f.x() * *x + *f.y() * *y + *f.z() * z;
+            points.push([p.x, p.y, p.z]);
+            weights.push(if i % 2 == 1 { w } else { 1.0 });
+        }
+    }
+    let ku = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let n = NurbsSurface::new(
+        KnotVector::new(2, ku).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, height, height]).unwrap(),
+        Net::new(9, 2, points).unwrap(),
+        Some(Net::new(9, 2, weights).unwrap()),
+    )
+    .unwrap();
+    let e = Extent2d::from_bounds(0.0, 0.0, 4.0, height).unwrap();
+    (Surface::Nurbs(Arc::new(n)), e)
+}
+
+/// A plate's elliptic wall and the inner wall of a ring round it, twice as tall, on the same
+/// ellipse traced the other way (SolidCraft #6848, PF1471): one region, which the bottom and
+/// top rims bound. Each patch closes on itself, so a side's pcurve on the other may run a whole
+/// turn off its extent, and the lattice walk's steps go a quarter span round the bend, where
+/// Newton's matrix for the foot is not positive definite.
+#[test]
+fn walls_of_one_ellipse_traced_both_ways_share_a_region() {
+    each(
+        |f| {
+            [
+                elliptic_wall(f, [28.4, 15.2], 1.6, true),
+                elliptic_wall(f, [28.4, 15.2], 3.2, false),
+            ]
+        },
+        |[a, b], _, got| {
+            let (t, owed) = got.unwrap();
+            assert_eq!(owed, Some(Owed::CoincidentPatches));
+            let at = beside(&t);
+            assert!(!at.is_empty());
+            for [p, q] in at {
+                assert!((a.0.point(*p) - b.0.point(*q)).length() < TOL);
+            }
+        },
+    );
+}
