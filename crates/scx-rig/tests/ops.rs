@@ -346,3 +346,122 @@ fn rational_circles_lofted_are_their_frustum() {
         PI * 20.0 / 3.0 * (25.0 + 50.0 + 100.0),
     );
 }
+/// The 10 x 10 square sheet in the plane z = 0, its normal +z.
+fn plate() -> Brep {
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let p = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let outer = (0..4)
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % 4]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(outer, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    scx_make::sheet(&[region], &frame, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// The body's lowest z, to the box's padding.
+fn low(b: &Brep, want: f64) {
+    let z = b.bounding_box().unwrap().min().z;
+    assert!((z - want).abs() < 1e-4, "lowest z {z} against {want}");
+}
+
+#[test]
+fn a_cube_moved_by_a_column_major_matrix_keeps_its_volume_at_its_new_place() {
+    // the pin's matrix: columns 0-2 the axes' images, column 3 the translation
+    let p = r#"{"matrix": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 3.0, 1.0]]}"#;
+    let b = go("transform", p, &[&cube()]).unwrap();
+    close(volume(&b), 1000.0);
+    low(&b, 3.0);
+    let projective = r#"{"matrix": [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]}"#;
+    assert!(matches!(
+        go("transform", projective, &[&cube()]),
+        Err(Land::Input(_))
+    ));
+}
+
+#[test]
+fn a_torus_is_two_pi_squared_r_r_squared() {
+    let p = r#"{"center": [1.0, 2.0, 3.0], "major_radius": 5.0, "minor_radius": 1.0}"#;
+    let b = go("make_torus", p, &[]).unwrap();
+    close(volume(&b), 2.0 * PI * PI * 5.0);
+    low(&b, 2.0);
+}
+
+#[test]
+fn a_plate_thickened_lies_on_the_side_its_sign_and_symmetry_say() {
+    let s = plate();
+    let up = go(
+        "thicken",
+        r#"{"thickness": 2.0, "symmetric": false}"#,
+        &[&s],
+    )
+    .unwrap();
+    close(volume(&up), 200.0);
+    low(&up, 0.0);
+    let down = go(
+        "thicken",
+        r#"{"thickness": -2.0, "symmetric": false}"#,
+        &[&s],
+    )
+    .unwrap();
+    close(volume(&down), 200.0);
+    low(&down, -2.0);
+    let both = go("thicken", r#"{"thickness": 2.0, "symmetric": true}"#, &[&s]).unwrap();
+    close(volume(&both), 200.0);
+    low(&both, -1.0);
+}
+
+#[test]
+fn a_cube_top_offset_out_by_two_is_twelve_tall() {
+    let p = r#"{"distance": 2.0, "faces": {"kind": "face", "picked": [{"at": [], "index": 99}],
+        "points": [[5.0, 5.0, 10.0]], "tolerance": 0.1}}"#;
+    close(volume(&go("offset_faces", p, &[&cube()]).unwrap()), 1200.0);
+}
+
+#[test]
+fn a_cube_side_drafted_about_its_floor_leans_in_going_up() {
+    // the x = 10 side about z = 0, pull +z: the top loses the triangle 10 tan(a) x 10 / 2
+    let a: f64 = 0.1;
+    let p = format!(
+        r#"{{"angle": {a:?}, "faces": {{"kind": "face", "picked": [{{"at": [], "index": 99}}],
+        "points": [[10.0, 5.0, 5.0]], "tolerance": 0.1}}, "neutral_normal": [0.0, 0.0, 1.0],
+        "neutral_origin": [0.0, 0.0, 0.0], "pull": [0.0, 0.0, 1.0]}}"#
+    );
+    let b = go("draft", &p, &[&cube()]).unwrap();
+    close(
+        volume(&b),
+        1000.0 - 10.0 * 10.0 * scx_num::fmath::tan(a) * 10.0 / 2.0,
+    );
+}
+
+#[test]
+fn a_cube_split_by_a_box_unioned_beside_it_merges_back_to_six_faces() {
+    // two cubes side by side: the union's faces on one plane merge into six
+    let left = cube();
+    let right = go(
+        "transform",
+        r#"{"matrix": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0], [10.0, 0.0, 0.0, 1.0]]}"#,
+        &[&left],
+    )
+    .unwrap();
+    let u = go("union_all", "{}", &[&left, &right]).unwrap();
+    let m = go(
+        "merge_faces",
+        r#"{"keep": {"kind": "edge", "picked": []}}"#,
+        &[&u],
+    )
+    .unwrap();
+    close(volume(&m), 2000.0);
+    assert_eq!(m.faces().count(), 6);
+}
