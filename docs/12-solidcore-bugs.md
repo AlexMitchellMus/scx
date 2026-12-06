@@ -1755,6 +1755,15 @@ Evidence: reading of the pin's `classify_chamfer` and its own test, at the curre
 
 Evidence: a pin probe of `swept_volume` and `swept_volume_along` at the current pin (research 88, "PF1571 as built").
 
+### `arc-near-whole-turn-refused`
+
+**The pin's profile check refuses an arc whose sweep is short of a whole turn by more than the zone tolerance at its end but by less than 0.01 degrees, though the arc exists.** `arc_build` (`prism/profile.rs`) refuses it because SMLib's circle builder (`Ellipse::make_nurb`, `DEFAULT_ANGLE_TOL` 0.01 degrees) would close it into the whole circle. It also refuses sweeps at most `smallest_arc_sweep`'s floor of 1e-6 degrees whatever the radius (the same builder's `CONIC_ANGLE_TOL_DEG`).
+- The truth: an arc of radius 1 short of a turn by 2e-5 rad has its ends 2e-5 apart, twice the zone; closed by its chord it bounds a region. Both limits are the builder's, not the geometry's.
+- scx (row `PF1593`, values1 slice 3): `Segment::from_loose` makes an arc the whole circle only when its end lies within the zone of its start (`radius | |sweep| - TAU | <= zone`, the pin's own `largest_arc_sweep` rule), and builds it as an arc otherwise; a sweep whose ends lie within the zone is refused by `Region::new` (`Degenerate::Short`). `scx-planar loose_contract::arcs_build_and_refuse_by_their_sweep_as_the_pin_checks_them` holds the pin's arc table, these sweeps built on purpose.
+- Also on purpose: the pin's check accepts a whole circle followed by a closing line shorter than the zone; scx refuses that loop (a segment shorter than the zone, beside a circle), and builds the circle alone.
+
+Evidence: the pin's `arc_build` and its own sweep table (`solidcore-sweep` `prism/tests.rs`) at the current pin (research 88, "values1 port slice 3 as built").
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
