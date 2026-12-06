@@ -44199,6 +44199,41 @@ bugs: none. pin-shape: none.
 - **Cases:** lens Intersect and dimple Subtract give the closed-form lens volumes to 1e-9 (`sphere_lens_volume`; pin 42.245011348187845 and 4188.4725011621595), contract passes.
 - **Tests:** scx-boolean tests/lens_near_pole.rs (new; both refused on main). Removed: none.
 - Mapping: none (scx's own enclosure depth; the pin bounds its loops by sampled polygons, not certified enclosures). sampled: none. retries: none. slow-downs: none on a pcurve enclosed at once; beside a pass, up to 40 levels of the one straddling chain (two enclosures a level) where the old code refused.
+## ssi32 port slice 1 as built (12-06, area-ssi32-1): cones sharing an apex (PF1557)
+
+brep-bench's `singular/sectors-sharing-an-apex` and its ten-times-larger twin (boolean20's group A): the common of two
+spherical sectors (half-angle 45 deg) on one apex, the second turned 60 deg. Their cone faces meet along two generators
+through the apex. Miller-Goldman has no inscribed sphere at an apex (`inscribed` is `None` there), so the pair went to
+the general route and was left an undecided region at the apex (`SsiPair` cone/cone).
+
+- **What.** `scx_ssi::analytic::quadric::common_apex`, tried for cone/cone pairs before Miller-Goldman: where the
+  apexes meet within the tolerance (minus the evaluation rounding, as Miller-Goldman) and the axes are not parallel
+  within it, a line `d` from the apex lies on both where `d . z_a = cos alpha_a`, `d . z_b = sigma cos alpha_b`
+  (`sigma = +-1`, both nappes): two linear conditions plus `|d| = 1`, solved in the frame `z_a, z_b, z_a x z_b`. The
+  angular miss/overlap `e = max(theta - alpha_a - alpha_b, |alpha_a - alpha_b| - theta)` decides up front: within the
+  tolerance at the nearer extent's farthest point from the apex (`reach sin |e| <= tol`, the depth rule as for a plane
+  through a cone's apex in `section::cone`) one tangent generator; else two crossing generators (`e < 0`) or none, and
+  then the apex alone as a touch. Lines are clipped to both extents by `section::clipped`. Coincident axes stay
+  `parallel_walls`' and `coaxial`'s (same cone = `Coincident`, a steeper one on the same axis = the apex point; tested).
+- **Pin.** `Cone::intersect_with_cone_on_into` solves only parallel axes and returns `Ok(true)` (general method) for
+  every other cone pair; the pin traces these. No pin closed form, so the exact lines win (correct over pin). Mapping:
+  `pin surface::cone::p3::Cone::intersect_with_cone_on_into -> scx_ssi::analytic::quadric::common_apex (partial: the
+  pin's off-parallel route is its general marcher; scx answers the common-apex subset exactly)`.
+- **Rows moved.** brep-bench `singular/sectors-sharing-an-apex`: refused -> built, volume 146.5164060552112
+  (truth 146.51640605521118, the cone over the two caps' lens, `r^3/3 (2 psi - 4 phi cos a)`; pin 146.51640605521115),
+  area 179.05709358777133 = truth, valid. `...-ten-times-larger`: built, 146516.4060552112 (truth 146516.40605521112).
+- **Cost** (instructions:u, one pinned core, best of 3, op = full run minus the run that only makes the two sectors;
+  same recipe both sides, sphere common cone): r 10: scx 15.10M vs pin 1486.06M; r 100: scx 15.15M vs pin 2095.92M.
+- **Tests.** crates/scx-ssi/tests/quadrics.rs: `cones_sharing_an_apex_meet_along_two_generators` (both sizes, every
+  order and sense, against the exact directions), `cones_sharing_an_apex_with_unequal_half_angles` (30/50 at 60 deg;
+  apex alone inside `|30 - 50|` and past `30 + 30`), `cones_sharing_an_apex_tangent_along_a_generator` (30/30 at 60 deg
+  and +-1e-9 rad: one tangent line; 1e-6 closer: two; 1e-6 farther: the apex), `cones_sharing_an_apex_and_an_axis`.
+  crates/scx-boolean/tests/apex_sectors.rs: the common of the two sectors both sizes both orders, volume against the
+  closed form within 1e-9 relative, contract checked (fails on main). Pin tests: none for this pair (the pin traces
+  it). Removed: none.
+- sampled: none. retries: none (the route is decided up front from the apexes' distance and the axes' angle).
+  slow-downs: none measured; the added work is one apex test per cone/cone pair off one axis (a few flops) before
+  Miller-Goldman. solidcore bugs: none (the pin builds both rows, volume right). pin-shape: none.
 
 ## blend-port2 port slice 1 as built (12-06, area-blend-port2-1): PF1287 zero-speed rib
 
