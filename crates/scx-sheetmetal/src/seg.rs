@@ -1,29 +1,36 @@
 // Written for solidcorex. Apache-2.0.
-//! The 2-D segments a panel's outline, a rip's edge and a flat pattern are drawn with, and their
-//! measures (research 78 Q10).
+//! The loose 2-D segments a panel's outline is given in, and the measures scx-sheetmetal reads
+//! off the checked [`Segment`]s it holds (research 78 Q10, PF1609).
 //!
-//! A [`Seg`] runs from its `start` to its `end` as its parameter `t` runs from 0 to 1. Its ends
-//! are data, never computed: [`Seg::point_at`] gives them back exactly at 0 and 1, so loops whose
-//! joints are exact stay exact through every map that maps points (research 72 §14.6).
+//! A [`Seg`] is loose input: [`Seg::to_segment`] checks it and makes the [`Segment`] every
+//! outline, rip and flat pattern is drawn with, through the one loose-to-checked path
+//! ([`Segment::from_loose`]). A segment runs from its start to its end as its parameter `t`
+//! runs from 0 to 1 ([`Segment::point_at`]'s). Its ends are data, never computed:
+//! [`SegMeasure::at`] gives them back exactly at 0 and 1, so loops whose joints are exact stay
+//! exact through every map that maps points (research 72 §14.6).
 //!
 //! | pin (`prism/profile.rs` `Seg2`, `develop/seg.rs`) | here |
 //! |---|---|
-//! | `Arc { center, radius, start, sweep }`, angles as data | [`Seg::Arc`] with its ends as data and a [`Sense`], as `scx-planar`'s arc |
-//! | `Bezier { n, p: [Vec2; 10] }`, a degree and a fixed array | [`Seg::Bezier`] with a `Vec` of its points, degree 1 to [`MAX_BEZIER_DEGREE`] |
-//! | `area_term() -> Option<(f64, f64)>` | [`Seg::area_term`] returns a [`Measure`] |
-//! | `length()` by five-point Gauss-Legendre, no bound | [`Seg::length`] encloses the length within a stated distance |
-//! | `start_tangent` falling back to the X axis | not ported: a caller asks [`Seg::derivative`] |
-//! | `split_at` with a margin past the ends | [`Seg::split_at`] inside the segment only |
+//! | `Arc { center, radius, start, sweep }`, angles as data | [`Seg::Arc`] with its ends as data and a [`Sense`], made [`Segment::Arc`] |
+//! | `Conic` of any weight, parameter the rational one | [`Segment::conic`]'s kind: below 1 an [`Segment::Ellipse`], its parameter the ellipse's angle (PF1609: a crossing's or a cut's parameter on such a conic moves; the points do not) |
+//! | `Bezier { n, p: [Vec2; 10] }`, a degree and a fixed array | [`Seg::Bezier`] with a `Vec` of its points, degree 1 to [`MAX_BEZIER_DEGREE`]; checked, degree 1 to 3 the line or cubic it is |
+//! | `area_term() -> Option<(f64, f64)>` | [`SegMeasure::area_term`] returns a [`Measure`] |
+//! | `length()` by five-point Gauss-Legendre, no bound | scx-planar's [`Segment::length`] encloses the length within a stated distance |
+//! | `start_tangent` falling back to the X axis | not ported: a caller asks [`Segment::derivative_at`] |
+//! | `split_at` with a margin past the ends | scx-planar's [`Segment::split_at`] inside the segment only; a box is [`Segment::bounds`] |
 //! | `closest_param` by sampling and Newton | not ported (SH4) |
 
 use core::f64::consts::{PI, TAU};
 
 use scx_num::certified::gamma;
-use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::motion2::Rigid2;
+use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
+use scx_planar::{Bezier, LooseFault, Seg2, Segment};
+
+use crate::chart::arc_as_conics;
 
 /// The highest degree of a [`Seg::Bezier`]: the pin's.
 pub const MAX_BEZIER_DEGREE: usize = 9;
@@ -31,12 +38,9 @@ pub const MAX_BEZIER_DEGREE: usize = 9;
 /// How far an arc's end may lie from the circle its start is on, as a fraction of the radius.
 pub const ARC_RADIUS_TOL: f64 = 1e-9;
 
-/// Most pieces [`Seg::length`] cuts a curve into to enclose its length.
-const MAX_LENGTH_PIECES: usize = 1 << 12;
-
-/// A 2-D segment, from `start` to `end` as its parameter runs from 0 to 1. Checked by
-/// [`Seg::check`]; [`Outline::new`](crate::Outline::new) and [`Sheet::new`](crate::Sheet::new)
-/// check every one they are given.
+/// A loose 2-D segment, from `start` to `end`, as an outline is given: checked and made a
+/// [`Segment`] by [`Seg::to_segment`]; [`Outline::new`](crate::Outline::new) and
+/// [`Sheet::new`](crate::Sheet::new) check every one they are given.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Seg {
@@ -100,6 +104,9 @@ pub enum SegFault {
     Weight,
     /// A Bézier of fewer than two or more than `MAX_BEZIER_DEGREE + 1` points.
     Degree,
+    /// A conic below weight 1 whose ellipse is not certified
+    /// ([`scx_planar::conic_ellipse`]): too near a parabola for its axes to be known.
+    Conic,
 }
 
 impl core::fmt::Display for SegFault {
@@ -110,6 +117,7 @@ impl core::fmt::Display for SegFault {
             Self::ArcRadius => "an arc's end is not on its start's circle",
             Self::Weight => "a conic's weight is not above 0",
             Self::Degree => "a Bezier has too few or too many points",
+            Self::Conic => "a conic's ellipse is not certified",
         })
     }
 }
@@ -171,40 +179,6 @@ fn binomials(n: usize) -> Vec<f64> {
     out
 }
 
-/// One de Casteljau level at `t`.
-fn level(points: &[Point2], t: f64) -> Vec<Point2> {
-    points
-        .iter()
-        .zip(points.iter().skip(1))
-        .map(|(a, b)| a.lerp(*b, t))
-        .collect()
-}
-
-/// The Bézier of `points` at `t` by de Casteljau.
-fn casteljau(points: &[Point2], t: f64) -> Point2 {
-    let mut q = points.to_vec();
-    while q.len() > 1 {
-        q = level(&q, t);
-    }
-    q.first()
-        .copied()
-        .unwrap_or(Point2::new(f64::NAN, f64::NAN))
-}
-
-/// The Bézier of `points` split at `t`: its two halves' control points.
-fn bezier_split(points: &[Point2], t: f64) -> (Vec<Point2>, Vec<Point2>) {
-    let mut q = points.to_vec();
-    let mut left: Vec<Point2> = q.first().copied().into_iter().collect();
-    let mut right: Vec<Point2> = q.last().copied().into_iter().collect();
-    while q.len() > 1 {
-        q = level(&q, t);
-        left.extend(q.first().copied());
-        right.extend(q.last().copied());
-    }
-    right.reverse();
-    (left, right)
-}
-
 /// A homogeneous 2-D point: its weighted coordinates and its weight.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Hom {
@@ -219,17 +193,6 @@ impl Hom {
             w,
         }
     }
-
-    fn lerp(self, o: Self, t: f64) -> Self {
-        Self {
-            xy: self.xy + (o.xy - self.xy) * t,
-            w: self.w + (o.w - self.w) * t,
-        }
-    }
-
-    fn point(self) -> Point2 {
-        (self.xy / self.w).to_point()
-    }
 }
 
 /// A conic's three homogeneous control points.
@@ -242,9 +205,9 @@ fn conic_hom(start: Point2, apex: Point2, end: Point2, weight: f64) -> [Hom; 3] 
 }
 
 impl Seg {
-    /// The segment moved by `m`: its points move, an arc's centre with them, and an arc keeps
-    /// its sense. Exact for every kind, since a rigid motion maps each one to one of its own
-    /// kind.
+    /// The loose segment moved by `m`: its points move, an arc's centre with them, and an arc
+    /// keeps its sense. Exact for every kind, since a rigid motion maps each one to one of its
+    /// own kind.
     #[must_use]
     pub fn moved(&self, m: &Rigid2) -> Self {
         let m = |p: Point2| m.point(p);
@@ -289,7 +252,7 @@ impl Seg {
     /// # Errors
     /// The first fault found, finiteness first.
     pub fn check(&self) -> Result<(), SegFault> {
-        let points = self.control_points();
+        let points = self.loose_points();
         let weight_finite = match *self {
             Self::Conic { weight, .. } => weight.is_finite(),
             _ => true,
@@ -297,6 +260,7 @@ impl Seg {
         if !(points.iter().copied().all(Point2::is_finite) && weight_finite) {
             return Err(SegFault::NotFinite);
         }
+        let (first, last) = (self.loose_start(), self.loose_end());
         match self {
             Self::Line { start, end } => {
                 if start == end {
@@ -319,12 +283,12 @@ impl Seg {
                 if weight.is_nan() || weight <= 0.0 {
                     return Err(SegFault::Weight);
                 }
-                if self.start() == self.end() {
+                if first == last {
                     return Err(SegFault::Degenerate);
                 }
             }
             Self::Cubic { .. } => {
-                if points.iter().all(|p| *p == self.start()) {
+                if points.iter().all(|p| *p == first) {
                     return Err(SegFault::Degenerate);
                 }
             }
@@ -332,7 +296,7 @@ impl Seg {
                 if !(2..=MAX_BEZIER_DEGREE + 1).contains(&points.len()) {
                     return Err(SegFault::Degree);
                 }
-                if points.iter().all(|p| *p == self.start()) {
+                if points.iter().all(|p| *p == first) {
                     return Err(SegFault::Degenerate);
                 }
             }
@@ -340,9 +304,52 @@ impl Seg {
         Ok(())
     }
 
-    /// Every point it holds: its ends, and a curve's control points or an arc's centre.
-    #[must_use]
-    pub fn control_points(&self) -> Vec<Point2> {
+    /// The checked [`Segment`] it is: [`Seg::check`], then the one path from loose to checked
+    /// data. A line, a conic, a cubic and a Bézier go through scx-profile's `Seg2` and
+    /// [`Segment::from_loose`] (a conic below weight 1 is the arc of its ellipse, at 1 the
+    /// parabola's cubic, above 1 a hyperbola's arc; a Bézier of degree 1 to 3 the line or
+    /// cubic it is). An arc, whose ends are data here (`Seg2`'s arc holds angles, which would
+    /// recompute them), is [`Segment::arc`], the constructor `from_loose` builds arcs with.
+    ///
+    /// # Errors
+    /// [`Seg::check`]'s fault; [`SegFault::Conic`] for a conic below weight 1 whose ellipse
+    /// is not certified ([`scx_planar::conic_ellipse`]).
+    pub fn to_segment(&self) -> Result<Segment, SegFault> {
+        self.check()?;
+        let loose = match *self {
+            Self::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => return Ok(Segment::arc(centre, start, end, sense)),
+            Self::Line { start, end } => Seg2::Line { a: start, b: end },
+            Self::Conic {
+                start,
+                apex,
+                end,
+                weight,
+            } => Seg2::Conic {
+                a: start,
+                apex,
+                b: end,
+                w: weight,
+            },
+            Self::Cubic {
+                points: [p0, p1, p2, p3],
+            } => Seg2::Cubic { p0, p1, p2, p3 },
+            Self::Bezier { ref points } => {
+                Seg2::Bezier(Bezier::new(points).map_err(|_| SegFault::Degree)?)
+            }
+        };
+        Segment::from_loose(&loose, Resolution::DEFAULT).map_err(|f| match f {
+            LooseFault::NotFinite => SegFault::NotFinite,
+            LooseFault::Conic => SegFault::Conic,
+            _ => SegFault::Degenerate,
+        })
+    }
+
+    fn loose_points(&self) -> Vec<Point2> {
         match self {
             Self::Line { start, end } => vec![*start, *end],
             Self::Arc {
@@ -356,287 +363,400 @@ impl Seg {
         }
     }
 
-    /// Its first end.
-    #[must_use]
-    pub fn start(&self) -> Point2 {
-        match self {
-            Self::Line { start, .. } | Self::Arc { start, .. } | Self::Conic { start, .. } => {
-                *start
-            }
-            Self::Cubic { points: [p, ..] } => *p,
-            Self::Bezier { points } => points
-                .first()
-                .copied()
-                .unwrap_or(Point2::new(f64::NAN, f64::NAN)),
-        }
+    fn loose_start(&self) -> Point2 {
+        self.loose_points()
+            .first()
+            .copied()
+            .unwrap_or(Point2::new(f64::NAN, f64::NAN))
     }
 
-    /// Its second end.
-    #[must_use]
-    pub fn end(&self) -> Point2 {
+    fn loose_end(&self) -> Point2 {
         match self {
-            Self::Line { end, .. } | Self::Arc { end, .. } | Self::Conic { end, .. } => *end,
-            Self::Cubic { points: [.., p] } => *p,
-            Self::Bezier { points } => points
+            Self::Arc { end, .. } => *end,
+            _ => self
+                .loose_points()
                 .last()
                 .copied()
                 .unwrap_or(Point2::new(f64::NAN, f64::NAN)),
         }
     }
+}
 
-    /// The same points run the other way.
-    #[must_use]
-    pub fn reversed(&self) -> Self {
-        match self {
-            &Self::Line { start, end } => Self::Line {
-                start: end,
-                end: start,
-            },
-            &Self::Arc {
+/// Whether a checked [`Segment`] is one the sheet reads: [`SegFault`] says why not. The same
+/// rules as [`Seg::check`]: every point finite; a line, an arc, an ellipse arc or a curve whose
+/// ends (or every control point) are one point degenerate; an arc's ends on one circle within
+/// [`ARC_RADIUS_TOL`]; a whole circle of radius above 0.
+///
+/// # Errors
+/// The first fault found, finiteness first.
+pub fn check_segment(seg: &Segment) -> Result<(), SegFault> {
+    let points = seg.control_points();
+    let weight_finite = match *seg {
+        Segment::Hyperbola { weight, .. } => weight.is_finite(),
+        Segment::Ellipse { ratio, .. } => ratio.is_finite(),
+        Segment::Circle { radius, .. } => radius.is_finite(),
+        _ => true,
+    };
+    if !(points.iter().copied().all(Point2::is_finite) && weight_finite) {
+        return Err(SegFault::NotFinite);
+    }
+    let first = seg.start();
+    match *seg {
+        Segment::Arc {
+            centre, start, end, ..
+        } => {
+            let (u, v) = (start - centre, end - centre);
+            let (ru, rv) = (u.length(), v.length());
+            if start == end || ru.is_nan() || ru <= 0.0 || rv.is_nan() || rv <= 0.0 {
+                return Err(SegFault::Degenerate);
+            }
+            if (ru - rv).abs() > ARC_RADIUS_TOL * ru.max(rv) {
+                return Err(SegFault::ArcRadius);
+            }
+        }
+        Segment::Circle { radius, .. } => {
+            if radius.is_nan() || radius <= 0.0 {
+                return Err(SegFault::Degenerate);
+            }
+        }
+        Segment::Hyperbola { weight, .. } => {
+            if weight.is_nan() || weight <= 1.0 {
+                return Err(SegFault::Weight);
+            }
+            if first == seg.end() {
+                return Err(SegFault::Degenerate);
+            }
+        }
+        Segment::Line { start, end } | Segment::Ellipse { start, end, .. } => {
+            if start == end {
+                return Err(SegFault::Degenerate);
+            }
+        }
+        _ => {
+            if points.iter().all(|p| *p == first) {
+                return Err(SegFault::Degenerate);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `seg` moved by a rigid motion, `m` its map of points and `v` of vectors: each kind maps to
+/// one of its own, an arc and a circle keeping their sense, an ellipse its ratio.
+pub(crate) fn moved(
+    seg: &Segment,
+    m: impl Fn(Point2) -> Point2,
+    v: impl Fn(Vec2) -> Vec2,
+) -> Segment {
+    match *seg {
+        Segment::Line { start, end } => Segment::line(m(start), m(end)),
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => Segment::arc(m(centre), m(start), m(end), sense),
+        Segment::Circle {
+            centre,
+            radius,
+            seam,
+            sense,
+        } => {
+            let turned = v(seam.as_vec());
+            match turned.normalized() {
+                Some(seam) => Segment::circle_from(m(centre), radius, seam, sense),
+                // a rigid motion keeps a unit vector one: only a motion of non-finite numbers
+                // gets here, and the circle is left as given for the check to refuse
+                None => *seg,
+            }
+        }
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start,
+            end,
+            sense,
+        } => Segment::ellipse(m(centre), v(major), ratio, [m(start), m(end)], sense),
+        Segment::Cubic { start, c1, c2, end } => Segment::cubic(m(start), m(c1), m(c2), m(end)),
+        Segment::Hyperbola {
+            start,
+            apex,
+            end,
+            weight,
+        } => Segment::Hyperbola {
+            start: m(start),
+            apex: m(apex),
+            end: m(end),
+            weight,
+        },
+        Segment::Bezier(b) => {
+            let points: Vec<Point2> = b.controls().iter().copied().map(m).collect();
+            // as many controls as `b`'s, so `Bezier::new` (which refuses only a count) takes them
+            Bezier::new(&points).map_or(*seg, Segment::Bezier)
+        }
+        _ => *seg,
+    }
+}
+
+/// An ellipse arc's centre, its two semi-axes `M` and `N = ratio perp(M)`, its start angle and
+/// its signed sweep: the arc is `centre + M cos φ + N sin φ`, `φ` running evenly with the
+/// parameter of [`Segment::point_at`].
+pub(crate) fn ellipse_frame(seg: &Segment) -> Option<(Point2, Vec2, Vec2, f64, f64)> {
+    match *seg {
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            ..
+        } => {
+            let (a0, sweep) = seg.ellipse_angles()?;
+            Some((centre, major, major.perp() * ratio, a0, sweep))
+        }
+        _ => None,
+    }
+}
+
+/// An arc's or a whole circle's centre, radius (the mean of its ends' for an arc), start angle
+/// and signed sweep.
+pub(crate) fn circle_frame(seg: &Segment) -> Option<(Point2, f64, f64, f64)> {
+    match *seg {
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let [r, a0, sweep] = arc_angles(centre, start, end, sense);
+            Some((centre, r, a0, sweep))
+        }
+        Segment::Circle {
+            centre,
+            radius,
+            seam,
+            sense,
+        } => Some((
+            centre,
+            radius,
+            fmath::atan2(seam.y, seam.x),
+            sense.sign() * TAU,
+        )),
+        _ => None,
+    }
+}
+
+/// An arc, a whole circle or an ellipse arc, read once with everything its rational pieces
+/// need, so [`Round::pieces`] cannot fail; [`Round::of`] is `None` only for any other kind.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Round {
+    Arc {
+        centre: Point2,
+        start: Point2,
+        end: Point2,
+        sense: Sense,
+    },
+    Circle {
+        centre: Point2,
+        seam: Point2,
+        sense: Sense,
+    },
+    Ellipse {
+        c: Point2,
+        m: Vec2,
+        n: Vec2,
+        a0: f64,
+        sweep: f64,
+        start: Point2,
+        end: Point2,
+    },
+}
+
+impl Round {
+    /// The segment as a round kind, `None` for a line, hyperbola, cubic or Bézier.
+    pub(crate) fn of(seg: &Segment) -> Option<Self> {
+        match *seg {
+            Segment::Arc {
                 centre,
                 start,
                 end,
                 sense,
-            } => Self::Arc {
+            } => Some(Self::Arc {
                 centre,
-                start: end,
-                end: start,
-                sense: sense.reversed(),
-            },
-            &Self::Conic {
                 start,
-                apex,
                 end,
-                weight,
-            } => Self::Conic {
-                start: end,
-                apex,
-                end: start,
-                weight,
-            },
-            &Self::Cubic {
-                points: [a, b, c, d],
-            } => Self::Cubic {
-                points: [d, c, b, a],
-            },
-            Self::Bezier { points } => Self::Bezier {
-                points: points.iter().rev().copied().collect(),
-            },
+                sense,
+            }),
+            Segment::Circle { centre, sense, .. } => Some(Self::Circle {
+                centre,
+                seam: seg.start(),
+                sense,
+            }),
+            Segment::Ellipse { start, end, .. } => {
+                let (c, m, n, a0, sweep) = ellipse_frame(seg)?;
+                Some(Self::Ellipse {
+                    c,
+                    m,
+                    n,
+                    a0,
+                    sweep,
+                    start,
+                    end,
+                })
+            }
+            _ => None,
         }
     }
 
-    /// Its point at `t` (0 to 1): exactly its `start` at 0 and its `end` at 1.
+    /// Its rational quadratic pieces, each at most a quarter turn of its angle, as
+    /// `(start, apex, end, weight)` in the order it runs, the first start and the last end
+    /// the segment's own. An ellipse's are its circle's mapped by its axes (an affine map
+    /// keeps a rational form and its weights).
+    pub(crate) fn pieces(self) -> Vec<(Point2, Point2, Point2, f64)> {
+        match self {
+            Self::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => arc_as_conics(centre, start, end, sense),
+            Self::Circle {
+                centre,
+                seam,
+                sense,
+            } => {
+                let across = centre + (centre - seam);
+                let mut out = arc_as_conics(centre, seam, across, sense);
+                out.extend(arc_as_conics(centre, across, seam, sense));
+                out
+            }
+            Self::Ellipse {
+                c,
+                m,
+                n,
+                a0,
+                sweep,
+                start,
+                end,
+            } => {
+                let o = Point2::new(0.0, 0.0);
+                let unit = |a: f64| {
+                    let (s, co) = fmath::sin_cos(a);
+                    Point2::new(co, s)
+                };
+                let sense = if sweep < 0.0 {
+                    Sense::Reversed
+                } else {
+                    Sense::Forward
+                };
+                let map = |p: Point2| c + m * p.x + n * p.y;
+                let mut out: Vec<_> = arc_as_conics(o, unit(a0), unit(a0 + sweep), sense)
+                    .into_iter()
+                    .map(|(a, apex, b, w)| (map(a), map(apex), map(b), w))
+                    .collect();
+                if let Some(first) = out.first_mut() {
+                    first.0 = start;
+                }
+                if let Some(last) = out.last_mut() {
+                    last.2 = end;
+                }
+                out
+            }
+        }
+    }
+}
+
+/// A segment's rational Bézier spans as homogeneous control points, in the order it runs: a
+/// line one span of degree 1, an arc, a circle or an ellipse arc its [`Round::pieces`], any
+/// other curve its own control points.
+pub(crate) fn spans(seg: &Segment) -> Vec<Vec<Hom>> {
+    if let Some(round) = Round::of(seg) {
+        return round
+            .pieces()
+            .into_iter()
+            .map(|(a, apex, b, w)| conic_hom(a, apex, b, w).to_vec())
+            .collect();
+    }
+    match *seg {
+        Segment::Line { start, end } => vec![vec![Hom::of(start, 1.0), Hom::of(end, 1.0)]],
+        _ => homogeneous(seg).into_iter().collect(),
+    }
+}
+
+/// The measures scx-sheetmetal reads off a [`Segment`] beyond its own: its point with exact
+/// ends, its control points, its pieces either side of a parameter, its box, its area term
+/// and its length, each with a proved bound where it is a measure.
+pub trait SegMeasure {
+    /// Its point at `t` (0 to 1) by [`Segment::point_at`]'s parameter: exactly its start at 0
+    /// and its end at 1 (the ends are data, so joints stay exact through every map).
+    fn at(&self, t: f64) -> Point2;
+
+    /// Every point it holds: its ends, and a curve's control points, an arc's centre, a
+    /// circle's or an ellipse's box corners about its centre.
+    fn control_points(&self) -> Vec<Point2>;
+
+    /// Its term of Green's integral `½ ∮ x dy − y dx`, with a proved bound on its rounding: a
+    /// loop's signed area is the sum of its segments' terms.
+    fn area_term(&self) -> Measure;
+
+    /// The segment moved by `m`: each kind maps to one of its own, an arc and a circle keeping
+    /// their sense (a rigid motion never reflects), an ellipse its ratio.
     #[must_use]
-    pub fn point_at(&self, t: f64) -> Point2 {
+    fn moved(&self, m: &Rigid2) -> Segment;
+}
+
+impl SegMeasure for Segment {
+    fn at(&self, t: f64) -> Point2 {
         if t == 0.0 {
             return self.start();
         }
         if t == 1.0 {
             return self.end();
         }
-        match self {
-            &Self::Line { start, end } => start.lerp(end, t),
-            &Self::Arc {
-                centre,
-                start,
-                end,
-                sense,
-            } => {
-                let [r, a0, sweep] = arc_angles(centre, start, end, sense);
-                let (s, c) = fmath::sin_cos(a0 + t * sweep);
-                centre + Vec2::new(c, s) * r
+        // perf: Segment::point_at builds an interval Param per call; the sheet-metal test
+        // programs run 1.0-2.1x the pin's instructions (seg 2.15x, chart 1.78x, lib 1.26x,
+        // partly new tests). Declared in docs/research/88 "sheet1 port slice 1"; the fix is a
+        // point-only evaluator in scx-planar (follow-up row), not a private copy here. SD85.
+        self.point_at(t)
+    }
+
+    fn control_points(&self) -> Vec<Point2> {
+        match *self {
+            Segment::Line { start, end } => vec![start, end],
+            Segment::Arc {
+                centre, start, end, ..
+            } => vec![start, centre, end],
+            Segment::Circle { centre, radius, .. } => {
+                let d = Vec2::new(radius, radius);
+                let e = Vec2::new(radius, -radius);
+                vec![self.start(), centre + d, centre + e, centre - d, centre - e]
             }
-            &Self::Conic {
-                start,
-                apex,
-                end,
-                weight,
-            } => {
-                let [h0, h1, h2] = conic_hom(start, apex, end, weight);
-                h0.lerp(h1, t).lerp(h1.lerp(h2, t), t).point()
+            Segment::Ellipse { start, end, .. } => {
+                let mut out = vec![start];
+                if let Some((c, m, n, _, _)) = ellipse_frame(self) {
+                    out.extend([c + m + n, c + m - n, c - m - n, c - m + n]);
+                }
+                out.push(end);
+                out
             }
-            Self::Cubic { points } => casteljau(points, t),
-            Self::Bezier { points } => casteljau(points, t),
+            Segment::Cubic { start, c1, c2, end } => vec![start, c1, c2, end],
+            Segment::Hyperbola {
+                start, apex, end, ..
+            } => vec![start, apex, end],
+            Segment::Bezier(b) => b.controls().to_vec(),
+            _ => vec![self.start(), self.end()],
         }
     }
 
-    /// Its first derivative at `t` (0 to 1).
-    #[must_use]
-    pub fn derivative(&self, t: f64) -> Vec2 {
-        match self {
-            &Self::Line { start, end } => end - start,
-            &Self::Arc {
-                centre,
-                start,
-                end,
-                sense,
-            } => {
-                let [r, a0, sweep] = arc_angles(centre, start, end, sense);
-                let (s, c) = fmath::sin_cos(a0 + t * sweep);
-                Vec2::new(-s, c) * (r * sweep)
-            }
-            &Self::Conic {
-                start,
-                apex,
-                end,
-                weight,
-            } => {
-                let [h0, h1, h2] = conic_hom(start, apex, end, weight);
-                let (a, b) = (h0.lerp(h1, t), h1.lerp(h2, t));
-                let h = a.lerp(b, t);
-                // The point is xy / w, its rate (xy' w - xy w') / w², xy' = 2 (b - a).
-                let (dxy, dw) = ((b.xy - a.xy) * 2.0, (b.w - a.w) * 2.0);
-                (dxy * h.w - h.xy * dw) / (h.w * h.w)
-            }
-            Self::Cubic { points } => bezier_derivative(points, t),
-            Self::Bezier { points } => bezier_derivative(points, t),
-        }
-    }
-
-    /// It cut at `t`, strictly between 0 and 1, into the piece before and the piece after,
-    /// which meet at one point. `None` for a `t` outside.
-    #[must_use]
-    pub fn split_at(&self, t: f64) -> Option<(Self, Self)> {
-        if !(t > 0.0 && t < 1.0) {
-            return None;
-        }
-        let m = self.point_at(t);
-        Some(match self {
-            &Self::Line { start, end } => {
-                (Self::Line { start, end: m }, Self::Line { start: m, end })
-            }
-            &Self::Arc {
-                centre,
-                start,
-                end,
-                sense,
-            } => (
-                Self::Arc {
-                    centre,
-                    start,
-                    end: m,
-                    sense,
-                },
-                Self::Arc {
-                    centre,
-                    start: m,
-                    end,
-                    sense,
-                },
-            ),
-            &Self::Conic {
-                start,
-                apex,
-                end,
-                weight,
-            } => {
-                let [h0, h1, h2] = conic_hom(start, apex, end, weight);
-                let (a, b) = (h0.lerp(h1, t), h1.lerp(h2, t));
-                let mid = a.lerp(b, t);
-                // Each half in standard form: its ends of weight 1, its middle weight
-                // w₁ / √(w₀ w₂).
-                (
-                    Self::Conic {
-                        start,
-                        apex: a.point(),
-                        end: m,
-                        weight: a.w / (h0.w * mid.w).sqrt(),
-                    },
-                    Self::Conic {
-                        start: m,
-                        apex: b.point(),
-                        end,
-                        weight: b.w / (mid.w * h2.w).sqrt(),
-                    },
-                )
-            }
-            Self::Cubic { points } => {
-                let (l, r) = bezier_split(points, t);
-                match (<[Point2; 4]>::try_from(l), <[Point2; 4]>::try_from(r)) {
-                    (Ok(mut l), Ok(mut r)) => {
-                        // The cut point once, so the halves meet exactly.
-                        l[3] = m;
-                        r[0] = m;
-                        (Self::Cubic { points: l }, Self::Cubic { points: r })
-                    }
-                    _ => return None,
-                }
-            }
-            Self::Bezier { points } => {
-                let (mut l, mut r) = bezier_split(points, t);
-                if let Some(p) = l.last_mut() {
-                    *p = m;
-                }
-                if let Some(p) = r.first_mut() {
-                    *p = m;
-                }
-                (Self::Bezier { points: l }, Self::Bezier { points: r })
-            }
-        })
-    }
-
-    /// A box that holds it: an arc's own (its ends and the circle's extremes it passes), a
-    /// line's ends, a curve's control points'. `None` where a point is not finite.
-    #[must_use]
-    pub fn hull(&self) -> Option<Extent2d> {
-        let mut hull = Hull2d::EMPTY;
-        match self {
-            &Self::Arc {
-                centre,
-                start,
-                end,
-                sense,
-            } => {
-                hull.add(start);
-                hull.add(end);
-                let [r, a0, sweep] = arc_angles(centre, start, end, sense);
-                // The circle's extremes at the quarter turns the sweep passes.
-                let (lo, hi) = if sweep >= 0.0 {
-                    (a0, a0 + sweep)
-                } else {
-                    (a0 + sweep, a0)
-                };
-                let mut k = (lo / (PI / 2.0)).ceil() as i64;
-                while (k as f64) * (PI / 2.0) <= hi {
-                    let dir = match k.rem_euclid(4) {
-                        0 => Vec2::new(1.0, 0.0),
-                        1 => Vec2::new(0.0, 1.0),
-                        2 => Vec2::new(-1.0, 0.0),
-                        _ => Vec2::new(0.0, -1.0),
-                    };
-                    // Rounded outward by the radius's own rounding.
-                    hull.add(centre + dir * (r * (1.0 + gamma(4))));
-                    k += 1;
-                }
-            }
-            _ => {
-                for p in self.control_points() {
-                    if !p.is_finite() {
-                        return None;
-                    }
-                    hull.add(p);
-                }
-            }
-        }
-        hull.finish()
-    }
-
-    /// Its term of Green's integral `½ ∮ x dy − y dx`, with a proved bound on its rounding: a
-    /// loop's signed area is the sum of its segments' terms. A line's is `½ a × b`; an arc's
-    /// `½ (c × (end − start) + r² sweep)`, its ends as given; a conic's its chord's plus its
-    /// control triangle's area times the factor of its weight (Farin §12.4); a Bézier's the
-    /// integral of the Bernstein product `x y′ − y x′` (Farin §5.2).
-    #[must_use]
-    pub fn area_term(&self) -> Measure {
-        match self {
-            &Self::Line { start: a, end: b } => {
+    fn area_term(&self) -> Measure {
+        match *self {
+            Segment::Line { start: a, end: b } => {
                 let (p, q) = (a.x * b.y, a.y * b.x);
                 Measure {
                     value: (p - q) * 0.5,
                     within: gamma(3) * (p.abs() + q.abs()) * 0.5,
                 }
             }
-            &Self::Arc {
+            Segment::Arc {
                 centre: c,
                 start,
                 end,
@@ -655,125 +775,79 @@ impl Seg {
                     within: (gamma(16) * size + (ru - rv).abs() * 2.0 * r * sweep.abs()) * 0.5,
                 }
             }
-            &Self::Conic {
-                start: a,
-                apex,
-                end: b,
-                weight,
-            } => {
-                let (u, v) = (apex - a, b - a);
-                let (p, q) = (a.x * b.y, a.y * b.x);
-                let tri = u.cross(v) * 0.5;
-                let Some((f, fb)) = conic_factor(weight) else {
+            Segment::Circle { radius, sense, .. } => {
+                let value = sense.sign() * PI * radius * radius;
+                Measure {
+                    value,
+                    within: gamma(8) * value.abs(),
+                }
+            }
+            Segment::Ellipse { start, end, .. } => {
+                let Some((c, m, n, _, sweep)) = ellipse_frame(self) else {
                     return Measure {
                         value: f64::NAN,
                         within: f64::INFINITY,
                     };
                 };
-                let size = (p.abs() + q.abs()) * 0.5 + tri.abs() * f;
-                let tri_err = gamma(6) * (u.x * v.y).abs().max((u.y * v.x).abs());
-                Measure {
-                    value: (p - q) * 0.5 + tri * f,
-                    within: gamma(8) * size + tri.abs() * fb + tri_err * f,
-                }
-            }
-            Self::Cubic { points } => bezier_area(points),
-            Self::Bezier { points } => bezier_area(points),
-        }
-    }
-
-    /// Its length, enclosed within `tol` where the work allows: a line's and an arc's in closed
-    /// form; a Bézier's between its chord and its control polygon, a conic's between its chord
-    /// and its two legs (a conic of weight above 0 is a convex arc inside its control triangle),
-    /// each halved evenly until the two meet within `tol` or it is in `MAX_LENGTH_PIECES`
-    /// pieces. The measure's `within` says how close it came, rounding included.
-    #[must_use]
-    pub fn length(&self, tol: f64) -> Measure {
-        match *self {
-            Self::Line { start, end } => {
-                let l = (end - start).length();
-                Measure {
-                    value: l,
-                    within: gamma(4) * l,
-                }
-            }
-            Self::Arc {
-                centre,
-                start,
-                end,
-                sense,
-            } => {
-                let [r, _, sweep] = arc_angles(centre, start, end, sense);
-                let (ru, rv) = ((start - centre).length(), (end - centre).length());
-                let l = r * sweep.abs();
-                Measure {
-                    value: l,
-                    within: gamma(16) * l + (ru - rv).abs() * sweep.abs(),
-                }
-            }
-            _ => self.length_by_halving(tol),
-        }
-    }
-
-    /// [`Seg::length`] for a conic or a Bézier.
-    fn length_by_halving(&self, tol: f64) -> Measure {
-        let points = self.control_points();
-        let degree = points.len().saturating_sub(1).max(1);
-        let far = points
-            .iter()
-            .map(|p| p.to_vec().length())
-            .fold(0.0, f64::max);
-        let mut pieces = vec![self.clone()];
-        let mut depth = 0usize;
-        loop {
-            let (lo, hi) = pieces.iter().fold((0.0, 0.0), |(lo, hi), s| {
-                let (a, b) = s.chord_and_polygon();
-                (lo + a, hi + b)
-            });
-            // Every level of halving rounds each control point within a few units of the
-            // furthest coordinate; every edge of every piece's polygon moves by twice that.
-            let level = gamma(4 * (depth + 1) * (degree + 2));
-            let rounding = gamma(2 * degree + 8) * hi
-                + pieces.len() as f64 * 2.0 * degree as f64 * level * far;
-            if hi - lo <= tol || pieces.len() >= MAX_LENGTH_PIECES || !(hi - lo).is_finite() {
-                return Measure {
-                    value: 0.5 * (lo + hi),
-                    within: 0.5 * (hi - lo) + rounding,
+                // `P × P' = c × P' + M × N` along `P = c + M cos φ + N sin φ`, so the term is
+                // `½ (c × (end − start) + (M × N) sweep)`, its ends as given.
+                let chord = end - start;
+                let (p, q) = (c.x * chord.y, c.y * chord.x);
+                let mn = m.cross(n);
+                let disc = mn * sweep;
+                let size = p.abs() + q.abs() + disc.abs();
+                // An end off the ellipse by a fraction `δ` of its own radius there moves the
+                // term by at most `δ (2 + |sweep|) a²`, `a` the longer semi-axis.
+                let off = |e: Point2| {
+                    let d = e - c;
+                    let (x, y) = (d.dot(m) / m.dot(m), d.dot(n) / n.dot(n));
+                    (fmath::hypot(x, y) - 1.0).abs()
                 };
+                let a2 = m.dot(m).max(n.dot(n));
+                Measure {
+                    value: (p - q + disc) * 0.5,
+                    within: gamma(24) * size * 0.5
+                        + (off(start) + off(end)) * (2.0 + sweep.abs()) * a2,
+                }
             }
-            pieces = pieces
-                .iter()
-                .flat_map(|s| match s.split_at(0.5) {
-                    Some((a, b)) => vec![a, b],
-                    None => vec![s.clone()],
-                })
-                .collect();
-            depth += 1;
+            Segment::Hyperbola {
+                start: a,
+                apex,
+                end: b,
+                weight,
+            } => conic_area(a, apex, b, weight),
+            Segment::Cubic { start, c1, c2, end } => bezier_area(&[start, c1, c2, end]),
+            Segment::Bezier(b) => bezier_area(b.controls()),
+            _ => Measure {
+                value: f64::NAN,
+                within: f64::INFINITY,
+            },
         }
     }
 
-    /// A conic's or a Bézier's chord, and its control polygon's length (a conic's two legs).
-    fn chord_and_polygon(&self) -> (f64, f64) {
-        let points = self.control_points();
-        let chord = (self.end() - self.start()).length();
-        let polygon = points
-            .iter()
-            .zip(points.iter().skip(1))
-            .map(|(a, b)| (*b - *a).length())
-            .sum();
-        (chord, polygon)
+    fn moved(&self, m: &Rigid2) -> Segment {
+        moved(self, |p| m.point(p), |v| m.vector(v))
     }
 }
 
-/// A Bézier's derivative at `t`: its degree times the Bézier of its differences.
-fn bezier_derivative(points: &[Point2], t: f64) -> Vec2 {
-    let n = points.len().saturating_sub(1) as f64;
-    let diffs: Vec<Point2> = points
-        .iter()
-        .zip(points.iter().skip(1))
-        .map(|(a, b)| ((*b - *a) * n).to_point())
-        .collect();
-    casteljau(&diffs, t).to_vec()
+/// A conic's Green term: its chord's plus its control triangle's area times the factor of its
+/// weight (Farin §12.4).
+fn conic_area(a: Point2, apex: Point2, b: Point2, weight: f64) -> Measure {
+    let (u, v) = (apex - a, b - a);
+    let (p, q) = (a.x * b.y, a.y * b.x);
+    let tri = u.cross(v) * 0.5;
+    let Some((f, fb)) = conic_factor(weight) else {
+        return Measure {
+            value: f64::NAN,
+            within: f64::INFINITY,
+        };
+    };
+    let size = (p.abs() + q.abs()) * 0.5 + tri.abs() * f;
+    let tri_err = gamma(6) * (u.x * v.y).abs().max((u.y * v.x).abs());
+    Measure {
+        value: (p - q) * 0.5 + tri * f,
+        within: gamma(8) * size + tri.abs() * fb + tri_err * f,
+    }
 }
 
 /// The Bernstein coefficients of the product of two Bernstein polynomials (Farin §5.2), and a
@@ -873,17 +947,23 @@ fn conic_factor(w: f64) -> Option<(f64, f64)> {
     f.is_finite().then_some((f, gamma(64) * terms))
 }
 
-/// A conic's homogeneous control points, for the bounds of [`crate::hermite`].
-pub(crate) fn homogeneous(seg: &Seg) -> Option<Vec<Hom>> {
-    match seg {
-        &Seg::Conic {
+/// A hyperbola's, a cubic's or a Bézier's homogeneous control points, for the bounds of
+/// [`crate::hermite`] and the spans of [`spans`]; `None` for any other kind.
+pub(crate) fn homogeneous(seg: &Segment) -> Option<Vec<Hom>> {
+    match *seg {
+        Segment::Hyperbola {
             start,
             apex,
             end,
             weight,
         } => Some(conic_hom(start, apex, end, weight).to_vec()),
-        Seg::Cubic { points } => Some(points.iter().map(|p| Hom::of(*p, 1.0)).collect()),
-        Seg::Bezier { points } => Some(points.iter().map(|p| Hom::of(*p, 1.0)).collect()),
+        Segment::Cubic { start, c1, c2, end } => Some(
+            [start, c1, c2, end]
+                .iter()
+                .map(|p| Hom::of(*p, 1.0))
+                .collect(),
+        ),
+        Segment::Bezier(b) => Some(b.controls().iter().map(|p| Hom::of(*p, 1.0)).collect()),
         _ => None,
     }
 }

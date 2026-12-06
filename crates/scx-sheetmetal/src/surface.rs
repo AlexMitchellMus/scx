@@ -48,7 +48,7 @@ pub enum Surface {
 /// drawn on the panel keeps its place on the surface. No region is a panel with no material of
 /// its own, which still carries the joints on it.
 ///
-/// Its outline may hold every [`Seg`](crate::Seg) kind, as the pin's panels do: lines, arcs,
+/// Its outline may hold every [`Segment`](scx_planar::Segment) kind, as the pin's panels do: lines, arcs,
 /// conics and Béziers (research 78 Q10, SH2 as built).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panel {

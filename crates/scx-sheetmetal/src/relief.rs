@@ -32,9 +32,10 @@ use crate::outline::Outline;
 use crate::refusal::{JointRefusal, Refusal, SheetCause, SheetDefect, SheetError};
 use crate::rip::with_ends;
 use crate::rule::BendRule;
-use crate::seg::Seg;
+use crate::seg::SegMeasure;
 use crate::sheet::{PanelId, Sheet};
 use crate::surface::Surface;
+use scx_planar::Segment;
 
 /// How near (mm) a torn or followed end of a zone keeps to the curve it stands for.
 pub(crate) const TEAR_TOL: f64 = 1e-3;
@@ -66,11 +67,11 @@ pub(crate) fn torn(
     frame: &JointFrame,
     (normal, offset): (Vec3, Length),
     (from, to): (f64, f64),
-) -> Result<(Vec<Seg>, FitBound), JointRefusal> {
+) -> Result<(Vec<Segment>, FitBound), JointRefusal> {
     let (t, theta) = (thickness.mm(), bend.angle);
     let wrap = Wrap::of(bend, thickness, rule);
     let (setback, neutral, sign) = (wrap.setback, wrap.neutral, wrap.sign);
-    let straight = vec![Seg::Line {
+    let straight = vec![Segment::Line {
         start: frame.at(from, -setback),
         end: frame.at(to, theta * neutral - setback),
     }];
@@ -174,7 +175,7 @@ pub(crate) fn torn(
 
 /// `segs` made end to end exactly, each piece starting where the one before it ends, the first
 /// starting at `ends.0` and the last ending at `ends.1`.
-fn stitch(segs: &mut [Seg], ends: (Point2, Point2)) {
+fn stitch(segs: &mut [Segment], ends: (Point2, Point2)) {
     let mut before = ends.0;
     for s in segs.iter_mut() {
         *s = with_ends(s, Some(before), None);
@@ -213,11 +214,11 @@ pub(crate) fn outline_end(
     outlines: (Option<&Outline>, Option<&Outline>),
     (from, to): (f64, f64),
     budget: &mut Budget,
-) -> Result<(Vec<Seg>, Option<FitBound>), JointRefusal> {
+) -> Result<(Vec<Segment>, Option<FitBound>), JointRefusal> {
     let width = rule.allowance(bend, thickness).mm();
     let setback = bend.setback(thickness).mm();
     let (start, end) = (frame.at(from, -setback), frame.at(to, width - setback));
-    let straight = vec![Seg::Line { start, end }];
+    let straight = vec![Segment::Line { start, end }];
     let Some(map) = BendMap::of(bend, thickness, rule) else {
         return Ok((straight, None));
     };
@@ -230,24 +231,24 @@ pub(crate) fn outline_end(
         (Carried::Off, _) | (_, Carried::Off) => return Ok((straight, None)),
         _ => return Err(JointRefusal::OutlineEnd),
     };
-    let mut back: Vec<Seg> = back.iter().rev().map(Seg::reversed).collect();
+    let mut back: Vec<Segment> = back.iter().rev().map(Segment::reversed).collect();
     // Moving a cubic's end by `d` moves none of its points further than `d`: the ends are moved
     // onto the zone's corners, and the two sides onto one point at the sharp, only within the
     // quarter of the tolerance `follow` leaves for it.
     let moved = |p: Option<Point2>, q: Point2| p.map_or(0.0, |p| p.distance(q));
     let snaps = [
-        moved(out.first().map(Seg::start), start),
-        moved(back.last().map(Seg::end), end),
+        moved(out.first().map(Segment::start), start),
+        moved(back.last().map(Segment::end), end),
     ];
     if snaps.iter().any(|d| d.is_nan() || *d > TEAR_TOL / 4.0) {
         return Err(JointRefusal::OutlineFit);
     }
     let mid = (
-        out.last().map_or(start, Seg::end),
-        back.first().map_or(end, Seg::start),
+        out.last().map_or(start, Segment::end),
+        back.first().map_or(end, Segment::start),
     );
     if mid.0.distance(mid.1) > EDGE_TOL {
-        out.push(Seg::Line {
+        out.push(Segment::Line {
             start: mid.0,
             end: mid.1,
         });
@@ -257,9 +258,9 @@ pub(crate) fn outline_end(
     out.extend(back);
     stitch(&mut out, (start, end));
     // Lines that run on in one line are one: a square end is the one line across a notch's is.
-    let mut joined: Vec<Seg> = Vec::new();
+    let mut joined: Vec<Segment> = Vec::new();
     for s in out {
-        if let (Some(&Seg::Line { start: a, end: m }), Seg::Line { start: m2, end: b }) =
+        if let (Some(&Segment::Line { start: a, end: m }), Segment::Line { start: m2, end: b }) =
             (joined.last(), &s)
         {
             let (u, v) = (m - a, *b - *m2);
@@ -268,7 +269,7 @@ pub(crate) fn outline_end(
                 && u.cross(v).abs() <= EDGE_TOL * u.length().max(v.length())
             {
                 if let Some(last) = joined.last_mut() {
-                    *last = Seg::Line { start: a, end: *b };
+                    *last = Segment::Line { start: a, end: *b };
                 }
                 continue;
             }
@@ -286,7 +287,7 @@ pub(crate) fn outline_end(
 enum Carried {
     /// The outline from the tangent line to the sharp, carried into the zone, and how near its
     /// followed pieces are to the image (`None` where none is followed).
-    Along(Vec<Seg>, Option<FitBound>),
+    Along(Vec<Segment>, Option<FitBound>),
     /// The end's given place is not on the outline.
     Off,
     /// The outline turns back before the sharp, or runs along the tangent line.
@@ -342,10 +343,10 @@ fn carried(
     let mut fit: Option<FitBound> = None;
     for s in pieces {
         match s {
-            Seg::Line { start, end }
+            Segment::Line { start, end }
                 if (frame.read(start).0 - frame.read(end).0).abs() <= EDGE_TOL =>
             {
-                out.push(Seg::Line {
+                out.push(Segment::Line {
                     start: map.carry(frame, side, start),
                     end: map.carry(frame, side, end),
                 });
@@ -367,7 +368,7 @@ enum Walk {
     /// The loop runs along the band's edge there, so that no way leads in.
     Along,
     /// The loop from there, round to where it started.
-    Round(Vec<Seg>),
+    Round(Vec<Segment>),
 }
 
 /// The loop of `outline` that `from` lies on, its outer loop or one of its holes, walked from
@@ -392,7 +393,7 @@ fn walk_region(
 /// The loop `segs` walked from its point at `from` the way `into` grows (the way into a band),
 /// round to where it started.
 fn walk_from(
-    segs: &[Seg],
+    segs: &[Segment],
     from: Point2,
     into: impl Fn(Point2) -> f64,
     budget: &mut Budget,
@@ -405,7 +406,7 @@ fn walk_from(
     let point = |x: f64| {
         let x = x.rem_euclid(total);
         let k = (x.floor() as usize).min(n.saturating_sub(1));
-        segs.get(k).map(|s| s.point_at(x - k as f64))
+        segs.get(k).map(|s| s.at(x - k as f64))
     };
     let (Some(ahead), Some(behind)) = (point(start + PROBE), point(start - PROBE)) else {
         return Ok(Walk::Along);
@@ -432,7 +433,7 @@ fn walk_from(
 /// across it: the parameter and which level, read off the segment's own crossings with each
 /// line ([`crossings`]).
 fn first_meeting(
-    s: &Seg,
+    s: &Segment,
     frame: &JointFrame,
     levels: &[f64],
     budget: &mut Budget,
@@ -442,7 +443,7 @@ fn first_meeting(
         let line = line_past(s, frame.origin(), *frame.along(), *frame.toward_b(), *level);
         for c in crossings(&[line], core::slice::from_ref(s), budget).map_err(unresolved)? {
             let t = c.v;
-            if s.point_at(t).distance(s.start()) > EDGE_TOL && first.is_none_or(|(f, _)| t < f) {
+            if s.at(t).distance(s.start()) > EDGE_TOL && first.is_none_or(|(f, _)| t < f) {
                 first = Some((t, k));
             }
         }
@@ -461,11 +462,11 @@ fn first_meeting(
 /// [`JointRefusal::OutlineFit`] where the segment has no finite rates, or a cubic's rounding is
 /// past its quarter.
 fn follow(
-    s: &Seg,
+    s: &Segment,
     frame: &JointFrame,
     map: &BendMap,
     side: Side,
-) -> Result<(Vec<Seg>, FitBound), JointRefusal> {
+) -> Result<(Vec<Segment>, FitBound), JointRefusal> {
     let rates = hermite::rates(s).ok_or(JointRefusal::OutlineFit)?;
     let g = map.bounds();
     let fourth = hermite::fourth(rates.bounds, g);
@@ -477,14 +478,14 @@ fn follow(
         aim,
     )
     .ok_or(JointRefusal::OutlineFit)?;
-    let size_of = |s: &Seg| {
+    let size_of = |s: &Segment| {
         s.control_points()
             .iter()
             .map(|p| p.to_vec().length())
             .fold(0.0, f64::max)
     };
     let inputs = size_of(s) + frame.origin().to_vec().length();
-    let carried_at = |t: f64| map.carry_rate(frame, side, s.point_at(t), s.derivative(t));
+    let carried_at = |t: f64| map.carry_rate(frame, side, s.at(t), s.derivative_at(t));
     let mut out = Vec::with_capacity(nodes.params.len());
     for (&t0, &t1) in nodes.params.iter().zip(nodes.params.iter().skip(1)) {
         let ((p0, d0), (p3, d3)) = (carried_at(t0), carried_at(t1));
@@ -544,17 +545,17 @@ pub(crate) fn side_reach(
     for (k, s) in walk.iter().enumerate() {
         let met = first_meeting(s, frame, &[line, line + depth], budget)?;
         // Straight across: its first segment, a line, leaves through the far line or ends on it.
-        if let (0, Seg::Line { end, .. }) = (k, s) {
+        if let (0, Segment::Line { end, .. }) = (k, s) {
             let ends_on_far = (frame.read(*end).1 - (line + depth)).abs() <= EDGE_TOL;
             match met {
-                Some((t, 1)) => return Ok(Some((at, frame.read(s.point_at(t)).0))),
+                Some((t, 1)) => return Ok(Some((at, frame.read(s.at(t)).0))),
                 None if ends_on_far => return Ok(Some((at, frame.read(*end).0))),
                 _ => {}
             }
         }
         let inside = match met {
             Some((t, _)) => part(s, 0.0, t),
-            None => Some(s.clone()),
+            None => Some(*s),
         };
         for q in inside.iter().flat_map(|i| extremes(i, &[*frame.along()])) {
             reach = reach.max((frame.read(q).0 - at) * way);
@@ -570,8 +571,8 @@ pub(crate) fn side_reach(
 /// `walk` with the lines it starts with read as one where they run on in line, each from where
 /// the last ended to a point further along their line, within [`EDGE_TOL`] of it: a straight
 /// side split at vertices of its loop (an edge of the part split there) is one side.
-fn straight_start(walk: Vec<Seg>) -> Vec<Seg> {
-    let Some(&Seg::Line {
+fn straight_start(walk: Vec<Segment>) -> Vec<Segment> {
+    let Some(&Segment::Line {
         start,
         end: first_end,
     }) = walk.first()
@@ -580,7 +581,7 @@ fn straight_start(walk: Vec<Seg>) -> Vec<Seg> {
     };
     let mut end = first_end;
     let mut k = 1;
-    while let Some(&Seg::Line { start: p, end: q }) = walk.get(k) {
+    while let Some(&Segment::Line { start: p, end: q }) = walk.get(k) {
         let Some(dir) = (end - start).normalized() else {
             break;
         };
@@ -597,7 +598,7 @@ fn straight_start(walk: Vec<Seg>) -> Vec<Seg> {
     if k == 1 {
         return walk;
     }
-    core::iter::once(Seg::Line { start, end })
+    core::iter::once(Segment::Line { start, end })
         .chain(walk.into_iter().skip(k))
         .collect()
 }
@@ -611,7 +612,7 @@ pub(crate) fn obround(
     (s0, s1): (f64, f64),
     (l0, l1): (f64, f64),
     sign: f64,
-) -> Vec<Seg> {
+) -> Vec<Segment> {
     let r = (s1 - s0).abs() / 2.0;
     let mid = l0 + sign * r;
     if !(r > 0.0 && (l1 - mid) * sign > EDGE_TOL) {
@@ -633,24 +634,24 @@ pub(crate) fn obround(
     };
     let (a1, b1) = (frame.at(s0, l1), frame.at(s1, l1));
     vec![
-        Seg::Arc {
+        Segment::Arc {
             centre: c,
             start: b,
             end: a,
             sense,
         },
-        Seg::Line { start: a, end: a1 },
-        Seg::Line { start: a1, end: b1 },
-        Seg::Line { start: b1, end: b },
+        Segment::Line { start: a, end: a1 },
+        Segment::Line { start: a1, end: b1 },
+        Segment::Line { start: b1, end: b },
     ]
 }
 
 /// The closed polygon through `corners`.
-pub(crate) fn polygon(corners: &[Point2]) -> Vec<Seg> {
+pub(crate) fn polygon(corners: &[Point2]) -> Vec<Segment> {
     corners
         .iter()
         .zip(corners.iter().cycle().skip(1))
-        .map(|(&start, &end)| Seg::Line { start, end })
+        .map(|(&start, &end)| Segment::Line { start, end })
         .collect()
 }
 
@@ -730,13 +731,13 @@ pub(crate) fn corner_cut(
         };
         let (m1, m2) = (on(s1), on(s2));
         vec![
-            Seg::Arc {
+            Segment::Arc {
                 centre: c,
                 start: m1,
                 end: m2,
                 sense: scx_num::frame::Sense::Forward,
             },
-            Seg::Arc {
+            Segment::Arc {
                 centre: c,
                 start: m2,
                 end: m1,
@@ -753,12 +754,14 @@ pub(crate) fn corner_cut(
             c + (u - w) * k,
         ])
     };
-    Outline::new(outer, Vec::new()).map(Some).map_err(|e| {
-        SheetError::Defect(SheetDefect::Corner {
-            corner: index,
-            fault: e.fault,
+    Outline::of_segments(outer, Vec::new())
+        .map(Some)
+        .map_err(|e| {
+            SheetError::Defect(SheetDefect::Corner {
+                corner: index,
+                fault: e.fault,
+            })
         })
-    })
 }
 
 /// The angles round `c` at which the circle of radius `r` lies in the gap past the corner of

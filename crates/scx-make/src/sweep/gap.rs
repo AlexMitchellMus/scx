@@ -43,11 +43,19 @@
 //! so the two cuts share the points where the arc's side's section crosses the plane: the
 //! stretches are taken on that section ([`Corner::carrier`]).
 //!
+//! Where the plane cuts a run's walls out to the open path's end and back in (a stretch whose
+//! image on the line side lies past the path's start for part of its length, kc-make9), the
+//! run keeps the island between its free rim and the plane (the trim keeps what each chain
+//! vertex on the rim picks, on the plane's kept side), its cut is two paths each ending on
+//! the rim, and the gap face runs from one to the other along the line the rim's plane and
+//! the mitre plane share: a straight free edge of the sheet.
+//!
 //! What is refused ([`Unsupported::CornerOnArc`]): crossings the certified arithmetic leaves
 //! undecided (a cluster the resolution does not separate, a stretch on the plane), a cut end
-//! or crossing that is not a vertex of the run's cut (as where a stretch's image on the line
-//! side runs past the path's end), an arc that does not carry its point to the plane within
-//! its own turn, and a tilted corner between two arcs (no side carries one trace).
+//! or crossing that is not a vertex of the run's cut (as where a chain end's image on the
+//! line side runs past the path's end), a cut of more than two paths, an arc that does not
+//! carry its point to the plane within its own turn, and a tilted corner between two arcs
+//! (no side carries one trace).
 
 use std::collections::BTreeMap;
 
@@ -79,6 +87,19 @@ pub(super) struct Side {
     pub(super) y: Vec3,
     pub(super) tangent: Vec3,
     pub(super) arc: Option<ArcPiece>,
+    /// The free rim at that side's run's far end, where it ends the open path (the arriving
+    /// run's start, the leaving run's end), past which its sheet does not go.
+    pub(super) rim: Option<Rim>,
+}
+
+/// A run's free rim: the section's place at the path's end (a point and its axes) and its
+/// plane's normal facing the run (kc-make8, kc-make9).
+#[derive(Clone, Copy)]
+pub(super) struct Rim {
+    pub(super) at: Point3,
+    pub(super) x: Vec3,
+    pub(super) y: Vec3,
+    pub(super) inward: Vec3,
 }
 
 /// A cut corner whose runs part: the joint, the mitre plane's unit normal (along the leaving
@@ -497,8 +518,11 @@ struct Foot {
 
 impl<'b> Cut<'b> {
     /// The cut of `body` on `c`'s plane; `None` where its free edges on the plane are not
-    /// one path, open or closed.
-    fn of(body: &'b Brep, c: &Corner<'_>) -> Option<Self> {
+    /// one path, open or closed, or two open paths that each end on the run's free `rim`
+    /// (kc-make9): the plane cuts the walls out to the rim and back, and the path runs from
+    /// one to the other across the rim, where the gap face closes along the line the rim's
+    /// plane and the mitre plane share ([`lens`] puts a straight edge where pieces part).
+    fn of(body: &'b Brep, c: &Corner<'_>, rim: Option<Rim>) -> Option<Self> {
         let mm = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
         let on = |p: Point3, acc: f64| (p - c.at).dot(c.normal).abs() <= c.zone + acc;
         let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
@@ -519,34 +543,67 @@ impl<'b> Cut<'b> {
                 tol = tol.max(c.zone + acc + mm(s.accuracy()).max(mm(t.accuracy())));
             }
         }
-        // walk from an end (a vertex with one cut edge), or round a loop from any vertex
-        let end = at.iter().find(|(_, es)| es.len() == 1);
-        let closed = end.is_none();
-        let (&first, edges) = match end {
-            Some(e) => e,
-            None => at.iter().next()?,
+        // the path from vertex `v` along edge `e`, to its other end or round to `v`
+        let walk = |first: VertexId, e: EdgeId| -> Option<(Vec<(EdgeId, Sense)>, VertexId)> {
+            let mut path = Vec::new();
+            let (mut v, mut e) = (first, e);
+            loop {
+                let edge = body.edge(e)?;
+                let (s, t) = (edge.start().id(), edge.end().id());
+                let (sense, next) = if s == v {
+                    (Sense::Forward, t)
+                } else {
+                    (Sense::Reversed, s)
+                };
+                path.push((e, sense));
+                if next == first {
+                    return Some((path, next));
+                }
+                match at.get(&next)?.iter().find(|&&f| f != e) {
+                    Some(&f) if path.len() < at.len() => (v, e) = (next, f),
+                    Some(_) => return None,
+                    None => return Some((path, next)),
+                }
+            }
         };
-        let mut path = Vec::new();
-        let (mut v, mut e) = (first, *edges.first()?);
-        loop {
-            let edge = body.edge(e)?;
-            let (s, t) = (edge.start().id(), edge.end().id());
-            let (sense, next) = if s == v {
-                (Sense::Forward, t)
-            } else {
-                (Sense::Reversed, s)
-            };
-            path.push((e, sense));
-            if closed && next == first {
-                break;
+        let ends: Vec<(VertexId, EdgeId)> = at
+            .iter()
+            .filter_map(|(&v, es)| match es.as_slice() {
+                [e] => Some((v, *e)),
+                _ => None,
+            })
+            .collect();
+        let closed = ends.is_empty();
+        let path = match ends.as_slice() {
+            [] => {
+                let (&first, edges) = at.iter().next()?;
+                walk(first, *edges.first()?)?.0
             }
-            match at.get(&next)?.iter().find(|&&f| f != e) {
-                Some(&f) if path.len() < at.len() => (v, e) = (next, f),
-                Some(_) => return None,
-                None => break,
+            [(v, e), ..] if ends.len() == 2 => walk(*v, *e)?.0,
+            [_, _, _, _] => {
+                // two open paths, each with one end on the rim: run the first to its rim
+                // end, then the second from its rim end
+                let rim = rim?;
+                let on_rim = |v: VertexId| {
+                    body.vertex(v)
+                        .is_some_and(|v| (v.point() - rim.at).dot(rim.inward).abs() <= tol)
+                };
+                let (off, onr): (Vec<_>, Vec<_>) = ends.iter().partition(|(v, _)| !on_rim(*v));
+                let ([(a, ea), (b, eb)], [_, _]) = (off.as_slice(), onr.as_slice()) else {
+                    return None;
+                };
+                let (mut first, last) = (walk(*a, *ea)?, walk(*b, *eb)?);
+                if !on_rim(first.1) || !on_rim(last.1) || first.1 == last.1 {
+                    return None;
+                }
+                first
+                    .0
+                    .extend(last.0.into_iter().rev().map(|(e, s)| (e, flip(s))));
+                first.0
             }
-        }
-        // every cut edge on the one path
+            _ => return None,
+        };
+        // every cut edge on the path
         (2 * path.len() == at.values().map(Vec::len).sum::<usize>()).then_some(Self {
             body,
             path,
@@ -744,7 +801,8 @@ pub(super) fn filled(
     // before the joint, the leaving run's after it); one short of it, on both runs' leads.
     // So the runs part past the plane, where either piece is an arc.
     let gap = |side: i8| side > 0 && (c.arriving.arc.is_some() || c.leaving.arc.is_some());
-    let (Some(cut_a), Some(cut_b)) = (Cut::of(a, c), Cut::of(b, c)) else {
+    let (Some(cut_a), Some(cut_b)) = (Cut::of(a, c, c.arriving.rim), Cut::of(b, c, c.leaving.rim))
+    else {
         return Err(c.refused());
     };
     // a vertex on the plane is a crossing like any other
@@ -788,7 +846,8 @@ pub(super) fn filled(
         arriving.as_ref().unwrap_or(a),
         leaving.as_ref().unwrap_or(b),
     );
-    let (Some(cut_a), Some(cut_b)) = (Cut::of(a, c), Cut::of(b, c)) else {
+    let (Some(cut_a), Some(cut_b)) = (Cut::of(a, c, c.arriving.rim), Cut::of(b, c, c.leaving.rim))
+    else {
         return Err(c.refused());
     };
     let mut out = Vec::new();

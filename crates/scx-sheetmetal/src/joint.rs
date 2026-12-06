@@ -8,8 +8,9 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 
 use crate::outline::Outline;
-use crate::seg::Seg;
+
 use crate::sheet::{JointId, PanelId};
+use scx_planar::Segment;
 
 /// Where a joint lies on one of its panels: a straight line in the panel's parameters, through
 /// `origin` along the unit `dir`. The two anchors of a joint are the same line on the sheet,
@@ -177,7 +178,7 @@ pub struct Rip {
     /// The edge on each panel `(a, b)` exactly, where its source knows it: segments in the
     /// panel's parameters, end to end from the joint's start to its end. Empty where only the
     /// points are known.
-    pub curves: (Vec<Seg>, Vec<Seg>),
+    pub curves: (Vec<Segment>, Vec<Segment>),
     /// How far the sheet turns across the edge at each of those points (radians, from the `a`
     /// panel to the `b` one, positive toward the material): 0 where it would run straight on.
     pub turns: Vec<f64>,
