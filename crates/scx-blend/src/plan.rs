@@ -1334,6 +1334,11 @@ impl Plan {
     pub(crate) fn beyond(&self, chain: usize, run: usize, leave: &Leave) -> bool {
         self.beyond.contains(&(chain, run, *leave))
     }
+
+    /// Row `PF1204`: whether any leave is past its planar end face ([`Plan::beyond`]).
+    pub(crate) fn has_beyond(&self) -> bool {
+        !self.beyond.is_empty()
+    }
 }
 
 /// An edge not asked at a corner: smooth (its faces continue each other, or it is a seam of
@@ -1512,7 +1517,8 @@ pub(crate) fn plan_across_seams_after(
 
 /// Row `BL23`: [`plan`] with each leave past its planar end face ([`Plan::beyond`]) run out
 /// at the end face (row `BL35`'s end) instead of an overflow. Asked only where the overflow's
-/// roll or crease refused, so a blend the roll builds keeps its route and its work. `before`
+/// roll or crease would refuse, decided up front (row `PF1204`, `insert.rs` `runs_out_first`),
+/// so a blend the roll builds keeps its route and its work. `before`
 /// is that plan, of the same asks: a chain it traced on its own faces,
 /// each link from its middle, is not traced again (row `PF840`).
 pub(crate) fn plan_run_out(
