@@ -39135,3 +39135,13 @@ Branch `area-blend-setback10-2`, on slice 1. `corner::tangent_at` reads a face w
 - Walk fix found on the way: an even station fraction within the zone of a joint is dropped, because the joint stands for it. Otherwise a polyline joint at exactly 1/2 left two stations, the ramp slid one onto the mitre, and the loft refused `SectionsTogether`. Before, shape laws along polylines took the exact route, so only rails reached this.
 - No ledger keys: the pin's kernel smlib_sweeps functions have no rows in pin_fn_ledger.tsv.
 - tests: `path_sweep::a_parallel_rail_along_a_polyline_turns_with_its_corners`, the pin's test of that name (n=8, volume π·25·L), plus an L path with a rail along the corner's axis, NoCorner and ClosingCorner. `what_a_free_form_path_refuses_is_named` now expects the straight rail at a corner to be refused as a sweep law (NoCorner) rather than `rails_at_corner`. Not ported: the pin's n=32 dense-polyline variant (cost, test-gaps). sampled: the existing `Owed::PathSkin`, no new site. retries: none. slow-downs: the new test runs 59 s (8 corners, about 7 s per corner in the existing per-run loft and stitch; the one-corner shaped test takes 14 s). It is a new case, not one that was built before, so no corpus case changes.
+## swap offset 1 slice 2 as built (12-06): PF1051, a shell of a hollow body
+
+- **Probe.** The pin's `solidcore_ops::offset::shell` on a 20 box with a centred 6 cube void, open
+  at its top: t -1 2356, t -2 4392, t +1 2380, 17 faces each. The truths are 2140, 4176 and 2316
+  (outer wall plus the void's wall): the pin drops the void's faces and fills it
+  (`bug:shell-of-hollow-body-fills-its-void`).
+- **scx.** Keeps its typed refusal (`ShellWhy::Shells`), as good as the pin here (the pin's body
+  is wrong). Building the truth is beyond the pin (a void's own offset wall): post-parity.
+- Tests added: scx-offset `offset_shell::a_hollow_body_shelled_again_is_refused_by_name`. None
+  removed. retries: none. slow-downs: none (test and docs only). sampled: none.
