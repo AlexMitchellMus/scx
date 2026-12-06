@@ -397,6 +397,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-epoch"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+ "scx-record",
+]
+
+[[package]]
 name = "scx-fabrication"
 version = "0.1.0"
 dependencies = [
