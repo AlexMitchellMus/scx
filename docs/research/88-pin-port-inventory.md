@@ -47884,6 +47884,30 @@ Both rows were found passing on main (81d11120a) with no kernel change: the fix 
 Pin -> scx mapping: none (test-only; no ledger keys, row-audit lists none). Test time: the nurbs test 40.5 s without the new placement, 39.4 s and 44.6 s with it (noise; the oblique placement adds no measurable time). rim_touch_hole: 0.013 s.
 
 retries: none. slow-downs: none (no kernel change). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## blend-cases15 port slice 1 as built (12-06, area-blend-cases15-1)
+
+PF1556 part 1. A rim round run nearly about its drum (16654#12's long round, the drum rim beside a boss flush
+with its top, r 0.5) had its rails' uv box padded past one turn of its torus (u -0.038..1.326). A torus has no
+NURBS image over more than a turn, so the general intersector's field-side bounds (`field::branch`'s
+`to_nurbs(fe)`) refused `Unresolved` (size 0) and the march certificate's side had no NURBS form; the cut at that
+end (face 3) was refused and marched. `geom::round_box` now pads a periodic direction no further than one period,
+the pad shared evenly each side (`padded_in_period`); a box with room in its period, a direction with no period,
+and a direction already a period or longer pad as before.
+
+- mapping: none (scx's own box rule; the pin cuts by its fillet solver's march, `calc_end_edge_geom`).
+- results: on main nothing moves (face 3's cut still refuses, now `Uncertified` by the certificate's bound, and is
+  marched as before). On B25-1 (PF1542's dip rule) face 3 traces rim to rim and is certified only at 2.34e-5,
+  over the 5e-6 approximation bar, so it is still marched: PF1556 part 2 (the certificate's limit term, below).
+- tests: `geom::tests::a_round_box_is_padded_within_its_period` (new).
+- sampled: none. retries: none. slow-downs: none measured (the box is narrower or unchanged; no work added).
+- solidcore bugs: none. pin-shape: none.
+- part 2 finding (not built): march `certify::limit` (Fritsch-Carlson) zeroes a vertex's v-velocity where the
+  rib touches the torus's v knot line 0.25 (the tube's top, the PF1542 dip) at its extreme; the tangent defect
+  this leaves (1.6e-2 at a vertex 2.3e-4 below the line) enters `residual`'s end terms (8e-4) and splitting only
+  brings the bound down to about 2e-5. How big it gets depends on how near the line the vertex next to the
+  extreme falls, so it changes with the box. Fix direction: split the span at the curve's tangency to the knot
+  line (a vertex where the v-velocity is truly zero), not clamp the velocity.
 ## loft1 port slice 1 as built (12-06, area-loft1-1): PF1627 held conics loft on their rational form
 
 Since PF1614 scx-planar holds a w < 1 rational quadratic as `Segment::Conic` where
@@ -48686,6 +48710,96 @@ readings and nesting certified). solidcore bugs: none. pin-shape: none.
 - Cost: scx op (difftest run of the case less one matching nothing, instructions:u, one pinned core, best of 3, includes volume and checks): 457.9M (pt-8645), 446.7M (pt-92f9); main refused both. Pin op: not measured (pin-cost.sh has no driver for the pin-test captures).
 - sampled: none. retries: none (the up-front plan choice, no fallback). slow-downs: not measured beyond the op above (batch case-cost); the added work is one chain lookup at a two-link Join and one axis check per pole. solidcore bugs: none. pin-shape: none.
 
+## blend-rails2 port slice 1 as built (12-06, PF1633 + PF1288)
+
+Branch `area-blend-rails2-1`. Three pieces.
+
+**PF1633.** `mixed::concave_nxn::TSide::jet` no longer evaluates the side's rational Bezier pieces with its own de
+Casteljau on homogeneous hodographs (which answered NaN for an empty piece). It reads the side's `chart_curve` (one
+`Curve2` over `[0, 1]`, interior breaks at full multiplicity) with scx-curve's `Curve2::jet`, mapped to the piece's
+parameter (derivatives times the piece's length, an interior break read from the piece's own side). One evaluator.
+`vertex_on_convex_side` builds the curve once per call.
+
+**PF1288, chamfer `K`.** The pin's `Linear` branch (`calc_rail_rail_interpolation_with_solvers`: the side on `T` is the
+line between the mates) cannot build at a concave N x N corner: the corner then runs `test_rail_rail_interpolation_curve`
+on the line, whose unitize of a zero curvature refuses. Probed at 303f928276: `box_diff_cyl`'s body with its end arcs
+chamfered 0.05 to 1.5 (rest rounded 0.1) and an L-step with its step edge chamfered all refuse
+(`corner_edges_not_computed`). scx refused it as `NotClosedForm` (K's round patch); it now refuses up front by name,
+`ConcaveNxNStep::ChamferK` (`concave_nxn_chamfer_k`, Unsupported), read from the asks (`Section::Chord` on `K`); docs/12
+`concave-nxn-chamfer-k-refuses`. Building it is beyond the pin.
+
+**PF1288, built-corner tests (test-gaps line).** A leaning L-step (the block `[-5, 5]^3` less a block cut from its
+corner, turned about an axis through the top's corner) puts a concave N x N corner on the top. Leaning both walls alike
+gives the circular-arc side, one wall the parabola; both build in scx and the pin, Solid and clean, within `1e-5` of the
+pin's volume (arc 813.620213171218 vs pin 813.627690156889, 9.2e-6; parabola 897.576077815457 vs 897.575262748241,
+9.1e-7: the corner face's interior is not the pin's). No constructed case reaches the cubic Hermite.
+
+**Found on the way (not fixed here; rows asked of the coordinator).** On the same leaning-step family the pin builds
+and scx refuses: lean 30 / 45 about `x` and 45 about `(1, -3, 0)` (`NotClosedForm` from a round patch; pin 920.997950154457,
+921.049401963910, 940.829096047214, 954.537147721052); lean -25 and -20 with K 0.1 / r 1 about `(1, -1, 0)` (`concave_nxn_patch`
+`Table`; pin 759.767913926005, 768.775183094849); lean -25 about `(1, -3, 0)` (`Finish SidesDisagree`; pin 773.811178188267).
+Two WR-300 bodies about `x` (lean -25 K 0.2 r 0.5; lean -20 K 0.1 r 1) build Solid but with check findings. A curved `T`
+(a block with its `+x` side a cylinder of radius 20 or 8, an L-step cut into it, K 0.3 / 1.0 over 0.5) builds in the pin
+(878.249224135011, 879.248684980870, 852.706879172222, 853.694903446897) and scx refuses `concave_nxn_faces`: the
+curved-`T` piece needs mates on non-cylinder rounds and a Sampled fill, a design job.
+
+Mapping:
+- `fillet_geom::p2::FilletBrep::calc_rail_rail_interpolation_with_solvers`: partial. Linear now the pin's refusal by
+  name; curved `T` left.
+- `fillet_corner::p1::FilletCorner::test_rail_rail_interpolation_curve` -> `TSide::vertex_on_convex_side` (whole; its
+  jet now scx-curve's).
+
+Tests: added unit `the_sides_jet_is_scx_curves_in_each_pieces_parameter`; difftest
+`a_concave_nxn_corner_takes_the_pins_arc_or_parabola_on_its_plane_face` (about 45 s locally) and
+`a_concave_nxn_corner_with_a_chamfered_k_is_refused_as_the_pin_refuses_it`; the WR-300 unit test reads the new jet.
+None removed. `box_diff_cyl` replay rows: 6 built, unchanged.
+
+sampled: none. retries: none. slow-downs: the jet now goes through `Curve2::jet` on a NURBS curve (a knot span search
+per evaluation) instead of a direct Bezier evaluation, at most 64 + 160 evaluations per concave N x N corner: not
+measured, well under a millisecond; nothing else added. solidcore bugs: `concave-nxn-chamfer-k-refuses` (new).
+pin-shape: none.
+## brep-transform1 port slice 2 as built (12-06)
+
+Slice 1 (area-brep-transform1-1) was the same change stacked on stepped-chamfer1's PF1212;
+slice 2 is it alone on main, so it does not wait on PF1212.
+
+PF1628: `Draft::transform` turned every certified record into `Unproven` under any map but
+the identity, and then dropped an edge's or a vertex's record at or under the resolution.
+So a turned or mirrored body lost the edge accuracy records the unmoved one keeps, and the
+blend's PF1144 centre route (chosen for spline edges that carry a record, `trace.rs`
+`fit_open_end`) went another way in those frames: stepped_chamfers curved_part gave the
+pin's 18/43/27 unmoved but 19/46/29 turned and mirrored.
+
+A similarity (rigid motion, mirror, uniform scale) maps every distance by its scale exactly.
+Now under a similarity:
+- an edge's and a vertex's certificate stays `Certified`, its bound times the scale, and is
+  kept at any size, as the identity keeps it;
+- a use's certificate stays `Certified` where its pcurve was carried exactly (kept, mapped
+  by the `UvMap`, or moved onto the new parameter); a pcurve made again by `pcurve_of` reads
+  other geometry, so its certificate is still kept as `Unproven` (`use_image` now says how
+  it carried each pcurve, `Carried::{Exact, Remade}`).
+Under a map that is not a similarity nothing changes (`Unproven`, Frobenius-scaled, dropped
+within the resolution). The map's own rounding of the coordinates is not added to a kept
+bound: it is taken as the curve and surface edits take it (within `SIMILAR`, 16 eps), as the
+transform already did for every other record.
+
+Pin route: the pin's transform moves the geometry and keeps its tolerances; it has no
+certificates, so this is scx-only bookkeeping that makes scx's routing frame-independent,
+as the pin's is.
+
+Tests: transform `a_similarity_keeps_certified_records` (rigid, mirror, x8, x1/8 keep every
+edge, vertex and use certificate with the scaled bound; a shear keeps none as a proof);
+stepped_chamfers `a_chamfer_cut_by_a_curved_side_face_stays_on_that_face` is unchanged
+here (19/46/29 in every frame on main): with PF1212 stacked on this change it gives the
+pin's 18/43/27 in every frame (checked on slice 1), so the assert flips with whichever of
+the two lands second.
+
+Seen, not changed: `Draft::reverse` copies a use's bound unchanged even where `use_image`
+remade the pcurve, so a certificate can outlive the pcurve it read (reported to the
+coordinator for a row).
+
+retries: none. slow-downs: none added (the same records, one enum per use; no new work).
+sampled: none. solidcore bugs: none. pin-shape: none.
 ## blend-split-f2 port slice 2 as built (PF1599, 12-06): a crest's cap told apart at its own station
 
 **Case.** `pt-42d6ef380d7e8781#0`, the pin's `the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail` at bulge 48.2 (#23675, the lobed disc, round 0.5 on lobe 0's top arc), on the pin's recorded body. The pin builds it at V=75544.878289; main refused it `blend_too_large`, naming a fit of 0.48876. scx's own construction of the same bulge (blend replay `#bulge48.2`) already built it.
@@ -48720,3 +48834,14 @@ readings and nesting certified). solidcore bugs: none. pin-shape: none.
 **Cost** (scx-iges test programs, one test each, instructions:u, one pinned core, best of 3, main vs branch): trimmed box 13.844M -> 13.798M, six patches 27.763M -> 27.704M, analytic round trips 1364.45M -> 1364.25M (the pointer-field scan is cheaper than main's every-parameter scan). The added structure read is two passes over the entities. Pin op not measured: the pin's importer is in SolidCraft's kernel crate, which the pin probes do not drive.
 
 sampled: none. retries: none. slow-downs: none measured (above). solidcore bugs: none. pin-shape: none.
+## boolean47 port slice 1 as built (PF1654, 12-06): a rim grazing a block side a hair inside its tangent, bridged to the corner
+
+**Cases.** scx-boolean `tangent_block`: the union of the cylinder r 12.5 (height 50) and the block 50 x (25 - d) x 25 standing `d` inside the cylinder\x27s tangent plane y = -12.5 (the pin\x27s #20421 rig, `a_round_ends_on_a_side_a_hair_off_its_cylinders_tangent_plane`). Main refused `Defect(LooseSpan{operand 0, edge 0})` at d = 9e-6, 9.9e-6 and 1e-5 and built every other standoff tried (0 to 1e-4 and -1e-7 to -1e-4).
+
+**Cause.** The cylinder\x27s bottom rim lies on the block\x27s bottom face from the tangent corner round to where it crosses the side\x27s bottom edge y = -(12.5 - d) at x = sqrt(25 d) (0.015 mm at 9e-6), a grazing crossing. Stage 2\x27s window opens there, a hair past the block\x27s corner (0, -(12.5 - d)), which the merge holds on the rim (within reach). `bridged` carries such an open end to the corner when the gap stays within the reach of the side\x27s edge: `conic_off_line` reads it exactly, but gave up when a foot fell before the segment\x27s start, and `cos(3 pi / 2)` puts the corner\x27s foot 2.3e-15 before it. The fallback, the ends\x27 distance plus the gap\x27s sagitta, read d + 2.25e-6, past the reach from 9e-6 on; the gap\x27s true greatest distance from the edge is d.
+
+**Built.** `conic_off_line` bounds the distance from the segment, not the line: a foot past an end by `e` adds `e` in quadrature (`sqrt(r^2 + e^2)`, exact for that point). `bridged` takes the smaller of that bound and the sagitta bound (both bound the gap). Closed forms, nothing sampled; no tolerance change; no retry. No pin function is ported (scx\x27s own stage-3 bridge); the pin builds these unions (its own joins are the difftest `fillets_pin_tests` cases).
+
+- Tests: scx-boolean `tangent_block::a_block_a_hair_off_a_cylinders_tangent_plane_joins_it` (18 standoffs, both sides of the reach, each class Solid at the closed form `pi R^2 H + L (2R - d) T - (pi R^2 / 2 - segment / 2) T` within 1e-9); scx-blend `hair_off_end` gains its 9e-6 and 1e-5 rows (the round builds at the pin\x27s closed form). None removed. t_rig (whole, server lane): passes, identical to rig_count.txt.
+- Left: the round at d = -1.1e-5 (Corner End(RunsOut)): the join is right (Solid, closed form), but the vertex\x27s end face is the 1.1e-5 sliver of the block\x27s x = 0 face, and the top rail leaves onto the side face beyond it, so `runout::end_face` finds no single end face. Ruled 12-06 (coordinator): left refused on purpose, a parity flag of BO44-1's class (the pin's join holds the 1.1e-5 gap as a touch, one seam, and rounds that). Asserted by scx-blend `hair_off_end::the_round_past_the_contact_rule_outside_is_refused`; building it (a run-out end over the strip and the side beyond it, beyond the pin) is PF1665 (L).
+- sampled: none. retries: none. slow-downs: no added pass (one more term under a square root in `conic_off_line`, one min in `bridged`); op cost not measured against the pin (the three rows were refused on main; batch case-cost by the coordinator). solidcore bugs: none. pin-shape: none.

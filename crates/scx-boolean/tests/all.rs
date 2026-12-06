@@ -62,6 +62,7 @@ mod split;
 mod split_faces;
 mod split_nurbs;
 mod strip_cubes;
+mod tangent_block;
 mod tangent_node;
 mod tangent_tee;
 mod tangent_under;
