@@ -3470,6 +3470,67 @@ fn the_lobed_disc_adds_its_caps_and_names_its_fit_where_the_cap_grazes() {
     }
 }
 
+/// Row `PF1583`: the lobed disc's crest vertices, where the round is capped past the vertex
+/// (bulge 49.5 to 49.9), owe the rail end's crossing (`Owed::RailEnd`) and record how far
+/// they lie from their own geometry. Main recorded the rail end's distance from the side edge
+/// it was read against, 0.2019 to 0.2656 mm, which the cap's edge spans: each lies on its
+/// edges' curves and its uses' lifts within 2.3e-10. The record holds every such distance and
+/// stays under the body's resolution.
+#[test]
+fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
+    let r = 0.5;
+    let theta_mid = 15.0_f64.to_radians();
+    let at = [55.0 * theta_mid.cos(), 55.0 * theta_mid.sin(), 10.0];
+    for bulge in [49.5, 49.55, 49.75, 49.9] {
+        let b = lobed_disc(10.0, bulge).ok().unwrap();
+        let e = edge_at(&b, at).ok().unwrap();
+        let got = blend_body(&b, &[round(&[e], r)], &BlendOptions::default())
+            .unwrap_or_else(|e| panic!("bulge {bulge}: {e:?}"));
+        let owing: Vec<_> = got
+            .vertices()
+            .filter(|v| {
+                v.accuracy()
+                    .is_some_and(|a| a.basis.owed() == Some(scx_num::cert::Owed::RailEnd))
+            })
+            .collect();
+        assert_eq!(owing.len(), 2, "bulge {bulge}");
+        for v in owing {
+            let acc = v.accuracy().unwrap().acc.length().mm();
+            let mut gap: f64 = 0.0;
+            for e in v.edges() {
+                let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                    continue;
+                };
+                for (k, t) in [interval.min(), interval.max()].into_iter().enumerate() {
+                    let end = if k == 0 { e.start() } else { e.end() };
+                    if end.id() != v.id() {
+                        continue;
+                    }
+                    gap = gap.max((curve.point(t) - v.point()).length());
+                    for u in e.uses() {
+                        let scx_brep::UseGeom::Pcurve {
+                            curve: pc,
+                            interval: over,
+                        } = u.geom()
+                        else {
+                            continue;
+                        };
+                        let s = if k == 0 { over.min() } else { over.max() };
+                        let face = got.face(u.fin().face).unwrap();
+                        gap = gap.max((face.surface().point(pc.point(s)) - v.point()).length());
+                    }
+                }
+            }
+            assert!(
+                gap <= acc,
+                "bulge {bulge} {:?}: gap {gap:e} over {acc:e}",
+                v.id()
+            );
+            assert!(acc <= 1e-9, "bulge {bulge} {:?}: {acc:e}", v.id());
+        }
+    }
+}
+
 /// Where the spline leaves the arc at the vertex more nearly along it (bulge 49.55 to 49.9,
 /// short of the smooth vertex at about 49.92) its side from the rail halves over the trace's
 /// first run past the vertex, and the crossing the secant owes lies further past where the
