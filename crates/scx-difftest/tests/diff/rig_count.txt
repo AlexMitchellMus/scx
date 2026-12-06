@@ -2009,10 +2009,10 @@ shell/22784-shell-closed-square-pad-turned-a-quarter-turn#2 boolean_tagged built
 shell/22784-shell-closed-square-pad-turned-a-quarter-turn#5 shell built pin=built
 shell/22791-shell-pad-corner-on-its-faces-edge built truth rig=none
 shell/22791-shell-pad-corner-on-its-faces-edge#0 boolean_tagged built pin=built
-shell/23077-thicken-sphere-patch-across-its-seam unsupported #0 thicken offset_unsupported_sheet rig=none
-shell/23077-thicken-sphere-patch-across-its-seam#0 thicken unsupported offset_unsupported_sheet pin=built
-shell/23077-thicken-sphere-patch-across-its-seam-r50 unsupported #0 thicken offset_unsupported_sheet rig=none
-shell/23077-thicken-sphere-patch-across-its-seam-r50#0 thicken unsupported offset_unsupported_sheet pin=built
+shell/23077-thicken-sphere-patch-across-its-seam built truth rig=none
+shell/23077-thicken-sphere-patch-across-its-seam#0 thicken built pin=built
+shell/23077-thicken-sphere-patch-across-its-seam-r50 built truth rig=none
+shell/23077-thicken-sphere-patch-across-its-seam-r50#0 thicken built pin=built
 shell/24852-shell-round-ended-plate-open-past-its-arc built truth rig=none
 shell/24852-shell-round-ended-plate-open-past-its-arc#0 extrude built pin=built
 shell/24852-shell-round-ended-plate-open-past-its-arc#3 shell built pin=built
