@@ -44442,3 +44442,34 @@ sampled: none. solidcore bugs: none. pin-shape: none.
   result when more than one strip was built). slow-downs: not measured against the pin (the pin
   op is SolidCraft's kernel over SMLib); scx runs the pin's structure: one strip and one trim when
   the first strip reaches. solidcore bugs: none. pin-shape: none.
+
+## blend-cases10 slice 1 as built (12-06, area-blend-cases10-1): PF1559, built on purpose (cliff overflow)
+
+Case: `keep_features::a_boss_astride_the_contact_line_stands_whole_over_the_round` (the pin's
+`fork_eb883ad_keep_features::a_boss_astride_the_contact_line_is_refused_as_the_fork`): the
+40 x 30 x 20 block, a 4 x 4 x 5 box boss at (18, 6, 20), the front top edge rounded 8. The pin
+refuses it, `TooLarge { size: 5.99, why: RunsIntoMaterial }` at the edge's middle (pin probe,
+303f928276; at 5.99 it builds 23772.002585700673, 12 faces), from its `!on_face` branch of
+`rails_fit_their_faces_judged` (the rail off the top all across the middle; the top's edge
+nearest its foot, the boss's foot, concave) feeding `choose_cliff_overflow`'s
+`round_into_material`.
+
+A port was built and dropped (kept off main): it refused the boss case as the pin, but it also
+refused the stepped bar's round of 4 at (10, 5), which scx builds on purpose (12-04 ruling,
+docs/12 `cliff-overflow-round-into-wall-refused`), and, judging partly-off rails by the
+nearest edge, `short_end::larger_rounds_at_steeper_leans` (the pin builds those). The boss case is
+the same construction as the stepped bar: the round as if the wall were not there, the wall
+standing whole over it. Ruled (coordinator, 12-06): both build; PF1559 is closed as built on
+purpose. The `Overflow::Leaves` refusal of blend-wrong1 (a wall's foot crossing the rail partway,
+PF1375) stays.
+
+Mapping: pin `FilletExecutive::choose_cliff_overflow` (`round_into_material` from `!on_face`)
+and `rails_fit::inside_material` -> not ported on purpose (the cliff overflow's construction,
+docs/12 slug). Ledger note added on `choose_cliff_overflow`.
+
+Tests: `keep_features::a_boss_astride_the_contact_line_stands_whole_over_the_round` kept, its
+doc names the pin's refusal and the slug. None added or removed. docs/12: the boss case added
+under `cliff-overflow-round-into-wall-refused`.
+
+sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs:
+`cliff-overflow-round-into-wall-refused` (boss case added).
