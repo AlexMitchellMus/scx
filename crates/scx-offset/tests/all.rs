@@ -22,6 +22,7 @@ mod offset_executive;
 mod offset_extinct;
 mod offset_faces;
 mod offset_half_cone;
+mod offset_mitred_groups;
 mod offset_nurbs;
 mod offset_passes;
 mod offset_reach;

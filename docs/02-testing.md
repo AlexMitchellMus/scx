@@ -222,6 +222,17 @@ Costs: the shards repeat each process's fixed setup (the case lists, the exact o
 which is per process), so the difftest's total CPU rose about 20% (767 s to 900 to 950 s of user
 time on a 24-core build box); its wall fell from 141 s to about 60 s.
 
+- **`t_rig` (SolidCraft's rig cases) in a CI job of its own (12-06):** in the `difftest` job it was
+  the slowest test (358 s of the job's 397 s run) and set the workflow's wall time. Its CPU is
+  about 1300 s (24-core box), but one call is most of its wall: `shell/21299`'s shell (#9, a
+  35-face drafted rounded box) takes 394-477 s alone, and the other 1007 cases finish long
+  before it. Parts on more runners would not shorten that, so CI runs `t_rig` whole as the `rig`
+  job, on its own runner with `difftest`'s build disk mounted read-only, and `difftest` leaves it
+  out. The suite names a case of 20 s or more and a call of 10 s or more on stderr. A case
+  that takes minutes for a known slow-down goes on the rig slow list (`rig_slow.txt`, each line
+  naming its SD row; 21299 is SD27): `t_rig` skips it unless `SCX_RIG_SLOW=1` and keeps its
+  blessed rows, and the coordinator runs the list once per gate batch.
+
 ### 8.3 Algebra sweeps slowed, and dev builds optimised (XT3, 11-29)
 
 **Why the sweeps slowed.** The `scx-boolean` algebra laws (associativity, distributivity,

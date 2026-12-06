@@ -487,7 +487,7 @@ pt-64fce2926517c4a2#0 refused - pin=built plan_read trace_collapsed (the edge ha
 pt-650647f8ed16b745#0 built sampled pin=built owed=RibTrace
 pt-6583785d37c8f657#0 built - pin=refused -
 pt-658645cb10e42243#0 refused - pin=built blend_bands_cross
-pt-6593a05fa998eed9#0 unsupported - pin=refused geom_run_out
+pt-6593a05fa998eed9#0 refused - pin=refused geom_passes_over_end_face fits 0.6566667
 pt-6594667617a776ae#0 built - pin=built -
 pt-65c0ff578b2c90cf#0 built - pin=built -
 pt-65da5ac071921781#0 built - pin=built -

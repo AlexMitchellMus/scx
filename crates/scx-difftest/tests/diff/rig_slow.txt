@@ -1,0 +1,1 @@
+shell/21299-shell-tapered-box-with-rounded-corners-and-loop SD27: the shell (#9) takes 394-477 s alone, in the procedural offset certification

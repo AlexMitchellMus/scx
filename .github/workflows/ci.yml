@@ -53,7 +53,8 @@ jobs:
               def passed(n): any(.jobs[]; .name == n and .conclusion == "success");
               def ran(n; step): any(.jobs[]; .name == n and .conclusion == "success" and any(.steps[]; .name == step and .conclusion == "success"));
               passed("lint") and passed("xplat (wasm32-wasip1)") and passed("xplat (aarch64)")
-                and ran("tests"; "Run the tests") and ran("difftest"; "Run the differential tests")') || continue
+                and ran("tests"; "Run the tests") and ran("difftest"; "Run the differential tests")
+                and ran("rig"; "Run the rig cases")') || continue
             if [ "$ok" = true ]; then
               url="https://github.com/$REPO/actions/runs/$id"
               echo "passed=true" >> "$GITHUB_OUTPUT"
@@ -186,7 +187,7 @@ jobs:
       - name: Run the differential tests
         if: needs.gate.outputs.passed != 'true'
         run: |
-          cargo nextest run -p scx-difftest # no doctests in the crate
+          cargo nextest run -p scx-difftest -E 'not test(=t_rig::rig_corpus_progress)' # no doctests; the rig cases run in `rig`
           cargo nextest run -p scx-testkit --test nurbs --run-ignored only # the full sweeps `tests` skips
           cargo nextest run -p scx-testkit --test ssi_truth --run-ignored only # the SSI truths' full sweeps
       - name: Build the differential tests without running them (the same tree passed)
@@ -202,6 +203,39 @@ jobs:
         run: cargo xtask warm-target seal --target target
       # The SSI corpus score is not run here: the corpus is not in the pin's public mirror (it sits
       # outside solidcore/), and a full score takes about 10 minutes. It runs locally (04, 11-27).
+
+  # SolidCraft's rig cases (`t_rig`, `rig_count.txt`) in a job of their own beside `difftest`: run
+  # in it, they were its slowest test (358 s of its 397, 12-06) and set the workflow's wall time.
+  # The suite is about 1300 s of CPU, but one case (shell/21299, a shell call) takes most of
+  # its wall alone, so parts on more runners would not shorten it (docs/02-testing.md 8.2).
+  # It mounts `difftest`'s build disk and never writes it.
+  rig:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.passed != 'true' }}
+    runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Key of the build disk
+        id: disk
+        if: vars.CI_RUNNER == ''
+        run: echo "key=${{ github.repository }}-target-difftest-$(sha256sum rust-toolchain.toml | cut -c1-12)-$(sed -n '/^\[profile/,$p' Cargo.toml | sha256sum | cut -c1-12)-${{ vars.WARM_SALT }}" >> "$GITHUB_OUTPUT"
+      - name: Mount the build directory
+        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        if: vars.CI_RUNNER == ''
+        continue-on-error: true
+        with:
+          key: ${{ steps.disk.outputs.key }}
+          path: ${{ github.workspace }}/target
+          commit: 'false'
+      - name: Mark what changed since the disk's tree
+        if: vars.CI_RUNNER == ''
+        run: cargo xtask warm-target prepare --target target
+      - name: Run the rig cases
+        run: cargo nextest run -p scx-difftest -E 'test(=t_rig::rig_corpus_progress)'
 
   # On main and the gate branches: it keeps the bench crate from rotting, and a gate catches a
   # break before main does. It runs beside the tests (about 2.5 minutes), so a gate waits no longer.

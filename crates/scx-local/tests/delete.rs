@@ -638,14 +638,14 @@ fn half_a_step_deleted_closes_at_the_section_at_both_ends() {
 }
 
 #[test]
-fn a_cylinder_cap_deleted_is_refused_as_unbounded() {
+fn a_plane_cylinder_cap_deleted_is_refused_as_not_enclosed() {
     let m =
         scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc())).unwrap();
     let why = refusal(&m.body, &[m.faces.top]);
     assert!(matches!(
         why,
         DeleteRefusal::GapDoesNotClose {
-            why: NoClosure::Unbounded,
+            why: NoClosure::NotEnclosed,
             ..
         }
     ));
