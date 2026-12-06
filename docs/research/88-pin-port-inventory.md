@@ -46325,6 +46325,55 @@ fold-mend cut rounds, and the mend drop names a refusal; neither tries a failed 
 (diff checked). slow-downs: 0.001/0.5 1.57x main (op, refused both ways); 0.001/0.35 1.33x
 (refused -> built). Case-cost was not run: the coordinator runs it per gate batch. sampled: none.
 solidcore bugs: none. pin-shape: none.
+
+## tess-shape6 port slice 1 as built (12-06, area-tess-shape6-1): a tangent cusp strip meshed as a ladder, its corner on the face (PF1625)
+
+**Cause.** 16654#12's boss walls (f3, f5) meet the drum's top at a tangent cusp: the rim and the
+wall's other edge leave the vertex together. Over the first few chords the strip between them is
+narrower than the chords sag (down to 1e-9 against 1e-3 on the case with B25-1's cubic). A strip
+triangle standing on one edge's chord, with its third corner on the other edge anywhere but
+facing an end of that chord, leans along the chord's sag, not the surface, and folds. TS5-1's
+strip cuts (PF1587) mend such a fold after it happens and skip stations within the pin's
+CROWDED (0.25) of a segment end; `unfold`'s midpoint splits then leave flat slivers that the bound
+refuses. So at 0.001 diag / 0.5 the walls were left out as Folded on main, and with B25-1 every
+spec folded.
+
+**Corner (point 1, from area-boolean39's WIP 102f1652a).** `gather` took a loop corner's `uv` from
+the pcurve of the use starting there, as the pin's `boundary` does. A bounded pcurve may start
+off the vertex by up to its bound; at the cusp that put the corner a hair across the exact rim,
+outside the face. `corner` now takes the previous use's end where its pcurve is tighter (exact, or
+a smaller bound), its end lies nearer the vertex in space, and it is nearer than the next point
+(so a seam keeps its own).
+
+**Stations (point 2, `curved::strips` / `strip` / `station` / `stations`).** After gathering a
+loop, each pair of curved uses that leave their shared vertex tangent (outward tangents within
+`PARALLEL_ANGLE_RAD`, the pin's angle tolerance; a knife edge at an angle, or a seam's two uses
+of one curve, is not a strip) is
+walked out from the vertex, merging the two edges' points by where each faces the other's chord,
+while each next point is lower than the chord over it (`shape::narrower_than`, the pin's narrow
+rule). A point whose triangle on the facing chord would lean gets a station on that chord: the
+parameter where the other edge's curve is square in space to the chord through the point, found
+by halving to the last bit. The station is not asked where the rung to it would still lean (the
+edge stands off the surface by more than the strip is wide) or where its `uv` falls across the
+point's own edge. Before meshing, `refine` asks every station whose two pieces are longer than
+`shape::SHORTEST` zones; the cut rounds already in place cut the edges and mesh the face again. Stations go in their own
+list (`Points::stations`): `face::halves` cuts a segment at every station asked of it, in order
+along it (one asked from either end is one cut), and otherwise, as before, at the first fraction
+the other asks name. Letting every ask cut at each of its fractions made one point twice where
+two triangles asked a segment's halving an ulp apart (a sphere's pole caps).
+The strip is then a ladder: the triangulation joins matched stations by rungs, with no point
+inside. No point inside could mend it (the strip narrows away as fast as the chords sag), and a
+fan from the cusp vertex lies along one edge, flat across the surface.
+
+**Sweep of 16654#12** (main has no B25-1): every chord share 0.02-0.001 x angle 0.35 / 25deg /
+0.5 now builds with no fold; 0.001/0.5 was f3/f5 left out as Folded. The other specs mesh the
+same.
+
+**Mapping.** No pin function moved: the pin has no fold check, mend or unfold. `corner` departs
+from the pin's `boundary` (which takes the starting use's pcurve end) where that end lies off
+the face. TS5-1's `strip_cuts` is kept unchanged: it mends folds after they happen, the
+stations prevent them at a tangent cusp; whether they leave it no work is a follow-up.
+
 ## values1 port slice 1 as built (12-06): PF1589 scx-profile
 
 - New crate `scx-profile`, the layer just above scx-num (layers.txt), depending on scx-num only. `scx_planar::profile` moved there unchanged (Seg2, Loop2, Bezier, ProfileError, MAX_BEZIER_*, H2, MAX_EXTENT_PIECES, extent_along, spans, simple_loops), with `sub_bezier` (de Casteljau, was scx-planar `general`) so `Bezier::part` needs nothing above scx-num. Added the loose region `Region2 { outer, holes }` (`const fn new`, `loops`) and the loose plane `SketchPlane { origin: Point3, x: Vec3, y: Vec3 }` (`const fn new`, `XY`, `XZ`, `YZ`), plain fields, Debug only, no serde (docs/07 §11).

@@ -764,7 +764,8 @@ fn rounds<T>(
             wire_points,
             pinched: Vec::new(),
         };
-        if done.points.splits.is_empty() || cuts >= CUT_ROUNDS {
+        let asked = !(done.points.splits.is_empty() && done.points.stations.is_empty());
+        if !asked || cuts >= CUT_ROUNDS {
             let folds = finish(&mut done, budget)?;
             let Some(fold) = folds.first() else {
                 return Ok(done);
@@ -799,25 +800,53 @@ fn rounds<T>(
                 ..Mesh::default()
             };
         }
-        let halves = halves(&wire, &mut points.splits);
+        let halves = halves(&wire, &mut points.splits, &mut points.stations);
         cut_edges(body, &mut wire, &mut params, &halves)?;
         cuts += 1;
     }
 }
 
-/// The wireframe segments named in `splits` (emptied), each cut at its fraction: the first
-/// asked of a segment, read the way its polyline runs.
-fn halves(wire: &Mesh, splits: &mut Vec<Split>) -> Vec<Cut> {
+/// The wireframe segments named in `splits` and `stations` (both emptied), each cut, read the
+/// way its polyline runs: a segment with stations at each of them (once each, whichever end
+/// it is read from), in order along it, else at the first fraction `splits` asks of it.
+fn halves(wire: &Mesh, splits: &mut Vec<Split>, stations: &mut Vec<Split>) -> Vec<Cut> {
     let key = |s: &Split| (s.ends[0].min(s.ends[1]), s.ends[0].max(s.ends[1]));
     splits.sort_by_key(key);
     splits.dedup_by_key(|s| key(s));
-    let mut cuts = Vec::with_capacity(splits.len());
+    // Each station read from its smaller end, so one asked from either end is one cut.
+    for s in stations.iter_mut() {
+        if s.ends[0] > s.ends[1] {
+            *s = Split {
+                ends: [s.ends[1], s.ends[0]],
+                at: 1.0 - s.at,
+            };
+        }
+    }
+    stations.sort_by(|a, b| a.ends.cmp(&b.ends).then(a.at.total_cmp(&b.at)));
+    stations.dedup_by(|a, b| a.ends == b.ends && a.at.to_bits() == b.at.to_bits());
+    let mut cuts = Vec::with_capacity(splits.len() + stations.len());
     for (line, l) in wire.edges.iter().enumerate() {
         for (segment, w) in l.points.windows(2).enumerate() {
-            if let [p, q] = *w
-                && let Ok(k) = splits.binary_search_by_key(&(p.min(q), p.max(q)), key)
-                && let Some(split) = splits.get(k)
-            {
+            let [p, q] = *w else { continue };
+            let k = (p.min(q), p.max(q));
+            let from = stations.partition_point(|s| key(s) < k);
+            let mine: Vec<Split> = stations
+                .iter()
+                .skip(from)
+                .take_while(|s| key(s) == k)
+                .copied()
+                .collect();
+            let asked = if mine.is_empty() {
+                splits
+                    .binary_search_by_key(&k, key)
+                    .ok()
+                    .and_then(|i| splits.get(i))
+                    .map_or_else(Vec::new, |s| vec![*s])
+            } else {
+                mine
+            };
+            let first = cuts.len();
+            for split in asked {
                 let at = if split.ends == [p, q] {
                     split.at
                 } else {
@@ -830,9 +859,13 @@ fn halves(wire: &Mesh, splits: &mut Vec<Split>) -> Vec<Cut> {
                     vertex: None,
                 });
             }
+            if let Some(mine) = cuts.get_mut(first..) {
+                mine.sort_by(|a, b| a.at.total_cmp(&b.at));
+            }
         }
     }
     splits.clear();
+    stations.clear();
     cuts
 }
 
@@ -1234,6 +1267,7 @@ fn mend<T>(
         };
         stop.check()?;
         run.points.splits.clear();
+        run.points.stations.clear();
         run.points.apart.clear();
         run.points.across.clear();
         let flip = flipped(*face);
