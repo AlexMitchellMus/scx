@@ -708,7 +708,10 @@ fn replace_core(
     for (v, p) in &plan.vertices {
         let rec = draft.vertex_mut(*v).ok_or_else(|| absent((*v).into()))?;
         rec.point = *p;
-        rec.accuracy = None;
+        // A touch kept whole stands within its accuracy of every wall, as it stood.
+        if !plan.kept.contains(v) {
+            rec.accuracy = None;
+        }
     }
     for &f in &dropped_from {
         let rec = draft.face_mut(f).ok_or_else(|| absent(f.into()))?;
@@ -1184,6 +1187,8 @@ impl Sampled {
 /// The geometry the draft is given.
 struct Plan {
     vertices: BTreeMap<VertexId, Point3>,
+    /// The touches kept whole ([`Work::kept_pinch`]): each keeps its recorded accuracy.
+    kept: BTreeSet<VertexId>,
     edges: BTreeMap<EdgeId, (Curve, Extent1d)>,
     /// Every face with a fin on a changed edge, and the replaced faces.
     faces: BTreeSet<FaceId>,
@@ -1512,6 +1517,7 @@ impl Work<'_, '_> {
         }
         // The vertices.
         let mut vertices: BTreeMap<VertexId, Point3> = BTreeMap::new();
+        let mut kept: BTreeSet<VertexId> = BTreeSet::new();
         let mut splits: Vec<split::Split> = Vec::new();
         let mut at_apex: Vec<FaceId> = Vec::new();
         for (&v, how) in &placing {
@@ -1522,6 +1528,10 @@ impl Work<'_, '_> {
                 }
                 Placing::Lone(g) => self.lone_point(v, *g)?,
                 Placing::Leaves(g) => self.leaving_point(v, *g, &curves)?,
+                Placing::Hit if let Some(p) = self.kept_pinch(v)? => {
+                    kept.insert(v);
+                    p
+                }
                 Placing::Hit => match self.net_corner(v, &curves)?.map_or_else(
                     || self.vertex(v, &changed, &curves, &boxed(&corners)?),
                     |p| Ok((p, Vec::new())),
@@ -1604,6 +1614,7 @@ impl Work<'_, '_> {
         }
         Ok(Plan {
             vertices,
+            kept,
             edges,
             faces,
             dropped,
@@ -2398,7 +2409,11 @@ impl Work<'_, '_> {
                                 .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
                     });
                     let run = kept_curved.then_some(*interval);
-                    cands.push((0, curve.clone(), fins, run));
+                    // A straight edge stored as a NURBS line is its line (same parameter),
+                    // which runs on past its knots to a face moved past its end (#14412's
+                    // cone seam, a recorded body's).
+                    let curve = curve.as_line().map_or_else(|| curve.clone(), Curve::Line);
+                    cands.push((0, curve, fins, run));
                 }
                 continue;
             }
@@ -2496,6 +2511,63 @@ impl Work<'_, '_> {
             },
         };
         self.placed(p, &all)
+    }
+
+    /// Where vertex `v` is a touch of a replaced face (its loops pass `v` more than once, as
+    /// below two pins whose sides touch) and every other face there passes within the
+    /// vertex's accuracy of the point of that face's new surface nearest `v`: that point,
+    /// the touch kept whole (the pin's `walls_meet` in `split_moved_face_pinches`, #24992).
+    /// `None` otherwise, where the vertex is placed as any other. The walls touch at the
+    /// vertex only within its accuracy (its recorded one, else the zone), so the exact meet
+    /// of all of them, where a seam of the boolean that made the touch left them a lens apart,
+    /// would part the touch into two crossings of its loops; the foot stands where the
+    /// touch stood, on the face's new surface. A wall the replacement moves too is read on
+    /// its new surface (the pin's #25285 review). Each surface is read whole (an analytic
+    /// one, or a NURBS one past its face), as the pin extends each wall to reach the foot.
+    fn kept_pinch(&mut self, v: VertexId) -> Result<Option<Point3>, LocalError> {
+        let body = self.body;
+        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+        for e in vx.edges() {
+            faces.extend(self.around(e.id())?);
+        }
+        // A pass of the face's loops through `v`: a use that starts there. A seam's end is
+        // passed twice by one loop round its seam, and is no touch.
+        let touch = |x: Face<'_>| {
+            let at: Vec<EdgeId> = x
+                .uses()
+                .filter(|u| u.start().id() == v || u.end().id() == v)
+                .map(|u| u.record().edge)
+                .collect();
+            let seam = at
+                .iter()
+                .enumerate()
+                .any(|(i, e)| at.iter().skip(i + 1).any(|g| g == e));
+            !seam && x.uses().filter(|u| u.start().id() == v).count() > 1
+        };
+        let Some(f) = faces
+            .iter()
+            .copied()
+            .find(|f| self.new.contains_key(f) && body.face(*f).is_some_and(touch))
+        else {
+            return Ok(None);
+        };
+        let zone = self.res.zone().mm();
+        let reach = vx
+            .accuracy()
+            .map_or(zone, |r| r.acc.length().mm().max(zone));
+        let old = vx.point();
+        let s = self.surface_of(f)?.clone();
+        let (uv, _) = self.foot(&s, old)?;
+        let foot = s.point(uv);
+        for &g in faces.iter().filter(|&&g| g != f) {
+            let wall = self.surface_of(g)?.clone();
+            let (_, d) = self.foot(&wall, foot)?;
+            if d > reach {
+                return Ok(None);
+            }
+        }
+        Ok(Some(foot))
     }
 
     /// `p` as a vertex's new place among the faces `all`, and the cone faces whose apex it
@@ -2852,7 +2924,12 @@ impl Work<'_, '_> {
         let faces = self.around(e)?;
         let closed = v0 == v1;
         let (mut curve, may_turn) = match new {
-            None => (old.clone(), false),
+            // A NURBS line runs on as its line, by the same parameter (a face moved past its
+            // end, as in [`Self::vertex`]).
+            None => (
+                old.as_line().map_or_else(|| old.clone(), Curve::Line),
+                false,
+            ),
             Some(NewCurve::Seam(c)) => (c.clone(), true),
             // Both ends carried: the image as it is. Otherwise its run is kept (the map's
             // shift is increasing) and its interval met at the new ends.

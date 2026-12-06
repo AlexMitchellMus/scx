@@ -562,24 +562,6 @@ fn a_flat_conic_crosses_a_line_and_two_flat_conics_wait() {
 }
 
 #[test]
-fn a_bezier_curve_waits_on_the_planar_widening() {
-    let bz = Curve2::Bezier {
-        points: vec![p(0.0, 0.0), p(1.0, 2.0), p(2.0, -2.0), p(3.0, 0.0)],
-        weights: vec![1.0; 4],
-    };
-    let e = crossings(
-        &bz,
-        &line(p(0.0, 0.0), p(1.0, 0.0)),
-        res(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap_err();
-    assert_eq!(e, CrossError::Pending(Pending::Bezier { degree: 3 }));
-    assert_eq!((e.kind(), e.name()), (ErrorKind::Unsupported, "pending"));
-}
-
-#[test]
 fn bad_numbers_are_refused() {
     let ok = line(p(0.0, 0.0), p(1.0, 0.0));
     let go = |a: &Curve2, b: &Curve2| {

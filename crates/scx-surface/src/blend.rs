@@ -200,8 +200,10 @@ pub enum Size {
     /// from the angle between the supports' normals there.
     ChordWidth(Length),
     /// How far the point whose feet are the rails stands off each support, the same at
-    /// every station: a chamfer of unequal setbacks (research 80 row BL17). Only a
-    /// [`Section::Chord`] takes it: no ball touches both supports.
+    /// every station: a chamfer of unequal setbacks (research 80 row BL17). A
+    /// [`Section::Chord`] or a [`Section::Conic`] takes it (the conic tangent to both
+    /// supports at the feet, its apex where their tangents meet: the pin's two-distance
+    /// fillet, row `PF1391`); no ball touches both supports, so no circle or Gⁿ section.
     Offsets([Length; 2]),
     /// A radius or chord width that varies along the spine ([`Law`], research 80 row
     /// BL17).
@@ -353,8 +355,8 @@ impl Blend {
     /// # Errors
     ///
     /// [`BlendError::SizeNotPositive`] for a size that is not finite and above zero, and
-    /// [`BlendError::OffsetsNeedChord`] for [`Size::Offsets`] or [`Size::Setbacks`] with
-    /// another section.
+    /// [`BlendError::OffsetsNeedChord`] for [`Size::Offsets`] with a section other than a
+    /// chord or a conic, or [`Size::Setbacks`] with a section other than a chord.
     pub fn new(
         supports: [Support; 2],
         spine: Curve,
@@ -366,7 +368,15 @@ impl Blend {
                 return Err(BlendError::SizeNotPositive { size: l });
             }
         }
-        if matches!(size, Size::Offsets(_) | Size::Setbacks(_)) && section != Section::Chord {
+        // a conic between two offsets' feet is the pin's two-distance fillet (row `PF1391`):
+        // tangent to each support at its foot, so it needs no ball; held setbacks keep the
+        // chord alone (the pin builds the conic only where the wedge is the same all along)
+        let takes = match size {
+            Size::Offsets(_) => matches!(section, Section::Chord | Section::Conic(_)),
+            Size::Setbacks(_) => section == Section::Chord,
+            _ => true,
+        };
+        if !takes {
             return Err(BlendError::OffsetsNeedChord { section });
         }
         // a varying rolling ball's round is its balls' envelope: a circle section is the
@@ -607,8 +617,8 @@ pub enum BlendError {
         /// The length given.
         size: Length,
     },
-    /// [`Size::Offsets`] or [`Size::Setbacks`] was asked with a section other than
-    /// [`Section::Chord`].
+    /// [`Size::Offsets`] was asked with a section other than [`Section::Chord`] or
+    /// [`Section::Conic`], or [`Size::Setbacks`] with one other than [`Section::Chord`].
     OffsetsNeedChord {
         /// The section asked.
         section: Section,
@@ -664,7 +674,7 @@ impl fmt::Display for BlendError {
             Self::OffsetsNeedChord { section } => {
                 write!(
                     f,
-                    "a blend of two offsets takes a chord section, not a {section} section"
+                    "a blend of two offsets takes a chord or conic section, not a {section} section"
                 )
             }
             Self::BallsFold { radius } => write!(

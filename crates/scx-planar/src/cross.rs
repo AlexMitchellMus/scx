@@ -26,8 +26,13 @@
 //! - a range on which no derivative is certified and every point is proved within the
 //!   resolution of the implicit curve is a shared stretch, an [`Overlap`].
 //!
-//! Rational Bézier curves of degree 3 and more, and splines, wait on step 5's planar
-//! widening: [`CrossError::Pending`].
+//! A rational Bézier curve ([`Curve2::Bezier`], degree at most
+//! [`MAX_BEZIER_DEGREE`]) is always the parameter curve: against a line or a conic arc
+//! that is not flat the same method runs, `F` then of degree at most
+//! `2 MAX_BEZIER_DEGREE`. Two curves of which neither has an implicit form here wait on
+//! step 5's planar widening: two flat conic arcs ([`Pending::FlatPair`]), and two Béziers
+//! or a Bézier and a flat conic arc ([`Pending::BezierPair`]); so does a Bézier past
+//! [`MAX_BEZIER_DEGREE`] ([`Pending::Bezier`]).
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
@@ -49,6 +54,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
 use crate::cert::{IP, Iv, dot_sign, exact_product, exact_sum, orient};
+use crate::profile::MAX_BEZIER_DEGREE;
 
 /// A bounded plane curve, parametrised by `t` in `[0, 1]`.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,9 +81,8 @@ pub enum Curve2 {
         /// The apex's weight.
         weight: f64,
     },
-    /// A rational Bézier curve of any degree, by its control points and their weights.
-    /// Pending: crossings of these wait on step 5's planar widening, and are
-    /// [`CrossError::Pending`].
+    /// A rational Bézier curve of degree 1 to [`MAX_BEZIER_DEGREE`], by its control
+    /// points and their weights (a higher degree is [`Pending::Bezier`]).
     Bezier {
         /// The control points.
         points: Vec<Point2>,
@@ -148,7 +153,8 @@ pub enum Which {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Pending {
-    /// A rational Bézier curve ([`Curve2::Bezier`]), of this degree.
+    /// A rational Bézier curve ([`Curve2::Bezier`]) of a degree past
+    /// [`MAX_BEZIER_DEGREE`], this one.
     Bezier {
         /// Its degree.
         degree: usize,
@@ -156,6 +162,9 @@ pub enum Pending {
     /// Two conic arcs whose control points are each exactly collinear: neither has the
     /// implicit form the method needs.
     FlatPair,
+    /// Two Bézier curves, or a Bézier curve and a conic arc whose control points are
+    /// exactly collinear: neither has the implicit form the method needs.
+    BezierPair,
 }
 
 /// Why the crossings of two curves cannot be given.
@@ -174,7 +183,7 @@ pub enum CrossError {
         curve: Which,
     },
     /// A line whose ends are one point, a weight not above 0, or a Bézier curve whose
-    /// points and weights differ in number.
+    /// points and weights differ in number or that has one point only.
     Degenerate {
         /// The curve.
         curve: Which,
@@ -251,6 +260,9 @@ impl fmt::Display for CrossError {
             Self::Pending(Pending::FlatPair) => {
                 f.write_str("crossings of two flat conic arcs wait on the planar widening")
             }
+            Self::Pending(Pending::BezierPair) => f.write_str(
+                "crossings of a Bezier curve with a Bezier curve or a flat conic arc wait on the planar widening",
+            ),
             Self::Undecided { curve, range } => write!(
                 f,
                 "the crossings on {curve} over [{}, {}] cannot be settled",
@@ -293,8 +305,8 @@ impl From<Stopped> for CrossError {
 ///
 /// # Errors
 ///
-/// [`CrossError`]: the input refused, a Bézier or flat pair pending, a cluster undecided,
-/// the budget exhausted or the call stopped.
+/// [`CrossError`]: the input refused, a Bézier past [`MAX_BEZIER_DEGREE`], a pair with
+/// no implicit side or a flat pair pending, a cluster undecided, the budget exhausted or the call stopped.
 pub fn crossings(
     a: &Curve2,
     b: &Curve2,
@@ -304,24 +316,23 @@ pub fn crossings(
 ) -> Result<Crossings, CrossError> {
     let ra = Rat::new(a, Which::A)?;
     let rb = Rat::new(b, Which::B)?;
-    for r in [&ra, &rb] {
-        if let Shape::Bezier(degree) = r.shape {
-            return Err(CrossError::Pending(Pending::Bezier { degree }));
-        }
-    }
     // Which curve is implicit: a line before a conic, a conic that is not flat before one
-    // that is; between equals the longer (by its control points' box), so a curve lying
-    // on the other inside its range is one range, not a halving to the resolution at the
-    // other's end; and then the smaller by its numbers. So (a, b) and (b, a) are the same
-    // computation.
+    // that is, which is before a Bézier (never implicit); between equals the longer (by its
+    // control points' box), so a curve lying on the other inside its range is one range,
+    // not a halving to the resolution at the other's end; and then the smaller by its
+    // numbers. So (a, b) and (b, a) are the same computation.
     let rank = |r: &Rat| match r.shape {
         Shape::Line => 0,
         Shape::Conic if !r.flat() => 1,
-        _ => 2,
+        Shape::Conic => 2,
+        Shape::Bezier(_) => 3,
     };
     let (ka, kb) = (rank(&ra), rank(&rb));
     if ka == 2 && kb == 2 {
         return Err(CrossError::Pending(Pending::FlatPair));
+    }
+    if ka >= 2 && kb >= 2 {
+        return Err(CrossError::Pending(Pending::BezierPair));
     }
     let a_implicit = ka < kb
         || (ka == kb
@@ -340,7 +351,7 @@ pub fn crossings(
     // meet nowhere, whichever is implicit: so a miss near one arc's end costs one range in
     // either order, not a halving to the resolution there.
     if both_conics(&ra, &rb) {
-        let other = Job::new(&ra, &rb, !a_implicit, res).root();
+        let other = Job::new(&ra, &rb, !a_implicit, res).root::<CONIC_CAP>();
         if other.outside() || one_sign(&other.f).is_some() {
             budget.charge(1)?;
             stop.check()?;
@@ -348,7 +359,16 @@ pub fn crossings(
         }
     }
     let job = Job::new(&ra, &rb, a_implicit, res);
-    let (meets, overlaps) = job.run(budget, stop)?;
+    // The polynomials are held in place at the size the pair needs: a Bézier's degree
+    // only where there is one, so lines and conics keep their small lists.
+    let (meets, overlaps) = if [&ra, &rb]
+        .iter()
+        .any(|r| matches!(r.shape, Shape::Bezier(_)))
+    {
+        job.run::<CAP>(budget, stop)?
+    } else {
+        job.run::<CONIC_CAP>(budget, stop)?
+    };
     let mut out = Crossings { meets, overlaps };
     if a_implicit {
         for m in &mut out.meets {
@@ -435,7 +455,7 @@ fn collinear(a: &Rat, b: &Rat) -> Option<Crossings> {
 
 /// The parameter at the share `s` of a piece's range: exactly when it is exact, else
 /// rounded down (`up` false) or up, kept in the range.
-fn on_piece(p: &Piece, s: f64, up: bool) -> f64 {
+fn on_piece<const N: usize>(p: &Piece<N>, s: f64, up: bool) -> f64 {
     if s == 0.0 {
         return p.lo;
     }
@@ -521,6 +541,13 @@ impl Rat {
         }
         if shape == Shape::Line && points.first() == points.last() {
             return Err(CrossError::Degenerate { curve: which });
+        }
+        match shape {
+            Shape::Bezier(0) => return Err(CrossError::Degenerate { curve: which }),
+            Shape::Bezier(degree) if degree > MAX_BEZIER_DEGREE => {
+                return Err(CrossError::Pending(Pending::Bezier { degree }));
+            }
+            _ => {}
         }
         Ok(Self {
             shape,
@@ -817,10 +844,14 @@ fn exact_coef(value: Iv, sign: i8, weight: f64) -> Coef {
     Coef::new(value.0, Some(sign)).scale(Ivl::from(weight))
 }
 
-/// The most coefficients a polynomial here has: `F` of a conic against a conic is of degree
-/// 4. Rational Béziers of degree 3 and more are refused before any polynomial is made
-/// ([`Pending::Bezier`]); when they land, this grows with them.
-const CAP: usize = 5;
+/// The most coefficients a polynomial here has: `F` of a conic against a Bézier of degree
+/// [`MAX_BEZIER_DEGREE`] is of twice that degree. A higher degree is refused before any
+/// polynomial is made ([`Pending::Bezier`]).
+const CAP: usize = 2 * MAX_BEZIER_DEGREE + 1;
+
+/// The most coefficients a polynomial has when neither curve is a Bézier: `F` of a conic
+/// against a conic is of degree 4.
+const CONIC_CAP: usize = 5;
 
 /// A list of at most `N` values held in place: the halving makes two pieces per step and
 /// each holds several polynomials, so they are kept off the heap.
@@ -900,16 +931,16 @@ impl<T: Copy + Default, const N: usize> FromIterator<T> for Fixed<T, N> {
 }
 
 /// A polynomial's Bernstein coefficients on a range.
-type Poly = Fixed<Coef, CAP>;
+type Poly<const N: usize> = Fixed<Coef, N>;
 
 /// The membership polynomials of a piece: two for a line's range, three for a conic arc's.
-type Mems = Fixed<Poly, 3>;
+type Mems<const N: usize> = Fixed<Poly<N>, 3>;
 
 /// The two halves of a Bernstein polynomial (de Casteljau at 1/2), in place.
-fn halves(c: &[Coef]) -> (Poly, Poly) {
-    let mut row: Poly = c.iter().copied().collect();
-    let mut left = Poly::default();
-    let mut right = Poly::default();
+fn halves<const N: usize>(c: &[Coef]) -> (Poly<N>, Poly<N>) {
+    let mut row: Poly<N> = c.iter().copied().collect();
+    let mut left = Poly::<N>::default();
+    let mut right = Poly::<N>::default();
     while let (Some(f), Some(l)) = (row.first().copied(), row.last().copied()) {
         left.push(f);
         right.push(l);
@@ -931,7 +962,7 @@ fn halves(c: &[Coef]) -> (Poly, Poly) {
 /// The coefficients on `[a, b]` of a Bernstein polynomial on `[0, 1]`: the `j`-th is its
 /// blossom at `a` taken `n - j` times and `b` taken `j` times, by de Casteljau's steps in
 /// outward-rounded arithmetic (exact while they stay exact).
-fn restrict(c: &[Coef], a: f64, b: f64) -> Poly {
+fn restrict<const N: usize>(c: &[Coef], a: f64, b: f64) -> Poly<N> {
     let at = |t: f64| {
         (
             Coef::new(Ivl::from(t), None),
@@ -944,9 +975,9 @@ fn restrict(c: &[Coef], a: f64, b: f64) -> Poly {
     };
     let (ta, tb) = (at(a), at(b));
     let n = c.len();
-    let mut out = Poly::default();
+    let mut out = Poly::<N>::default();
     for j in 0..n {
-        let mut row: Poly = c.iter().copied().collect();
+        let mut row: Poly<N> = c.iter().copied().collect();
         let mut step = 0;
         while row.len() > 1 {
             let (t, u) = if step < j { tb } else { ta };
@@ -978,8 +1009,8 @@ fn steps_error(deg: usize, m: f64) -> f64 {
 
 /// The blossom of the Bernstein coefficients `c` at `a` taken `n - j` times and `b` taken
 /// `j` times, for each `j`: the coefficients on `[a, b]`, in plain floating point.
-fn blossoms(c: &Fixed<f64, CAP>, a: f64, b: f64) -> Fixed<f64, CAP> {
-    let mut out = Fixed::<f64, CAP>::default();
+fn blossoms<const N: usize>(c: &Fixed<f64, N>, a: f64, b: f64) -> Fixed<f64, N> {
+    let mut out = Fixed::<f64, N>::default();
     for j in 0..c.len() {
         let mut row = *c;
         let mut step = 0;
@@ -1005,7 +1036,7 @@ fn blossoms(c: &Fixed<f64, CAP>, a: f64, b: f64) -> Fixed<f64, CAP> {
 /// The sign of the polynomial at `t`, when its coefficients' bounds certify it nonzero: the
 /// value at `t` of the lower bounds and of the upper (each a convex combination, so a bound
 /// on the polynomial's value), in plain floating point within [`steps_error`].
-fn sign_at(c: &[Coef], t: f64) -> Option<i8> {
+fn sign_at<const N: usize>(c: &[Coef], t: f64) -> Option<i8> {
     let m = c
         .iter()
         .fold(0.0_f64, |m, x| m.max(x.iv.lo.abs()).max(x.iv.hi.abs()));
@@ -1013,10 +1044,10 @@ fn sign_at(c: &[Coef], t: f64) -> Option<i8> {
         return None;
     }
     let e = steps_error(c.len().saturating_sub(1), m);
-    if value_at(c.iter().map(|x| x.iv.lo), t) > e {
+    if value_at::<N>(c.iter().map(|x| x.iv.lo), t) > e {
         return Some(1);
     }
-    if value_at(c.iter().map(|x| x.iv.hi), t) < -e {
+    if value_at::<N>(c.iter().map(|x| x.iv.hi), t) < -e {
         return Some(-1);
     }
     None
@@ -1024,8 +1055,8 @@ fn sign_at(c: &[Coef], t: f64) -> Option<i8> {
 
 /// The value at `t` of the Bernstein coefficients `c` (at most [`CAP`]) by de Casteljau's
 /// steps in plain floating point, within [`steps_error`].
-fn value_at(c: impl Iterator<Item = f64>, t: f64) -> f64 {
-    let mut row = [0.0_f64; CAP];
+fn value_at<const N: usize>(c: impl Iterator<Item = f64>, t: f64) -> f64 {
+    let mut row = [0.0_f64; N];
     let mut n = 0;
     for (slot, x) in row.iter_mut().zip(c) {
         *slot = x;
@@ -1048,13 +1079,13 @@ fn value_at(c: impl Iterator<Item = f64>, t: f64) -> f64 {
 /// [`restrict`] for a polynomial whose exact signs nothing reads (the parameter curve's
 /// homogeneous coordinates, which bound its box): the blossoms of the bounds in plain
 /// floating point, widened by [`steps_error`].
-fn restrict_bounds(c: &[Coef], a: f64, b: f64) -> Poly {
+fn restrict_bounds<const N: usize>(c: &[Coef], a: f64, b: f64) -> Poly<N> {
     let m = c
         .iter()
         .fold(0.0_f64, |m, x| m.max(x.iv.lo.abs()).max(x.iv.hi.abs()));
     let e = steps_error(c.len().saturating_sub(1), m);
-    let lo = blossoms(&c.iter().map(|x| x.iv.lo).collect(), a, b);
-    let hi = blossoms(&c.iter().map(|x| x.iv.hi).collect(), a, b);
+    let lo = blossoms::<N>(&c.iter().map(|x| x.iv.lo).collect(), a, b);
+    let hi = blossoms::<N>(&c.iter().map(|x| x.iv.hi).collect(), a, b);
     lo.iter()
         .zip(hi.iter())
         .map(|(l, h)| {
@@ -1068,7 +1099,7 @@ fn restrict_bounds(c: &[Coef], a: f64, b: f64) -> Poly {
 }
 
 /// The forward differences: the next derivative's coefficients, up to a positive factor.
-fn diffs(c: &[Coef]) -> Poly {
+fn diffs<const N: usize>(c: &[Coef]) -> Poly<N> {
     c.iter()
         .zip(c.iter().skip(1))
         .map(|(x, y)| y.sub(*x))
@@ -1076,9 +1107,9 @@ fn diffs(c: &[Coef]) -> Poly {
 }
 
 /// The product of two Bernstein polynomials.
-fn product(f: &[Coef], g: &[Coef]) -> Poly {
+fn product<const N: usize>(f: &[Coef], g: &[Coef]) -> Poly<N> {
     let (n, m) = (f.len().saturating_sub(1), g.len().saturating_sub(1));
-    let mut out = Poly::filled(n + m + 1);
+    let mut out = Poly::<N>::filled(n + m + 1);
     for (i, fi) in f.iter().enumerate() {
         for (j, gj) in g.iter().enumerate() {
             let k =
@@ -1160,9 +1191,9 @@ fn zeros(c: &[Coef]) -> Option<Zeros> {
 /// signed, `F` having the sign `first` at 0 and the other at 1: the last point found with
 /// the sign `first` and the first with the other, narrowed from both sides of the unsigned
 /// zone to `tol` or until the values stop signing.
-fn straddle(f: &[Coef], first: i8, tol: f64) -> [f64; 2] {
+fn straddle<const N: usize>(f: &[Coef], first: i8, tol: f64) -> [f64; 2] {
     let sign = |t: f64| {
-        let v = eval_over(f, t, t);
+        let v = eval_over::<N>(f, t, t);
         if v.lo > 0.0 {
             Some(1)
         } else if v.hi < 0.0 {
@@ -1200,8 +1231,8 @@ fn straddle(f: &[Coef], first: i8, tol: f64) -> [f64; 2] {
 
 /// `F` and its derivatives on `[0, 1]`, up to positive factors: the forward differences of
 /// its coefficients, order by order.
-fn derivatives(f: &[Coef]) -> Vec<Poly> {
-    let mut out = vec![f.iter().copied().collect::<Poly>()];
+fn derivatives<const N: usize>(f: &[Coef]) -> Vec<Poly<N>> {
+    let mut out = vec![f.iter().copied().collect::<Poly<N>>()];
     while let Some(d) = out.last().filter(|d| d.len() > 1).map(|d| diffs(d)) {
         out.push(d);
     }
@@ -1216,10 +1247,10 @@ fn derivatives(f: &[Coef]) -> Vec<Poly> {
 /// Interval de Casteljau over a wide `[lo, hi]` loses the terms' dependence (over `[0, 1]`
 /// it gives `[0, sum]` of positive coefficients), so the result is cut to the coefficients'
 /// hull, which bounds the polynomial over all of `[0, 1]`: both enclose its values there.
-fn eval_over(c: &[Coef], lo: f64, hi: f64) -> Ivl {
+fn eval_over<const N: usize>(c: &[Coef], lo: f64, hi: f64) -> Ivl {
     let t = Ivl::new(lo, hi);
     let u = Ivl::outward_ulp(1.0 - hi, 1.0 - lo);
-    let mut row: Fixed<Ivl, CAP> = c.iter().map(|x| x.iv).collect();
+    let mut row: Fixed<Ivl, N> = c.iter().map(|x| x.iv).collect();
     while row.len() > 1 {
         for i in 1..row.len() {
             if let Some(&y) = row.get(i)
@@ -1242,14 +1273,14 @@ fn eval_over(c: &[Coef], lo: f64, hi: f64) -> Ivl {
 /// The value at one parameter, by de Casteljau's steps in exact arithmetic while they
 /// stay exact: a root at an exact parameter then keeps the implicit curve's parameter
 /// exact too.
-fn eval_at(c: &[Coef], s: f64) -> Ivl {
+fn eval_at<const N: usize>(c: &[Coef], s: f64) -> Ivl {
     let t = Coef::new(Ivl::from(s), None);
     let u = Coef::new(
         exact_sum(Ivl::from(1.0), Ivl::from(-s))
             .unwrap_or_else(|| Ivl::outward_ulp(1.0 - s, 1.0 - s)),
         None,
     );
-    let mut row: Poly = c.iter().copied().collect();
+    let mut row: Poly<N> = c.iter().copied().collect();
     while row.len() > 1 {
         for i in 1..row.len() {
             if let Some(&y) = row.get(i)
@@ -1265,11 +1296,11 @@ fn eval_at(c: &[Coef], s: f64) -> Ivl {
 
 /// The least `k` with `F`'s `k`-th derivative certified one-signed on `[lo, hi]`: then `F`
 /// has at most `k` roots there, counted with multiplicity (Rolle).
-fn order_on(derivs: &[Poly], lo: f64, hi: f64) -> Option<u32> {
+fn order_on<const N: usize>(derivs: &[Poly<N>], lo: f64, hi: f64) -> Option<u32> {
     derivs
         .iter()
         .position(|d| {
-            let v = eval_over(d, lo, hi);
+            let v = eval_over::<N>(d, lo, hi);
             v.is_finite() && (v.lo > 0.0 || v.hi < 0.0)
         })
         .map(|k| k as u32)
@@ -1277,25 +1308,25 @@ fn order_on(derivs: &[Poly], lo: f64, hi: f64) -> Option<u32> {
 
 /// A range of the parameter curve, with every polynomial restricted to it.
 #[derive(Debug, Clone)]
-struct Piece {
+struct Piece<const N: usize> {
     lo: f64,
     hi: f64,
     depth: u32,
     /// The composed equation, `F = D^deg (implicit . param)`.
-    f: Poly,
+    f: Poly<N>,
     /// The implicit curve's range: the piece is in it where every one is at least 0.
-    mem: Mems,
+    mem: Mems<N>,
     /// The parameter curve's homogeneous coordinates: `x w`, `y w`, `w`.
-    hx: Poly,
-    hy: Poly,
-    d: Poly,
+    hx: Poly<N>,
+    hy: Poly<N>,
+    d: Poly<N>,
 }
 
-impl Piece {
+impl<const N: usize> Piece<N> {
     fn halves(&self) -> (Self, Self) {
         let mid = 0.5 * (self.lo + self.hi);
         let (fl, fr) = halves(&self.f);
-        let (mut ml, mut mr) = (Mems::default(), Mems::default());
+        let (mut ml, mut mr) = (Mems::<N>::default(), Mems::<N>::default());
         for m in &self.mem {
             let (l, r) = halves(m);
             ml.push(l);
@@ -1332,7 +1363,7 @@ impl Piece {
     /// The piece on `[a, b]` of its own parameter, `[lo, hi]` of the curve's, `levels`
     /// halvings down.
     fn restrict(&self, a: f64, b: f64, lo: f64, hi: f64, levels: u32) -> Self {
-        let mut mem = Mems::default();
+        let mut mem = Mems::<N>::default();
         for m in &self.mem {
             mem.push(restrict(m, a, b));
         }
@@ -1455,7 +1486,7 @@ impl<'a> Job<'a> {
 }
 
 impl Job<'_> {
-    fn root(&self) -> Piece {
+    fn root<const N: usize>(&self) -> Piece<N> {
         let pts = &self.param.points;
         let ws = &self.param.weights;
         let hx = pts
@@ -1511,7 +1542,7 @@ impl Job<'_> {
             } => {
                 // A_i(X): the orientation of X against the triangle's side opposite q_i.
                 let sides = [(q1, q2), (q2, q0), (q0, q1)];
-                let g: Vec<Poly> = sides
+                let g: Vec<Poly<N>> = sides
                     .iter()
                     .map(|(u, v)| {
                         let dir = IP::exact(*v).sub(IP::exact(*u));
@@ -1530,8 +1561,8 @@ impl Job<'_> {
                     return Self::empty_root();
                 };
                 let w4 = (Iv::exact(w).sq() * Iv::exact(4.0)).0;
-                let sq = product(g1, g1);
-                let cross = product(g0, g2);
+                let sq = product::<N>(g1, g1);
+                let cross = product::<N>(g0, g2);
                 let f = sq
                     .iter()
                     .zip(&cross)
@@ -1560,27 +1591,27 @@ impl Job<'_> {
         }
     }
 
-    fn empty_root() -> Piece {
+    fn empty_root<const N: usize>() -> Piece<N> {
         Piece {
             lo: 0.0,
             hi: 1.0,
             depth: 0,
-            f: Poly::default(),
-            mem: Mems::default(),
-            hx: Poly::default(),
-            hy: Poly::default(),
-            d: Poly::default(),
+            f: Poly::<N>::default(),
+            mem: Mems::<N>::default(),
+            hx: Poly::<N>::default(),
+            hy: Poly::<N>::default(),
+            d: Poly::<N>::default(),
         }
     }
 
-    fn run(
+    fn run<const N: usize>(
         &self,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Vec<Meet>, Vec<Overlap>), CrossError> {
         let mut events = Vec::new();
-        let root = self.root();
-        let derivs = derivatives(&root.f);
+        let root = self.root::<N>();
+        let derivs = derivatives::<N>(&root.f);
         let mut stack = vec![root];
         while let Some(p) = stack.pop() {
             budget.charge(1)?;
@@ -1640,9 +1671,9 @@ impl Job<'_> {
 
     /// A piece whose roots are settled: exact zeros at its ends, and at most one simple
     /// root inside. A root at `lo` belongs to the piece before, except at 0.
-    fn isolated(
+    fn isolated<const N: usize>(
         &self,
-        p: &Piece,
+        p: &Piece<N>,
         z: &Zeros,
         events: &mut Vec<Event>,
         budget: &mut Budget,
@@ -1674,13 +1705,13 @@ impl Job<'_> {
     /// whose sign is not certified nonzero (a root there, or rounding about it), which the
     /// halving decides. Both decide a middle by its certified sign, so they pick the same
     /// side. `None` when no level was taken.
-    fn narrow(
+    fn narrow<const N: usize>(
         &self,
-        p: &Piece,
+        p: &Piece<N>,
         first: i8,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<Piece>, CrossError> {
+    ) -> Result<Option<Piece<N>>, CrossError> {
         let mut levels = 0_u32;
         let mut d = p.diameter();
         while d > self.res && levels < MAX_DEPTH.saturating_sub(p.depth) {
@@ -1695,7 +1726,7 @@ impl Job<'_> {
         while taken < levels {
             budget.charge(1)?;
             stop.check()?;
-            let Some(s) = sign_at(&p.f, 0.5 * (a + b)) else {
+            let Some(s) = sign_at::<N>(&p.f, 0.5 * (a + b)) else {
                 break;
             };
             // `F` has the sign `first` before its root: a middle of that sign is before it.
@@ -1715,9 +1746,9 @@ impl Job<'_> {
 
     /// Narrows a piece's one simple root by halving, to the resolution and until its place
     /// against the implicit curve's range is settled.
-    fn refine(
+    fn refine<const N: usize>(
         &self,
-        p: &Piece,
+        p: &Piece<N>,
         first: i8,
         events: &mut Vec<Event>,
         budget: &mut Budget,
@@ -1768,8 +1799,8 @@ impl Job<'_> {
                     // values of the piece (a root at a dyadic parameter, as a symmetric pair
                     // of lines has, otherwise stops at the first split).
                     let tol = self.res / cur.diameter().max(f64::MIN_POSITIVE);
-                    let [lo, hi] = straddle(&cur.f, first, tol);
-                    let mem: Vec<Ivl> = cur.mem.iter().map(|m| eval_over(m, lo, hi)).collect();
+                    let [lo, hi] = straddle::<N>(&cur.f, first, tol);
+                    let mem: Vec<Ivl> = cur.mem.iter().map(|m| eval_over::<N>(m, lo, hi)).collect();
                     let span = cur.hi - cur.lo;
                     let a = [
                         (cur.lo + span * lo).next_down().max(cur.lo),
@@ -1793,7 +1824,14 @@ impl Job<'_> {
     /// that `EXTRA` halvings past the resolution leave (`res / 2^EXTRA` each side). So a meet
     /// within that of the implicit curve's end, which the halving could not place, is still
     /// reported, its parameter clamped; and its brackets are those of the root alone.
-    fn linear_root(&self, p: &Piece, c0: Coef, c1: Coef, first: i8, events: &mut Vec<Event>) {
+    fn linear_root<const N: usize>(
+        &self,
+        p: &Piece<N>,
+        c0: Coef,
+        c1: Coef,
+        first: i8,
+        events: &mut Vec<Event>,
+    ) {
         let (u, v) = if first > 0 {
             (c0.iv, c1.neg().iv)
         } else {
@@ -1812,7 +1850,7 @@ impl Job<'_> {
         let wide: Vec<Ivl> = p
             .mem
             .iter()
-            .map(|m| eval_over(m, cmax(s0 - w, 0.0), cmin(s1 + w, 1.0)))
+            .map(|m| eval_over::<N>(m, cmax(s0 - w, 0.0), cmin(s1 + w, 1.0)))
             .collect();
         if wide.iter().any(|x| x.hi < 0.0) {
             return;
@@ -1822,9 +1860,9 @@ impl Job<'_> {
             .iter()
             .map(|m| {
                 if s0 == s1 {
-                    eval_at(m, s0)
+                    eval_at::<N>(m, s0)
                 } else {
-                    eval_over(m, s0, s1)
+                    eval_over::<N>(m, s0, s1)
                 }
             })
             .collect();
@@ -1879,7 +1917,7 @@ impl Job<'_> {
     }
 
     /// The implicit curve's parameter at one end of a piece.
-    fn b_at(&self, p: &Piece, hi: bool) -> f64 {
+    fn b_at<const N: usize>(&self, p: &Piece<N>, hi: bool) -> f64 {
         let mem: Vec<Ivl> = p
             .mem
             .iter()
@@ -1891,7 +1929,7 @@ impl Job<'_> {
 
     /// Every point of the piece is proved within the resolution of the implicit curve's
     /// support (its line, or its whole conic).
-    fn near(&self, p: &Piece) -> bool {
+    fn near<const N: usize>(&self, p: &Piece<N>) -> bool {
         let fmax = p.f.iter().map(|c| c.iv.mag()).fold(0.0_f64, f64::max);
         let dmin = p.d.iter().map(|c| c.iv.lo).fold(f64::INFINITY, f64::min);
         if dmin.is_nan() || dmin <= 0.0 || !fmax.is_finite() {
@@ -1945,10 +1983,10 @@ impl Job<'_> {
 
     /// The meets and shared stretches from the halving's findings: adjacent clusters into
     /// one meet each, adjacent stretches into one.
-    fn gather(
+    fn gather<const N: usize>(
         &self,
         events: Vec<Event>,
-        derivs: &[Poly],
+        derivs: &[Poly<N>],
     ) -> Result<(Vec<Meet>, Vec<Overlap>), CrossError> {
         let mut meets = Vec::new();
         let mut overlaps: Vec<Overlap> = Vec::new();
@@ -1991,10 +2029,10 @@ impl Job<'_> {
     /// One meet from a run of adjacent clusters: the least derivative certified one-signed
     /// on all of them bounds the roots (Rolle), the signs at the run's ends give their
     /// parity.
-    fn cluster(
+    fn cluster<const N: usize>(
         &self,
         run: &[Leaf],
-        derivs: &[Poly],
+        derivs: &[Poly<N>],
         meets: &mut Vec<Meet>,
     ) -> Result<(), CrossError> {
         let (Some(first), Some(last)) = (run.first(), run.last()) else {

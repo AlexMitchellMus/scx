@@ -9,7 +9,10 @@
 //!   or a distance and an angle, its first distance along the face `first` points into
 //!   ([`edge_faces_along`]);
 //! - `fillet_variable` (edge, degree, knots, radii, start): one rolling-ball round whose radius
-//!   is the B-spline law of `radii` from the end nearest `start` ([`EdgeLaw::bspline`]).
+//!   is the B-spline law of `radii` from the end nearest `start` ([`EdgeLaw::bspline`]);
+//! - `fillet_two_distances` (edges, distances, flip): the conic tangent to both faces between
+//!   two setbacks, the first along the face facing up most, swapped by `flip`, with the mitre
+//!   turn ([`two_distance_conic`], row `PF1391`).
 //!
 //! The kinds: `round` and `chord` a circular section (`chord` sized by its chord width),
 //! `chamfer` a flat one, `curvature` a G2 section of equal area. Each runs through
@@ -17,7 +20,7 @@
 
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, SetBack, Size, SizeError, TurnChoice,
-    edge_faces_along,
+    edge_faces_along, two_distance_conic,
 };
 use scx_brep::EdgeId;
 use scx_brep::VertexId;
@@ -30,15 +33,16 @@ use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
 use crate::json::{get, num, nums};
 
 use crate::profile::point;
-use crate::{Land, Operand, input, pick};
+use crate::{Land, Operand, input, landed, pick};
 
 /// The ops [`asks`] maps.
-pub const OPS: [&str; 5] = [
+pub const OPS: [&str; 6] = [
     "blend_dropping",
     "blend_setback",
     "blend_setback_open",
     "chamfer_sides",
     "fillet_variable",
+    "fillet_two_distances",
 ];
 
 const fn mm(x: f64) -> Length {
@@ -264,6 +268,39 @@ pub fn asks(
                     section: Section::Circle,
                 }],
                 BlendOptions::default(),
+            ))
+        }
+        "fillet_two_distances" => {
+            let d = nums(get(p, "distances")).ok_or_else(|| input("distances"))?;
+            let &[a, b] = d.as_slice() else {
+                return Err(input("distances"));
+            };
+            let flip = get(p, "flip").as_bool().ok_or_else(|| input("flip"))?;
+            // no edge picked: one ask of nothing, which scx refuses as an ask with no edge
+            // ([`scx_blend::PlanError::NoEdges`]), as the pin refuses it
+            if edges.is_empty() {
+                let none = BlendAsk {
+                    edges: Vec::new(),
+                    size: Size::Radius(mm(a)),
+                    section: Section::Circle,
+                };
+                return Ok((vec![none], BlendOptions::default()));
+            }
+            let asks = two_distance_conic(
+                o.body,
+                &edges,
+                [mm(a), mm(b)],
+                flip,
+                &mut cx.budget(),
+                cx.stop,
+            )
+            .map_err(|w| landed(w.kind(), w.name()))?;
+            Ok((
+                asks,
+                BlendOptions {
+                    turn: TurnChoice::Mitre,
+                    ..BlendOptions::default()
+                },
             ))
         }
         op => Err(input(&format!("op {op}"))),
