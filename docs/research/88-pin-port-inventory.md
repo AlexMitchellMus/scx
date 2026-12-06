@@ -44543,3 +44543,26 @@ under `cliff-overflow-round-into-wall-refused`.
 
 sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs:
 `cliff-overflow-round-into-wall-refused` (boss case added).
+
+## surfacing6 slices 3 and 4 as built (12-06, area-surfacing6-3, -4): TG361, TG362, cylinder strips (KC-23)
+
+- TG361 `an_edge_a_cut_left` (scx-surfacing tests/ruled.rs): the arc a radius-40 cylinder cuts in a
+  28 x 28 x 20 block's side, fixture built in scx (block minus cylinder, `scx_boolean::boolean`);
+  Normal off the side and Tangent off the cut give 3 x 80 asin(14/40) exact to 1e-9 (the pin
+  meshes to 2e-3), out to y = -17.
+- TG362 `a_far_curve_is_smooth_where_its_edge_repeats_a_knot`: scx's `loft_blend` skins the run
+  through three sections as one quadratic span (the pin's is Bézier spans, knot at 1/2 repeated),
+  so the fixture is a NURBS sheet built directly with two cubic spans, C1 across 1/2, under two
+  twists (one leaving the edge in no plane). Checks: the edge's joint at 1/2; the free strip's far
+  curve drops one copy (one control point fewer), has no corner there and keeps the edge's speed
+  ratio; `far_handles` lists one fewer; handles on the edge's own control points are taken on its
+  own knots.
+- Slice 4: a strip whose one ruling moves a `Curve::Circle` edge along the circle's axis is
+  `Surface::Cylinder` (revolved as the cone strips are), decided up front from the edge's form
+  and the constant ruling (within the classification `eps` that found it constant). The pin
+  builds the ruled NURBS form of the same surface. Tests: `a_law_extension_off_a_cylinder` (the
+  0-degree strip a radius-10 cylinder about z), `a_circle_in_every_mode` (Normal off the top,
+  Tangent off the wall, Direction along z are cylinders; the rest not).
+- Gap: scx `loft_blend` through more than two sections is not the pin's surface (one global
+  span vs the pin's Bézier spans per section pair); results through the sections agree, the
+  parametrisation and interior shape differ.
