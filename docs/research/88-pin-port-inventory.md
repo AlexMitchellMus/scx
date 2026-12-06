@@ -47798,4 +47798,6 @@ retries: none. slow-downs: none (no kernel change). sampled: none. solidcore bug
 
 **Cost** (instructions:u, best of 3, one pinned core, op only, same host): astride hole: scx 15.06G vs pin 0.608G (24.8x; main refused at 0.930G), almost all in the cut path's Boolean `R0 ∩ B` under a law round (SD91's cause, `// perf: SD91`); astride boss: scx 1.757G vs pin 1.801G (0.98x; main refused at 0.930G).
 
+SD91 (ruled 12-06, coordinator: same cause, no new SD number): also the hole astride a law round 0.2 -> 12.2's contact line, 15.06G vs pin 0.608G (24.8x), the cut path's Boolean `R0 ∩ B` under a law round.
+
 retries: none. slow-downs: astride hole 24.8x the pin (SD91's Boolean); nothing else added (one more comparison per law footprint). sampled: none. solidcore bugs: none. pin-shape: none.
