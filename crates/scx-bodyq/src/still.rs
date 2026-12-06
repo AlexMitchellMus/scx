@@ -203,7 +203,7 @@ fn lies_on(
         },
         Entity::Edge(id) => match body.edge(id) {
             Some(ed) => {
-                let (d, _) = edge_distance(body, ed, p, budget)?;
+                let (d, _) = edge_distance(body, ed, p, budget, stop)?;
                 Ok(d <= coincidence(body, recorded(ed.accuracy())))
             }
             None => Ok(false),

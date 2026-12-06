@@ -432,10 +432,15 @@ impl Source {
     ///
     /// [`FormsError::Exhausted`] when `budget` runs out; [`FormsError::Search`] where the
     /// search fails.
-    pub fn nearest(&self, p: Point3, budget: &mut Budget) -> Result<([f64; 2], Point3)> {
+    pub fn nearest(
+        &self,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<([f64; 2], Point3)> {
         let foot = self
             .surface
-            .invert(p, None, None, budget, &Stop::new())?
+            .invert(p, None, None, budget, stop)?
             .into_foot();
         let Point2 { x, y } = foot.at;
         Ok(([x, y], foot.point))
@@ -518,6 +523,7 @@ impl Source {
         domain: [[f64; 2]; 2],
         fitted: impl ExactSizeIterator<Item = &'a Self> + Clone,
         budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<(f64, Vec<(f64, Point3)>)> {
         if !(3..=MAX_FIT_WIRE).contains(&wire.len()) || !(1..=MAX_FITTED).contains(&fitted.len()) {
             return Err(invalid(OP, "measure trim or fitted count"));
@@ -540,7 +546,7 @@ impl Source {
                     let point = self.point([u, v])?;
                     let mut distance = f64::INFINITY;
                     for patch in fitted.clone() {
-                        let (_, q) = patch.nearest(point, budget)?;
+                        let (_, q) = patch.nearest(point, budget, stop)?;
                         distance = distance.min(point.distance(q));
                     }
                     remember(distance, point)?;
@@ -552,7 +558,7 @@ impl Source {
             for &u in &us {
                 for &v in &vs {
                     let point = patch.point([u, v])?;
-                    let (uv, target) = self.nearest(point, budget)?;
+                    let (uv, target) = self.nearest(point, budget, stop)?;
                     if !inside(wire, uv) {
                         return Err(invalid(OP, "fitted station projects outside the trim"));
                     }
@@ -583,6 +589,7 @@ impl Source {
         tolerance: f64,
         guide_limit: usize,
         budget: &mut Budget,
+        stop: &Stop,
         mut build: impl FnMut(&[Point3]) -> core::result::Result<(T, Vec<Self>), E>,
     ) -> core::result::Result<Fitted<T>, FitError<E>> {
         if !tolerance.is_finite()
@@ -598,7 +605,7 @@ impl Source {
         for _ in 0..FIT_ROUNDS {
             let (candidate, fitted) = build(&guides).map_err(FitError::Build)?;
             let (distance, misses) = self
-                .measure(wire, domain, fitted.iter(), budget)
+                .measure(wire, domain, fitted.iter(), budget, stop)
                 .map_err(FitError::Forms)?;
             if distance <= tolerance {
                 return Ok(Fitted {
@@ -804,6 +811,7 @@ mod tests {
                 source.domain(),
                 core::iter::once(&fitted),
                 &mut budget,
+                &Stop::new(),
             )
             .unwrap();
         assert!((gap - 0.001).abs() < 1e-12);
@@ -869,6 +877,26 @@ mod tests {
         assert_eq!(singular_corner(&rounded).unwrap(), Some(0));
     }
 
+    /// PF1489: the foot search spends the caller's budget and polls the caller's stop.
+    #[test]
+    fn rechart_nearest_ends_by_the_callers_budget_and_stop() {
+        let source = Source::new(atlas_quarter_cylinder()).unwrap();
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let query = Point3::new(1.02 * w, 1.02 * w, 1.0);
+        let spent = source.nearest(query, &mut Budget::new(0), &Stop::new());
+        assert!(matches!(spent, Err(FormsError::Exhausted(_))), "{spent:?}");
+        let stop = Stop::new();
+        stop.set();
+        let stopped = source.nearest(query, &mut Budget::new(u64::MAX), &stop);
+        assert!(
+            matches!(
+                stopped,
+                Err(FormsError::Search(scx_surface::SurfaceError::Stopped))
+            ),
+            "{stopped:?}"
+        );
+    }
+
     #[test]
     fn rechart_nearest_finds_the_exact_curved_witness() {
         // The pin asserted its foot equal to the plan projector's; here the projector is the
@@ -877,7 +905,7 @@ mod tests {
         let w = core::f64::consts::FRAC_1_SQRT_2;
         let query = Point3::new(1.02 * w, 1.02 * w, 1.0);
         let mut budget = Budget::new(u64::MAX);
-        let (at, point) = source.nearest(query, &mut budget).unwrap();
+        let (at, point) = source.nearest(query, &mut budget, &Stop::new()).unwrap();
         assert!((at[0] - 4.0).abs() < 1e-10 && (at[1] - 1.0).abs() < 1e-10);
         assert!(point.distance(Point3::new(w, w, 1.0)) < 1e-10);
         assert!((point.distance(query) - 0.02).abs() < 1e-10);

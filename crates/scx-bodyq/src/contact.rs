@@ -961,7 +961,7 @@ fn onto(
     }
     let mut best: Option<(f64, Spot)> = None;
     for u in face.uses() {
-        let foot = onto_edge(u.edge(), p, budget)?;
+        let foot = onto_edge(u.edge(), p, budget, stop)?;
         let d = foot.point.distance(p);
         if best.is_none_or(|(e, _)| d < e) {
             best = Some((d, foot));
@@ -972,8 +972,13 @@ fn onto(
 
 /// The nearest point of `edge` to `p` this method finds: its curve's foot inside its
 /// interval, else the nearer end vertex.
-fn onto_edge(edge: Edge<'_>, p: Point3, budget: &mut Budget) -> Result<Spot, BodyqError> {
-    let mut best = edge_foot(edge, p, budget, &Stop::new())?
+fn onto_edge(
+    edge: Edge<'_>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Spot, BodyqError> {
+    let mut best = edge_foot(edge, p, budget, stop)?
         .map(|(_, q, d)| (d, Spot::body(Entity::Edge(edge.id()), q)));
     for v in [edge.start(), edge.end()] {
         let d = v.point().distance(p);
@@ -1003,7 +1008,7 @@ fn onto_part(
         Part::Cell(c) => onto(c.face, p, budget, stop),
         Part::Piece(Piece {
             of: Of::Edge(edge), ..
-        }) => onto_edge(*edge, p, budget).map(Some),
+        }) => onto_edge(*edge, p, budget, stop).map(Some),
         Part::Piece(Piece {
             of: Of::Probe(curve, over),
             ..
