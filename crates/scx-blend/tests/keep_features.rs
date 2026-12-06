@@ -1633,3 +1633,46 @@ fn a_hole_in_a_law_round_s_band_on_a_cylinder_is_kept() {
     assert_near_closed_form(v, vault_law_rounded_3_5() - vault_law_void());
     assert_eq!(n, 9);
 }
+
+/// The block with a hook on its top (a post 18..22 x 3..5 up to z 25, an arm over to y -4 at
+/// z 23..25, a drop y -4..-2 down to z `floor`, clear of the front by 2), its front top edge
+/// rounded r 8: the post's footprint lies in the round's band (y 0..8).
+fn hooked(floor: f64) -> Result<(f64, usize), InsertError> {
+    let mut b = the_block();
+    for (o, s) in [
+        ([18.0, 3.0, 20.0], [4.0, 2.0, 5.0]),
+        ([18.0, -4.0, 23.0], [4.0, 7.5, 2.0]),
+        ([18.0, -4.0, floor], [4.0, 2.0, 23.5 - floor]),
+    ] {
+        b = op(&b, &block(o, s), BooleanOp::Union);
+    }
+    rounded(&b, 8.0)
+}
+
+/// The block less its round r 8, with a boss of `boss` on it and the column between the top and
+/// the round under the post's footprint 18..22 x 3..5.
+fn hooked_closed_form(boss: f64) -> f64 {
+    let w = |a: f64| a / 2.0 * (64.0 - a * a).sqrt() + 32.0 * fmath::asin(a / 8.0);
+    let column = 4.0 * (16.0 - (w(5.0) - w(3.0)));
+    24000.0 - 40.0 * spandrel(8.0) + boss + column
+}
+
+/// PF1076: a hook whose post stands in the band and whose arm and drop overhang the front,
+/// all above the top's plane, is kept whole on its footprint's column (`Column::over`), at
+/// the closed form; the pin gives the same (23571.452460155542, 16 faces).
+#[test]
+fn an_overhanging_hook_is_kept_whole() {
+    let (v, n) = hooked(21.0).unwrap();
+    assert_near_closed_form(v, hooked_closed_form(112.0));
+    assert_eq!(n, 16);
+}
+
+/// PF1076: the same hook with its drop reaching below the top's plane (to z 15, in front of
+/// the front face) takes the blend as it is, which refuses the footprint in the band as
+/// `Consumed`. The truth keeps it (`hooked_closed_form(160.0)`, 23619.452460155560); the pin
+/// builds the rounded block without the hook at all (`kept-boss-below-support-plane-lost`), so
+/// scx refuses rather than port a lost feature.
+#[test]
+fn a_hook_reaching_below_its_support_s_plane_is_refused_not_lost() {
+    assert!(matches!(hooked(15.0), Err(InsertError::Consumed { .. })));
+}
