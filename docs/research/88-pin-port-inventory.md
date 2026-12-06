@@ -39789,3 +39789,9 @@ sampled: none. retries: none (the second rim read decides defect vs apart; it do
 **Left** (PF605): the stray vertex at the tie (the tops' planes are read apart by `analytic::intersect` while their rims' runs are touching: step 2, faceface place/on_rim and the plane pair); step 3 `Imprint::met`, the six pin rows, the drill at 1 and 1 + 1e-12; step 4 `Event::new` tol and PF1179.
 
 sampled: none. retries: none new; `write_loops`'s existing record-gap-and-write-again loop (PF1022) now takes a run's gap where it took the certified one. slow-downs: each vertex-vertex/edge/face test at a vertex with straight edges now reads the runs through it (`line_run` walks the runs joined end to end, a few flops per edge pair); not measured, batch case-cost. solidcore bugs: none.
+
+## boolean13 port slice 2 as built (12-06): B11-1 on the B10-4 re-land
+
+B11-1 (boolean11 port slice 1 above: run verdicts passed to end vertices) rebased onto boolean13 slice 1. Its CI failure (19699 #0 near_without_boundary) is the B10-4 cause, fixed in slice 1; with that fix t_rig shows no line of its own besides the unblessed 17600-fillet-rim rows. boolean12's uncommitted `by_run` edit in `vf` (a run-read vertex with a clear rim read apart) was dropped on evidence: 19699 builds without it, and slice 1's rim reading at the foot already covers a foot on the rim.
+
+Checks: t_rig, scx-boolean and scx-num tests pass; clippy clean. sampled: none. retries: none. slow-downs: not measured, batch case-cost (B11-1's own work as in its section). solidcore bugs: none.
