@@ -77,11 +77,11 @@ fn polygon(points: &[[f64; 2]]) -> Vec<Segment> {
 }
 
 fn circle(c: [f64; 2], radius: f64) -> Vec<Segment> {
-    vec![Segment::Circle {
-        centre: Point2::new(c[0], c[1]),
+    vec![Segment::circle(
+        Point2::new(c[0], c[1]),
         radius,
-        sense: Sense::Forward,
-    }]
+        Sense::Forward,
+    )]
 }
 
 fn run(body: &Brep, d: f64) -> Result<Brep, DeformError> {
@@ -172,11 +172,7 @@ fn helix_point(a: [f64; 3], b: [f64; 3], f: f64, d: f64) -> Point3 {
 #[test]
 fn a_holed_profile_wraps_to_the_analytic_volume() {
     // A slanted parallelogram round a circular hole: area 15 - pi.
-    let hole = vec![Segment::Circle {
-        centre: Point2::new(0.0, 7.5),
-        radius: 1.0,
-        sense: Sense::Reversed,
-    }];
+    let hole = vec![Segment::circle(Point2::new(0.0, 7.5), 1.0, Sense::Reversed)];
     for (r, rr) in DEPTHS {
         let body = holed(polygon(&SLANT), vec![hole.clone()], r, rr);
         let bent = run(&body, r).unwrap_or_else(|e| panic!("{r} {rr}: {e}"));

@@ -60,7 +60,7 @@ use scx_make::{Span, Turn, Wall, extrude, revolve};
 use scx_num::fmath::{atan2, cos, hypot, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Region, RegionBooleanError, RegionOp, Segment};
@@ -563,8 +563,15 @@ fn mirror(r: &Region, res: scx_num::units::Resolution) -> Option<Region> {
                 Segment::Circle {
                     centre,
                     radius,
+                    seam,
                     sense,
-                } => Some(Segment::circle(m(centre), radius, flip(sense))),
+                } => Some(Segment::circle_from(
+                    m(centre),
+                    radius,
+                    // mirrored with the points
+                    Vec2::new(-seam.x, seam.y).normalized()?,
+                    flip(sense),
+                )),
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()
@@ -615,6 +622,7 @@ fn traced(
             centre,
             radius,
             sense,
+            ..
         } => Side::Circle {
             c: [centre.x, centre.y],
             r: radius,
@@ -1100,10 +1108,20 @@ fn near(p: &[Region], s: f64, res: scx_num::units::Resolution) -> Option<Vec<Reg
                         };
                         Region::new(segs, Vec::new(), res)
                     }
-                    Segment::Circle { centre, radius, .. } => {
-                        let ro = Segment::circle(centre, radius + s, Sense::Forward);
+                    Segment::Circle {
+                        centre,
+                        radius,
+                        seam,
+                        ..
+                    } => {
+                        let ro = Segment::circle_from(centre, radius + s, seam, Sense::Forward);
                         let holes = if radius - s > tol {
-                            vec![vec![Segment::circle(centre, radius - s, Sense::Forward)]]
+                            vec![vec![Segment::circle_from(
+                                centre,
+                                radius - s,
+                                seam,
+                                Sense::Forward,
+                            )]]
                         } else {
                             Vec::new()
                         };

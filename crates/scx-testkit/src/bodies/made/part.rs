@@ -41,11 +41,7 @@ fn segment(s: &Seg) -> Segment {
             let sense = if ccw { Sense::Forward } else { Sense::Reversed };
             if start == end {
                 let radius = fmath::hypot(start[0] - centre[0], start[1] - centre[1]);
-                Segment::Circle {
-                    centre: at(centre),
-                    radius,
-                    sense,
-                }
+                Segment::circle(at(centre), radius, sense)
             } else {
                 Segment::arc(at(centre), at(start), at(end), sense)
             }

@@ -27,7 +27,7 @@
 use core::f64::consts::TAU;
 
 use scx_num::fmath;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 
 use crate::segment::Segment;
 use crate::winding::winding;
@@ -104,11 +104,16 @@ impl Piece {
             Segment::Circle {
                 centre,
                 radius,
+                seam,
                 sense,
             } => Self::Arc {
                 c: centre,
                 r: radius,
-                from: 0.0,
+                from: if seam == UnitVec2::X {
+                    0.0
+                } else {
+                    angle_of(*seam)
+                },
                 sweep: sense.sign() * TAU,
             },
             Segment::Arc {

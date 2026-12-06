@@ -20,7 +20,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin};
 use scx_num::budget::Stopped;
 use scx_num::frame::Frame;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::{Region, RegionBooleanError, Segment};
 
 use super::walls::{self, SweepFaces};
@@ -146,10 +146,14 @@ pub(super) fn ends_share_area(
                 Segment::Circle {
                     centre,
                     radius,
+                    seam,
                     sense,
                 } => Some(Segment::Circle {
                     centre: map(centre),
                     radius,
+                    // turned as the points are
+                    seam: Vec2::new(c * seam.x - s * seam.y, s * seam.x + c * seam.y)
+                        .normalized()?,
                     sense,
                 }),
                 _ => None,

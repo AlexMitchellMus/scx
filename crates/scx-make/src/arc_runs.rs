@@ -29,9 +29,8 @@ pub(crate) fn lone(segments: &[Segment]) -> Vec<Run> {
 
 /// The closed loop `segments` with each run of arcs of one circle that meet end to end (the
 /// same centre and sense, the end of one exactly the start of the next) joined into one arc.
-/// A loop that is all one such run is its whole circle, its seam where [`Segment::Circle`]
-/// puts it. A run whose arcs turn a whole time or more, other segments, and a lone segment
-/// are kept as given. A run may cross the loop's start.
+/// A loop that is all one such run is its whole circle, seamed at its first arc's start. A run
+/// whose arcs turn a whole time or more, other segments, and a lone segment are kept as given. A run may cross the loop's start.
 pub(crate) fn join_circle_arcs(segments: &[Segment]) -> Vec<Run> {
     let n = segments.len();
     let lone = || lone(segments);
@@ -64,11 +63,14 @@ pub(crate) fn join_circle_arcs(segments: &[Segment]) -> Vec<Run> {
             ..
         }) = segments.first()
             && turned(segments) < 1.5 * TURN_LIMIT
+            && let Some(seam) = (start - centre).normalized()
         {
+            // seamed at the first arc's start, the loop's own vertex (PF1043)
             return vec![Run {
-                segment: Segment::circle(
+                segment: Segment::circle_from(
                     centre,
                     fmath::hypot(start.x - centre.x, start.y - centre.y),
+                    seam,
                     sense,
                 ),
                 members: (0..n).collect(),

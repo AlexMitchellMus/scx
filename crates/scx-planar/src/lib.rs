@@ -134,7 +134,7 @@ pub use recognition::{
 };
 pub use region::{Loop, Place, Region, touching_pairs};
 pub use scx_num::frame::Sense;
-pub use segment::{Segment, SegmentKind};
+pub use segment::{Segment, SegmentKind, circle_point, seam_axes, seam_axis};
 pub use sketch_projection::{
     COLLAPSE, ControlSpline, EDGE_WORK, EdgeRead, MIN_LENGTH, PARALLEL, PlaneRelation, SketchImage,
     SketchPiece, SketchProjectionError, circle_edge, circle_plane, classify_control,
