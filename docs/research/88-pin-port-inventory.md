@@ -47586,6 +47586,53 @@ rows (a two-face ball cannot be made in scx yet: coord/test-gaps.md).
 retries: one fewer: the 12 rows that took the pin's RD18 refused-foot route (PinRetry) read the
 pole's normal and owe nothing. slow-downs: none. sampled: none new. solidcore bugs: none (the
 pin's refused foot at a pole is its parametrisation, recorded as RD18). pin-shape: none.
+
+## kc-make9 slice 3 as built (2026-12-06): arc walls embedded though carried both ways
+
+KC-18 Law cases (tier S). Before this slice, an open sweep's tilted chain whose arc piece carried it both ways across
+its carried plane was refused `Law` `Crossing` (`along::one_way`, the one-sign rule). That rule is enough to show the
+walls are embedded but is not needed for it: the application builds these cases, and its areas match closed-form
+truth. The one-sign rule stays the cheap first check. Only when it refuses at an arc piece does `walls::unfolded`
+decide the piece exactly. One path, no fallback chain.
+
+- **The test.** A turn of less than a whole one sweeps each point round its circle about the axis. So the walls
+  are embedded when no two chain points share a circle (the same height and radius) and none lies on the axis.
+  A circle meets the chain's plane at most twice, in two points that are mirror images across the line `F`
+  where the turn carries points along the plane (the one-sign rule's zero rate). Fold the plane onto one side
+  of `F`: the result is the (height, radius) half-plane itself. So the walls are embedded exactly when the
+  folded chain is simple. Lines and arcs are cut where they cross `F` and the far pieces reflected, in closed
+  form. The folded chain is then held to `Polycurve::new`'s crossing and touch checks at the resolution.
+  - A chain crossing `F` square folds onto itself and is refused.
+  - A chain crossing `F` obliquely folds to a corner on `F` and is kept.
+  - Axis clearance: a point `d` in the plane from where the axis meets it is at least `d |n . a|` from the axis,
+    and that must pass the zone. A plane along the axis must stand clear of it by the zone.
+  - Cubics and other general segments keep the refusal (no case needs them; a row only if one does).
+- **Built now:**
+  - The arched chain tilted at the line-then-quarter corner (`lca` facing the way, `acl` facing back): six
+    faces, `128.405434093`, truth `128.4054338191` (`2.1e-9` relative), the application's `128.405433815`.
+  - The arched chain at the corner between two arcs facing back: eight faces, `107.801238462`, the
+    application's `107.801238184` (`2.6e-9`). Closed-form truth for this case is still owed: the gap faces
+    on the mitre plane make it longer to write.
+- **Changed refusal.** The arched chain up, over and a quarter on, facing back, now reaches the mitre check and
+  is refused `MitresMeet`, as the bent chain is on the square path. The application builds a sheet of seven
+  faces with fourteen free edges there.
+- **Unchanged.** Square, the chain reaches past the quarter's axis (`TightArc`).
+- **Still refused.** The procedural oblique route (`along::crosses_one_way`: a path with no corner next to the
+  arc, such as one quarter facing back, or line-arc-line facing back) keeps the one-sign rule. The application
+  builds those cases: a quarter facing back `22.800062710`, `lac` back `109.608579391`, `acb` `140.175888621`.
+  Suggested row: the same exact test there, where the placement is rigid (no twist or scale).
+- **Cost of the test** (instructions, per call, on the unit test's chains):
+  - Building: about 38.0k (a three-segment chain cut once).
+  - Refusing on the fold: about 22.0k.
+  - Refusing on the axis: about 7.1k.
+  - The ops: `lca` tilt 17.64G against the pin's 599.2M (29x), `acl` back 17.63G against 565.5M (31x), `aca`
+    back 17.70G against 748.4M (24x). That is the stitch's gap search (SD87, PF1623), not the new test.
+- **Tests.**
+  - `walls::tests::a_chain_folds_where_two_of_its_points_share_a_circle_about_the_axis` (new): embedded on one
+    side; embedded across `F` obliquely; folded across it square; folded where two pieces mirror each other;
+    refused at `1e-9` from the axis's meeting with the plane; refused through it.
+  - `sweep_open` (updated): the three cases build against truth and the application; square still `TightArc`.
+  - `sweep_open` (changed): the facing-back `[up, over, on]` arched case now expects `MitresMeet`.
 ## cusp1 port slice 1 as built (12-06, area-cusp1-1): PF1621 cusp_block cut 3 counts against topology truth
 
 - Decided against the truth: cut 2's two tools' walls are pieces of one torus (the circle of radius 30 about the origin in y = 0, swept about the x-parallel axis through (0, 0, -56)), meeting along its outer equator at the cusp rail, where the top cylinder only touches and is cut away on both sides. One surface, so the line has no crease: scx's one face is right, and the pin's split along the rail is recorded as a difference by choice, `bug:one-torus-cut-twice-kept-as-two-faces`. No code change.

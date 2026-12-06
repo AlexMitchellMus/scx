@@ -1064,9 +1064,11 @@ fn tilted_truth(points: &[[f64; 2]], frame: &Frame, pieces: &[Yz], closed: bool)
 ///   `165.211917413`.
 /// - A whole turn about `x` through `(0, -5, 0)`: `344.743537610` and `95.410429804`.
 /// - The chain with a half circle over its top, up, over and a quarter on: the application's
-///   `266.385455358`; facing back its arc reaches past the quarter's axis, the walls folding
-///   (refused [`Refusal::Law`] crossing, as the procedural oblique walls are; the application
-///   builds the folded sheet).
+///   `266.385455358`; facing back its arc carries the chain both ways across its plane, but
+///   no two of its points share a circle about the quarter's axis, so the walls do not fold
+///   (kc-make9, decided exactly), and the corner's mitres meet inside the line, as the bent
+///   chain's do on the square path (the application builds a sheet of seven faces with
+///   fourteen free edges).
 #[test]
 fn a_tilted_chain_along_arcs_and_round_closed_paths_is_revolved() {
     let points = [[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]];
@@ -1143,7 +1145,7 @@ fn a_tilted_chain_along_arcs_and_round_closed_paths_is_revolved() {
     near(area_of(&body), 266.385455358, 1e-10);
     assert!(matches!(
         refused(&arched, &tilted(true), &pieces),
-        MakeError::Refused(Refusal::Law(_))
+        MakeError::Refused(Refusal::MitresMeet { .. })
     ));
 }
 
@@ -1162,9 +1164,15 @@ fn a_tilted_chain_along_arcs_and_round_closed_paths_is_revolved() {
 /// - The chain `(0,0)-(10,0)` along the corner's axis is in the mitre plane whatever the tilt:
 ///   `10 (5 + 5 pi / 2)` (the application adds `110.1` of sheet past the corner, tilted or
 ///   square).
-/// - The chain with a half circle over its top: tilted along the first its arc reaches past
-///   the quarter's axis, the walls folding (refused [`Refusal::Law`] crossing, as square it is
-///   refused [`Refusal::TightArc`]). In the other two (facing back up the line then the quarter, and
+/// - The chain with a half circle over its top: tilted along the first (and its mirror facing
+///   back) the quarter carries the chain both ways across its plane, which the one-sign rule
+///   refuses, but no two of its points share a circle about the quarter's axis and none comes
+///   near it, so the walls do not fold (kc-make9, decided exactly on the chain folded across
+///   the line where the turn carries points along the plane): six faces, `128.405434093`,
+///   the truth `128.4054338191` (each wall's area in closed form along the chain, the arc
+///   run's the turn from its start to the mitre plane) to `2.1e-9` relative, the
+///   application's `128.405433815`. Square, the chain reaches past the quarter's axis
+///   (refused [`Refusal::TightArc`]). In the other two (facing back up the line then the quarter, and
 ///   its mirror) the plane cuts the line run's arc wall out to the path's start and back in:
 ///   that run keeps the island between its rim and the plane near the chain's end, and the
 ///   gap face closes across the rim with a straight edge on the line the rim's plane and the
@@ -1225,9 +1233,16 @@ fn a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side() {
         doc().resolution(),
     )
     .unwrap();
+    for (pieces, facing_back) in [(&lca, false), (&acl, true)] {
+        let (body, f) = swept_procedural(&arched, &tilted(facing_back), pieces);
+        near(area_of(&body), 128.4054338191, 1e-8);
+        assert_eq!(body.faces().len(), 6, "back {facing_back}");
+        assert_eq!(f.walls.len(), 2);
+        assert_eq!(edges(&body), (16, 9));
+    }
     assert!(matches!(
-        refused(&arched, &tilted(false), &lca),
-        MakeError::Refused(Refusal::Law(_))
+        refused(&arched, &xy(), &lca),
+        MakeError::Refused(Refusal::TightArc { piece: 1, .. })
     ));
     for (pieces, facing_back) in [(&lca, true), (&acl, false)] {
         let (body, f) = swept_procedural(&arched, &tilted(facing_back), pieces);
@@ -1371,6 +1386,9 @@ fn a_chain_whose_plane_holds_the_path_direction() {
 /// revolutions, as at the corner next to one arc). The bent chain drawn downwards
 /// `(0,0)-(0,-4)-(3,-4)` reaches it on both arcs: the gap is filled, eight faces, the area of
 /// its mirror facing back (the application's `87.427691626`, which scx builds as it stands).
+/// The arched chain facing back: the second quarter carries it both ways across its plane,
+/// embedded all the same (kc-make9, decided exactly), eight faces, the application's
+/// `107.801238184` (scx `107.801238462`).
 #[test]
 fn a_tilted_chain_at_a_corner_between_two_arcs_reaches_the_plane_on_each_side_its_own_way() {
     let first = Piece::Arc {
@@ -1414,4 +1432,7 @@ fn a_tilted_chain_at_a_corner_between_two_arcs_reaches_the_plane_on_each_side_it
     // the downward chain facing back is the bent one facing the way, mirrored
     let (body, _) = swept_procedural(&down, &tilted(true), &aca);
     near(area_of(&body), 137.735525165, 1e-8);
+    let (body, _) = swept_procedural(&arched, &tilted(true), &aca);
+    near(area_of(&body), 107.801238184, 1e-8);
+    assert_eq!(body.faces().len(), 8);
 }
