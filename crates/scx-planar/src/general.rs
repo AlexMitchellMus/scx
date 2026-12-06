@@ -29,12 +29,13 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_num::vector2d::{Point2, UnitVec2};
+use scx_profile::{MAX_BEZIER_CTRL, sub_bezier};
 
 use crate::cert::{IP, Iv, greater};
 use crate::contact::{Contact, Shape};
 use crate::error::{LoopId, SegmentRef};
-use crate::profile::MAX_BEZIER_CTRL;
 use crate::region::Region;
+use crate::segment::MAX_DERIVATIVE_ORDER;
 use crate::segment::Segment;
 
 /// The most pairs of pieces a contact looks at before it reports the pair touching.
@@ -106,6 +107,85 @@ fn bernstein(n: usize, s: Iv, terms: &[(IP, Iv)]) -> (IP, Iv) {
         }
     }
     (sum, wsum)
+}
+
+/// The derivatives 1 to [`MAX_DERIVATIVE_ORDER`] at `s` of the rational Bezier of degree `n`
+/// whose controls and weights are the first `n + 1` of `terms` (`P = N / D`, `N = sum w_i p_i
+/// B_i`, `D = sum w_i B_i`). `N` and `D` are polynomials: their `j`th derivatives are
+/// `n!/(n-j)!` times the Bezier of degree `n - j` over the `j`th forward differences (0 past
+/// degree `n`). The quotient rule in its product form gives `P`'s, one order at a time.
+fn rational_derivs(n: usize, s: Iv, terms: &[(IP, Iv)]) -> [IP; MAX_DERIVATIVE_ORDER] {
+    let zero = Iv::exact(0.0);
+    let one = Iv::exact(1.0);
+    let none = IP { x: zero, y: zero };
+    // homogeneous controls (w_i p_i, w_i), differenced in place order by order
+    let mut num = [none; MAX_BEZIER_CTRL];
+    let mut den = [zero; MAX_BEZIER_CTRL];
+    for ((nq, dq), &(q, w)) in num.iter_mut().zip(den.iter_mut()).zip(terms).take(n + 1) {
+        *nq = q.scale(w);
+        *dq = w;
+    }
+    // N^(j)(s), D^(j)(s) for j = 0..=MAX_DERIVATIVE_ORDER
+    let mut nj = [none; MAX_DERIVATIVE_ORDER + 1];
+    let mut dj = [zero; MAX_DERIVATIVE_ORDER + 1];
+    let mut falling = 1.0_f64;
+    for j in 0..=MAX_DERIVATIVE_ORDER.min(n) {
+        let m = n - j;
+        let mut pairs = [(none, one); MAX_BEZIER_CTRL];
+        let mut wpairs = [(none, one); MAX_BEZIER_CTRL];
+        for k in 0..=m {
+            if let (Some(p), Some(w), Some(&a), Some(&b)) =
+                (pairs.get_mut(k), wpairs.get_mut(k), num.get(k), den.get(k))
+            {
+                *p = (a, one);
+                *w = (IP { x: b, y: zero }, one);
+            }
+        }
+        let (nv, _) = bernstein(m, s, &pairs);
+        let (dv, _) = bernstein(m, s, &wpairs);
+        let f = Iv::exact(falling);
+        if let (Some(a), Some(b)) = (nj.get_mut(j), dj.get_mut(j)) {
+            *a = nv.scale(f);
+            *b = dv.x * f;
+        }
+        // next order: forward differences, and the factor m (exact: at most 9 * 8 * 7 * 6)
+        for k in 0..m {
+            if let (Some(&a1), Some(&b1)) = (num.get(k + 1), den.get(k + 1))
+                && let (Some(a), Some(b)) = (num.get_mut(k), den.get_mut(k))
+            {
+                *a = a1.sub(*a);
+                *b = b1 - *b;
+            }
+        }
+        #[allow(clippy::cast_precision_loss, reason = "m is at most 9")]
+        {
+            falling *= m as f64;
+        }
+    }
+    let d0 = dj[0];
+    let inv = one.div(d0);
+    let mut x = [none; MAX_DERIVATIVE_ORDER + 1];
+    x[0] = nj[0].scale(inv);
+    for j in 1..=MAX_DERIVATIVE_ORDER {
+        let mut v = nj.get(j).copied().unwrap_or(none);
+        let mut binom = 1.0_f64;
+        for i in 1..=j {
+            // C(j, i) from C(j, i - 1): exact for j up to 4
+            #[allow(clippy::cast_precision_loss, reason = "j is at most 4")]
+            {
+                binom = binom * (j + 1 - i) as f64 / i as f64;
+            }
+            let xi = x.get(j - i).copied().unwrap_or(none);
+            let di = dj.get(i).copied().unwrap_or(zero);
+            v = v.sub(xi.scale(di * Iv::exact(binom)));
+        }
+        if let Some(slot) = x.get_mut(j) {
+            *slot = v.scale(inv);
+        }
+    }
+    let mut out = [none; MAX_DERIVATIVE_ORDER];
+    out.copy_from_slice(&x[1..]);
+    out
 }
 
 fn widened(x: f64) -> Iv {
@@ -350,6 +430,49 @@ impl Param {
                 dn.sub(point.scale(dd.x)).scale(k.div(den))
             }
         }
+    }
+
+    /// The natural enclosures of `d^j P / ds^j` at `s` for `j` from 1 to
+    /// [`MAX_DERIVATIVE_ORDER`], each kind by its exact rule: a line's direction and zeros; a
+    /// circle's or an ellipse's `sweep^j (A cos(phi + j pi/2) + B sin(phi + j pi/2))`; a
+    /// Bezier, polynomial or rational, from the forward differences of its weighted controls
+    /// and weights, read through the quotient rule `x_j = (N_j - sum C(j, i) D_i x_(j-i)) / D`.
+    pub(crate) fn derivs(&self, s: Iv) -> [IP; MAX_DERIVATIVE_ORDER] {
+        let zero = Iv::exact(0.0);
+        let none = IP { x: zero, y: zero };
+        let mut out = [none; MAX_DERIVATIVE_ORDER];
+        match *self {
+            Self::Line { d, .. } => out[0] = d,
+            Self::Conic {
+                ax,
+                bx,
+                phi0,
+                sweep,
+                ..
+            } => {
+                let (sn, cs) = Trig::sin_cos((phi0 + sweep * s).0);
+                // each order turns the phase a quarter: (cos, sin) -> (-sin, cos)
+                let (mut c, mut si, mut k) = (Iv(cs), Iv(sn), Iv::exact(1.0));
+                for o in &mut out {
+                    (c, si) = (-si, c);
+                    k = k * sweep;
+                    *o = ax.scale(c).add(bx.scale(si)).scale(k);
+                }
+            }
+            Self::Cubic { p } => {
+                let one = Iv::exact(1.0);
+                let mut terms = [(p[0], one); MAX_BEZIER_CTRL];
+                for (slot, q) in terms.iter_mut().zip(p) {
+                    *slot = (q, one);
+                }
+                out = rational_derivs(3, s, &terms);
+            }
+            Self::Bernstein { n, p, mid } => {
+                let terms = bernstein_terms(n, &p, mid);
+                out = rational_derivs(n, s, &terms);
+            }
+        }
+        out
     }
 
     /// A box holding every point of the piece over `[s0, s1]`: the natural form met with
@@ -1489,36 +1612,6 @@ fn tangent_cone(par: &Param, s0: f64, s1: f64, out: &mut Vec<(f64, f64)>) {
             }
         }
     }
-}
-
-/// The control points of the polynomial Bézier `pts` over `[s0, s1]` of its parameter, by
-/// de Casteljau's algorithm (split at `s0`, keep the right; split that at the remaining
-/// fraction, keep the left).
-pub(crate) fn sub_bezier(pts: &[Point2], s0: f64, s1: f64) -> Vec<Point2> {
-    let split = |q: &[Point2], t: f64| -> (Vec<Point2>, Vec<Point2>) {
-        let mut row = q.to_vec();
-        let (mut left, mut right) = (Vec::with_capacity(q.len()), Vec::with_capacity(q.len()));
-        while let (Some(&f), Some(&l)) = (row.first(), row.last()) {
-            left.push(f);
-            right.push(l);
-            row = row
-                .windows(2)
-                .map(|w| match w {
-                    [a, b] => Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)),
-                    _ => f,
-                })
-                .collect();
-        }
-        right.reverse();
-        (left, right)
-    };
-    let (_, right) = split(pts, s0);
-    let rest = if s0 < 1.0 {
-        (s1 - s0) / (1.0 - s0)
-    } else {
-        1.0
-    };
-    split(&right, rest).0
 }
 
 /// The directions, each within a half turn of the one before, keep within an open half

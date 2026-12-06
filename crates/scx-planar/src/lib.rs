@@ -70,16 +70,17 @@ mod inward;
 mod join;
 pub mod line_split;
 mod loop_offset;
+mod loose;
 mod nurbs_segments;
 mod offset;
 mod placement;
 pub mod point_identity;
 mod polyline;
-mod profile;
 mod profiles;
 mod recognition;
 mod region;
 mod segment;
+mod segment_measure;
 mod sketch_projection;
 pub mod spline;
 mod stack;
@@ -114,6 +115,7 @@ pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };
 pub use loop_offset::{LoopOffsetError, offset_loop};
+pub use loose::LooseFault;
 pub use nurbs_segments::{NurbsSegmentsError, nurbs_segments};
 pub use offset::{
     Above, Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PastError,
@@ -127,17 +129,18 @@ pub use polyline::{
     PolylineClosest, PolylineCrossings, PolylineError, PolylineMeet, PolylineOverlap,
     polyline_closest, polyline_crossings, tangent_circles, tangent_segment_circle,
 };
-pub use profile::{
-    Bezier, H2, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, MAX_EXTENT_PIECES, ProfileError, Seg2,
-    simple_loops,
-};
 pub use profiles::{Profile, Profiles, ProfilesError, find_profiles};
 pub use recognition::{
     DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,
 };
 pub use region::{Loop, Place, Polycurve, Region, touching_pairs};
 pub use scx_num::frame::Sense;
-pub use segment::{Segment, SegmentKind, circle_point, seam_axes, seam_axis};
+pub use scx_profile::{
+    Bezier, H2, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, MAX_EXTENT_PIECES, ProfileError,
+    Region2, Seg2, SketchPlane, simple_loops,
+};
+pub use segment::{MAX_DERIVATIVE_ORDER, Segment, SegmentKind, circle_point, seam_axes, seam_axis};
+pub use segment_measure::MAX_POLYLINE_PIECES;
 pub use sketch_projection::{
     COLLAPSE, ControlSpline, EDGE_WORK, MIN_LENGTH, PARALLEL, PlaneRelation, SketchImage,
     SketchPiece, SketchProjectionError, circle_edge, circle_plane, classify_control,

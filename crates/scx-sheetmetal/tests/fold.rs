@@ -140,7 +140,7 @@ fn bracket(b: Bend) -> Sheet {
     sheet(SheetParts {
         panels: vec![
             plane("base", rect(0.0, 0.0, 100.0, 60.0)),
-            plane("flange", chart.outline(&rect(0.0, -20.0, 100.0, 0.0))),
+            plane("flange", rect(0.0, -20.0, 100.0, 0.0).moved(&chart)),
         ],
         joints: vec![Joint {
             a: anchor(0, p(0.0, 0.0), Vec2::new(1.0, 0.0)),

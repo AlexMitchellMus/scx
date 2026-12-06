@@ -663,10 +663,6 @@ fn with_end(p: Segment, q: Point2) -> Segment {
     }
 }
 
-fn cross(u: Vec2, v: Vec2) -> f64 {
-    u.x * v.y - u.y * v.x
-}
-
 /// Newton steps a crossing takes at most.
 const NEWTON_STEPS: usize = 50;
 
@@ -683,7 +679,7 @@ fn on_carrier(seg: &Segment, mut s: f64, p: &Segment) -> Option<f64> {
                 if len == 0.0 {
                     return None;
                 }
-                (cross(u, c - start) / len, cross(u, d) / len)
+                (u.cross(c - start) / len, u.cross(d) / len)
             }
             Segment::Arc {
                 centre, start, end, ..
@@ -728,13 +724,13 @@ fn crossing(a: &Segment, mut ta: f64, b: &Segment, mut tb: f64) -> Option<(f64, 
         }
         let da = a.derivative_at(ta);
         let db = b.derivative_at(tb) * -1.0;
-        let det = cross(da, db);
+        let det = da.cross(db);
         if det.abs() < 1e-14 * da.length().max(1e-300) * db.length().max(1e-300) {
             return None;
         }
         // Solve [da db] (dta, dtb) = -f.
-        ta -= cross(f, db) / det;
-        tb -= cross(da, f) / det;
+        ta -= f.cross(db) / det;
+        tb -= da.cross(f) / det;
         if !(ta.is_finite() && tb.is_finite()) {
             return None;
         }
@@ -839,7 +835,7 @@ fn hyperbola_part(p: [Point2; 3], w: f64, lo: f64, hi: f64) -> Segment {
 
 /// The part of the Bézier `b` between parameters `lo` and `hi`: the same degree (4 to
 /// [`crate::MAX_BEZIER_DEGREE`], as `b`'s is, so a [`Segment::Bezier`] still).
-fn sub_bezier(b: &crate::profile::Bezier, lo: f64, hi: f64) -> Segment {
+fn sub_bezier(b: &scx_profile::Bezier, lo: f64, hi: f64) -> Segment {
     Segment::Bezier(b.part(lo, hi))
 }
 

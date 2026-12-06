@@ -501,6 +501,16 @@ impl Extent2d {
             || self.max.y < other.min.y - tol
     }
 
+    /// True when the extents overlap on both axes in the open sense: extents that only touch
+    /// along an edge or at a corner do not overlap (SolidCraft's `Aabb2::overlaps`).
+    #[must_use]
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.min.x < other.max.x
+            && other.min.x < self.max.x
+            && self.min.y < other.max.y
+            && other.min.y < self.max.y
+    }
+
     /// True when all four bounds agree within `|tol|` (`AreEqual`, upstream default
     /// `tol = 0`).
     #[must_use]
@@ -866,6 +876,19 @@ mod tests {
 
     fn bx(x_min: f64, y_min: f64, x_max: f64, y_max: f64) -> Extent2d {
         Extent2d::from_bounds(x_min, y_min, x_max, y_max).unwrap()
+    }
+
+    #[test]
+    fn overlaps_needs_shared_area() {
+        let a = bx(0.0, 0.0, 2.0, 2.0);
+        assert!(a.overlaps(&bx(1.0, 1.0, 3.0, 3.0)));
+        assert!(a.overlaps(&bx(0.5, 0.5, 1.0, 1.0)));
+        assert!(a.overlaps(&a));
+        // Touching along an edge or at a corner is not overlapping.
+        assert!(!a.overlaps(&bx(2.0, 0.0, 3.0, 2.0)));
+        assert!(!a.overlaps(&bx(2.0, 2.0, 3.0, 3.0)));
+        assert!(!a.overlaps(&bx(3.0, 0.0, 4.0, 2.0)));
+        assert!(!a.are_disjoint(&bx(2.0, 2.0, 3.0, 3.0), 0.0));
     }
 
     /// `Scale` (#1765): the ends scale, by the y factor in y, and a negative factor reorders

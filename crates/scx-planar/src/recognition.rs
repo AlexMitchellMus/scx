@@ -22,33 +22,17 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::{eft, fmath};
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
-use crate::profile::{Loop2, Seg2};
+use scx_profile::{Loop2, Seg2};
 
 /// The vector operations the recognition keeps from the pin's construction order (`hypot`'s
 /// overflow behaviour, the order of the products).
 pub(crate) trait Vector2 {
-    fn is_finite(&self) -> bool;
-    fn cross(self, rhs: Self) -> f64;
     fn length_hypot(self) -> f64;
-    fn perp(self) -> Self;
-    fn angle(self) -> f64;
 }
 
 impl Vector2 for Vec2 {
-    fn is_finite(&self) -> bool {
-        self.x.is_finite() && self.y.is_finite()
-    }
-    fn cross(self, rhs: Self) -> f64 {
-        self.x * rhs.y - self.y * rhs.x
-    }
     fn length_hypot(self) -> f64 {
         fmath::hypot(self.x, self.y)
-    }
-    fn perp(self) -> Self {
-        Self::new(-self.y, self.x)
-    }
-    fn angle(self) -> f64 {
-        fmath::atan2(self.y, self.x)
     }
 }
 

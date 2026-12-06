@@ -22,6 +22,7 @@ use scx_num::certified::gamma;
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::motion2::Rigid2;
 use scx_num::vector2d::{Point2, Vec2};
 
 /// The highest degree of a [`Seg::Bezier`]: the pin's.
@@ -146,29 +147,10 @@ impl Measure {
     }
 }
 
-/// `a × b`.
-pub(crate) fn cross(a: Vec2, b: Vec2) -> f64 {
-    a.x * b.y - a.y * b.x
-}
-
-/// `v` a quarter turn counter-clockwise.
-pub(crate) const fn perp(v: Vec2) -> Vec2 {
-    Vec2::new(-v.y, v.x)
-}
-
-fn finite(p: Point2) -> bool {
-    p.x.is_finite() && p.y.is_finite()
-}
-
-/// The point a fraction `t` of the way from `a` to `b`.
-fn lerp(a: Point2, b: Point2, t: f64) -> Point2 {
-    a + (b - a) * t
-}
-
 /// The arc's radius (the mean of its ends'), its start angle and its signed sweep.
 pub(crate) fn arc_angles(centre: Point2, start: Point2, end: Point2, sense: Sense) -> [f64; 3] {
     let (u, v) = (start - centre, end - centre);
-    let turn = fmath::atan2(cross(u, v), u.dot(v));
+    let turn = fmath::atan2(u.cross(v), u.dot(v));
     let sweep = match sense {
         Sense::Forward if turn <= 0.0 => turn + TAU,
         Sense::Reversed if turn >= 0.0 => turn - TAU,
@@ -194,7 +176,7 @@ fn level(points: &[Point2], t: f64) -> Vec<Point2> {
     points
         .iter()
         .zip(points.iter().skip(1))
-        .map(|(a, b)| lerp(*a, *b, t))
+        .map(|(a, b)| a.lerp(*b, t))
         .collect()
 }
 
@@ -260,6 +242,48 @@ fn conic_hom(start: Point2, apex: Point2, end: Point2, weight: f64) -> [Hom; 3] 
 }
 
 impl Seg {
+    /// The segment moved by `m`: its points move, an arc's centre with them, and an arc keeps
+    /// its sense. Exact for every kind, since a rigid motion maps each one to one of its own
+    /// kind.
+    #[must_use]
+    pub fn moved(&self, m: &Rigid2) -> Self {
+        let m = |p: Point2| m.point(p);
+        match *self {
+            Self::Line { start, end } => Self::Line {
+                start: m(start),
+                end: m(end),
+            },
+            Self::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => Self::Arc {
+                centre: m(centre),
+                start: m(start),
+                end: m(end),
+                sense,
+            },
+            Self::Conic {
+                start,
+                apex,
+                end,
+                weight,
+            } => Self::Conic {
+                start: m(start),
+                apex: m(apex),
+                end: m(end),
+                weight,
+            },
+            Self::Cubic { points } => Self::Cubic {
+                points: points.map(m),
+            },
+            Self::Bezier { ref points } => Self::Bezier {
+                points: points.iter().copied().map(m).collect(),
+            },
+        }
+    }
+
     /// Whether it is a segment: [`SegFault`] says why not.
     ///
     /// # Errors
@@ -270,7 +294,7 @@ impl Seg {
             Self::Conic { weight, .. } => weight.is_finite(),
             _ => true,
         };
-        if !(points.iter().copied().all(finite) && weight_finite) {
+        if !(points.iter().copied().all(Point2::is_finite) && weight_finite) {
             return Err(SegFault::NotFinite);
         }
         match self {
@@ -411,7 +435,7 @@ impl Seg {
             return self.end();
         }
         match self {
-            &Self::Line { start, end } => lerp(start, end, t),
+            &Self::Line { start, end } => start.lerp(end, t),
             &Self::Arc {
                 centre,
                 start,
@@ -587,7 +611,7 @@ impl Seg {
             }
             _ => {
                 for p in self.control_points() {
-                    if !finite(p) {
+                    if !p.is_finite() {
                         return None;
                     }
                     hull.add(p);
@@ -639,7 +663,7 @@ impl Seg {
             } => {
                 let (u, v) = (apex - a, b - a);
                 let (p, q) = (a.x * b.y, a.y * b.x);
-                let tri = cross(u, v) * 0.5;
+                let tri = u.cross(v) * 0.5;
                 let Some((f, fb)) = conic_factor(weight) else {
                     return Measure {
                         value: f64::NAN,

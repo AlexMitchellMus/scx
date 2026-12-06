@@ -4,17 +4,18 @@
 //!
 //! These are the pin's `prism::profile::{Seg2, Loop2}` as data. A [`Seg2`] is not checked
 //! when made: an arc may have a NaN radius, a conic a weight of any size. The readers that
-//! build one decide what is admitted (DX3), and [`loop_circle`](crate::loop_circle),
-//! [`loop_ellipse`](crate::loop_ellipse) and [`conic_ellipse`](crate::conic_ellipse) answer
-//! `None` for any such value. [`Region`](crate::Region) and [`Segment`](crate::Segment) are
-//! the checked, certified form of a profile; these are the loose one.
+//! build one decide what is admitted (DX3), and scx-planar's `loop_circle`, `loop_ellipse` and
+//! `conic_ellipse` answer `None` for any such value. scx-planar's `Region` and `Segment` are
+//! the checked, certified form of a profile; these are the loose one (moved here from
+//! scx-planar unchanged, PF1589).
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
 //! | `Seg2::Bezier { n: u8, p: [Point2; 10] }`, any `n`, tail unused | [`Bezier`]: `n` checked at construction ([`ProfileError::BezierDegree`]), the tail kept zero, so equality is the controls' |
 //! | `Seg2::end()` of a bad Bezier is `Vec2::UNDEF` | none: a [`Bezier`] has an end |
 //! | points are `Vec2` | [`Point2`] |
-//! | `Loop2::{signed_area, ..}`, `Region2` | none here (areas are [`Region`](crate::Region)'s) |
+//! | `Loop2::{signed_area, ..}` | none here (areas are scx-planar `Region`'s) |
+//! | `Region2` (cad-values, the loose region) | [`Region2`](crate::Region2) |
 //! | `Region2::extent_along(d, eps)`, `seg_max_along`, `span_max_along` | [`Loop2::extent_along`] (the outer loop; holes lie inside it), [`Seg2::max_along`]; `d` a [`UnitVec2`], so no non-unit refusal; `None` becomes [`ProfileError`] |
 //! | `simple_loops`, `simple_loops_with_data` | [`simple_loops`], one function carrying data (use `()` for none) |
 
@@ -128,16 +129,15 @@ impl Bezier {
         })
     }
 
-    /// The part between parameters `lo` and `hi` (de Casteljau,
-    /// [`crate::general::sub_bezier`]): the same number of controls, so the same degree,
-    /// which needs no check again.
-    pub(crate) fn part(&self, lo: f64, hi: f64) -> Self {
+    /// The part between parameters `lo` and `hi` (de Casteljau, [`sub_bezier`]): the same
+    /// number of controls, so the same degree, which needs no check again.
+    #[must_use]
+    pub fn part(&self, lo: f64, hi: f64) -> Self {
         let mut controls = [Point2::new(0.0, 0.0); MAX_BEZIER_CTRL];
         let mut end = self.end;
-        for (slot, &c) in
-            controls
-                .iter_mut()
-                .zip(&crate::general::sub_bezier(self.controls(), lo, hi))
+        for (slot, &c) in controls
+            .iter_mut()
+            .zip(&sub_bezier(self.controls(), lo, hi))
         {
             *slot = c;
             end = c;
@@ -220,7 +220,6 @@ impl Bezier {
 
 /// One boundary segment, in a frame's coordinates, as a path gives it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[non_exhaustive]
 pub enum Seg2 {
     /// The line from `a` to `b`.
     Line {
@@ -629,4 +628,50 @@ pub fn simple_loops<K: Clone, T: Clone>(
         }
     }
     out
+}
+
+/// The control points of the polynomial Bézier `pts` over `[s0, s1]` of its parameter, by
+/// de Casteljau's algorithm ([`casteljau_part`]).
+#[must_use]
+pub fn sub_bezier(pts: &[Point2], s0: f64, s1: f64) -> Vec<Point2> {
+    casteljau_part(pts, s0, s1, |a, b, t| {
+        Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
+    })
+}
+
+/// The controls of the Bézier `pts` over `[s0, s1]` of its parameter, for controls of any
+/// type (`lerp` their affine step: points, or a rational curve's homogeneous controls), by de
+/// Casteljau's algorithm: split at `s0` and keep the right, split that at the remaining
+/// fraction and keep the left.
+#[must_use]
+pub fn casteljau_part<T: Copy>(
+    pts: &[T],
+    s0: f64,
+    s1: f64,
+    lerp: impl Fn(T, T, f64) -> T,
+) -> Vec<T> {
+    let split = |q: &[T], t: f64| -> (Vec<T>, Vec<T>) {
+        let mut row = q.to_vec();
+        let (mut left, mut right) = (Vec::with_capacity(q.len()), Vec::with_capacity(q.len()));
+        while let (Some(&f), Some(&l)) = (row.first(), row.last()) {
+            left.push(f);
+            right.push(l);
+            row = row
+                .windows(2)
+                .map(|w| match w {
+                    [a, b] => lerp(*a, *b, t),
+                    _ => f,
+                })
+                .collect();
+        }
+        right.reverse();
+        (left, right)
+    };
+    let (_, right) = split(pts, s0);
+    let rest = if s0 < 1.0 {
+        (s1 - s0) / (1.0 - s0)
+    } else {
+        1.0
+    };
+    split(&right, rest).0
 }

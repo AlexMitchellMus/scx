@@ -3,7 +3,7 @@
 //! every point of it (research 74 §25).
 
 use scx_brep::{Brep, EdgeId, FaceId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
@@ -97,34 +97,42 @@ pub fn tangent_all_along(
 /// oriented normal is the surface's normal reversed; the angle is between the two oriented
 /// normals, so two faces of one sheet across a smooth edge make 0. The proof is
 /// [`tangent_all_along`]'s, over the closed-form normal fields: one analytic surface
-/// oriented alike on both sides is `Tangent` with bound 0.
+/// oriented alike on both sides is `Tangent` with bound 0. A face with no such field (a
+/// NURBS surface, or a blend's placed net) is read through `pcurves`' entry for it, the
+/// curve's image on its surface at the curve's own parameter, as [`tangent_all_along`]
+/// reads such a face through its edge use's pcurve (the pin's route); the other entry is
+/// not read where its surface has a field.
 ///
 /// # Errors
 ///
 /// Refused for an angle not finite, negative or not below pi
-/// ([`Tolerance`](crate::BodyqRefusal::Tolerance)). Unsupported for a surface with no
-/// closed-form normal field (a NURBS or procedural surface,
-/// [`Nurbs`](crate::BodyqUnsupported::Nurbs) naming its face). Exhausted or cancelled by
+/// ([`Tolerance`](crate::BodyqRefusal::Tolerance)). Unsupported for a surface with neither a
+/// closed-form normal field nor a NURBS form and a pcurve (a procedural surface with no
+/// exact net, or a NURBS one given no pcurve; [`Nurbs`](crate::BodyqUnsupported::Nurbs)
+/// naming its face). Exhausted or cancelled by
 /// `budget` and `stop`.
 pub fn tangent_between(
     curve: &Curve,
     interval: Extent1d,
     faces: [(&Surface, FaceId, bool); 2],
+    pcurves: [Option<&Curve2>; 2],
     max_angle: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Tangency, BodyqError> {
     let claim = angle_claim(max_angle)?;
     let [(sa, fa, ra), (sb, fb, rb)] = faces;
+    let [pa, pb] = pcurves;
     let turn = if ra == rb { 1.0 } else { -1.0 };
-    let pair = Faces::between([(sa, fa), (sb, fb)], turn)?;
+    let pair = Faces::between_read([(sa, fa, pa), (sb, fb, pb)], interval, turn)?;
     let e = Edge::across(curve, interval.min(), interval.max(), pair);
     let proof = match &e.faces {
+        Faces::Same => return Ok(Tangency::Tangent { bound: 0.0 }),
         Faces::Two(f) => match claim.turned(&e, f, budget, stop)? {
             Some(proof) => proof,
             None => claim.along(&e, f, budget, stop)?,
         },
-        _ => return Ok(Tangency::Tangent { bound: 0.0 }),
+        Faces::Uses { sides, net } => claim.along_uses(&e, sides, *net, budget, stop)?,
     };
     Ok(answer(&proof))
 }

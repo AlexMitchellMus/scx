@@ -308,3 +308,86 @@ fn a_composed_factor_not_finite_or_without_an_axis_is_refused() {
         assert_eq!(e, SweepSolidError::Refused(SweepSolidRefusal::Composed));
     }
 }
+
+/// The bull-nose mill of brep-bench `swept/bull-nose-along-line-arc-line`: radius 2, corner
+/// radius 0.5, flat end at z = -1.5, top at z = 5, turned about the z axis.
+fn bull_nose() -> Brep {
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let segs = vec![
+        Segment::line(q(0.0, -1.5), q(1.5, -1.5)),
+        Segment::arc(q(1.5, -1.0), q(1.5, -1.5), q(2.0, -1.0), Sense::Forward),
+        Segment::line(q(2.0, -1.0), q(2.0, 5.0)),
+        Segment::line(q(2.0, 5.0), q(0.0, 5.0)),
+        Segment::line(q(0.0, 5.0), q(0.0, -1.5)),
+    ];
+    let region = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    let f = Frame::new(p(0.0, 0.0, 0.0), v(0.0, -1.0, 0.0), Vec3::X).unwrap();
+    scx_make::revolve(
+        &region,
+        &f,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// brep-bench `swept/bull-nose-along-line-arc-line` (PF1571): the bull-nose slid 20 along x,
+/// round a quarter turn of radius 10 and 20 along y, the path's pieces joining tangent. Its
+/// swept solid is the union of the pieces' sweeps, whose walls meet along the corner's
+/// meridians where the pieces join (a cylinder on a tangent of a torus's centre circle, two
+/// tori whose centre circles touch: scx-ssi `bend`). The tool is convex and the path bends
+/// wider than the tool, so each level's section is the path's offset band by the tool's
+/// radius there: `V = 2 L A + V_tool` (`L` the path's length, `A` the profile's area), and
+/// the block less it is the case's truth, 24653.516723445 (the same formula below z = 0).
+#[test]
+fn a_bull_nose_along_a_line_an_arc_and_a_line_fills_its_offset_band() {
+    let mill = bull_nose();
+    let path = [
+        Motion::Translate(v(20.0, 0.0, 0.0)),
+        Motion::Turn {
+            origin: p(20.0, 10.0, 0.0),
+            axis: Vec3::Z,
+            angle: PI / 2.0,
+        },
+        Motion::Translate(v(0.0, 20.0, 0.0)),
+    ];
+    let s = pieces(&mill, &path).unwrap();
+    assert_eq!(s.route, Route::Pieces);
+    let length = 40.0 + 5.0 * PI;
+    let quarter = PI * 0.25 / 4.0;
+    // the tool: the cylinder r 2 over z -1..5, the disc r 1.5 over -1.5..-1, and the corner's
+    // quarter disc turned at its centroid 1.5 + 4 (0.5) / (3 pi)
+    let corner = TAU * (1.5 + 2.0 / (3.0 * PI)) * quarter;
+    let tool = PI * 4.0 * 6.0 + PI * 2.25 * 0.5 + corner;
+    close(
+        volume(&s.body),
+        2.0 * length * (12.0 + 0.75 + quarter) + tool,
+    );
+    checked(&s.body);
+    // the case: the block -10..40 x -10..40 x -10..0 less the swept solid
+    let block = boxed([-10.0, 40.0], [-10.0, 40.0], [-10.0, 0.0]);
+    let cut =
+        with_cx(|cx| scx_boolean::boolean(&block, &s.body, scx_boolean::BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    let below = PI * 4.0 + PI * 2.25 * 0.5 + corner;
+    close(
+        volume(&cut),
+        25000.0 - (2.0 * length * (2.0 + 0.75 + quarter) + below),
+    );
+    close(volume(&cut), 24653.516723445);
+    checked(&cut);
+}
+
+/// `scx_check` at import scope: a clean solid.
+fn checked(b: &Brep) {
+    let d = doc();
+    let mut plain = PlainCx::new();
+    let report = scx_check::check(b, &mut plain.cx(&d), scx_check::Scope::Import).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    assert_eq!(report.class, scx_check::Class::Solid);
+}

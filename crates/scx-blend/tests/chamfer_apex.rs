@@ -682,7 +682,10 @@ fn three_chamfers_of_both_convexities_mitre_at_an_inside_top_corner() {
 
 #[test]
 fn chamfer_corners_off_the_closed_forms_stay_refused_by_name() {
-    // a crowded vertex: three of an octahedron vertex's four edges
+    // a crowded vertex: three of an octahedron vertex's four edges, the rails beside its
+    // sharp edge reaching it apart (the chamfer to -x deeper), the Facet asked: no one facet
+    // holds the corner's points. The Mitre there is built, the half-space polytope (row
+    // PF1297, `pf1297_pin_built_corners`).
     let r = 10.0;
     let o = octa(r);
     let top = p(0.0, 0.0, r);
@@ -690,12 +693,20 @@ fn chamfer_corners_off_the_closed_forms_stay_refused_by_name() {
         .iter()
         .map(|q| edge_at(&o, top.midpoint(*q)))
         .collect();
+    let asks = [
+        equal(vec![three[0], three[2]], 1.0),
+        equal(vec![three[1]], 1.5),
+    ];
     assert_eq!(
-        route(&o, &[equal(three, 1.0)], &BlendOptions::default(), top),
+        route(&o, &asks, &facet(), top),
         CornerRoute::Unsupported {
-            event: CornerEvent::Apex,
+            event: CornerEvent::Facet,
             row: "BL22b"
         }
+    );
+    assert_eq!(
+        route(&o, &asks, &BlendOptions::default(), top),
+        CornerRoute::Built(CornerEvent::Apex)
     );
 }
 

@@ -21,7 +21,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::NurbsCurve;
 
 use crate::Segment;
-use crate::profile::MAX_BEZIER_DEGREE;
+use scx_profile::MAX_BEZIER_DEGREE;
 
 /// Why a NURBS curve is not read as segments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -76,7 +76,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, Lies, Tangency, curve_lies_on_face, tangent_between};
-use scx_boolean::{Tool, split_faces};
+use scx_boolean::{BooleanError, BooleanRefusal, SplitRefusal, Tool, split_faces};
 use scx_brep::op::Cx;
 use scx_brep::{
     Brep, EdgeId, EdgeShape, Entity, FaceId, LoopRecord, UseGeom, VertexId, VertexRecord,
@@ -96,7 +96,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
     Aim, ContinueAs, GapError, Short, SideGrown, Surface, curve_surface_gap, extend_sides,
-    same_surface,
+    pcurve_of, same_surface,
 };
 
 use super::{
@@ -230,7 +230,10 @@ pub(super) fn close(
     // 2. Each ring cut by the others.
     // perf: a NURBS ring tangent to a plane ring (box_with_large_fillet_2/4) spends about
     // 10 G instr:u in the general SSI before it refuses the pair Unresolved at the sheet's rim
-    // (main refused at 0.6 G, before any ring); SD41, PF1514.
+    // (main refused at 0.6 G, before any ring); SD41, PF1514. Since PF1573 the round's ring,
+    // which every other ring stops short in, stays whole and the last ring is cut too before
+    // the open-piece test names TangentNeighbours as the pin: the whole replay case
+    // 12.68 G -> 13.79 G instr:u (_2) and 12.42 G -> 13.77 G (_4).
     let mut cut: Vec<Brep> = Vec::with_capacity(rings.len());
     for (i, r) in rings.iter().enumerate() {
         let tools: Vec<Tool<'_>> = rings
@@ -242,8 +245,19 @@ pub(super) fn close(
                 facing: o.face,
             })
             .collect();
-        let done = split_faces(&r.sheet, &[r.face], &tools, cx).map_err(LocalError::Boolean)?;
-        cut.push(done.body);
+        // A ring every other ring's cut stops short in (each ends inside it, at a tool's rim
+        // or hole) is not split: the pin's `piecewise_merge` leaves it whole, its kept piece
+        // then judged by step 4 as any other. `split_faces` drops such cuts itself where
+        // another splits the face; where none does it names the first, which here means the
+        // same, the ring as it was (box_with_large_fillet_2/4: the round's ring runs 1.118
+        // past the plane rings' rims, its surface's domain being wider than the face).
+        match split_faces(&r.sheet, &[r.face], &tools, cx) {
+            Ok(done) => cut.push(done.body),
+            Err(BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::ToolStopsShort {
+                ..
+            }))) => cut.push(r.sheet.clone()),
+            Err(e) => return Err(LocalError::Boolean(e)),
+        }
     }
     // 3. The kept pieces of each ring, by their sides.
     let on_gap = |work: &mut Work<'_, '_>, s: &Side| -> Result<bool, LocalError> {
@@ -334,6 +348,9 @@ pub(super) fn close(
         }
         across.push(ring_across);
     }
+    // Every open piece is read before the patch is called not enclosed, as the pin's loop
+    // over the patch's faces: a tangent edge on any open piece is the limit.
+    let mut open_any = false;
     for (i, pieces) in kept.iter().enumerate() {
         for (k, piece) in pieces.iter().enumerate() {
             let sides_across = nth(nth(&across, i)?, k)?;
@@ -344,6 +361,7 @@ pub(super) fn close(
             if !open {
                 continue;
             }
+            open_any = true;
             // The pin's `open_piece_limit`: an edge to another ring's piece proved smooth
             // all along is the limit; one not proved smooth is not.
             let ri = nth(&rings, i)?;
@@ -384,8 +402,10 @@ pub(super) fn close(
                     }
                 }
             }
-            return Err(refuse(NoClosure::NotEnclosed));
         }
+    }
+    if open_any {
+        return Err(refuse(NoClosure::NotEnclosed));
     }
     // 5. Each neighbour's run replaced by its pieces' boundary off the gap.
     let mut ends: Vec<(VertexId, Point3)> = Vec::new();
@@ -564,10 +584,19 @@ fn smooth_along(
     ivl: Extent1d,
     r: [&Ring; 2],
 ) -> Result<bool, LocalError> {
+    // A NURBS ring is read through the curve's exact image on its surface (the pin's
+    // `tangent_all_along` reads the merged patch edge's pcurve there); with no exact image
+    // (`pcurve_of`'s typed refusal) the ring is not read and the side is not proved smooth.
+    let pcurve = |r: &Ring| match r.surface {
+        Surface::Nurbs(_) => pcurve_of(curve, &r.surface, ivl, work.body.resolution()).ok(),
+        _ => None,
+    };
+    let [pa, pb] = r.map(pcurve);
     let t = tangent_between(
         curve,
         ivl,
         r.map(|r| (&r.surface, r.face, r.flip)),
+        [pa.as_ref(), pb.as_ref()],
         PARALLEL_ANGLE_RAD,
         work.budget,
         work.stop,

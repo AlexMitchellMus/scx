@@ -19,7 +19,7 @@ use crate::joint::{Lap, Rip};
 use crate::outline::Outline;
 use crate::refusal::{JointRefusal, Refusal, SheetDefect, SheetError};
 use crate::rigid::Rigid2;
-use crate::seg::{Seg, cross, perp};
+use crate::seg::Seg;
 use crate::sheet::{JointId, PanelId, Sheet};
 use crate::surface::Surface;
 
@@ -186,7 +186,7 @@ pub(crate) fn rip_bands(
 fn square(surface: &Surface, q: Point2, way: Vec2, side: f64) -> Option<Vec2> {
     let [e, f, g] = surface.metric(q);
     let dot = |x: Vec2, y: Vec2| x.x * y.x * e + (x.x * y.y + x.y * y.x) * f + x.y * y.y * g;
-    let across = perp(way) * side;
+    let across = way.perp() * side;
     let ww = dot(way, way);
     if ww.is_nan() || ww <= 0.0 {
         return None;
@@ -205,7 +205,7 @@ fn moved(curve: &[Seg], d: f64) -> Option<Vec<Seg>> {
         .map(|s| match *s {
             Seg::Line { start, end } => {
                 let u = (end - start).normalized()?;
-                let left = perp(*u) * d;
+                let left = (*u).perp() * d;
                 Some(Seg::Line {
                     start: start + left,
                     end: end + left,
@@ -269,7 +269,7 @@ pub(crate) fn curve_through(points: &[Point2]) -> (Vec<Seg>, bool) {
     let Some(d) = (b - a).normalized() else {
         return (Vec::new(), false);
     };
-    if points.iter().all(|p| cross(*p - a, *d).abs() <= RIP_TOL) {
+    if points.iter().all(|p| (*p - a).cross(*d).abs() <= RIP_TOL) {
         return (vec![Seg::Line { start: a, end: b }], true);
     }
     let n = points.len();
@@ -355,7 +355,7 @@ pub(crate) struct RipSide {
 impl RipSide {
     /// `band`'s cut placed by `place`, run along the rip (`along`, the `a` panel's) or against it.
     pub(crate) fn of(joint: JointId, band: &RipBand, place: &Rigid2, along: bool) -> Self {
-        let cut: Vec<Seg> = band.inner.iter().map(|s| place.seg(s)).collect();
+        let cut: Vec<Seg> = band.inner.iter().map(|s| s.moved(place)).collect();
         let [e0, e1] = band.ends.map(|p| place.point(p));
         let middle = place.point(band.middle);
         if along {
@@ -393,7 +393,7 @@ impl Straight {
         };
         let [start, end] = side.ends;
         let way = *(end - start).normalized()?;
-        if cross(side.middle - start, way).abs() > ON_OUTLINE {
+        if (side.middle - start).cross(way).abs() > ON_OUTLINE {
             return None;
         }
         Some(Self {
@@ -406,7 +406,7 @@ impl Straight {
 
     /// Whether `p` lies on the edge's line, within [`ON_OUTLINE`].
     fn on(&self, p: Point2) -> bool {
-        cross(p - self.start, self.way).abs() <= ON_OUTLINE
+        (p - self.start).cross(self.way).abs() <= ON_OUTLINE
     }
 }
 
@@ -791,9 +791,9 @@ fn classify(
     ) {
         return Ok(Corner::Reached(c.u, c.at));
     }
-    let across = cross(ta, tb);
+    let across = ta.cross(tb);
     if across.abs() > 1e-12 {
-        let (u, v) = (cross(pb - pa, tb) / across, cross(pb - pa, ta) / across);
+        let (u, v) = ((pb - pa).cross(tb) / across, (pb - pa).cross(ta) / across);
         if u > 0.0 && v > 0.0 && u <= MITER_LIMIT * gap && v <= MITER_LIMIT * gap {
             return Ok(Corner::Both(pa + ta * u));
         }

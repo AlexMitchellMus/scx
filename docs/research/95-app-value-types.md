@@ -166,7 +166,7 @@ the kernel's check; then `Segment` answers. Two differences hold for every row o
 
 | pin item | class | scx | difference |
 |---|---|---|---|
-| `MAX_DERIVATIVE_ORDER` (4) | b | | B12 |
+| `MAX_DERIVATIVE_ORDER` (4) | b | `scx_planar::MAX_DERIVATIVE_ORDER` | B12 (built) |
 | `ArcMap { angle, mirrored, scale }`, `ArcMap::turn` | b | | B14 |
 | `ArcMap::rigid(f)` (reads a turn off a closure) | c | | |
 | `Similarity2::{new, scale, angle, apply}` | b | | B14 |
@@ -176,32 +176,32 @@ the kernel's check; then `Segment` answers. Two differences hold for every row o
 | `regions_apart(regions, gap)` | c | | tool batching (cut many extrusions as one) |
 | `Seg2Geom::check(max_abs)` | a | the checked constructors (`Segment::*`, `Region::new`) refuse with typed errors | the pin's limits (radius 1e-12..max_abs, start within 1e6 rad, weight 1e-12..1e12) are app input policy (c); a whole loose-to-checked entry is PF1593's |
 | `Seg2Geom::derivative(t)` | a | `Segment::derivative_at(s)` | D14 |
-| `Seg2Geom::derivatives(t, order)` (exact, order <= 4) | b | | B12 |
+| `Seg2Geom::derivatives(t, order)` (exact, order <= 4) | b | `Segment::derivatives(s, order) -> Option<Vec<Vec2>>` | B12 (built); `s` is `point_at`'s parameter |
 | `Seg2Geom::start`, `end` | a | `Segment::start`, `end`; loose `Seg2::start/end -> Option` | |
 | `Seg2Geom::point_at`, `mid` | a | `Segment::point_at` | D5, D14 |
 | `Seg2Geom::start_tangent`, `end_tangent` (fallback +X) | a | `derivative_at(0 / 1).normalized()` | the +X fallback is the app's |
 | `Seg2Geom::reversed` | a | `Segment::reversed`, `profile::Seg2::reversed` | |
 | `Seg2Geom::map_controls(f)`, `mapped(f, ArcMap)`, `similar(&Similarity2)` | b | `Segment::translated`, `Bezier::translated` only | B14 |
-| `Seg2Geom::bounds` (exact line and arc; curves off a 1e-3 polyline) | b | `ellipse_bounds`, `point_bounds`; sheet metal `Seg::hull` | B15 |
-| `Seg2Geom::length` (exact line and arc; Gauss-Legendre 16 x 5 for curves) | b | `Segment::length_bound` (an upper bound); sheet metal `Seg::length(tol) -> Measure` (an enclosure) | B22 |
-| `Seg2Geom::MIN_SPLIT`, `split_at`, `part`, `split_half` | b | sheet metal `Seg::split_at`; loose `Bezier` sub-range (`general::sub_bezier`) | B17 |
+| `Seg2Geom::bounds` (exact line and arc; curves off a 1e-3 polyline) | b | `Segment::bounds() -> Option<Extent2d>`; sheet metal `Seg::hull` until PF1609 | B15 (built): a box proved to hold the curve |
+| `Seg2Geom::length` (exact line and arc; Gauss-Legendre 16 x 5 for curves) | b | `Segment::length(tol) -> Option<Extent1d>` (an enclosure, sheet metal's bounds); `Segment::length_bound` | B22 (built) |
+| `Seg2Geom::MIN_SPLIT`, `split_at`, `part`, `split_half` | b | `Segment::split_at(s)`, `Segment::part(s0, s1)` (`split_half` is `split_at(0.5)`) | B17 (built): refuses a cut outside (0, 1) or a conic sliver whose ends round together, where the pin clamps to 1e-9 |
 | `Seg2Geom::closest_param`, `distance_to` | b | `polyline_closest` (polylines), `loop_nearest` (loop to loop) | B18 |
 | `Seg2Geom::area_term` | a | inside `Loop::signed_area` / `Region::area` (exact, with a bound) | D15 |
-| `Seg2Geom::chords(tol)`, `polyline(tol)` (Wang's bound, 2..4096 pieces) | b | | B19 |
+| `Seg2Geom::chords(tol)`, `polyline(tol)` (Wang's bound, 2..4096 pieces) | b | `Segment::chord_count(tol)`, `Segment::polyline(tol)`, `MAX_POLYLINE_PIECES` | B19 (built); ellipse and hyperbola by proved second-derivative bounds |
 | `Loop2Geom::signed_area` | a | `Loop::signed_area`, `signed_area_bounded` | D15 |
 | `Loop2Geom::reversed` | a | `Loop2::reversed` | |
 | `Loop2Geom::is_ccw`, `ccw` | a | `Region::new` orients the loops and records `outer_reversed` / `holes_reversed` | |
 | `Loop2Geom::joints` | c | | an iteration helper |
-| `Loop2Geom::polyline` | b | | B19 |
+| `Loop2Geom::polyline` | b | `Loop::polyline(tol)` | B19 (built) |
 | `Loop2Geom::contains` (even-odd on a 1e-3 polyline) | a | `Region::classify -> Place` (exact, with an on-boundary answer) | D16 |
-| `Loop2Geom::centroid` (off a 1e-3 polyline) | b | | B20 |
+| `Loop2Geom::centroid` (off a 1e-3 polyline) | b | `Loop::centroid()` | B20 (built): exact area moments |
 | `Loop2Geom::is_closed(tol)` | a | `Loop::new` (closure checked at the resolution), `Loop::closed` | |
 | `Loop2Geom::inradius`, `Region2Geom::inradius` (grid search) | c | | a sizing heuristic of the app |
 | `Region2Geom::area` | a | `Region::area` | D15 |
-| `Region2Geom::interior_point` | b | | B20 |
+| `Region2Geom::interior_point` | b | `Region::interior_point() -> Option<Point2>` | B20 (built): each candidate proved `Inside` by `classify` |
 | `Region2Geom::contains` | a | `Region::classify` | D16 |
 | `Region2Geom::triangulate` (trapezoid strips of a polyline) | c | `scx_tess::cdt::triangulate` for kernel meshes | preview fill |
-| `Region2Geom::centroid` | b | | B20 |
+| `Region2Geom::centroid` | b | `Region::centroid() -> Option<Point2>` | B20 (built): exact area moments |
 
 ### 3.6 `chain.rs`, `interval.rs`, `lib.rs`
 

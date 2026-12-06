@@ -48,7 +48,7 @@ use crate::fold::{Bent, Fold, FoldedPanel};
 use crate::holes::Circle;
 use crate::outline::Outline;
 use crate::rigid::Rigid3;
-use crate::seg::{Seg, perp};
+use crate::seg::Seg;
 use crate::sheet::PanelId;
 use crate::surface::Surface;
 
@@ -498,7 +498,7 @@ impl<'a> BendZone<'a> {
         let ([n0, n1], [f0, f1]) = (z.near, z.far);
         let start = n0;
         let along = *(n1 - n0).normalized()?;
-        let left = perp(along);
+        let left = along.perp();
         let across = if (f0 - start).dot(left) < 0.0 {
             -left
         } else {
