@@ -34,7 +34,7 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_planar::{LoopId, Region, Segment, SegmentRef};
+use scx_planar::{LoopId, Polycurve, Region, Segment, SegmentRef};
 use scx_surface::{Cylinder, Plane, Surface, SurfaceError};
 
 use crate::Made;
@@ -152,6 +152,97 @@ pub fn extrude_joined(
     })
 }
 
+/// The faces of an open extrusion ([`extrude_sheet`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SheetWalls {
+    /// The wall of each segment of the polycurve, in its order.
+    pub walls: Vec<FaceId>,
+}
+
+/// The open (uncapped) extrusion of `profile`, placed in `frame`'s `x, y` plane, along
+/// `frame`'s z axis from `span.start` to `span.end`: the walls alone, as one sheet (the
+/// outside on both sides of each face), with no caps (the pin's `sweep::extrude` with `cap`
+/// false, straight: `create_linear_sweep`, a wall per curve). Each segment sweeps its wall
+/// as [`extrude`]'s do (a line a plane, an arc or a circle a cylinder, an ellipse arc or a
+/// cubic its exact surface of linear extrusion), between a rim edge at each height; an
+/// upright joins the rims at each joint and, for an open polycurve, at each end, where the
+/// sheet's free boundary runs. A closed polycurve sweeps a tube open at both ends.
+///
+/// # Errors
+///
+/// - [`Refusal::Resolution`] when the polycurve was built at a resolution other than
+///   `doc`'s.
+/// - [`Refusal::Span`] when a height is not finite or they are not more than the
+///   resolution apart.
+/// - [`Unsupported::Segment`] for a segment kind other than a line, an arc, a circle, an
+///   ellipse arc or a cubic.
+/// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
+pub fn extrude_sheet(
+    profile: &Polycurve,
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SheetWalls>, MakeError> {
+    extrude_sheet_joined(profile, &[], frame, span, cx)
+}
+
+/// [`extrude_sheet`] with the segments that continue the one before them as one curve:
+/// `joins[i]` where segment `i` starts at a joint within one piece (the Bézier spans of one
+/// NURBS curve), so the two make one run with one wall each and no upright between them, as
+/// [`extrude_joined`] does for a region's loops. Missing entries are false; an open
+/// polycurve's first segment always starts a run.
+///
+/// # Errors
+///
+/// As [`extrude_sheet`].
+pub fn extrude_sheet_joined(
+    profile: &Polycurve,
+    joins: &[bool],
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SheetWalls>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
+    if profile.resolution() != doc.resolution() {
+        return Err(MakeError::Refused(Refusal::Resolution {
+            region: profile.resolution(),
+            document: doc.resolution(),
+        }));
+    }
+    let floor = doc.resolution().zone();
+    let (start, end) = (span.start.mm(), span.end.mm());
+    let apart = (end - start).abs();
+    // NaN is not finite and not above the floor, so it is refused here too.
+    if !(start.is_finite() && end.is_finite() && apart.is_finite() && apart > floor.mm()) {
+        return Err(MakeError::Refused(Refusal::Span { start, end, floor }));
+    }
+    let (lo, hi) = if start < end {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    let place = Place::of(frame);
+    let mut asm = Assembly::one_sheet(doc)?;
+    let at = |segment: usize| SegmentRef {
+        in_loop: LoopId::Outer,
+        segment,
+    };
+    let ring = ring(
+        &mut asm,
+        &place,
+        profile.segments(),
+        joins,
+        [lo, hi],
+        &at,
+        profile.closed(),
+    )?;
+    Ok(Made {
+        body: asm.finish()?,
+        faces: SheetWalls { walls: ring.walls },
+    })
+}
+
 /// The walls [`extrude`] makes of `region` between heights `lo < hi`, without caps, as one
 /// sheet (the outside on both sides of each face).
 pub(crate) fn extrude_walls(
@@ -165,7 +256,7 @@ pub(crate) fn extrude_walls(
     for (l, turned, in_loop) in loops_of(region) {
         let n = l.segments().len();
         let at = |i: usize| given(in_loop, turned, n, i);
-        ring(&mut asm, &place, l.segments(), &[], [lo, hi], &at)?;
+        ring(&mut asm, &place, l.segments(), &[], [lo, hi], &at, true)?;
     }
     asm.finish()
 }
@@ -238,7 +329,7 @@ pub(crate) fn extrude_into(
         let n = l.segments().len();
         let at = |i: usize| given(in_loop, turned, n, i);
         let joined = joins_in_loop(joins.get(k).map_or(&[], Vec::as_slice), turned, n);
-        let ring = ring(asm, place, l.segments(), &joined, [lo, hi], &at)?;
+        let ring = ring(asm, place, l.segments(), &joined, [lo, hi], &at, true)?;
         let mut as_given = ring.walls.clone();
         if turned {
             as_given.reverse();
@@ -318,7 +409,9 @@ struct Ring {
 /// The ring of one loop: a vertex at each height at the start of each run of segments
 /// (`joins` in loop order, [`runs_of`]), the rim edge of each run at each height, an upright at
 /// each vertex, and each run's wall; the walls come back one per segment, a run's segments
-/// each with its wall.
+/// each with its wall. An open chain (`closed` false) has no joint from its last segment to
+/// its first: its first segment starts a run, and its last segment's end has its own
+/// vertices and upright, so its rims are paths, not loops.
 fn ring(
     asm: &mut Assembly<'_>,
     place: &Place,
@@ -326,19 +419,33 @@ fn ring(
     joins: &[bool],
     [lo, hi]: [f64; 2],
     at: &dyn Fn(usize) -> SegmentRef,
+    closed: bool,
 ) -> Result<Ring, MakeError> {
-    let runs = runs_of(joins, segments.len());
+    let mut joins = joins.to_vec();
+    if !closed && let Some(first) = joins.first_mut() {
+        *first = false;
+    }
+    let runs = runs_of(&joins, segments.len());
     let n = runs.len();
     let segment = |i: usize| segments.get(i).ok_or(MakeError::Defect(Defect::Interval));
-    let mut low = Vec::with_capacity(n);
-    let mut high = Vec::with_capacity(n);
+    let mut low = Vec::with_capacity(n + 1);
+    let mut high = Vec::with_capacity(n + 1);
     for run in &runs {
         let first = segment(*run.first().ok_or(MakeError::Defect(Defect::Interval))?)?;
         low.push(asm.vertex(place.at(first.start(), lo))?);
         high.push(asm.vertex(place.at(first.start(), hi))?);
     }
-    let next =
-        |v: &[VertexId]| -> Vec<VertexId> { v.iter().cycle().skip(1).take(n).copied().collect() };
+    if !closed {
+        let last = segments.last().ok_or(MakeError::Defect(Defect::Interval))?;
+        low.push(asm.vertex(place.at(last.end(), lo))?);
+        high.push(asm.vertex(place.at(last.end(), hi))?);
+    }
+    // The vertex after each run's first: the next run's, cyclically in a closed loop (one
+    // vertex per run), the chain's end vertex after its last run in an open one.
+    let next = |v: &[VertexId]| -> Vec<VertexId> {
+        let m = v.len().max(1);
+        (0..n).filter_map(|r| v.get((r + 1) % m).copied()).collect()
+    };
     let (low_next, high_next) = (next(&low), next(&high));
     let mut bottom = Vec::with_capacity(n);
     let mut top = Vec::with_capacity(n);
@@ -374,8 +481,13 @@ fn ring(
         }
         uprights.push(asm.line(b, t)?);
     }
-    let uprights_next: Vec<(EdgeId, Sense)> =
-        uprights.iter().cycle().skip(1).take(n).copied().collect();
+    if !closed && let (Some(&b), Some(&t)) = (low.last(), high.last()) {
+        uprights.push(asm.line(b, t)?);
+    }
+    let m = uprights.len().max(1);
+    let uprights_next: Vec<(EdgeId, Sense)> = (0..n)
+        .filter_map(|r| uprights.get((r + 1) % m).copied())
+        .collect();
     let mut walls: Vec<Option<FaceId>> = vec![None; segments.len()];
     for (((((run, curve), &b), &t), &(here, up)), &(there, up_next)) in runs
         .iter()

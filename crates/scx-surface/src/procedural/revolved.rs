@@ -311,6 +311,26 @@ pub fn revolution_axis(surface: &Surface) -> Option<(Point3, Vec3)> {
     }
 }
 
+/// `surface` as a revolution: a procedural revolution as it is, a NURBS net read as one
+/// within [`RECOGNISED`] (module docs; same parametrisation, `u` the turn and `v` the net's
+/// first column, so the same natural normal), with the gap that reading allows; `None` for
+/// every other surface.
+#[must_use]
+pub(crate) fn as_revolution(surface: &Surface) -> Option<(std::borrow::Cow<'_, Revolution>, f64)> {
+    match surface {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Revolution(r) => Some((std::borrow::Cow::Borrowed(r), 0.0)),
+            _ => None,
+        },
+        Surface::Nurbs(n) => {
+            let nr = NurbsRevolution::of(n)?;
+            let r = nr.revolution().ok()?;
+            Some((std::borrow::Cow::Owned(r), nr.slack))
+        }
+        _ => None,
+    }
+}
+
 /// Whether the offset of `surface` by `d` passes every centre of curvature of its generator,
 /// `|d| + tol` past each radius of curvature on the offset's side (module docs): the largest
 /// such radius (an upper bound) where it does, `None` where it does not, is not proved to,

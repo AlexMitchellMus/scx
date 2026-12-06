@@ -995,7 +995,6 @@ fn prepare(
             let [Some(c0), Some(c1)] = cuts else {
                 return Err(refuse(RollWhy::Short { edge: r.edge }));
             };
-            let [c0, c1] = [c0, c1].map(|c| net_cut(r, body, c));
             region(r, &[c0, c1], budget, cx)
         };
         // a run-on that does not make its region answers the refusal it had before
@@ -3488,55 +3487,6 @@ fn with_gaps(
             .body;
     }
     Ok(Ok(slab))
-}
-
-/// A net's cut at an end face that bounds the body moved out past it by a twentieth of the
-/// section: the region past the plane lies off the body, and the body's end face then
-/// crosses the net inside the round face's uv box. Cut at the plane itself, the round face's
-/// box ends where that crossing turns along the spine (the middle of each touch circle leans
-/// past the circle's ends), the crossing runs tangent to the box's rim there, and the
-/// certified plane-net intersection refuses it (`Unresolved` on the rim). The body bounds the
-/// end face when every corner of its box lies on the inner side within the box's own margin
-/// (the resolution's zone and the largest face accuracy, as [`Brep::bounding_box`] grows
-/// it). Any other cut as given.
-///
-/// A workaround for row `PF1214` (the plane-net intersection's refusal of a crossing tangent
-/// to the extent's rim), chosen up front from the geometry, not a retry: remove it when that
-/// row is fixed.
-fn net_cut(r: &Round, body: &Brep, c: Cut) -> Cut {
-    if !matches!(r.taper, Some(Taper::Net { .. })) || c.past.is_some() || c.on.is_none() {
-        return c;
-    }
-    let Some(b) = body.bounding_box() else {
-        return c;
-    };
-    let size = r.feet[0].length().max(r.feet[1].length());
-    let acc = body
-        .faces()
-        .filter_map(scx_brep::Face::accuracy)
-        .map(|a| a.length().mm())
-        .fold(0.0, f64::max);
-    let margin = acc + body.resolution().zone().mm();
-    let (lo, hi) = (b.min(), b.max());
-    // the rounding of the box's corners and of the product, at the box's and the cut's scale
-    let origin = Point3::new(0.0, 0.0, 0.0);
-    let scale = (lo - origin).length() + (hi - origin).length() + (c.at - origin).length();
-    let round = 8.0 * f64::EPSILON * scale.max(margin);
-    let bounds = (0..8).all(|i| {
-        let p = Point3::new(
-            if i & 1 == 0 { lo.x } else { hi.x },
-            if i & 2 == 0 { lo.y } else { hi.y },
-            if i & 4 == 0 { lo.z } else { hi.z },
-        );
-        (p - c.at).dot(c.normal) >= -(margin + round)
-    });
-    if !bounds {
-        return c;
-    }
-    Cut {
-        at: c.at - c.normal * (0.05 * size),
-        ..c
-    }
 }
 
 /// `r`'s region between `cuts` and the face of it on the round, or the check that refuses.

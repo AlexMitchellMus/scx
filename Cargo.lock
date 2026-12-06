@@ -766,6 +766,7 @@ dependencies = [
  "scx-brep",
  "scx-curve",
  "scx-import-sc",
+ "scx-local",
  "scx-make",
  "scx-mass",
  "scx-num",

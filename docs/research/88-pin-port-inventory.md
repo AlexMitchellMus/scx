@@ -40183,6 +40183,23 @@ SolidCraft's `extrude{draft != 0, corner}` is solidcore-ops `sweep::extrude` wit
 - Tests (scx-rig): `a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_one_wall`, `a_quarter_disc_with_a_rational_quarter_arc_extrudes_to_its_quarter_cylinder`, and PF1400's own tests. None removed.
 - retries: none. sampled: none. solidcore bugs: none. slow-downs: no kernel code changed. `t_rig` ran in 172 s wall on a 24-core host.
 
+## ssi13 slice 1 as built (2026-12-06, area-ssi13-1): a crossing tangent to the traced box's rim (PF1214)
+
+**Case.** blend-exec9's curved `RollingBall` law past a cliff: the plane `y = 0` (the 10x20x30 block's side face) against the law net, over the round face's uv box `[-0.2265, u1] x [0, 1]`. The box's `u` min is where the face's crossing with the plane turns along the spine, so the crossing runs tangent to the box's `u` rim near the corner `(0.576, 0, 29.425)`. Main refused `Unresolved` there (size 8.1e-6), which blend-exec9 worked round in scx-blend `crease::net_cut` (the cut moved a twentieth of the section past the bounding end face).
+
+**Cause.** In the field path's trace, the squares next to the rim are graph cells (`g_t` strictly signed), and the crossing runs within the coincidence of the rim along them, so both of a square's crossings (bottom and top edge) are taken at the edge's rim end: the same place. `Cell::square_arcs` refused any two bottom/top crossings at one place ("not a graph the sweep can read"), the square split, and the split went on to the floor.
+
+**Fix.** scx-ssi `zeros::Cell::square_arcs`: two crossings at one place are refused only where the sweep would pair one of them with a crossing before them (an odd count before them, the left edge's crossing counted), where the order the sort gives them decides the pairing. Where the sweep pairs them with each other they are one arc's two ends whatever their order. The graph property (one root per column) puts every arc on its own `sigma` interval, so this is the only case a tie decides. The arc is the chord between its two ends, with the ends' bounds as before; the branch is then proved as any other (`march::through`).
+
+**Workaround removed.** scx-blend `crease::net_cut` is gone: the region's cut is the end face as given. `law::a_curved_law_past_a_cliff_is_its_net_cut_by_the_block` passes with it removed (it fails with it removed on main's scx-ssi: checked with both toggled in one build).
+
+**Mapping.** No pin function: the field path's sweep is scx's own trace (research 73 §4.5); the pin marches this pair.
+
+**Tests.** Added scx-ssi `general::tests::rim_graze::a_plane_crossing_a_net_tangent_to_its_box_s_rim_is_traced` (the law net cut at its C0 knot, from `pf1214_net.txt`; every branch on the plane and the net within the resolution, one through the rim touch; main: `Unresolved`). None removed. scx-ssi's tests all pass (14 programs).
+
+**Cost** (instructions:u, one pinned core, best of 3): the law test process (both cases) 71.78 G with `net_cut` against 72.63 G without (1.012x; the block's face now cuts the net at the plane itself). The pair alone: refused on main, built in about 0.04 s. The pin's op was not measured.
+
+retries: none (the change is a pairing rule decided from the crossings' places). slow-downs: the law test 1.012x (above); corpus not measured (batch case-cost). sampled: none. solidcore bugs: none.
 
 ## budget2 slice 2 as built (12-06, area-budget2-2): the Mixed trimline trace and the tangent split charge and stop (PF1442)
 
@@ -40219,6 +40236,14 @@ SolidCraft's traced `sweep` and `revolve` calls (the pin's `solidcore_ops::sweep
 - Tests: scx-make `revolve::a_half_annulus_on_the_axis_sweeps_a_hollow_ball` (both frames, whole and partial turns, volume, area, two shells for the whole turn); scx-rig `ops::{a_half_disc_on_its_axis_revolves_to_its_ball, a_ring_sweeps_along_lines_and_an_arc, a_disc_sweeps_along_a_bezier, a_translated_disc_along_a_slant_is_its_oblique_cylinder}`. No pin tests: the rig cases are the pin's traced calls. None removed.
 - retries: none (diff checked for the retry shapes). slow-downs: none added to existing calls; the line-only sweeps now go through `sweep_point_path`, which takes the same exact `scx_make::sweep` (one `sweep_path` and `has_walls` check more, not measured; batch case-cost). sampled: no new site; the NURBS paths land on `Owed::PathSkin` (scx-paths path_sweep.rs, existing). solidcore bugs: none.
 
+## swap-sweeps4 slice 2 as built (12-06): open (uncapped) extrusion (PF1452)
+
+- Built from swap-open1's PF1452 work (area-swap-open1-1, kept as its builder wrote it): `scx_planar::Polycurve` (a checked open or closed chain with `Region::new`'s checks and typed `PlanarError`: Open, Crossing, Touching, Empty), `extrude::ring`'s `closed` flag (the sheet reuses the wall, rim and run code), `scx_make::extrude_sheet`, its tests (including the pin's #18515 `an_uncapped_profile_with_a_short_segment_keeps_every_wall`), and the rig `extrude_open` arm. Its design was kept over swap-sweeps4's own draft (a bare `&[Segment]` checked inside `extrude_sheet`), because open revolve and open sweep need the same checked input type.
+- Added here: `scx_make::extrude_sheet_joined` (`joins` per segment, as `extrude_joined`), so the Bézier spans of one NURBS piece are one run; the rig arm passes the profile's joints from `placed`. Rebased onto parity4-5's drafted extrude arm: a drafted open extrude stays `Unsupported("extrude open draft")`.
+- Mapping: pin `solidcore_ops::sweep::extrude` with `cap` false (`create_linear_sweep`, a wall per curve) -> rig `extrude_open` -> `Polycurve::new` -> `scx_make::extrude_sheet_joined`.
+- Rows moved (rig per-call, pin=built): extrude open 4 (`surfaces/cov-extrude-line-symmetric`, `-legacy-per-side`, `cov-extrude-quarter-arc-is-a-cylinder`, `cov-fair-single-span-face-has-nothing-free-to-move`); all four are built rig as whole cases.
+- retries: none. slow-downs: none to existing calls (one bool per ring). sampled: none. solidcore bugs: none.
+- Left: revolve open (4 rig rows) and sweep open (2), now swap-open1's, on `Polycurve`.
 ### swap offset 5 slice 1 as built (12-06): SO1-3 re-landed, mitred step corners (PF1404)
 
 SO1-3 (the shell's bridge removed, `scx_offset::bridge`) was reverted from main because
@@ -40322,3 +40347,20 @@ sampled: crates/scx-offset/src/thicken.rs `traced_meet` (loose branch only), Owe
   56.9M vs the pin's refusal 190.6M; main's refusal not measured. Work added: one sheet and one split_faces per
   neighbour (five or six), only on cycles that refused before. Batch case-cost by the coordinator.
 - sampled: none. solidcore bugs: none.
+## newcalls2 slice 2 as built (12-06): PF1392 same_revolution
+
+- Pin (303f928276): `query::same_surface::same_revolution` with `resolve_revolution`, `meridian_bounds`, `same_meridian_control_net`, `curve_interval`, `surface::face_surface::meridian_direction`; ops `face_surface::same_revolution` (SolidCraft groups offset and topology faces with it).
+- scx: `scx_surface::same_revolution(a, a_out, b, b_out, within: Resolution, budget, stop) -> Result<bool, CurveError>` in `procedural/same_revolution.rs`; `Revolution::generator_nurbs` (the generator as an exact NURBS curve) and `revolved::as_revolution` (a procedural revolution, or a NURBS net read by `NurbsRevolution` with its reading gap).
+- The pin's route as written: axes parallel within its `1e-9`, drift over the profiles' axial and radial region taken from the tolerance, both meridians placed in one half-plane, ends (and a closed meridian's tangents) checked, the control-net shortcut (knots within its `1e-12`), else `Curve::proved_together`.
+- Differences: `a_out` is "outward along the natural normal" (the pin's `forward` folds into it); a NURBS net's reading gap (`REVOLVED_RECOGNISED` of its size) is taken from the tolerance; no placement matrix (a Revolution is in world coordinates).
+- Partial: a NURBS net whose turn runs in v, and the pin's analytic-meridian promotion in `recognise_placed_revolution_from_net`, are not read: `false` where the pin may say `true`.
+- Tests: the pin's `same_revolution_matches_rotated_and_reversed_halves_and_rejects_opposite_sides` ported (scx-surface tests/same_revolution.rs; the reversed half's outward side is `false` here, the pin's `forward` flip); plus self, turned, reversed-axis, own-net and other-kind cases.
+- retries: none (`nr.revolution().ok()?` and `NurbsCurve::new(..).ok()` are "not a revolution read here" -> false, decided outcomes, not retries). slow-downs: not measured: new query, no case reaches it; proved_together charges the caller's budget. sampled: none. solidcore bugs: none.
+
+## newcalls2 slice 3 as built (12-06): PF1395 flatten_curves and FlatEdge
+
+- Pin (303f928276): ops `develop::{chart_point, chart_param, chart_jacobian, flatten_curves}` over the kernel's `develop::chart::Chart` (plane, cylinder, cone at a depth) and `develop::face::{flat_edge, FlatEdge}` with `develop::spiral` for a cone's curves. SolidCraft's only caller is its sheet-metal flat chart (`feature-sheet-metal/src/flat/chart.rs`), on axis-placed surfaces.
+- scx: already `scx_sheetmetal::Chart` (SH2): `point`, `param`, `push` (the Jacobian applied to a direction), `follow` (one curve: [`Followed`] segments plus a proved deviation) and `flatten` (an outline). A line, arc, conic or Bézier keeps its kind where the chart keeps it; a cone's other curves are Hermite cubics within the `Aim`. No new code: 36 ledger rows set `replaced` (rule newcalls2-3).
+- Differences: the chart is in the sheet's own parameters (length, angle) with the neutral surface from `RollNeutral`, not a world-placed surface at a depth; a sphere or torus has no case (a sheet's surface is a plane, roll or cone by type); `FlatEdge::{moved, mirrored}` and `develop_face` stay unmapped (they belong to the kernel's face development, not to `flatten_curves`).
+- Tests: the pin's ops `a_cylinder_chart_is_its_neutral_unrolling` and `curves_lie_flat_each_as_its_class_gives` ported into scx-sheetmetal tests/chart.rs.
+- sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none.
