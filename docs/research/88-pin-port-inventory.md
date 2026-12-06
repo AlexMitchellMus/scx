@@ -41114,7 +41114,20 @@ under operand 1 in the result's ids). `one_sheets_vertices_within_coincidence_ar
 vertex of reach 1 on the unit quad) still refuses: its pairs share unit edges (the squeeze case).
 No pin test covers `StitchFaces` within one face (coord/test-gaps.md line).
 
+The vertex pairs are found once, over every sheet: they pick the sheets that need an own pass,
+and are found again only after one ran. The sliver test (`sliver::covered`) now rejects first,
+with no gap search, a face one of whose edges has an end or midpoint outside every other edge's
+box grown by the reach (that point's piece can be held by no edge): exact, decided up front.
+
+Cost (instructions:u, one pinned core, best of 3; op alone = run minus load):
+- the rig case's stitch: pin `solidcore_ops::stitch::stitch` 4.80M; scx `sew_within` through the
+  rig 1.40M (0.29x the pin). Before the sliver reject scx took 117.6M, 14 ms of it the sliver test's
+  certified gaps proving the ring's circles unheld (main reached that too before it refused).
+- scx-stitch `sew` tests, main -> branch: `sewn_loose_sheets_are_the_stitched_solid` 4716.6M ->
+  3743.0M (-20.6%, the sliver reject); `a_body_with_a_partition_sews_with_loose_sheets_and_keeps_it`
+  24.37M -> 24.33M.
+
 sampled: none. retries: none (the own pass is decided up front from the sheet's own pairs; no
-fallback). slow-downs: one more vertex-pair grid per sheet (O(V), the same `pairs` as
-identification) on every stitch; the own Build runs only where a sheet has an own pair.
-solidcore bugs: none.
+fallback). slow-downs: none measured; the own pass's work (a second pair grid over one sheet,
+its Build) runs only on a sheet with a pair of its own, which main refused. Corpora: not
+measured, batch case-cost. solidcore bugs: none. pin-shape: none.
