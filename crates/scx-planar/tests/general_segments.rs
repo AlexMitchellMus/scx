@@ -280,3 +280,92 @@ fn a_circular_ellipse_arc_is_read_as_the_arc() {
     let oval = Segment::ellipse(c, Vec2::new(-5.0, 0.0), 0.999, [a, b], Sense::Reversed);
     assert_eq!(first(closed_by_lines(oval)), Some(oval));
 }
+
+/// `a` and `b` agree to `tol` relative to the larger of them and 1.
+fn near(a: Vec2, b: Vec2, tol: f64) -> bool {
+    (a - b).length() <= tol * a.length().max(b.length()).max(1.0)
+}
+
+/// `Segment::derivatives` (SolidCraft's `Seg2Geom::derivatives`, PF1591 B12): the closed forms
+/// of a line, an arc and a cubic exactly; every kind's first derivative is `derivative_at`, and
+/// each higher order is the central difference of the order below; past order 4 and at a NaN
+/// parameter it refuses.
+#[test]
+fn derivatives_to_order_four_follow_each_kind_exactly() {
+    use scx_planar::MAX_DERIVATIVE_ORDER;
+    let line = Segment::line(p(1.0, 2.0), p(4.0, 6.0));
+    let d = line.derivatives(0.3, 4).unwrap_or_default();
+    assert_eq!(
+        d,
+        vec![Vec2::new(3.0, 4.0), Vec2::ZERO, Vec2::ZERO, Vec2::ZERO]
+    );
+
+    // the quarter of the unit circle from (1, 0) to (0, 1): (cos ps, sin ps), p = pi / 2
+    let arc = Segment::arc(p(0.0, 0.0), p(1.0, 0.0), p(0.0, 1.0), Sense::Forward);
+    let (s, h) = (0.4, PI / 2.0);
+    let (sn, cs) = fmath::sin_cos(h * s);
+    let want = [
+        Vec2::new(-sn, cs) * h,
+        Vec2::new(-cs, -sn) * (h * h),
+        Vec2::new(sn, -cs) * (h * h * h),
+        Vec2::new(cs, sn) * (h * h * h * h),
+    ];
+    let got = arc.derivatives(s, 4).unwrap_or_default();
+    assert_eq!(got.len(), 4);
+    for (g, w) in got.iter().zip(want) {
+        assert!(near(*g, w, 1e-14), "arc: {g:?} vs {w:?}");
+    }
+
+    let (q0, q1, q2, q3) = (p(0.0, 0.0), p(1.0, 3.0), p(4.0, -1.0), p(6.0, 2.0));
+    let cubic = Segment::cubic(q0, q1, q2, q3);
+    let third = ((q3 - q0) - (q2 - q1) * 3.0) * 6.0;
+    let got = cubic.derivatives(0.7, 4).unwrap_or_default();
+    assert!(near(got[2], third, 1e-14), "{:?} vs {third:?}", got[2]);
+    assert_eq!(got[3], Vec2::ZERO);
+
+    let bez = Segment::bezier(&[
+        p(0.0, 0.0),
+        p(1.0, 2.0),
+        p(2.0, 3.0),
+        p(4.0, 3.0),
+        p(5.0, 1.0),
+        p(6.0, 0.0),
+    ]);
+    let kinds = [
+        Some(line),
+        Some(arc),
+        Some(cubic),
+        Some(Segment::ellipse(
+            p(1.0, -1.0),
+            Vec2::new(3.0, 1.0),
+            0.5,
+            [p(4.0, 0.0), p(-2.0, -2.0)],
+            Sense::Forward,
+        )),
+        Segment::hyperbola(p(0.0, 0.0), p(2.0, 2.0), p(4.0, 0.0), 2.5),
+        bez,
+    ];
+    assert_eq!(kinds.iter().flatten().count(), 6, "every kind is built");
+    let e = 1e-4;
+    for seg in kinds.into_iter().flatten() {
+        for s in [0.0, 0.35, 0.8] {
+            let d = seg.derivatives(s, MAX_DERIVATIVE_ORDER).unwrap_or_default();
+            assert_eq!(d.len(), MAX_DERIVATIVE_ORDER, "{seg:?}");
+            assert!(near(d[0], seg.derivative_at(s), 1e-12), "{seg:?} at {s}");
+            let lo = seg
+                .derivatives(s - e, MAX_DERIVATIVE_ORDER)
+                .unwrap_or_default();
+            let hi = seg
+                .derivatives(s + e, MAX_DERIVATIVE_ORDER)
+                .unwrap_or_default();
+            for j in 1..MAX_DERIVATIVE_ORDER {
+                let diff = (hi[j - 1] - lo[j - 1]) / (2.0 * e);
+                assert!(near(d[j], diff, 1e-5), "{seg:?} order {} at {s}", j + 1);
+            }
+        }
+        assert_eq!(seg.derivatives(0.5, 2).map(|d| d.len()), Some(2));
+        assert_eq!(seg.derivatives(0.5, 0), Some(vec![]));
+        assert!(seg.derivatives(0.5, MAX_DERIVATIVE_ORDER + 1).is_none());
+        assert!(seg.derivatives(f64::NAN, 1).is_none());
+    }
+}

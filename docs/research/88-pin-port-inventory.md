@@ -46375,3 +46375,23 @@ metal's develop tests unchanged); polygon `square_area_containment_and_vector_ar
 sampled: none. retries: none. slow-downs: none added (moves and new methods; the replaced
 private helpers compute the same expressions, the two scx-planar segment distances trade
 `hypot` for sqrt). solidcore bugs: none. pin-shape: none.
+
+
+
+## values-map2 port slice 3 as built (12-06, area-values-map2-3): PF1591 B12 Segment::derivatives
+
+`Seg2Geom::derivatives(t, order)` and `MAX_DERIVATIVE_ORDER` (crates/math profile.rs) ->
+`scx_planar::Segment::derivatives(s, order)` and `scx_planar::MAX_DERIVATIVE_ORDER` (4), whole. One
+code path with `derivative_at`: the new `general::Param::derivs` gives the natural enclosures of
+orders 1 to 4 per kind (line: the direction, then zeros; arc, circle, ellipse: `sweep^j` times the
+axes a quarter phase further per order, the pin's arc recurrence; cubic, Bezier, hyperbola: forward
+differences of the homogeneous controls read through the quotient rule
+`x_j = (N_j - sum C(j,i) D_i x_(j-i)) / D`, the pin's conic rule taken to any degree). Each value is
+the middle of its enclosure. `None` past order 4, for a parameter not finite, or for a value not
+finite (the pin returns an empty list past order 4; scx gives `Some(vec![])` for order 0).
+
+Tests: added general_segments `derivatives_to_order_four_follow_each_kind_exactly` (closed forms of
+a line, an arc and a cubic; each kind's order 1 against `derivative_at` and each higher order
+against the central difference of the one below; the refusals). None removed. sampled: none.
+retries: none. slow-downs: none (a new reader with no caller yet). solidcore bugs: none.
+pin-shape: none.

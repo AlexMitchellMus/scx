@@ -166,7 +166,7 @@ the kernel's check; then `Segment` answers. Two differences hold for every row o
 
 | pin item | class | scx | difference |
 |---|---|---|---|
-| `MAX_DERIVATIVE_ORDER` (4) | b | | B12 |
+| `MAX_DERIVATIVE_ORDER` (4) | b | `scx_planar::MAX_DERIVATIVE_ORDER` | B12 (built) |
 | `ArcMap { angle, mirrored, scale }`, `ArcMap::turn` | b | | B14 |
 | `ArcMap::rigid(f)` (reads a turn off a closure) | c | | |
 | `Similarity2::{new, scale, angle, apply}` | b | | B14 |
@@ -176,7 +176,7 @@ the kernel's check; then `Segment` answers. Two differences hold for every row o
 | `regions_apart(regions, gap)` | c | | tool batching (cut many extrusions as one) |
 | `Seg2Geom::check(max_abs)` | a | the checked constructors (`Segment::*`, `Region::new`) refuse with typed errors | the pin's limits (radius 1e-12..max_abs, start within 1e6 rad, weight 1e-12..1e12) are app input policy (c); a whole loose-to-checked entry is PF1593's |
 | `Seg2Geom::derivative(t)` | a | `Segment::derivative_at(s)` | D14 |
-| `Seg2Geom::derivatives(t, order)` (exact, order <= 4) | b | | B12 |
+| `Seg2Geom::derivatives(t, order)` (exact, order <= 4) | b | `Segment::derivatives(s, order) -> Option<Vec<Vec2>>` | B12 (built); `s` is `point_at`'s parameter |
 | `Seg2Geom::start`, `end` | a | `Segment::start`, `end`; loose `Seg2::start/end -> Option` | |
 | `Seg2Geom::point_at`, `mid` | a | `Segment::point_at` | D5, D14 |
 | `Seg2Geom::start_tangent`, `end_tangent` (fallback +X) | a | `derivative_at(0 / 1).normalized()` | the +X fallback is the app's |
