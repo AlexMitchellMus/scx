@@ -1,4 +1,4 @@
-# pin 08ddd4cd091612068ad3f0e72725bd553c849054 driver 8df992d5782cb7d6
+# pin 303f9282760cc997129e377f9afa507d9be500b9 driver 8df992d5782cb7d6
 booleans%2f1107-join-hollow-hub-with-nine-blades%2330 3f2358f75e2656bf built 0 ok 40b1f3ace94c80b4 ok 40ba9f097334f289
 booleans%2f114-extrude-join-on-curved-body-coincident-wall%236 c69c147a2e05e077 built 0 ok 40b268639437ef05 ok 40988b2f70498700
 booleans%2f1140-hollow-lofted-tube-cut-in-half-and-joined%236 c212d1d3f5df3f1c built 0 ok 415f1e5e94d778c5 ok 41358b1f37102c11
@@ -12,7 +12,7 @@ booleans%2f1647-box-cylinder-general-intersect%236 d4ab0f06b7ca335f built 0 ok 4
 booleans%2f1649-crossing-cylinders-union-far-from-origin%236 3975f14ba4c4a0d3 built 0 ok 40a69aea743a9e6b ok 40981eac67e9cb3f
 booleans%2f16870-sphere-joins-the-end-of-a-cylinder-along-minus-y%238 560991727eb4aff7 built 0 ok 406b3a259b49db86 ok 406dd85a7410f58d
 booleans%2f17167-cylinder-touching-a-spheres-seam%238 2e02aafe6343e404 built 0 ok 4042b14e2041cc3f ok 4051dbc44a8614d6
-booleans%2f17167-cylinder-touching-a-torus-seam-r10%238 109b8f940f664a88 built 0 ok 40973861a95ca288 ok 408710511f3efbda
+booleans%2f17167-cylinder-touching-a-torus-seam-r10%238 109b8f940f664a88 built 0 ok 40973861a95ca287 ok 408710511f3efbd8
 booleans%2f17167-cylinder-touching-a-torus-seam-r2-5%238 94ce78e2b9c5d93f built 0 ok 4065f40008614b65 ok 40668a31a0200a44
 booleans%2f1717-two-overlapping-sphere-cuts%236 e74ab08bb48ee8b2 built 0 ok 409fee9e8579e015 ok 4095cf69c46091d5
 booleans%2f1730-cut-short-of-far-face-keeps-skin%236 cfb7e6c2e539b04f built 0 ok 40eb684000000008 ok 40e3f15000000000
@@ -102,7 +102,7 @@ booleans%2f4322-join-rectangle-cornered-on-slanted-edge%236 e69052219035fcd5 bui
 booleans%2f4347-slab-joined-under-tapered-pyramid-base%236 72817dec9b06352a built 0 ok 40ec34c0629f18d6 ok 40c65472c3c5efcb
 booleans%2f4431-tapered-text-cut-over-block-edge%236 ba3508541407aaa9 built 0 ok 40fa9c409b24f64c ok 40d0019e24c2ffeb
 booleans%2f4468-box-minus-bore-measures-exact%236 4e2eefdd38c27307 built 0 ok 40953a8369180208 ok 408edd97c7f3321d
-booleans%2f4505-join-coil-through-cylinder-wall%236 b5cbce6cacc698b2 built 0 ok 413c1ede32cb4917 ok 40f672b09876ef8b
+booleans%2f4505-join-coil-through-cylinder-wall%236 b5cbce6cacc698b2 built 0 ok 413c1ede32cb4917 ok 40f672b09876ef8a
 booleans%2f451-cut-block-crossing-hollow-sphere-tool%236 66de7f10bbe287b7 built 0 ok 40846abe470d0334 ok 407be44ad1e8f3f3
 booleans%2f451-cut-block-inside-hollow-sphere-tool%236 f1bd771f66b8ce09 built 0 ok 407fffffffffffff ok 4078000000000000
 booleans%2f4558-join-tool-grown-past-block%236 d89ac71d46c49eca built 0 ok 40ea5dfffffe4b30 ok 40c57bfffffe6302
@@ -133,7 +133,7 @@ crashes%2f1219-bore-fillet-then-grooves-cut%236 bd3bd2b1048478b5 built 0 ok 40fe
 crashes%2f140-join-pad-hanging-past-the-edge%236 a69e86ad18017807 built 0 ok 40dd4c0000000000 ok 40ba900000000000
 crashes%2f1985-step-export-enclosure-screw-hole%236 a224296f462ad920 built 0 ok 40e295fa798b4a2a ok 40e0836f929dc81e
 crashes%2f2243-step-export-flanged-enclosure%236 6eea0207541b4e24 built 0 ok 40e7f69737e5f44a ok 40e112cd0643a54b
-crashes%2f2357-join-ring-of-90-cylinder-segments%23270 02fd1f7c8c2b14a4 built 0 ok 40c81beaae0bdf0a ok 40c350801d214c3a
+crashes%2f2357-join-ring-of-90-cylinder-segments%23270 02fd1f7c8c2b14a4 built 0 ok 40c81beaae0bdf0b ok 40c350801d214c39
 crashes%2f2992-join-disk-and-36-twisted-loft-blades%23111 b759532691dd0ce6 built 0 ok 414afe9c67a4471e ok 4135dac0028eb34b
 crashes%2f3540-cut-with-coincident-cylinder-face%236 730aab0ecd8c087f built 0 ok 40c74503c274a846 ok 40c0b65163acd1ee
 crashes%2f4092-loft-ribs-rounded-pad-union-panics%236 1aa1f7a0067ca7c7 built 0 ok 40fa02191f3d106f ok 40d0561386709870
@@ -143,7 +143,7 @@ fillets%2f16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5%238 cdae7d
 fillets%2f16654-fillet-drum-rim-under-a-box-standing-across-it-r4%238 a66349777d68028a built 0 ok 40fdfbc5bdee5be9 ok 40ce16dcde8356d4
 fillets%2f16654-fillet-drum-rim-under-a-tube-standing-across-it-r4%238 cd511e88d8011c9b built 0 ok 40ff04e92690bde4 ok 40ce647c9efe93a8
 fillets%2f16654-fillet-equal-tube-tee-pinched-at-the-sides-r2%238 5cdc0a04be26c4b5 built 0 ok 40f282f006beece9 ok 40c6b7278002e7d0
-fillets%2f16654-fillet-tube-joint-across-a-chamfer-crease-r1%2312 3a9f8cd2c79f2d55 built 0 ok 40fb7795a467d255 ok 40c90930ea61d8cf
+fillets%2f16654-fillet-tube-joint-across-a-chamfer-crease-r1%2312 3a9f8cd2c79f2d55 built 0 ok 40fb7795a467d255 ok 40c90930ea6637d8
 fillets%2f16654-fillet-tube-joint-through-its-cylinders-own-splits-r4%238 773d0952a5938132 built 0 ok 40e84606c2eb2c5d ok 40bf8ad5b32c37b4
 fillets%2f17346-drafted-wall-near-miss-r5-over-r2-refused%232 7be90d29c482e5f2 unsupported operand%20is%20a%20built%20step
 fillets%2f17346-pocket-floor-round-r4-over-r2-corners%232 2f38dbd3012821c3 unsupported operand%20is%20a%20built%20step
@@ -168,13 +168,13 @@ fillets%2freport-chamfer-slanted-side-front-upright-corner%2313 5093a6302b4b679a
 fillets%2freport-chamfer-slanted-side-into-upright-corner%2313 0d6a85f5248c4a25 built 0 ok 40dfd8cccccccccc ok 40ba76fa790a8aad
 fillets%2freport-fillet-curvature-three-edges-at-bar-corner-solver-residues-outside-setback%236 0ee5d839d0642269 built 0 ok 40c29b5a3f049668 ok 40a9080308f0dbac
 fillets%2freport-fillet-g2-corner-of-bar-running-into-cylinder-outside-setback%236 e073138a72414694 built 0 ok 40c23f03c83681c4 ok 40a890f170415e65
-fillets%2freport-round-branch-tube-under-flange-ledge%2316 be0e93299b894ec6 built 0 ok 41102542da720de9 ok 40d822e1a7666a2f
+fillets%2freport-round-branch-tube-under-flange-ledge%2316 be0e93299b894ec6 built 0 ok 41102542da720de8 ok 40d822e1a7666acf
 fillets%2freport-round-branch-tube-under-flange-ledge%238 2881b05b42990b61 built 0 ok 4108fc16174f1e4c ok 40d33c724cceee44
 fillets%2freport-round-inside-corner-ending-on-coves%239 143c2e000cb71648 built 0 ok 40d3a7000000000c ok 40b25146941d5567
 fillets%2fround-slot-back-wall-across-a-rounded-groove-r0-9%2321 21104bfddf8ec083 built 0 ok 40befbf23a75063a ok 40a4627a8170f995
 fillets%2fround-slot-back-wall-across-a-rounded-groove-r0-9%239 e48fb26fb4bfc389 built 0 ok 40bf202b505d2031 ok 40a4102d238ef56d
-frames%2f11673-mitre-split-of-a-rounded-rect-tube%2316 b1b5c21fd4f3b655 built 0 ok 40f6684f8f28bd2c ok 40e416feec691740
-frames%2f11673-mitre-split-of-a-rounded-rect-tube%238 1d51fffcd8d5ffac built 0 ok 413fa689fa365826 ok 412974a722fb9bc5
+frames%2f11673-mitre-split-of-a-rounded-rect-tube%2316 b1b5c21fd4f3b655 built 0 ok 40f6684f8f28bd38 ok 40e416feec691741
+frames%2f11673-mitre-split-of-a-rounded-rect-tube%238 1d51fffcd8d5ffac built 0 ok 413fa689fa36581e ok 412974a722fb9bc5
 history%2fcov-config-activate-a-longer-row%236 20ee4ed368868dcb built 0 ok 40d0cfa6847dab60 ok 40b5b51462ceaa1a
 history%2fcov-config-activate-back-to-default%236 22906c5120c60ed8 built 0 ok 40c5e74d08fb56bf ok 40aeea28c59d5433
 history%2fcov-config-column-adds-a-height%236 e81b5923e43808b4 built 0 ok 40d5e74d08fb56bf ok 40b6273d286bfe4d
@@ -239,18 +239,18 @@ ladder%2f06-threads%2f008-multi-start-thread%236 8708ed3e015ce8c4 built 0 ok 409
 ladder%2f06-threads%2f009-thread-runout-length%236 2e00471d984bb2d6 built 0 ok 40acb2e287249e65 ok 409f9c3c104b20ec
 ladder%2f06-threads%2f010-part-threaded-boss%236 8480ef1b126daf1e built 0 ok 40e9fb061c60e62a ok 40ca036219508681
 ladder%2f06-threads%2f011-external-tr20x4%236 a16422c724216446 built 0 ok 40b7b177270eb7d7 ok 40a781059f678436
-ladder%2f06-threads%2f012-external-acme-3-4-6%236 d86846aef5cbad94 built 0 ok 40b63945b2942172 ok 40a6ff7693fa7e61
+ladder%2f06-threads%2f012-external-acme-3-4-6%236 d86846aef5cbad94 built 0 ok 40b63945b2942172 ok 40a6ff7693fa7e5f
 ladder%2f06-threads%2f013-external-s20x4%236 21f3cbbeb8d2e45a built 0 ok 40b54e945b99320b ok 40aa61d9fb377fb4
 ladder%2f06-threads%2f014-external-buttress-asme-1.5-8%236 38a6deba61bf2452 built 0 ok 40d32bc54a5037f6 ok 40b71c46e574946c
 ladder%2f06-threads%2f015-internal-tr20x4-nut%236 844d44a766b495b1 built 0 ok 40df586142c4d7a3 ok 40c1ba4fd30c23a5
-ladder%2f06-threads%2f016-external-m10-left-hand%236 253401a244015bb5 built 0 ok 409e88fbd1bb4c26 ok 4097e3fe85528d61
+ladder%2f06-threads%2f016-external-m10-left-hand%236 253401a244015bb5 built 0 ok 409e88fbd1bb4c26 ok 4097e3fe85528d62
 ladder%2f06-threads%2f017-external-m10-chamfered-tip%236 062282454c5d2487 built 0 ok 409e656b05d9a9b7 ok 409753f18a7ac100
 ladder%2f06-threads%2f018-external-m10-both-hands%236 a438baa7e85b575e built 0 ok 409c33b2f4f3969c ok 40962a58d6afdcf8
 ladder%2f06-threads%2f019-external-tr40x14-p7-two-start%236 8d200d8f73d7f47e built 0 ok 40e541cf7a8b68ee ok 40c5948d0f084f62
 ladder%2f06-threads%2f020-external-g-1-2%236 36a907ee5caab62b built 0 ok 40aa37d8b2888b6a ok 409c6f54f4cea797
 ladder%2f06-threads%2f021-internal-rp-1-2%236 c69615f9fa9e8fe0 built 0 ok 40cb769c1ace6b17 ok 40b598665db9f00f
 ladder%2f06-threads%2f022-external-r-1-2-taper%236 bdad6c7beab78981 built 0 ok 40c014836bdd878e ok 40a699dca314733f
-ladder%2f06-threads%2f023-external-1-2-npt%236 ba7482fd2441c4cb built 0 ok 40c01133d7b7c2b7 ok 40a79e1d68d62f9f
+ladder%2f06-threads%2f023-external-1-2-npt%236 ba7482fd2441c4cb built 0 ok 40c01133d7b7c2b8 ok 40a79e1d68d6f10f
 ladder%2f06-threads%2f024-internal-rc-1-2-taper%236 762612e739f5b740 built 0 ok 40d0d05346edc53f ok 40b8057b06f7be79
 ladder%2f06-threads%2f025-external-s20x4-steep-flank-end-to-shoulder%236 4ac15a1849f061da built 0 ok 40cb5119bfdc35f3 ok 40b6fb0b10a343ec
 ladder%2f06-threads%2f026-external-s20x4-steep-flank-start-to-shoulder%236 94f839a4b44601d9 built 0 ok 40cb7319f3b2dfc8 ok 40b6a1686b18282b
@@ -306,7 +306,7 @@ sweeps%2f2862-three-pipes-meeting-at-one-point%236 948b4cda5965bd70 built 0 ok 4
 sweeps%2f2891-twisted-sweep-cut-through-a-tube%236 e753ec700d5d8a75 built 0 ok 40f2baa9636ab6a7 ok 40e59223f50b8daa
 sweeps%2f3006-second-sweep-from-a-plane-along-a-closed-path%236 3b55fe246fbc6b23 built 0 ok 40b5b8e987713d0e ok 40ae9da0c2600b60
 sweeps%2f3088-coil-thread-joined-flush-with-a-cylinder%236 5f0a111603a48a68 built 0 ok 40dc3563fa3fc27d ok 40b59e022ec0ed97
-sweeps%2f3156-revolve-join-end-faces-flush-with-a-face%236 9946c589b96d57ab built 0 ok 40c0d07c311c42a7 ok 40b4c0f644d82a03
+sweeps%2f3156-revolve-join-end-faces-flush-with-a-face%236 9946c589b96d57ab built 0 ok 40c0d07c311c42a7 ok 40b4c0f644d82a04
 sweeps%2f3191-revolve-cut-leaves-a-cone%236 7bfa698ff0f6d6c2 built 0 ok 40c88b2f704a940c ok 40ab8424bb455ad8
 sweeps%2f3505-extrude-the-flat-wall-of-a-sweep-with-a-corner%236 f0a59ca259638c7d built 0 ok 40a8ebffffffffff ok 40a00ffffffffffd
 sweeps%2f3528-revolved-dome-cut-by-a-ball-on-its-seam%236 63ce2fcd8cdcfb28 built 0 ok 40e6ab103026f18c ok 40bc4a6a979674f7
@@ -371,13 +371,13 @@ tessellation%2f819-cup-pocket-splits-wall-seam%236 170b3849c38e20e8 built 0 ok 4
 threads%2f1250-external-m10x1.5-shaft-full-length%236 c91e3b93628abfae built 0 ok 40886d964162a347 ok 40858e276f62fd95
 threads%2f1395-long-external-m6-thread-24-turns%236 cf01156da262f747 built 0 ok 408137c87e4d9325 ok 4086324abda735f4
 threads%2f1995-m8x1-thread-in-7mm-hole%236 832748e12164e2ab built 0 ok 40abde59f4d46628 ok 409d6a3ed20fce6a
-threads%2f2038-cut-threaded-stud-from-bored-block%236 e8536b6f8ac7aca2 built 0 ok 40d199388661a201 ok 40b83a56265ab437
-threads%2f2038-internal-then-external-thread-on-one-body%236 16bbc6b7df7507b8 built 0 ok 40ce2e245b0d09c0 ok 40b3564f53850b9e
-threads%2f2038-join-two-threaded-bodies%236 48e9e96c9b57589f built 0 ok 40cdd658cedee6be ok 40b438ae34873976
-threads%2f20691-m1-thread-on-chamfered-1mm-boss%236 8c3d4e3d9286486c built 0 ok 40590fc8aa40e676 ok 406e316fe92d66c9
+threads%2f2038-cut-threaded-stud-from-bored-block%236 e8536b6f8ac7aca2 built 0 ok 40d199388661a201 ok 40b83a56265ac33a
+threads%2f2038-internal-then-external-thread-on-one-body%236 16bbc6b7df7507b8 built 0 ok 40ce2e245b0d09c0 ok 40b3564f53850b9f
+threads%2f2038-join-two-threaded-bodies%236 48e9e96c9b57589f built 0 ok 40cdd658cedee6be ok 40b438ae34873977
+threads%2f20691-m1-thread-on-chamfered-1mm-boss%236 8c3d4e3d9286486c built 0 ok 40590fc8aa40e676 ok 406e316fe92d66ca
 threads%2f2115-tapped-hole-drill-is-major-minus-pitch%236 d65bfa1e0418af1a built 0 ok 40e687ca07a2b643 ok 40c7da04031101b5
-threads%2f2193-modelled-m33x3.5-thread%236 7117f6b3f797470b built 0 ok 40c481efc29cc6ae ok 40ad03165958c64a
-threads%2f2209-fine-m44x1-thread-on-shaft%236 ec4c1d1c0e53cb49 built 0 ok 40b71b77ae422c56 ok 40ae08ae0114abf7
+threads%2f2193-modelled-m33x3.5-thread%236 7117f6b3f797470b built 0 ok 40c481efc29cc6ae ok 40ad03165958c649
+threads%2f2209-fine-m44x1-thread-on-shaft%236 ec4c1d1c0e53cb49 built 0 ok 40b71b77ae422c56 ok 40ae08ae0114abf3
 threads%2f2209-m44x1.5-thread-on-flange-hub%236 c8da9dc3aff1bf9c built 0 ok 40eae093be675932 ok 40cb1a1324949ed8
 threads%2f2406-modelled-m8-thread-in-6.8mm-pilot-hole%236 b756fc18d23ae3a0 built 0 ok 40abfb91f97756e9 ok 409d491bb9fdc29f
 threads%2f2526-three-modelled-threads-in-one-body%236 101d781cada72893 built 0 ok 40e0614d71c33591 ok 40c000ca463d3282

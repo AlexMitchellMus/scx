@@ -39161,6 +39161,84 @@ sampled: none. retries: none (a route chosen by the surface's kind; no fallback)
 - Walk fix found on the way: an even station fraction within the zone of a joint is dropped, because the joint stands for it. Otherwise a polyline joint at exactly 1/2 left two stations, the ramp slid one onto the mitre, and the loft refused `SectionsTogether`. Before, shape laws along polylines took the exact route, so only rails reached this.
 - No ledger keys: the pin's kernel smlib_sweeps functions have no rows in pin_fn_ledger.tsv.
 - tests: `path_sweep::a_parallel_rail_along_a_polyline_turns_with_its_corners`, the pin's test of that name (n=8, volume π·25·L), plus an L path with a rail along the corner's axis, NoCorner and ClosingCorner. `what_a_free_form_path_refuses_is_named` now expects the straight rail at a corner to be refused as a sweep law (NoCorner) rather than `rails_at_corner`. Not ported: the pin's n=32 dense-polyline variant (cost, test-gaps). sampled: the existing `Owed::PathSkin`, no new site. retries: none. slow-downs: the new test runs 59 s (8 corners, about 7 s per corner in the existing per-run loft and stitch; the one-corner shaped test takes 14 s). It is a new case, not one that was built before, so no corpus case changes.
+## swap offset 1 slice 2 as built (12-06): PF1051, a shell of a hollow body
+
+- **Probe.** The pin's `solidcore_ops::offset::shell` on a 20 box with a centred 6 cube void, open
+  at its top: t -1 2356, t -2 4392, t +1 2380, 17 faces each. The truths are 2140, 4176 and 2316
+  (outer wall plus the void's wall): the pin drops the void's faces and fills it
+  (`bug:shell-of-hollow-body-fills-its-void`).
+- **scx.** Keeps its typed refusal (`ShellWhy::Shells`), as good as the pin here (the pin's body
+  is wrong). Building the truth is beyond the pin (a void's own offset wall): post-parity.
+- Tests added: scx-offset `offset_shell::a_hollow_body_shelled_again_is_refused_by_name`. None
+  removed. retries: none. slow-downs: none (test and docs only). sampled: none.
+## swap offset 1 slice 1 as built (12-06): PF1283, a one-sided lens over a chain of walls
+
+- **Case.** The box 10 x 12 x 14 with its top edge at y = 6 rounded 3 and a hole r 2.5, shelled 1
+  inward open at its top, by the step route (no bridge). The hole's tube (r 3.5) crosses the step
+  edge on the open top at x = 5 +- 1.803: a one-sided lens whose tube passes through the step wall,
+  down through the inner round (r 2) and back up. The pin leaves this to its shell's merge
+  (`resolve_crossing_loops` keeps the walls; the merge cuts them).
+- **scx.** `scx_local::crossing::chain` (new): where `meet` finds no run on the two walls' own
+  section, the meet is carried along the chain one face past the wall that bounds the lens.
+  Junctions are the chained wall's edges' hits on the single wall's surface (`Work::hit`, nearest
+  each end, inside the edge); legs are runs of the single wall's section with one chain face
+  between two points, on both faces' regions and on the walls' side; the meet is the one run of
+  legs from the lens's first end to its second. The cut splits each junction edge, removes the
+  edge part a leg on the face across replaces, reroutes each face's runs through the lens onto
+  its legs, and a face whose one loop comes apart (the step wall, cut through) becomes that many
+  faces. Here: tube x step wall (two lines), tube x round (traced), and the step wall in two.
+- **Result.** Bridge off (`hollow`), r 3 builds the pin's closed form 867.724484031 to 1e-9, as
+  the bridge does. Every scx-offset shell test (159) passes with the bridge off (157 of 158 before).
+  r 3.5 and r 4 (the ignored test) still refuse, TopologyChanges [1, 3, 6] (the hole meets the
+  round's tangent line on the top itself: walls that touch, not built).
+- **Not built** (left for the caller's check): opposite sides, a chain more than one face deep,
+  a leg's two junctions on different edges, an edge hanging into the lens, a face with holes
+  that comes apart.
+- Tests added: scx-offset `bridge::tests::a_hole_s_tube_crossing_the_step_cuts_through_the_round_below`
+  (step route against the bridge and the pin's number). The pin has no unit test of its own for
+  this route (#17892's closed-form test is already ported, `shell_round_to_hole`). None removed.
+- Pin map: `offset_executive::resolve_crossing_loops` (walls left for the merge) -> replaced by
+  `scx_local::crossing::chain` (scx cuts locally; the pin's merge is its boolean).
+- retries: none; the route is picked by meet's decided answer, not a retry (ruled 12-06). `meet`
+  returns a typed `Met`: `Run`, `NoRun` (the section certified and no run of it joins the
+  crossings on the walls' side) or `Undecided` (a section not certified, an end gone, a run on
+  both sides). Only `NoRun` tries the chain; `Undecided` refuses and a budget, stop or defect
+  error is passed on, as before.
+- slow-downs: the chain search runs only on lenses that were refused before; refused cases that
+  reach it do one more section per chain face and two hits per chain edge before refusing. Not
+  measured per case (batch case-cost).
+- sampled: none. solidcore bugs: none.
+## PF1271 as built (2026-12-06, area-swap-blend1-1): rounds wider than their faces go first
+
+**The pin.** `solidcore_ops::blend::overflow_first` (called from `blend_on_body` when the first call stops on an overflow): each asked edge that overflows alone and in the full call goes first (the lead), on a fresh copy, with any round mitred to it. Each other asked edge is then what is left of it, found by its tag; an edge with nothing left is `dropped`, and what is left is rounded in a second pass that is handed the lead's faces. Where none or all go first, the edges are rounded together.
+
+**scx.** `scx_blend::insert::overflow_first`, called in `blend_metered` right after the plan: where the plan holds an `Overflow::Off` chain (the round is wider than its face all across at the edge's middle) beside asks that are not, the Off chains' asks are the lead. An Off chain is read from its own edge, faces and size (the trace's first station), so it is off alone exactly where it is off in the full plan: the pin's two tests are one here, and the route is decided before anything is built. The lead is blended on its own (`blend_once`); each other asked edge is what lives on of it in the lead's body (the edge itself, or the edges cut from it, by `Changes` origins). An edge with nothing left goes into the new `Blended::removed` (and `OpenBlended::removed`), in the order asked; what is left is blended in a second pass on the lead's body. Made faces are named by their ask in the caller's asks and that ask's chain in the full plan. `Blended` is now built through `Blended::new` (a mechanical first commit); every wrapper that re-dresses a result carries `removed`, mapped back through the tangent and law cuts as `MadeFace::edge` is.
+
+**Case.** The cube [0,20]^3 with R21 on its x edge and R5 on its y and z edges (the pin's `overflow_goes_first_on_a_cube_corner_matches_the_closed_form`, `wr634_overflow_first.rs`, and the corner of `a_seam_piece_joined_beside_an_overflowing_corner_drops_the_asked_edges`). Main refused it `Unrolled { Off, Corner { vertex 0 } }`. It now builds the R21's body: volume 6107.529369550 (closed form 20 (f(sqrt 440) - f(1) - (sqrt 440 - 1)), f(u) = (u sqrt(441 - u^2) + 441 asin(u/21))/2), 5 faces, bit-equal to the R21 alone, removed = [y, z]. The pin (probe on 08ddd4cd09): built, dropped [false, true, true], volume 6107.529369550197, 5 faces.
+
+**Cost.** Op only, instructions:u on one pinned core, best of 3: pin 281.1M (287.82M - 6.71M), scx 27.5M (30.00M - 2.46M): 0.098x the pin. No extra work on any other blend: the lead test is a scan of the plan's overflows, and a plan with no Off chain beside other asks takes the route as before.
+
+**Tests.** `consumed.rs`: `a_round_wider_than_its_faces_goes_first_and_removes_the_edges_it_takes` (ports the pin test above: volume and area closed forms, 5 faces, sound, bit-equal repeat, removed in the order asked with either order, a single ask removes nothing) and `what_the_lead_leaves_is_rounded_after_it` (the pin's seam-piece test with its notch left out: a boss r4 on the cube's top, its rim at r0.3 rounded in the second pass; volume = the corner's + what the boss adds with its round alone, removed = [y, z]). The pin's `classify_only_...`, `overflow_first_stops_...` and `hooks_off_change_nothing` test the session hooks (classify-only, stop-on-overflow), which scx has no counterpart of (the plan names every overflow before building): not portable. The notch part of the seam-piece test (a seam piece joined, five picks for six edges) is not ported: row PF1271's rest.
+
+**Refused where what is left meets the lead.** The second pass is a blend of its own on the lead's body, not handed the lead's faces as the pin's is. So an asked edge that runs from a lead edge's vertex and is not taken whole is refused once the lead is built: `InsertError::Unrolled` with the plan's Off overflow and `RollWhy::Interacts` naming its chain. The first CI run, without this, built two cases that main refused: `unequal_turn.rs`'s step (x R12, z R1; the pin refuses it, `Vertex Computation Failure`), now refused `Unrolled` as its test asks; and `basin_walls.rs`'s `unlike_blends_at_an_uneven_corner_are_refused` (rim rounds 4 and 3, or 4 and a chamfer 2), whose refusal cause changes from `ViaSetback` (`NotPlanar` / `Section`) to `Unrolled { Interacts }` in all four orders; the test is updated to the new cause (the pin's answer on the basin is not probed).
+
+**Left (PF1271's rest).** The handed-faces second pass, which would build what is left meeting the lead. A round mitred to a lead round at a face's concave corner is not taken first with it. A lead whose overflow is other than Off (Leaves) stays planned with the rest, as the fillets corpus cases 5158 and 1080 r7/r8 build today.
+
+retries: none (the lead route is chosen from the plan before anything is built; no refusal is caught). slow-downs: the refusal of an edge left meeting the lead comes after the lead is built, so those refused cases (the step, the basin) pay the lead's build before refusing: not measured against main. No added work where the route is not taken; the cube case itself was refused on main. sampled: none. solidcore bugs: none.
+
+## PF1044 swap-sweeps1 slice 1 as built (12-06)
+
+The pin's controlled sweep (`solidcore_ops::sweep::controlled::sweep_controlled`, kernel `sweep::stations`) builds a profile carried along lines, arcs and helices by an orientation (perpendicular, parallel, upright to a direction), a twist, an end scale or up to two rails, skinning sections at the stations (cubic, no bound between them). scx placed every station (`scx_make::placements`) but built walls only for the perpendicular orientation; parallel and upright frames answered `NeedsKind{ProceduralSweep}`.
+
+- **Built:** `scx_make::sweep` with shape laws of any orientation along a smooth open path of lines and arcs, on the procedural path sweep (`sweep::along`). `scx_surface::PathMotion` gains a carry (`scx_surface::Carry`): `Minimising` (as before), `Parallel { normal }` (the profile only moves, twisting about its plane's normal) and `Upright { along }` (the frame `[t, r, t x r]` from the start's). The walls carry the law exactly, nets within the resolution's tolerance; no sampling, no Owed tag.
+- **Limits between stations.** The pin and scx's `placements` check the least crossing (parallel) and least sine (upright) only at the stations. The walls carry the law between them, so `along` reads them again over every piece in closed form (`PathMotion::tangent_along`: a line's constant, an arc's sinusoid at its ends and turning points) and refuses `Refusal::Law(Crossing | AlongDirection)` naming the fraction where it fails. A path that holds at every station but not between is refused here and built (by the skin) in the pin; scx's answer is the more correct one (the law has no frame there).
+- **Parallel profiles** need only start on the path; the plane may face either way (facing back, each wall's generator runs with its loop). No arc-axis check: the sections lie in parallel planes the path crosses one way, so no two meet. Upright profiles keep the perpendicular checks (placement square to the path, `TightArc`).
+- **Left:** helix pieces (`Unsupported::HelixPiece`, the procedural net of a helix does not certify in reasonable time, CO31); rails inside `scx_make::sweep` (`NeedsKind`; along lines and arcs `scx_paths::sweep_point_path` builds them on its skin, Sampled `Owed::PathSkin`); corners and closed paths with laws (PF1275).
+- Mapping: `controlled::sweep_controlled`, `controlled::build` -> `scx_make::sweep::sweep` (partial: helix pieces, rails in scx_make; the skin `create_skin_primitive_with_sources` replaced by the procedural walls).
+- Tests: scx-make `sweep_along` a_parallel_square_along_a_slanted_line_is_the_oblique_prism (Cavalieri 4000, facing either way, twisted), a_parallel_square_round_an_arc_has_cavalieri_s_volume (100 * 30 sin 60, twist; quarter bend refused Crossing), an_upright_square_round_a_bend_has_pappus_s_volume (1500 pi; direction along the start tangent refused); scx-surface `procedural::path` the_tangent_along_a_direction_is_read_at_its_ends_and_turning_points, parallel_and_upright_carries_place_points_by_their_laws. The pin has no parallel or direction wall test (its kernel station tests are ported in `sweep_laws`).
+- Cost, op alone (instructions:u, best of 3, one core), scx against the pin's `sweep_controlled`, square half-width 5: parallel along a slanted line 3.50M vs 194.1M (0.02x); parallel 60 degrees round radius 30, 201.1M vs 537.3M (0.37x); upright to (0, 1, 1) round the quarter bend, 2308.1M vs 813.6M (2.84x, over 1.5x: the upright frame's interval enclosure, `t` read several times through a square root and a division, loosens the fit's bounds; not profiled further). All three refused on main (NeedsKind). Perpendicular law sweeps take the same code path as before plus one unfitted `PathMotion::new` probe per sweep.
+- retries: none. slow-downs: upright round an arc 2.84x the pin's op (newly built); batch case-cost. sampled: none. solidcore bugs: none (the pin's skin is within 3e-10 of the truth on these; it reads the limits only at stations).
+- Rebased onto ST1-2 as area-swap-sweeps2-0 (12-06): general profile segments (ellipse arcs, cubics, hyperbola arcs, Béziers, PF1045) take every carry on this route; a parallel profile facing back runs their generators with the loop, as it does a line's or an arc's. The tight-arc check reads their reach by `walls::farthest` (hull bound) for upright and perpendicular carries only. Test `sweep_along::a_parallel_ellipse_facing_back_is_the_oblique_cylinder` (12 pi * 40, twisted a quarter turn; 34 s in the test build for both facings, so facing back only).
 ## boolean10 port slice 4 as built (12-06): PF605 step 1, one vertex-edge verdict
 
 **Design** (ruled 12-06 by the coordinator, "PF605, the design to start from"): one verdict for each entity pair, decided once from the local size. Runs pass their verdict to their end vertices. Readers only read the verdict. A tie within the rounding of copies counts as touching, because the pin builds every tie (88 table above: the shelf at 1e-5, the pins, the drill with the ball first). This slice is the first step: the vertex-edge pair.
@@ -39196,3 +39274,14 @@ Mapping: pin `PrimitiveCreation::curve_sweep` (any profile curve along lines and
 
 Tests added: scx-make tests/sweep_any_curve.rs: `any_curve_sweeps_a_bent_rod` (ellipse, cubic, rational quadratic hyperbola, quintic Bézier along line-arc-line: wall kinds, BR8 oracle, volume against Green's-theorem area and centroid by Simpson plus Pappus, 1e-8), `any_curve_sweeps_a_mitred_corner` (the same four round a 90-degree mitre: `A (a + b - 2 cx)`), `a_general_hole_lines_a_mitred_tube` (an elliptical hole), `a_general_curve_past_an_arcs_axis_is_a_tight_arc` (a cubic bulging past the axis between vertices that would pass: `TightArc`; moved off, it builds). None removed.
 retries: none (a failed extent search is a decided refusal, not a fallback). slow-downs: existing kinds take the same code plus one `is_general` test per segment in `reach`; batch case-cost. sampled: none. solidcore bugs: none.
+## PF1286 as built (12-06)
+
+**Pin.** `set_backs` (setback.rs 1104-1225) gives an edge with no setback asked the rule's default held to its room less a quarter of its radius (`fit = room - 0.25 r`), and marks it not fitting where that is under the least; `build_setback_fill` (3030, at 3053) then refuses the corner as overflowing ("the rounds beside an edge at a setback corner cross past the room on that edge"). The room is the edge's length less the far end's claim, which unasked is where the far corner's rails cut the round (`gather_ends` `PastRails` at 1567).
+
+**scx.** The curved path (`corner/curved.rs` `curved_setbacks`) already held the default this way; the planar `corner::setbacks` took the default unchecked. Both now call one `corner::default_within(e, default, room, r, least)`, which shrinks the default to `room - 0.25 r` and refuses `SetbackError::TooLong { largest: room }` where that is under the least. `room` already subtracts the far claim (the asked setback there, else the far corner's clearing, its rail cut), so the one check covers both the overflow and the far rail cut.
+
+**Probe** (pin and scx, a 10 x 10 x `h` box, the three edges at the origin rounded with no setback asked). Radii 0.6, 0.8 and 1 up the short edge (default 1.5 there): the pin builds `h` 1.7, 1.5 and 1.3 and refuses 1.2 (no convex fill); scx before refused 1.5 and 1.3 (`TooLong` naming the room: the default ran past the edge's end), now builds them, volumes within 1e-5 of the pin's (the planar fill is not the pin's surface), and still refuses 1.2. Radii 1, 0.8 and 0.6 up the short edge: both build `h` 1.4 to 3 to the pin's volume and refuse 1.1 and 1.0 (pin overflow, scx `TooLong` naming `h` less the margin), before and after.
+
+**Tests.** scx-blend `setback_overlap::a_default_setback_longer_than_its_room_is_held_to_it` and `a_default_setback_past_its_room_is_refused_naming_the_room` (new). No pin test covers an unasked default past its room (the pin's setback tests ask their setbacks): noted in the test gaps.
+
+Ledger: `build_setback_fill` partial -> ported. sampled: none. retries: none. solidcore bugs: none.

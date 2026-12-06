@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, SetbackWhy, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -1227,7 +1227,9 @@ fn rounds_fill_the_gap_at_acute_and_obtuse_uneven_corners() {
 /// At a corner of unequal walls the crossing of two rounds of unequal radii, or of a round and
 /// a chamfer, is in no plane: refused, in either order. Unequal radii at a turn are no longer
 /// refused for their sizes (row `PF933`: the pin mitres a turn whatever the radii), so the
-/// rounds stop at the walls written as NURBS, not proved planes along the corner.
+/// rounds stopped at the walls written as NURBS, not proved planes along the corner. Since row
+/// `PF1271` the round 4, wider than its wall, goes first and the other rim is refused as
+/// meeting it.
 #[test]
 fn unlike_blends_at_an_uneven_corner_are_refused() {
     let b = Basin::rim(1.0);
@@ -1243,16 +1245,26 @@ fn unlike_blends_at_an_uneven_corner_are_refused() {
         size: Size::Chamfer(Chamfer::Equal(mm(d))),
         section: Section::Chord,
     };
-    for (asks, want) in [
-        ([round(0, 4.0), round(1, 3.0)], SetbackWhy::NotPlanar),
-        ([round(1, 3.0), round(0, 4.0)], SetbackWhy::NotPlanar),
-        ([round(0, 4.0), chamfer(1, 2.0)], SetbackWhy::Section),
-        ([chamfer(1, 2.0), round(0, 4.0)], SetbackWhy::Section),
+    // the round 4 is wider than its wall all across, so it goes first (row PF1271) and the
+    // other rim, running from its vertex, is refused as meeting it: the pin's second pass,
+    // handed the round's faces, is not built (before PF1271: ViaSetback, NotPlanar for the
+    // rounds and Section for the round and the chamfer)
+    for asks in [
+        [round(0, 4.0), round(1, 3.0)],
+        [round(1, 3.0), round(0, 4.0)],
+        [round(0, 4.0), chamfer(1, 2.0)],
+        [chamfer(1, 2.0), round(0, 4.0)],
     ] {
         let got = cx_run(|cx| blend(&body, &asks, cx)).map(|_| ());
-        let Err(InsertError::ViaSetback { why, .. }) = got else {
-            panic!("{got:?}");
-        };
-        assert_eq!(why, want);
+        assert!(
+            matches!(
+                got,
+                Err(InsertError::Unrolled {
+                    why: RollWhy::Interacts { .. },
+                    ..
+                })
+            ),
+            "{got:?}"
+        );
     }
 }

@@ -254,9 +254,7 @@ dependencies = [
 name = "solidcore-ops"
 version = "0.1.0"
 dependencies = [
- "log",
  "serde",
- "serde_json",
  "solidcore",
  "solidcore-convert",
  "solidcore-record",

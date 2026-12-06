@@ -38,14 +38,16 @@
 //! kind's own bound sets.
 //!
 //! **The walls.** [`sweep`] builds the plain sweep ([`Shape::PLAIN`]) along lines and arcs
-//! by kind, mitred at corners ([`walls`]). A perpendicular profile with a twist or an end
-//! scale along a smooth open path of lines and arcs has its walls on the procedural path
-//! sweep (`along`): one face per profile segment over the whole path, its net within the
-//! resolution's tolerance of the law, two planar caps. Any other frame (another
-//! orientation, rails, a corner, a closed path) it checks and places at every station the
-//! skin would use, then answers [`Unsupported::NeedsKind`] with
-//! [`Needed::ProceduralSweep`]: those walls need the procedural kind mitred at corners and
-//! carried by rails, not made yet. A profile kept upright ([`Orientation::Direction`]) along
+//! by kind, mitred at corners ([`walls`]). A profile by shape laws (any orientation, a
+//! twist, an end scale) along a smooth open path of lines and arcs has its walls on the
+//! procedural path sweep (`along`): one face per profile segment over the whole path, its
+//! net within the resolution's tolerance of the law, two planar caps; the orientation's
+//! limits (the least crossing, the least sine) are read over every piece in closed form,
+//! not only at the stations (PF1044). Any other frame (rails, a corner, a closed path) it
+//! checks and places at every station the skin would use, then answers
+//! [`Unsupported::NeedsKind`] with [`Needed::ProceduralSweep`]: those walls need the
+//! procedural kind mitred at corners and carried by rails, not made yet (rails along lines
+//! and arcs are built by `scx_paths::sweep_point_path`'s skin). A profile kept upright ([`Orientation::Direction`]) along
 //! a path lying square to its direction (lines across it, arcs about it) is the perpendicular
 //! sweep, and takes its routes (`upright_square`, the pin's `segments_square_to`). A helix piece is refused by name in either route
 //! ([`Unsupported::HelixPiece`]).
@@ -820,9 +822,11 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 ///   axis outside it; a [`Defect`](crate::Defect) when the body does not finish, or
 ///   [`MakeError::Full`].
 /// - Any other frame's: those of [`placements`] at every station of [`fractions`]. Then,
-///   for a perpendicular frame along a smooth open path, [`Unsupported::HelixPiece`],
-///   [`Refusal::Placement`], [`Refusal::TightArc`] when the profile at its largest reaches
-///   an arc piece's axis, [`Refusal::ArcTurn`], [`Unsupported::Segment`], or a
+///   for shape laws along a smooth open path, [`Unsupported::HelixPiece`],
+///   [`Refusal::Placement`] (a parallel profile only off the path's start), a
+///   [`Refusal::Law`] crossing or along-direction fault between the stations,
+///   [`Refusal::TightArc`] when a profile square to the path at its largest reaches an arc
+///   piece's axis, [`Refusal::ArcTurn`], [`Unsupported::Segment`], or a
 ///   [`Defect`](crate::Defect) when a wall's surface or the body does not finish; for any
 ///   other, [`Unsupported::NeedsKind`] with [`Needed::ProceduralSweep`].
 pub fn sweep(
@@ -855,16 +859,16 @@ pub fn sweep(
     let at = fractions(path, frame, doc)?;
     let stops: Vec<Stop> = at.iter().copied().map(Stop::At).collect();
     let placed = placements(path, plane.z(), frame, &stops, doc)?;
-    // A perpendicular profile along a smooth open path: its walls on the procedural path
-    // sweep, which carries the twist and the end scale exactly (module `along`).
+    // A profile by shape laws along a smooth open path: its walls on the procedural path
+    // sweep, which carries the orientation, the twist and the end scale exactly (module
+    // `along`).
     if let PathFrame::Shaped(shape) = frame
-        && shape.orientation == Orientation::Perpendicular
         && path.corners().next().is_none()
         && !path.is_closed(doc.resolution())
     {
         return along::build(profile, plane, path, shape, (&at, &placed), *doc);
     }
-    // Any other frame (another orientation, rails, a corner, a closed path): one wall per
+    // Any other frame (rails, a corner, a closed path): one wall per
     // profile segment on the procedural sweep surface of that segment carried by `placed`,
     // joined along the profile's vertices' curves, mitred at corners.
     Err(MakeError::Unsupported(Unsupported::NeedsKind {

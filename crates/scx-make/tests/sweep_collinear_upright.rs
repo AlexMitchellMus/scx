@@ -258,8 +258,9 @@ fn kept_upright_along_a_flat_path_is_the_perpendicular_sweep() {
 
 /// Off the plane square to the direction the upright frame is not the perpendicular one: an
 /// arc standing in the plane y = 0, from its top (heading -x) an eighth of a turn down, kept
-/// upright about z still answers that its walls need the procedural kind; a quarter turn
-/// down, where it runs along z, the laws refuse it by name.
+/// upright about z builds on the procedural path sweep (PF1044), its square sections
+/// centred on the path, so its volume is Pappus's (the area times the path's length); a
+/// quarter turn down, where it runs along z, the laws refuse it by name.
 #[test]
 fn kept_upright_off_a_square_path_is_not_the_perpendicular_sweep() {
     let arch = |angle: f64| {
@@ -271,14 +272,21 @@ fn kept_upright_off_a_square_path_is_not_the_perpendicular_sweep() {
         }]
     };
     let at = plane(p3(0.0, 0.0, 5.0), -Vec3::X, Vec3::Y);
-    let e = swept(
-        &square(1.0),
-        &at,
-        &arch(0.25 * FRAC_PI_2),
-        &upright(UnitVec3::Z),
-    )
-    .unwrap_err();
-    assert_eq!(e.name(), "needs_kind", "{e:?}");
+    // a centred square turned in its plane: volume `A L`, walls `P L` (both first moments
+    // about the path vanish), within the net's approximation tolerance times the walls
+    let angle = 0.25 * FRAC_PI_2;
+    let (b, _) = swept(&square(1.0), &at, &arch(angle), &upright(UnitVec3::Z)).unwrap();
+    let l = 5.0 * angle;
+    let [v, a] = measure(&b);
+    let bound = doc().resolution().approx().mm() * 4.0 * l;
+    assert!(
+        (v - l).abs() <= bound,
+        "upright off square: volume {v} vs {l}"
+    );
+    assert!(
+        (a - (4.0 * l + 2.0)).abs() <= 2.0 * bound,
+        "upright off square: area {a}"
+    );
     let e = swept(&square(1.0), &at, &arch(FRAC_PI_2), &upright(UnitVec3::Z)).unwrap_err();
     assert!(
         matches!(

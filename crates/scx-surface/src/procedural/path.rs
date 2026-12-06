@@ -43,9 +43,12 @@
 //! kept with the bound reached, and [`Procedural::proof`](super::Procedural::proof) says
 //! [`NetProof::Unproven`](super::NetProof::Unproven).
 
+use core::f64::consts::PI;
+
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::ring::Ring;
 use scx_num::trig::Trig;
@@ -59,10 +62,36 @@ use super::{ProceduralError, Profile, Shape};
 use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
 use crate::frames::{Path, Piece, Rotation};
 
-/// A path motion: the path, the twist and the end scale (module docs).
+/// How a [`PathMotion`] turns the profile as it follows the path (module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Carry {
+    /// By the path's rotation-minimising frame, the twist about the start tangent.
+    Minimising,
+    /// Not at all: the profile only moves, its twist about `normal`, the unit normal of the
+    /// plane it is drawn in (either way round).
+    Parallel {
+        /// The profile plane's unit normal.
+        normal: UnitVec3,
+    },
+    /// Upright: by the frame `[t, r, t x r]`, `r` the unit part of `along` square to the
+    /// tangent `t`, from the start's; the twist about the start tangent.
+    Upright {
+        /// The direction kept upright.
+        along: UnitVec3,
+    },
+}
+
+/// A path motion: the path, how it carries the profile, the twist and the end scale (module
+/// docs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathMotion {
     path: Path,
+    carry: Carry,
+    /// The twist's axis: the start tangent, or a parallel profile's normal turned to point
+    /// the way the path leaves it.
+    axis: UnitVec3,
+    /// An upright carry's frame at the start, `[t0, r0, t0 x r0]` (unused otherwise).
+    upright0: [Vec3; 3],
     twist: f64,
     end_scale: f64,
     aim: f64,
@@ -118,6 +147,24 @@ impl PathMotion {
         end_scale: f64,
         res: Resolution,
     ) -> Result<Self, ProceduralError> {
+        Self::carried(path, Carry::Minimising, twist, end_scale, res)
+    }
+
+    /// [`PathMotion::new`] with the profile carried by `carry`: a parallel profile twisted
+    /// about its plane's normal, an upright one carried by the frame its direction fixes.
+    ///
+    /// # Errors
+    ///
+    /// As [`PathMotion::new`], and [`ProceduralError::Law`] for an upright direction the
+    /// path's tangent runs along somewhere (its frame undefined there), read in closed form
+    /// over every piece ([`PathMotion::tangent_along`]).
+    pub fn carried(
+        path: Path,
+        carry: Carry,
+        twist: f64,
+        end_scale: f64,
+        res: Resolution,
+    ) -> Result<Self, ProceduralError> {
         if !twist.is_finite() {
             return Err(ProceduralError::NotFinite);
         }
@@ -145,7 +192,7 @@ impl PathMotion {
                     axis: s.axis.as_vec(),
                     radial: s.radial,
                     rise: s.rise,
-                    c: scx_num::fmath::hypot(s.radial.length(), s.rise),
+                    c: fmath::hypot(s.radial.length(), s.rise),
                 },
                 None => match m.piece {
                     Piece::Line { from, to } => Form::Line {
@@ -167,8 +214,30 @@ impl PathMotion {
         }
         let (start, tangent) = first.ok_or(ProceduralError::NotFinite)?;
         let span = Extent1d::new(0.0, path.length()).ok_or(ProceduralError::NotFinite)?;
+        let (axis, upright0) = match carry {
+            Carry::Minimising => (tangent, [Vec3::ZERO; 3]),
+            Carry::Parallel { normal } => {
+                let axis = if normal.dot(*tangent) < 0.0 {
+                    -normal
+                } else {
+                    normal
+                };
+                (axis, [Vec3::ZERO; 3])
+            }
+            Carry::Upright { along } => {
+                let [(lo, _), (hi, _)] = tangent_range(&legs, along.as_vec());
+                if !(lo > -1.0 && hi < 1.0) {
+                    return Err(ProceduralError::Law);
+                }
+                let f0 = upright_frame(tangent.as_vec(), along.as_vec());
+                (tangent, f0)
+            }
+        };
         Ok(Self {
             path,
+            carry,
+            axis,
+            upright0,
             twist,
             end_scale,
             aim: res.approx().mm(),
@@ -187,7 +256,25 @@ impl PathMotion {
         &self.path
     }
 
-    /// The twist about the start tangent by the end (radians).
+    /// How the profile is carried.
+    #[must_use]
+    pub const fn carry(&self) -> Carry {
+        self.carry
+    }
+
+    /// The least and the most `t . d` over the path, each with the arc length it is at, `t`
+    /// the path's unit tangent and `d` the given vector, in closed form piece by piece (a line's constant; an arc's or helix's a
+    /// sinusoid in its angle, read at its ends and its turning points inside), to `f64`
+    /// rounding. A parallel profile is crossed by the least angle where the least of
+    /// `t . n` is past its sine; an upright one stays off its direction by the least sine
+    /// where `1 - max(|t . d|)^2` is past its square.
+    #[must_use]
+    pub fn tangent_along(&self, d: Vec3) -> [(f64, f64); 2] {
+        tangent_range(&self.legs, d)
+    }
+
+    /// The twist about the start tangent by the end (radians); a parallel profile's about
+    /// its plane's normal.
     #[must_use]
     pub const fn twist(&self) -> f64 {
         self.twist
@@ -315,18 +402,23 @@ impl PathMotion {
         let total = self.path.length();
         let f = a / l(total);
         let one = l(1.0);
-        // The profile turned about the start tangent and scaled, in the start frame.
-        let t0 = self.tangent.as_vec().map(l);
+        // The profile turned about the twist's axis and scaled, where it is drawn.
         let w = g - self.start.map(l);
         let (st, ct) = (l(self.twist) * f).sin_cos();
-        let w = rotate(t0, st, ct, w);
+        let w = rotate(self.axis.as_vec().map(l), st, ct, w);
         let w = w * (one + l(self.end_scale - 1.0) * f);
-        // Carried to the leg's start.
-        let w = apply(&leg.before, w);
         let s = a - l(leg.start);
         let mend = leg.mend.map(l) * (one - s / l(leg.length));
         match leg.form {
-            Form::Line { from, dir } => from.map(l) + dir.map(l) * s + mend + w,
+            Form::Line { from, dir } => {
+                let w = match self.carry {
+                    // Carried to the leg's start; a line turns it no further.
+                    Carry::Minimising => apply(&leg.before, w),
+                    Carry::Parallel { .. } => w,
+                    Carry::Upright { along } => upright(&self.upright0, dir.map(l), along, w),
+                };
+                from.map(l) + dir.map(l) * s + mend + w
+            }
             Form::Screw {
                 foot,
                 axis,
@@ -340,18 +432,94 @@ impl PathMotion {
                 let r0 = radial.map(l);
                 let r = r0 * cp + n.cross(r0) * sp;
                 let p = foot.map(l) + r + n * (l(rise) * phi);
-                let w = rotate(n, sp, cp, w);
-                let w = if rise == 0.0 {
-                    w
-                } else {
-                    let t = (n.cross(r) + n * l(rise)) / l(c);
-                    let (ss, cs) = (l(-rise / c) * phi).sin_cos();
-                    rotate(t, ss, cs, w)
+                let t = (n.cross(r) + n * l(rise)) / l(c);
+                let w = match self.carry {
+                    Carry::Minimising => {
+                        let w = rotate(n, sp, cp, apply(&leg.before, w));
+                        if rise == 0.0 {
+                            w
+                        } else {
+                            let (ss, cs) = (l(-rise / c) * phi).sin_cos();
+                            rotate(t, ss, cs, w)
+                        }
+                    }
+                    Carry::Parallel { .. } => w,
+                    Carry::Upright { along } => upright(&self.upright0, t, along, w),
                 };
                 p + mend + w
             }
         }
     }
+}
+
+/// The upright frame `[t, r, t x r]` at the unit tangent `t`, `r` the unit part of `d`
+/// square to it (in `f64`; zero columns where `d` runs along `t`).
+fn upright_frame(t: Vec3, d: Vec3) -> [Vec3; 3] {
+    let across = d - t * t.dot(d);
+    let r = across.normalized().map_or(Vec3::ZERO, UnitVec3::as_vec);
+    [t, r, t.cross(r)]
+}
+
+/// `w`, drawn in the upright frame `f0` at the start, carried into the upright frame at the
+/// unit tangent `t` of the direction `d`: `F(t) F0^T w`.
+fn upright<T: Trig>(f0: &[Vec3; 3], t: Vec3<T>, d: UnitVec3, w: Vec3<T>) -> Vec3<T> {
+    let d = d.as_vec().map(T::lift);
+    let across = d - t * t.dot(d);
+    let r = across / across.dot(across).sqrt();
+    let [e0, e1, e2] = f0.map(|e| e.map(T::lift));
+    t * e0.dot(w) + r * e1.dot(w) + t.cross(r) * e2.dot(w)
+}
+
+/// The least and most `t . d` over `legs` with their arc lengths (as
+/// [`PathMotion::tangent_along`]).
+fn tangent_range(legs: &[Leg], d: Vec3) -> [(f64, f64); 2] {
+    let mut lo = (f64::INFINITY, 0.0);
+    let mut hi = (f64::NEG_INFINITY, 0.0);
+    let mut take = |v: f64, at: f64| {
+        if v < lo.0 {
+            lo = (v, at);
+        }
+        if v > hi.0 {
+            hi = (v, at);
+        }
+    };
+    for leg in legs {
+        match leg.form {
+            Form::Line { dir, .. } => take(dir.dot(d), leg.start),
+            Form::Screw {
+                axis,
+                radial,
+                rise,
+                c,
+                ..
+            } => {
+                // t(phi) . d = (A cos phi + B sin phi + C) / c, n x r(phi) = (n x r0) cos phi
+                // - r0 sin phi for r0 square to n.
+                let a = axis.cross(radial).dot(d);
+                let b = -radial.dot(d);
+                let k = rise * axis.dot(d);
+                let at = |phi: f64| {
+                    let (s, co) = fmath::sin_cos(phi);
+                    (a * co + b * s + k) / c
+                };
+                let end = leg.length / c;
+                take(at(0.0), leg.start);
+                take(at(end), leg.start + leg.length);
+                // The turning points: phi = atan2(b, a) + j pi.
+                let first = fmath::atan2(b, a);
+                let turns = (end / PI).ceil();
+                let mut j = -1.0;
+                while j <= turns + 1.0 {
+                    let phi = first + j * PI;
+                    if phi > 0.0 && phi < end {
+                        take(at(phi), leg.start + phi * c);
+                    }
+                    j += 1.0;
+                }
+            }
+        }
+    }
+    [lo, hi]
 }
 
 /// `v` turned about the unit `n` by the angle of sine `s` and cosine `c` (Rodrigues).

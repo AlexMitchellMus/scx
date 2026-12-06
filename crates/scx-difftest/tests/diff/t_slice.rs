@@ -736,6 +736,9 @@ mod pin_side {
         /// The vertices of each face's vertex loops (a touch inside the face).
         lone: Vec<Vec<solidcore::topology::VertexId>>,
         users: BTreeMap<solidcore::topology::EdgeId, Vec<usize>>,
+        /// Each face's corners: the two edge ends a loop turns between at a vertex, as
+        /// (edge, end) with end 0 at `vertices[0]` and 1 at `vertices[1]`.
+        corners: Vec<Vec<[(solidcore::topology::EdgeId, usize); 2]>>,
     }
 
     fn pin_cells(k: &Kernel, b: &PinBrep, all: &[Sheet]) -> solidcore::Result<PinCells> {
@@ -746,6 +749,7 @@ mod pin_side {
             edges: Vec::new(),
             lone: Vec::new(),
             users: BTreeMap::new(),
+            corners: Vec::new(),
             faces: faces.clone(),
         };
         for (i, &f) in faces.iter().enumerate() {
@@ -754,11 +758,21 @@ mod pin_side {
             cells.loops.push(face.loops.len());
             let mut es = Vec::new();
             let mut lone = Vec::new();
+            let mut corners = Vec::new();
             for &l in &face.loops {
                 let lp = b.loop_(l)?;
                 for le in &lp.edges {
                     es.push(le.edge);
                     cells.users.entry(le.edge).or_default().push(i);
+                }
+                // A use ends at its edge's end 1 when forward; the next use starts at its end 0
+                // when forward.
+                for (j, a) in lp.edges.iter().enumerate() {
+                    let c = &lp.edges[(j + 1) % lp.edges.len()];
+                    corners.push([
+                        (a.edge, usize::from(a.forward)),
+                        (c.edge, usize::from(!c.forward)),
+                    ]);
                 }
                 if lp.edges.is_empty()
                     && let Some(lu) = lp.loopuse
@@ -771,6 +785,7 @@ mod pin_side {
             }
             cells.edges.push(es);
             cells.lone.push(lone);
+            cells.corners.push(corners);
         }
         Ok(cells)
     }
@@ -794,24 +809,58 @@ mod pin_side {
                 }
             }
         }
-        let mut chi: BTreeMap<usize, (BTreeSet<_>, BTreeSet<_>, i64)> = BTreeMap::new();
+        // A vertex's fans: the corners around it joined through shared edge ends. A pinch (a
+        // horn torus's pole, where its seam's two ends meet) is two fans, elsewhere a vertex is
+        // one. The surface cut apart at its pinches counts each fan as a vertex; joining two
+        // points of a connected surface again adds a cycle, as a handle does. So a component's
+        // characteristic is the cut one less 2 per extra fan: `2V - fans - E + F`.
+        let mut ends: BTreeMap<(solidcore::topology::EdgeId, usize), usize> = BTreeMap::new();
+        for es in &cells.edges {
+            for &edge in es {
+                for end in 0..2 {
+                    let next = ends.len();
+                    ends.entry((edge, end)).or_insert(next);
+                }
+            }
+        }
+        let mut fans = Uf::new(ends.len());
+        for cs in &cells.corners {
+            for [a, c] in cs {
+                fans.join(ends[a], ends[c]);
+            }
+        }
+        let mut chi: BTreeMap<usize, (BTreeSet<_>, BTreeSet<_>, BTreeSet<_>, i64)> =
+            BTreeMap::new();
         for i in 0..n {
             let root = comp.find(i);
             let e = chi.entry(root).or_default();
             let torus = cells.sheet[i].is_some_and(|s| all[s].kind == Kind::Torus);
             let g = i64::from(cells.loops[i] == 0 && torus);
-            e.2 += 2 - 2 * g - cells.loops[i] as i64;
+            e.3 += 2 - 2 * g - cells.loops[i] as i64;
             for &edge in &cells.edges[i] {
                 e.1.insert(edge);
-                for v in b.edge(edge)?.vertices {
+                for (end, v) in b.edge(edge)?.vertices.into_iter().enumerate() {
                     e.0.insert(v);
+                    e.2.insert(fans.find(ends[&(edge, end)]));
                 }
             }
-            e.0.extend(cells.lone[i].iter().copied());
+        }
+        let mut lone_fans: BTreeMap<usize, i64> = BTreeMap::new();
+        for i in 0..n {
+            let root = comp.find(i);
+            let e = chi.entry(root).or_default();
+            let lone: Vec<_> = cells.lone[i]
+                .iter()
+                .filter(|v| !e.0.contains(*v))
+                .copied()
+                .collect();
+            e.0.extend(lone.iter().copied());
+            *lone_fans.entry(root).or_default() += lone.len() as i64;
         }
         let mut genus = Ok(0u32);
-        for (vs, es, f) in chi.values() {
-            let x = vs.len() as i64 - es.len() as i64 + f;
+        for (root, (vs, es, vfans, f)) in &chi {
+            let fans = vfans.len() as i64 + lone_fans.get(root).copied().unwrap_or(0);
+            let x = 2 * vs.len() as i64 - fans - es.len() as i64 + f;
             genus = genus.and_then(|g| {
                 if x % 2 != 0 || x > 2 {
                     Err(format!("a component's Euler characteristic is {x}"))
