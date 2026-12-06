@@ -45,9 +45,10 @@
 //!   its two mitres ([`Refusal::MitresMeet`]); an arc of a whole turn or more on a path that
 //!   is not that one turn ([`Refusal::ArcTurn`]); a closed path that brings the profile back
 //!   turned ([`Refusal::ClosedTurned`], a twist law's case); a frame not at the path's start
-//!   along its tangent ([`Refusal::Placement`], but for an open chain tilted at the start,
-//!   its plane not holding the tangent: kc-make6 along lines, kc-make7 along arc pieces, each
-//!   arc's walls the revolutions of the segments' exact forms, and round closed paths); a
+//!   along its tangent ([`Refusal::Placement`], but for an open chain tilted at the start:
+//!   kc-make6 along lines, kc-make7 along arc pieces, each arc's walls the revolutions of the
+//!   segments' exact forms, and round closed paths; kc-make8 its plane holding the tangent,
+//!   along arc pieces, its ends allowed to move along the carried plane); a
 //!   tilted chain a piece carries across its carried plane both ways, its walls folding, or
 //!   through an arc's axis ([`Refusal::Law`] crossing); a piece that sweeps a
 //!   profile vertex along an edge not provably longer than the resolution
@@ -704,17 +705,44 @@ impl Plan {
         // point `q = q' + c t1` (`q'` square to `t1`) `M q - R q = -2 c t2`: the arriving
         // wall's line through `q` along `t1` reflects onto the leaving wall's line through
         // `R q` along `t2`, and the two meet on the plane. A section whose plane holds the
-        // path's direction is still refused. An arc piece turns the section about its axis
+        // path's direction (kc-make8) takes the same route: a line piece moves it along its
+        // own plane, which `one_way` refuses, and an arc piece turns it as a tilted one. An
+        // arc piece turns the section about its axis
         // (kc-make7): each wall the revolution of the segment's exact form placed there, the
         // walls kept from folding by every piece carrying every point across the carried plane
         // one way (`along::one_way`, as the procedural oblique walls are). Round a closed path
         // the section closes on itself as the square one does, at a closing corner on the
         // last line's section moved onto the mitre plane.
-        let oblique = open && tilted(frame.z().as_vec(), first.tangent.as_vec());
+        let oblique = open && tilt > G1_TANGENTS;
         if !(offset <= zone && (tilt <= G1_TANGENTS || oblique)) {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
         }
         let (x, y) = (*frame.x(), *frame.y());
+
+        // An oblique section's walls fold unless every piece carries every point of it across
+        // its carried plane one way, the start's (which also keeps it off every arc's axis):
+        // decided first, so a plane holding a line piece's direction refuses at once.
+        if oblique {
+            let mut sign = 0.0;
+            for (i, (piece, f, _)) in joints.iter().enumerate() {
+                let place = Place::station(&station(i)?, x, y);
+                let normal = place.ex.cross(place.ey);
+                // a line's rate needs no points (`one_way`)
+                if let Piece::Line { .. } = piece {
+                    sign = super::along::one_way(piece, normal, (&[], &[]), sign, *f)?;
+                    continue;
+                }
+                let mut hull = placed_hull(&loops, &place)?;
+                // an open chain's ends may move along the plane (`one_way`, kc-make8)
+                let chain = loops.first().map_or(&[][..], |l| &l.segments[..]);
+                let tips: Vec<Point3> = match (open, chain.first(), chain.last()) {
+                    (true, Some(a), Some(b)) => vec![place.point(a.start()), place.point(b.end())],
+                    _ => Vec::new(),
+                };
+                super::along::without_tips(&mut hull, &tips);
+                sign = super::along::one_way(piece, normal, (&hull, &tips), sign, *f)?;
+            }
+        }
 
         // An outer arc or circle touching an arc piece's axis inside itself is split there,
         // so the touch is a vertex turning in place (the pin's horn bend).
@@ -764,17 +792,6 @@ impl Plan {
                     .max((back.apply(y) - y).length());
             if off.is_nan() || off > zone {
                 return Err(MakeError::Refused(Refusal::ClosedTurned { off }));
-            }
-        }
-
-        // An oblique section's walls fold unless every piece carries every point of it across
-        // its carried plane one way, the start's (which also keeps it off every arc's axis).
-        if oblique {
-            let mut sign = 0.0;
-            for (i, (piece, f, _)) in joints.iter().enumerate() {
-                let place = Place::station(&station(i)?, x, y);
-                let hull = placed_hull(&loops, &place)?;
-                sign = super::along::one_way(piece, place.ex.cross(place.ey), &hull, sign, *f)?;
             }
         }
 
@@ -1660,8 +1677,8 @@ fn split_touches(lp: &mut Lp, axes: &[AxisReach]) {
 
 /// Whether a section with unit normal `z` stands tilted from the path's unit tangent `t`
 /// (beyond the frames' G1 rule, [`G1_TANGENTS`]) without its plane holding the tangent:
-/// the sections an open sweep carries rigidly ([`Plan`]'s `oblique`, and a cornered sheet's
-/// runs, kc-make7).
+/// the sections a cornered sheet's runs carry rigidly (kc-make7). [`Plan`]'s `oblique` takes
+/// these and a plane holding the tangent too (kc-make8).
 pub(super) fn tilted(z: Vec3, t: Vec3) -> bool {
     (z - t).length() > G1_TANGENTS && z.dot(t).abs() > G1_TANGENTS
 }

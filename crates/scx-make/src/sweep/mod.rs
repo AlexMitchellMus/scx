@@ -1002,6 +1002,13 @@ pub fn sweep_open(
     if *frame != PathFrame::Shaped(Shape::PLAIN) {
         return framed_open(profile, plane, path, frame, cx);
     }
+    // A chain of lines on the line where its plane, holding the path's direction at the
+    // start, meets the plane square to it: the same points drawn square (kc-make8).
+    let squared = placed::squared(profile, plane, path, zone)?;
+    let (profile, plane) = match &squared {
+        Some((chain, square)) => (chain, square),
+        None => (profile, plane),
+    };
     // A chain drawn part way along the path, its plane crossing it, is carried back to the
     // start as a region's is (KC-2); one still off the start along a smooth open path is
     // carried from where it lies on the procedural walls (PF1046, module `along`), as
@@ -1018,7 +1025,11 @@ pub fn sweep_open(
         Some((moved, start)) => (moved, start),
         None => (profile, plane),
     };
-    if smooth_open(path, res) && !along::starts_on(plane, path, zone)? {
+    // (a plane holding the path's direction: its walls by kind below, kc-make8)
+    if smooth_open(path, res)
+        && !along::starts_on(plane, path, zone)?
+        && !along::holds(plane, path, zone)
+    {
         if profile.resolution() != res {
             return Err(MakeError::Refused(Refusal::Resolution {
                 region: profile.resolution(),

@@ -520,8 +520,10 @@ fn a_chain_not_square_to_a_smooth_path_is_carried_from_where_it_lies() {
 /// carried back to the path's start as a region's profile is: the line `10` along `x` drawn at
 /// height 1 over a path up `z` by 5 sweeps the whole path (area 50, from the start's height to
 /// the end's). A chain whose plane holds the path's direction at the start of a path with a
-/// corner is refused by name: it sweeps no walls (a chain merely tilted there is built,
-/// `a_tilted_chain_along_lines_meets_on_the_mitre_planes`).
+/// corner is refused by name where a line piece moves a segment along itself (a chain merely
+/// tilted there is built, `a_tilted_chain_along_lines_meets_on_the_mitre_planes`); the line
+/// `10` along `x` there lies square to the path, so it is built as drawn square (kc-make8,
+/// `a_chain_whose_plane_holds_the_path_direction`).
 #[test]
 fn a_chain_part_way_along_is_carried_back_and_one_along_the_path_at_a_corner_refused() {
     let line10 = chain(&[[0.0, 0.0], [10.0, 0.0]]);
@@ -532,14 +534,17 @@ fn a_chain_part_way_along_is_carried_back_and_one_along_the_path_at_a_corner_ref
     let has = |q: Point3| body.vertices().any(|v| v.point().distance(q) <= 1e-9);
     assert!(has(Point3::ORIGIN) && has(p3(10.0, 0.0, 5.0)));
     let over = line(p3(0.0, 0.0, 5.0), p3(0.0, 5.0, 5.0));
+    let hold = Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
     assert!(matches!(
         refused(
-            &line10,
-            &Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap(),
+            &chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]),
+            &hold,
             &[up, over]
         ),
-        MakeError::Refused(Refusal::Placement { .. })
+        MakeError::Refused(Refusal::Law(_))
     ));
+    let (body, _) = swept(&line10, &hold, &[up, over]);
+    near(area_of(&body), 100.0, 1e-12);
 }
 
 /// `sweep_open` of `profile` by `by`, unwrapped, its check finding nothing (the procedural
@@ -1218,6 +1223,106 @@ fn a_tilted_chain_at_a_corner_next_to_an_arc_fills_the_gap_on_the_arc_side() {
         assert!(matches!(
             refused(&arched, &tilted(facing_back), pieces),
             MakeError::Unsupported(Unsupported::CornerOnArc { corner: 0 })
+        ));
+    }
+}
+
+/// KC-18 (kc-make8): a chain whose plane holds the path's direction at its start (the plane
+/// through `x` and `z` at the origin, the path leaving up `z`), as SolidCraft's `sweep_sheet`
+/// sweeps it (its areas to the bit).
+///
+/// - The line `(0, 0)-(10, 0)` lies on the line where that plane meets the plane square to
+///   the path: the same points as drawn square, so the same sheet along every path (the
+///   application adds `110.1` past a corner next to an arc both ways, docs/12
+///   `sheet-arc-corner-sewn-over`'s class).
+/// - Round the quarter turn about `x` through `(0, -5, 0)` (and the whole ring) every point
+///   turns about the axis: the chain's first point, on the path, moves along the plane, and
+///   every other point crosses it one way, so the walls are revolutions. The bent chain's
+///   first segment lies square to the axis, a quarter annulus between radii `5` and
+///   `sqrt 41`, `4 pi`; its second runs along the axis at radius `sqrt 41`, `3 sqrt 41 pi / 2`.
+/// - Along a line piece the plane moves along itself: the bent chain's first segment would
+///   sweep nothing, and the application refuses (SMLib status 1001); refused `Law` crossing.
+///   Through a corner next to an arc piece, `Placement`.
+#[test]
+fn a_chain_whose_plane_holds_the_path_direction() {
+    let hold = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let up = line(Point3::ORIGIN, p3(0.0, 0.0, 5.0));
+    let over = line(p3(0.0, 0.0, 5.0), p3(0.0, -5.0, 5.0));
+    let quarter = Yz::Arc(Point3::ORIGIN, p3(0.0, -5.0, 0.0), FRAC_PI_2).piece();
+    let ring = Yz::Arc(Point3::ORIGIN, p3(0.0, -5.0, 0.0), TAU).piece();
+    let back_up = Piece::Arc {
+        centre: p3(0.0, 0.0, 10.0),
+        axis: (-Vec3::X).normalized().unwrap(),
+        start: p3(0.0, 0.0, 5.0),
+        angle: FRAC_PI_2,
+    };
+    let rise = line(p3(0.0, -5.0, 5.0), p3(0.0, -5.0, 10.0));
+    let line10 = chain(&[[0.0, 0.0], [10.0, 0.0]]);
+    let paths: [&[Piece]; 7] = [
+        &[quarter],
+        &[ring],
+        &[up],
+        &[up, over],
+        &[up, back_up],
+        &[quarter, rise],
+        &[
+            up,
+            over,
+            line(p3(0.0, -5.0, 5.0), p3(0.0, -5.0, 0.0)),
+            line(p3(0.0, -5.0, 0.0), Point3::ORIGIN),
+        ],
+    ];
+    for pieces in paths {
+        let (square, _) = swept_procedural(&line10, &xy(), pieces);
+        let (held, _) = swept_procedural(&line10, &hold, pieces);
+        near(area_of(&held), area_of(&square), 1e-12);
+        assert_eq!(held.faces().len(), square.faces().len());
+        assert_eq!(edges(&held), edges(&square));
+    }
+    let bent = chain(&[[0.0, 0.0], [0.0, 4.0], [3.0, 4.0]]);
+    let down = chain(&[[0.0, 0.0], [0.0, -4.0], [3.0, -4.0]]);
+    let slant = chain(&[[0.0, 0.0], [4.0, 3.0]]);
+    let arched = Polycurve::new(
+        vec![
+            Segment::line(Point2::new(0.0, 0.0), Point2::new(0.0, 4.0)),
+            Segment::arc(
+                Point2::new(1.5, 4.0),
+                Point2::new(0.0, 4.0),
+                Point2::new(3.0, 4.0),
+                scx_num::frame::Sense::Reversed,
+            ),
+        ],
+        doc().resolution(),
+    )
+    .unwrap();
+    let bent_quarter = 4.0 * PI + 1.5 * PI * 41f64.sqrt();
+    for (profile, pieces, want, faces, (bound, free)) in [
+        (&bent, quarter, bent_quarter, 2, (7, 6)),
+        (&down, quarter, bent_quarter, 2, (7, 6)),
+        (&arched, quarter, 56.967290557, 2, (7, 6)),
+        (&slant, quarter, 34.152194687, 1, (4, 4)),
+        (&bent, ring, 4.0 * bent_quarter, 2, (5, 2)),
+        (&down, ring, 4.0 * bent_quarter, 2, (5, 2)),
+        (&arched, ring, 227.869162230, 2, (5, 2)),
+        (&slant, ring, 136.608778748, 1, (3, 2)),
+    ] {
+        let (body, _) = swept_procedural(profile, &hold, &[pieces]);
+        near(area_of(&body), want, 1e-10);
+        assert_eq!(body.faces().len(), faces);
+        assert_eq!(edges(&body), (bound, free));
+    }
+    for pieces in [&[up][..], &[up, over]] {
+        for profile in [&bent, &arched, &slant] {
+            assert!(matches!(
+                refused(profile, &hold, pieces),
+                MakeError::Refused(Refusal::Law(_))
+            ));
+        }
+    }
+    for pieces in [&[up, back_up][..], &[quarter, rise]] {
+        assert!(matches!(
+            refused(&bent, &hold, pieces),
+            MakeError::Refused(Refusal::Placement { .. })
         ));
     }
 }
