@@ -5175,6 +5175,17 @@ impl<'a> Tracer<'a> {
     /// answer is the march's. So what the march reads from a refusal (past the edge's end,
     /// that the rails run out) is never read from a step that was only too long. Toward a
     /// vanishing end a bound past the tolerance is kept: the march tries the closing piece.
+    ///
+    /// The least step comes from the contraction a short probe about `cur` measured, which
+    /// says nothing of the supports over a longer step's box. Where that box runs past a
+    /// NURBS support's domain, the support there is its end piece's polynomial continued,
+    /// whose normal can vanish though the patch's does not (row `PF1594`: a planar loop's
+    /// B-spline wall, the box past the wall's end). So a try at or under the least step
+    /// refused only so ([`RailError::NoSeries`] with `past`) is still only too long: it is
+    /// halved, within the same [`SAMPLED_HALVINGS`] tries, the same certified test at each
+    /// length, and the answer stays inside the asked step. This is adaptive step control,
+    /// not a retry (the 12-05 RD17 ruling): one method, a stated bounded rule, no looser
+    /// terms. Any other refusal at the least step is the march's answer, as before.
     fn knot_aimed(
         &self,
         cur: &RailKnot,
@@ -5187,6 +5198,9 @@ impl<'a> Tracer<'a> {
         let last = cur.t() + dir * least;
         let vanishes = self.vanishes(dir).is_some();
         let mut t1 = t1;
+        // the last try at or under the least step, halved because it ran past a support's
+        // domain
+        let mut short = None;
         for _ in 0..SAMPLED_HALVINGS {
             let h = (t1 - cur.t()).abs();
             let tried = self.knot_at_once(cur, t1, budget);
@@ -5203,14 +5217,29 @@ impl<'a> Tracer<'a> {
                 Err(_) => 0.5,
             };
             if !(h > least) || t1 == last {
-                return tried;
+                if !matches!(
+                    tried,
+                    Err(TraceError::Rail {
+                        cause: RailError::NoSeries { past: true, .. },
+                        ..
+                    })
+                ) {
+                    return tried;
+                }
+                t1 = cur.t() + dir * 0.5 * h;
+                short = Some(tried);
+                continue;
             }
-            if part * h <= least {
-                break;
-            }
-            t1 = cur.t() + dir * part * h;
+            t1 = if part * h <= least {
+                last
+            } else {
+                cur.t() + dir * part * h
+            };
         }
-        self.knot_at_once(cur, last, budget)
+        match short {
+            Some(tried) => tried,
+            None => self.knot_at_once(cur, last, budget),
+        }
     }
 
     /// [`Tracer::knot_at`]'s one try at `t1`.

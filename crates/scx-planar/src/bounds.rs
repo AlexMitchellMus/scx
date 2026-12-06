@@ -555,7 +555,7 @@ pub fn segment_control_box_dist2(segment: &crate::Segment, q: Point2) -> f64 {
     match segment {
         S::Line { start, end } => box_dist2(&[*start, *end]),
         S::Cubic { start, c1, c2, end } => box_dist2(&[*start, *c1, *c2, *end]),
-        S::Hyperbola {
+        S::Conic {
             start, apex, end, ..
         } => box_dist2(&[*start, *apex, *end]),
         S::Bezier(b) => box_dist2(b.controls()),

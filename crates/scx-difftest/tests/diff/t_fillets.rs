@@ -1727,3 +1727,26 @@ fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
         "{seam_ends:?}"
     );
 }
+
+/// Row PF1594 (#13911): `pt-63b3a26ffac56e55`, a near-straight corner of a planar loop's
+/// rounds, whose rails now trace past the B-spline wall's end. The two rounds' rails graze
+/// at the corner without a settled crossing, so the section mitre refuses at its first
+/// station; the pin builds it as a Join over the gap (`blend_corner::join_gap`), which scx
+/// does not have yet. So the corner is unsupported, naming row PF1613, not a defect. When
+/// PF1613 builds the Join, this case builds and this test changes with it.
+#[test]
+fn the_grazing_near_straight_corner_waits_for_the_join_over_the_gap() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-63b3a26ffac56e55"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let land = scx_run(c);
+    assert_eq!(land.category(), "unsupported", "{}", land.why());
+    assert!(
+        land.why().starts_with("PF1613: blend_corner_solve"),
+        "{}",
+        land.why()
+    );
+}

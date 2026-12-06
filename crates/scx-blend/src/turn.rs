@@ -1305,6 +1305,12 @@ pub enum SectionMiss {
     NoEnds,
     /// A station's solve does not settle, or the rounds run parallel there (`NO_STATION`).
     NoStation,
+    /// The pin's `NO_STATION` at the first station, the shared rails' crossing (`θ = 0`):
+    /// the two rails graze there without a settled crossing (row `PF1594`, #13911). The pin
+    /// takes such a corner as a Join over the gap between the rounds (its
+    /// `blend_corner::join_gap`, row `PF1613`), a route scx does not have yet: the corner is
+    /// unsupported, not a defect.
+    Grazes,
     /// The rib is not proved on both nets within the tolerance at the most stations
     /// (`NOT_PROVED`).
     NotProved,
@@ -1457,7 +1463,7 @@ fn section_mitre(
     let r = sections.r;
     // the side point's angle, from its height over the plane
     let Some((t0, crossing)) = sections.meet(0.0, from) else {
-        return Ok(Err(SectionMiss::NoStation));
+        return Ok(Err(SectionMiss::Grazes));
     };
     let h = (n.x - crossing).dot(sections.n);
     let end = fmath::acos((1.0 - h / r).clamp(-1.0, 1.0));

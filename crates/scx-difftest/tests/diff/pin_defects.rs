@@ -5258,3 +5258,41 @@ pub fn e3_pair() -> crate::harness::RecBetter<([f64; 6], [f64; 6]), E3Pair> {
         },
     }
 }
+
+/// A point set's centroid and mean radius where a distance from the centroid squares past
+/// `f64::MAX`: the pin measures with `sqrt(dx*dx + dy*dy)`, which overflows, and refuses; scx
+/// measures with the correctly rounded `hypot` (PF1607, research 95 D1), whose answer is
+/// finite. The check: the pin's way is not finite there; scx answers, with the centroid of
+/// the plain sums (the pin's) and the mean distance within
+/// [`BOUND`](crate::t_hypot_truth::BOUND) ulps of the double-double truth.
+pub fn centroid_and_mean_radius()
+-> PinDefect<(List<[f64; 2]>,), scx_num::error::Result<scx_num::math::PointSetSummary>> {
+    PinDefect {
+        reason: "the pin's distance squares past f64::MAX and it refuses; hypot does not",
+        applies: Applies::Disagreeing,
+        check: |(l,), r| {
+            use scx_num::vector2d::Point2;
+            let pts: Vec<Point2> = l.0.iter().map(|&p| Point2::new(p[0], p[1])).collect();
+            let s = r.as_ref().map_err(|e| format!("scx refuses: {e:?}"))?;
+            let n = pts.len() as f64;
+            let (sx, sy) = pts.iter().fold((0.0, 0.0), |(x, y), p| (x + p.x, y + p.y));
+            if s.centroid != Point2::new(sx / n, sy / n) {
+                return Err(format!("centroid {:?} is not the sums'", s.centroid));
+            }
+            let (pin, truth) = crate::t_hypot_truth::mean_radius_ways(&pts, s.centroid);
+            if pin.is_finite() {
+                return Err(format!(
+                    "the pin's way is finite ({pin}): not the overflow case"
+                ));
+            }
+            let e = scx_testkit::dd::ulp_err(s.mean_distance, truth, 0);
+            if e > crate::t_hypot_truth::BOUND {
+                return Err(format!(
+                    "mean distance {} is {e} ulps from the truth",
+                    s.mean_distance
+                ));
+            }
+            Ok(())
+        },
+    }
+}

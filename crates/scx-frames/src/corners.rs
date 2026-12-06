@@ -194,7 +194,7 @@ pub fn corners(region: &Region) -> Result<Corners, CornersError> {
     if let Some(i) = segs.iter().position(|s| {
         matches!(
             s,
-            Segment::Cubic { .. } | Segment::Hyperbola { .. } | Segment::Bezier(_)
+            Segment::Cubic { .. } | Segment::Conic { .. } | Segment::Bezier(_)
         )
     }) {
         return Err(CornersError::General { segment: i });

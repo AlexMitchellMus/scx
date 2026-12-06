@@ -12,7 +12,7 @@
 //! | `Seg2::Arc` past a whole turn by more than the resolution at its end | refused, [`Degenerate::PastTurn`] |
 //! | `Seg2::Arc`, otherwise | [`Segment::arc`] between its end points |
 //! | `Seg2::Cubic` | [`Segment::cubic`] |
-//! | `Seg2::Conic` | [`Segment::conic`]: an ellipse arc, the parabola's cubic or a hyperbola arc |
+//! | `Seg2::Conic` | [`Segment::conic`]: an ellipse arc, the parabola's cubic or the rational form ([`Segment::Conic`]: a hyperbola's arc, or an ellipse's whose axes are not certified) |
 //! | `Seg2::Bezier` of degree 1, 2, 3 | the line, the parabola's cubic, the cubic: one form per curve |
 //! | `Seg2::Bezier` of degree 4 to 9 | [`Segment::Bezier`] |
 //!
@@ -21,7 +21,7 @@
 //! | `check_regions`: an arc whose `|sweep|` is past `largest_arc_sweep` (`TAU + zone / radius`) is refused | the same rule: [`Degenerate::PastTurn`] |
 //! | `arc_build`: within 0.01 degrees of a whole turn (SMLib's circle builder closes it) the arc is the closed circle when its end is within the zone of its start, else refused | the closed circle when its end is within the zone of its start; otherwise the arc, however near a turn (the 0.01 degree window is SMLib's, not the geometry's) |
 //! | `arc_build`: `|sweep|` at most `smallest_arc_sweep` is refused | [`Region::new`]'s [`Degenerate::Short`] (ends within the resolution) |
-//! | `check_regions`: a radius not above 0, a conic weight not above 1e-9 | [`Degenerate::Radius`], [`Degenerate::Weight`] for a weight not above 0; a weight [`Segment::conic`] cannot certify is [`PlanarError::Conic`] |
+//! | `check_regions`: a radius not above 0, a conic weight not above 1e-9 | [`Degenerate::Radius`], [`Degenerate::Weight`] for a weight not above 1e-9 ([`crate::MIN_CONIC_WEIGHT`]); a weight [`Segment::conic`] cannot certify is held as [`Segment::Conic`] |
 
 use core::f64::consts::TAU;
 
@@ -44,9 +44,6 @@ pub enum LooseFault {
     NotFinite,
     /// The segment is no segment: [`PlanarError::Degenerate`].
     Degenerate(Degenerate),
-    /// A conic of positive weight whose ellipse the certified construction does not give:
-    /// [`PlanarError::Conic`].
-    Conic,
 }
 
 impl LooseFault {
@@ -56,7 +53,6 @@ impl LooseFault {
         match self {
             Self::NotFinite => PlanarError::NotFinite { at },
             Self::Degenerate(why) => PlanarError::Degenerate { at, why },
-            Self::Conic => PlanarError::Conic { at },
         }
     }
 }
@@ -86,9 +82,10 @@ impl Segment {
     /// [`LooseFault::NotFinite`] for an arc's centre, radius, start or sweep, or a conic's
     /// point or weight, not finite; [`LooseFault::Degenerate`] with [`Degenerate::Radius`] for
     /// an arc's radius not above 0, [`Degenerate::PastTurn`] for an arc past a whole turn by
-    /// more than the resolution, [`Degenerate::Weight`] for a conic's weight not above 0;
-    /// [`LooseFault::Conic`] where [`Segment::conic`] gives no segment for a finite conic of
-    /// positive weight.
+    /// more than the resolution, [`Degenerate::Weight`] for a conic's weight not above
+    /// [`crate::MIN_CONIC_WEIGHT`] (the pin's `check_regions` bar). A
+    /// conic below weight 1 whose ellipse is not certified is held as its rational form
+    /// ([`Segment::Conic`], PF1614), not refused.
     pub fn from_loose(seg: &Seg2, res: Resolution) -> Result<Self, LooseFault> {
         match *seg {
             Seg2::Line { a, b } => Ok(Self::line(a, b)),
@@ -131,10 +128,8 @@ impl Segment {
                 if !(finite(a) && finite(apex) && finite(b) && w.is_finite()) {
                     return Err(LooseFault::NotFinite);
                 }
-                if w <= 0.0 {
-                    return Err(LooseFault::Degenerate(Degenerate::Weight));
-                }
-                Self::conic(a, apex, b, w).ok_or(LooseFault::Conic)
+                // finite points and a finite weight above the floor always make a segment
+                Self::conic(a, apex, b, w).ok_or(LooseFault::Degenerate(Degenerate::Weight))
             }
             Seg2::Bezier(ref bezier) => Ok(match *bezier.controls() {
                 [a, b] => Self::line(a, b),

@@ -699,7 +699,16 @@ impl InsertError {
             | Self::OneCurve { .. }
             | Self::Unbounded { .. }
             | Self::AtSeam { .. }
-            | Self::PastFace { .. } => ErrorKind::Unsupported,
+            | Self::PastFace { .. }
+            // the pin's section mitre refused where the rails graze: the pin's Join over the
+            // gap, a route not built yet (row `PF1613`)
+            | Self::CornerSolve {
+                cause:
+                    CornerError::SectionMitre {
+                        reason: crate::turn::SectionMiss::Grazes,
+                    },
+                ..
+            } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),
             Self::Fill { cause, .. } => cause.kind(),
@@ -807,6 +816,13 @@ impl InsertError {
             } => None,
             Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14g"),
             Self::EndFaces { .. } => Some("BL14h"),
+            Self::CornerSolve {
+                cause:
+                    CornerError::SectionMitre {
+                        reason: crate::turn::SectionMiss::Grazes,
+                    },
+                ..
+            } => Some("PF1613"),
             Self::TurnRefused { .. } => Some("PT8b"),
             Self::Geom {
                 cause: GeomError::NeedsFitter { .. },
@@ -1237,7 +1253,7 @@ fn blend_clean(
     }
     // a closed face's own seam that ends within an ask's reach of a chain's end, where the
     // band would cross it: turned clear first (row `PF39`, pin #23810)
-    if let Some(off) = crate::seam_pieces::off_near_ends(body, asks, opts, cx) {
+    if let Some(off) = crate::seam_pieces::off_near_ends(body, asks, opts, cx)? {
         return blend_off(off, opts, 0, cx);
     }
     // a closed face's own seam that cuts off a piece of the chain no longer than the blend
