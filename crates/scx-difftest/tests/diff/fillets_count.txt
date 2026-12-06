@@ -67,6 +67,10 @@
 1667-fillet-rim-line-beside-quarter-turns#3 built truth pin=built -
 1668-fillet-both-sides-of-thin-wall-r7#3 built truth pin=built -
 1668-fillet-both-sides-of-thin-wall#3 built truth pin=built -
+17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3#3 built - pin=built -
+17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3#12 setback - pin=built NotPlanar
+17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner#3 built - pin=built -
+17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner#12 setback - pin=built NotPlanar
 18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 built sampled pin=built owed=CreaseTrim
 18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 built sampled pin=built owed=CreaseTrim
 18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 built sampled pin=built owed=CreaseTrim

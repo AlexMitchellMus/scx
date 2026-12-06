@@ -90,6 +90,7 @@ use scx_curve::arcs::Arcs;
 
 mod meridian;
 mod nurbs_curve;
+mod ruling;
 
 /// How the curve meets the surface at a point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -183,6 +184,14 @@ pub fn intersect_curve(
         // against the circle's sphere (PF1551).
         return m.hits(c, ce, s, se, res, budget, stop);
     }
+    if let Surface::Procedural(q) = s
+        && let Some(r) = ruling::Ruling::of(c, ce, q)
+    {
+        // A line on an end ruling of a screwed line: its stretch there (PF1577).
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        return r.hits(ce, se, res);
+    }
     let Some(target) = Target::of(s) else {
         return Err(SurfaceError::NurbsIntersection);
     };
@@ -215,12 +224,14 @@ pub fn reads_exactly(s: &Surface) -> bool {
 /// Whether [`intersect_curve`] reads `s` against the curve `c` over `ce` by a closed form,
 /// not a net: [`reads_exactly`], or a circle centred on the axis of a NURBS generator's
 /// revolution in a plane through it, read as the generator against the circle's sphere (the
-/// meridian reduction, PF1551). A caller that would read a procedural face through its net
-/// reads such a face as itself for that curve.
+/// meridian reduction, PF1551), or a line on an end ruling of a screw sweep of a line square
+/// to or along its axis (a body edge on its screw prism's wall, PF1577). A caller that would
+/// read a procedural face through its net reads such a face as itself for that curve.
 #[must_use]
 pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface) -> bool {
     reads_exactly(s)
-        || matches!(s, Surface::Procedural(q) if meridian::Meridian::of(c, ce, q).is_some())
+        || matches!(s, Surface::Procedural(q) if meridian::Meridian::of(c, ce, q).is_some()
+            || ruling::Ruling::of(c, ce, q).is_some())
 }
 
 /// [`intersect_curve`] on a NURBS surface, answering a curve the pin's coincidence check
@@ -333,6 +344,17 @@ pub fn curve_on_surface(
             .collect();
         return Ok(match overlaps {
             Some(t) if !t.is_empty() => OnSurface::Isolated(t),
+            _ => OnSurface::Leaves(hits),
+        });
+    }
+    if let Surface::Procedural(q) = s
+        && let Some(r) = ruling::Ruling::of(c, ce, q)
+    {
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        let hits = r.hits(ce, se, res)?;
+        return Ok(match hits.as_slice() {
+            [CurveSurfaceHit::Overlap { t }] => OnSurface::Proved(vec![*t]),
             _ => OnSurface::Leaves(hits),
         });
     }

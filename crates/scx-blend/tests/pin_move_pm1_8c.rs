@@ -661,8 +661,7 @@ fn adjacent_rounds_at_a_four_edge_step_corner_are_refused_at_it() {
         let vertex = match &err {
             InsertError::Corner { vertex, .. }
             | InsertError::Crowded { vertex }
-            | InsertError::ViaSetback { vertex, .. }
-            | InsertError::SplitApex { vertex } => *vertex,
+            | InsertError::ViaSetback { vertex, .. } => *vertex,
             other => panic!("r {r}: {other:?}"),
         };
         let at = part.vertex(vertex).unwrap().point();
