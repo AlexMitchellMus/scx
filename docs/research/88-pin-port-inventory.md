@@ -41725,3 +41725,19 @@ Tests: scx-hlr `visibility::a_torus_contour_is_drawn_and_its_spans_agree_with_ra
 - Tests: scx-ssi `valley::tests::a_long_row_of_floors_chains_through_lines_a_rounding_apart`. None removed.
 - sampled: none. retries: none. slow-downs: none added (one sort of the ends per field side); measured above.
 - solidcore bugs: check-passes-non-manifold-vertex. pin-shape: none.
+
+### PF824 as built (2026-12-06)
+
+**Was.** On PF820's body (`tests/short_end.rs`: a slab whose back side leans out under an upright, its top ends chamfered), rounds of 2 and 2.5 at leans 1.2 and 1.5 with the chamfer dropped 2 or 4 were refused `EndFaces { Unrolled { Off, Crowded } }`. The round's foot on the chamfer at the edge's middle lies past the upright's end plane `x = 10`, so the plan reads the round as off its face (`Overflow::Off`). The edge's end at the upright is a vertex of four edges (the upright's end and back meet there). The analytic roll (`overflow.rs` `three`) takes only vertices of three edges, and the insert sent a plan with such an end (`two`) down the routed path, whose roll refused it as crowded.
+
+**The pin builds all of them** at the closed form (pin probe on 303f928276, polyhedron body read from scx's faces, `fillet_edges`): 25793.975694675 (lean 1.5, drop 2, r 2), 25776.937022929 (r 2.5), 27465.934739977 (lean 1.2, r 2.5), each with 13 faces. Its cliff overflow ends the round on the end plane alone.
+
+**Now** (scx-blend `insert.rs` `once`, `off_ends_at`). A plan whose end on two end faces is an end of a round off its face, on an open chain of one edge, goes to the crease trim, which caps it on the face both rails reach first (row PF1436, `crease::short_face`). Decided up front from the plan (the roll can only refuse such an end), not a fallback. Every other `two` plan keeps the routed path: a longer chain is refused by the roll as a chain (`RollWhy::Chain`), as before and as the pin refuses it (`ledge.rs` `a_ledge_rounded_concave_first_refuses_its_convex_chain`). All 108 combinations of leans 1, 1.2 and 1.5, drops 2, 4 and 7, both sides, sizes 1, 2 and 2.5, chamfers and rounds build with 13 faces, 30 edges and 19 vertices at the closed form, along the axes and turned.
+
+**Tests.** `short_end.rs` `larger_rounds_at_steeper_leans` (new: leans 1.2 and 1.5, both frames, closed form and Solid with no crossed face, and the three pin volumes to 1e-8). No pin test (the pin's answer is from a probe). No test removed.
+
+**Rig.** `t_rig` fillets (`SCX_RIG_ONLY=fillets/`, 919 lines): identical to `rig_count.txt`.
+
+**Cost** (instructions:u, one core, best of 3, op alone: the run less the run without the op). Lean 1.5, drop 2, r 2.5: main refuses at 0.51M; the branch builds at 22.74M; the pin's op (fillet and stitch) is 96.05M, so 0.24 of the pin.
+
+sampled: none. retries: none (the route is decided from the plan before the roll). slow-downs: none measured beyond the refused case now building (0.51M refused -> 22.74M built); corpora by the batch case-cost. solidcore bugs: none. pin-shape: none.
