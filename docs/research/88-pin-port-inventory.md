@@ -49230,6 +49230,59 @@ boolean44's slice 2 (WIP f296ba216) rebased onto main, finished, plus PF1657.
   corpora not measured (batch case-cost). sampled: none. solidcore bugs: none (the pin's refusal is
   a missing route, not a wrong answer). pin-shape: none.
 
+## step-import2 port slice 1 as built (12-06, area-step-import2-1): PF1659 edge gap past the body's size
+
+**Question.** scx built the pin's can whose lid lies 1.5 mm off its rim (radius 5, height 10, the lid's plane at z = 11.5 while its rim edge, the rim's vertex and the wall's bound are at z = 10) as a solid, the rim's accuracy raised to the 1.5 mm gap with `Note::PastRatio`. The pin refuses it: its SMLib edge cap is 3 x gap <= 1 mm.
+
+**Measured on main (315e14287), by lid height z:**
+
+| z | raise (mm) | ratio to zone | scx volume / pi | check |
+| --- | --- | --- | --- | --- |
+| 10 | none | - | 250.000 | Solid |
+| 10.001 | 1e-3 | 100 | 250.025 | Solid |
+| 10.01 | 1e-2 | 1000 | 250.25 | Solid |
+| 10.1 | 0.1 | 1e4 | 252.5 | Solid |
+| 11.5 | 1.5 | 1.5e5 | 287.5 | Solid |
+
+Two readings of the can are possible:
+- **The design's can.** Every entity but the lid's plane says z = 10, so the can is 250 pi. The pin reaches this by leaving the lid out, patching the rim and stitching.
+- **The lid's plane.** The can is 287.5 pi.
+
+scx reported the second, but its wall still stops at z = 10. That leaves a band of 15 pi mm^2 open, covered only by the 1.5 mm accuracy, so the body's volume depends on the integration form: z-flux gives 287.5 pi, x-flux gives 250 pi. The spread is 37.5 pi (13%), and it grows as 25 pi x gap. `PastRatio` measures a raise against the zone, never against the body, so nothing held it back. A raise that wide is a hidden gap, not a join.
+
+**Rule (ruled 12-07, coordinator).** An edge whose worst certified edge-to-face gap g satisfies g x `MAX_ACCURACY_RATIO` > the diagonal of the box of the body's edges is refused as `BuildError::GapPastBody { entity, gap, size }` (kind Refused, name `step_gap_past_body`).
+- The limit is Test 82's validity ratio of an entity's accuracy to the body's (`scx_num::consts::MAX_ACCURACY_RATIO`, 1000). It is read against the body's size instead of the zone. No new constant.
+- The size is the union of the edges' certified curve enclosures (`edge_in_box`, now shared with `Assembler::edge_box`).
+- The refusal is held like `PastPatch` (`Assembler::held`), so a record that does not finish, or an edge past its patch, is still named first, as the pin orders its refusals.
+- Vertices are exempt: a vertex's raise opens no face band (the 12-05 vertex ruling stands).
+- With `ReadOptions::keeping_refused_as_surfaces` the can comes in as its bottom and wall, the lid left out and named, as the pin's import does.
+- Rejected alternatives: keep the build (the volume depends on the integration form); the pin's 1 mm cap (an SMLib limit, set aside 12-05); a volume-truth test (it ties import to a mass accuracy import does not have).
+
+**Census, rule on vs off.** Only the lid-off can (and its cavity variant) moves, from built to refused. The pin refuses both, so no pin-built case moves.
+- **scx-step test program (333 tests):** only the can's test changed. Cases past the limit that main already refused keep their causes:
+  - bspline beyond coincidence: gap 9.99, size 17.3, still Pending PcurveFit;
+  - duplicate vertex 1 mm off: gap 1.0, size 37.4, still Unfinished / LoopOpen;
+  - spline patch past its end: gap 0.50, size 6.5, still PastPatch;
+  - the fuzz files still give typed answers.
+- **The 9 pin-case STEP fixtures:** no body changes.
+- **SolidCraft's STEP files (step-conformance 17, step-regressions 9):** no body changes and none past the limit.
+- **t_step_replay:** count file unchanged.
+- **Not run:** NIST (not held on our hosts).
+
+**Mapping.** pin `smlib/src/pcurves.rs::cover_gaps` (SolidCraft's SMLib adapter, its edge cap MAX_TOLERANCE) -> `scx_step::assemble::Assembler::gaps` (replaced by a size-relative limit: scx refuses where the pin refuses on this case, by a rule read from the body, not SMLib's cap). The ledger key `solidcore_ops::isolated::pcurves::cover_gaps` stays not-needed (adapter), so no ledger row moves.
+
+**Tests.**
+- Ported: the pin's `a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read`. It refuses `GapPastBody` on #35 with the option off. With it on: a sheet of #15 and #20, #45 left out, area 125 pi, and closed again by `scx_repair::patch_loop` (G0, the fill's own patch step) to 250 pi.
+- Ported: `a_refused_solid_with_a_cavity_comes_in_as_surfaces`. The hollow can at z = 10 is 250 pi - 4/3 pi. At 11.5 it is a sheet of bottom, wall and ball, area 129 pi.
+- Removed on purpose: `a_body_built_by_raising_its_accuracy_is_not_kept_as_surfaces` (step-import1), which pinned the old build; the first ported test holds the same can.
+- This closes step-import1's test-gaps line for these two pin tests.
+
+**Cost** (instructions:u, best of 3, one pinned core; the plain import of the z = 11.5 can less an empty test):
+- main builds it at 20.13M;
+- the branch refuses it at 12.59M (0.63x: the refusal skips the check).
+- Built cases add one pass over the edges for the box. That is linear, and not measured on its own.
+
+sampled: none. retries: none. slow-downs: one linear pass over the edges per body (the box); refused can 0.63x main; batch case-cost by the coordinator. solidcore bugs: none (the pin refuses too). pin-shape: none.
 ### PF802 as built (2026-12-06)
 
 PF745's study left five runs of a block above the start face of the 0.75-turn thread (z = 0.01 and 0.25) refused `Unsupported(Mass(ProceduralGap))` by shell placement (`scx_boolean::pinch::nest`, `volume_sign`). The source was the shell sign, which then read a procedural face only through an exact net. io4 slice 3 (927c0e66b) made the sign read a certified net and pad the enclosure by its bound (`scx_mass::enclose::net_pad`), and that already settles these runs: no code change here.

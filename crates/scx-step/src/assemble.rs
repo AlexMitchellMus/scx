@@ -278,8 +278,9 @@ pub struct Assembler<'a> {
     near: BTreeMap<usize, Vec<OnSurface>>,
     /// What the pcurve writer proved of the uses it wrote.
     proofs: Vec<UseProof>,
-    /// The first edge past its patch ([`BuildError::PastPatch`]): the body's refusal once
-    /// its records finish.
+    /// The first edge past its patch ([`BuildError::PastPatch`]) or off its face past the
+    /// body's size ([`BuildError::GapPastBody`]): the body's refusal once its records
+    /// finish, so a record that does not finish (the pin's first refusal) is named first.
     held: Option<BuildError>,
 }
 
@@ -411,16 +412,10 @@ impl<'a> Assembler<'a> {
     /// interval ([`Curve::enclose_over`]). `None` for an edge it does not hold or a box that
     /// is not finite.
     pub fn edge_box(&self, edge: EdgeId) -> Option<Extent3d> {
-        let e = self.edges.iter().find(|e| e.id == edge)?;
-        let (a, b) = (e.interval.min(), e.interval.max());
-        if a >= b {
-            return Extent3d::from_point(e.curve.point(a));
-        }
-        let p = e.curve.enclose_over(a, b);
-        Extent3d::from_corners(
-            Point3::new(p.x.lo, p.y.lo, p.z.lo),
-            Point3::new(p.x.hi, p.y.hi, p.z.hi),
-        )
+        self.edges
+            .iter()
+            .find(|e| e.id == edge)
+            .and_then(edge_in_box)
     }
 
     /// Where the vertex is.
@@ -1035,11 +1030,25 @@ impl<'a> Assembler<'a> {
                 }
             }
         }
+        // The widest an edge's accuracy may be raised: the body's size over Test 82's ratio
+        // (PF1659), the size the diagonal of the box of the body's edges.
+        let size = self
+            .edges
+            .iter()
+            .filter_map(edge_in_box)
+            .reduce(Extent3d::union)
+            .map(|b| b.size().length());
         for ((entity, id, _, _, owed), per) in edges.into_iter().zip(found) {
             let worst = per
                 .iter()
                 .filter_map(|x| x.1)
                 .fold(None, |w: Option<f64>, g| Some(w.map_or(g, |w| w.max(g))));
+            if let (Some(gap), Some(size)) = (worst, size)
+                && gap * MAX_ACCURACY_RATIO > size
+            {
+                self.held
+                    .get_or_insert(BuildError::GapPastBody { entity, gap, size });
+            }
             let mut rec = worst.and_then(|g| {
                 self.record(
                     entity,
@@ -2042,4 +2051,18 @@ fn through<I: Tracked>(
                 .map(move |&r| (entity, r))
         })
         .collect()
+}
+
+/// A box certified to hold every point of `e`: its curve's enclosure over its interval
+/// ([`Curve::enclose_over`]); `None` for a box that is not finite.
+fn edge_in_box(e: &EdgeIn) -> Option<Extent3d> {
+    let (a, b) = (e.interval.min(), e.interval.max());
+    if a >= b {
+        return Extent3d::from_point(e.curve.point(a));
+    }
+    let p = e.curve.enclose_over(a, b);
+    Extent3d::from_corners(
+        Point3::new(p.x.lo, p.y.lo, p.z.lo),
+        Point3::new(p.x.hi, p.y.hi, p.z.hi),
+    )
 }
