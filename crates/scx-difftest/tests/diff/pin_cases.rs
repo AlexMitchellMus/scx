@@ -23,6 +23,14 @@ pub fn kernel_cases() -> PathBuf {
     dir().join("kernel_cases")
 }
 
+/// The pin's own tests' op calls, captured as the tests ran (`scx-pin-record/capture`):
+/// `<area>/pt-<hash>.json` in the rig's case format, each naming its tests in `from_pin_test`,
+/// and the input records they share under `<area>/bodies/`. Not copied from the pin, so
+/// `cargo xtask sync-pin-cases` leaves the directory alone.
+pub fn pin_tests() -> PathBuf {
+    dir().join("pin_tests")
+}
+
 /// The STEP fixtures `t_p21` reads.
 pub fn step_fixtures() -> PathBuf {
     dir().join("step-fixtures")
