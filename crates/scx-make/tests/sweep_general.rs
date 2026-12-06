@@ -141,9 +141,13 @@ fn an_empty_path_is_refused() {
 }
 
 #[test]
-fn a_piece_that_is_refused_refuses_the_path_by_its_own_name() {
-    // `square-thread-with-a-run-out`: the bbench bar screwed up the rod, then slid out. Its tip
-    // face faces the axis, so the screw piece is refused as CO24 refuses it.
+fn a_screw_then_a_slide_is_the_union_of_their_pieces() {
+    // `square-thread-with-a-run-out`: the bbench bar screwed 990 degrees up the rod at pitch 6,
+    // then slid 3 out along -x. The screw piece alone is the pin's swept volume
+    // (6149.292459510867); the bar ends at x in -8..8, y in -12..-4, z in 15.5..17.5, so the
+    // slide piece is the box x in -11..8 (304). Their common part is 293.32541 (scx's
+    // intersection; a quadrature of the screw's reach over that box gives 293.326 +- 0.004).
+    // The pin's own union of the two pieces refuses (LoopLeftOpen); its path takes no screw.
     let bar = boxed([4.0, 12.0], [-8.0, 8.0], [-1.0, 1.0]);
     let screw = Motion::Screw {
         origin: p(0.0, 0.0, 0.0),
@@ -151,8 +155,11 @@ fn a_piece_that_is_refused_refuses_the_path_by_its_own_name() {
         angle: 990f64.to_radians(),
         pitch: 6.0,
     };
-    let e = pieces(&bar, &[screw, Motion::Translate(v(-3.0, 0.0, 0.0))]).unwrap_err();
-    assert_eq!(e.name(), "sweep_solid_screw_split");
+    let s = pieces(&bar, &[screw, Motion::Translate(v(-3.0, 0.0, 0.0))]).unwrap();
+    assert_eq!(s.route, Route::Pieces);
+    let truth = 6_149.292_459_510_867 + 304.0 - 293.325_41;
+    let vol = volume(&s.body);
+    assert!((vol - truth).abs() <= 1e-6 * truth, "{vol} against {truth}");
 }
 
 #[test]
@@ -200,15 +207,26 @@ fn two_turns_about_one_line_are_the_turn_by_their_sum() {
 }
 
 #[test]
-fn a_turn_with_a_slide_along_its_axis_is_checked_as_the_screw() {
-    // The bbench square bar: its tip faces the axis, so the screw refuses it as CO24 does,
-    // whichever factor comes first.
+fn a_turn_with_a_slide_along_its_axis_is_the_screw() {
+    // The bbench square bar: a whole turn with a rise of 6 along the axis, whichever factor
+    // comes first, is the screw of pitch 6 by a whole turn.
     let bar = boxed([4.0, 12.0], [-8.0, 8.0], [-1.0, 1.0]);
     let turn = turn_z(p(0.0, 0.0, 0.0), TAU);
     let rise = Steady::Slide(v(0.0, 0.0, 6.0));
+    let screw = sweep(
+        &bar,
+        Motion::Screw {
+            origin: p(0.0, 0.0, 0.0),
+            axis: Vec3::Z,
+            angle: TAU,
+            pitch: 6.0,
+        },
+    )
+    .unwrap();
     for (first, then) in [(turn, rise), (rise, turn)] {
-        let e = sweep(&bar, Motion::Composed { first, then }).unwrap_err();
-        assert_eq!(e.name(), "sweep_solid_screw_split");
+        let s = sweep(&bar, Motion::Composed { first, then }).unwrap();
+        assert_eq!(s.route, screw.route);
+        close(volume(&s.body), volume(&screw.body));
     }
 }
 

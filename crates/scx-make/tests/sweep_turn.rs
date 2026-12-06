@@ -541,13 +541,9 @@ fn what_is_not_swept_yet_is_refused() {
         angle: 1.0,
         pitch: 2.0,
     };
-    // Every face of the box leads or trails as a whole: refused at the helicoidal walls.
-    let e = sweep_solid(&body, &screw, &mut cx).unwrap_err();
-    assert_eq!(
-        e,
-        SweepSolidError::Unsupported(SweepSolidUnsupported::Screw)
-    );
-    assert_eq!(e.name(), "sweep_solid_screw");
+    // Every face of the box leads or trails as a whole: the pin's prism route takes it.
+    let s = sweep_solid(&body, &screw, &mut cx).unwrap();
+    assert!(matches!(s.route, Route::ScrewFaces));
 }
 
 #[test]
