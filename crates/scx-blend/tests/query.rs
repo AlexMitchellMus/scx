@@ -72,3 +72,49 @@ fn a_block_edge_gives_each_face_the_direction_along_its_outward_normal() {
         "{diag:?}"
     );
 }
+
+/// Row PF1380: the pin's `faces_along` puts the face of the edge's blend edge use first, the
+/// face whose loop, seen from outside, runs against the edge. A probe of the pin's
+/// `edge_faces_along` on a block put that face first on all twelve edges, so where both faces
+/// lean alike (a direction along the edge) a chamfer takes its first size on the same face as
+/// in the pin. The test checks the same rule on every edge of scx's block: `n0 x d` (the first
+/// face's outward normal across the edge's direction) points away from that face's middle.
+#[test]
+fn the_first_face_is_the_pins_the_one_whose_outer_loop_runs_against_the_edge() {
+    let b = block();
+    let axes = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, -1.0),
+    ];
+    let mut edges = 0;
+    for edge in b.edges() {
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        let (mid, quarter) = (interval.mid(), 0.25 * interval.length());
+        let m = curve.point(mid);
+        let d = curve.point(mid + quarter) - curve.point(mid - quarter);
+        // a direction along the edge: both faces lean alike (nought), a tie
+        let tie = along(&b, edge.id(), d);
+        assert!(tie.iter().all(|x| x.1.abs() < 1e-12), "{tie:?}");
+        let first = tie[0].0;
+        let n0 = axes
+            .into_iter()
+            .find(|&a| {
+                let l = along(&b, edge.id(), a);
+                l.iter().any(|x| x.0 == first && (x.1 - 1.0).abs() < 1e-12)
+            })
+            .unwrap();
+        let centre = Point3::new(5.0, 5.0, 5.0) + n0 * 5.0;
+        assert!(
+            n0.cross(d).dot(centre - m) < 0.0,
+            "edge at {m:?}: the first face (normal {n0:?}) runs with the edge"
+        );
+        edges += 1;
+    }
+    assert_eq!(edges, 12);
+}
