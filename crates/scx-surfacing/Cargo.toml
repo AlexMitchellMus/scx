@@ -23,6 +23,7 @@ scx-planar = { path = "../scx-planar" }
 # The hole a fill patches is scx-repair's selected loop (PT32).
 scx-repair = { path = "../scx-repair" }
 scx-stitch = { path = "../scx-stitch" }
+# A patch sheet's faces are on NURBS surfaces (KC-5).
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
