@@ -48217,3 +48217,19 @@ print it). Left in scx-cadir: the reader's id index (`index.rs`, whose refusals 
 `Cause`s over scx-step's types) and every check; the optional std-only validity check of the
 request is not built here (it needs its own cause type and is a design of its own; a row if
 SolidCraft asks for it). No serde (docs/07 §11). No pin function (scx-only layout).
+## segment-loose1 port slice 1 as built (12-06): PF1638, checked Segment back to loose Seg2
+
+SolidCraft's whole-body projection tidies its outline pieces with `scx_planar::tidy` (`round_conics`, `meet_at_shared_ends`), which work on checked `Segment`s; the pin holds the pieces as loose records throughout (`solidcore_ops::outline::{to_kernel, from_kernel}` copy them field by field), so there was no way back. `Segment::to_loose` (scx-planar `loose.rs`, beside `Segment::from_loose`) gives the loose `Seg2`s that are the same curve:
+
+- Line, Cubic, held Conic, Bezier: the one `Seg2` of the same data, bit for bit.
+- Arc: `Seg2::Arc` with its centre, the mean of its ends' radii, its start's angle and its signed sweep; a degenerate arc (equal ends) the arc of no sweep, not a whole turn.
+- Circle: `Seg2::Arc` of a whole signed turn from its seam's angle, which `from_loose` reads back as the circle seamed there.
+- Ellipse arc: the fewest `Seg2::Conic` pieces each under a half turn of its angle (the unit circle's pieces mapped by the ellipse's axes, an affine map that keeps the rational form and weights), the first starting and the last ending exactly at its ends. An arc under a half turn is one conic, so a conic that `from_loose` certified as an ellipse arc comes back as one conic.
+
+Mapping: `solidcore_ops::outline::from_kernel -> scx_planar::Segment::to_loose (whole)`. `Segment -> (scx_curve::Curve2, Extent1d)` is not in this slice: the pin's tidy path holds loose records only.
+
+**Tests** (`tests/loose_back.rs`, 7): bit-for-bit round trips (line, cubic, hyperbola conic, degree-5 Bezier); arcs (both senses, over a half turn) within the rounding of their angles; circles both senses; degenerate arc; ellipse arcs to 1 or 2 conic pieces end to end, each on the ellipse within 1e-14 and read back as an ellipse arc of the same sense; a certified conic back as one conic; a parabola back as its cubic. No pin tests (the pin has no such conversion).
+
+**Cost**: no op the kernel runs changes; `to_loose` is a constant-time conversion (at most three pieces). case-cost not run (per-gate, coordinator).
+
+sampled: none. retries: none (diff checked for the retry shapes). slow-downs: none (no existing path changed). solidcore bugs: none. pin-shape: none.

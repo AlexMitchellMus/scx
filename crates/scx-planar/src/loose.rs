@@ -22,6 +22,21 @@
 //! | `arc_build`: within 0.01 degrees of a whole turn (SMLib's circle builder closes it) the arc is the closed circle when its end is within the zone of its start, else refused | the closed circle when its end is within the zone of its start; otherwise the arc, however near a turn (the 0.01 degree window is SMLib's, not the geometry's) |
 //! | `arc_build`: `|sweep|` at most `smallest_arc_sweep` is refused | [`Region::new`]'s [`Degenerate::Short`] (ends within the resolution) |
 //! | `check_regions`: a radius not above 0, a conic weight not above 1e-9 | [`Degenerate::Radius`], [`Degenerate::Weight`] for a weight not above 1e-9 ([`crate::MIN_CONIC_WEIGHT`]); a weight [`Segment::conic`] cannot certify is held as [`Segment::Conic`] |
+//!
+//! The way back, [`Segment::to_loose`] (PF1638): a checked segment as the loose segments that
+//! are the same curve, so a caller that tidies or measures checked pieces
+//! ([`crate::tidy`]) hands loose data back to a sketch or a file:
+//!
+//! | checked | loose |
+//! |---|---|
+//! | [`Segment::Line`], [`Segment::Cubic`], [`Segment::Conic`], [`Segment::Bezier`] | the one `Seg2` of the same data, bit for bit |
+//! | [`Segment::Arc`] | `Seg2::Arc`: its centre, the mean of its ends' radii, its start's angle and its signed sweep |
+//! | [`Segment::Circle`] | `Seg2::Arc` of a whole signed turn from its seam's angle (which [`Segment::from_loose`] reads as the circle seamed there) |
+//! | [`Segment::Ellipse`] | the fewest `Seg2::Conic` pieces each under a half turn of its angle (one for an arc under a half turn, so a conic's arc comes back as one conic), the first starting and the last ending exactly at its ends: `Seg2` has no ellipse, and a rational quadratic holds an ellipse's arc exactly |
+//!
+//! | solidcore at the pin | here |
+//! |---|---|
+//! | the outline is held as `OutlinePiece` / `Seg2` throughout, so `tidy_stretch` and `tidy_silhouette` hand back loose pieces | [`crate::tidy`] works on checked [`Segment`]s; [`Segment::to_loose`] is the way back |
 
 use core::f64::consts::TAU;
 
@@ -175,5 +190,138 @@ impl Region {
             .map(|(i, h)| loop_segments(h, LoopId::Hole(i), res))
             .collect::<Result<Vec<_>, _>>()?;
         Self::new(outer, holes, res)
+    }
+}
+
+/// The arc about `centre` from `start` to `end` in `sense` as a loose arc: the mean of its
+/// ends' radii, its start's angle, and its signed sweep, in `(0, 2π)` forward and `(-2π, 0)`
+/// reversed, `0` for equal ends (a degenerate arc stays one: a sweep of a whole turn would make
+/// [`Segment::from_loose`] read a circle).
+fn loose_arc(centre: Point2, start: Point2, end: Point2, sense: Sense) -> Seg2 {
+    let (u, v) = (start - centre, end - centre);
+    let turn = scx_num::fmath::atan2(u.cross(v), u.dot(v));
+    let sweep = if start == end {
+        0.0
+    } else {
+        match sense {
+            Sense::Forward if turn <= 0.0 => turn + TAU,
+            Sense::Reversed if turn >= 0.0 => turn - TAU,
+            _ => turn,
+        }
+    };
+    Seg2::Arc {
+        centre,
+        radius: 0.5 * (u.length() + v.length()),
+        start: scx_num::fmath::atan2(u.y, u.x),
+        sweep,
+    }
+}
+
+/// The ellipse arc `centre + m cos φ + n sin φ`, `φ` from `a0` over the signed `sweep`, from
+/// `start` to `end`, as the fewest rational quadratic pieces each under a half turn of `φ`: the
+/// unit circle's pieces (apex at the mid angle over `cos(h / 2)`, weight `cos(h / 2)` for a
+/// piece of `h`) mapped by the ellipse's axes, an affine map, which keeps a rational form and
+/// its weights. The first piece starts at `start` and the last ends at `end`, exactly.
+fn loose_ellipse(
+    centre: Point2,
+    (m, n): (Vec2, Vec2),
+    (a0, sweep): (f64, f64),
+    (start, end): (Point2, Point2),
+) -> Vec<Seg2> {
+    let map = |c: f64, s: f64| centre + m * c + n * s;
+    // the fewest pieces each under a half turn (a rational quadratic's arc must be), so a
+    // conic's arc comes back as one conic: at most three, `sweep` being within a whole turn;
+    // a NaN sweep makes one
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let count = ((sweep.abs() / core::f64::consts::PI).floor() + 1.0).clamp(1.0, 3.0) as usize;
+    #[allow(clippy::cast_precision_loss)]
+    let step = sweep / count as f64;
+    let w = scx_num::fmath::cos(0.5 * step);
+    #[allow(clippy::cast_precision_loss)]
+    let on = |k: usize| match k {
+        0 => start,
+        k if k == count => end,
+        k => {
+            let (s, c) = scx_num::fmath::sin_cos(a0 + step * k as f64);
+            map(c, s)
+        }
+    };
+    (0..count)
+        .map(|k| {
+            #[allow(clippy::cast_precision_loss)]
+            let (s, c) = scx_num::fmath::sin_cos(a0 + step * (k as f64 + 0.5));
+            Seg2::Conic {
+                a: on(k),
+                apex: map(c / w, s / w),
+                b: on(k + 1),
+                w,
+            }
+        })
+        .collect()
+}
+
+impl Segment {
+    /// The loose segments that are this curve, in the order it runs, by the second table in
+    /// this module's docs (PF1638): one `Seg2` for every kind but [`Segment::Ellipse`], which
+    /// is one to three `Seg2::Conic` pieces (`Seg2` holds no ellipse). Lines, cubics, held
+    /// conics and Béziers keep their data bit for bit. An arc or a circle is held by angles
+    /// (as `Seg2::Arc` is), so [`Segment::from_loose`] gives its ends back within the rounding
+    /// of an angle and its sine and cosine, and an arc's within half the difference of its
+    /// ends' radii (at most half the resolution for a checked arc). A degenerate arc (equal
+    /// ends) is the loose arc of no sweep, a degenerate ellipse arc the line of no length:
+    /// [`Region::new`] refuses either, as it refuses the segment itself.
+    #[must_use]
+    pub fn to_loose(&self) -> Vec<Seg2> {
+        match *self {
+            Self::Line { start, end } => vec![Seg2::Line { a: start, b: end }],
+            Self::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => vec![loose_arc(centre, start, end, sense)],
+            Self::Circle {
+                centre,
+                radius,
+                seam,
+                sense,
+            } => vec![Seg2::Arc {
+                centre,
+                radius,
+                start: scx_num::fmath::atan2(seam.y, seam.x),
+                sweep: sense.sign() * TAU,
+            }],
+            Self::Ellipse {
+                centre,
+                major,
+                ratio,
+                start,
+                end,
+                ..
+            } => match self.ellipse_angles() {
+                Some(angles) if start != end => {
+                    loose_ellipse(centre, (major, major.perp() * ratio), angles, (start, end))
+                }
+                _ => vec![Seg2::Line { a: start, b: end }],
+            },
+            Self::Cubic { start, c1, c2, end } => vec![Seg2::Cubic {
+                p0: start,
+                p1: c1,
+                p2: c2,
+                p3: end,
+            }],
+            Self::Conic {
+                start,
+                apex,
+                end,
+                weight,
+            } => vec![Seg2::Conic {
+                a: start,
+                apex,
+                b: end,
+                w: weight,
+            }],
+            Self::Bezier(bezier) => vec![Seg2::Bezier(bezier)],
+        }
     }
 }

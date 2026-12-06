@@ -26,6 +26,7 @@ mod general_segments;
 mod inward_overlap;
 mod join;
 mod loop_offset;
+mod loose_back;
 mod loose_checked;
 mod loose_contract;
 mod nurbs_segments;
