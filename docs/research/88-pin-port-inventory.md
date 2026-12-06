@@ -46705,6 +46705,60 @@ twisted-cubic wall, `// perf:` at `scx_surface::health::certify_unfolded`; nets 
 nothing; case-cost not run (per gate batch, by the coordinator). sampled: none new (the health
 verdict stays `Owed::SurfaceHealth`). solidcore bugs: `check-folds-from-closed-net` (new, docs/12).
 pin-shape: none.
+## blend-split-b port slice 1 as built (12-06): PF1595 two tori turning on a plane
+
+PF1595 (PF1371 split B): 13 fillets_pin_tests calls the pin builds were refused
+`ViaSetback { Turn(Mitre), NotPlanar }`. Probed: 11 are a sharp-1 turn of two torus rounds on one
+plane support whose side faces are curved (a half torus and a notch's cylinder; a boss's and a
+notch's cylinders). No turn predicate took two tori on a plane (`plane_turn` and the flat arm of
+`exact_turn` take a cylinder and a torus only), and `corner::mitre` sent them to the cylinder-axis
+meet. The pin meets the two rounds whatever they are (`calc_nx2_vert_fillet_x_fillet`, with its
+`FilletXSideFace` end where the side rails leave apart).
+
+- `turn::exact_turn`: also two tori on one plane support. `corner::mitre`: two tori on one plane
+  support go to `turn::exact_mitre`, as two rounds on a curved support do. Where the side rails leave
+  at one point the two rounds are marched (`march_rounds`, sampled, existing Owed::RibTangentEnd);
+  where they leave apart, `exact_side_turn` cuts the deeper by the shallower's side face, a
+  cylinder, marched (existing Owed::SideFaceTurn). No new code path, no new tag.
+- Mapping: `solidcore::blend::fillet_geom::p4::FilletBrep::calc_nx2_vert_fillet_x_fillet_with_context
+  -> scx_blend::turn::exact_mitre / exact_side_turn (whole: now also two tori on a plane support)`.
+- Moved (fillets_pin_tests, setback -> built sampled, every volume the pin's to the printed 6
+  decimals): the 8 calls of `a_half_torus_s_flat_rim_notched_beside_its_seam_rounds_at_every_gap`
+  (V 6.350452, the pin's closed form 6.3503282 within its corners' bound 2.3e-3),
+  `both_flat_face_loops_of_a_notched_half_torus_round` (18892.193390, owes SideFaceTurn) and the
+  2 calls of `a_seam_piece_joined_beside_an_overflowing_corner_drops_the_asked_edges` (6257.075224,
+  8149.545855).
+- Left (2): `rounds_mitred_beside_a_sphere_seam_take_what_they_take_off_it` (two round nets on a
+  sphere whose side rails leave apart; routing them to `stepped_mitre` moves the refusal to
+  BL16 unrolled NotLine, ranked worse, so not taken) and `a_round_meeting_a_short_rib_s_end_reads_back`
+  (a cone rib; `sides` reads no pair beside the sharp edge).
+- Count files: fillets_pin_tests rows above; fillets_count gains the 4 re-pin 17600 rows that were
+  never blessed (unchanged by this slice). Drift on main seen while blessing (not this slice):
+  pt-650647f8, pt-79ebedda built certified (were sampled RibTrace), pt-258d2103 BL7n cause
+  geom_rib_needs_general -> geom_rib_trace; checked on main's code. t_rig fillets/: unchanged.
+
+| call | pin op (instr:u) | scx op + check + volume |
+|---|---|---|
+| pt-0095406 (half torus, gap 9e-5) | 7,866M | 2,069M (0.26x) |
+| pt-dc45648 (half torus) | 6,447M | 1,341M (0.21x) |
+| pt-52942b8 (notched half torus, stage 4) | 13,031M | 3,156M (0.24x) |
+| pt-a02defb (seam piece, boss) | 15,232M | 2,411M (0.16x) |
+| pt-f1e48f0 (seam piece, boss) | 14,223M | 2,376M (0.17x) |
+
+Pin op = probe run minus the run that skips the op (all upstream fixes, as the recorder); scx = the
+difftest run of the call minus a run matching nothing. Each is the best of 3 on one core, on one host.
+
+Tests: added `torus_pair_turn::a_half_torus_s_flat_rim_notched_beside_its_seam_rounds_at_every_gap`
+(the pin test ported, 4 of its 8 gaps, notched by scx's own Boolean, the pin's closed form and
+bound). `both_flat_face_loops_of_a_notched_half_torus_round` and the seam-piece test are covered
+by their fillets_pin_tests rows (their bodies are acid-test and R21-overflow builds; not ported as
+scx tests). Removed: none.
+
+retries: none (two predicates widened; the routes they reach are unchanged). slow-downs: none
+measured (the moved calls were refused; 0.16-0.26x the pin's op); case-cost not run (the
+coordinator runs it per gate batch). sampled: the existing march sites, turn.rs exact_mitre
+(`march_rounds`, Owed::RibTangentEnd) on 10 calls and exact_side_turn's marched cut
+(Owed::SideFaceTurn) on pt-52942b8; no new site. solidcore bugs: none. pin-shape: none.
 
 ## ssi43 slice 1 as built (12-06, area-ssi43-1): PF1577, a body edge on a screw wall's end ruling
 
