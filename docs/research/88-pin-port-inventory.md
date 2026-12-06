@@ -40317,3 +40317,13 @@ sampled: crates/scx-offset/src/thicken.rs `traced_meet` (loose branch only), Owe
   - Typed errors instead of the ops wrapper's `Option`.
 - Tests: the pin's `trimmed_face_spans_keep_both_sides_of_a_round_hole` and `trimmed_face_samples_curvature_and_outward_normal_on_a_cylinder` ported (tests/trimmed_face.rs), plus the rectangular trim, refusals and a sphere's poles.
 - retries: none (the pole normal is a route chosen by the point: no normal of its own there). slow-downs: not measured: new query, no rig or corpus case reaches it; `v_spans` charges one unit per pcurve piece looked at. sampled: none. solidcore bugs: none.
+
+## newcalls2 slice 2 as built (12-06): PF1392 same_revolution
+
+- Pin (303f928276): `query::same_surface::same_revolution` with `resolve_revolution`, `meridian_bounds`, `same_meridian_control_net`, `curve_interval`, `surface::face_surface::meridian_direction`; ops `face_surface::same_revolution` (SolidCraft groups offset and topology faces with it).
+- scx: `scx_surface::same_revolution(a, a_out, b, b_out, within: Resolution, budget, stop) -> Result<bool, CurveError>` in `procedural/same_revolution.rs`; `Revolution::generator_nurbs` (the generator as an exact NURBS curve) and `revolved::as_revolution` (a procedural revolution, or a NURBS net read by `NurbsRevolution` with its reading gap).
+- The pin's route as written: axes parallel within its `1e-9`, drift over the profiles' axial and radial region taken from the tolerance, both meridians placed in one half-plane, ends (and a closed meridian's tangents) checked, the control-net shortcut (knots within its `1e-12`), else `Curve::proved_together`.
+- Differences: `a_out` is "outward along the natural normal" (the pin's `forward` folds into it); a NURBS net's reading gap (`REVOLVED_RECOGNISED` of its size) is taken from the tolerance; no placement matrix (a Revolution is in world coordinates).
+- Partial: a NURBS net whose turn runs in v, and the pin's analytic-meridian promotion in `recognise_placed_revolution_from_net`, are not read: `false` where the pin may say `true`.
+- Tests: the pin's `same_revolution_matches_rotated_and_reversed_halves_and_rejects_opposite_sides` ported (scx-surface tests/same_revolution.rs; the reversed half's outward side is `false` here, the pin's `forward` flip); plus self, turned, reversed-axis, own-net and other-kind cases.
+- retries: none (`nr.revolution().ok()?` and `NurbsCurve::new(..).ok()` are "not a revolution read here" -> false, decided outcomes, not retries). slow-downs: not measured: new query, no case reaches it; proved_together charges the caller's budget. sampled: none. solidcore bugs: none.

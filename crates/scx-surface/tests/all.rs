@@ -40,6 +40,7 @@ mod plane_patch_tp;
 mod project;
 mod recognize;
 mod ruled_strip;
+mod same_revolution;
 mod seam_moved_extrusion;
 mod skinned;
 mod src_b_truth;
