@@ -480,8 +480,9 @@ fn replaced_on_nets(
 ) -> Result<Result<Done<scx_local::Replaced>, LocalError>, OffsetError> {
     let stop = cx.stop;
     let distances: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+    let zone = body.resolution().zone().mm();
     let made = offsets_by(body, asks, stop, |face, along| {
-        meet_surface(face, along, &distances, aim, budget, stop)
+        meet_surface(face, along, &distances, aim, zone, budget, stop)
     })
     .map_err(OffsetError::Faces)?;
     let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(made.len());

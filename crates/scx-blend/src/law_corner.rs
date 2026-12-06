@@ -253,6 +253,7 @@ pub(crate) fn solve(
                             on_blend,
                             on_face: None,
                             sampled: Some(Arc::clone(&sampled)),
+                            stands: None,
                         },
                     };
                 }

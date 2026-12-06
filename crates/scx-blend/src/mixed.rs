@@ -859,6 +859,7 @@ fn finish(
                     on_blend,
                     on_face: None,
                     sampled: Some(Arc::clone(&record)),
+                    stands: None,
                 },
             };
         }

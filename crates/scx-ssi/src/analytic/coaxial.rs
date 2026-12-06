@@ -52,7 +52,7 @@ pub(super) struct Revolution {
     /// The extent's angles about its own axis (STEP's `u`, from the frame's x to its y).
     pub(super) around: [f64; 2],
     /// The extent's STEP `v`: a height, a latitude or a tube angle.
-    along: [f64; 2],
+    pub(super) along: [f64; 2],
     /// The farthest the extent reaches along and off its axis together (`max |h|` plus
     /// `max rho`): a tilt `w` of the axis moves no point by more than `w` times it.
     pub(super) reach: f64,
@@ -550,7 +550,7 @@ struct OnAxis {
 }
 
 /// Where a sphere's centre sits on an axis: its height and its distance off.
-fn on_axis(axis: &Axes, c: Point3) -> (f64, f64) {
+pub(super) fn on_axis(axis: &Axes, c: Point3) -> (f64, f64) {
     let d = c - axis.o;
     let h = d.dot(axis.z);
     (h, (d - axis.z * h).length())

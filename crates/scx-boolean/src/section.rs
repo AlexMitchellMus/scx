@@ -154,12 +154,13 @@ pub fn plane_section_regions(
     let res = cx.doc.resolution();
     let mut out = Vec::new();
     for f in done.body.faces() {
-        let (region, owed) =
-            face_region_reading(f, Side::A, plane.frame(), res, Reads::WithEllipses)?;
-        if let Some(owed) = owed {
-            cx.scratch.owe(owed, None);
-        }
-        out.push(region);
+        out.push(face_region_reading(
+            f,
+            Side::A,
+            plane.frame(),
+            res,
+            Reads::WithEllipses,
+        )?);
     }
     Ok(out)
 }

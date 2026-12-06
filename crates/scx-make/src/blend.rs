@@ -3,10 +3,9 @@
 // Upstream record (verbatim from that file): Upstream: none (not in SMLib). SolidCraft's
 // `loft_blend` (`crates/kernel/src/loft_blend.rs` at 52afe21) and the Hermite rows of its
 // `bridge::section`, moved into the kernel so no application builds the surface.
-// Changes: the surface is CN4's skin through the sections with the first and last section's
-// Hermite conditions as `Edge::Held`, so interior sections are interpolated, not given
-// finite-difference conditions, and the u degree is a global one; typed errors; no
-// section/station caps; certified `through` and a rail certificate from `scx_surface`; the
+// Changes: the spans are built on the sections' control columns along `v` (interpolation along
+// `v` is linear, so this is the pin's net); typed errors; no section/station caps; the end
+// derivatives only where the end's order holds them (a G0 end's frames are ignored); the
 // definition record, frames builders and open-section turns are MK12b's.
 
 //! The multi-section blend (research 75 §7, task MK12): one B-spline surface through ordered
@@ -16,29 +15,36 @@
 //! **The surface.** The sections run along `u`, each sampled at the same stations along `v`.
 //! Section `i` sits at `u = i / (n - 1)` and the surface passes through every station of it.
 //! Each section is the curve through its stations (degree `min(3, stations - 1)`, parameters
-//! `s / (stations - 1)`, averaged knots), so all sections share one knot vector; the surface is
-//! [`scx_nurbs_surface::skin::skin`] across them (CN4: the global interpolation along `u` at
-//! the sections' parameters, with `Edge::Held` conditions at the first and last section).
+//! `s / (stations - 1)`, averaged knots), so all sections share one knot vector along `v`.
+//! Along `u` the knots are clamped at both ends and repeated `degree` times at every interior
+//! section, so every span between two neighbouring sections is one Bezier (the pin's
+//! `loft_blend`, PF1569) whose leading and trailing control rows are the Hermite rows of the
+//! conditions its two sections hold: position, tangent, curvature and change of curvature,
+//! scaled to the span's interval `1 / (n - 1)`. A span whose two sections hold fewer conditions
+//! than the degree is elevated exactly. Interpolation along `v` is linear and the same for every
+//! row, so the rows are built on the sections' control columns (and the ends' derivatives as
+//! control columns through their stations): the pin's net, whose row at section `i` is that
+//! section's curve exactly.
 //!
 //! **The ends.** The first and last section hold what their [`EndOrder`] asks, from the
 //! caller's frames: the tangent `leave * speed`, the curvature `bend * speed^2` and the change
 //! of curvature from `bend_change` (only its part square to the tangent holds the condition;
 //! the rest is a reparametrisation and is left zero). The speed is the station's chord to the
 //! neighbouring section over 3, times `1 + crown`, over the interval `1 / (n - 1)`. The last
-//! section's frames point back into the blend, so its odd derivatives turn round. Each derivative
-//! is given at the stations; the fit's linearity turns it into the derivative control column
-//! `Edge::Held` takes (the same interpolation through the derivative vectors).
+//! section's frames point back into the blend, so its odd derivatives turn round.
 //!
-//! **The degree along `u`** is `min(max(c + c' - 1, 3), n + c + c' - 3)` for `c`, `c'` the
-//! conditions at the two ends (G0 is 1): the pin's degree of a two-section span, at least cubic
-//! when the sections allow it, and never above what the rows and conditions can fix. Two G0
-//! sections are degree 1, the ruled surface.
+//! **Interior sections** take only their positions from the caller: the run's tangent there is
+//! the secant of the two neighbouring sections, its curvature their second difference, and its
+//! change of curvature their third difference (symmetric with two sections on each side, else
+//! the four-point stencil the sections reach, #13447). The two spans meeting there hold the same
+//! rows, so the joint is C3 along `u` with four or more sections, and C2 with three (no fourth
+//! section to take the third difference over).
 //!
-//! **What it is not.** The pin held finite-difference conditions at every interior section and
-//! joined Bezier spans. That was SolidCraft's definition of the blend, not a surface with
-//! a truth of its own. Here the interior sections are only interpolated, so the surface is as
-//! smooth as the skin's simple knots (`C^(q-1)` along `u`), and a quadratic family is the
-//! quadratic exactly (the skin holds degree `q >= 2` polynomials).
+//! **The degree along `u`** is the largest `c + c' - 1` over the spans, `c` and `c'` the
+//! conditions at a span's two sections (G0 is 1, an interior section 3 or 4): two G0 sections
+//! are degree 1, the ruled surface; at most 7, so the pin's dropping of interior conditions
+//! above its own degree cap never applies. A family of sections on a quadratic, with the ends' frames
+//! its own, is that quadratic exactly (the differences are exact on it).
 //!
 //! **Refused**, naming why: fewer than two sections; fewer than 2 stations, or sections of
 //! different station counts; a frame that is not finite; a crown outside `-0.9 ..= 3`; a
@@ -55,10 +61,9 @@ use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{self, End, FitError};
-use scx_nurbs::{CompatibleCurves, NurbsCurve, NurbsError};
+use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve, NurbsError};
 use scx_nurbs_surface::NurbsSurface;
-use scx_nurbs_surface::fit::Edge;
-use scx_nurbs_surface::skin::{Skin, SkinError, skin};
+use scx_nurbs_surface::{Net, NurbsSurfaceError};
 use scx_surface::SurfaceError;
 use scx_surface::certificate::{Node, SpanBound, span_bound};
 
@@ -190,8 +195,8 @@ pub enum BlendError {
     Station(FitError),
     /// The fitted sections are not compatible curves. A context frame.
     Curves(NurbsError),
-    /// The skin across the sections failed. A context frame.
-    Skin(SkinError),
+    /// The surface's net across the sections could not be made. A context frame.
+    Net(NurbsSurfaceError),
     /// A step failed through the module's own fault. A bug.
     Defect {
         /// The step.
@@ -207,7 +212,7 @@ impl BlendError {
             Self::Refused(_) => ErrorKind::Refused,
             Self::Station(e) => e.kind(),
             Self::Curves(e) => e.kind(),
-            Self::Skin(e) => e.kind(),
+            Self::Net(e) => e.kind(),
             Self::Defect { .. } => ErrorKind::Defect,
         }
     }
@@ -226,7 +231,7 @@ impl BlendError {
             Self::Refused(BlendRefusal::Derivative { .. }) => "blend_derivative",
             Self::Station(_) => "blend_station_fit",
             Self::Curves(_) => "blend_curves",
-            Self::Skin(_) => "blend_skin",
+            Self::Net(_) => "blend_net",
             Self::Defect { .. } => "blend_defect",
         }
     }
@@ -271,7 +276,7 @@ impl fmt::Display for BlendError {
             },
             Self::Station(_) => f.write_str("a section's stations could not be fitted"),
             Self::Curves(_) => f.write_str("the sections are not compatible curves"),
-            Self::Skin(_) => f.write_str("the skin across the sections failed"),
+            Self::Net(_) => f.write_str("the net across the sections could not be made"),
             Self::Defect { why } => write!(f, "internal defect: {why}"),
         }
     }
@@ -282,7 +287,7 @@ impl std::error::Error for BlendError {
         match self {
             Self::Station(e) => Some(e),
             Self::Curves(e) => Some(e),
-            Self::Skin(e) => Some(e),
+            Self::Net(e) => Some(e),
             _ => None,
         }
     }
@@ -294,8 +299,8 @@ pub struct Blended {
     /// The surface: section `i` of `n` is `S(i / (n - 1), .)`, the stations along `v` at
     /// `s / (stations - 1)`.
     pub surface: NurbsSurface<3>,
-    /// A certified bound of `|S(u_i, v) - C_i(v)|` over every section curve `C_i` and every
-    /// `v` (CN4's `through`).
+    /// A bound of `|S(u_i, v) - C_i(v)|` over every section curve `C_i` and every `v`: zero,
+    /// as the surface's row at each section is that section's curve (knots repeated there).
     pub through: f64,
     sections: CompatibleCurves<3>,
 }
@@ -482,59 +487,11 @@ fn end_data(
 }
 
 /// The control column of the curve through `data` at `t` on `knots`: the derivative control
-/// polygon a [`Edge::Held`] takes.
-fn polygon(knots: &scx_nurbs::KnotVector, data: &[Arr], t: &[f64]) -> Result<Vec<Arr>, BlendError> {
+/// column of that derivative along `v`.
+fn polygon(knots: &KnotVector, data: &[Arr], t: &[f64]) -> Result<Vec<Arr>, BlendError> {
     fit::interpolate_on(knots, data, t, &End::Point, &End::Point)
         .map(|s| s.points().to_vec())
         .map_err(BlendError::Station)
-}
-
-fn edge(
-    knots: &scx_nurbs::KnotVector,
-    t: &[f64],
-    order: EndOrder,
-    data: Option<&EndData>,
-) -> Result<Edge<3>, BlendError> {
-    let Some(data) = data.filter(|_| order.conditions() >= 2) else {
-        return Ok(Edge::Point);
-    };
-    let [d1, d2, d3] = &data.d;
-    let p1 = polygon(knots, d1, t)?;
-    let p2 = if order.conditions() >= 3 {
-        polygon(knots, d2, t)?
-    } else {
-        Vec::new()
-    };
-    let p3 = if order.conditions() >= 4 {
-        polygon(knots, d3, t)?
-    } else {
-        Vec::new()
-    };
-    let held = p1
-        .iter()
-        .enumerate()
-        .map(|(i, &a)| match order {
-            EndOrder::G1 => Ok(End::Tangent { d1: a }),
-            EndOrder::G2 => {
-                p2.get(i)
-                    .map(|&b| End::Curvature { d1: a, d2: b })
-                    .ok_or(BlendError::Defect {
-                        why: "a second derivative column is short",
-                    })
-            }
-            _ => match (p2.get(i), p3.get(i)) {
-                (Some(&b), Some(&c)) => Ok(End::Hermite {
-                    d1: a,
-                    d2: b,
-                    d3: c,
-                }),
-                _ => Err(BlendError::Defect {
-                    why: "a derivative column is short",
-                }),
-            },
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Edge::Held(held))
 }
 
 /// The blend through `sections` (each a list of stations), holding `orders` at the first and
@@ -544,7 +501,7 @@ fn edge(
 /// # Errors
 ///
 /// [`BlendError::Refused`] for input that is not a blend (see the module), the frames of a G0
-/// end being ignored; the fits' and the skin's own errors as context frames.
+/// end being ignored; the fits' and the net's own errors as context frames.
 pub fn section_blend(
     sections: &[Vec<SectionFrame>],
     orders: [EndOrder; 2],
@@ -633,17 +590,286 @@ pub fn section_blend(
     };
     let start_data = end_data(first, second, orders[0], crown[0], step, false, 0)?;
     let end_data = end_data(last, before, orders[1], crown[1], step, true, 1)?;
-    let start = edge(&knots, &stations_t, orders[0], Some(&start_data))?;
-    let end = edge(&knots, &stations_t, orders[1], Some(&end_data))?;
-    let (a, b) = (orders[0].conditions(), orders[1].conditions());
-    let degree = (a + b - 1).max(3).min(run + a + b - 3);
-    let skinned =
-        skin(&rows, &section_t, degree, &Skin::Open { start, end }).map_err(BlendError::Skin)?;
+    // The conditions each section holds: the ends what their orders ask; an interior section
+    // position, tangent and curvature, and the change of curvature where a fourth section is
+    // there to take the third difference over (the pin's `third_difference_available`).
+    let conditions: Vec<usize> = (0..run)
+        .map(|i| {
+            if i == 0 {
+                orders[0].conditions()
+            } else if i + 1 == run {
+                orders[1].conditions()
+            } else if i >= 2 || i + 2 < run {
+                4
+            } else {
+                3
+            }
+        })
+        .collect();
+    // The degree along the run: the largest `c + c' - 1` of a span (at most 7, within
+    // `scx_nurbs::MAX_DEGREE`, so the pin's dropping of interior conditions past its own cap
+    // never applies).
+    let degree = conditions
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] => Some(a + b - 1),
+            _ => None,
+        })
+        .max()
+        .ok_or(BlendError::Defect {
+            why: "a blend with no span",
+        })?;
+    // Each section's control column along `v` and the run's derivatives there as control
+    // columns: interpolation along `v` is linear and the same for every row, so the pin's
+    // spans built on the stations and then interpolated are the spans built on the columns.
+    let columns: Vec<&[Arr]> = curves.iter().map(NurbsCurve::points).collect();
+    let mut shapes: Vec<Shape> = Vec::with_capacity(run);
+    for (i, &c) in conditions.iter().enumerate() {
+        let d = if i == 0 {
+            end_columns(&knots, &stations_t, c, &start_data)?
+        } else if i + 1 == run {
+            end_columns(&knots, &stations_t, c, &end_data)?
+        } else {
+            interior_columns(&columns, i, step, c)?
+        };
+        let p = columns.get(i).copied().ok_or(BlendError::Defect {
+            why: "a section's column is missing",
+        })?;
+        shapes.push(Shape {
+            p: p.to_vec(),
+            d,
+            conditions: c,
+        });
+    }
+    // One span per pair of neighbouring sections; a span's first row is the one before's last
+    // (the shared section), so only the first span writes it.
+    let width = knots.point_count();
+    let mut net: Vec<Arr> = Vec::with_capacity(((run - 1) * degree + 1) * width);
+    for (j, w) in shapes.windows(2).enumerate() {
+        let [left, right] = w else {
+            return Err(BlendError::Defect {
+                why: "a span has no two sections",
+            });
+        };
+        for row in span(left, right, step, degree, width)?
+            .into_iter()
+            .skip(usize::from(j > 0))
+        {
+            net.extend(row);
+        }
+    }
+    let count_u = net.len() / width;
+    let net = Net::new(count_u, width, net).map_err(BlendError::Net)?;
+    let u =
+        KnotVector::new(degree, run_knots(&section_t, degree)).map_err(|_| BlendError::Defect {
+            why: "the run's knots",
+        })?;
+    let surface = NurbsSurface::new(u, knots, net, None).map_err(BlendError::Net)?;
     Ok(Blended {
-        surface: skinned.surface.swapped(),
-        through: skinned.through,
+        surface,
+        // The run's knots are repeated `degree` times at every section, so the surface's
+        // `u_i` row is exactly its control row there, and that row is section `i`'s own
+        // control column: the miss is zero.
+        through: 0.0,
         sections: rows,
     })
+}
+
+/// What the run does at one section: its control column along `v` (`p`), the conditions it
+/// holds, and the run's first three derivatives there as control columns (`d[k]` the
+/// `(k + 1)`-th, empty where the section does not hold it).
+struct Shape {
+    p: Vec<Arr>,
+    d: [Vec<Arr>; 3],
+    conditions: usize,
+}
+
+/// An end's derivative columns: the derivatives `data` holds at the stations, each as the
+/// control column of the curve through them on `knots` (only those the `conditions` hold).
+fn end_columns(
+    knots: &KnotVector,
+    t: &[f64],
+    conditions: usize,
+    data: &EndData,
+) -> Result<[Vec<Arr>; 3], BlendError> {
+    let mut out: [Vec<Arr>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for (k, (slot, d)) in out.iter_mut().zip(&data.d).enumerate() {
+        if conditions > k + 1 {
+            *slot = polygon(knots, d, t)?;
+        }
+    }
+    Ok(out)
+}
+
+/// An interior section's derivative columns (the pin's `shape` and `third_difference`): the
+/// tangent the secant of its neighbours, the curvature their second difference, and (where it
+/// holds four conditions) the change of curvature their third difference, symmetric where two
+/// sections lie on each side, else the four-point stencil the sections reach (#13447).
+fn interior_columns(
+    columns: &[&[Arr]],
+    i: usize,
+    h: f64,
+    conditions: usize,
+) -> Result<[Vec<Arr>; 3], BlendError> {
+    let missing = BlendError::Defect {
+        why: "a neighbouring section is missing",
+    };
+    let at = |k: usize| columns.get(k).copied().ok_or(missing);
+    let (before, here, after) = (at(i - 1)?, at(i)?, at(i + 1)?);
+    let d1 = before
+        .iter()
+        .zip(after)
+        .map(|(&b, &a)| scale(sub(a, b), 1.0 / (2.0 * h)))
+        .collect();
+    let d2 = before
+        .iter()
+        .zip(here)
+        .zip(after)
+        .map(|((&b, &x), &a)| scale(add(sub(a, scale(x, 2.0)), b), 1.0 / (h * h)))
+        .collect();
+    let d3 = if conditions >= 4 {
+        let cube = h * h * h;
+        // (section, weight) taps and the divisor of each stencil
+        let (taps, over): ([(usize, f64); 4], f64) = match (i.checked_sub(2), i + 2 < columns.len())
+        {
+            (Some(k), true) => (
+                [(k, -1.0), (i - 1, 2.0), (i + 1, -2.0), (i + 2, 1.0)],
+                2.0 * cube,
+            ),
+            (None, true) => ([(i - 1, -1.0), (i, 3.0), (i + 1, -3.0), (i + 2, 1.0)], cube),
+            (Some(k), false) => ([(k, -1.0), (i - 1, 3.0), (i, -3.0), (i + 1, 1.0)], cube),
+            (None, false) => {
+                return Err(BlendError::Defect {
+                    why: "no fourth section for a change of curvature",
+                });
+            }
+        };
+        let mut sum = vec![[0.0; 3]; here.len()];
+        for (k, c) in taps {
+            for (slot, &q) in sum.iter_mut().zip(at(k)?) {
+                *slot = add(*slot, scale(q, c));
+            }
+        }
+        sum.into_iter().map(|x| scale(x, 1.0 / over)).collect()
+    } else {
+        Vec::new()
+    };
+    Ok([d1, d2, d3])
+}
+
+/// The Bezier rows of the span from `left` to `right` (the pin's `span`): one control row per
+/// condition at each end (the Hermite rows: position, then the tangent, curvature and change of
+/// curvature scaled to the span's interval `h`), elevated exactly to `degree`.
+fn span(
+    left: &Shape,
+    right: &Shape,
+    h: f64,
+    degree: usize,
+    width: usize,
+) -> Result<Vec<Vec<Arr>>, BlendError> {
+    let (kl, kr) = (left.conditions, right.conditions);
+    let m = kl + kr - 1;
+    #[allow(clippy::cast_precision_loss)] // a degree of at most 7
+    let k = m as f64;
+    let one = h / k;
+    let two = if m >= 2 { h * h / (k * (k - 1.0)) } else { 0.0 };
+    let three = if m >= 3 {
+        h * h * h / (k * (k - 1.0) * (k - 2.0))
+    } else {
+        0.0
+    };
+    let short = BlendError::Defect {
+        why: "a section's derivative column is short",
+    };
+    let col = |c: &[Arr], s: usize| c.get(s).copied().ok_or(short);
+    let mut out = vec![vec![[0.0; 3]; width]; m + 1];
+    for s in 0..width {
+        let mut put = |row: usize, v: Arr| -> Result<(), BlendError> {
+            *out.get_mut(row).and_then(|r| r.get_mut(s)).ok_or(short)? = v;
+            Ok(())
+        };
+        // the near end, position first
+        let p = col(&left.p, s)?;
+        put(0, p)?;
+        if kl >= 2 {
+            let q1 = add(p, scale(col(&left.d[0], s)?, one));
+            put(1, q1)?;
+            if kl >= 3 {
+                let q2 = sub(add(scale(col(&left.d[1], s)?, two), scale(q1, 2.0)), p);
+                put(2, q2)?;
+                if kl >= 4 {
+                    let q3 = add(
+                        sub(
+                            add(scale(col(&left.d[2], s)?, three), scale(q2, 3.0)),
+                            scale(q1, 3.0),
+                        ),
+                        p,
+                    );
+                    put(3, q3)?;
+                }
+            }
+        }
+        // the far end, its conditions read backwards
+        let e = col(&right.p, s)?;
+        put(m, e)?;
+        if kr >= 2 {
+            let r1 = sub(e, scale(col(&right.d[0], s)?, one));
+            put(m - 1, r1)?;
+            if kr >= 3 {
+                let r2 = sub(add(scale(col(&right.d[1], s)?, two), scale(r1, 2.0)), e);
+                put(m - 2, r2)?;
+                if kr >= 4 {
+                    let r3 = sub(
+                        add(sub(scale(r2, 3.0), scale(r1, 3.0)), e),
+                        scale(col(&right.d[2], s)?, three),
+                    );
+                    put(m - 3, r3)?;
+                }
+            }
+        }
+    }
+    while out.len() - 1 < degree {
+        out = elevate(&out);
+    }
+    Ok(out)
+}
+
+/// One exact degree elevation of a Bezier net of rows: the same curve, one row more (the pin's
+/// `elevate`; Piegl and Tiller, *The NURBS Book*, eq. 5.36).
+fn elevate(rows: &[Vec<Arr>]) -> Vec<Vec<Arr>> {
+    let degree = rows.len() - 1;
+    #[allow(clippy::cast_precision_loss)] // a degree of at most 7
+    let up = degree as f64 + 1.0;
+    let mut out = Vec::with_capacity(rows.len() + 1);
+    out.extend(rows.first().cloned());
+    for (i, w) in rows.windows(2).enumerate() {
+        if let [before, here] = w {
+            #[allow(clippy::cast_precision_loss)] // as above
+            let a = (i + 1) as f64 / up;
+            out.push(
+                before
+                    .iter()
+                    .zip(here)
+                    .map(|(&x, &y)| add(scale(x, a), scale(y, 1.0 - a)))
+                    .collect(),
+            );
+        }
+    }
+    out.extend(rows.last().cloned());
+    out
+}
+
+/// The run's knots (the pin's `run_knots`): clamped at both ends and repeated `degree` times at
+/// every interior section's parameter, so every span is one Bezier and the surface passes
+/// through each section's row.
+fn run_knots(section_t: &[f64], degree: usize) -> Vec<f64> {
+    let mut knots = vec![0.0; degree + 1];
+    let inner = section_t.len().saturating_sub(2);
+    for &t in section_t.iter().skip(1).take(inner) {
+        knots.extend(core::iter::repeat_n(t, degree));
+    }
+    knots.extend(core::iter::repeat_n(1.0, degree + 1));
+    knots
 }
 
 #[cfg(test)]

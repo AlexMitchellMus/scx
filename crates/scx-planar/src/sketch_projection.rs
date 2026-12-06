@@ -72,7 +72,6 @@ use core::fmt;
 
 use scx_curve::{Circle, Curve, Ellipse};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -1360,44 +1359,108 @@ pub fn edge_segment(
     ends: [Point2; 2],
     zone: f64,
 ) -> Option<Segment> {
-    use core::f64::consts::TAU;
-    // `has_parallel_projection` refuses a zone that is not finite and positive
+    let l = edge_form(curve, extent, frame, ends, zone)?;
+    let flat = flattened(&l)?;
+    read_whole(curve, extent, frame, (&l, &flat), ends, zone)
+}
+
+/// [`edge_segment`]'s reading of an edge whose checks passed ([`edge_form`]), `forms` its form
+/// in the frame and that form's image on the plane: one line or one circular arc where it is
+/// proved to be one ([`line_or_arc`]), else the free-form segment its one span is
+/// ([`one_span`]).
+fn read_whole(
+    curve: &Curve,
+    extent: Extent1d,
+    frame: &Frame,
+    (l, flat): (&NurbsCurve<3>, &NurbsCurve<3>),
+    ends: [Point2; 2],
+    zone: f64,
+) -> Option<Segment> {
+    if let Some(whole) = line_or_arc(curve, extent, frame, flat, ends, zone) {
+        return Some(whole);
+    }
+    one_span(l, flat, ends)
+}
+
+/// The checks every edge read makes once, before its route is chosen: the curve over
+/// `extent` lies in a plane parallel to `frame` within `zone` ([`has_parallel_projection`],
+/// which refuses a `zone` not finite and positive) and its ends lie within `zone` of `ends`.
+/// Its exact form in `frame`'s coordinates ([`local_form`]), or `None` where a check fails.
+fn edge_form(
+    curve: &Curve,
+    extent: Extent1d,
+    frame: &Frame,
+    ends: [Point2; 2],
+    zone: f64,
+) -> Option<NurbsCurve<3>> {
     if !parallel(curve, extent, frame, zone) {
         return None;
     }
-    let (lo, hi) = (extent.min(), extent.max());
-    let (a, b) = (
-        local2(frame, curve.point(lo)),
-        local2(frame, curve.point(hi)),
-    );
     let [s, e] = ends;
-    if !(a.distance(s) <= zone && b.distance(e) <= zone) {
+    if !(local2(frame, curve.point(extent.min())).distance(s) <= zone
+        && local2(frame, curve.point(extent.max())).distance(e) <= zone)
+    {
         return None;
     }
-    let l = local_form(curve, extent, frame)?;
-    let flat = flattened(&l)?;
+    local_form(curve, extent, frame)
+}
+
+/// The whole edge (`flat`, its image in `frame`'s plane) as one line or one circular arc,
+/// each proved, never fitted: the line where its image's control points all lie within `zone`
+/// of the chord and run along it one way, the chord longer than `zone` (the pin's
+/// `line_span` over every span); else, for a rational curve only, the arc of the circle
+/// through three of its points, proved on within `zone` ([`support_arc`], the pin's
+/// `proved`). `None` where the edge is neither: each test decides what the curve is, so
+/// `None` is that answer, not a refusal to be asked again.
+fn line_or_arc(
+    curve: &Curve,
+    extent: Extent1d,
+    frame: &Frame,
+    flat: &NurbsCurve<3>,
+    ends: [Point2; 2],
+    zone: f64,
+) -> Option<Segment> {
+    use core::f64::consts::TAU;
+    let [s, e] = ends;
     let image = Curve::Nurbs(std::sync::Arc::new(flat.clone()));
     if s.distance(e) > zone && image.line_within(flat.domain(), zone).is_some() {
         return Some(Segment::line(s, e));
     }
-    if is_rational(&l) {
-        let at = |f: f64| local2(frame, curve.point(lo + (hi - lo) * f));
-        if let Some((centre, radius)) = through(a, at(5.0 / 16.0), at(11.0 / 16.0))
-            && let Some(Seg2::Arc { sweep, .. }) = support_arc(&flat, centre, radius, (a, b), zone)
-        {
-            let sense = if sweep > 0.0 {
-                Sense::Forward
-            } else {
-                Sense::Reversed
-            };
-            return Some(if sweep.abs() == TAU {
-                Segment::circle(centre, radius, sense)
-            } else {
-                Segment::arc(centre, s, e, sense)
-            });
-        }
-        // the pin's `free_form` after `proved`: one rational quadratic span is the conic it is
-        let spans = scx_nurbs::bezier::bezier_spans(&flat)?;
+    if !is_rational(flat) {
+        return None;
+    }
+    let (lo, hi) = (extent.min(), extent.max());
+    let at = |f: f64| local2(frame, curve.point(lo + (hi - lo) * f));
+    let (a, b) = (
+        local2(frame, curve.point(lo)),
+        local2(frame, curve.point(hi)),
+    );
+    let (centre, radius) = through(a, at(5.0 / 16.0), at(11.0 / 16.0))?;
+    let Some(Seg2::Arc { sweep, .. }) = support_arc(flat, centre, radius, (a, b), zone) else {
+        return None;
+    };
+    let sense = if sweep > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    // a whole turn starts at the edge's vertex (PF1373)
+    Some(if sweep.abs() == TAU {
+        Segment::circle_seamed_at(centre, radius, s, sense)?
+    } else {
+        Segment::arc(centre, s, e, sense)
+    })
+}
+
+/// An edge of one Bezier span that is no line and no circular arc, as the free-form segment
+/// it is, from `ends[0]` to `ends[1]` (the pin's `free_form`): a rational quadratic span the
+/// conic arc it is ([`conic_segment`]); a polynomial span of degree at most 3 the cubic it is
+/// (a lower degree raised exactly), of degree 4 to [`crate::MAX_BEZIER_DEGREE`] its
+/// [`Segment::Bezier`]. `None` for several spans and for any other span.
+fn one_span(l: &NurbsCurve<3>, flat: &NurbsCurve<3>, ends: [Point2; 2]) -> Option<Segment> {
+    let [s, e] = ends;
+    if is_rational(l) {
+        let spans = scx_nurbs::bezier::bezier_spans(flat)?;
         let [span] = spans.as_slice() else {
             return None;
         };
@@ -1409,7 +1472,7 @@ pub fn edge_segment(
     }
     if flat.degree() > 3 {
         // the pin's `free_form` `Seg2::Bezier`: the span as the Bézier it is
-        return bezier_segment(&flat, s, e);
+        return bezier_segment(flat, s, e);
     }
     let cubic = flat.elevate(3 - flat.degree()).ok()?;
     let p = |i: usize| cubic.points().get(i).map(|q| Point2::new(q[0], q[1]));
@@ -1456,24 +1519,33 @@ fn conic_segment(span: &[([f64; 3], f64)], start: Point2, end: Point2) -> Option
 }
 
 /// A NURBS edge curve over `extent` read in `frame`'s plane as the segments it is, from
-/// `ends[0]` to `ends[1]`: the one [`edge_segment`] reads, or else, for a polynomial curve of
-/// several spans and degree at most [`crate::MAX_BEZIER_DEGREE`], or a rational quadratic
-/// one, one segment per Bezier span (the pin's `prism::read::read_pieces` with `each_span`,
-/// its `span_by_span`). A rational span is the conic arc it is ([`conic_segment`]); a
-/// polynomial span is the line along its chord where its control points are within `zone` of
-/// it and run along it one way ([`Curve::line_within`]), else the cubic it is (a lower degree
-/// raised exactly) or, past degree 3, its [`Segment::Bezier`]; each
-/// segment starts where the one before ended, an inner span's end its last control point.
-/// A span lying within `zone` of its start (every control point) is left out, as the pin
-/// leaves out a span whose ends meet; one whose ends meet but whose hull reaches farther (a
-/// loop) is not read (the pin drops it on its ends alone).
+/// `ends[0]` to `ends[1]` (the pin's `prism::read::read_pieces` with `each_span`). The route is
+/// chosen from the curve's form, with the checks every read makes ([`edge_form`]) made once:
 ///
-/// `None` where [`edge_segment`] reads nothing and the curve is rational of a degree other
-/// than 2 or has a span that is no conic arc, is of degree past [`crate::MAX_BEZIER_DEGREE`],
-/// not in a plane parallel to `frame` within `zone`, or its ends past `zone` from `ends`.
+/// - one Bezier span: the one segment [`edge_segment`] reads;
+/// - several spans: one line or one circular arc where the whole edge is proved to be one
+///   ([`line_or_arc`]); else one segment per span (the pin's `span_by_span`), for a polynomial
+///   curve of degree at most [`crate::MAX_BEZIER_DEGREE`] or a rational quadratic one.
 ///
-/// A read span by span is the pin's retry after the whole read refused, so it comes back with
-/// [`EdgeRead::retried`] set: the caller notes it on its operation (`Scratch::owe`).
+/// Read span by span, a rational span is the conic arc it is ([`conic_segment`]); a polynomial
+/// span is the line along its chord where its control points are within `zone` of it and run
+/// along it one way ([`Curve::line_within`]), else the cubic it is (a lower degree raised
+/// exactly) or, past degree 3, its [`Segment::Bezier`]; each segment starts where the one
+/// before ended, an inner span's end its last control point. A span lying within `zone` of its
+/// start (every control point) is left out, as the pin leaves out a span whose ends meet; one
+/// whose ends meet but whose hull reaches farther (a loop) is not read (the pin drops it on its
+/// ends alone).
+///
+/// The pin writes this as `proved`, then `free_form`, then `span_by_span` chained on refusal;
+/// `free_form` reads one span only and `span_by_span` two or more, so the span count chooses
+/// between them up front, and `proved` (with the line before it) is the exact test of whether
+/// the whole edge is one line or arc. Nothing is read twice and no read is a retry (PF1207).
+///
+/// `None` where the curve is not in a plane parallel to `frame` within `zone` or its ends lie
+/// past `zone` from `ends`; for one span, where [`edge_segment`] reads nothing; for several,
+/// where the curve is rational of a degree other than 2 or has a span that is no conic arc, is
+/// of degree past [`crate::MAX_BEZIER_DEGREE`], or keeps fewer than two spans once the ones
+/// within `zone` of a point are left out.
 #[must_use]
 pub fn edge_segments(
     curve: &Curve,
@@ -1481,59 +1553,29 @@ pub fn edge_segments(
     frame: &Frame,
     ends: [Point2; 2],
     zone: f64,
-) -> Option<EdgeRead> {
-    if let Some(one) = edge_segment(curve, extent, frame, ends, zone) {
-        return Some(EdgeRead {
-            segments: vec![one],
-            retried: None,
-        });
-    }
-    // The whole edge read (`edge_segment`) refused, so the edge is read again span by span:
-    // the pin's own fallback chain in `prism::read::read_pieces` (`proved`, then `free_form`,
-    // then `span_by_span` with `each_span`); RD3, PF1207.
-    let segments = span_by_span(curve, extent, frame, ends, zone)?;
-    Some(EdgeRead {
-        segments,
-        retried: Some(Owed::PinRetry),
-    })
-}
-
-/// An edge read by [`edge_segments`]: its segments, and the proof owed where the read was the
-/// pin's retry ([`Owed::PinRetry`]).
-#[derive(Debug, Clone, PartialEq)]
-pub struct EdgeRead {
-    /// The segments, from the read's first end to its second.
-    pub segments: Vec<Segment>,
-    /// [`Owed::PinRetry`] where the edge was read span by span after the whole read refused.
-    pub retried: Option<Owed>,
-}
-
-/// [`edge_segments`]'s read span by span (the pin's `span_by_span`).
-fn span_by_span(
-    curve: &Curve,
-    extent: Extent1d,
-    frame: &Frame,
-    ends: [Point2; 2],
-    zone: f64,
 ) -> Option<Vec<Segment>> {
-    if !parallel(curve, extent, frame, zone) {
-        return None;
+    let l = edge_form(curve, extent, frame, ends, zone)?;
+    let flat = flattened(&l)?;
+    if l.knot_vector().breakpoints().count() <= 2 {
+        return read_whole(curve, extent, frame, (&l, &flat), ends, zone).map(|g| vec![g]);
     }
-    let (lo, hi) = (extent.min(), extent.max());
+    if let Some(whole) = line_or_arc(curve, extent, frame, &flat, ends, zone) {
+        return Some(vec![whole]);
+    }
+    span_by_span(&l, ends, zone)
+}
+
+/// [`edge_segments`]'s read of a curve of several spans span by span (the pin's
+/// `span_by_span`); `l` is its form in the frame ([`edge_form`]).
+fn span_by_span(l: &NurbsCurve<3>, ends: [Point2; 2], zone: f64) -> Option<Vec<Segment>> {
     let [s, e] = ends;
-    if !(local2(frame, curve.point(lo)).distance(s) <= zone
-        && local2(frame, curve.point(hi)).distance(e) <= zone)
-    {
-        return None;
-    }
-    let l = local_form(curve, extent, frame)?;
-    let rational = is_rational(&l);
+    let rational = is_rational(l);
     if l.degree() > MAX_BEZIER_DEGREE || (rational && l.degree() != 2) {
         return None;
     }
     let degree = l.degree();
     let mut spans = Vec::new();
-    for span in scx_nurbs::bezier::bezier_spans(&l)? {
+    for span in scx_nurbs::bezier::bezier_spans(l)? {
         let pts: Vec<Point2> = span
             .iter()
             .map(|&(q, w)| Point2::new(q[0] / w, q[1] / w))

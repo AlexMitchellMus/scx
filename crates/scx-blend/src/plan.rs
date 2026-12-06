@@ -3463,12 +3463,11 @@ fn past_tangent_seam(
     // the side of the seam's curve on the support a point lies on: `None` where a foot is
     // decided missing
     let mut side = |p: Point3| -> Result<Option<f64>, PlanError> {
-        let uv = match surface.invert(p, None, None, budget, stop) {
-            Ok(i) => i.into_foot().at,
-            Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
-            Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
-            Err(_) => return Ok(None),
+        // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+        let Some(i) = crate::foot::on_surface(surface.invert(p, None, None, budget, stop))? else {
+            return Ok(None);
         };
+        let uv = i.into_foot().at;
         let Some(n) = surface.normal(uv, [Approach::Above; 2]) else {
             return Ok(None);
         };
@@ -3536,14 +3535,11 @@ fn beyond_end_section(
     let end = vertex.point();
     // the edge's end whose cross section `p` lies on or beyond, if any
     let past_end = |p: Point3, budget: &mut Budget| -> Result<Option<f64>, PlanError> {
-        let foot = match curve.invert_within(p, Some(interval), budget, stop) {
-            Ok(scx_curve::Inversion::Inside(f) | scx_curve::Inversion::Outside(f)) => f,
-            Err(scx_curve::CurveError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
-            Err(scx_curve::CurveError::Stopped) => return Err(PlanError::Stopped),
-            // no foot on the edge: the pin refuses (`LeavePointDoesNotDropOnEdge`); here
-            // the leave stays an overflow, which refuses too
-            Err(_) => return Ok(None),
-        };
+        // a failed inversion is the step's refusal, not no foot (row `PF1555`; the pin
+        // refuses it too, `LeavePointDoesNotDropOnEdge`)
+        let (scx_curve::Inversion::Inside(f) | scx_curve::Inversion::Outside(f)) =
+            crate::foot::on_curve(curve.invert_within(p, Some(interval), budget, stop))?;
+        let foot = f;
         let at = curve.point(foot.at);
         let reach = (at - p).length();
         let [e0, e1] = [interval.min(), interval.max()].map(|t| (curve.point(t) - p).length());

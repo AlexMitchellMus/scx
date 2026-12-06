@@ -289,12 +289,12 @@ fn a_cap_whose_free_form_edge_has_two_spans_slides_to_its_prism() {
         &mut cx,
     )
     .unwrap();
-    // the read span by span is the pin's retry (RD3): the result records it and warns of it
+    // the span count chooses the read span by span up front (PF1207): no retry, nothing owed
     let retried = scx_brep::op::WarningKind::Sampled {
         owed: scx_num::cert::Owed::PinRetry,
     };
     assert!(
-        done.report.warnings.iter().any(|w| w.kind == retried),
+        !done.report.warnings.iter().any(|w| w.kind == retried),
         "{:?}",
         done.report.warnings
     );
@@ -412,12 +412,11 @@ fn a_cap_whose_edge_is_a_rational_ellipse_arc_slides_to_its_prism() {
 }
 
 /// PF1479: a cap whose free-form edge is the same cubic as two spans (a knot inserted at its
-/// middle, the curve unchanged) is read span by span, after the whole read refused (the pin's
-/// `planar_pieces(.., each_span = true)` and its retry, so the face owes `PinRetry`): two
-/// cubic segments, the region's area exact. It used to be refused as a `PlanarEdge`.
+/// middle, the curve unchanged) is read span by span (the pin's
+/// `planar_pieces(.., each_span = true)`; the span count chooses that read up front, PF1207):
+/// two cubic segments, the region's area exact. It used to be refused as a `PlanarEdge`.
 #[test]
 fn a_cap_bounded_by_a_two_span_edge_is_read_span_by_span() {
-    use scx_num::cert::Owed;
     let doc = Document::default();
     let b = prism(&bulged(), [0.0, 5.0]);
     let (edge, two, interval) = b
@@ -449,8 +448,14 @@ fn a_cap_bounded_by_a_two_span_edge_is_read_span_by_span() {
         .filter(|s| matches!(s, Segment::Cubic { .. }))
         .count();
     assert_eq!(cubics, 2);
-    assert_eq!(on[0].owed, Some(Owed::PinRetry));
-    // the other cap still reads its one-span edge whole, owing nothing
+    // the other cap still reads its one-span edge whole, as one cubic
     let bottom = planar_faces_on(&b, &Plane::new(frame_at(0.0))).unwrap();
-    assert_eq!(bottom[0].owed, None);
+    let cubics = bottom[0]
+        .region
+        .outer()
+        .segments()
+        .iter()
+        .filter(|s| matches!(s, Segment::Cubic { .. }))
+        .count();
+    assert_eq!(cubics, 1);
 }
