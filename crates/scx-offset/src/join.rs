@@ -607,6 +607,29 @@ fn replaced(
 /// The result's plane faces have loops that do not cross, and no two faces of the body pass
 /// through each other.
 pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+    gated_pairs(body, None, cx)
+}
+
+/// [`gate`] on a body whose faces `kept` are carried over unchanged (surface and loops) from
+/// an input already known to have no two faces passing through each other: every face's loops
+/// are read, but a pair of two kept faces is not asked whether it crosses, since neither
+/// changed (row `PF1445`: a shell's outer faces are its input's). Chosen from the topology
+/// before anything is asked.
+pub(crate) fn gate_new(
+    body: &Brep,
+    kept: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    gated_pairs(body, Some(kept), cx)
+}
+
+/// [`gate`], asking every pair whose boxes meet, or with `kept` only those not of two kept
+/// faces ([`gate_new`]).
+fn gated_pairs(
+    body: &Brep,
+    kept: Option<&BTreeSet<FaceId>>,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
     let changes =
         |faces: Vec<FaceId>| OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces });
     for face in body.faces() {
@@ -621,7 +644,11 @@ pub(crate) fn gate(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
             Loops::Fail => return Err(changes(vec![face.id()])),
         }
     }
-    let found = scx_check::faces_cross(body, cx).map_err(|e| match e {
+    let found = match kept {
+        None => scx_check::faces_cross(body, cx),
+        Some(kept) => scx_check::faces_cross_new(body, kept, cx),
+    }
+    .map_err(|e| match e {
         scx_check::CheckError::Cancelled => OffsetError::Stopped,
         _ => OffsetError::Exhausted,
     })?;
