@@ -293,6 +293,23 @@ pub(crate) fn overflows_real_edge(
             .is_some_and(|&s| past_real_edge(body, v, s, f))
 }
 
+/// Whether a rail's trace end `at`, at end `end` (0 the start) of a run whose vertex is at
+/// spine parameter `t_v`, stopped on its face's boundary wholly past the vertex without
+/// leaving its face (`left`): the rail ran on past the vertex on its own support, as a
+/// run-out rail does, and stopped on another edge of it (#2843's chamfer clear of the seam:
+/// the rail on the flat runs on past the end disc to the seam). Trace facts only.
+pub(crate) fn stops_past(at: &TraceEnd, end: usize, t_v: f64, left: bool) -> bool {
+    let TraceEnd::Boundary { bracket: [a, b] } = *at else {
+        return false;
+    };
+    !left
+        && if end == 0 {
+            a.max(b) < t_v
+        } else {
+            a.min(b) > t_v
+        }
+}
+
 /// Why a run-out rail's end is not found.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Missed {
