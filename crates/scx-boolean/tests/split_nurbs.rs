@@ -259,10 +259,13 @@ fn a_nurbs_face_by_a_nurbs_tube_tangent_at_a_crossing_and_a_plane() {
     let done = run(|cx| split_faces(&b, &f, &[sheet_tool(&tube), Tool::Surface(&z5)], cx)).unwrap();
     let lobe = {
         let g = |psi: f64| {
-            let s = (3.0 + 2.0 * psi.sin()) / 5.0;
+            let s = (3.0 + 2.0 * scx_num::fmath::sin(psi)) / 5.0;
             let c = (1.0 - s * s).sqrt();
             if c > 0.0 {
-                8.0 * psi.cos().powi(2) / c
+                {
+                    let cp = scx_num::fmath::cos(psi);
+                    8.0 * cp * cp / c
+                }
             } else {
                 0.0
             }
