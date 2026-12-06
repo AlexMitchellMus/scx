@@ -1066,7 +1066,7 @@ pub(super) fn lone_turn(body: &Brep, c: &[Bound], cx: &mut Cx<'_>) -> Result<boo
 /// The pin's extension distance with none asked (`extension_distance`): twice the largest
 /// side of the gap edges' box, each edge's own box (a closed edge's whole curve, not its one
 /// vertex).
-fn extension(body: &Brep, c: &[Bound]) -> Result<f64, LocalError> {
+pub(super) fn extension(body: &Brep, c: &[Bound]) -> Result<f64, LocalError> {
     let mut over: Option<Extent3d> = None;
     for b in c {
         let e = bound_use(body, b)?.edge;

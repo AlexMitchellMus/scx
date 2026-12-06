@@ -44984,6 +44984,154 @@ that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records
 - sampled: none. retries: none. slow-downs: none added (not called by any op yet).
 - pin-shape: none.
 
+## blend-corner1 port slice 1 as built (12-06)
+
+Row PF1298 (the pin's `classify_chamfer` fallbacks), first part, ruled 12-06 by the coordinator. Four chamfers whose
+rails' crossings are skew, with the Facet asked, now take the pin's corner patch. scx refused them before (row BL22b,
+route `Unsupported Facet`). `corner::facet_crossings` returns a `FacetForm`:
+- `Plane` as before;
+- `Patch` where four crossings lie off one plane by more than the resolution and each lies past the two chamfers not
+  through it, on the side away from the vertex, by more than the resolution (`corner::ends_apart`, the pin's
+  `corner_patch` test; otherwise the ends overlap and the corner stays refused).
+
+`corner::facet` hands such a corner to `corner::patch`. Each chamfer is trimmed by the plane through its two crossings
+square to its own plane, so both rails end at their crossings. It ends on its straight end section. The corner face is
+the bilinear NURBS patch through the crossings over the unit square, crossings at its corners in turn round the polygon.
+Each section is a side of it, and its pcurve is that side's `Line2`, exact by construction (`corner::end_on_with`).
+Five or more skew crossings (the pin's quadrilaterals round the centroid) stay refused: they need chamfer ends split
+into two ribs. That is the next slice.
+
+Not needed (ops-unreachable): the pin's no-type-asked fallbacks (`chamfer.rs` 1172-1229: the pinned corner at a mitre
+point outside the corner, the Facet at four or more coplanar crossings, the pinned corner where the facet cuts the
+chamfers). solidcore_ops always asks a type (`solidcore-ops/src/blend.rs` 1422, `set_chamfer_corner`, Mitre by
+default), so SolidCraft never reaches them.
+
+Beyond pin (ruled 12-06): with the Mitre asked at skew crossings, scx keeps its roof of mitre lines, which is the
+mitre asked. The pin builds the patch whatever type is asked (docs/12 `chamfer-corner-type-ignored-at-skew`). At four
+or more coplanar crossings with the Mitre asked the pin refuses ("not built yet") and scx builds the roof (kept).
+
+- mapping: pin `blend_corner::chamfer::corner_patch` -> `scx_blend::corner::facet_crossings`, `ends_apart` (partial:
+  four crossings); `bilinear_face` -> `corner::patch` (whole for four); `patch_faces` -> `corner::patch` (partial: n >= 5
+  quadrilaterals left); `create_chamfer_patch` -> `corner::facet` (partial, same); `classify_chamfer` (partial:
+  no-type-asked fallbacks not needed, n >= 5 left); `fillet_executive::session::faces_corner_geometry` (partial: BL22b
+  skew Facet built; BL29c x3, three of four chamfers or rounds at an octahedron vertex, RailsCross, BL10 and BL12 left).
+- tests: new `chamfer_patch` (the pin's `wr697_ball_corner.rs` pyramid tests, ported):
+  - `the_pyramid_apex_of_four_equal_chamfers_is_a_facet` (3776/3 to 1e-12; it built before);
+  - `an_irregular_apex_of_four_chamfers_is_a_bilinear_patch` (1251 to 1e-12, one NURBS face on the four crossings, 10
+    faces; Facet only, the Mitre is ruled beyond pin);
+  - `five_skew_chamfers_at_an_apex_are_bilinear_quadrilaterals` (ignored, the pin's 771.1342754128).
+
+  `pf1297_pin_built_corners::a_skew_facet_of_four_chamfers_builds_as_the_pin_s` is un-ignored: 1282.412951 within
+  1e-6 of the pin. That file's octahedron chamfer helper now asks the pin probe's ball radius `d` as its setback
+  `d / sqrt 2`; the probe's sizes were radii, and with the old helper the volume was 1233.84. Changed on purpose:
+  `chamfer_apex::unequal_chamfers_at_four_edges_mitre_where_the_facet_is_skew` now expects `Built(Facet)` where it
+  expected `Unsupported Facet, BL22b`. The pin's `a_mitre_of_four_chamfers_is_refused` is not ported (beyond pin: scx
+  builds the roof); `chamfer_apex::every_edge_of_an_octahedron_chamfered_mitres_at_each_vertex` already covers that
+  roof.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run:
+  - irregular apex: pin `FilletSession::do_fillet` + `stitch_and_orient` 195.9M; scx `blend_with` 251.6M (1.28x the pin).
+  - The case was refused on main, so main has no figure to compare.
+- sampled: none. retries: none (patch vs plane is decided up front from the crossings' spread). slow-downs: none
+  measured on built cases (only refused cases newly build; corpus case-cost: per gate batch).
+- solidcore bugs: `chamfer-corner-type-ignored-at-skew` (new).
+- pin-shape: none.
+## check-proc1 slice 1 as built (12-06, area-check-proc1-1): PF1563, procedural faces asked of the closed forms
+
+`scx-check` cross.rs `pair` asked `scx_ssi::analytic::intersect` only when neither face was
+NURBS or procedural (`analytic()`, unchanged since CF3), so a procedural pair the builder decides
+in closed form went to the general intersector, which refuses a procedural surface
+(`SsiRefused`, `Procedural`). The brep-bench elbow (`scx-make` `elbow_tube`) is the case: the
+turn (a procedural circle revolution, a spindle part) against each leg's wall is the closed
+form `analytic/spindle.rs` `end_cylinder` gives the boolean (tangent along the end meridian,
+BN5-2), but the check left both pairs undecided.
+
+Change: `analytic()` now keeps out only NURBS nets. A procedural face reaches
+`analytic::intersect`, which chooses its closed form from the two definitions before
+anything is solved (spindle parts, a sphere on a revolution's axis, an extrusion or revolution
+cut by a plane, a screw wall on a cylinder's axis, coaxial revolutions) and answers
+`Closed::General` for every other pair, which goes to the general intersector exactly as
+before (blend faces still as their nets, PF1501). So the check and the builder read one answer.
+A verdict can only change where a closed form solved the pair. NURBS pairs are not widened
+here.
+
+Mapping: no pin function moves. This is scx's faces-cross check (research 74 CF3/CF4) taking
+the same closed-form dispatch as scx's boolean.
+
+Measured (budget units of `faces_cross`, per pair, a side-channel probe kept out of the
+commit; main b831262b vs branch, same tests, one thread):
+- `scx-make` `elbow_tube`, `screw`, `revolve_axis_touch`, `sweep_stations`, `sweep_open`:
+  11,120 pairs (5,846 with a procedural face). Units 1,361,654 -> 1,361,650; undecided
+  5,847 -> 5,845; findings 0 -> 0. The only changes: the elbow's turn/leg-wall pairs (faces
+  0-3 and 0-8), `SsiRefused Procedural` -> decided, elbow units 93 -> 89.
+- `scx-difftest` `rig_021`, `rig_1525` (two tests), `t_past_end`: 679 pairs (141 procedural),
+  units, undecided and findings identical.
+- `scx-offset` `ec3_matrix`, `pin_move_pm1_8c` (the shell/offset gate): 27,631 pairs (2,211
+  procedural), identical.
+- `scx-blend` `torus_corner`, `sheet_tube`, `tube_across_crease`, `bands_cross`,
+  `mixed_end_overflow` (blend room checks): 3,545 pairs (531 procedural), identical.
+- No verdict became "no crossing" without a closed form: the two that changed are the
+  spindle closed form's tangent contacts.
+- CPU: the same five `scx-make` filters, instructions:u on one pinned core, best of 3:
+  1,432,174.1M -> 1,432,184.7M (+10.6M, +0.0007%; the runs spread 68M), the closed-form
+  dispatch's definition matches on procedural pairs that answer `General`.
+- `t_rig::rig_corpus_progress` passes unchanged locally.
+
+What stays undecided (not this row; scx-ssi closed forms): in the five `scx-make` filters
+5,845 pairs, all but one `SsiRefused Procedural`: screw sweeps against the core cylinder
+(2,672, `screw_cylinder` takes only crossings inside straight spans), screw sweep against
+screw sweep (2,476) and against the end planes (672); in `sweep_open` 14 NURBS/revolution,
+5 plane/revolution, 4 sweep/sweep, 1 revolution/revolution, and one NURBS pair `Unresolved`.
+
+Tests: `elbow_tube::an_elbow_tighter_than_its_tube_is_united` now asserts nothing undecided
+(it asserted only no finding, with a comment naming the two refused pairs). None removed.
+
+sampled: none. retries: none (the closed forms are chosen from the definitions; `General` goes
+to the general intersector as every non-closed pair did before). slow-downs: +10.6M
+instructions:u over the five `scx-make` filters (+0.0007%, inside the runs' spread); budget
+units 4 fewer. pin-shape: none. solidcore bugs: none.
+## planar1 slice 1 as built (12-06): PF1207, edge reads choose their route up front
+
+`scx_planar::edge_segments` read a NURBS edge whole (`edge_segment`) and, where that refused, read it again span by
+span, repeating the plane and end checks and the form build; it carried `Owed::PinRetry` (RD3). The pin's
+`prism::read::read_pieces` chain `proved.or_else(free_form).or_else(span_by_span)` is not a re-ask: `free_form`
+reads one span only and `span_by_span` two or more, and `proved` (after the line test over every span) is the exact
+test of whether the whole edge is one line or arc. So scx now makes the checks once (`edge_form`) and chooses by
+span count: one span is `edge_segment`'s read (`read_whole`: `line_or_arc`, else `one_span`); several spans are one
+line or arc where the whole edge is proved one (`line_or_arc`), else `span_by_span`. Segments are unchanged for
+every input. `EdgeRead` and its `retried` flag are gone, with the owed plumbing they fed (`PlanarFaceOn::owed`,
+`face_region_reading`'s owed, `section_regions`' and `sweep_solid::face_region`'s `Scratch::owe`).
+
+- mapping: pin `prism::read::read_pieces` -> `scx_planar::sketch_projection::edge_segments` (partial, as before;
+  route now up front); `prism::read::span_by_span` -> `span_by_span` (whole; chosen by span count).
+- tests: `several_spans_that_are_one_line_or_arc_read_as_it` (new: a two-span degree-2 line reads as one line, a
+  two-span rational half circle as one arc). Changed on purpose: `two_polynomial_spans_read_as_two_cubics` and
+  `polynomial_spans_past_degree_three_read_one_by_one` no longer assert `retried == PinRetry`;
+  `a_cap_bounded_by_a_two_span_edge_is_read_span_by_span` no longer asserts `owed == PinRetry` (it now checks the
+  other cap's one cubic); the sweep cap test asserts no `PinRetry` warning where it asserted one.
+- sampled: none. retries: one removed (RD3: the span-by-span read after the whole read refused); none added.
+- slow-downs: none; work removed (a multi-span edge's plane check, end checks and form build ran twice). Not measured.
+- pin-shape: none.
+
+## planar1 slice 2 as built (12-06): PF1373, a whole circle read from a body edge starts at its vertex
+
+PF1043 gave `Segment::Circle` a seam; readers that build a whole circle from a body's closed circle edge still
+seamed it at angle 0 of their plane's frame, while the pin's readers start a whole turn at the edge's vertex
+(`Seg2::Arc` from the edge's start, `Loop2::circle_from(start)`). New `Segment::circle_seamed_at(centre, radius, at,
+sense)` seams the circle in the direction of `at` (the edge's recorded vertex, read exactly, never a sample) and is
+`None` where `at` gives no direction, which each reader turns into its own typed refusal. Taken by:
+`scx_boolean::planar` (face regions: planar Boolean, `planar_faces_on`, sections; `PlanarEdge`),
+`scx_bodyq::flush` (`FlushDoubt::Edge`), `scx_make::sweep_solid::face_region` (`SweepSolidUnsupported::Edge`),
+`scx_local::loops` (its `None`), `scx_blend::keep_features` (its `None`) and `scx_planar::sketch_projection::line_or_arc`
+(a NURBS edge proved a whole circle; its `None`). A circle whose vertex lies at angle 0 places as before up to the
+rounding of the seam direction. Not changed: `scx_boolean::imprint_curves::segment` (tool curves, not body edges),
+`scx_make::loft::section` (section pieces), mesh and maker circles.
+
+- mapping: no new pin function; parity follow-up of PF1043 (pin `Loop2::circle_from` with the edge's start).
+- tests: `a_cap_s_circle_starts_at_its_edge_s_vertex` (scx-boolean section_regions: a cylinder turned a quarter about
+  z reads each cap as one circle starting at (0, 3), area 9 pi), `a_whole_circle_starts_where_its_edge_does`
+  (scx-planar edge_segment: a rational circle begun at (0, 2) reads as the circle seamed there).
+- sampled: none. retries: none. slow-downs: one normalisation per whole circle read; not measured.
+- pin-shape: none.
 ## PF1502 ssi36 slice 1 as built (12-06, area-ssi36-1): the tolerant form of cross::side
 
 - scx-only (the pin's check has no face-pair intersection). `scx_check::cross::side::meets_near_sides_only` replaces slice 2's strict sign test with a quantitative one, one implementation for both: the controls' homogeneous heights over the plane are found exactly (expansions) and bounded by doubles checked against the exact value. Across one parameter, if every row `k >= p` from a domain side lies strictly above the plane (least height `H_min`) and the rows `k < p` lie no deeper than `H_neg`, a common point has `F(t) <= R = H_neg / (H_min + H_neg)`, `F` the far rows' basis sum. `F` does not decrease (`F' = p N_{p,p-1} / (T_2p - T_p)`) and on the first span equals `N_p(t) = (t - a)^p / prod (T_{p+j} - a)` (Cox-de Boor), so a `t1` with `N_p(t1) > R` (checked in outward intervals) bounds every common point's parameter. Times a certified speed over the strip `[a, t1]` (`band::speeds`) that is the reach in space to the face's boundary; plus the boundary's gap from its uv images, within the allowance, the pair holds no crossing. `R = 0` (slice 2's exact case) gives the side itself.
@@ -45120,3 +45268,108 @@ in the other; side-by-side pairs keep their plain crossing, as on main), and rul
 - sampled: none. retries: none. slow-downs: banded ops only (d <= 2 zones), 8.1x over 24 ops, mostly cases main
   refused; `// perf:` at quadric.rs. solidcore bugs: none new (the pin is wrong on these screws per PF670's row).
   pin-shape: none.
+## surfacing6 slice 2 as built (12-06, area-surfacing6-2): the law extension up to a body (KC-23)
+
+- New `scx_surfacing::law::law_up_to_body(body, edges, angle, target, cx) -> Done<NoItems>`: the
+  pin's `extend_surface` in `ExtendMode::Law` up to a body (`surface_extend.rs`
+  `law_up_to_body`). Each attempt builds the strip, stitches it to the sheet as `law_extend`
+  does, and stops it where it first meets `target` with the new
+  `scx_prismatic::stop_extension` (the pin's ops `stop::stop_extension`). The length is found
+  by the same `up_to_target` search as `law_up_to` (Owed::PinRetry, RD62); as in the pin, a
+  failure after the first strip was built counts as a fold.
+- New `scx_prismatic::stop_extension(long, original, seeds, far, along, body, cx) -> ToNext`:
+  imprints the original sheet (a cut there is `CutsOriginal`) and the extended sheet by the
+  body, keeps the faces flooded from the original's faces across uncut edges, and is `Clear`
+  where a kept piece still holds a piece of the far edge. With `along` (a single straight edge
+  on planes: the strip's rulings are parallel) each cut edge is proved Behind/Along with
+  `side()`, as `to_next`'s extension mode. Without it (a turning strip) the pin's away-from-the-
+  original test is sampled at `SIDE_SAMPLES` along each cut edge: Sampled under the new
+  Owed::ExtensionSide (159), proof owed in `owed/ExtensionSide.md`. New refusals
+  `NotOfExtension`, `NoFoot(edge)`.
+- `noted`, `kept_refusal`, `reached_body`: the pin's first-refusal bookkeeping, as
+  `LawError::Stop(FeatureError<ToNextCause>)` (typed; no message strings). `Missed` where no
+  strip reaches the body, `FoldsBefore` where it folds first.
+- Mapping: pin `law_up_to_body` -> `scx_surfacing::law::law_up_to_body` (whole); `noted`,
+  `kept_refusal`, `reached_body` -> `law::{noted, kept_refusal, reached_body}` (whole); ops
+  `stop::stop_extension` -> `scx_prismatic::stop_extension` (whole; the straight case proved,
+  the turning case Sampled as the pin samples it).
+- Tests: `a_law_extension_up_to_a_whole_body` (130, 100 + 30/cos 30, a half box missed, a far
+  box 200; owes no ExtensionSide), `a_turning_law_extension_up_to_a_whole_body` (115 pi to the
+  box's top z = 23; owes ExtensionSide; a partial slab missed), and the unit test
+  `a_law_extension_up_to_a_body_tells_the_stops_refusal` (ported). No tests removed.
+- Gaps: no test of a turning strip that runs past a side (PartialShadow by the sampled test);
+  a straight degree-1 NURBS edge takes the sampled path (only `Curve::Line` on planes is proved).
+
+## surfacing7 slice 1 as built (12-06, area-surfacing7-1): the stop in scx-boolean; KC-23 test gaps
+
+- surfacing6 slice 2 (law_up_to_body, `Owed::ExtensionSide`) carried over, with the stop moved
+  out of scx-prismatic (layers: scx-surfacing may not depend on scx-prismatic; coordinator
+  ruling (b)). New `scx_boolean::stop`: `stop_at_bodies` (was `scx_prismatic::to_next`'s body),
+  `stop_extension`, `side` (was `scx_prismatic::side`), `without`, `Start`, `Reach`, `Stop`,
+  `SIDE_SAMPLES`, `ON_PAST`, typed `StopError { phase: Phase, cause: StopCause }`. One code path:
+  `scx_prismatic::{to_next, stop_extension}` keep their signatures and
+  `FeatureError<ToNextCause>`, mapping each `StopCause` to the same-named `ToNextCause` and each
+  `Phase` to the same `Stage` (prismatic's API re-exports `Start`, `Reach`, `ToNext` = `Stop`,
+  `side` and its constants; its tests are unchanged and pass). `scx_surfacing::law_up_to_body`
+  calls `scx_boolean::stop::stop_extension`; `LawError::Stop` holds `StopError`. scx-surfacing
+  drops scx-prismatic, scx-prismatic drops scx-bodyq and scx-nurbs. `cargo xtask layers` passes.
+- A straight NURBS edge now runs one way: `law_up_to_body` decides a single plane edge straight
+  from the curve exactly (`Curve::as_line`, or `line_within` at zero: control points exactly on
+  the line through its ends, one way), so its strip's stop proves sides against the ruling and
+  owes nothing. Before, only `Curve::Line` did; a recorded straight edge took the sampled test.
+- Mapping: pin `solidcore_ops::stop::{stop_at_bodies, stop_extension, cut_feet, runs_away,
+  runs_on_past}` -> `scx_boolean::stop` (whole, moved); `solidcore::query::tangent_edge::side_along`
+  -> `scx_boolean::stop::side` (replaced, moved).
+- Tests: `a_law_extension_off_a_straight_nurbs_edge_up_to_a_body_is_proved` (fails before the
+  straight-NURBS change: owed ExtensionSide), `a_turning_law_extension_past_a_bodys_side_is_refused`
+  (a hook body whose bar holes the turning strip below the stopping slab: the sampled side test
+  refuses `PartialShadow`). The unit test `a_law_extension_up_to_a_body_tells_the_stops_refusal`
+  now builds `StopCause`s. None removed.
+- No scx-rig arm: no traced SolidCraft case runs a law extension.
+- sampled: `scx-boolean/src/stop.rs` (stop_extension sample loop), `Owed::ExtensionSide`, moved
+  unchanged; reached by turning strips (`a_turning_law_extension_*`). retries: RD62 (law_up_to_body
+  length search, Owed::PinRetry) carried from surfacing6 unchanged; none added. slow-downs: none
+  added by the move; a straight NURBS strip now takes the interval side proof instead of seven
+  samples per cut edge (not measured: no corpus or rig case reaches law_up_to_body).
+- Note: scx-boolean now holds two sheet face-removal helpers (`stop::without` keeps shells as they
+  are; `trim::without` re-shells the pieces by shared vertices). Kept as is: unifying would change
+  one caller's shells.
+## defeature8 port slice 1 as built (12-06): PF1566, NotEnclosed proved up front on seven more rows
+- `solidcore::blend::feature_executive::open_piece_limit` (the `NotEnclosed` cause) -> partial, two more up-front proofs
+  asked once the closures refused a gap `NoMeet` (`delete::never_closes`), and one at the `OuterBoundary` site. Each
+  builds nothing.
+  - `scx_local::delete::sections::never_encloses` (new): some neighbours are planes with one normal `d` (caps), and a
+    plane square to `d` between two vertex levels meets no cap. Any patch's section by it is curves on the other
+    neighbours' sections, ending (mod 2) at the cycle's crossings. Neighbours are grouped unless proved apart within
+    the region the pin extends them over (the ball round their boxes grown by twice the pin's extension distance;
+    cylinder/cylinder by a slab lower bound on their axis parts, cylinder/plane by its axis part's side). A group
+    holding an odd number of crossings means no patch: single_face_filleted_box_0-3 (a face between two parallel
+    rounds and the two end walls), single_face_cyl_on_box_w_fillet_5 (a wall between the round and the floor).
+  - `scx_local::delete::prism::walls_never_enclose` (new): every neighbour a plane holding one direction, and the
+    cycle's projection along it bounds an area above the delete's tolerance times its length; the projected area is
+    the polygon's through the vertices, since each edge projects onto a trace line. Asks nothing of the deleted
+    faces: single_loop_outer_defillet_2 (a round, a boss and its top inside four walls).
+  - `close`'s whole-loop arm: a cycle that is a plane neighbour's whole outer loop (`prism::lone_plane`) is refused
+    NotEnclosed instead of OuterBoundary: single_face_cyl_on_box_w_fillet_3 (the boss's top disc).
+- Rows moved (defeature_replay_count): those 7, NoMeet/OuterBoundary -> NotEnclosed (pin: NotEnclosed). Also
+  delete_face.rs::unclosable_gap_refusal_omits_internal_brep_text (OuterBoundary -> NotEnclosed, the tube's annulus
+  outer loop) and delete_face.rs::delete_fillet_chamfer_hole_and_boss_faces#curved_neighbour_refused (NoMeet ->
+  NotEnclosed, a top between a wall and a round apart from it); both stay refused-by-name (the pin's delete_faces
+  message there is the generic "do not close the gap").
+- Left, cause recorded: single_face_fillet1019_2/5 keep NoMeet: the drafted walls lean in and meet far past the
+  pin's extension (about 680 above the top for 101.6), so no proof over the infinite neighbours exists; the pin's
+  limit is its bounded extension. single_face_flathead_screw_top_4/6 keep NoMeet: a slot wall between the head's
+  top and the slot floor; a patch round the head's far side exists topologically (it crosses the body), so no
+  up-front proof; the pin refuses from its built sheets. single_face_box_with_large_fillet_2/4 keep
+  Boolean ToolStopsShort (pin TangentNeighbours): PF1514 is done, the extended route's ring cut now stops short; not
+  taken this slice.
+- Tests: scx-local tests/delete.rs `a_top_between_two_rounds_and_two_end_caps_is_not_enclosed`,
+  `a_top_taken_off_with_its_boss_is_not_enclosed`, `a_boss_wall_alone_is_not_enclosed_as_its_top_disc_lone` (the
+  lone_plane test gap; all three fail on main). Changed on purpose: `a_v_notch_between_two_planes_is_refused` now
+  expects NotEnclosed (was NoMeet): the walls proof holds there (plane neighbours along x, the half-unit step's
+  area). None removed. Not added: lone_turn (a NURBS image round a whole turn needs seam pcurves the test helper
+  cannot fit) and the inner-loop ring (a constructed block is a prism, decided before the ring) stay in test-gaps.
+- retries: none. sampled: none (sections and walls are tolerance-margined float tests on stored numbers, sound
+  bounds, no pin sampling). slow-downs: none measured above noise (see the slice report); the proofs run only after a
+  NoMeet refusal or at the OuterBoundary refusal, O(n^2) over a cycle's neighbours.
+- pin-shape: none.

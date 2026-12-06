@@ -26,7 +26,7 @@ use core::fmt;
 use std::borrow::Cow;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all, section};
-use scx_brep::op::{Cx, Outcome, Scratch, record_owed};
+use scx_brep::op::{Cx, Outcome, record_owed};
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, Entity, Face, FaceId, FinishCause, TransformError,
     VertexId,
@@ -953,7 +953,7 @@ pub(crate) fn prism(
     let frame = Frame::new(f.origin(), z, f.x().as_vec()).ok_or(SweepSolidError::Defect {
         why: "a face's frame has parallel axes",
     })?;
-    let region = face_region(face, &frame, doc.resolution(), cx.scratch)?;
+    let region = face_region(face, &frame, doc.resolution())?;
     let made = extrude(
         &region,
         &frame,
@@ -980,13 +980,11 @@ pub(crate) fn prism(
 /// arcs (scx-boolean's planar reader, which is crate-private there). A NURBS edge is read
 /// as the line, arc or single cubic it is proved to be, or a polynomial one span by span
 /// (`scx_planar::edge_segments`, the pin's `prism::read::read_pieces` with `each_span`); any
-/// other is refused by name. An edge read span by span is the pin's retry
-/// ([`scx_planar::EdgeRead::retried`]), noted in `scratch` for the operation's result.
+/// other is refused by name.
 pub(crate) fn face_region(
     face: Face<'_>,
     frame: &Frame,
     res: Resolution,
-    scratch: &mut Scratch,
 ) -> Result<Region, SweepSolidError> {
     let id = face.id();
     let local = |p: Point3| {
@@ -1022,8 +1020,10 @@ pub(crate) fn face_region(
                     let [e0, e1] = edge.ends();
                     let whole =
                         e0 == e1 && interval.max() - interval.min() > core::f64::consts::TAU - 1e-9;
+                    // a whole circle starts at its edge's vertex (PF1373)
                     segs.push(if whole {
-                        Segment::circle(centre, c.radius().mm(), sense)
+                        Segment::circle_seamed_at(centre, c.radius().mm(), s, sense)
+                            .ok_or(unsupported)?
                     } else {
                         Segment::arc(centre, s, e, sense)
                     });
@@ -1034,10 +1034,6 @@ pub(crate) fn face_region(
                     let ends = if reversed { [e, s] } else { [s, e] };
                     let read = edge_segments(curve, *interval, frame, ends, res.zone().mm())
                         .ok_or(unsupported)?;
-                    if let Some(owed) = read.retried {
-                        scratch.owe(owed, None);
-                    }
-                    let read = read.segments;
                     if reversed {
                         segs.extend(read.iter().rev().map(Segment::reversed));
                     } else {

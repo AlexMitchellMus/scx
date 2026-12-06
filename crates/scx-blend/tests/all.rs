@@ -25,6 +25,7 @@ mod chamfer_corner;
 mod chamfer_notched_loop;
 mod chamfer_offsets;
 mod chamfer_on_arc;
+mod chamfer_patch;
 mod chamfer_sides_chain;
 mod chamfer_turn;
 mod cliff;

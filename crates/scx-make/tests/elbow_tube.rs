@@ -91,11 +91,13 @@ fn an_elbow_tighter_than_its_tube_is_united() {
     // The turn and the two legs' walls, and the legs' far caps: the turn's end disks and the
     // legs' near caps lie inside.
     assert_eq!(body.faces().len(), 5);
-    // No finding. The turn against each leg's wall is left undecided: the faces-cross check
-    // asks the closed forms only for non-procedural faces, and the general intersector refuses
-    // a procedural one (SsiRefused, Procedural).
+    // No finding, and nothing undecided: the turn against each leg's wall is the closed form
+    // the boolean reads (a spindle part against a cylinder carrying its end meridian, tangent
+    // along it), which the faces-cross check asks for procedural faces too (PF1563; before,
+    // the general intersector refused both pairs: SsiRefused, Procedural).
     let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert!(found.list.is_empty(), "{found:?}");
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
     assert_eq!(found.class, Class::Solid);
     let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap());
     let m = mass(
