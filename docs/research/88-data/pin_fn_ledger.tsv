@@ -999,10 +999,10 @@ solidcore::blend::blend_corner::end_face_mitre::rail_end_on_side_edge	solidcore-
 solidcore::blend::blend_corner::end_face_mitre::place_crease_end	solidcore-blend	blend/blend_corner/end_face_mitre.rs	476	127	blend	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::blend::blend_corner::end_face_mitre::mitre_geoms	solidcore-blend	blend/blend_corner/end_face_mitre.rs	605	21	blend	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::blend::blend_refusal::law_ends_apart	solidcore-blend	blend/blend_refusal.rs	302	26	blend	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::blend::carried_face::face_normal_at	solidcore-blend	blend/carried_face.rs	351	30	blend	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::blend::carried_face::plane_face_survives	solidcore-blend	blend/carried_face.rs	389	57	blend	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::blend::carried_face::rolled_edge_samples	solidcore-blend	blend/carried_face.rs	453	42	blend	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::blend::carried_face::any_sample_tilted_from_face	solidcore-blend	blend/carried_face.rs	501	16	blend	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::blend::carried_face::face_normal_at	solidcore-blend	blend/carried_face.rs	351	30	blend	ported	scx_blend::carried::outward_at	JUDGED	PI-ledger	new at pin 303f928276 (repin1); area-swap-blend3-1 (PF1379): the outward normal at the foot, None past 1e-2 or degenerate; a foot not found is CarryError::Read(NoFoot), not None
+solidcore::blend::carried_face::plane_face_survives	solidcore-blend	blend/carried_face.rs	389	57	blend	ported	scx_blend::carried::plane_face_survives	JUDGED	PI-ledger	new at pin 303f928276 (repin1); area-swap-blend3-1 (PF1379): planar by proved_plane at the pin's body tolerance; first vertex of the outer loop for the pin's first edge's start; pin constants 1-1e-6, 1e-4
+solidcore::blend::carried_face::rolled_edge_samples	solidcore-blend	blend/carried_face.rs	453	42	blend	ported	scx_blend::carried::rolled_off_other_face	JUDGED	PI-ledger	new at pin 303f928276 (repin1); area-swap-blend3-1 (PF1379): folded into rolled_off_other_face (samples read and judged in one pass); pin constant 0.99
+solidcore::blend::carried_face::any_sample_tilted_from_face	solidcore-blend	blend/carried_face.rs	501	16	blend	ported	scx_blend::carried::rolled_off_other_face	JUDGED	PI-ledger	new at pin 303f928276 (repin1); area-swap-blend3-1 (PF1379): folded into rolled_off_other_face; half the pin's angle tolerance, 0.25 degrees
 solidcore::blend::chain_seams::sphere_seam_turns_off_chain	solidcore-blend	blend/chain_seams.rs	137	7	blend	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::blend::chain_seams::turned_placed	solidcore-blend	blend/chain_seams.rs	327	6	blend	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::blend::exact_round::Round::reach_points	solidcore-blend	blend/exact_round.rs	302	8	blend	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -1438,8 +1438,8 @@ solidcore_ops::blend::blend_with_turns	solidcore-ops	blend.rs	2469	14	ops	unmapp
 solidcore_ops::blend::edge_end_points	solidcore-ops	blend.rs	3382	6	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::blend::same_ends	solidcore-ops	blend.rs	3390	7	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::blend::without_splits_with_ends	solidcore-ops	blend.rs	4196	128	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::blend::plane_face_survives	solidcore-ops	blend.rs	4801	26	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::blend::rolled_off_other_face	solidcore-ops	blend.rs	4837	39	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_ops::blend::plane_face_survives	solidcore-ops	blend.rs	4801	26	ops	ported	scx_blend::carried::plane_face_survives	JUDGED	PI-ledger	new at pin 303f928276 (repin1); area-swap-blend3-1 (PF1379): &Brep read; typed CarryError::Argument for the ops Error::Argument
+solidcore_ops::blend::rolled_off_other_face	solidcore-ops	blend.rs	4837	39	ops	ported	scx_blend::carried::rolled_off_other_face	JUDGED	PI-ledger	new at pin 303f928276 (repin1); area-swap-blend3-1 (PF1379): &Brep reads, typed FaceId/EdgeId (no Order mapping); CarryError::NoFace / Read(NoEdge) for the ops index errors
 solidcore_ops::blend::fillet_two_distances	solidcore-ops	blend.rs	5505	32	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::blend_definition::offset_bound	solidcore-ops	blend_definition.rs	70	14	ops	ported	scx_import_sc::build::offset_bound	JUDGED	newcalls1-1	newcalls1 slice 1 (12-06): the bound scx-import-sc reading proves for these numbers (Offset::from_net with the stated bound): the stated where proved within it, else the proof own; typed BuildError
 solidcore_ops::blend_definition::is_unproved_bead	solidcore-ops	blend_definition.rs	138	5	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
