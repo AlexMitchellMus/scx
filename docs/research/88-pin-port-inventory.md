@@ -45681,6 +45681,74 @@ sampled: none. solidcore bugs: none. pin-shape: none.
 - Measured (check rig, `blend_dropping,blend_setback`, one binary, A/B), main -> slice: SsiRefused pairs 1207 18 -> 16 (bar-top r0-5#3 out 7 -> 6, bar-top-and-boss-arc-together#3 out 5 -> 4), 17346 16, 22186 144, 2903 28 unchanged (2903's 28 wait on PF1483/PF1487). Check work units: 1207 1363092 -> 1357983 (-0.4%; r0-5#3 263473 -> 262574, together#3 88904 -> 84724, after-boss-arc-round#3 749403 -> 749373), 17346 344923, 22186 7102859, 2903 703520 unchanged.
 - Tests: scx-check `a_corner_hole_reaches_as_far_as_its_image_stays_in_the_ball` (a flat quad of a split block face, across its middle vertex: the hole's image reaches past 0.6 r and stays within r; the speed rule gave r/(2 sqrt 2)). The block set-up of `quads_meeting_only_at_a_vertex_or_sharing_an_edge_get_a_ball` moved into a shared `middle_quads` helper. Removed: none.
 - sampled: none. retries: none (the doubling is the existing stated sizing; each box is proved by its own enclosure). slow-downs: none measured (check work down on 1207, equal elsewhere); one `box_over` per doubling in place of one speed bound (three partial enclosures). solidcore bugs: none. pin-shape: none.
+## check7 port slice 2 as built (12-06)
+
+PF1552 by the 12-06 "exact rational rounds, amended" ruling (R1), after check6 slice 1. `Blend::to_nurbs` now takes
+the revolution net (`Blend::to_nurbs_revolved`) for a round in the circle class, chosen up front in `nurbs` for the
+certified exact fit with no rail joint in the run: `Blend::revolves(along)` decides it from the definition and the
+run (the class and a section not of half a turn; a run past a turn takes the arcs round again, below); a section of
+half a turn is no revolution net and keeps the Hermite net (decided, not a fallback). The sampled fit
+(`to_nurbs_sampled`) and the Reduce/Taper fits keep the Hermite net. A revolution net refuses a tangent close
+(`BlendNet::closed`): its stations are one section turned, so its supports never close.
+
+Every reader of the net at a spine parameter goes through `BlendNet::leader()`:
+- scx-blend geom.rs `on_net`: on a revolution net the rail is its foot on the net turned about the axis,
+  `closed::rigid` (the spine's coaxial `Curve::Circle` copy, by the spine's own parameter, exact; the net's row at
+  `v` is the same circle by the arcs parameter), its pcurve on the blend `Curve2::AngleLine` (`u = arcs.parameter(t)`,
+  `v` constant); the end ribs are the net's iso at `u(t)`; `oriented` probes at `u(along.mid())`; `cut_span` maps the
+  cuts' `u` box back to `t`.
+- scx-blend crease_net.rs (straight law spines, never revolved; mapped for one rule), scx-make sheet_blend
+  fillet.rs (`t = leader.t(mid.x)` for the support normal).
+- scx-surface procedural/blend.rs `extended`: the wider `u` run mapped back to `t` before `BlendNet::edited`.
+- scx-offset surface.rs (blend face offset by its definition): `uv` at `leader.u(t)`; `Blend::offset` keeps the
+  spine, a constant radius and coaxial supports, so the moved round is in the class exactly when this one is, and
+  f and f' share one map (`UvMap::IDENTITY`). Where this net is led by the spine but the moved blend's certified
+  exact net would revolve (a sampled original), the face takes `Definition::Offset` (decided up front, as the
+  `across` case). scx-offset blends.rs/drop.rs and scx-local blend.rs read only the definition: unchanged.
+- scx-record: a revolution net's face is the new kind `blend_revolved` (FORMAT_VERSION 12): the `blend_net`
+  fields, then the run in spine parameters, then the `across` range if any. `NetParts::revolved` carries the run;
+  `BlendNet::from_parts` builds the revolution net again over it and requires the stored net to the bit, every
+  span claimed certified. Earlier versions' class nets were Hermite nets and still read back as such; a version 1/2
+  `blend` record of a class round rebuilds as its revolution net.
+
+- mapping: pin `blend::fillet_solver::p4::c3_try_analytic` -> `Blend::to_nurbs` choosing `to_nurbs_revolved`
+  (partial: circle class only; conic spines are rational.rs's row); `procedural_blend::exact::ExactRound::create`
+  -> same (partial); the pin's leader map reads -> `BlendNet::leader` at each site above (whole for the sites listed).
+- tests: added `the_class_takes_its_revolution_net_and_reads_back` (post rim: `to_nurbs` gives 3 spans led by the
+  arcs map, reads back to the bit, its Hermite parts refused, sampled stays Hermite). Changed on purpose (the rim
+  and the post's round are now revolution nets): `the_bound_is_at_least_the_sampled_distance` takes the rim's chord
+  for its torus case; `a_span_between_two_branches_is_not_proved` shows the branches on the round's chord (the round
+  itself now asserted revolved); scx-record `rim_parts` uses the rim's chord (Hermite-only claims: sampled, closing,
+  unproven), `a_blend_face_without_its_net_is_rebuilt` expects `blend_revolved`, and
+  `a_blend_face_round_trips_as_its_net` asserts the exact rim net is revolved. None removed.
+- sampled: none. retries: none (the up-front route choices above are decided from the definition and the run).
+- pin-shape: none.
+
+### check7 slice 2: past a turn, measurements, the 4-post volume (12-06, check9)
+- Past a turn (second commit): a face run on past its ends (PF1008) can reach past a whole turn (the post rim runs
+  over [-0.2146, 6.4978]); the revolution net takes its quarter arcs round again, as the Hermite net repeats its
+  stations. So the route reads: the circle class with a section not of half a turn takes the revolution net over
+  any run; a section of half a turn keeps the Hermite net (decided, not a fallback). Test added:
+  `a_revolution_net_runs_on_past_a_turn` (scx-surface blend net tests).
+- Measured (one core, whole test including the body's build): `a_box_whose_post_has_a_rounded_top_shells`
+  5,597.9 G instructions / 375 s (Hermite net, 3,786 spans on the post round) -> 33.9 G / 2.9 s (6 spans); the
+  pin's op alone 38.8 G. `a_box_whose_posts_have_rounded_tops_shells` (4 posts, slow tier): about 160 s -> 17.6 s.
+- 4-post volume, by the 12-06 ruling "PF1552 S2 4-POST VOLUME" (C13 R1). The closed form is right (mpmath, 40
+  digits: 5636.70368814717057 at t 0.5, the test's Gauss value to 1e-15). The rails of the cavity's torus face are
+  now exact circles; its cuts by the walls (edges 49/50 on one post: offset torus x plane, z 4..9.5, 8.66 mm) are
+  cubic fits 9.40e-8/9.11e-8 off the true torus (main 7.81e-8/7.92e-8), inside the zone (1e-5) the body claims,
+  and no entity records a wider accuracy. Their gap is what the integrator closes about its reference point, so the
+  miss follows the point: one post t 0.5, default reference -1.71e-6 (main -4.87e-7), about the post (-41, -23.5, 7)
+  +1.25e-6, about (0, 0, 10) -5.27e-7; four posts about (0, 0, 10): t 0.5 -2.11e-6, t 1 -2.76e-6. The recorded
+  bounds cover it: edges 49/50 alone claim 8.6e-4 each (zone x length x farthest distance), the cavity torus face
+  3.1e-3 (zone x area); the whole claim over what the shell made is 0.442 (one post), 0.660 and 0.639 (four posts).
+- Accuracy change, declared: the shell tests now assert the volume within that claim (`vol_within_claim`, as
+  scx-blend `stepped_chamfers` reads it), not a fixed 1e-9 of the closed form. The claim is the kernel's own
+  promise and is about 3e5 times the measured miss; a fixed 1e-9 assertion was stricter than anything the body
+  records. The body's own volume stays at 1e-9 (exact on the branch). A tighter assertion would need the cut fits
+  to record their certified bound (an edge accuracy), a post-parity row.
+- retries: none. slow-downs: none added (the test reads areas and lengths of the made entities: 17.6 s whole 4-post
+  test). sampled: none. pin-shape: none. solidcore bugs: none.
 
 ## blend-corner1 port slice 3 as built (12-06)
 
