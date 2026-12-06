@@ -483,16 +483,20 @@ fn pair(
         // Decided before anything is asked.
         let accs_mm = accs.map(|acc| acc.length().mm());
         let bands = band::banded(body, [a, b], [ea, eb], &shared, allowed, accs_mm, budget);
-        let rest = bands
-            .iter()
-            .try_fold(ia_box, |bx, [band_a, _]| band_a.beyond(bx));
-        let mut asked: Vec<(Extent2d, Extent2d)> =
-            rest.map(|x| (x, ib_box))
-                .into_iter()
-                .chain(bands.iter().filter_map(|[band_a, band_b]| {
-                    band_a.within(ia_box).zip(band_b.beyond(ib_box))
-                }))
-                .collect();
+        let rest = bands.iter().fold(vec![ia_box], |boxes, [band_a, _]| {
+            boxes.into_iter().flat_map(|bx| band_a.beyond(bx)).collect()
+        });
+        let mut asked: Vec<(Extent2d, Extent2d)> = rest
+            .into_iter()
+            .map(|x| (x, ib_box))
+            .chain(bands.iter().flat_map(|[band_a, band_b]| {
+                let others = band_b.beyond(ib_box);
+                band_a
+                    .within(ia_box)
+                    .into_iter()
+                    .flat_map(move |x| others.clone().into_iter().map(move |y| (x, y)))
+            }))
+            .collect();
         // The corner holes (module doc, "Corners decided first"): at a vertex the faces
         // share with no edge, a ball the geometry proves holds no common point past its
         // inner disc takes a uv box of each face about the vertex out of every ask.
