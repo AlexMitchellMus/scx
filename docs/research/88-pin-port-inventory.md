@@ -44601,3 +44601,84 @@ under `cliff-overflow-round-into-wall-refused`.
 
 sampled: none. retries: none. slow-downs: none (no code). pin-shape: none. solidcore bugs:
 `cliff-overflow-round-into-wall-refused` (boss case added).
+
+## kc-make6 slice 1 as built (2026-12-06): PF1536 rest, a general segment crossing the mitre next to an arc
+
+`scx_make::sweep_open` refused (`CornerOnArc`) a chain whose cubic, Bézier, hyperbola or ellipse segment crosses the
+mitre plane at a corner next to an arc piece: `gap` found crossings in closed form for lines and arcs only, and it
+read a general segment as wholly on one side when its two ends were (a segment crossing twice was missed).
+
+- **Crossings.** `gap::Corner::crossings` takes every kind: a line's linear; an arc's, a circle's or an ellipse's in
+  closed form (`conic_crossings`, one helper for the three: the arc now reads as `centre + a cos phi + perp(a) sin phi`
+  from its start); a cubic's, a Bézier's or a hyperbola's certified (`certified_crossings`: `scx_planar::crossings`
+  against the stretch of the plane's trace line spanning the segment's control points). A meet whose count is not
+  exact (a cluster the resolution does not separate), a stretch lying on the trace, or a pair the method cannot take
+  is refused `CornerOnArc`; a stop is a stop. Two roots one point apart within the zone are one.
+- **A crossing inside a run's cut edge.** Where a run's walls carry on across the plane in one face (the leaving
+  run's lead and its line piece), the crossing is not a vertex of that run's cut, and the stitch could not cut a
+  NURBS edge there (`EdgePending::NurbsFoot`). `gap::filled` now locates each gap end on each run's cut
+  (`Cut::foot`) and splits a cut edge that holds one inside it (farther than the cut's tolerance from both its
+  vertices) at its curve's foot (`Draft::split_edge`, `split_at`) before the gap faces copy the edges; it returns the
+  split runs (`gap::Filled`), which replace the parts before the stitch. A run with no such end is unchanged.
+- Still refused: crossings left undecided as above; an arc not carrying its point to the plane within its turn.
+
+- `surfaces.rs imp::cornered (a chain, the runs extended, cut and sewn) -> scx_make::sweep_open + sweep::gap (whole
+  for every segment kind; partial: undecided crossings refused)`. No pin ledger key (SolidCraft code).
+
+**App probe** (`SPLREPS`, pin 303f928276): the S cubic `(-1,-1) (-0.3,-1) (0.3,1) (1,1)` at a quarter then a line
+builds 3 faces, 9 of 11 edges free, area 52.200092 (sewn over the gap); two S cubics 6 faces, 12 of 19 free,
+82.727790; onto a bend 4 faces, 11 of 14 free. scx: one clean sheet, a gap face per stretch past the plane, area
+52.252795 (to 1e-8 of the closed form), 82.782788; the app's answers are `sheet-arc-corner-sewn-over`.
+
+**Tests.** scx-make `sweep_open::cubic_chains_crossing_the_mitre_next_to_an_arc_are_filled` (new): the S cubic and
+two S cubics at a quarter then a line (faces, free edges, gap faces, area to 1e-8 of the closed form point by point:
+the walls by Pappus, the gap's signed width over the chain's x), the S onto a bend (one gap face), an ellipse arc
+crossing at its middle (area to 1e-8). It takes about 20-30 s (the stitch, below). None removed.
+
+sampled: none. retries: none (the crossing routes are chosen by segment kind up front; an undecided certified answer
+is a typed refusal; `split_at` runs once, before the faces are made). slow-downs: the newly built cases cost far over
+the app (op alone, instructions:u, one pinned core, scx 1 and 2 calls, the app 1 and 4): the S cubic 94.3G vs 441M
+(214x), two S cubics 180.5G vs 956M (189x), onto a bend 151.9G vs 561M (271x); all were refused before at the plan's
+cost. Nearly all of it is the stitch's `tightened` (`curve_curve_gap` to 1e-9) on the arriving run's fitted cut
+against the leaving run's exact cut, about 1e-7 apart over the stretch where the runs meet. `// perf:` at the site
+in `cornered::swept`, docs/13, SD60. Line and arc chains are unchanged (the split runs only where an end is
+inside an edge; t_rig sweep cases as blessed). solidcore bugs: `sheet-arc-corner-sewn-over` (a general segment: the
+app sews over the gap as for lines). pin-shape: none.
+
+## kc-make6 slice 2 as built (2026-12-06): a tilted chain through line corners; translate through corners
+
+KC-18 (tier S). A chain whose frame is tilted from the path at its start, along an open path of lines with corners,
+was refused `Placement` (tilt 0.0996 for the application's 0.1 frame); SolidCraft's `sweep_sheet` sweeps it where it
+lies. `walls::Plan::new` now takes it (`oblique`: an open chain, every piece a line, the path open, the frame's z
+not square to the start's tangent): each piece's rigid placement is the section carried by the path's turns, and
+each corner's section is the arriving one moved along its line onto the mitre plane (`Place::onto`, affine). The
+runs meet there exactly by the rotation-reflection argument: the mitre's reflection `M` takes `t1` to `-t2` and
+agrees with the turn `R` square to `t1`, so `M q - R q = -2 c t2` for `q = q' + c t1`, and the leaving wall's line
+through `R q` along `t2` reaches the same point of the plane. A line's wall is the plane through it and the
+piece's direction (`oblique_wall`); an arc's is the oblique extrusion of its circle (an elliptic cylinder), ruled
+between its exact rational forms in the two sections (`arc_nurbs`, same weights, so the rulings are the piece's
+direction), its rims those same NURBS curves. A frame facing against the path is taken too; one whose plane holds
+the tangent, a closed path, or a path with an arc piece is still refused `Placement` (next to an arc the runs' gap
+filling assumes a square section).
+
+- `surfaces.rs sweep_sheet (a tilted chain, runs cut at corners) -> scx_make::sweep_open + sweep::walls (whole for
+  lines and arcs along lines; partial: tilted along arc pieces with corners refused)`. No pin ledger key.
+
+**App probe** (`TILTREPS`, pin 303f928276), every case 4 faces, 8 of 12 edges free: the bent chain
+`(0,0)-(0,4)-(3,4)` up 5 then 5 along `-y` (`ll`) 109.523964332, facing back (`lb`) 30.079010885, a line then a
+half circle (`lar`) 149.009629446. scx builds each with the same faces and edges and the same areas (to 1e-10).
+
+**Translate (Parallel) through corners.** The app refuses it (`tr`: up 5 then over, `Invalid "no faces"`); scx
+keeps `Unsupported::NeedsKind` there (refused as the app). The app's translated `tra` is up then a quarter, a
+smooth path, which scx already builds on the procedural walls.
+
+**Tests.** scx-make `sweep_open::a_tilted_chain_along_lines_meets_on_the_mitre_planes` (new): `ll` and `lb` against
+each planar quadrilateral's area from corners computed by the argument (to 1e-12) and the app's areas, the leaving
+run's line through each turned point checked to pass the arriving one's meet, and `lar` against the app's area.
+`a_chain_part_way_along_is_carried_back_and_a_tilted_one_at_a_corner_refused` is renamed
+`..._and_one_along_the_path_at_a_corner_refused`: its refusal of the tilted chain at a corner (which now builds, on
+purpose) becomes a refusal of a chain whose plane holds the path's direction.
+
+**Cost.** Op alone, instructions:u, one pinned core (scx 1 and 51 calls, the app 1 and 201 or 21): `ll` 317K vs the
+app's 49.6M, `lar` 1.20M vs 402M; both were refused before. sampled: none. retries: none. slow-downs: none.
+solidcore bugs: none. pin-shape: none.
