@@ -44,6 +44,9 @@
 //!   over the rectangles of uv both extents share, the pin's first test in
 //!   `base_coincidence_check` (one surface); [`Closed::General`] where none has width (row
 //!   PF935);
+//! - two procedural patches of one record, or revolutions of collinear lines about one axis
+//!   (twin walls, row PF1560): coincident over the rectangles they share, or a piece of no
+//!   width where they touch along a point's orbit (`twin.rs`);
 //! - every other pair: [`Closed::General`] for now (63 SS2).
 //!
 //! # The plane sections
@@ -133,6 +136,7 @@ mod spindle;
 mod swept;
 mod touch;
 mod turned;
+mod twin;
 
 pub use nodal::tangent_tee;
 use section::Order;
@@ -346,6 +350,11 @@ pub fn intersect(
                 Closed::Solved(Intersection::Coincident(o))
             })
         }
+        // Twin walls (row PF1560): two patches of one procedural record, or revolutions of
+        // one line about one axis, are one surface with one `u` ([`twin`]).
+        (Surface::Procedural(x), Surface::Procedural(y)) => twin::equal(x, ae, y, be)
+            .or_else(|| twin::one_line(x, ae, y, be, tol.mm()))
+            .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved),
         (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, res, Order::PlaneSecond),
         (Surface::Plane(p), _) => {
             section::section(b, be, p, ae, tol, res, Order::PlaneFirst).map(Intersection::swapped)
@@ -400,3 +409,5 @@ pub fn section_by_plane(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod twin_tests;

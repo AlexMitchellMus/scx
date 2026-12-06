@@ -167,6 +167,7 @@ impl Chain {
         };
         let along = match *chamfer {
             crate::Chamfer::Distances { along, .. }
+            | crate::Chamfer::Offsets { along, .. }
             | crate::Chamfer::DistanceAngle { along, .. } => along,
             crate::Chamfer::Equal(_) => return asked,
         };
