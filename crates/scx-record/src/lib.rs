@@ -58,6 +58,7 @@ mod blend;
 mod body;
 mod draft;
 mod error;
+mod extrusion;
 mod generator;
 mod geom;
 mod offset;
