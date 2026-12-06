@@ -525,6 +525,7 @@ fn plan_all(
                         round.unshaped.push(Unshaped {
                             face: face.id(),
                             angle,
+                            limits: points.limits.clone(),
                         });
                     }
                     round

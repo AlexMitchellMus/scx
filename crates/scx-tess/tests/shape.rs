@@ -31,8 +31,8 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_tess::{
-    MAX_MESH_MIN_ANGLE, MESH_MIN_ANGLE, Mesh, PlanStats, TessError, TessRefusal, TessSpec, plan,
-    tessellate,
+    MAX_MESH_MIN_ANGLE, MESH_MIN_ANGLE, Mesh, PlanStats, ShapeLimit, TessError, TessRefusal,
+    TessSpec, plan, tessellate,
 };
 use scx_testkit::bodies::made::{Span, cylinder, extrude, sphere};
 use scx_testkit::bodies::{Kind, generate};
@@ -109,6 +109,18 @@ fn sharpest(mesh: &Mesh) -> HashMap<FaceId, f64> {
         if on(t[k], t[(k + 1) % 3]) && on(t[k], t[(k + 2) % 3]) {
             continue;
         }
+        let e = out.entry(*f).or_insert(f64::INFINITY);
+        *e = e.min(angle);
+    }
+    out
+}
+
+/// The smallest angle of each face's triangles, every corner counted.
+fn smallest(mesh: &Mesh) -> HashMap<FaceId, f64> {
+    let mut out: HashMap<FaceId, f64> = HashMap::new();
+    for (t, f) in mesh.triangles.iter().zip(&mesh.face_of) {
+        let p = t.map(|i| mesh.positions[i as usize]);
+        let angle = (0..3).map(|k| corner(p, k)).fold(f64::INFINITY, f64::min);
         let e = out.entry(*f).or_insert(f64::INFINITY);
         *e = e.min(angle);
     }
@@ -431,13 +443,30 @@ fn shaping_a_sliver_ends() {
     for u in &stats.unshaped {
         assert!(u.angle > 0.0 && u.angle < MESH_MIN_ANGLE, "{u:?}");
     }
-    let least = sharpest(&mesh);
+    // The angle named is the face's sharpest triangle, its boundary's own corners counted
+    // (the pin's `smallest_angle`); a corner sharper than the angle is named as such.
+    let all = smallest(&mesh);
     for u in &stats.unshaped {
-        assert!((least[&u.face] - u.angle).abs() < 1e-9, "{u:?} {least:?}");
+        assert!((all[&u.face] - u.angle).abs() < 1e-9, "{u:?} {all:?}");
+        let corner = all[&u.face] < sharpest(&mesh)[&u.face];
+        assert_eq!(u.limits.contains(&ShapeLimit::Corner), corner, "{u:?}");
     }
+    let least = sharpest(&mesh);
     for (f, a) in &least {
         let named = stats.unshaped.iter().any(|u| u.face == *f);
         assert!(named || *a >= MESH_MIN_ANGLE * (1.0 - 1e-9), "{f}: {a}");
+    }
+    // The tip's faces: its 2 degree corner stays, and the cuts that would widen the
+    // triangles beside it ran out (the pin's `ShapeLimit::Corner` and `Rounds`).
+    let tips: Vec<_> = stats
+        .unshaped
+        .iter()
+        .filter(|u| u.limits.contains(&ShapeLimit::Corner))
+        .collect();
+    assert_eq!(tips.len(), 2, "{:?}", stats.unshaped);
+    for u in &tips {
+        assert!((u.angle - tip).abs() < 1e-9, "{u:?}");
+        assert!(u.limits.contains(&ShapeLimit::Rounds), "{u:?}");
     }
     assert_eq!(planned(&body, &s).0, mesh);
 }

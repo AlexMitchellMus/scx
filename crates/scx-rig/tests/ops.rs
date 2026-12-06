@@ -1154,6 +1154,26 @@ fn the_bend_joined_to_its_lemon_touches_it_at_the_apexes_only() {
     assert!((v - want).abs() < 1e-8 * want, "{v} against {want}");
 }
 
+/// rig sweeps/23057 tilted 1e-9, 1e-10 and -1e-10, call #4 (PF1529): the join of call #3
+/// joined to the lemon, its profile plane tilted so the lemon's circle misses the bend's axis
+/// by 0.6 times the tilt. The bend's end caps hold the lemon's end meridians, so each cap
+/// plane passes through the axis of the spindle torus the lemon is part of (within the
+/// tolerance), and cuts it along the torus's meridians, as the pin's `Torus` gives them. The
+/// volume is the case's closed form. Before, each refused (`SsiPair` Plane x Procedural,
+/// unresolved).
+#[test]
+fn the_tilted_bend_joined_to_its_lemon_cuts_it_along_meridians_at_the_caps() {
+    for tilt in [1e-9, 1e-10, -1e-10] {
+        let (cylinder, bend) = bend_tighter_than_the_profile(tilt);
+        let lemon = lemon_past_the_bend_axis(tilt);
+        let joined = go("boolean", r#"{"op": "union"}"#, &[&cylinder, &bend]).unwrap();
+        let b = go("boolean", r#"{"op": "union"}"#, &[&joined, &lemon]).unwrap();
+        let v = volume(&b);
+        let want = 9.016_945_889_652_078;
+        assert!((v - want).abs() < 1e-8 * want, "{tilt}: {v} against {want}");
+    }
+}
+
 /// rig sweeps/23057 tilted -1e-10, call #3: the same join tilted the other way. The walls
 /// touch along the profile circle, and the traced branch of contact ends at the circle's top
 /// on the cylinder's rim, where both sections' curvatures across the branch are nil: the

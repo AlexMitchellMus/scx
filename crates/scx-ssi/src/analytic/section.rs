@@ -120,6 +120,10 @@ pub(super) fn section(
         }
         return clipped(&clip, found, tol);
     }
+    if let Some(answer) = super::spindle::plane(s, se, plane, pe, tol, order) {
+        // A spindle torus's part cut through its axis: the torus's meridians (PF1529).
+        return answer;
+    }
     let Some(part) = Part::of(s, se) else {
         return Closed::General;
     };
