@@ -40718,6 +40718,31 @@ sampled: none. retries: none. slow-downs: none added (a cheaper curve read). sol
 - Cost: the case (load, #1, #2, #3) takes 60.11e9 instructions:u on one pinned core (best of 3) and 2.6 s; on main it took 34 s or more and then refused. The pin's op was not measured: there is no rig pin-cost tool.
 - Tests: scx-check tests/faces_cross.rs `kept_pairs_are_not_asked_again`, plus the rig line.
 - retries: none. slow-downs: none; work is removed, and the case-cost batch is the coordinator's. sampled: none. solidcore bugs: none.
+## swap offset8 slice 3 as built (12-06, area-swap-offset8-3): a corner of coplanar faces split (PF1447, #26124)
+
+Rig `shell/26124-offset-face-{plate,boss}-back-past-a-coplanar-corner` (the pin builds both)
+refused `offset_unsupported_topology_change`. Three planes meet at one vertex, each made of
+two faces that touch there only: six plane faces round it, each opposite pair of one plane.
+Moving one face leaves no single meet (`GapDoesNotClose`).
+
+- `scx_local::replace::Work::coplanar_corner` (in `replace/split.rs`, beside the four-plane
+  split `LO15`): the vertex splits as four planes split it. The new edge lies on an unmoved
+  opposite pair `F_k`, `F_{k+3}`, between `A = F_k ∩ F_{k+1} ∩ F_{k+2}` (the vertex kept) and
+  `B = F_{k+3} ∩ F_{k+4} ∩ F_{k+5}` (new). Of the two unmoved pairs, the one taken is where
+  every edge between kept faces reaches its corner along its own line, between its ends.
+  `Split::far` is now a list (three edges here, two for `LO15`).
+- Pin -> scx: `step_gaps::close_loop_gaps` (gap segment ends returned) and
+  `split_edges_at_step_corners` (split at a gap end, `between_vertices`) map to
+  `Work::coplanar_corner`. This is partial: the six-plane corner is ported; gap segments of
+  other shapes are not.
+- Cases: both rig 26124 cases build truth (229.6, 228.4); their #2 lines build.
+
+Tests: `scx-offset` `offset_coplanar_corner` (2), the pin's three plates in closed form
+(volume, check, counts 13/31/20). No tests removed.
+
+sampled: none (three planes' meets, closed form). retries: none. slow-downs: one more check at
+a vertex of six edges after a gap, only where the replacement was already refusing. solidcore
+bugs: none.
 ## swap-audit2 port slice 1 as built (12-06): PF1474, PF1476, PF1478
 
 SolidCraft calls the rig cannot see (coord swap audit 1, items 1, 3 and 5).
