@@ -39869,3 +39869,32 @@ sampled: none. retries: none new; `write_loops`'s existing record-gap-and-write-
 B11-1 (boolean11 port slice 1 above: run verdicts passed to end vertices) rebased onto boolean13 slice 1. Its CI failure (19699 #0 near_without_boundary) is the B10-4 cause, fixed in slice 1; with that fix t_rig shows no line of its own besides the unblessed 17600-fillet-rim rows. boolean12's uncommitted `by_run` edit in `vf` (a run-read vertex with a clear rim read apart) was dropped on evidence: 19699 builds without it, and slice 1's rim reading at the foot already covers a foot on the rim.
 
 Checks: t_rig, scx-boolean and scx-num tests pass; clippy clean. sampled: none. retries: none. slow-downs: not measured, batch case-cost (B11-1's own work as in its section). solidcore bugs: none.
+
+
+## swap offset 3 slice 2 as built (12-06, area-swap-offset3-2): mitred groups through offset_faces (PF1381)
+
+Gap: `offset_faces` came off a chain of rounds only if every round in it followed an asked face (`blends::analytic`, `BlendWhy::Chain`). Two top rounds of a 10 cube meeting in a mitre over a sharp vertical edge, with the right side moved, were refused: the front round does not touch the right side.
+
+Pin (303f928276, `offset_faces.rs` mitred groups): rounds meeting at their ends come off together as one group, and the group is made again on the moved body. The probe built every case below at its closed form, and refused three rounds at a corner (a vertex blend) with `NotExact`.
+
+scx: `blends::found` now reads a chain's linked rounds again under an offset as well as under a turn (PF736), and `analytic` carries a linked round off with the chain. The per-round "follows an asked face" test is gone; a chain is reached only from a round that follows one. Under a turn the stays test is unchanged. The chain is then made again by the existing `Route::Reblend`.
+
+Mapping: `OffsetFacesExecutive::collect` / `take_off` (mitred group) -> `scx_offset::blends::found` / `analytic` (whole for open mitred chains; a vertex-blend corner stays refused, as in the pin).
+
+| case | pin | scx before | scx now |
+|---|---|---|---|
+| 40x30x10 top rounded r3, top +19 / -6 | 34539.9557 / 4539.9557 | same | same (parity) |
+| same, top -7.5 / -8 / -9 / -9.5 (#2020) | closed form, 6 faces | same | same (parity) |
+| 10 cube, two top rounds r2 mitred, top +2 / -2 | 1183.5988 / 783.5988 | same | same |
+| same, right side +2 / -2 | 1181.8820 / 785.3156 | Chain | 1181.8820010979 / 785.3156304836 (closed form) |
+| three rounds at a corner, top +2 | NotExact | Chain | Chain (parity) |
+
+Closed form for the pair: `W D H - (1 - pi/4) r^2 (L1 + L2) + (5/3 - pi/2) r^3`.
+
+Cost (op only, instructions:u, best of 3): right-side pair 10.81e6 (built; main refused at 0.94e6), pin 15.43e9 (0.0007x). Mitred top -6: 21.932e6 vs 21.931e6 on main (+0.01%). Shelled 10 cube: unchanged.
+
+Tests: `offset_mitred_groups` (4 tests, ported from the pin's issue_1060 and issue_2020 plus the probe's pair and corner). None removed.
+
+Standing features (#22810) through offset_faces were ported in offset slice 8 (`standing.rs`); not changed here.
+
+sampled: none. retries: none. slow-downs: none measurable (+0.01% on the mitred top). solidcore bugs: none.
