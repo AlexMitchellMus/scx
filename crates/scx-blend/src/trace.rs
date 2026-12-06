@@ -2536,27 +2536,29 @@ fn rolls_across(
     ) else {
         return Ok(false);
     };
-    let mut nearest: Option<(f64, EdgeId)> = None;
-    for u in f.loops().flat_map(scx_brep::Loop::uses) {
+    // the face's edge nearest the foot, by its distance to the edge itself (PF1507)
+    let runs = f.loops().flat_map(scx_brep::Loop::uses).filter_map(|u| {
         let x = u.record().edge;
-        let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
-            tracer.body.edge(x).map(scx_brep::Edge::shape)
-        else {
-            continue;
-        };
-        budget.charge(1)?;
-        let domain = Extent1d::new(interval.min(), interval.max());
-        let d = match curve.invert_within(foot, domain.as_ref(), budget, stop) {
-            Ok(Inversion::Inside(f) | Inversion::Outside(f)) => f.distance,
-            Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
-            Err(CurveError::Stopped) => return Err(TraceError::Stopped),
-            Err(_) => continue,
-        };
-        if nearest.is_none_or(|(n, _)| d < n) {
-            nearest = Some((d, x));
+        match tracer.body.edge(x).map(scx_brep::Edge::shape) {
+            Some(scx_brep::EdgeShape::Curve { curve, interval }) => {
+                Some((curve, Some(*interval), x))
+            }
+            _ => None,
         }
+    });
+    let nearest = match crate::geom::nearest_run(runs, foot, budget, stop) {
+        Ok(n) => n,
+        Err(crate::flat::Halt::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(crate::flat::Halt::Stopped) => return Err(TraceError::Stopped),
+    };
+    // an edge of the face with no foot is not passed over: the seam is not known (PF1507)
+    if nearest.skipped {
+        return Err(TraceError::NoFoot {
+            edge: tracer.edge,
+            face,
+        });
     }
-    let Some((_, seam)) = nearest else {
+    let Some((_, seam)) = nearest.nearest else {
         return Ok(false);
     };
     let smooth = neighbour::smooth_neighbours(tracer, face, other, budget, stop)?;

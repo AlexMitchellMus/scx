@@ -148,7 +148,7 @@ pt-2393895814193d8a#0 built - pin=built -
 pt-23a60f4c08bc1bf2#0 built - pin=built -
 pt-23f420415a132867#0 built - pin=built -
 pt-241702ce2f290763#0 built - pin=built -
-pt-24665c654a88e410#0 unsupported - pin=refused BL16: blend_unrolled NotPlane
+pt-24665c654a88e410#0 refused - pin=refused geom_passes_over_end_face fits 0.1671068
 pt-249930971299dd62#0 built sampled pin=built owed=RibTrace
 pt-250896232e390993#0 refused - pin=built blend_too_large
 pt-25205966e87eb5c8#0 built - pin=built -
