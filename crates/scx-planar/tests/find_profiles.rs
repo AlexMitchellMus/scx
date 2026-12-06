@@ -675,4 +675,83 @@ fn two_caps_leaving_one_line_along_its_direction_each_close_a_profile() {
             }
         }
     }
+/// The circle of radius `r` about the origin as a rational quadratic NURBS in four quarters
+/// (the form SolidCraft traces a whole round profile in), read back by
+/// [`scx_planar::nurbs_segments`]: four conic arcs ([`Segment::Ellipse`]) meeting end to end.
+fn rational_quarters(r: f64) -> Vec<Segment> {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let pts: Vec<[f64; 2]> = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [1.0, -1.0],
+        [1.0, 0.0],
+    ]
+    .iter()
+    .map(|q| [q[0] * r, q[1] * r])
+    .collect();
+    let w = vec![1.0, h, 1.0, h, 1.0, h, 1.0, h, 1.0];
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let c = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), pts, Some(w)).unwrap();
+    let segs = scx_planar::nurbs_segments(&c).unwrap();
+    assert_eq!(segs.len(), 4);
+    assert!(segs.iter().all(|s| matches!(s, Segment::Ellipse { .. })));
+    segs
+}
+
+/// PF1451: a whole circle traced as one rational NURBS (four conic quarters end to end) is one
+/// profile, the disc, of area `pi r^2`.
+#[test]
+fn four_rational_quarters_bound_the_disc() {
+    let r = 2.5;
+    let found = find(&rational_quarters(r));
+    assert_eq!(found.len(), 1);
+    let a = found[0].region.area();
+    assert!((a - PI * r * r).abs() <= 1e-9 * PI * r * r, "{a}");
+    assert!(found[0].region.holes().is_empty());
+}
+
+/// PF1451: two conic quarters end to end closed by a line (a half disc's quarter pair over
+/// its diameter... here the upper half: quarters 1 and 2, then the diameter back) is one
+/// profile, the half disc.
+#[test]
+fn two_rational_quarters_and_a_line_bound_a_half_disc() {
+    let r = 2.5;
+    let q = rational_quarters(r);
+    let pieces = vec![q[0], q[1], line((-r, 0.0), (r, 0.0))];
+    let found = find(&pieces);
+    assert_eq!(found.len(), 1);
+    let a = found[0].region.area();
+    assert!((a - 0.5 * PI * r * r).abs() <= 1e-9 * PI * r * r, "{a}");
+}
+
+/// PF1451, at the region check: two half arcs of one circle whose centres lie a rounding
+/// apart (as conic quarters read back put them) are one circle's disc, not a loop touching
+/// itself; two arcs about centres a rounding apart that overlap along a quarter still touch.
+#[test]
+fn arcs_about_centres_a_rounding_apart_are_one_circle() {
+    let r = 2.5;
+    let (c0, c1) = (p(-4.4e-16, -4.4e-16), p(4.4e-16, 4.4e-16));
+    let halves = vec![
+        Segment::arc(c0, p(r, 0.0), p(-r, 0.0), Sense::Forward),
+        Segment::arc(c1, p(-r, 0.0), p(r, 0.0), Sense::Forward),
+    ];
+    let disc = Region::new(halves, vec![], res(1e-7)).unwrap();
+    assert!((disc.area() - PI * r * r).abs() <= 1e-9 * PI * r * r);
+    // The second arc runs on past the first's start, over its first quarter, and back by a
+    // line: the two arcs lie along each other there.
+    let overlapping = vec![
+        Segment::arc(c0, p(r, 0.0), p(-r, 0.0), Sense::Forward),
+        Segment::arc(c1, p(-r, 0.0), p(0.0, r), Sense::Reversed),
+        line((0.0, r), (r, 0.0)),
+    ];
+    assert!(matches!(
+        Region::new(overlapping, vec![], res(1e-7)),
+        Err(scx_planar::PlanarError::Touching { .. })
+    ));
 }
