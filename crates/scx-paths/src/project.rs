@@ -122,9 +122,14 @@ fn curve_of(frame: &Frame, s: &Segment) -> Result<(Curve, Extent1d), ProjectCaus
             Curve::Line(Line::through(w(start), w(end)).map_err(|_| ProjectCause::Curve)?),
             unit,
         )),
-        Segment::Circle { centre, radius, .. } => circle(
+        Segment::Circle {
+            centre,
+            radius,
+            seam,
+            ..
+        } => circle(
             w(centre),
-            frame.x().as_vec(),
+            scx_planar::seam_axis(frame.x().as_vec(), frame.y().as_vec(), seam),
             radius,
             core::f64::consts::TAU,
         ),

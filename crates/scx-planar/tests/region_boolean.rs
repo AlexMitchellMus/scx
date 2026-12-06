@@ -163,11 +163,13 @@ fn same_region(a: &Region, b: &Region, tol: f64) -> bool {
                 centre,
                 radius,
                 sense,
+                ..
             },
             Segment::Circle {
                 centre: c2,
                 radius: r2,
                 sense: n2,
+                ..
             },
         ) => near(centre, c2) && (radius - r2).abs() <= tol && sense == n2,
         _ => false,
@@ -1181,4 +1183,39 @@ fn short_segments_go_whole_and_others_stay() {
         &Segment::circle(p(0.0, 0.0), 1e-9, Sense::Forward),
         1.0
     ));
+}
+
+/// A whole circle the Boolean keeps whole keeps its seam (PF1043): a disc seamed at 37
+/// degrees with a square apart from it, and a square with that disc as its hole.
+#[test]
+fn a_whole_circle_kept_keeps_its_seam() {
+    let a = 37f64.to_radians();
+    let seam = scx_num::vector2d::Vec2::new(fmath::cos(a), fmath::sin(a))
+        .normalized()
+        .unwrap();
+    let disc = |sense| Segment::circle_from(p(0.0, 0.0), 1.0, seam, sense);
+    let square = |x0: f64, s: f64| {
+        let q = [p(x0, -s), p(x0 + 2.0 * s, -s), p(x0 + 2.0 * s, s), p(x0, s)];
+        (0..4)
+            .map(|i| Segment::line(q[i], q[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let seamed = |out: &[Region]| {
+        out.iter()
+            .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
+            .flat_map(scx_planar::Loop::segments)
+            .filter(|s| matches!(s, Segment::Circle { .. }))
+            .map(Segment::start)
+            .collect::<Vec<_>>()
+    };
+    let want = on_circle(p(0.0, 0.0), 1.0, 37.0);
+    let d = Region::new(vec![disc(Sense::Forward)], vec![], res()).unwrap();
+    let far = Region::new(square(5.0, 1.0), vec![], res()).unwrap();
+    let got = seamed(&run(&[&d], &[&far], RegionOp::Union));
+    assert_eq!(got.len(), 1);
+    assert!(dist(got[0], want) <= 1e-12, "{got:?}");
+    let big = Region::new(square(-3.0, 3.0), vec![], res()).unwrap();
+    let got = seamed(&run(&[&big], &[&d], RegionOp::Subtract));
+    assert_eq!(got.len(), 1);
+    assert!(dist(got[0], want) <= 1e-12, "{got:?}");
 }

@@ -280,8 +280,18 @@ fn remapped(
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
-        } => Segment::circle(m(centre), radius, flip(sense)),
+        } => {
+            // the seam carried by the map (a mirror turns it), a unit step from the centre
+            let seam =
+                (m(centre + *seam) - m(centre))
+                    .normalized()
+                    .ok_or(SweepSolidError::Defect {
+                        why: "a circle's seam mapped to its centre",
+                    })?;
+            Segment::circle_from(m(centre), radius, seam, flip(sense))
+        }
         _ => {
             return Err(SweepSolidError::Unsupported(
                 SweepSolidUnsupported::Segment { kind: seg.kind() },

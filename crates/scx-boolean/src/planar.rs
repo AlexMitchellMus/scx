@@ -43,7 +43,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, boolean_chorded, edge_segment};
 use scx_surface::{Plane, Surface};
@@ -911,7 +911,19 @@ fn arc_of(s: &Segment) -> Option<(Point2, f64, f64, f64)> {
             let r = 0.5 * (dist(centre, first) + dist(centre, last));
             Some((centre, r, angle(centre, first), turn(centre, first, last)))
         }
-        Segment::Circle { centre, radius, .. } => Some((centre, radius, 0.0, TAU)),
+        Segment::Circle {
+            centre,
+            radius,
+            seam,
+            ..
+        } => {
+            let from = if seam == UnitVec2::X {
+                0.0
+            } else {
+                fmath::atan2(seam.y, seam.x)
+            };
+            Some((centre, radius, from, TAU))
+        }
         _ => None,
     }
 }
@@ -996,11 +1008,12 @@ fn edge(
         Segment::Circle {
             centre,
             radius,
+            seam,
             sense,
         } => {
-            let seam = Point2::new(centre.x + radius, centre.y);
-            let v = vertex(draft, vertices, frame, seam)?;
-            let f = Frame::new(place(frame, centre), *frame.z(), *frame.x())?;
+            let v = vertex(draft, vertices, frame, s.start())?;
+            let axis = scx_planar::seam_axis(*frame.x(), *frame.y(), seam);
+            let f = Frame::new(place(frame, centre), *frame.z(), axis)?;
             let circle = Circle::new(f, Length::from_mm(radius), Sense::Forward).ok()?;
             let interval = Extent1d::new(0.0, TAU)?;
             let shape = EdgeShape::Curve {

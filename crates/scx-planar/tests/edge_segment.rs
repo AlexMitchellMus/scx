@@ -162,6 +162,7 @@ fn a_whole_rational_circle_reads_as_the_circle() {
         centre,
         radius,
         sense,
+        ..
     }) = read(&c, whole(&c))
     else {
         panic!("{:?}", read(&c, whole(&c)))

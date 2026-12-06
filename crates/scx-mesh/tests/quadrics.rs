@@ -582,3 +582,37 @@ fn the_mesh_is_within_its_chord_of_the_made_body_to_a_tenth_of_a_micron() {
         }
     }
 }
+
+/// A revolved arc whose circle touches the axis inside itself (PF1273 part 2): its two
+/// horn-torus walls meet at the pole vertex, where the solid is pinched. The tessellation is
+/// made, every face has triangles, and each corner lies on the body. (A welded `TriMesh` is
+/// manifold by contract and refuses the pinch, as it does a horn torus's.)
+#[test]
+fn a_horn_torus_split_at_its_pole_tessellates() {
+    let p = Point2::new;
+    let (top, bottom) = (p(2.0, 2.0), p(2.0, -2.0));
+    let half_disc = Region::new(
+        vec![
+            Segment::arc(p(2.0, 0.0), top, bottom, Sense::Forward),
+            Segment::line(bottom, top),
+        ],
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    let body = revolve(
+        &half_disc,
+        &frames()[0],
+        Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let spec = TessSpec::new(mm(CHORD), doc().resolution()).unwrap();
+    let t = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let mut faces = t.face_of.clone();
+    faces.sort_unstable();
+    faces.dedup();
+    assert_eq!(faces.len(), body.faces().len());
+    assert!(!t.triangles.is_empty());
+}

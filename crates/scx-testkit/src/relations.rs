@@ -871,11 +871,7 @@ pub fn shapes(doc: &Document) -> Result<Vec<(&'static str, Brep)>, String> {
             Segment::line(p(10.0, 6.0), p(0.0, 6.0)),
             Segment::arc(p(0.0, 3.0), p(0.0, 6.0), p(0.0, 0.0), Sense::Forward),
         ],
-        vec![vec![Segment::Circle {
-            centre: p(5.0, 3.0),
-            radius: 1.5,
-            sense: Sense::Reversed,
-        }]],
+        vec![vec![Segment::circle(p(5.0, 3.0), 1.5, Sense::Reversed)]],
         doc.resolution(),
     )
     .map_err(e)?;
