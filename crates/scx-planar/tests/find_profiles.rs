@@ -675,6 +675,8 @@ fn two_caps_leaving_one_line_along_its_direction_each_close_a_profile() {
             }
         }
     }
+}
+
 /// The circle of radius `r` about the origin as a rational quadratic NURBS in four quarters
 /// (the form SolidCraft traces a whole round profile in), read back by
 /// [`scx_planar::nurbs_segments`]: four conic arcs ([`Segment::Ellipse`]) meeting end to end.
@@ -754,4 +756,44 @@ fn arcs_about_centres_a_rounding_apart_are_one_circle() {
         Region::new(overlapping, vec![], res(1e-7)),
         Err(scx_planar::PlanarError::Touching { .. })
     ));
+}
+
+/// PF1451, the rig's `10776-conic-closed-by-its-tangents` at rho 0.8: a hyperbola of weight 4
+/// from (0, 0) to (-10, 10), closed by its two end tangents through the apex (-10, 0), leaves
+/// each line with radius of curvature 320 on a box of 14, so it stays within the resolution
+/// of the line further from the joint than the box's reach. It is one profile, of the
+/// area between the lines and the curve (by the shoelace over 20000 points of the curve).
+/// The other rhos (ellipse, parabola) are the control.
+#[test]
+fn a_conic_closed_by_its_end_tangents_is_one_profile() {
+    let (s, apex, e) = (p(0.0, 0.0), p(-10.0, 0.0), p(-10.0, 10.0));
+    for rho in [0.2, 0.4, 0.5, 0.8] {
+        let w = rho / (1.0 - rho);
+        let conic = Segment::conic(s, apex, e, w).unwrap();
+        let pieces = vec![
+            conic,
+            line((-10.0, 10.0), (-10.0, 0.0)),
+            line((-10.0, 0.0), (0.0, 0.0)),
+        ];
+        let found = find_at(&pieces, 1e-5).profiles;
+        assert_eq!(found.len(), 1, "rho {rho}");
+        let n = 20_000;
+        let mut pts: Vec<Point2> = (0..=n)
+            .map(|i| conic.point_at(f64::from(i) / f64::from(n)))
+            .collect();
+        pts.push(apex);
+        let shoelace: f64 = (0..pts.len())
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                a.x * b.y - b.x * a.y
+            })
+            .sum::<f64>()
+            / 2.0;
+        let a = found[0].region.area();
+        assert!(
+            (a - shoelace.abs()).abs() <= 1e-6,
+            "rho {rho}: {a} vs {}",
+            shoelace.abs()
+        );
+    }
 }
