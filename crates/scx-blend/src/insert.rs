@@ -9057,7 +9057,7 @@ impl Insert<'_> {
             g.accuracy = Some(Arc::new(Recorded {
                 acc,
                 basis: Basis::Sampled {
-                    owed: Owed::RibTrace,
+                    owed: m.owed.unwrap_or(Owed::RibTrace),
                 },
             }));
         }

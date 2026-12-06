@@ -101,6 +101,9 @@ pub(crate) struct Marched {
     pub(crate) gap: f64,
     /// Whether one end is a tangent end, closed by a chord (row `BL7s`).
     pub(crate) tangent_end: bool,
+    /// [`Owed::ScxRetry`](scx_num::cert::Owed::ScxRetry) where the march closed on its
+    /// tangent end after a step failed (RD53), for the caller's record.
+    pub(crate) owed: Option<scx_num::cert::Owed>,
 }
 
 /// A point of both surfaces: its parameters on each, its place, and the surfaces there.
@@ -239,6 +242,13 @@ impl Pair<'_> {
     /// `guess`; `None` unless the point there is within the tolerance of `q` and inside the
     /// domain.
     fn foot(&self, k: usize, guess: Point2, q: Point3) -> Option<(Point2, Eval)> {
+        let (uv, e) = self.nearest(k, guess, q)?;
+        ((e.p - q).length() <= self.tol).then_some((uv, e))
+    }
+
+    /// The point of surface `k` nearest `q` within its box, by Newton's steps from `guess`,
+    /// however far from `q` it is.
+    fn nearest(&self, k: usize, guess: Point2, q: Point3) -> Option<(Point2, Eval)> {
         let mut uv = guess;
         for _ in 0..24 {
             let e = self.eval(k, uv)?;
@@ -257,8 +267,7 @@ impl Pair<'_> {
             }
         }
         let e = self.eval(k, uv)?;
-        let ok = (e.p - q).length() <= self.tol && self.inside(k, uv);
-        ok.then_some((uv, e))
+        self.inside(k, uv).then_some((uv, e))
     }
 
     /// The chord from `s0` to `s1` with its pcurves' middles on the cut there. `None` where
@@ -361,9 +370,20 @@ struct Rib {
     states: Vec<State>,
     middles: Vec<[Point2; 2]>,
     gap: f64,
+    /// The march closed after a step failed (RD53).
+    retried: bool,
 }
 
 impl Rib {
+    /// [`close`]'s run from `from` pushed, each piece's pcurves straight.
+    fn close_with(&mut self, from: State, run: Vec<(State, f64)>) {
+        let mut prev = from;
+        for (st, gap) in run {
+            self.push(st, straight(&prev, &st), gap);
+            prev = st;
+        }
+    }
+
     fn push(&mut self, to: State, middle: [Point2; 2], gap: f64) {
         self.states.push(to);
         self.middles.push(middle);
@@ -730,6 +750,7 @@ pub(crate) fn from_tangent_end(
             on: [Curve2::Nurbs(Arc::new(cf)), Curve2::Nurbs(Arc::new(ce))],
             gap,
             tangent_end: true,
+            owed: None,
         });
     }
     Err(Miss::Declined)
@@ -940,13 +961,22 @@ fn touching(pair: &Pair<'_>, st: State, p: Point3, reach: f64) -> Result<State, 
     if ok { Ok(st) } else { Err(Miss::Declined) }
 }
 
+/// The most pieces a closing chord is cut into ([`close_pieces`]); a chord whose bound asks
+/// more is refused.
+const CLOSE_PIECES: f64 = 16.0;
+
 /// The closing chord from `cur` to the tangent end `last`: the end's feet are taken again
-/// from `cur`'s parameters (so a periodic parameter does not wrap between them), both
-/// pcurves' straight runs must map within the tolerance of the chord at [`PARTS`]
-/// parts, with [`ROOM`], and the chord must leave `cur` within [`TURN`] of the march's tangent
-/// `t`.
-/// Returns the end with those feet and the largest distance.
-fn close(pair: &Pair<'_>, cur: &State, last: &State, t: Vec3) -> Option<(State, f64)> {
+/// from `cur`'s parameters (so a periodic parameter does not wrap between them), and the
+/// chord must leave `cur` within [`TURN`] of the march's tangent `t`. It is cut into
+/// `pieces` equal pieces, checked once ([`close_in`]).
+/// Returns the states after `cur` to the end, each with its largest distance.
+fn close(
+    pair: &Pair<'_>,
+    cur: &State,
+    last: &State,
+    t: Vec3,
+    pieces: Pieces,
+) -> Option<Vec<(State, f64)>> {
     let c = last.p - cur.p;
     let d = c.length();
     if d.is_nan() || d <= 0.0 || c.dot(t) <= d * fmath::cos(TURN) {
@@ -959,21 +989,87 @@ fn close(pair: &Pair<'_>, cur: &State, last: &State, t: Vec3) -> Option<(State, 
         p: last.p,
         at: [a, b],
     };
-    let mut gap: f64 = 0.0;
-    for i in 0..=PARTS {
-        let f = f64::from(i) / f64::from(PARTS);
-        let q = cur.p + c * f;
-        for k in 0..2 {
-            let (u0, u1) = (cur.uv.get(k)?, end.uv.get(k)?);
-            let uv = Point2::new(u0.x + (u1.x - u0.x) * f, u0.y + (u1.y - u0.y) * f);
-            let off = (pair.eval(k, uv)?.p - q).length() * ROOM;
-            if off.is_nan() || off > pair.tol {
+    let n = match pieces {
+        Pieces::One => 1,
+        Pieces::Bound => close_pieces(pair, cur, &end)?,
+    };
+    close_in(pair, cur, &end, n)
+}
+
+/// How many pieces [`close`] cuts its chord into.
+#[derive(Debug, Clone, Copy)]
+enum Pieces {
+    /// One: the march closes while it still steps.
+    One,
+    /// As many as [`close_pieces`]'s sag bound asks.
+    Bound,
+}
+
+/// The pieces a closing chord from `cur` to `end` needs, from its sag bound: a pcurve's
+/// straight run over `d = end - cur` in parameters maps off its chord by the surface's
+/// second derivative along it, `|S''[d, d]| / 8` (Taylor's), at `cur`; doubled for what
+/// changes over the run, times [`ROOM`], and a piece's sag is the run's over the square of
+/// the pieces. `None` where the bound asks more than [`CLOSE_PIECES`] or a surface has no
+/// second derivatives there.
+fn close_pieces(pair: &Pair<'_>, cur: &State, end: &State) -> Option<usize> {
+    let mut sag: f64 = 0.0;
+    for ((s, a), b) in pair.s.iter().zip(cur.uv).zip(end.uv) {
+        let j = s.jet::<2>(a, [Approach::Above; 2]);
+        let (du, dv) = (b.x - a.x, b.y - a.y);
+        let second =
+            j.get(2, 0)? * (du * du) + j.get(1, 1)? * (2.0 * du * dv) + j.get(0, 2)? * (dv * dv);
+        sag = sag.max(2.0 * ROOM * second.length() / 8.0);
+    }
+    let n = (sag / pair.tol).sqrt().ceil().max(1.0);
+    (n <= CLOSE_PIECES).then_some(n as usize)
+}
+
+/// [`close`]'s chord from `cur` to `end` in `n` equal pieces: the states between are the
+/// chord's points' nearest points on both surfaces, put between them (the two within the
+/// tolerance of each other: near a tangent end the surfaces lie together, and the chord's
+/// sag off them is what the pieces cut down), and each
+/// piece's pcurves' straight runs map within the tolerance of its own chord at [`PARTS`]
+/// parts, with [`ROOM`].
+fn close_in(pair: &Pair<'_>, cur: &State, end: &State, n: usize) -> Option<Vec<(State, f64)>> {
+    let c = end.p - cur.p;
+    let mut out: Vec<(State, f64)> = Vec::with_capacity(n);
+    let mut prev = *cur;
+    for i in 1..=n {
+        let (next, mut gap) = if i == n {
+            (*end, 0.0)
+        } else {
+            let x = cur.p + c * (i as f64 / n as f64);
+            let (ua, a) = pair.nearest(0, prev.uv[0], x)?;
+            let (ub, b) = pair.nearest(1, prev.uv[1], x)?;
+            let apart = (a.p - b.p).length();
+            if apart.is_nan() || apart > pair.tol {
                 return None;
             }
-            gap = gap.max(off);
+            let st = State {
+                uv: [ua, ub],
+                p: a.p + (b.p - a.p) * 0.5,
+                at: [a, b],
+            };
+            (st, 0.5 * apart)
+        };
+        let piece = next.p - prev.p;
+        for j in 0..=PARTS {
+            let f = f64::from(j) / f64::from(PARTS);
+            let q = prev.p + piece * f;
+            for k in 0..2 {
+                let (u0, u1) = (prev.uv.get(k)?, next.uv.get(k)?);
+                let uv = Point2::new(u0.x + (u1.x - u0.x) * f, u0.y + (u1.y - u0.y) * f);
+                let off = (pair.eval(k, uv)?.p - q).length() * ROOM;
+                if off.is_nan() || off > pair.tol {
+                    return None;
+                }
+                gap = gap.max(off);
+            }
         }
+        out.push((next, gap));
+        prev = next;
     }
-    Some((end, gap))
+    Some(out)
 }
 
 /// The march from `first` to `last`. With `tangent`, `last` is a tangent end: the march
@@ -998,6 +1094,7 @@ fn march(
         states: vec![cur],
         middles: Vec::new(),
         gap: 0.0,
+        retried: false,
     };
     let mut run = 0.0;
     loop {
@@ -1008,8 +1105,8 @@ fn march(
         }
         let to_end = last.p - cur.p;
         if tangent && to_end.length() <= 1.5 * h {
-            if let Some((end, dev)) = close(pair, &cur, &last, t) {
-                rib.push(end, straight(&cur, &end), dev);
+            if let Some(run) = close(pair, &cur, &last, t, Pieces::One) {
+                rib.close_with(cur, run);
                 break;
             }
             // a tangent end is often where two branches of the cut cross: step short of
@@ -1064,17 +1161,25 @@ fn march(
             t = tn;
             h = (h * 1.5).min(hmax);
         } else {
-            // Toward a tangent end the surfaces' normals close up and the step fails
-            // short of it: close from here where the chord holds.
-            if tangent
-                && to_end.length() <= hmax
-                && let Some((end, dev)) = close(pair, &cur, &last, t)
-            {
-                rib.push(end, straight(&cur, &end), dev);
+            // Retry, declared (RD53, PF1493; scx's own, [`Owed::ScxRetry`] on the rib):
+            // toward a tangent end the surfaces' normals close up and the step fails short of
+            // it, so the march closes from here where one straight chord holds, else steps
+            // shorter. Where it can step no shorter (Newton's correction has lost its footing)
+            // it closes once more, the chord cut into the pieces its sag bound asks
+            // ([`close_pieces`]), and refuses if that does not hold.
+            let near = tangent && to_end.length() <= hmax;
+            if near && let Some(run) = close(pair, &cur, &last, t, Pieces::One) {
+                rib.close_with(cur, run);
+                rib.retried = true;
                 break;
             }
             h *= 0.5;
             if h.is_nan() || h <= tol {
+                if near && let Some(run) = close(pair, &cur, &last, t, Pieces::Bound) {
+                    rib.close_with(cur, run);
+                    rib.retried = true;
+                    break;
+                }
                 return Err(Miss::Declined);
             }
         }
@@ -1133,6 +1238,7 @@ fn polyline(rib: &Rib, tangent_end: bool) -> Option<Marched> {
         on: [on(0)?, on(1)?],
         gap: rib.gap,
         tangent_end,
+        owed: rib.retried.then_some(scx_num::cert::Owed::ScxRetry),
     })
 }
 

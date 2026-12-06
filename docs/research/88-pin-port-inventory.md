@@ -41254,6 +41254,31 @@ measured, batch case-cost. solidcore bugs: none. pin-shape: none.
 - **Rig.** 23057 square and tilted 1e-9: op #3 (first union, Cylinder x revolved Procedural) now builds; the case moves from `unsupported #3 boolean no_exact_pcurve` to `unsupported #4 boolean nurbs` (the second union, `Nurbs { operand 1, Face 0, EdgeSurface }`). Op #3 alone (the case cut to calls 0-3) is `built truth` on both: 2 pi + (4 pi / 9) 1.9579117946862417 = 9.016945889652078, the case's own closed form for the whole (the third body adds nothing). Tilted 1e-10 and minus 1e-10 are unchanged (items 2 and 3 of boolean15).
 - **Tests.** `scx-surface fit_pcurve::tests`: `a_circle_on_a_procedural_revolution_fits_within_each_aim` (part of a turn, and a whole turn from the seam, at 1e-3 and 1e-6, against the closed form), `a_generator_turned_off_a_procedural_revolution_fits_on_its_edge` (the generator at u = 0 turned 1e-9 either way: feet past the box taken on its edge), `a_procedural_net_no_nearer_than_the_aim_is_refused` (an aim at the net's bound: `ProceduralFace`, no budget spent). No pin test covers this route directly.
 - sampled: none. retries: none (the procedural route is chosen up front from the net's proof; no fallback after a refusal). slow-downs: work added only where the fitter refused before (refused faces now fit); not measured against the pin (no pin replay of kernel_cases); scx op figures in the slice report.
+
+## swap-misc3 slice 3 as built (12-06): a variable round on a rim closed on itself (PF1472)
+
+**Found on.** PF1472 (`booleans/22816-hole-through-a-variable-round-on-a-frustums-rim` #3, `fillet_variable`). The round is a rolling-ball B-spline law (0.14, 0.28, 0.14) on a frustum's top rim, which is one edge closed on itself at its one vertex. scx refused it at four places in turn. Each is fixed here:
+
+1. **The law on a closed edge.** `EdgeLaw::on` and `law_split::chain` refused an edge whose two ends are one vertex (`size_law_not_on_edge`). The pin settles which way a law runs by comparing the two ends' distances from its start point. On a closed edge they tie, so the law runs from the start of the interval (solidcore-ops `blend.rs`, the `reversed` test). scx now does the same: a closed edge that is a law's whole chain on its own runs from its interval's start. In a longer chain it is still refused, because there it is a loop.
+2. **The fold scan's stations.** `Blend::balls_fold` solved each of its 33 scan stations from the supports' rails. Before any trace those rails are one placeholder point each (the reading's feet), so Newton's method reached only the stations near that point. The spans it could not solve came out undecided, and the scan refused them as a fold. The stations are now marched (`Seeds`). The middle station starts at the rails, each station after it starts at its neighbour's root, and the span and onset checks start at the nearest root the scan found. This is a route chosen up front, one start per station.
+3. **The law corner's direction along the edge.** `law_corner::solve` took the edge's direction at the corner from the far ends of the two pieces' rails. The two pieces of a closed edge cut at its law corners share one far vertex, so that direction was zero (`CornerError::Shape`). The direction is now the rails' own unit tangents where they leave the vertex.
+4. **The peak's crossing at its tangent ends.** `rib_march::march`'s steps fail about 0.0047 short of a foot, where the two nets' normals close up. A one-piece closing chord there sags 5.4e-6, against a tolerance of 5e-6.
+   - The existing step-failed close is scx's own fallback and was untagged. It is now declared: RD53, `Owed::ScxRetry` on the rib (`Marched::owed`), recorded by every caller in place of its own owed code. PF1493 is filed to remove it.
+   - Where the march can step no shorter, it closes once more. The chord is cut into the number of pieces its sag bound asks for, computed once (`close_pieces`: `|S''[d, d]| / 8` at the start, doubled, with `ROOM`). If that close does not hold, the rib is refused. The approach close stays at one piece.
+
+Mapping:
+- pin `blend.rs` law direction (`reversed` on the ends' distances) -> `EdgeLaw::on` / `law_split::chain`: whole.
+- pin `classify` direction -> `law_corner::solve` `along`: scx's own reading, from the rails' tangents.
+- pin `curve_between` -> `rib_march::march` tangent-end close: scx's own, declared.
+- `balls_fold` is scx's own check. Its stations are seeded by continuation.
+
+**Rig.** 22816 now reads `built rig`: it equals the rig's measured volume. The case's closed form is a range, [21.920, 21.963], which the build is inside. No other line moved (full t_rig run).
+
+**Tests.**
+- Added: scx-blend `law::a_law_on_a_rim_closed_on_itself_runs_from_its_vertex`. It builds the frustum's rim round with the 22816 law, checks the result is a solid, and checks that the volume removed lies between the rim's constant 0.14 and 0.28 rounds. It fails on main.
+- None removed.
+
+sampled: none new (ribs closed by the step-failed branch now owe `ScxRetry`, RD53, where they owed their caller's code). retries: ScxRetry (RD53) on the existing step-failed close in `rib_march::march`. Its bound-cut close at the end of that branch is part of the same declared fallback, checked once. slow-downs: see the slice report. solidcore bugs: none. pin-shape: none.
 ## defeature4 port slice 2 as built (12-06): PF1239, a fuse carries its side face's seam
 - `solidcore::blend::feature_executive::ext_surface_rebuild` (the pin builds `extended_surface_5_flathead_screw_top` by
   it) -> `scx_local::delete::fuse_pair` (wider, exact): a slot across a screw head whose floor stands on the head's
