@@ -39388,6 +39388,51 @@ Mapping:
 Counts are the pin's plus one collapsed edge at each horn torus's apex: 24/50/27 against 24/49/27, and 32/74/42 against 32/72/42. This is scx's existing horn-torus form and is asserted.
 
 sampled: none. retries: none. The pin's Auto demotion retry is not ported. scx decides Auto up front. slow-downs: one scan of `edge_turns` per turn corner (empty by default); not measured, batch case-cost. solidcore bugs: none.
+## sketch1 port slice 1 as built (12-06): PF1359, the pin's profile detection tests in the replay
+
+The 15 pin `tests.rs` profile detection tests (sketch `profiles.rs` behaviour) are now replayed
+through `scx_planar::find_profiles` (`t_sketch_replay.rs` `detection_profile_cases`, every
+variant the pin test loops over, one key per variant), checked against each test's own
+asserts (areas, the region at a point, which pieces bound it, closed outlines within the
+test's distance).
+
+Pin -> scx, one change to `find_profiles` (scx-planar `profiles.rs`):
+
+- `wrapped_by_join`: a piece no longer than the zone whose joined ends crossed (so it runs
+  nearly the whole circle) is a point, as the pin makes a piece no longer than
+  `ENDPOINT_JOIN_TOL` between the same two nodes one node (#14512). Partial: the pin's
+  rule also drops short lines and short arcs between the same nodes whose ends did not cross;
+  scx's join already makes those a point.
+
+Naming, a difference kept on purpose: where pieces overlap (a side drawn onto another, a
+circle drawn twice) scx names every copy on the region (its own test
+`duplicate_outlines_drawn_both_ways_keep_one_region_and_name_both_copies`); the pin names
+the first drawn and keeps the others in a per-edge `also` list. The replay checks the pin's
+names plus the twins.
+
+Replay results (61 lines): 43 match the truth; 13 (the 12 touching-circle variants of
+`a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once` and
+`circle_crossing_hexagon_sides_near_the_corners_finds_every_region#radius_1.15469`) are
+`unsupported`, the region pinched at a touch (PF1155, ruled to build after the area-port
+rows); 5 differ and are left as gaps:
+
+- `a_cap_whose_arcs_leave_a_ring_along_its_sides_closes_a_profile#lift_-0.000001`: no
+  profile through the cap.
+- `circle_touching_two_caps_corner_closes_the_regions_there#e_0.00008_tilt_0.0000055`: the
+  region left of the circle is missing (3 profiles, wanted 5).
+- `two_caps_leaving_one_line_along_its_direction_each_close_a_profile` (all 3 tilts): no
+  profile under the narrow cap, whose start lies 2e-5 mm past the top line's end where two
+  other ends already join (scx's join pairs each end with one other; the pin merges the
+  cluster); tilt 1e-7 is refused `Undecided`.
+
+The replay test for `curves_lying_on_one_another_do_not_chain_past_the_tolerance` runs at
+the pin's on-curve tolerance (1e-6) rather than its 1e-4 endpoint join: at 1e-4 scx makes
+the two circles 16e-6 apart one curve. `a_circle_drawn_twice_is_one_hole` is checked as one
+disc named by both twins (the pin lists the disc once per twin).
+
+- Tests added: scx-planar `find_profiles::arcs_shorter_than_the_zone_beside_a_touching_line_are_points`;
+  61 replay lines. None removed.
+- retries: none. sampled: none new. solidcore bugs: none.
 
 ## swap seg1 slice 1 as built (12-06, area-swap-seg1-1): profile NURBS curves as their segments (PF1041, PF1274 rest)
 
