@@ -43182,3 +43182,10 @@ inside out (test-gaps line, pin `sewing_preserves_inward_cavity_orientation` fir
   `nest_cavities`). One with a cavity also finishes its solid pieces alone and classifies one
   point per cavity. A one-piece solid does no extra work. solidcore bugs: none. pin-shape:
   none.
+
+## offset12 port slice 2 as built (12-06): PF1508, Join::Round through the feature split
+
+- Test only. `features::shell_by_features` with `Join::Round` had no test. scx-offset tests/shell_open_features.rs `a_block_with_two_holes_close_together_shells_closed_rounded_to_its_closed_form`: a 60 x 30 x 20 block less two blind holes r 5 to z = 10, 12 apart, shelled closed by 2. The grown holes run into each other, the rounded offset refuses TopologyChanges, the block is no prism, and the feature split builds it: 14052.520810402860 by closed form (tanh-sinh over the rounded floors), held to 1e-9 and checked solid. The pin's rounded `offset_solid` refuses this block (Unsound NotManifoldSolid), so this builds past the pin, held to truth. Companion `a_block_with_two_holes_close_together_shells_closed_to_its_closed_form` (extended, 14114.353091340778; the pin gives 14114.353091340781), which an earlier shell route builds.
+- Tried first: the 19692 cut ball with seven holes under Join::Round (closed form 2395827666.8991585; the pin's rounded offset refuses it, status 1001). scx ran more than 18 min with the unlimited test budget, in the Round offset's tube insertion (scx_blend room -> scx_check faces_cross -> scx_ssi general loops survey), so it was dropped as a test and reported.
+- Open shells under Join::Round through features: still excluded (PF1508's second half); not started.
+- sampled: none. retries: none. slow-downs: none added (test only, both tests under 0.1 s). solidcore bugs: none (the pin refuses where scx builds to the closed form). pin-shape: none.
