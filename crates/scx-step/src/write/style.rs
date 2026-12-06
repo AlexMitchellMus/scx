@@ -115,8 +115,13 @@ impl std::error::Error for BadColour {}
 
 /// Styles `item` with `colour`: a `STYLED_ITEM` over a shared chain of `COLOUR_RGB`, fill
 /// area, surface side style (with `SURFACE_STYLE_TRANSPARENT` when not opaque) and style
-/// assignment (the pin's `style`).
-pub(super) fn style(w: &mut Writer, item: u64, colour: &Colour) -> Result<u64, P21Error> {
+/// assignment (the pin's `style`). The IGES reader styles its restated faces and solids with
+/// it too.
+///
+/// # Errors
+///
+/// The writer's refusals.
+pub fn style(w: &mut Writer, item: u64, colour: &Colour) -> Result<u64, P21Error> {
     let [red, green, blue] = colour.rgb;
     let rgb = w.add(Instance::simple(
         "COLOUR_RGB",

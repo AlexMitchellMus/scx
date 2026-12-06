@@ -22,8 +22,12 @@
 //! - **Assemblies** (groups 402, subfigure definitions 308 and instances 408) become products
 //!   and placed occurrences ([`assembly`], KS-64): each definition's solids and surfaces are its
 //!   product's shape, sewn within the definition, and [`scx_step::ProductTree`] places them.
-//!
-//! Colours are not carried (PF1643).
+//! - **Colours** (PF1643): a face's (510, 144, 143 or bare 128) or a solid's (186) colour,
+//!   its directory entry's colour number (1 to 8, the specification's black, red, green, blue,
+//!   yellow, magenta, cyan and white) or a colour definition (314, percentages and its name)
+//!   it points to, styles the restated face or solid (`STYLED_ITEM`, written by
+//!   [`scx_step::write::style`]); [`scx_step::presentation::presentation`] reads them back by
+//!   entity, and [`scx_step::Built::faces`] maps a face entity to its face.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -37,6 +41,7 @@ use scx_p21::part42::geom::{
 };
 use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
+use scx_step::write::Colour;
 use scx_step::{Import, ReadOptions};
 
 use crate::error::{IgesError, Malformed};
@@ -365,6 +370,8 @@ struct Tr<'f> {
     splines: Vec<Nurbs>,
     /// Trim gaps left open (past [`MAX_TRIM_GAP`]).
     open_gaps: usize,
+    /// The colours of restated faces and solids, by STEP entity.
+    styles: Vec<(u64, Colour)>,
 }
 
 fn missing(de: i64) -> IgesError {
@@ -1077,11 +1084,40 @@ struct Edge {
     mid: V3,
 }
 
-/// A face being assembled: surface, sense, loops of (edge, forward).
+/// A face being assembled: surface, sense, loops of (edge, forward), colour.
 struct FaceB {
     surface: Arc<Surface>,
     sense: bool,
     loops: Vec<Vec<(usize, bool)>>,
+    colour: Option<Colour>,
+}
+
+/// The colour of the entity `seq` (the pin's `color_of`): its directory entry's colour number,
+/// one of the specification's eight (IGES 5.3 §2.2.4.4.13), or the colour definition (314) it
+/// points to (percentages, each clamped to 0 to 100, and its name). None for no colour, a
+/// pointer to anything else, or a definition that does not read.
+fn colour_of(t: &Tr<'_>, seq: i64) -> Option<Colour> {
+    let de = t.de(seq).ok()?;
+    let (rgb, name) = match de.color {
+        c if c < 0 => {
+            let d = t.de(c.checked_neg()?).ok()?;
+            if d.typ != 314 {
+                return None;
+            }
+            let ch = |i: usize| d.real(i).ok().map(|x| (x / 100.0).clamp(0.0, 1.0));
+            ([ch(1)?, ch(2)?, ch(3)?], d.text(4))
+        }
+        1 => ([0.0, 0.0, 0.0], ""),
+        2 => ([1.0, 0.0, 0.0], ""),
+        3 => ([0.0, 1.0, 0.0], ""),
+        4 => ([0.0, 0.0, 1.0], ""),
+        5 => ([1.0, 1.0, 0.0], ""),
+        6 => ([1.0, 0.0, 1.0], ""),
+        7 => ([0.0, 1.0, 1.0], ""),
+        8 => ([1.0, 1.0, 1.0], ""),
+        _ => return None,
+    };
+    Colour::new(rgb, 1.0, name).ok()
 }
 
 impl FaceB {
@@ -1245,8 +1281,13 @@ fn boolean(b: bool) -> Param {
 }
 
 /// Faces sewn by `sw` written as a shell: its id and whether it closes (every edge used once
-/// each way).
-fn write_shell(w: &mut Writer, sw: &Sewer, faces: &[FaceB]) -> Result<(u64, bool), P21Error> {
+/// each way). Each coloured face's colour goes into `styles`.
+fn write_shell(
+    w: &mut Writer,
+    sw: &Sewer,
+    faces: &[FaceB],
+    styles: &mut Vec<(u64, Colour)>,
+) -> Result<(u64, bool), P21Error> {
     // Vertices are written as the shell's edges use them (a sewer may hold several shells).
     let mut vids: BTreeMap<usize, u64> = BTreeMap::new();
     let mut eids: BTreeMap<usize, u64> = BTreeMap::new();
@@ -1312,10 +1353,14 @@ fn write_shell(w: &mut Writer, sw: &Sewer, faces: &[FaceB]) -> Result<(u64, bool
             continue;
         }
         let sf = p42::surface(w, &f.surface)?;
-        fids.push(w.add_distinct(Instance::simple(
+        let id = w.add_distinct(Instance::simple(
             "ADVANCED_FACE",
             vec![s(""), refs(&bounds), r(sf), boolean(f.sense)],
-        ))?);
+        ))?;
+        if let Some(c) = &f.colour {
+            styles.push((id, c.clone()));
+        }
+        fids.push(id);
     }
     // Closed: every edge used once each way, and every loop runs on from vertex to vertex (a
     // trim gap left open leaves a loop broken even when its edges pair up).
@@ -1373,6 +1418,9 @@ fn brep(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
             vec![s(name), r(s0), refs(&voids)],
         ))?
     };
+    if let Some(c) = colour_of(t, seq) {
+        t.styles.push((id, c));
+    }
     Ok(Item::Solid(id))
 }
 
@@ -1405,7 +1453,7 @@ fn brep_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, outward: bool, xf: &Xf) 
         return Err(t.bad(seq, Malformed::Degenerate));
     }
     orient(&mut faces);
-    Ok(write_shell(w, &sw, &faces)?)
+    Ok(write_shell(w, &sw, &faces, &mut t.styles)?)
 }
 
 fn brep_face(
@@ -1459,6 +1507,7 @@ fn brep_face(
         surface,
         sense: true,
         loops,
+        colour: colour_of(t, seq),
     })
 }
 
@@ -1502,10 +1551,11 @@ fn brep_edge(t: &mut Tr<'_>, sw: &mut Sewer, list: i64, ndx: i64, xf: &Xf) -> R<
     Ok(sw.edge(&s))
 }
 
-/// A face read from a trimmed or bounded surface, its loops not yet sewn.
+/// A face read from a trimmed or bounded surface, its loops not yet sewn, and its colour.
 struct Draft {
     surface: Arc<Surface>,
     loops: Vec<Vec<Seg>>,
+    colour: Option<Colour>,
 }
 
 /// A trimmed (144) or bounded (143) surface, or a bare B-spline surface, as a face.
@@ -1557,7 +1607,11 @@ fn trimmed(t: &mut Tr<'_>, seq: i64) -> R<Draft> {
     if loops.is_empty() {
         return Err(de.refuse(Malformed::OpenLoop));
     }
-    Ok(Draft { surface, loops })
+    Ok(Draft {
+        surface,
+        loops,
+        colour: colour_of(t, seq),
+    })
 }
 
 /// The model-space curve of a curve on a surface (142) bounding a trimmed `surface`, its
@@ -1735,6 +1789,7 @@ fn sew(t: &mut Tr<'_>, sw: &mut Sewer, faces: Vec<Draft>) -> Vec<FaceB> {
                 surface: f.surface,
                 sense: true,
                 loops,
+                colour: f.colour,
             }
         })
         .collect()
@@ -1793,7 +1848,7 @@ fn sew_surfaces(t: &mut Tr<'_>, w: &mut Writer, seqs: &[i64], name: &str) -> R<V
     // Faces that share no edge, directly or through others, are separate bodies.
     let mut items = Vec::new();
     for (k, piece) in connected(faces).into_iter().enumerate() {
-        let (shell, closed) = write_shell(w, &sw, &piece)?;
+        let (shell, closed) = write_shell(w, &sw, &piece, &mut t.styles)?;
         let name = if k == 0 {
             name.to_owned()
         } else {
@@ -1856,6 +1911,7 @@ pub fn to_step(f: &File) -> Result<Translated, IgesError> {
         composites: Vec::new(),
         splines: Vec::new(),
         open_gaps: 0,
+        styles: Vec::new(),
     };
     let mut w = Writer::new();
     let app = w.add_distinct(Instance::simple(
@@ -1891,6 +1947,9 @@ pub fn to_step(f: &File) -> Result<Translated, IgesError> {
         geometry: ctx,
     };
     let items = assembly.write(&mut t, &mut w, &solids, &cxs)?;
+    for (item, c) in &t.styles {
+        scx_step::write::style(&mut w, *item, c)?;
+    }
     let description = FileDescription {
         description: vec!["IGES import".to_owned()],
         implementation_level: "2;1".to_owned(),

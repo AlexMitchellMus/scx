@@ -48709,6 +48709,31 @@ readings and nesting certified). solidcore bugs: none. pin-shape: none.
 - Tests: the two count rows (refused -> built truth) with their closed-form TRUTHS; `pin_move_pm1_3a` (scx's own construction of the same sphere cases) unchanged and passing. Not portable as a scx-blend test: the pin body's topology (two-edge rim, no touch, no collapsed pole) comes from the pin's Boolean; scx's Boolean records the touch and the pole's edge. Seen on the way: `pin_move_pm1_3a::a_round_on_a_spheres_rim_turned_a_little_builds` is `#[ignore]`d but passes on main too.
 - Cost: scx op (difftest run of the case less one matching nothing, instructions:u, one pinned core, best of 3, includes volume and checks): 457.9M (pt-8645), 446.7M (pt-92f9); main refused both. Pin op: not measured (pin-cost.sh has no driver for the pin-test captures).
 - sampled: none. retries: none (the up-front plan choice, no fallback). slow-downs: not measured beyond the op above (batch case-cost); the added work is one chain lookup at a two-link Join and one axis check per pole. solidcore bugs: none. pin-shape: none.
+## offset-exec5 port slice 1 as built (12-06): PF1651 NURBS lens past its vanishing
+
+**Gap.** The cylinder of radius 10 and height 20 less a degree-2 loft through three circles about the vertical through (-30, 0) (radius 11 at z = -1, 15 at 11, 23 at 23) leaves a lens on the loft's rational spline off the top rim, its material outside. Shelled closed by d, the pin builds every d; scx built d = 0.5 and refused `TopologyChanges` from d = 1 (`round_lens` reads no NURBS face). The NURBS half of PF1265 (OE4-1 did the cone).
+
+**Route (decided up front, certified, no sampling).** `scx_offset::lens::spline_lens`: a lens (`lens_of`) on a NURBS face, moved in by `keep`, whose neighbours meet in a circle (`meet_circle`), is empty where the moved meet keeps at least `keep` (less the resolution) from the surface over the face's parameter box. `keeps_off` proves that lower bound: each parameter box's piece is cut out (`NurbsSurface::restrict`) and enclosed by the box of its control points (positive weights), halved both ways while the bound (`Ring::gap`: the circle's exact distance from the box's middle less half its diagonal) falls short. It fails at a net corner (a surface point) nearer than the bound, at a piece within the resolution across, or one that halves no further in f64: the stop is the definition's (adaptive subdivision by a stated bound, not a retry). No new constant or tolerance.
+
+**Proof on the result** (`spline_clear`, from `Lens::inside`, which now takes the body and the context). Moved in, the body is B0 (without the lens) less the far side L of the face F; a point x of B0's offset outside L is at least min(keep, |x - F|) from L, since a nearest point of L lies on F or beyond B0's boundary, which x keeps keep from. So every face of the offset must keep keep from the surface (`keeps_off` with `box_gap`, the face's box from `extent` along x, y, z) and each shell of it must lie in the body's material: one vertex per shell, `scx_bodyq::classify_point` In a solid region (a shell clear of F and, as an inward offset, of the rest of the boundary never crosses it).
+
+**Rows moved.** d 1, 1.31, 2, 2.5, 3 now build: the body less the moved cylinder, 7 faces, at the pin's volumes within 1e-9 (1702.305517137, 2159.502067784, 3065.756728795, 3632.028804604, 4127.615045708) and the closed form. d 0.5 unchanged (face-by-face, 895.7735659 vs the pin's 895.773567403, 1.7e-9 apart as on main). The moved rim keeps about 0.0088 more than d at d = 1; the lens goes from d ≈ 0.98.
+
+**Tests.** Added `t_offset_inputs::a_nurbs_lens_with_its_material_outside_shelled_past_its_offset_goes` (scx-difftest; the body is the pin's record, `tests/data/offset-inputs/nurbs_lens.json.gz`, made once by the pin's own operations; d 0.5 to 3 against the pin and the closed form, `Class::Solid`, same bytes twice); `lens::tests::a_patchs_least_distance_is_bounded_by_halving` (scx-offset: the bound on a flat patch against a circle and a box, and the budget). Removed: none. The pin has no test of this case.
+
+**Cost** (instructions:u, best of 3, one pinned core, same host; op only = shell run less the run that skips it; scx bodies opened from the pin's record):
+
+| d | pin op | main op | branch op |
+|---|---|---|---|
+| 0.5 (built) | 15.166G | 2.866G | 2.866G |
+| 1 | 10.529G | 3.767G (refused) | 0.423G |
+| 1.31 | 10.036G | refused | 0.082G |
+| 2 | 10.002G | refused | 0.068G |
+| 3 | 9.192G | refused | 0.066G |
+
+The added work is the halving search (`keeps_off`, one budget unit per piece): once for the moved meet, once per face of the offset, plus one point classification per shell; at d = 0.5 the search ends at a net corner nearer than d and costs nothing measurable.
+
+sampled: none (the bound is certified: control-net hulls of exact cuts, positive weights). retries: none (the search is adaptive subdivision by a stated bound; no fallback, the face-by-face route is chosen when the lens is not shown empty, as before). slow-downs: none measured (0.5 unchanged; built cases 0.04x-0.007x the pin). solidcore bugs: none. pin-shape: none.
 
 ## cadir-model2 slice 1 as built (12-06): PF1649, coedge pcurves in the CADIR model
 
@@ -48872,6 +48897,24 @@ sampled: none. solidcore bugs: none. pin-shape: none.
 **Cost** (scx-iges test programs, one test each, instructions:u, one pinned core, best of 3, main vs branch): trimmed box 13.844M -> 13.798M, six patches 27.763M -> 27.704M, analytic round trips 1364.45M -> 1364.25M (the pointer-field scan is cheaper than main's every-parameter scan). The added structure read is two passes over the entities. Pin op not measured: the pin's importer is in SolidCraft's kernel crate, which the pin probes do not drive.
 
 sampled: none. retries: none. slow-downs: none measured (above). solidcore bugs: none. pin-shape: none.
+
+## iges-asm1 port slice 2 as built (PF1643, 12-06): IGES colours on import and export
+
+**Row.** PF1643 (tier P, SolidCraft swap gap, gist triage PF-new-j): scx-iges read and wrote no colours. The pin (`crates/kernel/src/iges_in.rs` `color_of`, `write_shell`, `brep`, `translate`; `iges_out.rs` `W::color`, `shell`, `top_level`) reads and writes them. SolidCraft's kernel crate, so no `pin_fn_ledger.tsv` rows. Stacked on slice 1 (KS-64).
+
+**Built, import.** `to_step::colour_of` (the pin's `color_of`): a directory entry's colour number 1-8 (the specification's black, red, green, blue, yellow, magenta, cyan, white) or a pointer to a 314 (percentages / 100, clamped to [0, 1]); a pointer to anything else, or a 314 that does not read, is no colour and refuses nothing. Read for each B-rep face (510), each trimmed, bounded or bare surface face (144, 143, 128) and each solid (186), and written as a `STYLED_ITEM` on the restated `ADVANCED_FACE` or solid by `scx_step::write::style` (the STEP writer's style chain, made public for it; one implementation, the same chain the pin wrote by hand). No IGES-only form: the consumer reads colours with `scx_step::presentation::presentation(&translated.exchange)` by entity and maps face entities with `Built::faces`. Differs from the pin on purpose: components stay f64 (the pin rounded through f32), and a 314's name (CNAME) becomes the colour's name (the pin dropped it).
+
+**Built, export.** `scx_iges::Body` gains `colour` and `faces` (as `scx_step::write::Body`, with a `Body::new` constructor): the body colour marks its 186/514 top-level entities, a face colour its 510, each through one 314 per distinct colour (and name), status `00000200`, an unnamed colour's CNAME left out. A face colour naming a face the body does not have is refused `BodyCause::NotItsFace` (as the STEP writer). IGES has no transparency: opacity is not written.
+
+- `pin iges_in.rs::color_of -> scx_iges::to_step::colour_of` (whole; plus CNAME).
+- `pin iges_in.rs::write_shell` (styles), `brep` (solid colour), `brep_face`, `trimmed`, `sew` (colour carried), `translate` (style chain) `-> scx_iges::to_step` same functions + `scx_step::write::style` (whole).
+- `pin iges_out.rs::W::color -> scx_iges::write::W::colour` + `W::paint` (whole; plus CNAME); `shell`, `top_level`, `layout` status `-> scx_iges::write` (whole).
+
+**Tests** (`tests/iges.rs`): ported `colour_definitions_are_unnamed_independent_definitions` (with the pin's `round_trip` colour check); added `face_colours_and_named_body_colours_round_trip`, `a_colour_on_a_face_the_body_does_not_have_is_refused`, `trimmed_surfaces_carry_their_directory_colours` (number, named 314 clamped, pointer to a non-colour). Removed: none.
+
+**Cost** (scx-iges test programs, instructions:u, one pinned core, best of 3, slice 1 vs slice 2, files with no colours): trimmed box 13.799M -> 13.801M, six patches 27.703M -> 27.716M, analytic round trips 1364.25M -> 1364.14M (one directory read per face; noise level). Pin op not measured (SolidCraft kernel crate, no pin probe drives it).
+
+sampled: none. retries: none. slow-downs: none measured. solidcore bugs: none. pin-shape: none.
 ## boolean47 port slice 1 as built (PF1654, 12-06): a rim grazing a block side a hair inside its tangent, bridged to the corner
 
 **Cases.** scx-boolean `tangent_block`: the union of the cylinder r 12.5 (height 50) and the block 50 x (25 - d) x 25 standing `d` inside the cylinder\x27s tangent plane y = -12.5 (the pin\x27s #20421 rig, `a_round_ends_on_a_side_a_hair_off_its_cylinders_tangent_plane`). Main refused `Defect(LooseSpan{operand 0, edge 0})` at d = 9e-6, 9.9e-6 and 1e-5 and built every other standoff tried (0 to 1e-4 and -1e-7 to -1e-4).
@@ -48933,3 +48976,44 @@ on every rolled blend whose faces are not two planes, +1.8 to +2.3 % of the op o
 cases measured; scx's refusal of the elliptic quarter at r 5 costs 5x the pin's. sampled:
 `TooTight` from a station read owes `BallNotEnclosed`; `BallFolds` owes `BallsFold`.
 solidcore bugs: none. pin-shape: none.
+## PF1179 boolean46 slice 1 as built (12-06, area-boolean46-1): kept faces' touches, PF1652 tag, PF1657
+
+boolean44's slice 2 (WIP f296ba216) rebased onto main, finished, plus PF1657.
+
+- `scx_local::replace::kept_touch_parts` ports the pin's `split_kept_face_pinches` (vertex_fans.rs, with
+  the offset's `parts`: `moves(..) > tolerance` read as `within_coincidence_tol`) into `touches_parting`:
+  a face the replacement keeps that passes a vertex twice (one loop twice, or two loops meeting) is
+  parted up front where a replaced face across exactly one side moves off the vertex past the
+  coincidence reach. Partial: a vertex passed three times or more, or at a seam end, is left to
+  `replace_parting`'s refused-then-parted route. `cut_pinches_where` is replaced (the loop is read as
+  it stands, the vertex goes into the parting set); `sides_part` is inline.
+- `replace_parting`'s refused-then-parted rerun (since PF741) is scx's own retry: it now owes
+  `Owed::ScxRetry` where its result is taken (ruling PF1652, removal tier L). Behaviour unchanged.
+  Fire counts (side channel, boolean44's slice-2 code, unchanged here): scx-local/offset/make/blend
+  tests tried 566 / taken 57; t_rig tried 14 / taken 1.
+- Open case decided: `pin_move_pm1_8c::a_tapered_boss_moved_in_off_anothers_rim_parts_their_vertex`
+  moved out by 2e-5 to 1e-2. Pin probe (303f928276, `solidcore_ops::offset::offset_faces`): every depth
+  from 1e-5 to 1e-2 refuses `LoopsCross { crossing: Unmerged }`. scx's `offset_faces` (Join::Extend)
+  now parts the touch up front and cuts the two cones along their meet over the lens (the pin's
+  `cut_passing_walls` route, #18301): Solid, the two lens corners at the rims' crossing in closed
+  form (y = (r^2 - 0.07^2) / 0.28), one cone-cone edge between them, and the volume of the union
+  less the lens (lens by quadrature of the two circles' overlap: 2.5e-12 at 3e-5, 5.1e-6 at 1e-2;
+  the 1e-2 check reads the lens at 3e-7 relative, so it is a real check). Most concretely correct
+  wins: the offset's build stands. `move_faces` refuses the crossing loops (`LoopsCross`, as the
+  pin), and at 1e-5 both still refuse. Test rewritten to say so.
+- PF1657: `scx_boolean::geom::Operands::closed_form` refuses `BooleanUnsupported::Unbounded` where
+  the coincidence reach is no accuracy, instead of reading the given accuracies (as PF1632 in
+  scx-check). Callers (faceface, reading, build's `coincide`) carry the refusal. Only reachable with
+  an accuracy near f64::MAX and coordinates past about 3e306; no case changes.
+- Tests: added `pin_move_pm1_8c::a_boss_wall_moved_off_a_notch_corner_it_shares_parts_the_kept_face`
+  (SolidCraft's notch-corner case, 648 closed form) and `scx-boolean tests::apart::
+  a_coincidence_reach_past_every_accuracy_is_refused_unbounded`; changed
+  `a_tapered_boss_moved_in_off_anothers_rim_parts_their_vertex` (above). None removed.
+- Cost (instructions:u, one core, best of 3, test alone): a_boss_wall test 42.22M main -> 41.97M
+  (main built it through the rerun); a_touching_pins_side_moved_in 1588.65M -> 1591.34M (+0.17%,
+  the kept-face walk). The tapered boss moved out is newly built; the pin refuses it, so no pin op
+  to compare. Corpora: batch case-cost (coordinator).
+- retries: no new retry; the existing scx retry in replace_parting now carries Owed::ScxRetry
+  (PF1652). slow-downs: +0.17% on the touching-pins test (kept-face walk at every touch vertex);
+  corpora not measured (batch case-cost). sampled: none. solidcore bugs: none (the pin's refusal is
+  a missing route, not a wrong answer). pin-shape: none.

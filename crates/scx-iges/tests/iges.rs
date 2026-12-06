@@ -26,6 +26,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_step::ReadOptions;
+use scx_step::write::Colour;
 
 type V = [f64; 3];
 
@@ -86,7 +87,7 @@ fn close(a: f64, b: f64, rel: f64) {
 }
 
 fn write(body: &Brep, name: &str) -> String {
-    run(|cx| write_bodies(&[Body { name, body }], &WriteOptions::default(), cx)).unwrap()
+    run(|cx| write_bodies(&[Body::new(name, body)], &WriteOptions::default(), cx)).unwrap()
 }
 
 /// Imports `text`: the bodies built, with their names.
@@ -213,6 +214,8 @@ fn analytic_solids_round_trip_to_their_closed_form_volumes() {
 #[derive(Default)]
 struct Iges {
     ents: Vec<(i64, i64, i64, String)>,
+    /// Directory colour fields, by entity pointer (0 when absent).
+    colours: std::collections::BTreeMap<i64, i64>,
 }
 
 impl Iges {
@@ -254,7 +257,7 @@ impl Iges {
             d += &format!(
                 "{typ:>8}{:>8}{:>8}{:>8}{form:>8}{:>8}{:>8}{:>8}{:>8}D{:>7}\n",
                 0,
-                0,
+                self.colours.get(&(de as i64)).copied().unwrap_or(0),
                 chunks.len(),
                 "",
                 "",
@@ -1012,4 +1015,208 @@ fn a_root_surface_that_cannot_be_read_is_named_in_a_warning() {
     let (imp, tr) = import_all(&f.text());
     assert_eq!(tr.skipped, [IgesError::Unsupported { de: 3, typ: 118 }]);
     assert_eq!(imp.built.len(), 1);
+}
+
+fn block(o: V, size: V) -> Brep {
+    scx_make::block(&at(o), size.map(mm), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// The surface look of each styled item of a translation.
+fn looks(
+    tr: &scx_iges::Translated,
+) -> std::collections::BTreeMap<u64, scx_step::presentation::Style> {
+    scx_step::presentation::presentation(&tr.exchange).styles
+}
+
+/// The directory entries (first lines) of `text` of type `typ`, each with its parameters.
+fn entries_of(text: &str, typ: &str) -> Vec<(String, String)> {
+    let section = |c: u8| {
+        text.lines()
+            .filter(move |l| l.as_bytes().get(72) == Some(&c))
+            .collect::<Vec<_>>()
+    };
+    let (d, p) = (section(b'D'), section(b'P'));
+    d.chunks(2)
+        .filter(|pair| pair[0][..8].trim() == typ)
+        .map(|pair| {
+            let seq = pair[0][73..].trim().to_owned();
+            let params: String = p
+                .iter()
+                .filter(|l| l[64..72].trim() == seq)
+                .map(|l| l[..64].trim_end())
+                .collect();
+            (pair[0].to_owned(), params)
+        })
+        .collect()
+}
+
+/// A body colour is written as a colour definition (314) IGES 5.3 readers accept: entity use
+/// flag 02, "definition", subordinate switch 00 (§2.2.4.4.9, §4.76), and an unnamed colour's
+/// CNAME left out rather than written as `0H`. Two colours read back unchanged. Ported from the
+/// pin's `colour_definitions_are_unnamed_independent_definitions` and `round_trip`.
+#[test]
+fn colour_definitions_are_unnamed_independent_definitions() {
+    let a = block([0.0; 3], [1.0, 2.0, 3.0]);
+    let b = block([5.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+    let (ca, cb) = (
+        Colour::opaque([1.0, 0.5, 0.0]).unwrap(),
+        Colour::opaque([0.0, 0.25, 1.0]).unwrap(),
+    );
+    let text = run(|cx| {
+        write_bodies(
+            &[
+                Body {
+                    colour: Some(&ca),
+                    ..Body::new("A", &a)
+                },
+                Body {
+                    colour: Some(&cb),
+                    ..Body::new("B", &b)
+                },
+            ],
+            &WriteOptions::default(),
+            cx,
+        )
+    })
+    .unwrap();
+    let defs = entries_of(&text, "314");
+    assert_eq!(defs.len(), 2);
+    for (d, params) in &defs {
+        assert_eq!(&d[64..72], "00000200", "{d}");
+        assert!(!params.contains("0H"), "{params}");
+        assert_eq!(
+            params.trim_end_matches(';').split(',').count(),
+            4,
+            "{params}"
+        );
+    }
+    let (imp, tr) = import_all(&text);
+    let looks = looks(&tr);
+    let colours: Vec<[f64; 3]> = imp.built.iter().map(|b| looks[&b.entity].colour).collect();
+    assert_eq!(colours, [[1.0, 0.5, 0.0], [0.0, 0.25, 1.0]]);
+}
+
+/// A face's own colour marks its face (510) and a named body colour its solid; both read back
+/// onto the restated face and solid, the name kept, one definition per colour.
+#[test]
+fn face_colours_and_named_body_colours_round_trip() {
+    let body = block([0.0; 3], [2.0, 3.0, 4.0]);
+    let top = body.faces().nth(2).unwrap().id();
+    let steel = Colour::new([0.5, 0.5, 0.5], 1.0, "Steel").unwrap();
+    let faces = [(top, Colour::opaque([1.0, 0.0, 0.0]).unwrap())];
+    let text = run(|cx| {
+        write_bodies(
+            &[Body {
+                colour: Some(&steel),
+                faces: &faces,
+                ..Body::new("Box", &body)
+            }],
+            &WriteOptions::default(),
+            cx,
+        )
+    })
+    .unwrap();
+    assert_eq!(entries_of(&text, "314").len(), 2);
+    let (imp, tr) = import_all(&text);
+    let looks = looks(&tr);
+    let built = &imp.built[0];
+    let solid = &looks[&built.entity];
+    assert_eq!(
+        (solid.colour, solid.name.as_deref()),
+        ([0.5, 0.5, 0.5], Some("Steel"))
+    );
+    let red: Vec<_> = built
+        .faces
+        .iter()
+        .filter(|(e, _)| looks.get(e).is_some_and(|s| s.colour == [1.0, 0.0, 0.0]))
+        .collect();
+    assert_eq!(red.len(), 1);
+    let face = built.body.face(red[0].1).unwrap();
+    // The red face is the block's face of the same plane.
+    let want = body.face(top).unwrap().bounding_box().unwrap();
+    let got = face.bounding_box().unwrap();
+    let centre = |b: scx_num::extent3d::Extent3d| {
+        let (lo, hi) = (b.min(), b.max());
+        [lo.x + hi.x, lo.y + hi.y, lo.z + hi.z].map(|c| c / 2.0)
+    };
+    near(centre(want), centre(got));
+    assert_eq!(looks.len(), 2);
+}
+
+/// A face colour naming a face the body does not have is refused, as the STEP writer does.
+#[test]
+fn a_colour_on_a_face_the_body_does_not_have_is_refused() {
+    let small = scx_make::cylinder(
+        &at([0.0; 3]),
+        mm(1.0),
+        mm(1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let other = block([0.0; 3], [1.0, 1.0, 1.0]);
+    let missing = other
+        .faces()
+        .map(|f| f.id())
+        .find(|f| small.face(*f).is_none())
+        .unwrap();
+    let faces = [(missing, Colour::opaque([1.0, 0.0, 0.0]).unwrap())];
+    let got = run(|cx| {
+        write_bodies(
+            &[Body {
+                faces: &faces,
+                ..Body::new("C", &small)
+            }],
+            &WriteOptions::default(),
+            cx,
+        )
+    });
+    let Err(IgesError::Body { body: 0, cause }) = got else {
+        panic!("{got:?}")
+    };
+    assert_eq!(cause.name(), "step_write_not_its_face");
+}
+
+/// Trimmed surfaces read their directory colours: a colour number (2, red), a colour definition
+/// (314, percentages clamped, named), and a pointer to something that is no colour definition
+/// (no colour, and nothing refused).
+#[test]
+fn trimmed_surfaces_carry_their_directory_colours() {
+    let mut f = Iges::default();
+    trimmed_box(&mut f, 0.0, 0.0);
+    let faces: Vec<i64> = (0..f.ents.len())
+        .filter(|k| f.ents[*k].0 == 144)
+        .map(|k| 2 * k as i64 + 1)
+        .collect();
+    let def = f.add(
+        314,
+        0,
+        0,
+        &["0.".into(), "50.".into(), "150.".into(), "4HSea1".into()],
+    );
+    f.colours.insert(faces[0], 2);
+    f.colours.insert(faces[1], -def);
+    f.colours.insert(faces[2], -faces[3]);
+    let (imp, tr) = import_all(&f.text());
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    let looks = looks(&tr);
+    let mut got: Vec<([f64; 3], Option<String>)> =
+        looks.values().map(|s| (s.colour, s.name.clone())).collect();
+    got.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert_eq!(
+        got,
+        [
+            ([0.0, 0.5, 1.0], Some("Sea1".to_owned())),
+            ([1.0, 0.0, 0.0], None)
+        ]
+    );
+    let styled = imp.built[0]
+        .faces
+        .iter()
+        .filter(|(e, _)| looks.contains_key(e))
+        .count();
+    assert_eq!(styled, 2);
+    close(vol(&imp.built[0].body), 6000.0, 1e-9);
 }

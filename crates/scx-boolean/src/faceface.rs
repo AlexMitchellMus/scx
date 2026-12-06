@@ -3046,7 +3046,7 @@ fn pairs(
                 apart(sa, xa, sb, xb, reach, budget)
             };
         let found_here = if let Closed::Solved(answer) =
-            ops.closed_form([sa, sb], [&ua, &ub], pa.accuracy, pb.accuracy)
+            ops.closed_form([sa, sb], [&ua, &ub], pa.accuracy, pb.accuracy)?
         {
             match Found::closed(answer) {
                 Some(f) => f,

@@ -21,7 +21,7 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, FaceId, FaceSide};
+use scx_brep::{Brep, Document, EdgeId, FaceId, FaceSide, VertexId};
 use scx_check::{Class, Scope};
 use scx_local::{
     LocalCause, LocalError, LocalRefusal, Motion, ReplaceRefusal, ReplaceUnsupported, move_faces,
@@ -1083,7 +1083,10 @@ fn a_touching_holes_wall_moved_out_parts_the_holes() {
 
 /// Two tapered bosses whose rims meet at one point, and no edge: the vertex alone is parted,
 /// as a hole's is that meets an outer rim (the pin's #18301, whose own body the boolean here
-/// refuses). Moved out, the rims cross and the move is refused.
+/// refuses). Moved out, the rims cross in a lens: the face move refuses the crossing loops, as
+/// the pin's `offset_faces` does every time (`LoopCrossing::Unmerged`); the offset cuts the two
+/// cones along their meet over the lens (the pin's `cut_passing_walls`, #18301) once the touch
+/// is parted up front (`split_kept_face_pinches`), to the union's closed form.
 #[test]
 fn a_tapered_boss_moved_in_off_anothers_rim_parts_their_vertex() {
     let mut b = block([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]);
@@ -1117,21 +1120,110 @@ fn a_tapered_boss_moved_in_off_anothers_rim_parts_their_vertex() {
         assert_eq!(made.vertices().len(), b.vertices().len(), "d {d}");
         assert!(rel(vol(&made), 16.0 + boss(0.0) + boss(d)) < 1e-12, "d {d}");
     }
-    // Moved out past the zone, the rims cross at the vertex and again, in a lens one to four
-    // zones deep, which the cut took for a touch (PF781); deeper, the cut finds it too.
-    for d in [1e-5, 2e-5, 3e-5, 4e-5, 5e-5] {
-        let made = moved_both_ways(&b, &[side], d);
+    // Moved out one zone, the rims cross at the vertex and again, in a lens the cut takes for
+    // a touch (PF781): both refuse.
+    let made = moved_both_ways(&b, &[side], 1e-5);
+    assert!(
+        matches!(
+            made,
+            Err(LocalError::Refused(LocalRefusal::Replace(
+                ReplaceRefusal::LoopCrossesItself { .. }
+            )))
+        ),
+        "{made:?}"
+    );
+    // Deeper, the vertex is parted up front and the rims cross twice. The face move refuses
+    // the crossing loops (the pin's offset refuses them at every depth); the offset cuts the
+    // cones along their meet over the lens, however deep. Pin probe 12-06 (303f928276, offset_faces): 1e-5 to
+    // 1e-2 all LoopsCross { crossing: Unmerged }.
+    for d in [2e-5, 3e-5, 4e-5, 5e-5, 0.01] {
+        let moved = with_cx(|cx| move_faces(&b, &[side], Motion::Offset(mm(d)), cx));
         assert!(
             matches!(
-                made,
+                moved,
                 Err(LocalError::Refused(LocalRefusal::Replace(
-                    ReplaceRefusal::LoopCrossesItself { .. }
+                    ReplaceRefusal::LoopsCross { .. }
                 )))
             ),
-            "d {d}: {made:?}"
+            "d {d}: {moved:?}"
+        );
+        let made = with_cx(|cx| offset_faces(&b, &[(side, mm(d))], Join::Extend, cx))
+            .unwrap()
+            .body;
+        assert_eq!(class(&made), Class::Solid, "d {d}");
+        // The rims (z 0) cross where the moved one, radius r about y -0.07, meets the other,
+        // radius 0.07 about y 0.07: y = (r^2 - 0.07^2) / 0.28.
+        let r = 0.07 + d * (1.0 + 1.0 / 49.0_f64).sqrt();
+        let y = (r - 0.07) * (r + 0.07) / 0.28;
+        let x = (0.07 * 0.07 - (y - 0.07) * (y - 0.07)).sqrt();
+        let corners: Vec<VertexId> = [1.5 - x, 1.5 + x]
+            .iter()
+            .map(|&px| {
+                made.vertices()
+                    .find(|v| (v.point() - Point3::new(px, y, 0.0)).length() < 1e-12)
+                    .map_or_else(
+                        || panic!("d {d}: no corner at x {px}"),
+                        scx_brep::Vertex::id,
+                    )
+            })
+            .collect();
+        // One edge joins them: the two cones' meet, below the plate.
+        let meet = made
+            .edges()
+            .find(|e| {
+                let mut ends = e.ends();
+                ends.sort();
+                let mut want = [corners[0], corners[1]];
+                want.sort();
+                ends == want
+            })
+            .unwrap_or_else(|| panic!("d {d}: no meet"));
+        assert!(
+            meet.fins().all(|f| matches!(
+                made.face(f.face).map(scx_brep::Face::surface),
+                Some(Surface::Cone(_))
+            )),
+            "d {d}"
+        );
+        assert_eq!(made.vertices().len(), b.vertices().len() + 1, "d {d}");
+        let want = 16.0 + boss(0.0) + boss(d) - cone_lens(r, 0.07, 0.14);
+        assert!(
+            rel(vol(&made), want) < 1e-12,
+            "d {d}: {} want {want}",
+            vol(&made)
         );
     }
-    assert!(moved_both_ways(&b, &[side], 0.01).is_err());
+}
+
+/// The volume two upright cones narrowing 1 in 7 downward overlap by below their rims at z 0 (radii `r1`,
+/// `r2`, axes `dist` apart): the circles' overlap at each depth (two segments, read from their
+/// sagittas), by Simpson's rule down to where the circles part. A few 1e-12 here.
+fn cone_lens(r1: f64, r2: f64, dist: f64) -> f64 {
+    let area = |z: f64| {
+        let (a, b) = (r1 - z / 7.0, r2 - z / 7.0);
+        let s = a + b - dist;
+        if s <= 0.0 {
+            return 0.0;
+        }
+        let seg = |r: f64, h: f64| r * r * acos(1.0 - h / r) - (r - h) * (h * (2.0 * r - h)).sqrt();
+        seg(a, s * (dist + b - a) / (2.0 * dist)) + seg(b, s * (dist + a - b) / (2.0 * dist))
+    };
+    let depth = 3.5 * (r1 + r2 - dist);
+    let n = 2000;
+    let step = depth / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let w = if i == 0 || i == n {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            w * area(f64::from(i) * step)
+        })
+        .sum();
+    sum * step / 3.0
 }
 
 /// Two pins that touch and stand on nothing: parted they are two bodies, which a face move
@@ -1149,4 +1241,47 @@ fn first_side(b: &Brep) -> FaceId {
         .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.frame().origin().y < 0.0))
         .unwrap()
         .id()
+}
+
+/// The pin's `split_kept_face_pinches` (2de7846c37, SolidCraft's
+/// `offset_face_moves_a_boss_wall_off_a_notch_corner_it_shares`; rig cases
+/// shell/26328-offset-face-boss-{front,side}-off-a-notch-corner): a 20 x 20 x 2 plate on z 0..2 with
+/// its x > 0, y < 0 quarter cut away and a 5 x 5 x 2 boss under it (x -5..0, y 0..5, z -2..0),
+/// whose corner is the notch's at the origin, so the plate's underside passes it twice. Moving
+/// either boss wall there in 0.2 takes the boss's corner off the notch's, whose walls stay: the
+/// kept face's touch is parted up front. 650 less 5 x 2 x 0.2 = 648.
+#[test]
+fn a_boss_wall_moved_off_a_notch_corner_it_shares_parts_the_kept_face() {
+    let plate = op(
+        &block([-10.0, 0.0, 0.0], [20.0, 10.0, 2.0]),
+        &block([-10.0, -10.0, 0.0], [10.0, 10.0, 2.0]),
+        BooleanOp::Union,
+    )
+    .unwrap();
+    let b = op(
+        &plate,
+        &block([-5.0, 0.0, -2.0], [5.0, 5.0, 2.0]),
+        BooleanOp::Union,
+    )
+    .unwrap();
+    assert!(rel(vol(&b), 650.0) < 1e-12);
+    for n in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        // The boss's wall on the plane through the origin square to `n` (not the notch's,
+        // coplanar with it above z 0).
+        let wall = b
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(s)
+                    if s.frame().z().as_vec().dot(Vec3::new(n[0], n[1], n[2])).abs() > 1.0 - 1e-12
+                        && (s.frame().origin() - Point3::new(0.0, 0.0, 0.0)).dot(Vec3::new(n[0], n[1], n[2])).abs() < 1e-9)
+                    && f.uses().all(|u| u.start().point().z <= 1e-9)
+            })
+            .map(scx_brep::Face::id)
+            .unwrap();
+        let made = with_cx(|cx| offset_faces(&b, &[(wall, mm(-0.2))], Join::Extend, cx))
+            .unwrap()
+            .body;
+        assert_eq!(class(&made), Class::Solid, "{n:?}");
+        assert!(rel(vol(&made), 648.0) < 1e-9, "{n:?}: {}", vol(&made));
+    }
 }
