@@ -26,7 +26,9 @@
 //! boundary along the iso-line to the domain's side within `t_1 - a` in parameter (the
 //! face lies in the domain, so the side's point, if in the face, is on its boundary), so
 //! within `(t_1 - a) |S_t|` in space, `|S_t|` certified over the strip `[a, t_1]`
-//! ([`super::band::speeds`]); its boundary edges lie within the face's accuracy of that.
+//! ([`super::band::speeds`]); its boundary edges lie within the face's accuracy of that,
+//! or within their measured gap where the recorded accuracy leaves no room
+//! ([`boundary_within`]: 2903's patches record the allowance itself).
 //! Where that is within the pair's allowance no common point scores past it, and the pair
 //! holds no crossing. No tolerance is chosen: the reach comes from the net's own heights
 //! (on 2903 the tangent row's `H_neg` is one unit of rounding, so the reach is ~1e-8 of
