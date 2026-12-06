@@ -47967,6 +47967,13 @@ w = 7 conic is 0.249 off (above); scx finds the exact foot. pin-shape: none.
 - `boolean::merge::p4::editing_stages` (the PartialMerge branch, ~2952: the other operand's faces on excluded surfaces marked out) -> not needed; the key moves partial -> replaced (`scx_boolean::boolean::boolean` for the rest of the stage pipeline). PartialMerge is entered only from `merge::p3::piecewise_merge` / `piecewise_merge_related`, which merge the other operand's faces into the primary one surface at a time. Every pin caller of those is already mapped to its own area's scx design, with no per-face merge: the taper's sheet faces (`primitive_creation::p2::taper`, -> `scx_taper`), the topology sweep with `do_merge` (-> scx-make's one Draft), the fillet session's `do_piecewise_merge` (set only by pin tests; -> scx-blend's draft inserting faces on rails), defeature's `ext_surface_rebuild` rings (-> `scx_local::delete::extended`, cut by `split_faces` in one pass) and `api_brep::piecewise_merge` (no ops caller).
 - Cases: none needs it. The 12-06 rig count (`scx-difftest` `rig_count.txt`, every traced SolidCraft step) has one step the pin builds and scx does not: `shell/report-shell-drafted-box-r36-corners-r10-loop-1mm#9` (shell, `offset_local`), not a merge. All 374 traced extrude steps (tapers among them) and 22 sweep steps build.
 - Docs/ledger only: no code, no tests. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## boolean43 port slice 3 as built (12-06, area-boolean43-3): PF1304, sheet faces in the plane beside a solid's section
+
+- `planar_section::create_planar_section_curves` -> `scx_boolean::section::beside_in_plane` (partial). A body of solids and sheets whose sheet face lies in the plane while the plane crosses the solids is no longer `Mixed`: the in-plane faces are taken as a sheet (`keep_faces`) and copied into the solids' section sheet (vertices, edges with their accuracy, faces with their uses and pcurves; lineage `Origin::Operand(0, ..)` as the wire's). A copied vertex within the zone of a sheet vertex is that vertex, and its piece joins the sheet's shell there (`wires::face_shell`); other pieces are shells of their own. Then every crossing, lying edge and touch beside both is written in (`wire_beside`, `Beside::All`). `SectionUnsupported::Mixed` now means only: such a face meets the solids' section other than at its vertices (a vertex inside an edge of the other, an edge along one, or one piece touching two of its shells). Two faces of one valid body in one plane meet nowhere else.
+- Left (PF1304): that `Mixed` join and bf8's `TouchBesideSheet` (a piece meeting a sheet edge inside, or joining two shells): both need an edge cut or two shells joined.
+- tests: `a_body_of_a_solid_and_a_sheet_is_sectioned_as_both` changes on purpose: the fin in the plane while the plane crosses the box was its `Mixed` refusal and is now the box's unit square and the fin (two faces, area 2, two shells, a sheet). Added there: a fin in the box's top plane sharing its corner (1, 1, 1) gives the top face and the fin in one shell, 7 vertices, scx-check `Sheet`; a fin whose edge runs inside the box's top edge stays `Mixed`.
+- sampled: none. retries: none (the touch tests decide the route before any copy; nothing runs after a failure). slow-downs: none on cases main built: the copy runs only where slice 1 refused. Its work is one vertex scan each way, one edge-midpoint scan and one copy of the in-plane faces. solidcore bugs: none (the pin answers the in-plane face's boundary curves, slice 1's probe). pin-shape: none.
 ## blend-rails1 port slice 2 as built (12-06, PF1288)
 
 Branch `area-blend-rails1-2`, on slice 1. WR-300's replacement of the concave N x N corner's side on `T`, as ruled
@@ -48078,3 +48085,66 @@ bugs: none. pin-shape: none.
 - scx-only (no ledger key; from the CK14-1 vet). `scx-check` `cross::pair` grew each face's accuracy as asked by its net's `Procedural::bound` with `Accuracy::new(..).unwrap_or(acc)`: where the sum is not an accuracy (not finite, or negative) the widening was dropped and the pair asked at the ungrown accuracy, a missing value read as zero. Now `cross::grown` returns both grown accuracies or the first operand whose sum is not one, and the pair is refused `Undecided::SsiRefused { cause: SsiError::Procedural { operand } }`, the refusal the face's procedural surface gets when it is not asked as its net. No case changes: `as_asked` pads only finite bounds, so the only trigger is an overflowing sum (a defect elsewhere).
 - Tests: unit `cross::tests::a_bound_that_grows_no_accuracy_names_its_face` (finite pads grow; an overflowing sum, NaN, infinite and negative pads name their operand). Removed: none. Test gap: no body carries a revolution whose bound overflows the sum, so the pair-level refusal is covered through `grown` only.
 - sampled: none. retries: none (the fallback removed was a swallowed refusal; nothing replaces it). slow-downs: none (one comparison a pair). solidcore bugs: none. pin-shape: none.
+## cusp1 port slice 2 as built (12-06, area-cusp1-2): PF1622 closed by CK14-1, cusp_block noisy seeds re-read
+
+- Cause found before CK14-1: the spindle's pcurves were already written in closed form (meridians' AngleLine for the cut-2 torus meridian lying 6e-10 off the tool's generator, rims' AngleLine along u); pcurve_edge_gap read the procedural face through its net, and an enclosure outside the net's box (a generator overshoot of 1.27e-11 in v where the edge's merged ends run 2.4e-11 rad past the generator; a rim written a whole period up in u) was unbounded, so the writer refused PastReach, mapped to `no_exact_pcurve`. CK14-1 (PF1620 slice 1) certifies both shapes against the definition: on main 06d496324 no seed refuses `no_exact_pcurve`. No code change in this slice.
+- Main now: seed 22 both orders and seed 12 (second tool first) build at 7/15/10, volume within 2.6e-12 relative of the tools' closed sum. The rest refuse `thinner_than_resolution` (7, 8, 4 both ways; 12, 2, 3, 28, 33, 32 one way) or `ssi_pair` (14 both ways; 28, 33, 2, 32, 3 the other way): new rows for the coordinator.
+- Tests: `a_cusp_swept_onto_a_coaxial_cylinder_cuts_through_sketch_rounding` (new, runs: 22 both, 12 [1, 0]); `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding` keeps the remaining seeds and orders, ignored with the new causes. None removed.
+- Mapping: none. retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## blend-pt3 slice 2 as built (12-06): PF1602, line and circle rails run on to their mitre
+
+Cause: `turn.rs` `end_exact` (the plane mitre of row BL54d and the exact mitre) cut each
+round's rails at the mitre with `rail_foot`, which is bounded to the rail's traced run. On
+the ring with a tab (SolidCraft #21749, pin test
+`rounds_meeting_a_tangent_chain_at_a_tab_corner_build`, rows pt-ada47aa355502601 and
+pt-dc4fbf6d8e5269d0) the straight round's rail shared with the arc's round is traced 3 r
+past the corner (WR-609's reach), while the rounds' crossing over the top plane lies about
+4.7 r past it, so the turn failed `blend_corner_solve` (Apart).
+
+Change: a closed-form line or circle rail (`exact_runs_on`) is footed on its whole curve
+(`curve_foot`) and run on, or cut, to the mitre (`run_on_to`, its pcurve on the support
+re-made over the new run; a circle's parameter taken modulo its period from the fixed end).
+Other rails keep `rail_foot` and `trim`.
+
+Mapping: solidcore::blend::fillet_geom::p4::calc_nx2_vert_fillet_x_fillet (the rounds'
+whole surfaces intersected, `srf_srf_intersection`) -> scx_blend::turn::end_exact with
+exact_runs_on / run_on_to. Partial (closed-form rails only, which the pin's exact rounds
+are).
+
+Rows: pt-ada47aa355502601 and pt-dc4fbf6d8e5269d0 failed -> built, exact, at the pin's
+volume (2841.111068 / 2844.927198). pt-361358f15e4c5b73, pt-4423cd428a5090fa and
+pt-4d76d55c0caaf9ae (pin=refused) failed blend_corner_solve -> refused
+blend_breaks_through, as the pin refuses. Fillets corpus, blend_replay and rig: no count
+change.
+
+Cost (instructions:u, whole difftest call incl. load, scx; pin op = probe op - load):
+
+| row | scx before (refused) | scx after (built) | pin op |
+|---|---|---|---|
+| ada4 | 0.767G | 1.201G | 1.337G |
+| dc4f | 0.575G | 0.972G | 2.029G |
+
+Suites: pin tests +4.79G (12.1019T -> 12.1067T), fillets corpus +0.13G, blend_replay
++0.06G.
+
+Tests: added `tab_ring_mitre::rounds_meeting_a_tangent_chain_at_a_tab_corner_build`
+(scx-blend), the pin's test ported: the ring with a tab rounded at 1.4 and 1.45, solid,
+contract-clean, at 0.45.0's volumes within 1e-4 and under the closed-form bound. Removed:
+none.
+
+sampled: none (exact rails, exact feet). retries: none. slow-downs: none (the run-on is one
+foot on the whole curve in place of one on the run). solidcore bugs: none. pin-shape: none.
+## blend-session9 port slice 2 as built (12-06): PF1076 widening bosses
+
+**Gap.** A boss in a band whose faces leave its footprint's column (a cone widening away from the face, walls leaning out or overhanging) took the blend as it is and refused `Consumed`. The pin keeps it within its fillet's angular tolerance: its walls continued down from the footprint, the boss whole above (probed at 303f928276: block 40 x 30 x 20, `fillet_edges` r 8 on the front top edge, cone r 2 at its foot about (20, 4) on the top, 5 tall: top r 2.5 23545.182453612, top r 3 23564.817407697, both 11 faces, check clean; top r 4.5 refused `KeptFeatureNotBuilt(WallsNotUpright)`).
+
+**Route.** `feature` keeps such a boss when its faces' boxes lie on its side of the support's plane (no lower than the footprint's own grown box, and a zone): `Column::over` is the rectangle in the footprint's frame holding the boss's faces' boxes, grown by its own size each way. In `blend_kept` its column is the footprint extruded from below the reaching rounds up to the plane, joined (one Boolean union of two extrusions) to that rectangle's prism from the plane to past the body; then `R ∪ (B ∩ C)` as for every kept boss. The `OtherRound` guard reads the joined column's box. A boss reaching below its support's plane still takes the blend as it is. Mapping: pin `keep_features::upright` and `FilletSession::not_upright` -> scx `keep_features::feature` (`inside_column`, else `Column::over`; the pin's refusal past its angular tolerance is a tolerance cap, not ported: Brett 12-05); pin `FilletSession::keep_features_on` partial (left: laws on rims or curved supports).
+
+**Truth.** The closed form: the block less its round r 8, plus the frustum, plus the column between the top and the round under the footprint (`column_under_footprint`). Kept to 1e-9 for tops 2.5, 3 and 4.5. The pin's two built volumes match the same closed form (its column wall in two faces: 11 vs 10).
+
+**Tests** (`tests/keep_features.rs`): added `a_widening_boss_is_kept_whole_on_its_footprint_s_column` (tops 2.5, 3, 4.5: closed form, 10 faces). None removed. The pin has no widening keep_features test; none to port.
+
+**Cost** (instructions:u, best of 3, one pinned core, op only, same host): widening boss top 3: scx 0.224G vs pin 1.462G (0.15x; main refused `Consumed` at 0.0026G). The added work is one Boolean union of two extrusions per widening boss.
+
+retries: none. slow-downs: none measured over the pin (0.15x); added work is one union of two extrusions per widening boss, only for bosses main refused. sampled: none. solidcore bugs: none. pin-shape: none.
