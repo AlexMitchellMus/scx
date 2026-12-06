@@ -43341,3 +43341,36 @@ inside out (test-gaps line, pin `sewing_preserves_inward_cavity_orientation` fir
 **Cost** (instructions:u, one pinned core). Wide wall alone: main 0.10G (refused), branch 0.58G (built), the pin's op 0.15G (3.7x the pin, a slow-down; `// perf:` at the site, SD52). Other tangent tests are unchanged within 0.003% (`a_wall_moved_off_its_tangency...` 17.5602G -> 17.5608G, `a_dip_is_a_contact_only...` 100.467G -> 100.469G).
 
 sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+## boolean24 port slice 1 as built (12-06, area-boolean24-1): PF763, a merged face's seam runs on through its seam pieces
+
+From PF611: the union of two solids, one holding a whole ball with its pole, refused `Defect(Build)` (reported
+`Unsupported(Nurbs)` by `FaceFace::after_feet`). Traced (boolean22): a ball's cap below a floor joined to the ball
+outside a hole the cap fills. The merged sphere group keeps the cap's seam (one face uses it at both places), but
+the seam piece through the filled hole lies between two faces of the group, so it went with the edges inside and
+left the kept seam ending inside the merged face: a spur no loop holds (`LoopOrientation`).
+
+- `pin topology::face::p1::complete_merged_face_seam -> scx-boolean build::seam_through (partial: sphere/torus
+  with the seam already cut; the arc run-on where no piece exists, a seam with both ends inside, and a boundary
+  vertex on the ruling are left, as before)`. The pin merges and then splits the merged face at its seam again;
+  scx decides before the walk which seam pieces between group faces continue a kept seam of the same period
+  (uses apart along the same parameter), transitively from the kept seam's non-pole vertices, and keeps them,
+  used at both places. Where the cylinder/cone run-on (`run_on::plan`, PF1167) cut the face, the run-on is the
+  seam and nothing more is kept. A torus's seam in one direction runs on through no piece of the other.
+- Tests: new `tests/pole_ball_union.rs` (`a_ball_with_its_pole_joins_the_ball_below_a_floor`, closed-form
+  volume, scx_check). Existing `seams::a_torus_with_one_seam_keeps_the_other_period`,
+  `whole::a_torus_less_the_box_over_its_half` and `cone_run_on::a_merged_cones_seam_runs_on_down_the_whole_cone`
+  hold (they failed on the first cut of the rule, which took any period and ran over the cone run-on).
+- PF611 workaround off: `scx-offset terms::sampled` moved an open plane out by the wall when the body has a
+  sphere or ring-torus side, because the Boolean refused the union with the plane dropped (PF763). With PF763 the
+  open plane is dropped for every body (the cavity runs over the ball's far side; it is the same in the body).
+  scx-offset `shell_`/`offset_`/`relations`/`pin_move` (373 tests) pass with it off, including
+  `shell_cut_ball` and `shell_periodic_seam` (the torus case).
+- PF670 part: `interference::a_screw_off_its_hole_by_a_few_coincidences_is_built_to_its_crescent` (d 5e-5,
+  1e-4, 1.5e-4, 2e-4; plate with the shank and with the screw; common, rest and union within 1e-7 of the
+  crescent's closed form). Builds on main already; the test pins it.
+- Cost (instructions:u, one core): `shell_cut_ball::a_cut_ball_open_at_its_top` (the PF611 route) 14.504G main ->
+  14.886G (1.026x); of it 14.726G (1.015x) with PF763 alone (the workaround kept). `pole_ball_union` was refused on
+  main; pin op not measured (constructed case, no pin replay).
+- retries: none. slow-downs: the PF611 route test 1.026x main (above); others in the hand-back. sampled: none.
+  solidcore bugs: none. pin-shape: none (the pin re-splits the merged face at its seam after the merge; scx keeps
+  the pieces before the walk, the scx-idiom form of the same result).
