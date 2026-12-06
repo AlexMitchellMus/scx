@@ -41907,6 +41907,33 @@ sampled: none. retries: RD56, RD57 (above). slow-downs: none (0.94x the pin; cas
 **Cost** (instructions:u, one core, best of 3, op alone: the run less the run without the op). Lean 1.5, drop 2, r 2.5: main refuses at 0.51M; the branch builds at 22.74M; the pin's op (fillet and stitch) is 96.05M, so 0.24 of the pin.
 
 sampled: none. retries: none (the route is decided from the plan before the roll). slow-downs: none measured beyond the refused case now building (0.51M refused -> 22.74M built); corpora by the batch case-cost. solidcore bugs: none. pin-shape: none.
+
+### dc-scx1 port slice 2 as built (12-06)
+
+- DC-411 `solidcore_ops::curve_knots::reduce_to_points` (kernel `nurbs::crv_reduce`, all 14 keys) ->
+  `scx_nurbs::NurbsCurve::reduce_to_points(&self, cap, budget, keep) -> Result<PointReduction, DeviationError>`,
+  for SolidCraft's long-spline export (`smlib` `export::long_spline::within_cap`). Whole: the pin's greedy removal,
+  least own bound first, on a linked list of units with a stale-entry heap; corners (`degree`-fold knots whose sides
+  turn by more than 1e-3) and knots whose removal moves a `keep` parameter or an end stay; one certified comparison
+  with the original ([`deviation::distance`]) holds the budget. The ordering bound is the dropped equation's control
+  point difference with the knot put back, computed on the window (the pin's `remove_knot_max_err_of`); a removal is
+  `removal::Removal` on the window's own knots. Typed: `PointReduction::{Reached(KnotRemoval), PastBudget { bound },
+  TooFewKnots { left }}`; errors `NurbsError::{Tolerance, Rational, Unclamped}` (as `DeviationError::Curve`) and the
+  certificate's. The record's 4096 cap stays with the caller. A zero budget is taken (the pin refuses it).
+- DC-792 `eval::plan::MAX_EVAL_KNOTS` (ruled 12-06): scx's knot bound raised from `1 << 12` to the pin's `1 << 18`
+  (#25446). A net within `MAX_EVAL_POINTS` (two rows at least) has at most `2^17 + 17` knots an axis, so the points
+  bound is met first; in `Source::new` the chart's own knot bound (`MAX_KNOTS`, `1 << 14`, the pin's) refuses before
+  either. Test `a_source_past_the_evaluator_s_bounds_is_too_large` (renamed from slice 1's knot-bound test, which a
+  `1 << 18` bound cannot reach): a strip of `MAX_KNOTS` knots taken, one more refused, a `1 << 12` strip now taken.
+- Tests added (scx-nurbs `remove_knots`): refined cubic back to its cap and to a cap between, a curve within its cap
+  kept, a needed knot past the budget (bound covers the sampled move) and within a larger one, polyline corner and a
+  held parameter stay, rational / bad budget / unclamped refused, a 4001-point helix trace to 400. None removed.
+- Cost: a new entry point (no op changed). O(n log n) removals plus one O(spans) certificate, as the pin.
+- retries: none. sampled: none (the budget is certified). slow-downs: none.
+- solidcore bugs: none.
+- pin-shape: the pin's linked-list chain and heap kept (it is what makes 100k-point traces fast); an scx-idiom
+  alternative is a span-tree of removals sharing `remove_knots`' per-span certificates, which would certify each
+  removal (budget per span, no single final check) at more cost per removal.
 ## dc-scx3 port slice 2 as built (12-06): SH-4 swept-quadric recognition, public in scx-surface
 
 - **Moved.** The STEP reader's private recognition of a revolution or extrusion (`scx_step::geom::swept`, the pin's
