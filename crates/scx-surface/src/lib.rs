@@ -171,9 +171,9 @@ pub use edit::UvMap;
 pub use enclose::Along;
 pub use error::{Size, SurfaceError};
 pub use extend::{
-    ACROSS_STOP, ByDistance, ContinueAs, Continuity, Extended, Joint, MARGIN_ANGLE, MARGIN_BASIS,
-    MARGIN_STATIONS, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_offset_by_distance, grown_by,
+    ACROSS_STOP, ByDistance, ContinueAs, Continuity, Extended, ExtendedSides, Joint, MARGIN_ANGLE,
+    MARGIN_BASIS, MARGIN_STATIONS, SideGrown, extend, extend_by_distance, extend_by_distance_at,
+    extend_by_margin, extend_offset_by_distance, extend_sides, grown_by,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,

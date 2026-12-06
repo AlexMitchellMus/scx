@@ -29,6 +29,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
+use crate::comb::Running;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::face_chart::rectangular_trim;
 use crate::geom::ABOVE;
@@ -122,51 +123,16 @@ impl TrimmedFace<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Extent1d>, BodyqError> {
-        finite(u)?;
-        let (lo, hi) = (self.bounds.min(), self.bounds.max());
-        if !(lo.x..=hi.x).contains(&u) {
-            return Ok(Vec::new());
-        }
-        let whole = Extent1d::new(lo.y, hi.y).into_iter();
-        if self.rectangular {
-            return Ok(whole.collect());
-        }
-        let scale = [lo.x, lo.y, hi.x, hi.y]
-            .iter()
-            .fold(0.0_f64, |m, c| m.max(c.abs()));
-        let mut cuts = vec![lo.y, hi.y];
-        for l in self.face.loops() {
-            for us in l.uses() {
-                stop.check()?;
-                if let UseGeom::Pcurve { curve, interval } = us.geom() {
-                    meetings(curve, *interval, u, scale, budget, stop, &mut cuts)?;
-                }
-            }
-        }
-        cuts.retain(|v| (lo.y..=hi.y).contains(v));
-        cuts.sort_by(f64::total_cmp);
-        cuts.dedup();
-        let id = self.face.id();
-        let mut spans: Vec<Extent1d> = Vec::new();
-        for w in cuts.windows(2) {
-            let [a, b] = *w else { continue };
-            let side = self
-                .face
-                .contains_uv(Point2::new(u, 0.5 * a + 0.5 * b))
-                .ok_or(BodyqError::Defect(BodyqDefect::NoUvSide { face: id }))?;
-            if side != UvSide::Inside {
-                continue;
-            }
-            match spans.last_mut() {
-                Some(last) if last.max() == a => {
-                    if let Some(joined) = Extent1d::new(last.min(), b) {
-                        *last = joined;
-                    }
-                }
-                _ => spans.extend(Extent1d::new(a, b)),
-            }
-        }
-        Ok(spans)
+        line_spans(
+            self.face,
+            self.bounds,
+            self.rectangular,
+            Running::V,
+            u,
+            NearPieces::Leave,
+            budget,
+            stop,
+        )
     }
 
     /// The surface's point, normal out of the face's material and area scale at `uv`.
@@ -277,17 +243,143 @@ fn in_domain(d: ParamDomain, x: f64) -> bool {
     }
 }
 
-/// Pushes onto `cuts` the `v` of every place where `curve` over `over` meets the iso-u line
-/// at `u`: pieces whose `u` enclosure misses `u` are set aside; a piece whose `u` is
-/// monotone (its derivative's enclosure signed) meets it at most once, found by halving to
-/// adjacent floats, with an end whose enclosure holds `u` cut too (a meeting at a vertex
-/// that rounding puts past the end); a piece whose `u` enclosure is within rounding of
-/// `scale` of `u` runs along the line and is cut at both ends; others are halved, and a
-/// piece that can no longer be halved is cut at its middle (a touch).
+/// Whether [`line_spans`] keeps a piece the face's boundary cannot place
+/// ([`UvSide::Near`]): a piece along the boundary, or one too short to place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NearPieces {
+    /// Left out, as the pin's measures leave out their on-the-boundary intervals.
+    Leave,
+    /// Kept, as the pin's iso curves keep a line that runs along a trim (`TrimSpan::lies_on`).
+    Keep,
+}
+
+/// The spans, in ascending order of the running parameter, of the parameter line of `face`
+/// whose other parameter is held at `fixed` ([`Running`] names the one that runs), inside the
+/// face and within `bounds` (the face's uv box): empty for a `fixed` outside the box. The line
+/// is cut where it meets a pcurve (each meeting halved to adjacent floats; a stretch of a
+/// pcurve along the line, or a touch, cut at its ends), and a piece is kept when its middle is
+/// proved inside the face, or placed [`UvSide::Near`] and `near` keeps it; kept pieces that
+/// meet are one span. A `rectangular` trim is its whole box. One unit of work per piece of a
+/// pcurve looked at.
+///
+/// # Errors
+///
+/// Refused for a `fixed` that is not finite; a [`Defect`](BodyqDefect::NoUvSide) where the
+/// boundary cannot place a piece; Exhausted or Cancelled.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn line_spans(
+    face: Face<'_>,
+    bounds: Extent2d,
+    rectangular: bool,
+    running: Running,
+    fixed: f64,
+    near: NearPieces,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Extent1d>, BodyqError> {
+    finite(fixed)?;
+    let (lo, hi) = (bounds.min(), bounds.max());
+    let held = Held(running);
+    if !(held.of(lo)..=held.of(hi)).contains(&fixed) {
+        return Ok(Vec::new());
+    }
+    let (r0, r1) = (held.along(lo), held.along(hi));
+    let whole = Extent1d::new(r0, r1).into_iter();
+    if rectangular {
+        return Ok(whole.collect());
+    }
+    let scale = [lo.x, lo.y, hi.x, hi.y]
+        .iter()
+        .fold(0.0_f64, |m, c| m.max(c.abs()));
+    let mut cuts = vec![r0, r1];
+    for l in face.loops() {
+        for us in l.uses() {
+            stop.check()?;
+            if let UseGeom::Pcurve { curve, interval } = us.geom() {
+                meetings(
+                    curve, *interval, held, fixed, scale, budget, stop, &mut cuts,
+                )?;
+            }
+        }
+    }
+    cuts.retain(|t| (r0..=r1).contains(t));
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let id = face.id();
+    let mut spans: Vec<Extent1d> = Vec::new();
+    for w in cuts.windows(2) {
+        let [a, b] = *w else { continue };
+        let side = face
+            .contains_uv(held.point(fixed, 0.5 * a + 0.5 * b))
+            .ok_or(BodyqError::Defect(BodyqDefect::NoUvSide { face: id }))?;
+        let kept = side == UvSide::Inside || (side == UvSide::Near && near == NearPieces::Keep);
+        if !kept {
+            continue;
+        }
+        match spans.last_mut() {
+            Some(last) if last.max() == a => {
+                if let Some(joined) = Extent1d::new(last.min(), b) {
+                    *last = joined;
+                }
+            }
+            _ => spans.extend(Extent1d::new(a, b)),
+        }
+    }
+    Ok(spans)
+}
+
+/// Which coordinate of a uv point a parameter line holds, and which runs.
+#[derive(Debug, Clone, Copy)]
+struct Held(Running);
+
+impl Held {
+    /// The held coordinate of `x` (`x.x` while `v` runs, `x.y` while `u` runs).
+    const fn pick<T: Copy>(self, x: T, y: T) -> T {
+        match self.0 {
+            Running::V => x,
+            Running::U => y,
+        }
+    }
+
+    /// The running coordinate of `x`.
+    const fn pick_along<T: Copy>(self, x: T, y: T) -> T {
+        match self.0 {
+            Running::V => y,
+            Running::U => x,
+        }
+    }
+
+    fn of(self, p: Point2) -> f64 {
+        self.pick(p.x, p.y)
+    }
+
+    fn along(self, p: Point2) -> f64 {
+        self.pick_along(p.x, p.y)
+    }
+
+    /// The uv point with the held coordinate `fixed` and the running one `t`.
+    fn point(self, fixed: f64, t: f64) -> Point2 {
+        match self.0 {
+            Running::V => Point2::new(fixed, t),
+            Running::U => Point2::new(t, fixed),
+        }
+    }
+}
+
+/// Pushes onto `cuts` the running coordinate of every place where `curve` over `over` meets
+/// the parameter line whose `held` coordinate is `fixed`: pieces whose held enclosure misses
+/// `fixed` are set aside; a piece whose held coordinate is monotone (its derivative's
+/// enclosure signed) meets it at most once, found by halving to adjacent floats, with an end
+/// whose enclosure holds `fixed` cut too (a meeting at a vertex that rounding puts past the
+/// end); a piece whose held enclosure is within rounding of `scale` of `fixed` runs along
+/// the line and is cut at both ends; others are halved, and a piece that can no longer be
+/// halved is cut at its middle (a touch).
+#[allow(clippy::too_many_arguments)]
 fn meetings(
     curve: &Curve2,
     over: Extent1d,
-    u: f64,
+    held: Held,
+    fixed: f64,
     scale: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -298,32 +390,35 @@ fn meetings(
     while let Some((a, b)) = stack.pop() {
         budget.charge(1)?;
         stop.check()?;
-        let e = curve.enclose_over(a, b);
-        if !(e.x.lo <= u && u <= e.x.hi) {
+        let whole = curve.enclose_over(a, b);
+        let e = held.pick(whole.x, whole.y);
+        if !(e.lo <= fixed && fixed <= e.hi) {
             continue;
         }
-        if e.x.hi - e.x.lo <= gamma(8) * e.x.mag() + rounding {
-            cuts.extend([curve.point(a).y, curve.point(b).y]);
+        if e.hi - e.lo <= gamma(8) * e.mag() + rounding {
+            cuts.extend([held.along(curve.point(a)), held.along(curve.point(b))]);
             continue;
         }
-        let d = curve.enclose_jet_over(a, b).d[0].x;
+        let dj = curve.enclose_jet_over(a, b).d[0];
+        let d = held.pick(dj.x, dj.y);
         if d.lo > 0.0 || d.hi < 0.0 {
             for t in [a, b] {
                 let end = curve.enclose_over(t, t);
-                if end.x.lo <= u && u <= end.x.hi {
-                    cuts.push(curve.point(t).y);
+                let end = held.pick(end.x, end.y);
+                if end.lo <= fixed && fixed <= end.hi {
+                    cuts.push(held.along(curve.point(t)));
                 }
             }
-            let f = |t: f64| curve.point(t).x - u;
+            let f = |t: f64| held.of(curve.point(t)) - fixed;
             let (fa, fb) = (f(a), f(b));
             if fa.signum() != fb.signum() {
-                cuts.push(curve.point(halve(a, b, fa < 0.0, &f)).y);
+                cuts.push(held.along(curve.point(halve(a, b, fa < 0.0, &f))));
             }
             continue;
         }
         let m = 0.5 * a + 0.5 * b;
         if !(a < m && m < b) {
-            cuts.push(curve.point(m).y);
+            cuts.push(held.along(curve.point(m)));
             continue;
         }
         stack.push((m, b));

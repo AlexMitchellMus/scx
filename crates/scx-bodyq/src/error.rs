@@ -178,6 +178,22 @@ pub enum BodyqRefusal {
         /// The first point that is ambiguous, an index into those given.
         point: usize,
     },
+    /// A point farther from the face's surface than the iso-curve query takes it on the face
+    /// (KC-6, [`iso_through`](crate::iso_through)).
+    OffFace {
+        /// The face.
+        face: FaceId,
+    },
+    /// An iso line that runs wholly outside the face (KC-6).
+    IsoOutside {
+        /// The face.
+        face: FaceId,
+    },
+    /// An iso-grid count outside `1..=`[`MAX_ISO_COUNT`](crate::MAX_ISO_COUNT) (KC-6).
+    IsoCount {
+        /// The count asked for.
+        given: usize,
+    },
 }
 
 /// What this method does not answer yet.
@@ -363,6 +379,9 @@ impl BodyqError {
             Self::Refused(BodyqRefusal::PickAmbiguous { .. }) => "pick_ambiguous",
             Self::Refused(BodyqRefusal::NotOnFace { .. }) => "not_on_face",
             Self::Refused(BodyqRefusal::Seam { .. }) => "seam",
+            Self::Refused(BodyqRefusal::OffFace { .. }) => "off_face",
+            Self::Refused(BodyqRefusal::IsoOutside { .. }) => "iso_outside",
+            Self::Refused(BodyqRefusal::IsoCount { .. }) => "iso_count",
             Self::Defect(BodyqDefect::Gap { .. }) => "gap",
             Self::Unsupported(BodyqUnsupported::Nurbs { .. }) => "nurbs",
             Self::Unsupported(BodyqUnsupported::RayUndecided { .. }) => "ray_undecided",
@@ -503,6 +522,17 @@ impl fmt::Display for BodyqError {
             Self::Refused(BodyqRefusal::Seam { edge, face }) => {
                 write!(f, "{edge} is a seam of {face}: the face lies on both sides")
             }
+            Self::Refused(BodyqRefusal::OffFace { face }) => {
+                write!(f, "the point is not on {face}")
+            }
+            Self::Refused(BodyqRefusal::IsoOutside { face }) => {
+                write!(f, "the iso curve runs outside {face}")
+            }
+            Self::Refused(BodyqRefusal::IsoCount { given }) => write!(
+                f,
+                "{given} iso curves: 1 to {} each way",
+                crate::MAX_ISO_COUNT
+            ),
             Self::Refused(BodyqRefusal::Singular { face }) => {
                 write!(
                     f,
