@@ -42484,6 +42484,24 @@ SolidCraft's SVG import calls the pin's `cubic_pieces` (and so `classify_cubic`)
 - retries: none (the halving is the pin's exact construction to its stated depth bound; diff checked for retry shapes). slow-downs: 1.46x the pin on the 321-cubic set (new API, no existing op changed); case-cost not run (batch case-cost, and nothing existing calls the new code). sampled: none. solidcore bugs: none found (no differing answer in 321 cubics); test 4's start-pair slip noted above, no verdict change.
 - pin-shape: `cubic_pieces` halves a refused piece at 1/2 blindly (ported for identical pieces); the scx-idiom alternative splits at the places the check fails (the speed's least, the radius crossings, already found by the certified search), for fewer pieces and fewer checks.
 
+
+## defeature6 slice 3 as built (12-06): PF1527, reach measured from the whole old face
+- `solidcore::blend::feature_executive::extension_distance` -> `scx_local::delete::grown_reach` / `farthest`
+  (partial: the pin's extension by surface is not taken; ruled 12-06, option a). Every closure that measures its growth
+  (collapse, ring, band, mouths, round ends, the fused pair) now passes the face's whole old boundary (`face_curves`:
+  every edge the face's loops use) in place of the gap edges alone, and `farthest` reads each edge over its own interval
+  (`Curve::foot_within`: a foot past an end is the nearer end).
+- Moved: a skewed notch's cap (profile (0,0) (14,0) (30,3) (26,0) (40,0) (40,20) (0,20), walls deleted) now needs
+  1.867 = 26 - (26 + 14k)/(1 + k), k = 3/sqrt(265), where main read 1.69 and accepted 1.77 (a wrong acceptance). The
+  bitten rim's top needs 2.744 = sqrt((20 - x0)^2 + 18^2 - x0^2), x0 = 609/34, where main read 2 through the bitten rail
+  run on. docs/12 `delete-reach-from-old-face`.
+- Tests: new `scx-local tests/delete.rs a_skewed_notch_s_cap_grows_as_far_as_its_bounded_edges_say` (from the
+  inversion2 hand-off); `a_bitten_rim_round_s_faces_grow_within_their_reach` changed: top built at 2.75, refused at 1.5
+  and 2.5 naming 2.744 (was 2.5 built, 2 named). None removed.
+- Defeature replay and t_rig: no line moves.
+- sampled: none. retries: none. slow-downs: more old edges per face in `farthest` (each foot is one inversion per edge
+  per span); not measured by case, the defeature replay ran in the same time (about 4-7 s); batch case-cost.
+  solidcore bugs: `delete-reach-from-old-face` (difference by choice). pin-shape: none.
 ## boolean21 port slice 1 as built (12-06, area-boolean21-1): a plane through a spindle torus's axis cuts its part along meridians (PF1529, 23057 tilted op #4)
 
 - **Cause.** Rig 23057 tilted 1e-9, 1e-10 and -1e-10 refused op #4 (`SsiPair { Plane x Procedural, Unresolved }`): b10's end cap (face 6) against the lemon (call #2's revolve). The cap's plane holds the lemon's end meridian, so it passes through the axis of the spindle torus whose lemon it is; the lemon's profile circle misses the bend's axis by 0.6 times the tilt. `analytic::section` had no form for a plane against a procedural revolution, so the pair went to general SSI, which left it unresolved. The pin builds the revolve as its `Torus` (snapped within its tolerance) and the plane through the axis meets it along the torus's meridians.
