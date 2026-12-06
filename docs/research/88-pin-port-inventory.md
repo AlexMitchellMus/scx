@@ -45035,6 +45035,7 @@ or more coplanar crossings with the Mitre asked the pin refuses ("not built yet"
   measured on built cases (only refused cases newly build; corpus case-cost: per gate batch).
 - solidcore bugs: `chamfer-corner-type-ignored-at-skew` (new).
 - pin-shape: none.
+
 ## check-proc1 slice 1 as built (12-06, area-check-proc1-1): PF1563, procedural faces asked of the closed forms
 
 `scx-check` cross.rs `pair` asked `scx_ssi::analytic::intersect` only when neither face was
@@ -45403,6 +45404,50 @@ in the other; side-by-side pairs keep their plain crossing, as on main), and rul
 - retries: none. sampled: none (sections and walls are tolerance-margined float tests on stored numbers, sound
   bounds, no pin sampling). slow-downs: none measured above noise (see the slice report); the proofs run only after a
   NoMeet refusal or at the OuterBoundary refusal, O(n^2) over a cycle's neighbours.
+
+## blend-corner1 port slice 2 as built (12-06)
+
+Row PF1298, second part: five or more chamfers whose crossings are skew, with the Facet asked, now take the pin's
+corner patch (#2345 section 6): `n` bilinear quadrilaterals round the crossings' centroid `C`. Slice 1 built four and
+refused more. Quadrilateral `i` has corners `X_i`, `M_i`, `C`, `M_(i-1)`, where `X_i` is a crossing and `M_i` the
+middle of the end section from `X_i` to `X_(i+1)`. No one smooth patch carries more than four straight sides, so the
+pieces meet G0: each other along the spokes `C M_i`, and each chamfer along the two halves of its end section.
+
+- `corner::facet_crossings` returns `FacetForm::Patch` for any four or more skew crossings that pass
+  `corner::ends_apart`.
+- `corner::patch` returns the corner's faces.
+  - At four: the one bilinear face, as in slice 1.
+  - At five or more:
+    - Each chamfer ends on its section's two halves as a `FaceEnd::Mitred` chain, in rail order.
+    - Each quadrilateral is a `CornerFace` over the unit square with exact `Line2` pcurves on its four sides. It takes
+      its sides from the chamfer whose section it halves.
+    - Each spoke is a corner `Seam`, made once and shared by the two quadrilaterals on it.
+- `insert.rs`:
+  - a corner can add several faces (`facet` returns a `Vec`);
+  - a corner face that reads its sides from a mitred end finds its rib in the chain by slot;
+  - corner seams make missing end vertices off every support, so the centre exists (`Insert::free_rib`, split out of
+    `shared_free`, which now calls it). This leaves the BL29c seams unchanged: their ends exist already.
+
+- mapping:
+  - `corner_patch` -> `corner::facet_crossings` (whole);
+  - `patch_faces` -> `corner::patch` (whole);
+  - `create_chamfer_patch` -> `corner::facet` (whole);
+  - `classify_chamfer`: ported, with the no-type-asked fallbacks not needed and the Mitre at skew beyond pin, as in
+    slice 1.
+- tests:
+  - The ignored `chamfer_patch::five_skew_chamfers_at_an_apex_are_bilinear_quadrilaterals` is now
+    `five_and_six_skew_chamfers_at_an_apex_are_bilinear_quadrilaterals`, run as the pin's test runs. At `n` = 5 and 6
+    it checks:
+    - the volume to 1e-9 of the pin's closed form (771.1342754128 and 850.3378387820);
+    - `n` NURBS faces;
+    - `3n + 1` faces.
+  - The probe's pentagonal volume on the pin is 771.134275412784.
+  - No test removed.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run:
+  - pentagonal apex: pin `do_fillet` + `stitch_and_orient` 304.2M; scx `blend_with` 279.2M (0.92x the pin; release builds of both).
+  - The case was refused on main, so main has no figure to compare.
+- sampled: none. retries: none. slow-downs: none on built cases (only refused cases newly build).
+- solidcore bugs: none new.
 - pin-shape: none.
 
 ## blend-port4 port slice 2 as built (12-06, area-blend-port4-2): PF1555 typed invert arms
@@ -45412,3 +45457,10 @@ in the other; side-by-side pairs keep their plain crossing, as on main), and rul
 - Not changed: the remaining `Err(_) => return Ok(None)` arms in scx-blend are not inversions (whole blend passes, plan reads, character reads; several already Owed::PinRetry through `retried`), and the invert arms that `continue` over candidate points (geom ~4306/~4368, insert ~8528/~9122, turn ~2325, crease_trim ~210, trace/neighbour ~156: candidate loops, not retries, 12-06 ruling) or read `Outside | Err` as false (trace, runout NoCrossing).
 - Tests: scx-blend foot::tests::only_an_undecided_foot_is_none (the mapping and the blend error's kind/name). No case reaches a failed inversion end to end (test-gaps line).
 - sampled: none. retries: none (swallows removed, none added). slow-downs: none added (same calls, one match). solidcore bugs: none.
+## PF1502 ssi38 slice 1 as built (12-06, area-ssi38-1): corner holes sized by their image
+
+- scx-only (the pin's check has no face-pair intersection). `scx_check::cross::corner::hole` still starts from the speed box (`h |S| <= r / 4` a side over the face's whole box), but each doubling is now kept while the doubled box's certified image (`Surface::box_over`) lies within `r` of the vertex, instead of while its speeds' sum keeps it within `r / 2`. The image enclosure is the ball's own condition (a point with its parameters in the hole lies in the box's image, so in the ball), so the hole grows to what the bound proves and no further; nothing is re-asked, no tolerance changes.
+- The 1207 hole-size question: the refusing ask on bar-top r0-5#3 out:0 (F2 NURBS / F10 cylinder, vertex v19, r = 2.38e-2) was F2's box left of its hole against F10 less its hole, Unresolved 3.07e-3 from v19. The general intersector subdivides F2's domain there, so the F2 hole decides it: the speed rule held it to u [0.50111, 0.50122] x v [0, 1.34e-3] (image about r/8 a side: the next doubling passed `r / 4` a side by the speed bounds). With the image rule it is u [0.50095, 0.50139] x v [0, 2.69e-3] (4x, 2x), and F10's u [2.3407, 2.3562] x v [-16.5573, -16.5454] (4x, 2x); the ask's sides then lie past the near-tangent zone (x = 5.9e-3) and it resolves. No gap-ratio rule was needed: the bound itself was the slack.
+- Measured (check rig, `blend_dropping,blend_setback`, one binary, A/B), main -> slice: SsiRefused pairs 1207 18 -> 16 (bar-top r0-5#3 out 7 -> 6, bar-top-and-boss-arc-together#3 out 5 -> 4), 17346 16, 22186 144, 2903 28 unchanged (2903's 28 wait on PF1483/PF1487). Check work units: 1207 1363092 -> 1357983 (-0.4%; r0-5#3 263473 -> 262574, together#3 88904 -> 84724, after-boss-arc-round#3 749403 -> 749373), 17346 344923, 22186 7102859, 2903 703520 unchanged.
+- Tests: scx-check `a_corner_hole_reaches_as_far_as_its_image_stays_in_the_ball` (a flat quad of a split block face, across its middle vertex: the hole's image reaches past 0.6 r and stays within r; the speed rule gave r/(2 sqrt 2)). The block set-up of `quads_meeting_only_at_a_vertex_or_sharing_an_edge_get_a_ball` moved into a shared `middle_quads` helper. Removed: none.
+- sampled: none. retries: none (the doubling is the existing stated sizing; each box is proved by its own enclosure). slow-downs: none measured (check work down on 1207, equal elsewhere); one `box_over` per doubling in place of one speed bound (three partial enclosures). solidcore bugs: none. pin-shape: none.
