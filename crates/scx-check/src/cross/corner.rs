@@ -31,9 +31,11 @@
 //! which is at least the resolution's zone and so takes the whole allowance (#23017).
 //!
 //! **The plane** is the tangent plane of the first face at `V`'s foot, frame `e1, e2, n`.
-//! Over the ball each face is a graph over it: [`general::height_hessian`] proves the plane
-//! a chart of the face over a uv box holding the ball ([`general::ball_box`]) and encloses
-//! the height's Hessian there. Directions in the plane are kept as [`BINS`] bins round a
+//! Over the ball each face is a graph over it: [`general::height_hessian_over`] proves the
+//! plane a chart of the face over a uv box holding the face's part of the ball
+//! ([`general::ball_box`] cut to the face's own uv box, row `PF1502`: a face's points all
+//! have parameters in its box, and a patch is not read past its domain) and encloses the
+//! height's Hessian there. Directions in the plane are kept as [`BINS`] bins round a
 //! turn, every set an outward cover.
 //!
 //! **Each face's sector.** The face's loop passes `V` once, in along one edge and out along
@@ -378,6 +380,37 @@ fn foot(f: Face<'_>, vertex: VertexId) -> Option<Point2> {
     Some(pc.point(tv))
 }
 
+/// The uv box over which face `f`'s surface is read about `foot` for a ball of `reach`
+/// (module doc, "The plane"): [`general::ball_box`] cut to the face's own uv box, where
+/// every point of the face has its parameters. Chosen up front: the face's points are all
+/// the ball needs, and the cut keeps the box off a patch's parameters past its domain
+/// (2903's corner patches, whose vertex foot is a domain corner).
+/// `own` is the face's uv box ([`Face::uv_box`]); without one the ball's box is read whole.
+fn chart_box(
+    s: &scx_surface::Surface,
+    own: Option<Extent2d>,
+    foot: Point2,
+    reach: f64,
+) -> Option<Extent2d> {
+    let bx = general::ball_box(s, foot, reach)?;
+    match own {
+        Some(own) => bx.intersect(own),
+        None => Some(bx),
+    }
+}
+
+/// A face's height Hessian over the plane `frame` ([`general::height_hessian_over`]),
+/// enclosed over its [`chart_box`] about `foot` for `reach`.
+fn hessian(
+    s: &scx_surface::Surface,
+    own: Option<Extent2d>,
+    foot: Point2,
+    reach: f64,
+    frame: [Vec3; 3],
+) -> Option<[Ivl; 3]> {
+    general::height_hessian_over(s, chart_box(s, own, foot, reach)?, frame)
+}
+
 /// How far from the vertex the two faces may stay within `beat` of each other (module doc,
 /// "The ball"), read from their heights over the plane `[e1, e2, n]` (the first face's
 /// tangent plane at its foot) at their feet: their second-order model there grows as
@@ -391,12 +424,13 @@ fn foot(f: Face<'_>, vertex: VertexId) -> Option<Point2> {
 /// both vanish (the faces osculate); `None` where a height is not a graph at its foot.
 fn meet_reach(
     [sa, sb]: [&scx_surface::Surface; 2],
+    [oa, ob]: [Option<Extent2d>; 2],
     [fa, fb]: [Point2; 2],
     frame: [Vec3; 3],
     beat: f64,
 ) -> Option<(f64, f64)> {
-    let ha = general::height_hessian(sa, fa, beat, frame)?;
-    let hb = general::height_hessian(sb, fb, beat, frame)?;
+    let ha = hessian(sa, oa, fa, beat, frame)?;
+    let hb = hessian(sb, ob, fb, beat, frame)?;
     let [m0, m1, m2] = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
     let k = (m0.mag() * m0.mag() + 2.0 * m1.mag() * m1.mag() + m2.mag() * m2.mag()).sqrt();
     let nb = sb.normal(fb, [Approach::Above; 2])?.as_vec();
@@ -588,6 +622,7 @@ pub(super) fn local(
         return Local::Open;
     };
     let feet = [fa, fb];
+    let own = [a.uv_box(), b.uv_box()];
     // The plane: the first face's tangent plane at the vertex's foot.
     let Some(n) = sa
         .normal(feet[0], [Approach::Above; 2])
@@ -608,7 +643,7 @@ pub(super) fn local(
     // reach out to which the faces may stay within the claim and allowance of each other,
     // cut to the nearest boundary edge that does not end at the vertex.
     let beat = claim + allowed;
-    let Some((reach, kappa)) = meet_reach([sa, sb], feet, [e1, e2, n], beat) else {
+    let Some((reach, kappa)) = meet_reach([sa, sb], own, feet, [e1, e2, n], beat) else {
         return Local::Open;
     };
     #[allow(clippy::cast_precision_loss)]
@@ -648,13 +683,19 @@ pub(super) fn local(
     let mut grads = [(Ivl::from(0.0), Ivl::from(0.0)); 2];
     let mut lifts = [0.0_f64; 2];
     let mut slope = 1.0_f64;
-    for (k, (s, foot)) in [(sa, feet[0]), (sb, feet[1])].into_iter().enumerate() {
+    for (k, ((s, o), foot)) in [((sa, own[0]), feet[0]), ((sb, own[1]), feet[1])]
+        .into_iter()
+        .enumerate()
+    {
         let reach_k = r + (s.point(foot) - v).length();
-        let Some(h) = general::height_hessian(s, foot, reach_k, [e1, e2, n]) else {
+        let Some(bx) = chart_box(s, o, foot, reach_k) else {
+            return Local::Open;
+        };
+        let Some(h) = general::height_hessian_over(s, bx, [e1, e2, n]) else {
             return Local::Open;
         };
         hmag = h.iter().map(|x| x.mag()).fold(hmag, f64::max);
-        let Some(j) = general::ball_box(s, foot, reach_k).and_then(|bx| s.jet1_over(bx)) else {
+        let Some(j) = s.jet1_over(bx) else {
             return Local::Open;
         };
         let nn = j.su.cross(j.sv);
@@ -767,8 +808,8 @@ pub(super) fn local(
         };
         let reach_t = r + off;
         let (Some(ha), Some(hb)) = (
-            general::height_hessian(sa, ta, reach_t, [e1, e2, n]),
-            general::height_hessian(sb, tb, reach_t, [e1, e2, n]),
+            hessian(sa, own[0], ta, reach_t, [e1, e2, n]),
+            hessian(sb, own[1], tb, reach_t, [e1, e2, n]),
         ) else {
             return Local::Tangent { vertex, at: v, r };
         };
@@ -1154,7 +1195,7 @@ mod tests {
         let flat = plane(n0);
         let frame = [ruling, n0.cross(ruling), n0];
         let beat = 2e-5;
-        let Some((x, _)) = meet_reach([&flat, &cyl], [o, o], frame, beat) else {
+        let Some((x, _)) = meet_reach([&flat, &cyl], [None, None], [o, o], frame, beat) else {
             panic!("both are graphs")
         };
         let want = (2.0 * beat * big_r).sqrt();
@@ -1165,12 +1206,12 @@ mod tests {
         let a: f64 = 0.1;
         let (ca, sa) = (fmath::cos(a), fmath::sin(a));
         let tilted = plane(n0 * ca + across * sa);
-        let Some((x, _)) = meet_reach([&flat, &tilted], [o, o], frame, beat) else {
+        let Some((x, _)) = meet_reach([&flat, &tilted], [None, None], [o, o], frame, beat) else {
             panic!("both are graphs")
         };
         let want = beat * ca / sa;
         assert!((x / want - 1.0).abs() < 1e-9, "{x:e} against {want:e}");
-        let Some((x, _)) = meet_reach([&flat, &flat], [o, o], frame, beat) else {
+        let Some((x, _)) = meet_reach([&flat, &flat], [None, None], [o, o], frame, beat) else {
             panic!("a plane is a graph")
         };
         assert!(x.is_infinite(), "{x:e}");
