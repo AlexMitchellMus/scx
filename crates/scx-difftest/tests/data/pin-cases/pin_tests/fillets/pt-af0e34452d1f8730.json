@@ -1,0 +1,45 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 31
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          8.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-af0e34452d1f8730",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/issue_2906_loft_cut_rim.rs::the_cut_from_a_pocket_floor_takes_the_same_closed_forms"
+  ],
+  "records": "bodies/1b22762089829c05.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

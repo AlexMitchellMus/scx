@@ -1,0 +1,45 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 10
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          3.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-0b031b4cf0279205",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/tangent_rollover.rs::a_round_whose_rolled_rail_cannot_be_rolled_is_refused_naming_the_radius_on_the_wall"
+  ],
+  "records": "bodies/b003edf1d8b9af4d.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

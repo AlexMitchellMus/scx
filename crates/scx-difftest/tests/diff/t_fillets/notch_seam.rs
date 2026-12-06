@@ -59,7 +59,7 @@ fn the_notch_beside_the_seam_is_chamfered_to_its_truth() {
     let path = super::corpus().join(format!("{CASE}.json"));
     let case: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let recs = super::records(&case);
+    let recs = super::records(&super::corpus(), &case);
     let notch = super::open(&recs["b3"]).unwrap().body;
     let outline = super::open(&recs["b4"]).unwrap().body;
     let body = with_cx(|cx| boolean(&outline, &notch, BooleanOp::Subtract, cx))

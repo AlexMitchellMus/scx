@@ -1,0 +1,49 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 8
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          1.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-f4de676070187fd9",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::a_stair_rounded_convex_first_rolls_its_concave_chain_over_the_round",
+    "solidcore-ops/tests/blend.rs::an_oversized_ledge_chain_keeps_its_refusal",
+    "solidcore-ops/tests/blend.rs::only_an_overflow_across_the_cliffs_rim_at_v_is_the_roll_overs",
+    "solidcore-ops/tests/blend.rs::only_the_corner_at_v_looks_across_the_cliffs_seam",
+    "solidcore-ops/tests/blend.rs::only_the_ledges_chain_is_the_roll_overs_second_pass"
+  ],
+  "records": "bodies/2f6351980a0ceb29.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

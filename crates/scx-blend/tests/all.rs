@@ -94,6 +94,7 @@ mod over_ledge;
 mod overflow;
 mod own_splits;
 mod past_split;
+mod pf1297_pin_built_corners;
 mod pf21_e1_thin_round_notch;
 mod pf21_e2_long_rim;
 mod pf21_e3_overhang;

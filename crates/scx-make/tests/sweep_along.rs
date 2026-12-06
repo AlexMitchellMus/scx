@@ -252,3 +252,69 @@ fn a_helix_with_laws_and_a_profile_reaching_the_axis_are_refused_by_name() {
         "{e:?}"
     );
 }
+
+/// Any curve as a section (PF1045): an ellipse of semi-axes 4 and 3 (two halves), and a
+/// region of a line and a cubic, each twisted a quarter turn up a line 40 long: every
+/// section the same shape (Cavalieri), so the volume is its area times 40 (the cubic's area
+/// by Green, `-int y dx` round it). With the ellipse scaled to
+/// 1/2 by the end, its area goes as `(1 - t / 2)^2`: `40 pi 12 (1 - 1/2 + 1/12)`.
+#[test]
+fn any_curve_sweeps_as_a_section() {
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let half = |a: Point2, b: Point2| {
+        Segment::ellipse(
+            q(0.0, 0.0),
+            scx_num::vector2d::Vec2::new(4.0, 0.0),
+            0.75,
+            [a, b],
+            Sense::Forward,
+        )
+    };
+    let ellipse = vec![
+        half(q(4.0, 0.0), q(-4.0, 0.0)),
+        half(q(-4.0, 0.0), q(4.0, 0.0)),
+    ];
+    let (a, c1, c2, b) = (q(3.0, -1.0), q(2.0, 4.0), q(-2.0, 4.0), q(-3.0, -1.0));
+    let lens = vec![Segment::line(b, a), Segment::cubic(a, c1, c2, b)];
+    // -int y dx along the cubic from a to b; the line along y = -1, from b to a, adds 6.
+    let cubic_area = {
+        // Simpson's rule on 2000 cells: the integrand is a quintic, far inside its error.
+        let f = |t: f64| {
+            let m = 1.0 - t;
+            let y =
+                m * m * m * a.y + 3.0 * m * m * t * c1.y + 3.0 * m * t * t * c2.y + t * t * t * b.y;
+            let dx =
+                3.0 * (m * m * (c1.x - a.x) + 2.0 * m * t * (c2.x - c1.x) + t * t * (b.x - c2.x));
+            -y * dx
+        };
+        let n = 2000;
+        let h = 1.0 / f64::from(n);
+        let mut s = 0.0;
+        for i in 0..n {
+            let t = f64::from(i) * h;
+            s += h / 6.0 * (f(t) + 4.0 * f(t + 0.5 * h) + f(t + h));
+        }
+        s + 6.0
+    };
+    for (what, outer, want, scale) in [
+        ("ellipse", ellipse.clone(), 40.0 * PI * 12.0, 1.0),
+        ("cubic", lens, 40.0 * cubic_area, 1.0),
+        (
+            "scaled ellipse",
+            ellipse,
+            40.0 * PI * 12.0 * (1.0 - 0.5 + 1.0 / 12.0),
+            0.5,
+        ),
+    ] {
+        let made = sweep(
+            &region(outer, Vec::new()),
+            &base(),
+            &up(40.0),
+            &shaped(FRAC_PI_2, scale),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        assert_closed(&made.body);
+        assert_near(measure(&made.body).volume, want, what);
+    }
+}

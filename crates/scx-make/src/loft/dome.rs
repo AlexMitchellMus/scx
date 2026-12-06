@@ -117,6 +117,7 @@ pub fn loft_to_point_tangent(
             start: faces.start,
             end: faces.end,
             walls: faces.walls,
+            sources: plan.sources.clone(),
             certificate: LoftCertificate {
                 // The wall's first row is the section's curve: it holds the section exactly.
                 through: 0.0,

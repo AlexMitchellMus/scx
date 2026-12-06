@@ -20,11 +20,12 @@
 //!   spheroid when the ellipse is about an axis of its own (its centre on the axis and a
 //!   semi-axis along it), otherwise a general surface of revolution; every edge is a line
 //!   in its `(u, v)` and its pcurves are written out, not fitted. A cubic Bezier segment (row
-//!   `PT1004`, the pin's revolve of a B-spline profile) revolves the same way, the exact
-//!   procedural revolution of the curve, its generator parameter `[0, 1]`; one whose control
-//!   polygon's inner points reach the axis (a tangent touch) is [`Unsupported::Segment`]; an
-//!   end on the axis is a pole, as an ellipse arc's is. An ellipse that touches
-//!   the axis inside itself, or leaves it tangent at an end, is
+//!   `PT1004`, the pin's revolve of a B-spline profile), a hyperbola and a Bezier of higher
+//!   degree (row `PF1274`, the pin's conic and B-spline profiles) revolve the same way, the
+//!   exact procedural revolution of the curve, its generator parameter `[0, 1]`; one whose
+//!   control polygon's inner points reach the axis (a tangent touch) is
+//!   [`Unsupported::Segment`]; an end on the axis is a pole, as an ellipse arc's is. An
+//!   ellipse that touches the axis inside itself, or leaves it tangent at an end, is
 //!   [`Unsupported::EllipseTouch`].
 //! - **Poles.** A profile vertex on the axis is one vertex of the body: each face round it
 //!   (a cone's apex, a sphere's or a horn torus's pole) has its own collapsed edge there,
@@ -52,7 +53,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_planar::{LoopId, Region, Segment, SegmentRef};
+use scx_planar::{LoopId, MAX_BEZIER_CTRL, Region, Segment, SegmentRef};
 use scx_surface::{
     Cone, Cylinder, Plane, Procedural, ProceduralError, Revolution, Sphere, Surface, SurfaceError,
     Torus,
@@ -77,6 +78,24 @@ pub enum Turn {
         /// The end cap's angle.
         to: f64,
     },
+}
+
+/// How a revolve treats its profile, beyond the region and the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RevolveOptions {
+    /// Whether each run of arcs of one circle (one centre and sense, end to end) turns as
+    /// that circle's one wall (the pin's `join_profile_arcs`, #18538, the pin's Revolve
+    /// feature's default and SolidCraft's `revolve(.., join_arcs)`), or each arc as a wall
+    /// of its own (the pin's `Brep::revolve`). Either way [`RevolveFaces::walls`] names a
+    /// wall for each segment as given.
+    pub join_arcs: bool,
+}
+
+impl Default for RevolveOptions {
+    /// Arcs joined, as [`revolve`] does.
+    fn default() -> Self {
+        Self { join_arcs: true }
+    }
 }
 
 /// What one profile segment revolved to.
@@ -133,9 +152,10 @@ pub struct RevolveSheetFaces {
 /// - [`Refusal::CrossesAxis`] when the region reaches more than the resolution across the
 ///   axis, at the first segment that does.
 /// - [`Unsupported::Segment`] for a segment kind other than a line, an arc, a circle, an
-///   ellipse arc or a cubic whose inner control points are off the axis, [`Unsupported::EllipseTouch`] for an ellipse, or an arc whose circle
-///   crosses the axis outside it, that touches the axis, and [`Unsupported::SpindleTorus`]
-///   for a whole circle that crosses it.
+///   ellipse arc, or a cubic, hyperbola or Bezier whose inner control points are off the
+///   axis, [`Unsupported::EllipseTouch`] for an ellipse, or an arc whose circle crosses the
+///   axis outside it, that touches the axis, and [`Unsupported::SpindleTorus`] for a whole
+///   circle that crosses it.
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub fn revolve(
     region: &Region,
@@ -143,9 +163,26 @@ pub fn revolve(
     turn: Turn,
     cx: &mut Cx<'_>,
 ) -> Result<Made<RevolveFaces>, MakeError> {
+    revolve_with(region, frame, turn, RevolveOptions::default(), cx)
+}
+
+/// [`revolve`] made as `options` say: with `join_arcs` off, every arc turns as a wall of its
+/// own (the pin's `Brep::revolve`, which SolidCraft calls for a revolve that does not join
+/// its arcs).
+///
+/// # Errors
+///
+/// As [`revolve`].
+pub fn revolve_with(
+    region: &Region,
+    frame: &Frame,
+    turn: Turn,
+    options: RevolveOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Made<RevolveFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
-    let plan = Plan::new(region, frame, turn, false, *doc)?;
+    let plan = Plan::new(region, frame, turn, false, options, *doc)?;
     let mut build = Build::new(&plan, Assembly::new(doc)?, false);
     let walls = build.walls()?;
     let (start, end) = if plan.partial {
@@ -173,7 +210,7 @@ pub fn revolve_sheet(
 ) -> Result<Made<RevolveSheetFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
-    let plan = Plan::new(region, frame, turn, false, *doc)?;
+    let plan = Plan::new(region, frame, turn, false, RevolveOptions::default(), *doc)?;
     let mut build = Build::new(&plan, Assembly::sheets(doc), true);
     let walls = build.walls()?;
     Ok(Made {
@@ -193,7 +230,14 @@ pub(crate) fn revolve_cavity<'d>(
     frame: &Frame,
     doc: Document,
 ) -> Result<(Assembly<'d>, Vec<Wall>, Reach), MakeError> {
-    let plan = Plan::new(region, frame, Turn::Full, true, doc)?;
+    let plan = Plan::new(
+        region,
+        frame,
+        Turn::Full,
+        true,
+        RevolveOptions::default(),
+        doc,
+    )?;
     let reach = plan.reach();
     let mut build = Build::new(&plan, asm, false);
     let mut walls = build.walls()?;
@@ -236,8 +280,8 @@ impl Plan {
                     take(c.r + er, c.h - eh, c.h + eh);
                 }
                 // The control polygon's hull holds the curve.
-                Shape::Cubic { pts } => {
-                    for q in pts {
+                Shape::Bezier { pts, n, .. } => {
+                    for q in pts.iter().take(n) {
                         take(q.r, q.h, q.h);
                     }
                 }
@@ -285,11 +329,15 @@ enum Shape {
         b: (f64, f64),
         phi: [f64; 2],
     },
-    /// The polynomial cubic Bezier through these four control points in `(rho, h)`, from the
-    /// first to the last: a generator whose parameter runs `[0, 1]` along the piece, none of
-    /// its control points on the axis.
-    Cubic {
-        pts: [Rh; 4],
+    /// The Bezier of the first `n` of these control points in `(rho, h)`, with these weights
+    /// (all 1 for a polynomial one: a cubic or a [`Segment::Bezier`]; the middle one a
+    /// [`Segment::Hyperbola`]'s for that conic), from the first to the last: a generator
+    /// whose parameter runs `[0, 1]` along the piece, none of its inner control points on
+    /// the axis.
+    Bezier {
+        pts: [Rh; MAX_BEZIER_CTRL],
+        w: [f64; MAX_BEZIER_CTRL],
+        n: usize,
     },
 }
 
@@ -299,7 +347,7 @@ impl Shape {
     const fn phi(&self) -> Option<[f64; 2]> {
         match *self {
             Self::Ellipse { phi, .. } => Some(phi),
-            Self::Cubic { .. } => Some([0.0, 1.0]),
+            Self::Bezier { .. } => Some([0.0, 1.0]),
             _ => None,
         }
     }
@@ -382,6 +430,7 @@ impl Plan {
         frame: &Frame,
         turn: Turn,
         cavity: bool,
+        options: RevolveOptions,
         doc: Document,
     ) -> Result<Self, MakeError> {
         if region.resolution() != doc.resolution() {
@@ -466,7 +515,12 @@ impl Plan {
         for (l, lp) in loops.iter().enumerate() {
             let mut out = Vec::with_capacity(lp.segments().len());
             let mut same = Vec::new();
-            for run in arc_runs::join_circle_arcs(lp.segments()) {
+            let runs = if options.join_arcs {
+                arc_runs::join_circle_arcs(lp.segments())
+            } else {
+                arc_runs::lone(lp.segments())
+            };
+            for run in runs {
                 if let [first, rest @ ..] = run.members.as_slice()
                     && !rest.is_empty()
                 {
@@ -613,14 +667,23 @@ impl Plan {
         k: usize,
         reversed: bool,
     ) -> Result<NurbsCurve<3>, MakeError> {
-        if let Shape::Cubic { pts } = p.shape {
-            let mut at: Vec<[f64; 3]> = pts.iter().map(|q| self.at(*q, k).to_array()).collect();
+        if let Shape::Bezier { pts, w, n } = p.shape {
+            let mut at: Vec<[f64; 3]> = pts
+                .iter()
+                .take(n)
+                .map(|q| self.at(*q, k).to_array())
+                .collect();
+            let mut weights: Vec<f64> = w.iter().copied().take(n).collect();
             if reversed {
                 at.reverse();
+                weights.reverse();
             }
-            let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0])
-                .map_err(scx_curve::CurveError::Nurbs)?;
-            return Ok(NurbsCurve::new(knots, at, None).map_err(scx_curve::CurveError::Nurbs)?);
+            let degree = n.saturating_sub(1);
+            let mut knots = vec![0.0; n];
+            knots.resize(2 * n, 1.0);
+            let knots = KnotVector::new(degree, knots).map_err(scx_curve::CurveError::Nurbs)?;
+            let weights = weights.iter().any(|&x| x != 1.0).then_some(weights);
+            return Ok(NurbsCurve::new(knots, at, weights).map_err(scx_curve::CurveError::Nurbs)?);
         }
         let Shape::Ellipse { c, a, b, phi } = p.shape else {
             return Err(MakeError::Defect(Defect::Interval));
@@ -750,15 +813,22 @@ fn reach_x(s: &Segment) -> Option<(f64, f64)> {
             }
             Some((lo_x, hi_x))
         }
-        Segment::Cubic { start, c1, c2, end } => {
-            let xs = [start.x, c1.x, c2.x, end.x];
-            Some((
-                xs.iter().copied().fold(f64::MAX, f64::min),
-                xs.iter().copied().fold(f64::MIN, f64::max),
-            ))
-        }
+        // The control polygon's hull holds the curve (a hyperbola's weight is positive).
+        Segment::Cubic { start, c1, c2, end } => Some(hull_x(&[start, c1, c2, end])),
+        Segment::Hyperbola {
+            start, apex, end, ..
+        } => Some(hull_x(&[start, apex, end])),
+        Segment::Bezier(ref b) => Some(hull_x(b.controls())),
         _ => None,
     }
+}
+
+/// The least and greatest `x` of `pts`.
+fn hull_x(pts: &[Point2]) -> (f64, f64) {
+    (
+        pts.iter().map(|p| p.x).fold(f64::MAX, f64::min),
+        pts.iter().map(|p| p.x).fold(f64::MIN, f64::max),
+    )
 }
 
 fn dist2(p: Point2, q: Point2) -> f64 {
@@ -968,25 +1038,66 @@ fn pieces_of(
             });
         }
         Segment::Cubic { start, c1, c2, end } => {
-            let pts = [rh(start), rh(c1), rh(c2), rh(end)];
-            // An end on the axis is a pole the curve crosses the axis at: its tangent there
-            // runs to the next control point, off the axis. An inner control point on the
-            // axis leaves a tangent touch this does not build; the inner points off the
-            // axis keep the curve off it between its ends.
-            if pts[1].r == 0.0 || pts[2].r == 0.0 {
-                return Err(MakeError::Unsupported(Unsupported::Segment(at)));
-            }
-            out.push(Piece {
-                at,
-                part: Part::Whole,
-                a: pts[0],
-                b: pts[3],
-                shape: Shape::Cubic { pts },
-                kind: Kind::Ellipse,
-            });
+            bezier_piece(&[start, c1, c2, end], &[1.0; 4], &rh, at, out)?;
+        }
+        Segment::Hyperbola {
+            start,
+            apex,
+            end,
+            weight,
+        } => bezier_piece(&[start, apex, end], &[1.0, weight, 1.0], &rh, at, out)?,
+        Segment::Bezier(ref b) => {
+            let c = b.controls();
+            bezier_piece(c, &vec![1.0; c.len()], &rh, at, out)?;
         }
         _ => return Err(MakeError::Unsupported(Unsupported::Segment(at))),
     }
+    Ok(())
+}
+
+/// The piece of a Bezier segment (a cubic, a hyperbola or a [`Segment::Bezier`]) of
+/// `controls` and `weights` in the profile plane, `rh` taking a point to `(rho, h)`: its
+/// exact procedural revolution (the pin's revolve of a B-spline or conic profile, rows
+/// PT1004, PF1274). An end on the axis is a pole the curve crosses the axis at: its tangent
+/// there runs to the next control point, off the axis. An inner control point on the axis
+/// leaves a tangent touch this does not build ([`Unsupported::Segment`]); the inner points
+/// off the axis, with positive weights, keep the curve off it between its ends.
+fn bezier_piece(
+    controls: &[Point2],
+    weights: &[f64],
+    rh: &impl Fn(Point2) -> Rh,
+    at: SegmentRef,
+    out: &mut Vec<Piece>,
+) -> Result<(), MakeError> {
+    let n = controls.len();
+    let mut pts = [Rh { r: 0.0, h: 0.0 }; MAX_BEZIER_CTRL];
+    let mut w = [1.0; MAX_BEZIER_CTRL];
+    for (slot, (&c, &wt)) in pts
+        .iter_mut()
+        .zip(w.iter_mut())
+        .zip(controls.iter().zip(weights))
+    {
+        *slot.0 = rh(c);
+        *slot.1 = wt;
+    }
+    let (Some(&a), Some(&b), Some(inner)) = (
+        pts.first(),
+        pts.get(n.wrapping_sub(1)),
+        pts.get(1..n.saturating_sub(1)),
+    ) else {
+        return Err(MakeError::Defect(Defect::Interval));
+    };
+    if !(3..=MAX_BEZIER_CTRL).contains(&n) || inner.iter().any(|q| q.r == 0.0) {
+        return Err(MakeError::Unsupported(Unsupported::Segment(at)));
+    }
+    out.push(Piece {
+        at,
+        part: Part::Whole,
+        a,
+        b,
+        shape: Shape::Bezier { pts, w, n },
+        kind: Kind::Ellipse,
+    });
     Ok(())
 }
 
@@ -1141,7 +1252,7 @@ impl<'p, 'd> Build<'p, 'd> {
                     Extent1d::new(0.0, sweep).ok_or(MakeError::Defect(Defect::Interval))?;
                 (self.asm.edge(Curve::Circle(circle), interval, ends)?, sense)
             }
-            Shape::Ellipse { .. } | Shape::Cubic { .. } => {
+            Shape::Ellipse { .. } | Shape::Bezier { .. } => {
                 let phi = p.shape.phi().unwrap_or([0.0, 1.0]);
                 // The edge runs up the parameter; a use runs the piece's way.
                 let (ends, sense) = if phi[1] > phi[0] {
