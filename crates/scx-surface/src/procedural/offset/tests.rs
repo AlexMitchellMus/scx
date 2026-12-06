@@ -740,6 +740,96 @@ fn a_net_is_cut_at_the_joints_of_its_base() {
     assert!(least >= 1.0 / 16.0, "a span of {least}");
 }
 
+/// An extruded cubic profile that bends and then runs straight on, tangent at the joint
+/// `u = 1` (a knot of multiplicity 3, its legs in line and of one length), so only once
+/// differentiable there: its curvature steps to 0, as at the joint of a ruled continuation.
+fn bend_then_straight() -> Surface {
+    let profile = [
+        [-1.0, 1.5],
+        [-0.8, 0.5],
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [2.0, 0.0],
+        [3.0, 0.0],
+        [4.0, 0.0],
+    ];
+    let points = profile
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 5.0]])
+        .collect();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(
+                3,
+                vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0],
+            )
+            .unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(profile.len(), 2, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ))
+}
+
+/// Across a joint where the base is only once differentiable, its offset's first partial
+/// steps (the normal's derivative takes the base's second partials): the joint is a kink, and
+/// the net takes the knot three times, as the pin's `offset_knots` takes it where the normal
+/// is only continuous (PF1511). A net once differentiable there closed on the step only by
+/// halving its spans towards the joint, down to the aim's size, with partials past any
+/// bound of the shape's.
+#[test]
+fn a_joint_where_the_base_is_once_differentiable_is_a_kink_of_the_net() {
+    let base = bend_then_straight();
+    let over = boxed(0.0, 0.0, 2.0, 1.0);
+    let (joints_u, kinks_u) = joints(&base, ParamAxis::U, over.x_interval());
+    assert_eq!(joints_u, vec![1.0]);
+    assert_eq!(kinks_u, vec![1.0]);
+    let o = try_offset(&base, 0.2, over, 1e-5).unwrap();
+    assert!(o.proof().is_certified(), "{:?}", o.proof());
+    assert!(o.bound() <= 1e-5);
+    let u = o.net().knots(ParamAxis::U);
+    assert_eq!(u.iter().filter(|&&k| k == 1.0).count(), 3);
+    let least = u
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .filter(|&h| h > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    assert!(least >= 1.0 / 64.0, "a span of {least}");
+}
+
+/// A ruled continuation of a curved net past its side is only once differentiable at the old
+/// side, so the offset of the continued net has a kink there (PF1511).
+#[test]
+fn a_ruled_continuation_is_a_kink_of_the_offset() {
+    let profile = [[-1.0, 1.5], [-0.8, 0.5], [0.0, 0.0], [1.0, 0.0]];
+    let points = profile
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 5.0]])
+        .collect();
+    let bend = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(profile.len(), 2, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let ruled = crate::extend::extend_by_distance(
+        &bend,
+        boxed(0.0, 0.0, 1.0, 1.0),
+        scx_nurbs_surface::Boundary::UMax,
+        0.5,
+        crate::extend::ContinueAs::Ruled,
+    )
+    .unwrap();
+    let over = ruled.to;
+    let (joints_u, kinks_u) = joints(&ruled.extended.surface, ParamAxis::U, over.x_interval());
+    assert_eq!(joints_u, vec![1.0]);
+    assert_eq!(kinks_u, vec![1.0]);
+}
+
 /// A box that passes a joint by its rounding, as a face's that ends there does, is not cut at
 /// it: the offset was refused, its first knots being a few units apart.
 #[test]
@@ -748,7 +838,7 @@ fn a_joint_at_an_end_of_the_box_is_not_cut_at() {
     let past = [3.0_f64.next_down().next_down(), 5.0_f64.next_up().next_up()];
     for [from, to] in [[3.0, 5.0], past] {
         let over = boxed(from, 0.0, to, 1.0);
-        assert_eq!(joints(&base, ParamAxis::U, over.x_interval()), vec![4.0]);
+        assert_eq!(joints(&base, ParamAxis::U, over.x_interval()).0, vec![4.0]);
         let o = try_offset(&base, 1.0, over, 1e-5).unwrap();
         assert!(o.proof().is_certified(), "{:?}", o.proof());
         assert!(o.bound() <= 1e-5);
@@ -767,7 +857,7 @@ fn a_box_on_another_copy_of_a_closed_base_is_cut_at_its_joints() {
     for turn in [-8.0, 16.0] {
         let over = boxed(3.0 + turn, 0.0, 5.0 + turn, 1.0);
         assert_eq!(
-            joints(&base, ParamAxis::U, over.x_interval()),
+            joints(&base, ParamAxis::U, over.x_interval()).0,
             vec![4.0 + turn]
         );
         assert_eq!(
@@ -780,7 +870,7 @@ fn a_box_on_another_copy_of_a_closed_base_is_cut_at_its_joints() {
     }
     let across = boxed(6.5, 0.0, 9.5, 1.0);
     assert_eq!(
-        joints(&base, ParamAxis::U, across.x_interval()),
+        joints(&base, ParamAxis::U, across.x_interval()).0,
         vec![7.0, 9.0]
     );
     assert_eq!(
@@ -824,9 +914,9 @@ fn a_continued_end_of_the_base_is_no_joint() {
     };
     assert_eq!(n.knot_vector(ParamAxis::V).multiplicity(2.0), 1);
     assert_eq!(n.knot_vector(ParamAxis::U).multiplicity(2.0), 2);
-    assert_eq!(joints(&wide, ParamAxis::U, over.x_interval()), vec![1.0]);
+    assert_eq!(joints(&wide, ParamAxis::U, over.x_interval()).0, vec![1.0]);
     assert_eq!(
-        joints(&wide, ParamAxis::V, over.y_interval()),
+        joints(&wide, ParamAxis::V, over.y_interval()).0,
         Vec::<f64>::new()
     );
 }

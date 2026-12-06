@@ -40,7 +40,14 @@ pub(crate) enum Meet {
     /// A closed form (or the face's own surface): the replacement meets it as it is.
     Exact(Surface),
     /// The certified net that stands in for the face's offset: the face must end inside it.
-    Net(Surface),
+    /// With the exact offset it stands in for (its base grown by the extension margin), on
+    /// which a tangent-ended crease's stations are solved ([`crate::stations`]).
+    Net {
+        /// The net.
+        net: Surface,
+        /// The exact offset.
+        exact: Surface,
+    },
     /// The fitted net of a round moved along its normals, and its rails on it.
     Round(MovedRound),
     /// No stand-in.
@@ -101,5 +108,9 @@ pub(crate) fn meet_surface(
     if !(o.proof().is_certified() && o.bound() <= aim) {
         return Ok(Meet::No(NetWhy::Uncertified));
     }
-    Ok(Meet::Net(Surface::Nurbs(Arc::new(o.net().clone()))))
+    let net = Surface::Nurbs(Arc::new(o.net().clone()));
+    Ok(Meet::Net {
+        net,
+        exact: made.surface.clone(),
+    })
 }
