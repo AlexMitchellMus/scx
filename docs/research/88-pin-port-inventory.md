@@ -41537,3 +41537,40 @@ solidcore bugs: none. pin-shape: none.
 **Tests.** The rig line itself (`rig_count.txt`); scx-blend `rails_cross::the_peg_s_front_edge_and_concave_arc_in_one_chamfer_are_the_edges_chamfered_one_at_a_time` already holds the volume. None removed.
 
 sampled: none. retries: none. slow-downs: none (a table lookup per rig line off the rig). solidcore bugs: `chamfer-corner-together-fill` (a difference by choice). pin-shape: none.
+## check1 slice 1 as built (12-06): PF1488 measured on shell/offset and booleans, PF1499/PF1500 triaged, PF1503 cost
+
+- **Measure (PF1488).** scx_check `Scope::Full` (budget 2^24 units per body) on every operand and every made body of
+  the rig's calls, against the pin's `check(All)` on the same recorded operands (`Body::from_record(.., true)`) and on
+  the pin's own results (its `kernel_cases` run). Offset family (shell, offset_faces, thicken, every area): operands
+  85 recorded, 79 clean, 6 not; results 81, 71 clean, 10 not. Booleans area (boolean, boolean_tagged, union_all,
+  split_body*): operands 513 recorded, 504 clean, 9 not (plus 41 built, 13 not); results 193, 169 clean, 24 not.
+  The pin: all 85 and all 513 operands valid; all 67 shell results valid; booleans 182 of 185 results valid. Every
+  scx miss is undecided except VertexNotManifold (see below), one FacesCross finding on scx's 3604 boolean result and
+  one budget stop (13462 #16 result, 2^24 units, 108 s). Time per body (wall, parallel rig run): offset operands
+  median 0.006 s, max 55 s (1525 b20); offset results median 0.014 s, max 74 s (15513 thicken x3, 67-74 s); boolean
+  operands median 0.001 s, max 180 s (4879 b14, clean); boolean results median 0.005 s, max 108 s. The pin checks
+  the 85 offset operands in 0.84 s and the 513 boolean operands in 8.7 s in all.
+- **Fillets re-run** (blend ops, every area; the predecessor's scx side was not kept): operands 390, 25 not clean;
+  results 380, 118 not clean (108 with SsiRefused). SsiRefused causes: `Procedural` (a blend's procedural face, which
+  the general intersector does not take) in 62 cases, `Unresolved` in 36, both in 15. Definite findings on results:
+  SurfaceFlaw (14283 chamfer, 22151 wing cusps), WideVertex (16654 tube joint), VerticesWithinCoincidence (16654
+  drum rim), as PF1502 lists.
+- **PF1499 (VertexNotManifold, 1390 b13 and the joined squares b12).** Real: from the record alone, the face corners
+  at each vertex make two cycles of three faces (a hole rim touching the bottom at two points; two blocks joined at
+  one point). The pin's `check(All)` has no vertex-manifold test. Recorded as `bug:check-passes-non-manifold-vertex`
+  (differences by choice); the same finding is on 307 (6 vertices), 24992 and the shell joined squares. No check
+  change.
+- **PF1500 (VerticesWithinCoincidence on 8 G2 corner inputs).** Not a defect of SolidCraft's bodies: every one is
+  the input of the `stitch` that closes a G2 corner patch inside the same fillet feature (`blend_setback_open`, then
+  `stitch`); the patch is a second shell whose vertices sit at distance 0 from the open rim's, unshared until the
+  stitch. SolidCraft's EachFeature check never sees that body. scx's finding is true; no change.
+- **PF1503 (233 s on report-fillet-curvature-three-edges-at-bar-corner b18).** perf: half the check's time was
+  `scx_ssi::general::valley::chains`, whose partner search asked every floor end for each end (quadratic in the
+  floors of the G2 patch's fields). Now the ends are sorted by axis and grid line and each asks only a window holding
+  every line `same_line` can match, then the same exact test. Four checks of that case (operand and result, plain and
+  solver-residues): 7827 G -> 3036 G instructions:u (-61%), same findings and units; the case's ops alone 138.55 G ->
+  138.58 G (noise). Still about 760 G per body against the pin's 1.7 G for both operands (SD row asked); what remains
+  is NURBS enclosure in the general intersector on the patch pairs (faces_cross, G-25).
+- Tests: scx-ssi `valley::tests::a_long_row_of_floors_chains_through_lines_a_rounding_apart`. None removed.
+- sampled: none. retries: none. slow-downs: none added (one sort of the ends per field side); measured above.
+- solidcore bugs: check-passes-non-manifold-vertex. pin-shape: none.
