@@ -13,7 +13,10 @@
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_6, TAU};
 use std::sync::Arc;
 
-use scx_bodyq::{BodyqError, tight_body_box, tight_box, tight_box_charged};
+use scx_bodyq::{
+    BodyqError, TightBox, tight_body_box, tight_body_boxes, tight_box, tight_box_charged,
+    tight_boxes,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceRecord, LoopRecord,
@@ -1961,5 +1964,124 @@ fn made_analytic_bodies_are_boxed_without_a_search() {
         }
         assert_tight(name, &hull.unwrap(), truth, zone(&body) + 1e-9);
         assert_eq!(budget.used(), 0, "{name}: a closed form searches no cell");
+    }
+}
+
+// ---- PF1383: the values reached with the certified box ---------------------------------------
+
+/// `got.inner` lies within `truth` (up to rounding) and within `slack` of it on every side,
+/// inside `got.outer`.
+fn assert_inner(what: &str, got: &TightBox, truth: [f64; 6], slack: f64) {
+    let (i, o) = (corners(&got.inner), corners(&got.outer));
+    for k in 0..6 {
+        let short = if k < 3 {
+            i[k] - truth[k]
+        } else {
+            truth[k] - i[k]
+        };
+        assert!(
+            short >= -1e-12 * (1.0 + truth[k].abs()) && short <= slack,
+            "{what}: inner side {k} is {} against the true {} ({short:e}, slack {slack:e})",
+            i[k],
+            truth[k]
+        );
+        let within = if k < 3 { o[k] <= i[k] } else { i[k] <= o[k] };
+        assert!(
+            within,
+            "{what}: inner side {k} {} past outer {}",
+            i[k], o[k]
+        );
+    }
+}
+
+fn boxes(body: &Brep, e: Option<Entity>) -> TightBox {
+    let mut scratch = Scratch::new();
+    with_cx(&mut scratch, &Settings::new(), |cx| match e {
+        Some(e) => tight_boxes(body, e, cx).unwrap(),
+        None => tight_body_boxes(body, cx).unwrap(),
+    })
+}
+
+/// PF1383: closed bodies reach their closed-form box (the circles' peaks, the sphere's and
+/// torus's points, the cone's apex), and the outer box is the one `tight_body_box` gives.
+#[test]
+fn closed_bodies_reach_their_closed_forms_inside_the_certified_box() {
+    let cyl = generated(Kind::Cylinder, 0, 3);
+    let got = boxes(&cyl, None);
+    assert_eq!(got.outer, body_box(&cyl));
+    assert_inner("cylinder", &got, [-1.0, -1.0, 0.0, 1.0, 1.0, 2.0], 1e-9);
+    let cone = generated(Kind::Cone, 0, 3);
+    assert_inner(
+        "cone",
+        &boxes(&cone, None),
+        [-1.0, -1.0, 0.0, 1.0, 1.0, 1.0],
+        1e-9,
+    );
+    let sphere = generated(Kind::Sphere, 0, 3);
+    let s = sphere
+        .faces()
+        .find_map(|f| match f.surface() {
+            Surface::Sphere(s) => Some(*s),
+            _ => None,
+        })
+        .unwrap();
+    let (o, r) = (s.frame().origin(), s.radius().mm());
+    let got = boxes(&sphere, None);
+    assert_eq!(got.outer, body_box(&sphere));
+    assert_inner(
+        "sphere",
+        &got,
+        [o.x - r, o.y - r, o.z - r, o.x + r, o.y + r, o.z + r],
+        1e-9,
+    );
+}
+
+/// PF1383: a tilted cap reaches its true box (its circle's peaks, or the sphere's point inside
+/// it), with the outer box `tight_box` gives.
+#[test]
+fn a_tilted_cap_reaches_its_true_box() {
+    let (r, alpha) = (2.0, 20f64.to_radians());
+    for c in [
+        [0.5, 0.0, 0.866_025_403_784_438_6],
+        [0.4, 0.5, 0.7],
+        [-0.6, 0.3, 0.5],
+    ] {
+        let body = cap(r, c, alpha);
+        let f = body.faces().next().unwrap().id();
+        let got = boxes(&body, Some(Entity::Face(f)));
+        assert_eq!(got.outer, tight(&body, Entity::Face(f)));
+        let truth = [
+            -cap_extent(r, c, alpha, [-1.0, 0.0, 0.0]),
+            -cap_extent(r, c, alpha, [0.0, -1.0, 0.0]),
+            -cap_extent(r, c, alpha, [0.0, 0.0, -1.0]),
+            cap_extent(r, c, alpha, [1.0, 0.0, 0.0]),
+            cap_extent(r, c, alpha, [0.0, 1.0, 0.0]),
+            cap_extent(r, c, alpha, [0.0, 0.0, 1.0]),
+        ];
+        assert_inner("cap", &got, truth, 1e-9);
+    }
+}
+
+/// PF1383: wires on NURBS curves (a rational quarter circle searched by cells, a polyline by
+/// its corners) reach their true box within the search's tolerance (a thousandth of the
+/// zone), not grown.
+#[test]
+fn nurbs_wires_reach_their_true_box_within_the_tolerance() {
+    let r45 = 50.0 / 2f64.sqrt();
+    for (curve, lo, hi, truth) in [
+        (quarter_circle(), 0.0, 0.5, [r45, 0.0, 0.0, 50.0, r45, 0.0]),
+        (quarter_circle(), 0.0, 1.0, [0.0, 0.0, 0.0, 50.0, 50.0, 0.0]),
+        (degree_one_peaks(), 2.5, 3.5, [2.5, 2.0, 0.0, 3.5, 4.0, 0.0]),
+        (
+            degree_one_peaks(),
+            0.0,
+            6.0,
+            [0.0, 0.0, 0.0, 6.0, 20.0, 0.0],
+        ),
+    ] {
+        let body = wire(&curve, lo, hi);
+        let got = boxes(&body, None);
+        assert_eq!(got.outer, body_box(&body));
+        assert_inner("wire", &got, truth, 1e-3 * zone(&body) + 1e-12);
     }
 }
