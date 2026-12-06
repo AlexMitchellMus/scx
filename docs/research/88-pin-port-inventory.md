@@ -44983,3 +44983,44 @@ that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records
   25 spine parameters through the map), `only_coaxial_rounds_are_revolved`.
 - sampled: none. retries: none. slow-downs: none added (not called by any op yet).
 - pin-shape: none.
+## area-boolean32 slice 1 as built (12-06): PF1542 LShape_I, cylinders near the tee
+
+`extended_surface_7_LShape_I` (feature Boolean: base less body) refused `SsiPair` on two
+[Cylinder, Cylinder] pairs: each wall's half cylinder (R 10.8573, axis z) against the floor
+round (r 2, axis y) meeting at a corner where both faces end. The axes stand `R - r` apart
+with square directions, the tangent tee, but off it by a rounding: `1.1e-14` too far apart on
+one wall, `1.3e-29` rad off square on the other. `analytic::nodal` decides the tee exactly,
+so both pairs went to the general field path, which traced the node's neighbourhood down to
+the field's rounding floor (squares at `1.1e-5`, g about `5e-11` against a rounding of
+`2.3e-11`) and stalled.
+
+Route (decided up front, the brief's preferred one): `nodal::near_tee` takes cylinders whose
+axes are off the tee by a gap and/or a tilt and answers the tee's curve, built in the frame of
+the common perpendicular, stating `near = |gap| + sqrt((2R + |gap|)|gap|) + sqrt(5 r |gap|) +
+sin(tilt)(R + r sin(tilt))/cos(tilt) + r(1 - cos(tilt))`, as the torus's near planes do. The
+bound is derived in nodal.rs's module docs ("Cylinders near the tee"): both cylinders'
+equations along `n` and `b_0` match the square pair's, so turning the smaller square moves
+each section point only along `a`, and the gap's share follows the square case. Accepted
+only where `near` is within the tolerance and a sixteenth of `r` and `R - r`. The exact tee
+(`tangent_tee`, which scx-blend asks before it routes) is unchanged.
+
+The pin's route here is SMLib's generic face-face SSI (`face_face_intersect_curves`); on these
+faces the section meets both only at their shared corner vertex, which is what scx now answers
+(the lobes clip away, the node is the answer point). Pin result: builds, and the defeature
+replay's feature volume now matches it (`+features_match`).
+
+The extrusion trio named in PF1542 already matches on main (`+features_match` on all three,
+PF1241's `onto_knots`), so nothing was left there.
+
+- Mapping: no pin function (beyond-pin closed form under an existing scx design, `nodal`).
+  Ledger: no keys touched.
+- Tests: `scx-ssi analytic::nodal::tests::cylinders_near_the_tee_state_how_far` (new: gap,
+  tilt, both, past the tolerance; every sample within the stated near of both cylinders);
+  `scx-boolean pf1542_lshape::the_base_less_a_body_on_two_near_tees_builds` (new, operands in
+  tests/data/pf1542/lshape-{a,b}.txt). Changed on purpose:
+  `off_by_a_rounding_is_not_the_class` no longer asserts a cylinder tilted by `1e-12` is
+  General (it is now answered with its near stated; the case moved to the new test). None
+  removed. Count file: defeature_replay LShape_I -> `features_match`.
+- sampled: none (an interval-certified bound, stated on each curve). retries: none.
+  slow-downs: one O(1) plain-arithmetic filter per non-tee cylinder pair (no measurable
+  op cost; not measured against the pin). pin-shape: none. solidcore bugs: none.
