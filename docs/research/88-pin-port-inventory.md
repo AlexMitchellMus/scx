@@ -42034,3 +42034,49 @@ SolidCraft's kernel crate closes a matched Forms tool by `patch_edges_on_face` (
   sense flip read from the form's normal). slow-downs: one `revolved` per placed-revolution face (closed form plus, for
   a rational spline profile, `spline_circle`'s control-point proof) and `sampled_on`'s check of the form, as for an analytic label.
   solidcore bugs: none. pin-shape: none.
+## inversion2 slice 1 as built (12-06, area-inversion2-1): nearest by the run itself (PF1507)
+
+inversion1 left four sites that pick "nearest" or read a foot by the distance to the curve run on
+past the piece's ends (an analytic `Inversion::Outside` foot read as if it were on the piece). Three
+now read the piece itself through `Curve::foot_within`; the fourth (scx-local delete) needs a ruling.
+
+- scx-blend tangent_roll.rs `decide` (the smooth far edge nearest the contact) and trace.rs
+  `rolls_across` (the face's edge nearest an off foot, PF1087) share one helper,
+  `geom::nearest_run` (one budget unit per run, as before; a run whose inversion is refused for a
+  cause other than budget or stop is left out and reported `skipped`). tangent_roll keeps its
+  RD15 `Owed::PinRetry` on a skip. rolls_across skipped such an edge silently (`Err(_) => continue`,
+  scx-only: the pin's tangent hit has no nearest-edge read); it now refuses `TraceError::NoFoot`
+  (ruled 12-06). Test `geom::tests::the_nearest_run_is_judged_over_its_domain`: a
+  line run 10..20 along a line through the point and a quarter arc whose circle passes through it
+  read 0 by the old rule and won over a run 1 away; now 10, 1.414 and 1.
+- scx-blend corner.rs `held` (the pin's `end_smooth::end_cap`): where the rail meets a face's end
+  is now `met_on_end`, the end's own nearest point, as the pin's `edge_closest_point` minimises over
+  the edge's interval (`global_point_solve` on the interval). A line end is unchanged (its far end
+  lies on the same line, so the direction is the same); a curved end shorter than the rail's
+  reach was read on its circle run on. Test `corner::spokes::a_rail_meets_a_curved_end_on_the_end_itself`.
+- scx-local delete.rs `farthest` (PT39 reach): not changed, needs a ruling. Its old runs are only
+  the edges the face shares with the deleted faces. Read bounded (foot_within), a skewed notch's cap
+  (an obtuse corner at the mouth) measured 1.867 where main's unbounded read gives 1.69 and accepts
+  a reach of 1.77; but `delete::a_bitten_rim_round_s_faces_grow_within_their_reach` then needs 2.74
+  for the top where 2 is right: the round's edge is cut short by the hole, and the top's other old
+  edges (the hole's mouth), which bound the growth there, are not in the list. Main's unbounded read
+  gets 2 only because the full circle runs on through the bite. The right measure is probably the
+  bounded distance to the face's whole old boundary (both cases then give the right answer); filed
+  as a follow-up, not built here.
+
+Each new test fails on main's reads (checked by putting the old reads back: both fail).
+t_rig, full run with the gate, instrumented: the nearest-edge choice moved 7 times (all in
+`nearest_run`), `met_on_end` never read an outside foot; the gate passed and the
+whole-case tally is main's (the one slow-listed case skipped). One pin-test line moves:
+pt-24665c654a88e410#0 (the pin's a_ledge_rounded_concave_first_refuses_its_convex_chain_with_its_reason)
+from unsupported (BL16 blend_unrolled NotPlane) to refused geom_passes_over_end_face, pin refused:
+rolls_across now finds the right seam and the route reaches the pin's end_passing_over_end_face
+check (blessed, ruled 12-06).
+- tests: two added (above); none removed. No pin test covers these reads (scx-only choices of
+  nearest, and the pin's `edge_closest_point` has no bounded-arc case of `end_cap`).
+- sampled: none. retries: none added; tangent_roll keeps RD15's `Owed::PinRetry` on a skipped
+  edge; rolls_across's scx-only swallowed refusal is removed (it refuses NoFoot).
+- slow-downs: two curve evaluations per outside foot, none for an inside one; no march or pass
+  added. Op cost not measured; batch case-cost.
+- pin-shape: none. solidcore bugs: none (scx's own reading of `Inversion`; the pin minimises over
+  the interval).
