@@ -14,6 +14,7 @@ mod conic_boolean;
 mod conic_held;
 mod control_spline;
 mod crossings;
+mod curve_regions;
 mod edge_projection;
 mod edge_segment;
 mod ellipse_arc;
