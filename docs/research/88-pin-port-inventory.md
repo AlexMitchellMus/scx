@@ -40439,3 +40439,22 @@ retries: none (the join is decided up front from the window and the lines' gap).
 - Differences: the chart is in the sheet's own parameters (length, angle) with the neutral surface from `RollNeutral`, not a world-placed surface at a depth; a sphere or torus has no case (a sheet's surface is a plane, roll or cone by type); `FlatEdge::{moved, mirrored}` and `develop_face` stay unmapped (they belong to the kernel's face development, not to `flatten_curves`).
 - Tests: the pin's ops `a_cylinder_chart_is_its_neutral_unrolling` and `curves_lie_flat_each_as_its_class_gives` ported into scx-sheetmetal tests/chart.rs.
 - sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none.
+sampled: the branches stay under the existing Owed::TracedSpan sampled refit (general/sampled.rs `refit`); the pole limit itself is exact. No new tag. retries: none. slow-downs: not measured, batch case-cost; the added work is one pole check per refit end and, at a pole, one foot or `pole_param_toward` plus `pole_normal`. solidcore bugs: none.
+
+## boolean13 port slice 4 as built (12-06): PF1280 part A, a touch along the net side's edge
+
+Case: booleans/23062-notch-through-thin-round-on-large-half-torus #7 ([Nurbs, Plane], SsiPair Unresolved size 4.2e-5; the pin builds it).
+
+Cause, traced: the general intersector's field path found the NURBS face tangent to the plane along a short valley lying on its net side's edge `v = 0`: two floors, u 0.248 to 0.25 and 0.25 to 0.252, every end at `v = 0`. `valley::chains` counts an end as open at the rim only where its grid line (`fixed`) is the side's bound, so the two outer ends, on the side but on interior grid lines, met no other floor and the chains were refused (`field.rs` `unresolved_at`).
+
+Fix: in `valley::chains`, an end that meets no other floor and lies along the rim (its `along` coordinate on the side's bound) is open at the rim too. An end that meets another floor still partners it, and a loose end inside the side is still refused.
+
+Mapping: no pin function of its own (the pin's NURBS x analytic route reaches this touch through its marcher's boundary starts); scx's valley chaining read the rim more narrowly than its own design. Partial for PF1280 part A.
+
+Rows: 23062 #7 builds; the whole case 23062-notch-through-thin-round-on-large-half-torus goes from unsupported #7 to built truth; booleans/cov-split-face-by-another-bodys-face goes from built unchecked to built truth.
+
+Not fixed: 23492-grooved-block #6/#10 ([Nurbs, Sphere]) fail in the same `chains`, but on sliver floors only a rounding wide (u 0.49999999999999745, 0.4999999999999987, 0.5) that `same_line` treats as one grid line, so an end finds three partners.
+
+Tests added (scx-ssi, valley.rs): `floors_ending_along_the_rim_chain_as_open_at_the_rim`, `a_loose_end_inside_the_side_is_refused`. None removed.
+
+sampled: none new. retries: none. slow-downs: not measured, batch case-cost (no added work: one comparison per unpartnered end). solidcore bugs: none.
