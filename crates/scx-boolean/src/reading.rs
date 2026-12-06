@@ -434,12 +434,11 @@ fn sliver(poly: &[Point2], reach: f64) -> bool {
 /// The steps each side of a polygon is walked in by [`round_uv`]. A side's run round the
 /// surface read is at most a whole turn (a piece is one span of the cylinder's box), so a step
 /// is at most a sixteenth of one. Taking the copy nearest the last is right while a step moves
-/// the net's periodic coordinate by less than half its period: while no sixteenth of a turn
-/// takes half the net's period. A net swept round the axis from the pin's quarter arcs (one
-/// knot span per quarter turn, [`turned_net`]) runs within 1.11 times its mean rate (`1 +
-/// tan^2(pi/8)` at a span's ends over the span's mean `4 tan(pi/8) / (pi/2)`), so a step
-/// moves it by at most 0.07 of its period. A net whose rate round the turn is eight times
-/// its mean or more is not told apart by this walk.
+/// the net's periodic coordinate by less than half its period `P`: while the angle turns
+/// faster than `(2 pi / 16) / (P / 2)` per unit of the net's parameter everywhere, an eighth
+/// of its mean rate `2 pi / P`. [`walk_told`] proves that bound from the weights before the
+/// walk; a net past it goes to the general intersector. (The pin's quarter-arc nets turn at
+/// least 0.9 of their mean rate, `2 sin(pi/4)` over a span's mean `pi/2`.)
 const WALK_STEPS: u32 = 16;
 
 /// `poly`, a polygon in the uv of `read` (the surface `face`'s net is read as), in the net's
@@ -448,7 +447,7 @@ const WALK_STEPS: u32 = 16;
 /// and the polygon then moved by whole periods so its centre lies in the face's uv box. A
 /// band all the way round comes out as one period's rectangle in the net's uv, its two ends on
 /// one seam line. `None` where the net's iso lines are not the cylinder's ([`turned_net`]),
-/// a point walked is farther than `reach` from the face, or the walk does not come back to
+/// the walk's steps cannot tell the periodic copies apart ([`walk_told`]), a point walked is farther than `reach` from the face, or the walk does not come back to
 /// its start (the polygon winds round the seam).
 ///
 /// **Why the sides stay straight.** Only the vertices are mapped, and the map from the
@@ -499,7 +498,7 @@ fn round_uv(
     let (Surface::Nurbs(net), Surface::Cylinder(cyl)) = (face.surface(), read) else {
         return Ok(None);
     };
-    if !turned_net(net, cyl, around, reach) {
+    if !turned_net(net, cyl, around, reach) || !walk_told(net, around, cyl.radius().mm(), reach) {
         return Ok(None);
     }
     let near = |x: f64, last: f64, p: Option<f64>| match p {
@@ -558,6 +557,81 @@ fn iso_sides(poly: &[Point2]) -> bool {
         let q = poly.get((i + 1) % n).unwrap_or(p);
         p.x == q.x || p.y == q.y
     })
+}
+
+/// Whether [`WALK_STEPS`] tells the periodic copies of the turned net's `around`
+/// coordinate apart: the angle turns faster than an eighth of its mean rate everywhere.
+///
+/// Proved per knot span, in closed form, for a degree-2 direction whose every span is one
+/// rational quadratic arc (end knots of multiplicity 3, interior ones of 2, as the pin
+/// writes a turn). With the span's weights `w0, w1, w2` (its row's factors: the weights are
+/// a product, [`turned_net`]), `cos phi = w1 / sqrt(w0 w2)` gives its half angle `phi`, and
+/// `k = sqrt(w2 / w0)`. The arc is the standard one `(1, cos phi, 1)` with `u = x / (1 - x)`
+/// scaled by `k`, so `dtheta/dx = 4 t k / D(x)`, `t = tan(phi / 2)`, where
+/// `D(x) = (1 - x + k x)^2 + t^2 (k x - 1 + x)^2` is convex: largest at an end, `1 + t^2` or
+/// `k^2 (1 + t^2)`. The least rate over the span is then `2 sin(phi) min(k, 1/k)` per unit
+/// of `x`, divided by the span's length in the parameter. The arcs' angles must add to a
+/// turn within `reach` along the circle, so the weights are those of the net's own arcs.
+/// Any other direction is not proved: `false`.
+fn walk_told(net: &NurbsSurface<3>, around: ParamAxis, radius: f64, reach: f64) -> bool {
+    if net.degree(around) != 2 {
+        return false;
+    }
+    let knots = net.knots(around);
+    let (Some(&lo), Some(&hi)) = (knots.first(), knots.last()) else {
+        return false;
+    };
+    // The breaks and their multiplicities.
+    let mut breaks: Vec<(f64, usize)> = Vec::new();
+    for &k in knots {
+        match breaks.last_mut() {
+            Some((at, m)) if *at == k => *m += 1,
+            _ => breaks.push((k, 1)),
+        }
+    }
+    let n = breaks.len();
+    let shaped = n >= 2
+        && breaks
+            .iter()
+            .enumerate()
+            .all(|(i, &(_, m))| m == if i == 0 || i + 1 == n { 3 } else { 2 });
+    let pts = net.points();
+    let count = match around {
+        ParamAxis::U => pts.nrows(),
+        ParamAxis::V => pts.ncols(),
+    };
+    if !shaped || count != 2 * (n - 1) + 1 {
+        return false;
+    }
+    let weight = |a: usize| {
+        let (i, j) = match around {
+            ParamAxis::U => (a, 0),
+            ParamAxis::V => (0, a),
+        };
+        net.weights().map_or(Some(1.0), |w| w.get(i, j).copied())
+    };
+    let period = hi - lo;
+    let (mut turn, mut least) = (0.0, f64::INFINITY);
+    for k in 0..n - 1 {
+        let (Some(w0), Some(w1), Some(w2), Some(&(t0, _)), Some(&(t1, _))) = (
+            weight(2 * k),
+            weight(2 * k + 1),
+            weight(2 * k + 2),
+            breaks.get(k),
+            breaks.get(k + 1),
+        ) else {
+            return false;
+        };
+        let c = w1 / (w0 * w2).sqrt();
+        if !(c > 0.0 && c < 1.0) {
+            return false;
+        }
+        let phi = fmath::acos(c);
+        let k = (w2 / w0).sqrt();
+        turn += 2.0 * phi;
+        least = least.min(2.0 * fmath::sin(phi) * k.min(1.0 / k) / (t1 - t0));
+    }
+    (turn - TAU).abs() * radius <= reach && 8.0 * least * period > TAU
 }
 
 /// Whether the net's iso lines are those of the cylinder `cyl` it is read as, `around`
@@ -924,5 +998,50 @@ mod tests {
             Point2::new(0.25 * turn, 8.0),
             Point2::new(0.0, 8.0),
         ]));
+    }
+
+    /// The bore's net with its first arc reparametrised by `lambda` (weights `1, lambda c,
+    /// lambda^2`, the rest of the turn scaled by `lambda^2`): the same circle, its angle
+    /// turning `lambda` times slower at the arc's start.
+    fn skewed(lambda: f64) -> NurbsSurface<3> {
+        let b = bore(0.0, 1.0);
+        let w: Vec<f64> = (0..9)
+            .flat_map(|i| {
+                let f = match i {
+                    0 => 1.0,
+                    1 => lambda,
+                    _ => lambda * lambda,
+                };
+                let w = b.weights().unwrap().get(i, 0).copied().unwrap() * f;
+                [w, w]
+            })
+            .collect();
+        NurbsSurface::new(
+            b.knot_vector(ParamAxis::U).clone(),
+            b.knot_vector(ParamAxis::V).clone(),
+            b.points().clone(),
+            Some(scx_nurbs_surface::Net::new(9, 2, w).unwrap()),
+        )
+        .unwrap()
+    }
+
+    /// The walk's copies are told apart on the pin's quarter arcs and on a mildly skewed
+    /// turn, not on one whose first arc starts twenty times slower than its middle (an
+    /// extreme weight): that net is still turned, but goes to the general intersector.
+    #[test]
+    fn an_extreme_weight_turn_is_not_walked() {
+        let reach = 1e-5;
+        assert!(walk_told(&bore(0.0, 1.0), ParamAxis::U, 5.0, reach));
+        assert!(walk_told(&skewed(2.0), ParamAxis::U, 5.0, reach));
+        let far = skewed(20.0);
+        assert!(turned_net(&far, &upright(), ParamAxis::U, reach));
+        assert!(!walk_told(&far, ParamAxis::U, 5.0, reach));
+        // The skewed net is the same circle.
+        let far = Surface::Nurbs(std::sync::Arc::new(far));
+        for x in [0.01, 0.1, 0.2, 0.3, 0.6, 0.9] {
+            let p = far.point(Point2::new(x, 0.5));
+            let r = (p.x * p.x + p.y * p.y).sqrt();
+            assert!((r - 5.0).abs() < 1e-12, "{x}: {r}");
+        }
     }
 }
