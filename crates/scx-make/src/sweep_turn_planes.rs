@@ -546,7 +546,7 @@ fn front_pieces(
 ) -> Result<Vec<Region>, SweepSolidError> {
     let res = cx.doc.resolution();
     let frame = face_frame(face, n)?;
-    let region = face_region(face, &frame, res, cx.scratch)?;
+    let region = face_region(face, &frame, res)?;
     let o = frame.origin();
     let (ex, ey) = (frame.x().as_vec(), frame.y().as_vec());
     // `f(X, Y) = c0 + a X + b Y` in the frame

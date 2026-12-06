@@ -150,7 +150,7 @@ pub(crate) fn sweep_turn(
         let cut = section(body, &Surface::Plane(Plane::new(at)), cx)?;
         let mut regions = Vec::new();
         for face in cut.body.faces() {
-            regions.push(face_region(face, &at, res, cx.scratch)?);
+            regions.push(face_region(face, &at, res)?);
         }
         if regions.is_empty() {
             return Err(SweepSolidError::Defect {

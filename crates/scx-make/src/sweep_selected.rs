@@ -1261,7 +1261,7 @@ fn face_piece(
             let frame = Frame::new(origin, n, axis.cross(n)).ok_or(SweepSolidError::Defect {
                 why: "a meridian frame has parallel axes",
             })?;
-            let region = face_region(face, &frame, cx.doc.resolution(), cx.scratch)?;
+            let region = face_region(face, &frame, cx.doc.resolution())?;
             let turn = if angle.abs() >= TAU {
                 Turn::Full
             } else if angle > 0.0 {

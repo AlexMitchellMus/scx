@@ -497,8 +497,9 @@ fn rim_round(r4: f64, d: f64) -> Result<(Brep, f64), scx_blend::InsertError> {
 /// (-54, -108), splitting the base circle there (the pin's model has it on the line x = -36,
 /// at vertices it has anyway), and the W-down link's face ends at its width's zero at
 /// (-36, -90, 10) on a collapsed rib (scx's end of a rib of no length; the pin closes the
-/// triangle at the vertex). (9, 2.5) is the next row: the trace refuses the section of width
-/// zero at (-36, -90, 10).
+/// triangle at the vertex). At (9, 2.5) the W-down link's exit search comes within 2e-7 of that
+/// zero width, where the station is not decided: the leg closes from its last knot, as a step
+/// refused toward a vanishing end does (blend-cases10, from the pin's closing at the tangent point).
 #[test]
 fn a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it() {
     for (r4, d, pin) in [
@@ -506,6 +507,7 @@ fn a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it() {
         (9.0, 2.0, 31657.574177308 - 31618.069177098),
         (10.0, 1.4, 31677.961351785 - 31658.749214567),
         (10.0, 2.0, 31677.961351785 - 31638.816646247),
+        (9.0, 2.5, 31657.574177308 - 31595.915759355),
     ] {
         let case = format!("r4 {r4} d {d}");
         assert!(
@@ -539,13 +541,14 @@ fn a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it() {
 /// taking off the pin's volume (measured on the pin's own model, `vol(before) - vol(after)`)
 /// within 1e-4, with the pin's face count (15); two edges and a vertex more than the pin's 34 and
 /// 21, from the boss's seam and the collapsed rib at (-36, -90, 10), as in
-/// [`a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it`]. (8, 2.5) is open:
-/// the W-down link's station at its zero width (t = -1) is Undecided, as (9, 2.5) there.
+/// [`a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it`]. (8, 2.5), just outside
+/// the circle, closes its W-down leg from the last knot as (9, 2.5) there.
 #[test]
 fn a_rim_round_partly_on_the_top_rolls_onto_the_foot_round_partway() {
     for (r4, d, pin) in [
         (8.0, 2.0, 31639.333021197 - 31599.459944855),
         (9.0, 1.4, 31657.574177308 - 31638.182516963),
+        (8.0, 2.5, 31639.333021197 - 31577.102472905),
     ] {
         let case = format!("r4 {r4} d {d}");
         assert!(
