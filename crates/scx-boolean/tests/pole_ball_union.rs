@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! PF763: the union of two solids cut from one ball, one of them holding the whole ball's
 //! top with its pole (the cavity's terms of a cut ball shelled with its top open, PF611).
+//! Also the cylinder, cone and torus walls holed across their seams the same way.
 #![allow(
     clippy::disallowed_methods, // the closed form; the tested paths use fmath
     clippy::unwrap_used,
@@ -157,4 +158,71 @@ fn a_ball_with_its_pole_joins_the_ball_below_a_floor() {
     let sum = volume(&t1) + volume(&t2) - common;
     assert!((got - sum).abs() <= 1e-9 * want, "union {got}, terms {sum}");
     assert_eq!(u.regions().filter(|r| r.is_solid()).count(), 1);
+}
+
+/// The cylinder's, cone's and torus's analogue (PF763's slice 2): a body's wall holed by a
+/// level rod in each of four directions (one of them across the wall's seam), joined to the
+/// body below a floor that fills the hole wholly (rod below the floor) or half (rod on it).
+/// Every union builds in both orders, checks clean, and is the two terms less their common
+/// part, so `seam_through` stays a sphere's: these walls' seams already run whole.
+#[test]
+fn a_wall_holed_across_its_seam_joins_the_body_below_a_floor() {
+    let doc = Document::default();
+    let below = |z: f64| {
+        let n = Vec3::new(0.0, 0.0, -1.0);
+        let fr = frame(Point3::new(0.0, 0.0, z), n);
+        let (x, y) = (fr.x().as_vec(), fr.y().as_vec());
+        let fr = Frame::new(Point3::new(0.0, 0.0, z) - x * BIG - y * BIG, n, x).unwrap();
+        made::block(&fr, [mm(2.0 * BIG); 3], &doc).unwrap().body
+    };
+    let base = frame(Point3::new(0.0, 0.0, -9.0), Vec3::Z);
+    let ring = frame(Point3::ORIGIN, Vec3::Z);
+    // The body, the floor, the rod's level below the floor and the rod's radius.
+    let bodies = [
+        (
+            "cylinder",
+            made::cylinder(&base, mm(9.0), mm(18.0), &doc).unwrap().body,
+            -3.0,
+            -6.0,
+            2.0,
+        ),
+        (
+            "cone",
+            made::cone(&base, [mm(9.0), mm(5.0)], mm(18.0), &doc)
+                .unwrap()
+                .body,
+            -3.0,
+            -6.0,
+            2.0,
+        ),
+        (
+            "torus",
+            made::torus(&ring, mm(9.0), mm(3.0), &doc).unwrap().body,
+            -1.0,
+            -2.0,
+            0.8,
+        ),
+    ];
+    for (name, body, floor, under, rr) in &bodies {
+        let t1 = op(body, &below(*floor), BooleanOp::Intersect).unwrap();
+        for rz in [*under, *floor] {
+            for d in [Vec3::X, Vec3::Y, -Vec3::X, -Vec3::Y] {
+                let fr = frame(Point3::new(0.0, 0.0, rz), d);
+                let rod = made::cylinder(&fr, mm(*rr), mm(30.0), &doc).unwrap().body;
+                let t2 = op(body, &rod, BooleanOp::Subtract).unwrap();
+                let common = volume(&op(&t1, &t2, BooleanOp::Intersect).unwrap());
+                let want = volume(&t1) + volume(&t2) - common;
+                for (a, b) in [(&t1, &t2), (&t2, &t1)] {
+                    let u = op(a, b, BooleanOp::Union)
+                        .unwrap_or_else(|e| panic!("{name} rod at {rz} along {d:?}: {e}"));
+                    let got = volume(&u);
+                    assert!(
+                        (got - want).abs() <= 1e-9 * want,
+                        "{name} rod at {rz} along {d:?}: union {got}, terms {want}"
+                    );
+                    assert_eq!(u.regions().filter(|r| r.is_solid()).count(), 1);
+                }
+            }
+        }
+    }
 }
