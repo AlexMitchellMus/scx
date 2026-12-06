@@ -9,30 +9,35 @@
 // Casteljau on a conic span. Areas and moments are in closed form (the pin summed sixteen Gauss
 // pieces): an ellipse arc's by its antiderivatives, a cubic's by one eight-point Gauss rule,
 // exact for its polynomial integrands. The nearest point is polished by Newton's method from
-// the pin's chords (the pin took the chords' nearest point).
+// the pin's chords (the pin took the chords' nearest point). A held conic (any weight but 1) is
+// paired on its own rational form, as the pin's `Seg2::Conic` is (`span`, `split_span`, `conic`),
+// its area and moments in closed form (scx-planar `conic_share_lift`; the pin summed them).
 
-//! The free-form segments of a loft section (task PF19-a3; hyperbola arcs and Béziers of
+//! The free-form segments of a loft section (task PF19-a3; held conics and Béziers of
 //! degree 4 to 9, swap seg2): conic arcs and polynomial Béziers, each over its own parameter
 //! `s` in `[0, 1]`.
 //!
 //! - **An ellipse arc** is `c + u cos φ + v sin φ`, `φ = from + s sweep`: an affine image of a
 //!   circular arc, so it maps, moves and splits by its angle as an arc does.
-//! - **A hyperbola arc** is `c + u cosh φ + v sinh φ` likewise: the affine image of an arc of
-//!   the unit hyperbola, split by its hyperbolic angle (the pin's `Seg2::Conic` past weight 1).
+//! - **A held conic** (a hyperbola's arc, or an ellipse's arc whose axes were not certified)
+//!   is its rational quadratic Bézier, split by de Casteljau on its homogeneous points (the
+//!   pin's `Seg2::Conic`, any weight): no centre is worked out, so nothing cancels as the
+//!   weight nears 1 (PF1627).
 //! - **A Bézier** (a cubic, or degree 4 to 9) is its Bernstein form, split by de Casteljau.
 //!
 //! None's length is proportional to its parameter: the length is summed by eight-point
 //! Gauss-Legendre on [`PIECES`] equal pieces of the parameter (the pin's), and the parameter
 //! at a share of the length found by Newton's method inside a bisection bracket, to
 //! [`LENGTH_TOL`] of the length (the pin's `param_at`). Areas and first moments (Green's
-//! terms) are exact: a conic arc's from its antiderivatives, a Bézier's integrands are
+//! terms) are exact: an ellipse arc's from its antiderivatives, a held conic's from its
+//! control triangle's share ([`scx_planar::conic_share_lift`]), a Bézier's integrands are
 //! polynomials of degree at most `3 n - 1`, which the eight-point rule on `[0, 1]` sums exactly
 //! up to degree 5 and the sixteen-point rule above.
 
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_planar::{MAX_BEZIER_CTRL, Segment};
+use scx_planar::{MAX_BEZIER_CTRL, Segment, conic_share_lift};
 
 /// The eight-point Gauss-Legendre rule on `[-1, 1]`: exact for polynomials of degree 15.
 pub(super) const GAUSS_8: [(f64, f64); 8] = [
@@ -80,11 +85,6 @@ const GAUSS_16: [(f64, f64); 16] = [
     (0.944_575_023_073_232_6, 0.062_253_523_938_647_894),
     (0.989_400_934_991_649_9, 0.027_152_459_411_754_096),
 ];
-
-/// How far above 1 a hyperbola's middle weight must be for its centre to be worked out:
-/// `conic_ellipse`'s margin below 1 (scx-planar `recognition.rs`), mirrored. Nearer 1 the
-/// centre runs off to infinity as the arc nears a parabola.
-const NEAR_PARABOLA: f64 = 1e-6;
 
 /// The control points of a polynomial Bézier of degree 3 to [`MAX_BEZIER_DEGREE`](scx_planar::MAX_BEZIER_DEGREE), held
 /// inline.
@@ -189,24 +189,23 @@ pub(super) enum Free {
         from: f64,
         sweep: f64,
     },
-    /// `c + u cosh φ + v sinh φ`, `φ` from `from` through `sweep` (signed): an arc of one
-    /// branch of a hyperbola, `c` its centre.
-    Hyperbola {
-        c: Point2,
-        u: Vec2,
-        v: Vec2,
-        from: f64,
-        sweep: f64,
+    /// The rational quadratic Bézier from `a` through the control point `apex` to `b`, of
+    /// middle weight `w` (above 0, end weights 1): a held conic, [`Segment::Conic`] (the pin's
+    /// `Seg2::Conic`). A part's weight may round to 1 (a parabola's, to rounding), which the
+    /// form evaluates as it does any other.
+    Rational {
+        a: Point2,
+        apex: Point2,
+        b: Point2,
+        w: f64,
     },
     /// The polynomial Bézier of its controls, of degree 3 to [`MAX_BEZIER_DEGREE`](scx_planar::MAX_BEZIER_DEGREE).
     Bezier(Controls),
 }
 
 impl Free {
-    /// An ellipse arc, a hyperbola arc, a cubic or a Bézier as a free-form segment; `None`
-    /// for any other kind, for a hyperbola within [`NEAR_PARABOLA`] of a parabola, and for a
-    /// held conic below weight 1 (an ellipse arc whose axes [`Segment::conic`] could not
-    /// certify: working them out here would claim what that certificate refused, PF1614).
+    /// An ellipse arc, a held conic (any weight), a cubic or a Bézier as a free-form segment;
+    /// `None` for any other kind.
     pub(super) fn of(seg: &Segment) -> Option<Self> {
         match *seg {
             Segment::Ellipse {
@@ -229,7 +228,12 @@ impl Free {
                 apex,
                 end,
                 weight,
-            } => Self::hyperbola(start, apex, end, weight),
+            } => Some(Self::Rational {
+                a: start,
+                apex,
+                b: end,
+                w: weight,
+            }),
             Segment::Cubic { start, c1, c2, end } => {
                 Controls::new(&[start, c1, c2, end]).map(Self::Bezier)
             }
@@ -248,45 +252,19 @@ impl Free {
         Self::Bezier(Controls { count: 4, p: all })
     }
 
-    /// The hyperbola arc of the rational quadratic `start, apex, end` of middle weight `w`
-    /// (above 1), in closed form: with `w = cosh h` and `m` the chord's middle, the centre is
-    /// `c = m + (apex - m) w² / (w² - 1)` and the arc is `c + u cosh φ + v sinh φ` over
-    /// `[-h, h]`, `u = (m - c) / w` and `v = (end - start) / (2 sinh h)`: the hyperbolic twin
-    /// of an ellipse arc's rational form (The NURBS Book §7.5, `w = cos h` there). `None`
-    /// for a weight not above `1 + NEAR_PARABOLA` or an arc not finite.
-    fn hyperbola(start: Point2, apex: Point2, end: Point2, w: f64) -> Option<Self> {
-        if !(w.is_finite() && w > 1.0 + NEAR_PARABOLA) {
-            return None;
-        }
-        let m = start + (end - start) * 0.5;
-        let sh2 = (w - 1.0) * (w + 1.0);
-        let sh = sh2.sqrt();
-        let c = m + (apex - m) * (w * w / sh2);
-        let u = (m - c) / w;
-        let v = (end - start) / (2.0 * sh);
-        let h = fmath::ln(w + sh);
-        let finite = [c.x, c.y, u.x, u.y, v.x, v.y, h]
-            .iter()
-            .all(|x| x.is_finite());
-        finite.then_some(Self::Hyperbola {
-            c,
-            u,
-            v,
-            from: -h,
-            sweep: 2.0 * h,
-        })
-    }
-
     /// The degree of the segment's exact rational form: 2 for a conic arc, a Bézier's own.
     pub(super) const fn degree(&self) -> usize {
         match *self {
-            Self::Ellipse { .. } | Self::Hyperbola { .. } => 2,
+            Self::Ellipse { .. } | Self::Rational { .. } => 2,
             Self::Bezier(k) => k.degree(),
         }
     }
 
     /// The segment as a [`Segment`] from `a` to `b` (its given ends); `None` only where
-    /// [`Segment::conic`] or [`Segment::bezier`] refuses (a point not finite).
+    /// [`Segment::rational`], [`Segment::conic`] or [`Segment::bezier`] refuses (a point not
+    /// finite). A held conic stays one ([`Segment::rational`]), its parent's form; one whose
+    /// part's weight came out 1 is the parabola's cubic ([`Segment::conic`] at weight 1), a
+    /// form chosen by the weight computed, as scx-planar's own parts are.
     pub(super) fn segment(&self, a: Point2, b: Point2) -> Option<Segment> {
         match *self {
             Self::Ellipse {
@@ -307,15 +285,12 @@ impl Free {
                 };
                 Some(Segment::ellipse(c, u, ratio, [a, b], sense))
             }
-            Self::Hyperbola {
-                c,
-                u,
-                v,
-                from,
-                sweep,
-            } => {
-                let (apex, w) = Self::hyperbola_span(c, u, v, from, sweep);
-                Segment::conic(a, apex, b, w)
+            Self::Rational { apex, w, .. } => {
+                if w == 1.0 {
+                    Segment::conic(a, apex, b, w)
+                } else {
+                    Segment::rational(a, apex, b, w)
+                }
             }
             Self::Bezier(k) => match *k.points() {
                 [_, p1, p2, _] => Some(Segment::cubic(a, p1, p2, b)),
@@ -332,22 +307,6 @@ impl Free {
                 }
             },
         }
-    }
-
-    /// The rational quadratic span of the hyperbola arc `c + u cosh φ + v sinh φ`, `φ` from
-    /// `from` through `sweep`: its apex, where the end tangents meet, at
-    /// `c + (u cosh m + v sinh m) / cosh h` (`m` the middle angle, `h` half the sweep), and its
-    /// middle weight `cosh h`.
-    pub(super) fn hyperbola_span(
-        c: Point2,
-        u: Vec2,
-        v: Vec2,
-        from: f64,
-        sweep: f64,
-    ) -> (Point2, f64) {
-        let w = fmath::cosh(sweep.abs() * 0.5);
-        let (sh, ch) = fmath::sinh_cosh(from + sweep * 0.5);
-        (c + (u * ch + v * sh) / w, w)
     }
 
     /// The segment under the affine map taking a point by `point` and a vector by `vector`.
@@ -370,18 +329,11 @@ impl Free {
                 from,
                 sweep,
             },
-            Self::Hyperbola {
-                c,
-                u,
-                v,
-                from,
-                sweep,
-            } => Self::Hyperbola {
-                c: point(c),
-                u: vector(u),
-                v: vector(v),
-                from,
-                sweep,
+            Self::Rational { a, apex, b, w } => Self::Rational {
+                a: point(a),
+                apex: point(apex),
+                b: point(b),
+                w,
             },
             Self::Bezier(k) => Self::Bezier(k.map(point)),
         }
@@ -391,6 +343,29 @@ impl Free {
     pub(super) fn ellipse_at(c: Point2, u: Vec2, v: Vec2, phi: f64) -> Point2 {
         let (s, co) = fmath::sin_cos(phi);
         c + u * co + v * s
+    }
+
+    /// A held conic's point and its first and second derivatives at `s`, by the quotient
+    /// rule on its homogeneous form `H(s) = Σ B_i(s) (w_i p_i, w_i)`, weights `1, w, 1`;
+    /// zeros for any other kind.
+    fn rational(&self, s: f64) -> (Point2, Vec2, Vec2) {
+        let Self::Rational { a, apex, b, w } = *self else {
+            return (Point2::new(0.0, 0.0), Vec2::ZERO, Vec2::ZERO);
+        };
+        let r = 1.0 - s;
+        let (b0, b1, b2) = (r * r, 2.0 * w * r * s, s * s);
+        let den = b0 + b1 + b2;
+        let num = a.to_vec() * b0 + apex.to_vec() * b1 + b.to_vec() * b2;
+        let q = num / den;
+        // H' = 2 (r (H1 - H0) + s (H2 - H1)), H'' = 2 (H2 - 2 H1 + H0)
+        let (h1, h0, h2) = (apex.to_vec() * w, a.to_vec(), b.to_vec());
+        let num1 = ((h1 - h0) * r + (h2 - h1) * s) * 2.0;
+        let den1 = 2.0 * (r * (w - 1.0) + s * (1.0 - w));
+        let num2 = (h2 - h1 * 2.0 + h0) * 2.0;
+        let den2 = 2.0 * (2.0 - 2.0 * w);
+        let d1 = (num1 - q * den1) / den;
+        let d2 = (num2 - d1 * (2.0 * den1) - q * den2) / den;
+        (q.to_point(), d1, d2)
     }
 
     /// The point at `s`.
@@ -403,16 +378,7 @@ impl Free {
                 from,
                 sweep,
             } => Self::ellipse_at(c, u, v, from + sweep * s),
-            Self::Hyperbola {
-                c,
-                u,
-                v,
-                from,
-                sweep,
-            } => {
-                let (sh, ch) = fmath::sinh_cosh(from + sweep * s);
-                c + u * ch + v * sh
-            }
+            Self::Rational { .. } => self.rational(s).0,
             Self::Bezier(k) => {
                 let (d, n) = k.differences(0);
                 bernstein(d.get(..n).unwrap_or(&[]), s).to_point()
@@ -429,12 +395,7 @@ impl Free {
                 let (sn, co) = fmath::sin_cos(from + sweep * s);
                 (v * co - u * sn) * sweep
             }
-            Self::Hyperbola {
-                u, v, from, sweep, ..
-            } => {
-                let (sh, ch) = fmath::sinh_cosh(from + sweep * s);
-                (u * sh + v * ch) * sweep
-            }
+            Self::Rational { .. } => self.rational(s).1,
             Self::Bezier(k) => {
                 let (d, n) = k.differences(1);
                 bernstein(d.get(..n).unwrap_or(&[]), s) * k.degree() as f64
@@ -451,12 +412,7 @@ impl Free {
                 let (sn, co) = fmath::sin_cos(from + sweep * s);
                 -(u * co + v * sn) * (sweep * sweep)
             }
-            Self::Hyperbola {
-                u, v, from, sweep, ..
-            } => {
-                let (sh, ch) = fmath::sinh_cosh(from + sweep * s);
-                (u * ch + v * sh) * (sweep * sweep)
-            }
+            Self::Rational { .. } => self.rational(s).2,
             Self::Bezier(k) => {
                 let (d, n) = k.differences(2);
                 let m = k.degree();
@@ -474,20 +430,24 @@ impl Free {
             return *t;
         }
         let chord = || (self.point(1.0) - self.point(0.0)).normalized();
-        let found = match *self {
-            Self::Bezier(k) => {
-                let p = k.points();
-                match (p.first(), p.last()) {
-                    (Some(&p0), Some(_)) if s < 0.5 => {
-                        p.iter().skip(1).find_map(|&q| (q - p0).normalized())
-                    }
-                    (Some(_), Some(&pn)) => {
-                        p.iter().rev().skip(1).find_map(|&q| (pn - q).normalized())
-                    }
-                    _ => None,
-                }
+        let held;
+        let controls = match *self {
+            Self::Bezier(ref k) => Some(k.points()),
+            Self::Rational { a, apex, b, .. } => {
+                held = [a, apex, b];
+                Some(&held[..])
             }
-            Self::Ellipse { .. } | Self::Hyperbola { .. } => chord(),
+            Self::Ellipse { .. } => None,
+        };
+        let found = match controls {
+            Some(p) => match (p.first(), p.last()) {
+                (Some(&p0), Some(_)) if s < 0.5 => {
+                    p.iter().skip(1).find_map(|&q| (q - p0).normalized())
+                }
+                (Some(_), Some(&pn)) => p.iter().rev().skip(1).find_map(|&q| (pn - q).normalized()),
+                _ => None,
+            },
+            None => chord(),
         };
         found.map_or(Vec2::new(1.0, 0.0), |t| *t)
     }
@@ -541,7 +501,8 @@ impl Free {
     }
 
     /// The segment cut at `s`: the part before and the part after, meeting at one point (a
-    /// Bézier by de Casteljau).
+    /// Bézier by de Casteljau; a held conic by de Casteljau on its homogeneous points, each
+    /// part's end weights brought back to 1, the pin's `split_span` and `conic`).
     pub(super) fn split(&self, s: f64) -> (Self, Self) {
         match *self {
             Self::Ellipse {
@@ -566,28 +527,31 @@ impl Free {
                     sweep: sweep * (1.0 - s),
                 },
             ),
-            Self::Hyperbola {
-                c,
-                u,
-                v,
-                from,
-                sweep,
-            } => (
-                Self::Hyperbola {
-                    c,
-                    u,
-                    v,
-                    from,
-                    sweep: sweep * s,
-                },
-                Self::Hyperbola {
-                    c,
-                    u,
-                    v,
-                    from: from + sweep * s,
-                    sweep: sweep * (1.0 - s),
-                },
-            ),
+            Self::Rational { a, apex, b, w } => {
+                // homogeneous `(x w, y w, w)`; the end weights are 1
+                let h = [
+                    [a.x, a.y, 1.0],
+                    [apex.x * w, apex.y * w, w],
+                    [b.x, b.y, 1.0],
+                ];
+                let mix = |p: [f64; 3], q: [f64; 3]| {
+                    [
+                        p[0] + (q[0] - p[0]) * s,
+                        p[1] + (q[1] - p[1]) * s,
+                        p[2] + (q[2] - p[2]) * s,
+                    ]
+                };
+                let (d, e) = (mix(h[0], h[1]), mix(h[1], h[2]));
+                let f = mix(d, e);
+                // weights stay positive (convex mixes of positive ones): every part is finite
+                let part = |p: [f64; 3], q: [f64; 3], r: [f64; 3]| Self::Rational {
+                    a: Point2::new(p[0] / p[2], p[1] / p[2]),
+                    apex: Point2::new(q[0] / q[2], q[1] / q[2]),
+                    b: Point2::new(r[0] / r[2], r[1] / r[2]),
+                    w: q[2] / (p[2] * r[2]).sqrt(),
+                };
+                (part(h[0], d, f), part(f, e, h[2]))
+            }
             Self::Bezier(k) => {
                 let lerp = |a: Point2, b: Point2| a + (b - a) * s;
                 let n = k.count;
@@ -620,17 +584,11 @@ impl Free {
     pub(super) fn reach(&self) -> f64 {
         match *self {
             Self::Ellipse { c, u, v, .. } => c.to_vec().length() + u.length() + v.length(),
-            Self::Hyperbola {
-                c,
-                u,
-                v,
-                from,
-                sweep,
-            } => {
-                let far = from.abs().max((from + sweep).abs());
-                let (sh, ch) = fmath::sinh_cosh(far);
-                c.to_vec().length() + u.length() * ch + v.length() * sh
-            }
+            // inside its control triangle (positive weight)
+            Self::Rational { a, apex, b, .. } => [a, apex, b]
+                .iter()
+                .map(|q| q.to_vec().length())
+                .fold(0.0, f64::max),
             Self::Bezier(k) => k
                 .points()
                 .iter()
@@ -655,18 +613,11 @@ impl Free {
                 from: from + sweep,
                 sweep: -sweep,
             },
-            Self::Hyperbola {
-                c,
-                u,
-                v,
-                from,
-                sweep,
-            } => Self::Hyperbola {
-                c,
-                u,
-                v,
-                from: from + sweep,
-                sweep: -sweep,
+            Self::Rational { a, apex, b, w } => Self::Rational {
+                a: b,
+                apex,
+                b: a,
+                w,
             },
             Self::Bezier(k) => {
                 let mut p = k.p;
@@ -680,7 +631,10 @@ impl Free {
 
     /// Green's terms, as [`Piece`](super::section::Piece)'s: `∮ x dy - y dx` (twice the signed
     /// area swept from the origin), `∮ x² dy` and `-∮ y² dx` (twice the first moments).
-    /// A conic arc's are in closed form; a Bézier's integrands are polynomials of degree at
+    /// An ellipse arc's are in closed form, and a held conic's: the triangle from the origin
+    /// over its chord plus the region between chord and arc, `f` of its control triangle with
+    /// its centroid `λ` up the median to the apex ([`conic_share_lift`]), less the rays'
+    /// terms (the pin summed sixteen Gauss pieces). A Bézier's integrands are polynomials of degree at
     /// most `3 n - 1` (`n` its degree), which [`GAUSS_8`] sums exactly up to degree 5 and
     /// [`GAUSS_16`] above.
     pub(super) fn green(&self) -> (f64, f64, f64) {
@@ -714,37 +668,22 @@ impl Free {
                 let my = -p.square_times_slope([c.y, u.y, v.y], [u.x, v.x]);
                 (area, mx, my)
             }
-            Self::Hyperbola {
-                c,
-                u,
-                v,
-                from,
-                sweep,
-            } => {
-                let (t0, t1) = (from, from + sweep);
-                let (s0, c0) = fmath::sinh_cosh(t0);
-                let (s1, c1) = fmath::sinh_cosh(t1);
-                let (dc, ds) = (c1 - c0, s1 - s0);
-                let (dx, dy) = (u.x * dc + v.x * ds, u.y * dc + v.y * ds);
-                // (u C + v S) x (u S + v C) = (u x v)(C² - S²) = u x v
-                let area = c.x * dy - c.y * dx + cross(u, v) * sweep;
-                // The antiderivatives' differences of the products of cosh and sinh. The
-                // slope `u S + v C` is the ellipse's `v C - u S` with `u` negated, so the
-                // ellipse's sums take `-u` in the slope and `-dc` for `∫ S`.
-                let p = Powers {
-                    cc: 0.5 * sweep + 0.5 * (s1 * c1 - s0 * c0),
-                    ss: 0.5 * (s1 * c1 - s0 * c0) - 0.5 * sweep,
-                    cs: 0.5 * (s1 * s1 - s0 * s0),
-                    ccc: ds + (s1 * s1 * s1 - s0 * s0 * s0) / 3.0,
-                    sss: (c1 * c1 * c1 - c0 * c0 * c0) / 3.0 - dc,
-                    ccs: (c1 * c1 * c1 - c0 * c0 * c0) / 3.0,
-                    css: (s1 * s1 * s1 - s0 * s0 * s0) / 3.0,
-                    dc: -dc,
-                    ds,
-                };
-                let mx = p.square_times_slope([c.x, u.x, v.x], [-u.y, v.y]);
-                let my = -p.square_times_slope([c.y, u.y, v.y], [-u.x, v.x]);
-                (area, mx, my)
+            Self::Rational { a, apex, b, w } => {
+                let (share, lambda) = conic_share_lift(w);
+                // the sector from the origin: its triangle and the region off the chord
+                let t_area = 0.5 * cross(a.to_vec(), b.to_vec());
+                let t_moment = (a.to_vec() + b.to_vec()) * (t_area / 3.0);
+                let s_area = 0.5 * cross(apex - a, b - a) * share;
+                let mid = a + (b - a) * 0.5;
+                let g = mid.to_vec() + (apex - mid) * lambda;
+                let m = t_moment + g * s_area;
+                // twice the sector's, less the rays' `∫ x² dy` and `-∫ y² dx` from the origin
+                // to `a` and from `b` back
+                (
+                    2.0 * (t_area + s_area),
+                    2.0 * m.x - (a.x * a.x * a.y - b.x * b.x * b.y) / 3.0,
+                    2.0 * m.y - (b.y * b.y * b.x - a.y * a.y * a.x) / 3.0,
+                )
             }
             Self::Bezier(k) => {
                 let rule: &[(f64, f64)] = if 3 * k.degree() <= 16 {
@@ -971,12 +910,21 @@ mod tests {
         (a.0 - b.0).abs() < tol && (a.1 - b.1).abs() < tol && (a.2 - b.2).abs() < tol
     }
 
-    /// The hyperbola arc of the rational quadratic `(1, 0), (3, 2), (6, 1)` of weight 1.7 runs
-    /// from end to end through its rational form's points, its span comes back as the same
-    /// apex and weight, and its Green's terms in closed form match a fine sum.
+    /// The held conics of the rational quadratic `(1, 0), (3, 2), (6, 1)`, a hyperbola's at
+    /// weight 1.7 and near a parabola either side (`1 ± 1e-7`, where a centre would be
+    /// about 1e7 chords away), and an ellipse's at 0.4: each runs from end to end through
+    /// its rational form's points, comes back as the same apex and weight, and its Green's
+    /// terms in closed form match a fine sum; its parts and its reverse keep the terms
+    /// (PF1627).
     #[test]
-    fn a_hyperbola_arc_is_its_rational_form() {
-        let (a, apex, b, w) = (p(1.0, 0.0), p(3.0, 2.0), p(6.0, 1.0), 1.7);
+    fn a_held_conic_is_its_rational_form() {
+        for w in [1.7, 1.0 + 1e-7, 1.0 - 1e-7, 0.4] {
+            held_conic_is_its_rational_form(w);
+        }
+    }
+
+    fn held_conic_is_its_rational_form(w: f64) {
+        let (a, apex, b) = (p(1.0, 0.0), p(3.0, 2.0), p(6.0, 1.0));
         let seg = Segment::rational(a, apex, b, w).unwrap();
         let f = Free::of(&seg).unwrap();
         assert!((f.point(0.0) - a).length() < 1e-14 && (f.point(1.0) - b).length() < 1e-13);
@@ -995,24 +943,73 @@ mod tests {
             apex: back, weight, ..
         }) = f.segment(a, b)
         else {
-            panic!("not a hyperbola");
+            panic!("not a held conic");
         };
-        assert!((back - apex).length() < 1e-13 && (weight - w).abs() < 1e-14);
+        assert!(back == apex && weight == w, "{w}");
         assert!(
             close(f.green(), summed(&f), 1e-11),
-            "{:?} {:?}",
+            "{w}: {:?} {:?}",
             f.green(),
             summed(&f)
         );
+        // The derivatives are the points' differences.
+        let h = 1e-6;
+        let d = (f.point(0.6 + h) - f.point(0.6 - h)) / (2.0 * h);
+        assert!((d - f.derivative(0.6)).length() < 1e-7, "{w}");
+        let dd = (f.derivative(0.6 + h) - f.derivative(0.6 - h)) / (2.0 * h);
+        assert!((dd - f.second(0.6)).length() < 1e-5, "{w}");
         // Its parts and its reverse keep the terms.
         let (l, r) = f.split(0.3);
         let (gl, gr) = (l.green(), r.green());
         let g = f.green();
-        assert!(close((gl.0 + gr.0, gl.1 + gr.1, gl.2 + gr.2), g, 1e-12));
+        assert!(
+            close((gl.0 + gr.0, gl.1 + gr.1, gl.2 + gr.2), g, 1e-12),
+            "{w}"
+        );
+        assert!((l.point(1.0) - f.point(0.3)).length() < 1e-14 && l.point(1.0) == r.point(0.0));
+        assert!(
+            (l.point(0.5) - f.point(f.nearest(l.point(0.5)))).length() < 1e-12,
+            "{w}"
+        );
         let back = f.reversed().green();
-        assert!(close((-back.0, -back.1, -back.2), g, 1e-12));
-        // Near a parabola the centre is not worked out.
-        assert!(Free::of(&Segment::rational(a, apex, b, 1.0 + 1e-7).unwrap()).is_none());
+        assert!(close((-back.0, -back.1, -back.2), g, 1e-12), "{w}");
+        assert!(
+            (f.reversed().point(0.25) - f.point(0.75)).length() < 1e-14,
+            "{w}"
+        );
+    }
+
+    /// A held conic below weight 1 is the ellipse arc it rationally is: its length, area and
+    /// moments match the same arc as an ellipse (`Free::Ellipse`): the quarter of the
+    /// ellipse of half axes 3 and 2 (weight `cos(π/4)`, its apex where the ends' tangents
+    /// meet).
+    #[test]
+    fn a_held_conic_below_one_is_its_ellipse() {
+        let e = Free::Ellipse {
+            c: p(1.0, -2.0),
+            u: Vec2::new(3.0, 0.0),
+            v: Vec2::new(0.0, 2.0),
+            from: 0.0,
+            sweep: FRAC_PI_2,
+        };
+        let held = Free::Rational {
+            a: p(4.0, -2.0),
+            apex: p(4.0, 0.0),
+            b: p(1.0, 0.0),
+            w: 0.5_f64.sqrt(),
+        };
+        assert!((held.length() - e.length()).abs() < 1e-13);
+        assert!(
+            close(held.green(), e.green(), 1e-13),
+            "{:?} {:?}",
+            held.green(),
+            e.green()
+        );
+        for i in 0..=8 {
+            let q = held.point(f64::from(i) / 8.0);
+            let s = e.nearest(q);
+            assert!((e.point(s) - q).length() < 1e-13, "{i}");
+        }
     }
 
     /// Béziers of degree 5 and 9: the de Casteljau halves meet and sum to the whole, the
