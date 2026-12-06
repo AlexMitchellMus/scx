@@ -40173,3 +40173,13 @@ SolidCraft's `extrude{draft != 0, corner}` is solidcore-ops `sweep::extrude` wit
   - One row is lower. fillets/19684 now gets past its extrude, and its #7 `blend_dropping` lands as input: "several edges at its place". The pin has no result for it (rig=none).
 - Tests (scx-rig): `a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_one_wall`, `a_quarter_disc_with_a_rational_quarter_arc_extrudes_to_its_quarter_cylinder`, and PF1400's own tests. None removed.
 - retries: none. sampled: none. solidcore bugs: none. slow-downs: no kernel code changed. `t_rig` ran in 172 s wall on a 24-core host.
+
+
+## budget2 slice 2 as built (12-06, area-budget2-2): the Mixed trimline trace and the tangent split charge and stop (PF1442)
+
+- `scx_blend` mixed/round.rs `trace_pin` (the pin's `TraceCurve` port: up to 5000 points, each after up to about 70 step shortenings, no budget before): one unit a step tried and the stop polled; `rounded` takes the corner's budget and stop from `mixed::corner` and returns `round::Halted` (the corner's cause, `Exhausted` or `Stopped`), which `corner` maps to `CornerError::Mixed`, `::Exhausted` or `::Stopped`. The route is unreachable today (`refuse_corners` refuses two rounds whose rails cross, as the pin does); the plumbing is for when it opens.
+- tangent_split.rs `interior_zeros` (the crease's zero search, halved down to the zone) and `bracketed` (a zero's bisection to neighbouring floats, up to about 1100 halvings): one unit a piece and a halving, the stop polled; `split` passes its op's budget (`cx.budget()`) and stop, and returns `InsertError::Exhausted` / `::Stopped`.
+
+Tests: `mixed::round::tests::the_trimline_trace_charges_and_stops` (a trimline across a bilinear square: a limit one below its work ends `Exhausted`, a set stop `Stopped` with nothing charged), `tangent_split::tests::a_zeros_bracket_charges_and_stops` (plane and cylinder about x along a line whose crease changes sign: at least 50 halvings charged, a limit of 10 ends `Exhausted`, a set stop `Stopped`).
+
+sampled: none. retries: none. slow-downs: one budget charge and one stop poll per loop turn, the only added work; not measured on a case (no rig case reaches the Mixed route; the mitre elbow tests run in the same time). solidcore bugs: none.
