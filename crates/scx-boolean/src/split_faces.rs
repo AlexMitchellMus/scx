@@ -95,11 +95,7 @@ const fn unsupported(cause: SplitUnsupported) -> BooleanError {
     BooleanError::Unsupported(BooleanUnsupported::Split(cause))
 }
 
-fn defect() -> BooleanError {
-    eprintln!(
-        "PROBE defect {}",
-        std::backtrace::Backtrace::force_capture()
-    );
+const fn defect() -> BooleanError {
     BooleanError::Defect(BooleanDefect::Build)
 }
 
