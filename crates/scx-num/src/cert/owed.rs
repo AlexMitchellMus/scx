@@ -76,4 +76,5 @@ owed_kinds! {
     PinRetry = 143, "pin_retry", "solidcore::intersect::curve_class::p3::CurveClassification::classify_edge_interval";
     ScxRetry = 144, "scx_retry", "none";
     OpenEndLift = 145, "open_end_lift", "solidcore::blend::fillet_geom::p6::FilletBrep::calc_fillet_end_with_lookup";
+    FitNetRead = 147, "fit_net_read", "solidcore::offset::offset_executive::p1::OffsetExecutive::replace_implicit_offsets";
 }

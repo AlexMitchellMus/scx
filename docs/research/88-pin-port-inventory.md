@@ -39388,3 +39388,32 @@ Mapping:
 Counts are the pin's plus one collapsed edge at each horn torus's apex: 24/50/27 against 24/49/27, and 32/74/42 against 32/72/42. This is scx's existing horn-torus form and is asserted.
 
 sampled: none. retries: none. The pin's Auto demotion retry is not ported. scx decides Auto up front. slow-downs: one scan of `edge_turns` per turn corner (empty by default); not measured, batch case-cost. solidcore bugs: none.
+
+## swap offset 1 slice 4 as built (12-06): PF1050, procedural faces in an offset read as their nets
+
+- **Pin.** `OffsetExecutive::replace_implicit_offsets` takes every B-spline base, a surface of
+  extrusion's included (solidcore#1476, `issue_1476_swept_bar_shell`): the pin's procedural
+  kinds are B-spline subclasses, so the offset reads them as their nets.
+- **scx.** `scx_offset::read_nets` (new; called first in `offset_faces_opened`, so `offset_faces`
+  and `shell` take it): an asked face, or a neighbour across an asked face's edge,
+  on a procedural sweep, revolution, extrusion, surface in a volume, offset or draft wall is put
+  on its certified net over its `uv` box (same `uv`, pcurves stand) and the offset made on that
+  body. A blend is not read (the blend route carries it). An unproven net, or one not covering
+  the face, keeps `OffsetUnsupported::Kind`. After: a kept face whose net is its definition's
+  closed form (revolution, extrusion, screw with no approximation) is put back on its own
+  surface; a kept face on a fitted net keeps the net.
+- **Case.** scx's sweep of the pin's bar (line, quarter arc, line) is all planes and cylinders,
+  so it has no procedural face here (its own refusal is a separate finding, coplanar neighbours,
+  reported). The test is scx's: the 8 x 5 rectangle swept 30 along z scaled to 1.5 (its walls
+  procedural path sweeps), shelled 0.5 inward closed and open at its start, against the
+  frustum's closed form within the nets' approximation times the walls' area, seams 0 and 0.6131.
+- Tests added: scx-offset `offset_swept_bar::a_tapered_swept_bar_shells_on_its_walls_nets`.
+  None removed.
+- sampled: new `Owed::FitNetRead` (147): a face on a fitted net (a path sweep, a screw's
+  approximation, a surface in a volume, an offset, a draft wall) is within `Procedural::bound`
+  of its definition, not on it. Proof owed: the result's faces within the resolution of the
+  definition (the bound under the zone, or the definition's own offset with its edges certified
+  on it). Pin method `replace_implicit_offsets`. Closed-form and blend nets owe nothing.
+- retries: none (the read is decided from the faces' kinds before anything is built).
+- slow-downs: none on a body with no procedural face asked or beside one (one pass over the
+  asked faces' neighbours' kinds). Bodies that refused before now build. solidcore bugs: none.

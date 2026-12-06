@@ -163,6 +163,12 @@ pub(crate) fn offset_faces_opened(
     if asks.is_empty() {
         return Err(OffsetError::NoFaces);
     }
+    // Procedural faces asked or beside an asked face are offset on their nets (PF1050,
+    // `crate::read_nets`), as the pin's B-spline bases are.
+    if let Some(read) = crate::read_nets::read(body, asks, cx)? {
+        let done = offset_faces_opened(&read.body, asks, open, join, cx)?;
+        return crate::read_nets::back(read, asks, done, cx);
+    }
     // Closed groups of revolutions are offset whole first (research 74 §104, `CO22`); the
     // join takes the rest on the carried body, whose face ids stand.
     let made = match crate::revolved::carry(body, asks, cx) {
