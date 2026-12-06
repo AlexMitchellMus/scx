@@ -1436,3 +1436,51 @@ fn a_tilted_chain_at_a_corner_between_two_arcs_reaches_the_plane_on_each_side_it
     near(area_of(&body), 107.801238184, 1e-8);
     assert_eq!(body.faces().len(), 8);
 }
+
+/// PF1626 (kc-make9 slice 4): the arched chain tilted along smooth paths whose quarter carries
+/// it both ways across its carried plane, which the one-sign rule refuses, revolved embedded
+/// all the same (decided exactly, as at a corner: no two of its points share a circle about
+/// the quarter's axis). Its walls are the procedural sweep's (module `sweep::along`):
+///
+/// - A quarter about `x` through `(0, -5, 0)` facing back: the truth `22.80006270976` (each
+///   wall's area in closed form, the generator's speed about the axis along the chain times
+///   the turn), the application's `22.800062710`.
+/// - The quarter then a quarter back about `-x` through `(0, -5, 10)` facing back: the
+///   application's `140.175888621` (facing the way too).
+///
+/// (Up 5, a quarter about `x` through `(0, -5, 5)`, then along `-y`, facing back builds the
+/// application's `109.608579391` too, left out for its cost: SD93.)
+#[test]
+fn a_tilted_chain_along_a_smooth_path_carried_both_ways_by_an_arc_is_revolved() {
+    let arched = Polycurve::new(
+        vec![
+            Segment::line(Point2::new(0.0, 0.0), Point2::new(0.0, 4.0)),
+            Segment::arc(
+                Point2::new(1.5, 4.0),
+                Point2::new(0.0, 4.0),
+                Point2::new(3.0, 4.0),
+                scx_num::frame::Sense::Reversed,
+            ),
+        ],
+        doc().resolution(),
+    )
+    .unwrap();
+    let about = |start: Point3, centre: Point3, axis: Vec3| Piece::Arc {
+        centre,
+        axis: axis.normalized().unwrap(),
+        start,
+        angle: FRAC_PI_2,
+    };
+    let quarter = about(Point3::ORIGIN, p3(0.0, -5.0, 0.0), Vec3::X);
+    let acb = [
+        quarter,
+        about(p3(0.0, -5.0, 5.0), p3(0.0, -5.0, 10.0), -Vec3::X),
+    ];
+    for (pieces, facing_back, want) in [
+        (&[quarter][..], true, 22.80006270976),
+        (&acb, true, 140.175888621),
+    ] {
+        let (body, _) = swept_procedural(&arched, &tilted(facing_back), pieces);
+        near(area_of(&body), want, 1e-9);
+    }
+}

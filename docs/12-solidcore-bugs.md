@@ -183,6 +183,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`delete-reach-from-old-face`](#delete-reach-from-old-face): a deleted feature's neighbour given a reach: solidcore extends the neighbour's surface by it past its sides, scx measures the growth in space from the face as it stood.
 - [`strip-refused-above-resolution`](#strip-refused-above-resolution): a blend leaving a strip of the body 2e-5 to 7e-5 high, over the resolution, is refused in solidcore and built in scx.
 - [`one-torus-cut-twice-kept-as-two-faces`](#one-torus-cut-twice-kept-as-two-faces): two sweep cuts whose walls are pieces of one torus, meeting along a line with no crease, leave two faces in solidcore and one in scx.
+- [`loft-land-on-conic-misses-foot`](#loft-land-on-conic-misses-foot): the loft's pairing lands a point on a high-weight conic a quarter of a unit off the conic, though the point lies on it.
 
 **Suspected**
 
@@ -1417,6 +1418,17 @@ Evidence: research 88, "check10 slice 1 as built" (PF1532). Current pin.
 
 Neither answer is wrong, or the two were not asked the same thing.
 
+### `loft-land-on-conic-misses-foot`
+
+**The loft's pairing lands a point on a high-weight conic a quarter of a unit away from the conic, though the point lies on it.** The pin uses this landing only in its pairing cost, where it asks no closer answer on purpose (its placement search, `nearest_closely`, is a separate path); filed here as a difference by choice.
+
+- Input: a loft section segment that is the conic from (0, 0) through the apex (1, 2) to (2, 0), of middle weight 7 (length 4.0712). The point to land is the one at 0.75 of its length, (1.541737, 0.908777), at rational parameter 0.943665.
+- Truth: the point is on the conic, so its foot is itself, at distance 0. This holds by construction and is confirmed by the nearest of 20001 evenly spread points of the conic.
+- solidcore: `Side::land` (`sweep/loft_sections.rs`) takes `nearest`'s chord rule: the nearest point of the 8 chords through the points at parameters k / 8. On a weight-7 conic the parameter's speed varies by about w², so the last chord is far from the arc. It answers parameter 0.914429, the point (1.427470, 1.129954), 0.248951 from the point it was given. That parameter, point and tangent feed the pairing's cost. The code comment says "a cost needs it no closer". The point at 0.5 of the length lands exactly.
+- scx: `Free::rational_nearest` finds the exact foot from the roots of the quartic `(N - q W) . (W² P')` (`scx_algo::bernstein_roots`) and lands at the point itself.
+- Evidence: `scx-make` `loft::free::tests::a_held_conic_s_nearest_point_is_its_nearest` and `cuts_of_a_held_conic_land_at_their_shares_of_the_length`. Research 88, "loft1 port slice 2 as built". The solidcore figures come from recomputing its chord rule on this input; its binary was not run.
+- Seen: pin 303f928276 source.
+
 ### `no-round-join`
 
 **Offset walls come back sharp.** solidcore's offset has no option for a rounded join, so a rounded shell or thicken cannot be asked for, and it gives the sharp one. Against rounded truths that reads as a relative volume error of 1.0e-2 on `thicken/angle-bracket-rounded`, 4.3e-2 on `shell/box-open-top-outward` and 2.5e-3 on `shell/l-block-open-top`. scx builds round joins for shells and refuses them for thicken (`JoinWhy::Round`). Evidence: research 74 §90 and §95. Current pin.
@@ -1796,6 +1808,14 @@ Evidence: the pin's `arc_build` and its own sweep table (`solidcore-sweep` `pris
 - Not covered yet: a sliver of three or more segments, or one made of conics or Beziers, still passes when it lies within the joints' reach (coord/test-gaps.md).
 
 Evidence: the pin's sweep table and `the_profile_check_holds_the_building_kernels_zone_tolerance` (`solidcore-sweep` `prism/tests.rs`) at the current pin (research 88, "values1 port slice 5 as built").
+
+### `wr300-cubic-degree-two`
+
+**The pin's WR-300 replacement of a concave N x N corner's rail-rail side does not start at its vertex or pass through the rails' crossing.** `create_cubic_rail_rail_interpolant` (`fillet_geom/p1.rs`) builds a degree-2 B-spline from the five points `s`, `s + l1 t1`, `X`, `e + l2 t2`, `e` with knot multiplicities 4, 1, 4 at 0, 0.5, 1. `create_canonical` keeps the first `n + p + 2 = 8` knots, `0 0 0 0 .5 1 1 1`, so the first basis function is zero everywhere: the curve starts at `s + l1 t1`, not at the start vertex `s`, and at its knot it is the middle of `X` and `e + l2 t2`, not `X`. The arms `l t` use the uv curve's derivative as it comes, not a unit tangent, so their length scales with that curve's parametrisation. The pin's caller (`calc_rail_rail_interpolation_with_solvers`) lifts this curve and makes it the edge between the two corner vertices, so the edge misses one of its vertices.
+- The truth: the edge has to reach both of its vertices. The function is named and documented as a cubic with a 0.3 bulge toward the rails' crossing. The cubic over the same five points and knots starts at `s`, ends at `e`, and is tangent to both rails there.
+- scx (row `PF1288`, blend-rails1 slice 2, ruled 12-06): `mixed::concave_nxn::wr300_cubic` builds that cubic, with unit rail tangents. It is used where the pin's test (`test_rail_rail_interpolation_curve`) fires: the corner vertex lies on the convex side of the side. `scx-difftest t_blend_replay::a_concave_nxn_corner_with_a_large_k_takes_the_wr300_cubic_tangent_to_the_rails` holds it on `box_diff_cyl`'s body with its concave end arcs rounded 1.0 over the other edges' 0.1: the body is a solid with no findings, and each corner side reaches its vertices tangent to the rails.
+
+Evidence: the pin's source at the current pin, read with `create_canonical`'s knot handling (`b_spline_curve/p1.rs`). No pin probe has been run (research 88, "blend-rails1 port slice 2 as built").
 
 ## Fixed in solidcore
 

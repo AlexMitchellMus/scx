@@ -110,6 +110,7 @@ pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use erode::{ErodeError, Eroded, eroded, eroding_copies};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
+pub use general::conic_share_lift;
 pub use general::{
     Clearance, CornerCut, smooth_joint, smooth_joint_moved, walls_apart, walls_apart_cut,
 };
