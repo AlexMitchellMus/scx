@@ -33,8 +33,11 @@
 //! the curve-to-surface gap is: a coaxial circle is then zero to rounding and closes at once.
 //! The kinds' quarter-arc uv composed with the pcurve's angle map is the angle itself up to
 //! the formulas' rounded constants (a fixed turn and scale of a few ulps per arc), which the
-//! series' bound is padded by ([`angle_pad`]). Every other pcurve goes through
-//! [`Surface::box_over`] and the jets as before.
+//! series' bound is padded by ([`angle_pad`]). A procedural revolution's parallel (an angle
+//! line in `u` at a fixed `v`) is the same series on the definition's own turn (row
+//! `PF1620`). Every other pcurve goes through [`Surface::box_over`] and the jets as before;
+//! on a revolution whose generator's spans the pcurve's arcs hold, through the definition's
+//! own formula on each arc ([`revolution_arcs`]), not its net.
 //!
 //! **Through the axis** (PF1152). `rho = sqrt(x^2 + y^2)` has no bounded derivatives where a
 //! curve meets the axis, so beside a horn torus's pinch pole the chord bound fails and the
@@ -84,7 +87,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::NurbsSurface;
 
 use crate::common::Axes;
-use crate::procedural::{NetProof, Procedural};
+use crate::procedural::{Definition, NetProof, Procedural, TURN};
 use crate::surface::Surface;
 use crate::{cone, sphere, torus};
 
@@ -1317,6 +1320,40 @@ fn arcs_of(s: &Surface) -> (Option<Arcs>, Option<Arcs>) {
     }
 }
 
+/// The arcs a revolution's `uv` is cut at for its own formula ([`Procedural::eval`]), where
+/// each part lies on one arc of the turn and one span of the generator: the turn's quarter
+/// arcs in `u`; in `v` a conic generator's quarter arcs, or for a NURBS generator the arcs
+/// of an angle line in `v` whose breaks hold every interior knot (a circle's exact form, a
+/// spindle's generator, row `PF1620`). `None` for any other definition or generator.
+fn revolution_arcs(p: &Procedural, pcurve: &Curve2) -> Option<(Option<Arcs>, Option<Arcs>)> {
+    let Definition::Revolution(r) = p.definition() else {
+        return None;
+    };
+    let ((u, _), (v, _)) = p.cuts(1);
+    if v.is_some() {
+        return Some((u, v));
+    }
+    let Curve2::AngleLine(l) = pcurve else {
+        return None;
+    };
+    if l.axis() != AngleAxis::V || l.arcs().is_mobius() {
+        return None;
+    }
+    let g = r.generator_nurbs()?;
+    let d = g.domain();
+    let k = g.knots();
+    let inner: Vec<f64> = k
+        .iter()
+        .copied()
+        .filter(|&x| x > d.min() && x < d.max())
+        .collect();
+    let breaks = l.arcs().breaks(d.min(), d.max())?;
+    inner
+        .iter()
+        .all(|x| breaks.contains(x))
+        .then_some((u, Some(l.arcs())))
+}
+
 /// `i` cut at the breaks of `a` strictly inside it, each part on one arc; `None` past a few
 /// (a piece that long gains nothing from the jets). A part may come from rounding alone, as
 /// a seam's `u` enclosed a few ulps either side of its break.
@@ -1347,13 +1384,16 @@ fn eval_jet(s: &Surface, u: Jet2, v: Jet2, near: Point2) -> Option<[Jet2; 3]> {
         Surface::Cone(k) => k.eval(u, v, near),
         Surface::Sphere(k) => k.eval(u, v, near),
         Surface::Torus(k) => k.eval(u, v, near),
+        Surface::Procedural(k) if matches!(k.definition(), Definition::Revolution(_)) => {
+            k.eval(u, v, near)
+        }
         Surface::Nurbs(_) | Surface::Procedural(_) => return None,
     };
     Some([p.x, p.y, p.z])
 }
 
-/// The kind's formula over `u × v` on the arc holding `near`; `None` for a NURBS or
-/// procedural face.
+/// The kind's formula over `u × v` on the arc holding `near` (a revolution's definition,
+/// [`revolution_arcs`]); `None` for a NURBS face or any other procedural one.
 fn eval_ivl(s: &Surface, u: Ivl, v: Ivl, near: Point2) -> Option<[Ivl; 3]> {
     let p = match s {
         Surface::Plane(k) => k.eval(u, v, near),
@@ -1361,6 +1401,9 @@ fn eval_ivl(s: &Surface, u: Ivl, v: Ivl, near: Point2) -> Option<[Ivl; 3]> {
         Surface::Cone(k) => k.eval(u, v, near),
         Surface::Sphere(k) => k.eval(u, v, near),
         Surface::Torus(k) => k.eval(u, v, near),
+        Surface::Procedural(k) if matches!(k.definition(), Definition::Revolution(_)) => {
+            k.eval(u, v, near)
+        }
         Surface::Nurbs(_) | Surface::Procedural(_) => return None,
     };
     Some([p.x, p.y, p.z])
@@ -1527,6 +1570,29 @@ impl Lift {
                 let cs = angle_series(l.start(), sign);
                 let at = Ivl::from(l.other());
                 match l.axis() {
+                    AngleAxis::U
+                        if l.arcs() == TURN
+                            && let Surface::Procedural(p) = surface
+                            && let Some((o, r, q)) = p.parallel(l.other()) =>
+                    {
+                        // A revolution's parallel at the generator's `other`: `K + R cos +
+                        // Q sin` on the definition's own quarter arcs (row `PF1620`).
+                        let minus = Ivl::from(-1.0);
+                        let at = |k: Ivl, r: Ivl, q: Ivl, c: &Series| {
+                            konst(k)
+                                .plus(&cs.0.scaled(r))
+                                .plus(&cs.1.scaled(q))
+                                .plus(&c.scaled(minus))
+                        };
+                        let d = [
+                            at(o.x, r.x, q.x, &c[0]),
+                            at(o.y, r.y, q.y, &c[1]),
+                            at(o.z, r.z, q.z, &c[2]),
+                        ];
+                        let f = (r.x * r.x + r.y * r.y + r.z * r.z).sqrt();
+                        let pad = round_up(2.0 * f.mag() * angle_pad(k));
+                        Some(Self { d, pad })
+                    }
                     AngleAxis::U if u_arcs == Some(l.arcs()) => {
                         // The angle runs round the axis at the fixed height `other`.
                         let (axes, f, g) = match surface {
@@ -1786,6 +1852,35 @@ pub fn pcurve_edge_gap(
     };
     let mut breaks = knots3(curve);
     breaks.extend(knots2(pcurve));
+    // A revolution's rim (an angle line at a fixed `v`) is the definition's own parallel, a
+    // series in `t` like an analytic kind's (module doc, "A lift with a series"), not read
+    // through the net (row `PF1620`).
+    if let Surface::Procedural(_) = surface
+        && let Some(lift) = Lift::new(surface, pcurve, curve, (lo, hi))
+    {
+        let field = PcurveField {
+            surface,
+            pcurve,
+            curve,
+            arcs: arcs_of(surface),
+            lift: Some(lift),
+        };
+        return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
+    }
+    // Any other pcurve on a revolution whose generator's arcs it can be cut at: the
+    // definition's own formula on each arc, as an analytic kind's (row `PF1620`).
+    if let Surface::Procedural(p) = surface
+        && let Some(arcs) = revolution_arcs(p, pcurve)
+    {
+        let field = PcurveField {
+            surface,
+            pcurve,
+            curve,
+            arcs,
+            lift: None,
+        };
+        return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
+    }
     if let Some(n) = net {
         // A polynomial edge is cut only where it is not C1: across its other knots a piece
         // takes the second hodograph's hull ([`nurbs::second_over_run`]).
