@@ -319,6 +319,26 @@ fn a_leaning_boss_is_kept_at_any_lean() {
     }
 }
 
+/// A boss widening away from the top (a cone r 2 at its foot, 2.5, 3 and 4.5 at its top 5
+/// up: walls leaning out 5.7, 11.3 and 26.6 degrees) is kept whole, the column under its
+/// footprint carried down to the round, as the pin's walls continued from the footprint
+/// (PF1076). The pin keeps 2.5 and 3 at the same closed form (pin probe 23545.182453612 and
+/// 23564.817407697, 11 faces: its column wall in two) and refuses 4.5 (`WallsNotUpright`),
+/// past its fillet's angular tolerance; that refusal is the tolerance cap of its normal
+/// test, not a limit of the result, so each lean is kept here to the closed form.
+#[test]
+fn a_widening_boss_is_kept_whole_on_its_footprint_s_column() {
+    for top in [2.5, 3.0, 4.5] {
+        let boss = with(&cone([20.0, 4.0, 20.0], 2.0, top, 5.0), BooleanOp::Union);
+        let (v, n) = rounded(&boss, 8.0).unwrap();
+        assert_near_closed_form(
+            v,
+            rounded_r8() + frustum(2.0, top, 5.0) + column_under_footprint(),
+        );
+        assert_eq!(n, 10, "top {top}");
+    }
+}
+
 /// A box boss astride the round's contact line (y 6..10, the band 0..8) is not kept by this
 /// row: the blend builds the round as if the boss were not there and leaves the boss whole,
 /// standing over the round where the band takes the top (13 faces): the block less its round
@@ -1327,15 +1347,332 @@ fn a_law_band_short_of_the_feature_leaves_it() {
     assert_eq!(n, 9);
 }
 
-/// A law round whose band holds the hole at the edge's middle but narrows below the hole's
-/// reach over its span (0.2 -> 12.2: 6.2 wide at x = 20, where the contact is read, but 5.6 at
-/// x = 18, and the footprint reaches y = 6) does not keep it: the band is read at its least
-/// width over the footprint, not at the contact, and the round as it is refuses the hole it
-/// would swallow in part.
+/// The block less the law round `r0 -> r0 + 40 k` along its 40: `(1 - pi / 4) int r^2 dx`
+/// over circles of radius `r(x) = r0 + k x` (as [`law_rounded_7_9`]).
+fn law_rounded_linear(r0: f64, k: f64) -> f64 {
+    let r1 = r0 + 40.0 * k;
+    24000.0 - (1.0 - PI / 4.0) * (r1 * r1 * r1 - r0 * r0 * r0) / (3.0 * k)
+}
+
+/// The column between the top and the law round `r(x) = r0 + k x` under the footprint r 2
+/// about (20, 4), where the round takes the top (y < r): as [`column_under_law`], the disc's
+/// chord at each `x` cut at the contact line `y = r`, so each piece is smooth.
+fn column_under_law_to_contact(r0: f64, k: f64) -> f64 {
+    let inner = |u: f64| {
+        let (x, h) = (20.0 + 2.0 * fmath::sin(u), 2.0 * fmath::cos(u));
+        let r = r0 + k * x;
+        if h <= 0.0 || r <= 4.0 - h {
+            return 0.0;
+        }
+        let top = fmath::asin(((r - 4.0) / h).min(1.0));
+        let depth = |v: f64| {
+            let y = 4.0 + h * fmath::sin(v);
+            (r - (r * r - (r - y) * (r - y)).sqrt()) * h * fmath::cos(v)
+        };
+        simpson(depth, -PI / 2.0, top, 2000) * 2.0 * fmath::cos(u)
+    };
+    simpson(inner, -PI / 2.0, PI / 2.0, 2000)
+}
+
+/// A hole and a boss astride a law round's contact line (0.2 -> 12.2: 5.6 wide at x = 18,
+/// 6.8 at x = 22, and the footprint reaches y = 2..6) are kept, as the pin keeps them (its
+/// sections, whatever the size; pin probe: hole 23522.549173862, boss 23648.212880006, both
+/// 9 faces; the pin's law round alone is 23579.309882559, its sections not the cross-section
+/// circles asked here). The closed form is the law round's with the hole's 20 pi out or the
+/// boss's in, and the column between the top and the round under the footprint, up to the
+/// contact line. Before PF1076's astride slice the round as it is refused the hole it would
+/// swallow in part (`Consumed`).
 #[test]
-fn a_law_band_narrowing_past_the_feature_does_not_keep_it() {
-    assert!(matches!(
-        law_rounded(&cylinder_hole(), [0.2, 12.2]),
-        Err(InsertError::Consumed { .. })
-    ));
+fn features_astride_a_law_round_s_contact_line_are_kept() {
+    for (boss, body) in [(true, cylinder_boss()), (false, cylinder_hole())] {
+        let (v, n) = law_rounded(&body, [0.2, 12.2]).unwrap();
+        let feature = if boss { 20.0 * PI } else { -20.0 * PI };
+        assert_near_closed_form(
+            v,
+            law_rounded_linear(0.2, 0.3) + feature + column_under_law_to_contact(0.2, 0.3),
+        );
+        assert_eq!(n, 9, "boss {boss}");
+    }
+}
+
+/// The column to the contact line, with the contact line past the whole footprint, is
+/// [`column_under_law`]'s (the two quadratures checked against each other).
+#[test]
+fn the_column_to_the_contact_line_is_the_whole_column_inside_the_band() {
+    let (a, b) = (column_under_law_to_contact(7.0, 0.05), column_under_law());
+    assert!((a - b).abs() <= 1e-12 * b, "{a} vs {b}");
+}
+
+/// The cylinder r 20 x 10 with `feature` (`None`: none), its top rim rounded by the cross-section
+/// radius law of Bezier values `values` from the rim's vertex, at angle 0 (PF1076, a law on a
+/// rim): one sound solid; its volume and face count, or the refusal.
+fn rim_law_rounded(
+    feature: Option<(&Brep, BooleanOp)>,
+    values: &[f64],
+) -> Result<(f64, usize), InsertError> {
+    use scx_blend::EdgeLaw;
+    use scx_surface::blend::{LawRound, Measure};
+    let c = cylinder([0.0; 3], UP, 20.0, 10.0);
+    let b = match feature {
+        Some((f, how)) => op(&c, f, how),
+        None => c,
+    };
+    let e = pick_on_rim(&b, 20.0, 10.0);
+    let from = b.edge(e).unwrap().ends()[0];
+    assert!((b.vertex(from).unwrap().point() - Point3::new(20.0, 0.0, 10.0)).length() < 1e-9);
+    let values: Vec<Length> = values.iter().map(|&v| mm(v)).collect();
+    let law = EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &values, from).unwrap();
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::law(law),
+        section: Section::Circle,
+    };
+    let out = blend(&b, &[ask], &mut plain.cx(&doc))?.done.body;
+    sound(&out);
+    Ok((volume_of(&out), out.faces().count()))
+}
+
+/// The law 3 -> 4 -> 3 (Bezier) round the rim, at angle `t` about the axis: `3 + 2 u (1 - u)`,
+/// `u = t / 2 pi`.
+fn rim_law(t: f64) -> f64 {
+    let u = t.rem_euclid(2.0 * PI) / (2.0 * PI);
+    3.0 + 2.0 * u * (1.0 - u)
+}
+
+/// The cylinder less its rim law round 3 -> 4 -> 3: its sections square to the rim lie in the
+/// planes through the axis, each the spandrel of the law's radius there, so each turns about
+/// the axis at its centroid (Pappus, angle by angle). Simpson's rule, 2000 spans.
+fn rim_law_rounded_343() -> f64 {
+    let taken = |t: f64| {
+        let r = rim_law(t);
+        let centroid = 20.0 - r * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+        spandrel(r) * centroid
+    };
+    PI * 400.0 * 10.0 - simpson(taken, 0.0, 2.0 * PI, 2000)
+}
+
+/// The column between the top and the rim law round under the disc r 0.5 about (0, 18): at
+/// distance `rho` from the axis and angle `t` the round lies `r - sqrt(r^2 - (rho - 20 +
+/// r)^2)` below the top, `r` the law there. Simpson's rule in the disc's polar coordinates.
+fn rim_law_column_under_disc() -> f64 {
+    let depth = |x: f64, y: f64| {
+        let r = rim_law(fmath::atan2(y, x));
+        let d = (x * x + y * y).sqrt() - (20.0 - r);
+        if d > 0.0 {
+            r - (r * r - d * d).sqrt()
+        } else {
+            0.0
+        }
+    };
+    simpson(
+        |s| {
+            s * simpson(
+                |t| depth(s * fmath::cos(t), 18.0 + s * fmath::sin(t)),
+                0.0,
+                2.0 * PI,
+                400,
+            )
+        },
+        0.0,
+        0.5,
+        400,
+    )
+}
+
+/// PF1076, a law on a rim: a hole r 0.5 about (0, 18) in the band of the rim's law round
+/// 3 -> 4 -> 3 (at the footprint's angles the law is about 3.37, its band 16.6 .. 20; the
+/// footprint spans 17.5 .. 18.5) is kept, read against the band of the law's greatest value
+/// over the footprint's span of angle (main refused it as `Consumed`). The closed form is the
+/// law round's with the hole's 2 deep out and the column between the top and the round under
+/// the footprint back. The pin builds no valid body for this law round, with or without a
+/// feature (`law-round-on-closed-rim-invalid`).
+#[test]
+fn a_hole_in_a_rim_law_round_s_band_is_kept() {
+    let hole = cylinder([0.0, 18.0, 8.0], UP, 0.5, 3.0);
+    let (v, n) = rim_law_rounded(Some((&hole, BooleanOp::Subtract)), &[3.0, 4.0, 3.0]).unwrap();
+    println!("rim law hole: volume {v:.17}, faces {n}");
+    assert_near_closed_form(
+        v,
+        rim_law_rounded_343() - (PI * 0.25 * 2.0 - rim_law_column_under_disc()),
+    );
+    assert_eq!(n, 6);
+}
+
+/// A boss r 0.5 about (0, 18) in the same band, kept as the hole is: the law round's closed
+/// form with the boss and the column under it.
+#[test]
+fn a_boss_in_a_rim_law_round_s_band_is_kept() {
+    let boss = cylinder([0.0, 18.0, 10.0], UP, 0.5, 2.0);
+    let (v, n) = rim_law_rounded(Some((&boss, BooleanOp::Union)), &[3.0, 4.0, 3.0]).unwrap();
+    println!("rim law boss: volume {v:.17}, faces {n}");
+    assert_near_closed_form(
+        v,
+        rim_law_rounded_343() + PI * 0.25 * 2.0 + rim_law_column_under_disc(),
+    );
+    assert_eq!(n, 6);
+}
+
+/// A hole r 0.5 about (16, 0), across the rim's seam, short of the rim law round's band
+/// (the law there is 3 at most past the seam's rounding: the band starts at 17, the footprint
+/// ends at 16.5): its span of angle wraps past the seam into both ends of the edge's
+/// parameter, the law's greatest value is read over both, and the hole is left as it is. The
+/// law round alone first, on its closed form.
+#[test]
+fn a_rim_law_band_short_of_the_feature_leaves_it() {
+    let rounded = rim_law_rounded(None, &[3.0, 4.0, 3.0]).unwrap();
+    assert_near_closed_form(rounded.0, rim_law_rounded_343());
+    let hole = cylinder([16.0, 0.0, 8.0], UP, 0.5, 3.0);
+    let (v, n) = rim_law_rounded(Some((&hole, BooleanOp::Subtract)), &[3.0, 4.0, 3.0]).unwrap();
+    assert_near_closed_form(v, rim_law_rounded_343() - PI * 0.25 * 2.0);
+    assert_eq!(n, 6);
+}
+
+/// The vault ([`vault_with_hole`]'s body), with the hole r 0.8 about (20, 1.35) where `hole`,
+/// its front top edge rounded by the cross-section radius law 3 -> 5 from x 0: one sound
+/// solid; its volume and face count, or the refusal.
+fn vault_law_rounded(hole: bool) -> Result<(f64, usize), InsertError> {
+    use scx_blend::EdgeLaw;
+    use scx_surface::blend::{LawRound, Measure};
+    let mut b = op(
+        &block([0.0; 3], [40.0, 30.0, 30.0]),
+        &cylinder([-10.0, 15.0, -20.0], [1.0, 0.0, 0.0], 40.0, 60.0),
+        BooleanOp::Intersect,
+    );
+    if hole {
+        b = op(
+            &b,
+            &cylinder([20.0, 1.35, 10.0], UP, 0.8, 30.0),
+            BooleanOp::Subtract,
+        );
+    }
+    let e = pick(&b, [20.0, 0.0, 1375f64.sqrt() - 20.0]);
+    let from = b
+        .edge(e)
+        .unwrap()
+        .ends()
+        .into_iter()
+        .find(|&v| b.vertex(v).unwrap().point().x.abs() < 1e-9)
+        .unwrap();
+    let law = EdgeLaw::new(
+        Measure::Radius,
+        LawRound::CrossSection,
+        &[mm(3.0), mm(5.0)],
+        from,
+    )
+    .unwrap();
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::law(law),
+        section: Section::Circle,
+    };
+    let out = blend(&b, &[ask], &mut plain.cx(&doc))?.done.body;
+    sound(&out);
+    Ok((volume_of(&out), out.faces().count()))
+}
+
+/// The vault's round of radius `r` in its section: the round's centre height (its centre `r`
+/// from the front and `40 - r` from the vault's axis) and its contact on the top.
+fn vault_round_of(r: f64) -> (f64, f64) {
+    let zc = -20.0 + ((40.0 - r) * (40.0 - r) - (15.0 - r) * (15.0 - r)).sqrt();
+    (zc, 15.0 - (15.0 - r) * 40.0 / (40.0 - r))
+}
+
+/// What the vault's round of radius `r` takes from its section ([`vault_rounded_r4`]'s, at
+/// any radius).
+fn vault_take(r: f64) -> f64 {
+    let (zc, contact) = vault_round_of(r);
+    let p1 = fmath::acos((r - contact) / r);
+    let under = zc * contact + simpson(|p| r * r * fmath::sin(p) * fmath::sin(p), 0.0, p1, 400);
+    simpson(vault_top, 0.0, contact, 400) - under
+}
+
+/// The vault less its law round 3 -> 5: the section at x takes [`vault_take`] of `3 + x / 20`.
+fn vault_law_rounded_3_5() -> f64 {
+    40.0 * simpson(vault_top, 0.0, 30.0, 2000)
+        - simpson(|x| vault_take(3.0 + x / 20.0), 0.0, 40.0, 400)
+}
+
+/// The void of the hole r 0.8 about (20, 1.35) from z 10 to the law round over it (the round
+/// covers it: its contact at the hole's x is past y 2.7, the hole ends at 2.15).
+fn vault_law_void() -> f64 {
+    let z = |x: f64, y: f64| {
+        let r = 3.0 + x / 20.0;
+        vault_round_of(r).0 + (r * r - (y - r) * (y - r)).sqrt()
+    };
+    simpson(
+        |s| {
+            s * simpson(
+                |t| z(20.0 + s * fmath::cos(t), 1.35 + s * fmath::sin(t)) - 10.0,
+                0.0,
+                2.0 * PI,
+                400,
+            )
+        },
+        0.0,
+        0.8,
+        400,
+    )
+}
+
+/// PF1076, a law on a curved support: a hole in the band of the vault's front top edge
+/// law-rounded 3 -> 5, on the vault's cylindrical top, is kept, read against the arc of the
+/// law's greatest value over the footprint's span along the edge (main refused it as
+/// `Consumed`). The pin keeps it too, at 22774.618578291 (22789.145001928 without the hole):
+/// both off the closed form by its law round's own miss (`variable-round-law`).
+#[test]
+fn a_hole_in_a_law_round_s_band_on_a_cylinder_is_kept() {
+    let (v, n) = vault_law_rounded(false).unwrap();
+    assert_near_closed_form(v, vault_law_rounded_3_5());
+    assert_eq!(n, 7);
+    let (v, n) = vault_law_rounded(true).unwrap();
+    println!("vault law hole: volume {v:.17}, faces {n}");
+    assert_near_closed_form(v, vault_law_rounded_3_5() - vault_law_void());
+    assert_eq!(n, 9);
+}
+
+/// The block with a hook on its top (a post 18..22 x 3..5 up to z 25, an arm over to y -4 at
+/// z 23..25, a drop y -4..-2 down to z `floor`, clear of the front by 2), its front top edge
+/// rounded r 8: the post's footprint lies in the round's band (y 0..8).
+fn hooked(floor: f64) -> Result<(f64, usize), InsertError> {
+    let mut b = the_block();
+    for (o, s) in [
+        ([18.0, 3.0, 20.0], [4.0, 2.0, 5.0]),
+        ([18.0, -4.0, 23.0], [4.0, 7.5, 2.0]),
+        ([18.0, -4.0, floor], [4.0, 2.0, 23.5 - floor]),
+    ] {
+        b = op(&b, &block(o, s), BooleanOp::Union);
+    }
+    rounded(&b, 8.0)
+}
+
+/// The block less its round r 8, with a boss of `boss` on it and the column between the top and
+/// the round under the post's footprint 18..22 x 3..5.
+fn hooked_closed_form(boss: f64) -> f64 {
+    let w = |a: f64| a / 2.0 * (64.0 - a * a).sqrt() + 32.0 * fmath::asin(a / 8.0);
+    let column = 4.0 * (16.0 - (w(5.0) - w(3.0)));
+    24000.0 - 40.0 * spandrel(8.0) + boss + column
+}
+
+/// PF1076: a hook whose post stands in the band and whose arm and drop overhang the front,
+/// all above the top's plane, is kept whole on its footprint's column (`Column::over`), at
+/// the closed form; the pin gives the same (23571.452460155542, 16 faces).
+#[test]
+fn an_overhanging_hook_is_kept_whole() {
+    let (v, n) = hooked(21.0).unwrap();
+    assert_near_closed_form(v, hooked_closed_form(112.0));
+    assert_eq!(n, 16);
+}
+
+/// PF1076: the same hook with its drop reaching below the top's plane (to z 15, in front of
+/// the front face) takes the blend as it is, which refuses the footprint in the band as
+/// `Consumed`. The truth keeps it (`hooked_closed_form(160.0)`, 23619.452460155560); the pin
+/// builds the rounded block without the hook at all (`kept-boss-below-support-plane-lost`), so
+/// scx refuses rather than port a lost feature.
+#[test]
+fn a_hook_reaching_below_its_support_s_plane_is_refused_not_lost() {
+    assert!(matches!(hooked(15.0), Err(InsertError::Consumed { .. })));
 }

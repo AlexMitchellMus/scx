@@ -290,6 +290,11 @@ pub struct Rib {
     /// volume closes the gap between the two faces). `None` for a closed-form or marched
     /// rib.
     pub(crate) stands: Option<Length>,
+    /// A tangent end's rib solved at the end surface's standoff `lambda0` from that end
+    /// (`rib_march::Standoff`, the pin's `TangentEndRib::standoff`): its pcurve on the end
+    /// face is up to `|lambda0|` off its curve, past the body's resolution where the standoff
+    /// is, so both uses record the rib's sampled accuracy, which holds it. `None` otherwise.
+    pub(crate) standoff: Option<f64>,
 }
 
 impl Rib {
@@ -338,6 +343,9 @@ pub struct Crest {
     /// The end face's crossing of the plane from `point` to the section's foot on the face,
     /// its pcurves on the plane and on the face.
     pub(crate) side: Rib,
+    /// The reach the cap's points were told apart with: the rib reach at the crest's station
+    /// alone (row `PF1599`).
+    pub(crate) reach: f64,
 }
 
 /// The lens past a chain's end (row `PF997`, [`FaceEnd::Lens`]): the end link's round, its
@@ -3486,6 +3494,7 @@ impl Ctx<'_> {
             on_face: None,
             sampled: None,
             stands: None,
+            standoff: None,
         })
     }
 
@@ -3663,6 +3672,7 @@ impl Ctx<'_> {
             on_face: None,
             sampled,
             stands: None,
+            standoff: None,
         })
     }
 
@@ -3701,6 +3711,7 @@ impl Ctx<'_> {
             d,
             plane,
             square,
+            reach,
         } = at;
         let other = rails.get(1 - k).ok_or(refused)?;
         let section = self.rib_between(surface, [d, tp], c, r)?;
@@ -3748,6 +3759,7 @@ impl Ctx<'_> {
                 plane,
                 sides,
                 side,
+                reach,
             }),
         })
     }
@@ -3835,6 +3847,7 @@ impl Ctx<'_> {
                 on_face: Some(self.pcurve(full.curve(), fs, over)?),
                 sampled: None,
                 stands: None,
+                standoff: None,
             })
         };
         let (lo, hi) = (piece(o.min(), tq)?, piece(tq, o.max())?);
@@ -4493,6 +4506,30 @@ impl Ctx<'_> {
         Ok(false)
     }
 
+    /// What the model allows between the end face `face` and the round's supports where they
+    /// meet: over its edges shared with a support face, the largest sum of the recorded bounds
+    /// of an edge's uses, how far apart the two faces may stand along it (0 where none is
+    /// recorded). It is the standoff a tangent end's rib may be solved with where the seam is
+    /// a touch (`rib_march::Standoff`; the pin's `standoff_tol`, the gap the seam's edge
+    /// check takes, from the seam's and the face's tolerances). The pin reads only the seam
+    /// the tangent rail crosses; this reads every edge of the face on either support.
+    fn seam_allowance(&self, face: scx_brep::Face<'_>) -> f64 {
+        let supports = self.run.faces();
+        face.uses()
+            .map(scx_brep::Use::edge)
+            .filter(|e| {
+                e.uses()
+                    .any(|w| w.face().id() != face.id() && supports.contains(&w.face().id()))
+            })
+            .map(|e| {
+                e.uses()
+                    .filter_map(scx_brep::Use::bound)
+                    .map(|r| r.acc.length().mm())
+                    .sum::<f64>()
+            })
+            .fold(0.0, f64::max)
+    }
+
     /// The rib of the round `surface` and end face `f` marched from rail end `p[0]` to
     /// `p[1]` (row `BL7r`), where the certified cut gave none, or on an end face's
     /// continuation, the route chosen there before any cut (PF1256); `None` where the march
@@ -4560,9 +4597,10 @@ impl Ctx<'_> {
         let tol = march.tol;
         // a tangent end's rib is solved from that end outward (row `PT11d`), else marched
         let order = crate::rib_march::contact_order(self.run.blend());
+        let allow = self.seam_allowance(face);
         let solved = order.map_or(Err(Miss::Declined), |k| {
             crate::rib_march::from_tangent_end(
-                surface, fs, dom, re, k, ends, tol, reach, budget, self.stop,
+                surface, fs, dom, re, k, ends, tol, reach, allow, budget, self.stop,
             )
         });
         let got = match solved {
@@ -4582,7 +4620,8 @@ impl Ctx<'_> {
                 // a tangent end's rib (row PF1001): certified where its gaps from both
                 // surfaces are proved within the tolerance, the claim a tangent section
                 // makes (on both surfaces, nothing of where they cross)
-                let on_both = if m.tangent_end && march.owed.is_none() {
+                // (a rib at a standoff is off the end surface by it: no such claim)
+                let on_both = if m.tangent_end && march.owed.is_none() && m.standoff.is_none() {
                     on_surfaces(
                         [surface, fs],
                         [&on_blend, &on_face],
@@ -4616,6 +4655,7 @@ impl Ctx<'_> {
                     on_face: Some(on_face),
                     sampled: Some(record),
                     stands: None,
+                    standoff: m.standoff,
                 }))
             }
             Err(Miss::Exhausted(x)) => Err(GeomError::Exhausted(x)),
@@ -4742,6 +4782,7 @@ impl Ctx<'_> {
                 sampled,
                 grown,
                 stands: piece.stands,
+                standoff: None,
             });
         }
         Err(general)
@@ -5378,6 +5419,7 @@ impl Ctx<'_> {
                 on_face: None,
                 sampled: None,
                 stands: None,
+                standoff: None,
             })
         };
         let mut out = Vec::with_capacity(2);
@@ -6258,7 +6300,10 @@ fn crest_at(
     if run.blend().section() != Section::Circle {
         return Err(refused);
     }
-    let reach = 4.0 * tol + run.bound();
+    // the rib reach at the crest's station: the run's bound there, not over the whole run
+    // (row PF1599: a loose span far along the run does not blur the cap at its end)
+    let at_end = if end == 0 { over.min() } else { over.max() };
+    let reach = 4.0 * tol + run.bound_at(at_end);
     let ek = body
         .vertex(vertex)
         .ok_or(refused)?
@@ -6359,6 +6404,7 @@ fn crest_at(
         d,
         plane,
         square,
+        reach,
     })
 }
 
@@ -6417,6 +6463,7 @@ struct CrestAt {
     d: Point3,
     plane: Surface,
     square: Extent2d,
+    reach: f64,
 }
 
 /// The box an end face's cut is traced over past the face (row `PT10c`, [`Ctx::end_box`]).

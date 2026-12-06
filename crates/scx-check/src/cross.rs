@@ -14,7 +14,8 @@
 //! searched. A tangent joint (a blend on its support) is so decided from the edge alone.
 //!
 //! **The intersection** is `scx_ssi::analytic::intersect` over the faces' uv boxes at the
-//! pair's coincidence `allowed = coincident(res, acc_a, acc_b)`, the tolerance every
+//! pair's coincidence reach `allowed = coincidence_reach_3d(res, acc_a, acc_b, size)` (the
+//! tolerance and the rounding of copies at the body's size, PF1179), the reach every
 //! operation intersects these faces to; a procedural face is asked too, so a pair the
 //! closed forms decide from the definitions (a spindle part against a cylinder, PF1563) is
 //! decided as the builder decides it. A pair with a NURBS face, or one the
@@ -143,13 +144,17 @@
 //! pairs Exhausted) where the refusal was immediate, and the joint's proof is G-25's (PF1483,
 //! PF1487).
 //!
-//! **Revolution faces** (PF1620). A procedural revolution (a NURBS or conic generator turned
-//! about an axis: a spindle's wall) is not its net, but its net is the definition's exact
-//! rational form with rounded controls, within `Procedural::bound` of it at the same
-//! parameters (a few ulps of its size). Such a face is asked as that net, the same way as a
-//! blend's (the strips and bands read it too), with its accuracy as asked grown by the bound,
-//! and each branch's distance from the intersection, and from the surfaces, grown by both
-//! faces' bounds. Other procedural surfaces (fits) are still refused.
+//! **Revolution and extrusion faces** (PF1620). A procedural revolution (a NURBS or conic
+//! generator turned about an axis: a spindle's wall) or extrusion (a generator moved along a
+//! vector) is not its net, but its net is the definition's exact rational form with rounded
+//! controls, within `Procedural::bound` of it at the same parameters (a few ulps of its
+//! size). Such a face is asked as that net, the same way as a blend's (the strips and bands
+//! read it too), with its accuracy as asked grown by the bound, and each branch's distance
+//! from the intersection, and from the surfaces, grown by both faces' bounds. Other
+//! procedural surfaces are still refused: a sweep's, a draft wall's, an offset's and an
+//! in-volume net are fits or approximations (their bound is of the fit, not of rounding),
+//! which the strips and bands, reading the net at the face's recorded accuracy, do not
+//! carry.
 //!
 //! **Coincident surfaces** (two planes, two equal spheres, one cylinder): the faces cross
 //! where one face's boundary runs inside the other, so each face's edges that the pair does
@@ -219,13 +224,15 @@ use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, face_uv};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UseGeom, UvSide, VertexId};
+use scx_curve::circle_gap::{arc_gap, circle_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
-use scx_num::units::{Accuracy, Length, coincident};
+use scx_num::tol::coincidence_reach_3d;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::SsiError;
@@ -410,7 +417,16 @@ fn pair(
     let (ia, ib) = (a.id(), b.id());
     let accs = [a, b].map(|f| f.accuracy().unwrap_or(Accuracy::ZERO));
     let res = body.resolution();
-    let allowed = coincident(res, accs[0], accs[1]).mm();
+    // The coincidence reach the boolean reads (PF1179, one rule kernel-wide): the tolerance
+    // and the rounding of the copies past it, at the largest coordinate the body reaches, so
+    // the check never reads as a crossing what the boolean decided is one place.
+    let size = body.bounding_box().map_or(0.0, |e| {
+        [e.min(), e.max()]
+            .iter()
+            .flat_map(|p| [p.x, p.y, p.z])
+            .fold(0.0, |m: f64, x| m.max(x.abs()))
+    });
+    let allowed = coincidence_reach_3d(res, accs[0], accs[1], size).mm();
     let open = |why| Undecided::FacesCross {
         a: ia,
         b: ib,
@@ -484,7 +500,10 @@ fn pair(
         return Ok(());
     }
     let closed = if analytic(a.surface()) && analytic(b.surface()) {
-        match analytic::intersect(a.surface(), &ea, b.surface(), &eb, accs, res) {
+        // The closed forms read the same reach: the intersector's tolerance is the largest
+        // of the resolution and the accuracies it is given, so both are given as the reach.
+        let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
+        match analytic::intersect(a.surface(), &ea, b.surface(), &eb, reach, res) {
             // Partly one surface (an extrusion partly in a plane): the traced answer reads
             // its crossings and its coincidence together.
             Closed::Solved(Intersection::Mixed { .. }) => None,
@@ -510,10 +529,19 @@ fn pair(
         let [(net_a, pad_a), (net_b, pad_b)] = [as_asked(a.surface()), as_asked(b.surface())];
         let nets = [net_a, net_b];
         // A revolution's net is within its bound of the face's surface (module doc,
-        // "Revolution faces"): each face's accuracy as asked carries it.
-        let asked_accs = [(accs[0], pad_a), (accs[1], pad_b)].map(|(acc, pad)| {
-            Accuracy::new(Length::from_mm(acc.length().mm() + pad)).unwrap_or(acc)
-        });
+        // "Revolution and extrusion faces"): each face's accuracy as asked carries it. A face whose
+        // grown accuracy is no accuracy is refused as its surface would be (PF1632).
+        let asked_accs = match grown(accs, [pad_a, pad_b]) {
+            Ok(asked) => asked,
+            Err(operand) => {
+                out.undecided.push(Undecided::SsiRefused {
+                    a: ia,
+                    b: ib,
+                    cause: SsiError::Procedural { operand },
+                });
+                return Ok(());
+            }
+        };
         // Wide strips only beside a slow parting, where the faces part too slowly for the
         // search to separate them at the narrow strip's rim (module doc).
         let wide = accs.map(|acc| {
@@ -599,7 +627,7 @@ fn pair(
             let t = general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop);
             match t {
                 // A net within a bound of its face widens each branch's distance from the
-                // faces' intersection by both bounds (module doc, "Revolution faces").
+                // faces' intersection by both bounds (module doc, "Revolution and extrusion faces").
                 Ok(t) => all.push(widened(t, pad_a + pad_b)),
                 Err(SsiError::Stopped) => return Err(CheckError::Cancelled),
                 Err(SsiError::Budget(_)) => {
@@ -887,21 +915,40 @@ fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {
         // slice 1").
         Surface::Procedural(p) => match (p.exact_net(), p.definition()) {
             (Some(net), _) => (Cow::Owned(Surface::Nurbs(Arc::new(net.clone()))), 0.0),
-            // perf: a revolution face's pairs were refused at once; now they are asked
-            // (row PF1620, docs/research/88 "check14 slice 1").
-            (None, Definition::Revolution(_)) if p.bound().is_finite() => (
-                Cow::Owned(Surface::Nurbs(Arc::new(p.net().clone()))),
-                p.bound(),
-            ),
+            // perf: a revolution's or an extrusion's pairs were refused at once; now they
+            // are asked (row PF1620, docs/research/88 "check14 slice 1", "check16 slice 2").
+            (None, Definition::Revolution(_) | Definition::Extrusion(_))
+                if p.bound().is_finite() =>
+            {
+                (
+                    Cow::Owned(Surface::Nurbs(Arc::new(p.net().clone()))),
+                    p.bound(),
+                )
+            }
             _ => (Cow::Borrowed(s), 0.0),
         },
         _ => (Cow::Borrowed(s), 0.0),
     }
 }
 
+/// Each face's accuracy grown by its asked net's bound from its surface (module doc,
+/// "Revolution and extrusion faces"), or the first operand (0 or 1) whose grown accuracy is not one (the
+/// sum is not finite): that face cannot be asked as its net, so the pair is refused as the
+/// procedural surface itself is ([`SsiError::Procedural`]), never asked at the ungrown
+/// accuracy (row PF1632).
+fn grown(accs: [Accuracy; 2], pads: [f64; 2]) -> Result<[Accuracy; 2], usize> {
+    let [a, b] = [(accs[0], pads[0]), (accs[1], pads[1])]
+        .map(|(acc, pad)| Accuracy::new(Length::from_mm(acc.length().mm() + pad)));
+    match (a, b) {
+        (Some(a), Some(b)) => Ok([a, b]),
+        (None, _) => Err(0),
+        (_, None) => Err(1),
+    }
+}
+
 /// `t` with each crossing branch's distance from the intersection, and its pcurves' distance
 /// from the surfaces, widened by `pad`: the asked nets' bounds from the faces' surfaces
-/// (module doc, "Revolution faces"). Exact where `pad` is zero.
+/// (module doc, "Revolution and extrusion faces"). Exact where `pad` is zero.
 fn widened(mut t: Traced, pad: f64) -> Traced {
     if pad == 0.0 {
         return t;
@@ -2139,12 +2186,13 @@ impl Pair<'_> {
         // Rounded down, so that the claim added back stays within the allowance. A claim past
         // the allowance settles nothing at any distance.
         let left = (self.allowed - claim) * (1.0 - 4.0 * f64::EPSILON);
+        let allowance = if claim > 0.0 && left > 0.0 {
+            left
+        } else {
+            self.allowed
+        };
         let aim = Aim::Decide {
-            allowance: if claim > 0.0 && left > 0.0 {
-                left
-            } else {
-                self.allowed
-            },
+            allowance,
             width: self.width,
         };
         let mut best = f64::INFINITY;
@@ -2154,6 +2202,24 @@ impl Pair<'_> {
                 continue;
             };
             if asked.replace(b.edge) == Some(b.edge) {
+                continue;
+            }
+            // A circle's piece beside a circular edge: the closed-form bound the boolean
+            // decides a circle along a circular edge by (`circle_gap`, PF1179), exact but for
+            // its rounding, so two coplanar discs overlapping by the coincidence reach are read
+            // as touching, as the boolean built them, where the search's bracket would still
+            // straddle the allowance at its width. Within the allowance over the whole piece,
+            // its angles inside the edge: the gap to the circle where the edge is the whole
+            // circle, else the allowance itself. Otherwise the search below decides.
+            if let (Curve::Circle(ca), Curve::Circle(cb)) = (curve, b.curve)
+                && circle_on_arc(ca, over, cb, b.over, allowance)
+            {
+                let whole = b.over.max() - b.over.min() >= core::f64::consts::TAU;
+                best = best.min(if whole {
+                    arc_gap(ca, over, cb)
+                } else {
+                    allowance
+                });
                 continue;
             }
             match curve_curve_gap(curve, &over, b.curve, &b.over, aim, budget, stop) {
@@ -2518,6 +2584,28 @@ mod tests {
     use scx_testkit::bodies::{Kind, generate};
 
     use super::*;
+
+    /// PF1632: a face's accuracy grown by its net's bound is either an accuracy or the pair
+    /// is refused naming that face; it never falls back to the ungrown accuracy.
+    #[test]
+    fn a_bound_that_grows_no_accuracy_names_its_face() {
+        let Some(acc) = Accuracy::new(Length::from_mm(1e-6)) else {
+            panic!("1e-6 mm is an accuracy")
+        };
+        let mm = |a: Accuracy| a.length().mm();
+        let Ok([a, b]) = grown([acc, acc], [0.0, 2e-6]) else {
+            panic!("finite bounds grow accuracies")
+        };
+        assert_eq!((mm(a), mm(b)), (1e-6, 1e-6 + 2e-6));
+        // A finite bound whose sum overflows, and bounds that are not lengths at all.
+        let Some(big) = Accuracy::new(Length::from_mm(f64::MAX)) else {
+            panic!("the largest finite length is an accuracy")
+        };
+        assert_eq!(grown([acc, big], [0.0, f64::MAX]), Err(1));
+        assert_eq!(grown([acc, acc], [f64::NAN, 0.0]), Err(0));
+        assert_eq!(grown([acc, acc], [f64::INFINITY, f64::NAN]), Err(0));
+        assert_eq!(grown([acc, acc], [-1.0, 0.0]), Err(0));
+    }
 
     /// A full cylinder's box encloses its loops outward, past the period by the rounding: the
     /// box the intersector is asked over is one its NURBS form takes (#24728's shells).

@@ -20,6 +20,7 @@ publish.workspace = true
 # certified volume sign, and reads procedural definitions through surface (all below step).
 [dependencies]
 scx-brep = { path = "../scx-brep" }
+scx-cadir-model = { path = "../scx-cadir-model" }
 scx-check = { path = "../scx-check" }
 scx-curve = { path = "../scx-curve" }
 scx-mass = { path = "../scx-mass" }

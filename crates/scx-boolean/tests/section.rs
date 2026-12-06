@@ -19,12 +19,18 @@ use scx_boolean::{
     SectionUnsupported, boolean, face_section, section,
 };
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellRecord,
+    VertexId, VertexRecord,
+};
 use scx_check::{Class, Scope};
+use scx_curve::{Curve, Line};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Sphere, Surface, SurfaceKind};
@@ -491,7 +497,7 @@ fn refusals() {
         Sphere::new(
             frame([0.0; 3], [0.0, 0.0, 1.0]),
             Length::from_mm(1.0),
-            scx_num::frame::Sense::Forward,
+            Sense::Forward,
         )
         .unwrap(),
     );
@@ -509,14 +515,383 @@ fn refusals() {
             SectionRefusal::NoFace(missing)
         )))
     );
-    // A sheet in the plane: its section is the sheet itself, not a wire.
-    let square = cut(&b, &by, doc);
-    assert!(matches!(
-        run(&square, &by, doc).err(),
+}
+
+/// A sheet of planar polygons, each a ring of corners counter-clockwise about its front,
+/// every face void on both sides, all in one shell (they must join across edges or at
+/// vertices). Corners are shared where they are equal; each straight edge is written once.
+fn polygons(rings: &[&[[f64; 3]]], doc: Document) -> Brep {
+    bodies(&[(rings, false)], doc)
+}
+
+/// A body of planar polygons in groups: each group one shell of its faces, a closed solid
+/// (rings counter-clockwise about their outward normals) bounding a region of its own when
+/// its flag is set, else a sheet void on both sides. Corners are shared where they are
+/// equal; each straight edge is written once.
+fn bodies(groups: &[(&[&[[f64; 3]]], bool)], doc: Document) -> Brep {
+    let mut draft = Draft::new();
+    let mut verts: Vec<([f64; 3], VertexId)> = Vec::new();
+    let mut lines: Vec<((VertexId, VertexId), EdgeId)> = Vec::new();
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    for &(rings, solid) in groups {
+        let outer = draft
+            .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+            .unwrap();
+        let sides = if solid {
+            let region = draft.add_region(true).unwrap();
+            [outer, draft.add_shell(ShellRecord::new(region)).unwrap()]
+        } else {
+            [outer, outer]
+        };
+        for ring in rings {
+            let ids: Vec<VertexId> = ring
+                .iter()
+                .map(|c| {
+                    if let Some(&(_, v)) = verts.iter().find(|(p, _)| p == c) {
+                        v
+                    } else {
+                        let v = draft
+                            .add_vertex(VertexRecord::new(Point3::new(c[0], c[1], c[2])))
+                            .unwrap();
+                        verts.push((*c, v));
+                        v
+                    }
+                })
+                .collect();
+            let mut uses = Vec::new();
+            for (&a, &b) in ids.iter().zip(ids.iter().cycle().skip(1)) {
+                let (lo, hi, sense) = if a < b {
+                    (a, b, Sense::Forward)
+                } else {
+                    (b, a, Sense::Reversed)
+                };
+                let e = if let Some(&(_, e)) = lines.iter().find(|(k, _)| *k == (lo, hi)) {
+                    e
+                } else {
+                    let p = draft.vertex(lo).unwrap().point();
+                    let q = draft.vertex(hi).unwrap().point();
+                    let e = draft
+                        .add_edge(EdgeGeom::new(
+                            EdgeShape::Curve {
+                                curve: Curve::Line(Line::new(p, q - p).unwrap()),
+                                interval: unit,
+                            },
+                            [lo, hi],
+                        ))
+                        .unwrap();
+                    lines.push(((lo, hi), e));
+                    e
+                };
+                uses.push((e, sense));
+            }
+            let p = |k: usize| Point3::new(ring[k][0], ring[k][1], ring[k][2]);
+            let (p0, p1, p2) = (p(0), p(1), p(2));
+            let normal = (p1 - p0).cross(p2 - p1);
+            let frame = Frame::new(p0, normal, p1 - p0).unwrap();
+            let surface = Surface::Plane(Plane::new(frame));
+            let loops = draft.exact_loops(&surface, &[uses], &doc).unwrap();
+            draft
+                .add_face(FaceRecord::new(surface, sides, loops))
+                .unwrap();
+        }
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// The unit box's faces, each counter-clockwise about its outward normal.
+const UNIT_BOX: [&[[f64; 3]]; 6] = [
+    &[
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+    ],
+    &[
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [0.0, 1.0, 1.0],
+    ],
+    &[
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+    ],
+    &[
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [1.0, 0.0, 1.0],
+    ],
+    &[
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
+    ],
+    &[
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 1.0],
+    ],
+];
+
+/// Each wire edge's length (edges of no face), ascending.
+fn wire_lengths(body: &Brep) -> Vec<f64> {
+    let mut v: Vec<f64> = body
+        .shells()
+        .flat_map(|sh| sh.record().wires.clone())
+        .map(|e| {
+            scx_mass::edge_length(
+                body.edge(e).unwrap(),
+                acc(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        })
+        .collect();
+    v.sort_by(f64::total_cmp);
+    v
+}
+
+/// A sheet lying in the plane is its own section (PF1304; the pin skips such a face and
+/// answers nothing for it): the unit square cut from the box by z = 0.5, cut again by the
+/// same plane, is that square, and so is its one face's section.
+#[test]
+fn a_sheet_in_the_plane_is_its_own_section() {
+    let doc = Document::default();
+    let by = plane([0.0, 0.0, 0.5], [0.0, 0.0, 1.0]);
+    let square = cut(&cuboid([0.0; 3], [1.0; 3], doc), &by, doc);
+    let again = cut(&square, &by, doc);
+    is_sheet(&again, doc);
+    near(area(&again), 1.0, 1e-12);
+    same(&lengths(&again), &[1.0; 4]);
+    assert!(wire_lengths(&again).is_empty());
+    let f = square.faces().next().unwrap().id();
+    let one = run_face(&square, f, &by, doc).unwrap().body;
+    is_sheet(&one, doc);
+    near(area(&one), 1.0, 1e-12);
+    // A solid's face lying in the plane, sectioned alone, is that face as a sheet.
+    let b = cuboid([0.0; 3], [2.0, 3.0, 1.0], doc);
+    let bottom = plane([0.0; 3], [0.0, 0.0, 1.0]);
+    let mut lying = 0;
+    for f in b.faces() {
+        let w = run_face(&b, f.id(), &bottom, doc).unwrap().body;
+        if w.faces().len() > 0 {
+            is_sheet(&w, doc);
+            near(area(&w), 6.0, 1e-12);
+            lying += 1;
+        }
+    }
+    assert_eq!(lying, 1);
+}
+
+/// A sheet folded up off the plane along an edge of its face in the plane: the section is
+/// the flat face alone, the fold edge being its own edge, not a wire beside it.
+#[test]
+fn a_fold_off_the_plane_adds_nothing_beside_the_face() {
+    let doc = Document::default();
+    let l = polygons(
+        &[
+            &[
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            &[
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [1.0, 1.0, 0.0],
+            ],
+        ],
+        doc,
+    );
+    let s = cut(&l, &plane([0.0; 3], [0.0, 0.0, 1.0]), doc);
+    is_sheet(&s, doc);
+    near(area(&s), 1.0, 1e-12);
+    same(&lengths(&s), &[1.0; 4]);
+    assert!(wire_lengths(&s).is_empty());
+}
+
+/// A sheet with a face in the plane and, beyond a ridge, a face that crosses it: the flat
+/// face and the crossing's line beside it, a wire of its own shell.
+#[test]
+fn a_crossing_beside_a_face_in_the_plane_is_a_wire_beside_it() {
+    let doc = Document::default();
+    let ridge = polygons(
+        &[
+            &[
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            &[
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 1.0],
+                [2.0, 1.0, 1.0],
+                [1.0, 1.0, 0.0],
+            ],
+            &[
+                [2.0, 0.0, 1.0],
+                [3.0, 0.0, -1.0],
+                [3.0, 1.0, -1.0],
+                [2.0, 1.0, 1.0],
+            ],
+        ],
+        doc,
+    );
+    let s = cut(&ridge, &plane([0.0; 3], [0.0, 0.0, 1.0]), doc);
+    assert_eq!(s.faces().len(), 1);
+    near(area(&s), 1.0, 1e-12);
+    same(&wire_lengths(&s), &[1.0]);
+    assert_eq!(s.shells().count(), 2);
+    on_both(&s, [0.0; 3], [0.0, 0.0, 1.0], |_| 0.0, 1e-12);
+    let wire_at = s
+        .shells()
+        .flat_map(|sh| sh.record().wires.clone())
+        .map(|e| s.edge(e).unwrap())
+        .flat_map(scx_brep::Edge::ends)
+        .map(|v| s.vertex(v).unwrap().point().x)
+        .collect::<Vec<_>>();
+    for x in wire_at {
+        near(x, 2.5, 1e-12);
+    }
+}
+
+/// A face that crosses the plane in a line from a corner of the face lying in it (the two
+/// faces joined at that vertex alone): the line ends at the face's corner and is a wire of
+/// the face's shell.
+#[test]
+fn a_crossing_from_a_corner_of_the_face_in_the_plane_joins_its_shell() {
+    let doc = Document::default();
+    let pinched = polygons(
+        &[
+            &[
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            &[
+                [1.0, 1.0, -1.0],
+                [1.0, 2.0, -1.0],
+                [1.0, 2.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [1.0, 1.0, 0.0],
+            ],
+        ],
+        doc,
+    );
+    let s = cut(&pinched, &plane([0.0; 3], [0.0, 0.0, 1.0]), doc);
+    assert_eq!(s.faces().len(), 1);
+    near(area(&s), 1.0, 1e-12);
+    same(&wire_lengths(&s), &[1.0]);
+    assert_eq!(s.shells().count(), 1);
+    assert_eq!(s.vertices().len(), 5);
+}
+
+/// A unit box and, apart from it, the sheet `fin`: a body of a solid and a sheet.
+fn with_fin(fin: &[&[[f64; 3]]], doc: Document) -> Brep {
+    bodies(&[(&UNIT_BOX, true), (fin, false)], doc)
+}
+
+/// A body of a solid and a sheet (PF1304; the pin sections every face and keeps the curves):
+/// a unit box and a unit fin standing apart from it in y = 0.5. Across both (z = 0.5) the
+/// section is the box's square with the fin's line beside it, a shell of its own; across the
+/// fin alone (x = 2.5) it is the fin's line; in the fin's plane, the square and the fin.
+#[test]
+fn a_body_of_a_solid_and_a_sheet_is_sectioned_as_both() {
+    let doc = Document::default();
+    let b = with_fin(
+        &[&[
+            [2.0, 0.5, 0.0],
+            [3.0, 0.5, 0.0],
+            [3.0, 0.5, 1.0],
+            [2.0, 0.5, 1.0],
+        ]],
+        doc,
+    );
+    let s = cut(&b, &plane([0.0, 0.0, 0.5], [0.0, 0.0, 1.0]), doc);
+    near(area(&s), 1.0, 1e-12);
+    same(&wire_lengths(&s), &[1.0]);
+    assert_eq!(s.shells().count(), 2);
+    on_both(&s, [0.0, 0.0, 0.5], [0.0, 0.0, 1.0], |_| 0.0, 1e-12);
+
+    let fin_only = cut(&b, &plane([2.5, 0.0, 0.0], [1.0, 0.0, 0.0]), doc);
+    assert_eq!(fin_only.faces().len(), 0);
+    same(&lengths(&fin_only), &[1.0]);
+
+    // The fin in the plane while the plane crosses the box: the box's unit square and the
+    // fin's face, each a shell of its own.
+    let both = cut(&b, &plane([0.0, 0.5, 0.0], [0.0, 1.0, 0.0]), doc);
+    assert_eq!(both.faces().len(), 2);
+    near(area(&both), 2.0, 1e-12);
+    assert_eq!(both.shells().count(), 2);
+    assert!(wire_lengths(&both).is_empty());
+    is_sheet(&both, doc);
+
+    // A fin in the box's top plane sharing the box's corner: the top face and the fin, one
+    // shell joined at that vertex.
+    let corner = with_fin(
+        &[&[
+            [1.0, 1.0, 1.0],
+            [2.0, 1.0, 1.0],
+            [2.0, 2.0, 1.0],
+            [1.0, 2.0, 1.0],
+        ]],
+        doc,
+    );
+    let joined = cut(&corner, &plane([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), doc);
+    assert_eq!(joined.faces().len(), 2);
+    near(area(&joined), 2.0, 1e-12);
+    assert_eq!(joined.shells().count(), 1);
+    assert_eq!(joined.vertices().len(), 7);
+    is_sheet(&joined, doc);
+
+    // A fin in the top plane whose edge runs along the box's top edge, its corners inside
+    // that edge: the join would cut the edge, which is not built.
+    let along = with_fin(
+        &[&[
+            [1.0, 0.25, 1.0],
+            [2.0, 0.25, 1.0],
+            [2.0, 0.75, 1.0],
+            [1.0, 0.75, 1.0],
+        ]],
+        doc,
+    );
+    assert_eq!(
+        run(&along, &plane([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), doc).err(),
         Some(BooleanError::Unsupported(BooleanUnsupported::Section(
-            SectionUnsupported::InPlane(_)
+            SectionUnsupported::Mixed
         )))
-    ));
+    );
+}
+
+/// A body of a solid and a sheet whose sheet lies in the plane clear of the solid: the
+/// sheet's face is the section.
+#[test]
+fn a_sheet_in_the_plane_clear_of_the_solid_is_the_section() {
+    let doc = Document::default();
+    let b = with_fin(
+        &[&[
+            [0.0, 0.0, 2.0],
+            [1.0, 0.0, 2.0],
+            [1.0, 1.0, 2.0],
+            [0.0, 1.0, 2.0],
+        ]],
+        doc,
+    );
+    let s = cut(&b, &plane([0.0, 0.0, 2.0], [0.0, 0.0, 1.0]), doc);
+    is_sheet(&s, doc);
+    near(area(&s), 1.0, 1e-12);
+    same(&lengths(&s), &[1.0; 4]);
 }
 
 /// A plane on one solid's face and tangent to a cylinder of the same body along a line

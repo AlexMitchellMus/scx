@@ -1431,10 +1431,11 @@ fn blend_uncut(
     match blend_seams(body, asks, opts, cx) {
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
         Err(refused) => {
-            // an equal chamfer or a constant round whose rail runs off its edge's end onto
-            // another face: carried on past its edges' ends until it leaves the part, where every edge is straight between
+            // an equal chamfer or a constant round refused or not built: carried on past its
+            // edges' ends until it leaves the part, where every edge is straight between
             // planes and the part falls away past its ends (the pin's `blend_running_out`,
-            // tried where the pin tries it: before the full round in turns)
+            // tried where and on what the pin tries it: before the full round in turns; the
+            // pin's own retry, each face it makes owing PinRetry, RD47)
             if carries_on(&refused)
                 && let Some(made) = crate::carry_on::carry_on(body, asks, opts, cx)?
             {
@@ -1452,14 +1453,28 @@ fn blend_uncut(
     }
 }
 
-/// Whether a blend's refusal `e` says the blend runs off its edge's end onto another face:
-/// a rail leaves its face onto a face that does not hold the vertex at that end of the run's
-/// edge ([`Overflow::Leaves`]), an overflow the roll does not build
-/// ([`InsertError::Unrolled`], whatever its [`RollWhy`]). That is the case the carry-on
-/// is for (the pin tries it on its `NoRoom`, `TooLarge`, `Status` and `BlendFailed`);
-/// every other refusal passes through unchanged.
+/// Whether a blend's refusal `e` is one the pin carries an equal chamfer or a constant round
+/// on past its edges' ends after (its `NoRoom`, `TooLarge`, `Status` and `BlendFailed`;
+/// coordinator 12-06, RD47): a refusal or a case not supported, never a defect, the budget,
+/// the stop, or the caller's own argument (the pin's `Argument`: a body of another document,
+/// no edges, an edge asked twice, a ring with no vertex, a sweep that is no round, a setback
+/// with no corner).
 fn carries_on(e: &InsertError) -> bool {
-    matches!(e, InsertError::Unrolled { overflow, .. } if matches!(**overflow, Overflow::Leaves { .. }))
+    let argument = matches!(
+        e,
+        InsertError::OtherDocument
+            | InsertError::ViaSetback {
+                why: SetbackWhy::AtEnd,
+                ..
+            }
+            | InsertError::Plan(
+                PlanError::NoEdges { .. }
+                    | PlanError::Twice { .. }
+                    | PlanError::NoVertex { .. }
+                    | PlanError::SweptNotRound { .. }
+            )
+    );
+    !argument && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
 }
 
 /// (pin #25477, #23551) The asked edges of one round that have no length at its radius: a
@@ -4773,9 +4788,10 @@ fn once_routed(
             // the pin's concave N x N corner (rows PT67g'b1, PT67g'b2): one tangent Coons face
             CornerRoute::ConcaveNxN => {
                 budget.charge(1)?;
-                let solved =
-                    crate::mixed::concave_nxn::corner(body, plan, &mut all, *v, tolerance, res)
-                        .map_err(solve)?;
+                let solved = crate::mixed::concave_nxn::corner(
+                    body, plan, asks, &mut all, *v, tolerance, res,
+                )
+                .map_err(solve)?;
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
@@ -4866,6 +4882,7 @@ fn once_routed(
         rail_ends: Vec::new(),
         retried: Vec::new(),
         stood: Vec::new(),
+        held: Vec::new(),
         stop: cx.stop,
         limit: cx.budget().limit(),
     };
@@ -5631,6 +5648,9 @@ struct Insert<'a> {
     /// Each traced cut's edge with its pcurves' certified distance from it ([`Rib::stands`]),
     /// recorded on its uses once the faces are written (row `PF1562`).
     stood: Vec<(EdgeId, f64)>,
+    /// Each standoff rib's edge with its sampled record ([`Rib::standoff`]), recorded on its
+    /// uses once the faces are written.
+    held: Vec<(EdgeId, Arc<Recorded>)>,
     stop: &'a Stop,
     /// The work limit of the operation's settings: each inversion that is not metered by a
     /// caller's budget starts from it (PF1489).
@@ -6060,7 +6080,12 @@ impl Insert<'_> {
                             self.grow(*face, cut)?;
                             let sec = self.rib(*vertex, section.curve(), section.over())?;
                             self.sampled(sec, section);
-                            let q = self.vertex_at(*vertex, crest.point, Some(crest.support))?;
+                            let q = self.vertex_within(
+                                *vertex,
+                                crest.point,
+                                Some(crest.support),
+                                crest.reach.min(self.reach),
+                            )?;
                             if let Some(n) = self.verts.iter_mut().find(|n| n.id == q)
                                 && !n.faces.contains(face)
                             {
@@ -6563,6 +6588,9 @@ impl Insert<'_> {
         }
         for (id, off) in core::mem::take(&mut self.stood) {
             self.stands_off_all(id, off)?;
+        }
+        for (id, rec) in core::mem::take(&mut self.held) {
+            self.bound_all(id, &rec)?;
         }
         self.owe_between(&new_edges)?;
         for f in all.iter().flatten() {
@@ -7331,6 +7359,10 @@ impl Insert<'_> {
                     self.draft.remove_edge(x);
                 }
                 self.draft.remove_vertex(s.pole);
+                // where the seam's pieces met with no touch recorded, nothing stays
+                for &w in &s.joints {
+                    self.draft.remove_vertex(w);
+                }
                 // over the top (row PF1100): each touch stays, a loop of the other face's
                 // collapsed edge there
                 let mut lone = Vec::with_capacity(s.touches.len());
@@ -8689,6 +8721,17 @@ impl Insert<'_> {
         p: Point3,
         face: Option<FaceId>,
     ) -> Result<VertexId, InsertError> {
+        self.vertex_within(at, p, face, self.reach)
+    }
+
+    /// [`Self::vertex_at`] telling points apart within `reach`.
+    fn vertex_within(
+        &mut self,
+        at: VertexId,
+        p: Point3,
+        face: Option<FaceId>,
+        reach: f64,
+    ) -> Result<VertexId, InsertError> {
         // a bridge's two vertices share its pole and its arc's ends (row PF102)
         let across = self
             .plan
@@ -8705,7 +8748,7 @@ impl Insert<'_> {
             .iter_mut()
             .filter(|n| n.at == at || n.at == across)
             .map(|n| ((n.point - p).length(), n))
-            .filter(|(d, _)| *d <= self.reach)
+            .filter(|(d, _)| *d <= reach)
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((_, n)) = near {
             if let Some(f) = face
@@ -8775,6 +8818,9 @@ impl Insert<'_> {
         if let Some(s) = rib.stands {
             self.stood.push((id, s.mm()));
         }
+        if let (Some(_), Some(rec)) = (rib.standoff, rib.sampled.as_ref()) {
+            self.held.push((id, Arc::clone(rec)));
+        }
     }
 
     /// Records on every use of edge `id` that it is at most `off` from the edge (row
@@ -8797,13 +8843,39 @@ impl Insert<'_> {
     /// Records that `face`'s use of edge `id` is at most `off` from it, at any size: a use
     /// with no bound is read as exact.
     fn stands_off(&mut self, face: FaceId, id: EdgeId, off: f64) -> Result<(), InsertError> {
+        let bound = certified(off).map_err(|Uncertified| InsertError::Loop { face })?;
+        self.bound_use(face, id, &bound)
+    }
+
+    /// Records `rec` as the bound of every use of edge `id` (a standoff rib's sampled
+    /// record, [`Rib::standoff`]).
+    fn bound_all(&mut self, id: EdgeId, rec: &Arc<Recorded>) -> Result<(), InsertError> {
+        let Some(e) = self.draft.edge(id) else {
+            // an edge a later step replaced or removed has no uses to bound
+            return Ok(());
+        };
+        let mut faces: Vec<FaceId> = e.uses().flatten().map(|u| u.face().id()).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        for face in faces {
+            self.bound_use(face, id, rec)?;
+        }
+        Ok(())
+    }
+
+    /// Records `bound` on `face`'s use of edge `id`.
+    fn bound_use(
+        &mut self,
+        face: FaceId,
+        id: EdgeId,
+        bound: &Arc<Recorded>,
+    ) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
-        let bound = certified(off).map_err(|Uncertified| bad.clone())?;
         self.draft
             .edit_face(face, |rec| {
                 for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
                     if u.edge == id {
-                        u.bound = Some(Arc::clone(&bound));
+                        u.bound = Some(Arc::clone(bound));
                     }
                 }
             })
@@ -12724,6 +12796,41 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::blend::Section;
+
+    /// RD47 (coordinator 12-06): the pin's run-out is tried after every refusal or case not
+    /// supported, as the pin tries it after its `NoRoom`, `TooLarge`, `Status` and
+    /// `BlendFailed` (its groove of collinear chamfers, #12316, is refused by an undecided
+    /// crossing before any overflow is read), and never after the caller's own argument, a
+    /// defect, the budget or the stop.
+    #[test]
+    fn the_run_out_is_tried_after_the_pins_refusals_only() {
+        use crate::{PlanError, TraceError};
+        use scx_brep::{EdgeId, VertexId};
+        use scx_num::budget::Exhausted;
+        let (edge, boundary) = (EdgeId::from_raw(1), EdgeId::from_raw(2));
+        let undecided = super::InsertError::Plan(PlanError::Trace {
+            ask: 0,
+            cause: TraceError::Undecided { edge, boundary },
+        });
+        assert!(super::carries_on(&undecided));
+        assert!(super::carries_on(&super::InsertError::TooLarge {
+            edge,
+            fits: 1.0,
+            site: None,
+        }));
+        for no in [
+            super::InsertError::OtherDocument,
+            super::InsertError::Plan(PlanError::NoEdges { ask: 0 }),
+            super::InsertError::Trim {
+                edge,
+                vertex: VertexId::from_raw(3),
+            },
+            super::InsertError::Exhausted(Exhausted { limit: 1 }),
+            super::InsertError::Stopped,
+        ] {
+            assert!(!super::carries_on(&no), "{no:?}");
+        }
+    }
 
     /// Row `PF1582`: a certified bound inside the tolerance is recorded, not dropped; only an
     /// exact use (`0`) reads as unbounded, and a missing bound is refused.

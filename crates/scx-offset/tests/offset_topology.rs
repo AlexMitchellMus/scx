@@ -897,3 +897,50 @@ fn a_cone_cut_rim_lens_with_its_material_outside_shells() {
         }
     }
 }
+
+/// [`outside_cone`] with `b = 10.5`, shelled closed past where the lens's offset goes: the
+/// moved rim's point nearest the cone's axis, `(-(10 - d), 0, 20 - d)`, leaves the cone grown
+/// by `d` (its radius `10.5 + z/2 + d √1.25`) from `d = 0.5/(1.5 - √1.25) ≈ 1.309`. The
+/// cavity is then the moved cylinder alone, the shell seven faces (`scx_offset::lens`'s round
+/// lens with its material outside, decided up front and proved on the offset by the grown
+/// cone's tangent plane). Refused `TopologyChanges` on main; the pin builds the same:
+/// 2159.251090258 at 1.31, 3065.505751269 at 2, 3631.777827079 at 2.5, 4127.364068183 at 3.
+#[test]
+fn a_cone_cut_rim_lens_with_its_material_outside_shelled_past_its_offset_goes() {
+    let cylinder = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| {
+        scx_boolean::boolean(
+            &cylinder,
+            &outside_cone(10.5, 0.0),
+            scx_boolean::BooleanOp::Subtract,
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    assert_eq!(body.faces().len(), 4);
+    let whole = vol(&body);
+    for (d, pin) in [
+        (1.31, 2159.251090257972),
+        (2.0, 3065.505751269157),
+        (2.5, 3631.777827078718),
+        (3.0, 4127.364068182507),
+    ] {
+        let cavity = core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d);
+        let done = with_cx(|cx| scx_offset::shell(&body, &[], mm(-d), Join::Extend, cx)).unwrap();
+        close(vol(&done.body), whole - cavity);
+        assert!(
+            (vol(&done.body) - pin).abs() <= 1e-9 * pin,
+            "{d}: the pin's"
+        );
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.faces().len(), 7, "{d}");
+        let again = with_cx(|cx| scx_offset::shell(&body, &[], mm(-d), Join::Extend, cx)).unwrap();
+        assert_eq!(
+            scx_record::encode(&done.body).unwrap(),
+            scx_record::encode(&again.body).unwrap()
+        );
+    }
+}

@@ -282,6 +282,7 @@ version = "0.1.0"
 dependencies = [
  "scx-boolean",
  "scx-brep",
+ "scx-cadir-model",
  "scx-check",
  "scx-curve",
  "scx-make",
@@ -293,6 +294,10 @@ dependencies = [
  "scx-stitch",
  "scx-surface",
 ]
+
+[[package]]
+name = "scx-cadir-model"
+version = "0.1.0"
 
 [[package]]
 name = "scx-check"

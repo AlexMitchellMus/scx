@@ -546,6 +546,46 @@ pub(crate) fn trim(
     Ok(())
 }
 
+/// Whether `rail` is a closed-form line or circle on its support, which runs on past its
+/// traced run exactly: the pin's corner meets the rounds' whole surfaces
+/// (`calc_nx2_vert_fillet_x_fillet`'s `srf_srf_intersection`) and ends each rail at the
+/// mitre's end wherever that lies along it, not only within the trace's reach past the
+/// vertex.
+fn exact_runs_on(rail: &FaceRail) -> bool {
+    rail.closed_form && matches!(rail.curve, Curve::Line(_) | Curve::Circle(_))
+}
+
+/// [`trim`] for a rail that [`exact_runs_on`]: end `k` moved to spine parameter `t` wherever it
+/// lies along the curve (a circle's within one turn of the run's other end), its pcurves on
+/// the support rebuilt there.
+fn run_on_to(
+    body: &Brep,
+    rail: &mut FaceRail,
+    k: usize,
+    t: f64,
+    res: Resolution,
+    edge: EdgeId,
+) -> Result<(), CornerError> {
+    let bad = CornerError::Trim { edge };
+    // a circle's end taken within one turn of the run's other end, on the side it ends
+    let t = match rail.curve.domain().period() {
+        Some(period) if k == 0 => rail.over.max() - (rail.over.max() - t).rem_euclid(period),
+        Some(period) => rail.over.min() + (t - rail.over.min()).rem_euclid(period),
+        None => t,
+    };
+    let over = if k == 0 {
+        Extent1d::new(t, rail.over.max())
+    } else {
+        Extent1d::new(rail.over.min(), t)
+    }
+    .filter(|x| x.length() > 0.0)
+    .ok_or(bad)?;
+    let support = body.face(rail.face).ok_or(bad)?.surface();
+    rail.on_support = pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
+    rail.over = over;
+    Ok(())
+}
+
 /// Trims rail end `k` of a net round's `rail` (no closed-form line, row `PT12`) to its foot
 /// of `want`, a setback section's end on it, within `reach`; rebuilds its pcurves there. The
 /// foot is the rail's own (a net's rail is its trace's), so the section's end and the rail's
@@ -644,6 +684,7 @@ pub(crate) fn rib_on_net(
         on_face: None,
         sampled: None,
         stands: None,
+        standoff: None,
     })
 }
 
@@ -770,6 +811,7 @@ pub(crate) fn net_mitre(
                     on_face: None,
                     sampled: sampled.clone(),
                     stands: None,
+                    standoff: None,
                 },
             };
         }
@@ -951,6 +993,7 @@ pub(crate) fn net_side_turn(
             },
         })),
         stands: None,
+        standoff: None,
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
@@ -994,6 +1037,7 @@ pub(crate) fn net_side_turn(
             on_face: None,
             sampled: sampled.clone(),
             stands: None,
+            standoff: None,
         };
         let new_end = match (is_large, cut.take()) {
             (true, Some(cut)) => FaceEnd::SideCut {
@@ -1956,7 +2000,11 @@ fn end_exact(
     // each rail's end: the shared ones at the crossing, the side ones at the side point
     let mut ts = Vec::with_capacity(4);
     for (rail, p) in [(a0, c), (a1, x), (b0, c), (b1, x)] {
-        let (t, d) = rail_foot(rail, p, budget, stop)?;
+        let (t, d) = if exact_runs_on(rail) {
+            curve_foot(&rail.curve, p, budget, stop)?
+        } else {
+            rail_foot(rail, p, budget, stop)?
+        };
         if !(d <= reach) {
             return Err(CornerError::Apart { gap: d });
         }
@@ -1982,7 +2030,11 @@ fn end_exact(
         let [r0, r1] = &mut f.rails;
         let (shared, side) = if shared_first { (r0, r1) } else { (r1, r0) };
         for (rail, t) in [(shared, ts[0]), (side, ts[1])] {
-            trim(body, rail, at.2, t, res, edge)?;
+            if exact_runs_on(rail) {
+                run_on_to(body, rail, at.2, t, res, edge)?;
+            } else {
+                trim(body, rail, at.2, t, res, edge)?;
+            }
             rail.on_blend =
                 pcurve_of(&rail.curve, &surface, rail.over, res).map_err(CornerError::Pcurve)?;
         }
@@ -1996,6 +2048,7 @@ fn end_exact(
                 on_face: None,
                 sampled: Some(Arc::clone(rec)),
                 stands: None,
+                standoff: None,
             },
             None => crate::corner::rib_on(f, curve, over, res)?,
         };
@@ -2997,6 +3050,7 @@ fn exact_side_turn(
                     }))
                 },
                 stands: None,
+                standoff: None,
             }
         }
         Cut::Marched => {
@@ -3017,6 +3071,7 @@ fn exact_side_turn(
                     },
                 })),
                 stands: None,
+                standoff: None,
             }
         }
     };
@@ -3076,6 +3131,7 @@ fn exact_side_turn(
         on_face: None,
         sampled: sampled.clone(),
         stands: None,
+        standoff: None,
     };
     if let Some(e) = f.ends.get_mut(shallow.2) {
         *e = FaceEnd::Rounded {
@@ -3107,6 +3163,7 @@ fn exact_side_turn(
         on_face: None,
         sampled,
         stands: None,
+        standoff: None,
     };
     if let Some(e) = f.ends.get_mut(deep.2) {
         *e = FaceEnd::SideCut {
@@ -3353,6 +3410,7 @@ pub(crate) fn stepped_mitre(
         on_face: None,
         sampled: Some(Arc::clone(&sampled)),
         stands: None,
+        standoff: None,
     };
     let net_end = if shared {
         FaceEnd::Rounded {
@@ -3381,6 +3439,7 @@ pub(crate) fn stepped_mitre(
             on_face: Some(on_face),
             sampled: None,
             stands: None,
+            standoff: None,
         };
         FaceEnd::SideCut {
             vertex: v,
@@ -3402,6 +3461,7 @@ pub(crate) fn stepped_mitre(
                 over: cut_over,
                 sampled: Some(rec),
                 stands: None,
+                standoff: None,
             },
             None,
         )
@@ -3429,6 +3489,7 @@ pub(crate) fn stepped_mitre(
                 over: cut_over,
                 sampled: None,
                 stands: None,
+                standoff: None,
             },
             fitted,
         )
@@ -3630,6 +3691,7 @@ pub(crate) fn curved_apex(
                     on_face: None,
                     sampled: Some(Arc::clone(rec)),
                     stands: None,
+                    standoff: None,
                 },
                 None => crate::corner::rib_on(f, curve, *over, res)?,
             };

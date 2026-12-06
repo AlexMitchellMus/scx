@@ -378,6 +378,25 @@ impl Run {
         b
     }
 
+    /// [`Run::bound`] at spine parameter `t` alone: over the spans that hold `t`, both
+    /// rails (row `PF1599`). A closed-form run's bound everywhere.
+    #[must_use]
+    pub fn bound_at(&self, t: f64) -> f64 {
+        if let Some(c) = &self.closed {
+            return c.bound;
+        }
+        let mut b = 0.0_f64;
+        for s in &self.spans {
+            let [lo, hi] = s.t();
+            if lo <= t && t <= hi {
+                for j in 0..2 {
+                    b = b.max(s.bound().get(j).copied().unwrap_or(f64::INFINITY));
+                }
+            }
+        }
+        b
+    }
+
     /// [`Run::bound`] over the rails as built, `over[j]` of rail `j` (row `TB16`): only
     /// the spans that meet a rail's built run count. A rail trimmed short of its traced
     /// run (a run-out's crossing, row `BL35`) leaves out the spans past its end, where the

@@ -16,6 +16,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::Scope;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
@@ -30,9 +31,9 @@ use crate::assemble::{
     reversed, sew,
 };
 use crate::geom::{self, NotMade};
-use crate::import::{BuildError, Built, Import, Note, Recognition, Unbuilt, Waits};
+use crate::import::{AsSurfaces, BuildError, Built, Import, Note, Recognition, Unbuilt, Waits};
 use crate::skeleton::{boolean, get, reference, refs, wrong};
-use crate::{ImportedBody, ReadOptions, ShellPlan, SolidOrSheet, StepError, read};
+use crate::{FacePlan, ImportedBody, ReadOptions, ShellPlan, SolidOrSheet, StepError, read};
 
 mod slivers;
 
@@ -95,27 +96,202 @@ pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -
 /// The body as one sheet per face, sewn at its allowance.
 fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
     let join = allowance_of(*cx.doc, body);
-    // A shell of its own for each face: the faces do not meet yet, and a shell is connected.
-    let sheets = ImportedBody {
+    let sheets = exploded(body, |_| true);
+    let (exploded, parts) = run(ex, &sheets, cx, Some(join))?;
+    let (sewn, parts, report) = sew(&exploded, parts, body.kind, join, cx)?;
+    finished(body, sewn, parts, Some(report), cx)
+}
+
+/// `body`'s faces that `keep` takes, each in a shell of its own, as a sheet: the faces do not
+/// meet yet, and a shell is connected.
+fn exploded(body: &ImportedBody, mut keep: impl FnMut(&FacePlan) -> bool) -> ImportedBody {
+    ImportedBody {
         kind: SolidOrSheet::Sheet,
         shells: body
             .shells
             .iter()
-            .flat_map(|s| {
-                s.faces.iter().map(|f| ShellPlan {
-                    entity: s.entity,
-                    role: s.role,
-                    closed: s.closed,
-                    reversed: s.reversed,
-                    faces: vec![f.clone()],
-                })
+            .flat_map(|s| s.faces.iter().map(move |f| (s, f)))
+            .filter(|(_, f)| keep(f))
+            .map(|(s, f)| ShellPlan {
+                entity: s.entity,
+                role: s.role,
+                closed: s.closed,
+                reversed: s.reversed,
+                faces: vec![f.clone()],
             })
             .collect(),
         ..body.clone()
+    }
+}
+
+/// A body whose build was refused with `refused`, built as a sheet of its faces
+/// ([`ReadOptions::surfaces_of_refused`], PF1642): the pin's `surface_part` (its step 2,
+/// kernel `step_in/parallel.rs`), the outcome its import gives a solid SMLib refuses.
+///
+/// Where the refusal is of a face or an edge, each face is built alone first, as a sheet of
+/// its own at the body's allowance: a face that is refused alone is left out, named in
+/// [`AsSurfaces::left_out`] with its own cause. Where it is of the shells or the body
+/// ([`BuildError::Unfinished`], [`BuildError::NotOrientable`], [`BuildError::Flat`],
+/// [`BuildError::Mass`], [`BuildError::Stitch`]), every face was made before it, and all are
+/// kept.
+/// The faces that build are then built and sewn as [`close`] does, as a sheet whatever the
+/// file says the body is, open edges left open: the body is [`SolidOrSheet::Sheet`], with
+/// [`Built::surfaces`] holding `refused` and a [`Note::ImportedAsSurfaces`]. A face the
+/// body's shells use more than once is one face of the sheet.
+///
+/// One path, decided from the refusal: nothing of the solid's build is tried again, and a
+/// stop request is not overruled (a stopped build stays refused).
+///
+/// # Errors
+///
+/// `refused`, unchanged, where `cx.stop` is set, where no face builds alone, or where the
+/// faces that do cannot be built together or sewn (the pin keeps the solid refused with the
+/// reason it was, never a mesh of its faces).
+// perf: under a face's or an edge's refusal every face is built alone and then each kept
+// face again with the others (the alone builds decide which faces are in; the sew needs one
+// body of them), and a face the solid's build never reached pays its own refusal: up to 55x
+// the refused build (rod_doubled_edge, PF1642 slice report). Only refused bodies with the
+// option on take it.
+pub fn build_as_surfaces(
+    ex: &Exchange,
+    body: &ImportedBody,
+    refused: BuildError,
+    cx: &mut Cx<'_>,
+) -> Result<Built> {
+    if cx.stop.is_set() {
+        return Err(refused);
+    }
+    let mark = cx.scratch.owed_mark();
+    let join = allowance_of(*cx.doc, body);
+    let mut seen = BTreeSet::new();
+    let mut left_out = Vec::new();
+    // A refusal of the shells or the body came after every face was made (gaps and pcurves
+    // written): no face is built alone to judge it.
+    let faces_made = matches!(
+        refused,
+        BuildError::Unfinished(_)
+            | BuildError::NotOrientable { .. }
+            | BuildError::Flat { .. }
+            | BuildError::Mass { .. }
+            | BuildError::Stitch(_)
+    );
+    for plan in body.shells.iter().flat_map(|s| &s.faces) {
+        if !seen.insert(plan.entity) || faces_made {
+            continue;
+        }
+        let mut first = true;
+        let alone = exploded(body, |f| {
+            f.entity == plan.entity && core::mem::take(&mut first)
+        });
+        if let Err(why) = run(ex, &alone, cx, Some(join)) {
+            left_out.push(Unbuilt {
+                entity: plan.entity,
+                why,
+            });
+        }
+    }
+    // The face the solid's refusal names is left out too (the pin's first round), built alone
+    // or not: the solid was refused on it.
+    if let Some(f) = named_face(&refused, body)
+        && !left_out.iter().any(|u| u.entity == f)
+    {
+        left_out.push(Unbuilt {
+            entity: f,
+            why: refused.clone(),
+        });
+    }
+    let together = |out: &BTreeSet<u64>, cx: &mut Cx<'_>| {
+        let mut once = BTreeSet::new();
+        let sheets = exploded(body, |f| !out.contains(&f.entity) && once.insert(f.entity));
+        let (exploded, parts) = run(ex, &sheets, cx, Some(join))?;
+        let (sewn, parts, report) = sew(&exploded, parts, SolidOrSheet::Sheet, join, cx)?;
+        Ok((sheets, sewn, parts, report))
     };
-    let (exploded, parts) = run(ex, &sheets, cx, Some(join))?;
-    let (sewn, parts, report) = sew(&exploded, parts, body.kind, join, cx)?;
-    finished(body, sewn, parts, Some(report), cx)
+    let Some((retries, (sheets, sewn, mut parts, report))) = left_out_rounds(
+        &seen,
+        &mut left_out,
+        cx,
+        |why| named_face(why, body),
+        together,
+    ) else {
+        return Err(refused);
+    };
+    parts.notes.push(Note::ImportedAsSurfaces {
+        body: body.entity,
+        left_out: left_out.len(),
+    });
+    let mut built =
+        finished(&sheets, sewn, parts, Some(report), cx).map_err(|_| refused.clone())?;
+    // The rounds' PinRetry notes are recorded on the sheet (on its first edge that owes
+    // nothing). `Built` has no warning list: `AsSurfaces::retries` reports the rounds on the
+    // result, also for a sheet with no edge, where `settle` gives the note only as a warning.
+    if retries > 0 {
+        let _warnings = scx_brep::op::settle(&mut built.body, cx.scratch, mark);
+    }
+    built.surfaces = Some(AsSurfaces {
+        refused,
+        left_out,
+        retries,
+    });
+    Ok(built)
+}
+
+/// Most builds of a refused body's kept faces together, each after the first leaving out the
+/// face the build before named: the pin's `MAX_LEFT_OUT_ROUNDS` (kernel
+/// `step_in/parallel.rs`), ported with it.
+const MAX_LEFT_OUT_ROUNDS: usize = 8;
+
+/// The pin's left-out rounds of `surface_part` (its step 1, kernel `step_in/parallel.rs`):
+/// `together` builds the body's faces not in `left_out`; where it is refused naming one of
+/// them (`named`: [`named_face`]), that face is left out too, with the refusal, and the rest built
+/// again, at most [`MAX_LEFT_OUT_ROUNDS`] builds in all. Gives the number of builds after the
+/// first and the build that was made; `None` where a refusal names no face still in, every face of `faces` is left out,
+/// the rounds run out, or `cx.stop` is set.
+///
+/// Each build after the first is the pin's own retry (RD66, removal PF1650): it is noted
+/// [`Owed::PinRetry`] on the operation.
+fn left_out_rounds<T>(
+    faces: &BTreeSet<u64>,
+    left_out: &mut Vec<Unbuilt>,
+    cx: &mut Cx<'_>,
+    named: impl Fn(&BuildError) -> Option<u64>,
+    mut together: impl FnMut(&BTreeSet<u64>, &mut Cx<'_>) -> Result<T>,
+) -> Option<(usize, T)> {
+    for round in 0..MAX_LEFT_OUT_ROUNDS {
+        let out: BTreeSet<u64> = left_out.iter().map(|u| u.entity).collect();
+        if cx.stop.is_set() || faces.iter().all(|f| out.contains(f)) {
+            return None;
+        }
+        if round > 0 {
+            // The pin's retry: the faces built again without the one the last refusal named.
+            cx.scratch.owe(Owed::PinRetry, None);
+        }
+        match together(&out, cx) {
+            Ok(t) => return Some((round, t)),
+            Err(why) => {
+                let f = named(&why).filter(|f| !out.contains(f))?;
+                left_out.push(Unbuilt { entity: f, why });
+            }
+        }
+    }
+    None
+}
+
+/// The face of `body` a refusal names (the pin's `named_face`, which reads "face #n" from
+/// the message): the face of a [`BuildError::Pcurve`] or [`BuildError::PastPatch`], or the
+/// face, or the first face on the surface, a [`BuildError::Pending`] or
+/// [`BuildError::Geometry`] names. An edge's or a vertex's refusal names no face.
+fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
+    let e = match *why {
+        BuildError::Pending { entity, .. } | BuildError::Geometry { entity, .. } => entity,
+        BuildError::Pcurve { face, .. } | BuildError::PastPatch { face, .. } => face,
+        _ => return None,
+    };
+    body.shells
+        .iter()
+        .flat_map(|s| &s.faces)
+        .find(|f| f.entity == e || f.surface == e)
+        .map(|f| f.entity)
 }
 
 /// The built body of `parts`, after the import check.
@@ -142,6 +318,7 @@ fn finished(
         edges: parts.edges,
         vertices: parts.vertices,
         stitch,
+        surfaces: None,
     })
 }
 
@@ -226,6 +403,10 @@ pub fn import(
             build_closing_gaps(ex, body, cx)
         } else {
             build(ex, body, cx)
+        };
+        let made = match made {
+            Err(refused) if opts.surfaces_of_refused => build_as_surfaces(ex, body, refused, cx),
+            made => made,
         };
         match made {
             Ok(b) => {
@@ -502,7 +683,7 @@ impl Reading<'_> {
     /// where an `ORIENTED_FACE` reverses it).
     fn face(
         &mut self,
-        plan: &crate::FacePlan,
+        plan: &FacePlan,
         shell: usize,
         rec: &mut geom::Recognize<'_>,
     ) -> Result<FaceSpec> {
@@ -641,5 +822,89 @@ impl Reading<'_> {
             bounds: loops,
             points,
         })
+    }
+}
+
+#[cfg(test)]
+mod left_out_rounds_tests {
+    use super::*;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+
+    /// A refusal naming face `f` (as the face a later task reads).
+    fn naming(f: u64) -> BuildError {
+        BuildError::Pending {
+            entity: f,
+            waits: Waits::OtherSurface,
+        }
+    }
+
+    /// Runs the rounds over faces 1..=n with `together` given the faces out so far: the
+    /// result, the faces left out, the builds made, and whether the operation owes a retry.
+    fn rounds(
+        n: u64,
+        mut left_out: Vec<Unbuilt>,
+        together: impl Fn(&BTreeSet<u64>) -> core::result::Result<(), BuildError>,
+    ) -> (Option<usize>, Vec<u64>, usize, bool) {
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let before = scratch.owed_mark();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let faces: BTreeSet<u64> = (1..=n).collect();
+        let mut builds = 0;
+        let got = left_out_rounds(
+            &faces,
+            &mut left_out,
+            &mut cx,
+            |why| match *why {
+                BuildError::Pending { entity, .. } => Some(entity),
+                _ => None,
+            },
+            |out, _| {
+                builds += 1;
+                together(out)
+            },
+        );
+        let owes = cx.scratch.owed_mark() != before;
+        (
+            got.map(|(r, ())| r),
+            left_out.iter().map(|u| u.entity).collect(),
+            builds,
+            owes,
+        )
+    }
+
+    /// The pin's rounds: a build refused naming a face leaves it out and builds the rest
+    /// again; each build after the first owes the pin's retry.
+    #[test]
+    fn each_face_a_build_names_is_left_out_and_the_rest_built_again() {
+        let (got, out, builds, owes) = rounds(5, Vec::new(), |out| match out.len() {
+            0 => Err(naming(2)),
+            1 => Err(naming(4)),
+            _ => Ok(()),
+        });
+        assert_eq!((got, out, builds, owes), (Some(2), vec![2, 4], 3, true));
+        // Built at once: no retry, nothing owed.
+        let (got, out, builds, owes) = rounds(5, Vec::new(), |_| Ok(()));
+        assert_eq!((got, out, builds, owes), (Some(0), vec![], 1, false));
+    }
+
+    /// At most the pin's eight builds; a refusal naming no face still in, or no face left,
+    /// ends the rounds refused.
+    #[test]
+    fn the_rounds_end_at_eight_builds_or_on_a_refusal_naming_no_face_still_in() {
+        let next = |out: &BTreeSet<u64>| Err(naming(out.len() as u64 + 1));
+        let (got, out, builds, _) = rounds(20, Vec::new(), next);
+        assert_eq!((got, out.len(), builds), (None, 8, 8));
+        let (got, _, builds, _) = rounds(5, Vec::new(), |_| Err(BuildError::Flat { shell: 9 }));
+        assert_eq!((got, builds), (None, 1));
+        let again = vec![Unbuilt {
+            entity: 3,
+            why: naming(3),
+        }];
+        let (got, _, builds, _) = rounds(5, again, |_| Err(naming(3)));
+        assert_eq!((got, builds), (None, 1));
+        let (got, _, builds, _) = rounds(2, Vec::new(), next);
+        assert_eq!((got, builds), (None, 2));
     }
 }

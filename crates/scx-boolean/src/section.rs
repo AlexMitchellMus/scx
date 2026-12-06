@@ -17,9 +17,14 @@
 //!   `create_planar_section_curves` keeping touch points and tangent curves beside the
 //!   crossings), a piece ending at a sheet vertex in the sheet's shell; one meeting the
 //!   sheet inside an edge is [`SectionUnsupported::TouchBesideSheet`].
+//! - **A body of solids and sheets** is sectioned as a solid, with the sheets' crossings
+//!   written beside the solids' sheet as well and its sheet faces lying in the plane copied
+//!   in, joined to it at shared vertices (PF1304); where the plane meets no material, as a sheet.
 //! - **A sheet's section** is the wire stages 1 to 4 find ([`intersect`](crate::intersect)'s
 //!   body): every curve where the plane crosses a face, every edge lying in the plane, every
-//!   point where it touches.
+//!   point where it touches. A face lying in the plane is itself the meet there: it is kept
+//!   as it is, and the wire is written beside it, a piece ending at its vertex in its shell
+//!   (PF1304).
 //! - **[`plane_section_regions`]** is a solid's section read as regions of the plane's frame:
 //!   each face of the sheet one region, its outer loop and holes as the face's loops are
 //!   (the pin's `plane_section_regions`, LP3-C).
@@ -29,10 +34,12 @@
 //! The body is operand 0 of the result's lineage and the plane's block operand 1; the
 //! block's face on the plane is its only face that can be an origin.
 
+use std::collections::BTreeMap;
+
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FaceSide, RegionId,
-    ShellRecord, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, FaceSide,
+    Origin, RegionId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_num::extent1d::Extent1d;
@@ -48,8 +55,9 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::given::Incidences;
-use crate::intersect::{holds, wire, wire_beside};
+use crate::intersect::{Beside, holds, near_vertex, wire, wire_beside};
 use crate::planar::{Reads, face_region_reading};
+use crate::wires::face_shell;
 
 /// Why a section is not answered yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,10 +69,11 @@ pub enum SectionUnsupported {
     /// The body has no faces: a wire's section is points, which stage 1's face pairs do not
     /// find.
     Wire,
-    /// The body has both solid regions and faces with void on both sides.
+    /// The body has both solid regions and faces with void on both sides, the plane crosses
+    /// the solids' material, and a face void on both sides lies in the plane meeting the
+    /// solids' section other than at its vertices (inside an edge, along one, or joining two
+    /// of its shells): that join is not built yet.
     Mixed,
-    /// A face of a sheet lies in the plane: its section is the face, not a wire.
-    InPlane(FaceId),
     /// The plane crosses a solid's material and also touches it (along a curve or at a
     /// point) apart from the section's sheet, and a piece of that touch meets the sheet
     /// inside one of its edges or joins two of its shells: the edge would need cutting there,
@@ -88,12 +97,15 @@ pub enum SectionRefusal {
 enum Kind {
     Solid,
     Sheet,
+    /// Solids and sheets both: faces with material on a side and faces void on both.
+    Mixed,
 }
 
 /// The section of `body` by the surface `by`, built in `body.edit()` (75 §2.6): for a
 /// solid, the sheet where the plane meets its material, or the wire and points where it only
 /// touches it; for a sheet, the wire where the plane crosses its faces and the points where
-/// it touches them. A plane that misses the body gives a body of nothing.
+/// it touches them, with its faces lying in the plane kept as they are and the wire beside
+/// them. A plane that misses the body gives a body of nothing.
 ///
 /// The sheet's faces lie on the plane, each void on both sides with its edges free; its
 /// edges lie on the body's faces. The wire's edges are as [`intersect`](crate::intersect)
@@ -103,8 +115,9 @@ enum Kind {
 ///
 /// - [`BooleanRefusal::OtherDocument`] for a body of another resolution than `cx.doc`'s.
 /// - [`SectionUnsupported`] (as [`BooleanUnsupported::Section`]): a surface that is not a
-///   plane, a body with no faces or of solids and sheets both, a sheet's face in the plane, a
-///   solid the plane both crosses and touches apart from the sheet.
+///   plane, a body with no faces, a body of solids and sheets whose sheet face lies in the
+///   plane meeting the solids' section other than at its vertices, a piece beside the section's sheet that meets
+///   it inside an edge or joins two of its shells.
 /// - The causes of [`combine`] for a solid and of [`intersect`](crate::intersect) for a
 ///   sheet: NURBS faces ([`BooleanUnsupported::Nurbs`]), pairs with no closed form, the
 ///   budget, the stop flag, defects.
@@ -117,7 +130,8 @@ pub fn section(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Done<NoItem
         return nothing(doc);
     };
     match kind {
-        Kind::Solid => solid(body, &tool, cx),
+        Kind::Solid => solid(body, &tool, Beside::Touches, cx),
+        Kind::Mixed => solid(body, &tool, Beside::All, cx),
         Kind::Sheet => sheet(body, &tool, None, cx),
     }
 }
@@ -167,13 +181,12 @@ pub fn plane_section_regions(
 
 /// The section of `face` of `body` by the surface `by`: the wire where the plane crosses
 /// the face and the points where it touches it, built as [`section`]'s sheet case over that
-/// face's pairs alone. A face of a solid and of a sheet alike give a wire; a plane that
-/// misses the face gives a body of nothing.
+/// face's pairs alone. A face of a solid and of a sheet alike give a wire; a face lying in
+/// the plane gives itself, a sheet; a plane that misses the face gives a body of nothing.
 ///
 /// # Errors
 ///
-/// [`SectionRefusal::NoFace`] for a face the body does not have; as [`section`] otherwise,
-/// [`SectionUnsupported::InPlane`] for a face lying in the plane.
+/// [`SectionRefusal::NoFace`] for a face the body does not have; as [`section`] otherwise.
 pub fn face_section(
     body: &Brep,
     face: FaceId,
@@ -234,7 +247,8 @@ fn kind(body: &Brep) -> Result<Kind, BooleanError> {
     match (solids, sheets) {
         (true, false) => Ok(Kind::Solid),
         (false, true) => Ok(Kind::Sheet),
-        _ => Err(unsupported(SectionUnsupported::Mixed)),
+        (true, true) => Ok(Kind::Mixed),
+        (false, false) => Err(unsupported(SectionUnsupported::Wire)),
     }
 }
 
@@ -247,8 +261,15 @@ fn nothing(doc: Document) -> Result<Done<NoItems>, BooleanError> {
 }
 
 /// A solid's section: [`combine`] keeping the faces with `body`'s material on a side, or,
-/// where it keeps none, the wire of what stages 1 to 4 found.
-fn solid(body: &Brep, tool: &Brep, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError> {
+/// where it keeps none, the wire of what stages 1 to 4 found. With [`Beside::All`] (a body
+/// of solids and sheets both), the sheets' crossings are written beside the solids' sheet
+/// too, and where the plane meets no material the section is the sheet case's.
+fn solid(
+    body: &Brep,
+    tool: &Brep,
+    what: Beside,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
     let never = |_: Membership| false;
     // A piece between cells `m` and `o` is kept when it lies on the block's face (or is a
     // face of the body coincident with it) and the body is on a side of it: the two cells
@@ -263,15 +284,166 @@ fn solid(body: &Brep, tool: &Brep, cx: &mut Cx<'_>) -> Result<Done<NoItems>, Boo
     };
     let (done, (found, ff)) = staged(body, tool, &rule, &Incidences::NONE, cx)?;
     let ops = Operands { a: body, b: tool };
+    let doc = *cx.doc;
+    if what == Beside::All {
+        // A sheet face lying in the plane is part of the meet, but the cell rule cannot tell
+        // it from the block's face it lies on: kept apart from the rule, and written into
+        // the solids' sheet where it meets that sheet nowhere.
+        let lying = lying_sheet_faces(body, &ff)?;
+        if done.body.faces().len() == 0 {
+            if lying.is_empty() {
+                let (out, changes) = wire(ops, &found, &ff, doc)?;
+                return Ok(Done::new(out, changes, done.report));
+            }
+            let kept = keep_faces(body, &lying, doc, done.report)?;
+            return wire_beside(ops, &found, &ff, kept, Beside::All, doc);
+        }
+        if lying.is_empty() {
+            return wire_beside(ops, &found, &ff, done, Beside::All, doc);
+        }
+        let report = done.report.clone();
+        let faces = keep_faces(body, &lying, doc, report)?;
+        let Some(both) = beside_in_plane(done, &faces.body, doc)? else {
+            return Err(unsupported(SectionUnsupported::Mixed));
+        };
+        return wire_beside(ops, &found, &ff, both, Beside::All, doc);
+    }
     if done.body.faces().len() == 0 {
-        let (out, changes) = wire(ops, &found, &ff, *cx.doc)?;
+        let (out, changes) = wire(ops, &found, &ff, doc)?;
         return Ok(Done::new(out, changes, done.report));
     }
-    let zone = cx.doc.resolution().zone().mm();
+    let zone = doc.resolution().zone().mm();
     if beside(ops, &done.body, &ff, zone)? {
-        return wire_beside(ops, &found, &ff, done, *cx.doc);
+        return wire_beside(ops, &found, &ff, done, Beside::Touches, doc);
     }
     Ok(done)
+}
+
+/// The solids' section `sheet` with the faces of `faces` (a sheet of the body's faces lying
+/// in the plane, [`keep_faces`]) copied in. A vertex of `faces` within the zone of a vertex
+/// of `sheet` is that vertex, and the piece of `faces` holding it joins the sheet's shell
+/// there; the other pieces are shells of their own. `None` where the two would share more
+/// than vertices: a vertex of either inside an edge of the other, an edge of `faces` along
+/// an edge of `sheet`, or a piece touching two of the sheet's shells; that join is not built.
+/// Both lie in the plane and are faces of one valid body, so they meet nowhere else.
+fn beside_in_plane(
+    sheet: Done<NoItems>,
+    faces: &Brep,
+    doc: Document,
+) -> Result<Option<Done<NoItems>>, BooleanError> {
+    let zone = doc.resolution().zone().mm();
+    let base = &sheet.body;
+    // Each vertex of `faces`: the sheet's vertex it is, or none.
+    let mut at: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+    for v in faces.vertices() {
+        if let Some(w) = near_vertex(base, v.point(), zone) {
+            at.insert(v.id(), w);
+        } else if holds(base, v.point(), zone) {
+            return Ok(None);
+        }
+    }
+    for v in base.vertices() {
+        if holds(faces, v.point(), zone) && near_vertex(faces, v.point(), zone).is_none() {
+            return Ok(None);
+        }
+    }
+    for e in faces.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape()
+            && holds(base, curve.point(interval.mid()), zone)
+        {
+            return Ok(None);
+        }
+    }
+    // Each shell of `faces`: the sheet's shell it joins, at most one.
+    let mut joins: BTreeMap<scx_brep::ShellId, scx_brep::ShellId> = BTreeMap::new();
+    for f in faces.faces() {
+        let own = f.shell(FaceSide::Front).id();
+        for u in f.record().loops.iter().flat_map(|l| &l.uses) {
+            let edge = faces.edge(u.edge).ok_or_else(|| defect(()))?;
+            for v in edge.ends() {
+                let Some(&w) = at.get(&v) else {
+                    continue;
+                };
+                let s = face_shell(base, w, RegionId::OUTSIDE).ok_or_else(|| defect(()))?;
+                if joins.insert(own, s).is_some_and(|t| t != s) {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    let mut draft = base.edit();
+    let a = Side::A.operand();
+    let mut verts = at;
+    for v in faces.vertices() {
+        if verts.contains_key(&v.id()) {
+            continue;
+        }
+        let new = draft.add_vertex(v.record().clone()).map_err(defect)?;
+        draft
+            .derive(new, Origin::Operand(a, Entity::Vertex(v.id())))
+            .map_err(defect)?;
+        verts.insert(v.id(), new);
+    }
+    let mut edges: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+    for e in faces.edges() {
+        let mut geom = e.geometry().clone();
+        for end in &mut geom.ends {
+            *end = *verts.get(end).ok_or_else(|| defect(()))?;
+        }
+        let new = draft.add_edge(geom).map_err(defect)?;
+        draft
+            .derive(new, Origin::Operand(a, Entity::Edge(e.id())))
+            .map_err(defect)?;
+        edges.insert(e.id(), new);
+    }
+    let mut shells = joins;
+    for sh in faces.shells() {
+        if shells.contains_key(&sh.id()) {
+            continue;
+        }
+        let new = draft
+            .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+            .map_err(defect)?;
+        shells.insert(sh.id(), new);
+    }
+    for f in faces.faces() {
+        let mut rec = f.record().clone();
+        for side in &mut rec.sides {
+            *side = *shells.get(side).ok_or_else(|| defect(()))?;
+        }
+        for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            u.edge = *edges.get(&u.edge).ok_or_else(|| defect(()))?;
+        }
+        let new = draft.add_face(rec).map_err(defect)?;
+        draft
+            .derive(new, Origin::Operand(a, Entity::Face(f.id())))
+            .map_err(defect)?;
+    }
+    let (body, changes) = draft
+        .finish(&doc)
+        .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
+    let changes = sheet.changes.then(changes, &body, |o| o);
+    Ok(Some(Done::new(body, changes, sheet.report)))
+}
+
+/// The faces of `body` in stage 4's coincident pairs (lying in the plane) that are void on
+/// both sides, in id order.
+fn lying_sheet_faces(body: &Brep, ff: &FaceFace) -> Result<Vec<FaceId>, BooleanError> {
+    let mut out = Vec::new();
+    for c in &ff.coincident {
+        let f = body
+            .face(c.faces[0])
+            .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+        let solid = [FaceSide::Front, FaceSide::Back]
+            .into_iter()
+            .any(|side| f.shell(side).region().is_solid());
+        if !solid {
+            out.push(f.id());
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
 }
 
 /// Whether stage 4 found a place the plane only touches the body (a tangent curve, an edge
@@ -302,7 +474,14 @@ fn beside(ops: Operands<'_>, sheet: &Brep, ff: &FaceFace, zone: f64) -> Result<b
     Ok(false)
 }
 
-/// A sheet's (or, with `only`, one face's) section: the wire stages 1 to 4 find.
+/// A sheet's (or, with `only`, one face's) section: the wire stages 1 to 4 find. Faces
+/// lying in the plane (stage 4's coincident pairs: the block's face on the plane reaches
+/// past the body's box, so each such face lies wholly in it) are part of the meet
+/// themselves: they are kept as they are, a sheet, and the wire is written beside them
+/// (PF1304). The pin skips a face whose section fails (`Err(_) => continue`), an in-plane
+/// face among them, and keeps only the other faces' curves; here a face in the plane is
+/// decided from stage 4's coincidence, and any other face's failure is the operation's
+/// typed error.
 fn sheet(
     body: &Brep,
     tool: &Brep,
@@ -313,11 +492,125 @@ fn sheet(
     let ops = Operands { a: body, b: tool };
     let mut found = interfere_only(ops, only, &mut budget, cx.stop)?;
     let ff = face_face(ops, &mut found, &mut budget, cx.stop)?;
-    if let Some(c) = ff.coincident.first() {
-        return Err(unsupported(SectionUnsupported::InPlane(c.faces[0])));
+    let report = Report::empty(budget.used());
+    if ff.coincident.is_empty() {
+        let (out, changes) = wire(ops, &found, &ff, *cx.doc)?;
+        return Ok(Done::new(out, changes, report));
     }
-    let (out, changes) = wire(ops, &found, &ff, *cx.doc)?;
-    Ok(Done::new(out, changes, Report::empty(budget.used())))
+    let mut lying: Vec<FaceId> = ff.coincident.iter().map(|c| c.faces[0]).collect();
+    lying.sort_unstable();
+    lying.dedup();
+    let kept = keep_faces(body, &lying, *cx.doc, report)?;
+    wire_beside(ops, &found, &ff, kept, Beside::All, *cx.doc)
+}
+
+/// `body` with only the faces `keep`, each void on both sides: the edges and vertices no
+/// kept face uses, the wires, the lone vertices and the solid regions go; each connected
+/// piece of the kept faces (joined across an edge or at a vertex) is one shell of the
+/// outside region. Built in `body.edit()`, so the kept faces, edges and vertices are the
+/// body's own.
+fn keep_faces(
+    body: &Brep,
+    keep: &[FaceId],
+    doc: Document,
+    report: Report<NoItems>,
+) -> Result<Done<NoItems>, BooleanError> {
+    let kept = |f: FaceId| keep.binary_search(&f).is_ok();
+    let mut draft = body.edit();
+    let mut used_edges: Vec<EdgeId> = Vec::new();
+    for f in body.faces() {
+        if kept(f.id()) {
+            used_edges.extend(
+                f.record()
+                    .loops
+                    .iter()
+                    .flat_map(|l| &l.uses)
+                    .map(|u| u.edge),
+            );
+        } else {
+            draft.remove_face(f.id());
+        }
+    }
+    used_edges.sort_unstable();
+    used_edges.dedup();
+    let mut used_verts: Vec<VertexId> = Vec::new();
+    for e in body.edges() {
+        if used_edges.binary_search(&e.id()).is_ok() {
+            used_verts.extend(e.ends());
+        } else {
+            draft.remove_edge(e.id());
+        }
+    }
+    used_verts.sort_unstable();
+    used_verts.dedup();
+    for v in body.vertices() {
+        if used_verts.binary_search(&v.id()).is_err() {
+            draft.remove_vertex(v.id());
+        }
+    }
+    for s in body.shells() {
+        draft.remove_shell(s.id());
+    }
+    for r in body.regions() {
+        if r.id() != RegionId::OUTSIDE {
+            draft.remove_region(r.id());
+        }
+    }
+    // Connected pieces: union-find over the kept faces, joined where they share a vertex.
+    let mut parent: Vec<usize> = (0..keep.len()).collect();
+    let mut owner: BTreeMap<VertexId, usize> = BTreeMap::new();
+    for (k, &f) in keep.iter().enumerate() {
+        let face = body
+            .face(f)
+            .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+            let edge = body
+                .edge(u.edge)
+                .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+            for v in edge.ends() {
+                if let Some(&j) = owner.get(&v) {
+                    let (ri, rj) = (root(&mut parent, k), root(&mut parent, j));
+                    if let Some(slot) = parent.get_mut(ri.max(rj)) {
+                        *slot = ri.min(rj);
+                    }
+                } else {
+                    owner.insert(v, k);
+                }
+            }
+        }
+    }
+    let mut shells: BTreeMap<usize, scx_brep::ShellId> = BTreeMap::new();
+    for (k, &f) in keep.iter().enumerate() {
+        let r = root(&mut parent, k);
+        let s = if let Some(&s) = shells.get(&r) {
+            s
+        } else {
+            let s = draft
+                .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+                .map_err(defect)?;
+            shells.insert(r, s);
+            s
+        };
+        draft
+            .face_mut(f)
+            .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
+            .sides = [s, s];
+    }
+    let (out, changes) = draft
+        .finish(&doc)
+        .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
+    Ok(Done::new(out, changes, report))
+}
+
+/// The root of `i` in a union-find over indices; the root of a set is its lowest index.
+fn root(parent: &mut [usize], mut i: usize) -> usize {
+    while let Some(&p) = parent.get(i) {
+        if p == i {
+            break;
+        }
+        i = p;
+    }
+    i
 }
 
 /// The block behind `plane` whose face on it reaches past `body`'s box on every side and

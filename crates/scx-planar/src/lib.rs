@@ -60,6 +60,7 @@ mod collapse;
 mod contact;
 pub mod control_spline;
 mod cross;
+mod curve_regions;
 mod ellipse_arc;
 mod erode;
 pub mod error;
@@ -81,6 +82,7 @@ mod recognition;
 mod region;
 mod segment;
 mod segment_closest;
+mod segment_curve;
 mod segment_measure;
 mod sketch_projection;
 pub mod spline;
@@ -106,10 +108,14 @@ pub use bounds::{
 };
 pub use collapse::{is_short, without_short};
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
+pub use curve_regions::{
+    CurveRegion, CurveRegions, CurveRegionsError, region_of_curves, regions_in_frame,
+};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use erode::{ErodeError, Eroded, eroded, eroding_copies};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
+pub use general::conic_share_lift;
 pub use general::{
     Clearance, CornerCut, smooth_joint, smooth_joint_moved, walls_apart, walls_apart_cut,
 };

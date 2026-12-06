@@ -64,7 +64,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
 - [`concave-fill-hole-filled`](#concave-fill-hole-filled): a hole under a concave round's fill is filled in.
+- [`kept-boss-below-support-plane-lost`](#kept-boss-below-support-plane-lost): a boss in a round's band that reaches below the plane it stands on is lost: the round is built as if it were not there.
+- [`law-round-on-closed-rim-invalid`](#law-round-on-closed-rim-invalid): a varying radius law round on a cylinder's closed rim gives a body that fails solidcore's own check and is far too small.
 - [`fillet1019-feature-body-volume-low`](#fillet1019-feature-body-volume-low): the feature body of `fillet1019`'s three rounds (and of its top round alone) is 4.1e-7 (1.4e-6) too small, though the base matches.
+- [`sheet-sweep-mitre-past-line-end`](#sheet-sweep-mitre-past-line-end): an open sheet sweep whose corner's mitre plane passes the far end of the next line inside the section gives an unsewn sheet, though its walls turn inside out there.
 
 **Wrong intersections, projections and sections**
 
@@ -183,6 +186,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`delete-reach-from-old-face`](#delete-reach-from-old-face): a deleted feature's neighbour given a reach: solidcore extends the neighbour's surface by it past its sides, scx measures the growth in space from the face as it stood.
 - [`strip-refused-above-resolution`](#strip-refused-above-resolution): a blend leaving a strip of the body 2e-5 to 7e-5 high, over the resolution, is refused in solidcore and built in scx.
 - [`one-torus-cut-twice-kept-as-two-faces`](#one-torus-cut-twice-kept-as-two-faces): two sweep cuts whose walls are pieces of one torus, meeting along a line with no crease, leave two faces in solidcore and one in scx.
+- [`loft-land-on-conic-misses-foot`](#loft-land-on-conic-misses-foot): the loft's pairing lands a point on a high-weight conic a quarter of a unit off the conic, though the point lies on it.
 
 **Suspected**
 
@@ -666,6 +670,28 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `scx-make/src/loft/leave.rs::a_leave_creases_a_circle_at_its_knots_as_the_pin_does`; research 88, "PF123 slice 4 as built".
 - Seen: current pin.
 
+### `kept-boss-below-support-plane-lost`
+
+**A boss in a round's band that reaches below the plane it stands on is lost: the round is built as if it were not there.**
+
+- Input: the 40 x 30 x 20 block with a hook on its top, the union of the boxes 18..22 x 3..5 x 20..25 (a post), 18..22 x -4..3.5 x 23..25 (an arm over the front) and 18..22 x -4..-2 x 15..23.5 (a drop in front of the front face, clear of it by 2, reaching 5 below the top); the front top edge rounded 8 (`solidcore_ops::blend::blend`, `Blend::Round`). The post's footprint lies in the round's band on the top (y 0..8).
+- Truth: the block less its round (`24000 - 40 * 64 (1 - pi/4)`) plus the hook (160) plus the column between the top and the round under the post's footprint (`4 (16 - [w/2 sqrt(64 - w^2) + 32 asin(w/8)]` from 3 to 5, 8.833161858), a closed form: 23619.452460156.
+- solidcore: builds a solid of 7 faces that its check passes, of volume 23450.619298297, which is the rounded block alone: the hook is gone. With the drop ending at z 21, above the top, it keeps the hook (23571.452460156, the closed form).
+- scx: refuses it as `Consumed` (a boss is not kept where its faces reach below the support's plane), and keeps the hook ending above the plane at the closed form (`crates/scx-blend/tests/keep_features.rs`, `a_hook_reaching_below_its_support_s_plane_is_refused_not_lost`, `an_overhanging_hook_is_kept_whole`).
+- Evidence: a run of the pin and research 88, "blend-session10 port slice 2 as built".
+- Seen: current pin (`303f928276`).
+
+### `law-round-on-closed-rim-invalid`
+
+**A varying radius law round on a cylinder's closed rim gives a body that fails solidcore's own check and is far too small.**
+
+- Input: a cylinder of radius 20 and height 10, its top rim (one closed edge) rounded by the cross-section radius law of degree 2, knots 0 0 0 1 1 1 and radii 3 4 3 from the rim's vertex at angle 0 (`solidcore_ops::blend::fillet_variable_from`); also with a hole or a boss of radius 0.5 about (0, 18) in the round's band.
+- Truth: each section square to the rim lies in a plane through the axis, the spandrel of the law's radius `3 + 2 u (1 - u)` (`u` the angle over a turn) there, so the cylinder less its round is `4000 pi` less the spandrels turned about the axis at their centroids, angle by angle (Pappus): 12277.351955881 (Simpson's rule); with the hole or boss the column between the top and the round under the disc out or in (12276.021340752, 12279.162933405).
+- solidcore: builds a body of 4 faces and volume 8432.345644218 in all three cases, which its check does not pass (`check(CheckLevel::All)` not valid).
+- scx: the closed form to 1e-9, the feature kept (`crates/scx-blend/tests/keep_features.rs`, `features_in_a_rim_law_round_s_band_are_kept`).
+- Evidence: a run of the pin and research 88, "blend-session10 port slice 1 as built".
+- Seen: current pin (`303f928276`).
+
 ### `kept-hole-in-rim-band-loses-void`
 
 **A hole kept in a rim round's band is built with the volume of the round without the hole.**
@@ -732,6 +758,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx (`scx_make::sweep_solid`, the turn route, row PF1560) builds it, `Class::Solid`, volume 1609.8818635 to 1e-7 of the truth (`scx-make sweep_turn_planes::the_creased_bar_turned_is_the_slice_truth`).
 
 Evidence: a pin probe at the current pin `303f928276`.
+
+### `sheet-sweep-mitre-past-line-end`
+
+**SolidCraft's open sheet sweep gives an unsewn sheet of seven faces where a corner's mitre plane passes the far end of the next line inside the section, though the line's walls turn inside out there.**
+
+- Input: `sweep_sheet` of the arched chain, (0, 0)-(0, 4) then a half circle over the top through (1.5, 5.5) to (3, 4), on the plane through the origin with x along x and y along (0, -1, 0.1) / sqrt 1.01 (tilted 0.1 from the path, facing back). The path: up to (0, 0, 5), a corner, over to (0, -5, 5), then a quarter about x through (0, -5, 0) on, tangent to the line.
+- The truth: the chain is carried rigidly, turned a quarter about x at the corner. A chain point at `y` along the frame (its x part aside) lies `y / m` below the line `over` and `0.1 y / m` on along it from the line's start (`m = sqrt 1.01`). The corner's mitre plane meets that point's line `0.9 y / m` on from the carried section, and the square end plane, where the quarter starts tangent, `5 - 0.1 y / m` along. The line's wall between them is `5 - y / m` long: negative for `y > 5 m = 5.025`. The arched chain reaches `y = 5.5`, so the line's walls turn inside out for the points past `5.025`, and the walls of the runs on either side cross: no embedded sheet exists (closed form). The bent chain (0, 0)-(0, 4)-(3, 4) on the same path stays clear (`y` at most 4) and the application builds it right: 6 faces, 10 free edges, 53.931618336, the truth by closed form.
+- The application gives 7 faces and 22 edges, 14 of them free, area 47.725664647 (less than the bent chain's, whose section is shorter).
+- scx (`scx_make::sweep_open`) refuses it `Refusal::MitresMeet`, as it refuses the bent chain on the closed square path facing back, where the application gives no faces either (`scx-make sweep_open::a_tilted_chain_along_arcs_and_round_closed_paths_is_revolved`).
+
+Evidence: a probe of the application's `sweep_sheet` at pin `303f928276` (research 88, "kc-make10 slice 1 as built").
 
 ## Wrong intersections, projections and sections
 
@@ -1417,6 +1454,17 @@ Evidence: research 88, "check10 slice 1 as built" (PF1532). Current pin.
 
 Neither answer is wrong, or the two were not asked the same thing.
 
+### `loft-land-on-conic-misses-foot`
+
+**The loft's pairing lands a point on a high-weight conic a quarter of a unit away from the conic, though the point lies on it.** The pin uses this landing only in its pairing cost, where it asks no closer answer on purpose (its placement search, `nearest_closely`, is a separate path); filed here as a difference by choice.
+
+- Input: a loft section segment that is the conic from (0, 0) through the apex (1, 2) to (2, 0), of middle weight 7 (length 4.0712). The point to land is the one at 0.75 of its length, (1.541737, 0.908777), at rational parameter 0.943665.
+- Truth: the point is on the conic, so its foot is itself, at distance 0. This holds by construction and is confirmed by the nearest of 20001 evenly spread points of the conic.
+- solidcore: `Side::land` (`sweep/loft_sections.rs`) takes `nearest`'s chord rule: the nearest point of the 8 chords through the points at parameters k / 8. On a weight-7 conic the parameter's speed varies by about w², so the last chord is far from the arc. It answers parameter 0.914429, the point (1.427470, 1.129954), 0.248951 from the point it was given. That parameter, point and tangent feed the pairing's cost. The code comment says "a cost needs it no closer". The point at 0.5 of the length lands exactly.
+- scx: `Free::rational_nearest` finds the exact foot from the roots of the quartic `(N - q W) . (W² P')` (`scx_algo::bernstein_roots`) and lands at the point itself.
+- Evidence: `scx-make` `loft::free::tests::a_held_conic_s_nearest_point_is_its_nearest` and `cuts_of_a_held_conic_land_at_their_shares_of_the_length`. Research 88, "loft1 port slice 2 as built". The solidcore figures come from recomputing its chord rule on this input; its binary was not run.
+- Seen: pin 303f928276 source.
+
 ### `no-round-join`
 
 **Offset walls come back sharp.** solidcore's offset has no option for a rounded join, so a rounded shell or thicken cannot be asked for, and it gives the sharp one. Against rounded truths that reads as a relative volume error of 1.0e-2 on `thicken/angle-bracket-rounded`, 4.3e-2 on `shell/box-open-top-outward` and 2.5e-3 on `shell/l-block-open-top`. scx builds round joins for shells and refuses them for thicken (`JoinWhy::Round`). Evidence: research 74 §90 and §95. Current pin.
@@ -1796,6 +1844,22 @@ Evidence: the pin's `arc_build` and its own sweep table (`solidcore-sweep` `pris
 - Not covered yet: a sliver of three or more segments, or one made of conics or Beziers, still passes when it lies within the joints' reach (coord/test-gaps.md).
 
 Evidence: the pin's sweep table and `the_profile_check_holds_the_building_kernels_zone_tolerance` (`solidcore-sweep` `prism/tests.rs`) at the current pin (research 88, "values1 port slice 5 as built").
+
+### `wr300-cubic-degree-two`
+
+**The pin's WR-300 replacement of a concave N x N corner's rail-rail side does not start at its vertex or pass through the rails' crossing.** `create_cubic_rail_rail_interpolant` (`fillet_geom/p1.rs`) builds a degree-2 B-spline from the five points `s`, `s + l1 t1`, `X`, `e + l2 t2`, `e` with knot multiplicities 4, 1, 4 at 0, 0.5, 1. `create_canonical` keeps the first `n + p + 2 = 8` knots, `0 0 0 0 .5 1 1 1`, so the first basis function is zero everywhere: the curve starts at `s + l1 t1`, not at the start vertex `s`, and at its knot it is the middle of `X` and `e + l2 t2`, not `X`. The arms `l t` use the uv curve's derivative as it comes, not a unit tangent, so their length scales with that curve's parametrisation. The pin's caller (`calc_rail_rail_interpolation_with_solvers`) lifts this curve and makes it the edge between the two corner vertices, so the edge misses one of its vertices.
+- The truth: the edge has to reach both of its vertices. The function is named and documented as a cubic with a 0.3 bulge toward the rails' crossing. The cubic over the same five points and knots starts at `s`, ends at `e`, and is tangent to both rails there.
+- scx (row `PF1288`, blend-rails1 slice 2, ruled 12-06): `mixed::concave_nxn::wr300_cubic` builds that cubic, with unit rail tangents. It is used where the pin's test (`test_rail_rail_interpolation_curve`) fires: the corner vertex lies on the convex side of the side. `scx-difftest t_blend_replay::a_concave_nxn_corner_with_a_large_k_takes_the_wr300_cubic_tangent_to_the_rails` holds it on `box_diff_cyl`'s body with its concave end arcs rounded 1.0 over the other edges' 0.1: the body is a solid with no findings, and each corner side reaches its vertices tangent to the rails.
+
+Evidence: the pin's source at the current pin, read with `create_canonical`'s knot handling (`b_spline_curve/p1.rs`). No pin probe has been run (research 88, "blend-rails1 port slice 2 as built").
+
+### `concave-nxn-chamfer-k-refuses`
+
+**The pin refuses every concave N x N corner whose opposite edge `K` is a chamfer.** For a `Linear` opposite edge, `calc_rail_rail_interpolation_with_solvers` (`fillet_geom/p2.rs`) makes the side on `T` the line between the two mates (`create_line_segment`). At an `NByNConcave` corner it then calls `test_rail_rail_interpolation_curve` (`fillet_corner/p1.rs`) on that line, which unitizes the curve's second derivative at the corner vertex's foot. A line has none, so the unitize refuses (`Vec3::unitize: zero-length vector`, surfacing as `corner_edges_not_computed` / `EdgeGeometryNotCalculated`), and the corner never builds. The `Linear` branch is dead at this corner.
+- The truth: such a corner exists (a straight side on the plane `T`, the chamfer's cut, the rounds' sections) and could be filled; the refusal is a defect of the corner test, not of the shape.
+- scx (row `PF1288`, blend-rails2 slice 1): refuses the same corners by name, up front from the asks: `ConcaveNxNStep::ChamferK` (`concave_nxn_chamfer_k`, kind Unsupported). Building it would be beyond the pin (a chamfer patch for `K` and a G1 fill to a ruled side), left for after parity.
+
+Evidence: pin probe (blend-rails2), `FilletSession::prepare_per_edge_constant_radius` with `Linear` on `K`: `box_diff_cyl`'s body with the groove's end arcs chamfered 0.05 to 1.5 over the other edges rounded 0.1, and an L-shaped step (`[-5, 5]^3` less `[0, 6]^3`) with its step edge chamfered 0.3 and 1.0 over 0.5 rounds: all refuse at `calc_corner_edge_geom`. The same bodies with `K` rounded build (953.650086638743 for the groove at 1.0; 868.590427536917 for the step at 0.3 over 0.5).
 
 ## Fixed in solidcore
 

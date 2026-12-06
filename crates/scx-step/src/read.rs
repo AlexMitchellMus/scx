@@ -33,6 +33,12 @@ pub struct ReadOptions {
     /// fewer faults and decides no fewer checks ([`Note::Healed`](crate::Note)). Only
     /// [`import`](crate::import) acts on it.
     pub heal: bool,
+    /// Build a body whose build is refused as a sheet of its faces (PF1642, the pin's
+    /// import of a solid it refuses "as surfaces"): each face built alone, those refused
+    /// alone left out, the rest sewn at the body's allowance
+    /// ([`build_as_surfaces`](crate::build_as_surfaces), [`Built::surfaces`](crate::Built)).
+    /// Only [`import`](crate::import) acts on it.
+    pub surfaces_of_refused: bool,
 }
 
 impl ReadOptions {
@@ -47,6 +53,13 @@ impl ReadOptions {
     #[must_use]
     pub const fn healing(mut self) -> Self {
         self.heal = true;
+        self
+    }
+
+    /// These options, building a refused body as a sheet of its faces (PF1642).
+    #[must_use]
+    pub const fn keeping_refused_as_surfaces(mut self) -> Self {
+        self.surfaces_of_refused = true;
         self
     }
 

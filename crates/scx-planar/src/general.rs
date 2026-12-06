@@ -1667,20 +1667,6 @@ pub(crate) fn conic_share(w: f64) -> f64 {
     conic_share_lift(w).0
 }
 
-/// [`conic_share`] and the centroid's lift: in the standard frame (ends `(-1, 0)`, `(1, 0)`,
-/// apex `(0, 1)`, the triangle's area 1) the region between the arc and its chord has area
-/// `f` and first moment about the chord `m = (f - 2/3) / k`, `k = 1 - 1 / w^2`; the lift is
-/// `m / f`, how far up the median from the chord's middle to the apex the centroid lies.
-///
-/// Error: with `r^2 = w^2 - 1` (either sign), `f = w (1 / (w + 1) + 1/6 - r^2 T)` and
-/// `m = w^2 (1 / (2 (w + 1)) + 1/6 - w (w + 1) T) / (w + 1)`, where
-/// `T = sum_(k>=2) (-1)^k c_k r^(2k-4)` and `c_k = C(2k, k) / (4^k (2k + 1))`: no cancellation
-/// as `w -> 1`. For `|r^2| < 1/20` the series is cut after `c_13` ([`SHARE_SERIES`]); the
-/// first term left out is below `c_14 / 20^12 < 2e-18`, so each is within a few ulps. Outside,
-/// the closed forms lose at most `3 eps / |r^2| < 7e-15` relatively to the cancellation in
-/// `w - acosh(w) / r` (or `acos(w) / s - w`), and `f - 2/3` (above `|r^2| / 5` there) loses
-/// at most `5e-13` relatively more, so the lift is within 1e-13. Checked against 45-digit
-/// truths on both sides of each switch (tests `conic_held`).
 /// `c_2 .. c_13` of [`conic_share_lift`]'s series, `c_k = C(2k, k) / (4^k (2k + 1))`.
 const SHARE_SERIES: [f64; 12] = [
     3.0 / 40.0,
@@ -1697,7 +1683,23 @@ const SHARE_SERIES: [f64; 12] = [
     1_300_075.0 / 226_492_416.0,
 ];
 
-pub(crate) fn conic_share_lift(w: f64) -> (f64, f64) {
+/// The share `f` of its control triangle's area that a conic arc of middle weight `w` (above
+/// 0; end weights 1) cuts off its chord, and the centroid's lift: in the standard frame (ends `(-1, 0)`, `(1, 0)`,
+/// apex `(0, 1)`, the triangle's area 1) the region between the arc and its chord has area
+/// `f` and first moment about the chord `m = (f - 2/3) / k`, `k = 1 - 1 / w^2`; the lift is
+/// `m / f`, how far up the median from the chord's middle to the apex the centroid lies.
+///
+/// Error: with `r^2 = w^2 - 1` (either sign), `f = w (1 / (w + 1) + 1/6 - r^2 T)` and
+/// `m = w^2 (1 / (2 (w + 1)) + 1/6 - w (w + 1) T) / (w + 1)`, where
+/// `T = sum_(k>=2) (-1)^k c_k r^(2k-4)` and `c_k = C(2k, k) / (4^k (2k + 1))`: no cancellation
+/// as `w -> 1`. For `|r^2| < 1/20` the series is cut after `c_13` ([`SHARE_SERIES`]); the
+/// first term left out is below `c_14 / 20^12 < 2e-18`, so each is within a few ulps. Outside,
+/// the closed forms lose at most `3 eps / |r^2| < 7e-15` relatively to the cancellation in
+/// `w - acosh(w) / r` (or `acos(w) / s - w`), and `f - 2/3` (above `|r^2| / 5` there) loses
+/// at most `5e-13` relatively more, so the lift is within 1e-13. Checked against 45-digit
+/// truths on both sides of each switch (tests `conic_held`).
+#[must_use]
+pub fn conic_share_lift(w: f64) -> (f64, f64) {
     let r2 = (w - 1.0) * (w + 1.0);
     let k = r2 / (w * w);
     if r2.abs() < 0.05 {
