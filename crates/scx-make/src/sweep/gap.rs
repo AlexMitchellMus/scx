@@ -32,23 +32,28 @@
 //! taken the way round it that passes the stretch's middle, through the loop's start where
 //! it does (PF1536 remainder, kc-make5).
 //!
-//! What is refused ([`Unsupported::CornerOnArc`]): a segment other than a line or an arc
-//! crossing the plane, a cut end or crossing that is not a vertex of the run's cut, and an
-//! arc that does not carry its point to the plane within its own turn.
+//! Where the section crosses the plane: a line's, circle's or ellipse's crossings in closed
+//! form, a cubic's, Bézier's or hyperbola's certified ([`scx_planar::crossings`] against the
+//! plane's trace line, kc-make6), so a stretch never hides a crossing its ends do not show.
+//!
+//! What is refused ([`Unsupported::CornerOnArc`]): crossings the certified arithmetic leaves
+//! undecided (a cluster the resolution does not separate, a stretch on the plane), a cut end
+//! or crossing that is not a vertex of the run's cut, and an arc that does not carry its
+//! point to the plane within its own turn.
 
 use std::collections::BTreeMap;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, SplitError, VertexId};
 use scx_curve::Curve;
 use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::invert::Inversion;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_planar::Segment;
+use scx_planar::{CrossError, Curve2, Segment};
 use scx_surface::frames::Rotation;
 use scx_surface::{Plane, Surface};
 
@@ -114,7 +119,7 @@ impl Corner<'_> {
     /// The section's stretches between its ends and its crossings of the plane, each with the
     /// side of the plane it lies on (`1` past it, `-1` short of it, `0` on it) and a point of
     /// the profile inside it.
-    fn stretches(&self) -> Result<Vec<Stretch>, MakeError> {
+    fn stretches(&self, cx: &mut Cx<'_>) -> Result<Vec<Stretch>, MakeError> {
         let d = (
             self.arriving.x.dot(self.normal),
             self.arriving.y.dot(self.normal),
@@ -135,7 +140,7 @@ impl Corner<'_> {
             if i > 0 {
                 events.push((i, 0.0, End::Chain(s.start())));
             }
-            for t in self.crossings(s, d)? {
+            for t in self.crossings(s, d, cx)? {
                 events.push((i, t, End::Crossing(s.point_at(t))));
             }
         }
@@ -172,21 +177,32 @@ impl Corner<'_> {
         Ok(out)
     }
 
-    /// Where segment `s` crosses the plane, by its parameter, strictly inside it and in order;
-    /// `d` the plane normal's profile components. A line's is linear; an arc's, the angles
-    /// where its circle meets the line. Another kind straddling the plane is refused.
-    fn crossings(&self, s: &Segment, d: (f64, f64)) -> Result<Vec<f64>, MakeError> {
+    /// Where segment `s` crosses the plane, by its parameter ([`Segment::point_at`]), strictly
+    /// inside it and in order; `d` the plane normal's profile components, so the plane's trace
+    /// on the profile is the line `p . d = 0`. A line's crossing is linear; a circle's or an
+    /// ellipse's, the angles where it meets the line ([`conic_crossings`]); a Bézier's or a
+    /// hyperbola's, its certified crossings of the line ([`scx_planar::crossings`], kc-make6),
+    /// refused where they are undecided (a cluster of crossings the resolution does not
+    /// separate, or a stretch lying on the line).
+    fn crossings(
+        &self,
+        s: &Segment,
+        d: (f64, f64),
+        cx: &mut Cx<'_>,
+    ) -> Result<Vec<f64>, MakeError> {
         let h = |p: Point2| p.x * d.0 + p.y * d.1;
+        let hv = |v: Vec2| v.x * d.0 + v.y * d.1;
+        let perp = |v: Vec2| Vec2::new(-v.y, v.x);
         let inside = |t: f64| t > 0.0 && t < 1.0;
-        match *s {
+        let ts = match *s {
             Segment::Line { start, end } => {
                 let (h0, h1) = (h(start), h(end));
-                if (h0 > 0.0 && h1 < 0.0) || (h0 < 0.0 && h1 > 0.0) {
+                return Ok(if (h0 > 0.0 && h1 < 0.0) || (h0 < 0.0 && h1 > 0.0) {
                     let t = h0 / (h0 - h1);
-                    Ok(if inside(t) { vec![t] } else { Vec::new() })
+                    if inside(t) { vec![t] } else { Vec::new() }
                 } else {
-                    Ok(Vec::new())
-                }
+                    Vec::new()
+                });
             }
             Segment::Arc {
                 centre,
@@ -194,52 +210,118 @@ impl Corner<'_> {
                 end,
                 sense,
             } => {
-                let r = start.distance(centre);
-                let a0 = fmath::atan2(start.y - centre.y, start.x - centre.x);
+                // the arc as `centre + a cos phi + perp(a) sin phi` from `phi = 0` at its start
+                let a = start - centre;
+                let a0 = fmath::atan2(a.y, a.x);
                 let a1 = fmath::atan2(end.y - centre.y, end.x - centre.x);
                 let tau = core::f64::consts::TAU;
-                let ccw = |from: f64, to: f64| (to - from).rem_euclid(tau);
                 let sweep = match sense {
-                    Sense::Forward => ccw(a0, a1),
-                    Sense::Reversed => ccw(a1, a0),
+                    Sense::Forward => (a1 - a0).rem_euclid(tau),
+                    Sense::Reversed => -(a0 - a1).rem_euclid(tau),
                 };
-                let rho = fmath::hypot(d.0, d.1);
-                let hc = h(centre);
-                if sweep <= 0.0 || rho * r <= 0.0 {
-                    return Ok(Vec::new());
-                }
-                let c = -hc / (rho * r);
-                if !(-1.0..=1.0).contains(&c) {
-                    return Ok(Vec::new());
-                }
-                let psi = fmath::atan2(d.1, d.0);
-                let spread = fmath::acos(c);
-                let mut ts: Vec<f64> = [psi + spread, psi - spread]
-                    .iter()
-                    .map(|&a| {
-                        let along = match sense {
-                            Sense::Forward => ccw(a0, a),
-                            Sense::Reversed => ccw(a, a0),
-                        };
-                        along / sweep
-                    })
-                    .filter(|&t| inside(t))
-                    .collect();
-                ts.sort_by(f64::total_cmp);
-                ts.dedup_by(|a, b| (*a - *b).abs() * sweep * r <= self.zone);
-                Ok(ts)
+                conic_crossings(h(centre), hv(a), hv(perp(a)), 0.0, sweep)
             }
-            _ => {
-                let (lo, hi) = (h(s.start()), h(s.end()));
-                // a general segment wholly to one side by its ends alone is not proved so:
-                // refuse any that could cross (its ends on opposite sides, or one on the plane)
-                if lo * hi <= 0.0 {
-                    Err(self.refused())
-                } else {
-                    Ok(Vec::new())
-                }
+            Segment::Circle {
+                centre,
+                radius,
+                seam,
+                sense,
+            } => {
+                let a = seam.as_vec() * radius;
+                let sweep = sense.sign() * core::f64::consts::TAU;
+                conic_crossings(h(centre), hv(a), hv(perp(a)), 0.0, sweep)
             }
+            Segment::Ellipse {
+                centre,
+                major,
+                ratio,
+                ..
+            } => {
+                let (p0, sweep) = s
+                    .ellipse_angles()
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
+                conic_crossings(h(centre), hv(major), hv(perp(major) * ratio), p0, sweep)
+            }
+            _ => self.certified_crossings(s, d, cx)?,
+        };
+        let mut ts: Vec<f64> = ts.into_iter().filter(|&t| inside(t)).collect();
+        ts.sort_by(f64::total_cmp);
+        // two roots one point apart within the zone (a tangency's double root) are one
+        ts.dedup_by(|a, b| s.point_at(*a).distance(s.point_at(*b)) <= self.zone);
+        Ok(ts)
+    }
+
+    /// The crossings of the trace line `p . d = 0` by a segment with no closed form (a cubic,
+    /// a Bézier, a hyperbola arc), by [`scx_planar::crossings`] against the stretch of the line
+    /// spanning the segment's control points (the segment lies in their hull): each meet's
+    /// parameter, the middle of its bracket. A meet the arithmetic does not settle (a cluster
+    /// whose count is not exact) or a stretch lying on the line is refused, as is a pair the
+    /// method cannot take; nothing is guessed.
+    fn certified_crossings(
+        &self,
+        s: &Segment,
+        d: (f64, f64),
+        cx: &mut Cx<'_>,
+    ) -> Result<Vec<f64>, MakeError> {
+        let curve = match *s {
+            Segment::Cubic { start, c1, c2, end } => Curve2::Bezier {
+                points: vec![start, c1, c2, end],
+                weights: vec![1.0; 4],
+            },
+            Segment::Hyperbola {
+                start,
+                apex,
+                end,
+                weight,
+            } => Curve2::Conic {
+                start,
+                apex,
+                end,
+                weight,
+            },
+            Segment::Bezier(b) => Curve2::Bezier {
+                points: b.controls().to_vec(),
+                weights: vec![1.0; b.controls().len()],
+            },
+            _ => return Err(self.refused()),
+        };
+        let controls: &[Point2] = match &curve {
+            Curve2::Bezier { points, .. } => points,
+            Curve2::Conic {
+                start, apex, end, ..
+            } => &[*start, *apex, *end],
+            _ => return Err(self.refused()),
+        };
+        // the trace line through the profile's origin, past the hull's farthest point
+        let rho = fmath::hypot(d.0, d.1);
+        if rho <= 0.0 {
+            return Ok(Vec::new());
         }
+        let reach = controls
+            .iter()
+            .map(|p| fmath::hypot(p.x, p.y))
+            .fold(0.0, f64::max)
+            .max(self.zone);
+        let along = Vec2::new(-d.1 / rho, d.0 / rho) * (2.0 * reach);
+        let line = Curve2::Line {
+            start: Point2::ORIGIN - along,
+            end: Point2::ORIGIN + along,
+        };
+        let mut budget = cx.budget();
+        let found =
+            match scx_planar::crossings(&curve, &line, cx.doc.resolution(), &mut budget, cx.stop) {
+                Ok(f) => f,
+                Err(CrossError::Stopped(e)) => return Err(e.into()),
+                Err(_) => return Err(self.refused()),
+            };
+        if !found.overlaps.is_empty() || found.meets.iter().any(|m| !m.exact) {
+            return Err(self.refused());
+        }
+        Ok(found
+            .meets
+            .iter()
+            .map(|m| 0.5 * (m.a[0] + m.a[1]))
+            .collect())
     }
 
     /// Where the point `p` of the section on `side` reaches the plane: along the side's tangent
@@ -285,6 +367,36 @@ impl Corner<'_> {
     }
 }
 
+/// The parameters in `[0, 1]` where the conic arc `centre + a cos phi + b sin phi`, `phi`
+/// from `p0` over the signed `sweep`, meets the line `p . d = 0`, given its heights `hc`,
+/// `ha`, `hb` (the centre's and the axes' components along `d`): the angles where
+/// `hc + ha cos phi + hb sin phi` is zero, in closed form. Unsorted; a tangency gives its
+/// double root twice.
+fn conic_crossings(hc: f64, ha: f64, hb: f64, p0: f64, sweep: f64) -> Vec<f64> {
+    let rho = fmath::hypot(ha, hb);
+    if sweep == 0.0 || rho <= 0.0 {
+        return Vec::new();
+    }
+    let c = -hc / rho;
+    if !(-1.0..=1.0).contains(&c) {
+        return Vec::new();
+    }
+    let psi = fmath::atan2(hb, ha);
+    let spread = fmath::acos(c);
+    let tau = core::f64::consts::TAU;
+    [psi + spread, psi - spread]
+        .iter()
+        .map(|&phi| {
+            let along = if sweep > 0.0 {
+                (phi - p0).rem_euclid(tau)
+            } else {
+                (p0 - phi).rem_euclid(tau)
+            };
+            along / sweep.abs()
+        })
+        .collect()
+}
+
 /// A run's cut on the plane: its free edges lying on it, in order along the path they make
 /// from one end to the other.
 struct Cut<'b> {
@@ -319,6 +431,18 @@ impl Copied {
             ..self
         }
     }
+}
+
+/// Where a point lies on a cut ([`Cut::foot`]): its place along the path (as
+/// [`Cut::locate`] gives it), the edge and the parameter of its curve there, and whether
+/// that is inside the edge, farther than the cut's tolerance from both its vertices (so the
+/// point is not a vertex of the cut).
+#[derive(Clone, Copy, Debug)]
+struct Foot {
+    at: f64,
+    edge: EdgeId,
+    t: f64,
+    inner: bool,
 }
 
 impl<'b> Cut<'b> {
@@ -384,8 +508,14 @@ impl<'b> Cut<'b> {
     /// Where `p` lies along the path, within the cut's tolerance: `i + u` for the point a
     /// fraction `u` along its `i`th edge as the path runs; `None` off the path.
     fn locate(&self, p: Point3, cx: &mut Cx<'_>) -> Result<Option<f64>, MakeError> {
+        Ok(self.foot(p, cx)?.map(|f| f.at))
+    }
+
+    /// The nearest point of the path to `p`, within the cut's tolerance ([`Foot`]); `None`
+    /// off the path.
+    fn foot(&self, p: Point3, cx: &mut Cx<'_>) -> Result<Option<Foot>, MakeError> {
         let mut budget = cx.budget();
-        let mut best: Option<(f64, f64)> = None;
+        let mut best: Option<(f64, Foot)> = None;
         for (i, &(e, sense)) in self.path.iter().enumerate() {
             let Some(edge) = self.body.edge(e) else {
                 continue;
@@ -418,11 +548,24 @@ impl<'b> Cut<'b> {
             };
             #[allow(clippy::cast_precision_loss)]
             let at = i as f64 + u;
-            if best.is_none_or(|(d, _)| distance < d) {
-                best = Some((distance, at));
+            let q = curve.point(t);
+            let inner = t > interval.min()
+                && t < interval.max()
+                && q.distance(edge.start().point()) > self.tol
+                && q.distance(edge.end().point()) > self.tol;
+            if best.as_ref().is_none_or(|(d, _)| distance < *d) {
+                best = Some((
+                    distance,
+                    Foot {
+                        at,
+                        edge: e,
+                        t,
+                        inner,
+                    },
+                ));
             }
         }
-        Ok(best.map(|(_, at)| at))
+        Ok(best.map(|(_, f)| f))
     }
 
     /// The pieces of the path from position `from` to `to` that pass `mid`: on an open path
@@ -523,15 +666,27 @@ impl<'b> Cut<'b> {
     }
 }
 
+/// The gap faces at corner `c` and the runs' sheets they meet ([`filled`]): `arriving` and
+/// `leaving` are the runs' sheets with their cut edges split where a gap ends inside one
+/// (`None`: unchanged).
+pub(super) struct Filled {
+    pub(super) faces: Vec<Brep>,
+    pub(super) arriving: Option<Brep>,
+    pub(super) leaving: Option<Brep>,
+}
+
 /// The gap faces at corner `c` between the arriving run's cut sheet `a` and the leaving
-/// run's `b`, each a sheet of its own (module docs).
+/// run's `b`, each a sheet of its own (module docs). A gap's end that falls inside a run's
+/// cut edge (not one of its vertices: a crossing where that run's walls carry on across
+/// the plane in one face, as a lead and a line piece do) splits that edge there first, at
+/// its curve's foot of the point, so the gap face meets the run edge for edge (kc-make6).
 pub(super) fn filled(
     c: &Corner<'_>,
     a: &Brep,
     b: &Brep,
     cx: &mut Cx<'_>,
-) -> Result<Vec<Brep>, MakeError> {
-    let stretches = c.stretches()?;
+) -> Result<Filled, MakeError> {
+    let stretches = c.stretches(cx)?;
     // a point past the plane reaches it on each run's piece at the corner (the arriving run's
     // before the joint, the leaving run's after it); one short of it, on both runs' leads.
     // So the runs part past the plane, where either piece is an arc.
@@ -540,42 +695,51 @@ pub(super) fn filled(
         return Err(c.refused());
     };
     // a vertex on the plane is a crossing like any other
-    let mut stretches = stretches;
     let crossing = |e: End| match e {
         End::Chain(p) if c.height(p).abs() <= c.zone => End::Crossing(p),
         e => e,
     };
-    for st in &mut stretches {
-        (st.from, st.to) = (crossing(st.from), crossing(st.to));
-    }
-    let mut out = Vec::new();
-    for &Stretch {
-        from,
-        to,
-        side,
-        mid,
-    } in &stretches
-    {
-        if !gap(side) {
+    // where each run reaches the plane at a stretch's end
+    let ends = |e: End| -> Result<(Point3, Point3), MakeError> {
+        match e {
+            End::Crossing(p) => {
+                let q = c.at + c.arriving.x * p.x + c.arriving.y * p.y;
+                Ok((q, q))
+            }
+            End::Chain(p) => {
+                let ia = c.image(&c.arriving, p, c.arriving.arc, true);
+                let ib = c.image(&c.leaving, p, c.leaving.arc, false);
+                ia.zip(ib).ok_or_else(|| c.refused())
+            }
+        }
+    };
+    // (stretch, its ends on the arriving run, on the leaving run)
+    let mut gaps = Vec::new();
+    for st in stretches {
+        if !gap(st.side) {
             continue;
         }
-        cx.stop.check()?;
-        // where each run reaches the plane at the stretch's two ends
-        let ends = |e: End| -> Result<(Point3, Point3), MakeError> {
-            match e {
-                End::Crossing(p) => {
-                    let q = c.at + c.arriving.x * p.x + c.arriving.y * p.y;
-                    Ok((q, q))
-                }
-                End::Chain(p) => {
-                    let ia = c.image(&c.arriving, p, c.arriving.arc, true);
-                    let ib = c.image(&c.leaving, p, c.leaving.arc, false);
-                    ia.zip(ib).ok_or_else(|| c.refused())
-                }
-            }
+        let st = Stretch {
+            from: crossing(st.from),
+            to: crossing(st.to),
+            ..st
         };
-        let (fa, fb) = ends(from)?;
-        let (ta, tb) = ends(to)?;
+        let (fa, fb) = ends(st.from)?;
+        let (ta, tb) = ends(st.to)?;
+        gaps.push((st, [fa, ta], [fb, tb]));
+    }
+    let arriving = split_at(&cut_a, gaps.iter().flat_map(|g| g.1), cx)?;
+    let leaving = split_at(&cut_b, gaps.iter().flat_map(|g| g.2), cx)?;
+    let (a, b) = (
+        arriving.as_ref().unwrap_or(a),
+        leaving.as_ref().unwrap_or(b),
+    );
+    let (Some(cut_a), Some(cut_b)) = (Cut::of(a, c), Cut::of(b, c)) else {
+        return Err(c.refused());
+    };
+    let mut out = Vec::new();
+    for (st, [fa, ta], [fb, tb]) in gaps {
+        cx.stop.check()?;
         let mut on = |cut: &Cut<'_>, p: Point3| -> Result<f64, MakeError> {
             cut.locate(p, cx)?.ok_or_else(|| c.refused())
         };
@@ -583,8 +747,8 @@ pub(super) fn filled(
         let (b0, b1) = (on(&cut_b, fb)?, on(&cut_b, tb)?);
         // the stretch's middle on each cut, which way round a closed cut runs
         let (ma, mb) = if cut_a.closed || cut_b.closed {
-            let ia = c.image(&c.arriving, mid, c.arriving.arc, true);
-            let ib = c.image(&c.leaving, mid, c.leaving.arc, false);
+            let ia = c.image(&c.arriving, st.mid, c.arriving.arc, true);
+            let ib = c.image(&c.leaving, st.mid, c.leaving.arc, false);
             let (ia, ib) = ia.zip(ib).ok_or_else(|| c.refused())?;
             (on(&cut_a, ia)?, on(&cut_b, ib)?)
         } else {
@@ -597,7 +761,57 @@ pub(super) fn filled(
         }
         out.extend(lens(c, &cut_a, run_a, run_b, *cx.doc)?);
     }
-    Ok(out)
+    Ok(Filled {
+        faces: out,
+        arriving,
+        leaving,
+    })
+}
+
+/// `cut`'s body with each cut edge split where one of `points` falls inside it ([`Foot`]),
+/// at its curve's foot of the point; `None` where none does. A point off the cut splits
+/// nothing (the gap refuses it when it locates it).
+fn split_at(
+    cut: &Cut<'_>,
+    points: impl IntoIterator<Item = Point3>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, MakeError> {
+    let mut at: BTreeMap<EdgeId, Vec<f64>> = BTreeMap::new();
+    for p in points {
+        if let Some(f) = cut.foot(p, cx)?
+            && f.inner
+        {
+            at.entry(f.edge).or_default().push(f.t);
+        }
+    }
+    if at.is_empty() {
+        return Ok(None);
+    }
+    let mut draft = cut.body.edit();
+    for (e, mut ts) in at {
+        let EdgeShape::Curve { curve, .. } = cut
+            .body
+            .edge(e)
+            .ok_or(MakeError::Defect(Defect::Interval))?
+            .shape()
+        else {
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        // from the highest down, so each cut stays inside the part of the edge that keeps its id
+        ts.sort_by(|x, y| y.total_cmp(x));
+        ts.dedup_by(|x, y| curve.point(*x).distance(curve.point(*y)) <= cut.tol);
+        for t in ts {
+            draft.split_edge(e, t).map_err(|err| match err {
+                SplitError::Absent(a) => MakeError::Defect(Defect::Absent(a)),
+                SplitError::Full(f) => MakeError::Full(f),
+                _ => MakeError::Defect(Defect::Interval),
+            })?;
+        }
+    }
+    let (body, _) = draft
+        .finish(cx.doc)
+        .map_err(|u| MakeError::Defect(Defect::Finish(u.cause)))?;
+    Ok(Some(body))
 }
 
 /// The face of the plane bounded by `ra` (over the arriving cut), `rb` (over the leaving

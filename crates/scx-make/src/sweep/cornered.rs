@@ -829,10 +829,10 @@ fn swept(
             let mut gaps = Vec::new();
             for &(m, k, arriving) in &parted {
                 let (normal, ..) = m.frame()?;
-                let found = leaving
-                    .get(&m.corner)
-                    .and_then(|&(l, side)| Some((side, &parts.get(k)?.body, &parts.get(l)?.body)));
-                let Some((leaving, a, b)) = found else {
+                let found = leaving.get(&m.corner).and_then(|&(l, side)| {
+                    Some((l, side, &parts.get(k)?.body, &parts.get(l)?.body))
+                });
+                let Some((l, leaving, a, b)) = found else {
                     return Err(MakeError::Defect(Defect::Interval));
                 };
                 let corner = gap::Corner {
@@ -844,8 +844,21 @@ fn swept(
                     leaving,
                     zone,
                 };
-                gaps.extend(gap::filled(&corner, a, b, cx)?);
+                let filled = gap::filled(&corner, a, b, cx)?;
+                // the runs with their cut edges split where a gap ends inside one
+                for (i, body) in [(k, filled.arriving), (l, filled.leaving)] {
+                    if let (Some(body), Some(part)) = (body, parts.get_mut(i)) {
+                        part.body = body;
+                    }
+                }
+                gaps.extend(filled.faces);
             }
+            // perf: a general (cubic, Bézier, ellipse) chain crossing the mitre plane next to an
+            // arc: the stitch's `tightened` gap search (curve_curve_gap to 1e-9) on the arriving
+            // run's fitted cut against the leaving run's exact one, about 1e-7 apart, is nearly
+            // all of the op: the S cubic at a quarter then a line 94.3G instructions against the
+            // app's 441M (214x), two S cubics 180.5G vs 956M, onto a bend 151.9G vs 561M (all
+            // refused before); SD row asked (kc-make6 slice 1), docs/13
             parts.extend(gaps.into_iter().map(|body| Part {
                 body,
                 walls: Vec::new(),

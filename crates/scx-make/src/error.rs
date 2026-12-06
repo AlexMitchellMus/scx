@@ -295,9 +295,9 @@ pub enum Unsupported {
     /// [`sweep`](crate::sweep()) no longer returns it: it decides such a path up front and
     /// sweeps it run by run, cut back to the mitres and united (module `sweep::cornered`).
     /// [`sweep_open`](crate::sweep_open) fills the gap where the two runs' cuts part (module
-    /// `sweep::gap`, PF1536) and returns it only where that fill is not made: a closed chain
-    /// whose gap runs through its start, a segment other than a line or an arc crossing the
-    /// mitre plane, or a run's cut that is not one path through the ends found for the gap.
+    /// `sweep::gap`, PF1536) and returns it only where that fill is not made: a segment whose
+    /// crossings of the mitre plane the certified arithmetic leaves undecided, or a run's cut
+    /// that is not one path through the ends found for the gap.
     /// Corner `j` is [`Stop::Corner`](crate::Stop::Corner)`(j)`; a closed path's closing
     /// corner is the one after the path's last.
     CornerOnArc {
