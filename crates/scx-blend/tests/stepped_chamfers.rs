@@ -774,9 +774,14 @@ fn curved_part() -> Brep {
 /// coves kept apart at the step, its volume 33162.099681139 as here), within what the faces
 /// the blend made claim (1.7e-8 apart unmoved, 5.9e-7 turned). At 0.5
 /// the pin refuses (`CalcFilletIntSideFace`: its section of the chamfer with the side face
-/// fails) and scx builds a sound solid. Faces, edges and vertices: 19, 46 and 29, one face
-/// more than the pin's raw 18, 43 and 27, a link face where the slope's net meets the cone of
-/// the wall's chamfer above it, away from the step.
+/// fails) and scx builds a sound solid. Faces, edges and vertices: 18, 43 and 27, as the
+/// pin's (row `PF1212`): above the step the wall's chamfer rolls off the wall onto the cove
+/// over their smooth seam before it reaches the vertex, and the slope's net runs on past the
+/// vertex to the section at that crossing, one face to the cone of the wall's chamfer, as
+/// the pin's Join puts them. Before, the piece past the crossing was a face of its own on
+/// the slope net's surface. Turned and mirrored it still is (19, 46 and 29): the map drops
+/// the slope edge's certified accuracy, so its spine is the edge's own spline, which ends at
+/// the vertex and holds no section there (row `PF1628`).
 #[test]
 fn a_chamfer_cut_by_a_curved_side_face_stays_on_that_face() {
     // the size and the pin's volume, where it builds
@@ -806,7 +811,12 @@ fn a_chamfer_cut_by_a_curved_side_face_stays_on_that_face() {
                 out.edges().count(),
                 out.vertices().count(),
             ];
-            assert_eq!(counts, [19, 46, 29], "{shown}");
+            let want = if map == Map::IDENTITY {
+                [18, 43, 27]
+            } else {
+                [19, 46, 29]
+            };
+            assert_eq!(counts, want, "{shown}");
             // the seam and the cut by the slope, both marched
             let marched = out
                 .edges()

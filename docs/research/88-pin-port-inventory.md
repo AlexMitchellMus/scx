@@ -48901,3 +48901,38 @@ sampled: none. retries: none. slow-downs: none measured. solidcore bugs: none. p
 - Tests: scx-boolean `tangent_block::a_block_a_hair_off_a_cylinders_tangent_plane_joins_it` (18 standoffs, both sides of the reach, each class Solid at the closed form `pi R^2 H + L (2R - d) T - (pi R^2 / 2 - segment / 2) T` within 1e-9); scx-blend `hair_off_end` gains its 9e-6 and 1e-5 rows (the round builds at the pin\x27s closed form). None removed. t_rig (whole, server lane): passes, identical to rig_count.txt.
 - Left: the round at d = -1.1e-5 (Corner End(RunsOut)): the join is right (Solid, closed form), but the vertex\x27s end face is the 1.1e-5 sliver of the block\x27s x = 0 face, and the top rail leaves onto the side face beyond it, so `runout::end_face` finds no single end face. Ruled 12-06 (coordinator): left refused on purpose, a parity flag of BO44-1's class (the pin's join holds the 1.1e-5 gap as a touch, one seam, and rounds that). Asserted by scx-blend `hair_off_end::the_round_past_the_contact_rule_outside_is_refused`; building it (a run-out end over the strip and the side beyond it, beyond the pin) is PF1665 (L).
 - sampled: none. retries: none. slow-downs: no added pass (one more term under a square root in `conic_off_line`, one min in `bridged`); op cost not measured against the pin (the three rows were refused on main; batch case-cost by the coordinator). solidcore bugs: none. pin-shape: none.
+
+## stepped-chamfer1 port slice 1 as built (12-06)
+
+PF1212: in stepped_chamfers curved_part at 0.25, scx built 19/46/29 faces/edges/vertices
+against the pin's 18/43/27. The extra face was a needless split. The two faces lie on one
+blend surface (the cove-slope chamfer's net). Their areas sum to the area of the pin's single
+net face F16 (0.785094), and the pin builds that piece as one face: its Join
+(`join::rolled_sides`) extends the next link's face back to the rolled rail's ball.
+
+How it happened: above the step, the wall's chamfer rolls off the wall onto the cove, over
+their smooth seam, before it reaches the vertex. The PF1006/PF1017 pass in `trace_links`
+looks for the section of the slope link's spine that holds the other link's ball at that
+crossing (`closed::still::held`). That section lies past the vertex, and the slope link's
+spine ended at the join, so no section was found. The plan then built the BL47b roll-on
+piece as a face of its own.
+
+The change has two parts:
+- `trace::rolls_onto` reads, from topology alone, the joins where the link across may roll
+  onto this link's face: a joint the chain does not turn at, one shared face, and an edge at
+  the joint that parts the two other faces.
+- At such joins, the centre-curve spine is marched on past the join by the reach, as past an
+  open end, and the run still ends where it was asked to. `held` then finds the section past
+  the join, both links meet there, and the result is one face. This matches the pin's
+  counts, and the volume is still within the faces' claimed zone of the pin's.
+
+Not done: the turned and mirrored frames. There, Transform drops the slope edge's certified
+accuracy record. The PF1144 centre route is chosen only for edges that carry the record, so
+the spine stays the edge's own spline and those frames still give 19/46/29 (PF1628, tier P).
+Two other routes were tried and backed out because they broke rails_cross and ladder_fold
+tests:
+- sending every rolled-onto spline join to the centre curve (6 tests failed);
+- letting `held` look past the spine's domain (2 tests failed).
+
+retries: none. slow-downs: the extra centre-curve march at rolled-onto joins (see the slice
+report for the numbers). sampled: none. solidcore bugs: none. pin-shape: none.
