@@ -42114,3 +42114,28 @@ SolidCraft's kernel crate answered a form's "least setback" itself (`blend.rs` `
 **Rig.** No rig case calls the query (a form query, not a command).
 
 sampled: none. retries: none. slow-downs: none to existing ops (new query only); `vertex_least_setback` plans the rounds (chain trace) before the closed form, more work than the app's direct read, not measured against the app. solidcore bugs: none. pin-shape: none.
+
+## cache1 slices 1-2 as built (12-06, area-cache1-1, area-cache1-2): SC-CACHE census, stability, cache key, size and speed
+
+**Census** (step 1, `t_rig`). Every body a rig call makes is now saved twice (the same bytes both times) as well as read back and saved again, and every body a case opens from its records is saved the same way. stderr's `rig: saves` line is the census. On main f6167c315's tree with this branch: 1,019 cases, **1,533 made bodies, all save** (1,094,007,860 bytes of records), **1,760 opened bodies, all save**, unsaved `{}`. So no NoRecord kind is left on the SolidCraft cases: record3's draft_wall, extrusion and revolution-generator kinds (PF1498, PF1509, PF1510) closed the last ones. Calls scx refuses make no body, so their kinds are not counted. The rig lines are unchanged.
+
+**Size outliers.** The five largest records are all thread results (the boolean that cuts a helical groove): `threads/4726-fine-pitch-m48x0.75-thread-25-mm#6` 140,202,534 bytes (140 faces); `ladder/06-threads/002-external-m10x1-fine#6` 60.0 MB; `016`, `001` and `006` 40-41 MB each. The M48 body encodes in 37 ms and decodes in 519 ms. These are bigger than SolidCraft's model-cache room (32 MiB manifest; the bodies count against the 256 MiB design limit), so a design with such a thread would keep its cache only by thinning states. Row asked of the coordinator.
+
+**Stability** (step 3, `t_rig::rig_saves_are_stable`). The first case (by key) bringing in each op not seen yet: 26 cases and 72 made bodies. Each runs twice in this process and once in a fresh process (the test binary run again under `SCX_RIG_STABLE_CHILD`), and every made body's record must hash the same each time. It passes on the first run: no HashMap or order dependence found, so nothing was fixed. It takes 41 s on one 24-core host, 3 x 18 s of that in `shell/15513` thicken. Every made body in `t_rig` is also checked to give the same bytes when written twice.
+
+**Cache key** (step 2, ruled (B) 12-06). New crate `scx-epoch`, which no kernel crate depends on (layers.txt, above scx-rig). `scx_epoch::KEY = CacheKey { format: scx_record::FORMAT_VERSION, epoch: EPOCH }`, shown as `scx-record <format> epoch <epoch>`. `EPOCH` is 32 hex digits, worked out by the build script: `scx_num::hash` (SplitMix64) from seeds 1 and 2 over the workspace's Cargo.lock, Cargo.toml, .cargo/config.toml and rust-toolchain.toml, plus every kernel crate's manifest, `src/` and build script. Files go in path order; each adds its path, its length and its content. A Rust file adds its code without comments or spacing: the pin's `rust_code` from SolidCraft's `crates/io/build.rs` (#23132), which keys the pin's model cache the same way (`SOLIDCRAFT_EVALUATION_SOURCE`). A missing file fails the build (the build script returns Err). The kernel list is checked against the workspace members (`every_workspace_member_is_listed`; outside: scx-testkit, scx-difftest, xtask). Docs are in scx-epoch and in scx-record's "Caching bodies". sha2 was not used: libraries take no outside crates.
+- Determinism across hosts and targets: the build script runs on the host, so a wasm32 build carries the host's digest; this was checked by building the wasm32-wasip1 tests and finding the same epoch string in the .wasm as in the x86_64 build. The digest of fixed files is pinned (`the_digest_of_fixed_files_is_pinned`), and the xplat job now runs `-p scx-epoch --lib` on aarch64 (an arm host) and on wasm32 (4 tests pass under wasmtime locally).
+- Cost: the build script takes 1.05 s (about 45 MB of source). After an edit to one kernel crate, `cargo build -p scx-boolean` pays nothing (0.66 s). A build that includes scx-epoch (`-p scx-boolean -p scx-epoch`, or the whole workspace) pays about +1.0 s: the script, then the tiny crate.
+
+**Size and speed** (step 4, the 1,280-body design: `solidcraft-cli bench-agent --save` at the pin, the generated bicycle, 1,260 commands and 1,250 features). Its cache holds 1,283 distinct SCBREP05 slices. Each was opened by `scx_import_sc` (Trust::Exact: all 1,283 open, 263 ms) and saved with `scx_record`, on one core, best of 5:
+
+| | pin (SolidCraft, schema 4) | scx-record |
+|---|---|---|
+| bodies' bytes | 11,794,280 (927,963 deflated in the .sc) | 2,108,868 (4,680 faces) |
+| write | n/a | encode 2.7 ms |
+| read | adopt cached model 369 ms (plus parse 66 ms) | decode 26.3 ms |
+| re-evaluate | 5,877 ms (bench-open with the cache stripped) | not measurable until SolidCraft runs on scx |
+
+Decode is not slow (20 us a body), so no profile was filed.
+
+Tests: `t_rig::rig_saves_are_stable`; scx-epoch's 7 unit tests. None removed. sampled: none. retries: none. slow-downs: t_rig saves each made body once more and each opened body once; the full rig took 222-251 s, not measured against main (the encode is under 1% of the M48 thread's 600 s case). Build: +1.0 s on builds that include scx-epoch. solidcore bugs: none. pin-shape: none.
