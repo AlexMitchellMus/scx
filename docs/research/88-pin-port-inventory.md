@@ -40930,6 +40930,35 @@ sampled: none. retries: none. slow-downs: none added: one more affine product pe
 - **The trimmed-surface senses (slice 1, PF1476) probed against the pin.** `topology::read_solids` of the four sense pairs of slice 1's test file: all built, but (`.F.`, `.T.`) and (`.T.`, `.F.`) report the face turned over (its loops disagree with its same_sense). Confirmed: docs/12 `step-trimmed-surface-senses-ignored`.
 - sampled: `crates/scx-step/src/write.rs` (the loose-face loop), Owed::ExportNetGap (151), no case reaches it (none of the corpora's procedural nets is past the zone); the proof owed is a bound on the net's distance from the definition over the face within the file's resolution, too costly to certify at write time beyond the net's recorded bound. retries: none. slow-downs: none added (the same net is written; one list scan per loose face). solidcore bugs: `step-trimmed-surface-senses-ignored`.
 
+## swap blend 3 slice 3 as built (12-06, area-swap-blend3-3): overflow_first's tests and pairs (PF1271 rest, part)
+
+Split with blend-cases4 (coordinator 12-06): blend-cases4 keeps PF1438's basin corner (the second pass handed the lead's faces, crease.rs); this slice takes the rest of the pin's `overflow_first`.
+
+Mapping:
+- `solidcore_ops::blend::overflow_first` (#10843 unclassified lead) -> `scx_blend::insert::overflow_first` (no counterpart: the pin blends each edge alone in a probe session to classify it, and an edge whose trace alone fails without a refusal goes as the whole call found it; scx reads `Overflow::Off` from the chain's own edge, faces and size in the plan, blends nothing alone, so no ask is unclassified). Partial as before: the second pass handed the lead's faces (PF1438) and `overflow_end_pairs` are left.
+- `FilletSession::mitred_edges` -> `scx_blend::insert::mitred_asks` (held to the pin's rule: the pin sets `IsMitre` only at a vertex of three edges with the face corner concave, `FilletCorner::make_nx2_corner_topology` `total == 3` with `mixed_convexity`; a turn at four or more edges is no longer paired). The earlier note that the pin also pairs a bevel corner's mitre does not hold at pin 303f928276: nothing else sets `mitre`.
+
+Tests (scx-blend `tests/overflow_first.rs`), ported from the pin:
+- `wr634_overflow_first.rs::classify_only_stops_after_classification_and_reports_overflowing_edges` -> `each_edge_alone_only_the_round_wider_than_its_faces_overflows` (the plan of one ask is the pin's classification alone);
+- `overflow_first_stops_when_blends_of_several_edges_overflow` and `hooks_off_change_nothing` -> `several_asks_together_name_the_overflowing_round_and_one_alone_builds` (scx has no hooks; the hooks-off build is `consumed.rs`'s `a_round_wider_than_its_faces_goes_first_and_removes_the_edges_it_takes`, already the port of `overflow_goes_first_on_a_cube_corner_matches_the_closed_form`);
+- `blend_overflow_first.rs::a_plate_s_whole_top_rounded_past_its_thickness_is_trimmed_at_its_bottom` (#10843) -> same name: r 1.0 and 1.1 build at the pin's closed form (rel 1e-12, one ask and one ask per edge); r 1.3 and 2.0, which the pin builds at the closed form, refuse TooLarge fits 1.09 today (the cliff roll takes one straight edge between planes, not the outline's chain with cylindrical corner walls): asserted under row PF1299 so the test flips when that is built. A plate without the corner arcs builds both.
+- Removed: none.
+
+retries: none. slow-downs: none added (one length test per Turn corner in `mitred_asks`); not measured, batch case-cost. sampled: none. solidcore bugs: none.
+
+## swap blend 3 slice 4 as built (12-06, area-swap-blend3-4): #10843 plate past its thickness (PF1299)
+
+The pin builds solidcraft #10843 (a 1.1 plate's whole top outline, four sides and four corner arcs in one tangent chain, rounded 1.3 or 2.0) at the closed form: each round over the wall's foot, trimmed where it crosses the bottom face. scx refused it TooLarge fits 1.09. Three causes, all fixed:
+- `closed.rs` `on_join_edge` (the plan's closed-form run read at a chain join): a foot past a candidate edge's ends was taken as on the edge, because an analytic curve's inversion over a domain returns the infinite curve's foot (`Inversion::Outside`). The wall's rail 0.2 below the plate was read as on the side wall's bottom edge, so the plan saw no overflow and the trace failed later in Trim. Now a foot outside is measured from the nearer end (`edge_distance`); the same test in `closed/still.rs` `on_rim` uses it too. The plan now names the chain `Off`.
+- `crease.rs` `smooth_edge`: the crease trim refused `Rollover` at the vertical smooth edge between a side wall and the next corner's cylinder wall. An edge at a plain join of the round's own chain is skipped, as an `AtSmooth` section end already was: the face beyond is the next link's support, cut by that link's own region.
+- `insert.rs` `overflow_first`: an ask goes first when an `Off` chain holds one of its edges, not only when it is the chain's first ask (asked one edge per ask, the outline is one chain named by ask 0, and the other seven asks were left for a second pass that refused `Rollover`).
+- `crease.rs` `cut` (a join end) and `off_face`: a link's region is cut at a plain join of its chain by the section plane there (`section_cut`, square to the edge; the two regions meet on it), and `off_face` follows the plan's one `Off` face across the chain's plain joins, so every wall the ball is off is off (the turned rounds' `strayed` check and `turned_cap` read it).
+
+Mapping: `solidcore_ops::blend::overflow_first` (#10843, the unclassified lead built with the others in one pass) -> `scx_blend::insert::overflow_first` + `crease` (the plan's `Off` chain, the crease trim of a closed chain of lines and turned arcs). The pin trims each overflowing round at the bottom face's crease (`fillet_overflow` `TrimAtCreases`); scx's crease trim does the same with one Boolean region per link.
+
+Tests: `tests/overflow_first.rs` `a_plate_s_whole_top_rounded_past_its_thickness_is_trimmed_at_its_bottom` now asserts the closed form at all four radii (1.0, 1.1, 1.3, 2.0), one ask and one ask per edge, rel 1e-12, Class::Solid. Removed: none (the PF1299 refusal assertion slice 3 added is replaced, on purpose, by the built result).
+
+retries: none. slow-downs: `off_face` walks the chain's joins once per call (at most links x faces' edges); not measured, batch case-cost. sampled: none. solidcore bugs: none.
 ## swap-audit2 port slice 4 as built (12-06): PF1475, the display plan's lenient fill
 
 - **How often it fires (measured first).** `scx_tess::plan` at the pin's display chord (a thousandth of the body's size) over every record body of the rig cases, 1367 distinct bodies and 32638 faces: no face was left out for its boundary crossing itself (`TessDefect::Crossing`), the only refusal the pin's lenient fill turns into triangles. Five faces of four bodies were left out for other causes (three `Refinement`, one `Duplicate`), and five bodies' plans failed whole on a crack; the lenient fill touches none of them. Ported under the logic-level rule.
