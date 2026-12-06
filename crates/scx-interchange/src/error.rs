@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Why an interchange service refused its input: [`SweepRefusal`], [`FaceRefusal`],
-//! [`DecodeRefusal`] and [`MeshRefusal`].
+//! [`DecodeRefusal`], [`MeshRefusal`] and [`RepairRefusal`].
 
 use core::fmt;
 
@@ -136,3 +136,31 @@ impl fmt::Display for MeshRefusal {
 }
 
 impl std::error::Error for MeshRefusal {}
+
+/// Why a mesh was not repaired (the pin's `faceted_exchange::repair::RepairError`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RepairRefusal {
+    /// A corner that is not finite or is too far out, a triangle naming a corner the mesh
+    /// does not have, or no triangles.
+    Invalid,
+    /// More triangles than [`crate::repair::MOST_TRIANGLES`], or holes too large to fill
+    /// within the work limit.
+    Limit,
+    /// The caller stopped the repair.
+    Cancelled,
+}
+
+impl fmt::Display for RepairRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => {
+                "the mesh has corners that are not finite, triangles that name missing corners, or no triangles"
+            }
+            Self::Limit => "the mesh is too large to repair",
+            Self::Cancelled => "the repair was cancelled",
+        })
+    }
+}
+
+impl std::error::Error for RepairRefusal {}
