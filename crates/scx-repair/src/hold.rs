@@ -76,7 +76,8 @@ struct Off {
     fins: Vec<Fin>,
 }
 
-fn measured(mm: f64) -> Option<Arc<Recorded>> {
+/// A `Measured` record of `mm`: an accuracy the body measurably has.
+pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
     Accuracy::new(Length::from_mm(mm)).map(|acc| {
         Arc::new(Recorded {
             acc,
