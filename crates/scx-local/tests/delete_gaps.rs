@@ -444,3 +444,29 @@ fn two_rim_cut_lenses_deleted_in_turn_give_the_shaft() {
         assert_eq!(done.body.faces().count(), 3);
     }
 }
+
+/// brep-bench `edit/shaft-open-keyway-deleted`: a shaft (radius 5, height 20) less the box
+/// `-1 <= x <= 1, y <= -3, z >= 8`, a keyway open through the top. Its four faces deleted,
+/// the cylinder closes over it round its whole turn and the top grows back to a disc (the
+/// pin's extended-surface rebuild): the shaft, `pi 5^2 20`, with three faces.
+#[test]
+fn an_open_keyway_deleted_gives_the_shaft() {
+    let shaft = cylinder_at([0.0; 3], 5.0, 20.0);
+    let b = minus(&shaft, &block_at([-1.0, -10.0, 8.0], [2.0, 7.0, 20.0]));
+    let g = faces_in(&b, [-1.0, -5.0, 8.0], [1.0, -3.0, 20.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, PI * 25.0 * 20.0);
+    assert_eq!(done.body.faces().count(), 3);
+}
+
+/// The same keyway open through the bottom (`z <= 12`): the band grows down, past the
+/// face's lower side.
+#[test]
+fn a_keyway_open_below_deleted_gives_the_shaft() {
+    let shaft = cylinder_at([0.0; 3], 5.0, 20.0);
+    let b = minus(&shaft, &block_at([-1.0, -10.0, -1.0], [2.0, 7.0, 13.0]));
+    let g = faces_in(&b, [-1.0, -5.0, 0.0], [1.0, -3.0, 12.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, PI * 25.0 * 20.0);
+    assert_eq!(done.body.faces().count(), 3);
+}

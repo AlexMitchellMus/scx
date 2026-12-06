@@ -41726,6 +41726,35 @@ Tests: scx-hlr `visibility::a_torus_contour_is_drawn_and_its_spans_agree_with_ra
 - sampled: none. retries: none. slow-downs: none added (one sort of the ends per field side); measured above.
 - solidcore bugs: check-passes-non-manifold-vertex. pin-shape: none.
 
+
+## local5 port slice 1 as built (12-06, area-local5-1): BB6/BB7 census, the pin's removals in the bench
+- brep-bench edit cases now also run the pin's delete: `delete_fillet_chain`, `remove_ring_groove`,
+  `remove_extending_neighbours`, `remove_feature_with_crossing_patches` in turn (each refusal falls through, the first
+  kept); blend cases run through one `pin_plan`. Bench only.
+- Census (scx / pin): ball-flat-deleted refused NeighbourCount / built (extending neighbours); shaft-open-keyway-deleted
+  refused NeighbourCount / built (extending neighbours); cube-corner-rounds, frustum-flat built / built;
+  box-every-round-deleted built / refused (scx better). BB7: the pin has no variable-distance chamfer (constant
+  distances only) and no elliptic section; nurbs-cylinder-rim has no recipe (no NURBS constructor in the recipe layer);
+  half-cylinder-every-edge-rounded and plate-full-round built on both.
+
+## local5 port slice 2 as built (12-06, area-local5-2): BB6, the whole-turn cylinder ring
+- `solidcore::blend::feature_executive::ext_surface_rebuild` (via `solidcore_ops::trim::remove_extending_neighbours`)
+  for a cylinder neighbour round the whole turn -> `scx_local::delete::extended::turned`: the pin extends only the open
+  direction (`analytic_extended_sides`), so the ring less the face is two bands beyond the face; the seam's two uses
+  cut the loop into two chains round the turn, and only the band beyond the chain holding the gap can hold a kept
+  piece, so it alone is built (the turn from the seam's end there out to ext past the face, its rim at the face that
+  chain copied in reverse). The copy of a loop in reverse is one helper (`copied_reversed`) for both ring kinds.
+- Moved: brep-bench edit/shaft-open-keyway-deleted refused NeighbourCount -> built (edit group 49/4 -> 50/3).
+- Moved (defeature_replay_count): feature_executive single_face_flathead_screw_top_1/2 unsupported NeighbourCount ->
+  refused-by-name GapDoesNotClose NotEnclosed (pin=refused both): the head's whole-turn side now takes the route, whose
+  kept pieces do not enclose the gap; a named refusal where the pin refuses too.
+- Tests: scx-local delete_gaps an_open_keyway_deleted_gives_the_shaft, a_keyway_open_below_deleted_gives_the_shaft.
+  None removed.
+- Cost: the whole test (Boolean build, delete, volume) 65M instructions:u; work added only where the route refused.
+- retries: none. sampled: none. slow-downs: none. solidcore bugs: none.
+- pin-shape: the band keeps PS36's ring-and-cut route (no redesign).
+- Left: edit/ball-flat-deleted (one neighbour alone round its whole turn: the seam must run on to the pole, an edge
+  change the loop-edit plan does not make yet).
 ## dc-scx4 slice 1 as built (12-06): DC-740, triangle-mesh repair (WG-F, G-39)
 
 **Built.** `scx_interchange::repair` is the pin's `faceted_exchange::repair` (SolidCraft's `repair_mesh` calls it), ported whole in one slice rather than the three first planned: `attempt` and `one_pass` run every step, so a part-ported repair would give SolidCraft a different mesh from the pin's (coordinator OK). `repair(positions: &[Point3], triangles, cancel: &Stop) -> Result<Repaired, RepairRefusal>`; `Repaired { mesh, report, owed }`, `RepairReport` field for field as the pin's, `RepairRefusal { Invalid, Limit, Cancelled }` in `error.rs`. It reuses `mesh::weld` (now over `weld_mapped`, `pub(crate)` as in the pin, which also gives each point's corner), `difference::orient` and `mend::outward`; repair's own `remove_slivers` (collapses caps and needles) is not `difference::remove_slivers` (an area filter), so both stay. The pin's constants (SAME_CORNER, FOLD_MOVE, SLIVER, DEBRIS_SHARE, MOST_OPTIMAL, MOST_FILL_WORK, MOST_PASSES and the poll counts) are ported with their docs.
