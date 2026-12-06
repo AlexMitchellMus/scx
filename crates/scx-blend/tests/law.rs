@@ -1148,6 +1148,7 @@ fn bspline_faces(round: LawRound, p: usize, knots: &[f64], values: &[f64]) -> Ve
     let (e, v0) = top_front(&body);
     let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
     let law = EdgeLaw::bspline(Measure::Radius, round, p, knots, &v, v0).unwrap();
+    let pieces = law.pieces();
     let got = run(
         &body,
         &[BlendAsk {
@@ -1164,7 +1165,7 @@ fn bspline_faces(round: LawRound, p: usize, knots: &[f64], values: &[f64]) -> Ve
     let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     scx_check::contract(&out, &mut cx, Contacts::Refused).unwrap();
-    assert_eq!(got.made.len(), law.pieces());
+    assert_eq!(got.made.len(), pieces);
     // every made face names the asked edge, not its pieces
     assert!(got.made.iter().all(|m| m.edge() == e));
     got.made.iter().map(|m| made_of(&out, m.face())).collect()
@@ -1341,7 +1342,7 @@ fn chain_faces(body: &Brep, edges: &[EdgeId], law: &EdgeLaw) -> Vec<(EdgeId, Mad
         body,
         &[BlendAsk {
             edges: edges.to_vec(),
-            size: Size::law(*law),
+            size: Size::law(law.clone()),
             section: Section::Circle,
         }],
     )
@@ -1477,15 +1478,24 @@ fn a_bspline_laws_knots_and_pieces_are_checked_by_name() {
     ] {
         assert_eq!(b(p, knots, values).unwrap_err().name(), "size_law_knots");
     }
-    let many: Vec<f64> = (0..=9).map(|i| f64::from(i) / 9.0).collect();
-    let knots: Vec<f64> = [0.0]
-        .into_iter()
-        .chain(many.iter().copied())
-        .chain([1.0])
-        .collect();
+    // the pin's count (`law_ok`, `2..=MAX_LAW_RADII`): 2 and 100 values taken, 1 and 101
+    // refused, at each degree (row PF1526)
+    for p in 1..=3 {
+        let taken = |n: usize| {
+            let knots = clamped_knots(p, n);
+            let values: Vec<f64> = (0..n).map(|i| 1.0 + 0.5 * (i % 2) as f64).collect();
+            b(p, &knots, &values)
+        };
+        let two = taken(2.max(p + 1));
+        assert!(two.is_ok(), "degree {p}: {two:?}");
+        let hundred = taken(100).unwrap();
+        assert_eq!(hundred.pieces(), 100 - p, "degree {p}");
+        assert_eq!(hundred.breaks().len(), 101 - p);
+        assert_eq!(taken(101).unwrap_err().name(), "size_law_values");
+    }
     assert_eq!(
-        b(1, &knots, &[1.0; 10]).unwrap_err().name(),
-        "size_law_pieces"
+        b(1, &[0.0, 0.0, 1.0], &[1.0]).unwrap_err().name(),
+        "size_law_knots"
     );
     // a control value not above zero
     assert_eq!(
@@ -1515,6 +1525,40 @@ fn a_bspline_laws_knots_and_pieces_are_checked_by_name() {
     assert_eq!(q.breaks(), &[0.0, 0.5, 0.8, 1.0]);
     assert!(!q.corner(1));
     assert!(q.corner(2));
+}
+
+/// The clamped knots of a degree-`p` B-spline of `n` values over `[0, 1]`, interior knots
+/// evenly spaced.
+fn clamped_knots(p: usize, n: usize) -> Vec<f64> {
+    let spans = n - p;
+    let mut k = vec![0.0; p + 1];
+    k.extend((1..spans).map(|i| i as f64 / spans as f64));
+    k.extend(std::iter::repeat_n(1.0, p + 1));
+    k
+}
+
+#[test]
+fn a_hundred_radius_law_rounds_each_of_its_ninety_nine_spans() {
+    // the pin's largest law (MAX_LAW_RADII = 100), degree 1: 99 spans of 0.1 mm-ish each on
+    // the 10 mm edge, a corner at every interior knot (row PF1526)
+    let values: Vec<f64> = (0..100)
+        .map(|i: i32| 1.0 + 0.4 * fmath::sin(f64::from(i) * 0.37))
+        .collect();
+    let knots = clamped_knots(1, 100);
+    let faces = bspline_faces(LawRound::CrossSection, 1, &knots, &values);
+    assert_eq!(faces.len(), 99);
+    pieces_hold(&faces, |x| de_boor(1, &knots, &values, x / 10.0));
+    let lin = |l: f64, a: f64, b: f64| CIRCLE * l * (a * a + a * b + b * b) / 3.0;
+    let removed: f64 = (0..99)
+        .map(|j| {
+            lin(
+                10.0 * (knots[j + 2] - knots[j + 1]),
+                values[j],
+                values[j + 1],
+            )
+        })
+        .sum();
+    faces[0].mass(removed);
 }
 
 /// A block `x ∈ [-30, 0], y ∈ [-9.5, 9.5], z ∈ [0, 30]` with a slot `x > -5, z ∈ [12, 18]`
