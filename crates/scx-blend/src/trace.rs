@@ -200,9 +200,19 @@ pub struct Run {
     /// the plan settles by its roll-on to an End (the parameter and the last step,
     /// [`Run::stall`]).
     stalls: [Option<[f64; 2]>; 2],
+    /// The proof owed for a retry its trace took ([`Run::retried`]); `None` where none was.
+    retried: Option<Owed>,
 }
 
 impl Run {
+    /// The proof owed for a retry this run's trace took: [`Owed::ScxRetry`] where the
+    /// centre route past an open end of a fitted spline (row `PF1144`) did not build and the
+    /// edge's own march ran instead (row `PF1616` removes it). `None` where none was.
+    #[must_use]
+    pub(crate) const fn retried(&self) -> Option<Owed> {
+        self.retried
+    }
+
     /// Where the march toward end `end` stalled after a rail had already left its face
     /// toward that end, an end the plan gave as one its roll-on to an End settles before the
     /// march ([`closed::Rims::to_ends`], the pin's #2406: past the rollover the ball on the
@@ -410,8 +420,16 @@ pub struct Trace {
 impl Trace {
     /// The proof owed for a refusal the trace's reads took as the pin takes it (the field's
     /// docs); `None` where none was.
-    pub(crate) const fn retried(&self) -> Option<Owed> {
+    pub(crate) fn retried(&self) -> Option<Owed> {
         self.retried
+    }
+
+    /// The proofs owed for retries its runs' traces took ([`Run::retried`]), each kind once.
+    pub(crate) fn runs_retried(&self) -> impl Iterator<Item = Owed> + '_ {
+        let mut seen: Vec<Owed> = self.runs.iter().filter_map(Run::retried).collect();
+        seen.sort();
+        seen.dedup();
+        seen.into_iter()
     }
 
     /// Row `PF22-e`: whether this trace, traced without neighbours, is what a trace across
@@ -1068,6 +1086,11 @@ trait Reach {
     fn ran(run: Run) -> Self::Out;
     /// The answer where the first station is on both faces, if the trace stops there.
     fn first_on() -> Option<Self::Out>;
+    /// The answer `out` noted as owing `owed` for a retry taken on the way to it (a run's
+    /// [`Run::retried`]); unchanged where the answer carries no run.
+    fn owing(out: Self::Out, _owed: Owed) -> Self::Out {
+        out
+    }
     /// Whether the trace stops at its first station once solved ([`Self::solved`]), so the
     /// closed-form run, which tells its feet against the faces as it goes, is not tried.
     const SOLVED: bool = false;
@@ -1093,6 +1116,10 @@ impl Reach for Whole {
     }
     fn first_on() -> Option<Run> {
         None
+    }
+    fn owing(mut out: Run, owed: Owed) -> Run {
+        out.retried = Some(owed);
+        out
     }
 }
 
@@ -2239,6 +2266,7 @@ fn run<R: Reach>(
                 tol,
                 swapped: [None; 2],
                 stalls: [None; 2],
+                retried: None,
             }));
         }
     }
@@ -2446,7 +2474,14 @@ fn run<R: Reach>(
             Some(Ok(r)) => Ok(r),
             Some(Err(TraceError::Exhausted(x))) => Err(TraceError::Exhausted(x)),
             Some(Err(TraceError::Stopped)) => Err(TraceError::Stopped),
-            _ => marched(&tracer, at_first, lims, budget),
+            // no centre spine built: the edge's own march, decided by what was built
+            None => marched(&tracer, at_first, lims, budget),
+            // Retry, declared (row PF1616; scx's own, [`Owed::ScxRetry`]): the centre
+            // route's run refused, and the edge's own march runs instead; a run it builds
+            // owes the retry
+            Some(Err(_)) => {
+                marched(&tracer, at_first, lims, budget).map(|r| R::owing(r, Owed::ScxRetry))
+            }
         },
         Ok(at_first) => match marched(&tracer, at_first, lims, budget) {
             Err(first @ (TraceError::Folds { .. } | TraceError::Stalled { .. })) => {
@@ -2902,6 +2937,7 @@ fn march_run<R: Reach>(
         tol: tracer.tol,
         swapped: tracer.swapped,
         stalls: [bwd.stall, fwd.stall],
+        retried: None,
     }))
 }
 
@@ -3075,6 +3111,7 @@ fn centre_spine(
             uv_seed,
             offsets,
             past,
+            [None, None],
             aim,
             budget,
             stop,
@@ -3164,7 +3201,10 @@ struct Centres {
 /// pin runs the trace's extension past an end on the centre curve itself, where the rails
 /// cross the End's plane. An extension stops at a centre not found, and short of meeting the
 /// other end's (a centre curve that closes). `None` where a centre between the ends is not
-/// found or the march does not reach the end.
+/// found or the march does not reach the end. An end's `planes` entry, where given, is the
+/// plane (a point on it and its normal, forward along the link) its centre is found in,
+/// in place of the edge's normal plane there (a roll-on piece's first plane, the run's own
+/// station plane at the crossing: [`roll_on`]).
 #[allow(clippy::too_many_arguments)]
 fn open_centre_spine(
     curve: &Curve,
@@ -3173,6 +3213,7 @@ fn open_centre_spine(
     uv_seed: [Point2; 2],
     offsets: [f64; 2],
     past: Option<[f64; 2]>,
+    planes: [Option<(Point3, Vec3)>; 2],
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -3184,10 +3225,16 @@ fn open_centre_spine(
     });
     let h = n / CENTRE_STEPS;
     let scale = n.max(1.0);
-    let (start, end) = (
+    let (mut start, mut end) = (
         curve.jet::<1>(ta, Approach::Above),
         curve.jet::<1>(tb, Approach::Below),
     );
+    for (jet, plane) in [&mut start, &mut end].into_iter().zip(planes) {
+        if let Some((point, normal)) = plane {
+            jet.point = point;
+            jet.d = [normal];
+        }
+    }
     let mut uv = uv_seed;
     let (x0, mut tan) = centre_on(
         supports,
@@ -3292,6 +3339,8 @@ fn open_centre_spine(
     // neighbours and caps meet; run on past the ends, its tangents are the centre curve's
     let (mut d_lo, mut d_hi) = (unit(start.d[0]) * rate, unit(end.d[0]) * rate);
     let mut lims = [ta, tb];
+    // the indices of the link's end centres in `path` (they move once the run past is added)
+    let mut ends = [0, path.len() - 1];
     if let Some([back, on]) = past {
         // on past `tb` and back past `ta` a step at a time each, by turns, each to its own
         // length, both stopping where they come within a step and a half of each other (a
@@ -3339,6 +3388,7 @@ fn open_centre_spine(
             }
         }
         behind.reverse();
+        ends = [behind.len(), behind.len() + path.len() - 1];
         behind.append(&mut path);
         behind.append(&mut ahead);
         path = behind;
@@ -3351,12 +3401,14 @@ fn open_centre_spine(
     // the end centres' parameters are the link's ends exactly (row `PF1138`): `ta + s / rate`
     // rounds to an ulp short of `tb`, and a trace run on the spine to `tb` then closes with a
     // span an ulp long, on which no enclosure is finite
-    if past.is_none()
-        && let Some(last) = ts.last_mut()
-    {
-        *last = tb;
-    }
+    let [lo, hi] = ends;
+    *ts.get_mut(lo)? = ta;
+    *ts.get_mut(hi)? = tb;
     let pts: Vec<[f64; 3]> = path.iter().map(|(_, xi, _)| xi.to_array()).collect();
+    // one fit through every centre, run past included, as the pin's one centre curve: its
+    // planes are the centre curve's normal planes throughout, and an End is cut where each
+    // rail crosses the End's plane (the edge's normal plane at its end), not at the station
+    // at the link's end (row `PF1568`)
     let fit = centre_fit(&pts, &ts, [d_lo, d_hi], aim, budget, stop)?;
     Some(Centres {
         spine: Curve::Nurbs(Arc::new(fit)),

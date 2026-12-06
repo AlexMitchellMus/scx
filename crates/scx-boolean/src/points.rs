@@ -29,16 +29,20 @@
 //! The vertex clearance of one operand is checked only where the other operand meets it:
 //! two close vertices nothing meets cannot change the result.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, EdgeShape, Entity, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
+use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_ssi::analytic::{self, Intersection};
+use scx_surface::{Closed, Surface};
 
-use crate::contact::{Contact, Member, On, Touched};
+use crate::contact::{Contact, Member, On, Touched, size_of};
 use scx_num::budget::{Budget, Stop};
+use scx_num::tol::rounding_of_copies;
 
 use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::{Operands, Side, recorded, surface_foot};
@@ -421,36 +425,26 @@ fn piece_near(
     Ok(true)
 }
 
-/// One side's members of a component, normalised (step 1 of the module's method), in key
-/// order.
-fn normalise(
+/// One side's members of the contacts of a component, normalised (step 1 of the module's
+/// method), in key order.
+fn normalise<'c>(
     ops: Operands<'_>,
     touched: &Touched,
     side: Side,
-    members: Vec<Member>,
+    contacts: impl Iterator<Item = &'c Contact>,
 ) -> Vec<Member> {
     let body = ops.of(side);
-    // An edge member within coincidence of an end is that end.
-    let mut ms: Vec<Member> = members
-        .into_iter()
-        .map(|m| {
-            let On::Edge { edge, .. } = m.on else {
-                return m;
-            };
-            let Some(ed) = body.edge(edge) else {
-                return m;
-            };
-            ed.ends()
-                .into_iter()
-                .filter_map(|v| body.vertex(v))
-                .find(|v| {
-                    m.point.distance(v.point())
-                        <= ops.coincidence(recorded(v.accuracy()), recorded(ed.accuracy()))
-                })
-                .map_or(m, |v| Member {
+    // An edge member read as an end ([`as_vertex`]) is that end.
+    let mut ms: Vec<Member> = contacts
+        .map(|c| {
+            let m = member(c, side);
+            match as_vertex(ops, side, c).and_then(|v| body.vertex(v)) {
+                Some(v) if matches!(m.on, On::Edge { .. }) => Member {
                     on: On::Vertex(v.id()),
                     point: v.point(),
-                })
+                },
+                _ => m,
+            }
         })
         .collect();
     // Once each, the first found kept: a stable sort keeps contact order within a key.
@@ -527,22 +521,64 @@ const fn member(c: &Contact, side: Side) -> Member {
     }
 }
 
-/// The vertex of `side` a member is: its own, or an end of its edge within coincidence of it
-/// (step 1's reading).
-fn as_vertex(ops: Operands<'_>, side: Side, m: Member) -> Option<VertexId> {
+/// The end of `side`'s edge `edge` within coincidence of `at` (step 1's reading of an edge
+/// member), the first in the edge's order.
+fn end_near(
+    ops: Operands<'_>,
+    side: Side,
+    edge: EdgeId,
+    at: Point3,
+) -> Option<scx_brep::Vertex<'_>> {
     let body = ops.of(side);
+    let ed = body.edge(edge)?;
+    ed.ends()
+        .into_iter()
+        .filter_map(|v| body.vertex(v))
+        .find(|v| {
+            at.distance(v.point())
+                <= ops.coincidence(recorded(v.accuracy()), recorded(ed.accuracy()))
+        })
+}
+
+/// The vertex of `side` contact `c`'s member there is (step 1's reading): its own, or an end
+/// of its edge within coincidence of it ([`end_near`]), unless the contact's other member,
+/// read the same way, stands past the contact's reach from that end (`PF1574`). Reading the
+/// member as the end makes the end and the other member one place, so that is decided as two
+/// vertices are, by their own distance, not by the edge point's alone: the edge point is the
+/// other member's foot, rounded, and where the other member lies one reach from the end (two
+/// faces a hair past the resolution apart, `boxes_a_hair_apart` fc7e) that rounding alone read
+/// three corners as one place and the fourth as two, against the pair stage's reading of the
+/// faces as apart.
+fn as_vertex(ops: Operands<'_>, side: Side, c: &Contact) -> Option<VertexId> {
+    let m = member(c, side);
     match m.on {
         On::Vertex(v) => Some(v),
         On::Edge { edge, .. } => {
-            let ed = body.edge(edge)?;
-            ed.ends()
-                .into_iter()
-                .filter_map(|v| body.vertex(v))
-                .find(|v| {
-                    m.point.distance(v.point())
-                        <= ops.coincidence(recorded(v.accuracy()), recorded(ed.accuracy()))
-                })
-                .map(scx_brep::Vertex::id)
+            let end = end_near(ops, side, edge, m.point)?;
+            // The other member's place on its own boundary: its vertex, or the end of its
+            // edge it is (fc7e: the foot of one block's corner on the other's edge lies 2e-9
+            // along it from that edge's own corner, which stands 5e-12 past the reach), else
+            // its edge point (`basin_walls`: a chamfer rail one zone past the slab's front edge
+            // is read against that edge's interior). One on its face is a foot on a surface (a
+            // sphere's pole beside a box face, a flat NURBS top), whose distance to the end says
+            // nothing of the boundary: not compared.
+            let other = member(c, side.other());
+            let place = match other.on {
+                On::Vertex(v) => ops.of(side.other()).vertex(v).map(scx_brep::Vertex::point),
+                On::Edge { edge: oe, .. } => Some(
+                    end_near(ops, side.other(), oe, other.point)
+                        .map_or(other.point, scx_brep::Vertex::point),
+                ),
+                On::Face { .. } => None,
+            };
+            // Past the reach by more than the rounding of copies, as a contact's distance is
+            // read ([`rounding_of_copies`]): the basin rail's end measures 6.5e-17 to 1.3e-14
+            // past the front edge by rounding alone and stays that end.
+            let apart = place.is_some_and(|p| {
+                p.distance(end.point())
+                    > c.reach + rounding_of_copies(size_of(&[p, end.point()])).mm()
+            });
+            (!apart).then(|| end.id())
         }
         On::Face { .. } => None,
     }
@@ -590,7 +626,7 @@ fn split(
             continue;
         };
         let m = member(c, side);
-        let own = as_vertex(ops, side, m).filter(|v| vs.contains(v));
+        let own = as_vertex(ops, side, c).filter(|v| vs.contains(v));
         let to = if let Some(v) = own {
             Some(v)
         } else {
@@ -646,7 +682,7 @@ fn cut_twice(
     let read = |i: usize| -> Option<(On, Option<VertexId>, f64)> {
         let c = contacts.get(i)?;
         let m = member(c, side);
-        Some((m.on, as_vertex(ops, side, m), c.reach))
+        Some((m.on, as_vertex(ops, side, c), c.reach))
     };
     for (k, (p, pa)) in parts.iter().zip(anchors).enumerate() {
         for (q, qa) in parts.iter().zip(anchors).skip(k + 1) {
@@ -690,12 +726,13 @@ fn split_chains(
     let mut out = Vec::new();
     'next: while let Some(g) = todo.pop() {
         for side in Side::BOTH {
-            let ms: Vec<Member> = g
-                .iter()
-                .filter_map(|&i| contacts.get(i))
-                .map(|c| member(c, side))
-                .collect();
-            let vs = vertices_of(ops, side, &normalise(ops, touched, side, ms))?;
+            let ms = normalise(
+                ops,
+                touched,
+                side,
+                g.iter().filter_map(|&i| contacts.get(i)),
+            );
+            let vs = vertices_of(ops, side, &ms)?;
             if vs.len() > 1 {
                 let (parts, anchors) = split(ops, contacts, &g, side, &vs, budget, stop)?;
                 // Each vertex of the chain holds its own members, so the split makes parts
@@ -745,19 +782,11 @@ pub(crate) fn merge(
 ) -> Result<Vec<Point>, BooleanError> {
     let mut drafts = Vec::new();
     for group in split_chains(ops, touched, contacts, budget, stop)? {
-        let mut sides: [Vec<Member>; 2] = [Vec::new(), Vec::new()];
-        let mut tangent = false;
-        for c in group.iter().filter_map(|&i| contacts.get(i)) {
-            let [ma, mb] = c.members;
-            let [sa, sb] = &mut sides;
-            sa.push(ma);
-            sb.push(mb);
-            tangent |= c.tangent;
-        }
-        let [sa, sb] = sides;
+        let of = || group.iter().filter_map(|&i| contacts.get(i));
+        let tangent = of().any(|c| c.tangent);
         let on = [
-            normalise(ops, touched, Side::A, sa),
-            normalise(ops, touched, Side::B, sb),
+            normalise(ops, touched, Side::A, of()),
+            normalise(ops, touched, Side::B, of()),
         ];
         drafts.push((on, tangent));
     }
@@ -816,4 +845,172 @@ fn mean(ps: &[Point3]) -> Point3 {
     #[expect(clippy::cast_precision_loss, reason = "a point's members are few")]
     let n = ps.len() as f64;
     first + d * (1.0 / n)
+}
+
+/// The corners stage 4 will decide one (`PF1019`, the 12-06 stage-order ruling): a vertex
+/// `va` of `a` and `vb` of `b`, each where exactly three planar faces meet with independent
+/// normals, where each face at `vb` has a face at `va` that the pair stage takes as
+/// coincident with it (the closed form's [`Intersection::Coincident`], the same call and
+/// inputs stage 4 makes), and the two are farther apart than any contact's reach. Three
+/// coincident plane pairs meet in one place, so the corners are one place, and the merge must
+/// hold them as one point: each comes back as a vertex-vertex [`Contact`] for [`merge`],
+/// which then runs once. Their distance is bounded by the normals' conditioning: within
+/// `sqrt(3) |adj N|_F / |det N|` times the largest reach of the three pairs (each plane moved
+/// by at most its reach), checked so that no pair of far vertices is joined.
+///
+/// perf: one closed-form plane-plane call per pair of planar faces whose boxes meet (stage 4
+/// makes it again), and a scan of the two faces' vertices for each coincident pair.
+///
+/// # Errors
+///
+/// [`BooleanError::Cancelled`] when `stop` is set.
+pub(crate) fn coincident_corners(
+    ops: Operands<'_>,
+    pairs: &[(FaceId, FaceId)],
+    touched: &Touched,
+    contacts: &[Contact],
+    stop: &Stop,
+) -> Result<Vec<Contact>, BooleanError> {
+    let res = ops.a.resolution();
+    // The coincident plane pairs, each with its reach.
+    let mut same: BTreeMap<(FaceId, FaceId), f64> = BTreeMap::new();
+    for &(fa, fb) in pairs {
+        stop.check()?;
+        let (Some(face_a), Some(face_b), Some(pa), Some(pb)) = (
+            ops.a.face(fa),
+            ops.b.face(fb),
+            touched.parts(Side::A, fa),
+            touched.parts(Side::B, fb),
+        ) else {
+            continue;
+        };
+        let (sa, sb) = (face_a.surface(), face_b.surface());
+        if !matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_))) {
+            continue;
+        }
+        let (Some(ua), Some(ub)) = (face_a.uv_box(), face_b.uv_box()) else {
+            continue;
+        };
+        let acc = [
+            pa.accuracy.unwrap_or(Accuracy::ZERO),
+            pb.accuracy.unwrap_or(Accuracy::ZERO),
+        ];
+        if let Closed::Solved(Intersection::Coincident(_)) =
+            analytic::intersect(sa, &ua, sb, &ub, acc, res)
+        {
+            same.insert((fa, fb), ops.coincidence(pa.accuracy, pb.accuracy));
+        }
+    }
+    if same.is_empty() {
+        return Ok(Vec::new());
+    }
+    let window = contacts.iter().map(|c| c.reach).fold(0.0, f64::max);
+    let mut tried: BTreeSet<(VertexId, VertexId)> = BTreeSet::new();
+    let mut corners: [BTreeMap<VertexId, Option<Corner>>; 2] = [BTreeMap::new(), BTreeMap::new()];
+    let mut out = Vec::new();
+    for &(fa, fb) in same.keys() {
+        let (Some(pa), Some(pb)) = (touched.parts(Side::A, fa), touched.parts(Side::B, fb)) else {
+            continue;
+        };
+        for &va in &pa.vertices {
+            for &vb in &pb.vertices {
+                if !tried.insert((va, vb)) {
+                    continue;
+                }
+                let [ca, cb] = &mut corners;
+                let a = *ca.entry(va).or_insert_with(|| Corner::of(ops.a, va));
+                let b = *cb.entry(vb).or_insert_with(|| Corner::of(ops.b, vb));
+                if let (Some(a), Some(b)) = (a, b)
+                    && let Some(c) = joined(&same, window, [(va, a), (vb, b)])
+                {
+                    out.push(c);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A vertex where exactly three planar faces meet: its point, and each face with its
+/// plane's normal.
+#[derive(Debug, Clone, Copy)]
+struct Corner {
+    at: Point3,
+    faces: [(FaceId, Vec3); 3],
+}
+
+impl Corner {
+    /// `v` of `body` as a corner, or `None` where it is not one.
+    fn of(body: &Brep, v: VertexId) -> Option<Self> {
+        let vx = body.vertex(v)?;
+        let mut ids: Vec<FaceId> = vx
+            .edges()
+            .flat_map(scx_brep::Edge::fins)
+            .map(|f| f.face)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let [f0, f1, f2] = ids[..] else {
+            return None;
+        };
+        let normal = |f: FaceId| match body.face(f)?.surface() {
+            Surface::Plane(p) => Some(Vec3::from(p.frame().z())),
+            _ => None,
+        };
+        Some(Self {
+            at: vx.point(),
+            faces: [(f0, normal(f0)?), (f1, normal(f1)?), (f2, normal(f2)?)],
+        })
+    }
+}
+
+/// The contact of corners `a` and `b` where [`coincident_corners`] decides them one, past
+/// `window` apart.
+fn joined(
+    same: &BTreeMap<(FaceId, FaceId), f64>,
+    window: f64,
+    [(va, a), (vb, b)]: [(VertexId, Corner); 2],
+) -> Option<Contact> {
+    let (pa, pb) = (a.at, b.at);
+    let gap = pa.distance(pb);
+    if gap.is_nan() || gap <= window {
+        return None;
+    }
+    let (at_a, at_b) = (a.faces, b.faces);
+    // Each face at `vb` with its own coincident face at `va`.
+    let mut reach = 0.0_f64;
+    let mut left: Vec<FaceId> = at_a.iter().map(|&(fa, _)| fa).collect();
+    for &(fb, _) in &at_b {
+        let k = left.iter().position(|&fa| same.contains_key(&(fa, fb)))?;
+        let fa = left.swap_remove(k);
+        reach = reach.max(*same.get(&(fa, fb))?);
+    }
+    let [n0, n1, n2] = at_b.map(|(_, n)| n);
+    let det = n0.dot(n1.cross(n2));
+    let adj = (n1.cross(n2).length_squared()
+        + n2.cross(n0).length_squared()
+        + n0.cross(n1).length_squared())
+    .sqrt();
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let bound = 3.0_f64.sqrt() * adj / det.abs() * reach;
+    if gap > bound {
+        return None;
+    }
+    Some(Contact {
+        members: [
+            Member {
+                on: On::Vertex(va),
+                point: pa,
+            },
+            Member {
+                on: On::Vertex(vb),
+                point: pb,
+            },
+        ],
+        reach,
+        tangent: false,
+        sampled: [None, None],
+    })
 }

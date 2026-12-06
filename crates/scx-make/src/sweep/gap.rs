@@ -41,13 +41,23 @@
 //! an arc carries every point to one trace on the plane along its lines and lead (as at a
 //! corner of lines, the reflection in the plane taking one side's lines onto the other's),
 //! so the two cuts share the points where the arc's side's section crosses the plane: the
-//! stretches are taken on that section ([`Corner::carrier`]).
+//! stretches are taken on that section ([`Corner::carrier`]). Between two arcs (kc-make9)
+//! each side carries a point by its arc only where its own section stands past the plane,
+//! else by its lead, and the two leads carry every point to one trace, so the section is
+//! split at both sections' crossings ([`Corner::stretches_between_arcs`]).
+//!
+//! Where the plane cuts a run's walls out to the open path's end and back in (a stretch whose
+//! image on the line side lies past the path's start for part of its length, kc-make9), the
+//! run keeps the island between its free rim and the plane (the trim keeps what each chain
+//! vertex on the rim picks, on the plane's kept side), its cut is two paths each ending on
+//! the rim, and the gap face runs from one to the other along the line the rim's plane and
+//! the mitre plane share: a straight free edge of the sheet.
 //!
 //! What is refused ([`Unsupported::CornerOnArc`]): crossings the certified arithmetic leaves
 //! undecided (a cluster the resolution does not separate, a stretch on the plane), a cut end
-//! or crossing that is not a vertex of the run's cut (as where a stretch's image on the line
-//! side runs past the path's end), an arc that does not carry its point to the plane within
-//! its own turn, and a tilted corner between two arcs (no side carries one trace).
+//! or crossing that is not a vertex of the run's cut (as where a chain end's image on the
+//! line side runs past the path's end), a cut of more than two paths, an arc that does not
+//! carry its point to the plane within its own turn.
 
 use std::collections::BTreeMap;
 
@@ -79,6 +89,19 @@ pub(super) struct Side {
     pub(super) y: Vec3,
     pub(super) tangent: Vec3,
     pub(super) arc: Option<ArcPiece>,
+    /// The free rim at that side's run's far end, where it ends the open path (the arriving
+    /// run's start, the leaving run's end), past which its sheet does not go.
+    pub(super) rim: Option<Rim>,
+}
+
+/// A run's free rim: the section's place at the path's end (a point and its axes) and its
+/// plane's normal facing the run (kc-make8, kc-make9).
+#[derive(Clone, Copy)]
+pub(super) struct Rim {
+    pub(super) at: Point3,
+    pub(super) x: Vec3,
+    pub(super) y: Vec3,
+    pub(super) inward: Vec3,
 }
 
 /// A cut corner whose runs part: the joint, the mitre plane's unit normal (along the leaving
@@ -128,7 +151,8 @@ impl Corner<'_> {
     /// share the points where the arc's side's section crosses it (the other side's lines and
     /// lead carry every point to the one trace, as at a corner of lines): there the leaving
     /// section where the arc leaves, its heights negated (short of the plane is where the
-    /// leaving arc carries a point to it). Two arcs at a tilted corner are refused.
+    /// leaving arc carries a point to it). Two arcs at a tilted corner take their own route
+    /// ([`Corner::stretches_between_arcs`]).
     fn carrier(&self) -> (Vec3, Vec3, f64) {
         if self.tilted && self.arriving.arc.is_none() {
             (self.leaving.x, self.leaving.y, -1.0)
@@ -148,6 +172,9 @@ impl Corner<'_> {
     /// side of the plane it lies on (`1` past it, `-1` short of it, `0` on it) and a point of
     /// the profile inside it.
     fn stretches(&self, cx: &mut Cx<'_>) -> Result<Vec<Stretch>, MakeError> {
+        if self.two_arcs() {
+            return self.stretches_between_arcs(cx);
+        }
         let (x, y, sign) = self.carrier();
         let d = (sign * x.dot(self.normal), sign * y.dot(self.normal));
         let first = self
@@ -201,6 +228,115 @@ impl Corner<'_> {
             });
         }
         Ok(out)
+    }
+
+    /// Whether the corner is tilted and between two arcs (kc-make9): each side's own section
+    /// decides where its arc carries a point ([`Corner::reach`]).
+    fn two_arcs(&self) -> bool {
+        self.tilted && self.arriving.arc.is_some() && self.leaving.arc.is_some()
+    }
+
+    /// The heights over the plane of profile point `p` on the two sections at a tilted corner
+    /// between two arcs, each signed so that past zero means that side's arc carries it to
+    /// the plane: the arriving section's as it stands, the leaving one's negated.
+    fn heights(&self, p: Point2) -> (f64, f64) {
+        let h = |s: &Side| (s.x * p.x + s.y * p.y).dot(self.normal);
+        (h(&self.arriving), -h(&self.leaving))
+    }
+
+    /// [`Corner::stretches`] at a tilted corner between two arcs (kc-make9). The two sections
+    /// cross the plane in different points, and a point reaches it on each side along that
+    /// side's arc where its own height is past zero, else along its lead. The two leads carry
+    /// every point to one trace (the reflection in the plane takes one lead onto the other
+    /// side's, turned through the corner), so the cuts share the points both reach by their
+    /// leads and part where either side's arc carries one. The section is split at both
+    /// sections' crossings; a stretch is past the plane (a gap) where either height is, short
+    /// of it where both are, and gaps meeting at a crossing inside a segment are one (the
+    /// cuts do not meet there: one side turns from its arc to its lead at its own cut's
+    /// vertex, the other carries on along its arc).
+    fn stretches_between_arcs(&self, cx: &mut Cx<'_>) -> Result<Vec<Stretch>, MakeError> {
+        let n = self.normal;
+        let (a, b) = (&self.arriving, &self.leaving);
+        let da = (a.x.dot(n), a.y.dot(n));
+        let db = (-b.x.dot(n), -b.y.dot(n));
+        let first = self
+            .chain
+            .first()
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let last = self
+            .chain
+            .last()
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let mut events = vec![(0usize, 0.0, End::Chain(first.start()))];
+        for (i, s) in self.chain.iter().enumerate() {
+            if i > 0 {
+                events.push((i, 0.0, End::Chain(s.start())));
+            }
+            let mut ts = self.crossings(s, da, cx)?;
+            ts.extend(self.crossings(s, db, cx)?);
+            ts.sort_by(f64::total_cmp);
+            ts.dedup_by(|x, y| s.point_at(*x).distance(s.point_at(*y)) <= self.zone);
+            for t in ts {
+                events.push((i, t, End::Crossing(s.point_at(t))));
+            }
+        }
+        events.push((self.chain.len() - 1, 1.0, End::Chain(last.end())));
+        let mut out: Vec<Stretch> = Vec::with_capacity(events.len());
+        for w in events.windows(2) {
+            let &[(i, s, from), (j, t, to)] = w else {
+                continue;
+            };
+            let (k, m) = if i == j {
+                (i, 0.5 * (s + t))
+            } else {
+                (i, 0.5 * (s + 1.0))
+            };
+            let seg = self
+                .chain
+                .get(k)
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            let mid = seg.point_at(m);
+            let (ha, hb) = self.heights(mid);
+            let side = if ha > self.zone || hb > self.zone {
+                1
+            } else if ha < -self.zone && hb < -self.zone {
+                -1
+            } else {
+                0
+            };
+            match out.last_mut() {
+                Some(prev) if side > 0 && prev.side > 0 && matches!(from, End::Crossing(_)) => {
+                    prev.to = to;
+                }
+                _ => out.push(Stretch {
+                    from,
+                    to,
+                    side,
+                    mid,
+                }),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Where the point `p` of the section reaches the plane on the arriving run (`arriving`)
+    /// or the leaving one: [`Corner::image`] on that side's piece, except at a tilted corner
+    /// between two arcs, where a side's arc carries `p` only where that side's own height is
+    /// past the plane ([`Corner::heights`]) and its lead does otherwise (kc-make9).
+    fn reach(&self, p: Point2, arriving: bool) -> Option<Point3> {
+        let side = if arriving {
+            &self.arriving
+        } else {
+            &self.leaving
+        };
+        let arc = if self.two_arcs() {
+            let (ha, hb) = self.heights(p);
+            side.arc
+                .filter(|_| (if arriving { ha } else { hb }) > self.zone)
+        } else {
+            side.arc
+        };
+        self.image(side, p, arc, arriving)
     }
 
     /// Where segment `s` crosses the plane, by its parameter ([`Segment::point_at`]), strictly
@@ -497,8 +633,11 @@ struct Foot {
 
 impl<'b> Cut<'b> {
     /// The cut of `body` on `c`'s plane; `None` where its free edges on the plane are not
-    /// one path, open or closed.
-    fn of(body: &'b Brep, c: &Corner<'_>) -> Option<Self> {
+    /// one path, open or closed, or two open paths that each end on the run's free `rim`
+    /// (kc-make9): the plane cuts the walls out to the rim and back, and the path runs from
+    /// one to the other across the rim, where the gap face closes along the line the rim's
+    /// plane and the mitre plane share ([`lens`] puts a straight edge where pieces part).
+    fn of(body: &'b Brep, c: &Corner<'_>, rim: Option<Rim>) -> Option<Self> {
         let mm = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
         let on = |p: Point3, acc: f64| (p - c.at).dot(c.normal).abs() <= c.zone + acc;
         let mut at: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
@@ -519,34 +658,67 @@ impl<'b> Cut<'b> {
                 tol = tol.max(c.zone + acc + mm(s.accuracy()).max(mm(t.accuracy())));
             }
         }
-        // walk from an end (a vertex with one cut edge), or round a loop from any vertex
-        let end = at.iter().find(|(_, es)| es.len() == 1);
-        let closed = end.is_none();
-        let (&first, edges) = match end {
-            Some(e) => e,
-            None => at.iter().next()?,
+        // the path from vertex `v` along edge `e`, to its other end or round to `v`
+        let walk = |first: VertexId, e: EdgeId| -> Option<(Vec<(EdgeId, Sense)>, VertexId)> {
+            let mut path = Vec::new();
+            let (mut v, mut e) = (first, e);
+            loop {
+                let edge = body.edge(e)?;
+                let (s, t) = (edge.start().id(), edge.end().id());
+                let (sense, next) = if s == v {
+                    (Sense::Forward, t)
+                } else {
+                    (Sense::Reversed, s)
+                };
+                path.push((e, sense));
+                if next == first {
+                    return Some((path, next));
+                }
+                match at.get(&next)?.iter().find(|&&f| f != e) {
+                    Some(&f) if path.len() < at.len() => (v, e) = (next, f),
+                    Some(_) => return None,
+                    None => return Some((path, next)),
+                }
+            }
         };
-        let mut path = Vec::new();
-        let (mut v, mut e) = (first, *edges.first()?);
-        loop {
-            let edge = body.edge(e)?;
-            let (s, t) = (edge.start().id(), edge.end().id());
-            let (sense, next) = if s == v {
-                (Sense::Forward, t)
-            } else {
-                (Sense::Reversed, s)
-            };
-            path.push((e, sense));
-            if closed && next == first {
-                break;
+        let ends: Vec<(VertexId, EdgeId)> = at
+            .iter()
+            .filter_map(|(&v, es)| match es.as_slice() {
+                [e] => Some((v, *e)),
+                _ => None,
+            })
+            .collect();
+        let closed = ends.is_empty();
+        let path = match ends.as_slice() {
+            [] => {
+                let (&first, edges) = at.iter().next()?;
+                walk(first, *edges.first()?)?.0
             }
-            match at.get(&next)?.iter().find(|&&f| f != e) {
-                Some(&f) if path.len() < at.len() => (v, e) = (next, f),
-                Some(_) => return None,
-                None => break,
+            [(v, e), ..] if ends.len() == 2 => walk(*v, *e)?.0,
+            [_, _, _, _] => {
+                // two open paths, each with one end on the rim: run the first to its rim
+                // end, then the second from its rim end
+                let rim = rim?;
+                let on_rim = |v: VertexId| {
+                    body.vertex(v)
+                        .is_some_and(|v| (v.point() - rim.at).dot(rim.inward).abs() <= tol)
+                };
+                let (off, onr): (Vec<_>, Vec<_>) = ends.iter().partition(|(v, _)| !on_rim(*v));
+                let ([(a, ea), (b, eb)], [_, _]) = (off.as_slice(), onr.as_slice()) else {
+                    return None;
+                };
+                let (mut first, last) = (walk(*a, *ea)?, walk(*b, *eb)?);
+                if !on_rim(first.1) || !on_rim(last.1) || first.1 == last.1 {
+                    return None;
+                }
+                first
+                    .0
+                    .extend(last.0.into_iter().rev().map(|(e, s)| (e, flip(s))));
+                first.0
             }
-        }
-        // every cut edge on the one path
+            _ => return None,
+        };
+        // every cut edge on the path
         (2 * path.len() == at.values().map(Vec::len).sum::<usize>()).then_some(Self {
             body,
             path,
@@ -736,33 +908,40 @@ pub(super) fn filled(
     b: &Brep,
     cx: &mut Cx<'_>,
 ) -> Result<Filled, MakeError> {
-    if c.tilted && c.arriving.arc.is_some() && c.leaving.arc.is_some() {
-        return Err(c.refused());
-    }
     let stretches = c.stretches(cx)?;
     // a point past the plane reaches it on each run's piece at the corner (the arriving run's
     // before the joint, the leaving run's after it); one short of it, on both runs' leads.
     // So the runs part past the plane, where either piece is an arc.
     let gap = |side: i8| side > 0 && (c.arriving.arc.is_some() || c.leaving.arc.is_some());
-    let (Some(cut_a), Some(cut_b)) = (Cut::of(a, c), Cut::of(b, c)) else {
+    let (Some(cut_a), Some(cut_b)) = (Cut::of(a, c, c.arriving.rim), Cut::of(b, c, c.leaving.rim))
+    else {
         return Err(c.refused());
     };
-    // a vertex on the plane is a crossing like any other
+    // a vertex on the plane is a crossing like any other (between two arcs a chain end
+    // is taken on each side as it reaches the plane, and the faces join images that meet)
     let crossing = |e: End| match e {
-        End::Chain(p) if c.height(p).abs() <= c.zone => End::Crossing(p),
+        End::Chain(p) if !c.two_arcs() && c.height(p).abs() <= c.zone => End::Crossing(p),
         e => e,
     };
     // where each run reaches the plane at a stretch's end
     let ends = |e: End| -> Result<(Point3, Point3), MakeError> {
         match e {
+            // between two arcs a crossing where the cuts meet is where both leads carry the
+            // point, to one point of the plane
+            End::Crossing(p) if c.two_arcs() => {
+                let q = c
+                    .image(&c.arriving, p, None, true)
+                    .ok_or_else(|| c.refused())?;
+                Ok((q, q))
+            }
             End::Crossing(p) => {
                 let (x, y, _) = c.carrier();
                 let q = c.at + x * p.x + y * p.y;
                 Ok((q, q))
             }
             End::Chain(p) => {
-                let ia = c.image(&c.arriving, p, c.arriving.arc, true);
-                let ib = c.image(&c.leaving, p, c.leaving.arc, false);
+                let ia = c.reach(p, true);
+                let ib = c.reach(p, false);
                 ia.zip(ib).ok_or_else(|| c.refused())
             }
         }
@@ -788,7 +967,8 @@ pub(super) fn filled(
         arriving.as_ref().unwrap_or(a),
         leaving.as_ref().unwrap_or(b),
     );
-    let (Some(cut_a), Some(cut_b)) = (Cut::of(a, c), Cut::of(b, c)) else {
+    let (Some(cut_a), Some(cut_b)) = (Cut::of(a, c, c.arriving.rim), Cut::of(b, c, c.leaving.rim))
+    else {
         return Err(c.refused());
     };
     let mut out = Vec::new();
@@ -801,8 +981,8 @@ pub(super) fn filled(
         let (b0, b1) = (on(&cut_b, fb)?, on(&cut_b, tb)?);
         // the stretch's middle on each cut, which way round a closed cut runs
         let (ma, mb) = if cut_a.closed || cut_b.closed {
-            let ia = c.image(&c.arriving, st.mid, c.arriving.arc, true);
-            let ib = c.image(&c.leaving, st.mid, c.leaving.arc, false);
+            let ia = c.reach(st.mid, true);
+            let ib = c.reach(st.mid, false);
             let (ia, ib) = ia.zip(ib).ok_or_else(|| c.refused())?;
             (on(&cut_a, ia)?, on(&cut_b, ib)?)
         } else {
