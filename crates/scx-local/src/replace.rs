@@ -199,12 +199,6 @@ pub enum ReplaceUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// The new surfaces meet tangent along an edge and no crossing places its vertices:
-    /// every curve at a vertex touches the surfaces it would be cut by.
-    TangentMeet {
-        /// The edge.
-        edge: EdgeId,
-    },
     /// The general surface intersection of a pair with a NURBS side, or of an analytic
     /// pair with no closed form here, could not answer:
     /// its own cause, or `Uncertified` for a branch whose certificate is looser than half

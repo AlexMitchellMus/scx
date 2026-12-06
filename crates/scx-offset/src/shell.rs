@@ -48,9 +48,7 @@
 //! on the open face's surface where it reaches it: a capsule open at its dome keeps the dome
 //! up to its inner wall. Open faces that meet on one stored sphere open as one face
 //! ([`one_dome`]), so a split of the dome does not move the rim. Where the offset cannot
-//! reach a flat open face, the wall ends in a flat face under the edge: the cavity steps
-//! square up to the opening from the wall's offset, the lens the step cuts in the open face's
-//! neighbour resolved by `scx_local`'s crossing (PF1283 to PF1285).
+//! reach a flat open face, the wall ends in a flat face under the edge (`bridge`).
 //!
 //! The result passes the executive's gate (no loops crossing on a plane face, no two faces
 //! passing through each other), so a cavity reaching through the outside is
@@ -199,7 +197,17 @@ pub fn shell(
         let changes = joined.then(done.changes, &done.body, |o| o);
         return Ok(Done::new(done.body, changes, done.report));
     }
-    let hollowed = |body: &Brep, cx: &mut Cx<'_>| hollow(body, open, thickness, join, cx);
+    // A flat open face smooth to a wall that stays: the wall is bridged to the open plane
+    // (`bridge`), decided before anything is built, as the pin decides it.
+    let hollowed = |body: &Brep, cx: &mut Cx<'_>| {
+        if t < 0.0
+            && join == Join::Extend
+            && let Some(done) = crate::bridge::shell_bridged(body, open, thickness, cx)?
+        {
+            return Ok(done);
+        }
+        hollow(body, open, thickness, join, cx)
+    };
     let on = |cleared: Option<crate::seams::Cleared>, cx: &mut Cx<'_>| match cleared {
         None => hollowed(body, cx),
         Some(cleared) => {
