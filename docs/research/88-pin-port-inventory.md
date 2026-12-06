@@ -43705,6 +43705,93 @@ refuses the ring, so there is no before figure for it.
 
 sampled: none new. retries: none. slow-downs: the double proof above (declared). solidcore
 bugs: none. pin-shape: none.
+
+## sketch3 slice 1 as built (12-06): PF1306, rank at a tangency the solve stops short of
+
+Parity table PT1 GAP-WRONG: `construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=32`
+gave dof 1 where truth (and the pin) give 0. The scene: P fixed, P Q R a rigid triangle, Q-R
+at a horizontal distance 32 equal to |QR|. Turning the triangle about P, the offset is
+`32 cos θ`, so it holds only at θ = 0: an isolated double root, every point fixed, dof 0.
+
+Cause: `scx_sketch::rank`'s second-order test (`blocked`, research 79 SK9) took its null vector
+and the range of J from a fresh Gram-Schmidt at `1e-9` relative, not from the rank walk. The
+solve converges only linearly at a double root and stops about 1e-6 mm short of it, where the
+dependent row (the offset's) is off the distance row by more than `1e-9` but well within the
+rank's `2E`. Read at rounding level the four rows spanned every direction, so `h` lay in the
+"range" (`|h_perp|` ~ 5e-34, the "Open 2" of research 79 SK9 and SK10b) and the null vector was
+noise. Now both come from the walk's split: the null vector of the independent rows, and the
+part of `h` outside the range as `|l' h| / |l|` with `l` the dependency's left null vector
+(`l_dep = 1`, `l_j = -a_j` from the walk's combination). At the scene `l` pairs the offset row
+with the QR distance row, whose second derivative along the turn is `32 ω²` against the
+offset's 0, so the flex is blocked and the rank is full. The test is the same SK9 test, now
+consistent with the rank it corrects; it also needs exactly one dependent row (before it
+accepted none).
+
+Pin: the pin also reports dof 0 here, by its LM stopping 2.4e-4 off the tangency (max
+residual 8e-10), where its rank tolerance sees the offset row as independent; it has no
+second-order test. scx gives 0 at the solve's point and at the exact tangency.
+
+Mapping: none (scx's own rank analysis; no pin function ported).
+
+Tests added: `scx-sketch` `memory::touching_cluster_fixes_its_points` (dx 32 and 31 from the
+pin's start, dof 0 at the solve's point; at the exact tangency rank full and no redundancy).
+Replay row `#dx=32` moves differs -> match-truth. None removed.
+
+Cost: no added work. The branch runs only on a component with one surplus null direction and
+one met dependent row, as before; it now orthonormalises one row fewer and drops the column
+Gram-Schmidt. sampled: none. retries: none. slow-downs: none (no added work). solidcore bugs:
+none. pin-shape: none.
+
+## sketch3 slice 2 as built (12-06): PF1362, the "Tangent" replay rows
+
+The six rows parity table PT2 counted as "constraint kind missing: Tangent" were listed from
+an old scan: scx-sketch has had `TangentLine`/`TangentCircles` (and `Radius`) since SK10. Each
+was read again:
+
+- `tests.rs::profiles_split_at_crossings_and_touch_points`: now replayed as two profile rows.
+  `#crossing` (a line across a circle): two half discs of 50π, match-truth. `#belt` (two
+  circles, r 20 and 10, joined by two lines tangent to both, their ends held on the circles):
+  the two discs and the band, match-truth (3 profiles, total over 500π, the test's own bar).
+  The second circle's centre is free, so the band's area depends on where the solve leaves it:
+  the pin keeps it at d = 49.88 (band 741.27), scx at d about 45.9 (band 623.68); both are exact
+  belts, the band matching the closed form for its d.
+- `a_fillet_the_solve_leaves_in_place_keeps_its_short_arc_against_a_mirrored_reference`,
+  `a_midpoint_on_a_fillet_stays_satisfied_when_the_solve_swaps_its_ends`,
+  `a_mirrored_fillet_over_three_quarters_of_a_turn_stays_the_arc_its_lines_leave`: these test
+  the pin's `solver.rs` `solve_sensed`/`settle`/`turn`/`swap_arc_ends`/`mirror_arc` (an arc's
+  stored ends swapped or mirrored after a solve, judged against a reference). scx-sketch
+  solves variables and holds no curve record with arc ends, so the rule has no home there yet;
+  reason reworded, still unsupported. Open: whether it belongs in scx-sketch (a post-solve
+  query over arcs given as centre/end points) or in the SolidCraft adapter.
+- `coincident_tangent_tests.rs::constraint_residual_still_shows_a_violated_tying_constraint`:
+  the pin's `constraint_residual` (one constraint's residual at the stored values) has no
+  public scx-sketch counterpart (`worst` is crate-private; the solve names residuals only of
+  unmet constraints). Reworded, still unsupported.
+- `a_tangent_to_an_ellipse_or_a_conic_touches_and_never_crosses`: curve kinds Ellipse and
+  Conic are missing (PF1366, parked); reworded.
+
+Mapping: none ported (replay rows only). Tests added: the two profile rows above; none
+removed. Replay census: match-truth 176 -> 178, unsupported 133 -> 132, totals 466 -> 467.
+sampled: none. retries: none. slow-downs: none (test rows only). solidcore bugs: none.
+pin-shape: none.
+
+## sketch3 slice 3 as built (12-06): PF1358, the pin's profiles3d tests replayed
+
+PF1358 counted the pin's 17 `profiles3d_tests.rs` tests as "3-D wire sketch (scx-sketch is
+2-D)", unsupported. The pin's `profiles3d::find_planar_3d_profiles` is already ported whole as
+`scx_planar::wire3d::find_planar_3d_profiles` (research 88 PT40), with its own tests in
+`scx-planar/tests/wire3d.rs`; the replay listing was stale. The 17 tests are now replayed
+against it in `scx-difftest` `t_sketch_profiles3d` (rows of the sketch replay), each with the
+pin test's own assertions: all 17 match-truth (closed-form areas, counts, planes, holes).
+Where the pin draws a wire through its record's sampler (`add_drawn_wire_in`,
+`add_drawn_arc_in`: the spline, arc and fit-wire tests), the scene passes a polyline of the same
+curve (a natural cubic through the fit points; 64 chords of the arc): the sampling is the
+record's, the test is of the loop finding. The spline loop's area is 2291.41 (the issue's 2-D
+twin patches to 2291.5).
+
+Mapping: none new (`find_planar_3d_profiles` already whole, PT40). Tests added: 17 replay rows;
+none removed. Replay census: match-truth 178 -> 195, unsupported 132 -> 115. sampled: none.
+retries: none. slow-downs: none (test rows only). solidcore bugs: none. pin-shape: none.
 ## surfacing5 slice 1 as built (12-06): PF1548, a touching sew's contact line as one radial edge
 
 - `scx_make::sewn` (`sew_touching`): where four faces meet along a straight edge with material
