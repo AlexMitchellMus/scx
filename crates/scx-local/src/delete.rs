@@ -926,7 +926,9 @@ fn plan(
             } else if let Some(rests) = clears(body, f, cycles, gone, (held, &hull), work.tol)? {
                 clear.insert(f);
                 plan.apart.extend(rests.into_iter().map(|n| (n, Some(f))));
-            } else if net_apart(work, f, &reached, touch)? {
+            } else if net_apart(work, f, &reached, touch)?
+                || flat_apart(body, f, &added.pieces, &faces, zone, work.tol)
+            {
                 clear.insert(f);
             }
         }
@@ -1325,6 +1327,41 @@ fn misses_boxes(surface: &Surface, held: Held, boxes: &[Extent3d], tol: f64) -> 
         })
 }
 
+/// Whether plane face `f` keeps apart from the heal where the closure built its patch as faces
+/// (`pieces`, [`Reach::pieces`]): each piece and each deleted face (`gone`) boxed in the
+/// plane's own frame ([`Held::of`] the face: its normal one of the axes) lies wholly on one
+/// side of the plane by more than `tol` ([`misses_boxes`]). The patch is the kept pieces, and
+/// the neighbours grow by exactly them, so nothing the heal adds lies outside them; the boxes
+/// the gate holds in the deleted faces' frame are larger than a piece turned against it (a
+/// plane piece ending just above a bottom face, `fillet1019_6`).
+fn flat_apart(
+    body: &Brep,
+    f: FaceId,
+    pieces: &[(Brep, Vec<FaceId>)],
+    gone: &[FaceId],
+    zone: f64,
+    tol: f64,
+) -> bool {
+    let Some(face) = body.face(f) else {
+        return false;
+    };
+    if pieces.is_empty() || !matches!(face.surface(), Surface::Plane(_)) {
+        return false;
+    }
+    let held = Held::of(body, &[f]);
+    let mut boxes = Vec::new();
+    let made = pieces
+        .iter()
+        .flat_map(|(b, fs)| fs.iter().map(move |&p| b.face(p)));
+    for p in made.chain(gone.iter().map(|&g| body.face(g))) {
+        let Some(b) = p.and_then(|p| held.face(p, zone)) else {
+            return false;
+        };
+        boxes.push(b);
+    }
+    misses_boxes(face.surface(), held, &boxes, tol)
+}
+
 /// Whether face `f` is a whole sphere (each edge collapsed or a seam of `f` alone) that
 /// touches or crosses carrier `c` where the heal reaches: its closed-form distance to the
 /// carrier's surface within `tol`, and its point nearest that surface in a gap box. Its
@@ -1585,6 +1622,10 @@ struct Reach {
     fine: bool,
     /// The middle of a shaft nothing the closure adds or takes off reaches.
     core: Option<mouths::Core>,
+    /// The patch's own faces, where the closure builds them as faces of their own (the
+    /// extended rings' kept pieces, [`extended`]): a plane the boxes name is apart from the
+    /// heal when each of them and each deleted face keeps to one side of it ([`flat_apart`]).
+    pieces: Vec<(Brep, Vec<FaceId>)>,
 }
 
 impl Reach {
@@ -1594,6 +1635,7 @@ impl Reach {
             split: false,
             fine: false,
             core: None,
+            pieces: Vec::new(),
         }
     }
 }
@@ -1856,7 +1898,7 @@ fn close(
                 Err(LocalError::Unsupported(LocalCause::Delete(
                     DeleteUnsupported::NeighbourCount { faces: f, count },
                 ))) => match extended::close(work, faces, c, plan, cx)? {
-                    Some(patch) => Ok(Reach::whole(patch)),
+                    Some(reach) => Ok(reach),
                     None => Err(DeleteUnsupported::NeighbourCount { faces: f, count }.into()),
                 },
                 r => r,
@@ -1869,7 +1911,7 @@ fn close(
             faces: f,
             count: 2,
         }))) => match extended::close(work, faces, c, plan, cx)? {
-            Some(patch) => Ok(Reach::whole(patch)),
+            Some(reach) => Ok(reach),
             None => Err(DeleteUnsupported::NeighbourCount { faces: f, count: 2 }.into()),
         },
         r => r.map(Reach::whole),
@@ -2049,6 +2091,7 @@ fn banded(
             split: true,
             fine: false,
             core: None,
+            pieces: Vec::new(),
         }),
         Err(
             e @ LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
@@ -2274,6 +2317,7 @@ fn ring_added(
             split: true,
             fine: true,
             core: None,
+            pieces: Vec::new(),
         });
     }
     let mut patch = work.held.curve(curve, ivl.min(), ivl.max())?;

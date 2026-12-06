@@ -56,7 +56,6 @@ use scx_brep::{
 use std::sync::Arc;
 
 use scx_curve::{Circle, Curve, Line};
-use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -168,7 +167,7 @@ fn selected(
     let mut faces = Vec::with_capacity(selection.faces.len());
     for &f in selection.faces {
         let face = body.face(f).ok_or_else(|| missing(Entity::Face(f)))?;
-        let across = check_face(face, step, zone.mm(), cx.stop)?;
+        let across = check_face(face, step, zone.mm(), cx)?;
         faces.push((face, across));
     }
     // A selected face's edges and vertices sweep with it, in its solid (the pin sweeps each
@@ -359,10 +358,10 @@ fn check_face(
     face: Face<'_>,
     step: Move,
     zone: f64,
-    stop: &Stop,
+    cx: &Cx<'_>,
 ) -> Result<Option<f64>, SweepSolidError> {
     if let (Move::Slide(v), false) = (step, matches!(face.surface(), Surface::Plane(_))) {
-        let across = slid_across(face, v, zone, stop)?;
+        let across = slid_across(face, v, zone, cx)?;
         for u in face.uses() {
             if !seam(face, u.edge().id()) {
                 slid_wall(u.edge(), v, zone)?;
@@ -506,7 +505,7 @@ fn transverse(
 /// meets it four times, a NURBS or procedural surface), [`SweepSolidUnsupported::CurvedSlide`]
 /// for one with a pole (a collapsed edge, whose point would sweep a path inside the piece)
 /// or not proved to cross one way.
-fn slid_across(face: Face<'_>, v: Vec3, zone: f64, stop: &Stop) -> Result<f64, SweepSolidError> {
+fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<f64, SweepSolidError> {
     let id = face.id();
     if !matches!(
         face.surface(),
@@ -527,7 +526,7 @@ fn slid_across(face: Face<'_>, v: Vec3, zone: f64, stop: &Stop) -> Result<f64, S
     let mut outside = |cell| face.side_of_cell(cell) == Some(UvSide::Outside);
     let [lo, hi] = face
         .surface()
-        .normal_angle_over(uv, v, &mut outside, &mut Budget::unlimited(), stop)
+        .normal_angle_over(uv, v, &mut outside, &mut cx.budget(), cx.stop)
         .map_err(MakeError::from)?
         .ok_or_else(unproved)?;
     let speed = v.length();
@@ -1427,7 +1426,7 @@ fn moved_piece(face: Face<'_>, step: Move, s: f64, cx: &Cx<'_>) -> Result<Brep, 
                 } => axis.cross(x - origin) * angle.signum(),
             };
             let uv = surface
-                .invert(x, None, None, &mut Budget::unlimited(), cx.stop)
+                .invert(x, None, None, &mut cx.budget(), cx.stop)
                 .map_err(MakeError::from)?
                 .into_foot()
                 .at;
@@ -1783,7 +1782,7 @@ fn attach_edge(
     };
     let uv = sweep
         .surface
-        .invert(x, None, None, &mut Budget::unlimited(), cx.stop)
+        .invert(x, None, None, &mut cx.budget(), cx.stop)
         .map_err(MakeError::from)?
         .into_foot()
         .at;

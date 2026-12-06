@@ -21,7 +21,6 @@ use scx_boolean::{BooleanError, NoItems, face_section};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
-use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
@@ -29,7 +28,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::frames::{FrameError, Path, Piece, Station, Stop, frames};
-use scx_surface::{Inversion, Plane, Surface};
+use scx_surface::{Inversion, Plane, Surface, SurfaceError};
 
 use crate::error::Caused;
 use crate::space_path::{PathSeg, SpaceBezier, catmull_rom};
@@ -358,11 +357,15 @@ pub fn face_section_along(
         .bounding_box()
         .map_or(0.0, |b| (b.max() - b.min()).length())
         .max(1e-9);
-    let mut budget = Budget::unlimited();
+    let mut budget = cx.budget();
     let foot = match surface
         .invert(at, None, None, &mut budget, cx.stop)
-        .map_err(|_| SectionCause::NotOnFace)?
-    {
+        .map_err(|e| match e {
+            // a spent budget or a set stop is the section's own refusal, not a point off the face
+            SurfaceError::Exhausted(x) => SectionCause::Section(x.into()),
+            SurfaceError::Stopped => SectionCause::Section(BooleanError::Cancelled),
+            _ => SectionCause::NotOnFace,
+        })? {
         Inversion::Inside(foot) | Inversion::Outside(foot) => foot,
     };
     if foot.point.distance(at) > size * 1e-3 + 1e-6

@@ -89,24 +89,52 @@ fn an_edge_of_a_circle_has_its_radius_and_a_tangent_square_to_it() {
     );
 }
 
+/// PF1489: the edge reads spend the caller's budget on the foot (and give its stop to the search), not their own.
+#[test]
+fn an_edge_read_ends_by_the_callers_budget() {
+    let (body, _) = the_block();
+    let e = edge_between(&body, pt(0.0, 0.0, 0.0), pt(10.0, 0.0, 0.0));
+    let p = pt(5.0, -3.0, 4.0);
+    let mut none = Budget::new(0);
+    assert!(matches!(
+        edge_distance(&body, e, p, &mut none, &Stop::new()),
+        Err(BodyqError::Exhausted { .. })
+    ));
+    let mut none = Budget::new(0);
+    assert!(matches!(
+        edge_closest_point(&body, e, p, &mut none, &Stop::new()),
+        Err(BodyqError::Exhausted { .. })
+    ));
+    // (A line's foot is a closed form and polls no stop; a NURBS edge's search does.)
+}
+
 #[test]
 fn an_edges_distance_is_to_its_interior_or_its_nearer_end() {
     let (body, _) = the_block();
     let e = edge_between(&body, pt(0.0, 0.0, 0.0), pt(10.0, 0.0, 0.0));
     // Over the middle: the distance to the line, sqrt(3^2 + 4^2).
-    let d = edge_distance(&body, e, pt(5.0, -3.0, 4.0), &mut b()).unwrap();
+    let d = edge_distance(&body, e, pt(5.0, -3.0, 4.0), &mut b(), &Stop::new()).unwrap();
     assert!(near(d.mm(), 5.0), "{d:?}");
     // Past the end: the distance to the end, 3.
-    let d = edge_distance(&body, e, pt(13.0, 0.0, 0.0), &mut b()).unwrap();
+    let d = edge_distance(&body, e, pt(13.0, 0.0, 0.0), &mut b(), &Stop::new()).unwrap();
     assert!(near(d.mm(), 3.0), "{d:?}");
     // The point and its parameter (the line's, from its start vertex).
-    let c = edge_closest_point(&body, e, pt(4.0, -3.0, 4.0), &mut b()).unwrap();
+    let c = edge_closest_point(&body, e, pt(4.0, -3.0, 4.0), &mut b(), &Stop::new()).unwrap();
     assert!((c.point - pt(4.0, 0.0, 0.0)).length() < 1e-12 && near(c.distance.mm(), 5.0));
-    let c = edge_closest_point(&body, e, pt(13.0, 0.0, 0.0), &mut b()).unwrap();
+    let c = edge_closest_point(&body, e, pt(13.0, 0.0, 0.0), &mut b(), &Stop::new()).unwrap();
     assert!((c.point - pt(10.0, 0.0, 0.0)).length() < 1e-15, "{c:?}");
     let on = edge_at(&body, e, c.parameter).unwrap();
     assert!((on.point - c.point).length() < 1e-12, "{c:?} {on:?}");
-    assert!(edge_distance(&body, EdgeId::from_raw(999), pt(0.0, 0.0, 0.0), &mut b()).is_err());
+    assert!(
+        edge_distance(
+            &body,
+            EdgeId::from_raw(999),
+            pt(0.0, 0.0, 0.0),
+            &mut b(),
+            &Stop::new()
+        )
+        .is_err()
+    );
 }
 
 #[test]

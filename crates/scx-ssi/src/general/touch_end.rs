@@ -54,6 +54,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
+use scx_surface::SurfaceError;
+
+use crate::error::SsiError;
 
 use super::sampled::turn;
 
@@ -85,6 +88,11 @@ impl TouchEnd {
 
 /// The common tangency at the unresolved square of middle `at` and size `size`, and how the
 /// surfaces meet there, at resolution `res` (module docs); `None` where no contact is proved.
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] and [`SsiError::Stopped`] from the feet's inversions: the answer
+/// never depends on the budget, so they are passed up, not read as "no contact".
 pub(crate) fn touch_end(
     [a, b]: [&Surface; 2],
     [ae, be]: [&Extent2d; 2],
@@ -93,16 +101,33 @@ pub(crate) fn touch_end(
     res: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<(TouchEnd, Contact)> {
+) -> Result<Option<(TouchEnd, Contact)>, SsiError> {
     if !(size.is_finite() && res > 0.0) {
-        return None;
+        return Ok(None);
     }
-    let mut foot = |s: &Surface, e: &Extent2d| {
-        s.invert(at, None, Some(e), budget, stop)
-            .ok()
-            .map(|f| f.into_foot().at)
+    let mut foot = |s: &Surface, e: &Extent2d| match s.invert(at, None, Some(e), budget, stop) {
+        Ok(f) => Ok(Some(f.into_foot().at)),
+        Err(SurfaceError::Exhausted(x)) => Err(SsiError::Budget(x)),
+        Err(SurfaceError::Stopped) => Err(SsiError::Stopped),
+        // No foot: no contact is proved there (a decided answer, not the budget's).
+        Err(_) => Ok(None),
     };
-    let (ua, ub) = tangency([a, b], [foot(a, ae)?, foot(b, be)?])?;
+    let (Some(fa), Some(fb)) = (foot(a, ae)?, foot(b, be)?) else {
+        return Ok(None);
+    };
+    Ok(contact_at([a, b], [ae, be], at, size, res, [fa, fb]))
+}
+
+/// [`touch_end`] from the feet of `at` on the two surfaces.
+fn contact_at(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    at: Point3,
+    size: f64,
+    res: f64,
+    feet: [Point2; 2],
+) -> Option<(TouchEnd, Contact)> {
+    let (ua, ub) = tangency([a, b], feet)?;
     if !(ae.contains_point(ua, 0.0) && be.contains_point(ub, 0.0)) {
         return None;
     }
@@ -348,6 +373,7 @@ mod tests {
             &mut Budget::unlimited(),
             &Stop::new(),
         )
+        .unwrap()
     }
 
     fn turn_extent() -> Extent2d {
