@@ -60,6 +60,12 @@ fn vol(b: &Brep) -> f64 {
 /// is the plane square to axis `axis` (0 = x, 1 = y) through the origin, the plate on that
 /// axis' `side`; a nub (`Union`) or a socket (`Subtract`).
 fn sphere_on_plate(r: f64, axis: usize, side: f64, op: BooleanOp) -> Brep {
+    sphere_placed_on_plate(r, axis, side, op, &Frame::WORLD)
+}
+
+/// [`sphere_on_plate`] with the sphere placed by `at` (its poles on `at`'s z axis, its seam
+/// on its x axis).
+fn sphere_placed_on_plate(r: f64, axis: usize, side: f64, op: BooleanOp, at: &Frame) -> Brep {
     let doc = Document::default();
     let w = 5.0 * r;
     let mut o = [-w / 2.0; 3];
@@ -78,7 +84,7 @@ fn sphere_on_plate(r: f64, axis: usize, side: f64, op: BooleanOp) -> Brep {
     )
     .unwrap()
     .body;
-    let ball = scx_make::sphere(&Frame::WORLD, mm(r), &mut PlainCx::new().cx(&doc))
+    let ball = scx_make::sphere(at, mm(r), &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
     with_cx(|cx| boolean(&plate, &ball, op, cx)).unwrap().body
@@ -200,6 +206,106 @@ fn one_edge_of_a_rim_through_a_spheres_poles_rounds_alone() {
         }
     }
     assert!(owing > 0, "no rim round owes the pole's tangency read");
+}
+
+/// The pin's `a_round_where_a_sphere_meets_a_face_through_its_poles_builds` (#18829, #18826;
+/// row PF1369): the whole rim of a sphere centred on a plate's face square to x or y, through
+/// both its poles, rounded in one ask, builds a sound solid and adds (nub) or takes off
+/// (socket) the whole ring. The rim's edges join at the poles, where the sphere's collapsed
+/// pole edges stand beside them: points, not side edges.
+#[test]
+fn a_whole_rim_through_a_spheres_poles_rounds() {
+    let (r, f) = (0.975, 0.3);
+    let whole = ring(r, f);
+    for (axis, side, op) in [
+        (1, 1.0, BooleanOp::Union),
+        (1, -1.0, BooleanOp::Union),
+        (0, 1.0, BooleanOp::Union),
+        (0, -1.0, BooleanOp::Union),
+        (1, 1.0, BooleanOp::Subtract),
+        (1, -1.0, BooleanOp::Subtract),
+        (0, 1.0, BooleanOp::Subtract),
+    ] {
+        let case = format!("axis {axis}, plate on {side}, {op:?}");
+        let b = sphere_on_plate(r, axis, side, op);
+        let edges: Vec<EdgeId> = rim(&b, r, axis).into_iter().map(|e| e.0).collect();
+        let before = vol(&b);
+        let ask = BlendAsk {
+            edges,
+            size: Size::Radius(mm(f)),
+            section: Section::Circle,
+        };
+        let got = with_cx(|cx| blend(&b, &[ask], cx))
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+            .done
+            .body;
+        let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Import).unwrap().class);
+        assert_eq!(class, Class::Solid, "{case}");
+        let sign = if op == BooleanOp::Union { 1.0 } else { -1.0 };
+        let changed = vol(&got) - before;
+        assert!(
+            (changed - sign * whole).abs() <= 1e-9 * before + 1e-12,
+            "{case}: the volume changed by {changed}, not {}",
+            sign * whole
+        );
+    }
+}
+
+/// The pin's `a_round_on_a_sphere_s_rim_turned_about_the_face_normal_builds` (row PF1369): the
+/// sphere turned about z by `seam`, then about y (the plate's face normal) by `turn`, so its
+/// poles stay on the rim at other places, a rim vertex 5 degrees from a pole at 5, and at seam
+/// 200 a join on the sphere's seam. The whole rim rounded in one ask builds a sound solid and
+/// adds (nub) or takes off (socket) the whole ring.
+#[test]
+fn a_round_on_a_sphere_s_rim_turned_about_the_face_normal_rounds() {
+    let (r, f) = (0.975, 0.3);
+    let whole = ring(r, f);
+    let mut failed = Vec::new();
+    for turn in [5.0_f64, 30.0, 137.0] {
+        for seam in [0.0_f64, 200.0] {
+            for (side, op) in [
+                (1.0, BooleanOp::Union),
+                (-1.0, BooleanOp::Union),
+                (1.0, BooleanOp::Subtract),
+            ] {
+                let case = format!("turned {turn} about y, seam turned {seam}, {op:?} on {side}");
+                let (t, s) = (-turn.to_radians(), -seam.to_radians());
+                let (ct, st) = (fmath::cos(t), fmath::sin(t));
+                let (cs, ss) = (fmath::cos(s), fmath::sin(s));
+                let at = Frame::new(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Vec3::new(st, 0.0, ct),
+                    Vec3::new(cs * ct, ss, -cs * st),
+                )
+                .unwrap();
+                let b = sphere_placed_on_plate(r, 1, side, op, &at);
+                let edges: Vec<EdgeId> = rim(&b, r, 1).into_iter().map(|e| e.0).collect();
+                let before = vol(&b);
+                let ask = BlendAsk {
+                    edges,
+                    size: Size::Radius(mm(f)),
+                    section: Section::Circle,
+                };
+                let got = match with_cx(|cx| blend(&b, &[ask], cx)) {
+                    Ok(x) => x.done.body,
+                    Err(e) => {
+                        failed.push(format!("{case}: {e:?}"));
+                        continue;
+                    }
+                };
+                let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Import).unwrap().class);
+                assert_eq!(class, Class::Solid, "{case}");
+                let sign = if op == BooleanOp::Union { 1.0 } else { -1.0 };
+                let changed = vol(&got) - before;
+                assert!(
+                    (changed - sign * whole).abs() <= 1e-9 * before + 1e-12,
+                    "{case}: the volume changed by {changed}, not {}",
+                    sign * whole
+                );
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// The straight edge of `b` through `p`, between its ends (a chamfer shortens its neighbours).

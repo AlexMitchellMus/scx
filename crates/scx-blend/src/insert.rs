@@ -5956,6 +5956,13 @@ impl Insert<'_> {
         for (x, w, v) in self.rolls.reends() {
             self.reend(x, w, v, budget)?;
         }
+        // a pole the blended edges ran through (row PF1369) leaves its faces' loops before
+        // their gaps are closed, which its stale use would split
+        for &v in &corners {
+            if !is_capped(v) && !extended.iter().any(|x| x.vertex == v) {
+                self.drop_poles(v)?;
+            }
+        }
         // a lens past a chain's end (row PF997): the side edges at the chain's end re-end at
         // the rails' ends by the join, the end face takes the three cuts between them, and
         // the end link leaves its supports' loops
@@ -6302,6 +6309,50 @@ impl Insert<'_> {
         }
         self.continued.extend(extended.iter().map(|x| x.vertex));
         self.rolls.sweep(self.draft);
+        Ok(())
+    }
+
+    /// Takes out the collapsed edges at `v` (a sphere's pole the blended edges run through, row
+    /// `PF1369`) with their uses, before `v` goes: the rails pass the pole by, so the support
+    /// keeps no point of it. The pin's body has no such edge; scx's sphere has one at each pole
+    /// its loop passes.
+    fn drop_poles(&mut self, v: VertexId) -> Result<(), InsertError> {
+        let Some(vx) = self.draft.vertex(v) else {
+            return Ok(());
+        };
+        let poles: Vec<EdgeId> = vx
+            .edges()
+            .filter(|e| {
+                matches!(e.geometry().shape, EdgeShape::Collapsed) && e.geometry().ends == [v, v]
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        if poles.is_empty() {
+            return Ok(());
+        }
+        let faces: Vec<FaceId> = self
+            .draft
+            .faces()
+            .filter(|f| {
+                f.record()
+                    .loops
+                    .iter()
+                    .any(|l| l.uses.iter().any(|u| poles.contains(&u.edge)))
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        for face in faces {
+            self.draft
+                .edit_face(face, |rec| {
+                    for l in &mut rec.loops {
+                        l.uses.retain(|u| !poles.contains(&u.edge));
+                    }
+                })
+                .ok_or(InsertError::Loop { face })?;
+        }
+        for e in poles {
+            self.draft.remove_edge(e);
+        }
         Ok(())
     }
 
@@ -6978,8 +7029,17 @@ impl Insert<'_> {
                 .clone();
             budget.charge(1)?;
             let seam = e.fins().filter(|fin| fin.face == r.face()).count() == 2;
+            // the edge's end at the corner, where it is cut first (both ends at a closed one)
+            let ends = e.geometry().ends;
+            let from = (ends[0] != ends[1]).then(|| {
+                if ends[0] == v {
+                    interval.min()
+                } else {
+                    interval.max()
+                }
+            });
             let t = crossing(
-                &curve, &interval, r, &support, self.reach, budget, self.stop,
+                &curve, &interval, r, &support, self.reach, from, budget, self.stop,
             )?
             .filter(|(t, _)| over.min() < *t && *t < over.max());
             match t {
@@ -6987,8 +7047,11 @@ impl Insert<'_> {
                     let places = r
                         .curve()
                         .proved_places(over, &curve, interval, self.reach, self.stop)?;
-                    let proved =
-                        matches!(places.as_deref(), Some([p]) if p.at[0].contains_value(t, 0.0));
+                    // the two meet at most once in each place, so a root in one is that
+                    // place's crossing (an edge crossing the rail twice has two places)
+                    let proved = places
+                        .as_deref()
+                        .is_some_and(|ps| ps.iter().any(|p| p.at[0].contains_value(t, 0.0)));
                     found.cuts.push(Cut { t, gap, proved });
                 }
                 None if closed && seam => {
@@ -8764,7 +8827,7 @@ impl Insert<'_> {
                     .clone();
                 budget.charge(1)?;
                 let (t, gap) = crossing(
-                    &curve, &interval, r, &support, self.reach, budget, self.stop,
+                    &curve, &interval, r, &support, self.reach, None, budget, self.stop,
                 )?
                 .filter(|(t, _)| over.min() < *t && *t < over.max())
                 .ok_or(InsertError::Trim {
@@ -11690,8 +11753,12 @@ const CROSS_GRID: u32 = 32;
 const CROSS_STEPS: u32 = 64;
 
 /// Where rail `r` crosses `curve` (over `interval`) on `support`: the root of the rail's
-/// signed offset across the curve whose foot lies on it within `reach`, nearest the curve,
-/// and its distance from it.
+/// signed offset across the curve whose foot lies on it within `reach`, and its distance
+/// from it. Of several, `from` (the curve's parameter at the corner it is asked for) keeps
+/// the one whose foot is nearest that end along the curve: an edge from a corner is cut
+/// where it first meets the rail, and a rail an edge crosses twice (a sphere's meridian
+/// between two poles on its rim, row PF1369) is cut at each corner by its own crossing.
+/// Without `from`, the one nearest the curve.
 /// A NURBS curve's feet are found by the budgeted search ([`Curve::invert_within`]): a
 /// lofted wall's seam is cubic (row `PT9`).
 ///
@@ -11705,6 +11772,7 @@ fn crossing(
     r: &FaceRail,
     support: &Surface,
     reach: f64,
+    from: Option<f64>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, f64)>, InsertError> {
@@ -11725,7 +11793,9 @@ fn crossing(
     };
     let over = r.over();
     let at = |k: u32| over.min() + over.length() * f64::from(k) / f64::from(CROSS_GRID);
-    let mut best: Option<(f64, f64)> = None;
+    // the kept root, its distance from the curve and its rank (the distance, or how far its
+    // foot lies from `from` along the curve)
+    let mut best: Option<(f64, f64, f64)> = None;
     let Some(first) = side(at(0), budget)? else {
         return Ok(None);
     };
@@ -11757,16 +11827,19 @@ fn crossing(
                 }
             }
             let t = if lo.1.abs() <= hi.1.abs() { lo.0 } else { hi.0 };
-            if let Some(d) = foot_on(curve, interval, r.curve().point(t), budget, stop)?
-                && d <= reach
-                && best.is_none_or(|b| d < b.1)
+            if let Some(Inversion::Inside(foot)) =
+                invert_on(curve, interval, r.curve().point(t), budget, stop)?
+                && foot.distance <= reach
             {
-                best = Some((t, d));
+                let rank = from.map_or(foot.distance, |a| (foot.at - a).abs());
+                if best.is_none_or(|b| rank < b.2) {
+                    best = Some((t, foot.distance, rank));
+                }
             }
         }
         prev = here;
     }
-    Ok(best)
+    Ok(best.map(|b| (b.0, b.1)))
 }
 
 /// Where both caps at a vertex are built into their walls (row `PF1018`), the edge the two
