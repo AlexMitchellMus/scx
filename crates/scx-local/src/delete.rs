@@ -450,6 +450,7 @@ pub(crate) fn delete_by(
         sampled: None,
         noded: Vec::new(),
         held: Held::WORLD,
+        open: BTreeSet::new(),
     };
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
     // the loops it leaves to be checked once built.

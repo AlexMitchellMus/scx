@@ -20,6 +20,9 @@ scx-stitch = { path = "../scx-stitch" }
 
 [dev-dependencies]
 scx-mass = { path = "../scx-mass" }
+# A Boolean on an opened threaded body (PF1270).
+scx-boolean = { path = "../scx-boolean" }
+scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [lints]

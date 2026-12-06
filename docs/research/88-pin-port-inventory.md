@@ -38815,6 +38815,20 @@ The segment kinds added in sweep-surf3 (hyperbola arcs, Béziers past degree 3) 
 Tests: scx-make `sweep_turn::tests::arc_form_refuses_a_kind_it_does_not_read_by_name`, `sweep_revolved::tests::remapped_refuses_a_kind_it_does_not_read_by_name`, `loft::a_section_with_a_hyperbola_is_refused_by_kind`; scx-teeth `pair::a_part_of_a_segment_kind_not_read_is_refused_by_kind`; scx-sheetmetal `seg::a_planar_cubic_is_refused_by_kind`. None removed.
 
 sampled: none. retries: none. slow-downs: none measured. No corpus case carries a hyperbola or a Bézier section; `Outline::new` reads each piece's shape once (a few per tooth), work `Body::of_outline` did before.
+
+## sweep-surf5 port slice 2 as built (12-06): PF1203, a Gⁿ blend continued across its section past a foot
+
+The pin's `blend_extended` across `t` for a Gⁿ section, the arm sweep-surf4 slice 2 refused by name.
+
+- `BlendNet::thumbweight` (the pin's `surface::extend::blend::thumbweight` and, for it, `recertify_with_thumbweight`'s enclosure): the equal-area weight enclosed at every station of the net, the hull over its spans of the constant term of the weight's series along the spine parameter. That series is the one the span's certificate reads (`smooth::weight_over`, through `SectionMemo::weight_series` of the cosine between the radii). The span's station series is `span_solved`, factored out of `certify` so both read one route. It is worked out again on each ask, as the pin's recertify is; nothing is stored, and the record is unchanged.
+- `section_weight_range` takes the thumbweight and has the Gⁿ arm; `gn_weight_range` is ported as is (`A B^n C^n` at the interval's far and near points and the box's corners, rounded by `gamma_(4n+8)`). A weight that vanishes past the foot gives no face (`WeightVanishes`, as a continued net's weight that is not positive); bounds not finite and positive are `NotExact`.
+- The growth's degree is `m = 3 n + 1 + q`, as the pin's `section_degree`.
+- Refused by name: a middle-radius Gⁿ section (scx-only fullness, its weight solved station by station, no enclosure), a net with joints, a span not certified (sampled, unproven, closing piece). The pin has no middle-radius fullness. Its constant thumbweight has no scx twin.
+- Two-arc circles and conics stay refused by name.
+
+Tests: scx-surface `extend::a_gn_round_grown_past_a_foot_has_its_bound_grown_over_its_thumbweight` (ports both pin G^n tests: the enclosure is narrow, and below 0 for the square corner; the bound is the closed form `eps T_m(2te-1) vhi / vlo ((1 - w) / (1 + w (te - 1)))^2`; the source part is kept bit for bit; a long ask stops short of `C = 0` or is refused); `extend::a_middle_radius_gn_round_past_a_foot_is_refused_by_name`. Removed on purpose: `extend::a_gn_round_past_a_foot_is_refused_by_name`. It asserted the refusal this slice lifts, and the new G² test covers the same round.
+
+sampled: none (the thumbweight is the certificate's proved enclosure). retries: none. slow-downs: a Gⁿ face continued across re-solves its spans' station series once per ask (only on that path, which refused before).
 ### Ledger rest 1 port slice 2 as built (12-05): PF946
 - `solidcore_ops::sweep::loft_sheet -> scx_make::loft::sheet::loft_sheet` (whole for this case). Where every section passes through one point at a joint of its curves, the sheet is no longer refused (`SectionsMeet`): the joint's parameter joins the grid's columns and the walls on either side are written as faces meeting only at that vertex. This matches the pin, which builds 2 faces / 6 edges / 5 vertices for two sections and 4 / 10 / 7 for three at degree 1. A point that is not a joint (inside a wall, or at an end of only some sections) is still `SectionsMeet`.
 - The body touching itself at a vertex with no shared edge is the CF1 form the contract admits under `Contacts::Refused`/`Radial`. `scx_check::check` reports it as one finding, `VertexNotManifold { pieces: 2 }` at the point, as it does for the washer outset in `offset_round`. No new rule or exemption.
@@ -38828,6 +38842,14 @@ sampled: none. retries: none. slow-downs: none measured. No corpus case carries 
 - Many missing decisions are refusals of built pin cases that scx already names (BL10, BL12, BL22b, BL29c, RailsCross, NotPlane/ConeWall, WireInFaceShell, VerticesWithinCoincidence, TouchBesideSheet). The ledger called those functions ported or replaced anyway.
 - retries: none. slow-downs: none (ledger/doc only). sampled: none. solidcore bugs: none.
 
+## blend-partials3 port slice 2 as built (12-06): PF1192 (a)
+- `fillet_geom::p5::calc_rail_limited_fillet_pair` / `split_end_rail` -> `scx_blend::turn::stepped_mitre` (partial: two nets now built; two analytic chamfers at a bevel still refused `Turn`, no case reaches them). Two chamfer nets on one cove that share no support, or whose side rails reach the step apart (`corner::mitre`), are stepped as the analytic + net pair is. `turn::stepped` admits the two-nets pair.
+- Which face is split: `turn::split_of`, the pin's `adjust_topology_nx2_with` rule (the face whose other side rail ends nearer the vertex is split, the farther kept), one rule for every pair. On every analytic + net case built the analytic face is the farther, so the exactness shortcut was dropped. Ends at one distance (the pin splits nothing) are refused `Apart`.
+- A kept net is read on its net continued past its box (`beyond` + `widen`), its rail keeps its row, and its cut by the side face is always marched (`march_on`); the closed form stays for an analytic face on a plane.
+- Case: `stepped_chamfers::tilted(k)`, the step part with the wide block's front tilted about the turn's line. Pin probe (bp1-pinprobe `stepped`) volumes, all valid: k 0.05 d 1 32960.769058043; k 0.1 d 0.5/1/1.5 32712.566723904 / 32702.745388031 / 32686.723090100; k 0.2 d 1 32186.640470951. scx builds all five sound at those volumes (1e-9 relative). k -0.1: the pin's pick fails, not tested.
+- Cost (op only, instructions, part built without and with the chamfer, difference): k 0.1 d 1 scx 1.80G vs pin 0.37G (4.9x); the existing analytic + net pair (k 0) scx 0.80G vs pin 0.33G (2.4x). Declared `// perf:` at the cut. No corpus case reaches the route (batch case-cost).
+- tests: `stepped_chamfers::two_chamfer_nets_on_one_cove_meet_on_their_rails_crossings` (new, five placements). None removed.
+- retries: none. sampled: none (the seam is the existing `Owed::RibTrace` march). slow-downs: op 4.9x the pin (above). solidcore bugs: none.
 ## blend-trace4 port slice 1 as built (12-06): PF1246, a curved edge with no speed at an end
 
 Branch `area-blend-trace4-1`. The pie's top arc written as `arc(t^2)` (a rational quartic whose first two control points are one, so `C'(t0) = 0`) rounded r 1 built as Trace Folds at `t = 1.9e-6` on main. It now builds at either still end and takes off the Pappus truth `(1 - pi/4)(pi/2)(9 + (1/6)/(1 - pi/4))`. The volume is 782.102502019721 to 1e-9, the pin's value.
@@ -38932,3 +38954,62 @@ Tests: scx-boolean `tests/touch.rs` new `a_tangent_hit_on_an_edge_crossing_at_th
 Cost: case-cost 5fc2695d6..e988c15d5 (980 cases): no status change, no case over 1.05, total 4559.2 -> 4563.8 G (1.001). The six cone-wall cases, op alone, instructions:u best of 3 on one pinned core, fcp8-1 -> this slice: 0.2 r2 56667 -> 56665 M; 0.3 r2 76385 -> 76395 M; 0.4 r2 100776 -> 100768 M; 0.6 r2 178517 -> 178540 M; 0.2 r1.2 74877 -> 74875 M; 0.3 r1.5 87309 -> 87299 M (0.4 r1.5, built before, 121475 -> 121503 M). All still 21-37x the pin (SD8 / PF1231, unchanged).
 
 - sampled: none. retries: none (the join is decided once from the contacts and enclosures). slow-downs: the two sine enclosures per candidate pair, within noise on every measured case (under 0.03%); the cone-wall cases stay at 21-37x the pin (SD8 / PF1231). solidcore bugs: none new.
+
+## offset-gaps 16 port slice 1 as built (12-06): PF1284 torus ring step, PF1285 a shell's flat open face
+
+Continues og15 (PF70's rest). The shell's route stays the bridge (`bridge::shell_bridged`); this
+slice brings the step route (the offset's own step walls, as the pin builds them inside its
+offset) to two more of the bridge's cases.
+
+- **PF1284** (`scx_local::replace::step::ring_support`): a ring step between a plane and a torus
+  round tangent to it along a crest or trough circle (the circle about the torus's axis at its
+  major radius, at the minor radius off its centre plane). The torus is read by its tangent plane
+  there, square to the axis; its offset keeps the centre circle, so the new trough lies on the
+  plane carried along the axis to the new minor radius, and the existing plane ring
+  (`ring_on_planes`) builds the wall, the cylinder of the circle's radius, exact. Decided up front
+  by `Work::reads_round` (a torus whose minor radius shrinks beside a plane that stays, or any
+  moved round beside a shell's flat open face). Pin: `is_step_across_edge` / `create_step_wall`
+  on the two trimmed circles.
+- **PF1285** (`scx_local::replace_faces_opened`, `scx_offset::join::offset_faces_opened`): the pin's
+  rule. In a shell, an edge between a wall and an open face, tangent, is bridged
+  (`edgeuse_offset`'s `shell_tangent_gap`) unless `record_open_face_crossings` certifies the wall's
+  offset, run straight on, crosses the open face; `reach::opening_crossing` returns no crossing for
+  a flat open face, and a round's offset is never continued past its tangent line. So every round
+  tangent to a flat open face steps, a growing (concave) round too. The shell's `hollow` passes its
+  open faces down to the replacement (`Work::open`); `reads_round` lets a moved round step to a
+  flat open face. Elsewhere (`offset_faces`, the local operation) the rule is unchanged: a round
+  steps only where it shrinks, as the pin's local operation steps only where `LocalReach::crossing`
+  finds no crossing.
+- Bridge switched off (an experiment, not committed): shell tests (158 matching `shell`) 155/158
+  before this slice, 157/158 after. Left: the box rounded clear of its hole (r 3), and PF70's
+  r 3.5 / r 4 (ignored), `TopologyChanges` on the top face (PF1283).
+- PF1283 (probe, not built): the pin's shell route at the hole. The hole's offset tube (r 3.5) crosses
+  the top's step edge (y = 6 - r), so the open top's loops cross: a one-sided lens (the tube and
+  the step wall pass through each other). The pin's `resolve_crossing_loops` leaves such walls for
+  its piecewise merge in a shell ("only the merge cuts the walls the crossing loops come from"),
+  and the merge cuts the tube along the step wall and on down the inner round. scx's
+  `crossing::cut_passing_walls` (the local operation's form) cuts a lens's two walls along one
+  face pair; here the other wall is a chain of faces (step wall, then round), listed under "Not
+  built yet" in crossing.rs (a lens whose walls pass through each other along more than one
+  face). Next: carry `cut_passing_walls` along the chain of faces of the other loop's walls.
+- Tests added: scx-offset `bridge::tests::a_concave_round_beside_a_flat_open_face_steps_to_it`
+  (wall 1 and 2, the pin's 731.845130 and 1211.123890 closed forms) and
+  `bridge::tests::a_rounded_bottom_open_steps_down_round_its_torus` (the step route alone, through
+  `hollow`); `shell_open_smooth::a_cylinder_rounded_at_its_bottom_moved_in_but_its_bottom_steps_down_round_the_torus`
+  (through `offset_faces`). Pin tests: `a_capsule_open_at_its_dome_and_at_its_rounded_bottom_bridges_only_the_bottom`
+  and the concave round's are already ported (`shell_open_smooth`), and pass with the bridge off.
+  None removed.
+- retries: none (decided from the surfaces, the radii and the open set before planning).
+- sampled: none.
+- solidcore bugs: none.
+## PF1270 as built (12-06, swap threads slice 1): imported screw sweeps stay on their nets
+
+Closed as **not needed** (coordinator ruling 12-06, option 1). A solidcore record's sweep face keeps its net as its geometry (`Kept::Form(Why::Sweep)`, the definition returned as data in `Opened::stored`), as the pin does (`adopt_sweeps` sets a label no evaluation reads). Building the face as `Surface::Procedural(Sweep{Screw})` from the definition was built and measured (kept on branch `area-swap-threads1-procedural`: `Screw::stationed` at the record's stations, `Sweep::from_generator`, the map's swap and signs turned into the normal, the pin's five-point `agrees` gate) and not taken:
+
+- **Tolerance.** SolidCraft makes threads at a ten-thousandth of the pitch (`crates/kernel` `smlib_sweeps::screw`), so a wall's bound is about `0.8e-4 x pitch` (1.16e-4 for M10x1.5) and every edge lies on the net, about 1e-4 off the definition: ten times the 1e-5 zone. Opening such a body on its definitions is refused (`Pcurve(PastReach)`, gap bracket [0, 2.26e-4]); passing it would need a tolerance raise (refused).
+- **Cost.** Where the net is fine enough (a rod made at 1e-6, bound 9.3e-7), the definition route builds and measures the pin's volumes, but costs far more than the net. instructions:u, best of 3, one core, op alone: open 0.41 G -> 8.31 G (20x); box half-cut 0.32 G -> 14.07 G (44x); slab cut at the groove's start 0.48 G -> 7.89 G (16x); boss union 0.39 G -> 0.55 G (1.4x).
+- **The ">5 min" claim** for Booleans on imported threaded bodies was not reproduced. A 10-turn M10x1.5 rod written by the pin as SolidCraft saves it (40 sweep faces, on nets): scx opens it in 0.12-0.16 s and runs the box cut in 0.10 s, the slab cut 0.05 s, the boss union 0.05 s (test profile); the pin (release) takes 1.32 s, 0.63 s, 1.43 s. Volumes agree with the pin's to 1e-12 relative (737.0490524587, 1244.9252013887, 3104.9114204011). If a slow threaded case turns up (parity2's rig cases), it reopens here.
+
+Ledger: `procedural_sweep::record::{sweep_of, agrees, adopt_sweeps}` -> not-needed with this reason.
+
+Tests added: `scx-import-sc tests/sweep_threads.rs`, `a_thread_at_solidcrafts_tolerance_keeps_its_nets` and `a_finely_made_thread_keeps_its_nets_and_measures_as_the_pins` (one-turn rods, fixtures in `tests/data`, README there): the walls stay nets, the definitions are stored, and the body and three Booleans (box cut, slab cut, boss union) measure the pin's volumes to 1e-9. No tests removed. retries: none. slow-downs: none (no code path changed). sampled: none. solidcore bugs: none.

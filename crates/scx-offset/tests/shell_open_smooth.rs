@@ -367,6 +367,32 @@ fn a_rounded_block_moved_in_but_its_top_steps_up_or_drops_the_round() {
     }
 }
 
+/// PF1284: a cylinder r 5, 10 high, its bottom rim rounded r 2, with every face but its
+/// bottom moved in by 1 (the cavity of the shell open at its bottom). The round's offset, the
+/// torus of minor radius 1 about the same circle, is tangent to the plane z = 1 along its
+/// trough, apart from the bottom that stays: a ring step wall, the cylinder r 3 from z = 0 to
+/// z = 1, closes it down to the bottom (the pin's `is_step_across_edge` and
+/// `create_step_wall` on the two trimmed circles). The rest is the cylinder r 4 from z = 1 to
+/// z = 9 less its bottom rim rounded r 1.
+#[test]
+fn a_cylinder_rounded_at_its_bottom_moved_in_but_its_bottom_steps_down_round_the_torus() {
+    // What rounding the rim r by q takes off.
+    let off = |r: f64, q: f64| {
+        2.0 * PI * (q * q * (r - 0.5 * q) - 0.25 * PI * q * q * (r - q) - q * q * q / 3.0)
+    };
+    for seam in SEAMS {
+        let b = rounded(&cylinder([0.0; 3], 5.0, 10.0, seam), 2.0, |p| {
+            p.z.abs() < 1e-9
+        });
+        let got = vol(&moved_in_but(&b, &level(&b, 0.0)));
+        near(
+            got,
+            9.0 * PI + 128.0 * PI - off(4.0, 1.0),
+            &format!("seam {seam}"),
+        );
+    }
+}
+
 /// The volume of [`rounded_block`]'s shell by 1, open at its top: the cavity's section is 18 by
 /// 9, less what the round r - 1 and the wall up to the round's crest keep.
 fn open_top(r: f64) -> f64 {
