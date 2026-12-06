@@ -68,6 +68,7 @@ mod fit;
 mod general;
 mod inward;
 mod join;
+pub mod line_split;
 mod nurbs_segments;
 mod offset;
 mod placement;
@@ -116,7 +117,8 @@ pub use offset::{
     PieceCarrier, PlanPiece, PlanRef, PlanRing, Section, offset, offset_within,
 };
 pub use placement::{
-    LoopPlacement, MAX_PIECES as MAX_PLACEMENT_PIECES, PlacementError, loop_nearest, placement,
+    LoopPlacement, MAX_PIECES as MAX_PLACEMENT_PIECES, PlacementError, carrier_crossings,
+    loop_nearest, placement,
 };
 pub use polyline::{
     PolylineClosest, PolylineCrossings, PolylineError, PolylineMeet, PolylineOverlap,

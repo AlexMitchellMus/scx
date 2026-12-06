@@ -735,7 +735,7 @@ solidcore::intersect::surface_intersector::singular_splits::piece_branch	solidco
 solidcore::intersect::surface_intersector::singular_splits::leave_along_branch	solidcore-kernel	intersect/surface_intersector/singular_splits.rs	605	44	ssi	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::intersect::surface_intersector::singular_splits::end_curves_at_singular_points	solidcore-kernel	intersect/surface_intersector/singular_splits.rs	1241	106	ssi	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::intersect::surface_intersector::tangent_tracer::TangentTracer::evaluate	solidcore-kernel	intersect/surface_intersector/tangent_tracer.rs	280	67	ssi	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::line_split::opposed_segment_splits	solidcore-kernel	line_split.rs	39	37	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::line_split::opposed_segment_splits	solidcore-kernel	line_split.rs	39	37	surface	ported	scx_planar::line_split::opposed_segment_splits	JUDGED	PF1387	area-swap-recheck1-1 (12-06): the same formulas; a bad tol or a non-finite input is a named LineSplitError instead of None
 solidcore::mass::enclosure::volume_sign_within_cells	solidcore-kernel	mass/enclosure.rs	650	11	mass	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::mass::enclosure::terms	solidcore-kernel	mass/enclosure.rs	697	3	mass	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::mass::enclosure::add_nz	solidcore-kernel	mass/enclosure.rs	741	9	mass	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -1531,7 +1531,7 @@ solidcore_ops::fit_projection::seg_ctrl_aabb_dist2	solidcore-ops	fit_projection.
 solidcore_ops::fuel::polar_boxes_built	solidcore-ops	fuel.rs	98	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::hlr::prepare_unless_freeform	solidcore-ops	hlr.rs	342	8	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::hlr::silhouettes_on	solidcore-ops	hlr.rs	423	19	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::line_split::opposed_segment_splits	solidcore-ops	line_split.rs	17	14	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_ops::line_split::opposed_segment_splits	solidcore-ops	line_split.rs	17	14	ops	replaced	scx_planar::line_split::opposed_segment_splits	JUDGED	PF1387	area-swap-recheck1-1 (12-06): forwarder of the kernel line_split
 solidcore_ops::measure::TrimmedFace::uv_bounds	solidcore-ops	measure.rs	131	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::measure::TrimmedFace::v_spans	solidcore-ops	measure.rs	136	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::measure::TrimmedFace::sample	solidcore-ops	measure.rs	141	8	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -1544,10 +1544,10 @@ solidcore_ops::offset::room_of_proved	solidcore-ops	offset.rs	492	8	ops	unmapped
 solidcore_ops::offset::room_answer	solidcore-ops	offset.rs	502	9	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::offset::replace_keeping	solidcore-ops	offset.rs	514	12	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::offset::thicken_closed	solidcore-ops	offset.rs	783	50	ops	partial	scx_offset::shell::shell	JUDGED	PI-ops	closed thicken: shell(body, no open face, t) one-sided; offset_sheet(t/2) then shell(-t) symmetric (pin tests held, swap-offset2 12-06); differs at a wall exactly the room inside (ball/cube give the solid back, pin refuses); new at pin 303f928276 (repin1)
-solidcore_ops::prism::segment_point	solidcore-ops	prism.rs	775	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::prism::segment_crossings	solidcore-ops	prism.rs	918	6	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::prism::loop_distance	solidcore-ops	prism.rs	930	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_ops::profile::seg_spans	solidcore-ops	profile.rs	94	3	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_ops::prism::segment_point	solidcore-ops	prism.rs	775	3	ops	replaced	scx_planar::Segment::point_at	JUDGED	PF1396	area-swap-recheck1-1 (12-06): the point a fraction s along a segment
+solidcore_ops::prism::segment_crossings	solidcore-ops	prism.rs	918	6	ops	ported	scx_planar::placement::carrier_crossings	JUDGED	PF1396	area-swap-recheck1-1 (12-06): where the carriers (lines, circles) of two segments meet; the pin test ported
+solidcore_ops::prism::loop_distance	solidcore-ops	prism.rs	930	3	ops	replaced	scx_planar::placement::loop_nearest	JUDGED	PF1396	area-swap-recheck1-1 (12-06): the gap between two loops, nought where they touch
+solidcore_ops::profile::seg_spans	solidcore-ops	profile.rs	94	3	ops	replaced	scx_planar::profile::Seg2::spans	JUDGED	PF1396	area-swap-recheck1-1 (12-06): the rational quadratic spans of a profile segment; the pin test ported
 solidcore_ops::session::<Declining as Answer>::refusal	solidcore-ops	session.rs	706	6	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::session::run_declining	solidcore-ops	session.rs	721	7	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_ops::session::with_body_proof	solidcore-ops	session.rs	1045	37	ops	unmapped			PI-ledger	new at pin 303f928276 (repin1)
