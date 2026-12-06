@@ -163,7 +163,6 @@ fn octa(r: f64) -> (Brep, [Point3; 6]) {
 
 /// Row `BL29c`: the pentagonal apex's five rounds alone. The pin builds it (21 faces).
 #[test]
-#[ignore = "PF1297: scx refuses SplitApex (row BL29c), the pin builds it"]
 fn the_pentagonal_apex_s_rounds_build_as_the_pin_s() {
     let (body, apex) = pentagonal();
     let asks = [round(edges_at(&body, apex), 1.0)];
@@ -172,7 +171,6 @@ fn the_pentagonal_apex_s_rounds_build_as_the_pin_s() {
 
 /// Row `BL29c`: every edge of the pentagonal pyramid. The pin builds it (31 faces).
 #[test]
-#[ignore = "PF1297: scx refuses SplitApex (row BL29c), the pin builds it"]
 fn the_pentagonal_pyramid_rounded_everywhere_builds_as_the_pin_s() {
     let (body, _) = pentagonal();
     let asks = [round(body.edges().map(scx_brep::Edge::id).collect(), 1.0)];
@@ -182,7 +180,6 @@ fn the_pentagonal_pyramid_rounded_everywhere_builds_as_the_pin_s() {
 /// Row `BL29c`: the rectangle a hair off square, whose inner planes meet on a ridge about 4.5e-6
 /// long. The pin builds it (19 faces).
 #[test]
-#[ignore = "PF1297: scx refuses SplitApex (row BL29c, ridge under the shortest built), the pin builds it"]
 fn the_pyramid_a_hair_off_square_rounded_everywhere_builds_as_the_pin_s() {
     let (a, b, h) = (6.0 + 1e-5, 6.0, 12.0);
     let c = [
