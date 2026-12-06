@@ -15,43 +15,40 @@
     clippy::disallowed_methods
 )]
 
-use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, SQRT_2};
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_planar::Segment;
 use scx_sheetmetal::hermite::{
     MAX_PIECES, ROUNDING, cubic, even_steps, fourth, nodes, rates, remainder,
 };
-use scx_sheetmetal::{Aim, Chart, Material, Outline, PanelRefusal, RollNeutral, Seg, Surface};
+use scx_sheetmetal::{
+    Aim, Chart, Material, Outline, PanelRefusal, RollNeutral, SegMeasure, Surface,
+};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
 }
 
-fn line(a: (f64, f64), b: (f64, f64)) -> Seg {
-    Seg::Line {
+fn line(a: (f64, f64), b: (f64, f64)) -> Segment {
+    Segment::Line {
         start: p(a.0, a.1),
         end: p(b.0, b.1),
     }
 }
 
-/// The quarter of the unit circle as its rational quadratic.
-fn quarter() -> Seg {
-    Seg::Conic {
-        start: p(1.0, 0.0),
-        apex: p(1.0, 1.0),
-        end: p(0.0, 1.0),
-        weight: FRAC_1_SQRT_2,
-    }
+/// The quarter of the unit circle given as its rational quadratic: the arc of its ellipse
+/// (PF1609), its parameter the angle's fraction.
+fn quarter() -> Segment {
+    Segment::conic(p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0), FRAC_1_SQRT_2).unwrap()
 }
 
-/// The quarter circle's point at `t`, in closed form.
+/// The quarter circle's point at `t`, in closed form: the angle `t π/2`.
 fn quarter_at(t: f64) -> Point2 {
-    let (u, v) = ((1.0 - t) * (1.0 - t), t * t);
-    let m = 2.0 * t * (1.0 - t) * FRAC_1_SQRT_2;
-    let w = u + m + v;
-    p((u + m) / w, (m + v) / w)
+    let a = FRAC_PI_2 * t;
+    p(a.cos(), a.sin())
 }
 
 /// A line across both of a cone's parameters flattens to the spiral it is. On a cone of scale ½
@@ -85,11 +82,11 @@ fn a_line_across_a_cone_flattens_to_its_spiral_within_the_bound() {
     assert_eq!(f.segs[6].end(), chart.point(p(200.0, 1.0)));
     let mut worst = 0.0_f64;
     for (k, s) in f.segs.iter().enumerate() {
-        assert!(matches!(s, Seg::Cubic { .. }));
+        assert!(matches!(s, Segment::Cubic { .. }));
         for i in 0..=8 {
             let u = f64::from(i) / 8.0;
             let t = (k as f64 + u) / 7.0;
-            let off = s.point_at(u).distance(spiral(t));
+            let off = s.at(u).distance(spiral(t));
             worst = worst.max(off);
             assert!(off <= f.deviation, "piece {k} at {u}: {off}");
         }
@@ -101,48 +98,46 @@ fn a_line_across_a_cone_flattens_to_its_spiral_within_the_bound() {
     assert!((mid.distance(spiral(0.5)) - 13.22).abs() < 0.01);
 }
 
-/// A quarter of the unit circle as its rational quadratic, (1, 0) and (0, 1) of weight 1 and
-/// (1, 1) of weight √½ between. About c = (1, 0), its weighted points are A = (0, 0),
-/// (0, 0.70711), (−1, 1) and its weights 1, 0.70711, 1: |A′| ≤ 2 · |(−1, 0.29289)| = 2.08402,
-/// |A″| ≤ 2 · |(−1, −0.41421)| = 2.16478; |w′| ≤ 0.58579, |w″| ≤ 1.17157. The curve less c is at
-/// most √2 long and w at least √½, so |c′| ≤ 4.11882, |c″| ≤ 12.2289, |c‴| ≤ 50.865 and
-/// |c⁗| ≤ 290.12. Carried rigidly, a piece over h lies within h⁴/384 · 290.12 of the curve:
-/// 1.153e-5 at h = 1/16, over 1e-5, and 7.21e-7 at 1/32, so halving from one step takes 32
-/// pieces. Even steps from the whole-curve bound take 17: (290.12 / 384e-5)^¼ = 16.58, and
-/// 290.12 / (384 · 17⁴) = 9.05e-6. Every piece is checked at seven points against the closed
-/// form at the same parameter and against the circle.
+/// A quarter of the unit circle, given as its rational quadratic and held as the arc of its
+/// ellipse (PF1609): its `k`-th derivative is `(π/2)ᵏ` long, so `|c⁗| ≤ 6.0881` (the rational
+/// form's control-point bound was 290.12). Carried rigidly, a piece over `h` lies within
+/// `h⁴/384 · 6.0881` of the curve: 6.19e-5 at `h = 1/4`, over 1e-5, and 3.87e-6 at 1/8, so
+/// halving from one step takes 8 pieces. Even steps from the whole-curve bound take 7:
+/// `(6.0881 / 384e-5)^¼ = 6.31`, and `6.0881 / (384 · 7⁴) = 6.60e-6`. Every piece is checked at
+/// seven points against the closed form at the same parameter and against the circle.
 #[test]
 fn the_quarter_circle_is_followed_within_its_bound() {
-    let r = rates(&quarter()).expect("a conic of weight above 0");
-    for (got, want) in r.bounds.iter().zip([4.11882, 12.2289, 50.865, 290.12]) {
-        assert!((got - want).abs() < 1e-4 * want, "{r:?}");
+    let r = rates(&quarter()).expect("an ellipse arc");
+    for (k, got) in r.bounds.iter().enumerate() {
+        let want = FRAC_PI_2.powi(k as i32 + 1);
+        assert!((got - want).abs() < 1e-12 * want, "{r:?}");
     }
     let f4 = fourth(r.bounds, [1.0, 0.0, 0.0, 0.0]);
-    assert!((remainder(1.0 / 32.0, f4) - 7.21e-7).abs() < 1e-9);
-    assert!(remainder(1.0 / 16.0, f4) > 1e-5);
+    assert!((remainder(1.0 / 8.0, f4) - 3.87e-6).abs() < 1e-8);
+    assert!(remainder(1.0 / 4.0, f4) > 1e-5);
     let off = |t0: f64, t1: f64| Some(remainder(t1 - t0, f4));
     let halved = nodes(off, 1, 1e-5).expect("followed");
-    assert_eq!(halved.params.len(), 33, "{halved:?}");
+    assert_eq!(halved.params.len(), 9, "{halved:?}");
     let n = even_steps(f4, 1e-5);
-    assert_eq!(n, 17);
+    assert_eq!(n, 7);
     let even = nodes(off, n, 1e-5).expect("followed");
-    assert_eq!(even.params.len(), 18, "{even:?}");
-    assert!(even.bound <= 1e-5 && halved.bound <= 7.3e-7);
+    assert_eq!(even.params.len(), 8, "{even:?}");
+    assert!(even.bound <= 1e-5 && halved.bound <= 3.9e-6);
     let q = quarter();
     for ts in [&halved, &even] {
         assert_eq!((ts.params[0], *ts.params.last().unwrap()), (0.0, 1.0));
         for w in ts.params.windows(2) {
             let [t0, t1] = [w[0], w[1]];
             let piece = cubic(
-                q.point_at(t0),
-                q.derivative(t0),
-                q.point_at(t1),
-                q.derivative(t1),
+                q.at(t0),
+                q.derivative_at(t0),
+                q.at(t1),
+                q.derivative_at(t1),
                 t1 - t0,
             );
             for i in 1..8 {
                 let u = f64::from(i) / 8.0;
-                let at = piece.point_at(u);
+                let at = piece.at(u);
                 let off = at.distance(quarter_at(t0 + u * (t1 - t0)));
                 let round = (at.to_vec().length() - 1.0).abs();
                 assert!(
@@ -156,18 +151,16 @@ fn the_quarter_circle_is_followed_within_its_bound() {
 
 /// A segment's slack is the rounding of reading it. The line from (3, 4) to (6, 8), 5 from the
 /// origin and 5 long: ROUNDING · (5 + 5) = 10 ROUNDING. The arc of radius 2 about (3, 4) through a
-/// quarter turn: rates 2 (π/2)ᵏ, slack ROUNDING · (5 + 2 (1 + π/2)). The quarter circle, of
-/// degree 2: its longest weighted point 1 long, its heaviest weight 1, its furthest point √2 from
-/// the origin and its least weight √½, so 2 · 2 · ROUNDING · (1 + √2) / √½ = 4 (2 + √2) ROUNDING
-/// (de Casteljau's two levels; the pin's 5 levels a degree also counted knot insertion, which a
-/// 2-D segment has none of).
+/// quarter turn: rates 2 (π/2)ᵏ, slack ROUNDING · (5 + 2 (1 + π/2)). The quarter circle given as
+/// a conic is the arc of its ellipse (PF1609), read as the arc is: about the origin, semi-axis 1,
+/// so ROUNDING · (1 + π/2).
 #[test]
 fn a_segments_slack_is_the_rounding_of_reading_it() {
     let near = |got: f64, want: f64| (got - want).abs() <= 1e-9 * want;
     let r = rates(&line((3.0, 4.0), (6.0, 8.0))).unwrap();
     assert!(near(r.slack, 10.0 * ROUNDING), "{r:?}");
     assert!(near(r.bounds[0], 5.0) && r.bounds[1] == 0.0);
-    let arc = Seg::Arc {
+    let arc = Segment::Arc {
         centre: p(3.0, 4.0),
         start: p(5.0, 4.0),
         end: p(3.0, 6.0),
@@ -182,7 +175,7 @@ fn a_segments_slack_is_the_rounding_of_reading_it() {
         "{r:?}"
     );
     let r = rates(&quarter()).unwrap();
-    let want = 4.0 * ROUNDING * (2.0 + SQRT_2);
+    let want = ROUNDING * (1.0 + FRAC_PI_2);
     assert!((r.slack - want).abs() <= 1e-3 * want, "{} {want}", r.slack);
 }
 
@@ -195,7 +188,7 @@ fn an_arc_on_a_cone_is_followed_within_its_bound() {
         shift: 1.0,
         scale: 0.5,
     };
-    let arc = Seg::Arc {
+    let arc = Segment::Arc {
         centre: p(100.0, 0.0),
         start: p(110.0, 0.0),
         end: p(100.0, 10.0),
@@ -213,7 +206,7 @@ fn an_arc_on_a_cone_is_followed_within_its_bound() {
     for (k, s) in f.segs.iter().enumerate() {
         for i in 0..=8 {
             let u = f64::from(i) / 8.0;
-            let off = s.point_at(u).distance(exact((k as f64 + u) / n));
+            let off = s.at(u).distance(exact((k as f64 + u) / n));
             assert!(off <= f.deviation, "piece {k} at {u}: {off}");
         }
     }
@@ -231,7 +224,7 @@ fn rulings_stay_lines_and_rings_arc_about_the_apex() {
         shift: 2.0,
         scale: 0.5,
     };
-    let outline = Outline::new(
+    let outline = Outline::of_segments(
         vec![
             line((50.0, 0.0), (80.0, 0.0)),
             line((80.0, 0.0), (80.0, 3.0)),
@@ -244,18 +237,18 @@ fn rulings_stay_lines_and_rings_arc_about_the_apex() {
     let flat = chart.flatten(&outline, Aim::default()).unwrap();
     let segs = flat.outline.outer();
     assert_eq!(segs.len(), 4, "{segs:?}");
-    assert!(matches!(segs[0], Seg::Line { .. }));
+    assert!(matches!(segs[0], Segment::Line { .. }));
     assert!(matches!(
         segs[1],
-        Seg::Arc {
+        Segment::Arc {
             sense: Sense::Forward,
             ..
         }
     ));
-    assert!(matches!(segs[2], Seg::Line { .. }));
+    assert!(matches!(segs[2], Segment::Line { .. }));
     assert!(matches!(
         segs[3],
-        Seg::Arc {
+        Segment::Arc {
             sense: Sense::Reversed,
             ..
         }
@@ -268,7 +261,7 @@ fn rulings_stay_lines_and_rings_arc_about_the_apex() {
         "{area:?}"
     );
     for s in segs {
-        if let Seg::Arc {
+        if let Segment::Arc {
             centre, start, end, ..
         } = s
         {
@@ -286,9 +279,9 @@ fn rulings_stay_lines_and_rings_arc_about_the_apex() {
 /// radius 4, lies on `((x − 10)/3)² + ((y − 4)/12)² = 1` in the flat. Every conic piece is
 /// checked at nine points against it, and the region's flat area against `4 ×` its own.
 #[test]
-fn a_rolls_arc_becomes_conics_on_its_ellipse() {
+fn a_rolls_arc_becomes_arcs_of_its_ellipse() {
     let chart = Chart::Roll { radius: 4.0 };
-    let arc = Seg::Arc {
+    let arc = Segment::Arc {
         centre: p(10.0, 1.0),
         start: p(13.0, 1.0),
         end: p(7.0, 1.0),
@@ -297,16 +290,16 @@ fn a_rolls_arc_becomes_conics_on_its_ellipse() {
     let f = chart.follow(&arc, Aim::default()).unwrap();
     assert_eq!(f.segs.len(), 2, "{f:?}");
     for s in &f.segs {
-        assert!(matches!(s, Seg::Conic { .. }));
+        assert!(matches!(s, Segment::Ellipse { .. }));
         for i in 0..=8 {
-            let q = s.point_at(f64::from(i) / 8.0);
+            let q = s.at(f64::from(i) / 8.0);
             let e = ((q.x - 10.0) / 3.0).powi(2) + ((q.y - 4.0) / 12.0).powi(2);
             assert!((e - 1.0).abs() < 1e-14, "{q:?}: {e}");
         }
     }
     assert_eq!(f.segs[0].start(), p(13.0, 4.0));
     assert_eq!(f.segs[1].end(), p(7.0, 4.0));
-    let half_disc = Outline::new(vec![arc, line((7.0, 1.0), (13.0, 1.0))], vec![]).unwrap();
+    let half_disc = Outline::of_segments(vec![arc, line((7.0, 1.0), (13.0, 1.0))], vec![]).unwrap();
     let flat = chart.flatten(&half_disc, Aim::default()).unwrap();
     let (a, b) = (half_disc.area(), flat.outline.area());
     assert!((a.value - 4.5 * PI).abs() <= a.within, "{a:?}");
@@ -316,15 +309,10 @@ fn a_rolls_arc_becomes_conics_on_its_ellipse() {
 /// A plane's chart is the identity: the outline comes back as it went in.
 #[test]
 fn a_planes_chart_keeps_the_outline() {
-    let outline = Outline::new(
+    let outline = Outline::of_segments(
         vec![
             line((0.0, 0.0), (1.0, 0.0)),
-            Seg::Conic {
-                start: p(1.0, 0.0),
-                apex: p(1.0, 1.0),
-                end: p(0.0, 1.0),
-                weight: 0.3,
-            },
+            Segment::conic(p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0), 0.3).unwrap(),
             line((0.0, 1.0), (0.0, 0.0)),
         ],
         vec![],
@@ -377,7 +365,7 @@ fn a_region_reaching_the_apex_is_refused() {
         shift: -1.0,
         scale: 0.5,
     };
-    let outline = Outline::new(
+    let outline = Outline::of_segments(
         vec![
             line((0.5, 0.0), (5.0, 0.0)),
             line((5.0, 0.0), (5.0, 1.0)),
@@ -459,12 +447,16 @@ fn curves_lie_flat_each_as_its_class_gives() {
     };
     let ruling = cone.follow(&line((5.0, 0.4), (8.0, 0.4)), aim).unwrap();
     assert!(
-        matches!(ruling.segs.as_slice(), [Seg::Line { .. }]),
+        matches!(ruling.segs.as_slice(), [Segment::Line { .. }]),
         "{ruling:?}"
     );
     let across = cone.follow(&line((5.0, 0.0), (8.0, 1.0)), aim).unwrap();
     assert!(
-        across.segs.len() > 1 && across.segs.iter().all(|s| matches!(s, Seg::Cubic { .. })),
+        across.segs.len() > 1
+            && across
+                .segs
+                .iter()
+                .all(|s| matches!(s, Segment::Cubic { .. })),
         "{across:?}"
     );
     assert!(across.deviation <= 1e-6, "{}", across.deviation);
