@@ -143,7 +143,7 @@ impl ExtrusionRound {
 
     /// The corner `(a, b)` the ball at `centre` sits in, read at spine parameter `t`.
     pub(super) fn corner(&self, blend: &Blend, t: f64, centre: Vec3) -> Option<[f64; 2]> {
-        let (c, d, _) = spine_series(blend.spine(), Ivl::from(t), Approach::Above);
+        let (c, d, _) = spine_series(blend, Ivl::from(t), Approach::Above);
         let mid = |s: Ser| s.value().mid();
         let p = Vec3::new(mid(c.x), mid(c.y), mid(c.z));
         let tangent = Vec3::new(mid(d.x), mid(d.y), mid(d.z));
@@ -163,7 +163,7 @@ impl ExtrusionRound {
         corner: [f64; 2],
         o: Vec3,
     ) -> Vec<Hom<Ser>> {
-        let spine = spine_series(blend.spine(), ts, Approach::Above);
+        let spine = spine_series(blend, ts, Approach::Above);
         self.controls(&spine, corner, o)
     }
 

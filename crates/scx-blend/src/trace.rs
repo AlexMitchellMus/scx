@@ -25,9 +25,9 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::Surface;
 use scx_surface::blend::{
-    Blend, BlendError, ExactRound, JointEnd, Law, Measure, NetJoint, RailError, RailJoint,
-    RailKnot, RailSpan, Section, Side, Size as DefSize, Station, Support, TangentClose,
-    rail_curve_closed,
+    Blend, BlendError, EndTurn, ExactRound, JointEnd, Law, Measure, NetJoint, RailError, RailJoint,
+    RailKnot, RailSpan, Section, Side, Size as DefSize, Station, StationError, Support,
+    TangentClose, rail_curve_closed,
 };
 
 use crate::TraceError;
@@ -2027,6 +2027,23 @@ fn run<R: Reach>(
         seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
             .map_err(|cause| TraceError::Blend { cause })?;
     }
+    // a spine end with no speed (row `PF1246`) is traced by its direction `D` only where its
+    // curvature is proved finite there; where it is proved infinite the stations' planes fold
+    // at the end, and where neither is proved the station there is undecided
+    for t in [ta, tb] {
+        if let Some(l) = seed_blend.lead_at(t).filter(|l| l.t0() == t) {
+            match l.turn() {
+                EndTurn::Finite => {}
+                EndTurn::Infinite => return Err(TraceError::Folds { edge: e, t }),
+                EndTurn::Undecided => {
+                    return Err(TraceError::Station {
+                        edge: e,
+                        cause: StationError::Undecided { t, residual: None },
+                    });
+                }
+            }
+        }
+    }
     let tracer = Tracer {
         body,
         edge: e,
@@ -2061,8 +2078,12 @@ fn run<R: Reach>(
     let low = curve.jet::<1>(ta, Approach::Above);
     let high = curve.jet::<1>(tb, Approach::Below);
     let closing = closing_extension((low.point, low.d[0]), (high.point, high.d[0]));
+    // a spine with no speed at an end (row `PF1246`) is not run on past it: its pieces'
+    // continuation turns back along itself there
+    let still = |t: f64| tracer.blend.lead_at(t).is_some_and(|l| l.t0() == t);
     let limit = |join: Option<VertexId>, t: f64, dir: f64| match join {
         Some(_) => t,
+        None if still(t) => t,
         None => t + dir * closing.map_or_else(|| reach / speed(t), |c| c.min(reach / speed(t))),
     };
     let [start_join, end_join] = joins;
@@ -3585,10 +3606,17 @@ pub(crate) fn curvature_toward(surface: &Surface, uv: Point2, to: Vec3) -> f64 {
 }
 
 /// How fast the spine's unit tangent turns at `t` on `side`, per unit of `t`:
-/// `|C' x C''| / |C'|^2` (infinite where the spine has no direction).
-fn spine_turn(spine: &Curve, t: f64, side: Approach) -> f64 {
-    let j = spine.jet::<2>(t, side);
-    let [d1, d2] = j.d;
+/// `|C' x C''| / |C'|^2` (infinite where the spine has no direction); on a still end's
+/// span (row `PF1246`) the same, `|D x D'| / |D|^2` with `C' = |t - t0| D`.
+fn spine_turn(blend: &Blend, t: f64, side: Approach) -> f64 {
+    let [d1, d2] = match blend.lead_at(t) {
+        Some(l) => {
+            let j = l.jet::<1>(t);
+            let [d] = j.d;
+            [j.point - Point3::ORIGIN, d]
+        }
+        None => blend.spine().jet::<2>(t, side).d,
+    };
     let s2 = d1.length_squared();
     let w = d1.cross(d2).length() / s2;
     if w.is_nan() { f64::INFINITY } else { w }
@@ -3948,7 +3976,7 @@ impl<'a> Tracer<'a> {
         let fourth = k.fourth();
         let aim = AIM * self.tol;
         let mut h = f64::INFINITY;
-        let mut rate = spine_turn(self.blend.spine(), k.t(), k.side());
+        let mut rate = spine_turn(&self.blend, k.t(), k.side());
         for (j, support) in self.blend.supports().iter().enumerate() {
             let at = |v: [f64; 4], i: usize| v.get(2 * j + i).copied().unwrap_or(0.0);
             let uv = Point2::new(at(x, 0), at(x, 1));
@@ -4059,8 +4087,31 @@ impl<'a> Tracer<'a> {
     /// the plane `(P - C(t)) . C'(t) = 0` along the centre's path, the centre's rate along
     /// it as the spine runs on has this sign: past zero the planes meet between the spine
     /// and the centre and the centre runs back. One spine jet per knot.
+    ///
+    /// On a still end's span (row `PF1246`, curvature proved finite at the end) the same test
+    /// is `1 - (P - C) . K > 0`, `K` the spine's curvature vector read from `D = C' / s`,
+    /// `s = |t - t0|`: `D'_perp / (s |D|^2)`, and at the end itself its limit
+    /// `+-D''_perp / |D|^2` (`+` at the spine's start, `-` at its end). That
+    /// is `g / |C'|^2` with the plane's own row `(P - C) . D = 0` taken as held, which a
+    /// station holds to its solve: read through `C''` it is that row's residual over `s^2`.
     fn folds(&self, k: &RailKnot) -> bool {
-        let j = self.blend.spine().jet::<2>(k.t(), k.side());
+        let t = k.t();
+        let j = self.blend.spine().jet::<2>(t, k.side());
+        if let Some(l) = self.blend.lead_at(t) {
+            let dj = l.jet::<2>(t);
+            let d = dj.point - Point3::ORIGIN;
+            let [d1, d2] = dj.d;
+            let n2 = d.length_squared();
+            let perp = |v: Vec3| v - d * (v.dot(d) / n2);
+            let s = l.factor(t);
+            let curv = if s == 0.0 {
+                perp(d2) * (l.sense() / n2)
+            } else {
+                perp(d1) * (1.0 / (s * n2))
+            };
+            let g = 1.0 - (k.station().centre() - j.point).dot(curv);
+            return !(g > 0.0);
+        }
         let [d1, d2] = j.d;
         let g = d1.length_squared() - (k.station().centre() - j.point).dot(d2);
         !(g > 0.0)
