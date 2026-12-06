@@ -11,7 +11,8 @@
 )]
 
 use scx_num::vector2d::{Point2, Vec2};
-use scx_sheetmetal::{Anchor, Circle, Outline, PanelId, Rigid2, Seg, same_circle, tear_slit};
+use scx_planar::Segment;
+use scx_sheetmetal::{Anchor, Circle, Outline, PanelId, Rigid2, same_circle, tear_slit};
 
 fn p(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
@@ -20,12 +21,12 @@ fn p(x: f64, y: f64) -> Point2 {
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Outline {
     let c = [p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)];
     let segs = (0..4)
-        .map(|i| Seg::Line {
+        .map(|i| Segment::Line {
             start: c[i],
             end: c[(i + 1) % 4],
         })
         .collect();
-    Outline::new(segs, Vec::new()).unwrap()
+    Outline::of_segments(segs, Vec::new()).unwrap()
 }
 
 /// A flange 30 long along its anchor (its chart's x) and 20 out from it (its chart's y), laid in

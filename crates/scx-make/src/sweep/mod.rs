@@ -970,8 +970,8 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 ///   [`Refusal::ShortPiece`], [`Refusal::Path`], [`Unsupported::HelixPiece`],
 ///   [`Unsupported::CornerOnArc`] (a corner next to an arc piece whose gap between the runs'
 ///   cuts is not filled: module `gap`),
-///   [`Unsupported::Segment`] and [`Unsupported::SpindleTorus`]; a [`Defect`](crate::Defect)
-///   when the body does not finish, or [`MakeError::Full`].
+///   [`Unsupported::Segment`] and [`Unsupported::SpindleTorus`] (as the plain sweep); a
+///   [`Defect`](crate::Defect) when the body does not finish, or [`MakeError::Full`].
 /// - By a frame other than the plain one: the frame's faults ([`Refusal::Law`], as [`sweep`]),
 ///   [`Unsupported::OpenFrameAtCorner`] for a controlled frame along a path with a corner,
 ///   [`Unsupported::NeedsKind`] for any other frame there or round a closed path, and
@@ -1133,7 +1133,7 @@ fn framed_open(
 ///   closed path that doubles back where it closes; [`Unsupported::HelixPiece`], [`Unsupported::CornerOnArc`],
 ///   [`Unsupported::Segment`] for a profile segment of a kind with no exact NURBS form, and
 ///   [`Unsupported::SpindleTorus`] for a profile arc whose circle crosses an arc piece's
-///   axis outside it; a [`Defect`](crate::Defect) when the body does not finish, or
+///   axis outside it and that ends on the axis; a [`Defect`](crate::Defect) when the body does not finish, or
 ///   [`MakeError::Full`].
 /// - Rails or a helix piece along a smooth open path: those of [`placements`] at every
 ///   station, [`Refusal::Placement`], a shape's [`Refusal::Law`] between the stations,

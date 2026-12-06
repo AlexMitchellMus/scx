@@ -1,0 +1,99 @@
+SCXB 12 1
+live true 2
+live 1 0 0
+live 0 0 0 9
+live plane -36 -90 0 0 1 0 1 0 0 1 0 1
+4
+0 reversed pcurve line 0 0 0 5 0 1 false
+1 forward pcurve line 0 0 25 0 0 1 false
+2 forward pcurve line 25 0 0 5 0 1 false
+3 reversed pcurve line 0 5 25 0 0 1 false
+live plane -36 -65 0 1 0 0 0 -1 0 1 0 1
+4
+2 reversed pcurve line 0 0 0 5 0 1 false
+4 forward pcurve line 0 0 36 0 0 1 false
+5 forward pcurve line 36 0 0 5 0 1 false
+6 reversed pcurve line 0 5 36 0 0 1 false
+live plane 0 -65 0 0 1 0 1 0 0 1 0 1
+4
+5 reversed pcurve line 0 0 0 5 0 1 false
+7 forward pcurve line 0 0 25 0 0 1 false
+8 forward pcurve line 25 0 0 5 0 1 false
+9 reversed pcurve line 0 5 25 0 0 1 false
+live plane 0 -40 0 -1 0 0 0 1 -0 1 0 1
+4
+8 reversed pcurve line 0 0 0 5 0 1 false
+10 forward pcurve line 0 0 72 0 0 1 false
+11 forward pcurve line 72 0 0 5 0 1 false
+12 reversed pcurve line 0 5 72 0 0 1 false
+live plane -72 -40 0 0 -1 0 -1 0 0 1 0 1
+4
+11 reversed pcurve line 0 0 0 5 0 1 false
+13 forward pcurve line 0 0 50 0 0 1 false
+14 forward pcurve line 50 0 0 1 0 5 false
+15 reversed pcurve line 0 5 50 0 0 1 false
+live plane 18.46944097381577 -128.46944097381578 0 -1 0 0 0 0 -1 1 0 1
+7
+1 reversed pcurve line 54.46944097381577 38.46944097381578 0 25 0 1 false
+16 reversed pcurve circle 72.46944097381578 38.46944097381578 1 0 17.999999999999996 reversed 3.089232776029964 3.141592653589793 false
+17 reversed pcurve circle 72.46944097381578 38.46944097381578 1 0 17.999999999999996 reversed 0 3.089232776029964 false
+13 reversed pcurve line 90.46944097381578 88.46944097381578 0 -50 0 1 false
+10 reversed pcurve line 18.46944097381577 88.46944097381578 72 0 0 1 false
+7 reversed pcurve line 18.46944097381577 63.46944097381578 0 25 0 1 false
+4 reversed pcurve line 54.46944097381577 63.46944097381578 -36 0 0 1 false
+live plane 18.46944097381577 -128.46944097381578 5 0 1 0 0 -0 1 1 0 1
+6
+18 reversed pcurve circle 38.469440973815765 72.46944097381578 -0.052335956242942724 -0.9986295347545739 18.000000000000007 forward 0.05235987755982639 3.1939525311496215 false
+3 forward pcurve line 38.46944097381578 54.46944097381577 25 0 0 1 false
+6 forward pcurve line 63.46944097381578 54.46944097381577 0 -36 0 1 false
+9 forward pcurve line 63.46944097381578 18.46944097381577 25 0 0 1 false
+12 forward pcurve line 88.46944097381578 18.46944097381577 0 72 0 1 false
+15 forward pcurve line 88.46944097381578 90.46944097381578 -50 0 0 1 false
+live plane -24.57146491109519 -119.42853508890481 20 0 1 0.00000000000000012072342942207647 -0.00000000000000012072342942207647 -0.00000000000000012072342942207647 1 1 0 1
+1
+19 forward pcurve circle 29.428535088904795 29.428535088904823 -0.052335956242942724 -0.9986295347545739 18.000000000000004 forward -0.000000000000000018503717077085938 6.283185307179586 false
+live cylinder -54.000000000000014 -90.00000000000001 0 0.9986295347545737 -0.05233595624294271 0 -0 0 0.9999999999999998 18.000000000000007 forward 1 0 1
+8
+0 forward pcurve line 1.03583362191174 0 0 4.999999999999999 0 1 false
+18 forward pcurve angle_line turn 113.0973355292326 u -0.000000000000000006938893903907231 forward 4.999999999999999 0 0.05235987755982639 3.1939525311496215 false
+14 reversed pcurve line 57.58450138652801 0 0 0.9999999999999998 0 5 false
+17 forward pcurve angle_line turn 113.0973355292326 u 3.193952531149622 forward 0 0 0 3.089232776029964 false
+20 forward pcurve line 113.0973355292326 0 0 0.9999999999999998 0.0000000000000008881784197001252 20 false
+19 reversed pcurve angle_line turn 113.0973355292326 u -0.000000000000000006938893903907231 forward 19.999999999999996 0 -0.000000000000000018503717077085938 6.283185307179586 false
+20 reversed pcurve line 0 0 0 0.9999999999999998 0.0000000000000008881784197001252 20 false
+16 forward pcurve angle_line turn 113.0973355292326 u -3.0892327760299643 forward 0 0 3.089232776029964 3.141592653589793 false 21
+live curve line -36 -90 0 0 0 5 0 1 0 1 false 2 0 reversed 8 forward
+live curve line -36 -90 0 0 25 0 0 1 0 2 false 2 0 forward 5 reversed
+live curve line -36 -65 0 0 0 5 0 1 2 3 false 2 0 forward 1 reversed
+live curve line -36 -90 5 0 25 0 0 1 1 3 false 2 0 reversed 6 forward
+live curve line -36 -65 0 36 0 0 0 1 2 4 false 2 1 forward 5 reversed
+live curve line 0 -65 0 0 0 5 0 1 4 5 false 2 1 forward 2 reversed
+live curve line -36 -65 5 36 0 0 0 1 3 5 false 2 1 reversed 6 forward
+live curve line 0 -65 0 0 25 0 0 1 4 6 false 2 2 forward 5 reversed
+live curve line 0 -40 0 0 0 5 0 1 6 7 false 2 2 forward 3 reversed
+live curve line 0 -65 5 0 25 0 0 1 5 7 false 2 2 reversed 6 forward
+live curve line 0 -40 0 -72 0 0 0 1 6 8 false 2 3 forward 5 reversed
+live curve line -72 -40 0 0 0 5 0 1 8 9 false 2 3 forward 4 reversed
+live curve line 0 -40 5 -72 0 0 0 1 7 9 false 2 3 reversed 6 forward
+live curve line -72 -40 0 0 -50 0 0 1 8 10 false 2 4 forward 5 reversed
+live curve line -72 -90 0 0 0 1 0 5 10 11 false 2 4 forward 8 reversed
+live curve line -72 -40 5 0 -50 0 0 1 9 11 false 2 4 reversed 6 forward
+live curve circle -54.00000000000001 -90 0 -1 0 0 0 0 1 17.999999999999996 forward 3.089232776029964 3.141592653589793 12 0 false 2 5 reversed 8 forward
+live curve circle -54.00000000000001 -90 0 -1 0 0 0 0 1 17.999999999999996 forward 0 3.089232776029964 10 12 false 2 5 reversed 8 forward
+live curve circle -54.000000000000014 -90.00000000000001 5 0.9986295347545737 -0.05233595624294271 0 -0 0 0.9999999999999998 18.000000000000007 forward 0.05235987755982639 3.1939525311496215 1 11 false 2 6 reversed 8 forward
+live curve circle -54.000000000000014 -90.00000000000001 20 0.9986295347545737 -0.05233595624294271 0 -0 0 0.9999999999999998 18.000000000000004 forward -0.000000000000000018503717077085938 6.283185307179586 13 13 false 2 7 forward 8 reversed
+live curve line -36.02466837441768 -90.94204721237298 0 0 0 1 0.0000000000000008881784197001252 20 12 13 false 2 8 forward 8 reversed 14
+live -36 -90 0 false
+live -36 -90 5 false
+live -36 -65 0 false
+live -36 -65 5 false
+live 0 -65 0 false
+live 0 -65 5 false
+live 0 -40 0 false
+live 0 -40 5 false
+live -72 -40 0 false
+live -72 -40 5 false
+live -72 -90 0 false
+live -72 -90 5 false
+live -36.02466837441768 -90.94204721237298 0 false
+live -36.02466837441768 -90.94204721237298 20 false

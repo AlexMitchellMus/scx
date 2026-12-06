@@ -21,11 +21,12 @@ use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
 use scx_sheetmetal::{
     Aim, Anchor, Bend, BendRule, BendSide, Circle, Datum, Development, FieldCut, FieldHole, Fold,
     HoleBend, HoleRefusal, Joint, JointId, JointKind, Material, Outline, Panel, PanelId, Relief,
-    Rigid2, Rigid3, RollNeutral, Seg, Sheet, SheetParts, Surface, Tail, Zone, ZoneEnds, cut_holes,
-    develop, flat_hole_masses, fold, hole_masses,
+    Rigid2, Rigid3, RollNeutral, SegMeasure, Sheet, SheetParts, Surface, Tail, Zone, ZoneEnds,
+    cut_holes, develop, flat_hole_masses, fold, hole_masses,
 };
 
 const T: f64 = 2.0;
@@ -42,12 +43,12 @@ fn p(x: f64, y: f64) -> Point2 {
 
 fn polygon(c: &[Point2]) -> Outline {
     let segs = (0..c.len())
-        .map(|i| Seg::Line {
+        .map(|i| Segment::Line {
             start: c[i],
             end: c[(i + 1) % c.len()],
         })
         .collect();
-    Outline::new(segs, Vec::new()).unwrap()
+    Outline::of_segments(segs, Vec::new()).unwrap()
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Outline {
@@ -333,7 +334,7 @@ fn perforation_holes_cut_into_the_solid_are_those_on_a_flat_panel() {
         through
             .outline
             .iter()
-            .all(|s| matches!(s, Seg::Arc { centre, sense, start, .. }
+            .all(|s| matches!(s, Segment::Arc { centre, sense, start, .. }
         if centre.distance(base) < 1e-12 && *sense == Sense::Reversed
             && (start.distance(base) - 1.0).abs() < 1e-12))
     );
@@ -455,7 +456,7 @@ fn a_hole_on_a_roll_is_refused() {
     let hull = roll
         .outer()
         .iter()
-        .map(|s| s.hull().unwrap())
+        .map(|s| s.bounds().unwrap())
         .reduce(scx_num::extent2d::Extent2d::union)
         .unwrap();
     let centre = hull.mid();

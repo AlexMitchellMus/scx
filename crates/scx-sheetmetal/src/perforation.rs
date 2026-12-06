@@ -28,7 +28,7 @@
 //! | `HolePanel { planar, place: Option<(Rigid3, Rigid2)> }` | the [`Fold`]'s own panels: a plane's [`FoldedPanel::point`] places the hole; any other surface is [`HoleRefusal::OnRoll`] |
 //! | `HoleBend { zone, bent, tabs: Vec<(Region2, usize)> }` | [`HoleBend`] with [`Outline`]s and [`PanelId`]s |
 //! | a hole `(Vec2, f64)`; a field hole `((Vec2, f64), u64, bool)` | [`Circle`]; [`FieldHole`] with [`FieldCut`] for the flag |
-//! | `cut_out`: two half arcs by angle | two half [`Seg::Arc`]s by their ends, clockwise |
+//! | `cut_out`: two half arcs by angle | two half [`Segment::Arc`]s by their ends, clockwise |
 //! | `closest_param` of a segment | the crate's nearest point on the segment's own curve, under [`HOLE_WORK`]: [`HoleRefusal::Undecided`] past it |
 //! | `cylinder` from a chart frame and the inertia turned as `L G Lᵀ` | the cylinder's inertia by its axis alone, `a (I − z zᵀ) + b z zᵀ`: the same tensor, read without the frame's `x` and `y` |
 
@@ -48,9 +48,9 @@ use crate::fold::{Bent, Fold, FoldedPanel};
 use crate::holes::Circle;
 use crate::outline::Outline;
 use crate::rigid::Rigid3;
-use crate::seg::Seg;
 use crate::sheet::PanelId;
 use crate::surface::Surface;
+use scx_planar::Segment;
 
 /// A 3 × 3 tensor, row by row.
 pub type Tensor3 = [[f64; 3]; 3];
@@ -109,7 +109,7 @@ pub struct CutHole {
     /// The panel it goes through.
     pub panel: PanelId,
     /// Its loop in the flat.
-    pub outline: Vec<Seg>,
+    pub outline: Vec<Segment>,
 }
 
 /// Why the holes' masses, or the holes cut into the solid, are not found.
@@ -366,9 +366,9 @@ fn meetings(holes: &[FieldHole], on: &[Option<PanelId>]) -> Result<(), HoleRefus
 }
 
 /// The hole of radius `r` round `c` as a cut-out's loop: two half circles, clockwise.
-fn cut_out(c: Point2, r: f64) -> Vec<Seg> {
+fn cut_out(c: Point2, r: f64) -> Vec<Segment> {
     let (east, west) = (Point2::new(c.x + r, c.y), Point2::new(c.x - r, c.y));
-    let half = |start: Point2, end: Point2| Seg::Arc {
+    let half = |start: Point2, end: Point2| Segment::Arc {
         centre: c,
         start,
         end,
@@ -721,7 +721,7 @@ impl Sum {
 fn outline_box(o: &Outline) -> Option<Extent2d> {
     o.outer()
         .iter()
-        .map(Seg::hull)
+        .map(Segment::bounds)
         .collect::<Option<Vec<_>>>()?
         .into_iter()
         .reduce(Extent2d::union)
@@ -752,7 +752,7 @@ fn overlaps(region: &Outline, c: Point2, r: f64, budget: &mut Budget) -> Result<
 /// decided exactly. A point a loop cannot be decided for (on it, within rounding) is held by
 /// none.
 fn region_holds(region: &Outline, p: Point2) -> bool {
-    let holds = |l: &[Seg]| loop_holds(l, p) == Some(true);
+    let holds = |l: &[Segment]| loop_holds(l, p) == Some(true);
     holds(region.outer()) && !region.holes().iter().any(|h| holds(h))
 }
 
@@ -780,23 +780,23 @@ mod tests {
     #[test]
     fn a_zones_box_clears_only_holes_clear_of_its_region() {
         let p = Point2::new;
-        let stadium = Outline::new(
+        let stadium = Outline::of_segments(
             vec![
-                Seg::Line {
+                Segment::Line {
                     start: p(0.0, -3.0),
                     end: p(10.0, -3.0),
                 },
-                Seg::Arc {
+                Segment::Arc {
                     centre: p(10.0, 0.0),
                     start: p(10.0, -3.0),
                     end: p(10.0, 3.0),
                     sense: Sense::Forward,
                 },
-                Seg::Line {
+                Segment::Line {
                     start: p(10.0, 3.0),
                     end: p(0.0, 3.0),
                 },
-                Seg::Arc {
+                Segment::Arc {
                     centre: p(0.0, 0.0),
                     start: p(0.0, 3.0),
                     end: p(0.0, -3.0),

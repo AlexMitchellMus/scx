@@ -107,7 +107,7 @@ pub enum JointRefusal {
     RipPoints,
     /// A rip whose points, turns or curves are not finite.
     RipNotFinite,
-    /// A rip whose curves on a side are not segments ([`Seg::check`](crate::Seg::check)) or do
+    /// A rip whose curves on a side are not segments ([`Segment::check`](crate::Segment::check)) or do
     /// not run end to end.
     RipCurve,
     /// A rip that cuts less than 0, or a number that is not finite, from a side.

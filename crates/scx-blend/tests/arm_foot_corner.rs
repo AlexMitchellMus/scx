@@ -572,3 +572,69 @@ fn a_rim_round_partly_on_the_top_rolls_onto_the_foot_round_partway() {
         );
     }
 }
+
+/// The pin's #15767 case 1 parts with the boss's seam at 359 and 357 degrees, as the pin
+/// builds them (captured from its test, `fillets_pin_tests`): the seam runs the boss's whole
+/// height, its foot vertex splitting the arm's bottom arc, where scx's own union
+/// ([`arm_boss_seam_at`]) merges the arc and starts the seam at the arm's top.
+fn pin_boss_seam_at(deg: u32) -> Brep {
+    let text = match deg {
+        359 => include_str!("data/boss_seam_359.txt"),
+        _ => include_str!("data/boss_seam_357.txt"),
+    };
+    scx_record::read_text(text, &Document::default(), scx_record::Limits::default()).unwrap()
+}
+
+/// #15767 case 1 on the pin's parts with the seam inside the strip the roll takes (the pin's
+/// `a_round_rolled_onto_a_taller_boss_ends_inside_the_boss_face`, seams 359 and 357, theta2
+/// below the seam for r >= 26 and r >= 28): the roll's foot arc on the bottom runs on past
+/// the seam's vertex to the rail, and the turned-back cap on the arm's top crosses the seam,
+/// which re-ends there, the cap split at it (as the pin's runs through the circle's closure).
+/// The volume and the boss area are the closed forms of the test above.
+#[test]
+fn a_round_rolled_onto_a_taller_boss_crosses_the_boss_seam() {
+    let profile = 72.0 * 25.0 + 36.0 * 25.0 + PI * 18.0 * 18.0 / 2.0;
+    for (seam, radii) in [
+        (359, &[26.0, 27.0, 28.0, 30.0][..]),
+        (357, &[28.0, 30.0][..]),
+    ] {
+        for &r in radii {
+            let b = pin_boss_seam_at(seam);
+            let case = format!("pin seam {seam} r {r}");
+            let got = round(&case, &b, edge_at(&b, [-36.0, -65.0, 2.5]), r);
+            assert_eq!(class(&got), Class::Solid, "{case}");
+            let want = 5.0 * (profile + boss_round_area(r)) + PI * 18.0 * 18.0 * 15.0;
+            let after = vol(&got);
+            assert!(
+                (after - want).abs() < 1e-6,
+                "{case}: the volume {after}, not {want}"
+            );
+            let cy = -65.0 - r;
+            let cx = -54.0 + ((18.0 + r) * (18.0 + r) - (cy + 90.0) * (cy + 90.0)).sqrt();
+            let theta2 = fmath::atan2(cy + 90.0, cx + 54.0);
+            let t2 = [
+                -54.0 + 18.0 * fmath::cos(theta2),
+                -90.0 + 18.0 * fmath::sin(theta2),
+            ];
+            for z in [0.5, 2.5, 4.5] {
+                assert!(
+                    on_edge(&got, [t2[0], t2[1], z], 1e-7),
+                    "{case}: no rail through {t2:?} at z {z}"
+                );
+            }
+            // the seam re-ended on the cap: a vertex where the seam meets the arm's top
+            let (s, c) = fmath::sin_cos(f64::from(seam).to_radians());
+            let foot = Point3::new(-54.0 + 18.0 * c, -90.0 + 18.0 * s, 5.0);
+            assert!(
+                got.vertices().any(|v| v.point().distance(foot) < 1e-9),
+                "{case}: no vertex where the seam meets the cap"
+            );
+            let boss = boss_area(&got);
+            let want = 2.0 * PI * 18.0 * 15.0 + PI * 18.0 * 5.0 - 18.0 * theta2.abs() * 5.0;
+            assert!(
+                (boss - want).abs() < 1e-6,
+                "{case}: the boss area {boss}, not {want}"
+            );
+        }
+    }
+}

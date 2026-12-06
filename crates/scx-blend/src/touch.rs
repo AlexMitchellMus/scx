@@ -121,6 +121,9 @@ pub(crate) struct Cross {
 #[derive(Debug)]
 pub(crate) enum TouchError {
     Cross(Cross),
+    /// Every pair that crosses does so past free ends of both blends' edges (the pin's
+    /// `bands_crossing_past_ends`, #22798), in the order judged: none crosses elsewhere.
+    PastEnds(Vec<Cross>),
     Exhausted(Exhausted),
     Stopped,
 }
@@ -195,13 +198,19 @@ impl<'a> Sampled<'a> {
 
 /// The meetings of every pair of rails of different faces on one support, `reach` the
 /// distance within which two points are one vertex and `surface` a support's surface.
+/// `past_ends` says whether a crossing lies past free ends of both blends' edges (the pin's
+/// band check, `FilletSession::bands_crossing_past_ends`, #22798): such a crossing is noted
+/// and the other pairs are judged on, as the pin judges them; any other crossing refuses at
+/// once.
 ///
 /// # Errors
 ///
-/// Two rails that cross, a spent budget and a set `stop`.
+/// Two rails that cross ([`TouchError::Cross`]), or, where every crossing found lies past
+/// free ends, those crossings ([`TouchError::PastEnds`]); a spent budget and a set `stop`.
 pub(crate) fn meetings<'s>(
     all: &[Vec<BlendFace>],
     surface: impl Fn(FaceId) -> Option<&'s Surface>,
+    past_ends: impl Fn(&Cross) -> bool,
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -272,6 +281,7 @@ pub(crate) fn meetings<'s>(
             *slot = Some(Sampled::of([chain, face, rail], r));
         }
     }
+    let mut crossing: Vec<Cross> = Vec::new();
     for (i, j, once) in near {
         let (Some(Some(a)), Some(Some(b))) = (sampled.get(i), sampled.get(j)) else {
             continue;
@@ -283,13 +293,20 @@ pub(crate) fn meetings<'s>(
             }),
             Ok(None) => out.open.push([a, b].map(|s| [s.chain, s.face, s.rail])),
             Err(point) => {
-                return Err(TouchError::Cross(Cross {
+                let cross = Cross {
                     faces: [(a.chain, a.face), (b.chain, b.face)],
                     support: a.on.face(),
                     point,
-                }));
+                };
+                if !past_ends(&cross) {
+                    return Err(TouchError::Cross(cross));
+                }
+                crossing.push(cross);
             }
         }
+    }
+    if !crossing.is_empty() {
+        return Err(TouchError::PastEnds(crossing));
     }
     Ok(out)
 }
