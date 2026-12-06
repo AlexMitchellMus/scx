@@ -235,7 +235,7 @@ pt-34e2a9cc8df66839#0 built - pin=built -
 pt-34f85ebf7300f804#0 built - pin=built -
 pt-35356bef4eeebbbf#0 built sampled pin=built owed=ScxRetry
 pt-354d79c4f680b5a8#0 built - pin=built -
-pt-361358f15e4c5b73#0 failed - pin=refused blend_corner_solve
+pt-361358f15e4c5b73#0 refused - pin=refused blend_breaks_through
 pt-3632034755c83a4d#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = -0.944490993131534: its step has shrunk to 0.000000003089886598822982 and the leg takes too many spans)
 pt-365ff61b7489c770#0 built - pin=built -
 pt-36733fcc1a656eb6#0 built - pin=built -
@@ -302,7 +302,7 @@ pt-42a4906509cbb39c#0 refused - pin=refused plan_trace trace_too_tight (the face
 pt-42b86f9120017e8e#0 built - pin=built -
 pt-42d6ef380d7e8781#0 refused - pin=built blend_too_large
 pt-42f8b5eca04fde2b#0 built - pin=built -
-pt-4423cd428a5090fa#0 failed - pin=refused blend_corner_solve
+pt-4423cd428a5090fa#0 refused - pin=refused blend_breaks_through
 pt-442b79669ab71109#0 built sampled pin=built owed=RibTrace
 pt-444d74fbdab22231#0 built - pin=built -
 pt-4459b1ddc7769fa3#0 built - pin=built -
@@ -341,7 +341,7 @@ pt-4c768c186182fd42#0 built - pin=built -
 pt-4cb609e636c2ab7c#0 built sampled pin=built owed=RailMeetings
 pt-4cc93aa75cb34c3e#0 built sampled pin=built owed=RibTrace
 pt-4d593ea59fed52b9#0 built - pin=built -
-pt-4d76d55c0caaf9ae#0 failed - pin=refused blend_corner_solve
+pt-4d76d55c0caaf9ae#0 refused - pin=refused blend_breaks_through
 pt-4da26420675d2fbe#0 built - pin=built -
 pt-4de5d0149a0688be#0 unsupported - pin=refused BL10: blend_corner End(RunsOut)
 pt-4e35579697103d7d#0 built - pin=built -
@@ -860,7 +860,7 @@ pt-ac0c19bd6a6d2aad#0 built - pin=built -
 pt-ac4a0329e31fb96d#0 built - pin=built -
 pt-ac94a03d1d037f6b#0 built - pin=built -
 pt-ad48aeefa4d4bbea#0 built - pin=built -
-pt-ada47aa355502601#0 failed - pin=built blend_corner_solve
+pt-ada47aa355502601#0 built - pin=built -
 pt-ae4bfc9b91e2d579#0 built - pin=built -
 pt-ae6e8a27b7ff1ae4#0 refused - pin=refused blend_too_large
 pt-af0e34452d1f8730#0 built - pin=built -
@@ -1096,7 +1096,7 @@ pt-dba5ec92a9d85b16#0 built - pin=built -
 pt-dbbcbf50eb9b986d#0 built - pin=built -
 pt-dbf76a4ab1529fb0#0 built - pin=built -
 pt-dc456489be4d7775#0 built sampled pin=built owed=RibTangentEnd
-pt-dc4fbf6d8e5269d0#0 failed - pin=built blend_corner_solve
+pt-dc4fbf6d8e5269d0#0 built - pin=built -
 pt-dd2509279d9afb58#0 refused - pin=input blend_too_large
 pt-dd664f6edc73deac#0 built sampled pin=built owed=PinRetry
 pt-dd86a8aef79ebcde#0 built - pin=built -
