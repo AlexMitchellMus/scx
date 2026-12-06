@@ -39388,3 +39388,25 @@ Mapping:
 Counts are the pin's plus one collapsed edge at each horn torus's apex: 24/50/27 against 24/49/27, and 32/74/42 against 32/72/42. This is scx's existing horn-torus form and is asserted.
 
 sampled: none. retries: none. The pin's Auto demotion retry is not ported. scx decides Auto up front. slow-downs: one scan of `edge_turns` per turn corner (empty by default); not measured, batch case-cost. solidcore bugs: none.
+## PF1040 as built (12-06): a sheet face used backward is turned over on load (swap-misc1 slice 1)
+
+**Pin route.** The pin's reader lists every face that a record's open shell (a shell that one region lists: a sheet's) uses backward (`solidcore_convert::brep::backward_sheet_faces`, `ops::isolated::import::Arrays::backward`). Once the body is built, it turns each of them over (`Brep::sided` -> `Body::turn_over_listed` -> `SmFace::SwapUV`), so the face's front is the record's side. This came in with #21074.
+
+**scx.** `scx_import_sc::build::sides` now returns the face's sides together with a turn flag. An open shell's face takes that shell on both sides, as before, and is marked to turn when its use is backward. `build_as` turns the marked faces once the draft is complete, through the new `scx_brep::Draft::turn_over(doc, faces)`. That function is `reverse_sheet`'s turn applied to listed faces only: the surface reversed along `v`, the loops run the other way, the pcurves mapped, the same edges. `reverse_sheet` now calls it with every face. The record positions of the turned faces are returned as `Built::turned` and `Opened::turned`. A stored definition of a turned face (`Built::stored`) is the record's own, so it is not turned.
+
+A face that cannot be turned refuses `BuildCause::BackwardSheetFace { kind, why }`, carrying the turn's own kind and name. That happens for a sheet shell of a solid region, an edge of more than two fins, or a pcurve that does not follow the turned surface. Before this, every such face refused. The heal layout (`Layout::Sheets`) does not read `forward` and is unchanged (it stitches and orients). The pin refuses there ("a healed sheet with faces its record uses backward").
+
+**Mapping.**
+- `backward_sheet_faces` -> `build::sides`: whole.
+- `turn_backward_faces` -> `build_as` + `Draft::turn_over`: whole.
+- `isolated::import::Brep::sided` -> `build_as` (`Built::turned`): whole.
+- `Body::turn_over_listed` -> `Draft::turn_over`: whole.
+- `turn_to_record_side` stays replaced (the record writer's loop start).
+
+**Tests.** The pin covers this route only through its corpus round trip (`solidcore-convert/tests/flat_parity.rs`, sheet-side bodies), which is not portable as a unit test. Added in scx-import-sc `tests/build.rs`:
+- `a_sheets_face_used_backward_is_turned_over_to_the_record_side`: front -z, area 1, `turned == [0]`.
+- `a_sheet_with_one_face_used_backward_is_one_side_throughout`: two squares, the second's record surface facing down and used backward. Once turned, both face +z, the draft finishes and the area is 2.
+
+`a_sheets_face_used_backward_and_a_face_two_shells_use_are_refused` is split, on purpose. Its backward half asserted the old refusal, which is now the build above. Its shared-face half stays as `a_face_two_shells_use_is_refused`.
+
+sampled: none. retries: none. slow-downs: a backward face now pays one surface reversal plus a pcurve image per use, where it used to be refused. Forward faces do no added work (not measured: no corpus case has a backward sheet face; batch case-cost). solidcore bugs: none.
