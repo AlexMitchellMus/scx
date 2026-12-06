@@ -209,10 +209,13 @@ pub(crate) fn classify(
     for (&p, &c) in &on {
         put(&mut answer, &owner, &mut set, p, c)?;
     }
-    // A component holding a coincident piece is that piece alone.
+    // A component holding a coincident piece is that piece alone, or coincident pieces all
+    // facing the same way: one region cut where a piece crossed a face's seam (`reading`).
     for faces in comps.values() {
+        let lone = faces.first().and_then(|f| on.get(f));
         if let [first, _, ..] = faces.as_slice()
             && faces.iter().any(|f| on.contains_key(f))
+            && !(lone.is_some() && faces.iter().all(|f| on.get(f) == lone))
         {
             return Err(seeds(&owner, *first));
         }
