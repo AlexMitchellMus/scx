@@ -48608,3 +48608,28 @@ readings and nesting certified). solidcore bugs: none. pin-shape: none.
 - Tests: the two count rows (refused -> built truth) with their closed-form TRUTHS; `pin_move_pm1_3a` (scx's own construction of the same sphere cases) unchanged and passing. Not portable as a scx-blend test: the pin body's topology (two-edge rim, no touch, no collapsed pole) comes from the pin's Boolean; scx's Boolean records the touch and the pole's edge. Seen on the way: `pin_move_pm1_3a::a_round_on_a_spheres_rim_turned_a_little_builds` is `#[ignore]`d but passes on main too.
 - Cost: scx op (difftest run of the case less one matching nothing, instructions:u, one pinned core, best of 3, includes volume and checks): 457.9M (pt-8645), 446.7M (pt-92f9); main refused both. Pin op: not measured (pin-cost.sh has no driver for the pin-test captures).
 - sampled: none. retries: none (the up-front plan choice, no fallback). slow-downs: not measured beyond the op above (batch case-cost); the added work is one chain lookup at a two-link Join and one axis check per pole. solidcore bugs: none. pin-shape: none.
+## offset-exec5 port slice 1 as built (12-06): PF1651 NURBS lens past its vanishing
+
+**Gap.** The cylinder of radius 10 and height 20 less a degree-2 loft through three circles about the vertical through (-30, 0) (radius 11 at z = -1, 15 at 11, 23 at 23) leaves a lens on the loft's rational spline off the top rim, its material outside. Shelled closed by d, the pin builds every d; scx built d = 0.5 and refused `TopologyChanges` from d = 1 (`round_lens` reads no NURBS face). The NURBS half of PF1265 (OE4-1 did the cone).
+
+**Route (decided up front, certified, no sampling).** `scx_offset::lens::spline_lens`: a lens (`lens_of`) on a NURBS face, moved in by `keep`, whose neighbours meet in a circle (`meet_circle`), is empty where the moved meet keeps at least `keep` (less the resolution) from the surface over the face's parameter box. `keeps_off` proves that lower bound: each parameter box's piece is cut out (`NurbsSurface::restrict`) and enclosed by the box of its control points (positive weights), halved both ways while the bound (`Ring::gap`: the circle's exact distance from the box's middle less half its diagonal) falls short. It fails at a net corner (a surface point) nearer than the bound, at a piece within the resolution across, or one that halves no further in f64: the stop is the definition's (adaptive subdivision by a stated bound, not a retry). No new constant or tolerance.
+
+**Proof on the result** (`spline_clear`, from `Lens::inside`, which now takes the body and the context). Moved in, the body is B0 (without the lens) less the far side L of the face F; a point x of B0's offset outside L is at least min(keep, |x - F|) from L, since a nearest point of L lies on F or beyond B0's boundary, which x keeps keep from. So every face of the offset must keep keep from the surface (`keeps_off` with `box_gap`, the face's box from `extent` along x, y, z) and each shell of it must lie in the body's material: one vertex per shell, `scx_bodyq::classify_point` In a solid region (a shell clear of F and, as an inward offset, of the rest of the boundary never crosses it).
+
+**Rows moved.** d 1, 1.31, 2, 2.5, 3 now build: the body less the moved cylinder, 7 faces, at the pin's volumes within 1e-9 (1702.305517137, 2159.502067784, 3065.756728795, 3632.028804604, 4127.615045708) and the closed form. d 0.5 unchanged (face-by-face, 895.7735659 vs the pin's 895.773567403, 1.7e-9 apart as on main). The moved rim keeps about 0.0088 more than d at d = 1; the lens goes from d ≈ 0.98.
+
+**Tests.** Added `t_offset_inputs::a_nurbs_lens_with_its_material_outside_shelled_past_its_offset_goes` (scx-difftest; the body is the pin's record, `tests/data/offset-inputs/nurbs_lens.json.gz`, made once by the pin's own operations; d 0.5 to 3 against the pin and the closed form, `Class::Solid`, same bytes twice); `lens::tests::a_patchs_least_distance_is_bounded_by_halving` (scx-offset: the bound on a flat patch against a circle and a box, and the budget). Removed: none. The pin has no test of this case.
+
+**Cost** (instructions:u, best of 3, one pinned core, same host; op only = shell run less the run that skips it; scx bodies opened from the pin's record):
+
+| d | pin op | main op | branch op |
+|---|---|---|---|
+| 0.5 (built) | 15.166G | 2.866G | 2.866G |
+| 1 | 10.529G | 3.767G (refused) | 0.423G |
+| 1.31 | 10.036G | refused | 0.082G |
+| 2 | 10.002G | refused | 0.068G |
+| 3 | 9.192G | refused | 0.066G |
+
+The added work is the halving search (`keeps_off`, one budget unit per piece): once for the moved meet, once per face of the offset, plus one point classification per shell; at d = 0.5 the search ends at a net corner nearer than d and costs nothing measurable.
+
+sampled: none (the bound is certified: control-net hulls of exact cuts, positive weights). retries: none (the search is adaptive subdivision by a stated bound; no fallback, the face-by-face route is chosen when the lens is not shown empty, as before). slow-downs: none measured (0.5 unchanged; built cases 0.04x-0.007x the pin). solidcore bugs: none. pin-shape: none.
