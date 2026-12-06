@@ -756,23 +756,8 @@ fn a_misplaced_profile_is_carried_or_refused_edge_on() {
 }
 
 #[test]
-fn refuses_helix_and_corner_on_arc() {
-    let helix = [Piece::Helix {
-        centre: p3(10.0, 0.0, 0.0),
-        axis: unit(0.0, 1.0, 0.0),
-        start: Point3::ORIGIN,
-        angle: PI,
-        rise: 0.0,
-    }];
-    // A zero rise is still the helix kind.
-    let e = refusal(&[square(1.0)], &plain(), &helix);
-    assert!(
-        matches!(
-            e,
-            MakeError::Unsupported(Unsupported::HelixPiece { piece: 0 })
-        ),
-        "{e:?}"
-    );
+fn refuses_a_corner_on_an_arc() {
+    // (a helix piece along a smooth open path is skinned: `sweep_skin.rs`)
     // An arc leaving a line at a corner.
     let pieces = [
         line(Point3::ORIGIN, p3(0.0, 0.0, 10.0)),

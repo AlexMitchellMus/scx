@@ -273,6 +273,7 @@ fn carried(
         start: head.start.and_then(first),
         end: tail.end.and_then(second),
         walls,
+        basis: None,
     })
 }
 

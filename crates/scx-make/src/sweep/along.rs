@@ -156,40 +156,9 @@ pub(super) fn build(
         return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
     }
     // The laws hold at the stations (`placements`); the walls carry them between, so they
-    // are read over every piece in closed form: a parallel profile crossed by the least
-    // angle, an upright direction kept off the tangent by the least sine.
+    // are read over every piece in closed form (`carry`).
     let length = path.length();
-    let probe =
-        PathMotion::new(path.clone(), shape.twist, shape.end_scale, res).map_err(procedural)?;
-    let carry = match shape.orientation {
-        Orientation::Perpendicular => Carry::Minimising,
-        Orientation::Parallel { least_crossing } => {
-            let normal = if plane.z().dot(*first.tangent) < 0.0 {
-                -plane.z()
-            } else {
-                plane.z()
-            };
-            let [(least, at), _] = probe.tangent_along(normal.as_vec());
-            if least.is_nan() || least <= fmath::sin(least_crossing) {
-                return Err(MakeError::Refused(Refusal::Law(LawFault::Crossing {
-                    stop: Stop::At(at / length),
-                })));
-            }
-            Carry::Parallel { normal: plane.z() }
-        }
-        Orientation::Direction { along, least_sine } => {
-            let [(lo, a_lo), (hi, a_hi)] = probe.tangent_along(along.as_vec());
-            let (most, at) = if -lo > hi { (-lo, a_lo) } else { (hi, a_hi) };
-            // the squared sine of the angle between the tangent and the direction
-            let sine2 = 1.0 - most * most;
-            if sine2.is_nan() || sine2 <= least_sine * least_sine {
-                return Err(MakeError::Refused(Refusal::Law(LawFault::AlongDirection {
-                    stop: Stop::At(at / length),
-                })));
-            }
-            Carry::Upright { along }
-        }
-    };
+    let carry = carry(path, plane, &first, shape, res)?;
     // A parallel or oblique profile drawn with its plane's normal against the path's way: its
     // loops run clockwise seen along the path, so each wall's generator runs with its loop.
     let with = (parallel || oblique) && plane.z().dot(*first.tangent) < 0.0;
@@ -199,81 +168,17 @@ pub(super) fn build(
 
     // The profile at its largest stays off every arc's axis: a twist turns it, so its
     // farthest point is the reach in every direction.
-    // Every piece moves each profile vertex provably farther than the resolution, the plain
-    // route's rule (SW1): the chords between the stations inside the piece (its ends among
-    // them) bound the vertex's path from below, each certified by `rail_length`. A shorter
-    // piece is refused by name, never built a resolution long.
-    let joints: Vec<f64> = path.joints().map(|(_, f, _)| f).chain([1.0]).collect();
-    // The path's own point with the vertices: the plain route's edges along a line piece
-    // are exactly the piece long, whatever the twist does to a vertex.
-    let vertices: Vec<Point3> = core::iter::once(profile.outer())
-        .chain(profile.holes())
-        .flat_map(|l| l.segments().iter().map(|s| lift(s.start())))
-        .chain([plane.origin()])
-        .collect();
-    for (p, ends) in joints.windows(2).enumerate() {
-        let [f0, f1] = *ends else { continue };
-        let inside: Vec<&Placement> = at
-            .iter()
-            .zip(placed)
-            .filter(|&(&f, _)| f >= f0 && f <= f1)
-            .map(|(_, pl)| pl)
-            .collect();
-        for &q in &vertices {
-            let mut length = Bounded {
-                value: 0.0,
-                bound: 0.0,
-            };
-            for w in inside.windows(2) {
-                let [a, b] = *w else { continue };
-                let l = rail_length(Run::Line, a.place(q), b.place(q));
-                length.value += l.value;
-                length.bound += l.bound;
-            }
-            // the sum's own roundings, one a term
-            length.bound += gamma(inside.len()) * length.value;
-            if length.above(zone) != Verdict::Yes {
-                return Err(MakeError::Refused(Refusal::ShortPiece {
-                    piece: p,
-                    length: length.value,
-                }));
-            }
-        }
-    }
+    short_pieces(profile, &lift, path, (at, placed), zone)?;
 
     // A parallel profile's sections lie in parallel planes the path crosses one way, so no
     // two meet; one square to the path turns about an arc's axis, which it must not reach.
     let outer = profile.outer().segments();
-    let largest = farthest(outer) * shape.end_scale.max(1.0);
-    for (i, (piece, ..)) in path.joints().enumerate() {
-        if let (
-            Piece::Arc {
-                centre,
-                axis,
-                start,
-                angle,
-            },
-            false,
-        ) = (*piece, parallel || oblique)
-        {
-            let d = start - centre;
-            let radius = (d - axis.as_vec() * axis.as_vec().dot(d)).length();
-            if (radius - largest).is_nan() || radius - largest <= zone {
-                return Err(MakeError::Refused(Refusal::TightArc {
-                    piece: i,
-                    radius,
-                    reach: largest,
-                }));
-            }
-            if angle.is_nan() || angle >= TAU {
-                return Err(MakeError::Refused(Refusal::ArcTurn { piece: i, angle }));
-            }
-        } else if let Piece::Arc { angle, .. } = *piece
-            && (angle.is_nan() || angle >= TAU)
-        {
-            return Err(MakeError::Refused(Refusal::ArcTurn { piece: i, angle }));
-        }
-    }
+    clear_of_axes(
+        path,
+        farthest(outer) * shape.end_scale.max(1.0),
+        !(parallel || oblique),
+        zone,
+    )?;
 
     let unit = interval(0.0, 1.0)?;
     let mut loops = Vec::new();
@@ -565,6 +470,7 @@ pub(super) fn build(
                     .map(|l: Vec<FaceId>| l.into_iter().map(crate::Wall::Face).collect())
                     .collect(),
             ],
+            basis: None,
         },
     })
 }
@@ -656,4 +562,170 @@ pub(super) fn starts_on(plane: &Frame, path: &Path, zone: f64) -> Result<bool, M
         return Err(MakeError::Defect(Defect::Interval));
     };
     Ok(on_start(plane, &first, zone))
+}
+
+/// The carry of a profile by `shape` along `path` (its first station `first`), once the
+/// orientation's limits hold over every piece in closed form: a parallel profile crossed by
+/// the least angle, an upright direction kept off the tangent by the least sine
+/// ([`PathMotion::tangent_along`]; the pin and [`super::placements`] read them only at the
+/// stations).
+///
+/// # Errors
+///
+/// [`Refusal::Law`] ([`LawFault::Crossing`], [`LawFault::AlongDirection`]) naming the
+/// fraction where a limit fails; a [`Defect`] when the probe motion is not made.
+pub(super) fn carry(
+    path: &Path,
+    plane: &Frame,
+    first: &Station,
+    shape: &Shape,
+    res: scx_num::units::Resolution,
+) -> Result<Carry, MakeError> {
+    let length = path.length();
+    let probe =
+        PathMotion::new(path.clone(), shape.twist, shape.end_scale, res).map_err(procedural)?;
+    Ok(match shape.orientation {
+        Orientation::Perpendicular => Carry::Minimising,
+        Orientation::Parallel { least_crossing } => {
+            let normal = if plane.z().dot(*first.tangent) < 0.0 {
+                -plane.z()
+            } else {
+                plane.z()
+            };
+            let [(least, at), _] = probe.tangent_along(normal.as_vec());
+            if least.is_nan() || least <= fmath::sin(least_crossing) {
+                return Err(MakeError::Refused(Refusal::Law(LawFault::Crossing {
+                    stop: Stop::At(at / length),
+                })));
+            }
+            Carry::Parallel { normal: plane.z() }
+        }
+        Orientation::Direction { along, least_sine } => {
+            let [(lo, a_lo), (hi, a_hi)] = probe.tangent_along(along.as_vec());
+            let (most, at) = if -lo > hi { (-lo, a_lo) } else { (hi, a_hi) };
+            // the squared sine of the angle between the tangent and the direction
+            let sine2 = 1.0 - most * most;
+            if sine2.is_nan() || sine2 <= least_sine * least_sine {
+                return Err(MakeError::Refused(Refusal::Law(LawFault::AlongDirection {
+                    stop: Stop::At(at / length),
+                })));
+            }
+            Carry::Upright { along }
+        }
+    })
+}
+
+/// Every arc piece turns less than a whole turn; and, for a profile standing `square` to the
+/// path, of `largest` reach about it at its largest, every arc piece's radius and every helix
+/// piece's radius of curvature (`(a^2 + b^2) / a`, `a` its radius and `b` its rise per
+/// radian, constant along it) exceed that reach by more than `zone`: a section square to the
+/// path turns about the centre of curvature, which it must not reach, or the walls fold.
+///
+/// # Errors
+///
+/// [`Refusal::TightArc`] (its `radius` the helix's radius of curvature for a helix piece),
+/// [`Refusal::ArcTurn`].
+pub(super) fn clear_of_axes(
+    path: &Path,
+    largest: f64,
+    square: bool,
+    zone: f64,
+) -> Result<(), MakeError> {
+    for (i, (piece, ..)) in path.joints().enumerate() {
+        let (radius, turn) = match *piece {
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => {
+                let d = start - centre;
+                (
+                    (d - axis.as_vec() * axis.as_vec().dot(d)).length(),
+                    Some(angle),
+                )
+            }
+            Piece::Helix {
+                centre,
+                axis,
+                start,
+                rise,
+                ..
+            } => {
+                let d = start - centre;
+                let a = (d - axis.as_vec() * axis.as_vec().dot(d)).length();
+                ((a * a + rise * rise) / a, None)
+            }
+            Piece::Line { .. } => continue,
+        };
+        if square && ((radius - largest).is_nan() || radius - largest <= zone) {
+            return Err(MakeError::Refused(Refusal::TightArc {
+                piece: i,
+                radius,
+                reach: largest,
+            }));
+        }
+        if let Some(angle) = turn
+            && (angle.is_nan() || angle >= TAU)
+        {
+            return Err(MakeError::Refused(Refusal::ArcTurn { piece: i, angle }));
+        }
+    }
+    Ok(())
+}
+
+/// Every piece moves each profile vertex (and the path's own point) provably farther than the
+/// resolution, the plain route's rule (SW1), else [`Refusal::ShortPiece`] by name: the chords
+/// between the stations `at` inside the piece (its ends among them) bound the vertex's path
+/// from below, each certified by `rail_length`. `lift` puts a profile point in space. Shared
+/// by the exact route and the skin.
+pub(super) fn short_pieces(
+    profile: &Region,
+    lift: &dyn Fn(Point2) -> Point3,
+    path: &Path,
+    (at, placed): (&[f64], &[Placement]),
+    zone: f64,
+) -> Result<(), MakeError> {
+    // Every piece moves each profile vertex provably farther than the resolution, the plain
+    // route's rule (SW1): the chords between the stations inside the piece (its ends among
+    // them) bound the vertex's path from below, each certified by `rail_length`. A shorter
+    // piece is refused by name, never built a resolution long.
+    let joints: Vec<f64> = path.joints().map(|(_, f, _)| f).chain([1.0]).collect();
+    // The path's own point with the vertices: the plain route's edges along a line piece
+    // are exactly the piece long, whatever the twist does to a vertex.
+    let vertices: Vec<Point3> = core::iter::once(profile.outer())
+        .chain(profile.holes())
+        .flat_map(|l| l.segments().iter().map(|s| lift(s.start())))
+        .chain([lift(Point2::new(0.0, 0.0))])
+        .collect();
+    for (p, ends) in joints.windows(2).enumerate() {
+        let [f0, f1] = *ends else { continue };
+        let inside: Vec<&Placement> = at
+            .iter()
+            .zip(placed)
+            .filter(|&(&f, _)| f >= f0 && f <= f1)
+            .map(|(_, pl)| pl)
+            .collect();
+        for &q in &vertices {
+            let mut length = Bounded {
+                value: 0.0,
+                bound: 0.0,
+            };
+            for w in inside.windows(2) {
+                let [a, b] = *w else { continue };
+                let l = rail_length(Run::Line, a.place(q), b.place(q));
+                length.value += l.value;
+                length.bound += l.bound;
+            }
+            // the sum's own roundings, one a term
+            length.bound += gamma(inside.len()) * length.value;
+            if length.above(zone) != Verdict::Yes {
+                return Err(MakeError::Refused(Refusal::ShortPiece {
+                    piece: p,
+                    length: length.value,
+                }));
+            }
+        }
+    }
+    Ok(())
 }

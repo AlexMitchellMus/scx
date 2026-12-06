@@ -1609,7 +1609,13 @@ fn shaped_and_railed_sweeps_with_a_short_piece_are_named_or_true_across_the_band
                     };
                     (area * (to.x - from.x), 1.0)
                 }
-                _ => panic!("{frame:?} on {pieces:?}: built"),
+                // One rail parallel to the first line, one above the path's plane: on the
+                // skin since PF1044 (smooth open paths). The rail meets each station's plane
+                // `py tan` along x of the path's point, so its distance is `1 + O(py^2)`
+                // (`py`, the path's sideways run, is under 1e-4 here): the plain sweep's
+                // closed form, to far inside the bound below.
+                PathFrame::Railed { .. } => (closed_form(pieces, 0.0, 1.0), 1.0),
+                PathFrame::Shaped(_) => panic!("{frame:?} on {pieces:?}: built"),
             };
             assert!(valid(b), "{frame:?} on {pieces:?}: {}", verdict(b));
             let crossed = with_cx(|cx| scx_check::faces_cross(b, cx).unwrap());
