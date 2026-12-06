@@ -44984,6 +44984,111 @@ that reads the net at spine parameters to `leader().u(t)`; `from_parts` (records
 - sampled: none. retries: none. slow-downs: none added (not called by any op yet).
 - pin-shape: none.
 
+## blend-corner1 port slice 1 as built (12-06)
+
+Row PF1298 (the pin's `classify_chamfer` fallbacks), first part, ruled 12-06 by the coordinator. Four chamfers whose
+rails' crossings are skew, with the Facet asked, now take the pin's corner patch. scx refused them before (row BL22b,
+route `Unsupported Facet`). `corner::facet_crossings` returns a `FacetForm`:
+- `Plane` as before;
+- `Patch` where four crossings lie off one plane by more than the resolution and each lies past the two chamfers not
+  through it, on the side away from the vertex, by more than the resolution (`corner::ends_apart`, the pin's
+  `corner_patch` test; otherwise the ends overlap and the corner stays refused).
+
+`corner::facet` hands such a corner to `corner::patch`. Each chamfer is trimmed by the plane through its two crossings
+square to its own plane, so both rails end at their crossings. It ends on its straight end section. The corner face is
+the bilinear NURBS patch through the crossings over the unit square, crossings at its corners in turn round the polygon.
+Each section is a side of it, and its pcurve is that side's `Line2`, exact by construction (`corner::end_on_with`).
+Five or more skew crossings (the pin's quadrilaterals round the centroid) stay refused: they need chamfer ends split
+into two ribs. That is the next slice.
+
+Not needed (ops-unreachable): the pin's no-type-asked fallbacks (`chamfer.rs` 1172-1229: the pinned corner at a mitre
+point outside the corner, the Facet at four or more coplanar crossings, the pinned corner where the facet cuts the
+chamfers). solidcore_ops always asks a type (`solidcore-ops/src/blend.rs` 1422, `set_chamfer_corner`, Mitre by
+default), so SolidCraft never reaches them.
+
+Beyond pin (ruled 12-06): with the Mitre asked at skew crossings, scx keeps its roof of mitre lines, which is the
+mitre asked. The pin builds the patch whatever type is asked (docs/12 `chamfer-corner-type-ignored-at-skew`). At four
+or more coplanar crossings with the Mitre asked the pin refuses ("not built yet") and scx builds the roof (kept).
+
+- mapping: pin `blend_corner::chamfer::corner_patch` -> `scx_blend::corner::facet_crossings`, `ends_apart` (partial:
+  four crossings); `bilinear_face` -> `corner::patch` (whole for four); `patch_faces` -> `corner::patch` (partial: n >= 5
+  quadrilaterals left); `create_chamfer_patch` -> `corner::facet` (partial, same); `classify_chamfer` (partial:
+  no-type-asked fallbacks not needed, n >= 5 left); `fillet_executive::session::faces_corner_geometry` (partial: BL22b
+  skew Facet built; BL29c x3, three of four chamfers or rounds at an octahedron vertex, RailsCross, BL10 and BL12 left).
+- tests: new `chamfer_patch` (the pin's `wr697_ball_corner.rs` pyramid tests, ported):
+  - `the_pyramid_apex_of_four_equal_chamfers_is_a_facet` (3776/3 to 1e-12; it built before);
+  - `an_irregular_apex_of_four_chamfers_is_a_bilinear_patch` (1251 to 1e-12, one NURBS face on the four crossings, 10
+    faces; Facet only, the Mitre is ruled beyond pin);
+  - `five_skew_chamfers_at_an_apex_are_bilinear_quadrilaterals` (ignored, the pin's 771.1342754128).
+
+  `pf1297_pin_built_corners::a_skew_facet_of_four_chamfers_builds_as_the_pin_s` is un-ignored: 1282.412951 within
+  1e-6 of the pin. That file's octahedron chamfer helper now asks the pin probe's ball radius `d` as its setback
+  `d / sqrt 2`; the probe's sizes were radii, and with the old helper the volume was 1233.84. Changed on purpose:
+  `chamfer_apex::unequal_chamfers_at_four_edges_mitre_where_the_facet_is_skew` now expects `Built(Facet)` where it
+  expected `Unsupported Facet, BL22b`. The pin's `a_mitre_of_four_chamfers_is_refused` is not ported (beyond pin: scx
+  builds the roof); `chamfer_apex::every_edge_of_an_octahedron_chamfered_mitres_at_each_vertex` already covers that
+  roof.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run:
+  - irregular apex: pin `FilletSession::do_fillet` + `stitch_and_orient` 195.9M; scx `blend_with` 251.6M (1.28x the pin).
+  - The case was refused on main, so main has no figure to compare.
+- sampled: none. retries: none (patch vs plane is decided up front from the crossings' spread). slow-downs: none
+  measured on built cases (only refused cases newly build; corpus case-cost: per gate batch).
+- solidcore bugs: `chamfer-corner-type-ignored-at-skew` (new).
+- pin-shape: none.
+## check-proc1 slice 1 as built (12-06, area-check-proc1-1): PF1563, procedural faces asked of the closed forms
+
+`scx-check` cross.rs `pair` asked `scx_ssi::analytic::intersect` only when neither face was
+NURBS or procedural (`analytic()`, unchanged since CF3), so a procedural pair the builder decides
+in closed form went to the general intersector, which refuses a procedural surface
+(`SsiRefused`, `Procedural`). The brep-bench elbow (`scx-make` `elbow_tube`) is the case: the
+turn (a procedural circle revolution, a spindle part) against each leg's wall is the closed
+form `analytic/spindle.rs` `end_cylinder` gives the boolean (tangent along the end meridian,
+BN5-2), but the check left both pairs undecided.
+
+Change: `analytic()` now keeps out only NURBS nets. A procedural face reaches
+`analytic::intersect`, which chooses its closed form from the two definitions before
+anything is solved (spindle parts, a sphere on a revolution's axis, an extrusion or revolution
+cut by a plane, a screw wall on a cylinder's axis, coaxial revolutions) and answers
+`Closed::General` for every other pair, which goes to the general intersector exactly as
+before (blend faces still as their nets, PF1501). So the check and the builder read one answer.
+A verdict can only change where a closed form solved the pair. NURBS pairs are not widened
+here.
+
+Mapping: no pin function moves. This is scx's faces-cross check (research 74 CF3/CF4) taking
+the same closed-form dispatch as scx's boolean.
+
+Measured (budget units of `faces_cross`, per pair, a side-channel probe kept out of the
+commit; main b831262b vs branch, same tests, one thread):
+- `scx-make` `elbow_tube`, `screw`, `revolve_axis_touch`, `sweep_stations`, `sweep_open`:
+  11,120 pairs (5,846 with a procedural face). Units 1,361,654 -> 1,361,650; undecided
+  5,847 -> 5,845; findings 0 -> 0. The only changes: the elbow's turn/leg-wall pairs (faces
+  0-3 and 0-8), `SsiRefused Procedural` -> decided, elbow units 93 -> 89.
+- `scx-difftest` `rig_021`, `rig_1525` (two tests), `t_past_end`: 679 pairs (141 procedural),
+  units, undecided and findings identical.
+- `scx-offset` `ec3_matrix`, `pin_move_pm1_8c` (the shell/offset gate): 27,631 pairs (2,211
+  procedural), identical.
+- `scx-blend` `torus_corner`, `sheet_tube`, `tube_across_crease`, `bands_cross`,
+  `mixed_end_overflow` (blend room checks): 3,545 pairs (531 procedural), identical.
+- No verdict became "no crossing" without a closed form: the two that changed are the
+  spindle closed form's tangent contacts.
+- CPU: the same five `scx-make` filters, instructions:u on one pinned core, best of 3:
+  1,432,174.1M -> 1,432,184.7M (+10.6M, +0.0007%; the runs spread 68M), the closed-form
+  dispatch's definition matches on procedural pairs that answer `General`.
+- `t_rig::rig_corpus_progress` passes unchanged locally.
+
+What stays undecided (not this row; scx-ssi closed forms): in the five `scx-make` filters
+5,845 pairs, all but one `SsiRefused Procedural`: screw sweeps against the core cylinder
+(2,672, `screw_cylinder` takes only crossings inside straight spans), screw sweep against
+screw sweep (2,476) and against the end planes (672); in `sweep_open` 14 NURBS/revolution,
+5 plane/revolution, 4 sweep/sweep, 1 revolution/revolution, and one NURBS pair `Unresolved`.
+
+Tests: `elbow_tube::an_elbow_tighter_than_its_tube_is_united` now asserts nothing undecided
+(it asserted only no finding, with a comment naming the two refused pairs). None removed.
+
+sampled: none. retries: none (the closed forms are chosen from the definitions; `General` goes
+to the general intersector as every non-closed pair did before). slow-downs: +10.6M
+instructions:u over the five `scx-make` filters (+0.0007%, inside the runs' spread); budget
+units 4 fewer. pin-shape: none. solidcore bugs: none.
 ## planar1 slice 1 as built (12-06): PF1207, edge reads choose their route up front
 
 `scx_planar::edge_segments` read a NURBS edge whole (`edge_segment`) and, where that refused, read it again span by
@@ -45027,3 +45132,89 @@ rounding of the seam direction. Not changed: `scx_boolean::imprint_curves::segme
   (scx-planar edge_segment: a rational circle begun at (0, 2) reads as the circle seamed there).
 - sampled: none. retries: none. slow-downs: one normalisation per whole circle read; not measured.
 - pin-shape: none.
+## PF1502 ssi36 slice 1 as built (12-06, area-ssi36-1): the tolerant form of cross::side
+
+- scx-only (the pin's check has no face-pair intersection). `scx_check::cross::side::meets_near_sides_only` replaces slice 2's strict sign test with a quantitative one, one implementation for both: the controls' homogeneous heights over the plane are found exactly (expansions) and bounded by doubles checked against the exact value. Across one parameter, if every row `k >= p` from a domain side lies strictly above the plane (least height `H_min`) and the rows `k < p` lie no deeper than `H_neg`, a common point has `F(t) <= R = H_neg / (H_min + H_neg)`, `F` the far rows' basis sum. `F` does not decrease (`F' = p N_{p,p-1} / (T_2p - T_p)`) and on the first span equals `N_p(t) = (t - a)^p / prod (T_{p+j} - a)` (Cox-de Boor), so a `t1` with `N_p(t1) > R` (checked in outward intervals) bounds every common point's parameter. Times a certified speed over the strip `[a, t1]` (`band::speeds`) that is the reach in space to the face's boundary; plus the boundary's gap from its uv images, within the allowance, the pair holds no crossing. `R = 0` (slice 2's exact case) gives the side itself.
+- No chosen `e`: the brief asked for `e` from the surface's rounding; the bound uses the net's measured near-row depth instead (one unit of rounding on 2903), which is proved for any depth, so nothing needs admitting.
+- The boundary's gap: 2903's corner patches record accuracy = allowance (3.2e-4), so the recorded figure leaves no room. Per edge use whose pcurve meets the strip, the recorded accuracy is used where it fits; else the pcurve's image is measured against the edge over its stretch inside the strip (`band::image_gap`, now `pub(super)`, coordinator OK; row PF1483's measured edges), capped at the room left, so it stops once it cannot fit. A collapsed edge's use in the strip takes its recorded accuracy.
+- Measured (check rig, `blend_dropping,blend_setback`), main+slice 2 -> slice 1: 2903 SsiRefused pairs 44 -> 28 (the F26 floor / corner patch F0/F2/F4/F6 bucket and the side walls F8-F14 against the patches: reaches 1e-7..3e-6 mm, measured gaps ~1e-5 mm); 17346 16, 22186 144, 1207 18 unchanged; 22186 hexagonal socket FacesCross Exhausted in 2 / out 3 unchanged. Check work units: 2903 1094532 -> 703808, 1207 2063739 -> 1364829, 17346 416227 -> 343105, 22186 7010582 -> 7102495 (+1.3%, the measured gaps on pairs the side then does not decide).
+- Tests: scx-check `a_tangent_row_a_unit_below_the_floor_meets_it_within_the_allowance` (2903's patch with the tangent row one ulp below: decided within the allowance, not with none, not when the face's own boundary takes the allowance), `a_patch_dipping_below_the_floor_meets_it_inside_the_reach` (closed form `h = v^2 - e`: the true common points at `v = sqrt e` lie inside the reach, and the reach is within 4x of it), `rows_too_deep_leave_the_first_span_undecided`; slice 2's two tests kept (now through the allowance form). Removed: none.
+- sampled: none. retries: none (the strip pieces and image_gap's halving are a stated subdivision, not retries). slow-downs: 22186 check work +1.3% (measured gaps); one exact height per control per Plane/Nurbs pair as before, plus 64 pcurve enclosures and one image_gap per edge use beside a proved side whose recorded accuracy leaves no room. solidcore bugs: none. pin-shape: none.
+## blend-cases10 slice 3 as built (12-06, area-blend-cases10-3): #15767 rim round (8, 2.5) and (9, 2.5)
+
+Cases: `arm_foot_corner::a_rim_round_partly_on_the_top_rolls_onto_the_foot_round_partway` gains
+(8, 2.5) and `a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it` gains (9, 2.5).
+Both refused before: `Trace { Station { edge 24, Undecided { t -0.9999997949847996, residual
+3.2e-11 } } }` on the link from W down, whose round's width runs to zero at (-36, -90, 10) (a
+vanishing end, the faces tangent there).
+
+Where: not the start. The march's exit read (`Tracer::exit` -> `first_exit` -> `bracket`) in its
+last span toward the vanishing end halves down to 2e-7 of the end, where the section's Jacobian
+is singular and the station's Krawczyk test proves no box; the error ended the whole trace. A
+first try that dropped vanishing ends from `end_on_faces`' start candidates changed nothing (the
+start was never there) and was reverted.
+
+Change: in `Tracer::march`, an exit read that fails with `TraceError::Station` while the leg runs
+toward a vanishing end closes the leg from its last knot (`Tracer::close`, with the march's
+`back`), as a step refused toward that end already does. Any other error, and a station error
+away from a vanishing end, refuse as before. The pin traces to the tangent point and closes the
+triangle at the vertex (`c3_trace_start` reverses away from a `TangentPoint` start "to avoid its
+early termination"; `calc_end_edge_geom`).
+
+Results: (9, 2.5) takes off 61.658430750 (pin 61.658417953, 1.3e-5), 16 faces / 39 edges / 24
+vertices; (8, 2.5) takes off 62.230592697 (pin 62.230548292, 4.4e-5), 15 / 36 / 22. Both within
+the tests' 1e-4; the edge and vertex surplus is the one the tests already explain (the boss's
+seam, the collapsed rib).
+
+Mapping: pin `c3_trace_start` TangentPoint reversal / closing at the tangent point -> the
+march's close on an undecided exit station toward a vanishing end (`scx_blend::trace`,
+`Tracer::march`). Ledger note added on `c3_trace_start`.
+
+Cost: no added work where a trace succeeded before (the arm runs only on an error that ended
+the trace); on the two cases a build where there was a refusal.
+
+Tests: the two rows above added to existing tests; none removed.
+
+sampled: none new (the closing piece is the certified one `Tracer::close` already uses). retries:
+none. slow-downs: none. pin-shape: none. solidcore bugs: none.
+## area-boolean32 slice 1 as built (12-06): PF1542 LShape_I, cylinders near the tee
+
+`extended_surface_7_LShape_I` (feature Boolean: base less body) refused `SsiPair` on two
+[Cylinder, Cylinder] pairs: each wall's half cylinder (R 10.8573, axis z) against the floor
+round (r 2, axis y) meeting at a corner where both faces end. The axes stand `R - r` apart
+with square directions, the tangent tee, but off it by a rounding: `1.1e-14` too far apart on
+one wall, `1.3e-29` rad off square on the other. `analytic::nodal` decides the tee exactly,
+so both pairs went to the general field path, which traced the node's neighbourhood down to
+the field's rounding floor (squares at `1.1e-5`, g about `5e-11` against a rounding of
+`2.3e-11`) and stalled.
+
+Route (decided up front, the brief's preferred one): `nodal::near_tee` takes cylinders whose
+axes are off the tee by a gap and/or a tilt and answers the tee's curve, built in the frame of
+the common perpendicular, stating `near = |gap| + sqrt((2R + |gap|)|gap|) + sqrt(5 r |gap|) +
+sin(tilt)(R + r sin(tilt))/cos(tilt) + r(1 - cos(tilt))`, as the torus's near planes do. The
+bound is derived in nodal.rs's module docs ("Cylinders near the tee"): both cylinders'
+equations along `n` and `b_0` match the square pair's, so turning the smaller square moves
+each section point only along `a`, and the gap's share follows the square case. Accepted
+only where `near` is within the tolerance and a sixteenth of `r` and `R - r`. The exact tee
+(`tangent_tee`, which scx-blend asks before it routes) is unchanged.
+
+The pin's route here is SMLib's generic face-face SSI (`face_face_intersect_curves`); on these
+faces the section meets both only at their shared corner vertex, which is what scx now answers
+(the lobes clip away, the node is the answer point). Pin result: builds, and the defeature
+replay's feature volume now matches it (`+features_match`).
+
+The extrusion trio named in PF1542 already matches on main (`+features_match` on all three,
+PF1241's `onto_knots`), so nothing was left there.
+
+- Mapping: no pin function (beyond-pin closed form under an existing scx design, `nodal`).
+  Ledger: no keys touched.
+- Tests: `scx-ssi analytic::nodal::tests::cylinders_near_the_tee_state_how_far` (new: gap,
+  tilt, both, past the tolerance; every sample within the stated near of both cylinders);
+  `scx-boolean pf1542_lshape::the_base_less_a_body_on_two_near_tees_builds` (new, operands in
+  tests/data/pf1542/lshape-{a,b}.txt). Changed on purpose:
+  `off_by_a_rounding_is_not_the_class` no longer asserts a cylinder tilted by `1e-12` is
+  General (it is now answered with its near stated; the case moved to the new test). None
+  removed. Count file: defeature_replay LShape_I -> `features_match`.
+- sampled: none (an interval-certified bound, stated on each curve). retries: none.
+  slow-downs: one O(1) plain-arithmetic filter per non-tee cylinder pair (no measurable
+  op cost; not measured against the pin). pin-shape: none. solidcore bugs: none.
