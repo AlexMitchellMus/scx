@@ -43013,6 +43013,16 @@ the pin's result; this slice clears both for that face.
 - Still open for 4567: the margin extension of the side faces (PF1512, swap-misc5-2's Ruled route, now to go
   through `extend_sides`): with misc5-2 applied and this slice, 4567 is next refused at face 5, a fold at
   `u = 2.21` inside its Natural margin extension (box to 1.0, extension to 2.39), not on the face.
+
+
+## offset12 port slice 1 as built (12-06): PF1485 rest, convexity on NURBS faces
+
+- `pin query::edge_turn::convex_at -> scx_bodyq::joint::convex_at (whole)`: the pin reads each face's normal through its use (`face_use_normal`), so a NURBS face has a side. scx's `convex_at`, `convex_mid` and `convex_along` refused a NURBS (or blend) face `Unsupported(Nurbs)`; they now read such a face's natural normal at its use's pcurve point on its NURBS form (`along::Side::net`, the `net_use` reader `tangent_all_along` already uses): enclosed at a parameter for `convex_at`/`convex_mid`, as Taylor models over each piece for `convex_along`, the pieces cut at the pcurves' knots too. The knife-edge rule decides each piece as for analytic faces; a piece that does not decide to the depth is `ConvexAlong::Undecided`. No sample, no Owed tag.
+- Helpers (scx-bodyq along.rs): `Side::net` (one constructor for a use read through its net, shared by `Edge::of`), `Side::normal_model`/`normal_at`/`knots`, `Edge::pieces_with` (shared by `Claim::along_uses`). `Faces::fields` removed (its last caller was `convex_along`'s refusal).
+- Rig ladder/09-shells-and-offsets/011-part-shell #3: the window's rim edges (front and back plane next to the NURBS arch extrusion) read convex, so `features::pockets` takes the window as a through feature, and the shell builds: 15396.842392 against the closed form 15397.712974981 (rel 5.7e-5, inside the case's 1e-4; the pin gives 15397.700377). Blessed `built truth`. t_rig over every shell, offset and thicken key: no other line moves.
+- Tests: scx-bodyq tests/convex_along.rs `an_l_prism_s_nurbs_twin_is_concave_at_its_reflex_edge_and_convex_elsewhere`, `a_stadium_s_nurbs_twin_meets_tangent_along_its_walls_and_convex_round_its_rims` (the 011 rim shape: a plane cap on a NURBS half cylinder), `a_cylinder_s_nurbs_twin_is_convex_round_its_rims_and_tangent_at_its_seam`: every edge of each body's NURBS twin reads as the analytic body's, along, at both ends and at the middle. The pin has no convexity test on a NURBS face (test-gaps line added).
+- Cost: 011 #3 shell, pin op 51.69G instructions:u (probe recorder-free: shell minus load, best of 3); scx whole case through t_rig 137.66G (upper bound: load, op, two saves, volume), about 2.7x the pin. The samples sit in the feature split's booleans on offset (procedural) faces; `convex_along` is under 0.1% of samples. Main refused this case (Unsupported, cheap); no refused case reaches the new code path more expensively than main.
+- sampled: none. retries: none. slow-downs: 011 #3 now builds at about 2.7x the pin (above), in the PF1277 feature split's booleans, not in this slice's code. solidcore bugs: none.
 ## blend-roll10 port slice 1 as built (12-06)
 
 `March::shallow_seed` (scx-ssi `general/march.rs`): the pin's `short_of_shallow_crossing`

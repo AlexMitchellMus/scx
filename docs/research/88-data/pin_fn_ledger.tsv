@@ -22033,7 +22033,7 @@ solidcore::query::edge_turn::leaving_derivative	solidcore-kernel	query/edge_turn
 solidcore::query::edge_turn::leaving_tangent	solidcore-kernel	query/edge_turn.rs	93	12	bodyq	ported	scx_bodyq::joint::turn_at	JUDGED	PI-bodyq	turn between two edges leaving a vertex: scx joint::turn_at and leaving
 solidcore::query::edge_turn::leaving	solidcore-kernel	query/edge_turn.rs	115	9	bodyq	ported	scx_bodyq::joint::turn_at	JUDGED	PI-bodyq	turn between two edges leaving a vertex: scx joint::turn_at and leaving
 solidcore::query::edge_turn::turn_at	solidcore-kernel	query/edge_turn.rs	133	10	bodyq	ported	scx_bodyq::joint::turn_at	JUDGED	PI-bodyq	turn between two edges leaving a vertex: scx joint::turn_at and leaving
-solidcore::query::edge_turn::convex_at	solidcore-kernel	query/edge_turn.rs	169	72	bodyq	ported	scx_bodyq::joint::convex_at	JUDGED	R8	distinct name in home crate
+solidcore::query::edge_turn::convex_at	solidcore-kernel	query/edge_turn.rs	169	72	bodyq	ported	scx_bodyq::joint::convex_at	JUDGED	R8	distinct name in home crate; a NURBS or blend face is read through its use (face_use_normal -> along::Side::net), as the pin does; convex_along and convex_mid share it (offset12 slice 1, 12-06)
 solidcore::query::edge_turn::joint_turn	solidcore-kernel	query/edge_turn.rs	248	6	bodyq	ported	scx_bodyq::joint::joint_turn	JUDGED	R8	distinct name in home crate
 solidcore::query::edge_turn::turn_to_parallel	solidcore-kernel	query/edge_turn.rs	274	22	bodyq	ported	scx_bodyq::reads::turn_to_parallel	JUDGED	R8	distinct name in home crate
 solidcore::query::face::p1::evaluate_curve	solidcore-kernel	query/face/p1.rs	95	21	bodyq	replaced	scx_bodyq::reads::face_uv	JUDGED	PI-bodyq	face queries of the SM_API entry points and cache trait impls
