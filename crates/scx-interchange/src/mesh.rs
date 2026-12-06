@@ -35,6 +35,19 @@ pub fn weld(
     triangles: &[[u32; 3]],
     tolerance: f64,
 ) -> Result<IndexedFacets, MeshRefusal> {
+    weld_mapped(positions, triangles, tolerance).map(|(welded, _)| welded)
+}
+
+/// [`weld`], with the corner each given point became (by index into the welded corners).
+///
+/// # Errors
+///
+/// As [`weld`].
+pub(crate) fn weld_mapped(
+    positions: &[Point3],
+    triangles: &[[u32; 3]],
+    tolerance: f64,
+) -> Result<(IndexedFacets, Vec<u32>), MeshRefusal> {
     let width = 2. * tolerance;
     if tolerance <= 0. || !width.is_finite() {
         return Err(MeshRefusal::Invalid);
@@ -94,7 +107,7 @@ pub fn weld(
             faces.push([a, b, c]);
         }
     }
-    Ok((kept, faces))
+    Ok(((kept, faces), remap))
 }
 
 /// A triangle mesh in source units (millimetres for building models): corners, and triangles
