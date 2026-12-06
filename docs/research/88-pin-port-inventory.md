@@ -41210,3 +41210,26 @@ measured, batch case-cost. solidcore bugs: none. pin-shape: none.
 - **Rig.** 23057 square and tilted 1e-9: op #3 (first union, Cylinder x revolved Procedural) now builds; the case moves from `unsupported #3 boolean no_exact_pcurve` to `unsupported #4 boolean nurbs` (the second union, `Nurbs { operand 1, Face 0, EdgeSurface }`). Op #3 alone (the case cut to calls 0-3) is `built truth` on both: 2 pi + (4 pi / 9) 1.9579117946862417 = 9.016945889652078, the case's own closed form for the whole (the third body adds nothing). Tilted 1e-10 and minus 1e-10 are unchanged (items 2 and 3 of boolean15).
 - **Tests.** `scx-surface fit_pcurve::tests`: `a_circle_on_a_procedural_revolution_fits_within_each_aim` (part of a turn, and a whole turn from the seam, at 1e-3 and 1e-6, against the closed form), `a_generator_turned_off_a_procedural_revolution_fits_on_its_edge` (the generator at u = 0 turned 1e-9 either way: feet past the box taken on its edge), `a_procedural_net_no_nearer_than_the_aim_is_refused` (an aim at the net's bound: `ProceduralFace`, no budget spent). No pin test covers this route directly.
 - sampled: none. retries: none (the procedural route is chosen up front from the net's proof; no fallback after a refusal). slow-downs: work added only where the fitter refused before (refused faces now fit); not measured against the pin (no pin replay of kernel_cases); scx op figures in the slice report.
+
+## swap-thicken5 slice 1 as built (12-06, area-swap-thicken5-1): PF1465, loft-sheet creases tangent at their ends
+
+Carries swap-thicken4's station meet (handoff `area-swap-thicken4`): a crease between two spline faces whose up sides agree at both ends (`Read::tangent_ended`) is met on the offsets of the faces' surfaces extended ruled (`extended_offset`, from `extended_base`), station by station in the plane across the source crease (`station_meet`), Sampled under `Owed::CreaseStations` (153). The pin's route, `MateEdges` marching the extended offsets' intersection (#17486), is the route not taken: scx's general intersector does not resolve offsets crossing at under a tenth of a degree and tangent at both ends (ruled 12-06, "PF1465 ROUTE, follow-up").
+
+The 900 s seen after the meet built was the thicken gate (`join::gate` -> `scx_check::faces_cross` -> `general::intersect`), confirmed by a perf call graph and per-pair timing on the bent-seam case. The source face against its own offset (250 apart, no shared edge) took 36-42 s a pair. The two offsets meeting at the crease took more than 220 s and had not finished. The source crease pair took 1 ms (its pcurve is iso, so `cross::band` proves it). The offsets' meet is off-iso, and its sampled deviation over the crease's sine (about 1e-5 / 8e-4 mm) is above the allowance, so the band cannot prove that pair (the real proof is PF1494, after the swap).
+
+Ruled 12-06 "PF1465 CREASE PAIR": the gate leaves out, chosen up front (`Read::decided`, `join::gate_except`, `scx_check::faces_cross_except`):
+- each face of a swept spline group against its own image in the other layer. `Read::sweep` proves the group's sweep one to one, the proof that already lets a one-surface sheet skip the gate. A group holding a tangent-ended crease face is now swept over the base extended as far as the farther layer's extension (`extended_base`), so the proof holds the offset's part past the source face.
+- the two offsets of a tangent-ended crease, in each moved layer. The station meet is the evidence (the pin asks no such pair), Sampled, recorded `Owed::CreaseStations` on the meet's edge where it fires.
+
+The coordinator's optional strip check (ask that pair outside a strip round the meet) was not built. It needs a uv-region form of the crossing check that scx-check does not have, and the same pair asked whole ran more than 220 s.
+
+The layers' sampled crease records now owe their own kind (before, any record owed `TracedSpan`).
+
+Rows: rig 15513 two-span bent seam, three-span in, and three-span out, each `unsupported` -> `built truth` (volume against the closed form, rel 1e-7).
+Cost: op wall, one build host, 30 s / 18 s / 25 s against the pin's 3.9 s / 4.8 s / 7.0 s (7.7x / 3.75x / 3.6x). The rest is the gate's remaining pairs, walls against offset faces at 1-5 s each (general SSI on the fitted nets). Walls span both crease faces' rims (the crease is smooth at its ends), so no one sweep proves them.
+- tests: `scx-check faces_cross::decided_pairs_are_not_asked`; the three rig lines. Gap: a `station_meet` unit test on a constructed bent seam (test-gaps.md).
+- sampled: thicken.rs `station_meet` (Owed::CreaseStations, three 15513 cases); thicken.rs `Read::decided`, the crease pair left out of the gate (Owed::CreaseStations, the same three cases). The layer pairs left out are proved by the sweep, not sampled.
+- retries: none (the station doubling refines by a stated bound and refuses when doubling stops lowering it).
+- slow-downs: the three cases above at 3.6-7.7x the pin (SD row requested). The extended sweep's own cost was not measured apart from the op.
+- pin-shape: none.
+- solidcore bugs: none.
