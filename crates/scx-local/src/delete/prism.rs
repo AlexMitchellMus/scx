@@ -264,3 +264,50 @@ pub(super) fn lone_plane(body: &Brep, c: &[Bound]) -> Result<bool, LocalError> {
         .first()
         .is_some_and(|lp| lp.uses.len() == c.len()))
 }
+
+/// Whether gap cycle `c`, whose neighbours are all planes holding one direction `d`, winds
+/// round `d`: its projection along `d` bounds an area more than the delete's tolerance `tol`
+/// times its length. Each edge lies on a plane square to `d`, so its projection lies on that
+/// plane's trace line, and the area it sweeps about any point depends on its two ends alone:
+/// the projected cycle's signed area is the polygon's through the cycle's vertices. That is
+/// the flux of `d` through any patch the cycle bounds, while a patch on the neighbours
+/// projects onto lines, so none exists (module docs). Unlike [`never_encloses`] it asks
+/// nothing of the deleted faces: a round, a boss and its top inside four walls
+/// (`single_loop_outer_defillet_2`, PF1566).
+pub(super) fn walls_never_enclose(body: &Brep, c: &[Bound], tol: f64) -> Result<bool, LocalError> {
+    let neighbours: BTreeSet<FaceId> = c.iter().map(|b| b.face).collect();
+    for &f in &neighbours {
+        let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+        if !matches!(face.surface(), Surface::Plane(_)) {
+            return Ok(false);
+        }
+    }
+    let Some(d) = direction(body, &neighbours)? else {
+        return Ok(false);
+    };
+    let one = Expansion::of(1.0);
+    let d = scx_num::vector3d::Vec3::new(
+        d[0].quotient(&one),
+        d[1].quotient(&one),
+        d[2].quotient(&one),
+    );
+    let Some((_, d)) = d.length_and_unit() else {
+        return Ok(false);
+    };
+    let d = d.as_vec();
+    let mut points = Vec::with_capacity(c.len());
+    for b in c {
+        points.push(
+            body.vertex(b.from)
+                .ok_or_else(|| absent(b.from.into()))?
+                .point()
+                .to_vec(),
+        );
+    }
+    let (mut area, mut length) = (0.0, 0.0);
+    for (p, q) in points.iter().zip(points.iter().cycle().skip(1)) {
+        area += 0.5 * p.cross(*q).dot(d);
+        length += (*q - *p).length();
+    }
+    Ok(area.abs() > tol * length)
+}

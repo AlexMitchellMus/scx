@@ -45218,3 +45218,42 @@ PF1241's `onto_knots`), so nothing was left there.
 - sampled: none (an interval-certified bound, stated on each curve). retries: none.
   slow-downs: one O(1) plain-arithmetic filter per non-tee cylinder pair (no measurable
   op cost; not measured against the pin). pin-shape: none. solidcore bugs: none.
+## defeature8 port slice 1 as built (12-06): PF1566, NotEnclosed proved up front on seven more rows
+- `solidcore::blend::feature_executive::open_piece_limit` (the `NotEnclosed` cause) -> partial, two more up-front proofs
+  asked once the closures refused a gap `NoMeet` (`delete::never_closes`), and one at the `OuterBoundary` site. Each
+  builds nothing.
+  - `scx_local::delete::sections::never_encloses` (new): some neighbours are planes with one normal `d` (caps), and a
+    plane square to `d` between two vertex levels meets no cap. Any patch's section by it is curves on the other
+    neighbours' sections, ending (mod 2) at the cycle's crossings. Neighbours are grouped unless proved apart within
+    the region the pin extends them over (the ball round their boxes grown by twice the pin's extension distance;
+    cylinder/cylinder by a slab lower bound on their axis parts, cylinder/plane by its axis part's side). A group
+    holding an odd number of crossings means no patch: single_face_filleted_box_0-3 (a face between two parallel
+    rounds and the two end walls), single_face_cyl_on_box_w_fillet_5 (a wall between the round and the floor).
+  - `scx_local::delete::prism::walls_never_enclose` (new): every neighbour a plane holding one direction, and the
+    cycle's projection along it bounds an area above the delete's tolerance times its length; the projected area is
+    the polygon's through the vertices, since each edge projects onto a trace line. Asks nothing of the deleted
+    faces: single_loop_outer_defillet_2 (a round, a boss and its top inside four walls).
+  - `close`'s whole-loop arm: a cycle that is a plane neighbour's whole outer loop (`prism::lone_plane`) is refused
+    NotEnclosed instead of OuterBoundary: single_face_cyl_on_box_w_fillet_3 (the boss's top disc).
+- Rows moved (defeature_replay_count): those 7, NoMeet/OuterBoundary -> NotEnclosed (pin: NotEnclosed). Also
+  delete_face.rs::unclosable_gap_refusal_omits_internal_brep_text (OuterBoundary -> NotEnclosed, the tube's annulus
+  outer loop) and delete_face.rs::delete_fillet_chamfer_hole_and_boss_faces#curved_neighbour_refused (NoMeet ->
+  NotEnclosed, a top between a wall and a round apart from it); both stay refused-by-name (the pin's delete_faces
+  message there is the generic "do not close the gap").
+- Left, cause recorded: single_face_fillet1019_2/5 keep NoMeet: the drafted walls lean in and meet far past the
+  pin's extension (about 680 above the top for 101.6), so no proof over the infinite neighbours exists; the pin's
+  limit is its bounded extension. single_face_flathead_screw_top_4/6 keep NoMeet: a slot wall between the head's
+  top and the slot floor; a patch round the head's far side exists topologically (it crosses the body), so no
+  up-front proof; the pin refuses from its built sheets. single_face_box_with_large_fillet_2/4 keep
+  Boolean ToolStopsShort (pin TangentNeighbours): PF1514 is done, the extended route's ring cut now stops short; not
+  taken this slice.
+- Tests: scx-local tests/delete.rs `a_top_between_two_rounds_and_two_end_caps_is_not_enclosed`,
+  `a_top_taken_off_with_its_boss_is_not_enclosed`, `a_boss_wall_alone_is_not_enclosed_as_its_top_disc_lone` (the
+  lone_plane test gap; all three fail on main). Changed on purpose: `a_v_notch_between_two_planes_is_refused` now
+  expects NotEnclosed (was NoMeet): the walls proof holds there (plane neighbours along x, the half-unit step's
+  area). None removed. Not added: lone_turn (a NURBS image round a whole turn needs seam pcurves the test helper
+  cannot fit) and the inner-loop ring (a constructed block is a prism, decided before the ring) stay in test-gaps.
+- retries: none. sampled: none (sections and walls are tolerance-margined float tests on stored numbers, sound
+  bounds, no pin sampling). slow-downs: none measured above noise (see the slice report); the proofs run only after a
+  NoMeet refusal or at the OuterBoundary refusal, O(n^2) over a cycle's neighbours.
+- pin-shape: none.
