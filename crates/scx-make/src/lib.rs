@@ -73,7 +73,7 @@ pub use cone::{ConeFaces, cone};
 pub use cylinder::{CylinderFaces, cylinder};
 pub use editable::{Editable, EditableError, EditableUnsupported, editable_sheet};
 pub use error::{Defect, Dimension, MakeError, Refusal, Unsupported};
-pub use extrude::{ExtrudeFaces, Span, extrude};
+pub use extrude::{ExtrudeFaces, Span, extrude, extrude_joined};
 pub use face::{Bound, face};
 pub use face_nurbs::nurbs_sheet;
 pub use frames::{
