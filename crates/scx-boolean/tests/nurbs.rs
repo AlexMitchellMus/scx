@@ -773,7 +773,7 @@ fn a_tube_is_read_as_a_cylinder_up_to_half_the_zone() {
     for inside in [true, false] {
         let d = half * if inside { 1.2 } else { 1.5 };
         let dent = dented(&a, d);
-        for (a, b) in [(&dent, &b), (&b, &dent)] {
+        for (first, (a, b)) in [(true, (&dent, &b)), (false, (&b, &dent))] {
             match run(a, b, BooleanOp::Union, doc) {
                 Ok(body) if inside => {
                     checked(&body);
@@ -801,7 +801,7 @@ fn a_tube_is_read_as_a_cylinder_up_to_half_the_zone() {
                     // undecided (the general intersector refuses each there, a contact
                     // within the coincidence: G-25). Asked in one order only: it takes
                     // about 50 s.
-                    if std::ptr::eq(a, &dent) {
+                    if first {
                         let found = full_found(&body);
                         assert!(found.list.is_empty(), "{:?}", found.list);
                         assert_eq!(found.undecided.len(), 4, "{:?}", found.undecided);
