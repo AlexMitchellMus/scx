@@ -36,6 +36,7 @@ mod grid;
 mod guided;
 mod iso;
 mod mesh;
+mod plan;
 mod preview;
 mod shape;
 mod spec;
@@ -52,6 +53,7 @@ pub use form::{
 pub use guided::{DisplayGuide, DisplayGuidePoint, GuidedMesh, mesh_with_guides};
 pub use iso::{IsoLine, MAX_ISOPARMS, isoparms};
 pub use mesh::{EdgePolyline, Mesh};
+pub use plan::{FacePlan, NodeMesh, PoleNode, PoleRule, SHADER_AGREEMENT, TessPlan, display_plan};
 pub use preview::PreviewBudget;
 pub use spec::{MAX_MESH_MIN_ANGLE, MESH_MIN_ANGLE, SizeField, TessSpec};
 pub use stats::{

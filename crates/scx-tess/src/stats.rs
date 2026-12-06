@@ -4,11 +4,13 @@
 
 use scx_brep::{EdgeId, FaceId};
 use scx_num::cert::Owed;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::NurbsSurfaceError;
 
 use crate::error::TessError;
+use crate::form::NoForm;
 
 /// How the faces of a [`plan`](crate::plan) were meshed, and what it left out.
 ///
@@ -64,6 +66,14 @@ pub struct PlanStats {
     /// a planar face's boundary passes twice ([`crate::boundary`]'s pinch, the pin's
     /// `snap_touches`). The mesh is closed and wound out, but not a 2-manifold there.
     pub pinched: Vec<PinchedSide>,
+    /// A display plan's faces with no form, each with why ([`crate::display_plan`]): drawn
+    /// from the mesh.
+    pub unformed: Vec<(FaceId, NoForm)>,
+    /// A display plan's faces drawn on a proved approximant, each with its bound.
+    pub approximated: Vec<(FaceId, Length)>,
+    /// A display plan's faces drawn on a net whose bound is not proved
+    /// ([`scx_num::cert::Owed::DisplayNet`]), each with the bound as far as it got (mm).
+    pub sampled_forms: Vec<(FaceId, f64)>,
 }
 
 /// An edge segment where a mesh's lobes touch ([`PlanStats::pinched`]).
