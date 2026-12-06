@@ -244,9 +244,10 @@ struct Plan {
     deviation: Option<Length>,
     natural: bool,
     bounds: Vec<(Vec<(usize, Sense)>, bool)>,
-    /// Each bound's uses' pcurves as the model gives them, where the face's chart is the
-    /// kernel's uv (PF1649); empty where it is not.
-    pcurves: Vec<Vec<Option<MadeCurve2>>>,
+    /// The pcurves the model gives, where the face's chart is the kernel's uv (PF1649): each
+    /// with its bound's index in `bounds` and its use's in the bound. Empty where there are
+    /// none, so a model without them allocates nothing here.
+    pcurves: Vec<(usize, usize, MadeCurve2)>,
     points: Vec<usize>,
 }
 
@@ -529,7 +530,6 @@ impl<'m> Reader<'m> {
                 return Err(Cause::EmptyLoop { id: lid.clone() });
             }
             let mut uses = Vec::with_capacity(ring.len());
-            let mut given = Vec::new();
             let mut pole = None;
             for cid in ring {
                 let ci = self.ids.get(Kind::Coedge, cid)?;
@@ -543,16 +543,11 @@ impl<'m> Reader<'m> {
                 let ei = self.ids.get(Kind::Edge, &c.edge)?;
                 match self.edge(ei)? {
                     EdgeIs::Curve { .. } => {
-                        uses.push((ei, c.sense));
-                        if charted {
-                            let p = match &c.pcurve {
-                                Some(p) => Some(
-                                    pcurve2(p).ok_or_else(|| Cause::Pcurve { id: cid.clone() })?,
-                                ),
-                                None => None,
-                            };
-                            given.push(p);
+                        if charted && let Some(p) = &c.pcurve {
+                            let p = pcurve2(p).ok_or_else(|| Cause::Pcurve { id: cid.clone() })?;
+                            pcurves.push((bounds.len(), uses.len(), p));
                         }
+                        uses.push((ei, c.sense));
                     }
                     EdgeIs::Collapsed { start, end } => {
                         self.collapse(ei, start, end, allowance, joined)?;
@@ -565,7 +560,6 @@ impl<'m> Reader<'m> {
                 points.extend(pole);
             } else {
                 bounds.push((uses, outer));
-                pcurves.push(given);
             }
         }
         Ok(Plan {
@@ -867,10 +861,11 @@ impl<'m> Reader<'m> {
                 ));
             }
             let mut bounds = Vec::with_capacity(p.bounds.len());
+            // The given pcurves, in bound and use order as the plan recorded them.
+            let mut given = p.pcurves.iter().peekable();
             for (b, (ring, outer)) in p.bounds.iter().enumerate() {
                 let mut uses = Vec::with_capacity(ring.len());
                 let mut pcurves = Vec::new();
-                let given = p.pcurves.get(b).map_or(&[][..], Vec::as_slice);
                 for (i, &(e, sense)) in ring.iter().enumerate() {
                     let (eid, way) = self.commit_edge(&mut asm, e, budget, stop)?;
                     let forward = (sense == Sense::Forward) == (way == Way::Forward);
@@ -879,7 +874,7 @@ impl<'m> Reader<'m> {
                     uses.push((eid, along));
                     // A given pcurve is over the model edge's curve: taken only where the edge
                     // made runs that curve its own way (not turned, not a copy of another).
-                    if let Some(Some(pc)) = given.get(i) {
+                    if let Some((_, _, pc)) = given.next_if(|g| g.0 == b && g.1 == i) {
                         let runs = way == Way::Forward
                             && matches!(self.edge(e), Ok(EdgeIs::Curve { made, .. })
                                 if asm.edge_curve(eid).as_ref() == Some(&made));
