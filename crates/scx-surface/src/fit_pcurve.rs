@@ -48,7 +48,17 @@
 //! interval (or whose nearest point jumps anywhere) is [`PcurveFitError::Jumps`] and the
 //! caller splits there; an end on the seam takes the copy of the seam nearest the rest of
 //! the curve, and an end on a degenerate edge (a pole) takes the coordinate the curve tends
-//! to there. A procedural face is [`PcurveFitError::ProceduralFace`], as its gap is.
+//! to there.
+//!
+//! A procedural face is fitted on its net ([`Procedural::net`](crate::Procedural::net)), the
+//! net's uv being the surface's: a blend's net is the surface itself, so the fit is on that
+//! NURBS surface; any other's net is within [`Procedural::bound`](crate::Procedural::bound) of
+//! it at the same uv, so the uv source is the net's nearest point, and the acceptance
+//! [`pcurve_edge_gap`] reads the procedural surface itself (its net's gap widened by the
+//! bound). That needs the bound certified and under the aim (decided up front): a net whose
+//! bound is unproven, or at or past the aim, leaves no room for a fit, and is
+//! [`PcurveFitError::ProceduralFace`]. The pin fits its pcurves by inversion on its exact
+//! surface of revolution or extrusion the same way.
 //!
 //! [`pcurve_edge_gap`]: crate::pcurve_edge_gap
 
@@ -75,7 +85,7 @@ use crate::common::Axes;
 use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, pcurve_edge_gap};
 use crate::nurbs_invert::{invert, local_foot};
 use crate::pcurve::{DENSE, PcurveError, axis_crossing, coord, in_window, pcurve_of, step};
-use crate::{Surface, SurfaceError};
+use crate::{NetProof, Surface, SurfaceError};
 
 /// The degree a pcurve is fitted at unless the caller asks for another.
 pub const PCURVE_DEGREE: usize = 3;
@@ -174,8 +184,9 @@ pub enum PcurveFitError {
         /// The distance's bracket.
         bracket: Bracket,
     },
-    /// The face is a procedural surface, whose whole-surface gap is not built
-    /// ([`GapError::Procedural`]).
+    /// The face is a procedural surface whose net is not certified within less than the aim
+    /// of it ([`Procedural::proof`](crate::Procedural::proof)), or whose whole-surface gap
+    /// is not built ([`GapError::Procedural`]).
     ProceduralFace,
     /// On a NURBS face, the uv of the curve's nearest point jumps at `at`: the curve crosses
     /// the face's seam (where a closed face's uv meets itself) or a degenerate edge there,
@@ -275,7 +286,9 @@ impl core::fmt::Display for PcurveFitError {
                 "curve is at least {} mm from the surface, past the aim",
                 bracket.lower()
             ),
-            Self::ProceduralFace => f.write_str("pcurve fit on a procedural face is not built"),
+            Self::ProceduralFace => {
+                f.write_str("procedural face whose net is not certified under the aim")
+            }
             Self::Jumps { at } => write!(f, "curve's uv on the NURBS face jumps at {at}"),
             Self::Defect { reason } => write!(f, "pcurve fit failed inside: {reason}"),
             Self::WideBand => f.write_str("curve's angle has no line near it"),
@@ -409,19 +422,23 @@ pub fn spline_pcurve(
     }
     // A blend's surface is exactly its net ([`Procedural::exact_net`](crate::Procedural::exact_net)):
     // the same points at the same uv, so its pcurve is the one fitted on that NURBS surface,
-    // as the pin fits one on its blend's B-spline skin. Any other procedural surface is a fit
-    // within a bound, which a pcurve is not fitted to.
+    // as the pin fits one on its blend's B-spline skin. Any other procedural surface keeps
+    // its own points and takes its uv from its net (the module docs), where the net is
+    // certified within less than the aim of it: decided here, before any work.
     // perf: one copy of the net per fit.
     let as_net;
-    let surface = match surface {
+    let (surface, net) = match surface {
         Surface::Procedural(p) => match p.exact_net() {
             Some(n) => {
                 as_net = Surface::Nurbs(Arc::new(n.clone()));
-                &as_net
+                (&as_net, None)
             }
-            None => return Err(PcurveFitError::ProceduralFace),
+            None => match p.proof() {
+                NetProof::Certified { bound } if bound < within => (surface, Some(p.net())),
+                _ => return Err(PcurveFitError::ProceduralFace),
+            },
         },
-        s => s,
+        s => (s, None),
     };
     // A curve seen off the surface past the aim (or where its nearest point is not found)
     // is asked at once whether it is off past the aim, before any fit is made.
@@ -442,14 +459,18 @@ pub fn spline_pcurve(
         width: straddle(off, within),
     };
     let kinks = curve_kinks(curve, over, aim.degree);
-    let fitted = match (surface, surface.chart()) {
+    let net = match surface {
+        Surface::Nurbs(n) => Some(&**n),
+        _ => net,
+    };
+    let fitted = match (net, surface.chart()) {
         (_, Some(chart)) => {
             let source = UvSource::new(curve, surface, chart, over, tol)?;
             let may = !kinks.is_empty();
             fit_by_pieces(&source, may, || Ok(kinks), &fit_aim, &mut gap, budget, stop)?
         }
-        (Surface::Nurbs(n), None) => {
-            let source = InverseSource::new(curve, surface, n.domain(), over, tol, budget, stop)?;
+        (Some(n), None) => {
+            let source = InverseSource::new(curve, surface, n, over, tol, budget, stop)?;
             let lines = InverseSource::lines(n, &source.period, aim.degree);
             let may = !kinks.is_empty() || lines.iter().any(|l| !l.is_empty());
             let all = || {
@@ -466,7 +487,7 @@ pub fn spline_pcurve(
             budget.charge(used).map_err(PcurveFitError::Exhausted)?;
             fitted?
         }
-        _ => return Err(PcurveFitError::ProceduralFace),
+        (None, None) => return Err(PcurveFitError::ProceduralFace),
     };
     let fit = FittedPcurve {
         pcurve: Arc::new(fitted.curve),
@@ -975,6 +996,9 @@ const DEGENERATE: f64 = 1e-9;
 struct InverseSource<'a> {
     curve: &'a Curve,
     surface: &'a Surface,
+    /// The NURBS surface the feet are found on: the face's own, or a procedural face's net
+    /// (the same uv).
+    net: &'a NurbsSurface<3>,
     domain: [Extent1d; 2],
     /// The directions in which the face's uv closes on itself (its seam).
     closed: [bool; 2],
@@ -998,12 +1022,13 @@ impl<'a> InverseSource<'a> {
     fn new(
         curve: &'a Curve,
         surface: &'a Surface,
-        domain: scx_num::extent2d::Extent2d,
+        net: &'a NurbsSurface<3>,
         over: Extent1d,
         tol: f64,
         budget: &Budget,
         stop: &'a Stop,
     ) -> Result<Self, PcurveFitError> {
+        let domain = net.domain();
         let domain = [domain.x_interval(), domain.y_interval()];
         let d = surface.domain();
         let period = [d.u.period(), d.v.period()];
@@ -1023,6 +1048,7 @@ impl<'a> InverseSource<'a> {
         let mut source = Self {
             curve,
             surface,
+            net,
             domain,
             closed,
             period,
@@ -1050,9 +1076,7 @@ impl<'a> InverseSource<'a> {
         if !(q.x.is_finite() && q.y.is_finite() && q.z.is_finite()) {
             return Err(PcurveFitError::NotFinite { at: t });
         }
-        let Surface::Nurbs(n) = self.surface else {
-            return Err(PcurveFitError::ProceduralFace);
-        };
+        let n = self.net;
         let budget = &mut lock(&self.budget);
         let start = near.map(|m| self.home(m));
         let local = match start {
@@ -1066,7 +1090,17 @@ impl<'a> InverseSource<'a> {
         if !(uv.x.is_finite() && uv.y.is_finite()) {
             return Err(PcurveFitError::NotFinite { at: t });
         }
-        Ok(near.map_or(uv, |near| self.seam_nearest(uv, near)))
+        let uv = near.map_or(uv, |near| self.seam_nearest(uv, near));
+        // A procedural face's net holds its bound inside its box only: a foot past the box
+        // (a curve along the box's edge, a rounding off it) is taken on the edge.
+        Ok(if matches!(self.surface, Surface::Procedural(_)) {
+            Point2::new(
+                uv.x.clamp(self.domain[0].min(), self.domain[0].max()),
+                uv.y.clamp(self.domain[1].min(), self.domain[1].max()),
+            )
+        } else {
+            uv
+        })
     }
 
     /// `uv` taken by whole periods into the domain in each direction with a period.

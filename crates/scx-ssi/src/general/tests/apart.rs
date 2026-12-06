@@ -761,3 +761,62 @@ fn a_closed_net_on_another_copy_is_cut_at_its_knots() {
     // Across the cut: the copy below's last quarter and the net's own first.
     assert_eq!(pieces(-0.25, 0.25), vec![(-0.25, 0.0), (0.0, 0.25)]);
 }
+
+/// `part` as its exact rational NURBS form over its extent, for the general route.
+fn as_nurbs(part: Part) -> Part {
+    let (s, e, k) = part;
+    let n = s.to_nurbs(&e).unwrap();
+    (Surface::Nurbs(Arc::new(n)), e, k)
+}
+
+/// [`run`] on a budget of `limit` units.
+fn run_within(a: &Part, b: &Part, limit: u64) -> Result<Traced, SsiError> {
+    intersect(
+        &a.0,
+        &a.1,
+        &b.0,
+        &b.1,
+        acc(),
+        res(),
+        scx_num::units::coincident(res(), acc()[0], acc()[1]),
+        &mut Budget::new(limit),
+        &Stop::new(),
+    )
+}
+
+/// Two nets of revolution about one axis, 0.3 apart (a wall and its shell's offset), hold a
+/// whole circle of critical points: the pair is split until its pieces are shorter than the
+/// gap and proved apart, not swept to the resolution (module docs, "Split before the sweep",
+/// row PF1486: one eighth of a turn swept for thousands of seconds). A budget far below what
+/// the sweep took bounds the run.
+#[test]
+fn coaxial_nets_a_gap_apart_are_proved_empty_without_the_sweep() {
+    for (r, g) in [(2.0, 0.3), (5.0, 0.5)] {
+        let (a, b) = (as_nurbs(cylinder(r)), as_nurbs(cylinder(r - g)));
+        assert!(!truly_meet(&a, &b), "truth: r {r} gap {g}");
+        let t = run_within(&a, &b, 1 << 22).unwrap_or_else(|e| panic!("r {r} gap {g}: {e:?}"));
+        assert!(t.is_empty(), "r {r} gap {g}");
+    }
+}
+
+/// Beside the coaxial pair, a net moved off the axis so that it crosses the other is still
+/// traced: two lines along z where the circles of radius 2 and 1.7, 0.5 apart, cross
+/// (closed form), each within the tolerance of both surfaces.
+#[test]
+fn a_crossing_beside_a_coaxial_pair_is_still_found() {
+    let (a, b) = (as_nurbs(cylinder(2.0)), as_nurbs(cylinder_at(0.5, 1.7)));
+    let t = run_within(&a, &b, 1 << 22).unwrap();
+    // x = (4 - 2.89 + 0.25) / 1 = 1.36, y = +-sqrt(4 - 1.36^2).
+    let x: f64 = (4.0 - 1.7 * 1.7 + 0.25) / (2.0 * 0.5);
+    let y = (4.0 - x * x).sqrt();
+    assert_eq!(t.branches.len(), 2, "{t:?}");
+    for br in &t.branches {
+        let c = &br.curve;
+        let d = c.domain();
+        for s in [d.min(), d.mid(), d.max()] {
+            let p = c.point(s, scx_nurbs::Approach::Above).unwrap();
+            let off = scx_num::fmath::hypot(p[0] - x, p[1].abs() - y);
+            assert!(off <= 1e-6, "{p:?} off the line by {off}");
+        }
+    }
+}
