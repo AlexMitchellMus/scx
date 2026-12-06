@@ -39741,3 +39741,17 @@ Mapping: pin `fit_projection::bspline_closest` -> `scx_curve::planar_closest::bs
 Tests: the pin's `bspline_closest_retains_narrow_spans_and_all_subspan_minima` ported (scx-curve tests/planar_closest.rs, from newcalls1); added `refusals_and_a_near_tie`, `a_corner_foot_is_outside_the_bend`, `a_halving_point_beside_the_foot_is_the_pins_near_tie` (the pin's flag on a lone foot beside a halving point, kept as the pin's); scx-planar tests/bounds.rs `a_segments_control_box_bounds_its_distance_from_below`. The pin has no test of `seg_ctrl_aabb_dist2`. None removed.
 
 sampled: none (the central-difference fallback the flag selects is the caller's, slice 2, `Owed::SplineGradDiff`). retries: none (the Newton is the pin's bracketed polish by a stated bound). slow-downs: none on existing paths (new entry points); the op is 1.02x the pin. solidcore bugs: spline-corner-side.
+
+### Parked (12-06): PF1357 spline curve kind in scx-sketch, design note
+
+PF1357 and PF1360-1366 are parked as breadth (12-06 ruling): SolidCraft keeps its own sketch solver and needs only `scx_curve::planar_closest::bspline_closest` from scx, which slice 1 ports. The design for when PF1357 is built:
+
+- Why it does not fit today: `Constraint` is `Copy`, each constraint reads at most `MAX_LOCAL = 16` local vars, and every residual is one generic body over `f64`, `Ivl` and `Grad`. A point-on-spline residual is a search, a spline has many controls (pin cap 16384), and its gradient touches the point plus `degree + 1` active control points (22 vars at degree 9).
+- `System` gets a spline table: `System::spline(controls: Vec<PointVar>, degree, owned knots, closed) -> SplineVar`. `Constraint::PointOnSpline { p, spline: SplineVar }` stays `Copy`.
+- It linearizes through its own sparse path. The value is `bspline_closest`'s signed distance. The gradient is the normal on `p` and `-basis * normal` on the active controls where `smooth_foot` holds; otherwise it is the pin's central difference over `p` and every control. That fallback is chosen up front from the flag, so it is sampled, not a retry: `Owed::SplineGradDiff` (149, assigned by the coordinator, not yet added).
+- Its `Ivl` residual is the whole line (sound, no enclosure); rank and analysis treat it as undecided. Its var list is variable-length, so the motion, reduce and rank paths that assume at most 16 locals get a wide-constraint branch.
+- Cost bar: no change on existing constraints' path beyond one match arm; measure the solve suite before and after.
+
+### Note (12-06): PF1441 is not the end join
+
+The row's diagnosis (scx's `join` pairs each end with one other end, the pin merges the cluster) was tried and is not the cause. Porting the pin's third-end corner rule (`merge_nearby_endpoints`, `for _ in 0..4`) into `scx_planar::join` snapped the third ends as the pin does, but the five replay lines stayed as they were (one area moved in the 7th digit). In `two_caps_leaving_one_line` every join and corner is already exact. What differs is downstream, in the arrangement: at (15, 15) the top line, the wide arc (R15) and the narrow arc (R9) all leave tangent to each other, and the two arcs stay within the 1e-4 resolution of each other for about 0.067 mm. The pin decides that run of contact one way and scx's cut/trace another. PF1441 belongs with the arrangement's near-tangent touches, not with `join`. The corner-rule patch is kept outside the repo for whoever takes the row.
