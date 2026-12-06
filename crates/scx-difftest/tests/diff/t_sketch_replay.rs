@@ -3158,6 +3158,15 @@ fn rows() -> Vec<Row> {
             }),
     );
     rows.extend(
+        crate::t_sketch_sense::rows()
+            .into_iter()
+            .map(|(key, outcome, detail)| Row {
+                key,
+                outcome,
+                detail,
+            }),
+    );
+    rows.extend(
         crate::t_sketch_wire::rows()
             .into_iter()
             .map(|(key, outcome, detail)| Row {

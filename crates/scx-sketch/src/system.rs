@@ -1815,6 +1815,14 @@ impl System {
         Some(out)
     }
 
+    /// The system with each constraint replaced by `f` of it (ids kept). The caller keeps
+    /// the replacement valid (it names the same variables, as an arc's ends swapped do).
+    pub(crate) fn map_constraints(&mut self, f: impl Fn(&Constraint) -> Constraint) {
+        for c in &mut self.constraints {
+            *c = f(c);
+        }
+    }
+
     /// The constraints, in the order added.
     #[must_use]
     pub fn constraints(&self) -> &[Constraint] {

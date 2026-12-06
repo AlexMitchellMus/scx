@@ -1404,8 +1404,9 @@ fn a_fitted_spline_near_its_surface_is_proved_there() {
 }
 
 /// A spline that neither proof decides owes [`Owed::CurveOnSurface`]: a rosette of 400 waves
-/// on a plane whose pcurve is a hair from the curve's own projection, so its control points
-/// say nothing of it, and the search ends on its limit with no point off the plane.
+/// on a plane whose pcurve is a hair from the curve's own projection and carries a knot the
+/// curve lacks, so the closed form on shared knots does not apply, and the search ends on its
+/// limit with no point off the plane.
 #[test]
 fn a_spline_no_proof_decides_between_the_samples_is_sampled() {
     let plane = Plane::new(Frame::WORLD);
@@ -1430,7 +1431,21 @@ fn a_spline_no_proof_decides_between_the_samples_is_sampled() {
     let mut pts = n.points().to_vec();
     pts[5][0] = pts[5][0].next_up();
     let hair = NurbsCurve::new(KnotVector::new(3, n.knots().to_vec()).unwrap(), pts, None).unwrap();
+    // On its own knots the hair is the projection's B-spline less the curve's, which its
+    // control points bound in closed form (PF1512, `gap::chart::plane_spline_gap`).
+    let ks = hair.knots().to_vec();
     let hair = Curve2::Nurbs(Arc::new(hair));
+    let got = between_samples(&s, &hair, &c, span(0.0, 1.0), zone, zone);
+    assert!(
+        matches!(got, Between::Exact | Between::Within(_)),
+        "{got:?}"
+    );
+    // With a knot of its own the closed form does not apply, and the search decides nothing.
+    let at = ks[10] + (ks[11] - ks[10]) / 2.0;
+    let Curve2::Nurbs(h) = &hair else {
+        panic!("{hair:?}")
+    };
+    let hair = Curve2::Nurbs(Arc::new(h.insert_knot(at, 1).unwrap()));
     let got = between_samples(&s, &hair, &c, span(0.0, 1.0), zone, zone);
     assert_eq!(got, Between::Undecided);
     // its record
