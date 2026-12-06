@@ -435,12 +435,6 @@ pub enum SheetWhy {
         /// The face.
         face: FaceId,
     },
-    /// The face is on a spline and another face of the sheet is on another surface:
-    /// [`crate::thicken`] builds a spline sheet on one surface.
-    Mixed {
-        /// The face.
-        face: FaceId,
-    },
 }
 
 /// A stage the shell or thicken builds through refused what it was given: the

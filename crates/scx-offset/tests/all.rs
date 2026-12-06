@@ -67,6 +67,7 @@ mod slant_cut_round;
 mod swept_bar_shell;
 mod thicken_closed;
 mod thicken_creases;
+mod thicken_mixed;
 mod thicken_off_iso;
 mod thicken_past_bend;
 mod thicken_spline;
