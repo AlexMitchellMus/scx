@@ -252,6 +252,15 @@ impl Revolution {
     /// does not reach the axis (a ring torus, whose kind is [`Torus`](crate::Torus)).
     #[must_use]
     pub fn spindle(&self) -> Option<SpindleView> {
+        self.spindle_within(0.0)
+    }
+
+    /// [`Revolution::spindle`], the circle's plane allowed to miss the axis by `tol` too (a
+    /// revolve whose profile the pin snaps to its `Torus` within its tolerance): its tilt
+    /// carried over the circle's reach, and its offset from the axis's point. The view is
+    /// built as for an exact one, about the axis and the circle centre's foot on it.
+    #[must_use]
+    pub fn spindle_within(&self, tol: f64) -> Option<SpindleView> {
         use crate::procedural::{FLAT, Generator};
         let g = match self.generator() {
             Generator::Conic { origin, a, b } => {
@@ -277,8 +286,9 @@ impl Revolution {
         let n = a.cross(b);
         let w = c - self.origin();
         // The circle's plane holds the axis: square to it, and through the axis's point.
-        if n.dot(z).abs() > FLAT * n.length()
-            || n.dot(w).abs() > FLAT * n.length() * (w.length() + minor)
+        let reach = w.length() + minor;
+        if n.dot(z).abs() * reach > (FLAT * reach + tol) * n.length()
+            || n.dot(w).abs() > (FLAT * reach + tol) * n.length()
         {
             return None;
         }

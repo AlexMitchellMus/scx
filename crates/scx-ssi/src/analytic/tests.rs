@@ -493,3 +493,83 @@ fn an_overlap_has_width_only_past_the_reach() {
         Some(Point2::new(1.0, 2.0))
     );
 }
+
+/// The apple and the lemon of one spindle torus (each the procedural revolution of its arc)
+/// meet at the two apexes only: a `Tangent` point at each apex both extents reach, from any
+/// wedge of either; an apple cut short of an apex meets the lemon at the other only. The
+/// same part twice, or a torus so near a horn one that the parts' generators meet at a fine
+/// angle, is not read so (rig 23057 op #4, the profile's two revolves about the bend's axis).
+#[test]
+fn a_spindle_toruss_apple_and_lemon_touch_at_its_apexes() {
+    use scx_surface::{SpindlePart, TorusPart};
+    let part = |f: &Frame, major: f64, p: TorusPart| {
+        let s = SpindlePart::new(f, Length::from_mm(major), Length::from_mm(1.0), p).unwrap();
+        (Surface::Procedural(Arc::new(s.surface().clone())), s.over())
+    };
+    let tilted = Frame::new(
+        Point3::new(2.0, 0.6, -0.1),
+        Vec3::new(0.1, 0.2, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let world = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    for f in [world, tilted] {
+        let o = f.origin();
+        let z = f.z().as_vec();
+        let (apple, ao) = part(&f, 0.6, TorusPart::Apple);
+        let (lemon, lo) = part(&f, 0.6, TorusPart::Lemon);
+        let wedge = |e: Extent2d, u0: f64, u1: f64| {
+            Extent2d::from_bounds(u0, e.y_min(), u1, e.y_max()).unwrap()
+        };
+        let apexes = |got: Closed<Intersection>| -> Vec<Point3> {
+            let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+                panic!("{got:?}");
+            };
+            assert!(curves.is_empty());
+            points
+                .iter()
+                .map(|p| {
+                    assert_eq!(p.contact, super::Contact::Tangent);
+                    p.point
+                })
+                .collect()
+        };
+        for (ae, be) in [(ao, lo), (wedge(ao, 0.0, 0.22), wedge(lo, 0.5, 0.6))] {
+            let got = apexes(intersect(&apple, &ae, &lemon, &be, acc(), res()));
+            assert_eq!(got.len(), 2, "{got:?}");
+            for (p, s) in got.iter().zip([1.0, -1.0]) {
+                assert!((*p - (o + z * (0.8 * s))).length() < 1e-12, "{p:?}");
+            }
+        }
+        // the apple short of one apex
+        let short = Extent2d::from_bounds(
+            ao.x_min(),
+            ao.y_min(),
+            ao.x_max(),
+            0.5 * (ao.y_min() + ao.y_max()),
+        )
+        .unwrap();
+        let got = apexes(intersect(&apple, &short, &lemon, &lo, acc(), res()));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            (apple.point(Point2::new(0.3, short.y_min())) - got[0]).length() < 1e-9,
+            "{got:?}"
+        );
+        // the same part twice, and a near-horn torus's parts: not this answer
+        assert!(!matches!(
+            intersect(&apple, &ao, &apple, &ao, acc(), res()),
+            Closed::Solved(Intersection::Pieces { .. })
+        ));
+        let (a2, a2o) = part(&f, 0.99, TorusPart::Apple);
+        let (l2, l2o) = part(&f, 0.99, TorusPart::Lemon);
+        assert!(!matches!(
+            intersect(&a2, &a2o, &l2, &l2o, acc(), res()),
+            Closed::Solved(Intersection::Pieces { .. })
+        ));
+    }
+}
