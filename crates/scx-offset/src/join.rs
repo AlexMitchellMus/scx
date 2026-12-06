@@ -56,7 +56,8 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::{
-    LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported, touching_loops_hold,
+    LocalCause, LocalError, LocalRefusal, Offsetting, ReplaceRefusal, ReplaceUnsupported,
+    touching_loops_hold,
 };
 use scx_num::cert::Owed;
 use scx_num::frame::Sense;
@@ -146,9 +147,21 @@ pub fn offset_faces(
     })
 }
 
-/// [`offset_faces`] with the join's own refusals as they stand: the shell's and the thin
-/// wall's routes read a change of topology to take their fallbacks.
+/// [`offset_faces`] with the join's own refusals as they stand, for a caller that offsets
+/// some faces of a body and keeps the rest (the pin's local operation, [`Offsetting::Faces`]).
 pub(crate) fn offset_faces_by(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    offset_faces_as(body, asks, Offsetting::Faces, join, cx)
+}
+
+/// [`offset_faces_by`] for a body offset whole (the pin's shell or solid offset,
+/// [`Offsetting::Body`]): the shell's and the thin wall's routes, which read a change of
+/// topology to take their fallbacks.
+pub(crate) fn offset_body_by(
     body: &Brep,
     asks: &[(FaceId, Length)],
     join: Join,
@@ -157,13 +170,25 @@ pub(crate) fn offset_faces_by(
     offset_faces_opened(body, asks, &BTreeSet::new(), join, cx)
 }
 
-/// [`offset_faces_by`] for a shell's cavity: `open` are the shell's open faces, the faces not
+/// [`offset_body_by`] for a shell's cavity: `open` are the shell's open faces, the faces not
 /// asked that the cavity opens through (the pin's shell faces). A wall tangent to a flat one
 /// is stepped to it, never extended across (`scx_local::replace_faces_opened`).
 pub(crate) fn offset_faces_opened(
     body: &Brep,
     asks: &[(FaceId, Length)],
     open: &BTreeSet<FaceId>,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    offset_faces_as(body, asks, Offsetting::Body { open }, join, cx)
+}
+
+/// The offset of `asks` as `offsetting` stands for ([`offset_faces_by`],
+/// [`offset_faces_opened`]).
+fn offset_faces_as(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
@@ -176,7 +201,7 @@ pub(crate) fn offset_faces_opened(
     // Procedural faces asked or beside an asked face are offset on their nets (PF1050,
     // `crate::read_nets`), as the pin's B-spline bases are.
     if let Some(read) = crate::read_nets::read(body, asks, cx)? {
-        let done = offset_faces_opened(&read.body, asks, open, join, cx)?;
+        let done = offset_faces_as(&read.body, asks, offsetting, join, cx)?;
         return crate::read_nets::back(read, asks, done, cx);
     }
     // Closed groups of revolutions are offset whole first (research 74 §104, `CO22`); the
@@ -185,7 +210,7 @@ pub(crate) fn offset_faces_opened(
         Err(e) => Err(e),
         // A smooth body of closed-form faces asked whole at one distance keeps its topology
         // (row `PT16`, `crate::smooth`): read only where the face-by-face join refuses it.
-        Ok(None) => match joined(body, asks, open, join, cx) {
+        Ok(None) => match joined(body, asks, offsetting, join, cx) {
             // scx's own retry (RD54, PF1221): what the carry builds owes `Owed::ScxRetry`.
             // Removal: decide the carry up front from the body's faces and the distances.
             Err(e) if !matches!(e, OffsetError::Stopped) => {
@@ -202,7 +227,7 @@ pub(crate) fn offset_faces_opened(
         Ok(Some(c)) if c.rest.is_empty() => {
             gate(&c.body, cx).map(|()| Done::new(c.body, c.changes, Report::empty(c.work)))
         }
-        Ok(Some(c)) => joined(&c.body, &c.rest, open, join, cx).map(|done| {
+        Ok(Some(c)) => joined(&c.body, &c.rest, offsetting, join, cx).map(|done| {
             let work = c.work.saturating_add(done.report.work);
             let changes = c.changes.then(done.changes, &done.body, |o| o);
             Done::new(done.body, changes, Report::empty(work))
@@ -235,15 +260,16 @@ pub(crate) fn offset_faces_opened(
 fn joined(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    open: &BTreeSet<FaceId>,
+    offsetting: Offsetting<'_>,
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let extend =
-        |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(body, asks, open, cx)? {
-            Some(done) => Ok(done),
-            None => extend_resolved(body, asks, &[], open, cx),
-        };
+    let extend = |body: &Brep, cx: &mut Cx<'_>| match crate::blends::with_blends(
+        body, asks, offsetting, cx,
+    )? {
+        Some(done) => Ok(done),
+        None => extend_resolved(body, asks, &[], offsetting, cx),
+    };
     // A branch that the inward offset erodes away whole is taken off first, and the rest
     // offset (the pin's `extinct_branches`, `crate::extinct`).
     if join == Join::Extend
@@ -254,7 +280,7 @@ fn joined(
             .copied()
             .filter(|&(f, _)| cut.body.face(f).is_some())
             .collect();
-        let done = joined(&cut.body, &rest, open, join, cx)?;
+        let done = joined(&cut.body, &rest, offsetting, join, cx)?;
         let work = cut.report.work.saturating_add(done.report.work);
         let changes = cut.changes.then(done.changes, &done.body, |o| o);
         return Ok(Done::new(done.body, changes, Report::empty(work)));
@@ -270,7 +296,7 @@ fn joined(
             .copied()
             .filter(|&(f, _)| lens.cut.body.face(f).is_some())
             .collect();
-        let done = joined(&lens.cut.body, &rest, open, join, cx)?;
+        let done = joined(&lens.cut.body, &rest, offsetting, join, cx)?;
         lens.inside(&done.body)?;
         let work = lens.cut.report.work.saturating_add(done.report.work);
         let changes = lens.cut.changes.then(done.changes, &done.body, |o| o);
@@ -365,7 +391,7 @@ pub(crate) fn extend_resolved(
     body: &Brep,
     asks: &[(FaceId, Length)],
     rounds: &[FaceId],
-    open: &BTreeSet<FaceId>,
+    offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     kinds(body, asks, rounds)?;
@@ -385,12 +411,12 @@ pub(crate) fn extend_resolved(
                 .copied()
                 .filter(|&(f, _)| pre.body.face(f).is_some())
                 .collect();
-            let done = gated(&pre.body, &rest, open, cx)?;
+            let done = gated(&pre.body, &rest, offsetting, cx)?;
             let work = pre.report.work.saturating_add(done.report.work);
             let changes = pre.changes.then(done.changes, &done.body, |o| o);
             Ok(Done::new(done.body, changes, Report::empty(work)))
         }
-        None => gated(body, asks, open, cx),
+        None => gated(body, asks, offsetting, cx),
     }
 }
 
@@ -399,11 +425,11 @@ pub(crate) fn extend_resolved(
 fn gated(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    open: &BTreeSet<FaceId>,
+    offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let mut budget = cx.budget();
-    let done = match extended(body, asks, open, &mut budget, cx) {
+    let done = match extended(body, asks, offsetting, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx),
     };
@@ -415,7 +441,8 @@ fn gated(
 
 /// The faces of `asks` offset and joined by [`Join::Extend`], not yet gated and never
 /// resolved by winding number (the topology is kept or refused): the work in the report is
-/// the replacement's plus the budget's.
+/// the replacement's plus the budget's. The rounded join's base (research 80 §6f), which
+/// the pin has no operation for: read as faces offset ([`Offsetting::Faces`]).
 pub(crate) fn extend(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -423,14 +450,14 @@ pub(crate) fn extend(
 ) -> Result<Done<Offset>, OffsetError> {
     kinds(body, asks, &[])?;
     let mut budget = cx.budget();
-    extended(body, asks, &BTreeSet::new(), &mut budget, cx)
+    extended(body, asks, Offsetting::Faces, &mut budget, cx)
 }
 
 /// Steps 1-3 on a budget the caller keeps (so step 5 charges the same one).
 fn extended(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    open: &BTreeSet<FaceId>,
+    offsetting: Offsetting<'_>,
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
@@ -438,7 +465,7 @@ fn extended(
     // stands on its certified net, fitted within the approximation tolerance (OF3n). An edge
     // is fitted out to its extension margin (PT80), the one growth.
     let aim = body.resolution().approx().mm();
-    let done = replaced_on_nets(body, asks, open, aim, budget, cx)?
+    let done = replaced_on_nets(body, asks, offsetting, aim, budget, cx)?
         .map_err(|e| replaced(body, asks, e, budget))?;
     // A plane face whose loops now cross (an inner loop's wall moved past the outer loop's)
     // is rebuilt from the stretches that bound it, as the pin's `resolve_crossing_loops`
@@ -473,7 +500,7 @@ fn extended(
 fn replaced_on_nets(
     body: &Brep,
     asks: &[(FaceId, Length)],
-    open: &BTreeSet<FaceId>,
+    offsetting: Offsetting<'_>,
     aim: f64,
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
@@ -532,7 +559,7 @@ fn replaced_on_nets(
             &with,
             (given, BTreeMap::new()),
             images,
-            open,
+            offsetting,
             cx,
         ));
     }
@@ -555,7 +582,8 @@ fn replaced_on_nets(
         records.insert(e, s.record);
     }
     let owed: Vec<EdgeId> = records.keys().copied().collect();
-    let mut made = scx_local::replace_faces_opened(body, &with, (given, records), images, open, cx);
+    let mut made =
+        scx_local::replace_faces_opened(body, &with, (given, records), images, offsetting, cx);
     if let Ok(done) = &mut made {
         if !rounds.is_empty() {
             done.body = moved_round::recorded(&done.body, &rounds, cx)?;

@@ -437,7 +437,7 @@ pt-5c4e6634c0067ac6#0 built - pin=built -
 pt-5c7dea35bcda192d#0 unsupported - pin=refused BL16: blend_unrolled NotLine
 pt-5c9536f3042d385e#0 built - pin=built -
 pt-5ca24ff7c4c05a5f#0 built - pin=built -
-pt-5cba2cbe32c758ab#0 unsupported - pin=built plan_trace trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+pt-5cba2cbe32c758ab#0 built sampled pin=built owed=TraceContraction
 pt-5cc4002800e6d56e#0 built - pin=built -
 pt-5cf91e8f136cce51#0 built - pin=built -
 pt-5d635b76f3c4aa15#0 built sampled pin=built owed=RibTrace
@@ -667,7 +667,7 @@ pt-86005d3e82b886aa#0 built - pin=built -
 pt-86008a4ef2cfe47c#0 built sampled pin=built owed=RibTrace
 pt-861c87f51cbc2173#0 built - pin=built -
 pt-8640f74a95368b7e#0 built - pin=built -
-pt-86450fdcc46646df#0 refused - pin=built blend_too_large
+pt-86450fdcc46646df#0 built truth pin=built -
 pt-86b4d4701a6d6e37#0 built - pin=built -
 pt-8705bdca900d8045#0 built - pin=built -
 pt-870ba2c0a923e3ef#0 built - pin=built -
@@ -714,7 +714,7 @@ pt-92012ee7a5620ecf#0 built - pin=built -
 pt-9250d22db27946fc#0 built - pin=built -
 pt-92b1f7e60c18e651#0 built - pin=built -
 pt-92e80737ea55f341#0 built - pin=built -
-pt-92f9afe6c037f4b1#0 refused - pin=built blend_too_large
+pt-92f9afe6c037f4b1#0 built truth pin=built -
 pt-9332d5e1cef00153#0 built - pin=built -
 pt-934c89221ac0d3a9#0 built - pin=built -
 pt-935cc54abb8b0857#0 built - pin=built -

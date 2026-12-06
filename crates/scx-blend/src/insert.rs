@@ -7353,6 +7353,10 @@ impl Insert<'_> {
                     self.draft.remove_edge(x);
                 }
                 self.draft.remove_vertex(s.pole);
+                // where the seam's pieces met with no touch recorded, nothing stays
+                for &w in &s.joints {
+                    self.draft.remove_vertex(w);
+                }
                 // over the top (row PF1100): each touch stays, a loop of the other face's
                 // collapsed edge there
                 let mut lone = Vec::with_capacity(s.touches.len());
