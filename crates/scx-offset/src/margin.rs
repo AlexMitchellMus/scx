@@ -21,6 +21,15 @@
 //! (the pin's `record_extension_reach`). A face with no neighbour (every edge a seam or a
 //! lamina edge) has none: its offset meets no other.
 //!
+//! **Per side.** [`extension_margins`] also says how much of the margin each side of the
+//! face's box needs: the reach and the offset where a section meets that side, nothing where
+//! none does (the 12-06 ruling OFFSET MARGIN SIZED BY THE MEETS). Its one exact step is the
+//! test that a neighbour moves alike along the edge (`|d n - e m|` within the zone, each
+//! along its outward normal): their offsets then touch along the edge's image `x + d n`,
+//! which lies over the edge itself in the face's `uv`, and the join moves the edge there
+//! (`crate::smooth::moved_edges`), so that side needs no room at all. The pin has one margin
+//! for every side.
+//!
 //! **Sampled.** The reach is read at stations, as the pin reads it: a sector angle that
 //! peaks between stations is not seen. It sizes the net and nothing else. The net is
 //! certified over whatever it covers, and an edge that runs past it is refused by the
@@ -29,11 +38,14 @@
 use std::collections::BTreeMap;
 
 use scx_brep::{EdgeShape, Face, FaceId, FaceSide, UseGeom};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::math::EFF_ZERO;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
+use scx_surface::SideMargins;
 
 /// The intervals each edge is sampled at (the pin's `EDGE_SAMPLES`).
 pub(crate) const EDGE_SAMPLES: u32 = scx_surface::MARGIN_STATIONS;
@@ -118,13 +130,104 @@ fn normal_at(face: Face<'_>, geom: &UseGeom, t: f64) -> Option<Vec3> {
 /// it (module docs): `None` for a face with no neighbour. `distances` holds each moved
 /// face's offset along its outward normal; a face not in it stays where it is.
 pub(crate) fn extension_margin(face: Face<'_>, distances: &BTreeMap<FaceId, f64>) -> Option<f64> {
+    extension_margins(face, distances, 0.0).map(|m| m.all)
+}
+
+/// A face's extension margin, and the part of it each side of its box needs
+/// ([`extension_margins`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Margins {
+    /// The face's margin (the pin's, one for every side): the largest reach and the offset.
+    pub(crate) all: f64,
+    /// Past each side of the face's box: the largest reach of the meets on that side and the
+    /// offset; 0 past a side whose edges are met by no section.
+    pub(crate) sides: SideMargins,
+}
+
+/// Which sides of a face's box a use's stations lie on: all four for one that leaves the
+/// sides (an edge inside a trimmed face's box).
+#[derive(Debug, Clone, Copy)]
+struct OnSides([bool; 4]);
+
+impl OnSides {
+    const ALL: Self = Self([true; 4]);
+
+    /// The sides of `fb` every point of `uvs` lies on, to a millionth of the box across; all
+    /// four where they lie on none.
+    fn of(fb: Extent2d, uvs: &[Point2]) -> Self {
+        let (u, v) = (fb.x_interval(), fb.y_interval());
+        let (su, sv) = (1.0e-6 * u.length(), 1.0e-6 * v.length());
+        let on = |f: &dyn Fn(Point2) -> bool| !uvs.is_empty() && uvs.iter().all(|&p| f(p));
+        let sides = [
+            on(&|p| (p.x - u.min()).abs() <= su),
+            on(&|p| (p.x - u.max()).abs() <= su),
+            on(&|p| (p.y - v.min()).abs() <= sv),
+            on(&|p| (p.y - v.max()).abs() <= sv),
+        ];
+        if sides.contains(&true) {
+            Self(sides)
+        } else {
+            Self::ALL
+        }
+    }
+
+    fn or(self, other: Self) -> Self {
+        let [a, b, c, d] = self.0;
+        let [e, f, g, h] = other.0;
+        Self([a || e, b || f, c || g, d || h])
+    }
+}
+
+/// Raises the margin of each side `on` holds to `m`.
+fn raise(sides: &mut SideMargins, on: OnSides, m: f64) {
+    let [a, b, c, d] = on.0;
+    for (yes, side) in [
+        (a, &mut sides.u_min),
+        (b, &mut sides.u_max),
+        (c, &mut sides.v_min),
+        (d, &mut sides.v_max),
+    ] {
+        if yes {
+            *side = side.max(m);
+        }
+    }
+}
+
+/// One edge use's stations, read for the margins.
+struct UseReach {
+    /// The ends' reach and outward binormal, in the loop's order.
+    ends: (End, End),
+    /// Its largest reach.
+    reach: f64,
+    /// Whether a section meets it: it has a neighbour whose move differs from the face's own
+    /// at some station by more than `zone` (`w = d n`, each along its outward normal).
+    met: bool,
+    /// The sides of the face's box it lies on.
+    on: OnSides,
+}
+
+/// [`extension_margin`] (as `all`) and how much of it each side of the face's box needs
+/// (`sides`): the largest reach at the stations and corners on that side, plus the offset,
+/// past a side with a use some section meets; nothing past a side whose every use is a seam,
+/// a lamina edge, or an edge whose two faces move alike along it to `zone` (their offsets
+/// touch along the edge's image, which lies over the edge in the face's own `uv`, and the join
+/// moves it there rather than meeting it, `crate::smooth::moved_edges`). A use whose stations
+/// leave the box's sides counts for all four, and a corner for the sides of both its uses.
+/// `None` for a face with no neighbour.
+pub(crate) fn extension_margins(
+    face: Face<'_>,
+    distances: &BTreeMap<FaceId, f64>,
+    zone: f64,
+) -> Option<Margins> {
     let own = distances.get(&face.id()).copied().unwrap_or(0.0);
     let tangent_sine = fmath::sin(TANGENT_ANGLE);
     let own_sign = outward_sign(face);
+    let fb = face.uv_box();
     let mut reach = 0.0_f64;
     let mut met = false;
+    let mut sides = SideMargins::default();
     for lp in face.loops() {
-        let mut ends: Vec<(End, End)> = Vec::new();
+        let mut uses: Vec<UseReach> = Vec::new();
         for u in lp.uses() {
             let edge = u.edge();
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -137,11 +240,17 @@ pub(crate) fn extension_margin(face: Face<'_>, distances: &BTreeMap<FaceId, f64>
             let (lo, hi) = (interval.min(), interval.max());
             let mut first = None;
             let mut last = None;
+            let mut use_reach = 0.0_f64;
+            let mut use_met = false;
+            let mut uvs = Vec::new();
             for i in 0..=EDGE_SAMPLES {
                 let t = lo + (hi - lo) * f64::from(i) / f64::from(EDGE_SAMPLES);
                 let Some(natural) = normal_at(face, u.geom(), t) else {
                     continue;
                 };
+                if let UseGeom::Pcurve { curve, .. } = u.geom() {
+                    uvs.push(curve.point(t));
+                }
                 // The face lies to the left of its loop about its natural normal.
                 let jet = curve.jet::<1>(t, Approach::Above);
                 let run = if forward { jet.d[0] } else { -jet.d[0] };
@@ -161,34 +270,49 @@ pub(crate) fn extension_margin(face: Face<'_>, distances: &BTreeMap<FaceId, f64>
                             continue;
                         };
                         let e = distances.get(&of.id()).copied().unwrap_or(0.0);
+                        let (n_own, n_other) = (natural * own_sign, m * outward_sign(of));
+                        // `zone` 0 (the pin's one margin) counts every neighbour as met.
+                        let alike = e != 0.0 && (n_own * own - n_other * e).length() <= zone;
+                        use_met |= !alike;
                         End {
-                            reach: signed_reach(
-                                natural * own_sign,
-                                m * outward_sign(of),
-                                outward,
-                                own,
-                                e,
-                                tangent_sine,
-                            ),
+                            reach: signed_reach(n_own, n_other, outward, own, e, tangent_sine),
                             outward,
                         }
                     }
                 };
-                reach = reach.max(end.reach.abs());
+                use_reach = use_reach.max(end.reach.abs());
                 first.get_or_insert(end);
                 last = Some(end);
             }
+            reach = reach.max(use_reach);
             if let (Some(a), Some(b)) = (first, last) {
-                ends.push(if forward { (a, b) } else { (b, a) });
+                uses.push(UseReach {
+                    ends: if forward { (a, b) } else { (b, a) },
+                    reach: use_reach,
+                    met: use_met,
+                    on: fb.map_or(OnSides::ALL, |fb| OnSides::of(fb, &uvs)),
+                });
+            }
+        }
+        for x in &uses {
+            if x.met {
+                raise(&mut sides, x.on, x.reach + own.abs());
             }
         }
         // Each use's end meets the next one's start: the loop closes.
-        let next = ends.iter().cycle().skip(1);
-        for (&(_, into), &(out, _)) in ends.iter().zip(next) {
-            reach = reach.max(corner_reach(into, out, tangent_sine));
+        let next = uses.iter().cycle().skip(1);
+        for (a, b) in uses.iter().zip(next) {
+            let corner = corner_reach(a.ends.1, b.ends.0, tangent_sine);
+            reach = reach.max(corner);
+            if a.met || b.met {
+                raise(&mut sides, a.on.or(b.on), corner + own.abs());
+            }
         }
     }
-    met.then_some(reach + own.abs())
+    met.then_some(Margins {
+        all: reach + own.abs(),
+        sides,
+    })
 }
 
 #[cfg(test)]
@@ -198,6 +322,41 @@ mod tests {
     fn unit(x: f64, y: f64, z: f64) -> Vec3 {
         let v = Vec3::new(x, y, z);
         v * (1.0 / v.length())
+    }
+
+    #[test]
+    fn a_use_lies_on_the_sides_its_stations_lie_on() {
+        let fb = Extent2d::from_bounds(0.0, 0.0, 1.0, 2.0).unwrap();
+        let p = Point2::new;
+        // along the least u
+        let on = OnSides::of(fb, &[p(0.0, 0.0), p(1e-9, 1.0), p(0.0, 2.0)]);
+        assert_eq!(on.0, [true, false, false, false]);
+        // a corner stands on two sides
+        assert_eq!(
+            OnSides::of(fb, &[p(1.0, 2.0)]).0,
+            [false, true, false, true]
+        );
+        // inside the box, or no stations: all four
+        assert_eq!(OnSides::of(fb, &[p(0.0, 0.0), p(0.5, 1.0)]).0, [true; 4]);
+        assert_eq!(OnSides::of(fb, &[]).0, [true; 4]);
+    }
+
+    #[test]
+    fn a_margin_raises_only_its_sides() {
+        let mut m = SideMargins::default();
+        raise(&mut m, OnSides([true, false, false, false]), 2.0);
+        raise(&mut m, OnSides([true, false, false, true]), 1.0);
+        assert_eq!(
+            m,
+            SideMargins {
+                u_min: 2.0,
+                u_max: 0.0,
+                v_min: 0.0,
+                v_max: 1.0
+            }
+        );
+        let both = OnSides([true, false, false, false]).or(OnSides([false, false, true, false]));
+        assert_eq!(both.0, [true, false, true, false]);
     }
 
     #[test]
