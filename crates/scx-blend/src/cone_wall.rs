@@ -35,7 +35,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2, Line};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -221,6 +221,15 @@ pub(crate) fn cone_wall(
         .iter()
         .filter_map(|f| body.face(*f).map(|x| x.surface().clone()))
         .collect();
+    // a NURBS support as the same surface over a domain holding its rail (PF1302)
+    let mut continued = Vec::with_capacity(supports.len());
+    for (s, r) in supports.iter().zip(face.rails()) {
+        let Some(c) = continued_net(s, r, tol) else {
+            return Ok(None);
+        };
+        continued.push(c);
+    }
+    let supports = continued;
     let pieces = Pieces {
         spine: &spine,
         stations,
@@ -237,7 +246,10 @@ pub(crate) fn cone_wall(
     let Some(sections) = sections(&pieces, budget, cx.stop)? else {
         return Ok(None);
     };
-    let Some(written) = write(&pieces, sections) else {
+    let Some(on_nets) = net_pcurves(&pieces, &sections, budget, cx.stop)? else {
+        return Ok(None);
+    };
+    let Some(written) = write(&pieces, sections, &on_nets) else {
         return Ok(None);
     };
     let Written {
@@ -347,7 +359,7 @@ struct Written {
 /// `W` written by the region writer ([`closed_region`], the module docs); `None` where a
 /// piece does not build.
 #[allow(clippy::too_many_lines)]
-fn write(p: &Pieces<'_>, cuts: Vec<Placed>) -> Option<Written> {
+fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written> {
     let [r0, r1] = p.rails;
     let [rib0, rib1] = p.ribs;
     let (Some(sa), Some(sb)) = (p.supports.first(), p.supports.get(1)) else {
@@ -416,10 +428,15 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>) -> Option<Written> {
         pcurve,
         bound,
     };
-    // a section's use, run out from the edge's point (`out`) or back to it
-    let sec = |j: usize, k: usize, out: bool| {
+    // a section's use, run out from the edge's point (`out`) or back to it; on its support
+    // (`on_support`) a traced support's use carries the fitted pcurve, on the cap the writer
+    // finds the exact one
+    let sec = |j: usize, k: usize, out: bool, on_support: bool| {
         let &(e, forward) = sections.get(2 * j + k)?;
-        Some(use_of(e, forward == out, None, None))
+        let pc = on_support
+            .then(|| on_nets.get(j).and_then(|n| n.as_ref()?.get(1 + k).cloned()))
+            .flatten();
+        Some(use_of(e, forward == out, pc, None))
     };
     // a rib's use, run from rail 0's end (`from_rail0`) or from rail 1's
     let rib_use = |k: usize, from_rail0: bool, on: Option<Curve2>| {
@@ -434,10 +451,15 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>) -> Option<Written> {
         faces.push(RegionFace {
             surface: s.clone(),
             uses: vec![
-                use_of(l, true, None, None),
-                sec(j, 1, true)?,
+                use_of(
+                    l,
+                    true,
+                    on_nets.get(j).and_then(|n| n.as_ref()?.first().cloned()),
+                    None,
+                ),
+                sec(j, 1, true, true)?,
                 use_of(e, false, Some(r.on_support().clone()), rail_bound(r)?),
-                sec(j, 0, false)?,
+                sec(j, 0, false, true)?,
             ],
         });
     }
@@ -457,9 +479,9 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>) -> Option<Written> {
         faces.push(RegionFace {
             surface: cap,
             uses: vec![
-                sec(0, k, true)?,
+                sec(0, k, true, false)?,
                 rib_use(k, true, rib.on_face.clone())?,
-                sec(1, k, false)?,
+                sec(1, k, false, false)?,
             ],
         });
     }
@@ -469,7 +491,8 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>) -> Option<Written> {
     let (f0, f1) = (r0.curve().point(p.mid), r1.curve().point(p.mid));
     let chord_mid = f0 + (f1 - f0) * 0.5;
     let inside = m + (chord_mid - m) * 0.2;
-    let (body, ids) = closed_region(&vertices, edges, faces, inside, *p.doc).ok()?;
+    let got = closed_region(&vertices, edges, faces, inside, *p.doc);
+    let (body, ids) = got.ok()?;
     let rib_mid = |rib: &Rib| rib.curve().point(rib.over().mid());
     let caps = [
         vec![a0, e00, e10, rib_mid(rib0)],
@@ -490,6 +513,105 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>) -> Option<Written> {
         caps,
         all,
     })
+}
+
+/// `s` continued past its face as the trace continued it, as a surface whose own domain
+/// holds the rail `r` on it: a NURBS surface is the same surface over a domain grown to the
+/// box of the rail's pcurve at its ends and middle, grown again by that box's size so the
+/// cap's sections and the edge run on it too ([`NurbsSurface::extended`]: every line of the
+/// net continued as its end piece's polynomial, bit for bit on its own domain), the march's
+/// continuation; `None` where that continuation's certified bound exceeds `tol` or does not
+/// build. Any other kind continues as itself.
+///
+/// [`NurbsSurface::extended`]: scx_nurbs_surface::NurbsSurface::extended
+fn continued_net(s: &Surface, r: &FaceRail, tol: f64) -> Option<Surface> {
+    let Surface::Nurbs(n) = s else {
+        return Some(s.clone());
+    };
+    let o = r.over();
+    let mut held = n.domain();
+    for t in [o.min(), o.mid(), o.max()] {
+        let q = r.on_support().point(t);
+        held = held.union(Extent2d::from_bounds(q.x, q.y, q.x, q.y)?);
+    }
+    let held = held.expanded(held.max_dimension())?;
+    let (grown, bound) = n.extended_bounded(held).ok()?;
+    (bound <= tol).then(|| Surface::Nurbs(std::sync::Arc::new(grown)))
+}
+
+/// Per support, on a NURBS one (`None` on any other, whose pcurves are the exact writer's):
+/// the pcurves of the edge's line between the stations, then of its sections by the caps at
+/// the start and the end, each by its edge's parameter.
+type OnNets = Vec<Option<[Curve2; 3]>>;
+
+/// The pcurves [`OnNets`] holds: on a NURBS support, where no closed form gives them, each
+/// fitted and certified within the tolerance (`scx_surface::fit_pcurve`, exact where
+/// [`scx_surface::pcurve_of`] has one), so the use needs no record of its own; `None` where
+/// one does not fit (PF1302).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn net_pcurves(
+    p: &Pieces<'_>,
+    cuts: &[Placed],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<OnNets>, InsertError> {
+    let ([a0, a1], _) = spots(p);
+    let Ok(line) = Line::through(a0, a1) else {
+        return Ok(None);
+    };
+    let line = Curve::Line(line);
+    let Some(unit) = Extent1d::new(0.0, 1.0) else {
+        return Ok(None);
+    };
+    let aim = scx_surface::PcurveAim::within(p.tol);
+    let mut out = Vec::with_capacity(2);
+    for (j, s) in p.supports.iter().enumerate() {
+        if !matches!(s, Surface::Nurbs(_)) {
+            out.push(None);
+            continue;
+        }
+        let mut three = Vec::with_capacity(3);
+        let mut asks = vec![(&line, unit)];
+        for k in 0..2 {
+            let Some((c, over, _)) = cuts.get(2 * j + k) else {
+                return Ok(None);
+            };
+            asks.push((c, *over));
+        }
+        for (c, over) in asks {
+            match scx_surface::fit_pcurve(c, s, over, aim, p.res, budget, stop) {
+                Ok(f) => three.push(f.curve()),
+                Err(scx_surface::PcurveFitError::Exhausted(x)) => {
+                    return Err(InsertError::from(x));
+                }
+                Err(scx_surface::PcurveFitError::Stopped) => {
+                    return Err(InsertError::from(Stopped));
+                }
+                Err(_) => return Ok(None),
+            }
+        }
+        let Ok(three) = <[Curve2; 3]>::try_from(three) else {
+            return Ok(None);
+        };
+        out.push(Some(three));
+    }
+    Ok(Some(out))
+}
+
+/// The diagonal of the box about `n`'s control points: how far any section of its spans
+/// can reach from a point of it.
+fn net_size(n: &scx_nurbs_surface::NurbsSurface<3>) -> f64 {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in n.points().points() {
+        for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
+            *l = l.min(*x);
+            *h = h.max(*x);
+        }
+    }
+    Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length()
 }
 
 /// A section's curve, the span of it that is the cut, and whether it runs from the edge's point
@@ -585,24 +707,47 @@ fn section(
             a.y.max(b.y) + pad,
         ))
     };
-    let (Some(se), Some(ce)) = (around(s)?, around(cap)?) else {
+    let se = around(s)?;
+    // a NURBS support's section by the cap (an extrusion's carried generator) is answered only
+    // for whole spans, so the cap's box is grown by the net's size to hold them (PF1302)
+    let ce = match s {
+        Surface::Nurbs(n) => around(cap)?.and_then(|e| e.expanded(net_size(n))),
+        _ => around(cap)?,
+    };
+    let boxes = (se, ce);
+    let (Some(se), Some(ce)) = boxes else {
         return Ok(None);
     };
-    let Closed::Solved(Intersection::Pieces { curves, .. }) =
-        analytic::intersect(s, &se, cap, &ce, [Accuracy::ZERO; 2], res)
-    else {
+    let got = analytic::intersect(s, &se, cap, &ce, [Accuracy::ZERO; 2], res);
+    let Closed::Solved(Intersection::Pieces { curves, .. }) = got else {
         return Ok(None);
     };
-    Ok(curves.into_iter().find_map(|piece| {
-        let at = |q: Point3| {
-            let f = piece.curve.invert(q, Some(&piece.span)).ok()?;
-            let f = f.foot();
-            (f.distance <= tol).then_some(f.at)
+    // Each end's place on a piece: certified for a NURBS piece (a carried generator), under the
+    // caller's budget and stop; a spent budget or a stop ends the build.
+    let mut at = |curve: &Curve, span: &Extent1d, q: Point3| -> Result<Option<f64>, InsertError> {
+        match curve.invert_within(q, Some(span), budget, stop) {
+            Ok(f) => {
+                let f = f.foot();
+                Ok((f.distance <= tol).then_some(f.at))
+            }
+            Err(scx_curve::CurveError::Exhausted(x)) => Err(InsertError::from(x)),
+            Err(scx_curve::CurveError::Stopped) => Err(InsertError::from(Stopped)),
+            Err(_) => Ok(None),
+        }
+    };
+    for piece in curves {
+        let (Some(t0), Some(t1)) = (
+            at(&piece.curve, &piece.span, from)?,
+            at(&piece.curve, &piece.span, to)?,
+        ) else {
+            continue;
         };
-        let (t0, t1) = (at(from)?, at(to)?);
-        let over = Extent1d::new(t0.min(t1), t0.max(t1))?;
-        Some((piece.curve, over, t0 <= t1))
-    }))
+        let Some(over) = Extent1d::new(t0.min(t1), t0.max(t1)) else {
+            continue;
+        };
+        return Ok(Some((piece.curve, over, t0 <= t1)));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

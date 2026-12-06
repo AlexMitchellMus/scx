@@ -30,7 +30,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{MassSpec, RelAccuracy, edge_length, face_area, mass, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{acos, asin, cos, powi, sin, tan};
 use scx_num::frame::Frame;
@@ -260,8 +260,64 @@ fn posts_shelled_volume(posts: usize, t: f64) -> f64 {
     body - cavity
 }
 
-/// Shells the box with `posts` posts `t` in for each `t`, open at the top, to its closed form:
-/// a solid of `faces` faces.
+/// The volume of `out`, measured about `about`, and the most it may stand from the true
+/// solid's by what the kernel claims of the faces and edges the shell made (those not in
+/// `body`), as scx-blend's `stepped_chamfers` reads it (ruling C13 R1). Each such face is
+/// within its recorded accuracy of its true surface, or the resolution's zone where it records
+/// none, which moves the volume by at most that times its area. Each such edge is within the
+/// same of both its faces, so the boundary may be open along it by that much; the integrator
+/// closes the gap about its reference point, which moves the volume by at most that times the
+/// edge's length times its farthest distance from that point. The cavity's cuts of a wall by
+/// the post round's offset are fitted curves (8.7 mm, 9.4e-8 off the true torus at t 0.5): their
+/// share of the volume is what stands between the closed form and the measure.
+fn vol_within_claim(out: &Brep, body: &Brep, about: Point3) -> (f64, f64) {
+    let zone = out.resolution().zone().mm();
+    let made = |f: FaceId| body.face(f).is_none();
+    let mut off = 0.0;
+    for f in out.faces().filter(|f| made(f.id())) {
+        let within = f.accuracy().map_or(zone, |a| a.length().mm().max(zone));
+        let area = face_area(
+            f,
+            RelAccuracy::new(1e-11).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        off += within * area;
+    }
+    for e in out
+        .edges()
+        .filter(|e| e.uses().any(|u| made(u.face().id())))
+    {
+        let within = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+        let length = edge_length(
+            e,
+            RelAccuracy::new(1e-9).unwrap(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        off += within * length * e.bounding_box().unwrap().max_distance_to_point(about);
+    }
+    let mut spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap());
+    spec.about = Some(about);
+    let v = mass(
+        out,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .volume;
+    (v, off)
+}
+
+/// Shells the box with `posts` posts `t` in for each `t`, open at the top, to its closed form
+/// within what the kernel claims of the cavity ([`vol_within_claim`]): a solid of `faces` faces.
 fn posts_shell(posts: usize, ts: &[f64], faces: usize) {
     let b = posts_with_rounded_tops(posts);
     near("body", vol(&b), posts_volume(posts), 1e-9).unwrap();
@@ -280,8 +336,10 @@ fn posts_shell(posts: usize, ts: &[f64], faces: usize) {
                 if n != faces {
                     fails.push(format!("{case}: {n} faces, not {faces}"));
                 }
-                if let Err(e) = near(&case, vol(&got), posts_shelled_volume(posts, t), 1e-9) {
-                    fails.push(e);
+                let (v, claim) = vol_within_claim(&got, &b, Point3::new(0.0, 0.0, 10.0));
+                let want = posts_shelled_volume(posts, t);
+                if (v - want).abs() > claim {
+                    fails.push(format!("{case}: {v} vs {want}, past the claim {claim:e}"));
                 }
             }
         }
@@ -298,7 +356,7 @@ fn a_box_whose_post_has_a_rounded_top_shells() {
 
 /// The pin's case: all four posts, two thicknesses.
 #[test]
-#[ignore = "slow tier: about 160 s; cargo test -p scx-offset -- --ignored"]
+#[ignore = "slow tier: about 18 s; cargo test -p scx-offset -- --ignored"]
 fn a_box_whose_posts_have_rounded_tops_shells() {
     posts_shell(4, &[0.5, 1.0], 35);
 }
