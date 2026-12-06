@@ -41297,3 +41297,40 @@ sampled: none new (ribs closed by the step-failed branch now owe `ScxRetry`, RD5
 - retries: none. sampled: none. slow-downs: none.
 - solidcore bugs: none.
 - pin-shape: none (scx's exact fuse, not the pin's ring route).
+
+## sweep-record2 slice 1 as built (12-06, area-sweep-record2-1): a placed path sweep saves (PF1484)
+
+- **What.** A path sweep a transform has placed (a moved or patterned body's wall: `PathMotion` with a place
+  other than the identity) was `NoRecord`, so SolidCraft could not save such a body. scx-record `sweep.rs` now
+  writes it under a new motion tag `placed_path`: the unplaced path motion as before, then the placement (the
+  map's three axes and translation, offset.rs `put_place`) and the placed net and its bound. The net is kept
+  because a placed face's net is the unplaced net mapped once or by each move in turn, which one map need not
+  give to the bit. The reader fits the unplaced sweep again, maps that net once (`base::mapped_net`, its bound
+  grown by the map's rounding) and takes the net given only where it has the mapped net's knots, periods and
+  weights, its control points lie within `d` of the mapped net's (interval-rounded outward), and the stated
+  bound is at least the mapped bound plus `d` (`scx_surface::Procedural::placed_path`, new, with
+  `Sweep::unplaced` and `PathMotion::unplaced`/`with_place`); else `NotAsStated` (Refused). The writer's bit
+  check (`built`) uses the same constructor, so a face whose bound is below that proof stays `NoRecord`: nothing
+  is written that does not read back to the bit. A reversed placed face goes through the screw sweep's reversal
+  search as before. `FORMAT_VERSION` 8 -> 9 (no earlier record holds the tag).
+- **Pin.** solidcore keeps path-sweep walls as their nets, with the moved definition as a label checked against
+  the net at a few points (`solidcore::surface::procedural_sweep::record::face_sweep`/`agrees`;
+  `PathMotion::transform` moves the path in place). Mapping: pin `procedural_sweep::record::face_sweep` ->
+  `scx_record::sweep::put_face` + `scx_surface::Procedural::placed_path` (whole for placed path sweeps; the
+  pin's sampled `agrees` is replaced by the exact control-point bound). The scx record keeps the net too, and
+  proves it against the definition instead of sampling.
+- **Rig.** No rig line carries a ` record=` mark for a placed sweep (rig_count.txt), so no rig line moves; the
+  bar is the record round trip.
+- **Tests.** scx-record tests/sweep.rs: `a_placed_path_sweep_round_trips_to_the_bit` (a turn, mirror and shift
+  in turn in both encodings; a non-similar map; the patterned face reversed), `a_placed_path_sweep_reads_back_placed`
+  (the read face keeps the placement and equals the unplaced face moved), `a_placed_bound_below_its_proof_is_refused`
+  (a record whose bound is 0 is Refused). scx-make tests/sweep_profiles.rs
+  `a_moved_and_patterned_path_sweep_body_round_trips_through_its_record` (a twisted, scaled square swept round a
+  bend, moved and then moved and turned: the body saves, reads back to the same bytes, keeps its placed walls and
+  its volume). No pin test covers this (the pin has no placed-definition record). Removed: none.
+- sampled: none (the reader's acceptance is an interval bound, not a sample). retries: none (the writer's reversal
+  search over FLIPS is the existing screw-sweep route, unchanged). slow-downs: record write and read of a placed
+  wall now fit the unplaced sweep (as an unplaced path sweep's record already does, SP1-2) where they refused
+  before; against the pin, which writes the net and reads it back with a 5-point check, this is a full sweep fit
+  per placed wall on write and on read (not measured in instructions; the test's write+read of one placed wall
+  takes about as long as the unplaced wall's). No kernel op changes. solidcore bugs: none. pin-shape: none.

@@ -338,3 +338,98 @@ fn a_swept_circle_far_from_the_origin_round_trips_through_its_record() {
         }
     }
 }
+
+/// A twisted, scaled square swept round a bend, then moved and patterned (PF1484): its
+/// path-sweep faces are placed, the body still saves, and the record reads back to the same
+/// bytes and the same volume, the placed faces kept, and passes the check.
+#[test]
+fn a_moved_and_patterned_path_sweep_body_round_trips_through_its_record() {
+    use scx_make::{Orientation, PathFrame, Shape};
+    use scx_num::math::Affine;
+    use scx_surface::{Definition, Motion};
+    let square: Vec<Segment> = {
+        let q = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| p(x, y));
+        (0..4)
+            .map(|i| Segment::line(q[i], q[(i + 1) % 4]))
+            .collect()
+    };
+    let profile = Region::new(square, vec![], doc().resolution()).unwrap();
+    let path = scx_make::Path::new(
+        &[Piece::Arc {
+            centre: Point3::new(6.0, 0.0, 0.0),
+            axis: Vec3::new(0.0, 1.0, 0.0).normalized().unwrap(),
+            start: Point3::ORIGIN,
+            angle: core::f64::consts::FRAC_PI_2,
+        }],
+        doc().resolution(),
+    )
+    .unwrap();
+    let shape = Shape {
+        orientation: Orientation::Perpendicular,
+        twist: 0.4,
+        end_scale: 1.5,
+    };
+    let made = sweep(
+        &profile,
+        &plain(),
+        &path,
+        &PathFrame::Shaped(shape),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap());
+    let volume = |b: &Brep| {
+        mass(
+            b,
+            &spec,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .volume
+    };
+    let want = volume(&made.body);
+    let placed = |b: &Brep| {
+        b.faces()
+            .filter(|f| match f.surface() {
+                Surface::Procedural(p) => match p.definition() {
+                    Definition::Sweep(s) => {
+                        matches!(s.motion(), Motion::Path(m) if *m.place() != Affine::IDENTITY)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            })
+            .count()
+    };
+    assert_eq!(placed(&made.body), 0);
+    let shift = Affine::translation(Vec3::new(10.0, -3.0, 7.5));
+    let turn = Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 1.0, 0.2), 0.7).unwrap();
+    for (what, maps) in [
+        ("moved", vec![shift]),
+        ("moved then patterned", vec![shift, turn]),
+    ] {
+        let mut draft = made.body.edit();
+        for a in &maps {
+            draft.transform(a, &doc()).unwrap();
+        }
+        let (moved, _) = draft.finish(&doc()).unwrap();
+        let n = placed(&moved);
+        assert!(n > 0, "{what}: no placed path sweep face");
+        let bytes = encode(&moved).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let back =
+            decode(&bytes, &doc(), Limits::default()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(encode(&back).unwrap(), bytes, "{what}");
+        assert_eq!(placed(&back), n, "{what}");
+        assert_valid(&back);
+        scx_check::contract(
+            &back,
+            &mut PlainCx::new().cx(&doc()),
+            scx_check::Contacts::Refused,
+        )
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let v = volume(&back);
+        assert!((v - want).abs() <= 1e-6 * want, "{what}: {v} vs {want}");
+    }
+}
