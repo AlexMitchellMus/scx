@@ -43307,3 +43307,43 @@ inside out (test-gaps line, pin `sewing_preserves_inward_cavity_orientation` fir
 - Tried first: the 19692 cut ball with seven holes under Join::Round (closed form 2395827666.8991585; the pin's rounded offset refuses it, status 1001). scx ran more than 18 min with the unlimited test budget, in the Round offset's tube insertion (scx_blend room -> scx_check faces_cross -> scx_ssi general loops survey), so it was dropped as a test and reported.
 - Open shells under Join::Round through features: still excluded (PF1508's second half); not started.
 - sampled: none. retries: none. slow-downs: none added (test only, both tests under 0.1 s). solidcore bugs: none (the pin refuses where scx builds to the closed form). pin-shape: none.
+
+## check4 slice 1 as built (12-06, area-check4-1): PF1541 measured by cause; loop pieces apart by their heights
+
+**Re-measure (PF1541 step 1).** check2's rig dump (`scx_check::check`, `Scope::Full`, every operand and made body of the
+12 cases' `shell`/`offset_faces`/`thicken` calls) on main 1ab624a8, with a per-pair trace (local only, not merged), at
+check2's budget (2^24 units) and unbudgeted (2^40). The 13 undecided bodies by cause:
+- **Harness budget only** (the per-pair share of 2^24 runs out; unbudgeted they are clean): `cov-shell-plate-with-a-hole-through-its-arc-side`
+  result (one Cylinder x Cylinder pair on a closed shared edge, 913 k units, 3.1 s) and `report-shell-drafted-box-r36` `#9` input
+  x7 (NURBS x Cylinder smooth joints, 510 k units each; whole check 5.7 M units, 7.0 s).
+- **Layer pairs and the offset crease pair** (a face against its own offset, no shared topology; the PF1465 pairs, which the
+  check meets without the op's provenance): 15513 x3 thicken results (layer pairs 21-22 s each; the bent-seam crease pair F'-G'
+  582 s and 40.2 M units, then `SsiRefused` Unresolved: the whole result takes 637 s unbudgeted) and 16806's result (layer pairs
+  (1,7) 42 s and (3,9) 37.5 s, 3.2 M units each; whole check 100 s). These are the 34-41 s checks at 2^24.
+- **Crease pairs the SSI stalls on** (`SsiRefused` Stalled, about 6 k units, under a second): 16806's four offset loft creases.
+- **Corners** (`SsiRefused` Unresolved at a shared vertex, no shared edge, about 100 units): 1525 result x16 (NURBS x Plane),
+  4492 result (one Cylinder x Cylinder mitre pair, 119 units). G-25 P3 / ssi25's `cross/corner.rs` route; not touched here.
+- **SSI on a shared edge** (`SsiRefused` Unresolved): 23077 x2 (Sphere x NURBS, 3 pairs each), 4567 input (NURBS x NURBS on a
+  closed shared edge, 3 pairs).
+- **Tangent corner**: 4492 input, the two equal rounds' mitre (Cylinder x Cylinder on their shared ellipse arc), Exhausted at
+  2^24, `TangentCorner` unbudgeted after 2.65 M units, 9-11 s.
+- **LoopsCross Exhausted**: 25115 result: decided by this slice (below).
+
+**Loop pieces apart by their heights** (`scx-check` loops.rs). 25115's inner wall is the top half of a tube of radius 0.45 round
+a ring of radius 500: its two boundary circles, 3140 long, lie side by side in the frame's plane (`T` along them, `N` across, `up`
+the surface's normal, here radial) and 0.9 apart along `up`. `D` is zero to rounding there, and the pieces' boxes part only once
+the pieces are shorter than the gap, so the pair spent its 4096 pieces (`Why::Exhausted`). Each graph's height off the frame's
+plane is now also enclosed by the mean value theorem about the piece's middle (`up . C(m) + (up . C') (t - m)`: second order
+across an arc's piece, where the box's height is first order), and a pair of pieces whose heights are further apart than the
+allowance is clear (the height is a unit projection, so the pieces are that far apart in space, less the frame's rounding).
+Exact, decided up front, no tolerance or budget changed, nothing sampled. The tighter height also serves `settle`'s
+"passing one above the other" step.
+- 25115 result, whole `Scope::Full` check, one pinned core, best of 3: `LoopsCross` Exhausted -> clean; 1,829,377 -> 1,814,809
+  units; 89.72 G -> 89.40 G instructions:u (-0.35%). What is left of its 4.7 s is one pair: its two end caps on one plane
+  (annuli 0.9 apart, faces 1 and 4), 1.39 M units, whose boundaries are scored against each other's `sd` with axis-aligned uv
+  cells (at most 64 an item) that a 3140-long circle beside a ring 0.9 away cannot part.
+- Test: `loops_cross::edges_round_a_thin_tube_are_apart_by_their_heights` (the 25115 wall rebuilt: undecided Exhausted after
+  16,584 units on main, clean on the branch). None removed.
+- retries: none. slow-downs: one more enclosure per graph (a point and a dot product) and one comparison per pair of pieces;
+  measured above (net faster on the case it changes); corpus not measured (batch case-cost). sampled: none. solidcore bugs: none
+  (the pin has no loop-crossing check). pin-shape: none.
