@@ -1,0 +1,61 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_setback",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "corners": {
+          "kind": "vertex",
+          "picked": [
+            {
+              "index": 7
+            }
+          ]
+        },
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 7
+            },
+            {
+              "index": 11
+            },
+            {
+              "index": 6
+            }
+          ]
+        },
+        "kind": "round",
+        "setbacks": [
+          9.99000000099996
+        ],
+        "sizes": [
+          1.0
+        ]
+      }
+    }
+  ],
+  "case": "pt-4a065ceac1f7ce2b",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::a_setback_too_long_at_a_corner_is_refused_by_the_kernel"
+  ],
+  "records": "bodies/1f97cffffdcf2b6f.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

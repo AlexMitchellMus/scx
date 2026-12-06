@@ -1,0 +1,162 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 119
+            },
+            {
+              "index": 116
+            },
+            {
+              "index": 113
+            },
+            {
+              "index": 110
+            },
+            {
+              "index": 107
+            },
+            {
+              "index": 104
+            },
+            {
+              "index": 101
+            },
+            {
+              "index": 98
+            },
+            {
+              "index": 95
+            },
+            {
+              "index": 92
+            },
+            {
+              "index": 89
+            },
+            {
+              "index": 86
+            },
+            {
+              "index": 83
+            },
+            {
+              "index": 80
+            },
+            {
+              "index": 77
+            },
+            {
+              "index": 74
+            },
+            {
+              "index": 71
+            },
+            {
+              "index": 68
+            },
+            {
+              "index": 65
+            },
+            {
+              "index": 62
+            },
+            {
+              "index": 59
+            },
+            {
+              "index": 56
+            },
+            {
+              "index": 53
+            },
+            {
+              "index": 50
+            },
+            {
+              "index": 47
+            },
+            {
+              "index": 44
+            },
+            {
+              "index": 41
+            },
+            {
+              "index": 38
+            },
+            {
+              "index": 35
+            },
+            {
+              "index": 32
+            },
+            {
+              "index": 29
+            },
+            {
+              "index": 26
+            },
+            {
+              "index": 23
+            },
+            {
+              "index": 20
+            },
+            {
+              "index": 17
+            },
+            {
+              "index": 14
+            },
+            {
+              "index": 11
+            },
+            {
+              "index": 8
+            },
+            {
+              "index": 5
+            },
+            {
+              "index": 2
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          2.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-859a93d35e74df8c",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::a_cancelled_long_fillet_stops_promptly"
+  ],
+  "records": "bodies/59c99e8ccf616084.bodies.json.gz",
+  "sources": [
+    "solidcore pin 08ddd4cd09 tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}
