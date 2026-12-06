@@ -58,6 +58,7 @@ use crate::geom::{Operands, Side, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::pinch;
 
+mod handles;
 mod run_on;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
@@ -882,6 +883,15 @@ fn splice(
 ) -> Result<Vec<LoopRecord>, BooleanError> {
     let side = kept.get(&survivor).map_or(Side::A, |k| k.side);
     let refused = |e: PcurveWriteError| loops_error(&e, side.operand(), survivor);
+    // A group with a handle is cut along its slits from the start, decided from its
+    // topology ([`handles`]): walked across every edge inside, it would leave no outer loop.
+    if let Some(slits) = handles::slits(m, faces) {
+        budget.charge(1)?;
+        return spliced(
+            m, faces, survivor, kept, doc, true, &slits, None, budget, stop,
+        )?
+        .map_err(refused);
+    }
     let first = spliced(
         m,
         faces,

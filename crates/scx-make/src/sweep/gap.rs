@@ -25,10 +25,16 @@
 //! curves leave that point along one tangent (they differ by `h^2`), so the face has a cusp
 //! there, as the solid's union of the runs does (SG1-1).
 //!
-//! What is refused ([`Unsupported::CornerOnArc`]): a closed chain whose gap runs through its
-//! start, a segment other than a line or an arc crossing the plane, a cut end or crossing
-//! that is not a vertex of the run's cut, and an arc that does not carry its point to the
-//! plane within its own turn.
+//! Each segment's stretches are their own faces, ending at its vertices like chain ends: a
+//! segment whose two cuts lie on one line of the plane (a side along the corner's axis,
+//! whose points the two runs carry to that one line) parts with no area and adds no face, so
+//! a gap never doubles back along such a side. A closed chain's cut is a loop: a stretch is
+//! taken the way round it that passes the stretch's middle, through the loop's start where
+//! it does (PF1536 remainder, kc-make5).
+//!
+//! What is refused ([`Unsupported::CornerOnArc`]): a segment other than a line or an arc
+//! crossing the plane, a cut end or crossing that is not a vertex of the run's cut, and an
+//! arc that does not carry its point to the plane within its own turn.
 
 use std::collections::BTreeMap;
 
@@ -74,6 +80,16 @@ pub(super) struct Corner<'a> {
     pub(super) zone: f64,
 }
 
+/// A stretch of the section between two [`End`]s, the side of the plane it lies on and a
+/// profile point inside it.
+#[derive(Clone, Copy, Debug)]
+struct Stretch {
+    from: End,
+    to: End,
+    side: i8,
+    mid: Point2,
+}
+
 /// Where a stretch of the chain ends: a chain end (first or last) or a crossing of the
 /// plane, as a point of the profile.
 #[derive(Clone, Copy, Debug)]
@@ -96,8 +112,9 @@ impl Corner<'_> {
     }
 
     /// The section's stretches between its ends and its crossings of the plane, each with the
-    /// side of the plane it lies on (`1` past it, `-1` short of it, `0` on it).
-    fn stretches(&self) -> Result<Vec<(End, End, i8)>, MakeError> {
+    /// side of the plane it lies on (`1` past it, `-1` short of it, `0` on it) and a point of
+    /// the profile inside it.
+    fn stretches(&self) -> Result<Vec<Stretch>, MakeError> {
         let d = (
             self.arriving.x.dot(self.normal),
             self.arriving.y.dot(self.normal),
@@ -113,6 +130,11 @@ impl Corner<'_> {
         // (segment, parameter, end)
         let mut events = vec![(0usize, 0.0, End::Chain(first.start()))];
         for (i, s) in self.chain.iter().enumerate() {
+            // each segment's stretch is its own (module docs): its walls' cuts part or meet
+            // on their own, and a segment whose cuts lie on one line adds no face
+            if i > 0 {
+                events.push((i, 0.0, End::Chain(s.start())));
+            }
             for t in self.crossings(s, d)? {
                 events.push((i, t, End::Crossing(s.point_at(t))));
             }
@@ -131,7 +153,8 @@ impl Corner<'_> {
                 .chain
                 .get(k)
                 .ok_or(MakeError::Defect(Defect::Interval))?;
-            let h = self.height(seg.point_at(m));
+            let mid = seg.point_at(m);
+            let h = self.height(mid);
             let side = if h > self.zone {
                 1
             } else if h < -self.zone {
@@ -139,7 +162,12 @@ impl Corner<'_> {
             } else {
                 0
             };
-            out.push((a, b, side));
+            out.push(Stretch {
+                from: a,
+                to: b,
+                side,
+                mid,
+            });
         }
         Ok(out)
     }
@@ -262,6 +290,8 @@ impl Corner<'_> {
 struct Cut<'b> {
     body: &'b Brep,
     path: Vec<(EdgeId, Sense)>,
+    /// Whether the path closes on itself (a closed chain's cut).
+    closed: bool,
     /// The largest accuracy of its edges and vertices, with the zone: how near a point must
     /// be to lie on it.
     tol: f64,
@@ -293,7 +323,7 @@ impl Copied {
 
 impl<'b> Cut<'b> {
     /// The cut of `body` on `c`'s plane; `None` where its free edges on the plane are not
-    /// one open path.
+    /// one path, open or closed.
     fn of(body: &'b Brep, c: &Corner<'_>) -> Option<Self> {
         let mm = |r: Option<&Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
         let on = |p: Point3, acc: f64| (p - c.at).dot(c.normal).abs() <= c.zone + acc;
@@ -315,8 +345,13 @@ impl<'b> Cut<'b> {
                 tol = tol.max(c.zone + acc + mm(s.accuracy()).max(mm(t.accuracy())));
             }
         }
-        // walk from an end (a vertex with one cut edge)
-        let (&first, edges) = at.iter().find(|(_, es)| es.len() == 1)?;
+        // walk from an end (a vertex with one cut edge), or round a loop from any vertex
+        let end = at.iter().find(|(_, es)| es.len() == 1);
+        let closed = end.is_none();
+        let (&first, edges) = match end {
+            Some(e) => e,
+            None => at.iter().next()?,
+        };
         let mut path = Vec::new();
         let (mut v, mut e) = (first, *edges.first()?);
         loop {
@@ -328,6 +363,9 @@ impl<'b> Cut<'b> {
                 (Sense::Reversed, s)
             };
             path.push((e, sense));
+            if closed && next == first {
+                break;
+            }
             match at.get(&next)?.iter().find(|&&f| f != e) {
                 Some(&f) if path.len() < at.len() => (v, e) = (next, f),
                 Some(_) => return None,
@@ -338,6 +376,7 @@ impl<'b> Cut<'b> {
         (2 * path.len() == at.values().map(Vec::len).sum::<usize>()).then_some(Self {
             body,
             path,
+            closed,
             tol,
         })
     }
@@ -384,6 +423,30 @@ impl<'b> Cut<'b> {
             }
         }
         Ok(best.map(|(_, at)| at))
+    }
+
+    /// The pieces of the path from position `from` to `to` that pass `mid`: on an open path
+    /// [`Self::between`]; on a closed one the way round from `from` to `to` that passes
+    /// `mid`, through the path's start where that way does.
+    fn around(&self, from: f64, mid: f64, to: f64) -> Result<Vec<Copied>, MakeError> {
+        if !self.closed {
+            return self.between(from, to);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let n = self.path.len() as f64;
+        let wrap = |x: f64| {
+            let x = x.rem_euclid(n);
+            if x >= n { 0.0 } else { x }
+        };
+        let (from, mid, to) = (wrap(from), wrap(mid), wrap(to));
+        let up = (mid - from).rem_euclid(n) < (to - from).rem_euclid(n);
+        let mut out = match (up, from <= to) {
+            (true, true) | (false, false) => return self.between(from, to),
+            (true, false) => self.between(from, n)?,
+            (false, true) => self.between(from, 0.0)?,
+        };
+        out.extend(self.between(if up { 0.0 } else { n }, to)?);
+        Ok(out)
     }
 
     /// The pieces of the path from position `from` to `to` (as [`Self::locate`] gives them),
@@ -469,10 +532,6 @@ pub(super) fn filled(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Brep>, MakeError> {
     let stretches = c.stretches()?;
-    let closed = match (c.chain.first(), c.chain.last()) {
-        (Some(f), Some(l)) => f.start().distance(l.end()) <= c.zone,
-        _ => false,
-    };
     // a point past the plane reaches it on each run's piece at the corner (the arriving run's
     // before the joint, the leaving run's after it); one short of it, on both runs' leads.
     // So the runs part past the plane, where either piece is an arc.
@@ -480,13 +539,25 @@ pub(super) fn filled(
     let (Some(cut_a), Some(cut_b)) = (Cut::of(a, c), Cut::of(b, c)) else {
         return Err(c.refused());
     };
+    // a vertex on the plane is a crossing like any other
+    let mut stretches = stretches;
+    let crossing = |e: End| match e {
+        End::Chain(p) if c.height(p).abs() <= c.zone => End::Crossing(p),
+        e => e,
+    };
+    for st in &mut stretches {
+        (st.from, st.to) = (crossing(st.from), crossing(st.to));
+    }
     let mut out = Vec::new();
-    for &(from, to, side) in &stretches {
+    for &Stretch {
+        from,
+        to,
+        side,
+        mid,
+    } in &stretches
+    {
         if !gap(side) {
             continue;
-        }
-        if closed && (matches!(from, End::Chain(_)) || matches!(to, End::Chain(_))) {
-            return Err(c.refused());
         }
         cx.stop.check()?;
         // where each run reaches the plane at the stretch's two ends
@@ -510,8 +581,17 @@ pub(super) fn filled(
         };
         let (a0, a1) = (on(&cut_a, fa)?, on(&cut_a, ta)?);
         let (b0, b1) = (on(&cut_b, fb)?, on(&cut_b, tb)?);
-        let run_a = cut_a.between(a0, a1)?;
-        let run_b = cut_b.between(b0, b1)?;
+        // the stretch's middle on each cut, which way round a closed cut runs
+        let (ma, mb) = if cut_a.closed || cut_b.closed {
+            let ia = c.image(&c.arriving, mid, c.arriving.arc, true);
+            let ib = c.image(&c.leaving, mid, c.leaving.arc, false);
+            let (ia, ib) = ia.zip(ib).ok_or_else(|| c.refused())?;
+            (on(&cut_a, ia)?, on(&cut_b, ib)?)
+        } else {
+            (a0, b0)
+        };
+        let run_a = cut_a.around(a0, ma, a1)?;
+        let run_b = cut_b.around(b0, mb, b1)?;
         if run_a.is_empty() || run_b.is_empty() {
             return Err(c.refused());
         }
