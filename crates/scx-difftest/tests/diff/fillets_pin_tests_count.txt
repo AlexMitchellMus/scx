@@ -11,7 +11,7 @@ pt-01b838cbca0dcddc#0 built - pin=built -
 pt-0205497aba73ea27#0 built - pin=built -
 pt-0245edd76a2deeed#0 built MISSED pin=refused owed=ScxRetry
 pt-02d8f851d61f0934#0 refused - pin=refused plan_trace trace_rolls_past_end (every position of the rolling ball on the edge's faces lies past an end of the edge (at (0.0000000000000004163336342344337, 41.42678590025888, 4.5)): a radius below 1.9406862682775246 has a section between the ends)
-pt-034fcdcae814542d#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(15) })
+pt-034fcdcae814542d#0 built sampled pin=built owed=ScxRetry
 pt-03563bbd57602ba1#0 built - pin=built -
 pt-03ec2c986f311da4#0 built - pin=built -
 pt-040d818b6c1bd371#0 refused - pin=built blend_bands_cross
@@ -204,7 +204,7 @@ pt-2cbf1fd638fbb8a0#0 built - pin=built -
 pt-2cc702612cd34d52#0 built - pin=built -
 pt-2d5e2dc08a5e49cd#0 built sampled pin=built owed=PinRetry
 pt-2dc945ea24e29321#0 built - pin=built -
-pt-2e2e14391b4b4ca1#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(15) })
+pt-2e2e14391b4b4ca1#0 built sampled pin=built owed=ScxRetry
 pt-2e2fc0087a3b1643#0 built - pin=built -
 pt-2e57669b827b73cc#0 refused - pin=refused geom_passes_over_end_face fits 0.4600000
 pt-2e6bb49fea1ce4f4#0 built - pin=built -
@@ -492,7 +492,7 @@ pt-6594667617a776ae#0 built - pin=built -
 pt-65c0ff578b2c90cf#0 built - pin=built -
 pt-65da5ac071921781#0 built - pin=built -
 pt-65ff2ba8e5a4579f#0 built sampled pin=built owed=RibTrace
-pt-66197eecf85b9978#0 unsupported - pin=refused BL10: blend_corner End(AtSmooth { edge: EdgeId(15) })
+pt-66197eecf85b9978#0 built sampled pin=refused owed=ScxRetry
 pt-66cbaf1639d3bf45#0 built - pin=built -
 pt-66d7685b28cb15de#0 built - pin=built -
 pt-67430608837336e5#0 refused - pin=refused blend_too_large
@@ -783,7 +783,7 @@ pt-9e0100794a381f9d#0 refused - pin=refused blend_too_large
 pt-9e26e4d20f3078a1#0 unsupported - pin=built plan_read trace_no_foot (the face has no foot or normal at the edge)
 pt-9e54db673bf625b7#0 built - pin=built -
 pt-9e77ae63d633f203#0 built - pin=refused -
-pt-9e9970ee4ada622e#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(11) })
+pt-9e9970ee4ada622e#0 built sampled pin=built owed=ScxRetry
 pt-9ef9bb24a6efd491#0 built - pin=refused -
 pt-9f34c9452d25e060#0 unsupported - pin=built BL7n: geom_rib_trace
 pt-9f50dac10e1934ff#0 built - pin=built -
@@ -943,7 +943,7 @@ pt-bb259223c077cc13#0 refused - pin=built plan_read trace_collapsed (the edge ha
 pt-bb2d761deeb08922#0 built - pin=built -
 pt-bb740b7d2ccb6979#0 setback - pin=built NotPlanar
 pt-bb810ffd56c38960#0 built - pin=built -
-pt-bbaead607e2269fa#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(11) })
+pt-bbaead607e2269fa#0 built sampled pin=built owed=ScxRetry
 pt-bcd193ad744c9381#0 built - pin=built -
 pt-bd000aa1c767db13#0 refused - pin=built blend_bands_cross
 pt-bd0da9f55677d1b6#0 refused - pin=refused blend_too_large
@@ -1251,7 +1251,7 @@ pt-fa15d73e8ea495a1#0 built - pin=built -
 pt-fa71fab448f56976#0 built - pin=built -
 pt-fa7e64d56d8ad219#0 refused - pin=built plan_read trace_collapsed (the edge has no curve)
 pt-fa80fb2376806981#0 built - pin=built -
-pt-fae405a11be93b4d#0 unsupported - pin=built BL10: blend_corner End(AtSmooth { edge: EdgeId(15) })
+pt-fae405a11be93b4d#0 built sampled pin=built owed=ScxRetry
 pt-fb0502ca5e03cc03#0 refused - pin=refused blend_breaks_through
 pt-fb315feef96198d4#0 built - pin=built -
 pt-fb729a08c124caea#0 built - pin=built -
