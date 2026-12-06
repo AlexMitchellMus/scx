@@ -49292,3 +49292,32 @@ PF745's study left five runs of a block above the start face of the 0.75-turn th
 **Tests.** `scx-make/tests/screw_boolean.rs`, `blocks_above_the_start_face_of_a_three_quarter_turn_are_united` (36 runs: x 4, 4.5, 5; y 0, 0.5, 1; both z; both orders). No test is removed.
 
 sampled: none. retries: none. slow-downs: none added (no code change). pin-shape: none. solidcore bugs: none.
+## blend-cases16 port slice 1 as built (12-06): PF1556 part 2, a span cut at its pcurve extreme
+
+- scx-ssi `general/march/certify.rs`: where a span's pcurve has its extreme on one surface's axis inside the span
+  (its ends' velocities change sign) and its Bezier points leave the cell, `certify` puts a vertex at the extreme
+  (`Verdict::Turn`, `turn_vert`: Illinois regula falsi on corrector vertices on planes across the span, until the
+  bracket's vertices lie within the resolution). Before, `limit` (Fritsch-Carlson) cut one end's velocity to none,
+  which left a tangent defect of the velocity's size at that vertex; the residual's end terms carried it into every
+  span the vertex ended. Where no vertex is found (the extreme within the resolution of an end, or the corrector
+  finds none at a step), the span's `turns` flag is cleared and `limit` cuts the velocity as before, as a knot cut
+  that finds no vertex clears `knots`.
+- A span that straddles a knot line is cut there first and limited as before (its halves may no longer turn):
+  CI showed that skipping the limit on such a span changed end_rail_rollover r1_9's rails enough that its End
+  roll-on stalled (`Plan(Trace(Stalled))`).
+- Rows moved (blend_replay, blessed): the_volume_is_continuous_where_the_side_edge_stops_reaching_the_rail
+  #bulge48.1 and #bulge48.11, built sampled owed=RibTrace -> built truth (their end ribs now certify).
+- Case: 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5 call 12. The boss's side (cylinder r 5.5)
+  crosses the rim round's tube (torus R 49.5, r 0.5), and the crossing touches the torus image's v knot line 0.25
+  (the tube's top) at its greatest v. The vertex now lands 4.7e-13 from the line. f5's certificate over the round's
+  box: 6.9e-7 -> 4.1e-7; over its last three tenths: 4.9e-7 -> 4.2e-7.
+- Finding: the hand-off's limit term did not set f3's 2.34e-5 or f5's 2.05e-5 (w=0.1 box). Both are bit-identical
+  before and after this slice. They come from depth-0 spans the march accepts at its own bar (Krawczyk distance <=
+  4 x the coincidence, 1e-5), which is looser than the caller's `within` (5e-6). Slice 2 (ruled 12-07) aims the
+  march at `within`.
+- Test: `general::tests::tube_top::a_crossing_touching_a_knot_line_at_its_extreme_has_a_vertex_there` (main's
+  nearest vertex is 1.85e-7 rad about the tube from the top; now 3.2e-11). No pin test: scx-only certify.
+- Cost: that test's run, best of 3 instructions:u: 269.2M -> 265.4M (-1.4%).
+- retries: the no-vertex fallback to `limit`'s cut (certify.rs, `Verdict::Turn` arm) is declared: it mirrors the
+  existing `knots` fallback. It is not a pin retry, and no Owed tag is needed: no sampled result. slow-downs: none
+  measured (the case got cheaper). sampled: none. solidcore bugs: none. pin-shape: none.
