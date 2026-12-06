@@ -46266,3 +46266,50 @@ For the crowded vertex with the chamfer to `-x` by 1.5 the pin refuses (its `do_
 - sampled: none. retries: none. slow-downs: none (refused cases within 0.04% of main).
 - solidcore bugs: `chamfer-corner-type-ignored-at-skew` extended (the crowded Mitre).
 - pin-shape: none.
+
+## blend-corner2 port slice 2 as built (12-06, area-blend-corner2-2)
+
+Row PF1297, chamfers that cross a sharp edge onto a third support. At a vertex of plane supports with sharp edges among
+the chamfers, the Mitre (and the Turn of two chamfers with two sharp edges) is now the half-space polytope in general:
+each chamfer's strip is clipped by the other chamfers' planes and by every support at the vertex it does not rest on,
+so a chamfer may cut a third support. Built, on the octahedron `|x| + |y| + |z| <= 10` (chamfers by ball radius):
+- two neighbouring chamfers (to `+x` and `+y`) by 1: 1326.901883443004; by 1 and 1.5: 1322.974442929542; their ridge
+  runs past the vertex onto the far support `-x - y + z <= 10`, which both planes cut. The pin's volumes, to 1e-12.
+- two opposite chamfers by 1 and 1.5: 1322.892918933198 (the pin's); the deeper crosses both sharp edges.
+- the crowded vertex with the rails beside the sharp edge apart (to `+x`, `-x`, `+y` by 1, 1.5, 1), Mitre asked:
+  1319.843249013374. Beyond pin: the pin refuses it (docs/12 `chamfer-corner-type-ignored-at-skew`, extended).
+- a square pyramid with its apex off centre (base `[-5, 5]^2`, apex `(1, 0.5, 8)`), setbacks 1 and 1.3 on two
+  neighbouring and two opposite apex edges, and 1, 1.3, 0.8 on three: the polytopes 254.333429318124,
+  253.943351815583 and 251.398961099075 by vertex enumeration (no pin figure; scx's own check of the general form).
+
+- `corner::apex_ends`: with sharp edges, each strip is also clipped by the supports it does not rest on (`faced_cone`,
+  the cone convex), a side cut there labelled `Across::Cut(support)`. A rail beside a sharp edge may end on what stands
+  on the edge's other support (its chamfer or its cut) where it reaches the sharp edge, or where a cut of its own
+  support ends. Each support's cuts must form one chain whose ends are rails' ends on it or points on its sharp edges.
+  Inner points must lie inside the cone, except on the support that cuts them. Without sharp edges nothing changes.
+- `corner::apex`: a rail cut first by a support is trimmed on that support's plane; a cut rib carries its pcurve on the
+  support and its own slot, listed in the new `FaceEnd::Mitred::cuts`.
+- `insert`: a Mitred end's cut ribs are made as cuts on their supports (`cut_rib`), and each support closes the gap
+  its re-ended edges leave with its cuts (`close_gap_with`), after the corners' edges are re-ended.
+- `corner::cone_of` folded into `faced_cone` (its one caller now needs the faces).
+
+- mapping: `fillet_executive::session::faces_corner_geometry` (partial: third-support chamfer crossings built; BL29c x3,
+  three of four rounds, RailsCross, BL10 and BL12 left).
+- tests (`pf1297_pin_built_corners`): un-ignored `two_neighbouring_chamfers_at_an_octahedron_vertex_build_the_half_space_polytope`,
+  `two_neighbouring_chamfers_of_unequal_size_build_the_half_space_polytope`,
+  `two_opposite_chamfers_of_unequal_size_build_the_half_space_polytope`; new
+  `three_of_four_chamfers_whose_rails_reach_the_sharp_edge_apart_mitre_exactly`,
+  `two_neighbouring_chamfers_at_a_skew_apex_build_the_half_space_polytope`,
+  `two_opposite_chamfers_at_a_skew_apex_build_the_half_space_polytope`,
+  `three_chamfers_at_a_skew_apex_build_the_half_space_polytope`. Each asserts scx_check Solid and the volume.
+  `chamfer_apex::chamfer_corners_off_the_closed_forms_stay_refused_by_name` changed on purpose: the crowded vertex with
+  rails apart now mitres, so it asserts the Facet refused there and the Mitre built.
+- cost, op only, instructions:u on one core, best of 3, 10 loops less the build-only run (release):
+  - built, scx vs pin: two neighbours by 1: 113.5M vs 112.9M (1.005x); by 1 and 1.5: 112.1M vs 113.1M (0.99x); two
+    opposite by 1 and 1.5: 111.6M vs 117.5M (0.95x); crowded rails apart: 168.6M, the pin refuses (5.0M).
+  - built in slice 1, slice 1 -> slice 2: two opposite by 1 113.01M -> 113.03M; crowded Mitre by 1 170.14M ->
+    170.15M (+0.01%). Refused, crowded Facet with rails apart: 165.98M -> 165.98M.
+- sampled: none. retries: none. slow-downs: none measured (the support clipping adds at most one plane clip per
+  support per chamfer at vertices with sharp edges; +0.01% on the slice 1 cases).
+- solidcore bugs: `chamfer-corner-type-ignored-at-skew` extended (the crowded rails-apart Mitre the pin refuses).
+- pin-shape: none.
