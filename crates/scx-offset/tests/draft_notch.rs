@@ -181,7 +181,10 @@ fn parts_drafted_beside_a_notch_inside_their_tops_are_their_closed_forms() {
 /// notch's 8.8 from the axis, leaning out outside its 11.2): the draft is refused naming the
 /// drafted face beside the notch and the notch's wall, proved apart past the tolerance, as the
 /// pin refuses it (`SideMissesFace`). The right bodies need the notch's wall cut back or
-/// deleted, #18252's open part (the pin's 44645.6729051 for the frustum leaning in).
+/// deleted. A round side leaning in now builds (row `PF1446`, the pin's 44645.6729051 for the
+/// frustum: the notch lies inside the old wall, so the body less the radial sweep; scx-local's
+/// `a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form`), so it is
+/// left out here; leaning out, and the block either way, stay refused.
 #[test]
 fn parts_drafted_past_a_notch_in_their_rims_are_refused_naming_its_wall() {
     let three = 3f64.to_radians();
@@ -195,6 +198,14 @@ fn parts_drafted_past_a_notch_in_their_rims_are_refused_naming_its_wall() {
             .id();
         let faces = sides(&b);
         for angle in [three, -three] {
+            if kind != "block" && angle > 0.0 {
+                let d = with_cx(|cx| {
+                    scx_offset::draft_faces(&b, &faces, &neutral, UnitVec3::Z, angle, cx)
+                })
+                .unwrap();
+                assert_eq!(class(&d.body), Class::Solid, "{kind}");
+                continue;
+            }
             let e =
                 with_cx(|cx| scx_offset::draft_faces(&b, &faces, &neutral, UnitVec3::Z, angle, cx))
                     .unwrap_err();
@@ -212,10 +223,6 @@ fn parts_drafted_past_a_notch_in_their_rims_are_refused_naming_its_wall() {
             assert!(faces.contains(&face), "{kind} {angle}: {face:?}");
             assert_eq!(named, wall, "{kind} {angle}");
             assert!(clear > 1e-5, "{kind} {angle}: {clear}");
-            if kind == "frustum" && angle > 0.0 {
-                // nothing of the two above z = 45.25 meets: within the notch's top 4.75
-                assert!(clear < 50.0 - 16.2 / 0.358_036_955_809_613_87, "{clear}");
-            }
         }
     }
 }

@@ -1010,7 +1010,9 @@ fn floor_sides(b: &Brep) -> Vec<FaceId> {
 /// r 10, a block 20 x 20 and a frustum r 25 to 10. Their sides drafted 3 degrees about the
 /// floor pass the notch's wall at the top: leaning in to y 7.38 (frustum 7.14), short of the
 /// wall's y 8.8, leaning out to 12.62 (12.79), past its 11.2. The refusal names the side,
-/// the wall and a corner of the notch on the rim.
+/// the wall and a corner of the notch on the rim. A round side leaning in builds instead
+/// (row `PF1446`: the notch lies inside the old wall, the body less the radial sweep,
+/// [`a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form`]).
 ///
 /// Truth for the bound: the side's radius (or y) `h0 - k z` is in the wall's 8.8 to 11.2 only
 /// on one side of `z = zc`, so no common point is nearer than `|50 - zc|` to the corner
@@ -1048,7 +1050,13 @@ fn a_side_drafted_past_a_notch_in_its_rim_is_refused_naming_the_wall() {
             .unwrap()
             .body;
         let sides = floor_sides(&body);
-        for angle in [3.0 * DEG, -3.0 * DEG] {
+        // a round side leaning in contracts past the notch (the test below)
+        let angles: &[f64] = if *k0 > 0.0 || i == 0 {
+            &[-3.0 * DEG]
+        } else {
+            &[3.0 * DEG, -3.0 * DEG]
+        };
+        for &angle in angles {
             let DraftRefusal::MissesWall {
                 face,
                 wall,
@@ -1081,6 +1089,95 @@ fn a_side_drafted_past_a_notch_in_its_rim_is_refused_naming_the_wall() {
                 "part {i} at {angle}: {clear} {along}"
             );
         }
+    }
+}
+
+/// The area shared by circles of radii `big` and `r` whose centres are `d` apart.
+fn lens(big: f64, r: f64, d: f64) -> f64 {
+    if d >= big + r {
+        return 0.0;
+    }
+    if d <= (big - r).abs() {
+        return PI * big.min(r) * big.min(r);
+    }
+    let a = (d * d + r * r - big * big) / (2.0 * d * r);
+    let b = (d * d + big * big - r * r) / (2.0 * d * big);
+    let k = (-d + r + big) * (d + r - big) * (d - r + big) * (d + r + big);
+    r * r * fmath::acos(a) + big * big * fmath::acos(b) - 0.5 * k.sqrt()
+}
+
+/// Row `PF1446` (SolidCraft #18252, the pin's
+/// `a_cones_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form`): the cylinder
+/// r 10 and the frustum r 25 to 10, notched r 1.2 about (0, 10) from z 40 up through the rim,
+/// their sides drafted 3 degrees in about the floor. The drafted side passes inside the notch
+/// near the top, so the notch survives only as a bite in the side; the notch lies inside the
+/// old wall, so the draft is the body less the radial sweep, as for a whole side.
+///
+/// Truth: the drafted side is `R(z) = h0 - k z`, `k = tan(atan(k0) + 3 deg)`, a frustum of
+/// volume `pi 50/3 (R0^2 + R0 R1 + R1^2)`, less the notch's lens with each section,
+/// `lens(R(z), 1.2, 10)` from z 40 up to where it empties (`R = 8.8`), integrated by Simpson's
+/// rule in `u` with `z = z_end - u^2` (the lens vanishes as `(z_end - z)^1.5` there). The
+/// frustum's is the rig case's 30-digit 44645.6729051.
+#[test]
+fn a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form() {
+    let d = doc();
+    let cyl = |at: Point3, r: f64, h: f64| {
+        let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+        scx_make::cylinder(&f, mm(r), mm(h), &mut PlainCx::new().cx(&d))
+            .unwrap()
+            .body
+    };
+    let frustum = scx_make::cone(
+        &Frame::WORLD,
+        [mm(25.0), mm(10.0)],
+        mm(50.0),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let notch = cyl(Point3::new(0.0, 10.0, 40.0), 1.2, 10.0);
+    for (part, h0, k0) in [
+        (cyl(Point3::new(0.0, 0.0, 0.0), 10.0, 50.0), 10.0, 0.0),
+        (frustum, 25.0, 0.3),
+    ] {
+        let body = with_cx(|cx| boolean(&part, &notch, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+        let sides = floor_sides(&body);
+        let k = fmath::tan(fmath::atan(k0) + 3.0 * DEG);
+        let radius = |z: f64| h0 - k * z;
+        let (r0, r1) = (radius(0.0), radius(50.0));
+        let whole = PI * 50.0 / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1);
+        let end = ((h0 - 8.8) / k).min(50.0);
+        let span = (end - 40.0).max(0.0).sqrt();
+        let n: i32 = 20_000;
+        let step = span / f64::from(n);
+        let bite: f64 = (0..=n)
+            .map(|i| {
+                let u = step * f64::from(i);
+                let w = if i == 0 || i == n {
+                    1.0
+                } else if i % 2 == 1 {
+                    4.0
+                } else {
+                    2.0
+                };
+                w * lens(radius(end - u * u), 1.2, 10.0) * 2.0 * u
+            })
+            .sum::<f64>()
+            * step
+            / 3.0;
+        let want = whole - bite;
+        if k0 > 0.0 {
+            assert!((want - 44_645.672_905_1).abs() < 1e-6, "{want}");
+        }
+        let done = draft(&body, &sides, &floor(), up(), 3.0 * DEG).unwrap();
+        let got = vol(&done.body);
+        assert!(
+            (got - want).abs() <= 1e-8 * want,
+            "h0 {h0}: {got} vs {want}"
+        );
+        assert_eq!(class(&done.body), Class::Solid);
     }
 }
 
