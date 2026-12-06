@@ -248,10 +248,10 @@ impl Work<'_, '_> {
             if f0 == f1 {
                 continue;
             }
-            if !self.reads_round(f0, f1) {
+            let at = [curve.point(interval.min()), curve.point(interval.max())];
+            if !self.reads_round(f0, f1, Some(at)) {
                 continue;
             }
-            let at = [curve.point(interval.min()), curve.point(interval.max())];
             let old = |f: FaceId| body.face(f).and_then(|x| self.support(x.surface(), at));
             let (Some(o0), Some(o1)) = (old(f0), old(f1)) else {
                 continue;
@@ -329,7 +329,7 @@ impl Work<'_, '_> {
                 Surface::Plane(_) | Surface::Torus(_),
                 Surface::Plane(_) | Surface::Torus(_),
                 Surface::Plane(_) | Surface::Torus(_),
-            ) if self.reads_round(f0, f1) => {
+            ) if self.reads_round(f0, f1, None) => {
                 let at = circle.point(interval.min());
                 let pl = |old: &Surface, x: &Surface| ring_support(old, x, circle, at, self.tol);
                 match (pl(&o0, &o0), pl(&o1, &o1), pl(&o0, n0), pl(&o1, n1)) {
@@ -476,7 +476,7 @@ impl Work<'_, '_> {
     /// smaller circle about the same axis stays clear of the plane it touched; a larger one
     /// crosses it, and so does a plane moved in beside a cylinder that stays (a slot open at
     /// its round end), so their edge is a section, not a step. Two planes always may.
-    fn reads_round(&self, a: FaceId, b: FaceId) -> bool {
+    fn reads_round(&self, a: FaceId, b: FaceId, at: Option<[Point3; 2]>) -> bool {
         let round = |f: FaceId| match self.body.face(f).map(scx_brep::Face::surface) {
             Some(Surface::Cylinder(c)) => Some(c.radius().mm()),
             Some(Surface::Torus(c)) => Some(c.minor().mm()),
@@ -498,10 +498,28 @@ impl Work<'_, '_> {
                     .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
         };
         let moved = |f: FaceId| self.new.contains_key(&f);
+        // A plane moved clear of a cylinder round that stays, parallel to where it was: the
+        // pin's local operation steps it (`transform_face`, PF1430; `motion::beside_round`).
+        let clear = |plane: FaceId, cyl: FaceId| {
+            let (Some(at), Some(old), Some(new), Some(round)) = (
+                at,
+                self.body.face(plane).map(scx_brep::Face::surface),
+                self.new.get(&plane),
+                self.body.face(cyl).map(scx_brep::Face::surface),
+            ) else {
+                return false;
+            };
+            crate::motion::beside_round(old, new, round, at, self.tol)
+                == Some(crate::motion::Beside::Step)
+        };
         match (round(a), round(b)) {
             (None, None) => true,
-            (Some(r), None) => (shrinks(a, r) || moved(a) && opening(b)) && !moved(b),
-            (None, Some(r)) => (shrinks(b, r) || moved(b) && opening(a)) && !moved(a),
+            (Some(r), None) => {
+                (shrinks(a, r) || moved(a) && opening(b)) && !moved(b) || !moved(a) && clear(b, a)
+            }
+            (None, Some(r)) => {
+                (shrinks(b, r) || moved(b) && opening(a)) && !moved(a) || !moved(b) && clear(a, b)
+            }
             (Some(_), Some(_)) => false,
         }
     }

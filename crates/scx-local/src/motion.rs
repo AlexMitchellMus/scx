@@ -32,6 +32,24 @@
 //! (research 80's entry in `scx-offset`, translate and rotate), which composes remove, move and
 //! reblend; this crate does neither.
 //!
+//! **A plane moved rigidly beside a cylinder round (PF1430, amends ruling F).** The pin's
+//! `transform_face` runs its local operation on the face alone, with no reblend: the round's
+//! cylinder stays, and the moved plane meets it again or steps away from it. So a translation
+//! or rotation of a plane face across a ruling of an analytic cylinder it was tangent to is
+//! decided up front ([`beside_round`]) from the moved plane and the cylinder, both parallel to
+//! the ruling:
+//! - the plane cuts the cylinder (the axis nearer it than the radius, on the material's side):
+//!   the edge is a section, met as any other (the top lowered into its round);
+//! - the plane is parallel to where it was and clear of the cylinder on the side it was on: a
+//!   step wall closes the gap (the replacement's [`step`](crate::replace) across the edge, as
+//!   the pin's local operation steps it: the top lifted beside its round);
+//! - the plane is clear of the cylinder but turned: [`MoveRefusal::LooseTangentEdge`], with the
+//!   gap, the pin's `LooseTangentEdge` (nothing closes the gap).
+//!
+//! Anything else (an offset, a moved face that is not a plane, a round that is not an analytic
+//! cylinder or is a stored blend, a plane that turns off the ruling's direction, one tangent to
+//! the cylinder again) stays [`MoveRefusal::TouchesBlend`].
+//!
 //! **Rigid carry (LO3s).** A translation or rotation is passed on with the moved faces: an
 //! edge between two of them, and a vertex all of whose faces move, is carried by the map
 //! instead of met again. So a blend moved with its tangent sides keeps its tangent edges
@@ -52,7 +70,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_surface::{OffsetError, Surface};
+use scx_surface::{OffsetError, Surface, same_surface};
 
 use crate::blend::stored_supports;
 use crate::draft::out_side;
@@ -124,6 +142,14 @@ pub enum MoveRefusal {
     TouchesBlend {
         /// The curved faces of the tangent edges the move would break, in id order.
         faces: Vec<FaceId>,
+    },
+    /// A plane moved rigidly off a cylinder round it was tangent to, turned so that no step
+    /// closes the gap (module docs; the pin's `LooseTangentEdge`).
+    LooseTangentEdge {
+        /// The tangent edge.
+        edge: EdgeId,
+        /// The farther of the edge's ends from the moved plane, mm.
+        gap: f64,
     },
 }
 
@@ -242,13 +268,33 @@ pub fn move_faces(
         };
         with.push((f, surface));
     }
-    // A face moved onto its own surface is no change; only the others can tear a blend.
+    // A face moved onto its own surface (equal, or by a rigid motion the same surface, its
+    // frame slid or turned in it) is no change; only the others can tear a blend. A motion
+    // that changes no face's surface leaves the body as it was (the pin's `transform_face` on
+    // an invariant support).
+    let over = body.bounding_box();
     let changed: BTreeSet<FaceId> = with
         .iter()
-        .filter(|(f, s)| body.face(*f).is_some_and(|face| face.surface() != s))
+        .filter(|(f, s)| {
+            body.face(*f).is_some_and(|face| {
+                face.surface() != s
+                    && !(map.is_some()
+                        && over.is_some_and(|o| {
+                            same_surface(face.surface(), s, &o, cx.doc.resolution())
+                        }))
+            })
+        })
         .map(|(f, _)| *f)
         .collect();
-    let torn = touches_blend(body, &changed, &mut budget, cx)?;
+    if changed.is_empty() {
+        return Ok(Done::new(
+            body.clone(),
+            scx_brep::Changes::default(),
+            Report::empty(budget.used()),
+        ));
+    }
+    let rigid = map.is_some();
+    let torn = touches_blend(body, &changed, (&with, rigid), &mut budget, cx)?;
     if !torn.is_empty() {
         return Err(MoveRefusal::TouchesBlend { faces: torn }.into());
     }
@@ -355,9 +401,11 @@ fn offset_cause(e: OffsetError, face: FaceId) -> LocalError {
 fn touches_blend(
     body: &Brep,
     moved: &BTreeSet<FaceId>,
+    (with, rigid): (&[(FaceId, Surface)], bool),
     budget: &mut scx_num::budget::Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
+    let tol = cx.doc.resolution().zone().mm();
     let mut edges: BTreeSet<EdgeId> = BTreeSet::new();
     for &f in moved {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
@@ -390,7 +438,27 @@ fn touches_blend(
         match tangent_all_along(body, e, TANGENT_ANGLE, budget, cx.stop) {
             Ok(Tangency::NotTangent { .. }) => {}
             Ok(_) => {
-                torn.extend([(a, ca), (b, cb)].into_iter().filter(|x| x.1).map(|x| x.0));
+                // A plane moved rigidly beside a cylinder round: decided up front (PF1430).
+                let (m, r) = if moved.contains(&a) { (a, b) } else { (b, a) };
+                let new = with.iter().find(|x| x.0 == m).map(|x| &x.1);
+                let at = edge_ends(&edge);
+                let met = match (rigid, new, at) {
+                    (true, Some(new), Some(at)) => {
+                        body.face(m).zip(body.face(r)).and_then(|(fm, fr)| {
+                            beside_round(fm.surface(), new, fr.surface(), at, tol)
+                        })
+                    }
+                    _ => None,
+                };
+                match met {
+                    Some(Beside::Section | Beside::Step) => {}
+                    Some(Beside::Loose { gap }) => {
+                        return Err(MoveRefusal::LooseTangentEdge { edge: e, gap }.into());
+                    }
+                    None => {
+                        torn.extend([(a, ca), (b, cb)].into_iter().filter(|x| x.1).map(|x| x.0));
+                    }
+                }
             }
             Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
             Err(BodyqError::Exhausted { .. }) => {
@@ -400,4 +468,80 @@ fn touches_blend(
         }
     }
     Ok(torn.into_iter().collect())
+}
+
+/// The ends of a straight edge's curve, or `None` for another edge.
+fn edge_ends(edge: &scx_brep::Edge<'_>) -> Option<[Point3; 2]> {
+    match &edge.geometry().shape {
+        scx_brep::EdgeShape::Curve {
+            curve: scx_curve::Curve::Line(l),
+            interval,
+        } => Some([l.point(interval.min()), l.point(interval.max())]),
+        _ => None,
+    }
+}
+
+/// How a plane moved rigidly beside a cylinder round meets it again ([`beside_round`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Beside {
+    /// The moved plane cuts the cylinder: the edge is a section.
+    Section,
+    /// The moved plane is parallel to the old one and clear of the cylinder on the old side:
+    /// a step wall closes the gap.
+    Step,
+    /// The moved plane is clear of the cylinder but turned: nothing closes the gap.
+    Loose {
+        /// The farther of the edge's ends from the moved plane, mm.
+        gap: f64,
+    },
+}
+
+/// How the plane `old`, moved rigidly to `new`, meets again the cylinder `round` it was
+/// tangent to along the straight edge `at` (module docs, PF1430). `None` where this is not that
+/// case: a surface that is not a plane or not a cylinder, an edge off the cylinder's ruling's
+/// direction, a moved plane not parallel to the axis or past it to the other side, or one
+/// tangent to the cylinder again (within `tol`, the document's zone).
+pub(crate) fn beside_round(
+    old: &Surface,
+    new: &Surface,
+    round: &Surface,
+    at: [Point3; 2],
+    tol: f64,
+) -> Option<Beside> {
+    let (Surface::Plane(op), Surface::Plane(np), Surface::Cylinder(c)) = (old, new, round) else {
+        return None;
+    };
+    let z = *c.frame().z();
+    let run = at[1] - at[0];
+    let len = run.length();
+    if len <= tol || z.cross(run).length() > tol {
+        return None;
+    }
+    let (n0, p0) = (*op.frame().z(), op.frame().origin());
+    let (n, p) = (*np.frame().z(), np.frame().origin());
+    // Parallel to the axis over the edge's length.
+    if n.dot(z).abs() * len > tol {
+        return None;
+    }
+    let o = c.frame().origin();
+    let r = c.radius().mm();
+    let (side0, side) = ((o - p0).dot(n0), (o - p).dot(n));
+    if side0 * side <= 0.0 {
+        return None;
+    }
+    let d = side.abs();
+    if d < r - tol {
+        return Some(Beside::Section);
+    }
+    if d <= r + tol {
+        return None;
+    }
+    let off = |q: Point3| (q - p).dot(n).abs();
+    let gap = off(at[0]).max(off(at[1]));
+    // Parallel to where it was over the edge and the radius.
+    if n.cross(n0).length() * len.max(r) <= tol {
+        Some(Beside::Step)
+    } else {
+        Some(Beside::Loose { gap })
+    }
 }
