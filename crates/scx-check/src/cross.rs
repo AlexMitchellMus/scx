@@ -124,8 +124,8 @@
 //! cut to the nearest other edge); where it holds, every common point of the faces inside
 //! the ball lies within the inner disc and scores at most the disc's bound, inside the
 //! allowance. A uv box about the vertex's foot on each face whose image lies inside the
-//! ball (`corner::hole`, from a certified bound on the surface's speeds over the face's
-//! box) is then taken out of every ask: a common point with either face's parameters in
+//! ball (`corner::hole`, from certified bounds on the surface's speeds and on the image of
+//! its box) is then taken out of every ask: a common point with either face's parameters in
 //! its hole lies in the ball, so the points left to find have both outside, and the asks
 //! are the boxes less the holes (`corner::less`, at most four boxes a face). A vertex whose
 //! ball is not proved leaves the asks whole, as before.
