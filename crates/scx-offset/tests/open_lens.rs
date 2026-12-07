@@ -24,6 +24,7 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -36,6 +37,7 @@ use scx_num::fmath::{acos, cos, sin, tan};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_offset::{Join, shell};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -401,6 +403,94 @@ fn a_leaning_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_f
                 }
             }
             Err(e) => fails.push(format!("R {big} r {r} {degrees}: {e:?}")),
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// [`part`] with the boss's wall given as its exact NURBS image before the boss is joined
+/// on: a column the closed forms do not decide, its edges with the top the boolean's
+/// sections of a NURBS surface.
+fn nurbs_part(big: f64, r: f64) -> Brep {
+    let b = part_without_boss(big);
+    let x = Vec3::new(cos(SEAM), sin(SEAM), 0.0);
+    let f = Frame::new(Point3::new(16.5, 0.0, 10.5), Vec3::Z, x).unwrap();
+    let boss = with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(9.3), cx))
+        .unwrap()
+        .body;
+    let wall = boss
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let id = wall.id();
+    // Closed across its seam, as a NURBS cylinder from a file is read.
+    let image = wall
+        .surface()
+        .to_nurbs(&wall.uv_box().unwrap())
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+    // The image keeps the cylinder's parameters, so its pcurves stand.
+    let mut d = boss.clone().into_draft();
+    d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    let boss = d
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    with_cx(|cx| boolean(&b, &boss, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// The pin's column decided by mating (`note_open_lenses`) for a column whose offset is no
+/// closed form: [`a_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_form`]'s
+/// boss with its wall a NURBS cylinder. The part and the truth are the cylinder's.
+#[test]
+fn a_nurbs_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_form() {
+    let mut fails = Vec::new();
+    for (big, r) in [(3.3_f64, 4.3_f64), (3.0, 4.5)] {
+        let segment = |c: f64| {
+            if c >= r {
+                0.0
+            } else {
+                r * r * acos(c / r) - c * (r * r - c * c).sqrt()
+            }
+        };
+        let inside = integral(10.5, 11.0, |z| {
+            let dz = z - (11.0 - big);
+            let y_max = if dz <= 0.0 {
+                7.15
+            } else {
+                (7.15 - big) + (big * big - dz * dz).max(0.0).sqrt()
+            };
+            PI * r * r - segment(y_max)
+        });
+        let whole =
+            23.9 * 14.3 * 11.0 - 23.9 * (1.0 - PI / 4.0) * big * big + PI * r * r * 9.3 - inside;
+        let b = nurbs_part(big, r);
+        let got = vol(&b);
+        if rel(got, whole) >= 1e-9 {
+            fails.push(format!("R {big} r {r}: part {got} vs {whole}"));
+            continue;
+        }
+        let w = big - 1.1;
+        let main = 21.7 * (12.1 * 9.9 - (w * big - PI / 4.0 * w * w));
+        let column = PI * (r - 1.1) * (r - 1.1) * (18.7 - 11.0);
+        let want = whole - main - column;
+        let open = [top(&b)];
+        match with_cx(|cx| shell(&b, &open, mm(-1.1), Join::Extend, cx)) {
+            Ok(done) => {
+                let s = done.body;
+                let class = with_cx(|cx| scx_check::check(&s, cx, Scope::Import))
+                    .unwrap()
+                    .class;
+                let got = vol(&s);
+                if class != Class::Solid || rel(got, want) >= 1e-9 {
+                    fails.push(format!("R {big} r {r}: {class:?} {got} vs {want}"));
+                }
+            }
+            Err(e) => fails.push(format!("R {big} r {r}: {e:?}")),
         }
     }
     assert!(fails.is_empty(), "{fails:#?}");

@@ -91,4 +91,5 @@ owed_kinds! {
     FittedSweep = 162, "fitted_sweep", "solidcore::offset::offset_executive::p2::OffsetExecutive::shell_brep";
     FoldWall = 163, "fold_wall", "solidcore::offset::construction::sheets::largest_wall_among";
     SplinePoleSampled = 164, "spline_pole_sampled", "solidcore_step::assembly::seams::spline_axis_in";
+    SplitMeetingsUnproved = 166, "meets", "solidcore::curve::curve::p8::Curve::global_curve_intersect";
 }
