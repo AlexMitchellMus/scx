@@ -26,19 +26,21 @@
 //! is drilled again, from its floor to the plane's new place and on by its radius, by one
 //! Boolean difference with a cylinder on the wall's own frame (so the seams agree).
 //!
-//! The wall is a stored cylinder; the pin also takes a NURBS or swept face proved to be one
-//! (`analytic_of`), which scx does not read here (ledger: partial).
+//! The wall is a stored cylinder, or a NURBS or procedural face proved within the body's
+//! resolution of one ([`scx_surface::recognize`]; the pin proves a NURBS or swept face one by
+//! `analytic_of`, exactly or within its tolerance on a dense grid).
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, FaceId};
 use scx_local::{Deleted, LocalError, Offsetting};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Surface, recognize};
 
 use crate::blends::PIN_TANGENCY_DEG;
 use crate::error::OffsetError;
@@ -72,9 +74,27 @@ struct Wall {
     x: Vec3,
 }
 
-fn wall_of(body: &Brep, f: FaceId) -> Option<Wall> {
-    let Surface::Cylinder(c) = body.face(f)?.surface() else {
-        return None;
+/// The cylinder wall face `f` lies on (the pin's `cylinder_of`): its own surface, or a NURBS
+/// or procedural surface proved within the body's resolution of one over the face's uv box
+/// ([`recognize`], where the pin proves a NURBS or swept face one by `analytic_of`). `None`
+/// for a face on another surface, or where the proof fails or is stopped (a stop is caught
+/// after, by [`plain_holes`]).
+fn wall_of(body: &Brep, f: FaceId, stop: &Stop) -> Option<Wall> {
+    let face = body.face(f)?;
+    let found;
+    let c = match face.surface() {
+        Surface::Cylinder(c) => c,
+        s @ (Surface::Nurbs(_) | Surface::Procedural(_)) => {
+            let zone = Accuracy::new(body.resolution().zone())?;
+            let over = face.uv_box()?;
+            // O(the face's patches): one certificate, a leaf query.
+            found = recognize(s, &over, zone, &mut Budget::unlimited(), stop).ok()??;
+            let Surface::Cylinder(c) = &found.surface else {
+                return None;
+            };
+            c
+        }
+        _ => return None,
     };
     let frame = c.frame();
     Some(Wall {
@@ -140,9 +160,10 @@ fn hole_from(
     mouth: &[FaceId],
     (origin, normal): (Point3, Vec3),
     distance: Length,
+    stop: &Stop,
 ) -> Option<Hole> {
     let tol = body.resolution().xsect().mm();
-    let wall = wall_of(body, start)?;
+    let wall = wall_of(body, start, stop)?;
     if !parallel(wall.axis, normal) {
         return None;
     }
@@ -164,7 +185,7 @@ fn hole_from(
             if pieces.contains(&g) || mouth.contains(&g) {
                 continue;
             }
-            if let Some(other) = wall_of(body, g) {
+            if let Some(other) = wall_of(body, g, stop) {
                 if same_wall(&wall, &other, tol) {
                     pieces.push(g);
                     continue;
@@ -228,9 +249,10 @@ pub(crate) fn plain_holes(
                 if mouth.contains(&g) || holes.iter().any(|h| h.faces.contains(&g)) {
                     continue;
                 }
-                if let Some(hole) = hole_from(body, g, &mouth, on, d) {
-                    holes.push(hole);
-                }
+                let hole = hole_from(body, g, &mouth, on, d, cx.stop);
+                // A wall whose proof was stopped is no hole: the stop is the answer.
+                cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+                holes.extend(hole);
             }
         }
     }
