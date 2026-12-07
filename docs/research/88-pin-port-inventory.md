@@ -55179,6 +55179,16 @@ Tests, all new in scx-blend:
 None removed.
 
 sampled: none new (the tangent-end rib is already Owed::RibTangentEnd). retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-sweep-2 port slice 1 as built (12-06, area-ledger-sweep2-1): swept_volume helpers and swept_volume_along decided
+
+A ledger and test slice: the swept-volume rows new at pin 303f928276 that scx already covers.
+- `ops::swept_volume_along` -> duplicate of `scx_make::sweep_solid_pieces` (CO26): the union of each piece's sweep from where the last left the body. The pin's `PathPiece::Line` is `Motion::Translate`. Its `PathPiece::Arc` (the body slid round an arc without turning) is built only for a solid of revolution about a line along the arc's axis (`slides_round_as_turned`), and that is the turn about the arc's centre: the two differ by a turn about the body's own line. So scx's arc is a `Motion::Turn` piece; `slides_round_as_turned` -> replaced. The pin refuses an arc of any other body; a scx `Turn` of such a body turns it, which is the motion the caller names. No pin build is lost.
+- The kernel helpers, each replaced by the closed form or exact curve its scx route uses: `Motion::checked` (each route's up-front motion check: `sweep_solid::translate`, `sweep_selected::checked`, `sweep_screw::helical`; whole turns built by `sweep_turn`/`sweep_revolved`, beyond the pin), `velocity`/`facing`/`speed` (the routes' `n . v` forms), `end_matrix`/`shift`/`at` (`sweep_general::end_of`), `turn` (`Affine::rotation`), `arc` (`sweep_selected::arc`, the exact circle), `helix` (`scx_surface::Screw::path`, the same lifted rational arcs), `path`, `wall` (`slid_surface`, `turned_surface`, `sweep_screw::prism`), `nurbs_of` (`Curve::nurbs_over`), `finite`; `Refusal::reason` duplicate of `SweepSolidError`'s Display; `quarter_turns` not needed (no quarter-split NURBS paths or walls in scx).
+- `hull_points` -> partial: the straight-edged screw pieces read their corners (`sweep_screw::embeds`); the curved-edge hull feeds the screw's quadric arms (a coaxial cylinder, cone or torus), which scx's screw route does not take yet (`ScrewFace`).
+- 19 rows moved (18 kernel, 1 ops).
+- Tests: ported the pin's `an_end_mill_taken_round_a_rounded_corner` (closed form `60 60 15 - 3 (6 (40 + 10 pi) + 9 pi)`, to 1e-8, cut checked clean) and `a_flat_end_mill_profile` (brep-bench `cnc/flat-end-mill-profile`, 75 pieces, the pin's volume 147468.74388142145, to 1e-8, checked clean) in `scx-make` `tests/sweep_general.rs`; both pass on main's code (0.05 s and 0.86 s). Not portable: `an_arc_of_a_box_is_refused_by_name` (scx has no slide-round-an-arc motion; a Turn of a box is the box turned). None removed.
+- sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
 ## ledger-offset-4 port slice 1 as built (12-06, area-ledger-offset-4): #25732, a feature on a shell's open face overhanging a round
 
 - `overhang::overhang_on_opening` -> `scx_offset::overhang::overhang_on_opening` (whole), called from `scx_offset::shell` for an inward shell with faces open, before anything is offset (as the pin's `shell_brep`). It refuses typed `OffsetUnsupported::Shell(ShellWhy::OverhangsRound { vertex })`, naming the vertex where the feature's foot crosses the tangent edge (the pin names its point).
