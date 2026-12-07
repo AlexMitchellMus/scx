@@ -1,6 +1,6 @@
 # Session Notes: G2 Fillet Sections, Convex Corners, Oblique Multi-Edge Crease Trims, and Non-Mirrored Convex Turns
 
-- **Branch**: `fix/g2-section-and-corner` (based on `505e2b33c`)
+- **Branch**: `fix/g2-section-and-corner` (originally based on `505e2b33c`, rebased onto `1f11b097c`)
 - **Crates touched**: `scx-surface`, `scx-blend`, `scx-ssi`, `scx-boolean`
 - **Context**: Diagnosed and fixed a series of visual continuity, corner-fill, and B-Rep failure cases surfaced while testing G2 and mitred circular fillets on box and rotated-box boolean-intersection solids in NodeCraft.
 
@@ -81,3 +81,10 @@ Intersecting two 40×40×40 boxes (one rotated `rx = 25.13°, ry = 23.72°, rz =
 - Implemented `convex_turn()` and `Cut::wall` in `scx-blend/src/crease.rs`, refused for concave fills (`fill`), and recognized as order-independent in `apart()`.
 
 Result: The oblique 2-edge circular mitre fillet now succeeds cleanly with 14 faces (12 planes + 2 `R = 2.0 mm` cylinders) and full edge manifoldness.
+
+---
+
+## 6. Rebase onto `main` (`1f11b097c`) — `touch_vert` API Adaptation
+
+Between `505e2b33c` and `1f11b097c`, upstream `scx-ssi` changed `touch_vert()` in `crates/scx-ssi/src/general/march.rs` from returning `(Vert, usize)` to returning `(Vert, State)`, moving `self.made_node(&at, NodeKind::Crossing)` to the caller (so `touch_beside` can inspect the vertex before creating the node). Updated the `touch_within` rim-exit call site in `march.rs` to match the new `(v, at)` signature and call `self.made_node(&at, NodeKind::Crossing)`.
+

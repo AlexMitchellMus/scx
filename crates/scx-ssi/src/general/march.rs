@@ -2470,9 +2470,10 @@ impl March<'_, '_> {
                             let d = (t.point - st.p)
                                 .normalized()
                                 .map_or(nfr.t * sign, Vec3::from);
-                            let (v, n) = self
+                            let (v, at) = self
                                 .touch_vert(&st, &t, d)
                                 .ok_or_else(|| stalled(next.p, h))?;
+                            let n = self.made_node(&at, NodeKind::Crossing);
                             self.touch_seeds(&st, dir, &t, &v)?;
                             verts.push(v);
                             runs.push(Run {
