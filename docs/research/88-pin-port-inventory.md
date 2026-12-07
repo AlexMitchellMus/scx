@@ -50323,6 +50323,66 @@ PF977 and PF782: both tests pass on main with the rule off (checked 12-06), so t
 Tests: new unit test `general::zeros::tests::a_dip_is_paired_only_where_its_crossings_are_told_apart` (the torii numbers are told apart; A's and the fin's same-bits pair are not). pf1542, PF977's sixth placement and PF782's test are carried from boolean23.
 
 retries: none (`told_apart` decides up front from the ports; nothing is tried again). slow-downs: none; the check runs only on crowds `link` would refuse. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## blend-rails4 port slice 1 as built (12-06, PF1664)
+
+Branch `area-blend-rails4-1`. The concave N x N corner on a curved `T`: `box_diff_cyl`'s block with its `+x`
+side a cylinder about `z` (radius 20 or 8), an L-step cut into it (`x >= 0, y >= 1, z >= 0`). The step's edge `K`
+ends on the cylinder, where `A` (the round of the `y = 1` wall and `T`, a cylinder) and `B` (the round of the floor
+and `T`, a torus about `T`'s axis) meet `K`'s round. scx refused it `concave_nxn_faces` (`T` not a plane); it now
+builds all four of the pin's probed bodies.
+
+**Mates (the pin's `calc_mate_geom_with`).** The mate is the other contact of the ball's section through the
+crossing on the shared face. On a cylinder round that is the plane square to its axis (as before); on a torus round
+it is the meridian through the crossing, met by the rail on `T`, a circle about the torus's axis
+(`concave_nxn::section_mate`, closed form).
+
+**The side on `T` (the pin's `calc_rail_rail_interpolation_with_solvers`, non-plane face with Mate ends).** The pin
+builds `interpolate_endpts_and_tangents` in the face's NURB parameters, lifts it by a fit (`approx_tol3d`),
+reparametrises it by arc length and drops it again. scx builds the same interpolant (`open_end::interpolant`, with
+WR-300's test and cubic) in a local chart of the cylinder (`concave_nxn::CylinderChart`): one exact rational patch,
+`u` the rational arc about the axis over a window holding the corner's points, scaled to arc length at the window's
+middle, `v` the height. That chart is an isometry at its middle, and the plane's construction is its limit as the
+radius grows. The chart side is composed with the patch exactly (`algebra::compose`), so the side lies on `T` to
+rounding; its field is the patch's homogeneous partials along it combined by the chart side's normal,
+`S_u (-v') + S_v u'`, which lies in `T`'s tangent span across the side. The exact Coons fill is unchanged. The
+twists at `ta` and `tb` agree for any `T`, because `T` and the round are tangent along the rail. A plane `T` keeps
+its own lift, so plane cases are unchanged. Checked: the two plane bodies of `a_concave_nxn_corner_takes_the_pins_arc_or_parabola_on_its_plane_face`
+give 813.620213171217642 and 897.576077815456756 on main and on this branch, and the 957 `fillets/` rig rows
+(`SCX_RIG_ONLY=fillets/`) are the same as `rig_count.txt`.
+
+**pin-shape deviation (ruled 12-06): not a port of the pin's shape.** The pin's chart is the revolve's NURB, with a
+fitted lift and an arc-length re-drop. scx's is local and exact. Both give a side tangent to both rails; only the
+corner face's interior differs from the pin's.
+
+**The pin's fill on a curved `T`** (`PT67h`, a rail leaving past `V`) reads the side in `T`'s own parameters. It is
+refused by name, `ConcaveNxNStep::CurvedFill` (`concave_nxn_curved_fill`). None of the four cases reaches it.
+
+Cases (scx volume / pin volume at 303f928276, relative gap; each Solid and clean):
+- r 20, K 0.3: 878.249610635055 / 878.249224135011, 4.4e-7
+- r 20, K 1.0: 879.252264946830 / 879.248684980870, 4.1e-6
+- r 8, K 0.3: 852.707910866446 / 852.706879172222, 1.2e-6
+- r 8, K 1.0: 853.701872158959 / 853.694903446897, 8.2e-6
+
+Cost, op only (instructions:u, best of 3, one core; the run without volume minus the run that also skips the
+blend): pin 93.66 / 121.24 / 96.05 / 119.55 G, scx 164.75 / 160.90 / 155.15 / 168.93 G (1.76x, 1.33x, 1.62x, 1.41x).
+These cases were refused on main. A profile of r 20, K 0.3 puts about 45% in `planar_fill::sector`'s QP (the body's
+other corners) and under 1% in the concave N x N corner's algebra.
+
+Mapping:
+- `fillet_geom::p2::FilletBrep::calc_rail_rail_interpolation_with_solvers` -> `mixed::concave_nxn::corner` with
+  `CylinderChart` (partial: a cone, sphere, torus or NURBS `T` is still refused `concave_nxn_faces`, and the pin's
+  fill on a curved `T` is refused by name).
+- `fillet_geom::p3::FilletBrep::calc_mate_geom_with` -> `concave_nxn::section_mate` for the concave N x N corner's
+  torus round (the ledger row stays `replaced`).
+
+Tests: added difftest `a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route` (4 bodies: Solid, clean, within
+`1e-5` of the pin's volume; the side on the cylinder within `1e-9` and tangent to its rails at both ends; about 60 s
+locally) and units `a_torus_rounds_mate_is_on_its_meridian` and `a_side_in_a_cylinders_chart_lies_on_the_cylinder`.
+None removed.
+
+sampled: none. retries: none. slow-downs: SD104: the four newly built bodies are 1.33x to 1.76x the pin's op (above);
+the cause is outside this corner. solidcore bugs: none. pin-shape: none (see the deviation above).
 ## profiles-pf75 slice 1 as built (12-06): PF75 re-checked; #24571 on the sketch path (find_profiles builds the pinched region)
 
 Branch `area-profiles-pf75-1`.

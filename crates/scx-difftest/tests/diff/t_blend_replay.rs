@@ -4374,6 +4374,111 @@ fn a_concave_nxn_corner_beside_a_round_of_a_third_of_a_turn_or_more_builds() {
     }
 }
 
+/// Row `PF1664`: `box_diff_cyl`'s block `[-5, 5]^3` with its `+x` side the cylinder about `z`
+/// of radius `rr` through `x = 5` at `y = 0`, less the block `x >= 0, 1 <= y, z >= 0` (an
+/// L-step): the step's edge `K` along `x` (at `y = 1, z = 0`) ends on the curved side `T`,
+/// where the rounds of `T`'s two edges `A` (a cylinder, along `z`) and `B` (a torus, about
+/// the side's axis) meet `K`'s at a concave N x N corner on a curved `T`. `K` rounded `k`,
+/// every other edge `r` but the side's seam line (`x = 5, y = 0`), as the pin's probe.
+fn curved_step(rr: f64, k: f64, r: f64) -> Result<Brep, String> {
+    let side = cyl([5.0 - rr, 0.0, -6.0], rr, 12.0);
+    let b = op(
+        &bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
+        &side,
+        BooleanOp::Intersect,
+    );
+    let b = minus(&b, &bx([0.0, 1.0, 0.0], [10.0, 6.0, 6.0]));
+    let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
+    let seam = edge_at(&b, [5.0, 0.0, -2.5]).ok();
+    let rest: Vec<EdgeId> = b
+        .edges()
+        .map(|e| e.id())
+        .filter(|&e| e != kk && Some(e) != seam)
+        .collect();
+    blend_body(
+        &b,
+        &[round(&rest, r), round(&[kk], k)],
+        &BlendOptions::default(),
+    )
+    .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
+}
+
+/// Row `PF1664`: the concave N x N corner on a curved `T` (`curved_step`), as the pin builds
+/// it: each body is a solid with no findings within `1e-5` of the pin's volume (the pin's
+/// probe at 303f928276; the corner face's interior is not the pin's), and the side on `T`
+/// lies on the cylinder (it is composed with the cylinder's patch exactly) and leaves each
+/// end tangent to the rail it meets there.
+#[test]
+fn a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route() {
+    // (radius of the side, K, the pin's volume)
+    for (rr, k, pin) in [
+        (20.0, 0.3, 878.249_224_135_011),
+        (20.0, 1.0, 879.248_684_980_870),
+        (8.0, 0.3, 852.706_879_172_222),
+        (8.0, 1.0, 853.694_903_446_897),
+    ] {
+        let done = curved_step(rr, k, 0.5).unwrap_or_else(|e| panic!("{rr} {k}: {e}"));
+        let doc = Document::default();
+        let mut cx = PlainCx::new();
+        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "{rr} {k}");
+        assert!(f.is_clean(), "{rr} {k}: {f:?}");
+        let v = scx_volume(&done).unwrap();
+        assert!(
+            (v - pin).abs() <= 1e-5 * pin,
+            "{rr} {k}: {v} against the pin's {pin}"
+        );
+        // the side: the one B-spline edge on the cylinder at the corner
+        let off = |p: Point3| ((p.x - (5.0 - rr)).hypot(p.y) - rr).abs();
+        let near = |p: Point3| (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
+        let on_side: Vec<(scx_curve::Curve, f64, f64)> = done
+            .edges()
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let (a, z) = (interval.min(), interval.max());
+                    let all = (0..=16)
+                        .all(|i| off(curve.point(a + (z - a) * f64::from(i) / 16.0)) < 1e-9);
+                    all.then(|| (curve.clone(), a, z))
+                }
+                _ => None,
+            })
+            .collect();
+        let sides: Vec<_> = on_side
+            .iter()
+            .filter(|(c, a, z)| {
+                matches!(c, scx_curve::Curve::Nurbs(_)) && near(c.point(*a)) && near(c.point(*z))
+            })
+            .collect();
+        assert_eq!(sides.len(), 1, "{rr} {k}: one side on the cylinder");
+        let (c, a, z) = sides[0];
+        let tangent = |c: &scx_curve::Curve, t: f64, a: f64, z: f64| {
+            let h = 1e-6 * (z - a);
+            let d = c.point((t + h).min(z)) - c.point((t - h).max(a));
+            d * (1.0 / d.length())
+        };
+        for t in [*a, *z] {
+            let p = c.point(t);
+            let (r, ra, rz) = on_side
+                .iter()
+                .find(|(r, ra, rz)| {
+                    !matches!(r, scx_curve::Curve::Nurbs(_))
+                        && (r.point(*ra).distance(p) < 1e-7 || r.point(*rz).distance(p) < 1e-7)
+                })
+                .unwrap_or_else(|| panic!("{rr} {k}: no rail at {p:?}"));
+            let rt = if r.point(*ra).distance(p) < 1e-7 {
+                *ra
+            } else {
+                *rz
+            };
+            let (u, w) = (tangent(c, t, *a, *z), tangent(r, rt, *ra, *rz));
+            assert!(
+                u.cross(w).length() < 1e-6,
+                "{rr} {k}: side not tangent at {p:?}"
+            );
+        }
+    }
+}
+
 /// Row `PF1663`: walls leaning out (lean -25 about `(1, -1, 0)` or `(1, -3, 0)`, or -20 with
 /// rest `r = 1`) put a mate on `T` past `V` along its rail. The side on `T` leaves each mate the way its
 /// rail's run goes into its corner end, as the pin's `calc_rail_rail_interpolation` takes the
