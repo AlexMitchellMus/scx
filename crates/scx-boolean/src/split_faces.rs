@@ -62,9 +62,9 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Draft, EdgeShape, Entity, FaceId, Operand, Origin};
 use scx_curve::circle_gap::{conic_terms, distance_range};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Recorded;
+use scx_num::cert::{Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -315,7 +315,10 @@ pub fn split_faces(
         }
     }
     // 2. Where two tools' sections cross on a face.
-    let cuts = crossed(body, &held, cuts, &mut points, coin, &mut budget, cx)?;
+    let (cuts, owed) = crossed(body, &held, cuts, &mut points, coin, &mut budget, cx)?;
+    if let Some(owed) = owed {
+        cx.scratch.owe(owed, None);
+    }
     // 3. What cuts nothing.
     let (cuts, short) = pruned(cuts, &points, &mut budget, cx.stop)?;
     if cuts.is_empty() {
@@ -762,7 +765,8 @@ fn param(c: &Cut, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<f64, Bo
     })
 }
 
-/// The cuts, each cut again where another tool's cut crosses it on its face.
+/// The cuts, each cut again where another tool's cut crosses it on its face, and what a
+/// meeting used owes ([`Owed::SplitMeetingsUnproved`], from [`space_meets`]).
 fn crossed(
     body: &Brep,
     held: &[Option<Held<'_>>],
@@ -771,7 +775,8 @@ fn crossed(
     coin: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Vec<Cut>, BooleanError> {
+) -> Result<(Vec<Cut>, Option<Owed>), BooleanError> {
+    let mut owed = None;
     let mut by_face: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
     for (k, c) in cuts.iter().enumerate() {
         by_face.entry(c.face).or_default().push(k);
@@ -848,7 +853,15 @@ fn crossed(
                         Some(m) => m,
                         None => match planar_meets(c, i, d, j, frame.as_ref(), budget, cx)? {
                             Some(m) => m,
-                            None => uv_meets(view, c, d, coin, budget, cx)?.ok_or_else(|| {
+                            None => if in_space(c, d) {
+                                space_meets(c, d, coin, budget, cx.stop)?.map(|(m, o)| {
+                                    owed = owed.or(o);
+                                    m
+                                })
+                            } else {
+                                uv_meets(view, c, d, coin, budget, cx)?
+                            }
+                            .ok_or_else(|| {
                                 unsupported(SplitUnsupported::Crossing { tools: pair, face })
                             })?,
                         },
@@ -980,7 +993,7 @@ fn crossed(
             }
         }
     }
-    Ok(out)
+    Ok((out, owed))
 }
 
 /// Where `c` and `d` cross on a planar face by the planar crossings of their atoms (each
@@ -1026,6 +1039,72 @@ fn planar_meets(
         }
     }
     Ok(Some(Meet::At(at)))
+}
+
+/// A meet and what it owes ([`space_meets`]).
+type Owing = (Meet<Point3>, Option<Owed>);
+
+/// Whether the pair `c`, `d` is met in space ([`space_meets`]): one of them is a curve
+/// other than a line or a circle (an ellipse, a NURBS curve or another conic), so neither
+/// the closed forms nor the planar crossings take it. Chosen from the kinds, before any
+/// meet is looked for.
+// perf: traced NURBS cuts on a procedural face meet here, not by uv halving: +7.1% on
+// split_faces::crossings_on_a_procedural_face (88 ledger-ops-10 slice 1).
+fn in_space(c: &Cut, d: &Cut) -> bool {
+    [c, d]
+        .iter()
+        .any(|x| !matches!(x.curve, Curve::Line(_) | Curve::Circle(_)))
+}
+
+/// Where `c` and `d` meet, a pair with a curve other than a line or a circle
+/// ([`in_space`]), decided in space from their curves, as the pin's
+/// `merge_curves_on_surface` classifies a curve against the face's others with its general
+/// curve-curve intersection (`global_curve_intersect`, here [`Curve::meetings`] within the
+/// coincidence): a stretch they share is `Meet::Along`, kept only where the stretch is
+/// proved to keep each within the coincidence of the other along it (no
+/// [`Meetings::owed`](scx_curve::Meetings::owed)); otherwise each meeting's point on
+/// `c`, kept only where the meetings are proved to be all of them
+/// ([`Meetings::proved`](scx_curve::Meetings::proved): every place one crossing, or one
+/// run of one curve near the other, so a touch of two conics is its one meeting). Points
+/// the meetings do not prove to be all of them (a touch of two NURBS sections) are the pin's
+/// answer, found by its search as here, and are used owing
+/// [`Owed::SplitMeetingsUnproved`] (parity first; the certificate is owed). `None` for an
+/// overlap that is not proved, so the crossing is not answered (the caller's typed
+/// `Crossing`).
+fn space_meets(
+    c: &Cut,
+    d: &Cut,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Owing>, BooleanError> {
+    let met = match c.curve.meetings(c.t, &d.curve, d.t, coin, budget, stop) {
+        Ok(m) => m,
+        Err(scx_curve::CurveError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+        Err(scx_curve::CurveError::Stopped) => return Err(BooleanError::Cancelled),
+        // A range or weight the intersection does not take: the crossing is not answered.
+        Err(_) => return Ok(None),
+    };
+    if met
+        .meets
+        .iter()
+        .any(|m| matches!(m, Meeting::Overlap { .. }))
+    {
+        return Ok(met.owed.is_none().then_some((Meet::Along, None)));
+    }
+    // sampled: the meetings found by search and not proved all, as the pin's
+    // `global_curve_intersect` finds them (Owed::SplitMeetingsUnproved)
+    let owed = (!met.proved).then_some(Owed::SplitMeetingsUnproved);
+    let at = Meet::At(
+        met.meets
+            .iter()
+            .filter_map(|m| match *m {
+                Meeting::Point { t, .. } => Some(c.curve.point(t[0])),
+                Meeting::Overlap { .. } => None,
+            })
+            .collect(),
+    );
+    Ok(Some((at, owed)))
 }
 
 /// Where `c` and `d` cross on a face that is not a plane, or on a plane where a cut is not

@@ -20,7 +20,8 @@
 //!
 //! Steps 2 and 3 are found, not proved, except where no overlap is found and in every place
 //! left one curve is proved to come near the other in one run ([`Curve::one_run`], the
-//! pin's WR-647 touch and conic certificates): each place then holds one meeting. Two ways
+//! pin's WR-647 touch and conic certificates, or [`Curve::one_touch`] at a conic's touch):
+//! each place then holds one meeting. Two ways
 //! they can be wrong are known: an overlap could part by more than the reach between two
 //! samples, and a run within the reach that no break of either curve bounds (a touch, or two
 //! fits of one curve) is given as one point.
@@ -494,11 +495,14 @@ impl Curve {
             }
             // hulls that part everywhere prove that there is no meeting; without overlaps,
             // places where one curve is proved to come near the other in one run hold one
-            // meeting each (`Curve::one_run`)
+            // meeting each (`Curve::one_run`, or at a touch of a conic `Curve::one_touch`)
             let one_each = overlaps.is_empty()
-                && places
-                    .iter()
-                    .all(|at| self.one_run(other, at[1]) || other.one_run(self, at[0]));
+                && places.iter().all(|at| {
+                    self.one_run(other, at[1])
+                        || other.one_run(self, at[0])
+                        || self.one_touch(other, at[1], reach)
+                        || other.one_touch(self, at[0], reach)
+                });
             (places, overlaps, one_each)
         };
         let mut points: Vec<Pair> = Vec::new();

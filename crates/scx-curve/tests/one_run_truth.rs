@@ -15,12 +15,12 @@
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
-use scx_curve::{Circle, Curve, Line, Meeting};
+use scx_curve::{Circle, Curve, Ellipse, Line, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 
 fn ext(a: f64, b: f64) -> Extent1d {
     Extent1d::new(a, b).unwrap()
@@ -102,4 +102,56 @@ fn bad_ranges_prove_nothing() {
     if let Some(e) = Extent1d::new(0.0, f64::INFINITY) {
         assert!(!c.one_run(&l, e));
     }
+}
+
+/// The ellipse of half axes 2 (along x) and 1 about `(0, y)` in the xy plane.
+fn ellipse_at(y: f64) -> Curve {
+    let f = Frame::new(Point3::new(0.0, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+    Curve::Ellipse(
+        Ellipse::new(
+            f,
+            Length::from_mm(2.0),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn two_ellipses_touching_are_one_touch() {
+    // About the origin and about (0, 2): they touch at (0, 1), the second's bottom (3 pi / 2),
+    // where G of the first, x² / 4 + y² − 1, is least along the second, zero, and convex.
+    let (a, b) = (ellipse_at(0.0), ellipse_at(2.0));
+    let bottom = 3.0 * FRAC_PI_2;
+    assert!(!a.one_run(&b, ext(bottom - 0.3, bottom + 0.3)));
+    assert!(a.one_touch(&b, ext(bottom - 0.3, bottom + 0.3), 1e-6));
+    assert!(b.one_touch(&a, ext(FRAC_PI_2 - 0.3, FRAC_PI_2 + 0.3), 1e-6));
+    // Not over a whole turn, and not for a reach not above zero.
+    assert!(!a.one_touch(&b, ext(0.0, TAU), 1e-6));
+    assert!(!a.one_touch(&b, ext(bottom - 0.3, bottom + 0.3), 0.0));
+    // About (0, 1.5) the second crosses the first twice near its bottom: G dips to -0.75 at
+    // (0, 0.5), below any small reach's bound, so the two crossings are not one touch.
+    let c = ellipse_at(1.5);
+    assert!(!a.one_touch(&c, ext(bottom - 0.8, bottom + 0.8), 1e-6));
+    // Two lines are no conic.
+    let l = line(p(0.0, 0.0), p(1.0, 0.0));
+    assert!(!l.one_touch(&b, ext(bottom - 0.3, bottom + 0.3), 1e-6));
+    // The meetings prove the touch is their one meeting, at (0, 1).
+    let m = a
+        .meetings(
+            ext(0.0, TAU),
+            &b,
+            ext(0.0, TAU),
+            1e-6,
+            &mut Budget::new(1 << 20),
+            &Stop::new(),
+        )
+        .unwrap();
+    assert!(m.proved, "{m:?}");
+    assert_eq!(m.meets.len(), 1, "{m:?}");
+    let Meeting::Point { t, .. } = m.meets[0] else {
+        panic!("{m:?}")
+    };
+    assert!(a.point(t[0]).distance(p(0.0, 1.0)) < 1e-6, "{m:?}");
 }
