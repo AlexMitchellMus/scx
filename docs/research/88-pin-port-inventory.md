@@ -59942,6 +59942,37 @@ retries: none. slow-downs: none; the three measured ops are cheaper (table). sam
 - vertex_fans rows: not taken. `split_kept_face_pinches` is on ledger-brep-3's unmerged area-ledger-brep3-1 (PF1978, `touch::touches`); `split_moved_face_pinches` / `cut_pinched_loop` belong to ledger-brep-4.
 - tests: none added or removed (ledger only). sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
 
+
+## ledger-sweep-9 slice 2 as built (12-06, area-ledger-sweep9-2): slid edges that turn back (PF1962)
+
+The pin's `edge_sweep_higher` (translational) builds any edge curve with no tangent along the slide
+(`check_curve_sweep`), unchecked for the sheet crossing itself. scx built it where the curve runs one way
+across its chord seen along the slide (`monotone_along`) or is a convex chain of conics (`convex_across`), so
+an S-bend, a cubic with an inflection seen along the slide, or a hook stayed `SlidEdge`.
+
+- `sweep_selected::simple_across`: a third proof, in the one up-front predicate
+  `one_way || convex_across || simple_across` of `slid_form` (no retry, no refinement). The form is cut into
+  Bezier spans (`scx_nurbs::bezier::bezier_spans`, positive weights). Each span's hodograph numerator
+  `W X' - W' X` as a degree `2p - 1` Bezier, seen along the slide, has every coefficient past its rounding on
+  one side of a line through the origin (the span is regular and one way, so simple); two spans that follow
+  each other are parted by a line through their join square to the difference of the unit directions to the
+  control points beside it (the rest of each strictly on its side); any other two spans are apart by a
+  separating line square to a segment between two control points of one of them (complete for hulls). Each
+  dot is cleared by `gamma(16 p + 16)` of its terms' magnitudes plus the form's size.
+- Mapping: `api_brep::non_manifold_sweep` -> `scx_make::sweep_selected::sweep_selected` stays partial (an
+  edge whose spans the tests cannot part, a tight bend, is still `SlidEdge`; curved faces as before); the
+  translational `edge_sweep_higher` row notes the three proofs.
+- Tests: scx-make tests/sweep_selected.rs `a_cubic_that_turns_back_across_its_chord_sweeps_its_extrusion`
+  (the hook prism, slid `(0.5, -0.25, 2)`: one face more, the new face's area by Simpson quadrature of
+  `|C' x v|`, volume unchanged, full check clean); unit tests `a_hook_cubic_is_proved_by_the_third_proof_only`
+  (not one way, not a conic chain, proved simple), `a_hooked_s_is_proved_simple_span_by_span` (six quarter
+  arcs; proved for two slides, refused for one in its plane), `a_crossing_or_looping_curve_is_not_proved_simple`.
+  Removed: none.
+- sampled: none. retries: none (one predicate decided up front). slow-downs: none on cases that built before
+  (`simple_across` runs only where both earlier proofs fail, edges refused before); the new case's op not
+  measured against the pin. solidcore bugs: the pin builds a slid edge that crosses itself seen along the
+  slide (a self-crossing sheet) unchecked; scx refuses it (`a_crossing_or_looping_curve_is_not_proved_simple`).
+  pin-shape: none.
 ## ledger-blend-58 port slice 1 as built (12-06, area-ledger-blend58-1): equal chamfer fits (PF1979, PF1980)
 
 - PF1980: an equal chamfer's End refusals OverflowsSideEdge and PassesOverEndFace now name the chamfer's distance, as PastSideEdge does since LB43-3. One arm in `insert.rs` now covers all three refusals (`radius_fit`, `with_fit`, `chamfer_distance_per_radius`), as the pin's `chamfer_sized` reads every radius fit through `chamfer_fit`. On the root-boss case (`cov-junction-boss-tilt-20-root-round`), chamfers of 1.5 and 0.5 now name 0.31100896285197. The pin names 0.31100896285333424, and the closed form is r* cot(w/2) at the chain's narrowest middle wedge. Before this slice scx named the radius 0.26251417.
