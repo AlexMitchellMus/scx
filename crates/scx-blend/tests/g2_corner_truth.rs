@@ -1,0 +1,277 @@
+// Written for solidcorex. Apache-2.0.
+//! Row `PF1011`: truths of a set-back G2 corner that need no kernel's answer. The pin's
+//! order-2 fill (`order2_corner.rs`) is checked there against the pin's volumes only; here
+//! the patch is held to what its shape must be whatever kernel built it:
+//!
+//! - every seam of the fill, with its neighbours and between its own pieces, every round's
+//!   end at the fill and every round's rail is proved G2 by `scx_bodyq::continuity` (a
+//!   micron, a micro-radian, a curvature jump of 1e-6 per mm), the case's own claim
+//!   (`cov-fillet-g2-oblique-three-edge-corner`: "every seam of a round and of the corner
+//!   patch with its neighbours G2"; since PF1674 that case runs open, so its fill is asked
+//!   here);
+//! - a corner with a symmetry keeps it: a cube's corner with equal rounds and setbacks is
+//!   the same patch turned a third of a turn about its diagonal, and an oblique corner (a
+//!   prism whose upright edge has a 105-degree wall angle, its two top edges square, the
+//!   case's mix of angles) the same patch mirrored in the plane bisecting it. Each point
+//!   of the fill, turned or mirrored, lies on the fill.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_blend::{BlendAsk, BlendOptions, Blended, SetBack, Size, blend_with};
+use scx_bodyq::{ContinuityTolerances, Order, continuity, face_surface, trimmed_face};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_check::{Class, Contacts, Scope};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::{Fullness, Section, SmoothOrder};
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+const G2: Section = Section::Smooth {
+    order: SmoothOrder::G2,
+    fullness: Fullness::EqualArea,
+};
+
+/// The block `[0, 10]^3`.
+fn cube() -> Brep {
+    let frame = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    made::block(&frame, [mm(10.0); 3], &Document::default())
+        .unwrap()
+        .body
+}
+
+/// The kite's two sides from its corner at the origin, at 45 degrees less and more half
+/// of 105.
+fn kite_sides() -> [Vec3; 2] {
+    let half = 105.0_f64.to_radians() / 2.0;
+    let quarter = 45.0_f64.to_radians();
+    [quarter - half, quarter + half].map(|t| Vec3::new(fmath::cos(t), fmath::sin(t), 0.0))
+}
+
+/// A prism 10 high over a kite symmetric about `x = y`: its corner at the origin has a
+/// wall angle of 105 degrees, its two top edges there are square to the top.
+fn kite() -> Brep {
+    let [da, db] = kite_sides();
+    let a = Point2::new(16.0 * da.x, 16.0 * da.y);
+    let b = Point2::new(16.0 * db.x, 16.0 * db.y);
+    let far = Point2::new(22.0, 22.0);
+    let c = [Point2::new(0.0, 0.0), a, far, b];
+    let doc = Document::default();
+    let segs = (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(10.0)), &doc)
+        .unwrap()
+        .body
+}
+
+fn edge_at(body: &Brep, q: Point3) -> EdgeId {
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let d = (curve.point(interval.mid()) - q).length();
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(best.0 < 1e-9, "no edge at {q:?}");
+    best.1.unwrap()
+}
+
+fn vertex_at(body: &Brep, q: Point3) -> VertexId {
+    body.vertices()
+        .find(|v| (v.point() - q).length() < 1e-9)
+        .unwrap()
+        .id()
+}
+
+/// G2 rounds of `r[i]` on the edges through `mids`, each set back `setback` at `corner`:
+/// a sound solid of one fill.
+fn run(body: &Brep, corner: Point3, mids: [Point3; 3], r: [f64; 3], setback: f64) -> Blended {
+    let v = vertex_at(body, corner);
+    let edges = mids.map(|q| edge_at(body, q));
+    let asks: Vec<BlendAsk> = edges
+        .iter()
+        .zip(r)
+        .map(|(e, r)| BlendAsk {
+            edges: vec![*e],
+            size: Size::Radius(mm(r)),
+            section: G2,
+        })
+        .collect();
+    let opts = BlendOptions {
+        setbacks: edges
+            .iter()
+            .map(|e| SetBack {
+                edge: *e,
+                vertex: Some(v),
+                distance: mm(setback),
+            })
+            .collect(),
+        ..BlendOptions::default()
+    };
+    let doc = Document::with_resolution(body.resolution());
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = blend_with(body, &asks, &opts, &mut cx).unwrap();
+    let b = &got.done.body;
+    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
+    assert_eq!(got.fills.len(), 1);
+    got
+}
+
+/// The tolerances the seams are held to: a micron's gap, a micro-radian, a curvature jump of
+/// 1e-6 per mm (the rounds' own curvature is 0.5 per mm).
+const TOL: ContinuityTolerances = ContinuityTolerances {
+    gap: Length::from_mm(1e-6),
+    angle: 1e-6,
+    curvature: 1e-6,
+    curvature_rate: 1e-6,
+    curvature_accel: 1e-6,
+};
+
+/// Every edge of the fill (its seams with the rounds' ends, with the faces and between
+/// its own pieces) and every rail of the rounds is proved G2 or better, its measured
+/// curvature jump under `TOL`'s; the number of such edges. The rounds' far ends, creases
+/// where they run into the block's other faces (measured over a radian), are not seams.
+fn all_seams_g2(got: &Blended) -> usize {
+    let b = &got.done.body;
+    let fill: Vec<FaceId> = got.fills[0].faces().to_vec();
+    let made: Vec<FaceId> = got.made.iter().map(scx_blend::MadeFace::face).collect();
+    let mut n = 0;
+    for e in b.edges() {
+        if matches!(e.shape(), EdgeShape::Collapsed) {
+            continue;
+        }
+        let on_fill = e.fins().any(|f| fill.contains(&f.face));
+        if !on_fill && !e.fins().any(|f| made.contains(&f.face)) {
+            continue;
+        }
+        let c = continuity(b, e.id(), &TOL, &mut Budget::new(10_000_000), &Stop::new()).unwrap();
+        if !on_fill && c.measured[1].bracket.lo > 1.0 {
+            continue;
+        }
+        assert!(c.proved >= Some(Order::G2), "{}: {c:?}", e.id());
+        assert!(
+            c.measured[2].bracket.hi <= TOL.curvature,
+            "{}: {c:?}",
+            e.id()
+        );
+        n += 1;
+    }
+    n
+}
+
+/// The largest distance from a point of the fill, moved by `a`, to the fill: points on a
+/// 9 x 9 grid of each fill face's uv box.
+fn off_symmetry(got: &Blended, a: &Affine) -> f64 {
+    let b = &got.done.body;
+    let fill: Vec<FaceId> = got.fills[0].faces().to_vec();
+    let mut worst = 0.0_f64;
+    for &f in &fill {
+        let t = trimmed_face(b, f).unwrap();
+        let bx = t.uv_bounds();
+        for i in 0..=8 {
+            for j in 0..=8 {
+                let uv = Point2::new(
+                    bx.min().x + (bx.max().x - bx.min().x) * f64::from(i) / 8.0,
+                    bx.min().y + (bx.max().y - bx.min().y) * f64::from(j) / 8.0,
+                );
+                let q = a.apply(t.sample(uv).unwrap().point);
+                let d = fill
+                    .iter()
+                    .map(|&g| {
+                        face_surface(b, g)
+                            .unwrap()
+                            .closest_point(q, None, &mut Budget::unlimited(), &Stop::new())
+                            .map_or(f64::INFINITY, |c| c.distance.mm())
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                worst = worst.max(d);
+            }
+        }
+    }
+    worst
+}
+
+const CUBE_CORNER: Point3 = Point3::new(10.0, 10.0, 10.0);
+const CUBE_MIDS: [Point3; 3] = [
+    Point3::new(5.0, 10.0, 10.0),
+    Point3::new(10.0, 5.0, 10.0),
+    Point3::new(10.0, 10.0, 5.0),
+];
+
+/// A third of a turn about the cube's diagonal through the corner.
+fn third_turn() -> Affine {
+    Affine::rotation(
+        CUBE_CORNER,
+        Vec3::new(1.0, 1.0, 1.0),
+        2.0 * core::f64::consts::PI / 3.0,
+    )
+    .unwrap()
+}
+
+/// A cube's corner, rounds r 2 set back 3 (the case's sizes): G2 at every seam, and the
+/// fill turned a third of a turn about the diagonal is itself (to 1e-12; measured 1.9e-14).
+#[test]
+fn a_cube_s_g2_corner_is_g2_at_every_seam_and_turns_into_itself() {
+    let got = run(&cube(), CUBE_CORNER, CUBE_MIDS, [2.0; 3], 3.0);
+    // the fill's 18 edges and the rounds' 6 rails
+    assert_eq!(all_seams_g2(&got), 24);
+    let off = off_symmetry(&got, &third_turn());
+    assert!(off < 1e-12, "{off}");
+}
+
+/// The control: radii 1.5, 2 and 2.5 make a corner with no such symmetry, and the same check
+/// finds the turned fill off itself, while every seam stays G2.
+#[test]
+fn a_cube_s_corner_of_unequal_rounds_is_not_turned_into_itself() {
+    let got = run(&cube(), CUBE_CORNER, CUBE_MIDS, [1.5, 2.0, 2.5], 3.0);
+    // the fill's 18 edges and the rounds' 6 rails
+    assert_eq!(all_seams_g2(&got), 24);
+    let off = off_symmetry(&got, &third_turn());
+    assert!(off > 1e-3, "{off}");
+}
+
+/// The kite prism's oblique corner (wall angle 105 degrees, top edges square, the case's
+/// mix of angles), rounds r 2 set back 3: G2 at every seam, and the fill mirrored in the
+/// plane `x = y` bisecting the corner is itself (to 1e-12; measured 3.6e-15).
+#[test]
+fn an_oblique_g2_corner_is_g2_at_every_seam_and_mirrors_into_itself() {
+    let [da, db] = kite_sides();
+    let (a, b) = (da * 8.0, db * 8.0);
+    let mids = [p(a.x, a.y, 10.0), p(b.x, b.y, 10.0), p(0.0, 0.0, 5.0)];
+    let got = run(&kite(), p(0.0, 0.0, 10.0), mids, [2.0; 3], 3.0);
+    // the fill's 18 edges and the rounds' 6 rails
+    assert_eq!(all_seams_g2(&got), 24);
+    let mirror = Affine::reflection(p(0.0, 0.0, 0.0), Vec3::new(1.0, -1.0, 0.0)).unwrap();
+    let off = off_symmetry(&got, &mirror);
+    assert!(off < 1e-12, "{off}");
+}

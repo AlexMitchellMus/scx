@@ -39,7 +39,9 @@
 //! **Angle.** Under an angle bound `a` each box also encloses the normal's turning rate: with
 //! `s_u`, `s_v` the scaled first partials and `n = s_u × s_v`, `|dN| <= |D(n)/|n||·|d|`, and
 //! `|D n| <= M (|s_u| + |s_v|)|d|`, so `|dN| / |d| <= τ = M tr^{3/2} / det` with
-//! `tr = |s_u|² + |s_v|²` and `det = |n|²` taken as interval lower bounds. A triangle passes
+//! `tr = |s_u|² + |s_v|²` and `det = |n|²` taken as interval lower bounds; or, each axis
+//! apart, `τ = hypot(r_u, r_v)` with `r_u = (|s_uu| |s_v| + |s_u| |s_uv|) / |n|` (`v` alike),
+//! whichever is less ([`bend_over`]). A triangle passes
 //! when `τ` times its longest scaled side is at most `a`: along each side the normal turns at
 //! most `a`. The lattice side is cut to `SIDE·a/τ`. On a procedural face with `delta > 0`
 //! the turn is the net's, not the exact surface's. A merged net's first partials are within
@@ -594,12 +596,12 @@ fn bend_over(
         let (uu, uv, vv) = (uu / (a * a), uv / (a * b), vv / (b * b));
         (0.5 * (uu + vv) + hypot(0.5 * (uu - vv), uv)) * (1.0 + 16.0 * f64::EPSILON)
     };
-    let (m, reached) = if let Some([most, some]) = net.second_partials_most(uv) {
-        (m_of(most), m_of(some))
+    let (m, reached, most) = if let Some([most, some]) = net.second_partials_most(uv) {
+        (m_of(most), m_of(some), most)
     } else {
         let j = jet()?;
-        let m = m_of([norm(j.get(2, 0)?), norm(j.get(1, 1)?), norm(j.get(0, 2)?)]);
-        (m, 0.0)
+        let most = [norm(j.get(2, 0)?), norm(j.get(1, 1)?), norm(j.get(0, 2)?)];
+        (m_of(most), 0.0, most)
     };
     if !m.is_finite() {
         return None;
@@ -620,8 +622,18 @@ fn bend_over(
     let (nu, nv) = (norm(su), norm(sv));
     let tr = nu * nu + nv * nv;
     let t = m * tr * sqrt(tr) / det * (1.0 + 16.0 * f64::EPSILON);
+    // Along each axis alone (PF1782): `∂N/∂u` is `∂n/∂u` less its part along `N`, over `|n|`,
+    // and `∂n/∂u = s_uu × s_v + s_u × s_uv` (`v` alike), so `|∂N/∂u| <= r_u = (|s_uu| |s_v| +
+    // |s_u| |s_uv|) / |n|`. Along a side `d` the normal turns at most `r_u |d_u| + r_v |d_v| <=
+    // hypot(r_u, r_v) |d|`. On a face bent one way (a lofted tube's rounded corner) that is far
+    // under the crude rate, which charges the largest curvature to every direction and divides
+    // by `det` once more; either bounds the turn, so the smaller is taken.
+    let [suu, suv, svv] = [most[0] / (a * a), most[1] / (a * b), most[2] / (b * b)];
+    let root = sqrt(det);
+    let along =
+        hypot(suu * nv + nu * suv, suv * nv + nu * svv) / root * (1.0 + 16.0 * f64::EPSILON);
     let mut turn = if det > 0.0 && t.is_finite() {
-        t
+        t.min(along)
     } else {
         f64::INFINITY
     };

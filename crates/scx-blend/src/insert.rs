@@ -3459,8 +3459,10 @@ fn others_then_trimmed(
 }
 
 /// How near two new vertices at one old vertex are one (and a new edge's curve to a vertex
-/// it ends at): four times the plan's tolerance `tol` and the runs' largest `bound`.
-fn vertex_reach(tol: f64, bound: f64) -> f64 {
+/// it ends at): four times the plan's tolerance `tol` and the runs' largest `bound`. One
+/// test with [`crate::geom`]'s rib reach, so geom's "a rail end at a side edge's far vertex"
+/// is insert's edge collapse there (row `BL33`).
+pub(crate) fn vertex_reach(tol: f64, bound: f64) -> f64 {
     4.0 * tol + bound
 }
 

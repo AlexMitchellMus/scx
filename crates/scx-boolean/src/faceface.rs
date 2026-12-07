@@ -3792,13 +3792,17 @@ fn sections(
         // the reach from the near one, joins the two and is a curve, though it stays within
         // the near one's reach (`PF1109`: a piece 1.0000000075e-5 long from one seam's point
         // to the other's, 1.0000000001e-5 apart, at a 1e-5 reach). In `PF983` the far end
-        // is a zone off its point.
+        // is a zone off its point. The two points are apart by the reach alone, not by the
+        // near one's gap too: the gap is the spread of the near point's members and says
+        // nothing of the far point, and `at` is the first operand's vertex, so a gap-widened
+        // test read a 0.0128 edge between two points as a scrap with one operand first and
+        // kept it (0.02 from the other operand's vertex) with the other (`PF1770`: the
+        // edge's two copies were then left unmerged, 30 edges where 29 close the shell).
         let [e0, e1] = [t.min(), t.max()].map(|end| curve.point(end));
         if let ([Some(i), Some(j)], [Some(p0), Some(p1)]) = (ends, at)
             && [(p0, p1, e1), (p1, p0, e0)].into_iter().any(|(p, q, far)| {
-                let joins = i != j
-                    && p.at.distance(q.at) > reach + p.gap
-                    && far.distance(q.at) <= reach + q.gap;
+                let joins =
+                    i != j && p.at.distance(q.at) > reach && far.distance(q.at) <= reach + q.gap;
                 !joins && curve.stays_within(t.min(), t.max(), p.at, reach + p.gap)
             })
         {
