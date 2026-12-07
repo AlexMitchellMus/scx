@@ -180,6 +180,21 @@ fn same_nets(body: &Brep, w: &Written, b: &Built) -> (usize, usize) {
             curves += 1;
             continue;
         }
+        // A two-point degree-1 spline is read as the line it is (PF1802): both its points
+        // on that line, at the spline's end parameters.
+        if let Curve::Line(l) = &got {
+            assert!(want.degree() == 1 && want.points().len() == 2, "#{entity}");
+            let d = want.domain();
+            for t in [d.min(), d.max()] {
+                let off = (l.point(t) - curve.point(t)).length();
+                assert!(
+                    off <= 1e-12 * (1.0 + l.point(t).to_vec().length()),
+                    "#{entity}: {off}"
+                );
+            }
+            curves += 1;
+            continue;
+        }
         let Curve::Nurbs(got) = got else {
             panic!("edge #{entity}: {got:?}")
         };
