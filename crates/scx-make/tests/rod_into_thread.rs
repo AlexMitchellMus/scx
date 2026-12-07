@@ -6,7 +6,7 @@
 //! the curve the rod's wall leaves the thread along meets the rim.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use core::f64::consts::PI;
+use core::f64::consts::{FRAC_1_SQRT_2, PI};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -43,13 +43,14 @@ fn volume(body: &Brep) -> f64 {
 }
 
 /// The thread (a circle of radius `0.4` about `(5.5, 0.5)`, half a turn at pitch 2) and the
-/// rod (radius `0.4`, length 1) whose end circle is the thread's start rim.
-fn bodies(doc: Document) -> (Brep, Brep) {
+/// rod (radius `0.4`, length 1) whose end circle is the thread's start rim: the thread's
+/// profile seamed at `seam`, the rod's wall at its frame's `rod_x`.
+fn bodies(doc: Document, seam: [f64; 2], rod_x: [f64; 3]) -> (Brep, Brep) {
     let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let seg = Segment::circle_seamed_at(
         Point2::new(5.5, 0.5),
         0.4,
-        Point2::new(5.9, 0.5),
+        Point2::new(seam[0], seam[1]),
         Sense::Forward,
     )
     .unwrap();
@@ -70,7 +71,7 @@ fn bodies(doc: Document) -> (Brep, Brep) {
     .unwrap()
     .body;
     let rod = cylinder(
-        &frame([5.5, 0.5, 0.0], [0.0, 0.0, -1.0], [0.0, -1.0, 0.0]),
+        &frame([5.5, 0.5, 0.0], [0.0, 0.0, -1.0], rod_x),
         Length::from_mm(0.4),
         Length::from_mm(1.0),
         &mut PlainCx::new().cx(&doc),
@@ -81,8 +82,21 @@ fn bodies(doc: Document) -> (Brep, Brep) {
 }
 
 fn run(op: BooleanOp, a_is_thread: bool) -> Brep {
+    run_seamed(op, a_is_thread, SEAMS[0])
+}
+
+/// The seams: the thread's at the rim's touch on `x = 5.9`, the rod's at `(5.5, 0.1)`; then
+/// the rod's aslant, and the thread's at the rim's top or at its other touch.
+const SEAMS: [([f64; 2], [f64; 3]); 4] = [
+    ([5.9, 0.5], [0.0, -1.0, 0.0]),
+    ([5.9, 0.5], [FRAC_1_SQRT_2, -FRAC_1_SQRT_2, 0.0]),
+    ([5.5, 0.9], [0.0, -1.0, 0.0]),
+    ([5.1, 0.5], [0.0, -1.0, 0.0]),
+];
+
+fn run_seamed(op: BooleanOp, a_is_thread: bool, (seam, rod_x): ([f64; 2], [f64; 3])) -> Brep {
     let doc = Document::default();
-    let (wound, rod) = bodies(doc);
+    let (wound, rod) = bodies(doc, seam, rod_x);
     let (a, b) = if a_is_thread {
         (&wound, &rod)
     } else {
@@ -161,6 +175,32 @@ fn the_rod_less_a_thread_run_into_it_builds() {
     let v = volume(&got);
     let truth = PI * 0.16 - overlap();
     assert!((v - truth).abs() <= 1e-9, "{v} vs {truth}");
+}
+
+/// Wherever the seams lie (the rod's aslant, the thread's at its rim's top or at the other
+/// touch, where the march's exit node lands on the thread's rim vertex), all three answers
+/// build contract-clean at the quadrature's: the thread's Pappus volume `0.16 pi^2 5.5`,
+/// with or less the overlap. Each once refused `Unresolved` in the survey (docs/88 ssi48
+/// slice 1).
+#[test]
+fn the_seams_anywhere_give_the_same_answers() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    let common = overlap();
+    for (k, &seams) in SEAMS.iter().enumerate().skip(1) {
+        for (op, a_is_thread, truth) in [
+            (BooleanOp::Union, true, thread + rod - common),
+            (BooleanOp::Subtract, false, rod - common),
+            (BooleanOp::Subtract, true, thread - common),
+        ] {
+            let got = run_seamed(op, a_is_thread, seams);
+            clean(&got);
+            let v = volume(&got);
+            assert!(
+                (v - truth).abs() <= 1e-8,
+                "seams {k} {op:?}: {v} vs {truth}"
+            );
+        }
+    }
 }
 
 /// The rod's and the thread's common volume by quadrature, apart from the kernel: for each
