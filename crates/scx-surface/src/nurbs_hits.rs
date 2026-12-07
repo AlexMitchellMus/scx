@@ -285,6 +285,9 @@ fn intersect_core(
     if let Some(hits) = extruded::along_extrusion(c, ce, n, &clip, tol, budget, stop)? {
         return Ok((hits, false));
     }
+    if let Some(hits) = extruded::on_profile(c, ce, n, &clip, tol, budget, stop)? {
+        return Ok((hits, false));
+    }
     if let Some(hits) = flat::along_flat_patch(c, ce, n, &clip, tol, budget, stop)? {
         return Ok((hits, false));
     }
