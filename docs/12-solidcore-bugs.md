@@ -2020,6 +2020,23 @@ Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_crowned_is_the_pins_ring_c
 - scx (ledger-sweep-2 slice 3): the square slide builds on the revolved route (`square_axis`), the ring plus block on the prism route with the pin's torus characteristics, at the closed form; a lean stays refused (`TorusSlide`) as in the pin.
 
 Evidence: scx-make tests/sweep_revolved.rs `a_ring_beside_a_block_slid_square_to_its_axis_is_cut_on_its_meridians_and_rims`; research 88 "ledger-sweep-2 slice 3".
+### `edge-roll-near-wall-normal-refused`
+
+**The pin refuses a concave round that rolls onto a sharp edge when the ball lies within its angle tolerance of the wall's normal, though the ball touches the floor and the edge.** The pin's `carried_rolled` (#24374) asks the ball's direction from the edge it rolls on to lie inside the edge's fan by a margin: the kernel's angle tolerance (0.5 degrees) for a lone round, the 10 degree tangency tolerance for a ball on two edges. An L wall (a 2 thick wall 10 high on a 2 thick floor, 20 long) with its inside edge rounded at 8.0001: the ball's direction from the wall's top edge is 0.14 degrees off the wall's normal, so the pin refuses (`TooLarge`, `RailLeavesFace`, naming 7.98..8.0), and builds 8.1.
+- The truth: a ball of radius `r > 8` resting on the floor and the top edge exists for every such `r`; its section adds `20 (r c - (c (r - 8) + r^2 asin(c / r)) / 2)`, `c = sqrt(r^2 - (r - 8)^2)` (the pin's own `edge_contact_section`): 274.69721805 at 8.0001.
+- The pin: refuses 8.0001 by the margin, a tolerance cap rather than a geometric limit (pin test `concave_round_edge_contact_variants_and_l_wall_margin`).
+- scx: builds both at the closed form; its fan test is strict (`on_edge::in_fan`, 1e-9 rad), as for a single ball on one edge only the side of the fan matters.
+
+Evidence: scx-blend tests/edge_contact.rs `a_round_just_past_an_l_wall_rolls_on_its_top_edge`; research 88 "ledger-blend-5 port slice 1 as built".
+
+### `boss-rim-edge-roll-refused`
+
+**The pin refuses a concave round at a shallow boss's foot that is wider than the boss is high, though the ball can roll on the boss's sharp top rim.** A boss of radius 4 and height 0.3 on a plate, its foot edge rounded at 0.6: the pin refuses (`TooLarge`, `RailLeavesFace`, naming 0.28..0.3) because its rolls onto an edge are looked for only on a straight edge or a closed form that rolls no side, not on a curved edge's sections (pin test `concave_round_edge_contact_variants_and_l_wall_margin`, "Shallow circular boss").
+- The truth: the ball of 0.6 resting on the plate and the rim touches both (its centre 0.6 above the plate, 0.6 from the rim at `rho = 4 + sqrt(0.27)`); the round is the torus it sweeps, adding the section `P F Q` less the ball's segment turned about the axis (Pappus): 1.17420... mm^3.
+- The pin: refused.
+- scx: builds the torus at the closed form (row PF1865). Before this slice, scx main built the round continued past the rim and trimmed at the boss's top (1.80927), a ledge under a ball that touches no wall: wrong, now gone.
+
+Evidence: scx-blend tests/edge_contact.rs `a_round_past_a_shallow_boss_rolls_on_its_rim`; research 88 "ledger-blend-5 port slice 1 as built".
 
 ## Fixed in solidcore
 
