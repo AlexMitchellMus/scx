@@ -271,7 +271,11 @@ fn a_gn_round_under_a_reduced_fit_is_refused_before_any_work() {
 
 /// G2 rounds beside a cylinder face: the pin sets back only circular rounds there
 /// (`classify_setback`, smlib#85), so the corner is refused, naming that face, before any
-/// work (PF1005; it was a G1 fill under a continuity option that never built).
+/// work (PF1005; it was a G1 fill under a continuity option that never built). The pin's
+/// answers on a half-cylinder block's G2 corner (probe, 12-04: refused `NotFound` with no
+/// setback asked, `Unsupported` with one) are recorded by the corpus case
+/// `fillets/cov-fillet-g2-corner-beside-a-cylinder#3` (`blend_setback_open`, pin refused,
+/// `fillets_pin.txt`), which the difftest suite replays in CI.
 #[test]
 fn gn_rounds_beside_a_cylinder_are_refused_before_any_work() {
     let body = line_and_arc();
@@ -300,7 +304,11 @@ fn gn_rounds_beside_a_cylinder_are_refused_before_any_work() {
 }
 
 /// A circular round among G2 rounds where three rounds meet: the pin sets back only rounds of
-/// one kind there, so the corner is refused, naming the circle's edge, before any work.
+/// A circular round among G2 rounds where three rounds meet: the pin sets back only rounds of
+/// one kind there, so the corner is refused, naming the circle's edge, before any work. The
+/// pin's answer on this block's corner (circle, G2, G2; probe, 12-04: refused with no setback
+/// asked, and at order 1 with one) is not a corpus case: no recorded case holds it, so
+/// nothing replays it in CI (row `PF1005`).
 #[test]
 fn a_circle_among_gn_rounds_is_refused_before_any_work() {
     let body = block();
