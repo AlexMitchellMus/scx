@@ -189,6 +189,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`one-torus-cut-twice-kept-as-two-faces`](#one-torus-cut-twice-kept-as-two-faces): two sweep cuts whose walls are pieces of one torus, meeting along a line with no crease, leave two faces in solidcore and one in scx.
 - [`loft-land-on-conic-misses-foot`](#loft-land-on-conic-misses-foot): the loft's pairing lands a point on a high-weight conic a quarter of a unit off the conic, though the point lies on it.
 - [`sub-resolution-wall-pinched-to-four-fins`](#sub-resolution-wall-pinched-to-four-fins): a cut leaving a wall thinner than the resolution between two voids along a line: solidcore closes the wall into an edge of four fins, a body touching itself; scx refuses it.
+- [`wall-round-just-past-face-end-carried`](#wall-round-just-past-face-end-carried): a round whose ball would touch a face just past its end: the pin carries the face on (within its 0.5 degree angle tolerance) and cuts the round off at the end, scx rolls the ball on the end.
 
 **Suspected**
 
@@ -1632,6 +1633,17 @@ Evidence: the construction above; `crates/scx-rig/tests/ops.rs`, `a_cusp_blocks_
 - scx: refuses each one `ThinnerThanResolution`, under the PF506 ruling (docs/04, 12-03): a wall thinner than the resolution pinched to a tangent edge between two voids is refused, not returned as a body touching itself where the exact one is a manifold wall. A finer resolution builds it. `d` = 0 and every corner inside the rim build `128 pi - 9`, as in solidcore. The same ruling covers brep-bench `tangent/bore-a-micron-from-the-wall`.
 
 Evidence: a probe of the current pin on the input above (12-06); `crates/scx-make/tests/revolve_sheet_tp.rs`, `a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume`; research 88, "boolean port slice 6 as built" and "boolean52 slice 1 as built". Seen at pin `303f928276`.
+
+### `wall-round-just-past-face-end-carried`
+
+**A round on a wall's foot whose contact on the top falls less than about 0.09 mm past the top's sharp end: the pin carries the top on and cuts the round off at the end; scx rolls the ball on the end, as the pin itself does from about 0.09 mm on.**
+
+- Input: SolidCraft's `walled_plate` (plate 30 x 10 x 20, a wall rising from (20, 10) at 90 or 120 degrees to the top), the inside edge rounded with `r = c tan(wedge / 2)`, so the contact on the top lies `c` from the edge and `e = c - 10` past the top's end at x 30. The pin's test `a_blend_in_a_wedge_up_to_square_runs_on_past_its_face` (and the 120 degree one) takes `c` 10.01, 10.02 and 12.
+- Truth: a constant-radius round's ball touches both faces. With the top ending at x 30 the ball cannot touch the top past it, so it rolls on the end (30, 10): its circle is tangent to the wall and passes through the end. That body's section is the pin test's own `wall_round_on_the_tops_end`, at every `e > 0`. By construction.
+- Pin: at `c` 10.01 and 10.02 SMLib refuses the plain round as too large: the ball on the end lies within its 0.5 degree angle tolerance of the top's normal. The application layer (`fillet_removing`, SolidCraft's carry-a-blend-past-a-flat-face policy, KC-13) then carries the top on and cuts the full tangent round at x 30, leaving a lip about `e² / 2r` (about 5e-6) high. Its section is short of the rolled one by about `e² / 2` (10 e² mm3 over the 20 mm wall: 1e-3 at 10.01, 0.1 at 10.1). At `c` 12 (`e` 2) the pin rolls the ball on the end, so its answer jumps at about `e` 0.09, where the ball leaves the tolerance.
+- scx: rolls the ball on the end at every `e > 0` (90 degrees, `c` 10.01: 430.06151 added; 120 degrees: 323.15372), and matches the pin's `wall_round_on_the_tops_end` closed form to 1e-12 at `c` 12. The carry-on is SolidCraft policy and stays in SolidCraft (12-06 SWAP-ADAPTER ruling, PF1520); row `PF1798` closed by design (12-07).
+
+Evidence: the pin test above and its two closed forms (current pin, `303f928276`, `crates/kernel/src/blend.rs`); scx runs on the same bodies, and both closed forms re-derived independently (12-07).
 
 ## Suspected
 

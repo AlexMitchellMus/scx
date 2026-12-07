@@ -53408,3 +53408,40 @@ SolidCraft's #851 in the order arc top edge R2, then top front edge R2 was refus
 - Cost (instructions:u, one pinned core, best of 3, op only = run minus the same run with the stitch skipped, main 71707e8e3 -> branch): sculpted 83.20G -> 47.5M; thickened 729.03G -> 463.3M. Pin: not run (the sheets are records SolidCraft made on scx; there is no scx-to-pin converter).
 - Tests: scx-stitch `tests/subdivision.rs` (new, repro sheets in `tests/data/subdivision/`): `sculpted_subdivision_sheets_sew_every_shared_edge`, `thickened_subdivision_sheets_close_into_a_solid` (topology, no left edges, joined gaps at most 1e-14, budget work under 100,000). scx-surface `gap::tests::nurbs_curves_of_one_net_are_bounded_by_their_points` (forwards and backwards answer with no budget; other weights still search); `gap::tests::the_net_bound_holds_every_sampled_distance` (rational cubic with uneven spans and per-point moves below the width, both senses: the bound, with no budget, holds 1001 sampled distances between corresponding points and is at most the largest move). None removed.
 - sampled: none. retries: none (the net bound is a closed form, see above). slow-downs: none (one pass over the control points for a NURBS pair of equal counts; both repros fall by over 1500x); case-cost left to the batch. solidcore bugs: none. pin-shape: none.
+
+## sc-fix9 slice 1 as built (12-06): PF1784, tighter proved turn bounds for NURBS faces and edges
+
+SolidCraft's thread run-out band (`perf_thread_runout_band`, an M10 groove cut from a shaft) meshed 136,310 triangles at chord 0.1 under 20 degrees, against SolidCraft's bound of 60,000. Two proved bounds were loose. Both are tightened here and both stay proved. No tolerance is raised and nothing is sampled.
+
+- **Face turn (`grid::bend_over`).** The normal's turning rate was `m tr^(3/2) / det`. Weingarten's equations give `|DN d|^2 = (II d)^T G^-1 (II d)`, so the rate is at most `m / sqrt(lambda_min(G))`. `lambda_min` is taken from below by `grid::least_stretch`, the larger of `det / lambda_max` and the eigenvalue's closed form at the enclosures' ends. The old bound is at least twice the new one (`tr >= 2 sqrt(det)`), and about 2.8 times on a nearly isometric `uv`. Flank triangles fell from 54.8k to 19.0k.
+- **Edge turn (`edge::enclose`).** A boolean's section edge on a screw flank is about 1000 short rational quadratic arcs. The basis form's enclosures of `C'` and `C''` over a short piece of such a span were about 20 times `|C''|`'s real most: 78 against 4.19 on the run-out edge, at any piece width. The turn term `h |C''| / |C'|` then asked for about 5 segments a span where 0.25 do. Two changes:
+  - `edge::centred_jet` meets the basis form with the centred forms `C^(k)(m) + C^(k+1)(u)(u - m)`.
+  - The turn rate is `|C' x C''| / |C'|^2`, the least of that and `|C''| / |C'|`.
+  - Helical edges went from about 6,800 samples to about 2,600, and the shaft and root cylinders (all edge samples) from about 14k triangles to about 5.5k.
+
+Triangle counts and plan wall time, chord 0.1 and 0.01 at 20 degrees: main 71707e8e3 against this branch, one run each on the main box (wall time, not instructions; the box was loaded).
+
+| body | main 0.1 | branch 0.1 | main 0.01 | branch 0.01 | time 0.1, main to branch |
+|---|---|---|---|---|---|
+| thread run-out band | 136,310 | 31,330 | 140,034 | 45,688 | 3.18 s to 0.86 s |
+| M10 union | 79,184 | 17,496 | 80,112 | 24,788 | 1.25 s to 0.35 s |
+| G2 rounded boss plate | 75,046 | 23,832 | 78,408 | 27,432 | 1.06 s to 0.38 s |
+| twisted notched sweep, filleted | 289,604 | 66,820 | 295,780 | 97,620 | 12.6 s to 3.5 s |
+| G1 five-sided window | 167,022 | 25,696 | 177,958 | 35,770 | 1.34 s to 0.61 s |
+| loft tube joined to a cylinder | 187,580 | 57,914 | 456,134 | 391,252 | 2.06 s to 0.45 s |
+| G2 corner box, patched | 24,760 | 23,032 | 24,808 | 23,080 | 0.61 s to 0.63 s |
+| issue 851 arc blend | 662 | 606 | 3,348 | 3,322 | under 0.01 s |
+| screwed disc groove cut | 1,916 | 488 | 1,976 | 1,028 | under 0.02 s |
+| railed helical skin | 1,924, one face refused | 4,924, whole | 4,586, one refused | 17,940, whole | 0.01 s to 0.03 s |
+| square-to-circle loft | 3,237, one face refused | 4,100, whole | 6,953, one refused | 16,572, whole | 0.08 s to 0.02 s |
+
+- The coil wire, the stitched sheet and the scaled loft keep the same refused faces as on main, with the same causes. Their met faces have fewer triangles.
+- Two faces refused on main now mesh: the railed skin's and the loft's. Their bounds were not proved on main.
+- The pin, probed at 303f928276 on its own SMLib bodies (76 faces for the run-out band, where scx has 7), gives 4,074 triangles at chord 0.1 and 9,350 at 0.01. On a similar M10 ridge it gives 2,260 under 20 degrees. scx is 7.7 times the pin on the run-out band, down from 33. The pin samples its sag and turn where scx proves them.
+- What is left of the gap:
+  - The edge spans' enclosures are still a few times loose: a 64-arc circle takes 5.5 segments a span where 0.3 hold (`edge::tests::a_circle_of_short_rational_arcs_under_an_angle_is_counted_near_its_turn`). A rational Bezier span's tangents lie in the cone of its control legs, which would bound a span's whole turn nearly exactly.
+  - The face bound reads `|S_ij|`, not `|N . S_ij|`.
+  - Suggested as a follow-up row.
+- Tests: `edge::tests::a_circle_of_short_rational_arcs_under_an_angle_is_counted_near_its_turn` (chord and angle held; at most 6 segments a span, where the basis form asked 14) and `grid::tests::the_least_stretch_holds_the_forms_least_eigenvalue`. The scx-tess suite passes unchanged (chord, angle and truth checks).
+- PF1798 (wall round just past a face end) is closed by design (12-07): `bug: wall-round-just-past-face-end-carried` in docs/12.
+- `t_fillets::deviation::a_round_with_a_sharp_tip_is_shaped_to_an_end` reblessed: at chord 0.005 of the diagonal one face is left narrow (face 3, sharpest 0.0652 rad) where main left two (0.11 and 0.1863). The rails beside the tip take fewer points, so the sliver beside the tip is thinner. It is still named narrow, closed and without a fold. The pin's sharpest there is 0.117 rad.
