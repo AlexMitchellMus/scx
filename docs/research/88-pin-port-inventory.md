@@ -50827,3 +50827,51 @@ the rails' spread (see the slice report for counts).
 sampled: none new.
 pin-shape: none.
 solidcore bugs: none.
+
+
+## blend-split-a8 port slice 1 as built (PF1613 + PF1671, 12-06): join vs exact turn, a7 and rib1 on main
+
+a7's slice (`area-blend-split-a7-1`) and blend-rib1's PF1671 commit, rebased on main, with the
+two CI faults fixed.
+
+**Join vs exact turn (12-07 ruling, option (c)).** `join_gap::joins_across` first asks
+`planar_walls`: where both faces of the side edge are planes, the planar mitre exists and the
+blends turn on it exactly (main's exact turns, 36df14e0f), whatever the join angle. The
+decision is made from the faces' surfaces before any reading, never after a failed turn. The
+Join across applies only where a wall is curved (the window rims, the #13911 ellipse rims).
+The 5 `near_straight` tests pass unchanged. The 7 cases a7 newly built still build (20fd, 7cb8,
+9575, a41d, a746, d1e3, da99), and with PF1671 63b3 builds too.
+
+**Crest vertex gap (t_blend_replay, 12-07 ruling (B)).** The lobed disc's crest at bulge 49.5
+falls inside a traced span. Rail 1's interpolant (edge 111) and the cap's section rib, solved on
+the round's net, end at the crest station 1.08e-9 apart. Both lie within the span's certified
+bound. a6's first-span cut fires on this leg: main kept a first span of bound 9.6e-5 (19 times
+the tolerance 5e-6), and the branch cuts it twice to within the tolerance. That moves every
+later knot. With the cut switched off the gap is 2.29e-10, main's value. Main's bulge 49.55 already read
+9.67e-10. The test's 1e-9 cap was where main's knots fell, not a kernel tolerance. Each edge's
+gap at the vertex is now held to its recorded certified bound. The rail edge records the bound
+of its run's spans, an upper bound on `Run::bound_at` at the crest: a built body does not keep
+the run. An exact station knot at the crest is PF1694 (tier L).
+
+**Mapping.** `blend_corner::side_edges_tangent` -> `scx_blend::join_gap::joins_across` +
+`planar_walls`. The ledger note records that scx differs on purpose (planar walls turn exactly;
+the pin joins within its join angle). pin-shape: none.
+
+**Cases (fillets_pin_tests, against main).** Built where main refused: 20fd, 7cb8, 9575, a41d,
+a746, d1e3, da99 (built sampled, `TraceContraction`), 63b3 (built sampled, PF1671). Same
+refusal rank, new reason: 62d2bfdb, bd13, df52 (pin=refused). Worse, ruled: d097 (built-MISSED to
+geom_run_out, PF1661). 641e changes only in its message digits. blend_replay as a7.
+
+**Cost (instructions:u, best of 3, one pinned core; the case's run minus a run matching no case;
+scx includes the contract check and volume).**
+- 1a20: scx 40.8M, pin 224.9M (0.18x). With planar walls it no longer runs on Behind, so a7's
+  1.75x is gone (a7 whole run: main 51.46M, a7 89.81M; a8 whole run 48.89M).
+- 7cb8: scx 94.09G, pin 33.43G (2.81x the pin). Main refused it at 4.86G (a7's whole-run
+  figure). SD row wanted.
+
+retries: none. `planar_walls` is a route chosen up front from the geometry. The crossing walk
+and the first-span cut are as a7 ruled.
+sampled: no new sites; 63b3 and the 7 new builds owe `TraceContraction`.
+slow-downs: 7cb8 2.81x the pin (94.09G vs 33.43G; refused at 4.86G on main). The JoinCut end
+builds the net's continuation (PF1671). 1a20 is no longer slowed.
+solidcore bugs: none.
