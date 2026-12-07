@@ -287,6 +287,7 @@ const UNEQUAL: &[Case] = &[
     (((0, 2), (2, 8)), Pin::Same(2.482536985)),
     (((0, 3), (0, 6)), Pin::Same(9.475438311)),
     (((0, 3), (3, 6)), Pin::Same(12.886630433)),
+    (((0, 3), (3, 10)), Pin::Same(14.670328502)),
     (((0, 4), (0, 8)), Pin::OneRound(8.413041149)),
     (((0, 4), (0, 10)), Pin::Same(7.575737751)),
     (((0, 4), (4, 8)), Pin::OneRound(5.893168560)),
@@ -296,8 +297,10 @@ const UNEQUAL: &[Case] = &[
     (((0, 8), (2, 8)), Pin::Same(15.294677513)),
     (((0, 8), (4, 8)), Pin::Same(20.711858714)),
     (((0, 10), (3, 10)), Pin::Same(16.595358129)),
+    (((0, 10), (4, 10)), Pin::Refused),
     (((1, 2), (1, 7)), Pin::Same(9.475438311)),
     (((1, 2), (2, 7)), Pin::Same(12.886630433)),
+    (((1, 2), (2, 11)), Pin::Same(14.670328502)),
     (((1, 3), (1, 7)), Pin::OneRound(0.270717806)),
     (((1, 3), (1, 9)), Pin::OneRound(8.413041149)),
     (((1, 3), (3, 7)), Pin::OneRound(8.438512889)),
@@ -321,6 +324,7 @@ const UNEQUAL: &[Case] = &[
     (((3, 6), (3, 9)), Pin::Same(9.430222882)),
     (((3, 6), (6, 9)), Pin::Same(13.049512692)),
     (((3, 7), (3, 10)), Pin::Same(20.593998220)),
+    (((3, 7), (7, 10)), Pin::OneRound(15.121879470)),
     (((3, 9), (6, 9)), Pin::Same(5.640755948)),
     (((3, 10), (7, 10)), Pin::OneRound(10.081225530)),
     (((4, 7), (4, 8)), Pin::Same(16.366407946)),
@@ -330,6 +334,7 @@ const UNEQUAL: &[Case] = &[
     (((4, 8), (7, 8)), Pin::Same(15.307289438)),
     (((4, 10), (7, 10)), Pin::OneRound(1.576028376)),
     (((5, 6), (5, 9)), Pin::Same(16.366407946)),
+    (((5, 6), (5, 11)), Pin::Refused),
     (((5, 6), (6, 9)), Pin::Same(15.418789809)),
     (((5, 6), (6, 11)), Pin::Same(11.070154472)),
     (((5, 9), (6, 9)), Pin::Same(15.307289438)),
@@ -389,11 +394,12 @@ fn a_convex_turn_that_does_not_mirror_is_cut_on_the_walls() {
     check(EQUAL, 2.0, 2.0);
 }
 
-/// Radii 2 and 1.5: the 53 turns scx builds. The other 7 stay refused, at the far end's
-/// cap or in the crease Boolean's cylinder pair (rows in the PF1959 hand-back).
+/// Radii 2 and 1.5: the 58 turns scx builds. Five of them meet two rounds on one wall whose
+/// cylinders are the oblique tee (row `PF1966`, `scx_ssi`'s nodal closed form; refused
+/// `SsiPair` `Unresolved` before). The other 2 stay refused at the far end's cap (`PF1965`).
 #[test]
 fn a_convex_turn_of_unequal_radii_is_cut_on_the_walls() {
-    assert_eq!(UNEQUAL.len(), 53);
+    assert_eq!(UNEQUAL.len(), 58);
     check(UNEQUAL, 2.0, 1.5);
 }
 
