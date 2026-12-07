@@ -52469,6 +52469,74 @@ Branch `area-blend-pf4-4`, on slice 3. PF820's end (`geom.rs` `Ctx::short`; the 
 - **Test** (`scx-blend` `tests/short_end.rs`): `a_law_round_whose_rail_stops_at_the_upright_s_end`: a valid solid, no face's edges crossing, the volume taken between the constant rounds' of radius 1 and 1.5 (each exact), and a constant law's equal to the round's. Changed on purpose (`stepped_chamfers.rs`): `an_edge_between_two_surfaces_is_not_taken_for_a_split` expected the crease front's chamfer and round of 0.5 refused at the step; they now end there on the crease's two faces, the slope's net rail stopping at the first, so the test asserts sound solids (`check`, `contract`) at 0.5 and 1 with the round taking less than the chamfer (the pin's answer on that body was not had: its extrude refused the profile). The smooth front is still refused. No test removed.
 - retries: none. slow-downs: a net end on two faces now pays `exact_net` and `met_between` (one nearest point of the shared edge on the net), and where that edge is not met `short`'s certified crossings and one cut; not measured on a built case (none in the rig moves; left to batch case-cost). sampled: none new. pin-shape: none. solidcore bugs: none.
 
+## offset-pf2 port slice 1 as built (12-06): PF716 thicken on a procedural offset, PF1147 rails on a procedural's arcs
+
+Branch `area-offset-pf2-1`. Rows PF716 and PF1147 (tier P, scx-offset). PF87's three named parts
+(#25032 capsule opened at its dome, #25120 notch on a torus seam, #24728 notched cone at every angle)
+are built on main d4620c821: `shell_open_smooth` (all 17), `pf87_shells::a_half_torus_notched_at_its_seam_shells`
+and `pin_fix_pf756` (all six, the every-angle test included) pass there. What is left of PF87 is
+#24797 (PF770/PF1677) and #24407's tight corners (PF971), staffed elsewhere.
+
+**PF716.** `thicken` of a sheet on a procedural offset (`Definition::Offset`, a fitted net and no exact
+one) was refused `SheetWhy::Net` in `Read::sweep`, which proves the swept sheet one to one on the
+surface's exact net (`Surface::to_nurbs`). The pin builds it from the offset's net (#23084 route,
+probe: the trough offset 0.5 towards its focus, then thickened 1: 6 faces, volume 76.1155239, the
+closed form 76.1155227, 1.6e-8). scx now sweeps the offset's base instead (`thicken.rs`
+`swept_net`): `S + s N_S = B + (d + s) N_B` exactly, so the sweep of `S` over heights `[lo, hi]` is the
+base's over `[d + lo, d + hi]`. That holds where `N_S = N_B`, both factors `1 - k d` positive, which
+the offset's fold check proved over its box (`Fold::Clear`), with the face's box inside it, the
+offset neither placed nor flipped; an offset of an offset recurses. Everything else with no exact
+net (sweeps, in-volume, drafted walls, a placed or flipped offset) stays `SheetWhy::Net`. The pin
+reads the fitted net; this is its exact form, so no Owed tag. The layers were already built by
+`offset_over` + `spline_rim::net_of` (certified within the approximation tolerance).
+Case: `thicken_spline::a_sheet_on_a_procedural_offset_thickens_to_its_closed_form`, the trough
+(`z = x^2/8`, 10 long) offset 0.5 by `offset_sheets`, thickened 1 towards the focus: volume
+76.1155203 against the closed form 76.1155227 (-3.2e-8), Solid. Cost of the op alone
+(`instructions:u`, one pinned core, best of 3, the run with check and volume skipped minus the run
+that also skips `thicken`): scx 0.236G, the pin's `shell_brep_simple` (create_offset_solid) 9.858G:
+0.024x.
+
+**PF1147.** `sheets/rail.rs` read the procedural surface at one fixed `near` (the uv of the pcurve's
+middle) for every parameter, so a rail across a revolution's quarter turn (or a conic generator's
+arc) was read on another arc's formula and its certified fit could be off the surface. Each reading
+now takes the arcs of its own middle, and the fit's breaks hold every place the uv passes from one
+arc to the next (`cut_breaks`: the mapped pcurve halved by interval enclosures down to a few ulps
+at each break, the pieces found at one break merged, none kept at an end). The arcs come from the
+new `Procedural::near_arcs` (scx-surface, public: the `cuts` the definition's `eval` picks by
+`near`). Live rails reach only offsets, whose `near_arcs` is `[None, None]`: no added work there
+(an early return). Test `sheets::rail::tests::a_rail_once_round_a_revolution_is_on_it_at_every_quarter`
+(once round a procedural cylinder: on the surface within its bound at 65 parameters, breaks at
+exactly 1/4, 1/2, 3/4); it fails with the fixed `near` (checked by reverting the reading).
+No pin case: an scx-internal fault.
+
+Tests added: the two above. None removed. sampled: none. retries: none. slow-downs: none (PF716
+0.024x the pin; PF1147 adds nothing on live rails). solidcore bugs: none. pin-shape: none. Ledger: no
+pin function maps to either row (both are scx's own reading of procedurals).
+
+## offset-pf2 port slice 2 as built (12-06): PF716, the procedurals with no exact route
+
+Branch `area-offset-pf2-2`, after slice 1. Ruled by the coordinator 12-07: port the remaining kinds from the
+pin's fitted net, Owed code 162.
+
+- `thicken.rs` `swept_net`: where the exact route of slice 1 (`exact_swept`) has no net, a procedural whose own
+  fitted net covers the face's box within the resolution's approximation tolerance (`Procedural::net_over`) is
+  swept on that net at height 0, and the thickened body owes `Owed::FittedSweep` (162, "fitted_sweep", pin method
+  `OffsetExecutive::shell_brep`): the net's points are within its bound of the surface, its normals unbounded, so
+  the one-to-one proof is the net's, not the surface's. The pin reads the same net and checks the built faces in
+  pairs. The kinds: path and screw sweeps, in-volume surfaces, drafted walls, placed or flipped offsets. A net
+  that does not cover the box or is not within the tolerance stays `SheetWhy::Net`.
+- `exact_swept` now reads `Surface::unmoved_offset` (new, public, scx-surface): `Surface::offset`'s own fold test,
+  so the two readings of "moving this offset is moving its base" are one.
+- Cases: no pin test and no corpus or rig case thickens a sheet on any of these kinds (the pin's thicken tests
+  sweep lines and arcs, which scx makes analytic or exact-net surfaces; the 11 rig thicken cases all built
+  before, unchanged). Test `thicken_spline::a_sheet_on_a_placed_procedural_offset_thickens_on_its_fitted_net`
+  (slice 1's trough turned in space: Solid, the closed form within 1.4e-6 relative, owes FittedSweep); main
+  refused it `SheetWhy::Net` (by reading). Sweeps, in-volume surfaces and drafted walls: no case, not built here.
+- Cost: the turned trough, op alone, scx 425.7G against the pin's 14.1G (30x), nearly all in the layers' nested
+  offset fit (`Surface::offset` folds no placed offset); docs/13 entry, SD row asked, `// perf:` at the site.
+- sampled: thicken.rs `swept_net` fitted branch, `Owed::FittedSweep`; cases: the test above; proof tried: none
+  (an interval jet of the definition's sweep over cells, as `crate::sweep` does on a net, is the owed proof).
+  retries: none. solidcore bugs: none. pin-shape: none.
 ### PF1737 as built (12-06, offset-spheroid1 slice 1)
 
 - Case: scx-offset `pin_move_pm1_5c::a_bore_through_a_spheroid_grows_by_its_meridians_minkowski_sum` (tg-batch5,
