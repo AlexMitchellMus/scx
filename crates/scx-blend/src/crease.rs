@@ -313,9 +313,10 @@ enum Taper {
         /// The round's cone.
         cone: scx_surface::Cone,
     },
-    /// A curved law's (row `PF1092`, ruled 12-05): the certified net of the round's
-    /// [`Blend`], the same surface the trace route builds ([`crate::crease_net`]). Every
-    /// section square to the edge is the start's scaled by `law(x) / r0` about the edge.
+    /// A curved rolling-ball law's (row `PF1092`, ruled 12-05) or a cross-section law's (row
+    /// `PF1746`): the certified net of the round's [`Blend`], the same surface the trace
+    /// route builds ([`crate::crease_net`]). Every section square to the edge is the start's
+    /// scaled by `law(x) / r0` about the edge.
     Net {
         /// The law, on the spine's parameter (the length from the edge's start).
         law: Law,
@@ -323,6 +324,9 @@ enum Taper {
         r0: f64,
         /// The edge's length.
         len: f64,
+        /// The net's sections lie square to the edge (a cross-section law's); else they are a
+        /// rolling ball's touch circles, leaning by the law's rate.
+        square: bool,
     },
 }
 
@@ -1823,6 +1827,9 @@ fn section(
     }
     let [ia, ib] = reading.into;
     let wedge = fmath::acos(ia.dot(ib).clamp(-1.0, 1.0));
+    // a curvature section (`Section::Smooth`, the pin's `Blend::Curvature`) is refused up
+    // front: it meets each support to the third order along its rail, a contact the crease
+    // Boolean's tangent proof (order two, a ball's) does not take (row `PF1746`)
     let circle = match ask.section {
         Section::Circle => true,
         Section::Chord => false,
@@ -1832,7 +1839,8 @@ fn section(
     // a radius law (row `PF1092`): one whose value does not vary is its constant size; a
     // linear one of the pin's round (the union of its balls) on a straight edge between
     // planes is its cone ([`Taper`]), on the spine's parameter (the length from the edge's
-    // start). Any other law stays refused.
+    // start); a curved one, or a cross-section law of any degree (row `PF1746`), the net.
+    // Any other law stays refused.
     let mut law = None;
     let constant;
     let size = match &ask.size {
@@ -1861,8 +1869,7 @@ fn section(
                 if !(turned.is_none()
                     && walls.iter().all(Option::is_none)
                     && ask.section == Section::Circle
-                    && x.measure() == Measure::Radius
-                    && x.round() == LawRound::RollingBall)
+                    && x.measure() == Measure::Radius)
                 {
                     return Ok(Err(RollWhy::Section));
                 }
@@ -2038,13 +2045,17 @@ fn section(
                 let folds = b
                     .balls_fold(run, cx.stop)
                     .map_err(|_| InsertError::Stopped)?;
-                if linear(x.values()) || folds.is_some() {
+                // a linear rolling-ball law is its cone (above); a cross-section law's
+                // sections are square to the edge, linear or not
+                let rolling = x.round() == LawRound::RollingBall;
+                if (rolling && linear(x.values())) || folds.is_some() {
                     return Ok(Err(RollWhy::Section));
                 }
                 Some(Taper::Net {
                     law: x,
                     r0: x.at(0.0),
                     len,
+                    square: !rolling,
                 })
             }
             _ => return Ok(Err(RollWhy::NotExact)),
@@ -3936,7 +3947,7 @@ fn region(
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
     match r.taper {
         Some(Taper::Cone { grow, cone, .. }) => return cone_region(r, grow, &cone, cuts, cx),
-        Some(Taper::Net { law, .. }) => {
+        Some(Taper::Net { law, square, .. }) => {
             // the region is cut by each end's plane, square to the edge or not (row PF1437)
             let Some(blend) = &r.blend else {
                 return Ok(Err(RollWhy::NotExact));
@@ -3947,6 +3958,7 @@ fn region(
                     dir: r.dir,
                     feet: r.feet,
                     law,
+                    square,
                     blend,
                 },
                 [(cuts[0].at, cuts[0].normal), (cuts[1].at, cuts[1].normal)],
