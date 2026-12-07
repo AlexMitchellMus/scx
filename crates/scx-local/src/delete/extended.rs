@@ -890,6 +890,9 @@ fn ring(
     // continuous, its own net and parameters kept inside (the pin's `extended_sides` with
     // `Continuity::Tangent`, [`scx_surface::extend_sides`]): the ring is the whole extended
     // surface, as the pin makes its face from the extended surface. A disc is not grown.
+    // A face round a closed direction with no seam edge then has the extended surface's seam
+    // moved into the gap ([`seam_in_gap`]); the extension runs along the open direction only,
+    // so the closed one's parameters are the source's.
     let mut whole: Option<Extent2d> = None;
     if disc.is_none() && matches!(surface, Surface::Nurbs(_)) {
         let grown = extend_sides(&surface, ContinueAs::Tangent, ext)?;
@@ -898,6 +901,12 @@ fn ring(
         }
         surface = grown.surface;
         whole = Some(grown.to);
+        if let Surface::Nurbs(n) = &surface
+            && let Some(moved) = seam_in_gap(n, uv)?
+        {
+            whole = Some(moved.domain());
+            surface = Surface::Nurbs(Arc::new(moved));
+        }
     }
     // A procedural face's surface by its own extension over the faces' box (a revolution's
     // generator continued, a blend's spine and sections, an extrusion's profile, an offset's
@@ -973,6 +982,52 @@ fn ring(
         surface,
         flip,
     }))
+}
+
+/// The NURBS surface `n` with its seam moved off the faces whose regions together are `uv`
+/// (PF1239): where `n` is closed in a direction and `uv` runs past an end of its domain there
+/// (a face round the turn with no seam edge, its loop crossing the surface's seam inside the
+/// face, its pcurves on the periodic cover), the seam goes to the middle of what the faces
+/// leave open of the turn, `[hi - L, lo]` for the faces over `[lo, hi]` and period `L`
+/// ([`NurbsSurface::seam_moved`]: the same point set, the parameters unchanged on the faces'
+/// side). The ring is the box of the new domain less the faces, so its own seam edge then lies
+/// in the gap, as where the surface's seam lay there already, and the faces' pcurves stand
+/// on it as they are. The pin's `ext_surface_rebuild` copies the face onto its extended
+/// surface and takes it out of it; where its seam lies is the parameterisation, not the
+/// shape. `None` where no seam is crossed, the faces leave no turn open, or the new seam
+/// would need the faces' pcurves moved by a period (`hi - L` and `lo` both below the
+/// domain's start: the seam is left).
+///
+/// # Errors
+///
+/// Those of [`NurbsSurface::seam_moved`] (a crease at the seam).
+fn seam_in_gap(
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    uv: Extent2d,
+) -> Result<Option<scx_nurbs_surface::NurbsSurface<3>>, LocalError> {
+    use scx_nurbs_surface::ParamAxis;
+    let d = n.domain();
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let Some(period) = n.period(axis) else {
+            continue;
+        };
+        let ((a, b), (lo, hi)) = match axis {
+            ParamAxis::U => ((d.x_min(), d.x_max()), (uv.x_min(), uv.x_max())),
+            ParamAxis::V => ((d.y_min(), d.y_max()), (uv.y_min(), uv.y_max())),
+        };
+        if a <= lo && hi <= b {
+            continue;
+        }
+        let t = 0.5 * ((hi - period) + lo);
+        if !(hi - lo < period && a < t && t < b) {
+            return Ok(None);
+        }
+        return Ok(Some(
+            n.seam_moved(axis, t)
+                .map_err(scx_surface::SurfaceError::from)?,
+        ));
+    }
+    Ok(None)
 }
 
 /// The pin's extended-surface rebuild for a cycle of one closed edge on one neighbour that

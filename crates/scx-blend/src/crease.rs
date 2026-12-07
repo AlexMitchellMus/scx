@@ -1262,7 +1262,14 @@ fn take(
         }
         // a run-on that changed a face farther off answers the refusal it had before
         if let Some(v) = ran_on
-            && ran_past(body, r, &pasts.map(|p| p.map(|(g, _)| g)), &done.changes).is_some()
+            && ran_past(
+                body,
+                plan,
+                r,
+                &pasts.map(|p| p.map(|(g, _)| g)),
+                &done.changes,
+            )
+            .is_some()
         {
             return Err(refuse(RollWhy::Cap { vertex: v }));
         }
@@ -1270,6 +1277,7 @@ fn take(
         // roll's refusal (row BL16-rest)
         if let Some(face) = ran_past(
             body,
+            plan,
             r,
             &cliffs_of.get(i).copied().unwrap_or([None; 2]),
             &done.changes,
@@ -3091,171 +3099,29 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
     })
 }
 
-/// The curved end face `g` (no plane to cap on) of the straight round `r` at `v`: a rail
-/// that left its face before `v` (no plane past `g` to stop it) or does not end on `g` at
-/// an edge of its own face runs on, and then the region is carried on past the edge's end
-/// as far as the part goes, the pin's crease trim (`fillet_overflow`'s `TrimAtCreases`) as
-/// for a planar end face ([`line_cap`], row `BL16-rest`). Where every rail ends on `g`, the
-/// end needs a cap on `g` itself, which is not built: [`RollWhy::NotPlane`].
+/// The curved end face `g` (no plane to cap on) of the straight round `r` at `v`: the region
+/// is carried on past the edge's end as far as the part goes ([`run_on`]), and the Boolean
+/// cuts it on `g`'s own surface. Where a rail left its face before `v` (no plane past `g` to
+/// stop it) that is the pin's crease trim (`fillet_overflow`'s `TrimAtCreases`) as for a
+/// planar end face ([`line_cap`], row `BL16-rest`). Where every rail ends on `g`, the round
+/// ends on `g`'s surface: the pin's Nx1 end there, or at an open end its cut by the end
+/// face's surface continued as itself (`cut_fillet_at_open_end` with `continued_surface`,
+/// tangency-labs/smlib@db4a655); the Boolean's cut on `g` is that section, exact where `g`
+/// is. Either way the run-on is taken only where every edge at `v` is convex (the body lies
+/// behind `g` there, checked by the caller) and changes no face past `g` ([`ran_past`]).
+/// (`_plan`, `_es` and `_tol` are its caller's, kept so the call in `end_cut` is unchanged.)
 #[allow(clippy::too_many_arguments)]
 fn curved_cap(
-    plan: &Plan,
+    _plan: &Plan,
     r: &Round,
-    es: &[EdgeId],
+    _es: &[EdgeId],
     body: &Brep,
     v: VertexId,
     at: Point3,
     g: FaceId,
-    tol: f64,
+    _tol: f64,
 ) -> Check<Cut> {
-    let (d, _, _) = at_end(r, v);
-    let mut runs_on = false;
-    for (k, foot) in r.feet.into_iter().enumerate() {
-        let o = r.start + foot;
-        if left(plan, r, k, o, at, d, tol) {
-            runs_on = true;
-            continue;
-        }
-        let Some(f) = r.faces.get(k).copied() else {
-            return Err(RollWhy::NotPlane { face: g });
-        };
-        match meets_end(body, r, es, (f, g), o, tol) {
-            Some(true) => {}
-            Some(false) => runs_on = true,
-            None => return Err(RollWhy::NotPlane { face: g }),
-        }
-    }
-    if !runs_on {
-        return Err(RollWhy::NotPlane { face: g });
-    }
     run_on(r, body, v, at, g)
-}
-
-/// Whether the rail through `o` along `r`'s edge meets the edge at the vertex between its
-/// face `f` and the end face `g` (both in `f`'s plane): `None` when that edge is a NURBS
-/// curve, or a conic out of the rail's plane.
-fn meets_end(
-    body: &Brep,
-    r: &Round,
-    es: &[EdgeId],
-    (f, g): (FaceId, FaceId),
-    o: Point3,
-    tol: f64,
-) -> Option<bool> {
-    let u = r.dir;
-    let uu = u.dot(u);
-    if uu.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-        return None;
-    }
-    let mut seen = false;
-    for e in es.iter().filter(|e| **e != r.edge) {
-        let edge = body.edge(*e)?;
-        let mut faces = edge.fins().map(|x| x.face);
-        if !(faces.clone().any(|x| x == f) && faces.any(|x| x == g)) {
-            continue;
-        }
-        seen = true;
-        let EdgeShape::Curve { curve, interval } = edge.shape() else {
-            return None;
-        };
-        let ts: Vec<f64> = match curve {
-            Curve::Line(l) => {
-                let w = l.direction();
-                let (uw, ww) = (u.dot(w), w.dot(w));
-                let den = uu * ww - uw * uw;
-                if den.abs() <= 1e-12 * uu * ww {
-                    continue;
-                }
-                let c = l.origin() - o;
-                vec![(c.dot(u) * ww - c.dot(w) * uw) / den]
-            }
-            Curve::Circle(c) => {
-                let t0 = (c.frame().origin() - o).dot(u) / uu;
-                let h = (c.frame().origin() - (o + u * t0)).length();
-                let rad = c.radius().mm();
-                if h > rad + tol {
-                    continue;
-                }
-                let s = ((rad * rad - h * h).max(0.0) / uu).sqrt();
-                vec![t0 - s, t0 + s]
-            }
-            // a conic in the rail's plane, as a planar face cut by a cone, a sphere or a
-            // torus leaves it (the pin's #26204 cut by any end face continued as itself)
-            Curve::Ellipse(c) => {
-                let [a, b] = [c.semi_x().mm(), c.semi_y().mm()];
-                let (aa, bb) = (a * a, b * b);
-                conic_meets(c.frame(), o, u, tol, |[x0, xu], [y0, yu]| {
-                    [
-                        xu * xu / aa + yu * yu / bb,
-                        2.0 * (x0 * xu / aa + y0 * yu / bb),
-                        x0 * x0 / aa + y0 * y0 / bb - 1.0,
-                    ]
-                })?
-            }
-            Curve::Hyperbola(c) => {
-                let [a, b] = [c.semi_x().mm(), c.semi_y().mm()];
-                let (aa, bb) = (a * a, b * b);
-                conic_meets(c.frame(), o, u, tol, |[x0, xu], [y0, yu]| {
-                    [
-                        xu * xu / aa - yu * yu / bb,
-                        2.0 * (x0 * xu / aa - y0 * yu / bb),
-                        x0 * x0 / aa - y0 * y0 / bb - 1.0,
-                    ]
-                })?
-            }
-            Curve::Parabola(c) => {
-                let f4 = 4.0 * c.focal().mm();
-                conic_meets(c.frame(), o, u, tol, |[x0, xu], [y0, yu]| {
-                    [yu * yu, 2.0 * y0 * yu - f4 * xu, y0 * y0 - f4 * x0]
-                })?
-            }
-            _ => return None,
-        };
-        let hit = ts.into_iter().any(|t| {
-            matches!(curve.invert(o + u * t, Some(interval)),
-                Ok(scx_curve::Inversion::Inside(foot)) if foot.distance <= tol)
-        });
-        if hit {
-            return Some(true);
-        }
-    }
-    seen.then_some(false)
-}
-
-/// The parameters `t` where the line `o + t u` crosses a conic in `frame`, the line lying in
-/// the conic's plane (to `tol`; `None` otherwise). `q` gives the conic's implicit equation
-/// along the line as the quadratic's coefficients `[A, B, C]` (`A t^2 + B t + C`) from the
-/// line's coordinates in the frame, `[x0, xu]` and `[y0, yu]` (`x = x0 + t xu`). A double
-/// root's rounding below zero is taken as the touch; a false root is dropped by the caller's
-/// foot on the edge within `tol`.
-fn conic_meets(
-    frame: &Frame,
-    o: Point3,
-    u: Vec3,
-    tol: f64,
-    q: impl Fn([f64; 2], [f64; 2]) -> [f64; 3],
-) -> Option<Vec<f64>> {
-    let (fx, fy, fz): (Vec3, Vec3, Vec3) = (frame.x().into(), frame.y().into(), frame.z().into());
-    let w = o - frame.origin();
-    let ul = u.length();
-    if ul.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
-        || u.dot(fz).abs() > 1e-9 * ul
-        || w.dot(fz).abs() > tol
-    {
-        return None;
-    }
-    let [a, b, c] = q([w.dot(fx), u.dot(fx)], [w.dot(fy), u.dot(fy)]);
-    if a.abs() <= 1e-14 * (b.abs() + c.abs()) {
-        return Some(if b == 0.0 { Vec::new() } else { vec![-c / b] });
-    }
-    let root = (b * b - 4.0 * a * c).max(0.0).sqrt();
-    // the stable pair: no cancellation between `-b` and the root
-    let h = -0.5 * (b + root.copysign(b));
-    Some(if h == 0.0 {
-        vec![0.0]
-    } else {
-        vec![h / a, c / h]
-    })
 }
 
 /// The open end of the circular round `r` at a crease `v` (row `PT7b`): an edge `c` at `v`
@@ -3630,11 +3496,14 @@ fn openings(body: &Brep, plan: &Plan, r: &Round) -> Vec<FaceId> {
 
 /// A face of `body` a run-on region (one cut past an end face `pasts`, [`line_cap`]) changed
 /// that is none of: the edge's faces, a face at one of the edge's ends, the end face run
-/// through, or a face across one of its edges. The run-on carries the round on through the
-/// end face to the creases beyond it, the pin's crease trim; a face farther off is another
-/// feature the prism reached, which the trim does not take.
+/// through, or a face across one of its edges, nor a face a rail of `r`'s chain leaves onto
+/// (the crease it is cut at, as [`strayed`] allows) or one across that face's edges (the
+/// rest of the crease the region cuts along the edge). The run-on carries the round on
+/// through the end face to the creases beyond it, the pin's crease trim; a face farther off
+/// is another feature the prism reached, which the trim does not take.
 fn ran_past(
     body: &Brep,
+    plan: &Plan,
     r: &Round,
     pasts: &[Option<FaceId>; 2],
     changes: &Changes,
@@ -3654,7 +3523,11 @@ fn ran_past(
             }
         }
     }
-    for &g in pasts.iter().flatten() {
+    let onto = plan.overflows().iter().filter_map(|o| match o {
+        Overflow::Leaves { chain, leave, .. } if *chain == r.chain => Some(leave.onto),
+        _ => None,
+    });
+    for g in pasts.iter().flatten().copied().chain(onto) {
         ok.push(g);
         if let Some(face) = body.face(g) {
             for u in face.uses() {

@@ -630,14 +630,31 @@ impl NurbsSurface<3> {
         // is taken where `t + L` is exact, `fl(fl(t + L) - L)`, an ulp of `t + L` from it at
         // most (the seam lies there, the point set is the same).
         let end = t + period;
-        let t = end - period;
-        if !(eft::two_sum(t, period).1 == 0.0 && eft::two_sum(end, -t) == (period, 0.0)) {
+        let seam = end - period;
+        if !(eft::two_sum(seam, period).1 == 0.0 && eft::two_sum(end, -seam) == (period, 0.0)) {
             return Err(crate::NurbsSurfaceError::NotClosed { axis });
         }
-        let (below, above) = closed.split(axis, t)?;
+        // A knot within that rounding of `t` or of the seam (a seam asked on a knot whose move
+        // by the period rounds) is where the net is cut, adding no knot an ulp beside it
+        // (whose copy moved by the period would round onto the old one, more than the
+        // degree's multiplicity there, PF1975); its parameter is then the seam's, an ulp of
+        // `t + L` away, as any `t` is moved.
+        let rounding = end.abs() * f64::EPSILON;
+        let cut = closed
+            .knot_vector(axis)
+            .knots()
+            .iter()
+            .copied()
+            .find(|&k| (k - t).abs() <= rounding || (k - seam).abs() <= rounding)
+            .unwrap_or(seam);
+        let (below, above) = closed.split(axis, cut)?;
         let kv = above.knot_vector(axis);
         let p = kv.degree();
-        let mut knots = kv.knots().to_vec();
+        let mut knots: Vec<f64> = kv
+            .knots()
+            .iter()
+            .map(|&k| if k == cut { seam } else { k })
+            .collect();
         knots.pop();
         knots.extend(
             below
@@ -645,7 +662,7 @@ impl NurbsSurface<3> {
                 .knots()
                 .iter()
                 .skip(p + 1)
-                .map(|&k| k + period),
+                .map(|&k| if k == cut { end } else { k + period }),
         );
         let u = KnotVector::new(p, knots)
             .map_err(|cause| crate::NurbsSurfaceError::Edit { axis, cause })?;

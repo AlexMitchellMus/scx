@@ -438,7 +438,6 @@ impl Sweep<'_> {
         while let Some((i, j)) = left.pop() {
             asked += 1;
             if asked > PAIRS {
-                eprintln!("LO26 pairs out");
                 return Ok(false);
             }
             step(budget, stop)?;
@@ -453,7 +452,6 @@ impl Sweep<'_> {
             };
             left.extend(p.into_iter().flat_map(|x| q.map(|y| (x, y))));
         }
-        eprintln!("LO26 proved in {asked} pairs, {} cells", self.cells.len());
         Ok(true)
     }
 }

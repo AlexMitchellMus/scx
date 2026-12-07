@@ -1999,3 +1999,49 @@ fn an_offset_of_a_revolution_of_no_torus_keeps_its_sides_round_the_axis() {
     assert_eq!(e.sides[1], SideGrown::AroundAxis);
     assert_eq!(e.to.x_interval(), face.x_interval());
 }
+
+/// PF1974/PF1975: a radius-5 cylinder's exact NURBS form round its whole turn (`u` its arc
+/// length over `[u0, u0 + 10 pi]`, closed), its seam moved onto one of its quarter knots
+/// whose move by the period rounds, then extended `Tangent` past its open sides. Before, the
+/// move left a sliver span an ulp wide beside the knot (refused `NotExact` here) or, where it
+/// fell at the end, five knots there (refused `Multiplicity` by the move). Each is now moved
+/// and extended, the extension the cylinder continued along `z`.
+#[test]
+fn a_cylinder_form_with_its_seam_moved_onto_a_rounding_knot_extends() {
+    use core::f64::consts::PI;
+    let cyl = Cylinder::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
+    for (u0, t) in [
+        (-4.0 * PI, -2.5 * PI),
+        (-4.0 * PI, 2.5 * PI),
+        (-4.0 * PI, 5.0 * PI),
+        (0.0, 5.0 * PI),
+        (-2.0 * PI, 5.0 * PI),
+        (0.0, 2.5 * PI),
+    ] {
+        let over = Extent2d::from_bounds(u0, 0.0, u0 + 10.0 * PI, 20.0).unwrap();
+        let form = Arc::new(cyl.to_nurbs(&over).unwrap()).with_smooth_periods();
+        let moved = form.seam_moved(ParamAxis::U, t).unwrap();
+        let grown = extend_sides(&Surface::Nurbs(Arc::new(moved)), ContinueAs::Tangent, 40.0)
+            .unwrap_or_else(|e| panic!("u0 {u0} t {t}: {e:?}"));
+        let (lo, hi) = (grown.to.x_min(), grown.to.x_max());
+        assert!(
+            (lo - t).abs() <= 1e-14 * t.abs().max(1.0),
+            "u0 {u0} t {t}: {lo}"
+        );
+        assert_eq!(hi - lo, 10.0 * PI, "u0 {u0} t {t}");
+        assert!(grown.to.y_min() <= -40.0 + 1e-9 && grown.to.y_max() >= 60.0 - 1e-9);
+        for i in 0..=20 {
+            let u = lo + f64::from(i) * (hi - lo) / 20.0;
+            for v in [-40.0, -10.0, 10.0, 60.0] {
+                let p = grown.surface.point(Point2::new(u, v));
+                let r = hypot(p.x, p.y);
+                assert!((r - 5.0).abs() < 1e-9, "u0 {u0} t {t} ({u}, {v}): r {r}");
+                assert!(
+                    (p.z - v).abs() < 1e-9,
+                    "u0 {u0} t {t} ({u}, {v}): z {}",
+                    p.z
+                );
+            }
+        }
+    }
+}
