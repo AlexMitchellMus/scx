@@ -55013,6 +55013,70 @@ Not portable: the pin's unit tests of the classifier's internals (`a_box_edge_ch
 
 - sampled: none. retries: none (no code changed). slow-downs: none (no code changed). solidcore bugs: none (the pin's refusals are its heuristics, not wrong answers). pin-shape: none.
 
+
+## ledger-hlr-1 port slice 2 as built (12-07, area-ledger-hlr-2): PF1857, curves lying on each other are crossed once
+
+- Pin: `hlr.rs` `crossings_past` (#26050) groups curves whose chords lie on each other end to end, chord for chord, and never tests a group's chords against each other, only against the other curves: K curves on each other cost K, not K^2. It also skips a pair of chords of two curves that lie on each other end to end (`coincide`).
+- scx before: `Work::image_cuts` crossed every pair of pieces whose boxes meet. A modelled thread seen along its axis puts every turn's edge on one circle. threads/1250 b12 (82 faces) made 329,024 chord pieces and 9.4M pairs, and the top view did not finish in 60 s.
+- Port, in `scx_hlr::visibility`:
+  - `groups`: each curve's group, decided on the images themselves. A group's curves have the same number of pieces. Each piece is a chord with a sag, a single straight piece, or a conic arc; each piece's control points are within half the zone of the first curve's, and its weight is the same, bit for bit. Every point of one curve is then the same combination of control points as the other's, so any two curves of a group lie within the zone: proved, not sampled.
+  - Buckets keyed by the pin's quantum (1e-6 of the scene's size) only index the candidates. Pairs within a group are not crossed.
+  - `coincide`: two straight pieces of curves with a sag whose ends lie within the zone of each other are not crossed.
+- Pin constants ported: the bucket quantum (1e-6 of the scene). The pin's 1e-9 x scale tolerances become the scene's zone, the distance at which scx's crossings are one meet. The pin's outermost-crossings collapse (pairs of more than 8 crossings) is not ported: curves within the zone of each other are overlaps in `scx_planar::crossings`.
+- Wall times, one thread, scx `prepare` + `hidden_lines` (top / front / iso), pin exact path (`freeform: true`) beside:
+
+| body | scx main | scx branch | pin |
+|---|---|---|---|
+| threads/1250 b12 | >60 s (stopped) / 0.50 / 1.41 | 2.71 / 0.45 / 1.35 | 2.11 / 1.63 / 4.99 |
+| threads/1995 b22 | not measured | 3.71 / 0.50 / 2.01 | 2.65 / 1.94 / 8.39 |
+| threads/2193 b12 | not measured | 1.00 / 0.30 / 0.60 | 0.90 / 1.10 / 3.74 |
+| threads/2209 b12 | not measured | 1.05 / 0.25 / 0.60 | see SD154 log |
+| threads/2406 b22 | not measured | 2.86 / 0.45 / 1.41 | see SD154 log |
+| threads/1395 b12 | not measured | 15.9 / 1.25 / 3.46 | 8.07 / 3.48 / 12.4 |
+| threads/2526 b81 | not measured | >120 (stopped) / 10.9 / 15.4 | see SD154 log |
+
+- Left (new row asked of the coordinator): threads/2526 top (three threads in holes). The holes' exact circles are crossed with the helix chords lying along them: 220,000 conic x chord pairs at about 180 us each in `scx_planar::crossings` (`Job<5>`, `halves`), near-tangent secants. Two ways on: a closed-form line-conic crossing in scx-planar, or the pin's cheap chord tests plus its outermost-crossings collapse.
+- Tests: scx-hlr `visibility::tests::{curves_lying_on_each_other_are_one_group, exact_straight_runs_are_not_grouped_but_lines_and_conics_are, chords_coincide_only_end_to_end_within_the_zone}`, and `tests/visibility.rs::stacked_equal_cylinders_seen_along_their_axis_draw_one_seen_circle` (along the axis every span decided and only the top rim seen; tilted, every span agrees with the stack's truth). None removed.
+- sampled: none (the grouping is a bound on the images). retries: none. slow-downs: added work is one pass over the items and a bucket map (O(pieces)), against the K^2 pairs saved; instructions not measured (wall times above). solidcore bugs: none. pin-shape: none.
+## ledger-blend-1 slice 6 as built (12-06, area-ledger-blend-1-6): PF1854 and PF1855, a plate's side or arc rounded alone at or past its thickness
+
+The case is pin #10843's plate again (1.1 thick, corner arcs of radius 8), with one top edge rounded alone.
+
+PF1854 is the front side's top edge rounded past the thickness. The plan has the round off the side wall, so the crease trim takes it, and it refused twice:
+- `smooth_edge` named the wall's edge into the corner cylinder a rollover (`Rollover`). That edge runs through an end of the round on its end faces (`OnEndFace`), and the face past it is the end face, which the end's cut reaches. So it is now passed over, as the `AtSmooth` and plain-join ends already were.
+- The run-on past the end face asked every edge at the vertex to be convex (`Cap`). The wall's edge into the cylinder is smooth. A smooth edge whose faces both bend away from the outside (`bulges_not`: each face's normal curvature across the edge, about its outward normal, at most `SMOOTH / size`) keeps the body behind the end face as a convex edge does, so it is now taken.
+
+The region then runs on past both smooth vertices, as the insert's ends already do at 1.09 and 1.1. Truth is the run-on's quadrature: the round's section at each y times the plate's length along x there, `front_run_on`, by tanh-sinh.
+
+| r | scx | truth | pin |
+|---|---|---|---|
+| 1.09 | 12.116980279 | 12.116980279 | 12.116980278 |
+| 1.2 | 14.732229049 | 14.732229049 | 14.732229049 |
+| 1.3 | 17.304625293 | 17.304625293 | refused `TooLarge` 1.09 |
+| 2.0 | 38.953731789 | 38.953731789 | not probed |
+
+The pin's refusal at 1.3 names a size below the 1.2 it builds: docs/12 `unseeded-fit-names-less-than-it-builds`.
+
+PF1855 is the corner arc rounded at exactly the thickness. Its wall rail lies on the wall's bottom edge, and the plan leaves it to the insert with smooth caps at both ends (`AtSmooth`).
+- `cap_by` gave no cap: the spoke down the wall is the whole vertical edge, and the whole-spoke kind was kept for `Next::InLoop` (row BL38c). A foot at the edge's far vertex is now `SpokeKind::Whole` under either rule (the short kind stays BL38c's).
+- The cap then leaves the wall with one loop of its rail and its bottom edge, coincident. Each support a whole spoke bares now goes to `consume` (row BL33), which removes such a face and merges the two edges, as it does for a collapsed edge's face.
+
+It builds 3.162867624, the pin's value and Pappus `(pi/2)(8 area - moment)` within 1e-9.
+
+Test added: `overflow_first::a_plate_s_side_or_arc_alone_at_or_past_its_thickness_builds`. It covers the front at 1.09, 1.1, 1.2, 1.3 and 2 against the quadrature within 1e-8, and the arc at h against Pappus. None removed.
+
+Ledger: the four unseeded rows' notes now say the plate's two gaps are fixed here.
+
+- sampled: none. retries: none. slow-downs: none on cases built before. The added work runs only where scx refused before (a smooth edge at a run-on's vertex, a whole spoke on a smooth cap), except one loop check per support a BL38c whole spoke bares.
+- solidcore bugs: `unseeded-fit-names-less-than-it-builds` (new). pin-shape: none.
+## ledger-offset-3 port slice 1 as built (12-06, area-ledger-offset3-1): a dome's inset ball touching the cavity (#22788); wall_room's repin1 split
+
+- `offset::thin_features::dome_void` -> `scx_offset::thin::voids_touch` (partial). The pin decides up front, in `shell_brep` before an inward closed shell, whether a dome (a sphere face holding its material inside, standing only on planes, radius past the wall) keeps its inset ball as a void of its own, and refuses by name (`ShellVoidsTouch`) where that ball touches a plane's inset at one point. scx's offset already built the void of its own at the closed form (the pin takes the dome off, shells, joins it back and cuts the ball; scx's offset of the sphere face is that ball), and refused the touch later, as `Local(Replace(ClosesBand))`. The touch is now refused by name before any offset, `OffsetError::VoidsTouch { face, at }` (Refused, `offset_voids_touch`). Partial: the pin proves every other face at least `r` from the centre by a certified face distance (`face_distance_lower_bound`); scx reads each face's box, a weaker certificate, so a face whose box comes nearer declines the decision and the shell goes on as before.
+- `offset::thin_features::domes` -> `scx_offset::thin::voids_touch` (the first touching dome, same scan).
+- `offset::wall_room::wall_room` -> `scx_offset::shell::shell` (the body of `shell_wall_room`, split out at pin 303f928276, #25854; same answers). `offset::wall_room::shell_wall_room_of_proved` -> not needed: speed only, a second `is_outward_solid` proof skipped; scx's room test reads the solid side from the body's regions.
+- Tests: scx-offset `pin_move_pm1_3a::a_dome_inset_by_half_its_radius_or_more_keeps_its_ball_as_a_void_of_its_own` (the pin's test of that name, ported whole: walls 2.4, 3 and 3.9 built Solid at the closed form to 1e-9, wall 2 refused `VoidsTouch` at (0, 0, 23)). None removed.
+- Costs (`instructions:u`, one pinned core, best of 3, the whole test): `a_dome_on_a_flat_face_shelled_by_its_radius_stays_solid` 551.753M -> 551.764M (+12k, 0.002%), `a_small_dome_on_a_cylinder_stays_solid` 193.669M -> 193.677M (+8k, 0.004%), `a_pad_exactly_twice_the_wall_wide_stays_solid` 60.884M -> 60.891M (+7k, 0.012%). The refused touch (wall 2) now refuses before the offset runs; its cost against main's later refusal is not measured (main has no such test binary).
+- sampled: none. retries: none. slow-downs: one scan of the faces per closed inward shell (above, at most 0.012%). solidcore bugs: none. pin-shape: none.
 ## ledger-brep-1 port slice 3 as built (12-06, area-ledger-brep-3): repin1 brep rows mapped by their parents
 
 - No code. 24 brep rows new at pin 303f928276 (1200 loc) are each a repin split or a helper of a function the ledger already maps, so each takes its parent's state and target (JUDGED, PI-brep):
@@ -55046,6 +55110,14 @@ The pin's `assembly::seams::spline_axis_in` takes an end of a spline closed in o
 
 - sampled: none. retries: none (no code changed). slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
 
+
+## ledger-weld-1 port slice 3 as built (12-06, area-ledger-weld-3): inside corners on rods and tubes (T29)
+
+- `Rod::of`, `Rod::off_axis`, `WallCut::inside`, `WallCut::ahead` -> `scx_weld::corner::{Rod, WallCut}`. Below 90 degrees inside, a wall that is the outside of a cylinder, with its material inside (the wall's bead leaves it away from the axis), cuts the other bead at that cylinder over `reach` either way along the axis (`WallCut::block` makes it with `scx_make::cylinder`). Any other curved wall is still `CornerWhy::WallNotPlane`. A bead that is not straight between planes keeps its plane block ahead of the vertex along the wall (the half block). The wall's squareness is checked for curved walls too, as in the pin.
+- The pin's `smooth`/`walls` propagation: plan returns each cut with its bound `lead / sine` and the run-on pairs; `beads::built` places each cut on its bead and on the beads it runs on into until their lengths pass the bound, else `CornerWhy::TooShort` at the corner (decided after all corners, not per corner). Spans at corners are refused before this, so runs are whole.
+- Toes inside a cut: `WallCut::span_of` clips a line to the rod (cylinder, axial slab, the ball of `2 reach`) and to the half block; `WallCut::holds_arc` excuses a circle trim (the rod's foot) inside a rod cut, in closed form, for the room check; `toe_normals_clear` passes over faces met inside a cut, as the pin's `excused` filter.
+- Tests (pin `blend_bead_section.rs` T29): `beads_in_a_corner_below_ninety_degrees_against_a_rod_are_cut_at_its_cylinder` (flat, convex, concave; sound, part unchanged, no weld vertex inside the rod or gusset), `beads_in_a_corner_between_two_rods_are_cut_at_each_other`, `a_rod_s_bead_no_longer_than_its_part_behind_the_gusset_is_refused_at_the_corner` (TooShort); unit test `a_point_lies_in_a_block_behind_its_wall_or_in_its_rod` replaces `a_line_through_a_block_is_clipped_to_it` on purpose (same line checks kept, rod and ahead added). Not ported: T292 (the three parts apart) and the turned-and-moved variant (test gap).
+- sampled: none. retries: none. slow-downs: none on built cases (curved-wall corners were refused before; the rod-gusset test takes about 20 s for three crowns in the test profile). solidcore bugs: none. pin-shape: none.
 ## step-hang1 slice 1 as built (12-06, area-step-hang1-1): PF1836, a STEP build that never ends, one budget for the build
 
 - The case: a 150-face imported solid (B-spline walls and edges, 356 mm from the origin, uncertainty 0.01 mm) never finished `build_closing_gaps` on main. Memory grew about 30 MB/s, the `1 << 30` budget did not run out, and a stop was slow to take. The pin builds it closed in 2.8 s.
@@ -55117,3 +55189,12 @@ A ledger and test slice: the swept-volume rows new at pin 303f928276 that scx al
 - 19 rows moved (18 kernel, 1 ops).
 - Tests: ported the pin's `an_end_mill_taken_round_a_rounded_corner` (closed form `60 60 15 - 3 (6 (40 + 10 pi) + 9 pi)`, to 1e-8, cut checked clean) and `a_flat_end_mill_profile` (brep-bench `cnc/flat-end-mill-profile`, 75 pieces, the pin's volume 147468.74388142145, to 1e-8, checked clean) in `scx-make` `tests/sweep_general.rs`; both pass on main's code (0.05 s and 0.86 s). Not portable: `an_arc_of_a_box_is_refused_by_name` (scx has no slide-round-an-arc motion; a Turn of a box is the box turned). None removed.
 - sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
+## ledger-offset-4 port slice 1 as built (12-06, area-ledger-offset-4): #25732, a feature on a shell's open face overhanging a round
+
+- `overhang::overhang_on_opening` -> `scx_offset::overhang::overhang_on_opening` (whole), called from `scx_offset::shell` for an inward shell with faces open, before anything is offset (as the pin's `shell_brep`). It refuses typed `OffsetUnsupported::Shell(ShellWhy::OverhangsRound { vertex })`, naming the vertex where the feature's foot crosses the tangent edge (the pin names its point).
+- `shared_edges`, `share_an_edge`, `edge_on_plane`, `points_on_plane`, `leaves_plane` -> the same names in `scx_offset::overhang` (whole). `edge_on_plane` reads `scx_curve::Curve::hull_points` over the edge's interval, else the corners of `Curve::enclose_over`'s box, as the pin's hull points, else certified box.
+- `outward_plane` -> replaced by `scx_bodyq::outward_plane`; `outward_normal_at` -> replaced by `scx_bodyq::face_normal_at` at the vertex's point (`overhang::outward_at` maps its refusals). A normal that cannot be read is not taken as the shape, as in the pin's second search; the pin's first search propagates the error, which for a valid solid does not arise. Stopped and Exhausted propagate.
+- Behaviour: the pin test's six overhanging bosses (x 13.60001, 13.6001, 13.61, 14, 15, 17.5999; 17.5999 is stress corpus S9698's) went from `Unsupported(TopologyChanges)` to the named refusal; the four that build (x 13 to 13.6) build to the pin's closed form within 1e-9, as before.
+- Tests: pin `a_boss_standing_on_the_open_face_over_a_round_is_refused_by_name` -> scx-offset tests/overhang.rs (same name; vertex on the tangent circle on the top's plane within 1e-6). Pin unit tests `a_line_on_an_oblique_plane_is_on_it_by_its_ends` -> ported (unit test in overhang.rs); `a_pyramids_slant_edge_is_on_its_side_faces_plane` -> `a_turned_blocks_edge_is_on_an_oblique_plane_by_its_ends` (scx has no pyramid maker: a block turned 45 degrees gives an edge whose axis box is off the plane while its ends are on it). Removed: none.
+- Cost (instructions:u, one core, best of 3, op = run less the run skipping the shell): built x 13: main 141,853,076, branch 141,858,023 (+4,947, the topology search). Refused x 14: main 66.92M, branch 46.84M (the shell refuses before the offset; the remainder is the test's own volume read of the part); x 17.5999: 65.01M -> 46.05M. Pin op not measured: the built cases' route is unchanged.
+- sampled: none. retries: none (the unreadable normal is skipped as not this shape, the pin's rule; nothing is retried). slow-downs: built shells with faces open read the open planes' vertices and their faces once (+4,947 instr on x 13). solidcore bugs: none. pin-shape: none.

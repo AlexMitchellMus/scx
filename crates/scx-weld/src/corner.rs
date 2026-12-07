@@ -10,7 +10,8 @@
 //! - an inside corner (each bead's floor toe heading along the other's joint) at 90° or
 //!   more: the beads are joined as they are;
 //! - an inside corner below 90°: each bead runs into the other's wall and is cut there by a
-//!   block ([`WallCut`]); its toes inside the block count as on their face;
+//!   block ([`WallCut`]: behind the wall's plane, or the wall's own cylinder where it is a
+//!   rod or a tube's outside); its toes inside the block count as on their face;
 //! - an outside corner of two beads: the first bead's end section turned about the floor's
 //!   normal to the second's end (a wrap-around, [`wrap`]); mitred when asked
 //!   ([`OutsideCorner::Mitre`]), and always with more beads at the corner (an L of sheets
@@ -26,7 +27,7 @@
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::op::Cx;
-use scx_make::{MakeError, Span, Turn, blended_revolve, block, prism, revolve};
+use scx_make::{MakeError, Span, Turn, blended_revolve, block, cylinder, prism, revolve};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::EFF_ZERO_RAD;
@@ -34,6 +35,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{PlanarError, Region, Segment};
+use scx_surface::Surface;
 
 use crate::foot::{EndReading, FIT};
 
@@ -46,8 +48,12 @@ pub(crate) fn slack(legs: [f64; 2]) -> f64 {
 
 /// A cut at an inside corner below 90°: the block behind a neighbour's wall that is taken
 /// from a bead, the square of side `4 reach` in the wall's plane through `o` (unit normal
-/// `n` into the wall), centred on `o` along `x` and `y`, swept `reach` along `n`. A toe
-/// inside the block counts as on its face ([`WallCut::holds`]): just what the cut removes.
+/// `n` into the wall), centred on `o` along `x` and `y`, swept `reach` along `n`; kept
+/// `ahead` of `o` along `x` it is half that square, from `o` out only. A toe inside the
+/// block counts as on its face ([`WallCut::holds`]): just what the cut removes. Behind a
+/// wall that is the outside of a cylinder (a tube or a rod, the pin's T29) the cut is that
+/// cylinder itself, `rod`, over `reach` either way along its axis from `o`: the wall's own
+/// surface, exact.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct WallCut {
     o: Point3,
@@ -55,6 +61,36 @@ pub(crate) struct WallCut {
     x: Vec3,
     y: Vec3,
     reach: f64,
+    rod: Option<Rod>,
+    ahead: bool,
+}
+
+/// A cylinder: a point of its axis, its unit axis and its radius.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Rod {
+    origin: Point3,
+    axis: Vec3,
+    radius: f64,
+}
+
+impl Rod {
+    /// The cylinder `surface` is, unbounded along its axis; `None` for any other surface.
+    pub(crate) fn of(surface: &Surface) -> Option<Self> {
+        let Surface::Cylinder(c) = surface else {
+            return None;
+        };
+        Some(Self {
+            origin: c.frame().origin(),
+            axis: c.frame().z().as_vec(),
+            radius: c.radius().mm(),
+        })
+    }
+
+    /// `p` less its part along the axis from the axis's point: its offset from the axis.
+    fn off_axis(&self, p: Point3) -> Vec3 {
+        let d = p - self.origin;
+        d - self.axis * d.dot(self.axis)
+    }
 }
 
 impl WallCut {
@@ -62,30 +98,150 @@ impl WallCut {
     /// `None` for a normal of no direction.
     fn new(o: Point3, n: Vec3, reach: f64) -> Option<Self> {
         let [x, y] = square_to(n)?;
-        Some(Self { o, n, x, y, reach })
+        Some(Self {
+            o,
+            n,
+            x,
+            y,
+            reach,
+            rod: None,
+            ahead: false,
+        })
     }
 
-    /// Whether `p` lies in the block, to `slack`.
+    /// The block kept ahead of `o` along `along` (a unit vector in the wall's plane): from
+    /// `o` out along it, not back. `None` for `along` off the plane (the pin's `1e-9`).
+    fn ahead(self, along: Vec3) -> Option<Self> {
+        (along.dot(self.n).abs() <= 1e-9).then(|| Self {
+            x: along,
+            y: self.n.cross(along),
+            ahead: true,
+            ..self
+        })
+    }
+
+    /// The cylinder `rod` over `reach` either way along its axis from `o`; `None` for an
+    /// axis of no direction.
+    fn inside(o: Point3, rod: Rod, reach: f64) -> Option<Self> {
+        let [x, y] = square_to(rod.axis)?;
+        Some(Self {
+            o,
+            n: rod.axis,
+            x,
+            y,
+            reach,
+            rod: Some(rod),
+            ahead: false,
+        })
+    }
+
+    /// Whether `p` lies in the block, to `slack`; in the cylinder, a toe also within
+    /// `2 reach` of the corner (no more than the plane's block excuses).
     pub(crate) fn holds(&self, p: Point3, slack: f64) -> bool {
         let d = p - self.o;
+        if let Some(rod) = self.rod {
+            return rod.off_axis(p).length() <= rod.radius + slack
+                && d.dot(rod.axis).abs() <= self.reach + slack
+                && d.length() <= 2.0 * self.reach + slack;
+        }
         let (depth, side) = (d.dot(self.n), 2.0 * self.reach + slack);
         depth > -slack
             && depth <= self.reach + slack
             && d.dot(self.x).abs() <= side
+            && (!self.ahead || d.dot(self.x) >= -slack)
             && d.dot(self.y).abs() <= side
     }
 
-    /// The parameters of the line `o + d t` inside the block to `slack` (its slabs
-    /// clipped in turn), `None` where it misses.
+    /// Whether the arc `c + rx cos t x + ry sin t y` (`frame`'s origin and axes), `t` in
+    /// `[lo, hi]`, lies wholly in the block to `slack` ([`WallCut::holds`] at every point):
+    /// read in closed form for a rod's cut and a circle (the rod's foot on a floor): its
+    /// centre's distance off the axis plus its radius within the rod's, its reach along the
+    /// axis within the cut's, and its farthest point from the corner within `2 reach`.
+    /// `false` otherwise, and for a box's cut, which takes lines only
+    /// ([`WallCut::span_of`]).
+    pub(crate) fn holds_arc(
+        &self,
+        frame: &Frame,
+        [rx, ry]: [f64; 2],
+        [lo, hi]: [f64; 2],
+        slack: f64,
+    ) -> bool {
+        let Some(rod) = self.rod else {
+            return false;
+        };
+        let (c, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
+        let r = rx.abs();
+        // a circle: every point lies within `r` of its centre, off the axis and along it
+        let tilt = r * (x.dot(rod.axis).abs() + y.dot(rod.axis).abs());
+        let d = c - self.o;
+        if r != ry.abs()
+            || rod.off_axis(c).length() + r > rod.radius + slack
+            || d.dot(rod.axis).abs() + tilt > self.reach + slack
+        {
+            return false;
+        }
+        // `|p(t) - o|² = k + a cos t + b sin t`, its most at an end or where its derivative
+        // is zero
+        let (k, a, b) = (d.dot(d) + r * r, 2.0 * rx * d.dot(x), 2.0 * ry * d.dot(y));
+        let at = |t: f64| {
+            let (sin, cos) = fmath::sin_cos(t);
+            k + a * cos + b * sin
+        };
+        let mut most = at(lo).max(at(hi));
+        let turn = fmath::atan2(b, a);
+        let first = ((lo - turn) / core::f64::consts::TAU).ceil();
+        if first.is_finite() {
+            let mut t = turn + first * core::f64::consts::TAU;
+            while t <= hi {
+                most = most.max(at(t));
+                t += core::f64::consts::TAU;
+            }
+        }
+        let ball = 2.0 * self.reach + slack;
+        most <= ball * ball
+    }
+
+    /// The parameters of the line `o + d t` inside the block to `slack` (the region
+    /// [`WallCut::holds`] reads, convex, so one span), `None` where it misses: the box's
+    /// slabs clipped in turn, or the rod's axial slab, its cylinder and the ball of `2 reach`
+    /// about the corner.
     pub(crate) fn span_of(&self, o: Point3, d: Vec3, slack: f64) -> Option<[f64; 2]> {
         let r = o - self.o;
-        let side = 2.0 * self.reach + slack;
-        let slabs = [
-            (self.n, -slack, self.reach + slack),
-            (self.x, -side, side),
-            (self.y, -side, side),
-        ];
         let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+        let mut clip = |a: f64, b: f64| {
+            lo = lo.max(a);
+            hi = hi.min(b);
+        };
+        let side = 2.0 * self.reach + slack;
+        let slabs = if let Some(rod) = self.rod {
+            // `|q(t)|² <= m²` for `q` affine in `t`: a quadratic's span
+            let within = |q0: Vec3, q1: Vec3, m: f64| -> Option<[f64; 2]> {
+                let (a, b, c) = (q1.dot(q1), q0.dot(q1), q0.dot(q0) - m * m);
+                if a == 0.0 {
+                    return (c <= 0.0).then_some([f64::NEG_INFINITY, f64::INFINITY]);
+                }
+                let disc = b * b - a * c;
+                (disc >= 0.0).then(|| {
+                    let root = disc.sqrt();
+                    [(-b - root) / a, (-b + root) / a]
+                })
+            };
+            let off = rod.off_axis(o);
+            let along = d - rod.axis * d.dot(rod.axis);
+            let [a, b] = within(off, along, rod.radius + slack)?;
+            clip(a, b);
+            let [a, b] = within(r, d, side)?;
+            clip(a, b);
+            [(rod.axis, -self.reach - slack, self.reach + slack)].to_vec()
+        } else {
+            let back = if self.ahead { -slack } else { -side };
+            [
+                (self.n, -slack, self.reach + slack),
+                (self.x, back, side),
+                (self.y, -side, side),
+            ]
+            .to_vec()
+        };
         for (axis, a, b) in slabs {
             let (k, v) = (r.dot(axis), d.dot(axis));
             if v == 0.0 {
@@ -95,18 +251,26 @@ impl WallCut {
                 continue;
             }
             let (t1, t2) = ((a - k) / v, (b - k) / v);
-            lo = lo.max(t1.min(t2));
-            hi = hi.min(t1.max(t2));
+            clip(t1.min(t2), t1.max(t2));
         }
         (lo <= hi).then_some([lo, hi])
     }
 
-    /// The block as a body (the pin's `wall_block`).
+    /// The block as a body (the pin's `wall_block`): the box behind the wall's plane, or
+    /// the cylinder from `reach` below the corner along the axis to `reach` above it.
     pub(crate) fn block(&self, cx: &mut Cx<'_>) -> Result<Brep, PieceFault> {
         let h = 2.0 * self.reach;
-        let origin = self.o - self.x * h - self.y * h;
+        if let Some(rod) = self.rod {
+            let base = self.o - rod.off_axis(self.o) - rod.axis * self.reach;
+            let frame = Frame::new(base, rod.axis, self.x).ok_or(PieceFault::Frame)?;
+            let made = cylinder(&frame, Length::from_mm(rod.radius), Length::from_mm(h), cx);
+            return Ok(made.map_err(PieceFault::Make)?.body);
+        }
+        // from the vertex out only, where it is kept ahead
+        let (back, wide) = if self.ahead { (0.0, h) } else { (h, 2.0 * h) };
+        let origin = self.o - self.x * back - self.y * h;
         let frame = Frame::new(origin, self.n, self.x).ok_or(PieceFault::Frame)?;
-        let size = [2.0 * h, 2.0 * h, self.reach].map(Length::from_mm);
+        let size = [wide, 2.0 * h, self.reach].map(Length::from_mm);
         Ok(block(&frame, size, cx).map_err(PieceFault::Make)?.body)
     }
 }
@@ -164,14 +328,16 @@ pub enum CornerWhy {
     NoFloor,
     /// One bead turns inside and the other outside.
     Mixed,
-    /// Below 90° inside, a wall is not a plane (each bead is cut in the other's plane); or
+    /// Below 90° inside, a wall is neither a plane nor the outside of a cylinder (each bead
+    /// is cut at the other's wall: its plane, or the cylinder itself); or
     /// wrapped outside with a wall leaning out over its bead, a wall is not a plane (the
     /// part's corner is cut from the wrap behind both walls' planes).
     WallNotPlane,
     /// Below 90° inside or mitred outside, a wall is not square to the floor at the corner
     /// to the weld's fit (the cut's block and the mitre are sized for a square wall).
     WallNotSquare,
-    /// Below 90° inside, a bead is no longer than its part behind the other's wall.
+    /// Below 90° inside, a bead, with the beads it runs on into smoothly, is no longer than
+    /// its part behind the other's wall.
     TooShort,
     /// Mitred outside, a joint is not straight between two planes (each bead is carried
     /// past the vertex along its own line).
@@ -315,12 +481,18 @@ pub(crate) struct Wrap {
     pub plain: bool,
 }
 
-/// What a corner adds: the cuts on each end's bead (by end index), the wraps, and how far
-/// each mitred end's bead is carried past the vertex (by end index).
+/// What a corner adds: the cuts on each end's bead (by end index) with the bound on the
+/// bead's part behind the wall (`lead / sine`; none for a mitre's cut), the wraps, how far
+/// each mitred end's bead is carried past the vertex (by end index), and the pairs of ends
+/// that run on smoothly into each other (by end index). A bead no longer than its part
+/// behind a wall has the cut placed on the beads it runs on into as well (the pin's T29: a
+/// tube's foot split by its seam near the corner), across corners
+/// ([`crate::beads`]).
 pub(crate) struct CornerPlan {
-    pub cuts: Vec<(usize, WallCut)>,
+    pub cuts: Vec<(usize, WallCut, Option<f64>)>,
     pub wraps: Vec<Wrap>,
     pub carry: Vec<(usize, f64)>,
+    pub smooth: Vec<[usize; 2]>,
 }
 
 /// The corner at `at` of `ends` with the signed sagitta `sagitta`, an outside pair met as
@@ -335,6 +507,7 @@ pub(crate) fn plan(
         cuts: Vec::new(),
         wraps: Vec::new(),
         carry: Vec::new(),
+        smooth: Vec::new(),
     };
     for a in 0..ends.len() {
         for b in (a + 1)..ends.len() {
@@ -394,6 +567,7 @@ fn pair(
     // collinear pieces share both their faces)
     let sine = away_a.cross(away_b).length();
     if sine <= EFF_ZERO_RAD && away_a.dot(away_b) < 0.0 {
+        out.smooth.push([a, b]);
         return Ok(());
     }
     // the face both beads lie on (the floor), and each bead's other face (its wall)
@@ -452,30 +626,57 @@ fn pair(
         // below 90° each bead runs into the other's wall: cut it there (90° to rounding
         // is the plain join, the same body)
         if away_a.dot(away_b) > EFF_ZERO_RAD {
-            if !(ea.planar(wa) && eb.planar(wb)) {
-                return Err(CornerWhy::WallNotPlane);
-            }
+            // each wall square to the floor, as round an outside corner: the block is sized
+            // for a square wall (a bead's part behind a leaning wall runs farther along it
+            // than `lead / sine`)
             if off(ea, ja, wa) + off(eb, jb, wb) > FIT {
                 return Err(CornerWhy::WallNotSquare);
             }
             // each bead's part behind the other's wall runs at most `lead / sine` along it
-            for (me, e, wall, w, u) in [(a, ea, eb, wb_dir, ub), (b, eb, ea, wa_dir, ua)] {
+            // (a curved wall is the outside of a cylinder, convex toward the bead: it recedes
+            // from the other bead, whose part behind it is shorter still)
+            for (me, e, wall, ww, w, u) in
+                [(a, ea, eb, wb, wb_dir, ub), (b, eb, ea, wa, wa_dir, ua)]
+            {
                 let lead = e.legs[0].max(e.legs[1]) + sagitta.abs();
-                if lead / sine >= e.end.length {
-                    return Err(CornerWhy::TooShort);
-                }
-                let mut n = wall
-                    .end
-                    .away
-                    .cross(w)
-                    .normalized()
-                    .ok_or(CornerWhy::WallNotSquare)?
-                    .as_vec();
-                if n.dot(u) > 0.0 {
-                    n = -n;
-                }
-                let cut = WallCut::new(vertex, n, 4.0 * lead / sine).ok_or(CornerWhy::NoFloor)?;
-                out.cuts.push((me, cut));
+                let reach = 4.0 * lead / sine;
+                let cut = if wall.planar(ww) {
+                    let mut n = wall
+                        .end
+                        .away
+                        .cross(w)
+                        .normalized()
+                        .ok_or(CornerWhy::WallNotSquare)?
+                        .as_vec();
+                    if n.dot(u) > 0.0 {
+                        n = -n;
+                    }
+                    let block = WallCut::new(vertex, n, reach).ok_or(CornerWhy::NoFloor)?;
+                    // a curved bead (a tube's foot) can come round behind the wall's plane
+                    // far from the corner, past the wall: its block is kept ahead of the
+                    // vertex along the wall's foot, where the wall is; every point of the
+                    // bead near the corner lies there (inside the corner its floor's foot
+                    // leaves toward the wall's bead)
+                    if e.straight {
+                        block
+                    } else {
+                        block.ahead(wall.end.away).ok_or(CornerWhy::NoFloor)?
+                    }
+                } else {
+                    // the outside of a cylinder whose material is inside it (the wall's own
+                    // bead leaves it along the floor away from its axis); any other curved
+                    // wall is refused
+                    let rod = wall
+                        .end
+                        .rods
+                        .get(ww)
+                        .copied()
+                        .flatten()
+                        .filter(|r| u.dot(r.off_axis(vertex)) > 0.0)
+                        .ok_or(CornerWhy::WallNotPlane)?;
+                    WallCut::inside(vertex, rod, reach).ok_or(CornerWhy::NoFloor)?
+                };
+                out.cuts.push((me, cut, Some(lead / sine)));
             }
         }
         return Ok(());
@@ -567,7 +768,7 @@ fn pair(
                 .ok_or(CornerWhy::Overlap)?
                 .as_vec();
             let cut = WallCut::new(vertex, n, 2.0 * (carry + lead)).ok_or(CornerWhy::Overlap)?;
-            out.cuts.push((me, cut));
+            out.cuts.push((me, cut, None));
             out.carry.push((me, carry));
         }
     }
@@ -811,7 +1012,7 @@ fn circumcentre(a: Point2, b: Point2, c: Point2) -> Option<Point2> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
-    use super::{Profile, WallCut, turned_gap};
+    use super::{Profile, Rod, WallCut, turned_gap};
     use crate::foot::FIT;
     use scx_num::vector3d::{Point3, Vec3};
 
@@ -879,19 +1080,51 @@ mod tests {
         assert!((gap - 0.0131).abs() < 1e-4, "{gap}");
     }
 
-    /// A line through a block is clipped to its slabs; one beside it misses.
+    /// A point in the block lies in it; one in front of the wall does not. Kept ahead, a
+    /// point behind the vertex along the wall does not either; a rod's cut holds the points
+    /// inside its cylinder near the corner only.
     #[test]
-    fn a_line_through_a_block_is_clipped_to_it() {
-        let cut = WallCut::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 1.0).unwrap();
+    fn a_point_lies_in_a_block_behind_its_wall_or_in_its_rod() {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let cut = WallCut::new(o, Vec3::new(1.0, 0.0, 0.0), 1.0).unwrap();
+        assert!(cut.holds(Point3::new(0.5, 1.9, -1.9), 0.0));
+        assert!(!cut.holds(Point3::new(-0.1, 0.0, 0.0), 0.0));
         let [a, b] = cut
             .span_of(Point3::new(-5.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 0.0)
             .unwrap();
         assert_eq!([a, b], [5.0, 6.0]);
-        assert!(cut.holds(Point3::new(0.5, 1.9, -1.9), 0.0));
-        assert!(!cut.holds(Point3::new(-0.1, 0.0, 0.0), 0.0));
+        let beside = cut.span_of(Point3::new(-5.0, 3.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 0.0);
+        assert!(beside.is_none());
+        let ahead = cut.ahead(Vec3::new(0.0, 1.0, 0.0)).unwrap();
+        let [a, b] = ahead
+            .span_of(Point3::new(0.5, -5.0, 0.0), Vec3::new(0.0, 1.0, 0.0), 0.0)
+            .unwrap();
+        assert_eq!([a, b], [5.0, 7.0]);
+        assert!(ahead.holds(Point3::new(0.5, 1.9, -1.9), 0.0));
+        assert!(!ahead.holds(Point3::new(0.5, -0.1, 0.0), 0.0));
+        assert!(cut.ahead(Vec3::new(1.0, 0.0, 0.0)).is_none());
+        let rod = Rod {
+            origin: Point3::new(-10.0, 0.0, 5.0),
+            axis: Vec3::new(0.0, 0.0, 1.0),
+            radius: 10.0,
+        };
+        let cut = WallCut::inside(o, rod, 1.0).unwrap();
+        assert!(cut.holds(Point3::new(-0.5, 0.5, 0.5), 0.0));
+        assert!(!cut.holds(Point3::new(0.1, 0.0, 0.0), 0.0));
+        assert!(!cut.holds(Point3::new(-0.5, 0.0, 1.5), 0.0));
+        assert!(!cut.holds(Point3::new(-1.5, 1.5, 0.5), 0.0));
+        // along x through the corner: the rod's wall at 0, the ball at -2
+        let [a, b] = cut
+            .span_of(Point3::new(-5.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 0.0)
+            .unwrap();
         assert!(
-            cut.span_of(Point3::new(-5.0, 3.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 0.0)
-                .is_none()
+            (a - 3.0).abs() < 1e-12 && (b - 5.0).abs() < 1e-12,
+            "{a} {b}"
         );
+        // up the axis's direction 0.5 in: the axial slab, -1 to 1
+        let [a, b] = cut
+            .span_of(Point3::new(-0.5, 0.0, -5.0), Vec3::new(0.0, 0.0, 1.0), 0.0)
+            .unwrap();
+        assert_eq!([a, b], [4.0, 6.0]);
     }
 }
