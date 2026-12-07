@@ -185,6 +185,9 @@ pub fn trace_zeros(
             Err(Halt::Rule(never)) => match never {},
         }
     }
+    // A fold along a crease between cells joins the crossings either side of it (PF1935).
+    let folds = crease::folds(over, &uvs, &fields, &arcs, &ports, tol);
+    arcs.extend(folds);
     let chains = match link(over, &arcs, &ports) {
         Ok(c) => c,
         Err(s) => return Ok(Err(stall(s))),
@@ -3102,6 +3105,8 @@ pub(super) fn link(
     }
     Ok(chains)
 }
+
+mod crease;
 
 #[cfg(test)]
 mod tests;
