@@ -174,16 +174,17 @@ fn radial(draft: &Draft, edge: EdgeId, free: bool, zone: f64) -> Result<Vec<Fin>
     let mut run: Vec<Leaving> = Vec::new();
     for (i, l) in leaving.iter().enumerate() {
         run.push(*l);
-        // Moving the sample by `rho` turns each face's `d` by up to its `kmax rho`, so
-        // directions closer than both turns together (plus the angles' rounding) leave in
-        // one direction at the body's resolution: #9216's r 3.5 wall, its circle 2.6e-8 off
-        // the pinch, leaves 7.4e-9 off the slit's plane (PF1670). Their bends order them
-        // wherever it matters: where a direction gap `a` and a bend gap `b` disagree, the
-        // faces stand at most `a^2 / 2b` apart, and with `a <= (kx + ky) rho` and `b` past
-        // the slack below that is under `rho / 4`.
+        // Moving the sample by `rho` turns each face's `d` by about its `kmax rho`, so
+        // directions within the pair's spread, `2 kmax rho + TIED / 2` per fin (scx-check's
+        // radial spread, one rule for both), leave in one direction at the body's
+        // resolution: #9216's r 3.5 wall, its circle 2.6e-8 off the pinch, leaves 7.4e-9 off
+        // the slit's plane (PF1670). Their bends order them wherever it matters: where a
+        // direction gap `a` and a bend gap `b` disagree, the faces stand at most `a^2 / 2b`
+        // apart, and with `a <= 2 (kx + ky) rho` and `b` past the slack below that is
+        // within `rho`.
         if leaving
             .get(i + 1)
-            .is_some_and(|m| m.angle - l.angle <= TIED + (l.kmax + m.kmax) * rho)
+            .is_some_and(|m| m.angle - l.angle <= TIED + 2.0 * (l.kmax + m.kmax) * rho)
         {
             continue;
         }

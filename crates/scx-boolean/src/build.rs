@@ -449,7 +449,7 @@ fn selected(
             at: Entity::Face(at),
         }))
     };
-    let mut slits: Vec<(EdgeId, FaceId, FaceId)> = Vec::new();
+    let mut slits: Vec<(EdgeId, FaceId, FaceId, Side)> = Vec::new();
     for (i, s) in ff.sections.iter().enumerate() {
         let e = *m.sections.get(i).ok_or_else(defect)?;
         if s.contact != analytic::Contact::Tangent || !keeps(s.faces) {
@@ -477,7 +477,7 @@ fn selected(
                 if !slit(&mut m, e, p, doc, budget, stop)? {
                     return lost(of);
                 }
-                slits.push((e, p, of));
+                slits.push((e, p, of, side));
             }
         }
     }
@@ -510,14 +510,26 @@ fn selected(
             if !slit(&mut m, e, p, doc, budget, stop)? {
                 return lost(l.face);
             }
-            slits.push((e, p, l.face));
+            slits.push((e, p, l.face, other));
         }
     }
     // A slit is a contact only beside two faces of the other side: else the line bounds
-    // nothing kept there, and it stays refused as before.
-    for &(e, p, of) in &slits {
+    // nothing kept there, and it stays refused as before. Where the other side already
+    // meets itself along the line (its own edge of four or more fins there, PF1672: a
+    // plane tangent to two cylinders), the slit joins that edge: every fin beside the
+    // slit's two is a kept face of the other side, an even count. Their radial order is
+    // then the Boolean's certified one ([`pinch::order_fins`] in [`edges`]), which refuses
+    // faces it cannot tell apart; any other count stays refused.
+    for &(e, p, of, side) in &slits {
         let fins: Vec<_> = m.draft.edge(e).ok_or_else(defect)?.fins().collect();
-        if fins.len() != 4 || fins.iter().filter(|f| f.face == p).count() != 2 {
+        let twice = fins.iter().filter(|f| f.face == p).count() == 2;
+        let joins = fins.len() > 4
+            && fins.len() % 2 == 0
+            && fins
+                .iter()
+                .filter(|f| f.face != p)
+                .all(|f| kept.get(&f.face).is_some_and(|k| k.side != side));
+        if !twice || (fins.len() != 4 && !joins) {
             return lost(of);
         }
     }
