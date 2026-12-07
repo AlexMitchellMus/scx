@@ -1121,6 +1121,149 @@ fn rod_shaped_spans_take_less_than_square() {
     }
 }
 
+/// TG12 (FB-c, `ramp_sagitta`): a convex bead on a curved joint with tapered ends. The ball
+/// half sunk in the plate, legs 3 and 3: a station at share `f` of the zone has legs `3 f`
+/// and sagitta `h f`, and its toes lean differently with `f` (the ball curves away under the
+/// chord), so its own bound `(c / 2) tan(lean / 2)` over `f` falls from the whole section's
+/// 1.0439 (`f = 1`) to the flat corner's limit `(sqrt 18 / 2) tan(pi / 8) = 0.8787` (`f -> 0`,
+/// the plate against the ball's vertical tangent plane, toes 45 degrees). So `h = 0.95` is
+/// under the whole section's bound, and a square-ended bead builds, but a tapered end's zone
+/// has a station past its own: refused as `EndCutsFace` at that station's root, on the joint
+/// (the circle of radius 10 at the plate's top). Under the limit, `h = 0.85`, the same
+/// tapered bead builds.
+#[test]
+fn a_tapered_end_on_a_curved_joint_refuses_a_sagitta_past_its_stations_bound() {
+    let (body, edge, plate) = ball_on_plate();
+    let whole = 1.0438;
+    let limit = f64::sqrt(18.0) / 2.0 * fmath::tan(PI / 8.0);
+    assert!((limit - 0.8787).abs() < 1e-4, "{limit}");
+    let sagitta = 0.95;
+    assert!(limit < sagitta && sagitta < whole);
+    let joint = || rod_joint(edge, plate, legs(3.0, 3.0));
+    let square = BeadRun::new(&[(0.1, 0.9)], [BeadEnd::Square; 2]).unwrap();
+    let b = run_along(&body, joint(), Crown::Convex(mm(sagitta)), &square)
+        .unwrap_or_else(|e| panic!("square ends at {sagitta}: {e:?}"));
+    assert_solid(&b.done.body);
+    let tapered = BeadRun::new(&[(0.1, 0.9)], [BeadEnd::Taper; 2]).unwrap();
+    let err = run_along(&body, joint(), Crown::Convex(mm(sagitta)), &tapered).unwrap_err();
+    let BeadError::Refused(BeadRefusal::EndCutsFace { at }) = err else {
+        panic!("{err:?}")
+    };
+    assert!(at.z.abs() < 1e-6, "{at:?}");
+    close(fmath::hypot(at.x, at.y), ROD, 1e-6);
+    let b = run_along(&body, joint(), Crown::Convex(mm(0.85)), &tapered)
+        .unwrap_or_else(|e| panic!("tapered at 0.85: {e:?}"));
+    assert_solid(&b.done.body);
+}
+
+/// TG13 (FB-c, `weigh_tips`): a rational (arc) crown tapered to its tips. On the square
+/// corner (legs 5, chord `sqrt 50`) a convex arc of sagitta 1 turns `4 atan(2 h / c)` and a
+/// two-piece rational quadratic holds it with weights `1, cos(turn / 4), 1, cos(turn / 4), 1`
+/// (each half turns `turn / 2`). Every station's arc is the whole one scaled (legs and
+/// sagitta by the same share), so every row of the zone's net, the tip's (the root five
+/// times over, on the edge's own line, 3 from the start and 18 along it) included, carries
+/// those weights: the tip's weights are the next row's, not the root's 1s, which would bend
+/// the net's weights along the zone.
+#[test]
+fn a_rational_crown_tapered_to_its_tip_keeps_its_arc_weights_at_the_tip() {
+    let b = along(Crown::Convex(mm(1.0)), &[(0.1, 0.6)], [BeadEnd::Taper; 2]).unwrap();
+    assert_solid(&b.done.body);
+    let turn = 4.0 * fmath::atan(2.0 * 1.0 / f64::sqrt(50.0));
+    let w = fmath::cos(turn / 4.0);
+    let want = [1.0, w, 1.0, w, 1.0];
+    let mut tips = Vec::new();
+    for &id in &b.faces.crowns {
+        let Surface::Nurbs(net) = b.done.body.face(id).unwrap().surface() else {
+            panic!("a crown that is not a net")
+        };
+        let weights = net.weights().expect("an arc crown is rational");
+        assert_eq!(weights.ncols(), 5);
+        for (i, row) in weights.rows().enumerate() {
+            for (got, want) in row.iter().zip(want) {
+                assert!((got - want).abs() < 1e-9, "row {i}: {row:?} against {want}");
+            }
+        }
+        let points = net.points();
+        for i in [0, points.nrows() - 1] {
+            let row = points.row(i).unwrap();
+            if row.iter().all(|q| {
+                (q[0] - row[0][0]).abs() < 1e-9
+                    && (q[1] - row[0][1]).abs() < 1e-9
+                    && (q[2] - row[0][2]).abs() < 1e-9
+            }) {
+                tips.push(row[0]);
+            }
+        }
+    }
+    assert_eq!(tips.len(), 2, "a tip row at each end: {tips:?}");
+    for q in tips {
+        assert!(q[0].abs() < 1e-9 && q[1].abs() < 1e-9, "{q:?}");
+        let along = q[2];
+        assert!(
+            (along - 3.0).abs() < 1e-9 || (along - 18.0).abs() < 1e-9,
+            "{q:?}"
+        );
+    }
+}
+
+/// TG14a (FB-c, `Joint::plan` / `ends_fit`, mixed ends): a taper at the end alone holds one
+/// zone, not two. On the square corner a convex sagitta of 9 (past the bound, 8.54) has the
+/// zone of the section's height `sqrt(50) / 2 + 9`. Over (0, 0.6), 18 long, `[Taper; 2]`
+/// needs two of them, 25.08, and is refused as `SpanShort`; `[Square, Taper]` needs one,
+/// 12.54, so the sagitta is refused for its bound, the fit named is below the bound and a
+/// bead at it builds with the same ends. With two tapers the bound's refusal is not the one
+/// given: the fit's zones are checked first (a fit is named only where its retry builds), and
+/// the refusal is `SpanShort` at the fit's own zones, `2 (sqrt(50) / 2 + fit)`, not the
+/// asked sagitta's.
+#[test]
+fn a_square_start_and_a_taper_end_need_one_zone_for_the_fit() {
+    let half = f64::sqrt(50.0) / 2.0;
+    let bound = half * fmath::tan(3.0 * PI / 8.0);
+    let spans = [(0.0, 0.6)];
+    let err = along(Crown::Convex(mm(9.0)), &spans, [BeadEnd::Taper; 2]).unwrap_err();
+    let BeadError::Refused(BeadRefusal::SpanShort { length, needs }) = err else {
+        panic!("{err:?}")
+    };
+    close(length.mm(), 18.0, 1e-9);
+    assert!(
+        needs.mm() < 2.0 * (half + 9.0) && needs.mm() > 18.0,
+        "{needs:?}"
+    );
+    close(needs.mm(), 2.0 * (half + bound), 1e-3);
+    let ends = [BeadEnd::Square, BeadEnd::Taper];
+    let err = along(Crown::Convex(mm(9.0)), &spans, ends).unwrap_err();
+    let BeadError::Refused(BeadRefusal::BeadCutsFace { asked, fit }) = err else {
+        panic!("{err:?}")
+    };
+    close(asked.mm(), 9.0, 1e-15);
+    assert!(fit.mm() <= bound + 1e-9, "{fit:?}");
+    let b = along(Crown::Convex(fit), &spans, ends).unwrap();
+    assert_solid(&b.done.body);
+    assert_eq!(b.faces.ends.len(), 1, "capped at the square end only");
+}
+
+/// TG14b (FB-c, `Joint::is_ring`): the whole of a closed joint is a ring, built with no ends:
+/// a tapered whole run of the rod's joint (one span of (0, 1), not `BeadRun::whole`) is the
+/// same bead as the square one, the section turned about the axis ([`turned_volume`]) with
+/// no end faces and no zone. (The pin's `FootBlend` reads the same: `ring = closed && whole`,
+/// no ends on a ring.)
+#[test]
+fn a_whole_rod_ring_with_shaped_ends_is_built_with_none() {
+    let (body, edge, plate) = rod_on_plate();
+    for ends in [
+        [BeadEnd::Taper; 2],
+        [BeadEnd::Round; 2],
+        [BeadEnd::Square, BeadEnd::Taper],
+    ] {
+        let j = rod_joint(edge, plate, legs(ON_PLATE, UP_ROD));
+        let run = BeadRun::new(&[(0.0, 1.0)], ends).unwrap();
+        let b = run_along(&body, j, Crown::Flat, &run).unwrap();
+        assert_solid(&b.done.body);
+        close(volume(&b.done.body), turned_volume(0.0), 5e-4);
+        assert!(b.faces.ends.is_empty(), "{ends:?}: a ring has no ends");
+    }
+}
+
 #[test]
 fn a_tapered_end_s_toes_are_checked_under_its_leg_law() {
     // the floor cut back to x = 8 over the last 5 mm of the joint (z from 25): with square
