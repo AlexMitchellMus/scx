@@ -921,7 +921,7 @@ fn turned_cylinder(c: [f64; 2], z0: f64, r: f64, h: f64, seam: f64) -> Brep {
     let f = Frame::new(
         Point3::new(c[0], c[1], z0),
         Vec3::new(0.0, 0.0, 1.0),
-        Vec3::new(seam.cos(), seam.sin(), 0.0),
+        Vec3::new(scx_num::fmath::cos(seam), scx_num::fmath::sin(seam), 0.0),
     )
     .unwrap();
     scx_make::cylinder(
@@ -940,7 +940,13 @@ fn notched(at: &[f64]) -> Brep {
     at.iter()
         .fold(turned_cylinder([0.0; 2], 0.0, 10.0, 50.0, 0.0), |b, d| {
             let a = d.to_radians();
-            let notch = turned_cylinder([10.0 * a.cos(), 10.0 * a.sin()], 40.0, 1.2, 10.0, 0.0);
+            let notch = turned_cylinder(
+                [10.0 * scx_num::fmath::cos(a), 10.0 * scx_num::fmath::sin(a)],
+                40.0,
+                1.2,
+                10.0,
+                0.0,
+            );
             with_cx(|cx| scx_boolean::boolean(&b, &notch, scx_boolean::BooleanOp::Subtract, cx))
                 .unwrap()
                 .body
@@ -953,7 +959,7 @@ fn cylinders_of(b: &Brep, r: f64) -> Vec<FaceId> {
         .filter(
             |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9),
         )
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect()
 }
 
@@ -977,8 +983,8 @@ fn offset_walls(b: &Brep) -> Vec<(FaceId, Surface)> {
 
 /// The area of the overlap of two discs of radii `r1`, `r2` whose centres are `d` apart.
 fn discs_overlap(r1: f64, r2: f64, d: f64) -> f64 {
-    let a1 = ((d * d + r1 * r1 - r2 * r2) / (2.0 * d * r1)).acos();
-    let a2 = ((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2)).acos();
+    let a1 = scx_num::fmath::acos((d * d + r1 * r1 - r2 * r2) / (2.0 * d * r1));
+    let a2 = scx_num::fmath::acos((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2));
     let k = ((-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2)).sqrt();
     r1 * r1 * a1 + r2 * r2 * a2 - 0.5 * k
 }
