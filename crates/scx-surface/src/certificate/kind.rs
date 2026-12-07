@@ -161,7 +161,7 @@ pub(crate) fn prove(
             budget.charge(1).map_err(SurfaceError::Exhausted)?;
             stop.check().map_err(|_| SurfaceError::Stopped)?;
             pieces += 1;
-            let (b, halve, split) = match bound(&placed.local, &net, patch.degrees, acc)? {
+            let (b, halve, split) = match piece_bound(&placed.local, &net, patch.degrees, acc)? {
                 Verdict::Refuted { corner, by } => {
                     let at = match corner {
                         0 => lo,
@@ -354,6 +354,38 @@ fn distance(local: &Local, p: Vec3) -> (f64, f64) {
             ((d - small).abs(), (d - small).abs())
         }
     }
+}
+
+/// [`bound`], and for a cone piece still open to halving its apex ball too ([`apex_ball`],
+/// a proved bound of any piece of the cone, whose apex lies on it), the lesser of the two,
+/// halved the way of the one taken. Not a retry: two proved bounds of one piece, the
+/// lesser kept; the ball is not built where [`bound`] already proves the piece, or leaves it
+/// without halving (a corner past the accuracy), since it could change neither verdict
+/// there. The radial factor fails where the piece's least `r + k z` is a rounding above
+/// zero (a form whose row lies on the apex, the fitted apex a rounding past it: PF1842),
+/// and halving never lifts it, while the ball shrinks with the piece toward the apex.
+fn piece_bound(
+    local: &Local,
+    net: &[Hb],
+    degrees: (usize, usize),
+    acc: f64,
+) -> Result<Verdict, SurfaceError> {
+    let verdict = bound(local, net, degrees, acc)?;
+    if let Local::Cone { r, k } = *local
+        && let Verdict::Bounded {
+            bound: radial,
+            halve: true,
+            ..
+        } = verdict
+    {
+        let ball = apex_ball(net, degrees, r, k, acc);
+        if let Verdict::Bounded { bound: Some(b), .. } = ball
+            && radial.is_none_or(|a| b < a)
+        {
+            return Ok(ball);
+        }
+    }
+    Ok(verdict)
 }
 
 fn bound(

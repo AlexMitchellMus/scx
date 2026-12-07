@@ -419,18 +419,16 @@ fn bodies_that_cannot_be_read_are_skipped_with_a_reason_and_the_rest_are_read() 
         ids(11, 2),
     );
     let got = read(&exchange(AP214, &data), &ReadOptions::default()).unwrap();
-    assert_eq!(got.bodies.len(), 1);
-    assert_eq!(got.bodies[0].name, "Good");
+    // A FACETED_BREP is a solid read as a MANIFOLD_SOLID_BREP is (the pin's `item_shells`).
+    let names: Vec<&str> = got.bodies.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["Good", "Facets"]);
+    assert_eq!(got.bodies[1].kind, SolidOrSheet::Solid);
     let why: Vec<(u64, &SkipReason)> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
-    assert_eq!(why.len(), 4);
+    assert_eq!(why.len(), 3);
     assert_eq!(why[0].0, 41);
     assert!(matches!(why[0].1, SkipReason::Malformed(e) if e.name() == "wrong_type"));
-    assert_eq!(
-        (why[1].0, why[1].1),
-        (42, &SkipReason::BodyKind("FACETED_BREP".to_owned()))
-    );
-    assert!(matches!(why[2].1, SkipReason::Malformed(e) if e.name() == "missing"));
-    assert!(matches!(why[3].1, SkipReason::Malformed(e) if e.id().is_some()));
+    assert!(matches!(why[1].1, SkipReason::Malformed(e) if e.name() == "missing"));
+    assert!(matches!(why[2].1, SkipReason::Malformed(e) if e.id().is_some()));
 }
 
 #[test]

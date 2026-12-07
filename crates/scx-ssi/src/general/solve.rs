@@ -10,6 +10,19 @@
 //! widest (the side's width times its column of the Jacobian). A box at the resolution that is
 //! neither dropped nor proved is [`SsiError::Unresolved`] where it lies: no fixed depth.
 //!
+//! **Apart along a combination** (row PF1813). Where the Jacobian at a box's middle is
+//! singular or nearly so (a piece's edge parallel to a ruling of the other surface: an edge
+//! running beside an intersection curve a few tolerances away, along its whole length),
+//! Krawczyk's operator decides nothing, and the components of the system, each enclosed alone,
+//! exclude 0 only once the box is as narrow as the gap over the slope across it, so the solve
+//! halves the box along the edge too, to that width. A system may then offer a combination
+//! `r` of its equations along which some unknowns move it only at second order (for an edge
+//! against a surface, the surface's normal at the middle: the edge's distance from the
+//! surface). By the mean value theorem, equation by equation, `r . f(x)` lies in
+//! `r . f(m) + sum_j (r . J_j(X)) (x_j - m_j)` for `x` in `X`, the column enclosures over
+//! the box. Where that excludes 0 no point of the box is a root, and the box is dropped. It
+//! is read only where Krawczyk is undecided, so a box Krawczyk decides is decided as before.
+//!
 //! Boxes are taken depth first, lower half first, so the work and the roots are the same
 //! every run; the roots are returned sorted by their first unknown (an edge's parameter).
 //! Each box costs one unit of the caller's budget, and the stop is polled after it.
@@ -54,6 +67,13 @@ pub(crate) trait System<const N: usize> {
     /// the side cannot be split in `f64`.
     fn halve(&self, x: &[Ivl; N], e: &Enclosed<N>) -> Option<[[Ivl; N]; 2]> {
         halve(x, &e.columns)
+    }
+
+    /// A combination of the equations, from the system at a box's middle (`at`), along
+    /// which two or more unknowns move it only at second order there (module docs, "Apart
+    /// along a combination"): `None` (the default) where the system has none to offer.
+    fn combination(&self, _at: &Enclosed<N>) -> Option<[f64; N]> {
+        None
     }
 }
 
@@ -182,8 +202,17 @@ where
     let (Some(at), Some(over)) = (near.over(&m.map(Ivl::from)), near.over(x)) else {
         return Ok(Test::Open);
     };
+    // Where Krawczyk cannot decide, a combination the system offers may still exclude 0
+    // (module docs, "Apart along a combination").
+    let open = || {
+        if apart_along(sys, &at, &over, &m, x) {
+            Test::None
+        } else {
+            Test::Open
+        }
+    };
     let Some(c) = mid_columns(&at).inverse_of_columns() else {
-        return Ok(Test::Open);
+        return Ok(open());
     };
     let (cm, _) = contraction(&c, &rows(&over.columns));
     let k = k_operator(&m, &c, &at.f, &cm, x);
@@ -191,7 +220,7 @@ where
         return Ok(Test::None);
     }
     if !k.iter().zip(x).all(|(a, b)| a.lo > b.lo && a.hi < b.hi) {
-        return Ok(Test::Open);
+        return Ok(open());
     }
     // Unique in `x`: refine, keeping the tight box only where it lies in `x`.
     let mut root = k;
@@ -224,6 +253,36 @@ where
             _ => coarse,
         },
     ))
+}
+
+/// Whether the system's combination `r` ([`System::combination`]) excludes 0 over `x`, by
+/// the mean value form about `m`: `r . f(m) + sum_j (r . J_j(x)) (x_j - m_j)`, with `at` the
+/// system at `m` and `over` over `x` (module docs, "Apart along a combination").
+// perf: one more interval form per box Krawczyk leaves Open (row PF1813): +0.06% across the
+// scx-ssi tests; it decides pairs main refused (the tilted cylinder's caps, +33% there).
+fn apart_along<S: System<N>, const N: usize>(
+    sys: &S,
+    at: &Enclosed<N>,
+    over: &Enclosed<N>,
+    m: &[f64; N],
+    x: &[Ivl; N],
+) -> bool {
+    let Some(r) = sys.combination(at) else {
+        return false;
+    };
+    let dot = |v: &[Ivl; N]| {
+        r.iter()
+            .zip(v)
+            .fold(Ivl::from(0.0), |acc, (&rk, &vk)| acc + Ivl::from(rk) * vk)
+    };
+    let g = over
+        .columns
+        .iter()
+        .zip(x.iter().zip(m))
+        .fold(dot(&at.f), |acc, (column, (&xj, &mj))| {
+            acc + dot(column) * (xj - Ivl::from(mj))
+        });
+    g.lo > 0.0 || g.hi < 0.0
 }
 
 /// The point refusal for a box the system cannot be enclosed over.

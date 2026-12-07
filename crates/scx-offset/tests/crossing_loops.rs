@@ -930,13 +930,15 @@ fn holed_square_frustum() -> Brep {
 
 /// [`holed_square_frustum`]'s top moved: down 4 or up 4 the hole stays inside the top
 /// (`(50³ - (50 - 0.3 h)³) / 0.9` less the hole, to `z = 46` or `54`); up 6 its rim crosses
-/// both moved sides at the corner, so its wall and the two sides' meet runs past the sides'
-/// shared edge (a lens whose walls pass through each other along two faces, the pin's
-/// `cut_wall` across more than one wall). The pin refuses it (`LoopsCross { crossing:
-/// Unmerged }`) and so does scx, naming the top; both build the other two, 86152.936639473
-/// and 95920.585492104.
+/// both moved sides at the corner. The pin at 303f928276 builds all three: up 6 by its #24675
+/// retry (the hole filled, the top moved, the hole drilled again from its floor; scx
+/// `holes`, RD70), the part as modelled: the frustum to `z = 56` less the hole's column from
+/// `z = 40` up, clipped by the sides. Its volume 98157.019623245 is the pin's
+/// (98157.01962324561) and the quadrature of that column's section (the disc less what lies
+/// past `x, y <= 25 - 0.3 z`, by angle, Gauss-Legendre, 98157.0196232447); up to 12-06 the pin
+/// refused it (`LoopsCross { crossing: Unmerged }`), and so did scx.
 #[test]
-fn a_hole_carried_out_across_a_frustums_corner_is_refused_as_the_pin_refuses() {
+fn a_hole_carried_out_across_a_frustums_corner_is_drilled_again() {
     let b = holed_square_frustum();
     let top = flat_at(&b, 50.0, 1e-6);
     let frustum = |h: f64| (powi(50.0, 3) - powi(50.0 - 0.3 * h, 3)) / 0.9;
@@ -949,9 +951,8 @@ fn a_hole_carried_out_across_a_frustums_corner_is_refused_as_the_pin_refuses() {
         assert!((got - pin).abs() <= 1e-9 * pin, "{d}: the pin's");
         assert_eq!(class(&done.body), Class::Solid);
     }
-    let e = with_cx(|cx| offset_faces(&b, &[(top, mm(6.0))], Join::Extend, cx)).unwrap_err();
-    assert!(
-        matches!(&e, OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces }) if faces.as_slice() == [top]),
-        "{e:?}"
-    );
+    let done = with_cx(|cx| offset_faces(&b, &[(top, mm(6.0))], Join::Extend, cx)).unwrap();
+    let (got, want) = (vol(&done.body), 98_157.019_623_244_7);
+    assert!((got - want).abs() <= 1e-9 * want, "6: {got} vs {want}");
+    assert_eq!(class(&done.body), Class::Solid);
 }
