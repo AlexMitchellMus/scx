@@ -201,6 +201,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`mitre-rails-cross-behind-refused`](#mitre-rails-cross-behind-refused): two rounds of unequal radii mitred at an obtuse corner, whose rails cross behind the vertex along one of them, are refused, though the turn is valid.
 - [`split-ruling-chamfer-one-cone-face`](#split-ruling-chamfer-one-cone-face): an equal chamfer on a cone's ruling split in two leaves two cone faces in solidcore and one in scx, at the same volume.
+- [`g2-turn-refused`](#g2-turn-refused): two curvature-continuous rounds turning at a sharp edge are refused in solidcore, though their mitre is valid; scx builds the mitre.
 
 **Suspected**
 
@@ -1789,6 +1790,17 @@ Evidence: `crates/scx-blend/tests/end_face_mitre.rs` (`unequal_rounds_whose_rail
 
 Evidence: `crates/scx-blend/tests/cone_wall.rs` (`chamfers_leaving_a_split_ruling_build_the_whole_ruling_s`); research 88, "ledger-blend-51 slice 2 as built". Current pin.
 
+### `g2-turn-refused`
+
+**Two curvature-continuous rounds turning at a sharp edge: solidcore refuses them, with the mitre asked or left to Auto; scx builds the mitre, G2 on every rail.**
+
+- Input: the block `[-20, 20]^3` (or `[0, 40]^3`), its two top edges that meet at a corner rounded `r` 2 with the order-2 section at the equal-area fullness, the upright edge there left sharp.
+- Truth: the mitre is the block less both rounds' regions, each cut on the plane bisecting the turn, so it removes `2 A (40 - s)` (`A` the section's area, `s` its centroid's distance from the wall, both read from one round alone); the rounds' rails are G2 to the faces by the section's construction.
+- Pin (303f928276, probe): `Blend::Curvature` at 2 refuses `NotSolid` under `Turn::Mitre` and `Turn::Auto`, and `CornerRefused` with a setback of 3 or 5 asked at the corner. `Blend::Round` builds the mitre at the closed form, 67.905624994.
+- scx: builds the mitre at the closed form under Mitre (row `PF1971`) and Auto (row `PF1969`, ruling 12-07), no fill, every rail proved G2. Before PF1969, Auto took the n-sided setback fill, which is tangent only (a curvature jump of 3.35/mm at a seam under a G2 ask); a setback asked at such a turn is refused, as the pin refuses it.
+
+Evidence: `crates/scx-blend/tests/g2_turn_mitre.rs`; research 88, "ledger-blend-51 slice 3 as built".
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -2260,6 +2272,15 @@ Evidence: scx-local tests/replace.rs `the_pins_step_corner_split_cases_build_at_
 - The pin: constant offsets read at its edge's middle (200.07 degrees round the rim).
 - scx: the same definition, read at its exact ellipse's middle (200.905 degrees). For one ball the two kernels build the same chamfer: the volumes agree to 5e-11 (`scx-difftest t_chamfer_fits`). The distance each names for a fit differs only because the stations differ: 0.8266356 in scx, 0.8324581 in the pin.
 - Accepted for parity (coordinator, 12-07). The keep-d chamfer is post-parity work, PF1992.
+
+### `turned-top-over-tangent-boss-refused`
+
+**The pin refuses to turn a block's top over a boss tangent inside the block's side, though the result is a valid solid.** A block `20 x 20 x 10` united with a boss r 5 at (15, 10), z 0..15, tangent inside the side x = 20 along x = 20, y = 10; the top replaced by the plane through (0, 0, 10) turned `t` about x (`scx_local::replace_faces`, the pin's `local_operation`).
+- The truth: the block under the plane and the boss above it, `4000 + 4000 tan t + 25 pi (5 - 10 tan t)` while the plane stays under the boss top: 4673.9403 at 5 degrees, 4111.4579 at -5, 4448.8102 at 1. The vertex at the tangent line stays one vertex, where the turned top meets both walls.
+- The pin (303f928276, probe): refuses all three, `SplitAtEdgeEnd` at plus and minus 5 degrees and `EdgeVanishes` at 1. Its `split_moved_face_pinches` keeps the touch but the walls through it are tangent (the same outward normal), so their offsets never part.
+- scx: builds all three at the truth to 1e-9 (PF1978). Main refused 5 (`LoopsUnchecked`) and gave a defect at 1. At 20 degrees the plane passes over the boss top and both refuse (PF1981).
+
+Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_top_turned_over_a_boss_tangent_inside_its_side_keeps_their_vertex` (ledger-brep-3 slice 1, landed by ledger-local-1).
 
 ## Fixed in solidcore
 
