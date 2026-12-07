@@ -58509,3 +58509,21 @@ Builder ledger-blend-39, branch `area-ledger-blend39-1`. Test, ledger and docs o
   has no test of the curved arm (its PR's test is the plane case, already in fillets_count). Removed: none.
 - Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs:
   `curved-end-cap-own-face` (difference by choice). pin-shape: none.
+
+## ledger-blend-40 port slice 1 as built (12-07, area-ledger-blend40-1): the weld strip over the spans
+
+- Pin `FootBlend::strip_off_face` (foot_blend.rs:2854, 374 loc) proves the strip from the root
+  to the toe over the weld's spans since #25512; scx proved it over the whole joint. Now
+  `scx_weld::foot::proof::strip::Joint::strip_off_face` takes the plan's spans: one anchor per
+  span (the foot at half the leg at its middle), the joint's pieces per span, each span's
+  ends' margins (`Band::margins`: none on a ring, none at the joint's ends where two spans
+  meet across a closed joint's seam), and the wider Newton piece clamped to its span. Callers
+  `Joint::strips_on_faces` and the leg's fit (`Joint::room`) pass `plan.within`.
+- Rows moved to ported: strip_off_face (374), strip_cover (106; checked against #25512, the
+  pieces cap read after `side_work`, same refusal). Notes of toes_on_bodies and
+  toes_on_bodies_except updated.
+- Behaviour: a bead whose spans skip a hole or pocket under the strip now builds (before:
+  refused ToeOffFace from the whole joint's proof). Tests:
+  `a_hole_between_the_spans_is_not_under_the_bead` and
+  `a_pocket_between_spans_across_the_seam_is_not_under_the_bead` (closed-form volumes), and
+  the unit test `a_span_s_margins_are_at_its_own_ends_less_a_ring_s_and_the_seam_s`.
