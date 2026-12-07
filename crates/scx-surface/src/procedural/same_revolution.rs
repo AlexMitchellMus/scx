@@ -10,7 +10,7 @@
 //! | pin | here |
 //! |---|---|
 //! | `PlacedRevolution` (profile, origin, axis, a rigid matrix, `forward`) | a procedural [`Revolution`]: already in world coordinates; its natural normal `S_u x S_v` stands for `forward` |
-//! | `RationalSpline` recognised (`recognise_placed_revolution`), outward parity flipped where recognition reverses the normal | a NURBS net read as a revolution ([`super::revolved`]), same parametrisation, so no flip; its reading gap is taken from the tolerance |
+//! | `RationalSpline` recognised (`recognise_placed_revolution`), outward parity flipped where recognition reverses the normal | a NURBS net read as a revolution ([`super::revolved`]): turning along `u`, same parametrisation, so no flip; turning along `v`, read swapped and the outward side flipped; its reading gap is taken from the tolerance |
 //! | the profile as a record curve, its control points or a conic's five points | the generator as a NURBS curve ([`Revolution::generator_nurbs`]), its control points: the hull holds the curve |
 //! | `tol` refused when negative or not finite | a [`Resolution`] |
 //! | `Curve::proved_together` | [`Curve::proved_together`] under the caller's budget and stop |
@@ -56,9 +56,14 @@ pub fn same_revolution(
     stop: &Stop,
 ) -> Result<bool, CurveError> {
     let tol = within.zone().mm();
-    let (Some((ra, gap_a)), Some((rb, gap_b))) = (as_revolution(a), as_revolution(b)) else {
+    let (Some(ra), Some(rb)) = (as_revolution(a), as_revolution(b)) else {
         return Ok(false);
     };
+    // The outward sides as seen on each revolution's own natural normal (the pin's
+    // `resolve_revolution`: `out ^ flip`).
+    let (a_out, b_out) = (a_out != ra.reversed, b_out != rb.reversed);
+    let (gap_a, gap_b) = (ra.gap, rb.gap);
+    let (ra, rb) = (ra.revolution, rb.revolution);
     let (Some(pa), Some(pb)) = (ra.generator_nurbs(), rb.generator_nurbs()) else {
         return Ok(false);
     };
