@@ -8,7 +8,8 @@
 //! cut, the two built one after the other, in either order, give the one-feature body (the
 //! pin's own check). Below about 0.26 the bands do not meet and all three agree. From there
 //! the pin builds the one feature in turns (a tangent chain one turn); scx refuses it
-//! (`PF1885`), and refuses two of the two-feature steps the pin builds (`PF1886`).
+//! (`PF1885`, since built), and refused two of the two-feature steps the pin builds (`PF1886`,
+//! since built).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -166,9 +167,10 @@ fn chamfers_clear_of_each_other_near_free_ends_build_as_two_features_do() {
 }
 
 /// The pin's case at 0.4: the bands overlap near both free ends; the pin builds the one
-/// feature in turns, as the chain then the V do here (245.846268336935).
+/// feature in turns, as the chain then the V do here (245.846268336935), and the V then the
+/// chain (`PF1886`: the chain's bottom rail, run on past `P`, leaves onto the V's bevel
+/// before the end plane).
 #[test]
-#[ignore = "PF1886: the V then the chain: the chain's rail leaves onto the V's face, refused Cap"]
 fn chamfers_overlapping_near_free_ends_build_as_two_features_do() {
     let [one, chain_v, v_chain] = three_ways(0.4);
     assert!(rel(chain_v, one) < 1e-10, "{chain_v} {one}");
@@ -261,12 +263,23 @@ fn chamfers_crossing_near_free_ends_not_past_them_build_in_turns() {
 }
 
 /// The pin: a chamfer whose turns would cut into each other's edges (1.2) stays refused.
+/// The chain alone at 1.2 builds, as the pin's does (242.94623865939252, recorded by a pin
+/// probe): its bottom rail, run on past `P`, leaves across the V edge onto the V's wall
+/// before the end plane (`PF1886`).
 #[test]
 fn a_chamfer_too_large_for_its_turns_is_refused() {
     let part = notched_arc_block();
-    let (mut all, v) = picks(&part);
+    let (chain, v) = picks(&part);
+    let mut all = chain.clone();
     all.push(v);
     assert!(chamfer(&part, all, 1.2).is_err());
+    let alone = chamfer(&part, chain, 1.2).unwrap().done.body;
+    assert_eq!(class(&alone), Class::Solid);
+    assert!(
+        rel(vol(&alone), 242.946_238_659_392_52) < 1e-9,
+        "{}",
+        vol(&alone)
+    );
 }
 
 /// Rounds 0.4 there: the pin refuses them (`TooLarge`, bands overlapping); scx builds them,

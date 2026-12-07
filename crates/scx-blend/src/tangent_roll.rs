@@ -426,6 +426,80 @@ fn wholly_off(
     })
 }
 
+/// Whether the ball of radius `r` rolled along edge `e` has its contact on face `f`'s surface
+/// off `f` at every section along the edge: the middle's ([`crate::trace::contacts_at`]) off
+/// `f`, then the rest as [`wholly_off`] reads them (closed form where the faces are prismatic
+/// or revolved, else the pin's sections, [`ROLL_BASIS`]). One side of the pin's
+/// `sides_wholly_off`, as `rolled_end_unbuilt` asks it ([`crate::rolled_end`]). A middle
+/// section not solved is not off and owes [`Owed::PinRetry`] (the pin's sections stop at a
+/// section they cannot solve, RD11).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn off_whole_length(
+    body: &Brep,
+    e: EdgeId,
+    r: f64,
+    f: FaceId,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<bool>, PlanError> {
+    let read_err = |cause: TraceError| match cause {
+        TraceError::Exhausted(x) => PlanError::Exhausted(x),
+        TraceError::Stopped => PlanError::Stopped,
+        cause => PlanError::Read { edge: e, cause },
+    };
+    let size = Size::Radius(Length::from_mm(r));
+    let section = Section::Circle;
+    let mut middle = At::None;
+    let asked = crate::trace::contacts_at(
+        body,
+        e,
+        &size,
+        section,
+        tolerance,
+        &[None],
+        budget,
+        stop,
+        |at| {
+            middle = at;
+            false
+        },
+    )
+    .map_err(read_err)?;
+    let contact = match middle {
+        At::Contact(c) => *c,
+        At::None => return Ok(Retried::clean(false)),
+        At::Unsolved => {
+            return Ok(Retried {
+                value: false,
+                retried: Some(Owed::PinRetry),
+            });
+        }
+    };
+    let (Some(k), Some(face)) = (contact.faces.iter().position(|g| *g == f), body.face(f)) else {
+        return Ok(Retried::clean(false));
+    };
+    let Some(&uv) = contact.station.uv().get(k) else {
+        return Ok(Retried::clean(false));
+    };
+    if crate::trace::side_on(face, uv, None).map_err(read_err)? != UvSide::Outside {
+        return Ok(Retried {
+            value: false,
+            retried: asked,
+        });
+    }
+    let off = wholly_off(
+        body, e, &size, section, tolerance, &contact, k, face, budget, stop,
+    )?;
+    Ok(Retried {
+        value: off.value.is_some(),
+        retried: asked.or(off.retried),
+    })
+}
+
 /// Whether the faces beyond carry the ball rolled on them on the sides `rolled` names, at
 /// every one of the pin's sections along the edge (the ends and [`SAMPLES`] - 1 points
 /// between): each section solved on `contact`'s blend with each such side's support on its
@@ -1108,7 +1182,10 @@ fn plane_turned_off(
                         return None;
                     }
                     let (d, r) = (square(c.frame().origin()).length(), c.radius().mm());
-                    ((d - r).max(0.0), d + r)
+                    // the circle's points lie |d - r| to d + r from the axis: a circle about
+                    // the axis (d = 0) is r from it all round (row PF1919: not 0, which read
+                    // every coaxial ring's foot as near its rim and left it to the sections)
+                    ((d - r).abs(), d + r)
                 }
                 _ => return None,
             },
