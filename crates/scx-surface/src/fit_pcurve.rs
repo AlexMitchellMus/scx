@@ -476,7 +476,9 @@ pub fn spline_pcurve(
             fit_by_pieces(&source, may, || Ok(kinks), &fit_aim, &mut gap, budget, stop)?
         }
         (Some(n), None) => {
-            let source = InverseSource::new(curve, surface, n, over, tol, budget, stop)?;
+            // A foot within the aim of the curve is one the fit may run through (row SD157).
+            let near = tol.max(within * (1.0 - AT_AIM));
+            let source = InverseSource::new(curve, surface, n, over, (tol, near), budget, stop)?;
             let lines = InverseSource::lines(n, &source.period, aim.degree);
             let may = !kinks.is_empty() || lines.iter().any(|l| !l.is_empty());
             let all = || {
@@ -1034,11 +1036,13 @@ const JUMP: f64 = 0.125;
 const DEGENERATE: f64 = 1e-9;
 
 /// The uv a fit follows on a NURBS face: the nearest point of the surface to the curve at
-/// each sample, from the walk's uv at that parameter. As the span certificate's rail does
-/// (`certificate::span`), Newton from that warm start ([`local_foot`]) is taken where it
-/// lands within `tol` of the curve's point (a point of the face on the curve, to the
-/// resolution); only elsewhere, and at the walk's first sample (no warm start), is the
-/// global search over the face's Bezier patches run ([`invert`]). The uv only seeds the fit: the fit's pcurve is certified against the edge
+/// each sample, from the walk's uv at that parameter. Newton from that warm start
+/// ([`local_foot`]) is taken where it lands within `tol` of the curve's point (a point of the
+/// face on the curve, to the resolution, as the span certificate's rail takes one,
+/// `certificate::span`), or inside the domain within `near`, the fit's aim, which a curve off
+/// its face by less than the aim needs (a foot there is a point of the face the pcurve may
+/// run through, as [`seen_off`] reads one; row SD157). Only elsewhere, and at the walk's first sample (no
+/// warm start), is the global search over the face's Bezier patches run ([`invert`]). The uv only seeds the fit: the fit's pcurve is certified against the edge
 /// span by span ([`EdgeGap`]), whatever uv seeded it.
 ///
 /// The inverse is a search that can run out or be stopped, while a fit's sample cannot
@@ -1065,6 +1069,8 @@ struct InverseSource<'a> {
     walk: Vec<(f64, Point2)>,
     /// The distance within which a warm-started Newton foot is taken.
     tol: f64,
+    /// The distance within which one inside the domain is taken.
+    near: f64,
     budget: Mutex<Budget>,
     stop: &'a Stop,
     fault: Mutex<Option<PcurveFitError>>,
@@ -1076,7 +1082,7 @@ impl<'a> InverseSource<'a> {
         surface: &'a Surface,
         net: &'a NurbsSurface<3>,
         over: Extent1d,
-        tol: f64,
+        (tol, near): (f64, f64),
         budget: &Budget,
         stop: &'a Stop,
     ) -> Result<Self, PcurveFitError> {
@@ -1108,6 +1114,7 @@ impl<'a> InverseSource<'a> {
             breaks,
             walk: Vec::new(),
             tol,
+            near,
             budget: Mutex::new(Budget::new(budget.remaining())),
             stop,
             fault: Mutex::new(None),
@@ -1136,7 +1143,7 @@ impl<'a> InverseSource<'a> {
             None => None,
         };
         let uv = match local {
-            Some((uv, d)) if d <= self.tol => uv,
+            Some((uv, d)) if d <= self.tol || (d <= self.near && self.inside(uv)) => uv,
             _ => invert(n, q, start, None, budget, self.stop)?.into_foot().at,
         };
         if !(uv.x.is_finite() && uv.y.is_finite()) {
@@ -1153,6 +1160,14 @@ impl<'a> InverseSource<'a> {
         } else {
             uv
         })
+    }
+
+    /// Whether `uv` is strictly inside the domain: a Newton foot held at its edge is where
+    /// the search stopped, not a foot of the surface (a curve running on across a seam has
+    /// its nearest point on the far side).
+    fn inside(&self, uv: Point2) -> bool {
+        let [u, v] = self.domain;
+        u.min() < uv.x && uv.x < u.max() && v.min() < uv.y && uv.y < v.max()
     }
 
     /// `uv` taken by whole periods into the domain in each direction with a period.

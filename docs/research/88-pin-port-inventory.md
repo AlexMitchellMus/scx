@@ -57982,6 +57982,15 @@ Test, ledger and docs only (no CI; clippy and fmt run locally).
 - calc_edge_on_tangent_seam: the line and conic arm is Insert::reend (row moved to ported).
 - sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: spline-prism-top-rim-volume. pin-shape: none.
 
+## step-perf2 slice 2 as built (12-07, area step-perf2): a pcurve fit takes the warm Newton foot within its aim (SD157)
+
+A spline pcurve fit on a NURBS face (`spline_pcurve`, `InverseSource::foot`) seeds each sample's uv from the surface's nearest point, by Newton from the walk's last foot (`local_foot`). It took that foot only within the resolution, so a STEP edge off its face by more than that (within its zone, up to 0.003 mm on the SD157 body) ran the global `nurbs_invert` search at every sample: 6423 of 7032 samples there. In all 6423, the global search returned Newton's foot (uv within 3e-8, the same distance).
+- Change: a warm Newton foot is also taken within the fit's aim (`within (1 - AT_AIM)`), where it lies strictly inside the face's domain. A foot there is a point of the face the pcurve may run through (`seen_off` reads one so already). A foot held at the domain's edge is where Newton stopped, not a foot: a curve running on across a seam has its nearest point on the far side, and the fit must see that jump (`a_circle_on_a_nurbs_cylinder_fits_within_each_aim`).
+- The fit is certified span by span against the edge at the same aim, as before (`EdgeGap`). No tolerance, cap or retry changes. The global search still runs at the walk's first sample, and wherever Newton lands farther than the aim or on the domain's edge.
+- Results (ruled 12-07 in the coordinator's rulings): the seeds move by under 3e-8 in uv, so on the SD157 body the fitted pcurves move at the rounding: 1395 values of the fit results (pcurve control points, knots and fit bounds) change, 679 down and 716 up. The largest fit-bound rise is 0.0020525909286725 -> 0.0020525909476029 (1.9e-11). Every non-fit recorded value is equal; 150 faces as before; tp_step and the rig pass unchanged.
+- Cost (instructions:u, best of 3, pinned core): the SD157 body 66.0G -> 45.9G (pin 21.0G).
+- Tests: `nurbs_feet` `an_edge_off_its_face_within_the_aim_fits_as_cheaply_as_one_on_it`: an iso edge of the stacked-runs strip lifted 1e-5 off it fits within an aim of 1e-4, no nearer than the lift, in no more than twice the units of the same edge on the face (520 on it; 8698 off it before, which fails the test). None removed.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## ledger-blend-24 port slice 1 as built (12-07, area-ledger-blend-24-1): PF1906 slice 3, all three slot walls rounded at 1.44
 
 - Case: the pin's #18506 slot in a revolved body (ledger-blend-11 slice 2 above), all three wall edges at r 1.44, the largest size the pin builds there (its limit is 1.448613690711697). Before, scx refused it (`PassesOverEndFace`, fits 1.4386); now it builds one Solid at the pin's volume 8676.485289841305 (within 1e-9 relative).
