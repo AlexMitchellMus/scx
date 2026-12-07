@@ -88,7 +88,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::NurbsSurface;
 
 use crate::common::Axes;
-use crate::procedural::{Definition, NetProof, Procedural, TURN};
+use crate::procedural::{Definition, Generator, NetProof, Procedural, TURN};
 use crate::surface::Surface;
 use crate::{cone, sphere, torus};
 
@@ -1342,11 +1342,25 @@ fn arcs_of(s: &Surface) -> (Option<Arcs>, Option<Arcs>) {
 /// turn and one span of the generator: the turn's quarter arcs in `u`; in `v` the line's
 /// arcs, which must be a conic generator's quarter arcs, or for a NURBS generator have
 /// breaks holding every interior knot (a circle's exact form, a spindle's generator, row
-/// `PF1620`). `None` for any other pcurve, definition or generator.
-fn revolution_arcs(p: &Procedural, pcurve: &Curve2) -> Option<(Option<Arcs>, Option<Arcs>)> {
+/// `PF1620`); under any pcurve inside its range ([`v_within`] over `over`), a line
+/// generator's turn alone (row `PF1766`). `None` for any other pcurve, definition or
+/// generator.
+fn revolution_arcs(
+    p: &Procedural,
+    pcurve: &Curve2,
+    over: (f64, f64),
+) -> Option<(Option<Arcs>, Option<Arcs>)> {
     let Definition::Revolution(r) = p.definition() else {
         return None;
     };
+    // A line generator has no arcs in `v`: the definition's formula holds over a pcurve
+    // inside its range, cut at the turn's quarter arcs as a cone's is, and on either side of
+    // its seam (row `PF1766`: its net covers one period, so a pcurve across the seam leaves
+    // it). A pcurve past the range is past the surface: left to the net, undecided there.
+    if let Generator::Line { .. } = r.generator() {
+        let range = r.range();
+        return v_within(pcurve, over, range.min(), range.max()).then_some((Some(TURN), None));
+    }
     let Curve2::AngleLine(l) = pcurve else {
         return None;
     };
@@ -1370,6 +1384,22 @@ fn revolution_arcs(p: &Procedural, pcurve: &Curve2) -> Option<(Option<Arcs>, Opt
         .iter()
         .all(|x| breaks.contains(x))
         .then_some((u, Some(l.arcs())))
+}
+
+/// Whether every value of `pcurve`'s `v` over `over` is within `[lo, hi]`: a NURBS pcurve's
+/// control points (positive weights: the hull holds the curve), a line's ends, a `u` angle
+/// line's fixed `v`. `false` for any other pcurve.
+fn v_within(pcurve: &Curve2, (a, b): (f64, f64), lo: f64, hi: f64) -> bool {
+    let inside = |v: f64| lo <= v && v <= hi;
+    match pcurve {
+        Curve2::Nurbs(c) => {
+            c.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0))
+                && c.points().iter().all(|q| inside(q[1]))
+        }
+        Curve2::Line(l) => inside(l.point(a).y) && inside(l.point(b).y),
+        Curve2::AngleLine(l) => l.axis() == AngleAxis::U && l.rate() == 0.0 && inside(l.other()),
+        _ => false,
+    }
 }
 
 /// `i` cut at the breaks of `a` strictly inside it, each part on one arc; `None` past a few
@@ -1896,7 +1926,7 @@ pub fn pcurve_edge_gap(
     // A rim along a revolution's generator, cut at the generator's arcs: the definition's
     // own formula on each arc, as an analytic kind's (row `PF1620`).
     if let Surface::Procedural(p) = surface
-        && let Some(arcs) = revolution_arcs(p, pcurve)
+        && let Some(arcs) = revolution_arcs(p, pcurve, (lo, hi))
     {
         let field = PcurveField {
             surface,
