@@ -40,6 +40,9 @@ pub const MAX_SHELLS: usize = 1024;
 pub const MAX_DEPTH: usize = 16;
 /// The highest spline degree.
 pub const MAX_SPLINE_DEGREE: usize = 16;
+/// The most control points one spline direction may carry (the pin's `MAX_SPLINE_CONTROLS`,
+/// raised from 4096 by #25446 so a STEP spline of that many reads and saves).
+pub const MAX_SPLINE_CONTROLS: usize = 131_072;
 
 /// Where in the body a defect is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
