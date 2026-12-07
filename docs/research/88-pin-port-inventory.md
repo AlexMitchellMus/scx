@@ -59015,3 +59015,34 @@ The FootBlend group's re-pin deltas (repin1 put 14 `foot_blend` rows back to `pa
 - Tests: edge_contact.rs `a_round_past_a_rib_on_a_drum_rolls_on_its_top_edge_keeping_the_drum` (the drum r 10, the rib x 9..11, y -1..1; r 1.5, 2 and 3 against the closed form: the triangle P F Q less the drum's segment over P F and the ball's over F Q, times 20, to 1e-9; one cylinder face). The pin builds the same values: 5.8679025358, 8.0121664767, 10.9790436772. Removed: none.
 - Cost (instructions:u, one pinned core, best of 3, op alone): drum r 2 was refused (Geom OverflowsSideEdge) at 224.0M before; it now builds at 79.7M, against the pin's 524.7M (0.15x). Drum r 1 (built before and now, no roll): 3.98M -> 3.99M (+4K, +0.1%; this chain is not off its face, so not traced to a cause). `an_l_bracket_past_both_faces_is_refused`: 5.482M either way.
 - sampled: none. retries: none (`takes` is decided up front, before the trace; nothing is built). slow-downs: a chain that is off a plane face and goes the PF1160 route now first reads the edge roll's closed-form gates (measured +0.1% on drum r 1; not measured on a PF1160 case). solidcore bugs: none. pin-shape: none.
+## ledger-sweep-8 slice 1 as built (12-06, area-ledger-sweep8-1): slid edges by the convex-chain proof
+
+The pin's `edge_sweep_higher` (translational) builds the linear sweep of any edge curve with no tangent
+along the slide (`check_curve_sweep`), closed edges included, unchecked for the surface crossing itself.
+scx built a curved edge's slide only where the curve runs strictly one way across its chord seen along the
+slide (`monotone_along`), so a half ellipse slid out of its plane, an arc past a half turn and a whole circle
+slid aslant were `SlidEdge`.
+
+- `sweep_selected::convex_across`: a second proof. A quadratic form in Bezier form with positive weights,
+  seen along the slide: each span a proper conic arc (its triangle's triple product with the slide clear of
+  `gamma(12)` of the magnitudes), every span and join turning the same way (a join within rounding of no
+  turn counts as none), the chord's two corners too (or the closing join of a closed edge), and the summed
+  projected angle under two turns. The closed outline then turns one way once round, so it is convex and
+  simple: the extrusion is regular and one to one.
+- A circle or an ellipse past a quarter turn slid out of its plane is the procedural `Extrusion` of the conic
+  (the pin's `SurfOfExtrusion`; a whole turn is periodic, its seam the vertex's path). Two closed-form
+  pcurves in `scx_surface::pcurve`: `extrusion_rims` (the conic copy at either end of the extrusion, an
+  `AngleLine2` along `u`, sharing `conic_copy` with `sweep_rims`) and `extrusion_ruling` (a line along the
+  extrusion at the generator's turn parameter). A quarter turn or less keeps its one standard span.
+- Mapping: `api_brep::non_manifold_sweep` -> `scx_make::sweep_selected::sweep_selected` (partial: an edge
+  neither one way nor a convex chain, e.g. an S-bend or a cubic, stays `SlidEdge`; curved faces as before).
+- Tests: scx-make tests/sweep_selected.rs `a_half_ellipse_slid_out_of_its_plane_sweeps_its_extrusion`
+  (straight up and aslant; was the second half of `a_curve_slid_where_it_turns_back_across_the_slide_is_named`,
+  moved on purpose: it now builds), `an_arc_past_a_half_turn_slid_aslant_sweeps_its_extrusion`,
+  `a_whole_circle_slid_aslant_sweeps_its_oblique_tube` (areas by quadrature of `|C' x v|`, volume unchanged,
+  full check clean); unit tests `a_whole_circle_is_convex_across_a_slide_out_of_its_plane_only`,
+  `open_arcs_are_convex_with_their_chord`, `an_s_bend_and_a_cubic_are_not_convex_chains`. Removed: none.
+- sampled: none. retries: none (the two proofs are one predicate, `one_way || convex_across`, decided before
+  anything is built). slow-downs: `convex_across` runs only where the first proof fails (cases refused before);
+  the two pcurve arms add a definition match to procedural-surface pcurves (not measured; batch case-cost).
+  solidcore bugs: none. pin-shape: none.

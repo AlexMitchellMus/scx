@@ -16,7 +16,9 @@
 //!   and is short of a whole turn (its walls proved apart by construction, `moved_piece`).
 //! - **An edge** sweeps a face between the edge and its moved copy, bounded by the edge
 //!   itself, the paths of its ends and the moved copy. Under a slide it is a plane for a line
-//!   and a cylinder for a circle slid along its axis; under a turn, for a line or a circular
+//!   and a cylinder for a circle slid along its axis, and the exact extrusion of another curve
+//!   proved, seen along the slide, regular and meeting itself nowhere (one way across its
+//!   chord, or a convex chain of conic arcs turning once, a whole circle among them); under a turn, for a line or a circular
 //!   arc in a plane through the axis, the analytic surface of revolution (a plane, cylinder
 //!   or cone, a sphere or torus). A whole turn's copy is the edge itself, its seam; an end
 //!   on the axis is a pole.
@@ -645,6 +647,27 @@ fn slid_surface(
         Curve::Circle(c) if v.dot(c.frame().z().as_vec()).abs() <= zone => {
             Some(Surface::Plane(Plane::new(*c.frame())))
         }
+        // A circle or an ellipse slid out of its plane past a quarter turn: the procedural
+        // extrusion of the conic itself (the pin's `SurfOfExtrusion`). A planar curve slid out
+        // of its plane is one to one and regular (seen along `v` it is its own affine image,
+        // an arc within one turn), and its conic iso curves are exact on the extrusion; a
+        // quarter turn or less stays the one standard span of [`slid_form`].
+        Curve::Circle(_) | Curve::Ellipse(_) if interval.max() - interval.min() > 0.25 * TAU => {
+            let along = Extent1d::new(0.0, 1.0).ok_or(SweepSolidError::Defect {
+                why: "the unit range is not a range",
+            })?;
+            let procedural = |e: ProceduralError| {
+                SweepSolidError::from(MakeError::from(SurfaceError::Procedural(e)))
+            };
+            match scx_surface::Extrusion::new(curve, interval, v, along) {
+                Ok(e) => Some(Surface::Procedural(Arc::new(
+                    Procedural::new(e).map_err(procedural)?,
+                ))),
+                // `v` in the conic's plane (within its own flatness) is not built.
+                Err(ProceduralError::Flat) => None,
+                Err(e) => return Err(procedural(e)),
+            }
+        }
         _ => slid_form(curve, interval, [p, q], v, zone),
     })
 }
@@ -652,11 +675,20 @@ fn slid_surface(
 /// The exact NURBS surface `C(u) + t v`, `t` in `[0, 1]`, swept by a curve slid other than
 /// as a line or a circle along its axis (the pin's `edge_sweep_higher` extrusion, here of
 /// the curve's exact NURBS form over the edge, [`NurbsSurface::translational`]). Built where
-/// the curve, seen along `v`, runs strictly one way across `d`, its chord less the chord's
-/// part along `v` ([`monotone_along`]): `d . C'` never vanishes, so no tangent lies along `v`
-/// (the surface is regular) and no line along `v` meets the curve twice (the surface does
-/// not cross itself). `None` otherwise: a closed curve, a curve that turns back across `d`,
-/// or one whose chord lies along the slide.
+/// one of two proofs holds that, seen along `v`, the curve is regular and does not meet
+/// itself, so that no tangent lies along `v` (the surface is regular) and no line along `v`
+/// meets the curve twice (the surface does not cross itself):
+///
+/// - the curve runs strictly one way across `d`, its chord less the chord's part along `v`
+///   ([`monotone_along`]): `d . C'` never vanishes;
+/// - or the curve is a chain of conic arcs (its form's quadratic spans) that, seen along
+///   `v`, turns one way round once ([`convex_across`]): a half ellipse slid out of its plane,
+///   an arc past a half turn, a whole circle or ellipse slid aslant.
+///
+/// The pin builds every curve with no tangent along `v` (`check_curve_sweep`), unchecked for
+/// crossing itself. `None` here where neither proof holds: a curve that turns back across
+/// `d` and is not such a convex chain (an S-bend, a cubic spline that is not one way), or one
+/// with a tangent along the slide.
 fn slid_form(
     curve: &Curve,
     interval: Extent1d,
@@ -677,9 +709,9 @@ fn slid_form(
     let chord = q - p;
     let across = chord - v * (chord.dot(v) / v.dot(v));
     let len = across.length();
-    if !scx_num::certified::above(len, zone)
-        || !monotone_along(&form, across * (1.0 / len), Point3::ORIGIN)
-    {
+    let one_way = scx_num::certified::above(len, zone)
+        && monotone_along(&form, across * (1.0 / len), Point3::ORIGIN);
+    if !(one_way || convex_across(&form, v, p == q)) {
         return None;
     }
     let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?;
@@ -1544,6 +1576,120 @@ fn monotone_along(form: &scx_nurbs::NurbsCurve<3>, d: Vec3, origin: Point3) -> b
     size.is_finite() && (c.iter().all(|x| x[0] > e) || c.iter().all(|x| x[0] < -e))
 }
 
+/// Whether the curve `form`, seen along `v` (projected on a plane square to `v`), is proved
+/// a convex chain of conic arcs that goes round once at most: regular, and meeting itself
+/// nowhere (the second proof of [`slid_form`]).
+///
+/// `form` must be quadratic and in Bezier form (each interior knot double, as a conic's form
+/// is), with positive weights. Seen along `v` each span `P0 P1 P2` is a rational quadratic
+/// whose triangle turns by `s_i = v . ((P1 - P0) x (P2 - P1))`: where that is clear of its
+/// rounding the span is an arc of a proper conic, regular, its tangent turning one way from
+/// `P1 - P0` to `P2 - P1` by less than a half turn. Every span and every join must turn the
+/// same way (a join within rounding of no turn, as a conic's form joins, turns by none),
+/// and the curve closed by its chord back (or by itself, `closed`: the edge's ends one vertex) must turn the same
+/// way at the chord's two corners. The closed outline then turns one way throughout, by a
+/// whole number of turns; its total, summed from the projected angles, below two turns is
+/// one turn, and a closed outline that turns one way once round is convex and simple. So
+/// the curve meets itself nowhere seen along `v`, and no tangent lies along `v` (each span is
+/// regular there). The bound for each triple product is `gamma(12)` of the product of the
+/// magnitudes of `v` and of the points it is formed from.
+fn convex_across(form: &scx_nurbs::NurbsCurve<3>, v: Vec3, closed: bool) -> bool {
+    let pts: Vec<Point3> = form
+        .points()
+        .iter()
+        .map(|c| Point3::new(c[0], c[1], c[2]))
+        .collect();
+    let n = pts.len();
+    let knots = form.knots();
+    if form.degree() != 2 || n < 3 || n % 2 == 0 || knots.len() != n + 3 {
+        return false;
+    }
+    // Bezier form: interior knots in pairs, each pair a double knot.
+    let double = knots
+        .get(3..n)
+        .is_some_and(|k| k.as_chunks::<2>().0.iter().all(|[a, b]| a == b));
+    if !double {
+        return false;
+    }
+    if !form.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) {
+        return false;
+    }
+    let l1 = |a: Vec3| a.x.abs() + a.y.abs() + a.z.abs();
+    let mag = |q: Point3| l1(q - Point3::ORIGIN);
+    let vv = v.dot(v);
+    // The turn from `a` to `b` seen along `v`: its sign (0 within rounding) and its angle.
+    // `a = a1 - a0`, `b = b1 - b0` from the points given, for the rounding bound.
+    let turn = |[a0, a1, b0, b1]: [Point3; 4]| -> (i8, f64) {
+        let (a, b) = (a1 - a0, b1 - b0);
+        let t = v.dot(a.cross(b));
+        let e = scx_num::certified::gamma(12) * l1(v) * (mag(a0) + mag(a1)) * (mag(b0) + mag(b1));
+        let sign = if t > e {
+            1
+        } else if t < -e {
+            -1
+        } else {
+            0
+        };
+        let ap = a - v * (a.dot(v) / vv);
+        let bp = b - v * (b.dot(v) / vv);
+        (sign, fmath::atan2(t / vv.sqrt(), ap.dot(bp)))
+    };
+    let mut way = 0_i8;
+    let mut total = 0.0_f64;
+    // Each span: a proper conic arc, turning one way.
+    for w in pts.windows(3).step_by(2) {
+        let &[a, b, c] = w else { return false };
+        let (sign, angle) = turn([a, b, b, c]);
+        if sign == 0 || (way != 0 && sign != way) {
+            return false;
+        }
+        way = sign;
+        total += angle;
+    }
+    // Each join (and a closed curve's own close): no turn back, no cusp.
+    let (Some(&f0), Some(&f1), Some(&l0), Some(&l1)) =
+        (pts.first(), pts.get(1), pts.get(n - 2), pts.last())
+    else {
+        return false;
+    };
+    let (first, last) = ((f0, f1), (l0, l1));
+    let mut joins: Vec<[Point3; 4]> = pts
+        .windows(3)
+        .skip(1)
+        .step_by(2)
+        .filter_map(|w| match *w {
+            [a, b, c] => Some([a, b, b, c]),
+            _ => None,
+        })
+        .collect();
+    if closed {
+        joins.push([last.0, last.1, first.0, first.1]);
+    }
+    for corner in joins {
+        let (sign, angle) = turn(corner);
+        let (a, b) = (corner[1] - corner[0], corner[3] - corner[2]);
+        if (sign != 0 && sign != way) || (sign == 0 && a.dot(b) <= 0.0) {
+            return false;
+        }
+        total += angle;
+    }
+    if !closed {
+        // The chord back from the end to the start, and its two corners.
+        for corner in [
+            [last.0, last.1, last.1, first.0],
+            [last.1, first.0, first.0, first.1],
+        ] {
+            let (sign, angle) = turn(corner);
+            if sign != way {
+                return false;
+            }
+            total += angle;
+        }
+    }
+    // One way throughout: the total is a whole number of turns, and one turn when below two.
+    total.abs() < 1.5 * TAU
+}
+
 /// Whether the angle `t`, taken modulo a turn, lies in `interval` more than `margin` from
 /// both its ends.
 fn inside(t: f64, interval: Extent1d, margin: f64) -> bool {
@@ -2356,4 +2502,65 @@ fn attach_vertex(
             .push(path.edge);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::f64::consts::PI;
+
+    /// The radius 2 circle about `(0, 0, 4)` in the plane `z = 4`, as its exact form over
+    /// `[a, b]`.
+    fn circle_form(a: f64, b: f64) -> scx_nurbs::NurbsCurve<3> {
+        let frame = Frame::new(Point3::new(0.0, 0.0, 4.0), Vec3::Z, Vec3::X).unwrap();
+        let c = Curve::Circle(Circle::new(frame, Length::from_mm(2.0), Sense::Forward).unwrap());
+        c.nurbs_over(Extent1d::new(a, b).unwrap()).unwrap()
+    }
+
+    /// A whole circle seen aslant is an ellipse, convex once round; seen along a slide in its
+    /// plane it folds onto a segment.
+    #[test]
+    fn a_whole_circle_is_convex_across_a_slide_out_of_its_plane_only() {
+        let form = circle_form(0.0, TAU);
+        assert!(convex_across(&form, Vec3::new(1.0, 1.5, 2.0), true));
+        assert!(convex_across(&form, Vec3::new(0.0, 0.0, -3.0), true));
+        assert!(!convex_across(&form, Vec3::new(1.0, 1.5, 0.0), true));
+    }
+
+    /// Open arcs closed by their chord: a half and a three-quarter turn are convex.
+    #[test]
+    fn open_arcs_are_convex_with_their_chord() {
+        let v = Vec3::new(1.0, -1.5, 2.0);
+        assert!(convex_across(&circle_form(0.0, PI), v, false));
+        assert!(convex_across(&circle_form(-0.5, 1.5 * PI), v, false));
+    }
+
+    /// An S-bend (two quarter arcs turning opposite ways) is not convex, and a cubic is not a
+    /// chain of conic arcs.
+    #[test]
+    fn an_s_bend_and_a_cubic_are_not_convex_chains() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let s = NurbsCurve::new(
+            knots,
+            vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 2.0, 0.0],
+                [2.0, 2.0, 0.0],
+            ],
+            None,
+        )
+        .unwrap();
+        assert!(!convex_across(&s, Vec3::Z, false));
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let cubic = NurbsCurve::new(
+            knots,
+            vec![[0.0; 3], [1.0, 1.0, 0.0], [2.0, 1.0, 0.0], [3.0, 0.0, 0.0]],
+            None,
+        )
+        .unwrap();
+        assert!(!convex_across(&cubic, Vec3::Z, false));
+    }
 }
