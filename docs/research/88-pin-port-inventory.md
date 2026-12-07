@@ -58746,6 +58746,45 @@ Builder ledger-blend-39, branch `area-ledger-blend39-2`. Ledger and docs only (n
 - Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
   pin-shape: none.
 
+
+## ledger-boolean-7 slice 1 as built (12-06): PF1304 TouchBesideSheet, touch pieces meeting the sheet inside an edge
+
+Builder ledger-boolean-7, branch `area-ledger-boolean7-1`. A plane crossing a solid's material and also
+tangent to it apart from the section's sheet writes the touch pieces beside the sheet
+(`intersect::wire_beside`, bf8). A piece ending inside one of the sheet's edges, or joining two of its
+shells, was `SectionUnsupported::TouchBesideSheet`. Now:
+
+- `Wire::point`: a merged point within the zone of a sheet edge's inside (and of no sheet vertex) cuts
+  that edge (`Wire::cut_edge`: the nearest sheet edge or piece of one, `Draft::split_edge` at the foot,
+  the vertex keeping the edge's recorded accuracy, raised to the point's gap plus the foot's distance
+  where that is past the zone, as `Wire::fresh` records a gap) and the piece ends at the cut, in the
+  shell of the edge's face.
+- `Wire::finish`: a piece holding vertices of two sheet shells makes them one (`Wire::merge_shells`:
+  faces, wires and lone vertices of the higher shell id to the lower, the higher removed).
+- `SectionUnsupported::TouchBesideSheet` is removed (nothing makes it). The `Mixed` message and the
+  `section` errors doc now say what is left there: only where the stitch cannot join.
+
+Pin probe (303f928276, `create_planar_section_curves`, plane x = 2): a 4 x 4 x 2 block united with a
+cylinder r 1, h 3 standing on it at (1, 2) gives 6 curves (the rectangle's bottom and sides, its top in
+two at (2, 2, 2), and the tangent line to (2, 2, 5)); with a second block on top, 11 curves (two
+rectangles, each cut where the line meets it, and the line). scx's edges are those curves.
+
+- mapping: pin topology::brep::planar_section::create_planar_section_curves -> scx_boolean::section::
+  section + joined_in_plane + intersect::wire_beside (replaced; the last partial piece). Ledger row moved
+  partial -> replaced.
+- cost (op only, instructions:u, 50 runs, best of 3, one core, same host): block + cylinder scx 3.52M
+  (refused on main), pin 7.43M; block + cylinder + block scx 5.84M (refused on main), pin 9.02M. The
+  cut and the shell merge run only where main refused; built cases do no new work.
+- tests: tests/section.rs `a_tangent_line_ending_inside_the_sheet_s_edge_cuts_it` (area 8, one face,
+  one shell, wire 3, edges the pin's curves, one vertex of three edges at the cut) and
+  `a_tangent_line_between_two_sections_joins_their_shells` (two faces, one shell, area 16, the pin's 11
+  curves); both were `TouchBesideSheet` before. Removed: none.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+- census (complete_merged_face_seam, revolution/NURBS seams under Owed::ScxRetry PF1251): a probe at
+  build.rs's slit loop (after `run_on::plan` answers NotShape) over t_booleans, t_fillets and the rig
+  corpus saw it reached 8 times, all on cylinders (groups of 2, 3 and 4 faces), never a revolution or
+  NURBS survivor. No pin-built case reaches the unported revolution/NURBS run-on; ledger note added,
+  state unchanged (partial).
 ## ledger-ops-13 slice 3 as built (12-06, area-ledger-ops13-3): PF1239, a NURBS neighbour met twice round the cycle
 
 - `trim::remove_extending_neighbours` -> `scx_local::delete::extended::close` (partial). A keyway through the whole length of a NURBS shaft leaves a cycle of four runs whose side runs are one face. `collapse` fuses such a face with itself only where the fuse's straight spokes reach (an analytic shaft); on the NURBS side it refuses `NoMeet`. The pin's `ext_surface_rebuild` extends every face once and builds it. Now `close` decides on shape, before any collapse: a four-run cycle with three neighbours whose repeated face is NURBS or procedural (`curved_wrap`) goes to the extended rebuild, as the pin's `remove_extending_neighbours` adds its feature as `RebuildBrepType::ExtendSurface` (solidcore-ops trim.rs 767-771); where that builds nothing it refuses `Unsupported::RepeatedNeighbour` (no collapse is tried). `extended::close` takes a NURBS or procedural face met twice (both runs on its outer loop, not seamed) as one ring with its loop one hole (`groups` keeps the face's runs in one group, and the hole is copied once).
