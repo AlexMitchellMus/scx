@@ -55678,6 +55678,14 @@ pin's own comments; no new entry). pin-shape: none. Two implementations of the W
   - The pin's check that rounds at 0.4 stay refused (TooLarge, BandsOverlap) does not hold in scx, which builds them: a Solid, 246.26001196909294, the same as the chain rounded and then the V. The crossing is past both free ends, as with #22798's rounds in turns. Kept as `rounds_overlapping_near_free_ends_build_as_the_chain_then_the_v`; this is beyond the pin, not a refusal ported.
 - sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
 
+## ledger-io-3 slice 2 as built (12-07, area-ledger-io3-2): walls no wider than the allowance
+
+- `Assembly::drop_hairpin_faces` (solidcore#3292, T-24) is ported as `Reading::hairpins` (`scx_step::build::slivers::hairpins`). It is a file-level pass in `Reading::joins`, after the slivers and lenses, and before any edge is made.
+- A wall is a face with one loop. Its two open edges are the same curve over the same interval, between the same two vertices. Each of its other edges is closed on its vertex, and each is proved within the allowance of that vertex (`Curve::stays_within`, over one period or the whole bounded domain). The pin instead samples 33 points against its tol.
+- A wall is dropped. Its two sides are merged into one edge (`joins.merged`), and its closed edges are cut from every other loop. A face whose loops are all cut edges is dropped as a cap. A hole made only of cut edges is dropped with them. An outer bound made only of cut edges stays whole. The notes are `HairpinDropped` and `HairpinCapDropped`.
+- A bounded curve that closes on itself, such as a spline circle, is refused. The pin's interval test cannot tell its two arcs apart, and the analytic test `a_spline_circle_edge_reads_as_its_circle` caught this. A refused face stays as written.
+- Tests: tp_step `a_wall_no_wider_than_the_uncertainty_is_left_out` is the pin's box, built as a STEP file. It gives 6 faces, 12 edges, 8 vertices and 6000 mm³, against a closed form. `a_wall_wider_than_the_uncertainty_is_kept` gives a 0.02 mm wall: it is kept, and the build refuses it with `step_not_orientable`, as the pin's check does.
+- Cost: the tp_step suite measured 598.8e9 instructions with the pass and 598.4e9 without, with run-to-run noise of about 1.7e9. The difference is within noise. For most faces the pass is a walk over each face's edge ends, and it reads curves only on one-loop faces with exactly two open edges between the same vertices.
 ## ledger-offset-7 port slice 1 as built (12-06, area-ledger-offset-7): the offset of a smoothly closed net fitted closed across its seam
 
 The pin's `certified_offset` closes the offset of a base that closes on itself smoothly
