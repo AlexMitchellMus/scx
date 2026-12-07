@@ -1166,3 +1166,92 @@ fn a_line_at_a_shallow_angle_crosses_a_plane_at_its_root_not_its_end() {
         "{hits:?}"
     );
 }
+
+/// Row PF1766: a procedural revolution of a line meeting its axis is read as its cone in the
+/// revolution's own uv: a line through it meets it where it meets the analytic cone, each
+/// hit's uv the revolution's (its point there is the hit), on both sides of the seam; a
+/// generator parallel to the axis is its cylinder. A box reaching past the cone's apex onto
+/// the far nappe is not read as one nappe (refused, as before).
+#[test]
+fn a_revolved_line_is_read_as_its_cone_in_its_own_uv() {
+    let res = Resolution::new(len(1e-6)).unwrap();
+    let (o, z) = (Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let rev = |g: scx_surface::Generator, lo: f64, hi: f64| {
+        let r = scx_surface::Revolution::from_generator(
+            &g,
+            Extent1d::new(lo, hi).unwrap(),
+            o,
+            z.normalized().unwrap(),
+        )
+        .unwrap();
+        Surface::Procedural(std::sync::Arc::new(
+            scx_surface::Procedural::new(r).unwrap(),
+        ))
+    };
+    // radius 2 at height 0, widening 0.5 per unit of height: the apex at height -4
+    let cone = rev(
+        scx_surface::Generator::Line {
+            origin: Point3::new(2.0, 0.0, 0.0),
+            direction: Vec3::new(0.5, 0.0, 1.0),
+        },
+        -1.0,
+        3.0,
+    );
+    let cyl = rev(
+        scx_surface::Generator::Line {
+            origin: Point3::new(2.0, 0.0, 0.0),
+            direction: Vec3::new(0.0, 0.0, 1.0),
+        },
+        -1.0,
+        3.0,
+    );
+    // a line along x at height 1 (cone radius 2.5) and y = 0.3, across the seam at u = 0
+    let line =
+        Curve::Line(Line::new(Point3::new(-5.0, 0.3, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let ce = Extent1d::new(0.0, 10.0).unwrap();
+    for (s, r) in [(&cone, 2.5_f64), (&cyl, 2.0)] {
+        let se = Extent2d::from_bounds(-0.5, -1.0, 0.5, 3.0).unwrap();
+        let hits = intersect_curve(
+            &line,
+            &ce,
+            s,
+            &se,
+            res,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        let x = (r * r - 0.09).sqrt();
+        for h in hits {
+            let CurveSurfaceHit::Point { t, uv, point, .. } = h else {
+                panic!("{h:?}")
+            };
+            assert!(((t - 5.0).abs() - x).abs() <= 1e-9, "{t}");
+            assert!((s.point(uv) - point).length() <= 1e-9, "{uv:?}");
+            assert!((uv.y - 1.0).abs() <= 1e-9, "{uv:?}");
+        }
+    }
+    // past the apex the box holds the far nappe too: not read as one nappe
+    let far = rev(
+        scx_surface::Generator::Line {
+            origin: Point3::new(2.0, 0.0, 0.0),
+            direction: Vec3::new(0.5, 0.0, 1.0),
+        },
+        -6.0,
+        3.0,
+    );
+    let se = Extent2d::from_bounds(-0.5, -6.0, 0.5, 3.0).unwrap();
+    assert!(
+        intersect_curve(
+            &line,
+            &ce,
+            &far,
+            &se,
+            res,
+            &mut Budget::unlimited(),
+            &Stop::new()
+        )
+        .is_err()
+    );
+}

@@ -48,7 +48,9 @@ use scx_surface::{Definition, Surface, SurfaceJets};
 use std::sync::Arc;
 
 use crate::bands::Bands;
-use crate::breaks::{Dir, Extent, SHORT, base_v, crossings, curve_breaks, surface_breaks};
+use crate::breaks::{
+    Dir, Extent, SHORT, base_v, crossing_samples, crossings, curve_breaks, surface_breaks,
+};
 use crate::closure::{self, Strip};
 use crate::error::{MassDefect, MassError, MassUnsupported};
 use crate::integrand::Set;
@@ -1483,11 +1485,18 @@ fn attempt(
     let mut bands = Bands::new(base, &inner.v_breaks);
     let n = set.len();
     let total = if total > 0.0 { total } else { 1.0 };
-    for (p, (pts, len)) in pieces.iter().zip(&sampled) {
+    for (p, (_, len)) in pieces.iter().zip(&sampled) {
         let mut ends = vec![p.lo, p.hi];
         ends.extend(p.breaks());
-        let us: Vec<(f64, f64)> = pts.iter().map(|(t, q)| (*t, q.x)).collect();
-        let vs: Vec<(f64, f64)> = pts.iter().map(|(t, q)| (*t, q.y)).collect();
+        // The crossings are searched span by span (the pin's `trim_curve_breaks`); the
+        // piece's extent and length keep the samples above.
+        let curve = match p.path {
+            Path::Curve { curve, .. } => Some(curve),
+            Path::Segment { .. } => None,
+        };
+        let search = crossing_samples(curve, (p.lo, p.hi), SAMPLES, |t| p.point(t));
+        let us: Vec<(f64, f64)> = search.iter().map(|(t, q)| (*t, q.x)).collect();
+        let vs: Vec<(f64, f64)> = search.iter().map(|(t, q)| (*t, q.y)).collect();
         ends.extend(
             crossings(&us, &u_lines, |t| p.point(t).x)
                 .iter()

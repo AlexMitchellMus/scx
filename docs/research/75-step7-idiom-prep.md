@@ -734,6 +734,7 @@ pub struct LoftFaces { pub start: Option<FaceId>, pub end: Option<FaceId>, pub w
 - `Made::body`'s faces carry the certificate's bound as their recorded accuracy. A span the
   certificate cannot prove within the document's resolution under its fixed budget is recorded as
   a `Raise` with the bound reached (R6), never a refusal; `RailPastStationCap` becomes that.
+  [Superseded 12-07 by PF1775: at-cap is a typed refusal (`LoftRefusal::RailPastStationCap`), for lofts; R6's budget principle stands.]
 - `Pairing` carries its status: exact within the fixed per-operation cell limit (the pin's
   MAX_CELLS), else the banded answer, `Proven` when its walk avoids the band's edge and `Unproven`
   with its cost as the bound otherwise (Q5). The limit is a constant, not the remaining budget, so

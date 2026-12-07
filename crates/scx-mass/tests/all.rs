@@ -7,6 +7,7 @@ mod bands;
 mod base;
 mod behaviour;
 mod closure;
+mod coil_wire;
 mod enclosure;
 mod faces;
 mod faceted;

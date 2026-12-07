@@ -147,3 +147,42 @@ fn a_line_on_an_inner_ruling_has_its_exact_pcurve() {
         }
     }
 }
+
+/// BB2 (the fine thread's split edge): a pcurve on one screw sweep of a line, written on
+/// another sweep of the same line by the same screw that runs the other way over a part of it
+/// ([`scx_surface::twin_pcurve`]): the image is the same point of the definition, for a line
+/// pcurve and a NURBS one; another screw or another carrier has none within the rounding.
+#[test]
+fn a_pcurve_on_a_twin_wall_is_the_same_place() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::twin_pcurve;
+    let (o, d) = (Point3::new(-8.0, -12.0, 0.2), Vec3::new(16.0, 0.0, 0.0));
+    let a = wall(o, d, 1.0);
+    // The half from x = 0 back to x = -8.
+    let b = wall(Point3::new(0.0, -12.0, 0.2), Vec3::new(-8.0, 0.0, 0.0), 1.0);
+    let (sa, sb) = (
+        Surface::Procedural(a.clone()),
+        Surface::Procedural(b.clone()),
+    );
+    let nurbs = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[0.3, 0.1], [2.0, 0.45], [5.5, 0.3]],
+        Some(vec![1.0, 0.7, 1.0]),
+    )
+    .unwrap();
+    let line = Curve2::Line(Line2::new(Point2::new(0.5, 0.2), Vec2::new(1.0, 0.05)).unwrap());
+    for pc in [Curve2::Nurbs(Arc::new(nurbs)), line] {
+        let got = twin_pcurve(&a, &pc, &b).expect("one line, one screw");
+        assert!(got.apart < 1e-14, "{}", got.apart);
+        for i in 0..=50 {
+            let t = f64::from(i) / 50.0;
+            let miss = (sa.point(pc.point(t)) - sb.point(got.pcurve.point(t))).length();
+            assert!(miss < 1e-12, "{t}: {miss}");
+        }
+    }
+    let other = wall(Point3::new(0.0, -12.0, 0.2), Vec3::new(-8.0, 0.0, 0.0), 2.0);
+    let pc = Curve2::Line(Line2::new(Point2::new(0.5, 0.2), Vec2::new(1.0, 0.0)).unwrap());
+    assert!(twin_pcurve(&a, &pc, &other).is_none());
+    let off = wall(Point3::new(0.0, -11.0, 0.2), Vec3::new(-8.0, 0.0, 0.0), 1.0);
+    assert!(twin_pcurve(&a, &pc, &off).is_some_and(|t| t.apart > 0.9));
+}

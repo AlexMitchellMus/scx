@@ -327,10 +327,10 @@ fn fine_thread(turns: f64) -> f64 {
 }
 
 /// BB2's last case: the 3-turn fine thread builds to the pin's volume (it was refused at the
-/// imprint after 1845 s). About three minutes in release, nearly all one pcurve fit (a quartic
-/// section on a twin wall): a declared slow-down, so it runs in CI's slow tier.
+/// imprint after 1845 s). About 30 s in release (4.4x the pin's instructions), more in the
+/// test profile: a declared slow-down, so it runs in CI's slow tier.
 #[test]
-#[ignore = "about 3 minutes in release (BB2 slow-down, one pcurve fit): CI's slow tier"]
+#[ignore = "about 30 s in release (BB2 slow-down): CI's slow tier"]
 fn the_fine_thread_over_three_turns_has_the_pins_volume() {
     // The pin (its swept_volume on the same start, 1080 degrees, rise 3) builds
     // 1960.9564199784556, valid.
