@@ -142,6 +142,18 @@
 //! the face's. A pair asked as a procedural surface is refused at its first ask, so no ball
 //! is proved for it.
 //!
+//! **Asks apart** (row SD47). Cutting the boxes by bands and corner holes leaves many small
+//! asks (1207 after-boss round: 2,348 for the boss cylinder against the round), most of
+//! them over parts of the faces far from each other, where the intersector finds nothing
+//! but still pays its setup (the moved net, the survey's cells, the field side). So each ask
+//! is first read from the surfaces' certified boxes over its two uv boxes
+//! ([`Surface::box_over`]): where they lie apart along an axis by more than the reach (the
+//! pair's allowance, or the coincidence of the accuracies as asked where that is larger),
+//! no point of one lies within it of a point of the other, so there is no common point,
+//! contact or touch to find, and the ask is not made. The answer is the one the intersector
+//! owes them, nothing. Decided from the boxes before any ask, never after a refusal; a pair
+//! asked as a procedural surface is still refused at its first ask.
+//!
 //! **Blend faces** (PF1501). The general intersector has no enclosure of a procedural
 //! surface and refuses one before any work. A blend's procedural surface is exactly its
 //! placed net (its points are the net's at the same parameters), so a blend face is asked
@@ -243,7 +255,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::tol::coincidence_reach_3d;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::SsiError;
@@ -671,8 +683,15 @@ fn pair(
                 })
                 .collect();
         }
+        // An ask whose two boxes lie apart by more than the coincidence is not asked (module
+        // doc, "Asks apart"): decided from the boxes before the intersector is called, and
+        // never for a procedural surface asked as itself, which is refused at its first ask.
+        let reach = allowed.max(coincident(res, asked_accs[0], asked_accs[1]).mm());
         let mut all = Vec::with_capacity(asked.len());
         for (ea, eb) in asked {
+            if !refused_at_once && boxes_apart([sa, sb], [&ea, &eb], reach) {
+                continue;
+            }
             let t = general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop);
             match t {
                 // A net within a bound of its face widens each branch's distance from the
@@ -917,6 +936,30 @@ fn pair(
     Ok(())
 }
 
+/// Whether the certified boxes of `s[0]` over `e[0]` and `s[1]` over `e[1]`
+/// ([`Surface::box_over`]) lie further apart than `reach` along some axis, the gap rounded
+/// down: no point of one surface there is within `reach` of a point of the other, so the
+/// pair holds no common point and no contact within the coincidence (module doc, "Asks
+/// apart"). `false` where a box cannot be enclosed.
+fn boxes_apart(s: [&Surface; 2], e: [&Extent2d; 2], reach: f64) -> bool {
+    let (Some(a), Some(b)) = (s[0].box_over(*e[0]), s[1].box_over(*e[1])) else {
+        return false;
+    };
+    let (lo_a, hi_a, lo_b, hi_b) = (a.min(), a.max(), b.min(), b.max());
+    [
+        (lo_a.x, hi_a.x, lo_b.x, hi_b.x),
+        (lo_a.y, hi_a.y, lo_b.y, hi_b.y),
+        (lo_a.z, hi_a.z, lo_b.z, hi_b.z),
+    ]
+    .iter()
+    .any(|&(a0, a1, b0, b1)| {
+        let gap = (Ivl::from(b0) - Ivl::from(a1))
+            .lo
+            .max((Ivl::from(a0) - Ivl::from(b1)).lo);
+        gap > reach
+    })
+}
+
 /// What a pair of faces of shells apart adds to the crossing (module doc, shells touching):
 /// its contact curves (each with the bound its points stand off by and its span), its
 /// isolated points (each with its claim).
@@ -959,9 +1002,10 @@ impl Asked {
 /// [`Procedural::exact_net`]: scx_surface::Procedural::exact_net
 fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {
     match s {
-        // perf: one copy of the net a blend pair (not one an ask); the asks it lets run cost
+        // perf: one copy of the net a blend pair (not one an ask). The asks it lets run cost
         // 1207 after-boss's output check 1.68 s -> 4.82 s (SD47, docs/research/88 "ssi20
-        // slice 1").
+        // slice 1"); "Asks apart" and the intersector's hulls over each ask's boxes alone
+        // took most of that back (docs/research/88 "check-cross-perf1 slice 1").
         Surface::Procedural(p) => match (p.exact_net(), p.definition()) {
             (Some(net), _) => (Cow::Owned(Surface::Nurbs(Arc::new(net.clone()))), 0.0),
             // perf: a revolution's or an extrusion's pairs were refused at once; now they
@@ -2635,6 +2679,35 @@ mod tests {
     use scx_testkit::bodies::{Kind, generate};
 
     use super::*;
+
+    /// SD47 (module doc, "Asks apart"): two parallel planes `d` apart are apart at any
+    /// reach under `d` and not at one past it; boxes that overlap are never apart.
+    #[test]
+    fn asks_are_apart_only_past_the_reach() {
+        let plane = |z: f64| {
+            let Some(f) = Frame::new(
+                Point3::new(0.0, 0.0, z),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            ) else {
+                panic!("frame")
+            };
+            Surface::Plane(scx_surface::Plane::new(f))
+        };
+        let Some(uv) = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0) else {
+            panic!("box")
+        };
+        let (a, b) = (plane(0.0), plane(1e-3));
+        assert!(boxes_apart([&a, &b], [&uv, &uv], 0.9e-3));
+        assert!(!boxes_apart([&a, &b], [&uv, &uv], 1.1e-3));
+        assert!(!boxes_apart([&a, &a], [&uv, &uv], 0.0));
+        // Apart sideways: the second box 1.5 past the first along x.
+        let Some(side) = Extent2d::from_bounds(2.5, -1.0, 3.0, 1.0) else {
+            panic!("box")
+        };
+        assert!(boxes_apart([&a, &a], [&uv, &side], 1.4));
+        assert!(!boxes_apart([&a, &a], [&uv, &side], 1.6));
+    }
 
     /// PF1632: a face's accuracy grown by its net's bound is either an accuracy or the pair
     /// is refused naming that face; it never falls back to the ungrown accuracy.

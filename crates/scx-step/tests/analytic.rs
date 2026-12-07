@@ -1162,10 +1162,10 @@ fn building_twice_gives_the_same_body() {
     assert_eq!(vol(&a).to_bits(), vol(&b).to_bits());
 }
 
-/// A unit square sheet whose edge from (1, 0) to (1, 1) is a degree-1 B-spline: built
-/// (SP5), the edge its written spline.
-#[test]
-fn a_spline_edge_is_built_as_its_spline() {
+/// A unit square sheet whose edge from (1, 0) to (1, 1) is the degree-1 B-spline of those two
+/// points over `[0, 20]`, rational with `weights` where given (SolidCraft's USD fuzz case
+/// as a STEP edge, PF1781, PF1802); the square and that edge's entity.
+fn square_with_a_spline_edge(weights: Option<[f64; 2]>) -> (Exchange, u64) {
     let mut w = W::default();
     let p = [
         [0.0, 0.0, 0.0],
@@ -1175,9 +1175,19 @@ fn a_spline_edge_is_built_as_its_spline() {
     ];
     let vs: Vec<(u64, V)> = p.iter().map(|&q| (w.vertex(q), q)).collect();
     let (c0, c1) = (w.pt(p[1]), w.pt(p[2]));
-    let spline = w.add(format!(
-        "B_SPLINE_CURVE_WITH_KNOTS('',1,(#{c0},#{c1}),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.),.UNSPECIFIED.)"
-    ));
+    let spline = w.add(match weights {
+        None => format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',1,(#{c0},#{c1}),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,20.),.UNSPECIFIED.)"
+        ),
+        Some([a, b]) => format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(1,(#{c0},#{c1}),.UNSPECIFIED.,.F.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((2,2),(0.,20.),.UNSPECIFIED.)CURVE()\
+             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({},{}))\
+             REPRESENTATION_ITEM(''))",
+            real(a),
+            real(b)
+        ),
+    });
     let (v1, v2) = (vs[1].0, vs[2].0);
     let edges = [
         w.line_edge(vs[0], vs[1], true),
@@ -1191,17 +1201,42 @@ fn a_spline_edge_is_built_as_its_spline() {
     let face = w.face(&[bound], plane, true);
     let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
     let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-    let b = built(&w.file(&[model]));
-    assert_eq!(counts(&b)[2..], [1, 4, 4]);
-    let e = b.edges.iter().find(|&&(ec, _)| ec == edges[1]).unwrap().1;
-    match b.body.edge(e).unwrap().shape() {
-        EdgeShape::Curve {
-            curve: Curve::Nurbs(n),
+    (w.file(&[model]), edges[1])
+}
+
+/// A two-point degree-1 B-spline edge is its straight segment for any positive weights
+/// (PF1802, as scx-cadir reads it since PF1781): the unit square is built, its area 1, the
+/// edge the line from (1, 0) to (1, 1), meeting them at the spline's end parameters, with no
+/// weights, equal ones, 3 and 1, 1e8 and 1, or 1 and 1e-20 (a weight of 1e20 is past the
+/// reader's number range, `scx_p21::part42::read::MAX_COORD`, and refused there; on main the edge
+/// was the written spline).
+#[test]
+fn a_two_point_degree_one_spline_edge_is_its_segment_whatever_the_weights() {
+    for weights in [
+        None,
+        Some([1.0, 1.0]),
+        Some([3.0, 1.0]),
+        Some([1e8, 1.0]),
+        Some([1.0, 1e-20]),
+    ] {
+        let (ex, entity) = square_with_a_spline_edge(weights);
+        let b = built(&ex);
+        assert_eq!(counts(&b)[2..], [1, 4, 4], "{weights:?}");
+        near(sheet_area(&b), 1.0);
+        assert!(b.raised.is_empty(), "{weights:?}: {:?}", b.raised);
+        let e = b.edges.iter().find(|&&(ec, _)| ec == entity).unwrap().1;
+        let EdgeShape::Curve {
+            curve: Curve::Line(l),
             ..
-        } => assert_eq!(n.degree(), 1),
-        other => panic!("{other:?}"),
+        } = b.body.edge(e).unwrap().shape()
+        else {
+            panic!("{weights:?}: {:?}", b.body.edge(e).unwrap().shape())
+        };
+        for (t, at) in [(0.0, [1.0, 0.0, 0.0]), (20.0, [1.0, 1.0, 0.0])] {
+            let off = (l.point(t) - Point3::new(at[0], at[1], at[2])).length();
+            assert!(off <= 1e-15, "{weights:?}: {off} off at {t}");
+        }
     }
-    assert!(b.raised.is_empty(), "{:?}", b.raised);
 }
 
 /// The same square with a 1e-3 mm peak in its spline edge, off the plane over 0.26 to 0.34
