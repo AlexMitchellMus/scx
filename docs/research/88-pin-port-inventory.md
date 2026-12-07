@@ -59941,6 +59941,17 @@ retries: none. slow-downs: none; the three measured ops are cheaper (table). sam
 - `solidcore_tess::mesher::pieces::enclosing_piece`: unmapped -> replaced by `scx_algo::cdt::triangulate`. Its only caller is `pieces::cut`, already replaced by CDT over the whole face (PT-tess2). CDT takes every loop as constraints and floods the inside, so no hole is assigned to a patch.
 - vertex_fans rows: not taken. `split_kept_face_pinches` is on ledger-brep-3's unmerged area-ledger-brep3-1 (PF1978, `touch::touches`); `split_moved_face_pinches` / `cut_pinched_loop` belong to ledger-brep-4.
 - tests: none added or removed (ledger only). sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
+## LB54 slice 1 as built (12-06): crowded crease-trim ends beside a curved end face
+
+- pin `trim_at_creases::FilletSession::trim_sheet_into` -> `scx_blend::crease::short_face` + `crease::curved_tangents` (partial: a curved end face capped at a crowded vertex is left).
+- Pin probe (303f928276, `fillet_edges`): PF1436's slab and upright with one upright face at the four-edge end vertex replaced by a cylinder through it (back bowed out or in about an axis along x, radius 50 or 200; end face bowed about an axis along y). The pin builds all of them. scx refused all `Crowded` because `short_face` read planes only.
+- Now: a curved face's tangent plane at the vertex decides which end face both rails reach first. The round is capped on a planar face alone (`plane_cap`). A curved face beside it is recorded on the cut (`Cut::beside`), and after the Boolean the region must have left it whole, else `Crowded`. The bowed backs build at the closed form (the plane upright's prism) and the pin's volume to 1e-9, in the world frame and a turned one.
+- Left: a curved end face chosen at a crowded vertex (the cap must be the face's surface continued, not a plane): `short_end::a_curved_end_face_at_the_short_end`, ignored with the pin's volume.
+- tests: added `a_curved_back_beside_the_short_end` (24 builds against the closed form, 4 against the pin's volume) and the ignored `a_curved_end_face_at_the_short_end`; none removed.
+- sampled: none. retries: none. slow-downs: one surface inversion per curved face at a four-edge end vertex (not measured; only at such vertices); cases that were refused now build.
+- PF1984 (a wrong result on main, found while checking the pin's figure): with the back leaning in (lean -0.25, drop 4, round 1) and the upright's back bowed out or in, `free_cap::walls` read plane end faces only. It took the free cap square to the edge and removed 0.836426536 where the truth is the prism to `x = 10`, 0.814222323155: the body is the same at and below the top, and the back's tangent plane at the corner is `y = 17.9`. Now a single curved end face is read by its tangent plane at the vertex (`tangent_outward`) in `end_plane`'s choice of the squarer wall, and the end is capped only on the planar one (else the free cap, as before). All six bowed bodies match the prism (`short_end::a_back_leaning_in_ends_its_round_on_the_squarer_wall`). The plane-backed body was right in scx already. The pin's 0.714570823 there is `blend-end-wall-by-order-round-the-vertex` (docs/12, line added).
+- solidcore bugs: `blend-end-wall-by-order-round-the-vertex` (a round on the back-leaning-in body; line added).
+- pin-shape: none.
 
 ## step-perf2 slice 5 as built (12-07, area step-perf2): a product of two bicubics sums in arrays of known size (SD157)
 
