@@ -51781,3 +51781,46 @@ Each of the five pin PRs was read with its tests and run in scx. Each fix patche
 | #23576 | merge driver (coincident tubes, mirrored curved walls), enclosure (multi-turn coil), sweep bridges | bridges: nurbs slice 26; `tighten_monotone`: as built above; joins already present; the coil is PF1732 | `scx-boolean` `flush_joins` (new file: tubes end to end, coaxial and tilted 1 degree; mirrored tabs on a hollow cylinder's inner wall; one at a time and `boolean_all`); `scx-make` `screw::a_lead_screw_coil_of_281_turns_is_refused_too_fine`. **PF1732:** scx refuses the 281-turn coil `TooFine { spans: 12001 }` because `procedural/screw.rs` `MAX_SPANS` (12 000) caps the whole wall; ruled (a), a per-turn bound. The test holds the refusal; the pin builds it. Not portable: `crates/engine` and `crates/kernel` tests (SolidCraft app and SMLib adapter, not kernel) |
 
 sampled: none added (PF1731's 2 findings are scx-check's existing `Owed::TrimShape` readings on the cut). retries: none. slow-downs: none (no kernel change). solidcore bugs: none.
+
+## ssi-plane1 port slice 1 as built (12-06): PF693, the pin's boundary plane test, proved
+
+Branch `area-ssi-plane1-1`. Pin: `intersect/surface_intersector/p2.rs` `do_boundary_plane_test`, with the bounding planes of `surface/surface_cache/p1.rs` `compute_bounding_planes` and the curve/curve intersection it calls (`global_curve_intersect`).
+
+**What the pin does.** For every pair of planar sides of two B-spline patches whose planes face each other (normals opposite within 1e-4 as a dot product), five samples of each side are tested against the other's plane. All beyond it by the planes' tolerance: Disjoint. Overlapping by more than `min(1e-2, tol / |bbox|) / 100`: the next pair. Otherwise Graze: the two side curves are intersected, a point is a touching curve, a range a copy of the first side trimmed to it, typed from its end points, and the pair is answered.
+
+**As built** (`scx-ssi` `general/plane.rs`, `boundary_plane`, called in `traced_here` after the operands' order is fixed and before the survey). The same answer, proved:
+- A candidate plane is that of a side of either patch (the first's, then the second's, the pin's order) whose control row over the clip has area (Newell's normal); a side counts only where the face's clip reaches the net's rim and the knots across it are clamped. Of each patch only the control points whose B-splines reach its clip are read.
+- The other patch qualifies with one of its sides: its rim row's distance `e'` from the plane, and every other point read strictly on the far side, at least `m'` from it. The first likewise (`e`, `m`).
+- The claim: at a point of the first patch, `h >= -e + m W >= -e + m r (1 - N)`, `W` the rational B-splines off the rim row, `r` the weights' least ratio, `N` the rim's B-spline across, `(1 - x)^p` at `x` of the clamped end span. At a common point `h <= e'`, so `x <= (e + e') / (m r)`: within `ρ = s x` of the rim in the parameter, `δ = ρ max |S_across|` in space (the partials' enclosure over that strip). The second alike. Both `δ` at most a quarter of the coincidence, as `shared_rims` asks.
+- Then every common point lies within `δ` of both rim curves, and the rims' meetings within the coincidence (`Curve::meetings`) are the answer: a point is a touch; a stretch the two rims share whole, on one parameter (same knots and weights), a branch along the first patch's rim with both sides' iso pcurves, `ToSurfaces` (the surfaces touch along a smooth join), its bound on the second surface the rows' largest difference plus rounding. Meetings must be proved, or be stretches covering both rims whole (nothing else can be left), with nothing owed.
+- Anything that does not close (no candidate plane, a row reaching back over the plane, a strip wider than the bar, an unproved meeting, rims not on one parameter) returns `None` and the survey runs as before. Nothing is sampled: no `Owed::BoundaryPlane` site (code 104 stays free).
+
+**Differs from the brief's claim.** The brief's slab is that of points within the coincidence `c` of both patches. With `c` in the slab, `w = 2c / m` and the strip on 1140's bands is about 3e-4 mm, over the bar of `tol / 4` = 2.5e-6: a patch that crosses the plane at a steep angle stays within `c` of it for about `c` along itself, so no bound of that kind closes under a quarter of `c`. The claim built is that of `shared_rims`: every common point, `δ` about 3e-13 to 3.7e-12 mm on 1140. Near misses within `c` that are not intersections are the survey's as before.
+
+**Where it differs from the pin.**
+- Proved where the pin samples five points; the pin's planes come from three points of the side curve, here from the control row, and its tolerances (1e-4 on the dot, `distance_tol`) are not used: the strip's bound decides.
+- The pin's Disjoint (every sample beyond the other plane) is the case where the rims' meetings are empty and proved: answered empty.
+- The pin's `Crossing`/`Tangent`/`Coincident` typing of a stretch from its end points is replaced by the claim the proof gives (`ToSurfaces`).
+
+**Rows** (pairs of `booleans/1140` and `sweeps/1140` that the certified path refused, `Unresolved`, and the sampled step answered owing `BoundaryCurve`):
+
+| Case | refused calls, main | now | answered by the plane test |
+|---|---|---|---|
+| sweeps/1140 | 8 | 0 | 4 shared rims (branches), 4 end-to-end touches |
+| booleans/1140 | 8 | 4 | shared rims (2 calls) |
+
+Both rows stay `built sampled` (owed `NurbsEdgeFoot` at imprint, unchanged), volumes to the bit. The four pairs left in `booleans/1140` are faces whose clips stop inside the net along `u` (0.0305..0.9695 against 0.0371..0.9629, the halving cut): their `u` sides are not the net's rims and the `v` rims are not planar rows. They need the net cut to the clip first (the brief's sweeps A1/B1, A1/B5 shape).
+
+**Cost.** Instructions:u of the difftest run of each case on one pinned core, best of 3, less the run matching no case (it holds the op, its contract check and the volume, as `pin-cost.sh` measures scx), main a90647fa5 against the branch:
+
+| Case | main | branch | change | pin op (88 "PF693 as built, the 1140 rows", pin 08ddd4cd09; not re-measured at 303f928276) |
+|---|---|---|---|---|
+| sweeps/1140 | 188.22G | 37.69G | -80.0% | 29.9G |
+| booleans/1140 | 534.44G | 519.90G | -2.7% | 41.0G |
+
+booleans/1140 stays far over the pin (docs/13, as before this slice). The test adds a few net scans for every NURBS pair that reaches the survey, and a curve meeting where a plane qualifies; it was not measured alone on cases it does not answer (case-cost over the corpora is the coordinator's batch run). Every booleans and rig count row is unchanged (`booleans_corpus_progress`, `rig_corpus_progress` pass on the branch).
+
+
+**Tests** (`scx-ssi` `general/tests/plane.rs`, each in both orders, in place and turned where the place matters): bands on either side of a shared rim meet along it (the curve on the plane, the pcurves on both rims, the general method's answer the same curve); rims that meet end to end touch at that point; rims apart in the plane meet nowhere (proved empty); a row reaching back over the plane, a rim 1e-3 off it (strip over the bar), a band on the same side and a next row in the plane are left to the survey; a rim 1e-15 off the plane is still the rim. Pin tests: `plane_boundary_test_of_perpendicular_planes_is_unknown` (p2.rs) is covered by `bands_not_on_opposite_sides_of_the_plane_are_left_to_the_survey` (no facing planes, no answer); the goldens' `Bpt` op replays recorded calls of the pin's sampled test and has no scx counterpart (the answer differs on purpose where the pin's samples and scx's proof disagree).
+
+Sampled: none. Retries: none (the route is taken from the nets before the survey, not after a refusal). Solidcore bugs: none. Pin-shape: none.
