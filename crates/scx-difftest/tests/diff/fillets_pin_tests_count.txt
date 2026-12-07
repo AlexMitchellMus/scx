@@ -138,7 +138,7 @@ pt-2082b2eef86b6f19#0 built - pin=built -
 pt-2096840558d3f02c#0 built - pin=built -
 pt-209cce5b4d0b15fa#0 built - pin=built -
 pt-20c3ed08a5ab6016#0 built - pin=built -
-pt-20fdc4013fa6e3f6#0 unsupported - pin=built blend_mitre
+pt-20fdc4013fa6e3f6#0 built sampled pin=built owed=TraceContraction
 pt-21e3068137050e67#0 built - pin=built -
 pt-2266daf482f8f1c7#0 built - pin=built -
 pt-226f8f0dc38e566e#0 built - pin=built -
@@ -471,7 +471,7 @@ pt-6248965c2ff5a7c4#0 built - pin=built -
 pt-629037fc819560e5#0 built - pin=built -
 pt-629f6e9d2876bc65#0 refused - pin=refused blend_dropping_sizes_not_one_per_edge
 pt-62c67dde22cea517#0 built - pin=built -
-pt-62d2bfdbe5ba0d1b#0 unsupported - pin=built blend_mitre
+pt-62d2bfdbe5ba0d1b#0 unsupported - pin=built BL16: blend_unrolled NotLine
 pt-62d2d7a475f36bfc#0 built - pin=built -
 pt-62db2f7d2a4d230d#0 built sampled pin=built owed=NurbsEdgeFoot
 pt-631b68c645a49188#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
@@ -479,9 +479,9 @@ pt-63399ac11eec887d#0 built - pin=built -
 pt-6354e707a18c257a#0 built - pin=built -
 pt-6386c742fdf3d780#0 built - pin=built -
 pt-63936ff742666b68#0 built - pin=built -
-pt-63b3a26ffac56e55#0 unsupported - pin=built PF1613: blend_corner_solve
+pt-63b3a26ffac56e55#0 unsupported - pin=built BL7n: geom_rib_needs_general
 pt-6400d41748114592#0 built - pin=built -
-pt-641ebe9be4ffa493#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.12500009543572327, 0.12500009543572327]: the ends are not increasing and finite)
+pt-641ebe9be4ffa493#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.12500009543572432, 0.12500009543572432]: the ends are not increasing and finite)
 pt-64d300740cfa1179#0 refused - pin=refused blend_too_large
 pt-64fce2926517c4a2#0 built - pin=built -
 pt-650647f8ed16b745#0 built - pin=built -
@@ -604,7 +604,7 @@ pt-7b340dfe67cba6a9#0 built - pin=built -
 pt-7bcdcaa5d4eff859#0 built - pin=built -
 pt-7beda254fd35d178#0 built - pin=built -
 pt-7c6143e01e957377#0 refused - pin=refused blend_too_large
-pt-7cb8ed84ad75a56f#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = -0.000002069683750629228: its step has shrunk to 0.00000000009256679932015063 and the leg takes too many spans)
+pt-7cb8ed84ad75a56f#0 built sampled pin=built owed=TraceContraction
 pt-7d05f127790bac42#0 built - pin=built -
 pt-7d59163d4a67de10#0 built - pin=built -
 pt-7df68934b49233a3#0 built - pin=built -
@@ -729,7 +729,7 @@ pt-94a3c297748deeab#0 built - pin=built -
 pt-9506eea6664f3545#0 built - pin=built -
 pt-95094130e2621cb7#0 built - pin=built -
 pt-951f3153815e7322#0 built - pin=built -
-pt-9575857838447246#0 unsupported - pin=built blend_mitre
+pt-9575857838447246#0 built sampled pin=built owed=TraceContraction
 pt-959bf05b61441897#0 built - pin=built -
 pt-95c1c2c665e90472#0 built - pin=built -
 pt-95c44e381e02787f#0 built - pin=built -
@@ -818,7 +818,7 @@ pt-a341683de2f5d2c6#0 built - pin=built -
 pt-a37019661c648cfa#0 built - pin=built -
 pt-a372699bc0ab6b8a#0 refused - pin=refused blend_too_large
 pt-a3ca5c9db72efdf6#0 built sampled pin=built owed=MitreNet
-pt-a41d5b055c5e23b7#0 unsupported - pin=built blend_mitre
+pt-a41d5b055c5e23b7#0 built sampled pin=built owed=TraceContraction
 pt-a4225732fc124464#0 built sampled pin=built owed=RibTrace
 pt-a438e355a1ba8db8#0 built - pin=built -
 pt-a459539d72a53224#0 built - pin=built -
@@ -827,7 +827,7 @@ pt-a587528e95ca7367#0 built - pin=built -
 pt-a63a0bc1ff892791#0 built - pin=built -
 pt-a6495d2fb896a3df#0 built - pin=built -
 pt-a6cf68eeb2551758#0 built - pin=built -
-pt-a74642fad8fc6628#0 unsupported - pin=built blend_mitre
+pt-a74642fad8fc6628#0 built sampled pin=built owed=TraceContraction
 pt-a77edbe57408fb6e#0 built - pin=built -
 pt-a7e0d0b26bbe9e04#0 built - pin=built -
 pt-a7fdbd608fdfce27#0 built - pin=built -
@@ -947,7 +947,7 @@ pt-bbaead607e2269fa#0 built sampled pin=built owed=ScxRetry
 pt-bcd193ad744c9381#0 built - pin=built -
 pt-bd000aa1c767db13#0 built sampled pin=built owed=PinRetry
 pt-bd0da9f55677d1b6#0 refused - pin=refused blend_too_large
-pt-bd13874c68a9a696#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = -0.0000015086720555648374: its step has shrunk to 0.00000001530858335386198 and the leg takes too many spans)
+pt-bd13874c68a9a696#0 unsupported - pin=built blend_mitre
 pt-bd2cb48e9e635f95#0 refused - pin=refused geom_passes_over_end_face fits 0.4900000
 pt-bd34913b6505b311#0 built - pin=built -
 pt-bd505c9071b39809#0 built - pin=built -
@@ -1039,7 +1039,7 @@ pt-cfb80c78465a0405#0 refused - pin=refused size_not_positive
 pt-cfb9c07afbaf53af#0 built - pin=built -
 pt-d00449d9290113b0#0 built - pin=built -
 pt-d0832451a16aa550#0 built - pin=built -
-pt-d09793dc91925ffa#0 built MISSED pin=built owed=RailEnd differs=1e-4
+pt-d09793dc91925ffa#0 unsupported - pin=built geom_run_out
 pt-d0c484a103b90942#0 built sampled pin=built owed=RibTrace
 pt-d0cda3c22e875c24#0 built - pin=built -
 pt-d0e0c87458044017#0 built - pin=built -
@@ -1047,7 +1047,7 @@ pt-d0e1b7ce2716bd81#0 built - pin=built -
 pt-d11edbbf1ddcf7c1#0 built sampled pin=built owed=RibTrace
 pt-d1386a2eda5c16e4#0 refused - pin=refused blend_too_large
 pt-d13c7b5f65269629#0 built - pin=built -
-pt-d1e303158a2be415#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = -0.0000020696837506222897: its step has shrunk to 0.00000000009256679932099766 and the leg takes too many spans)
+pt-d1e303158a2be415#0 built sampled pin=built owed=TraceContraction
 pt-d221362d6cce685d#0 built - pin=built -
 pt-d239ea2ed5e93983#0 built - pin=built -
 pt-d247d4ffe9d756e9#0 built - pin=built -
@@ -1082,7 +1082,7 @@ pt-d8e6e3fca69b323a#0 built - pin=built -
 pt-d9f318c1503888b6#0 built - pin=built -
 pt-da065d23e5b038c4#0 built - pin=built -
 pt-da3b7aaf39a738e9#0 built - pin=built -
-pt-da999b44b9727544#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = -0.0000015086720555648374: its step has shrunk to 0.00000001530858335386198 and the leg takes too many spans)
+pt-da999b44b9727544#0 built sampled pin=built owed=TraceContraction
 pt-da9de2e449bbad24#0 unsupported - pin=refused BL10: blend_corner End(RunsOut)
 pt-dac8e16cfc442338#0 built - pin=refused -
 pt-daec788bc5e06180#0 built - pin=built -
@@ -1108,7 +1108,7 @@ pt-dea359910674a723#0 refused - pin=refused blend_too_large
 pt-dec9f075fd166dbd#0 built - pin=built -
 pt-ded741b979b07c15#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [3.141592476363454, 3.1415924938120297]: Krawczyk's test proves no box)
 pt-deebe8fe20c8e1a8#0 built - pin=built -
-pt-df526fda97704212#0 failed - pin=refused blend_corner_solve
+pt-df526fda97704212#0 failed - pin=refused blend_rib
 pt-dfa559b35da9e4ff#0 built - pin=built -
 pt-dfc5fee3327b92cf#0 refused - pin=refused blend_too_large
 pt-dfd727c7575a85af#0 built sampled pin=built owed=RibTrace
