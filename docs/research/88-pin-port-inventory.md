@@ -51456,3 +51456,22 @@ Branch `area-taper4-1`. Row PF1692 (tier P). **Before** (main `f7da206bd`), in a
 **Cost** (instructions:u, one core, best of 3, 10 extrudes, one host): arc-cubic 0.3 rad `Tangent` scx 211.04G vs pin 12.51G; `Round` 211.05G vs 12.64G; cubic-cubic `Round` 245.00G vs 12.80G (16.9x, 16.7x, 19.1x): the drafted walls' cost (SD37); the cone or the two planes add one face. Main refused these.
 
 sampled: none. retries: none (the fill is chosen up front from the corner rule and the joint's side). slow-downs: none added beyond SD37 (one cone face per round gap); refused-case cost unchanged (the refusal for `Extend` and arc crossings is reached at the same point). solidcore bugs: none. pin-shape: none.
+
+## tess-drop1 slice 3 as built (12-07, area-tess-drop1-3): PF1714, narrow chamfers at the display tolerance
+
+- curved.rs `side_fails`, ruled arm: a rim side (both ends at one `v`, to within the zone along
+  the surface: a rim met a hair off by an edge running on along it) whose chord dips inside
+  the rim by more than the band to the third corner allows (`rim_folds`, argument in its doc:
+  in the meridian plane the triangle agrees with the surface just when
+  `dv² + dr² + dr s(phi) > 0`, and every point refining puts inside scales it no better) fails
+  alone, so it is cut rather than refined. The 0.01 chamfer's cone (a band 0.014 wide under
+  rims that dip 0.06 at the display chord) was refused Refinement after 32 rounds of centroids
+  that could never unfold it.
+- edge.rs `open_conic`: a cut of a parabola or hyperbola (at 0, `±2^k`, `±k`) within the zone
+  of an end, along the curve, is dropped; its piece merges into the next, whose bounds read the
+  whole span. The 0.1 chamfer's cone meets the side plane in a hyperbola starting 3e-16 before
+  its apex: the cut at 0 put a sample on the start vertex, and the plane was refused Duplicate.
+- Cost: `rim_folds` runs only on a failing triangle's boundary sides; the cut filter is one
+  closed-form speed bound per open conic edge.
+- Tests: `tests/unmeshed.rs` `narrow_chamfers_at_the_display_tolerance_are_drawn_whole`, both
+  at SolidCraft's display tolerance: whole, every face accounted, the cone within the chord.

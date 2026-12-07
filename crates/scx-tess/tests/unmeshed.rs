@@ -14,7 +14,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_record::{Limits, read_text};
 use scx_surface::Surface;
-use scx_tess::{TessPlan, TessSpec, display_plan, face_id, face_index};
+use scx_tess::{MeshTolerance, TessPlan, TessSpec, display_plan, extent, face_id, face_index};
 
 fn body(text: &str) -> Brep {
     read_text(text, &Document::default(), Limits::default()).unwrap()
@@ -109,5 +109,40 @@ fn a_sheet_turned_over_on_one_face_is_drawn_whole() {
             accounted(&b, &p);
             assert!(p.is_whole(), "chord {chord}: {:?}", p.unmeshed);
         }
+    }
+}
+
+/// The same edge chamfered 0.01 and 0.1 at SolidCraft's display tolerance (PF1714), chord
+/// about 0.068 with its angle. The 0.01 cone is a band narrower than its rims' chords dip:
+/// every triangle on such a rim side is turned over, whatever refining puts inside, so the
+/// side is cut. The 0.1 cone meets the side plane in a hyperbola starting a hair before its
+/// apex, which was cut there into a sample at the start's vertex: two points at one on the
+/// plane. The part joined from a plate and a corner first has its rim met a hair off by the
+/// edge the cone runs on along it. Every face is drawn, the cone within the chord.
+#[test]
+fn narrow_chamfers_at_the_display_tolerance_are_drawn_whole() {
+    for (text, d) in [
+        (
+            include_str!("data/chamfer_0_01_on_an_arc_top_edge.txt"),
+            0.01,
+        ),
+        (include_str!("data/chamfer_0_1_on_an_arc_top_edge.txt"), 0.1),
+        (
+            include_str!("data/chamfer_0_01_on_an_arc_top_edge_joined.txt"),
+            0.01,
+        ),
+    ] {
+        let b = body(text);
+        let size = extent(&b);
+        let spec = MeshTolerance::display_of(size)
+            .spec(size, b.resolution())
+            .unwrap();
+        let (p, stats) = display_plan(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert_eq!(p.unmeshed, stats.unmeshed);
+        accounted(&b, &p);
+        assert!(p.is_whole(), "d {d}: {:?}", p.unmeshed);
+        let chord = spec.chord().mm();
+        let off = off_the_cone(&b, &p, d);
+        assert!(off <= chord, "d {d}: {off} off the cone, chord {chord}");
     }
 }
