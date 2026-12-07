@@ -4,7 +4,8 @@
 //! Coons patch).
 //!
 //! Between planes along a line each linear law makes its round a cone
-//! ([`scx_surface::blend::law_cone`]) whose rails are lines: the feet of its balls on its two
+//! ([`scx_surface::blend::law_cone`]), a constant radius beside them a cylinder (the cone of
+//! slope 0, [`crate::law_ball::Leg`]), whose rails are lines: the feet of its balls on its two
 //! supports, `V + s d + r(s) (w - n)` at the station `s` along its edge (`w` from the
 //! supports' inward normals, `n_f . w = n_g . w = 1`). Each two rounds share a support, and
 //! their rails cross there at one station of each, solved from the asked laws (one 2 x 2
@@ -117,6 +118,10 @@ pub(crate) fn layout(
         return None;
     };
     let legs = [l0, l1, l2];
+    // three radii are the constant-radius corner's (the setback route)
+    if !legs.iter().any(|l| l.law) {
+        return None;
+    }
     let vertex = body.vertex(v)?.point();
     let tol = body.resolution().approx().mm();
     // the inward normal of the support through legs i and j, toward the third
@@ -323,7 +328,8 @@ pub(crate) fn solve(
     for i in 0..3 {
         let x = *xs.get(i).ok_or(CornerError::Faces)?;
         let f = face_at(all, x)?;
-        if !matches!(f.surface, Surface::Cone(_)) {
+        // a cone, or a constant radius's cylinder (slope 0)
+        if !matches!(f.surface, Surface::Cone(_) | Surface::Cylinder(_)) {
             return Err(CornerError::Faces);
         }
         let (surface, edge) = (f.surface.clone(), f.edge);
