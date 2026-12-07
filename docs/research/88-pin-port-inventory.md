@@ -52167,3 +52167,16 @@ slow-downs: d097 and b64f at about 3x the pin (above); the added work is the run
   (zone, 2 zone] (the joined use's recorded gap). No test removed.
 - sampled: none new. retries: none. slow-downs: none (one gap search per joined use, as before, to a wider
   reach). solidcore bugs: none. pin-shape: none.
+
+## PF1735 as built (12-06, section-nurbs1 slice 1): a plane across a whole NURBS wall
+
+The fault was not in the section path but in the closed form it asks. `scx_ssi::analytic::extruded::carried` (the pin's `IsNurbSurfaceSurfOfExtrusion` route) answers a plane across a NURBS extrusion with the generator carried onto the plane. For a net round a whole turn whose seam columns are a few ulps apart (no period recorded), that curve's ends were 1.75e-14 apart, so stage 4 (`faceface::closed_curves`, closed only to the bit) read it as an open curve. Both its ends then fell on the same one cut at the seam, and `pieces` dropped the whole loop as a stub. The section sheet came back empty (`plane_section_regions` gave `Ok(vec![])`). Worse, `boolean` gave silent wrong bodies: a slab cut at z = 1.5 intersected with the NURBS cylinder kept the whole cylinder.
+
+Fix (pin parity: the pin's `plane_section_regions` joins loop ends within `tol` and gives the disc, 12.566325 against pi r^2 = 12.566371; the ellipse; and the 2 r h rectangle): `carried` now tests the generator with `closes`. When the span is the generator's whole domain, its knots are clamped, its first and last control points lie within the `slack` the answer already carries, and their weights agree to rounding, the section's last control point (and weight) is set to its first. The section then closes to the bit and is read as closed, as the closed forms' whole conics are. No tolerance is raised: the move is inside the rounding `slack + off <= tol` the answer already declares.
+
+- pin `solidcore::prism::section::plane_section_regions` -> `scx_boolean::section::plane_section_regions` (whole, unchanged; ledger note).
+- pin `SurfOfExtrusion::is_nurb_surface_surf_of_extrusion` -> `scx_ssi::analytic::extruded::{ruled, carried, closes}` (replaced; the closing step added).
+- Other routes checked by probe: NURBS twins of a cone, sphere and torus cut square and slanted give one region each (torus square: one hole), all within 3e-8 of truth. No other silent empty answer was found. The general risk stays: an open curve from any closed form whose two ends meet at one cut is dropped as a stub. Only `carried` is known to make one; this is not refused generically.
+- Tests: `scx-boolean` tests/nurbs.rs `a_plane_section_of_a_nurbs_wall_is_read_by_its_closed_form` un-ignored (TG16). Added `a_cut_across_a_whole_nurbs_wall_keeps_the_part_below`: a square and a slanted slab across the NURBS cylinder, volume pi r^2 z within 1e-8 and full contract. It fails on main, which keeps the whole cylinder. No tests removed.
+- Cost: op-only instructions:u (flat z = 1.5 section; best of 5; the run minus the run without the op). scx 8.31M against the pin's 20.75M (0.40x). Main gave an empty answer. Added work elsewhere: one `closes` test (O(degree)) per `carried` answer; not measured beyond that.
+- sampled: none. retries: none. slow-downs: none measured; the O(degree) closing test per carried answer is declared. solidcore bugs: none (the pin is right). pin-shape: none.
