@@ -23259,6 +23259,7 @@ At 1e-6 the 4,113 pieces are 2⁻⁸ long in the parameter, which matches the cu
 Tests: `pair_zeros_truth.rs` adds `concentric_circles_are_stretches_at_a_fine_tolerance` (tol 1e-6 within 100,000 halvings, which the first-order bound ran far past). None removed. No ledger rows change: the stretch belongs to `global_curve_solve`'s `RangeOfValues`, already mapped.
 
 sampled: none. solidcore bugs: none.
+slow-downs: 1a20 1.75x (Behind run-on); 7cb8 builds at 81.8G against main's 4.86G refusal.
 
 ## curve port slice 18 as built
 
@@ -50763,6 +50764,159 @@ retries: none (the across-seam bracket is a route chosen from where the nearest 
 
 retries: none (the `ok()` on the end line's copy reads a failure as "reached", which picks the unroll route up front; no second attempt). slow-downs: one end-row copy and its box per periodic NURBS support with an open end, per trace run. Not measured: it only narrows slice 2's unroll, which measured +0.014% over all fillets calls. sampled: none new. solidcore bugs: none. pin-shape: none.
 
+## blend-split-a7 port slice 1 as built (PF1613, 12-06): the Join across a sharp side edge, finished
+
+Builds on the WIP of blend-split-a4..a6 (join_gap's over-side and behind rules, the behind
+run-on, the first-span cut, ruled 12-06/12-07). This slice fixes the two faults that kept the
+window-rim cases (`pt-1e2d`, `pt-5a69`, `pt-79c0`, `pt-a07a`) worse than main, and drops the
+net box's widening (12-07 ruling (B)).
+
+**What changed.**
+- `trace::Run::crossings`: a rail whose end at the joint is on the cut plane within its traced
+  tolerance ends there; otherwise its run is walked from the joint by its spans' ends to the
+  first change of side, which is then bisected. The window rim's edge 10 is an arch whose both
+  ends lie on the cut plane `x = 0`: the whole-run bisection took the wall rail (on the plane
+  at the joint, `g = 1.7e-16`) to the far end. The a6 note that the rail "stays in the plane
+  over its whole run" was wrong: it leaves the plane at once and comes back at the far end.
+- `chain::Chain::rolled` takes the plan's verdict (`open`): a loop of two or more edges whose
+  last edge ends where its first starts is closed only where the plan links it there. The two
+  rim arcs, joined across the side edge at one vertex and mitred at the other, were read as a
+  closed chain, so the mitre end was traced as a Join and `corner::mitre` found one face end
+  (`CornerError::Faces`, 1e2d/79c0's `blend_corner_solve`). A single closed edge stays its own
+  loop.
+- `geom::join_box` removed: the net's box is no longer widened past its `u` domain by the rails'
+  spread. Any widening (down to 1e-3 of the spread) left 5a69/a07a's plane cut unresolved
+  (`SsiError::Unresolved`); without it they build as on main. 63b3 needed the widening (its cut
+  runs past the domain side), so it goes back to unsupported (`geom_rib_needs_general`, the same
+  rank as main's); the net-extension rib is row PF1671.
+
+**Route tried and set aside: the pin's ball on the plane.** `calc_join_section` solves each
+blend's ball with its centre on the plane (`point_on_plane_solve`) on its supports continued.
+In scx that is the station whose centre crosses the plane; built as such (both rails ending at
+that station, the rib its round section, `EndAt::Join`) it broke 10 cases of the 26-case probe:
+63b3, 20fd, a41d, a746, da99 and the window rims failed `blend_rib`, and 4023, 5177, 61af, db05
+(behind) failed `blend_finish`/`blend_loop`. The second round's section at that station is not
+in the shared plane, so its rib does not meet the first round's. The plane cut of the second
+round (`EndAt::JoinCut`, a6) keeps the rib in the shared plane, as the pin's shared section is.
+
+**Mapping.** `FilletBrep::calc_join_section` -> `scx_blend::trace::join_plane` +
+`Run::cut_at`/`Run::crossings` + `geom` `EndAt::JoinCut` (partial: the rib of a cut past a net's
+domain is PF1671). pin-shape: none.
+
+**Cases (full fillets_pin_tests, against main c63ad9a43; all pin=built unless noted).**
+- Built where main refused: 20fd, 7cb8, 9575, a41d, a746, d1e3, da99 (built sampled,
+  `TraceContraction`).
+- Same as main: the window rims 1e2d, 5a69, 79c0, a07a, the behind cases, 7273, 7985, 6055,
+  ceaf, 62d2d7a4. 641e moves only in the rounding digits of its message.
+- Changed refusal, same rank: 63b3 (unsupported PF1613 -> unsupported geom_rib_needs_general,
+  PF1671), 62d2bfdb (unsupported blend_mitre -> BL16 blend_unrolled NotLine), bd13 (unsupported
+  trace_stalled -> unsupported blend_mitre), df52 (pin=refused; failed blend_corner_solve ->
+  failed blend_rib).
+- Sampled -> certified: 629037fc (`RibTrace` owe dropped). ab8f stays certified after the rebase.
+- Worse, ruled: d097 (built-MISSED -> unsupported geom_run_out, PF1661).
+- blend_replay: the window rim `#d0.002` drops its `MitreNet` owe (truth); the side-edge bulge
+  sweep's `#bulge48`, `#bulge48.05` and `#bulge48.11` now owe `RibTrace` (truth on main; the
+  rib trace's sampled band moves). Fillets corpus and t_rig unchanged.
+
+**Cost (instructions:u, whole single-case run, best of 3, against main).** Behind run-on:
+1a20 51.46M -> 89.81M (1.75x), 4023 129.8M -> 115.3M. First-span cut and trace on the newly
+built cases: 20fd 53.7G (main's refusal) -> 26.7G built; 7cb8 4.86G (main's refusal) -> 81.8G
+built (16.8x). The pin's op cost was not measured.
+
+retries: none (the crossing walk is a search for the first change of side over certified spans,
+not a retry; the first-span cut is step control on a stated bound, ruled 12-07).
+sampled: no new sites; bulge48/48.05/48.11 now owe `RibTrace`; d0.002 and 629037fc drop theirs.
+slow-downs: 1a20 1.75x (Behind run-on); 7cb8 builds at 81.8G against main's 4.86G refusal.
+solidcore bugs: none.
+
+## blend-rib1 port slice 1 as built (PF1671, 12-06): the Join's plane cut on the continued net
+
+Stacked on blend-split-a7 (PF1613 route B). The Join across a sharp side edge cuts the second
+round by the first round's section plane (`EndAt::JoinCut`). The cut leaves the rail through
+the side edge tangent to the net's `u` side. a7 dropped `join_box`'s widening of the box past
+the net's domain, because over that box the net was read past its knots as it stands and the
+plane cut of the window rims (`pt-5a69`, `pt-a07a`) came back `SsiError::Unresolved`; 63b3 then
+refused (`geom_rib_needs_general`).
+
+- `geom::join_box` is back, and the net is now continued over the widened box
+  (`scx_surface::extend`, the end pieces' own polynomials, unchanged on the domain) before the
+  cut is traced. 63b3 builds at the pin's volume (within 1e-9 relative); 5a69 and a07a stay
+  built (MitreNet, as on main). Every JoinCut rib on 63b3 is certified (Krawczyk, bounds
+  1.9e-7 to 2.0e-7); its pcurves on the round stay within the net's domain up to rounding
+  (least `u` -2.2e-16), so the continuation only gives the intersector room at the side.
+- Probe (26 PF1613 cases, against the a7 tree): only 63b3 moves (unsupported -> built).
+  Padding the box by `padded` instead of the spread lost 20fd, so the spread stays.
+- Why the rails' spread is room enough (argued, not proved): the cut runs from one rail's end
+  to the other's in the section plane, and those ends differ along the spine by the spread,
+  which is first order in the angle between the plane and the net's `u` section at the side.
+  The cut's run past the side is the plane's sag against that section over the cut, second
+  or higher order in the same angle, so it lies inside the spread for the small angles a Join
+  is planned for. Measured on 63b3: the least `u` of every JoinCut is -2.2e-16 against spreads
+  of 2.9e-5 to 1.1e-4. A proof would bound the cut's `u` range directly: an interval bound of
+  the plane's signed distance over the net's strip `[side - spread, side]` showing no zero past
+  the cut's end (or the traced branch's certificate box staying off the widened side),
+  refusing typed where it does not hold.
+- Tests: `the_grazing_near_straight_corner_joins_across_its_sharp_side_edges` (63b3 built at
+  the pin's volume, restored from a7's waiting form) and new
+  `the_window_rims_join_on_the_continued_net` (5a69, a07a built, contract met).
+
+**Mapping.** `FilletBrep::calc_join_section` (+ `_with_live_solvers`) -> `scx_blend::trace::join_plane`
++ `Run::crossings` + geom `EndAt::JoinCut` on the continued net (whole).
+
+retries: none (the continued net is the route chosen up front for every JoinCut; no fallback).
+slow-downs: the JoinCut end now builds the net's continuation and traces over a box wider by
+the rails' spread (see the slice report for counts).
+sampled: none new.
+pin-shape: none.
+solidcore bugs: none.
+
+
+## blend-split-a8 port slice 1 as built (PF1613 + PF1671, 12-06): join vs exact turn, a7 and rib1 on main
+
+a7's slice (`area-blend-split-a7-1`) and blend-rib1's PF1671 commit, rebased on main, with the
+two CI faults fixed.
+
+**Join vs exact turn (12-07 ruling, option (c)).** `join_gap::joins_across` first asks
+`planar_walls`: where both faces of the side edge are planes, the planar mitre exists and the
+blends turn on it exactly (main's exact turns, 36df14e0f), whatever the join angle. The
+decision is made from the faces' surfaces before any reading, never after a failed turn. The
+Join across applies only where a wall is curved (the window rims, the #13911 ellipse rims).
+The 5 `near_straight` tests pass unchanged. The 7 cases a7 newly built still build (20fd, 7cb8,
+9575, a41d, a746, d1e3, da99), and with PF1671 63b3 builds too.
+
+**Crest vertex gap (t_blend_replay, 12-07 ruling (B)).** The lobed disc's crest at bulge 49.5
+falls inside a traced span. Rail 1's interpolant (edge 111) and the cap's section rib, solved on
+the round's net, end at the crest station 1.08e-9 apart. Both lie within the span's certified
+bound. a6's first-span cut fires on this leg: main kept a first span of bound 9.6e-5 (19 times
+the tolerance 5e-6), and the branch cuts it twice to within the tolerance. That moves every
+later knot. With the cut switched off the gap is 2.29e-10, main's value. Main's bulge 49.55 already read
+9.67e-10. The test's 1e-9 cap was where main's knots fell, not a kernel tolerance. Each edge's
+gap at the vertex is now held to its recorded certified bound. The rail edge records the bound
+of its run's spans, an upper bound on `Run::bound_at` at the crest: a built body does not keep
+the run. An exact station knot at the crest is PF1694 (tier L).
+
+**Mapping.** `blend_corner::side_edges_tangent` -> `scx_blend::join_gap::joins_across` +
+`planar_walls`. The ledger note records that scx differs on purpose (planar walls turn exactly;
+the pin joins within its join angle). pin-shape: none.
+
+**Cases (fillets_pin_tests, against main).** Built where main refused: 20fd, 7cb8, 9575, a41d,
+a746, d1e3, da99 (built sampled, `TraceContraction`), 63b3 (built sampled, PF1671). Same
+refusal rank, new reason: 62d2bfdb, bd13, df52 (pin=refused). Worse, ruled: d097 (built-MISSED to
+geom_run_out, PF1661). 641e changes only in its message digits. blend_replay as a7.
+
+**Cost (instructions:u, best of 3, one pinned core; the case's run minus a run matching no case;
+scx includes the contract check and volume).**
+- 1a20: scx 40.8M, pin 224.9M (0.18x). With planar walls it no longer runs on Behind, so a7's
+  1.75x is gone (a7 whole run: main 51.46M, a7 89.81M; a8 whole run 48.89M).
+- 7cb8: scx 94.09G, pin 33.43G (2.81x the pin). Main refused it at 4.86G (a7's whole-run
+  figure). SD row wanted.
+
+retries: none. `planar_walls` is a route chosen up front from the geometry. The crossing walk
+and the first-span cut are as a7 ruled.
+sampled: no new sites; 63b3 and the 7 new builds owe `TraceContraction`.
+slow-downs: 7cb8 2.81x the pin (94.09G vs 33.43G; refused at 4.86G on main). The JoinCut end
+builds the net's continuation (PF1671). 1a20 is no longer slowed.
+solidcore bugs: none.
 ## blend-mixed1 slice 1 as built (12-06): PF1683, the 3x2 mixed corner over a curved Eu
 
 **Route.** The pin builds the corner over a curved unblended edge with the same topology (`make_3x2_mixed_corner_topology`): fv0 where the cross round's side rail meets Eu (`calc_rail_int_edgeuse`), fv2 where the extended round's side rail meets the cross-side face extended (`calc_rail_int_extended_edgeuse`), and the side fv2-fv0 along the extended faces' meeting (`calc_edge_on_extended_edge`) joined with Eu (`create_corner_patch_3x2`). In scx, Eu may be a conic between two analytic faces. Their meeting continued past V is the conic itself, so the side is the conic's exact piece through V, and each hit is the side rail's intersection with the other side face's own surface. A curved T takes fv1 from the rails' crossing by their feet. A marched rib keeps its march's pcurve, and a traced rail is trimmed along itself. The insert's re-ending of a side edge now reads a closed curve's foot on the turn of the edge's interval.
