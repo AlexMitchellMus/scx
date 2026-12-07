@@ -54905,6 +54905,32 @@ Tests:
 - `api_cases::tanh_sinh` is now pub(crate) so crown_touch can share it. None removed.
 
 sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
+## ledger-boolean-1 port slice 2 as built (12-06)
+
+PF1853 (#4102): an edge of one operand lying inside a vertex tolerance of the other.
+
+- `operand_tolerances::squeezed_into_balls`, `squeeze_edges_in_balls`, `edge_in_a_ball` -> ported as `scx_repair::squeezed_into(&body, &other, cx) -> Done<HealCause>` (new `heal/into.rs`). `Balls::of`, `Balls::near` and `within` -> replaced by the other operand's vertices at their recorded reach, binned in an `scx_num` Grid. An edge is held when both its ends lie in one ball and the certified `enclosed_distance` upper bound of its curve is within that ball's reach (the pin samples the curve). Held edges union into clusters (heal's `cluster`), and each cluster is certified by heal's own state (spread from the target, squeezed curves, loops, clearance) and applied by it. The survivor's accuracy is widened to the certified spread, with Basis::Measured. A cluster that cannot be certified is a typed `HealCause`, with no fallback. Operands with no held edge come back unchanged with empty Changes.
+- Layering (ruling): the caller squeezes each operand into the other before the boolean, as with `scx_stitch::rebase`. The boolean is unchanged and still refuses `ChainCutTwice` / `VerticesWithinCoincidence` for operands that were not squeezed.
+- heal.rs: `State::reaching` bins the clearance grid for a cluster reach at least the other operand's. Survivors can be widened. Apply re-ends kept edges at merged vertices to the survivor; the heal's own edges there are always rebuilt, re-ended or squeezed.
+- `p3::glue_coincident_brep_vertices` (LA1) -> settled by PF1853: the pin's p3.rs ~2070-2110 glue is `squeezed_into`.
+- Routed from ledger-bodyq-1: `topology::edge::lamina_side_at_edge` and `query::edge::lamina_side_classify_at_edge` -> replaced by `scx_boolean::split`'s cell sides. The four #20838 split tests now also check that both parts, taken out as bodies, are closed solids that check clean. `curve_class::p6::refuse_covered_edge` -> not needed: scx edges carry no tolerance.
+- Tests: `crates/scx-repair/tests/squeezed_into.rs`, 3 added. The #4102 chamfered cube less itself in both orders, after squeezing, is empty; the boolean alone refuses `ChainCutTwice`. The built part squeezed is the one-corner part: 8/17/11, clean, and one widened vertex at 7.495e-5. Ordinary operands come back unchanged. The `closed_parts` asserts were added to 4 split tests. None removed.
+- Cost: `squeezed_into` is about 9.3k instructions per call on two 10 mm blocks (no held edge; instructions:u, 100 extra call pairs). It runs only when the caller calls it. The heal test binary is 77.68M -> 77.71M instructions (+0.05%; the floor fold and the kept-edge re-end loop). scx-boolean code is unchanged.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+
+## ledger-boolean-1 port slice 3 as built (12-07)
+
+A ledger-only slice. The repin changes behind two partial rows were checked.
+
+- `merge::p4::classify_edge_faces`: its repin change is #25796 (#20838: a sheet edge lying in a body face, via `lamina_side_at_edge`). It is replaced by `scx_boolean::split`'s cell sides. The #20838 split tests check that both parts are closed solids (slices 1 and 2). Moved partial -> replaced.
+- `merge::p1::boolean_post_process_with_notifications`: its repin change is #26564 (#26436). The pin's clean-up queue removed the seam that the merged face's seam completion had just put back, and so looped. This is not needed in scx: `build::splice` decides each merged group's seams up front (`Seams::Kept` / `KeptOnNet` / `Joined`, `run_on`, a bounded set of slit pairs), with no clean-up queue to re-enter. An scx surface is also exactly closed or not, never closed only to a tolerance. Moved partial -> replaced.
+- `coincident_strip::seam_strip_contacts` / `seam_strip_ends` (#19680) are PF1860, left open. The pin's tests were rebuilt in scx (`fit_beziers` outline, `extrude_joined`, cylinder hole):
+  - first hole: d = 1.5e-5 is built clean at the closed form. The pin refuses it with `LoopLeftOpen`, so this result is beyond the pin.
+  - run-on hole: w = 4e-5, 3e-5 and 2e-5 are built clean at the closed form, within 1e-14.
+  - d = 1e-5 and w = 1e-5 are refused, `Unsupported(Pcurve)` on the hole's wall. The spline's top-rim piece from L1 to the seam vertex lies along the hole's rim, and its seam end is exactly the zone (1e-5) off the cylinder. The certified gap cannot decide it against the coincidence: `Aim::Against` stops on Precision at 1.0000000007837e-5 against a coincidence of 1.0000000007308e-5.
+  - d = 5e-6 is refused `NonManifold`: the strip between L1 and the seam is thinner than the zone.
+  - w = 0 is refused by scx-ssi, `Unresolved` on Nurbs x Cylinder (PF1861).
+- Tests: none added or removed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
 ## ledger-surface-2 port slice 2 as built (12-06, area-ledger-surface2-2): #26763, a trim a little off its row's own parameter
 
