@@ -55403,3 +55403,25 @@ Tests: none (ledger only). sampled: none. retries: none. slow-downs: none. solid
 - Routed to main, not this area's code: `seam_turn::sphere_seam_split` and `edges_arc_off_axis` (#25421, read only by the blend's `seam_pieces`: blend area); `face::p1::complete_merged_face_seam`'s left part (an arc run-on on a sphere or torus, both seam ends inside, a vertex on the ruling: scx-boolean `build::run_on`, boolean area); `eval::pcurve::insert_guide_knot` (restrict and trimmed inserting with `1 - alpha`, PF1828: nurbs area).
 - Left in this area (handoff): the vertex_fans rows of PF1179 (`sides_offset_apart`, `faces_across`, `cut_pinched_loop`'s orientation test, `split_moved_face_pinches`, `split_kept_face_pinches`).
 - Tests: none (ledger only). sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-6 slice 1 as built (12-06, area-ledger-blend-6): PF1864 signed chamfer offsets, five ledger rows
+
+PF1864 (the pin's #25564, `torus_fillet_geom_parts_of` no longer refusing a vanishing offset radius for a sized chamfer's line section), finished from ledger-blend-3's WIP:
+- `scx_blend::size::Size::at_wedge` and `scx_surface::blend::Blend::new` take signed offsets for `Size::Offsets` with `Section::Chord` only, while the larger offset is positive (both setbacks are positive, so the feet lie apart on their supports). Conic and circle sections keep their refusals (`SizeError::Folds`, `SizeNotPositive`), as ruled.
+- `scx_surface::blend::exact::Analysis::chord` orients a signed chord by the wedge's corner (the centre lies on the chord or past it, no witness). The exact chamfer surface (cone, plane, cylinder) was right for all ten rows.
+- The four rows still failing at Finish (`SidesDisagree`) were not the chamfer's surface but its face's sides. `Insert::add_face` took the face's sides from support 0 by whether the round's and the support's normals agree at the rail. A chord meets its supports at the cut triangle's angles; where an offset is negative the foot on that support meets it across an acute dihedral, so the normals point apart though the sides agree. The sides are now told by the rail whose normals are nearer parallel or opposite: the triangle's angles at the feet sum to less than a half turn, so at most one foot is acute, and the other always has the larger |cos| (`cos b > cos (w + b)` for the wedge `w`). A round meets both supports tangent, so either rail gives the same sides; the answer changes only where the two rails disagree, which on main only a signed chord can reach. A pole's rail never tells (both poles: rail 1, as before).
+- `scx_blend::closed::chord` (the closed-form chamfer about a circle's axis) compared each foot's distance from the swept point with the signed offset; it now uses its size, so a signed chord stays on the closed form instead of falling to the march.
+
+Ledger rows (notes start `ledger-blend-6 slice 1`):
+- fillet_solver p2 `torus_fillet_geom_parts_of`: #25564 ported; stays partial for the conic part (PF1391/SD32).
+- fillet_solver p4 `c3_try_analytic`: not needed. It is the fix-off try-chain (cylinder, torus, sphere, each failure falling through); with `fillet_exact_round_classes` on (every fix on) the pin runs `c3_exact_by_class`, the class chosen up front, which scx has as `exact::analyse` + `closed::run`.
+- surface/implicit `canal_of_radius` and `lies_on_canal` (routed from ledger-surface-3): replaced. The pin's 5daac103a2 offsets a round on a slanted rim (a canal class stored as its exact net) to the canal net of the moved radius. scx never offsets a round's surface: `scx_offset::blends` makes the round again on the moved supports at `r' = r - s_0 d` (`Blend::offset`), whose net is that blend's own certified net; the surface is the same. scx keeps no canal class, so there is no stored canal net to check. `spine_piece` (their helper): not needed.
+
+Tests: scx-blend `sharp_lip_chamfer` (#25319/#25564, all ten pin rows at the Pappus closed form to 1e-9, Full check Solid) un-ignored; passes. scx-surface `a_chord_of_signed_offsets_cuts_at_the_trigonometric_setbacks` new; `two_offsets_refuse_a_round_section` changed on purpose (from the WIP: [1,0] is now asked with a conic, the chord rows refused are [0,0], [-1,0], [-1,-2]). None removed.
+
+Cost (instructions:u, one pinned core, best of 3, op-only = run minus the run that skips the op):
+- `sharp_lip_chamfer` row 0.5/0.5 (positive offsets, built on main too): scx op main 83,203,351 -> branch 83,205,802 (+2,451, +0.003%: the side rule's two extra normals). The pin's op 495,874,629; scx is 0.17x the pin.
+- row 0.5/0.2 (a negative offset, refused on main as `SizeError::Folds` before any work, now built): scx op 99,507,620; the pin's op 1,703,934,903; scx is 0.06x the pin.
+- No refused case is made dearer: the only refusals that change are the chord folds that now build.
+
+sampled: none. retries: none. slow-downs: two more normal evaluations per blend face where neither rail is a pole (`// perf:` at the site); measured above. solidcore bugs: none. pin-shape: none.

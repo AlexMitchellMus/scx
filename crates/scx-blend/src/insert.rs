@@ -11319,25 +11319,45 @@ impl Insert<'_> {
             return Err(InsertError::Loop { face: rail0.face() });
         }
         turn_outer(&mut uses, surface, rail0.face())?;
-        // the sides: support 0's (or 1's where rail 0 is a pole), where the normals agree at
-        // the rail's middle
-        let rail0 = if rail0.is_pole() { rail1 } else { rail0 };
-        let t = rail0.over().mid();
-        let support = self
-            .draft
-            .face(rail0.face())
-            .ok_or(InsertError::Side { edge: e })?
-            .record();
-        let here = surface.normal(rail0.on_blend().point(t), ABOVE);
-        let there = support.surface.normal(rail0.on_support().point(t), ABOVE);
-        let (Some(here), Some(there)) = (here, there) else {
+        // the sides: a support's, where the normals agree at the rail's middle. A round
+        // meets its supports tangent, so either rail tells; a chord meets them at the cut
+        // triangle's angles, whose sum is less than a half turn, so at most one foot meets
+        // its support across an acute dihedral, where the normals point apart though the
+        // sides agree (a signed offset, row `PF1864`). That foot's normals are always
+        // nearer square than the other's (`cos b > cos (w + b)` for the wedge `w`), so the
+        // rail whose normals are nearer parallel or opposite tells; a pole's rail never does.
+        // perf: two more normals per face where neither rail is a pole (row PF1864)
+        let mut told: Option<([scx_brep::ShellId; 2], f64)> = None;
+        let both_poles = rail0.is_pole() && rail1.is_pole();
+        let telling = [(rail0, false), (rail1, both_poles)];
+        for rail in telling
+            .into_iter()
+            .filter_map(|(r, any)| (any || !r.is_pole()).then_some(r))
+        {
+            let t = rail.over().mid();
+            let support = self
+                .draft
+                .face(rail.face())
+                .ok_or(InsertError::Side { edge: e })?
+                .record();
+            let here = surface.normal(rail.on_blend().point(t), ABOVE);
+            let there = support.surface.normal(rail.on_support().point(t), ABOVE);
+            let (Some(here), Some(there)) = (here, there) else {
+                return Err(InsertError::Side { edge: e });
+            };
+            let dot = Vec3::from(here).dot(Vec3::from(there));
+            let [front, back] = support.sides;
+            let sides = if dot >= 0.0 {
+                [front, back]
+            } else {
+                [back, front]
+            };
+            if told.is_none_or(|(_, d)| dot.abs() > d) {
+                told = Some((sides, dot.abs()));
+            }
+        }
+        let Some((sides, _)) = told else {
             return Err(InsertError::Side { edge: e });
-        };
-        let [front, back] = support.sides;
-        let sides = if Vec3::from(here).dot(Vec3::from(there)) >= 0.0 {
-            [front, back]
-        } else {
-            [back, front]
         };
         let id = self.draft.add_face(FaceRecord::new(
             surface.clone(),

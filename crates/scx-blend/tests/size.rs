@@ -42,7 +42,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
-use scx_surface::blend::{Blend, NetFit, Section, Size as DefSize};
+use scx_surface::blend::{Blend, NetFit, Rho, Section, Size as DefSize};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -370,13 +370,25 @@ fn a_fold_a_wide_angle_and_a_face_off_the_edge_are_refused_by_name() {
     let e = edge_at(&body, p(0.0, 0.0, 5.0));
     let floor = face_on(&body, p(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
     let top = face_on(&body, p(0.0, 0.0, 10.0), Vec3::new(0.0, 0.0, 1.0));
-    // 1 along the floor and 3 up the other face fold at 60 degrees: 1 < 3 cos 60
+    // 1 along the floor and 3 up the other face fold at 60 degrees: 1 < 3 cos 60. A chord
+    // needs only its feet, which the setbacks keep apart, so it cuts the triangle of its
+    // feet (row PF1864, the pin's #25564); a conic's apex is the point the offsets fold at
     let fold = Size::Chamfer(Chamfer::Distances {
         first: mm(1.0),
         second: mm(3.0),
         along: floor,
     });
-    let err = run(&body, &[chamfer(vec![e], &fold)]).unwrap_err();
+    let cut = run(&body, &[chamfer(vec![e], &fold)]).unwrap().done.body;
+    sound(&cut);
+    close(
+        vol(&cut),
+        prism_volume() - 0.5 * 3.0 * fmath::sin(FRAC_PI_3) * 10.0,
+    );
+    let conic = BlendAsk {
+        section: Section::Conic(Rho::new(0.5).unwrap()),
+        ..chamfer(vec![e], &fold)
+    };
+    let err = run(&body, &[conic]).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Refused);
     let cause = size_cause(err);
     assert!(matches!(cause, SizeError::Folds { .. }), "{cause:?}");

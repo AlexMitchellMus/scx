@@ -1231,9 +1231,14 @@ fn chord(
     };
     let [lo, hi] = ask.lims;
     let mut rails3 = Vec::with_capacity(2);
-    let mut scale = offsets[0].max(offsets[1]).max(c0.to_vec().length());
+    let mut scale = offsets[0]
+        .abs()
+        .max(offsets[1].abs())
+        .max(c0.to_vec().length());
     for (j, s) in blend.supports().iter().enumerate() {
-        let Some(&r) = offsets.get(j) else {
+        // a chord's offset may be signed (row `PF1864`): the point stands past a support
+        // by its size, so its foot lies the offset's size from it
+        let Some(r) = offsets.get(j).map(|r| r.abs()) else {
             return Ok(None);
         };
         let Some(c) = centre.at(spine.point(ask.tm)) else {
