@@ -87,6 +87,8 @@ use scx_planar::{Polycurve, Region};
 use crate::Made;
 use crate::error::{MakeError, Refusal, Unsupported};
 use crate::frames::{Corner, MAX_TURNS, Path, Piece, Rotation, Station, Stop, frames};
+use crate::revolve::Wall;
+use scx_brep::FaceId;
 
 /// The fewest stations [`fractions`] gives (SolidCraft's).
 pub const MIN_SKIN_STATIONS: usize = 16;
@@ -1160,6 +1162,83 @@ fn framed_open(
     }
 }
 
+/// A straight twisted sweep as the screw it is (`PF1756`): one line piece, a profile square to
+/// it at its start, a twist and no end scale, perpendicular or parallel (along a line the same
+/// placement). The twist turns the profile about the line through the path's start, linearly
+/// in the length run: a screw motion about that line, `|twist| / 2 pi` turns rising the line's
+/// length. Its walls are the profile's own forms carried exactly, an arc about the line a
+/// cylinder, with no fitted net (`screw`). Taken only where the screw reads every check in
+/// closed form ([`crate::screw::twists_exactly`]), decided up front; `None` otherwise, for the
+/// procedural path sweep (module `along`).
+fn screwed(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    frame: &PathFrame,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Made<SweepFaces>>, MakeError> {
+    let PathFrame::Shaped(shape) = frame else {
+        return Ok(None);
+    };
+    let turned = matches!(
+        shape.orientation,
+        Orientation::Perpendicular | Orientation::Parallel { .. }
+    );
+    if shape.twist == 0.0 || shape.end_scale != 1.0 || !turned {
+        return Ok(None);
+    }
+    let mut joints = path.joints();
+    let (Some((&Piece::Line { from, to }, ..)), None) = (joints.next(), joints.next()) else {
+        return Ok(None);
+    };
+    let zone = cx.doc.resolution().zone().mm();
+    let length = (to - from).length();
+    let Some(d) = (to - from).normalized() else {
+        return Ok(None);
+    };
+    let turns = shape.twist.abs() / TAU;
+    if plane.origin().distance(from) > zone || turns > crate::Screw::MAX_TURNS {
+        return Ok(None);
+    }
+    let sign = shape.twist.signum();
+    let axis = crate::ScrewAxis {
+        origin: from,
+        direction: d.as_vec() * sign,
+    };
+    if !crate::screw::twists_exactly(profile, plane, axis) {
+        return Ok(None);
+    }
+    let motion = crate::Screw {
+        pitch: sign * length / turns,
+        turns,
+        law: Vec::new(),
+    };
+    let made = crate::screw(profile, plane, axis, &motion, cx)?;
+    let one = |f: &Vec<FaceId>| match f.as_slice() {
+        [f] => Ok(Wall::Face(*f)),
+        _ => Err(MakeError::Defect(crate::Defect::Interval)),
+    };
+    let walls = made
+        .faces
+        .walls
+        .iter()
+        .map(|lp| lp.iter().map(one).collect::<Result<Vec<_>, _>>())
+        .collect::<Result<Vec<_>, _>>()?;
+    let (&[start], &[end]) = (made.faces.start.as_slice(), made.faces.end.as_slice()) else {
+        return Err(MakeError::Defect(crate::Defect::Interval));
+    };
+    Ok(Some(Made {
+        body: made.body,
+        faces: SweepFaces {
+            start: Some(start),
+            end: Some(end),
+            walls: vec![walls],
+            corners: Vec::new(),
+            basis: made.faces.basis,
+        },
+    }))
+}
+
 /// The plain sweep ([`Shape::PLAIN`]: perpendicular, no twist, scale 1) builds its walls by
 /// kind (module [`walls`]): `plane`'s origin is the path's start and its z axis the start's
 /// tangent. A profile kept upright along a path lying square to its direction is the
@@ -1253,6 +1332,9 @@ pub fn sweep(
             region: profile.resolution(),
             document: doc.resolution(),
         }));
+    }
+    if let Some(made) = screwed(profile, plane, path, frame, cx)? {
+        return Ok(made);
     }
     let at = fractions(path, frame, doc)?;
     let stops: Vec<Stop> = at.iter().copied().map(Stop::At).collect();

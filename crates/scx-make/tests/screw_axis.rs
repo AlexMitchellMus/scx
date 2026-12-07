@@ -93,14 +93,12 @@ fn make(region: &Region, plane: &Frame, m: &Screw) -> Brep {
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
-    assert!(
-        made.faces.basis
-            == Some(Basis::Sampled {
-                owed: Owed::HelixTilt
-            }),
-        "{:?}",
-        made.faces.basis
-    );
+    // Square to the axis, a region of lines, arcs and circles is read in closed form
+    // (PF1756); otherwise the clearance from the axis is sampled.
+    let want = (plane.z().cross(Vec3::Z).length() > 1e-9).then_some(Basis::Sampled {
+        owed: Owed::HelixTilt,
+    });
+    assert!(made.faces.basis == want, "{:?}", made.faces.basis);
     let b = made.body;
     let tol = Tolerance {
         space: Document::default().resolution().approx().mm(),
@@ -303,3 +301,68 @@ fn a_strip_round_a_leaning_axis_that_could_turn_back_is_refused() {
 
 /// A pitch of `6 pi`: a rise of 3 per radian.
 const TAU_3: f64 = 6.0 * PI;
+
+/// The notched disk swept 15 up `z` with a twist of `degrees`, as SolidCraft asks it
+/// (`PathFrame::Shaped`, perpendicular, no end scale).
+fn twisted(degrees: f64) -> scx_make::Made<scx_make::SweepFaces> {
+    let doc = Document::default();
+    let path = scx_make::Path::new(
+        &[scx_make::Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(0.0, 0.0, 15.0),
+        }],
+        doc.resolution(),
+    )
+    .unwrap();
+    let frame = scx_make::PathFrame::Shaped(scx_make::Shape {
+        twist: degrees.to_radians(),
+        ..scx_make::Shape::PLAIN
+    });
+    scx_make::sweep(
+        &notched(),
+        &xy(),
+        &path,
+        &frame,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+}
+
+/// PF1756: a straight twisted sweep is the screw it is. SolidCraft's notched disk twisted 30
+/// degrees up 15: the r 30 rims, centred on the axis, are cylinders; the flanks and roots the
+/// screw's procedural walls, carried exactly with no fitted net; nothing sampled. Solid, 50
+/// faces, the area times 15, and the end cap turned by the twist, right-handed about `z`
+/// (positive twist) or left-handed (negative).
+#[test]
+fn a_straight_twisted_sweep_is_a_screw() {
+    let region = notched();
+    for degrees in [30.0, -30.0] {
+        let made = twisted(degrees);
+        assert_eq!(made.faces.basis, None);
+        let b = made.body;
+        assert_eq!(b.faces().count(), 50);
+        let cylinders = b
+            .faces()
+            .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+            .count();
+        assert_eq!(cylinders, 12, "{degrees}");
+        let checked = scx_check::check(
+            &b,
+            &mut PlainCx::new().cx(&Document::default()),
+            scx_check::Scope::Import,
+        )
+        .unwrap();
+        assert_eq!(checked.class, scx_check::Class::Solid, "{checked:?}");
+        let (got, want) = (volume(&b), region.area() * 15.0);
+        assert!(((got - want) / want).abs() < 1e-9, "{got} vs {want}");
+        // The flank's outer end of notch 0, turned by the twist at the top.
+        let x_out = 0.5 * (-25.0 + (625.0_f64 + 550.0).sqrt());
+        let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+        let p = Point2::new(x_out, 25.0 + x_out);
+        let top = Point3::new(c * p.x - s * p.y, s * p.x + c * p.y, 15.0);
+        assert!(
+            b.vertices().any(|v| (v.point() - top).length() < 1e-9),
+            "{degrees}: no vertex at {top:?}"
+        );
+    }
+}
