@@ -60333,6 +60333,23 @@ sampled: none. retries: none. slow-downs: `pinch_at` now inverts the vertex onto
 - tests: scx-blend `open_round_seam::a_bore_rim_round_beside_the_seam_builds_the_pin_s_body` (pin test ported). Removed: none.
 - sampled: none new. retries: none (the pin's run-first retry is not ported; scx's up-front turn stays). slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
 
+
+## ledger-blend-56 port slice 2 as built (12-06, PF1987): a concave N x N corner on a NURBS face
+
+`calc_rail_rail_interpolation_with_solvers` on a face that is not a plane, both ends `Mate` vertices, where the face is NURBS -> `scx_blend::mixed::concave_nxn::OwnChart` (partial; the row stays partial for the arms below). Before, a NURBS `T` was refused `concave_nxn_faces`. The case is br5's `box_diff_cyl` L-step with its `+x` side a cubic Bezier wall: from `(5, -5.5)` to `(5, 5.5)` with inner points `(5 + bulge, -2)`, `(5 + bulge, 2)`, extruded along `z`. The pin builds it at 303f928276 (gdb on the probe hits `calc_rail_rail_interpolation_with_solvers`).
+
+- Chart: `T`'s own `(u, v)`, as the pin's. The mates and `V` are placed by `T`'s certified inversion within the tolerance. The rails' directions are dropped onto `(u, v)` by least squares on the partials (`open_end::dropped`, the pin's `drop_vectors_at`).
+- Side: the same interpolant in `(u, v)`, with the WR-300 convexity test in the chart. The pin judges WR-300 on its lifted 3D curve. On all four cases both choose the same branch: the cubic for `K` 1.0, not for `K` 0.3 (pin by gdb on `create_cubic_rail_rail_interpolant`).
+- 3D side: the chart side composed exactly with `T`'s Bezier patches (`algebra::srf_from_nurbs`, `compose`). This replaces the pin's lift fit, arc-length reparametrisation and re-drop: an exact image of the same uv curve, so nothing is sampled. Its pcurve on `T` is the chart curve itself.
+- Transversal field: `side_on`, one fn now shared with `TurnChart` (its results are unchanged: `[cu, cv] = [1, 1]` multiplies exactly). On `OwnChart` the two terms are weighed by the partials' lengths at `V`. With the bare chart normal, the wall's parameters (profile over 11 mm, height over 12) made the field vary a hundredfold along the side, which folded the corner patch (`sides_disagree` at the floor round's rib).
+
+Tests: `a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route` covers bulge 0.8 and 2, each with `K` 0.3 and 1.0 (rest 0.5). Three bodies are within 1e-5 of the pin's volume. Bulge 2 with `K` 1.0 is 1.16e-5 over and asserts scx's own volume (PF1716, the corner face's interior). Each body passes the Full check, and the side lies within 1e-9 of the wall (Newton foot on the Bezier). `on_curved_t`'s end-tangent check now reads each curve's own derivative, not a one-sided difference, which was off by 2e-6 on this side's bend. All nine concave N x N difftests pass, including the cylinder, sphere and net-round ones.
+
+Cost: 1653 G instructions for scx's four cases (extrude, boolean and blend), against 1148 G for the pin's four (box, boolean and fillet; NOVOL), 1.44x.
+
+Left: a procedural `T` is still refused `Faces`. CurvedFill has no case. Eased G2 is not needed, and 4x2 non-Mate is not ported, by ruling.
+
+sampled: none. retries: none. slow-downs: none past 2x (1.44x the pin's op). solidcore bugs: none. pin-shape: none (the exact composition in place of the pin's lift-fit-drop was ruled scx idiom with PF1987).
 ## ledger-offset-36 port slice 1 as built (12-06, area-ledger-offset36-1): BB5 procedural neighbours probed (ledger only)
 - Keys: offset_geometry_creation::edgeuse_across_collapsed_face and p1::edgeuse_across_collapsed_face, both still partial; note appended.
 - Case: a 30 x 20 x 10 block. Its front top edge is rounded G2 (the pin's Blend::Curvature, size 4) first, then its other top edges r1, then it is shelled -2. Pin 303f928276: blend 5883.1321266225759; shell cavity 2473.3334963843085; t 1.5 refuses Collapses; t 3 refuses WallFolds. With the G2 round last, the pin refuses the shell (NotCertified).
