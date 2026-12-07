@@ -52625,3 +52625,21 @@ PF1745 (TG45): the #24029 pair (unit block, edges 0.005, corner 0.01; the 0.2 bl
 - Tests: `pf48_49::a_small_block_lowered_past_the_edges_inside_the_corner_crosses_for_real` (new, 0.0055/0.0075/0.01); `a_small_block_lowered_into_the_coincidence_band_is_built_or_refused_by_name` narrowed to 0.0045 and 0.005, still ignored PF1745. None removed. scx-boolean's test program passes whole (793).
 - retries: none (no fallback; the wider vertex is decided up front per entity). slow-downs: not measured. Added work: `Parts::of` one more pass over the face's uses; where a face has a vertex wider than its edges, one `vertex_on_edge` per such vertex per edge-face test, one point distance per vertex-face test, one face foot (and, off the face, an edge foot per rim edge) per face pair; the classifier builds two `Parts` per section side. Op-only counts against main and the pin are owed.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## boolean-band2 port slice 1 as built (12-06, area-boolean-band2-1): op-only costs of boolean-band1 slice 1
+
+Op-only `instructions:u`, best of 3, one pinned core: the run that builds the pair and unions it once, minus the run that only builds the pair. The pin is 303f928276's kernel `boolean_union` (every UpstreamFixes flag), unit block first. "Before" is main just before the boolean-band1 merge, "BB1-1" is main with it, "slice" is this branch.
+
+| case | pin | before | BB1-1 | slice |
+|---|---|---|---|---|
+| #24029 pair, h 0.0055 | 8,104,425 | 2,705,427 (Defect) | 4,324,654 | 4,299,453 (0.53x pin) |
+| #24029 pair, h 0.0075 | 7,938,546 | 2,623,290 (Defect) | 4,231,929 | 4,204,668 (0.53x pin) |
+| #24029 pair, h 0.01 | 7,935,837 | 2,293,040 (Defect) | 4,210,388 | 4,184,509 (0.53x pin) |
+| #24029 pair, h 0.02 (crosses) | not measured | 3,856,280 | 3,916,364 (+1.56%) | 3,887,946 (+0.82%) |
+| #24029 pair, h 0.003 (merges) | not measured | 5,797,220 | 5,885,368 (+1.52%) | 5,864,694 (+1.16%) |
+| ordinary pair (no recorded accuracies), h 0.02 | not measured | 3,791,387 | 3,825,271 (+0.89%) | 3,804,738 (+0.35%) |
+| ordinary pair (no recorded accuracies), h 0.003 | not measured | 3,790,603 | 3,825,098 (+0.91%) | 3,803,845 (+0.35%) |
+
+- Change: the classifier read two `Parts` per section side (each one pass over the face's uses plus its box); it now reads each face's `Parts` once and keeps it for the face's other sections. `face_accuracy_for_edge` returns the face's accuracy off its vertices at once when the face has no wider vertex. Answers unchanged (same accuracy in both places).
+- retries: none. slow-downs: BB1-1's added work on the ordinary pair is +0.35% (was +0.89%), on pairs with a wider vertex +0.8% to +1.2% before the build; all under 1.2x. Corpus case-cost: not run (per gate batch, by the coordinator).
+- Tests: none added or removed (no answer changes; pf48_49's PF1745 tests cover both readers). sampled: none. solidcore bugs: none. pin-shape: none.
