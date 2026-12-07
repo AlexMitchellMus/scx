@@ -105,7 +105,41 @@ const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/boolea
 ///   per pitch of two grooves `g P` wide and `D` apart, linear between its kinks, which the
 ///   rule is split at. Gauss with 8 points on 50 to 1600 pieces in `r`: the same to 1e-14.
 /// - together 1804.924762540911, good to about 1e-11 (the rounding of doubles at this size).
-const CORRECTED: [(&str, f64, f64); 2] = [
+///
+/// Four more files give their volume to a few decimals or for true helices; each is derived
+/// again at full precision with plain Python doubles, no kernel (`tests/data/corrected-volumes`).
+/// The pin's recorded volume (`booleans_pin.txt`) and scx's (`booleans_outcomes.txt` with the
+/// truth's tolerance at 1e-13) are read beside each:
+/// - `2243-step-export-flanged-enclosure` (the file: 49076.73, two decimals): its method at full
+///   precision, `V = 2.5 (100 x 79 - (4 - pi) 9) + 30 (80 x 79 - (4 - pi) 9) - 74 x 73 x 30 +
+///   8 x 8 x 30 + 2 pi 2.5^2 x 3 = 49076.72557568464` (`closed_forms.py`). The pin and scx both
+///   give 49076.725573518 from the recorded bodies, 2.2e-6 below it: the bodies' coordinates carry
+///   solver residues of 1e-10 (the flange's `x` from -10.00000000012 to 89.99999999914), over
+///   3.5e4 mm2 of surface, which is that much volume, and neither kernel is at fault.
+/// - `4877-pocket-on-tab-joined-to-chamfered-disc` (the file: 20403.0482, four decimals): the disc
+///   less its chamfer ring, `pi (25^2 x 10 - (25 - 1/3))`, plus the tab 20 x 12 x 4 less the part
+///   of it inside the disc, less the pocket 24. The tab (x 0..20, y -34..-22) inside the disc's
+///   radius `R` is the segment `R^2 pi / 4 - 11 sqrt(R^2 - 484) - R^2 asin(22 / R) / 2`, `R = 24 + z`
+///   below `z = 1` and 25 above: 90.41323158826293 over the four mm. 20403.0482345594; the pin
+///   and scx give it to every digit.
+/// - `4280-circular-pattern-of-sweep-cut-groove-on-hub` (the file: a numeric integral steady to
+///   3e-6 relative): the file's method with the angle integral exact between the tube's crossings
+///   of the hub's surface and adaptive Gauss-Legendre outside (`v4280.py`). The hub is
+///   29625.699465562648 (the file's 29625.699466) and a groove inside it 162.45243660242912 (the
+///   file's 162.452357, 4.9e-7 relative low), so `V = 28650.984845948075`; the pin's is
+///   28650.984845948267, 1.9e-10 apart, and scx's 28650.984845948.
+/// - `017-external-m10-chamfered-tip` (the file: true helices): the grooves are rational quadratics
+///   of 16 arcs a turn, which stand `P a sin(x) / (2 pi sin(a))` along the axis at the angle `x`
+///   from an arc's middle where a helix has `P x / (2 pi)` (the record's walls give it to 1e-16,
+///   `record_check.py`). That moves nothing where the stock is a whole number of pitches long (001's
+///   1954.24591725, the file's, is the same for both); the chamfers cut it short, and the length
+///   the groove takes there depends on its phase, `thread_cov.py`: exact in the angle, adaptive in
+///   the radius. With the record's chamfer radius 4.0798480084790345 (the file's method has
+///   4.07984825) the helix gives 1945.3545176352 and the arcs 1945.3545145044236, the pin's
+///   1945.354514504417 to 7e-12 and scx's 1945.354514504. 024-internal-rc-1-2-taper, a tapered
+///   thread of the same kind, is not derived: the pin and scx both give 17217.30120415, 2.6e-7
+///   under the file's.
+const CORRECTED: [(&str, f64, f64); 6] = [
     (
         "3850-hole-through-wall-after-cross-cut",
         32_502.306_7,
@@ -115,6 +149,26 @@ const CORRECTED: [(&str, f64, f64); 2] = [
         "018-external-m10-both-hands",
         1_804.920_030_661,
         1_804.924_762_540_911,
+    ),
+    (
+        "2243-step-export-flanged-enclosure",
+        49_076.73,
+        49_076.725_575_684_64,
+    ),
+    (
+        "4877-pocket-on-tab-joined-to-chamfered-disc",
+        20_403.048_2,
+        20_403.048_234_559_4,
+    ),
+    (
+        "4280-circular-pattern-of-sweep-cut-groove-on-hub",
+        28_650.985_324_946_51,
+        28_650.984_845_948_075,
+    ),
+    (
+        "017-external-m10-chamfered-tip",
+        1_945.354_522_563,
+        1_945.354_514_504_423_6,
     ),
 ];
 

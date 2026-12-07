@@ -8,13 +8,11 @@
 //! `scx_check` at import scope; the part is never changed.
 //!
 //! Not ported here (in `coord` test gaps): the section faces' foot blend records after the
-//! joins (scx's records of a bead's faces are a separate row), and the walls leaning off
-//! square (`extrude` sweeps along the frame's normal only), which the pin uses for
-//! `a_wall_off_square_at_an_outside_corner_is_refused`,
-//! `a_wall_leaning_within_the_fit_tolerance_builds_flat_round_an_outside_corner`,
-//! `a_profile_gap_past_the_tolerance_is_refused_where_the_walls_offsets_pass` and
-//! `a_wall_off_square_at_an_inside_corner_below_ninety_degrees_is_refused`; the corner's
-//! checks they reach are unit tested in `corner.rs`.
+//! joins (scx's records of a bead's faces are a separate row), and the pin's
+//! `a_profile_gap_past_the_tolerance_is_refused_where_the_walls_offsets_pass`: leaning walls
+//! are built (a sheared prism, [`leaning_walls`], as `extrude` sweeps along the frame's
+//! normal only) and refused `WallNotSquare` by their offsets; no lean found passes the
+//! offsets and fails the turned profile's gap, which `corner.rs`'s unit test reaches.
 
 #![allow(
     clippy::unwrap_used,
@@ -130,16 +128,21 @@ fn walls(pts: &[(f64, f64)]) -> Brep {
 /// Two walls whose inner faces leave the origin along 0 and `theta` degrees: the inside
 /// corner between them, where the beads go.
 fn inside(theta: f64) -> Brep {
+    walls(&inside_plan(theta))
+}
+
+/// The plan of [`inside`]'s walls.
+fn inside_plan(theta: f64) -> [(f64, f64); 6] {
     let (c, s) = dir(theta);
     let x = -(THICK + THICK * c) / s;
-    walls(&[
+    [
         (0.0, 0.0),
         (WALL * c, WALL * s),
         (WALL * c - THICK * s, WALL * s + THICK * c),
         (x, -THICK),
         (WALL, -THICK),
         (WALL, 0.0),
-    ])
+    ]
 }
 
 /// Two walls whose outer faces leave the origin along 0 and `theta` degrees, the material
@@ -155,6 +158,53 @@ fn outside(theta: f64) -> Brep {
         (WALL * c + THICK * s, WALL * s - THICK * c),
         (WALL * c, WALL * s),
     ])
+}
+
+/// Walls `HIGH` high on the floor leaning: the plan `pts` (counter-clockwise) at the floor and
+/// again at the top moved `-HIGH * lean` along x and y, the wall faces then sheared planes
+/// (the pin sweeps along `(-lean, 0, 1)`; here the top is level at `HIGH`, the same lean). A
+/// wall whose plan line runs along `lean` stays upright; one across it leans `atan(lean)`.
+fn leaning_walls(pts: &[(f64, f64)], lean: (f64, f64)) -> Brep {
+    let n = pts.len();
+    // the plan counter-clockwise, as the rings below take it
+    let area: f64 = (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum();
+    let pts: Vec<(f64, f64)> = if area >= 0.0 {
+        pts.to_vec()
+    } else {
+        pts.iter().rev().copied().collect()
+    };
+    let top = |q: (f64, f64)| Point3::new(q.0 - HIGH * lean.0, q.1 - HIGH * lean.1, HIGH);
+    let mut corners: Vec<Point3> = pts.iter().map(|q| Point3::new(q.0, q.1, 0.0)).collect();
+    corners.extend(pts.iter().map(|&q| top(q)));
+    let mut rings: Vec<Vec<usize>> = vec![(0..n).rev().collect(), (n..2 * n).collect()];
+    rings.extend((0..n).map(|i| vec![i, (i + 1) % n, n + (i + 1) % n, n + i]));
+    let d = doc();
+    let wall = scx_make::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    union(&floor(), &wall)
+}
+
+/// [`outside`] at 90 degrees, its walls leaning `lean` (see [`leaning_walls`]): both walls
+/// run on to 30, past the floor's edges (25), so each bead ends at the floor's edge with its
+/// toe on its wall's face, not at the wall's own leaning end face.
+fn outside_leaning(lean: (f64, f64)) -> Brep {
+    leaning_walls(
+        &[
+            (0.0, 0.0),
+            (30.0, 0.0),
+            (30.0, THICK),
+            (THICK, THICK),
+            (THICK, 30.0),
+            (0.0, 30.0),
+        ],
+        lean,
+    )
 }
 
 /// The edge of `body` nearest `q` (sampled along each edge).
@@ -596,4 +646,74 @@ fn an_edge_listed_twice_at_a_corner_is_refused_as_listed_twice() {
         matches!(r, Err(BeadsError::TwiceListed { part: 0, edge }) if edge == e[0]),
         "{r:?}"
     );
+}
+
+/// The flat beads round the outside corner of walls leaning by `lean` (see
+/// [`outside_leaning`]): the corner's refusal, or the one weld's volume.
+fn leaning(lean: (f64, f64)) -> Result<f64, CornerWhy> {
+    let part = outside_leaning(lean);
+    let e = joints(&part, 90.0, false);
+    match try_welds(&part, &[(e[0], L), (e[1], L)], 0.0) {
+        Ok(ws) => {
+            let [w] = &ws[..] else {
+                panic!("{} welds", ws.len())
+            };
+            assert_eq!(class(w.body()), Class::Solid);
+            Ok(volume(w.body()))
+        }
+        Err(BeadsError::Corner { at, why, .. }) => {
+            assert!((at - Point3::new(0.0, 0.0, 0.0)).length() < 1e-6, "{at:?}");
+            Err(why)
+        }
+        Err(other) => panic!("{lean:?}: {other:?}"),
+    }
+}
+
+/// Round an outside corner a wall leaning within the fit tolerance (the pin's
+/// `a_wall_leaning_within_the_fit_tolerance_builds_flat_round_an_outside_corner`): the wall
+/// along y leans 0.0012 rad out over its bead, so its bead's foot is `L sin` of that, 0.006
+/// mm, off the floor's normal through the root, within the fit tolerance (0.01 mm). The
+/// corner is built, the part unchanged ([`try_welds`] checks it). Both walls run to 30, past
+/// the floor's edge at 25, so each bead is 25 long. The beads and the wrap are the square
+/// corner's to the lean: a section's change is at most `lean * L` of its legs, so the volume
+/// is the square corner's closed form within `1e-3`. The same holds up to the tolerance, at
+/// 0.002 (a foot 0.01 off).
+#[test]
+fn a_wall_leaning_within_the_fit_tolerance_builds_flat_round_an_outside_corner() {
+    let square = 2.0 * FLAT * 25.0 + FLAT * (L / 3.0) * (PI / 2.0);
+    for lean in [(0.0, 0.0), (0.0012, 0.0), (0.0, 0.0012), (0.002, 0.0)] {
+        let got = leaning(lean).unwrap_or_else(|why| panic!("{lean:?}: {why:?}"));
+        assert!(
+            (got - square).abs() <= 1e-3 * square,
+            "{lean:?}: {got} {square}"
+        );
+    }
+}
+
+/// Round an outside corner a wall off square past the fit tolerance is refused at the corner
+/// as `WallNotSquare`, the part unchanged: a wall leaning away from its bead at 0.05 (its foot
+/// `L sin`, 0.25 mm, off), one leaning out at 0.003 (0.015), and each of two walls leaning
+/// 0.0012, within the tolerance alone (0.006) but past it together (0.012): the walls'
+/// offsets are summed.
+#[test]
+fn a_wall_off_square_at_an_outside_corner_is_refused() {
+    for lean in [(-0.05, 0.0), (0.0, -0.05), (0.003, 0.0), (0.0012, 0.0012)] {
+        assert_eq!(leaning(lean), Err(CornerWhy::WallNotSquare), "{lean:?}");
+    }
+}
+
+/// In an inside corner below 90 degrees a wall leaning off square to the floor is refused at
+/// the vertex as `WallNotSquare`: the block that cuts each bead at the other's wall is sized
+/// for a square wall. The walls lean along -x: the wall along x stays upright, the wall along
+/// 60 degrees leans, 0.05 (its bead's foot 0.25 mm off the normal through the root). Upright
+/// walls, the same part, are built (`flat_beads_in_a_sixty_degree_inside_corner_are_cut_at_the_walls`).
+#[test]
+fn a_wall_off_square_at_an_inside_corner_below_ninety_degrees_is_refused() {
+    let part = leaning_walls(&inside_plan(60.0), (0.05, 0.0));
+    let e = joints(&part, 60.0, false);
+    let why = refused_at_origin(try_welds(&part, &[(e[0], L), (e[1], L)], 0.0));
+    assert_eq!(why, CornerWhy::WallNotSquare);
+    let part = leaning_walls(&inside_plan(60.0), (0.0, 0.0));
+    let e = joints(&part, 60.0, false);
+    try_welds(&part, &[(e[0], L), (e[1], L)], 0.0).unwrap();
 }

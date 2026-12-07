@@ -65,6 +65,13 @@
 //! the bands' sides (`band`, "Flat ends"); faces sharing several edges get bands along each.
 //! Pairs whose bands are not proved, and every other pair, are asked whole.
 //!
+//! **Narrow ends** (row `PF1811`, the `narrow` module). A face with a curve edge's pcurve on
+//! each of two opposite sides of its box (a chamfer between its rails) is no wider across,
+//! near an end where the surface collapses, than twice the allowance: every point there lies
+//! within the allowance of an edge, so nothing crosses in it. That end is found before any
+//! ask (a certified bound on the speeds over it) and cut from the face's box with the rim
+//! strips, and the band proof skips pieces inside it.
+//!
 //! **A traced branch is a fitted curve**, within its certificate's `c` of the true
 //! intersection at every parameter (parametric Krawczyk, rounding included). Its points are
 //! scored as the closed forms' are, and each piece's bracket is widened by its claim `3 c`
@@ -274,6 +281,7 @@ use self::corner::Local;
 
 mod band;
 mod corner;
+mod narrow;
 mod side;
 
 /// The most pieces one pair's search holds: past it the pair is undecided
@@ -574,11 +582,18 @@ fn pair(
                 narrow
             }
         });
+        // Each face's narrow ends (module doc, "Narrow ends"), decided from the geometry
+        // before anything is asked: no common point with its parameters there crosses.
+        let ends = [(a, &nets[0], ea, 0), (b, &nets[1], eb, 1)].map(|(f, net, bx, k)| {
+            let acc = asked_accs.get(k).map_or(allowed, |x| x.length().mm());
+            narrow::ends(f, net, bx, allowed - acc, budget)
+        });
         let (Some(ia_box), Some(ib_box)) = (
-            inner(a, &nets[0], ea, narrow, wide[0]),
-            inner(b, &nets[1], eb, narrow, wide[1]),
+            inner(a, &nets[0], ea, narrow, wide[0]).and_then(|x| narrow::less(x, &ends[0])),
+            inner(b, &nets[1], eb, narrow, wide[1]).and_then(|x| narrow::less(x, &ends[1])),
         ) else {
-            // A face wholly within its strips scores within them everywhere.
+            // A face wholly within its strips (or its narrow ends) scores within them
+            // everywhere.
             return Ok(());
         };
         // The bands beside shared edges (module doc): each edge's two bands are proved
@@ -590,6 +605,7 @@ fn pair(
             [a, b],
             [&nets[0], &nets[1]],
             [ea, eb],
+            [&ends[0], &ends[1]],
             &shared,
             allowed,
             budget,

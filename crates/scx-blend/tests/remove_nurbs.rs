@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Blended, Size, blend};
+use scx_blend::{BlendAsk, Blended, EdgeLaw, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
@@ -26,7 +26,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, LawRound, Measure, Rho, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -276,4 +276,124 @@ fn ring_with_nurbs_side(q: Point3) {
 #[test]
 fn a_ring_on_a_nurbs_top_comes_off_to_the_sharp_cylinder() {
     ring_with_nurbs_side(p(0.0, 0.0, 4.0));
+}
+
+/// The block of 1000 with its top front edge rounded by `size` in `section`, the round put as
+/// its NURBS image, read, and taken off: the block again (volume 1000, six faces, a solid),
+/// whatever the ribs' shape (a round of no one shape is still a round).
+fn block_round_as_nurbs_comes_off(size: Size, section: Section) {
+    let body = block();
+    let edge = edge_at(&body, p(5.0, 0.0, 10.0));
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size,
+        section,
+    };
+    let got = with_cx(|cx| blend(&body, &[ask], cx)).unwrap();
+    assert_eq!(got.made.len(), 1);
+    let f = got.made[0].face();
+    // The round is there: the rounded block is smaller than the block.
+    assert!(vol(&got.done.body) < 1000.0 - 1e-6);
+    let out = as_nurbs(&got.done.body, f);
+    assert!(matches!(out.face(f).unwrap().surface(), Surface::Nurbs(_)));
+    let chain = match with_cx(|cx| identify(&out, f, cx)).unwrap() {
+        Recognised::Found(c) => c,
+        Recognised::NotRecognised { why } => panic!("{why:?}"),
+    };
+    assert_eq!(chain.faces(), &[f]);
+    assert_eq!(chain.kinds(), &[RoundKind::Nurbs]);
+    assert_eq!(chain.how(), Identified::Sampled);
+    assert_eq!(chain.owed(), Some(Owed::FilletRibs));
+    let done = with_cx(|cx| remove(&out, std::slice::from_ref(&chain), cx)).unwrap();
+    let v = vol(&done.body);
+    assert!((v - 1000.0).abs() <= 1e-9 * 1000.0, "{v} != 1000");
+    assert_eq!(done.body.faces().len(), 6);
+    let report = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Import)).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+}
+
+/// A radius law over the top front edge, its first value at the vertex `(0, 0, 10)`.
+fn radius_law(values: &[f64]) -> Size {
+    let body = block();
+    let e = body.edge(edge_at(&body, p(5.0, 0.0, 10.0))).unwrap();
+    let from = e
+        .ends()
+        .into_iter()
+        .find(|v| {
+            body.vertex(*v)
+                .is_some_and(|x| (x.point() - p(0.0, 0.0, 10.0)).length() < 1e-9)
+        })
+        .unwrap();
+    let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
+    Size::law(EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &v, from).unwrap())
+}
+
+/// A variable-radius round (a linear law 1 to 3 along the edge, and a quadratic one) as its
+/// NURBS image: the ribs differ in radius, so the round is read as variable, and comes off.
+#[test]
+fn a_variable_radius_nurbs_round_is_read_and_comes_off() {
+    block_round_as_nurbs_comes_off(radius_law(&[1.0, 3.0]), Section::Circle);
+    block_round_as_nurbs_comes_off(radius_law(&[1.0, 4.0, 1.0]), Section::Circle);
+}
+
+/// The Gn and conic sections as NURBS images: the ribs are interpolant or conic curves, not
+/// arcs, and each round still comes off to the block.
+#[test]
+fn a_smooth_or_conic_section_nurbs_round_is_read_and_comes_off() {
+    for order in [SmoothOrder::G2, SmoothOrder::G3, SmoothOrder::G4] {
+        block_round_as_nurbs_comes_off(
+            Size::Radius(mm(2.0)),
+            Section::Smooth {
+                order,
+                fullness: Fullness::EqualArea,
+            },
+        );
+    }
+    block_round_as_nurbs_comes_off(
+        Size::Radius(mm(2.0)),
+        Section::Conic(Rho::new(0.5).unwrap()),
+    );
+    // A variable radius in a smooth section.
+    block_round_as_nurbs_comes_off(
+        radius_law(&[1.0, 3.0]),
+        Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::EqualArea,
+        },
+    );
+}
+
+/// A round tangent to its neighbours on all four sides, so that its NURBS image reads as a
+/// round both ways (a ball-cornered round: the supports across its long sides, the balls
+/// across its ends; ribs of arcs one way and of lines the other): the rails run the way the
+/// face is larger, along the edge, and the whole chain of twenty (12 rounds, 8 balls) comes
+/// off to the block.
+#[test]
+fn a_round_tangent_on_four_sides_is_read_along_its_length_and_comes_off() {
+    let body = block();
+    let all: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+    let r = 1.5;
+    let ask = BlendAsk {
+        edges: all,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let got = with_cx(|cx| blend(&body, &[ask], cx)).unwrap();
+    // The middle of the top front round's arc: its centre line is at (y, z) = (r, 10 - r).
+    let a = r / core::f64::consts::SQRT_2;
+    let f = face_on(&got.done.body, p(5.0, r - a, 10.0 - r + a));
+    let out = as_nurbs(&got.done.body, f);
+    let chain = match with_cx(|cx| identify(&out, f, cx)).unwrap() {
+        Recognised::Found(c) => c,
+        Recognised::NotRecognised { why } => panic!("{why:?}"),
+    };
+    assert_eq!(chain.faces().len(), 12 + 8);
+    assert!(chain.closed());
+    assert_eq!(chain.how(), Identified::Sampled);
+    let done = with_cx(|cx| remove(&out, std::slice::from_ref(&chain), cx)).unwrap();
+    let v = vol(&done.body);
+    assert!((v - 1000.0).abs() <= 1e-9 * 1000.0, "{v} != 1000");
+    assert_eq!(done.body.faces().len(), 6);
+    let report = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Import)).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
 }

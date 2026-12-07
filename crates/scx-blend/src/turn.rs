@@ -4277,7 +4277,12 @@ mod tee_tests {
     /// A round of radius `r` about the axis `z` at height `r` over the origin, its rails
     /// a quarter turn apart, the box of its parameters spanning `[-5, 5]` along the axis.
     fn round(r: f64, z: Vec3, x: Vec3) -> BlendFace {
-        let frame = Frame::new(Point3::new(0.0, 0.0, r), z, x).unwrap();
+        round_at(r, z, x, 0.0)
+    }
+
+    /// [`round`] with its axis through `(far, far, r)`.
+    fn round_at(r: f64, z: Vec3, x: Vec3, far: f64) -> BlendFace {
+        let frame = Frame::new(Point3::new(far, far, r), z, x).unwrap();
         let c = Cylinder::new(frame, Length::from_mm(r), Sense::Forward).unwrap();
         let rail = |a: f64| {
             let (p, q) = (
@@ -4309,6 +4314,72 @@ mod tee_tests {
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
         }
+    }
+
+    /// The tangent tee of radii 1 and 2 (axes along x and y, `1` apart along z), its axes
+    /// through `(far, far, r)`: a node at `(far, far, 0)`.
+    fn tee_pair(far: f64) -> [BlendFace; 2] {
+        let small = round_at(1.0, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), far);
+        let big = round_at(2.0, Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0), far);
+        let (Surface::Cylinder(a), Surface::Cylinder(b)) = (&small.surface, &big.surface) else {
+            unreachable!()
+        };
+        assert!(scx_ssi::analytic::tangent_tee(a, b));
+        [small, big]
+    }
+
+    fn section(
+        [small, big]: &[BlendFace; 2],
+        ends: [Point3; 2],
+        reach: f64,
+    ) -> Result<(Curve, Extent1d), CornerError> {
+        tee_section(
+            [small, big],
+            ends,
+            reach,
+            Resolution::DEFAULT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    }
+
+    /// The same tee placed near `1e9` is still in the tee class (the doubles are exactly
+    /// square and exactly `R - r` apart), but its closed form is not answered within the
+    /// tolerance at that distance: the section is refused as unanswered, at any reach,
+    /// never marched. At the origin the same pair is answered (it gets as far as its runs).
+    #[test]
+    fn a_tee_far_from_the_origin_is_unanswered_not_marched() {
+        let far = 1e9;
+        let pair = tee_pair(far);
+        let node = Point3::new(far, far, 0.0);
+        for reach in [1e-6, 0.5, 5.0] {
+            let got = section(&pair, [node, node], reach);
+            assert!(
+                matches!(got, Err(CornerError::TeeUnanswered)),
+                "reach {reach}: {:?}",
+                got.map(|(_, o)| o)
+            );
+        }
+        let near = section(&tee_pair(0.0), [Point3::ORIGIN; 2], 5.0);
+        assert!(
+            !matches!(near, Err(CornerError::TeeUnanswered)),
+            "{:?}",
+            near.map(|(_, o)| o)
+        );
+    }
+
+    /// A side point at the node itself is at the end of both lobes of the quartic, and the
+    /// crossing is too: both lobes have a run from the node to the node, so two runs qualify
+    /// and none is chosen over the other. Refused as [`CornerError::TeeRuns`] with the count.
+    #[test]
+    fn a_side_point_at_the_node_leaves_two_runs() {
+        let pair = tee_pair(0.0);
+        let got = section(&pair, [Point3::ORIGIN; 2], 5.0);
+        assert!(
+            matches!(got, Err(CornerError::TeeRuns { runs: 2 })),
+            "{:?}",
+            got.map(|(_, o)| o)
+        );
     }
 
     #[test]

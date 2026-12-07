@@ -97,6 +97,20 @@
 //! own accuracy, the distance from its image to the edge. Where the images are further apart
 //! than the allowance less the smaller accuracy, the band is not taken.
 //!
+//! **Slanted sides and narrow ends** (row `PF1811`). A side band's every bound holds its
+//! slack, the pcurve's distance `off` from the side times the speed across. Where that plus
+//! the accuracy reaches the allowance (a chamfer's rail across a loft face's box, slanted
+//! 0.07 of a 0.25 wide box, mm across), no count of pieces proves it. Where either face has
+//! a narrow end, the pcurve gets a tube instead, as one running through the box does;
+//! elsewhere the pair is asked whole as before (rig 16806's shelled loft walls, which tubes
+//! there left to asks that ran out the offset's budget). A tube may drop end runs; where the
+//! edge ends at a vertex the other face narrows to (a chamfer collapsing at a crease's top),
+//! the asks would meet the faces along the joint beyond the dropped run. Pieces of either
+//! face lying in its narrow end (`narrow` module doc) are settled without a bound, and where
+//! a proved band's dropped run reaches past the other face's narrow end there, finer counts
+//! up to [`MAX_FINER`] are tried for one that drops less; the first proved band is taken
+//! where none does. Sizing chosen from the geometry, not after a refusal.
+//!
 //! **Closed edges.** On a ring the pieces either side of where it starts meet in space at
 //! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
@@ -126,6 +140,12 @@ const FIRST_PIECES: usize = 8;
 
 /// The most pieces along the edge: past it the band is not taken.
 const MAX_PIECES: usize = 512;
+
+/// The most pieces along the edge where a band proved at [`MAX_PIECES`] or fewer is cut
+/// finer, for a tube's dropped end run to come within the other face's narrow end (row
+/// `PF1811`, `band_of`). A choice of method like [`MAX_PIECES`]: the band first proved is
+/// taken where no finer count does it.
+const MAX_FINER: usize = 4 * MAX_PIECES;
 
 /// The widest band, as a share of the box across it.
 const WIDEST: f64 = 0.25;
@@ -317,10 +337,29 @@ enum Kind<'a> {
     Tube(tube::Tube<'a>),
 }
 
+impl Side<'_> {
+    fn surface(&self) -> &Surface {
+        match &self.kind {
+            Kind::Side { surface, .. } => surface,
+            Kind::Tube(t) => t.surface,
+        }
+    }
+
+    fn pcurve(&self) -> &Curve2 {
+        match &self.kind {
+            Kind::Side { pcurve, .. } => pcurve,
+            Kind::Tube(t) => t.pcurve,
+        }
+    }
+}
+
 /// One face's side of the proof.
 struct Side<'a> {
     /// The face's accuracy on the edge, in mm (module doc).
     acc: f64,
+    /// The face's narrow ends (`narrow` module doc), with its box: a piece whose part in the
+    /// box lies wholly in an end needs no proof.
+    ends: (&'a [Extent2d], Extent2d),
     kind: Kind<'a>,
 }
 
@@ -335,6 +374,8 @@ struct Piece {
     t: (f64, f64),
     /// How far its side's points may lie from the pcurve's images over `t`, in mm.
     slack: f64,
+    /// Its uv box.
+    uv: Extent2d,
 }
 
 /// Upper bounds of `|S_u|` and `|S_v|` over `uv`: certified, from [`Surface::along`] on the
@@ -366,13 +407,16 @@ pub(super) fn banded(
     faces: [Face<'_>; 2],
     surfaces: [&Surface; 2],
     boxes: [Extent2d; 2],
+    ends: [&[Extent2d]; 2],
     shared: &[EdgeId],
     allowed: f64,
     budget: &mut Budget,
 ) -> Vec<(EdgeId, [Strip; 2])> {
     shared
         .iter()
-        .filter_map(|&e| band_of(body, faces, surfaces, boxes, e, allowed, budget).map(|b| (e, b)))
+        .filter_map(|&e| {
+            band_of(body, faces, surfaces, boxes, ends, e, allowed, budget).map(|b| (e, b))
+        })
         .collect()
 }
 
@@ -387,6 +431,7 @@ fn band_of(
     faces: [Face<'_>; 2],
     surfaces: [&Surface; 2],
     boxes: [Extent2d; 2],
+    ends: [&[Extent2d]; 2],
     e: EdgeId,
     allowed: f64,
     budget: &mut Budget,
@@ -415,7 +460,9 @@ fn band_of(
     .into_iter()
     .flatten()
     .fold(0.0f64, |a, r| a.max(r.acc.length().mm()));
-    for ((face, surface), bx) in faces.into_iter().zip(surfaces).zip(boxes) {
+    // Whether either face has a narrow end: only then is a slanted side tubed (below).
+    let narrowed = ends.iter().any(|e| !e.is_empty());
+    for (((face, surface), bx), ends) in faces.into_iter().zip(surfaces).zip(boxes).zip(ends) {
         let mut found = None;
         for u in face.loops().flat_map(scx_brep::Loop::uses) {
             if u.edge().id() == e {
@@ -481,9 +528,19 @@ fn band_of(
         // A pcurve that is not a side of the box gets a tube along it (module doc, "Tubes"),
         // at a crease as at a smooth joint; on a closed surface its claims are proved on the
         // periodic cover.
-        if off > width {
+        // A side band's every bound holds its slack, the pcurve's distance from the side at
+        // the speed across, and the face's accuracy (module doc, "Images measured against
+        // each other": a side's bound is at least `e` plus its own accuracy, and `e` holds
+        // the slack): where those reach the allowance no count of pieces proves it, so the
+        // pcurve, slanted across the box's side, gets a tube (row `PF1811`), where either
+        // face has a narrow end the asks would otherwise meet. Elsewhere such a pair is asked
+        // whole as before: rig 16806's shelled loft walls decide so, where tubes leave asks
+        // that run out the offset's budget.
+        let off_mm = (Ivl::from(off) * Ivl::from(speed)).hi;
+        if off > width || (narrowed && (Ivl::from(off_mm) + Ivl::from(acc)).lo >= allowed) {
             sides.push(Side {
                 acc,
+                ends: (ends, bx),
                 kind: Kind::Tube(tube::Tube {
                     face,
                     surface,
@@ -521,12 +578,13 @@ fn band_of(
         };
         sides.push(Side {
             acc,
+            ends: (ends, bx),
             kind: Kind::Side {
                 surface,
                 pcurve,
                 band,
                 uv: band.whole(bx)?,
-                off: (Ivl::from(off) * Ivl::from(speed)).hi,
+                off: off_mm,
             },
         });
     }
@@ -542,8 +600,17 @@ fn band_of(
         None
     };
     let sides = [a, b];
+    // How far each face's narrow end at each end of the edge reaches from the edge's end
+    // (`narrow` module doc), where it holds one: a tube of the other face dropping a longer
+    // end run there leaves the asks to meet the faces along the joint beyond the end, so a
+    // finer count is taken where it drops less (row `PF1811`). Sizing only, as a tube's
+    // dropped reach is (`tube` module doc): point readings serve.
+    let ends_reach = sides.each_ref().map(|s| {
+        [t0, t1].map(|t| super::narrow::reach(s.surface(), s.pcurve(), t, curve.point(t), s.ends))
+    });
+    let mut first = None;
     let mut n = FIRST_PIECES;
-    while n <= MAX_PIECES {
+    while n <= MAX_PIECES || (first.is_some() && n <= MAX_FINER) {
         if let Verdict::Proved(tubes, stretches) = proved(
             curve,
             via.as_ref(),
@@ -554,6 +621,15 @@ fn band_of(
             allowed,
             budget,
         )? {
+            let short = tubes
+                .iter()
+                .zip(ends_reach.iter().rev())
+                .any(|((_, dropped), reach)| {
+                    dropped
+                        .iter()
+                        .zip(reach)
+                        .any(|(&d, r)| r.is_some_and(|r| d > r))
+                });
             let [ta, tb] = tubes;
             let [sa, sb] = stretches;
             let strip = |s: &Side<'_>,
@@ -565,11 +641,15 @@ fn band_of(
                 }),
                 Kind::Tube(_) => Strip::Tube(t, dropped),
             };
-            return Some([strip(&sides[0], ta, sa), strip(&sides[1], tb, sb)]);
+            let found = [strip(&sides[0], ta, sa), strip(&sides[1], tb, sb)];
+            if !short {
+                return Some(found);
+            }
+            first.get_or_insert(found);
         }
         n *= 2;
     }
-    None
+    first
 }
 
 /// A certified bound, in mm, on how far the image `S(p(t))` of the pcurve `p` on `surface`
@@ -932,6 +1012,7 @@ fn proved(
                 across: Vec3::new(d[0], d[1], d[2]),
                 t: (tl, th),
                 slack,
+                uv,
             });
         }
     }
@@ -949,7 +1030,12 @@ fn proved(
     let [pa, pb] = &pieces;
     for p in pa {
         for q in pb {
-            if p.bx.are_disjoint(&q.bx, 0.0) {
+            // A common point in a piece wholly in its face's narrow end lies within the
+            // allowance of that face's boundary (`narrow` module doc): nothing to prove.
+            if p.bx.are_disjoint(&q.bx, 0.0)
+                || super::narrow::within(p.uv, sides[0].ends)
+                || super::narrow::within(q.uv, sides[1].ends)
+            {
                 continue;
             }
             budget.charge(1).ok()?;
@@ -1089,6 +1175,7 @@ mod tests {
             };
             Side {
                 acc,
+                ends: (&[], bx),
                 kind: Kind::Side {
                     surface: &surfaces[k],
                     pcurve,
@@ -1203,7 +1290,16 @@ mod tests {
             .collect();
         let [e] = shared[..] else { unreachable!() };
         let mut budget = Budget::unlimited();
-        let strips = band_of(body, faces, surfaces, boxes, e, 1e-5, &mut budget);
+        let strips = band_of(
+            body,
+            faces,
+            surfaces,
+            boxes,
+            [&[], &[]],
+            e,
+            1e-5,
+            &mut budget,
+        );
         assert!(
             matches!(strips, Some([Strip::Tube(..), Strip::Tube(..)])),
             "{strips:?}"

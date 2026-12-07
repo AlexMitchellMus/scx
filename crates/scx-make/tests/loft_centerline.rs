@@ -452,3 +452,47 @@ fn without_caps_the_loft_is_the_sheet_of_its_walls() {
     let (a, want) = (area(&sheet.body), area(&solid.body) - 20.0);
     assert!((a - want).abs() <= 1e-9 * want, "area {a} against {want}");
 }
+
+/// The station at the middle of the quarter circle (`u = 1/2`, 45 degrees) is the square of
+/// half side `1.5` square to the circle there, so its four corners, `R (cos, sin, 0)` plus or
+/// minus `1.5` along the radius and along z, lie on the skin. The skin is a cubic through
+/// stations one degree apart (`h = pi / 180`): a skin straight between them would be within
+/// the chord's sagitta `rho h^2 / 8` of a circle of radius `rho`, the corners' circles having
+/// radius at most `R + 1.5 <= R + 2`, so the corners are asked within `(R + 2) h^2 / 8` of
+/// the walls (the pin's `stations_along_a_quarter_circle_stay_square_to_it`).
+#[test]
+fn the_middle_stations_corners_lie_on_the_skin() {
+    let made = lofted(&[first(1.0), last(2.0)], &arc(FRAC_PI_2)).unwrap();
+    let (s, c) = (fmath::sin(PI / 4.0), fmath::cos(PI / 4.0));
+    let radial = Vec3::new(c, s, 0.0);
+    let middle = Point3::new(R * c, R * s, 0.0);
+    let h = PI / 180.0;
+    let bound = (R + 2.0) * h * h / 8.0;
+    let from_walls = |p: Point3| {
+        scx_bodyq::closest_to_point(
+            &made.body,
+            &made.faces.walls,
+            &[],
+            p,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap()
+        .distance
+        .mm()
+    };
+    let mut worst = 0.0f64;
+    for (a, b) in [(1.5, 1.5), (1.5, -1.5), (-1.5, 1.5), (-1.5, -1.5)] {
+        let corner = middle + radial * a + Vec3::new(0.0, 0.0, b);
+        worst = worst.max(from_walls(corner));
+        // the measure sees an offset: a corner pushed 0.01 out along z is that far (the
+        // skin's wall there is the plane-like top, so the distance is 0.01 within the bound)
+        let out = corner + Vec3::new(0.0, 0.0, 0.01 * b.signum());
+        assert!(from_walls(out) > 2.0 * bound, "{}", from_walls(out));
+    }
+    assert!(
+        worst <= bound,
+        "corner {worst} from the walls, bound {bound}"
+    );
+}

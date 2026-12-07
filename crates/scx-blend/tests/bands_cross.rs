@@ -747,3 +747,53 @@ fn chamfers_whose_bands_meet_off_a_plane_name_where_they_touch() {
         builds(case, &b, &both(p, &Ask::Chamfer(fits)), 1e-7);
     }
 }
+
+/// Row `PF776`, kept as a record: the body the blends of two hole rims would build with their
+/// bands' refusal off, rounds of 2 on rims of 3, 9.99 apart (taken by hand with the refusal
+/// disabled, as no build path makes it now). Each round's band reaches 2 past its rim, so the
+/// two bands' edges on the top are circles of radius 5 about axes 9.99 apart: they cross on
+/// the plane between the axes, at `sqrt(25 - 4.995^2)` either side of the holes' line. The
+/// loops rule alone (`scx_check::loops_cross`) finds exactly those two crossings of the top
+/// face, nothing undecided, and `check` under `Scope::Full` reports them.
+#[test]
+fn the_body_of_rounds_on_two_hole_rims_whose_bands_cross_has_loops_that_cross() {
+    let b = scx_record::read_text(
+        include_str!("data/wrong_rim_bands_cross_9_99.txt"),
+        &Document::default(),
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let found = scx_check::loops_cross(&b, &mut plain.cx(&doc)).unwrap();
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+    let half = (25.0_f64 - 4.995 * 4.995).sqrt();
+    let mut ys: Vec<f64> = found
+        .list
+        .iter()
+        .map(|x| match x {
+            scx_check::Finding::LoopsCross {
+                witness,
+                depth,
+                allowed,
+                ..
+            } => {
+                assert!(depth.lower() > allowed.mm(), "{x:?}");
+                assert!((witness.x - 15.0).abs() < 1e-9 && (witness.z - 10.0).abs() < 1e-9);
+                witness.y
+            }
+            _ => panic!("{x:?}"),
+        })
+        .collect();
+    ys.sort_by(f64::total_cmp);
+    assert_eq!(ys.len(), 2, "{ys:?}");
+    assert!((ys[0] - (10.0 - half)).abs() < 1e-6, "{ys:?}");
+    assert!((ys[1] - (10.0 + half)).abs() < 1e-6, "{ys:?}");
+    let full = scx_check::check(&b, &mut plain.cx(&doc), Scope::Full).unwrap();
+    let n = full
+        .list
+        .iter()
+        .filter(|x| matches!(x, scx_check::Finding::LoopsCross { .. }))
+        .count();
+    assert_eq!(n, 2, "{:?}", full.list);
+}
