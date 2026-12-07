@@ -147,6 +147,7 @@
 //! zero-width piece along the edge where they abut (the field side's extent grown by the
 //! uv distance its derivative bound gives the coincidence, then clamped back into it).
 
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -2543,7 +2544,7 @@ fn branch(
     let chords = |_: f64| -1.0;
     // The sides' NURBS forms over their extents, which the bounds below enclose over boxes.
     // The net side's only where a bound below needs it.
-    let nn = std::cell::OnceCell::new();
+    let nn = OnceCell::new();
     let nn = || nn.get_or_init(|| out.ns.to_nurbs(out.ne).ok()).as_ref();
     let nf = out
         .fs
@@ -3150,6 +3151,7 @@ pub(super) fn traced(
             tol,
             bar,
             d2,
+            net: OnceCell::new(),
             rim: *ne,
             j,
             partners: piece.partners.clone(),

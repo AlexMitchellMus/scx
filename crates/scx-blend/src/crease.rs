@@ -1829,12 +1829,15 @@ fn section(
     }
     let [ia, ib] = reading.into;
     let wedge = fmath::acos(ia.dot(ib).clamp(-1.0, 1.0));
-    // a curvature section (`Section::Smooth`, the pin's `Blend::Curvature`) is refused up
-    // front: it meets each support to the third order along its rail, a contact the crease
-    // Boolean's tangent proof (order two, a ball's) does not take (row `PF1746`)
-    let circle = match ask.section {
-        Section::Circle => true,
-        Section::Chord => false,
+    // a curvature section (`Section::Smooth`, the pin's `Blend::Curvature`) has no closed
+    // form: on a straight edge between planes its region is the certified net's, as a
+    // cross-section law's ([`Taper::Net`], rows `PF1746`, `PF1753`)
+    let (circle, smooth) = match ask.section {
+        Section::Circle => (true, false),
+        Section::Chord => (false, false),
+        Section::Smooth { .. } if turned.is_none() && walls.iter().all(Option::is_none) => {
+            (false, true)
+        }
         _ => return Ok(Err(RollWhy::Section)),
     };
     let len = (curve.point(interval.max()) - curve.point(interval.min())).length();
@@ -1986,7 +1989,7 @@ fn section(
             return Ok(Err(RollWhy::Section));
         }
     }
-    let blend = if off || law.is_some() {
+    let blend = if off || law.is_some() || smooth {
         let most = 1.0_f64.max(1.0 + grow * len);
         let reach = most * (2.0 * sa.max(sb) + at.offsets[0].max(at.offsets[1]));
         let (sides, _) = decide_sides(body, edge, &reading, at.offsets[0].max(at.offsets[1]))
@@ -2036,6 +2039,26 @@ fn section(
         None
     };
     let taper = match (law, &blend) {
+        // a curvature section of constant size: the net, every section square to the edge
+        // the start's; the law only carries that size
+        // perf: a curvature r4 under a lip builds at 30.7G per op against the pin's 1.75G
+        // (17.6x; refused before PF1753), almost all of it in NURBS enclosures (the
+        // certified net and the crease Boolean), not in the rim contact's proof
+        (None, Some(b)) if smooth => {
+            let r = size.scale().mm();
+            let Ok(x) = Law::new(Measure::Radius, LawRound::CrossSection, &[r, r], 0.0, 1.0) else {
+                return Ok(Err(RollWhy::Section));
+            };
+            if b.exact().is_some() || r.is_nan() || r <= 0.0 {
+                return Ok(Err(RollWhy::NotExact));
+            }
+            Some(Taper::Net {
+                law: x,
+                r0: r,
+                len,
+                square: true,
+            })
+        }
         (None, _) => None,
         (Some(_), Some(b)) => match b.exact() {
             Some(ExactRound::Cone(cone)) => Some(Taper::Cone { grow, len, cone }),
