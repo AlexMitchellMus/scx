@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A box whose top round reaches its hole, shelled open at its top (the pin's #17892,
 //! solidcraft#17882; row `PF70`): the pin's closed-form test at r 3, 3.5 and 4, and seed 12's
-//! boss crossing the round, which the pin refuses by name.
+//! boss touching the round's tangent edge on the open face (built) and crossing it (the pin
+//! refuses by name).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -214,12 +215,11 @@ fn a_box_rounded_clear_of_its_hole_shells_open_at_its_top_to_its_closed_form() {
 }
 
 /// r 3.5 (the hole touches the round's tangent line) and r 4 (it cuts into the round). The pin
-/// builds both (866.317646007, 863.932065608). scx refuses: the step under the open top that
-/// settles r 3 (the hole's tube cut along the step wall and the round, `scx_local` crossing's
-/// chain, PF1283) meets the tube where the walls touch on the top, and the lens is left:
-/// `TopologyChanges`.
+/// builds both (866.317646007, 863.932065608). At r 3.5 the touch is parted (`scx_local`
+/// part), the tangent edge's two pieces joined into one again, and the step runs its whole
+/// length; at r 4 each piece of the tangent edge steps up to the hole's tube, its end on the
+/// tube's ruling in the step wall.
 #[test]
-#[ignore = "PF70 #17892: the step under the open top refuses where the hole meets the round"]
 fn a_box_rounded_to_its_hole_s_edge_shells_open_at_its_top_to_its_closed_form() {
     for r in [3.5, 4.0] {
         shelled_to_its_closed_form(r).unwrap();
@@ -242,4 +242,31 @@ fn a_boss_crossing_a_rounds_edge_on_the_open_face_is_refused() {
     let top = flat_at(&b, 11.0);
     let made = with_cx(|cx| shell(&b, &[top], mm(-1.1), Join::Extend, cx));
     assert!(made.is_err(), "{:?}", made.map(|d| vol(&d.body)));
+}
+
+/// solidcraft#17882 (seed 12's shape): the box 0 <= x <= 24, |y| <= 7, 0 <= z <= 11, its top edge
+/// at y = 7 rounded 3, joined to the boss of radius 4 about x = 6, y = 0 from z = 10.5 to 19.5,
+/// which touches the round's tangent edge y = 4 on the top at one point, shelled 1 inward open at
+/// the top (z = 11). The pin's closed form: the part is the box less the round's corner,
+/// 24 (1 - pi/4) 3^2, plus the boss above the top, pi 4^2 8.5; the cavity is the box's, 22 long,
+/// its section |y| <= 6, 1 <= z <= 11 less the inner round's corner (3 * 2 - pi 2^2 / 4), and the
+/// boss's, radius 3 from the open top to 1 under the boss's top, pi 3^2 7.5. The pin builds
+/// 1287.730061686.
+#[test]
+fn a_boss_touching_a_rounds_edge_on_the_open_face_shells_to_its_closed_form() {
+    let b = rounded(
+        &block([0.0, -7.0, 0.0], [24.0, 14.0, 11.0]),
+        [12.0, 7.0, 11.0],
+        3.0,
+    );
+    let b = op(&b, &cylinder([6.0, 0.0, 10.5], 4.0, 9.0), BooleanOp::Union);
+    let part = 24.0 * 14.0 * 11.0 - 24.0 * (1.0 - PI / 4.0) * 9.0 + PI * 16.0 * 8.5;
+    assert!(rel(vol(&b), part) < 1e-9, "part {}", vol(&b));
+    let cavity = 22.0 * (12.0 * 10.0 - (6.0 - PI)) + PI * 9.0 * 7.5;
+    let top = flat_at(&b, 11.0);
+    let done = with_cx(|cx| shell(&b, &[top], mm(-1.0), Join::Extend, cx)).unwrap();
+    let v = vol(&done.body);
+    assert!(rel(v, part - cavity) < 1e-9, "{v} vs {}", part - cavity);
+    assert!(rel(v, 1287.730061686) < 1e-9, "{v}");
+    assert_eq!(class(&done.body), Class::Solid);
 }

@@ -50028,6 +50028,69 @@ docs/12 `sub-resolution-wall-pinched-to-four-fins`; the scx test names the slug.
 **Tests.** None added or removed (a doc comment names the slug). **Sampled:** none.
 **Retries:** none. **Slow-downs:** none (no code change). **Pin-shape:** none.
 
+## local-pf70 port slice 1 as built (12-06): #17892's box rounded to its hole, and the boss touching the round
+
+Row PF70 (#24678, #24440, #17892). Re-check first: #24678 is ported and passes (PF5-2,
+`pin_move_pm1_5c.rs`); #24440's seven tests are ported and pass (offset-finish2 slice 1,
+`chamfers_consumed.rs`). Left: #17892, whose r 3.5 and r 4 shells (`shell_round_to_hole.rs`,
+ignored) were refused `TopologyChanges { faces: [top, end, round] }`, and the pin's fourth test
+(a boss touching the round's tangent edge on the open face), not ported, which main also refused
+the same way (it built through the shell's bridge before SO1-3 removed it; no test held it).
+
+**What refused.** The step under the open top (`scx_local::replace::step`) closes its ends only
+on a plane side. At r 4 the hole cuts the round's tangent edge in two, each piece ending on the
+hole's cylinder: no step, so the corner at the box's end met three surfaces that leave a gap. At
+r 3.5, and for the boss, the hole's (boss's) circle touches the tangent edge at one point: the
+top face passes that vertex twice, and the tangent edge is two edges there.
+
+**Built.**
+- `step::Work::side_line`: a step end whose side is a cylinder with its axis along the wall (over
+  the step's height, within the tolerance): the edge up the end is the cylinder's ruling in the
+  wall, `sqrt(r^2 - d^2)` from the axis's foot on the old vertex's side, met with each face's new
+  plane; exact, closed form (the pin closes such an end through `step_gaps::close_loop_gap` on
+  its ruled wall). A wall missing or touching the cylinder, or an old vertex over the axis, keeps
+  the end refused.
+- `part::part` (the touch parting): a parted vertex where one edge runs on into another of the
+  same curve (the curves' own `==`) between the same faces is joined (`Draft::join_edges_at`):
+  the touch's other fan left it, so it is no corner. The tangent edge is one edge again and the
+  step runs its whole length; the hole's (boss's) circle is its own loop on the top.
+
+Mapping:
+- pin `offset_geometry_creation::is_step_across_edge` -> `scx_local::replace::step::Work::steps`
+  (partial: cylinder-side ends added; open curved rails, cones and spheres still not built)
+- pin `offset_geometry_creation::create_step_wall` -> `scx_local::replace::step::build` (partial,
+  as above; no change to the wall itself)
+- pin `step_gaps::close_loop_gap` -> `scx_local::replace::cap::build` + `step::Work::side_line`
+  (partial: a step end on a cylinder side along the wall now closed form)
+- pin `vertex_fans::split_moved_face_pinches` -> `scx_local::part::part` (partial: a parted
+  vertex left between two edges of one curve is joined)
+
+**Tests.** `shell_round_to_hole.rs`: `a_box_rounded_to_its_hole_s_edge_shells_open_at_its_top_to_its_closed_form`
+un-ignored (r 3.5 and r 4 to the pin's closed forms, 1e-9, scx_check Solid);
+`a_boss_touching_a_rounds_edge_on_the_open_face_shells_to_its_closed_form` ported (the pin's
+fourth #17892 test: 1287.730061686, closed form, Solid). The pin's crossing boss stays refused
+(`TopologyChanges`; the pin names it `TangentGapUncertified`, test-gaps line). None removed.
+
+**Routes taken (declared).** r 3.5 and the touching boss build through the replacement's
+existing refused-then-parted rerun (`replace_parting`, Owed::ScxRetry, PF1652): the shell does not
+part touches up front (`Pinches::Kept`, as the pin's shell splits none). r 4 builds through the
+shell's existing seam retry (Owed::PinRetry, RD51): its first try is refused `SeamPassed`. No new
+retry; both are recorded on the result.
+
+**Cost** (instructions:u, one pinned core, best of 3, op alone: the run with the shell less the
+run without it; scx's test build at its opt level 2, the pin's probe in release; one host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| hole r 3.5 | 5.70M refused | 1.586G built | 7.901G |
+| hole r 4 | 2.733G refused | 5.778G built | 10.726G |
+| boss touching | 6.04M refused | 75.5M built | 5.703G |
+| boss crossing (refused both) | 1.336253741G | 1.336255085G (+0.0001%) | refused |
+
+Built cases are 0.20x, 0.54x and 0.013x the pin's op. retries: none new (r 3.5 and the touching
+boss take the existing ScxRetry parted rerun, PF1652; r 4 the existing PinRetry seam retry,
+RD51). slow-downs: none measured (the refused crossing case is unchanged); corpus case-cost not
+run (batch case-cost, coordinator). sampled: none. solidcore bugs: none. pin-shape: none.
 
 ## blend-ball2 port slice 2 as built (12-06, area-blend-ball2-2): PF1292, the partial-zone cap (pin #2652)
 
@@ -50320,3 +50383,54 @@ None removed.
 
 sampled: none. retries: none. slow-downs: SD104: the four newly built bodies are 1.33x to 1.76x the pin's op (above);
 the cause is outside this corner. solidcore bugs: none. pin-shape: none (see the deviation above).
+## profiles-pf75 slice 1 as built (12-06): PF75 re-checked; #24571 on the sketch path (find_profiles builds the pinched region)
+
+Branch `area-profiles-pf75-1`.
+
+**Re-check.** #24346 (a short step is not a pinch) was already built: `scx-make prism::a_short_step_or_a_tiny_round_keeps_its_loop_whole` (the pin's two `region_loops` tests; the pin's pinched/repeated halves are regions touching at a point, research 85). #24481 (a coil profile crossing the axis) was already built: rectangle, triangle, circle and 5e-4 cases in brepmake4 slice 1, the dip (refused) and bulge (built, Pappus volume) since PF1045 (`screw::the_pins_dip_is_refused_and_its_bulge_builds`). #24571 was built on the curve path by PF1656 (`region_of_curves`, `profile_pinches::a_loop_round_circles_touching_its_sides_from_inside_cuts_them_out`), but `find_profiles`, the sketch path (`prism::read`), still refused it `Pinched`.
+
+**What changed.** `find_profiles` cuts a traced loop that passes a vertex twice into the loops it is made of (`boolean::split_at_repeats`, PF983: by topology, using the trace's own choice at the vertex), and `regions` builds such a region with `Region::with_pinches`: the loops' ends at the point are made one vertex first (`pinch_ends`: a whole circle through it seamed there, then `curve_regions::pinch_vertices`), and a hole is placed by a point clear of every pinch (`clear_probe`; the circle's usual probe point is the pinch itself for the right-hand circle). Every other `regions` caller (the region Boolean, `directed_regions`) passes no pinches and is unchanged. A pinch builds only on a touch proved to rounding (PF1155 ruling 4): `pinch::touches_to_rounding` reads every drawn piece within the zone of the pinch in closed form (line foot, circle and arc radius) against `gamma(16)` of the magnitudes; a gap above rounding is refused `Pinched` by name, as before. Two loops meeting at a point that make two regions (outside the drawing, or two regions corner to corner) are two profiles, as before.
+
+Mapping: pin `topology::trimming_tools::next_round_the_vertex` -> `scx_planar::find_profiles` (trace, `split_at_repeats`, `Region::with_pinches`) (replaced: scx walks the arrangement; whole for #24571). `p2::join_touching_loops` stays partial (revolve etc. refuse a pinch typed, PF1656).
+
+Tests: added `scx-make profile_pinches::a_frame_read_by_find_profiles_extrudes_with_its_touching_circles_cut_out` (all 12 variants: one pinched profile plus a disc profile per circle and the slot; extruded 20 to the Green's-theorem volume, which agrees with the pin's 58650.2606358 / 60221.0569626 to 1e-10; full check one solid; the Boolean's radial order agrees; counts one upright per pinch, one fewer than the pin's per touch, on purpose). `scx-planar find_profiles::circles_that_touch_inside_at_a_point_are_a_pinched_crescent` (was `..._are_refused_as_a_pinch_not_guessed`: the same circles now build the crescent 16 pi with the pinch at (5, 0) and the disc 9 pi). `tangent_touch::a_circle_on_a_square_side_is_its_own_profile_and_one_inside_is_a_pinch` and `circles_tangent_within_the_resolution_touch_at_one_point_or_pinch`: offsets within rounding build (areas exact), offsets 1e-12 and 1e-9 stay `Pinched`; two circles share a pinch only where their seams are one point, so the -1e-15 crescent may refuse `Pinched` (never a wrong answer). Removed on purpose: `scx-make prism::a_loop_round_circles_touching_its_sides_from_inside_is_pinched` (asserted the refusal this slice removes; replaced by the find_profiles test above). `t_sketch_replay`: 4 `touching_circle` rows at y0 = 0 move unsupported -> match-truth; the 9 at y0 = +-3e-10 and the hexagon r 1.15469 stay `Pinched` (gap above rounding, ruling 4), detail reworded.
+
+retries: none (the `Undecided -> Pinched` rename in `find_profiles` names the cause of a refusal where a cut vertex's curves are proved apart by more than rounding; it does not try again). slow-downs: added work on every `find_profiles` call: one map pass per traced loop (`split_at_repeats`); `touches_to_rounding` and the pinch build run only where a loop passes a vertex twice (refused before); not measured (no corpus case reaches `find_profiles`; it is called by the rig and tests). sampled: none. solidcore bugs: none (the pin's two coincident uprights are a valid exchange form; scx's one four-fin upright differs on purpose, as PF1656).
+Open: the planar rounding predicate is not shared with the 3D guard (ruling 4 asks for one shared predicate); two whole circles touching where their computed seams differ by a rounding refuse.
+## PF670 boolean53 slice 1 as built (12-06, area-boolean53-1): the twice-covered stretch read where it lies
+
+Follows boolean49's handoff: the d 1e-5 union (R1, d <= z) refused `Defect(Build)` at `Draft::finish`, `FaceWraps { face 13, direction 0 }`.
+
+- Cause: face 13 is the tool's wall below the plate (z -5 to -3). Its top is the hole's bottom rim, whose seam vertex (1.5, 0, -3) stands d off the tool's seam (1.5, -d, -3): within the zone, merged and recorded exact. So the rim's pcurve runs from `du` past one seam round to `du` past the other, and the face covers the stretch `[0, du]` beside the seam twice. That is one place on the wall (the coincidence the merge already accepted). But `one_place` in scx-brep `check/geometry.rs` tested it by shifting every loop sample back by `du` in uv. A cylinder's `u` runs rational quarter arcs: a step is `2 sqrt(2) / pi` of it on the wall at a quarter's ends and about 1.17 times that at a quarter's middle. A vertex one zone off the seam therefore read 1.17 zones off at the mid-quarter samples of the bottom rim. Every d from 0.86 to 1 zones was refused.
+- Fix (scx-brep, no new constant): `widest_overlap` / `overlap_at` return the stretch with where it starts and the row it was read at (`Twice`). `one_place` reads the width on the surface where the stretch lies: its own far end in its row, and every loop sample whose place along the direction falls inside it. A real wrap is read where it is, as before. The shift is taken only at the places covered twice, not across the whole face. The check gets cheaper: it reads fewer samples.
+- Rows (d x shank/screw x U/S/I x both orders, d 0.5, 0.8, 0.86, 0.9, 0.95 and 1 zones): main refused U (both orders, shank and screw) at d 0.86, 0.9, 0.95 and 1 zones (16 rows, `Defect(Build)`); all now build flush (R1: dv = the crescent, 9d, within the wall-area x zone bound 2.8e-4), contract clean. S built and I ThinnerThanResolution at every d, as main. d 0.5 and 0.8 zones built on main and still do. boolean49's 32 rows (d 1.1e-5 to 2e-5) still build: `a_screw_off_its_hole_within_its_bands_is_built_in_both_orders` passes.
+- Tests: added `interference::a_screw_off_its_hole_within_the_zone_is_built_flush_in_both_orders` (d 0.5, 0.9 and 1 zones; U and S both orders within the bound; I refused ThinnerThanResolution), and scx-brep `check::geometry::tests::a_rim_ending_a_zone_past_the_seam_is_one_place_wherever_the_wall_is_sampled` (a wall sampled every eighth turn: 0.5, 0.9 and 0.99 zones are one place; 1.01 and 2 zones and 1e-3 still wrap). Existing wrap tests unchanged (`.width` read). No test removed.
+- sampled: none. retries: none. slow-downs: none (the check reads fewer samples). solidcore bugs: none new (PF670's row: the pin is no guide at these d). pin-shape: none (scx check; the pin has no such check).
+
+## blend-cases17 port slice 1 as built (12-06): PF1556 rest, blend B at the pin's bar
+
+- Re-check on main 0aeeeb1ce: the curved_end_face r 1 cases (PF1542's blend B) already build as the pin does.
+  BC16-3 narrowed the dip rule to crowds whose crossings are told apart, and BC16-1/2 certify the rib to the
+  caller's bound. The end face's cut is now the certified general-SSI rib (Krawczyk bound 1.41e-6, the rib
+  5.9e-8 off the round and 4.4e-8 off the cylinder), and the volume equals the truth bit for bit at c 7 and c 13,
+  both ends (697.2626841425339, 738.445279125415, 857.2626841425339, 898.445279125415). No reroute to the march is
+  needed (END RIB ROUTE ruling: fix where it fails, not by rerouting), so none is built.
+- Test change: `curved_end_face` r 1 goes back to the pin's 1e-12 volume bar (blend-cases11 had widened it by the
+  rib's bound, `L delta |p| / 3`); the rib checks stay (one rib on the cylinder, its record Certified or
+  RibTrace, the rib within its bound). Helper `rounds_to_truth_within_its_rib` renamed `rounds_to_truth_on_its_rib`;
+  only this file reads it. No test removed.
+- Left (tier L, not done): 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 stays built sampled
+  owed=RibTrace (its cusp ribs are marched); certifying it is tier L. PF1542's five defeature_replay cases are all
+  match-pin on main.
+- No pin functions mapped (no ledger keys move). sampled: none. retries: none. slow-downs: none (test-only).
+  solidcore bugs: none. pin-shape: none.
+
+## boolean54 port slice 1 as built (12-06): PF746 re-check, arc kind
+
+Branch `area-boolean54-1`, test only. PF746 said `imprint::Build::carried` moves a shared piece's pcurve onto A's edge only for two lines or two equal curves, so another shared edge of a procedural face of B (an arc or a helix on another parameter) would be `Unsupported(Pcurve)`.
+
+**Arc kind: no gap.** A round thread (a circle of radius 0.4 swept half a turn, pieces and joined walls, three profile seams) with a rod along `z` whose rim is the start face's circle (three rod seams), as union and subtraction in both orders. `carried` is called (A's circle against B's NURBS rim, an affine shift between them) and returns `None`, but the screw wall's own writer writes the rim exactly. Every run builds, contract-clean at `uv` 1e-9, with the closed-form volume, and matches the pin (union `9.187906697533` on both sides). Like boolean31's revolution case, no case needs an arc carry, so none is added.
+
+**Helix kind: blocked earlier.** A shared helix edge needs two threads overlapping along one helix. Thread A is the MK6 square thread, one turn. Thread B is A turned by pi or pi/2 about the axis and raised to match. scx refuses before imprint: at a half turn, stage 2's edge-on-wall test gives `Nurbs { EdgeSurface }`; at a quarter turn, the coincident screw walls give `SsiPair { Procedural, Procedural, Untraced }`. The pin builds all 24 runs (pieces and joined, union, intersection and subtraction, both orders; union `51.836` = 1.5 x 11 pi and `43.197`). Filed as PF1684, the next slice of this area. On the way: a rod entering the round thread's first part is `SsiPair { Cylinder, Procedural, Uncertified }` in scx, and the pin builds it (union `8.71816`). That is PF1685, for an SSI builder.
+
+**Test** (`scx-make/tests/screw_boolean.rs`): `a_rod_on_a_round_threads_start_face_shares_its_rim` has four seam pairs x four runs and takes 35 s locally. It passes on main as it stands. No test is removed. No ledger keys change: the pin has no `carried`, because SMLib keeps each operand's pcurves.

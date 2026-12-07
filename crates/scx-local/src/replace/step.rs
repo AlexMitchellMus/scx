@@ -16,7 +16,10 @@
 //!   third face (`sides`), a plane that is not parallel to the wall. The end vertex stays with
 //!   the first face's edge, where the first face, the side and the wall meet; a new vertex
 //!   takes the second face's edge, where the second face, the side and the wall meet; a new
-//!   edge between the two runs between the side and the wall.
+//!   edge between the two runs between the side and the wall. The side may also be a
+//!   cylinder whose axis lies along the wall (a hole or boss through a round's tangent edge on
+//!   a shell's open face, the pin's #17892): the new edge is then the cylinder's ruling in the
+//!   wall on the old vertex's side of the axis, met with each face's new plane, closed form.
 //!
 //! - Or an end joins four: the side is two faces of one plane, one on each face, and the
 //!   fourth edge runs between them along the side's line with the wall (an imprint's edge
@@ -64,7 +67,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
 use scx_surface::{Cylinder, Plane, Surface};
 
@@ -778,11 +781,8 @@ impl Work<'_, '_> {
                 low,
             }));
         }
-        let Some(side) = plane(self.surface_of(s)?) else {
-            return Ok(None);
-        };
         // The side's line with the wall, met with each face's new plane.
-        let Some(line) = self.planes_line(side, wall, at) else {
+        let Some(line) = self.side_line(self.surface_of(s)?, wall, planes, at, vx.point()) else {
             return Ok(None);
         };
         let (Some(high), Some(low)) = (meet(line, p0, self.tol), meet(line, p1, self.tol)) else {
@@ -798,6 +798,48 @@ impl Work<'_, '_> {
             high,
             low,
         }))
+    }
+
+    /// The line the edge up a step's end runs along, on the side's new surface `side` and in
+    /// the wall plane `wall`: a plane side's line with the wall; or, for a cylinder side whose
+    /// axis lies along the wall over the step's height (a hole or boss crossing a round's
+    /// tangent edge on a shell's open face, the pin's #17892), the cylinder's ruling in the wall
+    /// on the side of the axis the old vertex `old` is on. Exact: a cylinder meets a plane
+    /// parallel to its axis in two rulings, `sqrt(r^2 - d^2)` either side of the axis's foot
+    /// (`d` the axis's distance from the wall). `None` for another surface, a cylinder the wall
+    /// misses or touches (one ruling), or an old vertex over the axis.
+    fn side_line(
+        &self,
+        side: &Surface,
+        wall: (Point3, Vec3),
+        planes: [(Point3, Vec3); 2],
+        at: [Point3; 2],
+        old: Point3,
+    ) -> Option<(Point3, Vec3)> {
+        let Surface::Cylinder(c) = side else {
+            return self.planes_line(plane(side)?, wall, at);
+        };
+        let n = *wall.1.normalized()?;
+        let (o, z) = (c.frame().origin(), *c.frame().z());
+        // The step's height, between the faces' new planes.
+        let [(q0, n0), (q1, _)] = planes;
+        let height = (q1 - q0).dot(*n0.normalized()?).abs();
+        if z.dot(n).abs() * height > self.tol {
+            return None;
+        }
+        let d = (o - wall.0).dot(n);
+        let r = c.radius().mm();
+        let half = sqrt(r * r - d * d);
+        if half.is_nan() || half <= self.tol {
+            return None;
+        }
+        let across = *z.cross(n).normalized()?;
+        let foot = o - n * d;
+        let at_old = (old - foot).dot(across);
+        if at_old.abs() <= self.tol {
+            return None;
+        }
+        Some((foot + across * (half * at_old.signum()), z))
     }
 
     /// The end `v` of a step where four edges meet (module docs): `others` the three besides

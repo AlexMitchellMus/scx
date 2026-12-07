@@ -92,22 +92,51 @@ fn square() -> Vec<Segment> {
         .collect()
 }
 
+/// Offsets at which a touch is proved to rounding (PF1155 ruling 4): the curves through the
+/// pinch pass within rounding of it, so the pinched region builds; the others are a gap above
+/// rounding but under the zone, refused by name.
+fn to_rounding(off: f64) -> bool {
+    off.abs() <= 1e-15
+}
+
 #[test]
 fn a_circle_on_a_square_side_is_its_own_profile_and_one_inside_is_a_pinch() {
     let r: f64 = 3.7;
     let disc = PI * r * r;
     for off in OFFSETS {
         // Inside: the disc touches the top side from below; the square less the disc is
-        // pinched at the touch, which no region holds: refused by name, never guessed.
+        // pinched at the touch (#24571). Touching to rounding it is one region with the disc
+        // a hole meeting the side at the pinch, and the disc a profile of its own; a gap above
+        // rounding is refused by name, never guessed.
         let mut pieces = square();
         pieces.push(circle(5.0, 10.0 - r - off, r));
         let case = format!("inside, offset {off}");
-        let e = areas_at(&pieces, 1e-4).unwrap_err();
-        assert_eq!(
-            e,
-            ProfilesError::Arrangement(RegionBooleanError::Pinched),
-            "{case}"
-        );
+        if to_rounding(off) {
+            let found = find_profiles(&pieces, res(1e-4), &mut Budget::unlimited(), &Stop::new())
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            let got = areas_at(&pieces, 1e-4).unwrap();
+            assert_areas(&got, &[disc, 100.0 - disc], 1e-9, &case);
+            let pinched: Vec<_> = found
+                .profiles
+                .iter()
+                .filter(|q| !q.region.pinches().is_empty())
+                .collect();
+            assert_eq!(pinched.len(), 1, "{case}");
+            let at = pinched[0].region.pinches();
+            assert_eq!(at.len(), 1, "{case}");
+            assert!(
+                (at[0].x - 5.0).abs() <= 1e-12 && (at[0].y - 10.0).abs() <= 1e-12,
+                "{case}: {at:?}"
+            );
+            assert_eq!(pinched[0].region.holes().len(), 1, "{case}");
+        } else {
+            let e = areas_at(&pieces, 1e-4).unwrap_err();
+            assert_eq!(
+                e,
+                ProfilesError::Arrangement(RegionBooleanError::Pinched),
+                "{case}"
+            );
+        }
         // Outside: the disc sits on the top side.
         let mut pieces = square();
         pieces.push(circle(5.0, 10.0 + r + off, r));
@@ -127,16 +156,30 @@ fn circles_tangent_within_the_resolution_touch_at_one_point_or_pinch() {
         let case = format!("outside, offset {off}");
         let got = areas_at(&pieces, 1e-4).unwrap_or_else(|e| panic!("{case}: {e}"));
         assert_areas(&got, &[25.0 * PI, 9.0 * PI], 1e-7, &case);
-        // One inside the other, touching at (5, 0): the crescent is pinched at the touch,
-        // refused by name.
+        // One inside the other, touching at (5, 0): the crescent is pinched at the touch.
+        // Touching exactly it is the crescent (the small disc a hole meeting the large
+        // circle at the pinch) and the small disc. Two circles share a pinch only where
+        // their seams are one point (a seam is computed, so neither moves): a rounding off
+        // exact may leave them a rounding apart, refused by name; never a wrong answer. A
+        // gap above rounding is refused by name.
         let pieces = [circle(0.0, 0.0, 5.0), circle(2.0 + off, 0.0, 3.0)];
         let case = format!("inside, offset {off}");
-        let e = areas_at(&pieces, 1e-4).unwrap_err();
-        assert_eq!(
-            e,
-            ProfilesError::Arrangement(RegionBooleanError::Pinched),
-            "{case}"
-        );
+        if to_rounding(off) {
+            match areas_at(&pieces, 1e-4) {
+                Ok(got) => assert_areas(&got, &[9.0 * PI, 16.0 * PI], 1e-9, &case),
+                Err(e) => assert!(
+                    off != 0.0 && e == ProfilesError::Arrangement(RegionBooleanError::Pinched),
+                    "{case}: {e}"
+                ),
+            }
+        } else {
+            let e = areas_at(&pieces, 1e-4).unwrap_err();
+            assert_eq!(
+                e,
+                ProfilesError::Arrangement(RegionBooleanError::Pinched),
+                "{case}"
+            );
+        }
     }
 }
 

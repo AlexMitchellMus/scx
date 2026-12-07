@@ -423,7 +423,10 @@ struct End {
 /// else the end of the least segment. A group with two seams, or with an end farther than
 /// `zone` from that point, is left as it is (its loops then touch, and refuse). Returns the
 /// vertices made, in `(x, y)` order.
-fn pinch_vertices(segments: &mut [Segment], zone: f64) -> Vec<scx_num::vector2d::Point2> {
+pub(crate) fn pinch_vertices(
+    segments: &mut [Segment],
+    zone: f64,
+) -> Vec<scx_num::vector2d::Point2> {
     fn root(parent: &mut [usize], mut k: usize) -> usize {
         while let Some(&p) = parent.get(k) {
             if p == k {
