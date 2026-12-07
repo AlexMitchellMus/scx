@@ -50,8 +50,11 @@
 //! continued net to `1e-12` of the length; here it is `distance / radius` directly. A
 //! revolution of any other generator keeps the pin's answer ([`SideGrown::AroundAxis`]),
 //! though its turn would be as exact (pin-shape: the gate is the pin's, not a limit here).
-//! An offset of such a revolution is not turned here: it goes through its own extension, as
-//! before.
+//! An offset of a revolution (one level) takes its base's sides round the axis: turned on
+//! as above where the base is a circle arc's, measured on the base as the pin measures under
+//! its offsets, and offset again over the turned box ([`super::offset_over`], as
+//! [`extend_offset_by_distance`] offsets its grown base); left round the axis otherwise, as
+//! the pin leaves any other revolution's.
 
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
@@ -238,6 +241,22 @@ fn in_turn(
     let mut owed = vec![Owed::SurfaceClosure];
     let mut current = surface.clone();
     let mut dom = face;
+    // An offset (one level) of a revolution, and its base's box once a side round the axis is
+    // turned on, offset again before the `v` sides grow (or at the end): one refit for both.
+    let offset_turn = match surface {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Offset(o) => match o.base() {
+                Surface::Procedural(bp) => match bp.definition() {
+                    Definition::Revolution(r) => Some((o, r)),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut turned: Option<Extent2d> = None;
     let mut sides = [SideGrown::Unchanged; 4];
     for (done, side) in sides.iter_mut().zip(SIDES) {
         let is_u = matches!(side, Boundary::UMin | Boundary::UMax);
@@ -249,6 +268,36 @@ fn in_turn(
         if form.boundary_collapsed(on_form, 0.0).unwrap_or(false) {
             *done = SideGrown::Collapsed;
             continue;
+        }
+        // An offset of a revolution: its sides round the axis are its base's, turned on as a
+        // torus's where the base's generator is a circle arc (measured on the base, as the
+        // pin's `revolution_turned_on` under its offsets); the base's turned box is offset
+        // again once both are turned (below). Left round the axis otherwise.
+        if is_u && let Some((o, r)) = offset_turn {
+            *done = if generator_is_circle(r) {
+                let at = turned.unwrap_or_else(|| super::flipped(dom, o.flip()));
+                let (grown, to) = turned_side(
+                    o.base(),
+                    r,
+                    super::flipped(face, o.flip()),
+                    at,
+                    side_on(side, o.flip()),
+                    distance,
+                )?;
+                if matches!(grown, SideGrown::Extended | SideGrown::UpToLimit) {
+                    turned = Some(to);
+                }
+                grown
+            } else {
+                SideGrown::AroundAxis
+            };
+            continue;
+        }
+        if let (Some((o, _)), Some(base_to)) = (offset_turn, turned.take()) {
+            let Some((budget, stop)) = refit.as_mut() else {
+                return Err(not_kind());
+            };
+            (current, dom) = super::offset_over(o, o.base().clone(), base_to, budget, stop)?;
         }
         // A revolution's `u` turns round its axis: those sides are left, but for one of a
         // circle arc's, turned on as a torus's.
@@ -311,6 +360,12 @@ fn in_turn(
             Err(SurfaceError::BelowLeastStep { .. }) => *done = SideGrown::Unchanged,
             Err(e) => return Err(e),
         }
+    }
+    if let (Some((o, _)), Some(base_to)) = (offset_turn, turned) {
+        let Some((budget, stop)) = refit.as_mut() else {
+            return Err(not_kind());
+        };
+        (current, dom) = super::offset_over(o, o.base().clone(), base_to, budget, stop)?;
     }
     Ok(ExtendedSides {
         surface: current,

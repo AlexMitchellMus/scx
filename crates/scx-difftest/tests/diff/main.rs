@@ -34,6 +34,7 @@ pub mod sampled;
 pub mod solvers;
 pub mod t_algo;
 pub mod t_bern;
+pub mod t_blend_inputs;
 pub mod t_blend_replay;
 pub mod t_bodies;
 pub mod t_boolean_inputs;
