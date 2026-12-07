@@ -58,7 +58,8 @@ use scx_surface::{CurveKind, Surface, SurfaceKind};
 
 use crate::error::{GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{self, Grid, Grids};
-use crate::spec::{Ask, TessSpec};
+use crate::ids::{edge_index, face_index};
+use crate::spec::{Ask, SpecAsk as _, TessSpec};
 
 /// The most segments one edge may have: what a mesh's `u32` indices leave room for, with
 /// the rest of the body beside it.
@@ -180,7 +181,7 @@ pub(crate) fn sample_edge_for(
                 };
                 let grid = grid.ok_or_else(|| {
                     TessError::Unsupported(TessUnsupported::FaceKind {
-                        face: u.face().id(),
+                        face: face_index(u.face().id()),
                         kind,
                     })
                 })?;
@@ -192,7 +193,7 @@ pub(crate) fn sample_edge_for(
                     // before any of it is meshed.
                     let found = grid.crease_params(curve, lo, hi).ok_or_else(|| {
                         TessError::Unsupported(TessUnsupported::FaceKind {
-                            face: u.face().id(),
+                            face: face_index(u.face().id()),
                             kind,
                         })
                     })?;
@@ -279,7 +280,7 @@ pub(crate) fn insert_parameters(
     let count = out.params.len() + extra.len();
     if count as f64 >= MAX_SEGMENTS {
         return Err(TessError::Refused(TessRefusal::TooFine {
-            edge: edge.id(),
+            edge: edge_index(edge.id()),
             needed: count as f64,
         }));
     }
@@ -432,7 +433,7 @@ fn samples(
         Curve::Nurbs(n) => nurbs(id, n, lo, hi, need, budget)?,
         other => {
             return Err(TessError::Unsupported(TessUnsupported::EdgeKind {
-                edge: id,
+                edge: edge_index(id),
                 kind: CurveKind::of(other),
             }));
         }
@@ -572,7 +573,10 @@ fn whole(edge: EdgeId, x: f64) -> Result<u64, TessError> {
     if x.is_finite() && x <= MAX_SEGMENTS {
         Ok(x.ceil().max(1.0) as u64)
     } else {
-        Err(TessError::Refused(TessRefusal::TooFine { edge, needed: x }))
+        Err(TessError::Refused(TessRefusal::TooFine {
+            edge: edge_index(edge),
+            needed: x,
+        }))
     }
 }
 
@@ -623,7 +627,9 @@ fn conic(
     let mut bumps = 0;
     while sag(count) > need.chord {
         if bumps == MAX_BUMPS {
-            return Err(TessError::Defect(TessDefect::Sagitta { edge }));
+            return Err(TessError::Defect(TessDefect::Sagitta {
+                edge: edge_index(edge),
+            }));
         }
         bumps += 1;
         count += 1;
@@ -737,7 +743,7 @@ fn open_conic(edge: EdgeId, open: Open, lo: f64, hi: f64, need: &Need) -> Result
         // Past `|t| ~ 710` a hyperbola's points overflow: no step holds there.
         if !(m2.is_finite() && m1.is_finite() && turn.is_finite() && rho.is_finite()) {
             return Err(TessError::Refused(TessRefusal::TooFine {
-                edge,
+                edge: edge_index(edge),
                 needed: f64::INFINITY,
             }));
         }
@@ -761,7 +767,9 @@ fn open_conic(edge: EdgeId, open: Open, lo: f64, hi: f64, need: &Need) -> Result
         let mut bumps = 0;
         while sag(count) > need.chord {
             if bumps == MAX_BUMPS {
-                return Err(TessError::Defect(TessDefect::Sagitta { edge }));
+                return Err(TessError::Defect(TessDefect::Sagitta {
+                    edge: edge_index(edge),
+                }));
             }
             bumps += 1;
             count += 1;
@@ -854,7 +862,9 @@ fn spans(
         .map(|run| {
             let raw = run.raw(need);
             if !raw.is_finite() {
-                return Err(TessError::Unsupported(TessUnsupported::NoBound { edge }));
+                return Err(TessError::Unsupported(TessUnsupported::NoBound {
+                    edge: edge_index(edge),
+                }));
             }
             Ok(Piece {
                 lo: run.lo,
@@ -876,13 +886,17 @@ fn spans(
                     w
                 }
             })
-            .ok_or(TessError::Unsupported(TessUnsupported::NoBound { edge }))?;
+            .ok_or_else(|| {
+                TessError::Unsupported(TessUnsupported::NoBound {
+                    edge: edge_index(edge),
+                })
+            })?;
         widest.count += 1;
         total += 1;
     }
     if total as f64 > MAX_SEGMENTS {
         return Err(TessError::Refused(TessRefusal::TooFine {
-            edge,
+            edge: edge_index(edge),
             needed: total as f64,
         }));
     }
@@ -1689,14 +1703,18 @@ mod tests {
         let e = run(&curve, 0.0, 1.0, &nd).unwrap_err();
         assert_eq!(
             e,
-            TessError::Unsupported(TessUnsupported::NoBound { edge: id() })
+            TessError::Unsupported(TessUnsupported::NoBound {
+                edge: edge_index(id())
+            })
         );
         // Still at a start whose `C''` vanishes too (`P0 = P1 = P2`): no cone, refused.
         let (curve, _) = planar_cubic([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [1.0, 1.0]]);
         let e = run(&curve, 0.0, 1.0, &nd).unwrap_err();
         assert_eq!(
             e,
-            TessError::Unsupported(TessUnsupported::NoBound { edge: id() })
+            TessError::Unsupported(TessUnsupported::NoBound {
+                edge: edge_index(id())
+            })
         );
     }
 

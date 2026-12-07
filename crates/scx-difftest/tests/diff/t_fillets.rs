@@ -778,39 +778,60 @@ fn pin_run(c: &Call) -> Land {
         Ok(e) => e,
         Err(w) => return Land::Input(w),
     };
-    let kind = match p["kind"].as_str() {
-        Some("round") => Blend::Round,
-        Some("curvature") => Blend::Curvature,
-        Some("chord") => Blend::Chord,
-        _ => Blend::Chamfer,
+    // As the pin's own driver (solidcore-ops tests/kernel_cases.rs) reads a call: a missing or
+    // unknown parameter is bad replay data, never a refusal. Sizes that are neither one nor one
+    // per pick, and a size or setback out of range, are the pin's Error::Argument, as its
+    // `blend` gives them (its test `arguments_are_checked_before_the_kernel`), checked before a
+    // repeated pick is dropped, as SolidCraft's picker does (row PF1666).
+    let bad = |what: &str| Land::Input(format!("{}: {what}", c.op));
+    let kind = || match p["kind"].as_str() {
+        Some("round") => Ok(Blend::Round),
+        Some("curvature") => Ok(Blend::Curvature),
+        Some("chord") => Ok(Blend::Chord),
+        Some("chamfer") => Ok(Blend::Chamfer),
+        _ => Err(bad("kind")),
     };
-    let dedup = |sizes: &[f64]| {
-        let one = sizes.len() == 1;
-        let (mut u, mut each) = (Vec::new(), Vec::new());
-        for (i, e) in edges.iter().enumerate() {
-            if !u.contains(e) {
-                u.push(*e);
-                each.push(sizes[if one { 0 } else { i.min(sizes.len() - 1) }]);
-            }
-        }
-        (u, each)
+    let out_of_range = |x: &f64| !x.is_finite() || *x <= 0.0 || *x > ops::blend::MAX_SIZE;
+    // a captured size that was not finite is `null` (JSON has no NaN; serde_json writes it so)
+    let lengths = |v: &Json| -> Option<Vec<f64>> {
+        v.as_array()?
+            .iter()
+            .map(|x| {
+                if x.is_null() {
+                    Some(f64::NAN)
+                } else {
+                    x.as_f64()
+                }
+            })
+            .collect()
     };
     let r: Result<(), String> = match c.op.as_str() {
         "blend_dropping" => {
-            let turn = match p["turn"].as_str() {
-                Some("swept") => Turn::Swept,
-                Some("auto") => Turn::Auto,
-                _ => Turn::Mitre,
+            // a trace older than SolidCraft's turn names none: its rounds turned mitred
+            let turn = match p.get("turn").map(Json::as_str) {
+                None | Some(Some("mitre")) => Turn::Mitre,
+                Some(Some("swept")) => Turn::Swept,
+                Some(Some("auto")) => Turn::Auto,
+                Some(_) => return bad("turn"),
             };
-            let sizes = numbers(&p["sizes"]).unwrap_or_default();
-            if sizes.is_empty()
-                || sizes
-                    .iter()
-                    .any(|&x| !x.is_finite() || x <= 0.0 || x > ops::blend::MAX_SIZE)
-            {
+            let kind = match kind() {
+                Ok(k) => k,
+                Err(l) => return l,
+            };
+            let Some(sizes) = lengths(&p["sizes"]) else {
+                return bad("sizes");
+            };
+            let one = sizes.len() == 1;
+            if !(one || sizes.len() == edges.len()) || sizes.iter().any(out_of_range) {
                 Err(ops::Error::Argument.to_string())
             } else {
-                let (u, each) = dedup(&sizes);
+                let (mut u, mut each) = (Vec::new(), Vec::new());
+                for (i, e) in edges.iter().enumerate() {
+                    if !u.contains(e) {
+                        u.push(*e);
+                        each.push(sizes[if one { 0 } else { i }]);
+                    }
+                }
                 ops::blend::blend_ordered(
                     &body,
                     &order,
@@ -828,63 +849,109 @@ fn pin_run(c: &Call) -> Land {
                 .map_err(|e| e.to_string())
             }
         }
+        // `blend_setback_open` is not one of the pin driver's ops; it is driven as
+        // `blend_setback` is
         "blend_setback" | "blend_setback_open" => {
-            let sizes = numbers(&p["sizes"]).unwrap_or_default();
-            let distances = numbers(&p["setbacks"]).unwrap_or_default();
-            let corners = picks(&p["corners"]).unwrap_or_default();
-            let (u, each) = dedup(&sizes);
-            let mut setbacks: Vec<PinSetBack> = Vec::new();
-            for (vertex, distance) in corners.into_iter().zip(distances) {
-                if !setbacks.iter().any(|s| s.vertex == vertex) {
-                    setbacks.push(PinSetBack { vertex, distance });
-                }
+            let kind = match kind() {
+                Ok(k) => k,
+                Err(l) => return l,
+            };
+            let corners = match picks(&p["corners"]) {
+                Ok(v) => v,
+                Err(w) => return Land::Input(w),
+            };
+            let Some(sizes) = lengths(&p["sizes"]) else {
+                return bad("sizes");
+            };
+            let Some(distances) = lengths(&p["setbacks"]) else {
+                return bad("setbacks");
+            };
+            if distances.len() != corners.len() {
+                return bad("setbacks must match their picks");
             }
-            ops::blend::blend_ordered(
-                &body,
-                &order,
-                kind,
-                &u,
-                &each,
-                &setbacks,
-                Corners::Filled,
-                PinOptions {
-                    turn: Turn::Mitre,
-                    ..PinOptions::default()
-                },
-            )
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            let one = sizes.len() == 1;
+            if !(one || sizes.len() == edges.len())
+                || sizes.iter().chain(&distances).any(out_of_range)
+            {
+                Err(ops::Error::Argument.to_string())
+            } else {
+                let (mut u, mut each) = (Vec::new(), Vec::new());
+                for (i, e) in edges.iter().enumerate() {
+                    if !u.contains(e) {
+                        u.push(*e);
+                        each.push(sizes[if one { 0 } else { i }]);
+                    }
+                }
+                let mut setbacks: Vec<PinSetBack> = Vec::new();
+                for (vertex, distance) in corners.into_iter().zip(distances) {
+                    if !setbacks.iter().any(|s| s.vertex == vertex) {
+                        setbacks.push(PinSetBack { vertex, distance });
+                    }
+                }
+                ops::blend::blend_ordered(
+                    &body,
+                    &order,
+                    kind,
+                    &u,
+                    &each,
+                    &setbacks,
+                    Corners::Filled,
+                    PinOptions {
+                        turn: Turn::Mitre,
+                        ..PinOptions::default()
+                    },
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+            }
         }
         "chamfer_sides" => {
-            let d = p["distance"].as_f64().unwrap_or(f64::NAN);
-            let dir = point(&p["first"]).unwrap_or([0.0; 3]);
-            let second = match p["second"]["distance"].as_f64() {
-                Some(s) => ChamferSecond::Distance(s),
-                None => ChamferSecond::Angle(p["second"]["angle"].as_f64().unwrap_or(f64::NAN)),
+            let Some(d) = p["distance"].as_f64() else {
+                return bad("distance");
+            };
+            let Some(dir) = point(&p["first"]) else {
+                return bad("first");
+            };
+            let second = match (
+                p["second"]["distance"].as_f64(),
+                p["second"]["angle"].as_f64(),
+            ) {
+                (Some(s), None) => ChamferSecond::Distance(s),
+                (None, Some(a)) => ChamferSecond::Angle(a),
+                _ => return bad("second"),
             };
             let mut along = Vec::new();
-            let mut bad = None;
             for &e in &edges {
                 match ops::blend::edge_faces_along_ordered(&body, &order, e, dir) {
                     Ok([(a, da), (b, db)]) => along.push(if da >= db { a } else { b }),
-                    Err(x) => bad = Some(format!("chamfer face query: {x}")),
+                    // the pin's driver stops the case here: no answer of the kernel's
+                    Err(x) => return Land::Failed(format!("chamfer face query: {x}")),
                 }
             }
-            match bad {
-                Some(b) => Err(b),
-                None => ops::blend::chamfer_sides_ordered(&body, &order, &edges, &along, d, second)
-                    .map_err(|e| e.to_string()),
-            }
+            ops::blend::chamfer_sides_ordered(&body, &order, &edges, &along, d, second)
+                .map_err(|e| e.to_string())
         }
         "fillet_variable" => {
-            let start = point(&p["start"]).unwrap_or([0.0; 3]);
-            let degree = p["degree"].as_u64().unwrap_or(1) as usize;
-            let knots = numbers(&p["knots"]).unwrap_or_default();
-            let radii = numbers(&p["radii"]).unwrap_or_default();
-            ops::blend::fillet_variable_ordered(
-                &body, &order, edges[0], start, degree, &knots, &radii,
-            )
-            .map_err(|e| e.to_string())
+            let &[edge] = edges.as_slice() else {
+                return bad("exactly one edge pick required");
+            };
+            if edge >= order.edges.len() {
+                return bad("pick outside record order");
+            }
+            let Some(start) = point(&p["start"]) else {
+                return bad("start");
+            };
+            let Some(degree) = p["degree"].as_u64().and_then(|d| usize::try_from(d).ok()) else {
+                return bad("degree");
+            };
+            let Some(knots) = numbers(&p["knots"]) else {
+                return bad("knots");
+            };
+            let Some(radii) = numbers(&p["radii"]) else {
+                return bad("radii");
+            };
+            ops::blend::fillet_variable_ordered(&body, &order, edge, start, degree, &knots, &radii)
+                .map_err(|e| e.to_string())
         }
         op => return Land::Input(format!("op {op}")),
     };
@@ -1759,4 +1826,20 @@ fn the_grazing_near_straight_corner_waits_for_the_join_over_the_gap() {
         "{}",
         land.why()
     );
+}
+
+/// The pin's own test (`arguments_are_checked_before_the_kernel`) gives one edge two sizes and
+/// expects Error::Argument: the recorded pin answer to that captured call is that refusal, not
+/// a round at the edge's last size (row PF1666: the driver once clamped the size index).
+#[test]
+fn the_pin_refuses_two_sizes_for_one_edge() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-629f6e9d2876bc65"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let pins = Pins::open("fillets_pin_tests", PT_PIN_RECORD, &PIN_DRIVERS);
+    let pin = pins.answer(&pin_key(c), pin_inputs(c), dec_land);
+    assert_eq!(pin.category(), "refused", "{}", pin.why());
 }

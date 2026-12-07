@@ -17,8 +17,12 @@
 //!   relative `1e-9`): a rail drawn to start on the path's first station reaches it however
 //!   its end rounded.
 //! - A root at a knot is one value for both spans that share it (exact duplicates only).
-//! - A plane met other than exactly once, with the distance changing sign over the rail, is
-//!   refused by name ([`RailFault`]).
+//! - A loft's rail ([`crossing_at`]): a plane met other than exactly once, with the distance
+//!   changing sign over the rail, is refused by name ([`RailFault`]).
+//! - A sweep's rail ([`crossing_start`], [`crossing_on`]): the stations walk along the path, each taking the
+//!   first crossing on from the station before's (the pin's walk), so a plane that meets
+//!   the rail again elsewhere (a closed rail's two ends, a concentric rail across an arc's
+//!   axis) is no refusal.
 
 use core::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
@@ -291,19 +295,9 @@ fn point_at(hom: &[[f64; 4]], s: f64) -> Option<Point3> {
     Some(Point3::new(x / w, y / w, z / w))
 }
 
-/// Where `rail` crosses the plane through `p` square to the unit `t`, `tiny` the document's
-/// resolution (module docs).
-pub(crate) fn crossing(
-    rail: &Rail,
-    p: Point3,
-    t: UnitVec3,
-    tiny: f64,
-) -> Result<Point3, RailFault> {
-    crossing_at(rail, p, t, tiny).map(|(_, at)| at)
-}
-
-/// As [`crossing`], with the crossing's parameter on the rail's spans (a NURBS rail's own
-/// parameter).
+/// Where `rail` crosses the plane through `p` square to the unit `t` exactly once, `tiny` the
+/// document's resolution (module docs), and the crossing's parameter on the rail's spans (a
+/// NURBS rail's own parameter).
 pub(crate) fn crossing_at(
     rail: &Rail,
     p: Point3,
@@ -311,14 +305,234 @@ pub(crate) fn crossing_at(
     tiny: f64,
 ) -> Result<(f64, Point3), RailFault> {
     let spans = rail.spans()?;
+    let all = Walked {
+        at: f64::NEG_INFINITY,
+        back: false,
+    };
+    let met = met(&spans, p, t, tiny, all)?;
+    if let Some((_, fault)) = met.blocked {
+        return Err(fault);
+    }
+    match met.roots.as_slice() {
+        [(x, k, s)] => {
+            let same_side = met
+                .ends
+                .is_some_and(|(a, b)| (a > 0.0 && b > 0.0) || (a < 0.0 && b < 0.0));
+            if same_side {
+                return Err(RailFault::Touches);
+            }
+            let span = spans.get(*k).ok_or(RailFault::Shape)?;
+            let at = point_at(&span.hom, *s).ok_or(RailFault::Shape)?;
+            Ok((*x, at))
+        }
+        [] => Err(RailFault::Short),
+        _ => Err(RailFault::Twice),
+    }
+}
+
+/// Where a walk along the path stands on a rail: the rail's parameter at the station before's
+/// crossing, and which way along the rail the walk goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Walked {
+    /// The parameter at the last crossing.
+    pub(crate) at: f64,
+    /// The walk goes towards the rail's start (a rail drawn against the path).
+    pub(crate) back: bool,
+}
+
+/// Where a walk along the path first meets `rail`, at the start's plane through `p` square to
+/// the unit `t`, and the way it walks on (decided here, once, from the geometry): from the
+/// rail's start towards its end where the rail heads along `t` there (its signed distance
+/// grows), else from its end towards its start where it heads along `t` that way (a rail drawn
+/// against the path, which a plane met exactly once reads either way).
+///
+/// # Errors
+///
+/// As [`crossing_on`]; [`RailFault::Twice`] where the rail heads against the path from both
+/// its ends' first crossings (it turns back across the start's plane).
+pub(crate) fn crossing_start(
+    rail: &Rail,
+    p: Point3,
+    t: UnitVec3,
+    tiny: f64,
+) -> Result<(Walked, Point3), RailFault> {
+    let spans = rail.spans()?;
+    let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
+        return Err(RailFault::Shape);
+    };
+    let on = Walked {
+        at: first.lo,
+        back: false,
+    };
+    let (x, at, heading) = walk(&spans, p, t, tiny, on)?;
+    if heading > 0.0 {
+        return Ok((Walked { at: x, back: false }, at));
+    }
+    let back = Walked {
+        at: last.hi,
+        back: true,
+    };
+    let (x, at, heading) = walk(&spans, p, t, tiny, back)?;
+    if heading > 0.0 {
+        return Ok((Walked { at: x, back: true }, at));
+    }
+    Err(RailFault::Twice)
+}
+
+/// Where a walk along the path meets `rail` at the plane through `p` square to the unit `t`:
+/// the first crossing on from `from`, the crossing at the station before, the way the walk
+/// goes (the pin's walk, SolidCraft's `rail_crossing` `from`: each rail point found after the
+/// last), and the parameter there. A rail's own end in the plane is a crossing (module docs);
+/// a root inside it is one where its signed distance changes sign, read halfway to the roots
+/// beside it (a touch is walked past). The plane may meet the rail elsewhere too: a closed
+/// rail round a closed path meets the start's plane at both its ends, and the plane of a
+/// station on an arc turning past a half turn meets a concentric rail again across the axis. A
+/// span lying in the plane, or too near it to isolate its roots, refuses only where the walk
+/// reaches it before a crossing (the pin's walk stops at its first crossing).
+///
+/// The walk takes the first crossing on, so stations must lie close enough that the rail does
+/// not cross a station's plane twice between one station and the next (the pin's assumption:
+/// its stations are a skin's, a degree of turn apart at most).
+///
+/// # Errors
+///
+/// [`RailFault::Short`] for no crossing on, [`RailFault::Touches`] where the walk meets only
+/// touches, [`RailFault::InPlane`] or [`RailFault::TooNear`] for a span it cannot pass.
+pub(crate) fn crossing_on(
+    rail: &Rail,
+    p: Point3,
+    t: UnitVec3,
+    tiny: f64,
+    from: Walked,
+) -> Result<(Walked, Point3), RailFault> {
+    let spans = rail.spans()?;
+    let (x, at, _) = walk(&spans, p, t, tiny, from)?;
+    Ok((
+        Walked {
+            at: x,
+            back: from.back,
+        },
+        at,
+    ))
+}
+
+/// The walk of [`crossing_on`] over `rail`'s `spans`: the crossing's parameter and point, and
+/// the rail's heading there, the sign of its signed distance just on from the crossing the way
+/// the walk goes (just before it, negated, at the rail's last end).
+fn walk(
+    spans: &[Span],
+    p: Point3,
+    t: UnitVec3,
+    tiny: f64,
+    from: Walked,
+) -> Result<(f64, Point3, f64), RailFault> {
+    let met = met(spans, p, t, tiny, from)?;
+    let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
+        return Err(RailFault::Shape);
+    };
+    let (rail_lo, rail_hi) = (first.lo, last.hi);
+    // the walk's own order: `ahead(a, b)` where `a` comes before `b`
+    let ahead = |a: f64, b: f64| if from.back { a > b } else { a < b };
+    // where the walk starts and the farthest it may read (the start of a span it cannot pass)
+    let begin = from.at;
+    let end = match met.blocked {
+        Some((k, _)) => spans
+            .get(k)
+            .map_or(rail_hi, |s| if from.back { s.hi } else { s.lo }),
+        None if from.back => rail_lo,
+        None => rail_hi,
+    };
+    let tv = t.as_vec();
+    // the signed distance at the rail's parameter `u` (`None` outside the spans)
+    let side = |u: f64| -> Option<f64> {
+        let span = spans.iter().find(|s| s.lo <= u && u <= s.hi)?;
+        let width = span.hi - span.lo;
+        let s = if width > 0.0 {
+            (u - span.lo) / width
+        } else {
+            0.0
+        };
+        point_at(&span.hom, s).map(|q| (q - p).dot(tv))
+    };
+    let mut touched = false;
+    for (i, &(x, k, s)) in met.roots.iter().enumerate() {
+        if ahead(x, begin) {
+            continue;
+        }
+        let before = i
+            .checked_sub(1)
+            .and_then(|j| met.roots.get(j))
+            .map_or(begin, |r| r.0);
+        let next = met.roots.get(i + 1).map_or(end, |r| r.0);
+        // the signed distance just before the crossing and just on from it, the walk's way
+        let (b, a) = (
+            if before == x {
+                None
+            } else {
+                side(0.5 * (before + x))
+            },
+            if next == x {
+                None
+            } else {
+                side(0.5 * (x + next))
+            },
+        );
+        let rail_end = x == rail_lo || x == rail_hi;
+        let crosses = rail_end || !matches!((b, a), (Some(b), Some(a)) if b * a > 0.0);
+        if crosses {
+            let heading = match (a, b) {
+                (Some(a), _) if a != 0.0 => a,
+                (_, Some(b)) => -b,
+                _ => 0.0,
+            };
+            let span = spans.get(k).ok_or(RailFault::Shape)?;
+            let at = point_at(&span.hom, s).ok_or(RailFault::Shape)?;
+            return Ok((x, at, heading));
+        }
+        touched = true;
+    }
+    Err(match met.blocked {
+        Some((_, fault)) => fault,
+        None if touched => RailFault::Touches,
+        None => RailFault::Short,
+    })
+}
+
+/// The roots of a rail's signed distance from a plane, on its spans from where a walk stands
+/// on, in the walk's order.
+struct Met {
+    /// (parameter, span, place in it) of each root.
+    roots: Vec<(f64, usize, f64)>,
+    /// The signed distances at the rail's own two ends (zeroed as the coefficients are), read
+    /// where no span is skipped or blocked.
+    ends: Option<(f64, f64)>,
+    /// The first span the walk reaches lying in the plane ([`RailFault::InPlane`]) or too near
+    /// it to isolate its roots ([`RailFault::TooNear`]): no root is read on it or past it.
+    blocked: Option<(usize, RailFault)>,
+}
+
+/// The roots of the signed distance of the rail of `spans` from the plane through `p` square
+/// to the unit `t` (module docs), on the spans from `from` on its way, up to the first it
+/// cannot read.
+fn met(spans: &[Span], p: Point3, t: UnitVec3, tiny: f64, from: Walked) -> Result<Met, RailFault> {
     let t = t.as_vec();
     let floor = gamma(5) * (1.0 + gamma(6));
     let last_span = spans.len().saturating_sub(1);
-    // (parameter, span, place in it) of each root, in order
     let mut roots: Vec<(f64, usize, f64)> = Vec::new();
-    // the signed distances at the rail's own two ends (zeroed as the coefficients are)
     let mut ends: Option<(f64, f64)> = None;
-    for (k, span) in spans.iter().enumerate() {
+    let mut blocked = None;
+    let order: Vec<usize> = if from.back {
+        (0..spans.len()).rev().collect()
+    } else {
+        (0..spans.len()).collect()
+    };
+    for k in order {
+        let Some(span) = spans.get(k) else {
+            return Err(RailFault::Shape);
+        };
+        if (!from.back && span.hi < from.at) || (from.back && span.lo > from.at) {
+            continue;
+        }
         let n = span.hom.len();
         let c: Vec<f64> = span
             .hom
@@ -339,16 +553,22 @@ pub(crate) fn crossing_at(
             })
             .collect();
         if c.iter().all(|x| *x == 0.0) {
-            return Err(RailFault::InPlane);
+            blocked = Some((k, RailFault::InPlane));
+            break;
+        }
+        let found = bernstein_roots(&c, 0.0, 1.0, RootLimits::DEFAULT);
+        if !found.isolated {
+            blocked = Some((k, RailFault::TooNear));
+            break;
         }
         if let (Some(&first), Some(&last)) = (c.first(), c.last()) {
             ends = Some((ends.map_or(first, |(s, _)| s), last));
         }
-        let found = bernstein_roots(&c, 0.0, 1.0, RootLimits::DEFAULT);
-        if !found.isolated {
-            return Err(RailFault::TooNear);
+        let mut places = found.places;
+        if from.back {
+            places.reverse();
         }
-        for s in found.places {
+        for s in places {
             // a span's ends are its knots exactly, so a root at a knot is one value for both
             // spans that share it
             let x = if s == 0.0 {
@@ -363,19 +583,11 @@ pub(crate) fn crossing_at(
             }
         }
     }
-    match roots.as_slice() {
-        [(x, k, s)] => {
-            let same_side = ends.is_some_and(|(a, b)| (a > 0.0 && b > 0.0) || (a < 0.0 && b < 0.0));
-            if same_side {
-                return Err(RailFault::Touches);
-            }
-            let span = spans.get(*k).ok_or(RailFault::Shape)?;
-            let at = point_at(&span.hom, *s).ok_or(RailFault::Shape)?;
-            Ok((*x, at))
-        }
-        [] => Err(RailFault::Short),
-        _ => Err(RailFault::Twice),
-    }
+    Ok(Met {
+        roots,
+        ends,
+        blocked,
+    })
 }
 
 /// How far a rail's own corner may lie from the plane halving the path's corner, relative to
