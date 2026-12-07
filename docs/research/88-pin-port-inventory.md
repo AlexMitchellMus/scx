@@ -58798,3 +58798,32 @@ reviewed again at pin 303f928276, now that `contact_at` is replaced (ledger-blen
 - Test: `slot_in_revolved_body::rounds_at_the_pins_named_size_build_as_the_pin`. At the size the pin's #18506 refusal names, 1.438613690711697, the one-piece wall's round builds at the pin's volume 8701.369850788946 and all three wall edges at 8676.5763542222 (pin probe on the app's body), each a sound solid within 1e-9 relative. scx builds both on main. Removed: none.
 - Ledger: `edge_refusals::untraced_round_leaves_its_face` -> ported (`insert::reaching_fit` + `fit::wholly_off_face`) and `largest_round_reaching_its_face` -> ported (`fit::largest_reaching_face`), built by ledger-blend-24 slice 2. Notes only, still partial: `tangent_rollover::sections` / `is_ball_at` (the #18506 use is `fit::section_at`; the past-domain read is PF1929), `chain_seams::chain_seam_turns` / `seam_turns_for_open_round` (the #25928 delta, the sphere branch, is replaced by the one pass of ledger-blend-7/8; the open-round arm's conditions are not yet checked against the pin's overflow and roll-over steps).
 - sampled: none. retries: none. slow-downs: none (a test and the ledger only; the new test takes 36 s, as the file's other built cases). solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-26 slice 1 as built (12-07, area-ledger-offset26-1): PF1951 diagnosis, sweep proof tightened
+
+- PF1951 (the pin's hood corner, `issue_1502_thicken_rim_halves`) is not a folding extension. Face B's ruled
+  extension is straight past every side, and its least radius of curvature over the extended domain is 6.4, so
+  thickening by 2 is regular everywhere. The refusal is the cost of `sweep::one_to_one` on B: a twisted ruled
+  strip about 83 by 3 to 9 whose u and v tangents are about 24 degrees apart. Even unextended, on main's proof,
+  B needs 641k (out) and 1.34M (in) pairs against `PAIRS` 32k. Extended, pairs across the C1 knot at the crease
+  (the conic's curvature next to the ruled extension) keep a hull contraction of 1.00 to 1.03 however small the
+  cells get. Ruled (coordinator, 12-07): no cap raise and no rerouting to the gate. The skew-aware proof is
+  PF1954 (P); the outward crease meet, which still refuses `Sheet(Crease)` with the sweep set aside, stays
+  PF1951.
+- `thicken` sweeps a group with tangent-ended creases over the face's box joined with each crease's uv extent
+  grown by the extension's step (`thicken::crease_extent`), not the face's box grown on every side. Only past
+  the creases do the built faces leave the source face.
+- `sweep`: a cell's normal is the meet of the box's enclosure and the middle's normal moved by the turns over the
+  box (`Frame::narrowed`, mean value theorem), so its regularity test uses the narrowed normal. `parted` meets
+  that again with the middle's normal moved along the parting direction alone. Pairs asked (main -> branch):
+  trough at 0.975 of its radius 30335 -> 29235; cut dome 5265 -> 5193 (twice); turned dome 8174 -> 8094; saddle
+  535 -> 519 (twice); open loop 239 -> 235; placed offset 36 -> 32. No result changed.
+- Tests: scx-offset tests/thicken_hood.rs `the_hood_corner_is_two_faces_on_seven_edges`,
+  `the_hood_corner_thickens_to_ten_faces_either_way` (ignored, PF1951/PF1954: the pin's two hood tests);
+  sweep.rs unit tests `meet_of_enclosures_is_their_overlap`,
+  `a_narrowed_normal_encloses_the_box_and_is_tighter`. Removed: none.
+- Cost (instructions:u, one pinned core, best of 3, whole test, main -> branch): trough 2.020G -> 2.056G (1.018x);
+  turned dome 109.13G -> 109.06G; cut dome 197.17G -> 196.92G; saddle 23.044G -> 23.045G; the refused hood
+  13.27G -> 11.30G.
+- sampled: none. retries: none. slow-downs: the trough test 1.018x (the narrowed normal's work per cell outweighs
+  the pairs saved there). solidcore bugs: none. pin-shape: none. Ledger: no key moved (scx's own proof).
