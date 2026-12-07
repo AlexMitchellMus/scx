@@ -37,8 +37,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, Sense};
 use scx_weld::{
-    BeadEnd, BeadJoint, BeadRun, BeadsError, CornerBuild, CornerWhy, Crown, Joint, Legs, Weld,
-    beads,
+    BeadEnd, BeadJoint, BeadRun, BeadsError, CornerBuild, CornerWhy, Crown, Joint, Legs,
+    OutsideCorner, Weld, beads_with,
 };
 
 /// The legs of every bead (mm).
@@ -261,6 +261,17 @@ fn try_welds_on(
     h: f64,
     along: &BeadRun,
 ) -> Result<Vec<Weld>, BeadsError> {
+    try_welds_as(part, edges, h, along, OutsideCorner::default())
+}
+
+/// [`try_welds_on`] with an outside pair met as `outside` asks.
+fn try_welds_as(
+    part: &Brep,
+    edges: &[(EdgeId, f64)],
+    h: f64,
+    along: &BeadRun,
+    outside: OutsideCorner,
+) -> Result<Vec<Weld>, BeadsError> {
     let before = scx_record::encode(part).unwrap();
     let d = doc();
     let settings = Settings::new();
@@ -279,7 +290,7 @@ fn try_welds_on(
             },
         })
         .collect();
-    let r = beads(&[part], &joints, crown(h), along, &mut cx);
+    let r = beads_with(&[part], &joints, crown(h), along, outside, &mut cx);
     assert_eq!(
         scx_record::encode(part).unwrap(),
         before,
@@ -716,4 +727,74 @@ fn a_wall_off_square_at_an_inside_corner_below_ninety_degrees_is_refused() {
     let part = leaning_walls(&inside_plan(60.0), (0.0, 0.0));
     let e = joints(&part, 60.0, false);
     try_welds(&part, &[(e[0], L), (e[1], L)], 0.0).unwrap();
+}
+
+/// Pin T31 `beads_round_an_outside_corner_mitre_when_asked` (Q03): two beads round an
+/// outside corner mitred to a sharp point when asked, at 60, 90 and 120 degrees, flat,
+/// convex and concave: one sound weld, the part unchanged. Flat, each bead is carried past
+/// the vertex and kept where its run past it is at most `s cot(θ / 2)` (`s` the distance from
+/// its wall): `cot(θ / 2) L³ / 6` over its section, so `2 FLAT WALL + cot(θ / 2) L³ / 3`.
+#[test]
+fn beads_round_an_outside_corner_mitre_when_asked() {
+    assert_eq!(OutsideCorner::default(), OutsideCorner::Wrap);
+    for theta in [60.0_f64, 90.0, 120.0] {
+        let part = outside(theta);
+        let edges = joints(&part, theta, false);
+        for h in [0.0, 1.0, -0.5] {
+            let js: Vec<_> = edges.iter().map(|&e| (e, L)).collect();
+            let ws = try_welds_as(&part, &js, h, &BeadRun::whole(), OutsideCorner::Mitre)
+                .unwrap_or_else(|e| panic!("{theta} h {h}: {e:?}"));
+            let [w] = &ws[..] else {
+                panic!("{theta} h {h}: {} welds", ws.len())
+            };
+            assert_eq!(w.joints(), vec![0, 1], "{theta} h {h}");
+            assert_eq!(class(w.body()), Class::Solid, "{theta} h {h}");
+            let got = volume(w.body());
+            if h == 0.0 {
+                let want =
+                    2.0 * FLAT * WALL + L * L * L / (3.0 * fmath::tan((theta / 2.0).to_radians()));
+                near(got, want);
+            } else {
+                assert!(got > 0.0, "{theta} h {h}");
+            }
+        }
+    }
+}
+
+/// Pin T27 `beads_round_lapped_bars_cross_at_the_corners_and_run_through`: one flat bar
+/// lapped across another (one body). The four beads round the lap, two above the joint (the
+/// top bar's sides on the lower bar's face) and two below (the lower bar's sides on the top
+/// bar's face), meet two at each corner of the lap sharing no face: they cross there, each
+/// running through whole, joined as they are, so the weld is the four prisms,
+/// `4 L² / 2 · 20` (they touch only at the corners).
+#[test]
+fn beads_round_lapped_bars_cross_at_the_corners_and_run_through() {
+    let rect = |x0: f64, y0: f64, dx: f64, dy: f64| {
+        let r = [(x0, y0), (x0 + dx, y0), (x0 + dx, y0 + dy), (x0, y0 + dy)];
+        (0..4)
+            .map(|i| line(r[i], r[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    let low = prism(rect(-50.0, -10.0, 100.0, 20.0), &at(0.0), 10.0);
+    let top = prism(rect(-10.0, -50.0, 20.0, 100.0), &at(10.0), 10.0);
+    let bars = union(&low, &top);
+    let leg = 4.0;
+    let js: Vec<_> = [
+        [10.0, 0.0, 10.0],
+        [-10.0, 0.0, 10.0],
+        [0.0, 10.0, 10.0],
+        [0.0, -10.0, 10.0],
+    ]
+    .iter()
+    .map(|&q| (pick(&bars, q), leg))
+    .collect();
+    let ws = try_welds(&bars, &js, 0.0).unwrap();
+    let [w] = &ws[..] else {
+        panic!("{} welds", ws.len())
+    };
+    assert_eq!(w.joints(), vec![0, 1, 2, 3]);
+    assert_eq!(class(w.body()), Class::Solid);
+    assert_eq!(w.body().faces().count(), 20, "four beads of five faces");
+    near(volume(w.body()), 4.0 * leg * leg / 2.0 * 20.0);
 }

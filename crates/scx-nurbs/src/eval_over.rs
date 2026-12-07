@@ -192,6 +192,29 @@ impl<const D: usize> NurbsCurve<D> {
         !repeats(a..b.min(inner_lo)) && !repeats(a.max(inner_hi)..b)
     }
 
+    /// `C(u)` and `C^(k)(u)`, `k` in `1..=K`, on the one piece `span` alone: its polynomial
+    /// (continued past the piece where `u` reaches out of it), never a neighbour's, so a
+    /// curve with a corner at a knot keeps each side's derivative apart. In an interval an
+    /// enclosure over `u` (the basis form, not [`NurbsCurve::jet_over`]'s centred one).
+    ///
+    /// `None` where `span` is not the index of a knot span (below `p`, or with fewer than
+    /// `p` knots above it) or `K` is above [`MAX_ORDER`].
+    #[must_use]
+    pub fn jet_on_piece<T: Ranged, const K: usize>(
+        &self,
+        span: usize,
+        u: T,
+    ) -> Option<([T; D], [[T; D]; K])> {
+        if K > MAX_ORDER || span < self.degree() {
+            return None;
+        }
+        if self.degree() < SMALL {
+            self.jet_span::<T, SMALL, K>(u, span)
+        } else {
+            self.jet_span::<T, FULL, K>(u, span)
+        }
+    }
+
     /// `eval` on every piece `u` meets, each with `u` clipped to it, joined; on the one piece
     /// `side` picks for a point. A run of two or more pieces wholly inside `u` is `run`'s
     /// (the first and last piece's spans), where it gives one; else piece by piece.
@@ -757,6 +780,38 @@ mod tests {
         assert!(kv.values_over::<f64, 8>(2, 0.5).is_none());
         assert!(kv.values_over::<f64, 8>(7, 0.5).is_none());
         assert!(kv.values_over::<f64, 3>(4, 0.5).is_none());
+    }
+
+    /// `jet_on_piece` keeps to its own piece at a C0 knot: the corner of a polyline keeps each
+    /// side's slope, an interval reaching past the piece continues that piece's polynomial,
+    /// and a span that is not a piece is refused.
+    #[test]
+    fn jet_on_piece_keeps_to_its_piece_at_a_corner() {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let c = NurbsCurve::new(knots, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], None).unwrap();
+        assert_eq!(
+            c.jet_on_piece::<f64, 1>(1, 1.0),
+            Some(([1.0, 0.0], [[1.0, 0.0]]))
+        );
+        assert_eq!(
+            c.jet_on_piece::<f64, 1>(2, 1.0),
+            Some(([1.0, 0.0], [[0.0, 1.0]]))
+        );
+        let (x, [d]) = c.jet_on_piece::<Ivl, 1>(1, Ivl::new(0.5, 1.5)).unwrap();
+        let [xu, xv] = x;
+        let [du, dv] = d;
+        assert!(
+            xu.lo <= 0.5 && 1.5 <= xu.hi && xu.hi - xu.lo <= 1.0 + 1e-12,
+            "{xu:?}"
+        );
+        assert!(
+            xv.lo <= 0.0 && 0.0 <= xv.hi && xv.hi - xv.lo <= 1e-12,
+            "{xv:?}"
+        );
+        assert!(du.lo <= 1.0 && 1.0 <= du.hi && dv.lo <= 0.0 && 0.0 <= dv.hi);
+        assert!(dv.hi - dv.lo <= 1e-12, "{dv:?}");
+        assert_eq!(c.jet_on_piece::<f64, 1>(0, 0.5), None);
+        assert_eq!(c.jet_on_piece::<f64, 1>(3, 0.5), None);
     }
 
     fn ours(d: &CurveData<3>) -> NurbsCurve<3> {
