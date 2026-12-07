@@ -57982,6 +57982,22 @@ Test, ledger and docs only (no CI; clippy and fmt run locally).
 - calc_edge_on_tangent_seam: the line and conic arm is Insert::reend (row moved to ported).
 - sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: spline-prism-top-rim-volume. pin-shape: none.
 
+
+## ledger-offset-18 port slice 2 as built (12-06, area-ledger-offset-18-2): shell seam re-pin deltas, and a collapsing round that ends on a concave wall
+- `shell_seams::placement_with` and `turn_on_copy` move from partial to replaced. Their re-pin deltas:
+  - #26003 is touching_holes' case, already tested (`shell_seam.rs`).
+  - #25653 (a sphere's seam turned clear of a rim notch) needs no turn in scx. The pin's test is ported as `shell_cut_ball::a_cut_sphere_notched_beside_its_meridian_shells_like_a_rotated_notch`: four turns of the notch, the seam through it included, against the closed form (`CutBall`, the issue's 3235.719685555).
+  - #25686's open-arc branch is not needed: a face's edges cross its surface's chart seam with no vertex. The pin's `box_with_corner_cylinder_lobes_shells_unfilleted_and_filleted` is ported as `tests/shell_corner_lobes.rs`.
+  - #26137's caller is `scx_local::seams::clear`.
+- The lobe test found a parity gap in the drop (`edgeuse_across_collapsed_face`, both keys). The lobe tops rounded r 2 and shelled 2 (the pin's case) were refused `WallTooThin`, because the collapsing round ends on the box wall at an edge that is not tangent.
+  - `drop::collapsing` now also drops a round whose non-tangent edges to staying faces are proved concave all along (`scx_bodyq::convex_along`). The pin mates across every edge of a collapsed face.
+  - Why this is sound: at a concave end, the rolling balls lie in the material past the face the round ends on. So the round is still the opening of the body without it, and for `r <= t` both erode alike (a ball of radius `t` inside the body is a union of balls of radius `r` inside it).
+  - Test `corner_lobes_rounded_no_larger_than_the_wall_shell_to_the_sharp_cavity`: (r, t) = (2, 2), (1.5, 2), (1, 1) give the rounded body less the sharp box's closed-form cavity, to 1e-9. The pin's probed volumes agree to 1e-6.
+- The pin's last lobe case (asymmetric, rounded 2.5, shelled 0.8) refuses a near-tangent section, `Section{Unresolved}` at (-14.2, 15, 3.5). It is ignored on PF1938.
+- Rows: placement_with and turn_on_copy partial to replaced; both edgeuse_across_collapsed_face rows stay partial (NURBS neighbours, PF1933), notes added.
+- Tests added: 5 (1 ignored, PF1938). Removed: none.
+- Cost (instructions:u, one pinned core, best of 3, the shell op alone for the lobed box rounded 2 shelled 2): before, refused WallTooThin; now scx 288.7M against the pin's 49263M. The added `convex_along` check runs only on edges already found not tangent.
+- sampled: none. retries: none (the tangent-or-concave rule is chosen from the geometry up front). slow-downs: none (a refusal now builds). solidcore bugs: none. pin-shape: none.
 ## ledger-boolean-5 slice 4 as built (12-06)
 
 The last topological case of `build::run_on` short of the sphere's pole: a vertex of the merged
