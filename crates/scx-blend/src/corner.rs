@@ -4669,6 +4669,14 @@ pub enum CornerError {
     /// A turn ending on the face between its side edges (row `PF1619`) is not that mitre:
     /// the pin's step.
     EndFace(crate::end_face::EndFaceStep),
+    /// A side-face turn's cut (row `PF1631`) starts off the side face, on its surface
+    /// continued: the pin adds a face there on the extended side surface
+    /// (`add_extended_original_surface_with_map`, faces beside a cone rib's end), which the
+    /// insert does not make yet. Decided once the mitre is solved, before the cut.
+    SideCutOffFace {
+        /// The side face.
+        face: FaceId,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The stop was set.
@@ -4733,6 +4741,9 @@ impl fmt::Display for CornerError {
                 f.write_str("an end of the chamfer's cut lies off its curved side face")
             }
             Self::EndFace(step) => write!(f, "the turn ending on its end face: {step}"),
+            Self::SideCutOffFace { .. } => {
+                f.write_str("the side-face turn's cut starts off the side face (row PF1631)")
+            }
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
             Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
@@ -5089,9 +5100,9 @@ pub(crate) fn mitre(
         {
             return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
         }
-        // a cylinder or torus round and a net round on one plane support, their side rails
-        // leaving apart: the pin's side-face turn (row `PF1144`)
-        if crate::turn::round_and_net(all, [a, b])? && plane_shared(body, all, [a, b])? {
+        // a cylinder or torus round and a net round on one support, their side rails leaving
+        // apart: the pin's side-face turn (rows `PF1144`, `PF1631`)
+        if crate::turn::round_and_net(all, [a, b])? && shares_support(all, [a, b])? {
             return crate::turn::net_side_turn(body, all, v, [a, b], reach, res, budget, stop);
         }
         return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop)

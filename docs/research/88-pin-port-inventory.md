@@ -50847,3 +50847,31 @@ sampled: none. retries: none. slow-downs: the sphere bodies are 1.08x to 1.46x t
 - Still open: chamfer 0.01 and 0.1 on the same edge at the coarse display chord (band
   narrower than its chord: rim sag past the band, centroids sliver along the rim; 0.1 a
   Duplicate on another face). They are now named in `unmeshed`, not dropped silently.
+
+
+## area blend-split-b6 port slice 1 as built (12-06): the side-face turn on a curved shared support (PF1631 a, b)
+Case pt-98ed21e0 (`a_round_meeting_a_short_rib_s_end_reads_back`): the end rounds of a 12-degree cone rib meet the
+root torus on the frustum. The pin's turn there is `adjust_concave_corner_topology_with` (FilletXSideFace) on a curved
+shared support. This slice solves that turn; the insert of the cut on the extended side surface is still missing.
+- (a) plan.rs `off_plane` no longer asks `closes_to_a_cusp` (removed): a concave round of one link off a plane face
+  beside a curved support is traced past the face whether or not the face closes to a cusp, as the pin traces it.
+- (b) `turn::mixed_round_turn` and corner.rs `mitre` take any shared support (`shares_support`; `plane_shared` stays for
+  the two-tori case). `net_side_turn`:
+  - widens the large net along u past its run end at the corner only (`toward_end`, `beyond`'s share), never past its
+    far end or its rails' rows (the rational net's continued weights turn negative there);
+  - runs the small round's NURBS side rail on past its knots by ten times the side-end gap (`run_on_side`; the pin's
+    `extended_sides(.., 10.0 * gap_dist)` of the side surface), so it meets the large round at the pin's x;
+  - reads the mitre's end on the shared rail at the net box's edge (`row_crossing`) when the row is that edge;
+  - ends the large side rail and the cut where the large side rail crosses the side face's surface nearest its turn
+    end (the pin's low point on the hypotenuse); on a plane side face that is its end on the sharp edge, as before.
+  - `rail_foot` reads a NURBS rail continued over its run where the run passes its knots (`run_curve`): the torus's
+    shared rail runs on past its knots to the mitre's end, and its inversion kept to the knots before.
+- Measured on pt-98ed21e0: x = (18.2302, 28.2942, -4.3578) and low = (24.5524, 31.9614, -3.3593) at V2 (mirror at V3),
+  the pin's points. The cut then starts off the side face (on rib cone 1 continued), which the insert cannot make yet:
+  the turn refuses `CornerError::SideCutOffFace` (kind Unsupported, row PF1631) before the cut is marched.
+- WIP, not landed: on main the case is built through the setback route (count row "setback ... NotPlanar"); with this
+  slice the turn is routed to the mitre and refuses, so the case lands "unsupported PF1631", ranked worse. The slice
+  lands with (c), or the turn route must stay off curved supports until (c) builds.
+- Left (PF1631 c): the pin's `add_extended_original_surface_with_map` face pieces (its faces 5 and 9: the torus side
+  rail run on, the cut, the hypotenuse from the torus rail to low), the end plane split where the end round's plane rail
+  crosses the hypotenuse, and the far-end N x 1 corner (`calc_nx1_corner_vert_geom_rolling`).

@@ -1945,10 +1945,9 @@ fn plan_body(
                 && !chain.is_closed()
                 && plane(face)
                 && match chain.links() {
-                    [l] => body.edge(l.edge()).is_some_and(|x| {
-                        x.fins().any(|fin| fin.face != face && !plane(fin.face))
-                            && closes_to_a_cusp(body, x, face)
-                    }),
+                    [l] => body
+                        .edge(l.edge())
+                        .is_some_and(|x| x.fins().any(|fin| fin.face != face && !plane(fin.face))),
                     _ => false,
                 }
         };
@@ -3356,31 +3355,6 @@ enum Past {
     Plane,
     /// Past a tangent seam's continuation on its support ([`past_tangent_seam`], row `PF1160`).
     Seam,
-}
-
-/// Whether plane face `face` closes to a cusp at an end of edge `x`: another of its edges
-/// leaves that vertex along `x`, so the face's angle there is zero, as the revolved end cap's
-/// line x = -5 leaves the cap's arc at 180 degrees (row PF1160). The two exact end tangents
-/// agree within the model's resolution over the edges: the sine of their angle times the
-/// longer edge's chord is within the resolution zone, so neither edge leaves the other's line
-/// by more than the zone. A concave arc meeting the plane's other edges at an angle (the
-/// peg's) has no cusp and keeps the route it had. Decided from the edges' tangents before
-/// any route is picked.
-fn closes_to_a_cusp(body: &Brep, x: scx_brep::Edge<'_>, face: FaceId) -> bool {
-    let zone = body.resolution().zone().mm();
-    let chord = |e: scx_brep::Edge<'_>| (e.start().point() - e.end().point()).length();
-    [x.start(), x.end()].into_iter().any(|w| {
-        let Some(along) = crate::runout::leaving(body, x.id(), w.id()) else {
-            return false;
-        };
-        w.edges().any(|y| {
-            y.id() != x.id()
-                && y.fins().any(|fin| fin.face == face)
-                && crate::runout::leaving(body, y.id(), w.id()).is_some_and(|d| {
-                    d.dot(along) > 0.0 && d.cross(along).length() * chord(x).max(chord(y)) <= zone
-                })
-        })
-    })
 }
 
 /// Row `PF1160` (tangency-labs/solidcraft#17715, the pin's
