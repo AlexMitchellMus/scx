@@ -56152,4 +56152,13 @@ Dispatch: the pin reads the strip only where both surfaces have a closed-form or
 
 Tests: `scx-surface blend::tests::a_round_far_from_the_origin_is_solved_and_proved` (#25627: the plane-cylinder round, closed form and net, moved 0, 1000, 5000 and 10000 along all three axes: solved and proved at the closed-form centre; the proved bound grows about 4e-14 of the distance, under `1e-13 (|o| + 10)`). The pin's #25627 test is a SolidCraft record (`issue_25627_notched_rim_chamfer`) measured moved; its station behaviour is what this test checks. The pin's #19680 normal-cone unit tests: the extrusion cone is `normal_angle_tests::an_extruded_parabola_s_interval_holds_its_closed_form_swapped_or_not`; the band test is stage 2's lying proof (scx-make `seam_strip_19680`). None removed.
 
+
+## ledger-offset-8 port slice 4 as built (12-06, area-ledger-offset8-4): #26643's cut sphere, and PF1907
+
+Tests and ledger only.
+- The pin's #22792 / #26643 case: a ball r 20 cut flat at z = 12, a blind notch r 2 from z = 0 up through the flat's rim 16 from the axis, shelled 1.6 inward with the flat open. #26643 changed only the words of the pin's refusal (the seam-turned retry's refusal after the first one). Probed at 303f928276, the pin refuses the part at every angle tried: -10.742 and +10.742 degrees (the seam lost, `at 1 end on 1 rim`), 45, 90 and 180 (a gap in its loops).
+- scx builds it at -10.742, 45 and 90, one solid of one volume (6255.8427, agreeing to 1e-9; the part is the same at every angle round the axis), checker `Solid`.
+- PF1907 (open, tier P): at 180 scx refuses with `Local(Defect(Pcurves(Winds)))`, and at +10.742 with `TopologyChanges` after the same defect on the first try. The notch wall's offset (r 3.6) passes the inner sphere (r 18.4) at its floor, so the wall's full circle there is cut: a change of topology. The replacement (`scx_local::replace::replace_core`) writes the wall's pcurves before anything notices, and its loop winds a whole turn with no seam. The fix belongs in scx-local (the replacement should refuse the cut circle as a change of topology, which the shell's regions route may then build). It is not made here.
+
+Tests added: `shell_pin_cases::a_cut_sphere_notched_beside_its_seam_shells_alike_round_its_axis`, `a_cut_sphere_notched_opposite_its_seam_shells_as_round_its_axis` (ignored, PF1907). Removed: none.
 sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
