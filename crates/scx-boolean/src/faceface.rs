@@ -1495,12 +1495,19 @@ enum Loop {
 /// its first and last control points, and the last is moved onto the first. That moves the
 /// curve by at most the gap (a point of the curve is a convex combination of its control
 /// points), which is recorded as the section's `near`, a bound on its distance from the
-/// true section; its pcurves are dropped, for stage 5 to fit on the closed curve. A line,
-/// a parabola or a hyperbola whose ends meet is a speck, left to [`speck`].
+/// true section; its pcurves are dropped, for stage 5 to fit on the closed curve. A curve
+/// that never leaves its start's reach (proved on its hull), and a line, a parabola or a
+/// hyperbola whose ends meet, is a speck, left to [`speck`] (a thread's tangent corner,
+/// `a_block_grown_from_the_start_face_owes_no_edge_foot`).
 fn loop_of(c: &IntersectionCurve, reach: f64) -> Loop {
     let t = c.span;
-    let gap = c.curve.point(t.min()).distance(c.curve.point(t.max()));
+    let start = c.curve.point(t.min());
+    let gap = start.distance(c.curve.point(t.max()));
     if gap.is_nan() || gap > reach {
+        return Loop::Open;
+    }
+    // A curve that never leaves its start's reach is a speck, no loop ([`speck`] reads it).
+    if c.curve.stays_within(t.min(), t.max(), start, reach) {
         return Loop::Open;
     }
     match &c.curve {
@@ -5472,9 +5479,16 @@ mod loop_tests {
         assert_eq!(got[0].1, [Some(3), Some(3)]);
     }
 
-    /// Ends farther apart than the reach are an open curve; so are a line's.
+    /// Ends farther apart than the reach are an open curve; so are a line's, and a speck's
+    /// (a loop that never leaves its start's reach).
     #[test]
-    fn ends_apart_or_a_line_stay_open() {
+    fn ends_apart_a_line_or_a_speck_stay_open() {
+        let tiny = circle(0.0);
+        let pts: Vec<[f64; 3]> = tiny.points().iter().map(|p| p.map(|x| 1e-7 * x)).collect();
+        let kv = KnotVector::new(2, tiny.knots().to_vec()).unwrap();
+        let tiny = NurbsCurve::new(kv, pts, tiny.weights().map(<[f64]>::to_vec)).unwrap();
+        let c = section(Curve::Nurbs(Arc::new(tiny)), [0.0, 4.0]);
+        assert!(matches!(loop_of(&c, REACH), Loop::Open));
         let c = section(Curve::Nurbs(Arc::new(circle(2.0 * REACH))), [0.0, 4.0]);
         assert!(matches!(loop_of(&c, REACH), Loop::Open));
         let line = Line::new(Point3::ORIGIN, Vec3::X).unwrap();
