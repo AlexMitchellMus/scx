@@ -215,6 +215,7 @@ impl Offset {
             return Err(ProceduralError::Fit(ApproximateError::Domain));
         }
         let base = opened(base, &over);
+        let seams = smooth_seams(&base, &over);
         let poles = poles_of(&base);
         let fold = fold(&base, &poles, d, over, cap, budget, stop)?;
         let def = Def {
@@ -224,7 +225,10 @@ impl Offset {
             flip: [false, false],
             poles: &poles,
         };
-        let source = Source::new(def, over);
+        let source = Source {
+            seams,
+            ..Source::new(def, over)
+        };
         let fit = approximate(
             &source,
             &SurfaceAim {
@@ -760,6 +764,20 @@ fn closed(base: Surface, over: &Extent2d) -> Surface {
     match base {
         Surface::Nurbs(n) if n.domain() == *over => Surface::Nurbs(n.with_smooth_periods()),
         other => other,
+    }
+}
+
+/// The directions in which `base`, opened over `over` ([`opened`]), closes on itself smoothly
+/// across the whole of `over` ([`closed`], [`NurbsSurface::with_smooth_periods`]): the offset
+/// closes so there too, and its net is fitted closed across that seam
+/// ([`SurfaceFn::seams`]; the pin's `seam_meets`, `offset::construction::sheets`).
+fn smooth_seams(base: &Surface, over: &Extent2d) -> [bool; 2] {
+    match base {
+        Surface::Nurbs(n) if n.domain() == *over => {
+            let n = Arc::clone(n).with_smooth_periods();
+            [ParamAxis::U, ParamAxis::V].map(|axis| n.period(axis).is_some())
+        }
+        _ => [false; 2],
     }
 }
 
@@ -1362,6 +1380,8 @@ struct Source<'a> {
     breaks: [Vec<f64>; 2],
     joints: [Vec<f64>; 2],
     kinks: [Vec<f64>; 2],
+    /// Where the fit closes its net across a seam ([`SurfaceFn::seams`]).
+    seams: [bool; 2],
 }
 
 impl<'a> Source<'a> {
@@ -1378,6 +1398,7 @@ impl<'a> Source<'a> {
             ],
             joints: [ju, jv],
             kinks: [ku, kv],
+            seams: [false; 2],
         }
     }
 }
@@ -1409,6 +1430,10 @@ impl SurfaceFn<3> for Source<'_> {
             ParamAxis::U => u,
             ParamAxis::V => v,
         }
+    }
+
+    fn seams(&self) -> [bool; 2] {
+        self.seams
     }
 
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {

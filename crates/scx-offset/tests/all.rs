@@ -19,6 +19,7 @@ mod nurbs_revolution_route;
 mod offset_apex;
 mod offset_blends;
 mod offset_chamfer_corners;
+mod offset_closed_net;
 mod offset_closes;
 mod offset_consumed;
 mod offset_coplanar_corner;
