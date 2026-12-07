@@ -115,17 +115,10 @@ pub(crate) fn slide(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, Swee
     // the prism route: the cut body and each leading face's prism
     let mut pieces = Vec::with_capacity(front.len());
     for face in cut.faces().filter(|f| front.contains(&f.id())) {
-        // A pole (a collapsed edge) inside a leading piece: the piece's prism is not written
-        // with one yet (the pin's `assemble` keeps it as a vertex loop).
-        if face
-            .uses()
-            .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
-        {
-            return Err(SweepSolidError::Unsupported(
-                SweepSolidUnsupported::CurvedSlide { face: face.id() },
-            ));
-        }
-        pieces.push(slid_piece(face, v, 1.0, cx)?);
+        // A leading face moves to its outside: to the front of its surface's normal where
+        // that side is outside, else away from it (a reversed surface, or a hole's wall).
+        let s = if front_out(face) { 1.0 } else { -1.0 };
+        pieces.push(slid_piece(face, v, s, cx)?);
     }
     let refs: Vec<&Brep> = pieces.iter().collect();
     let done = boolean_all(&cut, &refs, BooleanOp::Union, cx)?;
@@ -136,12 +129,60 @@ pub(crate) fn slide(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, Swee
     })
 }
 
-/// The pin's `characteristic` under a slide along the unit `d`: the plane that cuts a face
-/// on `surface` where `n . d` changes sign, `None` where it keeps its sign or vanishes over
+/// The pin's `characteristic` under a slide along the unit `d`: the surfaces that cut a face
+/// on `surface` where `n . d` changes sign, none where it keeps its sign or vanishes over
 /// the whole surface (a plane; a cylinder or cone slid along its axis; a cone whose every
-/// ruling leans one way). The plane is unbounded: [`Tool::Surface`] cuts only where it
-/// crosses the face.
-fn characteristic(surface: &Surface, d: Vec3) -> Option<Surface> {
+/// ruling leans one way). A plane for a cylinder, cone or sphere; for a torus slid along its
+/// axis the plane of its equators, and slid square to it the plane of the two meridians
+/// square to `d` with the cylinder of the major radius about its axis (it holds the top and
+/// bottom circles, and parts the tube's inner and outer halves, so a line along `d` meets
+/// each piece once: the pin's `prism_embeds` for a slid torus piece). A torus slid aslant
+/// has no tool ([`torus_slides_aslant`]). The tools are unbounded: [`Tool::Surface`] cuts
+/// only where one crosses the face.
+fn characteristic(surface: &Surface, d: Vec3) -> Vec<Surface> {
+    characteristic_one(surface, d)
+        .into_iter()
+        .chain(torus_tools(surface, d).into_iter().flatten())
+        .collect()
+}
+
+/// Whether a face on `surface` is a torus slid along the unit `d` neither along nor square
+/// to its axis: its silhouette is a curve of degree eight, which no tool cuts (the pin's
+/// `Refusal::TorusSlidAslant`).
+pub(crate) fn torus_slides_aslant(surface: &Surface, d: Vec3) -> bool {
+    let Surface::Torus(t) = surface else {
+        return false;
+    };
+    let z = t.frame().z().as_vec();
+    let dz = d.dot(z);
+    (d - z * dz).length() > SMALL && dz.abs() > SMALL
+}
+
+/// The torus arms of [`characteristic`]; `None` for any other surface, or a torus slid
+/// aslant.
+fn torus_tools(surface: &Surface, d: Vec3) -> Option<Vec<Surface>> {
+    let Surface::Torus(t) = surface else {
+        return None;
+    };
+    let frame = *t.frame();
+    let z = frame.z().as_vec();
+    let o = frame.origin();
+    let dz = d.dot(z);
+    if (d - z * dz).length() <= SMALL {
+        // the outer and inner equators
+        return Some(vec![Surface::Plane(Plane::new(frame))]);
+    }
+    if dz.abs() > SMALL {
+        return None;
+    }
+    // the two meridians square to d, and the top and bottom circles
+    let meridians = Frame::new(o, d, z).map(|f| Surface::Plane(Plane::new(f)))?;
+    let cylinder = scx_surface::Cylinder::new(frame, t.major(), Sense::Forward).ok()?;
+    Some(vec![meridians, Surface::Cylinder(cylinder)])
+}
+
+/// [`characteristic`] for a cylinder, cone or sphere: the one plane.
+fn characteristic_one(surface: &Surface, d: Vec3) -> Option<Surface> {
     let plane = |origin: Point3, normal: Vec3| {
         let seed = if normal.x.abs() < 0.6 {
             Vec3::X
@@ -203,7 +244,11 @@ fn cut_at_characteristics(
     for _ in 0..MAX_CUTS {
         let wanted: Vec<(Surface, FaceId)> = current
             .faces()
-            .filter_map(|f| characteristic(f.surface(), d).map(|t| (t, f.id())))
+            .flat_map(|f| {
+                characteristic(f.surface(), d)
+                    .into_iter()
+                    .map(move |t| (t, f.id()))
+            })
             .collect();
         let Some((next, _)) = wanted.iter().find(|(t, _)| !done.contains(t)) else {
             return Ok(current);

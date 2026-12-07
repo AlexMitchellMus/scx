@@ -1432,7 +1432,15 @@ fn moved_patch(
             .enumerate()
             .any(|(j, (f, _))| j != fi && f.uses().any(|u| u.edge().id() == e))
     };
+    // A pole (a collapsed edge) sweeps nothing: no wall stands on it, and its vertex keeps a
+    // path only where an edge with a wall ends there (the pin's `assemble` keeps a pole as a
+    // vertex loop, with no wall).
+    let pole = |face: Face<'_>, e: EdgeId| {
+        face.uses()
+            .any(|u| u.edge().id() == e && matches!(u.edge().shape(), EdgeShape::Collapsed))
+    };
     let inner = |fi: usize, face: Face<'_>, e: EdgeId| match step {
+        _ if pole(face, e) => true,
         Move::Slide(_) => seam(face, e) || shared(fi, e),
         Move::Turn { .. } => shared(fi, e),
     };
@@ -1470,6 +1478,33 @@ fn moved_patch(
                     }
                     // a seam, or an edge two faces of the patch share: its sweep lies inside
                     // the piece, between the two sides of it
+                    near_loop.push((near, u.sense()));
+                    far_loop.push((far, u.sense()));
+                    continue;
+                }
+                if let EdgeShape::Collapsed = edge.shape() {
+                    // a pole: collapsed at its vertex's copy and at that copy moved
+                    let [a, _] = edge.ends();
+                    let x = edge.start().point();
+                    let va = copied(&mut draft, &mut copies, a, x)?;
+                    let fa = if rim.contains(&a) {
+                        paths.of(&mut draft, va, x, zone)?.0.ok_or_else(off)?.far
+                    } else if let Some(&(_, w)) = lone.iter().find(|(u, _)| *u == a) {
+                        w
+                    } else {
+                        let w = draft
+                            .add_vertex(VertexRecord::new(affine.apply(x)))
+                            .map_err(MakeError::from)?;
+                        lone.push((a, w));
+                        w
+                    };
+                    let near = draft
+                        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [va, va]))
+                        .map_err(MakeError::from)?;
+                    let far = draft
+                        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [fa, fa]))
+                        .map_err(MakeError::from)?;
+                    seen.push((edge.id(), near, far, fi));
                     near_loop.push((near, u.sense()));
                     far_loop.push((far, u.sense()));
                     continue;

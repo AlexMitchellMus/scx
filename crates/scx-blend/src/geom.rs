@@ -3546,6 +3546,16 @@ impl Ctx<'_> {
         budget.charge(1)?;
         let e = self.edge();
         let [s0, s1] = self.blend.supports();
+        // a still ball's lune (pin #26424, [`crate::closed::still::lune`]): every section is
+        // the one ball's arc between its two rails, no station of the spine's solved (its
+        // system is singular where both faces' offsets collapse)
+        if let Some(closed) = self.run.closed()
+            && let (Some(c), None) = (closed.still, closed.pole)
+        {
+            let feet = [s0, s1].map(|s| s.surface().point(s.rail().point(t)));
+            let r = 0.5 * ((feet[0] - c).length() + (feet[1] - c).length());
+            return self.rib_between(surface, feet, c, r);
+        }
         let st = self
             .blend
             .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
@@ -5756,6 +5766,14 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
         })
     };
     if let Some(curve) = crate::closed::rigid(run.blend().spine(), foot, t0)
+        && holds(&curve)
+    {
+        return Some(curve);
+    }
+    // a still ball's lune between two cylinders (pin #26424): the rail on support 1 is the
+    // great-circle spine's mirror image ([`crate::closed::mirrored`])
+    if run.closed().is_some_and(|c| c.still.is_some())
+        && let Some(curve) = crate::closed::mirrored(run.blend().spine(), foot, t0)
         && holds(&curve)
     {
         return Some(curve);
