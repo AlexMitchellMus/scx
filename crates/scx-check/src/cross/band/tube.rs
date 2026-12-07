@@ -22,10 +22,16 @@
 //!   and the edge's own outside `T` and the pieces past its ends, is proved off `H`
 //!   or off `l`'s range over the box (the own pieces past `T`'s ends have `g` outside it by
 //!   the monotony). So a segment with `s < 0` meets the boundary only at `p(t)`, not at a
-//!   vertex (`t` is inside `T`), and leaves on the side away from the face. A face on a
-//!   surface closed in either direction has no tube (its region is read with lifts by whole
-//!   periods, which this does not follow), and the face's own point test must answer
-//!   Outside at a point of the far half, or the piece is not banded.
+//!   vertex (`t` is inside `T`), and leaves on the side away from the face. The face's own
+//!   point test must answer Outside at a point of the far half, or the piece is not banded.
+//! - **Closed surfaces** (row `PF1541`, rig 23077's sphere patch beside its seam). On a
+//!   surface closed in `u` or `v` the face's region is read with lifts by whole periods: in
+//!   the plane of the parameters it is the union of the loops' region moved by every whole
+//!   period, bounded by the moved boundary. So the claim above is made on that cover: every
+//!   boundary piece, the edge's own pieces in `T` too, moved by each whole period that brings
+//!   its box to meet `H`, must be proved off `H` or off `l`'s range as well. The moves are
+//!   counted from the boxes, so the check is finite and exact (each moved box widened by the
+//!   rounding of its move); where `H` spans a whole period the piece is not banded.
 //! - **The proof's data**: the partial into the band, `J d`, enclosed over `H` (the mean
 //!   value theorem along the segment); the edge parameters `T`; slack 0. The band module's
 //!   Cramer and sided bounds then hold for the face points as they do for a side band.
@@ -125,6 +131,52 @@ fn boxed(axis: usize, along: (f64, f64), cross: (f64, f64)) -> Option<Extent2d> 
     } else {
         Extent2d::from_bounds(cross.0, along.0, cross.1, along.1)
     }
+}
+
+/// The copies of `x` moved by whole periods on the closed axes (`periods`, `u` then `v`), all
+/// but `x` itself, that meet `h` (module doc, "Closed surfaces"); `None` where `h` spans a
+/// period or more on a closed axis (a lift of every piece in it would meet it). Each copy is
+/// widened by the rounding of its move, so it holds the exact lift.
+fn lifts(x: Extent2d, h: Extent2d, periods: [Option<f64>; 2]) -> Option<Vec<Extent2d>> {
+    // The whole periods `k` on one axis whose move of `[a0, a1]` can meet `[h0, h1]`, one more
+    // each side for the rounding (the meet is tested exactly below).
+    let ks = |(a0, a1): (f64, f64), (h0, h1): (f64, f64), p: Option<f64>| match p {
+        None => Some(0..=0),
+        Some(p) if p > 0.0 && h1 - h0 < p => {
+            let lo = ((h0 - a1) / p).ceil() - 1.0;
+            let hi = ((h1 - a0) / p).floor() + 1.0;
+            let ok = |k: f64| k.is_finite() && k.abs() < f64::from(i32::MAX);
+            (ok(lo) && ok(hi)).then_some((lo as i64)..=(hi as i64))
+        }
+        Some(_) => None,
+    };
+    let (ku, kv) = (
+        ks(span(x, 0), span(h, 0), periods[0])?,
+        ks(span(x, 1), span(h, 1), periods[1])?,
+    );
+    let moved = |(a0, a1): (f64, f64), k: i64, p: Option<f64>| {
+        let s = p.map_or(0.0, |p| k as f64 * p);
+        let r = 2.0 * f64::EPSILON * (s.abs() + a0.abs().max(a1.abs()));
+        (a0 + s - r, a1 + s + r)
+    };
+    let mut out = Vec::new();
+    for i in ku {
+        for j in kv.clone() {
+            if i == 0 && j == 0 {
+                continue;
+            }
+            let (u, v) = (
+                moved(span(x, 0), i, periods[0]),
+                moved(span(x, 1), j, periods[1]),
+            );
+            if let Some(b) = Extent2d::from_bounds(u.0, v.0, u.1, v.1)
+                && !b.are_disjoint(&h, 0.0)
+            {
+                out.push(b);
+            }
+        }
+    }
+    Some(out)
 }
 
 /// The tube's boxes for the asks (row `PF1617`): a few boxes inside the union of the pieces'
@@ -434,6 +486,17 @@ impl Tube<'_> {
         {
             return None;
         }
+        // On a closed surface, the lifts of the whole boundary by whole periods, the pcurve's
+        // own pieces in `T` included (module doc, "Closed surfaces").
+        let dom = self.surface.domain();
+        let periods = [dom.u.period(), dom.v.period()];
+        if periods.iter().any(Option::is_some) {
+            for x in encl.iter().chain(others) {
+                if !lifts(*x, h, periods)?.iter().all(clear) {
+                    return None;
+                }
+            }
+        }
         // The face's own point test agrees that the far side holds no face point.
         let m = self.pcurve.point(0.5 * (cut(k) + cut(k + 1)));
         let off = Point2::new(m.x - 0.5 * w * d.x, m.y - 0.5 * w * d.y);
@@ -476,6 +539,23 @@ mod tests {
                 .flat_map(|y| super::super::super::corner::less(y, h))
                 .collect()
         })
+    }
+
+    /// On a surface closed in `u` with period 1 (row PF1541), a boundary piece beside
+    /// `u = 1` lies a period from a tube piece's hull `H` beside `u = 0`: its lift by `-1`
+    /// meets `H` and is checked; a piece in the middle has no lift meeting it, and `H` that
+    /// spans a period is not taken. With no closed axis there is no lift.
+    #[test]
+    fn a_boundary_piece_a_period_away_is_lifted_onto_the_tube() {
+        let h = b(-0.01, 0.4, 0.02, 0.6);
+        let near = b(0.995, 0.45, 1.005, 0.55);
+        let lifted = lifts(near, h, [Some(1.0), None]).unwrap_or_default();
+        assert_eq!(lifted.len(), 1, "{lifted:?}");
+        assert!(lifted[0].x_min() <= -0.005 && lifted[0].x_max() >= 0.005);
+        let middle = b(0.4, 0.45, 0.6, 0.55);
+        assert!(lifts(middle, h, [Some(1.0), None]).is_some_and(|l| l.is_empty()));
+        assert!(lifts(near, b(-0.5, 0.4, 0.6, 0.6), [Some(1.0), None]).is_none());
+        assert!(lifts(near, h, [None, None]).is_some_and(|l| l.is_empty()));
     }
 
     /// A tube's boxes along a sloped pcurve (row PF1617) merge into a few for the asks: each

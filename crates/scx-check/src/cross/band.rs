@@ -77,7 +77,10 @@
 //! the pcurve's image at a parameter of a few pieces about it moved along that direction, and
 //! every face point of it to lie on the face's side, so the proof below holds for the pieces
 //! with no slack. Pieces may drop at the edge's ends, which are asked with the rest of the
-//! box. A crease keeps today's route (asked whole); a face on a closed surface has no tube.
+//! box. A crease gets a tube as a smooth joint does (row `PF1541`: the tube's proof never
+//! reads the angle, and the Cramer bound at a crease is the side band's), its reach the
+//! crease's; on a closed surface the tube's claims are proved on the periodic cover (`tube`
+//! module doc, "Closed surfaces").
 //!
 //! **Images measured against each other** (row `PF1541`). The proof links the two faces through
 //! the edge, so `e` holds both faces' accuracies on it, and a side's bound is never less than
@@ -373,8 +376,9 @@ pub(super) fn banded(
         .collect()
 }
 
-/// The two faces' bands along the shared edge `e` when it is a crease or a smooth joint whose
-/// pcurves are sides of the faces' boxes and the bands are proved; `None` otherwise.
+/// The two faces' bands along the shared edge `e` when it is a crease or a smooth joint, each
+/// face's band a side of its box or a tube along its pcurve, and the bands are proved; `None`
+/// otherwise.
 /// `surfaces` are the faces' surfaces as the pair is asked (a blend's exact net, whose points
 /// the face's are at the same parameters, so the proof is the face's; PF1579).
 #[allow(clippy::too_many_arguments)]
@@ -398,7 +402,6 @@ fn band_of(
     // smoothest crease, a choice of method like `APART` (the proof holds at any width).
     let zone = body.resolution().zone().mm();
     let theta = crate::parting(edge, zone)?;
-    let smooth = theta >= core::f64::consts::PI - crate::SMOOTH;
     let reach = APART * allowed / fmath::sin(theta.min(core::f64::consts::PI - crate::SMOOTH));
     let (t0, t1) = (interval.min(), interval.max());
     let mut sides = Vec::with_capacity(2);
@@ -461,13 +464,11 @@ fn band_of(
         let [su, sv] = speeds(surface, bx)?;
         let (speed, along_speed) = if across == 0 { (su, sv) } else { (sv, su) };
         let width = reach / speed * (1.0 - 8.0 * f64::EPSILON);
-        // At a smooth joint the band is cut to the widest share (G-25 P2): the proof holds
-        // at any width, and the faces part there only at second order.
-        let width = if smooth {
-            width.min(WIDEST * (hi - lo))
-        } else {
-            width
-        };
+        // The band is cut to the widest share (G-25 P2): the proof holds at any width. At a
+        // smooth joint the faces part only at second order; at a crease a face narrower than
+        // the crease's reach (a thin wall beside it, rig 23077) is cut so too (row `PF1541`),
+        // its band still reaching hundreds of allowances from the other face.
+        let width = width.min(WIDEST * (hi - lo));
         if !(width.is_finite() && width > 0.0 && width <= WIDEST * (hi - lo)) {
             return None;
         }
@@ -475,14 +476,10 @@ fn band_of(
         // nets in many boxes (1207 r0-5#3: 31 to 108 asks a pair, 5 to 55 with the tube's
         // boxes merged; round and check 39.7e9 -> 69.8e9 -> 64.0e9 instructions; PF1603,
         // PF1617, SD81).
-        // A pcurve that is not a side of the box gets a tube along it at a smooth joint
-        // (module doc, "Tubes"), on a surface open in both directions. A crease keeps
-        // today's route: asked whole.
+        // A pcurve that is not a side of the box gets a tube along it (module doc, "Tubes"),
+        // at a crease as at a smooth joint; on a closed surface its claims are proved on the
+        // periodic cover.
         if off > width {
-            let dom = surface.domain();
-            if !smooth || dom.u.period().is_some() || dom.v.period().is_some() {
-                return None;
-            }
             sides.push(Side {
                 acc,
                 kind: Kind::Tube(tube::Tube {
@@ -1162,6 +1159,53 @@ mod tests {
         let (surfaces, pcurve, _) = rim(8.2e-6);
         let [a, b] = rim_sides(&surfaces, &pcurve, acc);
         assert!(Images::of(&a, &b, span, true, allowed, &mut budget).is_none());
+    }
+
+    /// A ball cut by a plane (testkit `cut_sphere`): the crease along the cut runs through the
+    /// sphere's uv box, on a surface closed in `u`, and through the disc's. Each face gets a
+    /// tube along it, the sphere's proved on its periodic cover (row PF1541; before, a crease
+    /// and a closed surface had no tube, and the pair was asked whole).
+    #[test]
+    fn a_crease_on_a_closed_surface_is_banded_by_tubes() {
+        use scx_testkit::bodies::made;
+        let doc = scx_brep::Document::default();
+        let frame = scx_num::frame::Frame::new(
+            scx_num::vector3d::Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap_or_else(|| unreachable!());
+        let made = made::cut_sphere(
+            &frame,
+            scx_num::units::Length::from_mm(10.0),
+            scx_num::units::Length::from_mm(6.0),
+            &doc,
+        )
+        .unwrap_or_else(|_| unreachable!());
+        let body = &made.body;
+        let faces = [made.faces.sphere, made.faces.disc]
+            .map(|f| body.face(f).unwrap_or_else(|| unreachable!()));
+        let surfaces = faces.map(Face::surface);
+        let boxes = faces.map(|f| f.uv_box().unwrap_or_else(|| unreachable!()));
+        assert!(surfaces[0].domain().u.period().is_some());
+        let shared: Vec<EdgeId> = faces[0]
+            .loops()
+            .flat_map(scx_brep::Loop::uses)
+            .map(|u| u.edge().id())
+            .filter(|&e| {
+                faces[1]
+                    .loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .any(|u| u.edge().id() == e)
+            })
+            .collect();
+        let [e] = shared[..] else { unreachable!() };
+        let mut budget = Budget::unlimited();
+        let strips = band_of(body, faces, surfaces, boxes, e, 1e-5, &mut budget);
+        assert!(
+            matches!(strips, Some([Strip::Tube(..), Strip::Tube(..)])),
+            "{strips:?}"
+        );
     }
 
     /// The bands' sides bound a smooth joint and a crease to the slack `e` (a smooth joint to
