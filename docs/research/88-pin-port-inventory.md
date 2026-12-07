@@ -56045,3 +56045,23 @@ Ledger only.
 - `edgeuse` `note_periodic_pending`, `take_periodic_pending` and `note_pending_periodic_mate` (#22792) -> replaced by `scx_offset::seams::clear`, as the trait's own rows already are.
 - Left: `eliminated_strip` and `edgeuse::strip_rails` belong to PF1869 (ledger-offset-5); `step_gaps` is held (PF1894); `crossing_loops` belongs to ledger-offset-8.
 - tests: none added, none removed. cost: none. sampled, retries, slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+### ledger-ops-5 port slice 1 as built (12-06): ops forwarders and mappers decided
+
+Ledger only. The ops rows outside blend.rs, develop.rs and the sweeps, read against the pin at 303f928276 and the scx code they reach.
+
+- `hlr::prepare_unless_freeform` -> not needed: the ops forwarder of the kernel function ledger-hlr-1 decided not-needed (scx traces freeform silhouettes, HL4; no draw-from-mesh fallback; SD154).
+- `hlr::silhouettes_on` -> replaced by `scx_hlr::scene::Scene::silhouettes`: a forwarder of the kernel's worker-pool silhouettes (#26956), as the kernel row.
+- `trim::{remove_ring_groove, remove_selected_ring, recognize_ring_groove}` -> replaced by `scx_local::delete::delete_faces`. In the pin these are a delete heal SolidCraft probes first: `add_feature`, refuse unless one connected feature on coaxial cylinder or cone supports (`annular_supports`, already replaced by delete_faces), then the annular closure. scx chooses the ring closure up front from the cycles and refuses typed otherwise. Covered by the scx-local groove tests (`delete_gaps` shaft ring, V and round grooves, bore groove, frustum groove; `delete` ring groove fused). The two pin tests (an empty body, an unexportable wire) test record and probe plumbing only: not portable. pin-shape: PS23 (already catalogued).
+- `offset::{by_kind, offset_refused}` -> replaced by `scx_offset::error::OffsetError`. They map kernel offset errors to the ops error and record indices, with no logic of their own. scx raises typed causes with entity ids where found. #26445 (`VoidsTouch`) and #25742 (`OverhangsRound`) are on main. #26392 (`SeamIncidence`) has no case: seams are turned clear first. #26282 (fold point, largest wall) stays with the offset rows `largest_wall_among`, `refuse_singular_or_folding_offset` and `certify_regular_on` (offset area).
+- `offset::faces_move_refused` -> replaced by `OffsetUnsupported::Blend { face, why }` and `OffsetError::Reblend(InsertError)`. The pin's mapper of the face-move executive's refusal. `NoEffect` is SMLib's success-without-move status, with no case in scx's direct edit.
+
+Left in this group, not moved:
+- `offset::thicken` (partial): its gaps are scx_offset::thicken's (offset area).
+- `split::cut_face` (partial): a cut with no pcurve in one piece (it crosses a pole, or a closed form on a procedural face) or a singular uv meet stays `SplitUnsupported::Crossing`. There is no known case.
+- `trim::remove_extending_neighbours` (partial): cone, torus and NURBS rings, and spheres short of the turn, in `scx_local::delete::extended` (defeature, PF1239).
+- `face_surface::planar_tensor` (partial): the rest serves the app's T-spline import.
+- plate_contact, section_reach, bore_copies, machinability, frame_trim and cam: app feature-crate code at the pin (feature-fabrication, feature-drawing, feature-holes, feature-frames, engine), not solidcore. They stay not-ported and deferred under OP4 and the 12-06 ruling DIRECT CALLS, NOT FEATURE LOGIC.
+
+- tests: none added (ledger only); pin tests listed above.
+- sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none new (PS23 for the ring rows).
