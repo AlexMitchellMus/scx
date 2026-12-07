@@ -25,19 +25,19 @@ pub struct ReadOptions {
     /// Close a body the file's own topology leaves open through `scx-stitch` (SP4): each
     /// face is built a sheet of its own and the sheets are sewn within the file's
     /// allowance (its stated uncertainty, never below the document's zone). Only
-    /// [`import`](crate::import) and [`build_closing_gaps`](crate::build_closing_gaps) act on
-    /// it; a body that closes as written is built as written.
+    /// [`import`](crate::import), [`build_body`](crate::build_body) and
+    /// [`build_closing_gaps`](crate::build_closing_gaps) act on it; a body that closes as written is built as written.
     pub close_gaps: bool,
     /// Heal a built body the import check faults (PT29, the pin's import-time heal):
     /// `scx_repair::heal` with failing items skipped, kept only when the check then finds
     /// fewer faults and decides no fewer checks ([`Note::Healed`](crate::Note)). Only
-    /// [`import`](crate::import) acts on it.
+    /// [`import`](crate::import) and [`build_body`](crate::build_body) act on it.
     pub heal: bool,
     /// Build a body whose build is refused as a sheet of its faces (PF1642, the pin's
     /// import of a solid it refuses "as surfaces"): each face built alone, those refused
     /// alone left out, the rest sewn at the body's allowance
     /// ([`build_as_surfaces`](crate::build_as_surfaces), [`Built::surfaces`](crate::Built)).
-    /// Only [`import`](crate::import) acts on it.
+    /// Only [`import`](crate::import) and [`build_body`](crate::build_body) act on it.
     pub surfaces_of_refused: bool,
 }
 

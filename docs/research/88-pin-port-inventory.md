@@ -54147,3 +54147,10 @@ sampled: none. retries: none (the leg ends with the stall the cap gives; nothing
 - Left: the rule is the pin's chord test. A cone rail whose points come within the reach of the apex while its chord stays over the resolution (a turn near half a circle on a cone steeper than 30 degrees) is not caught by it (test-gaps.md).
 - Tests: the one above un-ignored; the refused test takes 4.999986 and 4.99999; `meridian::tests` resolution assertion 2e-4 -> 2e-5 (the part's zones, not the test's trace tolerance). None removed.
 - sampled: none. retries: none. slow-downs: none (the refusals come earlier). solidcore bugs: none. pin-shape: none.
+
+## PF1839 as built (12-06)
+
+- `scx_step::build_body(ex, body, opts, cx) -> Result<Built>`: the per-body step of `import`, public for callers that run each body on their own thread and `Cx`. It builds by `opts.close_gaps` (`build_closing_gaps` or `build`), builds as surfaces on a refusal when `opts.surfaces_of_refused`, and heals when `opts.heal`.
+- `import` calls it for each body; its stop check, the report's raises and the order are unchanged. No threads or callbacks were added to `import`.
+- Test: scx-step `tp_kernel::build_body_on_each_body_equals_the_import_of_the_file` (two bodies, three option sets).
+- sampled: none. retries: none. slow-downs: none (one extra function call per body). solidcore bugs: none. pin-shape: none.
