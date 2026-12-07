@@ -95,6 +95,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
+use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::coons::{CoonsError, surface_of_net};
 use scx_nurbs_surface::fit::SurfaceFitError;
 use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError};
@@ -711,14 +712,17 @@ pub enum PatchUnsupported {
         /// The farthest a loop sample moved.
         drift: f64,
     },
-    /// A crowned [`iso_fill`] creased inside a patch: where a side of several edges joins
-    /// them (a knot of the patch's degree's multiplicity), the crown moves the control points
-    /// either side of the joint by different amounts, so the patch's normal turns there by
-    /// more than the angle tolerance (the pin's stitch refuses the result in its check, as
-    /// creased across a knot). The largest turn (radians).
-    CrownCreases {
-        /// The largest turn of the normal across a joint.
-        angle: f64,
+    /// An [`iso_fill`] patch creases across a knot: the one-sided tangents of an iso line
+    /// turn there by more than half a degree and the normals by more than one (test 4 of the
+    /// surface check, [`scx_surface::crease`]). The pin's stitch refuses the same sheet in its
+    /// check ("a G1 or C0 discontinuity across a knot value", 303f928276): a crown moving the
+    /// control points either side of a joint of a side of several edges apart, or a side's own
+    /// C0 knot (a rational arc's double knot) a crown or the solve leaves creased.
+    Creased {
+        /// The direction whose knot it is.
+        axis: ParamAxis,
+        /// The knot.
+        knot: f64,
     },
 }
 
@@ -833,7 +837,7 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::IsoLayout { .. }) => "patch_iso_layout",
             Self::Unsupported(PatchUnsupported::CrownRoom) => "patch_crown_room",
             Self::Unsupported(PatchUnsupported::CrownLoop { .. }) => "patch_crown_loop",
-            Self::Unsupported(PatchUnsupported::CrownCreases { .. }) => "patch_crown_creases",
+            Self::Unsupported(PatchUnsupported::Creased { .. }) => "patch_creased",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",

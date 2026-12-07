@@ -150,8 +150,10 @@ pub fn flat_corners(s: &Surface) -> Vec<Point3> {
 /// at the lines [`join_lines`] reads (the pin's samples of the other direction, an iso line
 /// that is a point skipped, PF1069), the iso line's one-sided tangents turn by
 /// more than half a degree and the one-sided normals by more than one degree. U knots
-/// first; the first crease found.
-pub(super) fn crease(s: &NurbsSurface<3>) -> Option<Flaw> {
+/// first; the first crease found ([`Flaw::Crease`]). Sampled as [`creased_at`] is (owed
+/// [`Owed::SurfaceHealth`](scx_num::cert::Owed::SurfaceHealth)).
+#[must_use]
+pub fn crease(s: &NurbsSurface<3>) -> Option<Flaw> {
     [ParamAxis::U, ParamAxis::V].into_iter().find_map(|axis| {
         let knots = full_knots(s, axis);
         if knots.is_empty() {
