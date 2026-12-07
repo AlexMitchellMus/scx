@@ -37,7 +37,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, Entity, EntityKind, FaceId};
 use scx_local::draft_faces;
 use scx_make::loft::{Loft, Section as LoftSection, loft};
-use scx_make::{Screw, Span, Walls, block, cone, cylinder, extrude, screw, sphere, torus};
+use scx_make::{Screw, Span, block, cone, cylinder, extrude, screw, sphere, torus};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -798,7 +798,6 @@ fn m6_thread() -> R<Brep> {
         pitch: 1.0,
         turns: 15.0,
         law: vec![],
-        walls: Walls::Pieces,
     };
     made(
         screw(

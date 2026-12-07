@@ -488,11 +488,12 @@ fn turned(
 /// `screw_sweep` (profile, origin, direction, pitch, turns, tolerance): `scx_paths::sweep_helix`
 /// of each region the profile bounds in its own plane ([`section_plane`]: through the axis,
 /// a thread's section, or across it, a screwed disc), carried `turns` right-handed turns about
-/// the axis through `origin` along `direction`, rising `pitch` (signed) per turn, capped, a
-/// wall per profile piece (the pin's `ScrewWalls::Pieces`). The pin's `tolerance` is how near
-/// its fitted walls lie to the true screw surfaces; scx's walls are the screw surfaces
-/// themselves (exact, or under `Owed::HelixTilt` across the axis), so it is read and
-/// checked only (finite and positive, as the pin asks).
+/// the axis through `origin` along `direction`, rising `pitch` (signed) per turn, capped, one
+/// face per surface piece of a wall (the pin's `ScrewWalls::Pieces` splits them per half
+/// turn). The pin's `tolerance` is how near its fitted walls lie to the true screw
+/// surfaces; scx's walls are the screw surfaces themselves (exact, or under
+/// `Owed::HelixTilt` across the axis), so it is read and checked only (finite and positive,
+/// as the pin asks).
 fn screw_sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
     let (Some(o), Some(axis), Some(pitch), Some(turns), Some(tol)) = (
         point(get(p, "origin")),
@@ -516,7 +517,6 @@ fn screw_sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         pitch,
         turns,
         law: &[],
-        continuous_flanks: false,
     };
     let mut bodies = Vec::new();
     for r in regions("screw_sweep", profile, &frame, cx)? {

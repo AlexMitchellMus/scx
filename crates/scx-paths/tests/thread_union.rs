@@ -34,7 +34,6 @@ fn thread(turns: f64) -> (Brep, scx_check::Findings) {
         pitch: 6.0,
         turns,
         law: &[],
-        continuous_flanks: true,
     };
     let z = Vec3::new(0.0, 0.0, 1.0);
     let thread = sweep_helix(&region, &plane, o, z, &h, &mut PlainCx::new().cx(&doc))
