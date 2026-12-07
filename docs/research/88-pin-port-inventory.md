@@ -54718,3 +54718,18 @@ A pin probe on the same plate found two gaps where scx refuses what the pin buil
 
 Test added: `overflow_first::a_plate_s_corner_arc_alone_past_its_thickness_builds_trimmed_at_its_bottom`. It covers the arc at 1.09, 1.2 and 1.3 against Pappus, and the front side at 1.09 against the pin's 12.116980278.
 - sampled: none. retries: none. slow-downs: none (test only). solidcore bugs: none. pin-shape: none.
+
+## ledger-ssi-1 port slice 1 as built (12-06, area-ledger-ssi-1): repin1 ssi rows decided, #25966 and #25935 tests
+
+The 18 ssi ledger rows that were `unmapped` (new at pin 303f928276) are decided in pin_fn_ledger.tsv (note `ledger-ssi-1 slice 1`):
+- `singular_splits` (#25966, #25935): `null_lines` and `branch_lines` duplicate `scx_ssi::general::march::null_directions`. `piece_branch` and `leave_along_branch` are replaced by `March::node_vert`: each branch is traced from the proved node along its own null direction, so no piece end hooks onto the bisector and none is turned. `end_leg`, `put_control_point`, `turn_end` and `shift_end_leg` are their helpers and are not needed. `end_curves_at_singular_points` is replaced by the march's `node_ahead` and `TouchEnd` (PF1102) joins.
+- `TangentTracer::evaluate` is ported in `Tracer::eval`. The pin's memo (#26703) is not ported: speed only, post-parity. `tp_evaluate_kept`, a memo of `tp_newton`, is not needed, since touches are critical points of the field.
+- p5 `on_nets_within_tolerance`, `intersection_tolerance`, `is_procedural_blend` and `blend_bound` are replaced by `scx_surface::read::read_as` (BO32): one up-front net read within the zone, where the pin runs the net and then reruns the definitions. `curves_on_surfaces` (the pin's sampled check) is not needed, since the net's certified bound goes into the curve certificates. Where the pin reruns the definitions, scx refuses `SsiError::Procedural` (75 §13.27). That gap belongs to the procedural-SSI row, not to these functions.
+- p3 `update_tsect_point_at_with` and `periodic_uvs_near` (#17218, a fillet's through point a period away) are replaced like the rest of the SMLib marcher. Law traces are scx-blend's, on unrolled supports (SE1h; test `boss_seam`).
+
+Tests:
+- Ported: scx-boolean `crown_touch` (the pin's `a_crown_whose_peak_touches_a_paddles_flat_top_intersects_it`, #25966). It runs the paddle ∩ crown at lift 0 and 2 µm and asserts contract clean, one solid, and the closed-form volume (tanh-sinh, 59.311912123921 / 59.313981075716) to 1e-9. It passes on main. A second test checks the closed form against the pin's figures to 1e-11.
+- Ported, ignored: scx-offset pf87_shells `a_block_joined_across_a_shelled_circle_to_rectangle_loft_builds` (#25935), ignored as PF1856. scx refuses it in the edge-face test, before any intersection is traced. The block's top edge runs along the outer loft wall's straight top boundary, which is of degree above 1, and on past the patch corner, so `nurbs_hits` cuts along it to ALONG_PIECES and ends Undecided. The fix is PF1856, slice 2.
+- `api_cases::tanh_sinh` is now pub(crate) so crown_touch can share it. None removed.
+
+sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
