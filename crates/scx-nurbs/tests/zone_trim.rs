@@ -616,3 +616,56 @@ fn the_hull_gap_bounds_a_moved_control_point_and_ignores_a_refinement() {
     let finer = c.insert_knot(0.5, 1).unwrap();
     assert!(hull_gap(&c, &finer) < 1e-14);
 }
+
+/// Check test #15 (a pole at an end: the `p + 1` end control points within [`POLE_TOL`]) on
+/// zone-trimmed curves, swept (row `TG136`): scx has no curve validity check to call, so the
+/// test reads the pin's measure directly ([`has_pole_end`]). For each curve with no pole
+/// end, every range whose ends lie at a knot and within a few microns of it either side,
+/// as a model curve and as a UV curve, comes out with none, and on the range asked.
+#[test]
+fn a_zone_trim_next_to_a_knot_never_leaves_a_pole_end() {
+    fn sweep<const D: usize>(
+        c: &NurbsCurve<D>,
+        trim: impl Fn(&NurbsCurve<D>, Extent1d) -> (NurbsCurve<D>, Extent1d),
+        label: &str,
+    ) {
+        assert!(!has_pole_end(c), "{label}: the curve itself");
+        let knots = distinct(c);
+        let shifts = [
+            0.0, 1e-9, -1e-9, 1e-7, -1e-7, 8e-7, -8e-7, 3.5e-6, -3.5e-6, 1e-5, -1e-5, 1e-4, -1e-4,
+        ];
+        let mut tried = 0;
+        for (i, &k0) in knots.iter().enumerate() {
+            for &k1 in &knots[i + 1..] {
+                for d0 in shifts {
+                    for d1 in shifts {
+                        let (a, b) = (k0 + d0, k1 + d1);
+                        if !(a >= 0.0 && b <= 1.0 && b - a > 0.05) {
+                            continue;
+                        }
+                        let range = ivl(a, b);
+                        let (curve, got) = trim(c, range);
+                        assert_eq!(curve.domain(), got, "{label} {a} {b}");
+                        assert!(!has_pole_end(&curve), "{label} {a} {b}: a pole end");
+                        tried += 1;
+                    }
+                }
+            }
+        }
+        assert!(tried > 100, "{label}: {tried}");
+    }
+    let model = |c: &NurbsCurve<3>, r| {
+        let t = c.zone_trimmed(r, ZONE).unwrap();
+        (t.curve, t.range)
+    };
+    let uv = |c: &NurbsCurve<2>, r| {
+        let t = c.zone_trimmed(r, ZONE).unwrap();
+        (t.curve, t.range)
+    };
+    sweep(&cubic(), model, "cubic");
+    sweep(&half_circle(16.0), model, "half circle");
+    sweep(&with_second(16.0, 0.3), model, "half circle, knot at 0.3");
+    sweep(&circle(16.0), model, "circle");
+    sweep(&short_span_arc::<3>(), model, "short-span arc");
+    sweep(&short_span_arc::<2>(), uv, "short-span arc (UV)");
+}
