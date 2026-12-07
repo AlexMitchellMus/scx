@@ -491,3 +491,122 @@ fn chamfers_leaving_a_split_ruling_build_the_whole_ruling_s() {
         );
     }
 }
+
+/// `ledger-blend-54`'s probe (b): the trapezoid turned `-0.4` to `0.4` rad, less a cylinder of
+/// radius `rod` tangent to `z = 0` along the cone wall's ruling (its axis through `(5, 0,
+/// rod)` along the ruling, 30 long from 10 before it), so the ruling is the edge between the
+/// cone and the cylinder; that edge.
+fn wedge_less_rod(doc: Document, rod: f64) -> (Brep, EdgeId) {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_num::vector3d::Vec3;
+    let c = [(0.0, 0.0), (5.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+    let segs = c
+        .iter()
+        .zip(c.iter().cycle().skip(1))
+        .map(|(&(ax, ay), &(bx, by))| Segment::line(Point2::new(ax, ay), Point2::new(bx, by)))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let turn = Turn::Partial {
+        from: -0.4,
+        to: 0.4,
+    };
+    let w = revolve(&region, &Frame::WORLD, turn, cx).unwrap().body;
+    let u = Vec3::new(1.0, 2.0, 0.0) * (1.0 / 5.0f64.sqrt());
+    let o = Point3::new(5.0, 0.0, rod) - u * 10.0;
+    let f = Frame::new(o, u, Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let cyl = scx_make::cylinder(&f, Length::from_mm(rod), Length::from_mm(30.0), cx)
+        .unwrap()
+        .body;
+    let body = boolean(&w, &cyl, BooleanOp::Subtract, cx).unwrap().body;
+    let q = Point3::new(7.5, 5.0, 0.0);
+    let edge = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                (curve.point(interval.mid()) - q).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    (body, edge)
+}
+
+/// Row PF1996: the probe's ruling between the cone and the cylinder comes out of the Boolean as
+/// the exact line (`scx-ssi`'s shared generator), so the blend reads the cone as a wall along
+/// it, and rounds and chamfers of 0.5, 1 and 1.5 on it build valid, taking off the pin's
+/// volumes (pin 303f928276, `blend` with every SolidCraft fix, all valid there) within 1e-9 of
+/// the body's (the chamfers at 1.5 take off 1.1e-8 less, as the plane's chamfers do in
+/// `chamfers_on_the_cone_wall_take_the_pin_s_volume`). Before, the
+/// edge was a cubic NURBS, which `crease::ruling` did not read, and 1.5 refused
+/// `Unrolled { Leaves }` (0.5 and 1 already matched).
+#[test]
+fn blends_on_a_ruling_shared_with_a_cylinder_take_the_pin_s_volumes() {
+    for (rod, rounds, chamfers) in [
+        (
+            20.0,
+            [0.638_171_942_697, 2.744_216_319_628, 6.726_551_181_385],
+            [1.494_491_755_520, 6.473_022_717_083, 16.025_848_030_871],
+        ),
+        (
+            60.0,
+            [0.655_299_727_228, 2.898_511_246_247, 7.330_050_200_467],
+            [1.536_919_417_646, 6.851_893_568_237, 17.496_464_046_219],
+        ),
+    ] {
+        let doc = Document::default();
+        let (body, edge) = wedge_less_rod(doc, rod);
+        let EdgeShape::Curve { curve, .. } = body.edge(edge).unwrap().shape() else {
+            panic!("rod {rod}: a collapsed edge");
+        };
+        assert!(
+            matches!(curve, scx_curve::Curve::Line(_)),
+            "rod {rod}: {curve:?}"
+        );
+        let volume = |b: &Brep| {
+            scx_mass::volume(
+                b,
+                scx_mass::RelAccuracy::new(1e-12).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        };
+        let before = volume(&body);
+        for (i, r) in [0.5, 1.0, 1.5].into_iter().enumerate() {
+            for (chamfer, pin) in [(false, rounds[i]), (true, chamfers[i])] {
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let ask = BlendAsk {
+                    edges: vec![edge],
+                    size: if chamfer {
+                        Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(r)))
+                    } else {
+                        Size::Radius(Length::from_mm(r))
+                    },
+                    section: if chamfer {
+                        Section::Chord
+                    } else {
+                        Section::Circle
+                    },
+                };
+                let what = format!("rod {rod} r {r} chamfer {chamfer}");
+                let done = blend(&body, &[ask], &mut cx)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .done
+                    .body;
+                let report = scx_check::check(&done, &mut cx, Scope::Import).unwrap();
+                assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+                let removed = before - volume(&done);
+                assert!(
+                    (removed - pin).abs() < 1e-9 * before,
+                    "{what}: {removed} against the pin's {pin}"
+                );
+            }
+        }
+    }
+}

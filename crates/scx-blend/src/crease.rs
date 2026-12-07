@@ -1878,13 +1878,16 @@ fn section(
         };
         on.push(s);
     }
-    // a wall no closed form takes along the straight edge (a NURBS or procedural one, or a
-    // cone whose other support is not a plane): the pin's cliff side patch on the side face
-    // continued past it (`create_cliff_roll_over_side_fg`, PF1302); the round's region is
-    // the traced sheet's ([`crate::cone_wall`]), decided here from the supports' kinds
+    // a wall no closed form takes along the straight edge (a NURBS or procedural one under a
+    // round, or a cone whose other support is not a plane, under a round or a chord): the
+    // pin's cliff side patch on the side face continued past it
+    // (`create_cliff_roll_over_side_fg`, PF1302); the region is the traced sheet's
+    // ([`crate::cone_wall`], which writes a chamfer's chord as it does on a plane and a cone,
+    // PF1290, PF1996), decided here from the supports' kinds
     let other_cone = cone.filter(|&(k, _, _)| !matches!(on.get(1 - k), Some(Surface::Plane(_))));
-    if let Some(face) = traced.or_else(|| other_cone.map(|(_, f, _)| f))
-        && matches!(ask.size, Size::Radius(_))
+    if let Some(face) = traced
+        .filter(|_| matches!(ask.size, Size::Radius(_)))
+        .or_else(|| other_cone.map(|(_, f, _)| f))
     {
         return Ok(Err(RollWhy::TracedWall { face }));
     }
