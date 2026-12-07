@@ -1043,7 +1043,22 @@ fn a_scaled_profile_swept_round_a_bend_is_clear_of_its_axis_by_its_reach_towards
         + 1.6 * 2.0 * length * (5.0 * (cube - s3) / 3.0 + (fourth - s4) / 6.0);
     let got = measure_to(&body, 1e-10).unwrap();
     assert_within(got.volume, got.error.volume, want, "scaled round the bend");
-    let bad = violations(&body.edit(), Tolerance::default());
+    // The scaled walls' rails are rows of their nets, each within its net's certified bound
+    // of the definition the pcurves lie on (SD141: fitted to the aim on the bend, cut at
+    // the joint, where the net halved towards the joint was finer by accident).
+    let bound = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Procedural(p) => Some(p.bound()),
+            _ => None,
+        })
+        .fold(0.0_f64, f64::max);
+    assert!(bound > 0.0 && bound <= 5e-6, "{bound}");
+    let tol = Tolerance {
+        space: bound.max(Tolerance::default().space),
+        ..Tolerance::default()
+    };
+    let bad = violations(&body.edit(), tol);
     assert!(bad.is_empty(), "{bad:?}");
     // Scaled to 3 it reaches 6 towards the centre, past the radius 5: refused by name.
     match triangle_on_path_at(-15.0, &pieces, &scaled(3.0)) {
