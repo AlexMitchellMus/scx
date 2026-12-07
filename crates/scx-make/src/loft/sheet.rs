@@ -20,9 +20,9 @@
 //!   joins the sections' curves `k`.
 //! - **Closed sections** (each one's end at its start, within the resolution) give a sheet that
 //!   runs round, with a seam where a section is one smooth curve. A plane section that faces
-//!   back against the one before is turned round, and one turned round or not parallel to it is
-//!   started at the joint (or the knot of a section that is one curve) where it lies nearest it,
-//!   except under leaves: there the leaves state how the sections match, and each keeps its
+//!   back against the one before is turned round, and one turned round, not parallel to it, or
+//!   one curve (whose seam is no joint, PF1705) is started at the joint (or the knot of a
+//!   section that is one curve) where it lies nearest it, except under leaves: there the leaves state how the sections match, and each keeps its
 //!   start as given (the pin's `skinned_sheet` with `matched`; its end frames read that sheet).
 //! - **Faces.** The skin is cut where its direction jumps, along the sections and across them:
 //!   columns that run on into each other are one face. A face is traced to the curves of every
@@ -688,14 +688,19 @@ impl Chain {
     }
 
     /// How far the section lies from `before`: the sum of the distances at the start and the
-    /// middle of each of its knot spans.
+    /// middle of each of its knot spans, each point against `before`'s curve at the same
+    /// fraction of its domain (the pin's `align_section_loop`). A turned curve runs on its
+    /// negated domain, so the parameters themselves are not comparable (PF1705).
     fn apart(&self, before: &Self) -> Result<f64, LoftError> {
         let mut sum = 0.0;
         for ((c, _), (b, _)) in self.pieces.iter().zip(&before.pieces) {
+            let (dc, db) = (c.domain(), b.domain());
+            let scale = (db.max() - db.min()) / (dc.max() - dc.min());
             for (p, q) in spans(c) {
                 for t in [p, 0.5 * (p + q)] {
                     let here = Point3::from_array(c.point(t, Approach::Above)?);
-                    sum += here.distance(Point3::from_array(b.point(t, Approach::Above)?));
+                    let u = (db.min() + (t - dc.min()) * scale).clamp(db.min(), db.max());
+                    sum += here.distance(Point3::from_array(b.point(u, Approach::Above)?));
                 }
             }
         }
@@ -764,7 +769,11 @@ fn turn(chains: &mut [Chain], starts: Starts, zone: f64) -> Result<(), LoftError
         if back {
             now.reverse();
         }
-        if starts == Starts::Nearest && (back || n0.cross(n).length() > PARALLEL) {
+        // A section that is one closed curve has no joint to say where it starts: its seam is
+        // where its curve was begun (a circle's frame), so it is started nearest the one
+        // before on parallel sections too (PF1705; the pin keeps it, twisting the walls).
+        let seam_only = now.pieces.len() == 1;
+        if starts == Starts::Nearest && (back || seam_only || n0.cross(n).length() > PARALLEL) {
             let mut best = now.apart(before)?;
             for other in now.starts(zone)? {
                 let d = other.apart(before)?;

@@ -1488,8 +1488,9 @@ struct Met {
 }
 
 /// The crack statement, checked: each segment of each edge's polyline is a triangle side
-/// once on each of its listed faces, the two (an edge with two) the opposite way round, or is
-/// a [`pinch`]. An edge with more than two uses (non-manifold) is checked for their number,
+/// once on each of its listed faces, the two (an edge with two) the opposite way round (the
+/// same way where the faces' fins and sides say they run the same way, a sheet turned over on
+/// one face), or is a [`pinch`]. An edge with more than two uses (non-manifold) is checked for their number,
 /// not direction.
 fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
     // A side as one number, its start the high half: sorted in half the time of a pair.
@@ -1524,13 +1525,21 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
         let Some(edge) = body.edge(edge_id(line.edge)) else {
             continue;
         };
-        let uses = edge
-            .uses()
-            .filter(|u| ids.binary_search(&u.face().id()).is_ok())
-            .count();
+        let held = || {
+            edge.uses()
+                .filter(|u| ids.binary_search(&u.face().id()).is_ok())
+        };
+        let uses = held().count();
         if uses == 0 {
             continue;
         }
+        // The two faces' triangles running the edge the same way: each runs it as its fin
+        // does, turned back on a face whose triangles are turned over ([`flipped`]). On a
+        // sheet with one face turned over (the pin's `turn_over_listed`) they do.
+        let same_way = uses == 2 && {
+            let mut s = held().map(|u| (u.sense() == Sense::Forward) != flipped(u.face()));
+            s.next() == s.next()
+        };
         for w in line.points.windows(2) {
             let (p, q) = match *w {
                 [p, q] if p != q => (p, q),
@@ -1546,6 +1555,7 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
                     });
                     true
                 }
+                2 if same_way => (f, r) == (2, 0) || (f, r) == (0, 2),
                 2 => f == 1 && r == 1,
                 1 => f + r == 1,
                 _ => {

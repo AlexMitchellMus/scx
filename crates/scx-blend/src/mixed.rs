@@ -944,6 +944,34 @@ fn trim_to(
     Ok(())
 }
 
+/// [`trim_to`] for a traced rail, a NURBS curve whose pcurves run on its own parameter over
+/// its whole run: end `k` moves to the foot of `p` found over the run (on it within `tol`),
+/// and the pcurves are kept, read over the shorter run.
+#[allow(clippy::too_many_arguments)]
+fn trim_traced(
+    rail: &mut FaceRail,
+    k: usize,
+    p: Point3,
+    tol: f64,
+    edge: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), CornerError> {
+    let bad = CornerError::Trim { edge };
+    let (t, off) = crate::turn::rail_foot(rail, p, budget, stop)?;
+    if off.is_nan() || off > tol {
+        return Err(bad);
+    }
+    rail.over = if k == 0 {
+        Extent1d::new(t, rail.over.max())
+    } else {
+        Extent1d::new(rail.over.min(), t)
+    }
+    .filter(|x| x.length() > 0.0)
+    .ok_or(bad)?;
+    Ok(())
+}
+
 /// The angle within which two asked edges leave a vertex in one direction, or one runs on
 /// from the other, for [`turned_over`]: the pin's `TURN_OVER_ANGLE` (SolidCraft's tangent
 /// chain's, 2 degrees), as its cosine.

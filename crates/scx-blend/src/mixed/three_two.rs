@@ -54,9 +54,24 @@
 //! of [`super::concave_nxn`] has no twists that agree at the point side
 //! (`TwistsIncompatible`, with the pin's ribs too) (`PF1111`).
 //!
-//! **Exactness.** The vertices are closed-form crossings of lines and circles (`fv0`, `fv2`
-//! with `Eu`'s line, `fv1` in `T`). A shape outside the above (a curved `T`, a curved
-//! `Eu`, rails that are not lines or circles, a section with no exact Bezier form) is
+//! **Exactness.** On a straight `Eu` and a plane `T` the vertices are closed-form crossings
+//! of lines and circles (`fv0`, `fv2` with `Eu`'s line, `fv1` in `T`).
+//!
+//! **A curved `Eu` or `T` (`PF1683`).** `Eu` may be a conic between two analytic faces: their
+//! meeting continued past `V` is the conic itself, the pin's `calc_edge_on_extended_edge`
+//! (the intersection of the faces' extended surfaces) in closed form, so the side `fv2`-`fv0`
+//! is the conic's exact piece through `V` (the pin's `OnExtendEdge` and `OnEdge` joined, as
+//! `create_corner_patch_3x2` joins them). `fv0` and `fv2` are each side rail's hit on the
+//! other side face's surface (the pin's `calc_rail_int_edgeuse` and
+//! `calc_rail_int_extended_edgeuse`, the latter's tangent extension unneeded on an analytic
+//! surface), read along `Eu` by its turn nearest `V`; `fv1` on a curved `T` is the rails'
+//! crossing by their own feet (`calc_rail_int_rail`), and `P` is the plane through `fv2`,
+//! `fv0` and `fv1`. A marched rib keeps its march's pcurve on the round, and a traced rail is
+//! trimmed along itself. The route is chosen up front from `Eu`'s and `T`'s geometry, not
+//! after a failure. Where the pin's fields cross a side's own direction the patch folds
+//! (the normal turns against the side's support along it, [`ThreeTwoStep::Folded`]); that is
+//! refused by name, as a route not built yet. Any other shape (a free-form `Eu`, rails
+//! that are not lines or circles on a plane `T`, a section with no exact Bezier form) is
 //! refused by name.
 
 use std::sync::Arc;
@@ -72,13 +87,18 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::{Closed, Plane, Surface, pcurve_of};
+use scx_surface::{
+    Closed, CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, pcurve_of,
+};
 
 use super::algebra::{self, Crv, MixedStep};
-use super::concave_nxn::pin_fill;
+use super::concave_nxn::{FIELD_PIECES, pin_fill};
 use super::round::{round_patch, to_curve, u_of};
 use super::tangent_sides::tangent_to_sides;
-use super::{Flat, MixedError, Solved, crossings, flat, inside, lift, run_faces, surface, trim_to};
+use super::{
+    Flat, MixedError, Solved, crossings, flat, inside, lift, run_faces, surface, trim_to,
+    trim_traced,
+};
 use crate::corner::{At, Contact, CornerError, CornerFace, SidesFrom, ends_at, face_at};
 use crate::plan::{Bend, Character};
 use crate::rib_march::Miss;
@@ -103,12 +123,12 @@ pub enum ThreeTwoStep {
         /// The vertex.
         vertex: VertexId,
     },
-    /// The unblended edge is not a line through the vertex.
+    /// The unblended edge is neither a line nor a conic between two analytic faces.
     UnblendedNotLine {
         /// The unblended edge.
         edge: EdgeId,
     },
-    /// The rounds share no plane face, or their side faces are not the unblended edge's.
+    /// The rounds share no face, or their side faces are not the unblended edge's.
     Faces,
     /// A rail is not a line or a circle, or a crossing is missing or not unique.
     Crossing {
@@ -135,6 +155,14 @@ pub enum ThreeTwoStep {
         /// The algebra's step.
         step: MixedStep,
     },
+    /// Over a curved `Eu` or `T`, the patch's normal turns against a side's support along
+    /// the side (`side`: 0 the extended round's rib, 2 the cross round's, 3 the contact):
+    /// the pin's tangent field crosses the side's own direction, so the patch folds. A fill
+    /// that stays regular there is a route not built yet.
+    Folded {
+        /// The patch side.
+        side: usize,
+    },
 }
 
 impl ThreeTwoStep {
@@ -151,6 +179,7 @@ impl ThreeTwoStep {
             Self::NoRoom => "mixed_3x2_no_room",
             Self::Section { .. } => "mixed_3x2_section",
             Self::Fill { .. } => "mixed_3x2_fill",
+            Self::Folded { .. } => "mixed_3x2_folded",
         }
     }
 }
@@ -167,6 +196,8 @@ struct Round {
     surface: Surface,
     /// The rail on the side face, then on `T`.
     rails: [(Curve, Extent1d, Curve2); 2],
+    /// The rail on `T`, whole.
+    on_top: crate::FaceRail,
 }
 
 /// A rib's section: its curve, run and record.
@@ -174,6 +205,9 @@ struct Made {
     curve: Curve,
     over: Extent1d,
     sampled: Option<Arc<Recorded>>,
+    /// A marched section's pcurve on the round, over `over` (a procedural round has no
+    /// closed-form pcurve to find again).
+    on_round: Option<Curve2>,
 }
 
 /// Solves the 3x2 corner at `v` of the rounds on `edges` (module docs).
@@ -217,7 +251,8 @@ pub(crate) fn corner(
         .vertex(v)
         .ok_or_else(|| refuse(ThreeTwoStep::NotThreeTwo { vertex: v }))?
         .point();
-    let (d, length, eu_faces) = unblended(body, eu, vp, tol)?;
+    let un = unblended(body, eu, vp, tol)?;
+    let eu_faces = un.faces;
 
     // the common plane face and each round's side face
     let faces = [
@@ -229,10 +264,12 @@ pub(crate) fn corner(
         .copied()
         .find(|f| faces[1].contains(f))
         .ok_or_else(|| refuse(ThreeTwoStep::Faces))?;
-    let Some(Surface::Plane(top_plane)) = surface(body, top) else {
-        return Err(refuse(ThreeTwoStep::Faces));
+    // a plane T reads the rails' crossing in closed form, any other by the rails themselves
+    let frame = match surface(body, top) {
+        Some(Surface::Plane(top_plane)) => Some(*top_plane.frame()),
+        Some(_) => None,
+        None => return Err(refuse(ThreeTwoStep::Faces)),
     };
-    let frame = *top_plane.frame();
     let sides = faces.map(|f| f.into_iter().find(|&x| x != top));
     let [Some(s0), Some(s1)] = sides else {
         return Err(refuse(ThreeTwoStep::Faces));
@@ -267,33 +304,57 @@ pub(crate) fn corner(
                 .map(|r| (r.curve.clone(), r.over, r.on_blend.clone()))
                 .ok_or(CornerError::Faces)
         };
+        let on_top = f
+            .rails
+            .iter()
+            .find(|r| r.face == top)
+            .cloned()
+            .ok_or(CornerError::Faces)?;
         Ok(Round {
             edge,
             at: x,
             side,
             surface: f.surface.clone(),
             rails: [rail(side)?, rail(top)?],
+            on_top,
         })
     };
     let rounds = [read(x0, edges[0], s0)?, read(x1, edges[1], s1)?];
 
-    // each side rail across Eu's line: one on the edge (the cross round), one past V
-    let hit = |r: &Round| -> Result<(Point3, f64), CornerError> {
-        let hits = on_line(&r.rails[0].0, vp, d, tol);
-        let best = hits
-            .into_iter()
-            .map(|p| (p, (p - vp).dot(d)))
-            .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
-        best.ok_or_else(|| {
-            refuse(ThreeTwoStep::Crossing {
-                point: ThreeTwoPoint::OnLine,
-                found: 0,
-            })
+    // each side rail across Eu (its line, or its curve continued): one on the edge (the
+    // cross round), one past V; each with its signed distance from V along Eu (into the edge
+    // positive) and whether it lies on the edge
+    let missed = || {
+        refuse(ThreeTwoStep::Crossing {
+            point: ThreeTwoPoint::OnLine,
+            found: 0,
         })
     };
-    let (h0, h1) = (hit(&rounds[0])?, hit(&rounds[1])?);
-    let on_edge = |s: f64| s > tol && s < length - tol;
-    let cross = match (on_edge(h0.1), on_edge(h1.1)) {
+    let hits: [(Point3, f64, bool); 2] = if let Some((d, length)) = un.line() {
+        {
+            let hit = |r: &Round| -> Result<(Point3, f64, bool), CornerError> {
+                let hits = on_line(&r.rails[0].0, vp, d, tol);
+                let best = hits
+                    .into_iter()
+                    .map(|p| (p, (p - vp).dot(d)))
+                    .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
+                best.map(|(p, s)| (p, s, s > tol && s < length - tol))
+                    .ok_or_else(missed)
+            };
+            [hit(&rounds[0])?, hit(&rounds[1])?]
+        }
+    } else {
+        {
+            let mut out = [(vp, 0.0, false); 2];
+            for (slot, (r, other)) in out.iter_mut().zip(rounds.iter().zip([s1, s0])) {
+                let p = across_side(body, r, other, vp, res, budget, stop)?.ok_or_else(missed)?;
+                *slot = un.along(p, vp, tol).ok_or_else(missed)?;
+            }
+            out
+        }
+    };
+    let [h0, h1] = hits;
+    let cross = match (h0.2, h1.2) {
         (true, false) if h1.1 < -tol => 0,
         (false, true) if h0.1 < -tol => 1,
         _ => return Err(refuse(ThreeTwoStep::Sides)),
@@ -312,64 +373,95 @@ pub(crate) fn corner(
     };
     roles(body, plan, eu, rc.edge, (fv0 - vp).length(), budget, stop)?;
 
-    // the rails' crossing on T nearest V, inside both runs
-    let flat_of = |r: &Round| {
-        flat(&r.rails[1].0, &frame, tol).ok_or_else(|| {
-            refuse(ThreeTwoStep::Crossing {
-                point: ThreeTwoPoint::Crossing,
-                found: 0,
-            })
-        })
-    };
-    let (fc, fe) = (flat_of(&rc)?, flat_of(&re)?);
-    let mut fv1s: Vec<Point3> = crossings(fc, fe)
-        .into_iter()
-        .filter_map(|p| lift(&rc.rails[1].0, fc, &frame, p))
-        .filter(|&p| {
-            inside(&(rc.rails[1].0.clone(), rc.rails[1].1), p, tol)
-                && inside(&(re.rails[1].0.clone(), re.rails[1].1), p, tol)
-        })
-        .collect();
-    fv1s.sort_by(|a, b| (*a - vp).length().total_cmp(&(*b - vp).length()));
-    let fv1 = *fv1s.first().ok_or_else(|| {
+    // the rails' crossing on T nearest V, inside both runs: in closed form where T is a plane
+    // and the rails lines or circles in it, else by the rails themselves (the pin's
+    // `calc_rail_int_rail`)
+    let no_fv1 = || {
         refuse(ThreeTwoStep::Crossing {
             point: ThreeTwoPoint::Crossing,
             found: 0,
         })
-    })?;
+    };
+    let flats = frame.and_then(|frame| {
+        let fc = flat(&rc.rails[1].0, &frame, tol)?;
+        let fe = flat(&re.rails[1].0, &frame, tol)?;
+        Some((frame, fc, fe))
+    });
+    let fv1 = if let Some((frame, fc, fe)) = flats {
+        let mut fv1s: Vec<Point3> = crossings(fc, fe)
+            .into_iter()
+            .filter_map(|p| lift(&rc.rails[1].0, fc, &frame, p))
+            .filter(|&p| {
+                inside(&(rc.rails[1].0.clone(), rc.rails[1].1), p, tol)
+                    && inside(&(re.rails[1].0.clone(), re.rails[1].1), p, tol)
+            })
+            .collect();
+        fv1s.sort_by(|a, b| (*a - vp).length().total_cmp(&(*b - vp).length()));
+        *fv1s.first().ok_or_else(no_fv1)?
+    } else {
+        let (p, gap) = crate::turn::crossing(&rc.on_top, &re.on_top, vp, budget, stop)?;
+        // the feet are on each rail within its run, so a closed gap is a crossing inside both
+        if gap.is_nan() || gap > tol {
+            return Err(no_fv1());
+        }
+        p
+    };
 
-    // the plane through Eu's line and fv1
-    let off = fv1 - vp;
+    // the plane through Eu's line and fv1; for a curved Eu, through fv2, fv0 and fv1 (on a
+    // straight Eu the same plane)
+    let (o, d) = if let Some((d, _)) = un.line() {
+        (vp, d)
+    } else {
+        let chord = fv0 - fv2;
+        let len = chord.length();
+        if len.is_nan() || len <= tol {
+            return Err(refuse(ThreeTwoStep::NoRoom));
+        }
+        (fv2, chord * (1.0 / len))
+    };
+    let off = fv1 - o;
     let away = off - d * off.dot(d);
     if away.length() <= tol || (fv0 - vp).length() <= tol || (fv2 - vp).length() <= tol {
         return Err(refuse(ThreeTwoStep::NoRoom));
     }
     let normal = d.cross(away);
-    let plane = Plane::new(Frame::new(vp, normal, d).ok_or_else(|| refuse(ThreeTwoStep::NoRoom))?);
+    let plane = Plane::new(Frame::new(o, normal, d).ok_or_else(|| refuse(ThreeTwoStep::NoRoom))?);
     let ps = Surface::Plane(plane);
 
     // the ribs, each from fv1: the cross round's to fv0, the extended one's to fv2; the pin's
     // on a cylinder or torus round, else the section by the plane (module docs)
     let section = |edge: EdgeId| refuse(ThreeTwoStep::Section { edge });
     let side = |r: &Round, end: Point3, budget: &mut Budget| {
-        let (c, rec) = if let Some(c) = pin_rib(plan, r, [end, fv1])? {
-            (Some(c), None)
+        let (c, rec, on) = if let Some(c) = pin_rib(plan, r, [end, fv1])? {
+            (Some(c), None, None)
         } else {
             let m = rib(r, &plane, &ps, [end, fv1], tol, res, budget, stop)?;
-            (exact_crv(&m.curve, m.over), m.sampled)
+            // a marched section's pcurve, moved onto the side's [0, 1] from fv1
+            let on = match m.on_round {
+                Some(pc) => {
+                    Some(unit_from(&pc, &m.curve, m.over, fv1).ok_or_else(|| section(r.edge))?)
+                }
+                None => None,
+            };
+            (exact_crv(&m.curve, m.over), m.sampled, on)
         };
         let c = oriented(c, fv1).ok_or_else(|| section(r.edge))?;
-        Ok::<_, CornerError>((c, rec))
+        Ok::<_, CornerError>((c, rec, on))
     };
-    let (side_c, rec_c) = side(&rc, fv0, budget)?;
-    let (side_e, rec_e) = side(&re, fv2, budget)?;
+    let (side_c, rec_c, on_c) = side(&rc, fv0, budget)?;
+    let (side_e, rec_e, on_e) = side(&re, fv2, budget)?;
 
     // the face: the pin's three-sided patch with its point side at fv0 (module docs), its
     // sides rib e fv1 to fv2 (v = 0), the point fv0 (v = 1), rib c fv1 to fv0 (u = 0) and
     // Eu's line fv2 to fv0 (u = 1)
-    let side_l = Crv {
-        brk: vec![0.0, 1.0],
-        seg: vec![vec![algebra::point(fv2, 1.0), algebra::point(fv0, 1.0)]],
+    let side_l = match un.line() {
+        Some(_) => Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![vec![algebra::point(fv2, 1.0), algebra::point(fv0, 1.0)]],
+        },
+        None => un
+            .piece(fv2, fv0, tol)
+            .ok_or_else(|| refuse(ThreeTwoStep::NoRoom))?,
     };
     let side_p = Crv {
         brk: vec![0.0, 1.0],
@@ -383,23 +475,26 @@ pub(crate) fn corner(
         )))
     };
     let (curve_e, curve_c) = (as_curve(&side_e)?, as_curve(&side_c)?);
-    let line = Line::new(fv2, fv0 - fv2).map_err(|_| refuse(ThreeTwoStep::NoRoom))?;
-    let curve_l = Curve::Line(line);
+    let curve_l = match un.line() {
+        Some(_) => {
+            Curve::Line(Line::new(fv2, fv0 - fv2).map_err(|_| refuse(ThreeTwoStep::NoRoom))?)
+        }
+        None => as_curve(&side_l)?,
+    };
     let support = body
         .face(re.side)
         .ok_or(CornerError::Faces)?
         .surface()
         .clone();
-    let on_round = |c: &Curve, r: &Round| pcurve_of(c, &r.surface, unit, res);
     let on = [
         Some((
             Arc::new(re.surface.clone()),
-            on_round(&curve_e, &re).map_err(CornerError::Pcurve)?,
+            on_round(&curve_e, &re.surface, on_e.clone(), unit, res)?,
         )),
         None,
         Some((
             Arc::new(rc.surface.clone()),
-            on_round(&curve_c, &rc).map_err(CornerError::Pcurve)?,
+            on_round(&curve_c, &rc.surface, on_c.clone(), unit, res)?,
         )),
         Some((
             Arc::new(support.clone()),
@@ -410,6 +505,11 @@ pub(crate) fn corner(
     // refined and its side rows projected into the sides' tangent planes, as the pin's
     // WR-547 (`PF1119`)
     let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(fill)?));
+    // perf: the new route over a curved Eu or T reads the patch's normal against each side's
+    // support at 7 points a side, where a straight Eu on a plane T keeps its old work
+    if frame.is_none() || un.line().is_none() {
+        folded(&face, &on)?;
+    }
     // tangent to the rounds only to the fields' fit: the ribs are Sampled
     // ([`Owed::MixedCorner`]); a marched rib keeps its own record ([`Owed::ThreeTwoRib`])
     let acc = Accuracy::new(tolerance).ok_or(CornerError::Patch)?;
@@ -437,19 +537,24 @@ pub(crate) fn corner(
             } else {
                 return Err(CornerError::Faces);
             };
-            trim_to(body, &s, rail, r.at.2, p, res, tol, edge)?;
+            // a traced rail keeps its pcurves; a line's or a conic's are found again
+            if let Curve::Nurbs(_) = rail.curve {
+                trim_traced(rail, r.at.2, p, tol, edge, budget, stop)?;
+            } else {
+                trim_to(body, &s, rail, r.at.2, p, res, tol, edge)?;
+            }
         }
     }
     let mut on_corner = Vec::with_capacity(2);
-    for (slot, (r, rec, curve, uv)) in [
-        (&rc, rec_c, curve_c, iso([0.0, 0.0], [0.0, 1.0])?),
-        (&re, rec_e, curve_e, iso([0.0, 0.0], [1.0, 0.0])?),
+    for (slot, (r, rec, curve, on, uv)) in [
+        (&rc, rec_c, curve_c, on_c, iso([0.0, 0.0], [0.0, 1.0])?),
+        (&re, rec_e, curve_e, on_e, iso([0.0, 0.0], [1.0, 0.0])?),
     ]
     .into_iter()
     .enumerate()
     {
         let f = face_at(all, r.at)?;
-        let on_blend = pcurve_of(&curve, &f.surface, unit, res).map_err(CornerError::Pcurve)?;
+        let on_blend = on_round(&curve, &f.surface, on, unit, res)?;
         if let Some(end) = f.ends.get_mut(r.at.2) {
             *end = FaceEnd::Rounded {
                 vertex: v,
@@ -493,6 +598,40 @@ pub(crate) fn corner(
             (fv1, vec![top]),
         ],
     })
+}
+
+/// [`ThreeTwoStep::Folded`] where the patch's normal does not keep one sense against a
+/// real side's support along that side, read at the field pieces' ends and middles inside
+/// the side (the pin's [`FIELD_PIECES`]); a point without a normal (near the point side)
+/// is skipped. Sampled, as the patch's tangency is ([`Owed::MixedCorner`]): a fold between
+/// the points goes unseen here, and the body's side check after the pass still holds.
+fn folded(face: &Surface, on: &super::tangent_sides::On) -> Result<(), CornerError> {
+    let n = 2 * FIELD_PIECES;
+    for (side, uv) in [
+        (0, (|t| (t, 0.0)) as fn(f64) -> (f64, f64)),
+        (2, |t| (0.0, t)),
+        (3, |t| (1.0, t)),
+    ] {
+        let Some((support, pc)) = on.get(side).and_then(Option::as_ref) else {
+            continue;
+        };
+        let mut sense = None;
+        for i in 1..n {
+            let t = i as f64 / n as f64;
+            let (u, v) = uv(t);
+            let (Some(a), Some(b)) = (
+                face.normal(Point2::new(u, v), [scx_nurbs::Approach::Above; 2]),
+                support.normal(pc.point(t), [scx_nurbs::Approach::Above; 2]),
+            ) else {
+                continue;
+            };
+            let here = Vec3::from(a).dot(Vec3::from(b)) >= 0.0;
+            if *sense.get_or_insert(here) != here {
+                return Err(refuse(ThreeTwoStep::Folded { side }));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The arc of `c` over `over` as exact rational Bezier pieces on `[0, 1]`, end weights 1: a
@@ -644,38 +783,204 @@ fn oriented(c: Option<Crv>, from: Point3) -> Option<Crv> {
     })
 }
 
-/// `Eu`'s unit direction from `V` into it, its length and its two faces: a line through `V`.
-fn unblended(
-    body: &Brep,
-    eu: EdgeId,
-    vp: Point3,
-    tol: f64,
-) -> Result<(Vec3, f64, [FaceId; 2]), CornerError> {
+/// `Eu` at `V`: its curve, its parameter at `V` and at its far end, and its two faces.
+struct Unblended {
+    curve: Curve,
+    at_v: f64,
+    far: f64,
+    faces: [FaceId; 2],
+}
+
+impl Unblended {
+    /// A straight `Eu`'s unit direction from `V` into it and its length.
+    fn line(&self) -> Option<(Vec3, f64)> {
+        let Curve::Line(_) = self.curve else {
+            return None;
+        };
+        let (near, far) = (self.curve.point(self.at_v), self.curve.point(self.far));
+        let along = far - near;
+        let len = along.length();
+        Some((along * (1.0 / len), len))
+    }
+
+    /// `t` on a closed conic taken to the turn nearest `V`'s parameter.
+    fn unwrapped(&self, t: f64) -> f64 {
+        match self.curve {
+            Curve::Circle(_) | Curve::Ellipse(_) => {
+                let tau = core::f64::consts::TAU;
+                t - tau * ((t - self.at_v) / tau).round()
+            }
+            _ => t,
+        }
+    }
+
+    /// `p` on `Eu`'s curve (within `tol`): `p`, its signed distance from `vp` along `Eu`
+    /// (into the edge positive) and whether it lies on the edge, off both its ends.
+    fn along(&self, p: Point3, vp: Point3, tol: f64) -> Option<(Point3, f64, bool)> {
+        let foot = *self.curve.invert(p, None).ok()?.foot();
+        if foot.distance.is_nan() || foot.distance > tol {
+            return None;
+        }
+        let t = self.unwrapped(foot.at);
+        let (run, into) = (self.far - self.at_v, t - self.at_v);
+        let s = (p - vp).length().copysign(into * run);
+        let on = into * run > 0.0
+            && into.abs() < run.abs()
+            && s > tol
+            && (p - self.curve.point(self.far)).length() > tol;
+        Some((p, s, on))
+    }
+
+    /// The exact pieces of `Eu`'s curve continued from `from` to `to` (each on it), ends
+    /// `from` and `to` to the bit.
+    fn piece(&self, from: Point3, to: Point3, tol: f64) -> Option<Crv> {
+        let at = |p: Point3| -> Option<f64> {
+            let foot = *self.curve.invert(p, None).ok()?.foot();
+            (foot.distance <= tol).then(|| self.unwrapped(foot.at))
+        };
+        let (a, b) = (at(from)?, at(to)?);
+        let mut c = oriented(
+            exact_crv(&self.curve, Extent1d::new(a.min(b), a.max(b))?),
+            from,
+        )?;
+        // the ends are the corner's points, on the curve to its inversion's rounding
+        let first = c.seg.first_mut()?.first_mut()?;
+        *first = algebra::point(from, 1.0);
+        let last = c.seg.last_mut()?.last_mut()?;
+        *last = algebra::point(to, 1.0);
+        Some(c)
+    }
+}
+
+/// `Eu` at `vp`: a line through `V`, or a conic between two analytic faces, which their
+/// meeting continues past `V` as itself (the pin's `calc_edge_on_extended_edge`, the
+/// intersection of the faces' extended surfaces).
+fn unblended(body: &Brep, eu: EdgeId, vp: Point3, tol: f64) -> Result<Unblended, CornerError> {
     let bad = refuse(ThreeTwoStep::UnblendedNotLine { edge: eu });
     let e = body.edge(eu).ok_or(bad)?;
-    let EdgeShape::Curve {
-        curve: Curve::Line(line),
-        interval,
-    } = e.shape()
-    else {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
         return Err(bad);
     };
-    let (p0, p1) = (line.point(interval.min()), line.point(interval.max()));
-    let (near, far) = if (p0 - vp).length() <= (p1 - vp).length() {
-        (p0, p1)
-    } else {
-        (p1, p0)
-    };
-    let along = far - near;
-    let len = along.length();
-    if (near - vp).length() > tol || len.is_nan() || len <= tol {
-        return Err(bad);
-    }
     let fins: Vec<FaceId> = e.fins().map(|f| f.face).collect();
     let [a, b] = fins[..] else {
         return Err(refuse(ThreeTwoStep::Faces));
     };
-    Ok((along * (1.0 / len), len, [a, b]))
+    let analytic = |f: FaceId| {
+        matches!(
+            surface(body, f),
+            Some(
+                Surface::Plane(_)
+                    | Surface::Cylinder(_)
+                    | Surface::Cone(_)
+                    | Surface::Sphere(_)
+                    | Surface::Torus(_)
+            )
+        )
+    };
+    match curve {
+        Curve::Line(_) => {}
+        Curve::Circle(_) | Curve::Ellipse(_) | Curve::Parabola(_) | Curve::Hyperbola(_)
+            if analytic(a) && analytic(b) => {}
+        _ => return Err(bad),
+    }
+    let (t0, t1) = (interval.min(), interval.max());
+    let (p0, p1) = (curve.point(t0), curve.point(t1));
+    let ((near, at_v), (far, t_far)) = if (p0 - vp).length() <= (p1 - vp).length() {
+        ((p0, t0), (p1, t1))
+    } else {
+        ((p1, t1), (p0, t0))
+    };
+    let len = (far - near).length();
+    if (near - vp).length() > tol || len.is_nan() || len <= tol {
+        return Err(bad);
+    }
+    Ok(Unblended {
+        curve: curve.clone(),
+        at_v,
+        far: t_far,
+        faces: [a, b],
+    })
+}
+
+/// Where round `r`'s side rail crosses face `other`'s surface, nearest `vp`: on the edge `Eu`
+/// for the cross round (the pin's `calc_rail_int_edgeuse`), past `V` on `other`'s surface
+/// continued for the extended one (`calc_rail_int_extended_edgeuse`, whose extended side
+/// surface is an analytic face's own surface). The search window on `other` is the hull of
+/// its face's box and the feet of the rail's ends and middle, widened by its own size each
+/// side; the crossing found is exact.
+fn across_side(
+    body: &Brep,
+    r: &Round,
+    other: FaceId,
+    vp: Point3,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, CornerError> {
+    let s = surface(body, other).ok_or(CornerError::Faces)?;
+    let (c, over) = (&r.rails[0].0, r.rails[0].1);
+    let surf = |e: SurfaceError| match e {
+        SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
+        SurfaceError::Stopped => CornerError::Stopped,
+        _ => refuse(ThreeTwoStep::Crossing {
+            point: ThreeTwoPoint::OnLine,
+            found: 0,
+        }),
+    };
+    let mut hull = body.face(other).and_then(scx_brep::Face::uv_box);
+    for t in [over.min(), 0.5 * (over.min() + over.max()), over.max()] {
+        let uv = s
+            .invert(c.point(t), None, None, budget, stop)
+            .map_err(surf)?
+            .into_foot()
+            .at;
+        let at = Extent2d::from_corners(uv, uv);
+        hull = match (hull, at) {
+            (Some(h), Some(a)) => Some(h.union(a)),
+            (h, a) => h.or(a),
+        };
+    }
+    let hull = hull.ok_or(CornerError::Faces)?;
+    let (lo, hi) = (hull.min(), hull.max());
+    let pad = hi - lo;
+    let se = Extent2d::from_corners(lo - pad, hi + pad).ok_or(CornerError::Faces)?;
+    let hits = intersect_curve(c, &over, s, &se, res, budget, stop).map_err(surf)?;
+    Ok(hits
+        .into_iter()
+        .filter_map(|h| match h {
+            CurveSurfaceHit::Point { point, .. } => Some(point),
+            CurveSurfaceHit::Overlap { .. } => None,
+        })
+        .min_by(|a, b| (*a - vp).length().total_cmp(&(*b - vp).length())))
+}
+
+/// `c` over `over` on the round surface `s`: the marched section's pcurve `on` where there is
+/// one, else its exact pcurve.
+fn on_round(
+    c: &Curve,
+    s: &Surface,
+    on: Option<Curve2>,
+    over: Extent1d,
+    res: Resolution,
+) -> Result<Curve2, CornerError> {
+    match on {
+        Some(pc) => Ok(pc),
+        None => pcurve_of(c, s, over, res).map_err(CornerError::Pcurve),
+    }
+}
+
+/// `pc`, the pcurve of `c` over `over`, on the parameter `[0, 1]` that [`exact_crv`] and
+/// [`oriented`] give `c` from `from`: `(t - a) / (b - a)` from its start, `(b - t) / (b - a)`
+/// from its end.
+fn unit_from(pc: &Curve2, c: &Curve, over: Extent1d, from: Point3) -> Option<Curve2> {
+    let (a, b) = (over.min(), over.max());
+    let len = b - a;
+    if c.point(a).distance(from) <= c.point(b).distance(from) {
+        pc.reparametrized(scx_curve::ParamShift::try_affine(-a, len)?)
+    } else {
+        pc.reversed()
+            .reparametrized(scx_curve::ParamShift::try_affine(b, len)?)
+    }
 }
 
 /// The pin's role rule (`cross_uses_convex_fillet`) against the rails: where `Eu` is sharp,
@@ -829,7 +1134,17 @@ fn rib(
     // each end on the round, by its rail's pcurve at the rail's parameter there
     let mut uv_b = [Point2::new(0.0, 0.0); 2];
     for ((slot, (curve, over, pc)), p) in uv_b.iter_mut().zip(&r.rails).zip(ends) {
-        let foot = *curve.invert(p, None).map_err(|_| bad)?.foot();
+        // a traced rail is searched over its run; a line or a conic's foot is closed form
+        let foot = if let Curve::Nurbs(_) = curve {
+            match curve.invert_within(p, Some(over), budget, stop) {
+                Ok(i) => curve.foot_within(over, p, i),
+                Err(scx_curve::CurveError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
+                Err(scx_curve::CurveError::Stopped) => return Err(CornerError::Stopped),
+                Err(_) => return Err(bad),
+            }
+        } else {
+            *curve.invert(p, None).map_err(|_| bad)?.foot()
+        };
         if foot.distance.is_nan() || foot.distance > tol {
             return Err(bad);
         }
@@ -896,6 +1211,7 @@ fn rib(
                     curve,
                     over,
                     sampled: None,
+                    on_round: None,
                 });
             }
             Err(bad)
@@ -919,9 +1235,11 @@ fn rib(
                 Err(Miss::Declined) => return Err(bad),
             };
             let acc = Accuracy::new(Length::from_mm(m.gap.max(f64::EPSILON))).ok_or(bad)?;
+            let [on_round, _] = m.on;
             Ok(Made {
                 curve: m.curve,
                 over: m.over,
+                on_round: Some(on_round),
                 sampled: Some(Arc::new(Recorded {
                     acc,
                     basis: Basis::Sampled {
@@ -930,5 +1248,43 @@ fn rib(
                 })),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_curve::Circle;
+    use scx_num::frame::Sense;
+
+    /// A circle `Eu` of radius 2 whose edge runs from `V` at angle -3 to -2: a point at
+    /// angle 3 (the principal turn of -3.28) is past `V` on the extension, one at -2.5 on
+    /// the edge, and the piece between them crosses the circle's seam.
+    #[test]
+    fn a_circle_eu_reads_points_past_v_across_its_seam() {
+        let circle =
+            Circle::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).expect("circle");
+        let curve = Curve::Circle(circle);
+        let un = Unblended {
+            curve: curve.clone(),
+            at_v: -3.0,
+            far: -2.0,
+            faces: [FaceId::from_raw(0), FaceId::from_raw(1)],
+        };
+        let tol = 1e-9;
+        let vp = curve.point(-3.0);
+        let past = curve.point(3.0);
+        let on = curve.point(-2.5);
+        let (_, s, inside) = un.along(past, vp, tol).expect("past");
+        assert!(!inside && s < 0.0, "{s}");
+        let (_, s, inside) = un.along(on, vp, tol).expect("on");
+        assert!(inside && s > 0.0, "{s}");
+        assert!(un.line().is_none());
+        let piece = un.piece(past, on, tol).expect("piece");
+        let ends = [0.0, 1.0].map(|t| algebra::project(algebra::eval(&piece, t).expect("end")));
+        assert_eq!(ends, [past, on]);
+        // the piece runs through V, not the long way round
+        let mid = algebra::project(algebra::eval(&piece, 0.5).expect("mid"));
+        assert!((mid - curve.point(-2.8916)).length() < 0.05, "{mid:?}");
     }
 }

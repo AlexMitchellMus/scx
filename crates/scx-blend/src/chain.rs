@@ -55,6 +55,14 @@ pub struct Chain {
     /// links' sections square to their own edges hold different balls, and the trace joins
     /// them in one section, the pin's Join ([`Chain::turns_at`]).
     turned: Vec<VertexId>,
+    /// The turned joints whose links' other faces meet at a sharp side edge, joined across
+    /// it all the same (row `PF1613`, [`crate::join_gap`]): the second link ends on the
+    /// first's section ([`Chain::across_at`]).
+    across: Vec<VertexId>,
+    /// Those of [`Chain::across`] joined by the first-order bound
+    /// ([`crate::join_gap::Across::Behind`]): the second link runs on past the vertex to the
+    /// first's section ([`Chain::behind_at`]).
+    behind: Vec<VertexId>,
 }
 
 impl Chain {
@@ -67,15 +75,19 @@ impl Chain {
     /// one before it ends, and [`TraceError::NotSmooth`] where the chain turns at a vertex
     /// (the closing vertex of a closed chain included).
     pub fn new(body: &Brep, edges: &[EdgeId]) -> Result<Self, TraceError> {
-        Self::rolled(body, edges, None)
+        Self::rolled(body, edges, None, false)
     }
 
     /// [`Chain::new`] for a blend of size `size`: a joint may also turn by less than the
-    /// pin's tangency tolerance ([`Turns`]).
+    /// pin's tangency tolerance ([`Turns`]). With `open`, the chain is open even where its
+    /// last edge ends where its first starts: the plan does not link them there (row
+    /// `PF1613`: two arcs of a window's rim, joined across a sharp side edge at one vertex
+    /// and mitred at the other, are one open chain from the mitre round to it).
     pub(crate) fn rolled(
         body: &Brep,
         edges: &[EdgeId],
         size: Option<Length>,
+        open: bool,
     ) -> Result<Self, TraceError> {
         let turns = Turns::of(size);
         let Some(&first) = edges.first() else {
@@ -130,7 +142,7 @@ impl Chain {
             links.push(next);
             exit = if forward { t } else { s };
         }
-        let closed = exit == entry;
+        let closed = exit == entry && !open;
         if closed {
             let last = links.last().copied().unwrap_or(Link {
                 edge: first,
@@ -145,6 +157,8 @@ impl Chain {
             links,
             closed,
             turned,
+            across: Vec::new(),
+            behind: Vec::new(),
         })
     }
 
@@ -238,6 +252,46 @@ impl Chain {
     pub(crate) fn turns_at(&self, v: VertexId) -> bool {
         self.turned.contains(&v)
     }
+
+    /// The chain with its joints at `across` joined across a sharp side edge (row `PF1613`,
+    /// the plan's [`crate::join_gap::joins_across`]).
+    #[must_use]
+    /// Those in `behind` too are joined by the first-order bound ([`Chain::behind_at`]).
+    pub(crate) fn joined_across(
+        mut self,
+        across: &std::collections::BTreeSet<VertexId>,
+        behind: &std::collections::BTreeSet<VertexId>,
+    ) -> Self {
+        self.across = self
+            .turned
+            .iter()
+            .copied()
+            .filter(|v| across.contains(v))
+            .collect();
+        self.behind = self
+            .across
+            .iter()
+            .copied()
+            .filter(|v| behind.contains(v))
+            .collect();
+        self
+    }
+
+    /// Whether the joint at `v` is joined across a sharp side edge by the first-order bound
+    /// ([`crate::join_gap::Across::Behind`]): the first link's section may stand past the
+    /// second link's end, by at most the body's intersection tolerance, so the second link's
+    /// march runs on past the vertex to cross that section's plane.
+    pub(crate) fn behind_at(&self, v: VertexId) -> bool {
+        self.behind.contains(&v)
+    }
+
+    /// Whether the joint at `v` is joined across a sharp side edge ([`Chain::joined_across`]):
+    /// the pin's Join section there is the first link's, in the plane through `v` square to
+    /// its edge, and the second link's rails end where they cross that plane
+    /// (`FilletBrep::calc_join_section`).
+    pub(crate) fn across_at(&self, v: VertexId) -> bool {
+        self.across.contains(&v)
+    }
 }
 
 /// The edge's curve and interval.
@@ -272,7 +326,7 @@ struct Tangent {
 /// default), which its corner classification passes to `sm_TestG1Continuity`
 /// (`fillet_corner/p3.rs` `create`, `blend_corner::classify`). scx's blend options carry none
 /// of the pin's tolerances, so this is the pin's default, fixed.
-const TANGENCY_TOL: f64 = 10.0 * (core::f64::consts::PI / 180.0);
+pub(crate) const TANGENCY_TOL: f64 = 10.0 * (core::f64::consts::PI / 180.0);
 
 /// How much two blended edges' tangents may turn at their joint and the edges still run on into
 /// each other: the pin's `sm_TestG1Continuity` (solidcore `fillet_corner/g1.rs`
@@ -1315,7 +1369,7 @@ mod tests {
         let plain = Chain::new(&body, &[line, arc]).unwrap();
         assert_eq!(plain.links().len(), 2);
         assert!(!plain.turns_at(v));
-        let rolled = Chain::rolled(&body, &[line, arc], Some(Length::from_mm(2.0))).unwrap();
+        let rolled = Chain::rolled(&body, &[line, arc], Some(Length::from_mm(2.0)), false).unwrap();
         assert!(rolled.turns_at(v));
     }
 

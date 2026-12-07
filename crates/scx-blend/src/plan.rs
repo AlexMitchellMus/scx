@@ -1683,7 +1683,7 @@ fn plan_body(
 
     // Links: two asked edges, the only ones at the vertex, open, of one convexity and one
     // ask's size and section, running on into each other with no sharp side edge between
-    // them ([`turns_at_side_edge`]).
+    // them ([`side_at`]).
     let same_ask = |a: EdgeId, b: EdgeId| {
         let (Some(&i), Some(&j)) = (ask_of.get(&a), ask_of.get(&b)) else {
             return false;
@@ -1703,6 +1703,11 @@ fn plan_body(
             .map(|a| a.size.scale())
     };
     let mut links: BTreeMap<VertexId, [EdgeId; 2]> = BTreeMap::new();
+    // The links whose one side edge is sharp, joined across it all the same (row `PF1613`,
+    // [`crate::join_gap`]): their corners are plain Joins, not cliffs.
+    let mut across: BTreeSet<VertexId> = BTreeSet::new();
+    // those joined by the first-order bound, whose second link runs on past the vertex
+    let mut behind: BTreeSet<VertexId> = BTreeSet::new();
     for (&v, list) in &at {
         let &[a, b] = list.as_slice() else {
             continue;
@@ -1718,8 +1723,19 @@ fn plan_body(
             let size = ask_of.get(&a).and_then(|&i| asks.get(i));
             let size = size.map_or(0.0, |a| a.size.scale().mm());
             let others = others_at(body, v, &[a, b])?;
-            if !turns_at_side_edge(body, &others, size, budget, stop)? {
-                links.insert(v, [a, b]);
+            let pair = crate::join_gap::asked([a, b], asks, &ask_of);
+            match side_at(body, v, pair, &others, size, budget, stop)? {
+                SideAt::Turns => {}
+                SideAt::Smooth => {
+                    links.insert(v, [a, b]);
+                }
+                SideAt::JoinsAcross(by) => {
+                    links.insert(v, [a, b]);
+                    across.insert(v);
+                    if by == crate::join_gap::Across::Behind {
+                        behind.insert(v);
+                    }
+                }
             }
         }
     }
@@ -1831,8 +1847,12 @@ fn plan_body(
         placed.extend(edges.iter().copied());
         let ask = ask_of.get(&first).copied().unwrap_or(0);
         let index = chains.len();
-        let mut chain = Chain::rolled(body, &edges, size_of(first))
-            .map_err(|cause| PlanError::trace(ask, cause))?;
+        // a loop of two or more edges is closed only where its links close it: a single
+        // closed edge is its own loop
+        let open = !closed && edges.len() > 1;
+        let mut chain = Chain::rolled(body, &edges, size_of(first), open)
+            .map_err(|cause| PlanError::trace(ask, cause))?
+            .joined_across(&across, &behind);
         let bend = bend_of.get(&first).copied().unwrap_or(Bend::Convex);
         let Some(a) = asks.get(ask) else {
             return Err(PlanError::NoEdges { ask });
@@ -2280,6 +2300,7 @@ fn plan_body(
                         chains: &chains,
                         bend_of: &bend_of,
                         links: &links,
+                        across: &across,
                         asks,
                         ask_of: &ask_of,
                     },
@@ -2353,6 +2374,8 @@ struct Ctx<'a> {
     chains: &'a [Planned],
     bend_of: &'a BTreeMap<EdgeId, Bend>,
     links: &'a BTreeMap<VertexId, [EdgeId; 2]>,
+    /// The linked vertices joined across a sharp side edge ([`SideAt::JoinsAcross`]).
+    across: &'a BTreeSet<VertexId>,
     asks: &'a [BlendAsk],
     ask_of: &'a BTreeMap<EdgeId, usize>,
 }
@@ -2373,6 +2396,9 @@ fn corner_at(
         .map_or(0.0, |a| a.size.scale().mm());
     let bend = |e: &EdgeId| ctx.bend_of.get(e).copied();
     let join = |budget: &mut Budget| -> Result<CornerKind, PlanError> {
+        if ctx.across.contains(&v) {
+            return Ok(CornerKind::Join(JoinKind::Plain));
+        }
         for &o in &others {
             if character(body, o, size, budget, stop)? != Character::Smooth {
                 return Ok(CornerKind::Join(JoinKind::Cliff));
@@ -2393,7 +2419,15 @@ fn corner_at(
                 CornerKind::Mixed
             } else if rolls_on(body, *a, *b, v, Some(Length::from_mm(size)))
                 .map_err(|cause| PlanError::Read { edge: *a, cause })?
-                && !turns_at_side_edge(body, &others, size, budget, stop)?
+                && side_at(
+                    body,
+                    v,
+                    crate::join_gap::asked([*a, *b], ctx.asks, ctx.ask_of),
+                    &others,
+                    size,
+                    budget,
+                    stop,
+                )? != SideAt::Turns
             {
                 CornerKind::Join(JoinKind::Unequal)
             } else {
@@ -2576,25 +2610,65 @@ fn others_at(body: &Brep, v: VertexId, blended: &[EdgeId]) -> Result<Vec<EdgeId>
     Ok(others)
 }
 
+/// How two blends whose edges run on into each other at a vertex meet across the edges
+/// standing between their side faces there ([`side_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SideAt {
+    /// One sharp side edge they turn at (mitred on their crossing).
+    Turns,
+    /// No sharp side edge between them: one smooth edge, or two or more others (the shared
+    /// section ends on a cliff, [`JoinKind::Cliff`], which the pin builds by its overflow).
+    Smooth,
+    /// One sharp side edge whose faces meet within the join angle at the vertex, so the two
+    /// blends share one section all the same ([`crate::join_gap::joins_across`], row `PF1613`),
+    /// and how.
+    JoinsAcross(crate::join_gap::Across),
+}
+
 /// Whether two rounds whose edges run on into each other turn there all the same (the pin's
 /// `blend_corner::classify`, `side_edges_tangent`): the one other edge at the vertex (in
 /// `others`) is sharp. It stands between the rounds' side faces, and their balls where the
 /// rails cross it stand a radius off each, so they are one only where those faces are tangent
-/// along it. The rounds are mitred on their crossing, even where the side faces are tangent at
+/// along it, within the join angle at the vertex ([`crate::join_gap`]: #16627's first-order
+/// bound, or the tangency tolerance where the shared section lies over the other blend,
+/// #13911). The rounds are mitred on their crossing, even where the side faces are tangent at
 /// the vertex itself (a ruled loft's side edge at its circular rim).
 ///
 /// With two or more other edges a face stands between the side faces, or none is shared: the
 /// shared section ends on a cliff ([`JoinKind::Cliff`]), which the pin builds by its overflow.
-fn turns_at_side_edge(
+///
+/// `pair` is the two blended edges with their asks (`None` where one has none: they turn).
+///
+/// # Errors
+///
+/// [`PlanError::Read`] where the side edge does not read where the join rule reads it (the
+/// 12-06 `PF1613` ruling: the pin's `side_edges_tangent` answers false there, `or_false`,
+/// `binormal_ignoring_status`, a failing default; scx refuses by name), a spent budget or a
+/// stop.
+fn side_at(
     body: &Brep,
+    v: VertexId,
+    pair: Option<[(EdgeId, &BlendAsk); 2]>,
     others: &[EdgeId],
     size: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, PlanError> {
-    match others {
-        &[o] => Ok(character(body, o, size, budget, stop)? != Character::Smooth),
-        _ => Ok(false),
+) -> Result<SideAt, PlanError> {
+    let &[o] = others else {
+        return Ok(SideAt::Smooth);
+    };
+    if character(body, o, size, budget, stop)? == Character::Smooth {
+        return Ok(SideAt::Smooth);
+    }
+    let Some(pair) = pair else {
+        return Ok(SideAt::Turns);
+    };
+    match crate::join_gap::joins_across(body, v, pair, o, budget, stop) {
+        Ok(Some(by)) => Ok(SideAt::JoinsAcross(by)),
+        Ok(None) => Ok(SideAt::Turns),
+        Err(TraceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+        Err(TraceError::Stopped) => Err(PlanError::Stopped),
+        Err(cause) => Err(PlanError::Read { edge: o, cause }),
     }
 }
 

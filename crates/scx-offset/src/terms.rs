@@ -56,6 +56,40 @@ const SMOOTH: f64 = 1e-4;
 /// The most concave side pairs read (`2^4` terms at most).
 const MAX_CONCAVE: usize = 4;
 
+/// Whether the unit directions `a` and `b` lie along one line (either way).
+fn along(a: Vec3, b: Vec3) -> bool {
+    a.cross(b).length() <= 1e-12
+}
+
+/// Whether the surfaces of the moved sides `a` and `b` of a concave join provably part
+/// (PF1700): then no extension of the two faces meets, and the sharp wall's faces change
+/// topology there. Decided in closed form for the cylinders of one direction (their
+/// sections are circles: they cross when the axes are at least `|r1 - r2|` and at most
+/// `r1 + r2` apart) and for a plane along a cylinder's axis (it crosses the cylinder when the
+/// axis is at most `r` from it); every other pair, and a side the wall takes whole (radius
+/// not above zero), is not decided here (`false`). `tol` is the body's coincidence.
+fn parted(a: Side, b: Side, tol: f64) -> bool {
+    let cylinder = |s: Side| match s {
+        Side::Round { o, z, r0, k, .. } if k == 0.0 && r0 > 0.0 => Some((o, z, r0)),
+        _ => None,
+    };
+    let plane_and_cylinder = |p: Side, c: Side| match (p, cylinder(c)) {
+        (Side::Plane { p, n }, Some((o, z, r))) if n.dot(z).abs() <= 1e-12 => {
+            (o - p).dot(n).abs() > r + tol
+        }
+        _ => false,
+    };
+    match (cylinder(a), cylinder(b)) {
+        (Some((o1, z1, r1)), Some((o2, z2, r2))) if along(z1, z2) => {
+            let d = o2 - o1;
+            let apart = (d - z1 * d.dot(z1)).length();
+            apart > r1 + r2 + tol || apart < (r1 - r2).abs() - tol
+        }
+        (Some(_), Some(_)) => false,
+        _ => plane_and_cylinder(a, b) || plane_and_cylinder(b, a),
+    }
+}
+
 /// A face's side, its material where the inequality holds. `own` is the face's frame, whose
 /// seam a solid of the side then has: in a body with a sphere face, for the solids compared
 /// with the body itself. The curve two round sides meet in is then parted where the body's
@@ -185,7 +219,7 @@ impl Side {
 
     /// Whether `self` and `other` are one side, to `tol`.
     fn same(&self, other: &Self, tol: f64) -> bool {
-        let par = |a: Vec3, b: Vec3| a.cross(b).length() <= 1e-12 && a.dot(b) > 0.0;
+        let par = |a: Vec3, b: Vec3| along(a, b) && a.dot(b) > 0.0;
         match (*self, *other) {
             (Self::Plane { p, n }, Self::Plane { p: q, n: m }) => {
                 par(n, m) && (q - p).dot(n).abs() <= tol
@@ -642,6 +676,17 @@ fn sampled(
         sides.iter_mut().for_each(Side::unframe);
     }
     let pairs: Vec<(usize, usize)> = pairs.into_iter().collect();
+    // A concave join whose moved faces part (two bosses' walls the wall pulls apart) has no
+    // sharp wall: the cavities would stand apart with a fin between them that is thicker
+    // than the wall, so the offset's change of topology stands (PF1700; the pin refuses it
+    // too). Decided before any Boolean runs.
+    let at = |i: usize| sides.get(i).map(|s| s.moved(-t));
+    if pairs.iter().any(|&(a, b)| match (at(a), at(b)) {
+        (Some(a), Some(b)) => parted(a, b, tol),
+        _ => false,
+    }) {
+        return Ok(None);
+    }
     // An open face's side must hold the whole body: in no concave pair, so in every term.
     let open: BTreeSet<usize> = opened
         .iter()

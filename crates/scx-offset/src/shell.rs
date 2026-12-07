@@ -75,7 +75,7 @@ use scx_boolean::{
 use scx_brep::op::{Cx, Done, Report, record_owed};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Fin,
-    LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId,
+    LoopRecord, Origin, Origins, RegionId, ShellId, ShellRecord, UseGeom, VertexId,
 };
 use scx_local::{LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported};
 use scx_num::cert::Owed;
@@ -160,8 +160,9 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///   body or given twice;
 /// - [`OffsetError::WallTooThin`] when the wall does not fit, with the room it has (with no
 ///   face open, also a wall exactly as thick as the room: it would leave no cavity);
-///   [`OffsetError::NoSolid`] when the cavity of a body that is not convex vanishes (the
-///   room is not measured there);
+///   [`OffsetError::NoSolid`] when the cavity vanishes where the room is not measured (a
+///   body that is not convex, or one read in a plane whose faces are not all planes: a
+///   prism with an arc in its section, PF1699);
 /// - [`OffsetError::Unsupported`]: [`ShellWhy`], and every refusal of [`offset_faces`](crate::offset_faces)
 ///   (`TopologyChanges` among them, also for a cavity that reaches the outside);
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Local`],
@@ -236,6 +237,7 @@ pub fn shell(
 /// `done` with the retries noted since `mark` recorded on its body, and its warnings of
 /// those a body could not hold.
 fn owing(mut done: Done<Shelled>, cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark) -> Done<Shelled> {
+    done.changes = one_operand(core::mem::take(&mut done.changes));
     if let Some(warnings) = record_owed(&mut done.body, cx.scratch, mark) {
         done.report.warnings.extend(warnings);
         done.report.warnings.sort();
@@ -807,6 +809,7 @@ pub(crate) fn by_boolean(
     work: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
+    let other_changes = &other.changes;
     let ch = &other.changes.faces;
     let facts: Incidences = opened
         .iter()
@@ -826,11 +829,103 @@ pub(crate) fn by_boolean(
     let done =
         boolean_given(a, b, BooleanOp::Subtract, &facts, cx).map_err(OffsetError::Boolean)?;
     manifold(&done.body).map_err(OffsetError::Boolean)?;
+    let changes = own_lineage(done.changes, &done.body, other_changes, t < 0.0);
     Ok(Done::new(
         done.body,
-        done.changes,
+        changes,
         Report::empty(work.saturating_add(done.report.work)),
     ))
+}
+
+/// The changes of the shell's Boolean of the body and its offset (an edit of the body,
+/// whose changes are `offset`) as the shell's own, a one-operand call's (PF1701): no origin
+/// names an operand and no coincidence is listed. `made` is the Boolean's result.
+///
+/// Inward (`body_first`) the Boolean edits the body and takes the offset as its operand 1:
+/// an entity it took from the offset is the offset of the body's entity it stands for
+/// ([`offset_origins`]), as the direct writer declares its copies. Outward it edits the
+/// offset and takes the body: its changes follow the offset's ([`Changes::then`]), and an
+/// entity it took from the body is a piece of the body's entity of that id.
+pub(crate) fn own_lineage(
+    changes: Changes,
+    made: &Brep,
+    offset: &Changes,
+    body_first: bool,
+) -> Changes {
+    let operand = |x: Entity| {
+        if body_first {
+            offset_origins(offset, x)
+        } else {
+            vec![Origin::of(x).unwrap_or(Origin::Free)]
+        }
+    };
+    let changes = operands_as(changes, operand);
+    if body_first {
+        changes
+    } else {
+        offset.clone().then(changes, made, |o| o)
+    }
+}
+
+/// `changes` with every origin naming an operand's entity `x` replaced by `as_own(x)`, and
+/// no coincidence (an operand's entity found on the body's) listed.
+fn operands_as(mut changes: Changes, as_own: impl Fn(Entity) -> Vec<Origin>) -> Changes {
+    let own = |os: &mut Origins| {
+        if os.iter().any(|o| matches!(o, Origin::Operand(..))) {
+            let list = os
+                .iter()
+                .flat_map(|&o| match o {
+                    Origin::Operand(_, x) => as_own(x),
+                    o => vec![o],
+                })
+                .collect();
+            *os = Origins::new(list);
+        }
+    };
+    changes.faces.created.iter_mut().for_each(|(_, os)| own(os));
+    changes.edges.created.iter_mut().for_each(|(_, os)| own(os));
+    changes
+        .vertices
+        .created
+        .iter_mut()
+        .for_each(|(_, os)| own(os));
+    changes.faces.coincident.clear();
+    changes.edges.coincident.clear();
+    changes.vertices.coincident.clear();
+    changes
+}
+
+/// A shell's changes as a one-operand call's (PF1701). A route that builds the shell from
+/// bodies of its own making (a cavity cut from the body by a Boolean, a part moved and put
+/// back) may leave origins naming those bodies' entities as an operand's; the caller has
+/// none of those bodies, so such an entity is new to it (`Free`). [`by_boolean`] names its
+/// cavity's entities for what they stand for first ([`own_lineage`]).
+fn one_operand(changes: Changes) -> Changes {
+    operands_as(changes, |_| vec![Origin::Free])
+}
+
+/// What the offset's entity `x` stands for in the body it was offset from, as offsets: a
+/// kept entity the body's of that id, a new one what it came from (`offset`, the offset's
+/// changes).
+fn offset_origins(offset: &Changes, x: Entity) -> Vec<Origin> {
+    let made = match x {
+        Entity::Face(f) => offset.faces.origins(f),
+        Entity::Edge(e) => offset.edges.origins(e),
+        Entity::Vertex(v) => offset.vertices.origins(v),
+        Entity::Region(_) | Entity::Shell(_) => return vec![Origin::Free],
+    };
+    let Some(made) = made else {
+        return vec![Origin::Offset(x)];
+    };
+    made.iter()
+        .map(|&o| match o {
+            Origin::Face(f) => Origin::Offset(Entity::Face(f)),
+            Origin::Edge(e) => Origin::Offset(Entity::Edge(e)),
+            Origin::Vertex(v) => Origin::Offset(Entity::Vertex(v)),
+            Origin::Offset(e) => Origin::Offset(e),
+            Origin::Operand(..) | Origin::Free => Origin::Free,
+        })
+        .collect()
 }
 
 /// The Boolean `a op b` for an offset or a shell, which is a manifold solid: a result with
