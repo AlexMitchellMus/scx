@@ -271,6 +271,7 @@ fn sides(
                 start: None,
                 end: None,
                 loose: vec![(bend.piece, walls)],
+                at_corners: Vec::new(),
             });
         }
     }
@@ -369,6 +370,7 @@ pub(super) fn plain(
                 start: if i == 0 { made.faces.start } else { None },
                 end: if j == n { made.faces.end } else { None },
                 loose: Vec::new(),
+                at_corners: Vec::new(),
             });
         }
         if let Some(Some(bend)) = bends.get(j) {
@@ -427,6 +429,7 @@ pub(super) fn plain(
             start: whole.start,
             end: whole.end,
             walls,
+            corners: Vec::new(),
             basis: None,
         },
     })

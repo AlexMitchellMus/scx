@@ -51074,6 +51074,33 @@ sampled: none. retries: none. slow-downs: the sphere bodies are 1.08x to 1.46x t
   narrower than its chord: rim sag past the band, centroids sliver along the rim; 0.1 a
   Duplicate on another face). They are now named in `unmeshed`, not dropped silently.
 
+## make-sc1 slice 2 as built (12-06, area-make-sc1-2): PF1706, a cornered sweep's corner faces named
+
+SolidCraft (12-07 gist): a sweep round a corner into an arc piece made faces that `SweepFaces`
+named nowhere (square: 12 built, 10 named; circle: 7 built, 4 named). They are the faces
+`sweep::cornered` makes at the corner that are no piece's wall: what the arc run's lead keeps
+past the mitre (a cylinder piece for the circle; a plane piece for the square in the corner's
+plane), and the faces the cutter boxes leave on the mitre plane where the two runs' sections
+there differ (two, facing each way, when the arc leaves the corner's plane). SolidCraft's own
+`cornered` names none of them either; the pin has no cornered sweep (an app route).
+
+`SweepFaces` gains `corners: Vec<CornerFaces>`: per corner (by the piece leaving it) the lead
+faces by `[loop][segment]` and the mitre-plane faces (an open chain's gap fills go there too).
+The lineage follows every piece a cut or a union makes of a face (`kept_all`, `taken_all`),
+where the walls take one. A run cut at both ends has its box faces sorted to a corner by the
+mitre plane nearest the face's plane (a box leaves faces on its mitre plane only). Other sweep
+routes give `corners` empty. Walls, caps and corners now name each face of the body once.
+
+Not in this slice: the circle's body round the out-of-plane corner is not clean for
+`scx_check` (SsiRefused, cylinder x torus at the corner), and the circle round the in-plane
+corner is refused by the runs' union (cylinder lead x torus meeting along the corner's
+tangent ring, "no closed form yet"). Both are scx-ssi cylinder x torus work, left to the next
+slice.
+
+Tests: added `scx-make sweep_corner_faces` (square and circle, both corners; an open chain):
+every face named once. None removed. sampled: none. retries: none. slow-downs: the lineage
+scans the cut's and the union's change lists once per corner face (a few faces per corner);
+not measured beyond the tests. pin-shape: none. Public API change in the swap-time doc.
 ## PF1702 as built (12-07, blend-sc1 slice 2)
 
 `Origin::Edge`'s doc (scx-brep changes.rs) says that a new edge named `Edge(e)` is a piece of

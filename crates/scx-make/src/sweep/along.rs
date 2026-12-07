@@ -548,6 +548,7 @@ pub(super) fn build(
                 start: None,
                 end: None,
                 walls,
+                corners: Vec::new(),
                 basis: None,
             },
         });
@@ -592,6 +593,7 @@ pub(super) fn build(
             start: Some(start),
             end: Some(end_cap),
             walls,
+            corners: Vec::new(),
             basis: None,
         },
     })
