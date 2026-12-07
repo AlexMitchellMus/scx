@@ -69,6 +69,7 @@ mod sweep_screw;
 mod sweep_selected;
 mod sweep_solid;
 mod sweep_turn;
+mod sweep_turn_faces;
 mod sweep_turn_planes;
 mod torus;
 

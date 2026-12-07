@@ -55896,3 +55896,34 @@ sampled: none. retries: none. slow-downs: no code changed; measured existing cos
 - Cost (instructions:u, best of 3, one pinned core, per call by repetition): the triangle crowned at G1, pin patch_edges_report 163.5M, scx patch_edges 367.4M (2.2x; refused before).
 - Tests: scx-make `iso_fill::a_triangle_takes_one_patch_about_a_pole` (one face, three borders, the point within the tolerance, one collapsed edge); scx-surfacing `fill::a_triangle_top_crowned_at_g1_is_the_pins_pole_crowned` (the pin's volume with its pole at `(0, 0)`, every rotation of the picks). Removed: scx-make `iso_fill::a_triangle_has_no_layout_here` (three corners have the pole layout now; on purpose).
 - sampled: none new. retries: none. slow-downs: the triangle's crowned fill 2.2x the pin's (new work where refused). solidcore bugs: `fill-pole-pick-order` (new). pin-shape: none.
+
+### ledger-sweep-3 port slice 1 as built (12-06): turns of curved bodies not of revolution
+
+- Pin: `swept_volume::turn_characteristic`, `revolution_turned` and the turn arms of `ops::swept_volume` (`cut_at_characteristics`, `sort`, `prism_embeds`). A curved body (planes, spheres, cylinders, cones, tori) that is not one body of revolution about the turn axis is cut on its characteristics. Its front faces are each swept and united with the body.
+- scx: `scx_make::sweep_turn_faces` (`Route::TurnFaces`), reached from `sweep_turn` after `sweep_turn_planes`, before `sweep_revolved`. Before this slice scx refused these cases (`Turned`).
+- Characteristics:
+  - plane: through the axis.
+  - sphere: the plane through the centre.
+  - cylinder, cone and torus whose axis meets the turn axis: the plane of both axes, plus the pin's level planes.
+  - parallel axes: the meridian plane, and for a torus the major-radius cylinder.
+  - coaxial: along.
+  - skew axes: typed `SkewAxes`, as the pin.
+  - The pin's `SMALL` 1e-12 and its 1e3 meeting slack are kept, with comments.
+- The cutting and leading code is now generic: `sweep_envelope::cut_at` and `leads_by` take any velocity field.
+- Each front face is checked one to one up front (`embeds`, typed `TurnCrosses`). A face vertex on the axis is refused `OnAxis`.
+- Walls (`sweep_selected::turned_surface`):
+  - A circle whose own axis meets the turn axis sweeps an exact sphere about the meeting point. A revolved generator would be singular where the circle's ends lie on the characteristic.
+  - A circle square to the turn axis sweeps its own plane: the pin's `flat_wall`, for circles.
+  - Other off-meridian circles sweep a `Revolution`.
+- Tests: `scx-make` `tests/sweep_turn_faces.rs`.
+  - A block bored across the axis, swung 0.8. The truth is the per-height swept-area integral, in closed form with the near and far notch terms, by quadrature over the bore.
+  - A grooved block, swung 0.6, against a closed form.
+  - A skew bore, refused `SkewAxes`.
+  - All three are also checked Solid by `scx_check`.
+- Left:
+  - Bodies of revolution that `sweep_revolved` refuses (Wrap, Gap, AcrossAxis, Profile), which the pin may build face by face.
+  - Flat walls of lines and splines square to the axis.
+  - The screw of curved faces (`hull_points`).
+- sampled: none. retries: none. solidcore bugs: none.
+- slow-downs: none on built cases; this route is new work only on cases refused before.
+- pin-shape: the face-by-face prism union, as the pin does it. The scx-idiom alternative is to join the front pieces into one sheet, as `sweep_turn_planes::front_sheet` does. It would gain one boolean instead of one per front face.
