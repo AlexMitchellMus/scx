@@ -56585,3 +56585,17 @@ edgeuse periodic adapters were moved by ledger-offset-6 before this slice).
 
 sampled: none new. retries: none. slow-downs: none (tests and ledger; one doc line in
 scx-surface). solidcore bugs: none. pin-shape: none.
+
+## ledger-misc-3 port slice 1 as built (12-06)
+
+Ledger rows that were `partial` only because the re-pin to 303f928276 touched their files, each checked against the pin's diff, plus the last left case of the planar edge read:
+
+- `nurbs::srf_adv::p6::sweep_scale` -> `scx_make::sweep::sweep` (whole): #24894 changed only its three skin calls to `skin_sweep_stations`, which keeps the pre-#24894 weight rule for sweeps; behaviour unchanged.
+- `nurbs::srf_adv::p5::skin_sweep_stations` -> replaced by `scx_make::sweep::skin::build` (the loft through the placed stations; weights kept exact, no skin rails).
+- `primitive_creation::p3::ruled::ruled_surface_from_offset` -> `scx_make::ruled::ruled` (whole): the #25333 refit is the not-needed part judged by ledger-misc-1 slice 1.
+- `topology::brep::seam_turn::join_at` -> `scx_brep::seam::chain::join_inner` (whole): the #25421 `at_a_pole` guard is not needed (ledger-brep-2 slice 2).
+- `prism::read::read_pieces`, `prism::read::free_form` -> `scx_planar::sketch_projection::edge_segment` / `edge_segments` (whole): an ellipse span within `conic_ellipse`'s margin of weight 1 is the held `Segment::Conic` since PF1614; new test `scx-planar edge_segment::a_conic_too_near_a_parabola_to_certify_reads_as_the_held_conic` (one span and two spans, points against the curve to 1e-12).
+
+Routed, not this slice: `BSplineCurve::assert_valid(_with)` (the DISPATCH GAP is PF1882, staffed area-ledger-nurbs3); `face::p1::complete_merged_face_seam` (boolean area, build::run_on); `planar_section::create_planar_section_curves` (PF1304 rest, tier L, boolean43); `eval::pcurve::insert_guide_knot` (PF1828, nurbs); `vertex_fans` rows (need a case the pin builds: PF1874 dropped as parity). `geom::section_reach` / `geom::bore_copies` stay deferred as app-level (OP4, coordinator 12-07).
+
+sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none. pin-shape: none.
