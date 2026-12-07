@@ -57324,6 +57324,24 @@ Test and ledger slice. No kernel code changed.
 - CI time: the two tests add about 3 s to the tests job (`tp_step` 2.5 s, 4 imports; `analytic` 0.5 s).
 - sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
 
+## ledger-blend-17 port slice 2 as built (12-06, area-ledger-blend-17-2)
+
+- **exact_mitre_curve, far_placed arm (pin e7a52f60c5), ported.** The end-face mitre's crease
+  (`end_face::mitre`, row PF1619) was always the march of the two rounds from Q to P, sampled.
+  Where both rounds are cylinders of one radius whose axes meet and P and Q lie on both
+  cylinders and on one of their planes of symmetry, the crease is now that plane's exact
+  ellipse arc P..Q (`end_face::exact_crease`, on `corner::plane_cut`, the cut the side-edge
+  arm already used in `corner::mitre`); anything else keeps the march. The pin also asks the
+  common face to be a plane; scx does not (the ellipse is the cylinders' intersection
+  whatever T is). `corner::{axis, meet_two, plane_cut}` and `PlaneCut::{param, arc}` became
+  `pub(crate)` for it.
+- Tests: `end_face_mitre::two_rounds_at_a_cut_corner_mitre_and_end_on_the_cut_face` now also
+  checks that the crease is one ellipse on `x = y` lying on both cylinders and that nothing is
+  sampled (r 0.25 and 0.5, Mitre and Auto). Volumes unchanged against the closed form.
+- Ledger: `blend_corner::exact_mitre_curve` partial -> ported.
+
+sampled: one removed (the equal-cylinder crease was `Owed` sampled; now exact). retries: none.
+slow-downs: none (a closed form replaces a march). solidcore bugs: none. pin-shape: none.
 ## ledger-ops-8 slice 1 as built (12-06, area-ledger-ops-8-1): the io big-net volume-sign rows
 
 Ledger slice. No code changed.
