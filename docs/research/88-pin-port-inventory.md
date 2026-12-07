@@ -49631,3 +49631,38 @@ the true order agree: at +x the r 3.5 piece, the plane, the r 60 piece, counter-
   Reported for a row; not this slice.
 - sampled: none. retries: none. slow-downs: none (one multiply-add per neighbouring pair in
   a sort already done; no extra pass). pin-shape: none. solidcore bugs: none.
+
+### PF1666 as built (2026-12-06)
+
+scx-difftest's fillets pin driver (`t_fillets.rs` `pin_run`, recorder only) was more lenient than
+the pin's own drivers. Its blend dedup took `sizes[i.min(len - 1)]`, so a call giving one edge
+two sizes (pt-629f6e9d, captured from the pin test `arguments_are_checked_before_the_kernel`,
+which expects `Error::Argument`) was recorded as a round at the last size. `pin_run` now reads a
+call as the pin's driver (solidcore-ops `tests/kernel_cases.rs`) and its `blend` do:
+
+- blend_dropping, blend_setback(_open): sizes that are neither one nor one per pick, or a size or
+  setback not finite, positive and at most `MAX_SIZE`, are `Error::Argument`, checked before a
+  repeated pick is dropped. (kernel_cases calls a length mismatch bad replay data; the pin's
+  `blend`, which the captured pin tests called, gives `Error::Argument`, and the pin's setback
+  tests give one size for three edges, so the API's reading is taken for both ops.) A captured
+  `null` size is a non-finite one (JSON has no NaN).
+- A missing or unknown `kind`, `turn` (absent is mitre), `sizes`, `setbacks`, chamfer `distance`,
+  `first`, `second` (exactly one of distance/angle), or variable `start`, `degree`, `knots`,
+  `radii`, a variable round's pick count other than one, or a pick past the record order is bad
+  replay data (`input`), never a refusal and never a default value.
+- A chamfer face query that fails stops the call (`failed`), as the pin's driver stops the case;
+  it was recorded as a refusal.
+
+**Re-recorded** fillets and fillets_pin_tests (driver hash changed; every other row byte-equal):
+pt-629f6e9d#0 pin built (volume 5993.5619) -> refused invalid argument (the pin test's answer). No other answer changed.
+
+**Other lenient drivers (not changed, reported):** the booleans call reader (`t_booleans.rs`)
+reads a boolean whose `params.op` is missing or unknown as an intersect and a boolean of more
+than two inputs as its first two (the pin's driver: bad data); no corpus call has either.
+`blend_setback_open` is not one of the pin driver's ops (its PORTED list); our driver runs it as
+`blend_setback` with filled corners. scx-rig's `blend_setback` accepts one size for many edges
+(as the pin's `blend`), stricter kernel_cases does not.
+
+Tests: added `t_fillets::the_pin_refuses_two_sizes_for_one_edge` (reads the recorded answer).
+None removed. sampled: none. retries: none. slow-downs: none (test driver only). solidcore bugs:
+none. pin-shape: none.
