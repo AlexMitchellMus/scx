@@ -49943,3 +49943,47 @@ docs/12 `sub-resolution-wall-pinched-to-four-fins`; the scx test names the slug.
 
 **Tests.** None added or removed (a doc comment names the slug). **Sampled:** none.
 **Retries:** none. **Slow-downs:** none (no code change). **Pin-shape:** none.
+## blend-rails3 port slice 2 as built (12-06, PF1663: a mate past the vertex)
+
+Branch `area-blend-rails3-2`. On the leaning L-step family, walls leaning out (lean -25 about `(1, -1, 0)`, -15 to -22
+about `(1, -1, 0)` with rest `r = 1`, -25 about `(1, -3, 0)`) put a mate (`ta` or `tb`, the round's rail on `T` at its
+section through `fa` / `fb`) past `V` along its rail. `concave_nxn::corner`'s `mate` turned the side's end tangent
+toward `V`, which there reverses it: the conic of `ta`..`tb` came out with a negative middle weight
+(`vertex_on_convex_side` could not build its chart curve: `concave_nxn_patch` `Table`), or the side folded back over
+the corner (`Finish` `SidesDisagree`). The pin (`calc_rail_rail_interpolation_with_solvers`) takes each rail's
+incoming tangent by its edge use's orientation (`same_orient1/2`): the direction the rail's run goes into the corner,
+whichever side of `V` the mate lies on. scx now takes the same: the rail's direction toward the face end at the corner
+(end 0 of the run's `over` backward, end 1 forward). The `NoRoom` refusal for a mate at `V` along the rail goes with
+the V test (the four-point distinctness check still refuses coincident corner points).
+
+Moved (scx vs pin volume; each Solid, no findings): lean -25 about `(1, -1, 0)` K 0.2 r 0.5 759.755381791255 vs
+759.767913926005 (1.65e-5); lean -25 about `(1, -3, 0)` K 0.2 r 0.5 773.807080197660 vs 773.811178188267 (5.3e-6);
+lean -20 about `(1, -1, 0)` K 0.1 r 1 768.846010680474 vs 768.775183094849 (9.2e-5); also refused on main and built
+now: -15 (793.422904606403 vs 793.449912182416, 3.4e-5), -18 (779.121719966004 vs 779.229885306427, 1.39e-4), -22
+(757.910685399412 vs 758.012866005492, 1.35e-4) about `(1, -1, 0)` K 0.1 r 1. With r 1 the corner face is large and its
+interior is not the pin's; main already sits 7.6e-5 off the pin on an untouched r 1 body (lean -20 about `(1, -3, 0)`,
+778.823863408191 vs 778.764422068453, identical before and after this change). Untouched cases (mates before `V`)
+give the same bodies.
+
+The two WR-300 bodies about `x` that built with a check finding (lean -25 K 0.2 r 0.5; lean -20 K 0.1 r 1: the corner
+face `Folds`) had a mate past `V` too: the reversed end tangent gave a side on `T` (and the WR-300 test on it) that
+was not the pin's, and the fill folded. Now Solid with no findings: 797.064210284217 vs the pin's 797.059030342390 (6.5e-6; was 797.040881613407,
+2.3e-5) and 795.574211379164 vs 795.558520277656 (2.0e-5; was 795.504994578052, 6.7e-5). The pin's own check
+(`check_brep` level 2) passes its bodies.
+
+Mapping: `fillet_geom::p2::FilletBrep::calc_rail_rail_interpolation_with_solvers`: partial (as before; the end
+tangents now the pin's incoming rail tangents; curved `T` left, PF1664).
+
+Tests: difftest `a_concave_nxn_corner_whose_mate_lies_past_the_vertex_builds` (the three refused row cases and the
+WR-300 lean -25 about `x`; Solid, clean, within 2e-5, or 1e-4 for r 1, of the pin). None removed.
+
+Cost (instructions:u, one pinned core, best of 3, op = run less a run that stops before the blend; volume and checks
+skipped): lean -25 about `(1, -3, 0)` K 0.2: scx 105.87e9 vs pin 100.98e9 (1.05x). Lean -25 about `(1, -1, 0)`: pin
+80.50e9, scx not measured (the run was lost). Refused on main, so no main figure.
+
+Count files: unchanged by this slice. A local bless on current main (with or without this change) turns three
+`RibTrace` sampled rows to `built -` (`16654-fillet-drum-rim-under-a-box/tube-standing-across-it-r4#12`,
+`pt-629037fc819560e5#0`) and one refusal message's `9.999999999999998` to `10`: drift on main, not committed here.
+
+sampled: none. retries: none. slow-downs: no work added (one sign chosen from the end index instead of a dot
+product). solidcore bugs: none. pin-shape: none.
