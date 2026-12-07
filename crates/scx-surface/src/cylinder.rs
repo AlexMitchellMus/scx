@@ -169,6 +169,19 @@ impl Cylinder {
         build(u, v, true, |cs, (h, _)| axes.at(cs, self.radius, h))
     }
 
+    /// Bounds of `|S_uu|`, `|S_uv|` and `|S_vv|` at every `uv`: `S_uu` is the radius times
+    /// the arcs' second rate ([`Arcs::rates_most`]), the others are zero. So the image of a
+    /// uv chord `(du, dv)` leaves the chord between its ends' points by at most an eighth of
+    /// `M_uu du^2 + 2 M_uv |du dv| + M_vv dv^2` (PF1723).
+    #[must_use]
+    pub fn second_partials_most(&self) -> [f64; 3] {
+        [
+            self.radius * self.arcs().rates_most()[1] * (1.0 + 2.0 * f64::EPSILON),
+            0.0,
+            0.0,
+        ]
+    }
+
     /// STEP's `(u, v)` at `uv`: the angle in radians (continuous, not reduced to a turn) and
     /// the height.
     #[must_use]

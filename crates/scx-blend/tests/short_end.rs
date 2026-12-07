@@ -20,8 +20,8 @@
 use core::f64::consts::PI;
 
 use scx_blend::{
-    BlendAsk, Chamfer, GeomError, InsertError, PlanError, RollWhy, Size, SizeError, TraceError,
-    blend,
+    BlendAsk, Chamfer, EdgeLaw, GeomError, InsertError, PlanError, RollWhy, Size, SizeError,
+    TraceError, blend,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -37,7 +37,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{LawRound, Measure, Section};
 use scx_testkit::relations::{Map, moved};
 
 fn mm(x: f64) -> Length {
@@ -796,5 +796,59 @@ fn larger_rounds_at_steeper_leans() {
             "lean {s} size {d}: {}",
             vol(&out)
         );
+    }
+}
+
+/// Row PF823: PF820's end on a net. The corpus edge rounded by radius laws that grow from 1
+/// to 1.5 (or to 1.5 and back) along it, rolling-ball and cross-section: curved laws and
+/// cross-section laws are nets, whose ends were refused `Crossing` (the old two-cut end). The
+/// rail on the leaning side now stops at the upright's end plane as a round's does. Truth:
+/// a valid solid with no face whose edges cross, the faces a round's, and the volume taken
+/// between the constant rounds' of the least and greatest radius (each their section's area
+/// by the edge's length, as in [`every_lean_size_and_side`]); a constant law takes the round's.
+#[test]
+fn a_law_round_whose_rail_stops_at_the_upright_s_end() {
+    let drop = 4.0;
+    for at in [At::world(), At::turned()] {
+        for s in [0.25, 0.6] {
+            let b = at.body([s, 0.25], drop);
+            for k in [1.0, -1.0] {
+                let e = at.edge(&b, [s, 0.25], drop, 1, k);
+                let foot = b.edge(e).unwrap().ends()[0];
+                let taken = |r: f64| at.section(s, drop, r, true) * at.length(s, drop);
+                for radii in [[1.0, 1.0].as_slice(), &[1.0, 1.5], &[1.0, 1.5, 1.0]] {
+                    for kind in [LawRound::RollingBall, LawRound::CrossSection] {
+                        let what = format!("lean {s} side {k} {radii:?} {kind:?}");
+                        let rs: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
+                        let law = EdgeLaw::new(Measure::Radius, kind, &rs, foot).unwrap();
+                        let ask = BlendAsk {
+                            edges: vec![e],
+                            size: Size::law(law),
+                            section: Section::Circle,
+                        };
+                        let out = with_cx(|cx| blend(&b, &[ask], cx))
+                            .unwrap_or_else(|x| panic!("{what}: {x:?}"))
+                            .done
+                            .body;
+                        assert_eq!(counts(&out), [13, 30, 19], "{what}");
+                        let class =
+                            with_cx(|cx| scx_check::check(&out, cx, Scope::Import).unwrap().class);
+                        assert_eq!(class, Class::Solid, "{what}");
+                        for f in out.faces() {
+                            if matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)) {
+                                assert!(!crossed(f), "{what}: the edges of {:?} cross", f.id());
+                            }
+                        }
+                        let gone = vol(&b) - vol(&out);
+                        let (lo, hi) = (taken(1.0), taken(1.5));
+                        if radii == [1.0, 1.0] {
+                            assert!((gone - lo).abs() <= 1e-11 * vol(&b), "{what}: {gone}");
+                        } else {
+                            assert!(lo < gone && gone < hi, "{what}: {gone} not in {lo}..{hi}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }
