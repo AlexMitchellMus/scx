@@ -169,7 +169,23 @@ pub(crate) fn station_meet(
         Some((curve.point(t), *jet.d.first()?))
     };
     let start = [fa.x, fa.y, fb.x, fb.y];
-    let lift0 = from - curve.point(lo);
+    // The source crease's own parameters on both offsets at a point of it (its feet there:
+    // an offset stands over its base along the normal, so the foot of a point of the base
+    // on the offset has that point's parameters), warm from `near`.
+    let feet = |at: Point3, near: [f64; 4], budget: &mut Budget| -> Option<[f64; 4]> {
+        let warm = |s: &Surface, uv: [f64; 2], budget: &mut Budget| {
+            let near = scx_num::vector2d::Point2::new(uv[0], uv[1]);
+            s.invert(at, Some(near), None, budget, stop)
+                .ok()
+                .map(|i| i.foot().at)
+        };
+        let ga = warm(sa, [near[0], near[1]], budget)?;
+        let gb = warm(sb, [near[2], near[3]], budget)?;
+        Some([ga.x, ga.y, gb.x, gb.y])
+    };
+    let Some(crease0) = feet(curve.point(lo), start, budget) else {
+        return Ok(None);
+    };
     let mut n: usize = 2;
     let mut last = f64::INFINITY;
     loop {
@@ -191,9 +207,9 @@ pub(crate) fn station_meet(
         for (slot, (ts, end)) in sides.iter_mut().zip([(&behind, None), (&ahead, to_point)]) {
             let mut side = Vec::with_capacity(ts.len());
             let mut near = start;
-            // the last station's offset from the source crease, carried to the next as its
-            // guess
-            let mut lift = lift0;
+            // the source crease's feet at the last station: the meet's parameters less these
+            // are carried to the next station as its guess
+            let mut crease = crease0;
             for (k, &t) in ts.iter().enumerate() {
                 budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
                 if k + 1 == ts.len()
@@ -208,28 +224,25 @@ pub(crate) fn station_meet(
                 let Some(dir) = along.normalized() else {
                     return Ok(None);
                 };
-                // Newton starts from the guess's feet on both offsets (warm from the last
-                // station's): from the last station alone it would start, next to a tangent
-                // end, where the offsets touch and the solve is singular
-                let guess = at + lift;
-                let warm = |s: &Surface, uv: [f64; 2], budget: &mut Budget| {
-                    let near = scx_num::vector2d::Point2::new(uv[0], uv[1]);
-                    s.invert(guess, Some(near), None, budget, stop)
-                        .ok()
-                        .map(|i| i.foot().at)
-                };
-                let (Some(ga), Some(gb)) = (
-                    warm(sa, [near[0], near[1]], budget),
-                    warm(sb, [near[2], near[3]], budget),
-                ) else {
+                // Newton starts from the source crease's feet here moved as far, in each
+                // face's parameters, as the last station lay from the crease's feet there.
+                // Not from the last station alone: next to a tangent end the offsets touch
+                // and the solve is singular. Not from the last station's lift in space
+                // either: where the faces' normals turn along the crease a stale lift lands
+                // between two nearby meets (a lens of the offsets), where the solve is
+                // singular again (row `PF1951`, the hood corner).
+                let Some(here) = feet(at, crease, budget) else {
                     return Ok(None);
                 };
-                let guessed = [ga.x, ga.y, gb.x, gb.y];
+                let mut guessed = here;
+                for ((g, n), c) in guessed.iter_mut().zip(near).zip(crease) {
+                    *g += n - c;
+                }
                 let Some((x, p)) = station([sa, sb], at, dir.as_vec(), guessed, within) else {
                     return Ok(None);
                 };
                 near = x;
-                lift = p - at;
+                crease = here;
                 side.push((t, p));
             }
             *slot = side;
@@ -633,6 +646,116 @@ mod tests {
                 (p - Point3::new(0.0, t, 0.0)).length() <= 1e-9,
                 "{t}: {p:?}"
             );
+        }
+    }
+
+    /// The pin's hood corner (`issue_1502_thicken_rim_halves`): two rational patches stitched
+    /// along the straight crease from `P20` to `P23`, tangent at its ends and bent by up to a
+    /// degree between, each moved 2 along its natural normal. The offsets cross twice near
+    /// each station: just off the crease (the meet) and again about a millimetre across it,
+    /// and they lie closest between the two, where a station's solve is singular. A stale lift
+    /// carried from the last station landed there (row `PF1951`); the crease's own feet moved
+    /// by the last station's offset in parameters start at the meet. Every station settles,
+    /// and the cubic lies on both offsets and within a few hundredths of the moved crease
+    /// (the far crossing is a millimetre off).
+    #[test]
+    fn the_hood_corners_crease_meets_its_offsets_next_to_the_crease() {
+        use scx_num::vector2d::Point2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        type P3 = [f64; 3];
+        const P20: P3 = [31.680702858445635, 30.0, 23.592012766927596];
+        const P23: P3 = [94.0, 60.0, 70.0];
+        let patch = |rows: [[P3; 3]; 2], w: [[f64; 3]; 2], vm: f64| {
+            let s = NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, vm, vm, vm]).unwrap(),
+                Net::new(2, 3, rows.iter().flatten().copied().collect()).unwrap(),
+                Some(Net::new(2, 3, w.iter().flatten().copied().collect()).unwrap()),
+            )
+            .unwrap();
+            Surface::Nurbs(Arc::new(s))
+        };
+        let a = patch(
+            [
+                [
+                    P20,
+                    [19.834329387008736, 30.0, 39.5],
+                    [2.4186774283160227E-15, 30.0, 39.5],
+                ],
+                [P23, [47.0, 60.0, 70.0], [0.0, 60.0, 70.0]],
+            ],
+            [[1.0, 0.8936627288855027, 1.0], [1.0, 1.0, 1.0]],
+            0.5,
+        );
+        let b = patch(
+            [
+                [
+                    [33.260610741372545, 30.0, 21.306848033223808],
+                    [32.510862160493126, 30.0, 22.47722741846382],
+                    P20,
+                ],
+                [
+                    [100.0, 59.151471862576145, 64.06030303803301],
+                    [100.0, 60.0, 70.0],
+                    P23,
+                ],
+            ],
+            [
+                [1.0, 1.0, 1.0],
+                [1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0],
+            ],
+            1.0,
+        );
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        let moved = |s: &Surface, budget: &mut Budget| {
+            let over = || match s {
+                Surface::Nurbs(n) => Some(n.domain()),
+                _ => None,
+            };
+            crate::surface::offset_over(s, Length::from_mm(2.0), over, 1e-7, budget, &stop)
+                .unwrap()
+                .surface
+        };
+        let (sa, sb) = (moved(&a, &mut budget), moved(&b, &mut budget));
+        let (p20, p23) = (Point3::from(P20), Point3::from(P23));
+        let source = Curve::Line(Line::through(p20, p23).unwrap());
+        let span = Extent1d::new(0.0, 1.0).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-6)).unwrap();
+        // the crease's ends moved: the faces' offsets agree there (tangent ends)
+        let (from, to) = (
+            sa.point(Point2::new(0.0, 0.0)),
+            sa.point(Point2::new(1.0, 0.0)),
+        );
+        let met = station_meet(
+            [&sa, &sb],
+            0.0,
+            (&source, span),
+            (from, 0.0),
+            Far::At(to),
+            res,
+            &mut budget,
+            &stop,
+        )
+        .unwrap()
+        .expect("every station settles");
+        for i in 1..16 {
+            let t = f64::from(i) / 16.0;
+            let p = met.curve.point(t);
+            for s in [&sa, &sb] {
+                let foot = s.invert(p, None, None, &mut budget, &stop).unwrap();
+                let gap = (s.point(foot.foot().at) - p).length();
+                assert!(gap <= 1e-4, "{t}: {gap}");
+            }
+            // the crease moved by the mean of the two offsets' lifts there
+            let c = source.point(t);
+            let lift = |s: &Surface, budget: &mut Budget| {
+                let f = s.invert(c, None, None, budget, &stop).unwrap().foot().at;
+                s.point(f) - c
+            };
+            let mid = c + (lift(&sa, &mut budget) + lift(&sb, &mut budget)) * 0.5;
+            assert!((p - mid).length() <= 0.05, "{t}: {:?}", p - mid);
         }
     }
 
