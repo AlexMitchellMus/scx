@@ -59466,6 +59466,49 @@ and radial-order checks) and scx-rig `ops::a_pinched_profile_translated_round_a_
 
 sampled: none. retries: none. slow-downs: none (unpinched routes unchanged; pinched was
 refused). solidcore bugs: `pinched-profile-turned-loses-its-holes` gains the L. pin-shape: none.
+
+## ledger-blend-51 slice 1 as built (12-06, area-ledger-blend51-1): the oblique tee (PF1966)
+
+The crease Boolean of an unequal mitre at a convex turn (PF1959's wall cut; the cube
+`[-20, 20]^3` cut by the cube turned `Ry(23.72 deg) Rx(25.13 deg)`, Round `Turn::Mitre`, r 2 then
+1.5) refused 5 of the 60 turn pairs `SsiPair { Cylinder, Cylinder, Unresolved }` (size 7e-6).
+The two rounds touch one wall, so their axes cross `R - r` apart: the cylinders are internally
+tangent at the point where their lines of contact cross, a nodal quartic. `scx_ssi`'s nodal
+closed form took that class only for square axes (the tangent tee), so the general path met
+the node and refused.
+
+Now `analytic::nodal` takes two cylinders whose axes cross at any angle (`crossing_cylinders`):
+Levin's pencil from the node, the cone `-e |v|^2 - r (v . a)^2 + R (v . b)^2 = 0` cut by
+`v . b = 1` is an ellipse in `(v . n, v . c)`, so a lobe is a rational quartic in `tan(psi/2)`
+as before; at square axes the formula is the old one up to a common factor. The oblique form's
+weight has a `sin(phi)` term, so the two ends of a lobe (both the node) carry different
+weights: the second Bezier piece is reparametrised by `rho^j` (the knot at 0 has full
+multiplicity) so the ends share one weight, within the interval bound. Near the tee the bound
+is the gap's only: `near = |gap| + sqrt((2R + |gap|)|gap|) / |s| + sqrt(5 r |gap|)(1 + |k| / |s|)`
+(`s`, `k` the sine and cosine of the axes' angle; from `L = (k s r sin psi +- |s| y) / s^2`,
+`y^2 = R^2 - (R - r + gap + r cos psi)^2` on the smaller cylinder), so a tilt off square is no
+longer an error term (the old near-tee's `tilt` terms are gone). `tangent_tee` (the blend's
+`turn.rs` tee section) still asks for square axes.
+
+Cases (`convex_turn_walls`, UNEQUAL): (0,3)+(3,10) and (1,2)+(2,11) build at the pin's removed
+14.670328502 (to 1e-6); (3,7)+(7,10) (pin drops a round), (0,10)+(4,10) and (5,6)+(5,11) (pin
+refuses `TrimLeaks`) build 14 faces within the bracket. UNEQUAL 53 -> 58 rows; the 2 left are
+PF1965 (Cap).
+
+Cost (instructions:u, op alone, best of 3, one core): before (refused) 0.578, 0.479, 0.190,
+0.613, 0.521 G; after (built) 0.086, 0.087, 0.132, 0.111, 0.064 G; the pin 1.394, 1.378, 0.288,
+1.443, 1.114 G.
+
+Tests: scx-ssi `nodal::tests::oblique_cylinders_internally_tangent` (exact, the smaller's
+`(psi, L)` closed form as truth, both orders, two scales),
+`two_rounds_on_one_wall_meet_in_the_near_oblique_tee` (the case's pair, rounded axes),
+`cylinders_near_the_tee_state_how_far` changed on purpose: tilts at `R - r` exactly are now
+the exact oblique class (stated 0, within 1e-12 R), the 1.5 tol/R tilt is built (was General),
+and half-radian rows added (exact, near, past). scx-blend `convex_turn_walls` UNEQUAL +5 rows.
+
+sampled: none. retries: none. slow-downs: none (the 5 cases 0.11-0.69x their refusals; pairs
+newly in the class skip the general trace). solidcore bugs: none new (`pin-mitre-drops-a-round`
+for (3,7)+(7,10)). pin-shape: none.
 ## ledger-offset-30 slice 1 as built (12-06, area-ledger-offset30-1): the hood corner's crease meet settles (PF1951)
 
 - PF1951 (the pin's hood corner, `issue_1502_thicken_rim_halves`, Out 2): the offsets of the two faces cross
