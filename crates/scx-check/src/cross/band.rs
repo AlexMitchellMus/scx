@@ -475,7 +475,9 @@ fn band_of(
         // perf: a tube turns a pair refused at once (procedural, unbanded) into one asked as
         // nets in many boxes (1207 r0-5#3: 31 to 108 asks a pair, 5 to 55 with the tube's
         // boxes merged; round and check 39.7e9 -> 69.8e9 -> 64.0e9 instructions; PF1603,
-        // PF1617, SD81).
+        // PF1617, SD81). A crease's tube (PF1541) is laid where the pair was asked whole
+        // before: rig 16806's plane x loft creases 0.09 s -> 0.6 s a pair (whole check
+        // 202.5e9 -> 229.1e9), 23077 12.2e9 -> 15.9e9 (docs/research/88 check20 slice 1).
         // A pcurve that is not a side of the box gets a tube along it (module doc, "Tubes"),
         // at a crease as at a smooth joint; on a closed surface its claims are proved on the
         // periodic cover.

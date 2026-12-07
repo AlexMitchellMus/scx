@@ -50446,3 +50446,31 @@ Branch `area-boolean54-1`, test only. PF746 said `imprint::Build::carried` moves
 **Helix kind: blocked earlier.** A shared helix edge needs two threads overlapping along one helix. Thread A is the MK6 square thread, one turn. Thread B is A turned by pi or pi/2 about the axis and raised to match. scx refuses before imprint: at a half turn, stage 2's edge-on-wall test gives `Nurbs { EdgeSurface }`; at a quarter turn, the coincident screw walls give `SsiPair { Procedural, Procedural, Untraced }`. The pin builds all 24 runs (pieces and joined, union, intersection and subtraction, both orders; union `51.836` = 1.5 x 11 pi and `43.197`). Filed as PF1684, the next slice of this area. On the way: a rod entering the round thread's first part is `SsiPair { Cylinder, Procedural, Uncertified }` in scx, and the pin builds it (union `8.71816`). That is PF1685, for an SSI builder.
 
 **Test** (`scx-make/tests/screw_boolean.rs`): `a_rod_on_a_round_threads_start_face_shares_its_rim` has four seam pairs x four runs and takes 35 s locally. It passes on main as it stands. No test is removed. No ledger keys change: the pin has no `carried`, because SMLib keeps each operand's pcurves.
+
+## PF1541 check20 slice 1 as built (12-06, area-check20-1): crease tubes, tubes on closed surfaces
+
+**Re-measure by bucket (main aefab8891).** Same bodies as check18 (rig dump, `Scope::Full`, budget 2^24), with each side of every shared edge traced through `band_of` (local only). check18's "crease" bucket is mostly something else:
+- 23077 (x2 bodies, pairs 0x4 and 1x5 each): Sphere x NURBS creases at 90 degrees, accuracies 8e-8. The sphere side's pcurve runs through its box (0.038 off the side, band 1.9e-4 wide) on a surface closed in `u`, so it had no tube. The NURBS wall beside it is narrower (0.031 mm across) than the crease's reach, and a crease band was not cut to `WIDEST`. Pair 1x4 shares only the two vertices.
+- 16806 x4: NURBS x NURBS creases at 115 degrees. One face's accuracy on the edge is 1.01851e-5 against an allowance of 1.01852e-5, so no band route can prove the pair, through the edge or through the images. This is PF1511's crease accuracy (ruled route A, exact crease curve), not a check gap.
+- 15513 x3: smooth joints (theta about pi) of thicken nets, side bands, accuracies 5.4e-6 to 1.05e-5. This is the 4567-rim class: the image link is taken, and where `images_apart` proves the gap (3.3e-6), the gap plus the side's own accuracy is still over 1e-5. Accuracy-bound.
+- 4492 result: Cylinder x Cylinder crease at 120 degrees. Both pcurves run through their boxes (3.0 off the side) on closed cylinders.
+
+**What.** `scx-check` cross/band.rs and band/tube.rs:
+- A tube is laid at a crease as at a smooth joint. The tube's proof never reads the angle, and the Cramer bound at a crease is the side band's own.
+- On a surface closed in `u` or `v` (tube module doc, "Closed surfaces"), the region is the union of the loops' region moved by whole periods. So the tube's claim "no other boundary piece meets the segment" is also checked for every boundary piece moved by each whole period that brings its box to meet the piece's hull `H`, the edge's own pieces in `T` included. That is `lifts`: the moves are counted from the boxes, each moved box is widened by its rounding, and where `H` spans a period the piece is not banded. `contains_uv` already reads lifts for the far-side test.
+- A crease's band is cut to `WIDEST` of the box, as a smooth joint's is. The proof holds at any width, and at the cut a crease band still reaches hundreds of allowances from the other face (23077's wall).
+- No constant, tolerance or budget changed, nothing sampled, no pin function (the pin's check has no face-crossing test).
+
+**Moved (rig dump, 2^24).** 4492 result: SsiRefused x1 -> clean. 23077 and 23077-r50 results: x3 -> x2 each (1x5 proved). No other body's findings changed (1525, 15513 x3, 16806, 4567 x2 the same).
+
+**Left on 23077 (0x4 and 1x4).** Both refuse at the vertex where faces 0, 1 and 4 meet (beside the sphere's seam). The tube drops an end run of 0.52 mm there (n = 16), so the corner ball is asked, and `corner::local` returns Open: the wall meets the sphere square, so it is not a graph over the sphere's tangent plane (`meet_reach`'s height Hessian is None). The corner ball is built for near-tangent corners. A transversal-corner rule (faces crossing at an angle at V meet near V only along their shared edges) would be a new design: asked of the coordinator.
+
+**Cost** (whole `Scope::Full` check of the saved body, instructions:u, one pinned core, best of 3, budget 2^24, main -> branch):
+- 4492 result: 0.04 G -> 0.94 G (the pair refused at once on main and is now proved);
+- 23077 result: 12.17 G -> 15.92 G (1.31x); 23077-r50 result: 11.94 G -> 15.38 G (1.29x);
+- 16806 result: 202.48 G -> 229.11 G (1.13x): its plane x loft crease pairs (0x7, 0x9, decided on main too) are now asked around a tube, 0.09 s -> 0.6-0.67 s each;
+- 4567 result: 242.60 G -> 248.79 G (1.03x); 4567 input, 1525 result, 15513 out result: unchanged.
+`// perf:` at the tube choice in `band_of`. Corpus not measured (batch case-cost).
+
+- Tests: `cross::band::tests::a_crease_on_a_closed_surface_is_banded_by_tubes` (testkit `cut_sphere`: the cut's crease on a closed sphere and on the disc gets two tubes); `cross::band::tube::tests::a_boundary_piece_a_period_away_is_lifted_onto_the_tube` (a piece beside `u = 1` is lifted onto `H` beside `u = 0`, one in the middle is not, `H` spanning a period is refused, no lift without a closed axis). scx-check's tests all pass. None removed.
+- retries: none (the tube is chosen from the geometry up front; a tube not proved leaves the pair asked whole, as for any unproved band). slow-downs: as in Cost (16806 1.13x, 23077 1.29-1.31x, 4567 result 1.03x, 4492 0.04 G -> 0.94 G now decided); corpus not measured (batch case-cost). sampled: none. solidcore bugs: none. pin-shape: none.
