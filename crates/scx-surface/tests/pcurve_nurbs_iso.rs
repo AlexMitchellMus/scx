@@ -18,10 +18,11 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 use std::sync::Arc;
 
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{PcurveError, Surface, pcurve_of};
@@ -550,4 +551,59 @@ fn a_circle_on_one_span_of_several_is_its_iso_line() {
     // past the quarter's arc into a sliver's: no one span holds it
     let past = Extent1d::new(FRAC_PI_2 - 1e-3, PI - 0.1).unwrap();
     assert!(pcurve_through(&good, &nurbs, at, past, res()).is_none());
+}
+
+/// PF1794: the parabola sheet `z = x^2 / 20` over `0 <= x, y <= 10` (cubic in `u in [0, 1]`,
+/// linear in `v in [0, 10]`), its side rows the lines `x = 0` and `x = 10` along `y` written
+/// on `t in [0, 1]` (direction 10 long), forward and backward: each is the row at `u = 0` or
+/// `1`, `v = 10 t` (or `10 - 10 t`), exactly; and a line at another pace inside, at
+/// `x = 5` (`u = 1/2`).
+#[test]
+fn a_line_at_another_pace_along_a_straight_row_is_the_affine_line() {
+    let pts = [
+        [0.0, 0.0],
+        [10.0 / 3.0, 0.0],
+        [20.0 / 3.0, 5.0 / 3.0],
+        [10.0, 5.0],
+    ];
+    let mut net = Vec::new();
+    for [x, z] in pts {
+        net.push([x, 0.0, z]);
+        net.push([x, 10.0, z]);
+    }
+    let s = NurbsSurface::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap(),
+        Net::new(4, 2, net).unwrap(),
+        None,
+    )
+    .unwrap();
+    let surf = Surface::Nurbs(Arc::new(s));
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    for (x, u) in [(0.0, 0.0), (10.0, 1.0), (5.0, 0.5)] {
+        let z = x * x / 20.0;
+        for back in [false, true] {
+            let (o, d) = if back {
+                (Point3::new(x, 10.0, z), Vec3::new(0.0, -10.0, 0.0))
+            } else {
+                (Point3::new(x, 0.0, z), Vec3::new(0.0, 10.0, 0.0))
+            };
+            let c = Curve::Line(Line::new(o, d).unwrap());
+            let pc = pcurve_of(&c, &surf, over, res()).unwrap();
+            let Curve2::Line(_) = &pc else {
+                panic!("not a line: {pc:?}")
+            };
+            for k in 0..=40 {
+                let t = k as f64 / 40.0;
+                let uv = pc.point(t);
+                let v = if back { 10.0 - 10.0 * t } else { 10.0 * t };
+                assert!(
+                    (uv.x - u).abs() <= 1e-12 && (uv.y - v).abs() <= 1e-12,
+                    "x {x} back {back}: {uv:?} at {t}"
+                );
+                let gap = (surf.point(uv) - c.point(t)).length();
+                assert!(gap <= 1e-9, "lifts {gap} off at {t}");
+            }
+        }
+    }
 }

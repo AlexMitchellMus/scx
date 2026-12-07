@@ -21,6 +21,7 @@
 //! | such a curve whose certified axis or band check (interval subdivision) can neither pass nor fail | [`PcurveError::Undecided`] |
 //! | such a curve meeting the axis at an end, or whose angle spans a band half a period wide or more about the straight line between its ends' | [`PcurveError::NoClosedForm`] |
 //! | a curve within the tolerance of a NURBS surface's iso curve at every parameter (certified: a side row, or an iso inside the domain) on that surface | [`Line2`]: `t -> (f, t)` or `(t, f)`, at the surface's own parameter |
+//! | a line within the tolerance of a NURBS surface's straight iso curve, at a parameter affine in the surface's (certified the same way, PF1794) | [`Line2`]: `t -> (f, a + s t)` or `(a + s t, f)` |
 //! | any other curve on a NURBS surface | [`PcurveError::NoClosedForm`] |
 //! | a NURBS curve within the tolerance of a procedural surface's net iso curve (a screw wall's row), as it runs or reversed, lifting onto it through the definition | [`Line2`] on the net's uv, which is the surface's: `t -> (t, f)`, or `(-t, f)` reversed |
 //! | circle about a procedural revolution's axis at a generator parameter that turns to it (a rim: the range's ends, or a line generator's exact root) | [`AngleLine2`] in `u`, the turn parameter's arc map, `v` fixed (row PF1135) |
@@ -678,6 +679,14 @@ pub fn pcurve_standing(
     {
         return Ok((pc, fit));
     }
+    // The same row run at another pace: the line's parameter affine in the row's but not
+    // equal to it (PF1794: a sheet's side line over `t in [0, 1]` on a row of `v in [0, 10]`).
+    if let (Curve::Line(l), Surface::Nurbs(s)) = (curve, surface)
+        && let Some(pc) = affine_iso(l, s, over, tol)
+        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+    {
+        return Ok((pc, fit));
+    }
     // A circle that is a NURBS face's iso curve, a single rational quadratic arc of the
     // face's own (the sweep of a conic): the exact angle line through that arc's map, in
     // the circle's own angle (row `PF500`). Where it does not hold, the fit takes it, as
@@ -1173,6 +1182,94 @@ fn nurbs_iso(
         };
         on(axis, f)
     })
+}
+
+/// A line on a straight iso curve of a NURBS surface whose parameter is affine in the
+/// iso's (PF1794): the pcurve `t -> (f, a + (b - a) (t - t0) / (t1 - t0))`, or with `u` and
+/// `v` swapped, over `over = [t0, t1]`. The row `f` is a side of the domain where the side's
+/// iso holds the line, else the line's start's foot; each end `a`, `b` is an end of the
+/// iso's domain where the iso's point there is the line's end within `tol`, else the end's
+/// foot. Certified as [`nurbs_iso`] is: the iso stands within `tol` of the line read on the
+/// iso's parameter (the degree-1 form between the line's ends over `[a, b]`, which is the
+/// line under the affine map exactly to the rounding of its ends), by
+/// [`scx_nurbs::deviation::distance_within`]. A row on both sides of an open surface is left
+/// to the fit, as [`nurbs_iso`] leaves it. `None` where no row holds the line.
+fn affine_iso(
+    line: &scx_curve::Line,
+    surface: &NurbsSurface<3>,
+    over: Extent1d,
+    tol: f64,
+) -> Option<Curve2> {
+    let (t0, t1) = (over.min(), over.max());
+    let ends = [line.point(t0), line.point(t1)];
+    let foot = |p: Point3| {
+        crate::nurbs_invert::invert(
+            surface,
+            p,
+            None,
+            None,
+            &mut Budget::new(ISO_BUDGET),
+            &Stop::new(),
+        )
+        .ok()
+        .map(|i| i.into_foot().at)
+    };
+    let feet = [foot(ends[0])?, foot(ends[1])?];
+    let fixed = |axis: ParamAxis, at: Point2| match axis {
+        ParamAxis::U => at.x,
+        ParamAxis::V => at.y,
+    };
+    // The pcurve on the row `f` of `axis`, when that row holds the line.
+    let on = |axis: ParamAxis, f: f64| -> Option<Curve2> {
+        let iso = surface.iso(axis, f).ok()?;
+        let d = surface.knot_vector(other(axis)).domain();
+        let at = |p: Point3, foot: Point2| {
+            [d.min(), d.max()]
+                .into_iter()
+                .find(|&e| {
+                    let side = if e == d.max() {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    };
+                    iso.point(e, side)
+                        .is_ok_and(|q| Point3::new(q[0], q[1], q[2]).distance(p) <= tol)
+                })
+                .unwrap_or_else(|| fixed(other(axis), foot))
+        };
+        let (a, b) = (at(ends[0], feet[0]), at(ends[1], feet[1]));
+        let (lo, hi, pts) = if a < b {
+            (a, b, [ends[0], ends[1]])
+        } else if b < a {
+            (b, a, [ends[1], ends[0]])
+        } else {
+            return None;
+        };
+        let k = KnotVector::new(1, vec![lo, lo, hi, hi]).ok()?;
+        let form = NurbsCurve::new(k, pts.map(Point3::to_array).to_vec(), None).ok()?;
+        let dist = scx_nurbs::deviation::distance_within(&iso, &form, [lo, hi]).ok()?;
+        if dist > tol {
+            return None;
+        }
+        let pace = (b - a) / (t1 - t0);
+        let (origin, dir) = match axis {
+            ParamAxis::U => (Point2::new(f, a - pace * t0), Vec2::new(0.0, pace)),
+            ParamAxis::V => (Point2::new(a - pace * t0, f), Vec2::new(pace, 0.0)),
+        };
+        Line2::new(origin, dir).ok().map(Curve2::Line)
+    };
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let sides = surface.knot_vector(axis).domain();
+        match (on(axis, sides.min()), on(axis, sides.max())) {
+            (Some(pc), Some(_)) if surface.period(axis).is_some() => return Some(pc),
+            (Some(_), Some(_)) => return None,
+            (Some(pc), None) | (None, Some(pc)) => return Some(pc),
+            (None, None) => {}
+        }
+    }
+    [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .find_map(|axis| on(axis, fixed(axis, feet[0])))
 }
 
 /// A circle on a NURBS surface's iso curve that is one standard-form rational quadratic arc
