@@ -989,10 +989,12 @@ pub(super) struct CurveToNurbs<'a> {
     /// The net box's diagonal and centre, for the nearest point search's gap.
     diagonal: f64,
     centre: [f64; 3],
+    /// The gap each point's nearest point search may certify (`Aim::point_gap`).
+    wide: f64,
 }
 
 impl<'a> CurveToNurbs<'a> {
-    pub(super) fn new(curve: &'a Curve, n: &'a NurbsSurface<3>) -> Self {
+    pub(super) fn new(curve: &'a Curve, n: &'a NurbsSurface<3>, wide: f64) -> Self {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         for p in n.points().points() {
@@ -1010,6 +1012,7 @@ impl<'a> CurveToNurbs<'a> {
             n,
             diagonal: d.hi,
             centre: [mid(l0, h0), mid(l1, h1), mid(l2, h2)],
+            wide,
         }
     }
 }
@@ -1065,7 +1068,8 @@ impl Field for CurveToNurbs<'_> {
         let q = self.curve.point(t);
         let qi = [Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z)];
         let (inv, gap) =
-            nurbs_invert::invert_gapped(self.n, q, None, None, budget, stop).map_err(short)?;
+            nurbs_invert::invert_gapped(self.n, q, None, None, self.wide, budget, stop)
+                .map_err(short)?;
         let foot = inv.foot();
         let uv = foot.at;
         let s = point_over(self.n, [Ivl::from(uv.x), Ivl::from(uv.y)]).unwrap_or([Ivl::whole(); 3]);

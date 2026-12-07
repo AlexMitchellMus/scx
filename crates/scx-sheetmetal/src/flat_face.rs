@@ -39,15 +39,17 @@
 //! D. Fuchs and S. Tabachnikov, *More on paperfolding*, Amer. Math. Monthly 106 (1999);
 //! N. J. Higham, *Accuracy and Stability of Numerical Algorithms* (2002), §3.1 (`γ_n`).
 
+use core::f64::consts::TAU;
 use core::fmt;
 
+use scx_curve::{AngleAxis, AngleLine2, AngleWave2};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::motion2::Rigid2;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_nurbs::NurbsCurve;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_planar::Segment;
 
 use crate::face_chart::{ChartRefusal, FaceChart, Kind};
@@ -178,6 +180,57 @@ impl From<ChartRefusal> for FaceRefusal {
 #[must_use]
 pub fn along(c: &NurbsCurve<2>, forward: bool) -> NurbsCurve<2> {
     if forward { c.clone() } else { c.reversed() }
+}
+
+/// A use's pcurve as [`develop_face`] reads it, run with its loop: a NURBS curve, or an
+/// angle line (`AngleLine2`, a line in angle and height) between two of its parameters. The
+/// angle line has no NURBS form in the arcs uv when its height moves with its angle (a helix
+/// on a cylinder, PF1916), but a cylinder's chart is linear in the angle, so its image there
+/// is the line between its ends' (the pin's radians uv made it a straight pcurve).
+#[derive(Clone, Debug, PartialEq)]
+pub enum UvPiece {
+    /// A NURBS pcurve.
+    Nurbs(NurbsCurve<2>),
+    /// An angle line run from its parameter `run[0]` to `run[1]`.
+    Angle {
+        /// The angle line.
+        line: AngleLine2,
+        /// Its parameters at the use's start and end.
+        run: [f64; 2],
+    },
+    /// An angle wave (a plane's oblique section of a cylinder, on the cylinder) run from its
+    /// parameter `run[0]` to `run[1]`.
+    Wave {
+        /// The angle wave.
+        wave: AngleWave2,
+        /// Its parameters at the use's start and end.
+        run: [f64; 2],
+    },
+}
+
+impl From<NurbsCurve<2>> for UvPiece {
+    fn from(c: NurbsCurve<2>) -> Self {
+        Self::Nurbs(c)
+    }
+}
+
+impl UvPiece {
+    /// The piece run the other way for a backward use ([`along`] for a NURBS one; an angle
+    /// line's run swapped), each exact.
+    #[must_use]
+    pub fn along(&self, forward: bool) -> Self {
+        match self {
+            Self::Nurbs(c) => Self::Nurbs(along(c, forward)),
+            Self::Angle { line, run: [a, b] } => Self::Angle {
+                line: *line,
+                run: if forward { [*a, *b] } else { [*b, *a] },
+            },
+            Self::Wave { wave, run: [a, b] } => Self::Wave {
+                wave: *wave,
+                run: if forward { [*a, *b] } else { [*b, *a] },
+            },
+        }
+    }
 }
 
 /// The reflection `(x, y) -> (x, -y)` of a point.
@@ -502,7 +555,7 @@ pub fn develop_certified_face(
 /// pcurve whose spans are not had; [`FaceRefusal::LoopOpen`].
 pub fn develop_face(
     chart: &FaceChart,
-    loops: &[Vec<NurbsCurve<2>>],
+    loops: &[Vec<UvPiece>],
     target: f64,
 ) -> Result<FlatFace, FaceRefusal> {
     if loops.is_empty() || loops.iter().any(Vec::is_empty) {
@@ -523,7 +576,148 @@ pub fn develop_face(
 }
 
 /// The flat image of one pcurve ([`develop_face`]).
-fn flat_edge(chart: &FaceChart, c: &NurbsCurve<2>, target: f64) -> Result<FlatEdge, FaceRefusal> {
+fn flat_edge(chart: &FaceChart, c: &UvPiece, target: f64) -> Result<FlatEdge, FaceRefusal> {
+    match c {
+        UvPiece::Nurbs(c) => nurbs_edge(chart, c, target),
+        UvPiece::Angle { .. } | UvPiece::Wave { .. } => angle_edge(chart, c, target),
+    }
+}
+
+/// The flat image of an angle line or an angle wave run over `run` (PF1916). On a cylinder
+/// whose angle is `u` on the curve's own arcs, an angle line is the line between its ends'
+/// images: the chart is linear in the angle and the line's height affine in it; each end is
+/// the pcurve's at its parameter (on the arc inside the run at a break, as
+/// [`develop_face`]'s other ends), bounded by the chart's point rounding. An angle line on a
+/// cone (a spiral in the flat) and an angle wave on a cylinder (a sinusoid in the flat) are
+/// certified Hermite spans of their closed-form images ([`curve_in_angle`]). Anything else, or
+/// a run past a turn, is [`FaceRefusal::NoExactImage`].
+fn angle_edge(chart: &FaceChart, c: &UvPiece, target: f64) -> Result<FlatEdge, FaceRefusal> {
+    let (arcs, [a, b]) = match c {
+        UvPiece::Angle { line, run } if line.axis() == AngleAxis::U => (line.arcs(), *run),
+        UvPiece::Wave { wave, run } => (wave.arcs(), *run),
+        _ => return Err(FaceRefusal::NoExactImage),
+    };
+    let on_turn = chart.arcs() == Some(arcs) && arcs.is_turn();
+    // The run within one turn, so the image does not wrap past the chart's seam.
+    let within = a.is_finite() && b.is_finite() && (b - a).abs() <= TAU && a != b;
+    if !(on_turn && within) {
+        return Err(FaceRefusal::NoExactImage);
+    }
+    match (chart.kind(), c) {
+        (Kind::Cylinder, UvPiece::Angle { line, .. }) => {
+            let (inside_a, inside_b) = if a < b {
+                (Approach::Above, Approach::Below)
+            } else {
+                (Approach::Below, Approach::Above)
+            };
+            let (p, q) = (
+                line.jet::<0>(a, inside_a).point,
+                line.jet::<0>(b, inside_b).point,
+            );
+            Ok(FlatEdge::Line {
+                start: chart.point(p)?,
+                end: chart.point(q)?,
+                ends: [chart.point_bound(p)?, chart.point_bound(q)?],
+            })
+        }
+        (Kind::Cone, UvPiece::Angle { .. }) | (Kind::Cylinder, UvPiece::Wave { .. }) => {
+            curve_in_angle(chart, c, [a, b], target)
+        }
+        _ => Err(FaceRefusal::NoExactImage),
+    }
+}
+
+/// A pcurve's height at a parameter: its value, its rate and its rounding ([`curve_in_angle`]).
+type Height = Box<dyn Fn(f64) -> (f64, f64, f64)>;
+
+/// The certified Hermite spans of an angle line on a cone or an angle wave on a cylinder
+/// over `[a, b]` ([`angle_edge`]), on `s = |t - a|`. Its angle is `start + sense t`, put on
+/// the chart's turn by the whole turns between it and the chart's angle at `a` (`Arcs::angle`
+/// of the pcurve's `u` there); its height is the line's `other + rate t` or the wave's
+/// `mean + c cos t + d sin t`. Each node's point and rate come from the chart in the angle
+/// ([`FaceChart::angle_jet`]), the fourth derivative's bound in closed form
+/// ([`FaceChart::angle_fourth`]: the height's derivatives are the rate (a line) or at most
+/// `hypot(c, d)` (a wave)).
+fn curve_in_angle(
+    chart: &FaceChart,
+    c: &UvPiece,
+    [a, b]: [f64; 2],
+    target: f64,
+) -> Result<FlatEdge, FaceRefusal> {
+    let arcs = chart.arcs().ok_or(FaceRefusal::NoExactImage)?;
+    let (start, sense, u_at_a) = match c {
+        UvPiece::Angle { line, .. } => (line.start(), line.sense(), line.point(a).x),
+        UvPiece::Wave { wave, .. } => (wave.start(), wave.sense(), wave.point(a).x),
+        UvPiece::Nurbs(_) => return Err(FaceRefusal::NoExactImage),
+    };
+    let sign = sense.sign();
+    let raw = start + sign * a;
+    let turns = ((arcs.angle(u_at_a) - raw) / TAU).round();
+    let off = TAU * turns;
+    if !off.is_finite() {
+        return Err(FaceRefusal::NotFinite);
+    }
+    let dir = if b > a { 1.0 } else { -1.0 };
+    let len = (b - a).abs();
+    // height, its rate in t and its rounding, and the bounds on its derivatives one to four
+    let (height, v_most): (Height, [f64; 4]) = match c {
+        UvPiece::Angle { line, .. } => {
+            let (o, r) = (line.other(), line.rate());
+            (
+                Box::new(move |t: f64| {
+                    let v = o + r * t;
+                    (v, r, gamma(2) * (o.abs() + (r * t).abs()))
+                }),
+                [r.abs(), 0.0, 0.0, 0.0],
+            )
+        }
+        UvPiece::Wave { wave, .. } => {
+            let mean = wave.mean();
+            let (cc, ds) = wave.amplitudes();
+            let amp = scx_num::fmath::hypot(cc, ds) * (1.0 + gamma(4));
+            (
+                Box::new(move |t: f64| {
+                    let (sn, cs) = scx_num::fmath::sin_cos(t);
+                    let v = mean + cc * cs + ds * sn;
+                    let v1 = -cc * sn + ds * cs;
+                    (v, v1, gamma(8) * (mean.abs() + cc.abs() + ds.abs()))
+                }),
+                [amp; 4],
+            )
+        }
+        UvPiece::Nurbs(_) => return Err(FaceRefusal::NoExactImage),
+    };
+    // the flat radius at most its larger end's on a cone (affine in the height, which a line
+    // runs monotonically); a wave is taken on a cylinder only
+    let rho_most = match c {
+        UvPiece::Angle { .. } => {
+            let (va, _, _) = height(a);
+            let (vb, _, _) = height(b);
+            let r = |v: f64| chart.flat_radius(v).map(|r| r.unwrap_or(0.0));
+            r(va)?.max(r(vb)?) * (1.0 + gamma(8))
+        }
+        _ => 0.0,
+    };
+    let fourth = chart
+        .angle_fourth(1.0, v_most, rho_most)
+        .ok_or(FaceRefusal::NoExactImage)?;
+    let at = |s: f64| -> Result<(Point2, f64, Vec2, f64), FaceRefusal> {
+        let t = if s == len { b } else { a + dir * s };
+        let phi = start + sign * t + off;
+        let dphi = gamma(2) * (start.abs() + t.abs() + off.abs());
+        let (v, v1, dv) = height(t);
+        let j = chart
+            .angle_jet((phi, dphi), (v, dv), (dir * sign, dir * v1))?
+            .ok_or(FaceRefusal::NoExactImage)?;
+        // the parameter's own rounding (a product and a sum) carried by the rate
+        let ds = gamma(2) * (a.abs() + s) * (j.rate.x.abs() + j.rate.y.abs());
+        Ok((j.point, j.point_bound + ds, j.rate, j.rate_bound))
+    };
+    hermite_spans(&[[0.0, len]], fourth, target, at)
+}
+
+/// The flat image of one NURBS pcurve ([`develop_face`]).
+fn nurbs_edge(chart: &FaceChart, c: &NurbsCurve<2>, target: f64) -> Result<FlatEdge, FaceRefusal> {
     if let Some([a, b]) = straight(c)
         && let Some(edge) = iso_segment(chart, a, b)?
     {
@@ -577,7 +771,7 @@ fn iso_segment(chart: &FaceChart, a: Point2, b: Point2) -> Result<Option<FlatEdg
             let sweep = arcs.angle(b.x) - arcs.angle(a.x);
             let (start, end) = (chart.point(a)?, chart.point(b)?);
             // A sweep within its rounding of a full turn or past it has no arc of two ends.
-            if sweep.abs() >= core::f64::consts::TAU * (1.0 - gamma(8)) || start == end {
+            if sweep.abs() >= TAU * (1.0 - gamma(8)) || start == end {
                 None
             } else {
                 // The flat angle is -sin(half-angle) times the arcs angle, so the arc turns
@@ -667,6 +861,31 @@ fn straight_spans(
         .zip(cuts.iter().skip(1))
         .map(|(&p, &q)| [p, q])
         .collect();
+    let at = |t: f64| -> Result<(Point2, f64, Vec2, f64), FaceRefusal> {
+        let q = uv(t);
+        let p = chart.point(q)?;
+        let pb = chart.point_bound(q)? + uv_rounding;
+        let (d, db) = chart.rate(q, duv)?.ok_or(FaceRefusal::NoExactImage)?;
+        Ok((p, pb, d, db))
+    };
+    hermite_spans(&pieces, fourth, target, at)
+}
+
+/// Cubic Hermite spans of a flat image over `pieces` (each a parameter range the image is
+/// smooth over), from its point and rate at each node (`at`: point, its rounding bound,
+/// rate, its rounding bound) and `fourth`, a bound on its fourth derivative: the step that
+/// meets half the `target` is read off the Hermite remainder `h^4 / 384 max|F^(4)|`
+/// (Birkhoff and Priver 1967), each span's bound the remainder, its ends' rounding (the
+/// larger point bound, the rates' bounds times `4 h / 27`) and the cubic's own evaluation;
+/// a level past `target` halves the step, up to `MAX_STRAIGHT_SPANS` per piece
+/// ([`straight_spans`], [`angle_edge`]). Not a retry: the step is refined by the stated
+/// bound until it is met.
+fn hermite_spans(
+    pieces: &[[f64; 2]],
+    fourth: f64,
+    target: f64,
+    at: impl Fn(f64) -> Result<(Point2, f64, Vec2, f64), FaceRefusal>,
+) -> Result<FlatEdge, FaceRefusal> {
     // The first step count from the remainder with half the target.
     let steps_for = |h: f64| -> f64 {
         if fourth > 0.0 {
@@ -681,7 +900,7 @@ fn straight_spans(
     loop {
         let mut spans = Vec::new();
         let mut worst = 0.0_f64;
-        for &[p0, p1] in &pieces {
+        for &[p0, p1] in pieces {
             let n = steps_for(p1 - p0) * scale as f64;
             if n.is_nan() || n > MAX_STRAIGHT_SPANS as f64 {
                 return Err(FaceRefusal::Edge(EdgeRefusal::NotCertified {
@@ -697,13 +916,6 @@ fn straight_spans(
                 } else {
                     p0 + (p1 - p0) * (i as f64 / n as f64)
                 }
-            };
-            let at = |t: f64| -> Result<(Point2, f64, Vec2, f64), FaceRefusal> {
-                let q = uv(t);
-                let p = chart.point(q)?;
-                let pb = chart.point_bound(q)? + uv_rounding;
-                let (d, db) = chart.rate(q, duv)?.ok_or(FaceRefusal::NoExactImage)?;
-                Ok((p, pb, d, db))
             };
             let mut prev = at(node(0))?;
             for i in 1..=n {
@@ -875,7 +1087,7 @@ fn arc_data(e: &FlatEdge) -> Option<ArcData> {
     let (a, b) = (*start - *centre, *end - *centre);
     let start_angle = scx_num::fmath::atan2(a.y, a.x);
     let end_angle = scx_num::fmath::atan2(b.y, b.x);
-    let tau = core::f64::consts::TAU;
+    let tau = TAU;
     let ccw = (end_angle - start_angle).rem_euclid(tau);
     let ccw = if ccw == 0.0 { tau } else { ccw };
     let sweep = match sense {
@@ -915,7 +1127,7 @@ fn arcs_agree(
     let (Some(da), Some(db)) = (arc_data(a), arc_data(b)) else {
         return Err(FaceRefusal::NoExactImage);
     };
-    let turn = core::f64::consts::TAU;
+    let turn = TAU;
     let k = ((da.start - db.start) / turn).round();
     let d0 = da.start - db.start - k * turn;
     let d1 = d0 + (da.sweep - db.sweep);
@@ -1207,6 +1419,19 @@ mod tests {
         )
     }
 
+    /// [`develop_face`] of NURBS pcurves.
+    fn dev(
+        chart: &FaceChart,
+        loops: &[Vec<NurbsCurve<2>>],
+        target: f64,
+    ) -> Result<FlatFace, FaceRefusal> {
+        let loops: Vec<Vec<UvPiece>> = loops
+            .iter()
+            .map(|l| l.iter().cloned().map(UvPiece::from).collect())
+            .collect();
+        develop_face(chart, &loops, target)
+    }
+
     fn seg(a: [f64; 2], b: [f64; 2]) -> NurbsCurve<2> {
         line_curve(a, b)
     }
@@ -1454,7 +1679,7 @@ mod tests {
         let u1 = c.arcs().parameter(FRAC_PI_2);
         for (depth, width) in [(0.0, 5.0 * PI), (1.0, 5.5 * PI)] {
             let chart = FaceChart::of(&s, depth).unwrap();
-            let flat = develop_face(&chart, &[rect(0.0, u1, 0.0, 5.0)], 1e-6).unwrap();
+            let flat = dev(&chart, &[rect(0.0, u1, 0.0, 5.0)], 1e-6).unwrap();
             let [edges] = flat.loops.as_slice() else {
                 panic!("not one loop");
             };
@@ -1474,7 +1699,7 @@ mod tests {
     fn a_cones_band_lies_flat_as_a_sector_of_an_annulus() {
         let chart = FaceChart::of(&cone(1.0, 0.4), 0.0).unwrap();
         let u1 = Cone::arcs().parameter(FRAC_PI_2);
-        let flat = develop_face(&chart, &[rect(0.0, u1, 0.0, 2.0)], 1e-6).unwrap();
+        let flat = dev(&chart, &[rect(0.0, u1, 0.0, 2.0)], 1e-6).unwrap();
         let edges = &flat.loops[0];
         let arcs: Vec<bool> = edges
             .iter()
@@ -1501,7 +1726,7 @@ mod tests {
     #[test]
     fn a_cones_band_at_inexact_parameters_closes_in_the_flat() {
         let chart = FaceChart::of(&cone(1.0, 0.4), 0.0).unwrap();
-        let flat = develop_face(&chart, &[rect(0.1, 0.9, 0.2, 0.8)], 1e-6).unwrap();
+        let flat = dev(&chart, &[rect(0.1, 0.9, 0.2, 0.8)], 1e-6).unwrap();
         assert_eq!(flat.loops.len(), 1);
     }
 
@@ -1511,7 +1736,7 @@ mod tests {
     fn a_ruling_to_the_apex_ends_at_the_flat_origin() {
         let s = cone(0.0, 0.4);
         let chart = FaceChart::of(&s, 0.0).unwrap();
-        let flat = develop_face(
+        let flat = dev(
             &chart,
             &[vec![
                 seg([0.3, 2.0], [0.3, 0.0]),
@@ -1524,7 +1749,7 @@ mod tests {
         assert_eq!(b, Point2::new(0.0, 0.0));
         let past = FaceChart::of(&s, -0.1).unwrap();
         assert!(matches!(
-            develop_face(&past, &[vec![seg([0.3, 2.0], [0.3, 0.0])]], 1e-6),
+            dev(&past, &[vec![seg([0.3, 2.0], [0.3, 0.0])]], 1e-6),
             Err(FaceRefusal::Chart(ChartRefusal::PastApex { .. }))
         ));
     }
@@ -1540,7 +1765,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let flat = develop_face(
+        let flat = dev(
             &chart,
             &[vec![spline.clone(), seg([2.0, 0.0], [0.0, 0.0])]],
             1e-6,
@@ -1579,7 +1804,7 @@ mod tests {
             seg([u, 0.0], [u, 1.0]),
             seg([u, 1.0], [0.0, 0.0]),
         ];
-        let flat = develop_face(&chart, &[boundary], 1e-6).unwrap();
+        let flat = dev(&chart, &[boundary], 1e-6).unwrap();
         let [arc, line, spans @ FlatEdge::Spans { bound, .. }] = flat.loops[0].as_slice() else {
             panic!("not an arc, a line and spans: {:?}", flat.loops);
         };
@@ -1610,9 +1835,9 @@ mod tests {
     #[test]
     fn a_face_with_no_boundary_is_refused() {
         let chart = FaceChart::of(&cyl(10.0, Sense::Forward), 0.0).unwrap();
-        assert_eq!(develop_face(&chart, &[], 1e-6), Err(FaceRefusal::NoLoops));
+        assert_eq!(dev(&chart, &[], 1e-6), Err(FaceRefusal::NoLoops));
         assert_eq!(
-            develop_face(&chart, &[rect(0.0, 1.0, 0.0, 5.0), vec![]], 1e-6),
+            dev(&chart, &[rect(0.0, 1.0, 0.0, 5.0), vec![]], 1e-6),
             Err(FaceRefusal::NoLoops)
         );
     }
@@ -1632,7 +1857,7 @@ mod tests {
             vec![seg([period, 5.0], [0.0, 5.0])],
         ];
         assert!(matches!(
-            develop_face(&chart, &seam, 1e-6),
+            dev(&chart, &seam, 1e-6),
             Err(FaceRefusal::LoopOpen { index: 0, .. })
         ));
     }
@@ -1663,7 +1888,7 @@ mod tests {
                 )
                 .unwrap();
                 for pc in [seg(a, b), quad] {
-                    let FlatEdge::Spans { spans, bound } = flat_edge(&chart, &pc, 1e-6).unwrap()
+                    let FlatEdge::Spans { spans, bound } = nurbs_edge(&chart, &pc, 1e-6).unwrap()
                     else {
                         panic!("a sloped pcurve on a cylinder is spans");
                     };
@@ -1678,6 +1903,158 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// The helix `angle t, height 2 t` on the cylinder `c`, run over `run`.
+    fn helix(c: &Cylinder, run: [f64; 2]) -> UvPiece {
+        let line = AngleLine2::new(c.arcs(), AngleAxis::U, 0.0, Sense::Forward, 0.0, 2.0).unwrap();
+        UvPiece::Angle { line, run }
+    }
+
+    // PF1916: a helix on a cylinder is a line in its flat (the chart is linear in the angle):
+    // the triangle under one turn's arc of 1 rad and rise 2 lies flat as the right triangle of
+    // legs `r` and 2, its slant the helix's length `hypot(r, 2)` (truth: the cylinder's
+    // isometry onto the plane, do Carmo §4-2).
+    #[test]
+    fn a_helix_on_a_cylinder_lies_flat_as_a_line() {
+        for (r, depth) in [(3.0, 0.0), (3.0, 0.5), (10.0, -1.0)] {
+            let s = cyl(r, Sense::Forward);
+            let Surface::Cylinder(c) = &s else {
+                unreachable!()
+            };
+            let chart = FaceChart::of(&s, depth).unwrap();
+            let u1 = c.arcs().parameter(1.0);
+            let lp = vec![
+                helix(c, [0.0, 1.0]),
+                line_curve([u1, 2.0], [u1, 0.0]).into(),
+                line_curve([u1, 0.0], [0.0, 0.0]).into(),
+            ];
+            let flat = develop_face(&chart, &[lp], 1e-9).unwrap();
+            let FlatEdge::Line { start, end, ends } = flat.loops[0][0] else {
+                panic!("not a line: {:?}", flat.loops[0][0]);
+            };
+            let rn = r + depth;
+            assert!(
+                (start - Point2::new(0.0, 0.0)).length() <= 1e-14,
+                "{start:?}"
+            );
+            assert!((end - Point2::new(rn, 2.0)).length() <= 1e-12, "{end:?}");
+            assert!(ends.iter().all(|b| *b < 1e-12));
+            assert!(((end - start).length() - scx_num::fmath::hypot(rn, 2.0)).abs() <= 1e-12);
+            // run backwards with its loop, the same line reversed
+            let back = develop_face(
+                &chart,
+                &[vec![
+                    line_curve([0.0, 0.0], [u1, 0.0]).into(),
+                    line_curve([u1, 0.0], [u1, 2.0]).into(),
+                    helix(c, [0.0, 1.0]).along(false),
+                ]],
+                1e-9,
+            )
+            .unwrap();
+            let FlatEdge::Line {
+                start: b0, end: b1, ..
+            } = back.loops[0][2]
+            else {
+                panic!("not a line");
+            };
+            assert_eq!((b0, b1), (end, start));
+        }
+    }
+
+    // PF1916: a helix run past a turn would wrap past the chart's seam, and an angle wave on
+    // a cone has no closed-form fourth-derivative bound here: both stay refused by name.
+    #[test]
+    fn a_helix_past_a_turn_or_a_wave_off_a_cylinder_is_refused() {
+        let s = cyl(3.0, Sense::Forward);
+        let Surface::Cylinder(c) = &s else {
+            unreachable!()
+        };
+        let chart = FaceChart::of(&s, 0.0).unwrap();
+        assert_eq!(
+            develop_face(&chart, &[vec![helix(c, [0.0, 7.0])]], 1e-9),
+            Err(FaceRefusal::NoExactImage)
+        );
+        let cone_chart = FaceChart::of(&cone(1.0, 0.4), 0.0).unwrap();
+        let wave = AngleWave2::new(Cone::arcs(), 0.3, Sense::Forward, 1.5, -0.25, 0.75).unwrap();
+        assert_eq!(
+            develop_face(
+                &cone_chart,
+                &[vec![UvPiece::Wave {
+                    wave,
+                    run: [0.0, 1.0]
+                }]],
+                1e-9
+            ),
+            Err(FaceRefusal::NoExactImage)
+        );
+    }
+
+    /// Every span of `edge` within its bound (and 1e-12 of slack) of `want` at the span's ends
+    /// and middle.
+    fn spans_follow(edge: &FlatEdge, target: f64, want: impl Fn(f64) -> Point2) {
+        let FlatEdge::Spans { spans, bound } = edge else {
+            panic!("not spans: {edge:?}");
+        };
+        assert!(*bound <= target, "{bound}");
+        for sp in spans {
+            for s in [sp.t[0], 0.5 * (sp.t[0] + sp.t[1]), sp.t[1]] {
+                let d = (sp.point(s) - want(s)).length();
+                assert!(d <= sp.bound + 1e-12, "at {s}: {d} past {}", sp.bound);
+            }
+        }
+    }
+
+    // PF1916: a helix on a cone (angle `t`, height `v = 0.5 t`) lies flat as its spiral, the
+    // cone's development in closed form: radius `(r0 + slope v) / sin(half angle)` from the
+    // apex, polar angle `-sin(half angle) t` (truth: the cone's isometry onto a plane sector,
+    // do Carmo §4-2), from both ends.
+    #[test]
+    fn a_helix_on_a_cone_lies_flat_as_its_spiral() {
+        let s = cone(1.0, 0.4);
+        let Surface::Cone(k) = &s else { unreachable!() };
+        let chart = FaceChart::of(&s, 0.0).unwrap();
+        let (slope, sin) = (k.slope(), scx_num::fmath::sin_cos(0.4).0);
+        let spiral = |t: f64| {
+            let rho = (1.0 + slope * 0.5 * t) / sin;
+            let (sn, cs) = scx_num::fmath::sin_cos(-sin * t);
+            Point2::new(rho * cs, rho * sn)
+        };
+        let line =
+            AngleLine2::new(Cone::arcs(), AngleAxis::U, 0.0, Sense::Forward, 0.0, 0.5).unwrap();
+        for [a, b] in [[0.0, 1.0], [0.5, 3.0], [2.0, 0.25]] {
+            let piece = UvPiece::Angle { line, run: [a, b] };
+            let edge = angle_edge(&chart, &piece, 1e-9).unwrap();
+            let dir = if b > a { 1.0 } else { -1.0 };
+            spans_follow(&edge, 1e-9, |s| spiral(a + dir * s));
+            let ([p, q], _) = edge.ends().unwrap();
+            assert!((p - spiral(a)).length() <= 1e-9 && (q - spiral(b)).length() <= 1e-9);
+        }
+    }
+
+    // PF1916: an angle wave on a cylinder (an oblique section's pcurve) lies flat as its
+    // sinusoid: `x = neutral (start + t)`, `y = mean + c cos t + d sin t` (truth: the
+    // cylinder's isometry onto the plane, do Carmo §4-2), at depths in and out.
+    #[test]
+    fn an_angle_wave_on_a_cylinder_lies_flat_as_its_sinusoid() {
+        for (r, depth) in [(3.0, 0.0), (3.0, 0.5), (10.0, -1.0)] {
+            let s = cyl(r, Sense::Forward);
+            let Surface::Cylinder(c) = &s else {
+                unreachable!()
+            };
+            let chart = FaceChart::of(&s, depth).unwrap();
+            let rn = r + depth;
+            let wave = AngleWave2::new(c.arcs(), 0.3, Sense::Forward, 1.5, -0.25, 0.75).unwrap();
+            let sinusoid = |t: f64| {
+                let (sn, cs) = scx_num::fmath::sin_cos(t);
+                Point2::new(rn * (0.3 + t), 1.5 - 0.25 * cs + 0.75 * sn)
+            };
+            for [a, b] in [[0.0, 2.0], [1.0, 5.5]] {
+                let piece = UvPiece::Wave { wave, run: [a, b] };
+                let edge = angle_edge(&chart, &piece, 1e-9).unwrap();
+                spans_follow(&edge, 1e-9, |s| sinusoid(a + s));
             }
         }
     }
