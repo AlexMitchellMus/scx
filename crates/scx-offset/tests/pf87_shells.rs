@@ -380,31 +380,44 @@ fn a_holes_rim_40_from_a_rounded_edges_side_is_chamfered() {
 /// The pin's counts are (22, 56, 36) closed and open, on its 11 faces; scx parts the chamfer
 /// where its rails leave the flat top for the round (13 faces, [`rim_chamfered`]), so its
 /// shells have `counts`: each part's offset is a face, the cone parts met with the blend
-/// parts' nets at stations and the blend parts' tangent rulings carried (row `PF770`).
-fn punctured(y: f64, counts: [(usize, usize, usize); 2]) {
+/// parts' nets at stations and the blend parts' tangent rulings carried (row `PF770`). Each
+/// shell's volume is the pin's, `pin`, closed and open, to 1e-8.
+fn punctured(y: f64, counts: [(usize, usize, usize); 2], pin: [f64; 2]) {
     let b = fillet_hole(y);
     let closed = shelled(&b, &[], -2.0);
     let open = shelled(&b, &[top(&b, 0.0)], -2.0);
-    for (s, want) in [&closed, &open].into_iter().zip(counts) {
+    for ((s, want), v) in [&closed, &open].into_iter().zip(counts).zip(pin) {
         assert_eq!(
             (s.faces().count(), s.edges().count(), s.vertices().count()),
             want
         );
+        near(vol(s, 1e-10), v, 1e-8);
     }
     let slab = (96.0 * 96.0 - PI * 27.0 * 27.0) * 2.0;
     assert!((vol(&closed, 1e-8) - vol(&open, 1e-8) - slab).abs() < 1e-2);
 }
 
+/// At y 45 the chamfer's cone parts meet its blend parts at creases that turn tangent at the
+/// hole's rail; their offsets are met at stations and the gate leaves those pairs to that
+/// construction (row `PF1677`).
 #[test]
-#[ignore = "PF1677: refused Exhausted after the replacement, about 450 s"]
+#[ignore = "slow tier: about 120 s; cargo test -p scx-offset -- --ignored"]
 fn a_chamfered_hole_45_from_a_rounded_edges_side_shells() {
-    punctured(45.0, [(25, 67, 44), (24, 64, 42)]);
+    punctured(
+        45.0,
+        [(26, 68, 44), (26, 68, 44)],
+        [133_827.269_336, 119_975.711_425],
+    );
 }
 
 #[test]
 #[ignore = "slow tier: about 60 s; cargo test -p scx-offset -- --ignored"]
 fn a_chamfered_hole_40_from_a_rounded_edges_side_shells() {
-    punctured(40.0, [(25, 67, 44), (24, 64, 42)]);
+    punctured(
+        40.0,
+        [(25, 67, 44), (25, 67, 44)],
+        [133_626.834_441, 119_775.276_530],
+    );
 }
 
 /// #24407. An eighth of a ball whose cap is a NURBS image, one side of it a pole: its offsets

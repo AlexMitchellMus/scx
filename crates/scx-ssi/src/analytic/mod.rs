@@ -54,8 +54,9 @@
 //!   `base_coincidence_check` (one surface); [`Closed::General`] where none has width (row
 //!   PF935);
 //! - two procedural patches of one record, or revolutions of collinear lines about one axis
-//!   (twin walls, row PF1560): coincident over the rectangles they share, or a piece of no
-//!   width where they touch along a point's orbit (`twin.rs`);
+//!   (twin walls, row PF1560), or screws of one line up to a phase (PF1684): coincident over
+//!   the rectangles they share, or a piece of no width where they touch along a point's
+//!   orbit (`twin.rs`);
 //! - every other pair: [`Closed::General`] for now (63 SS2).
 //!
 //! # The plane sections
@@ -439,6 +440,7 @@ pub fn intersect(
         (Surface::Procedural(x), Surface::Procedural(y)) => twin::equal(x, ae, y, be)
             .or_else(|| twin::one_line(x, ae, y, be, tol.mm()))
             .or_else(|| twin::one_screwed_line(x, ae, y, be, tol.mm()))
+            .or_else(|| twin::one_screw_by_phase(x, ae, y, be, tol.mm()))
             .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved),
         (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, res, Order::PlaneSecond),
         (Surface::Plane(p), _) => {

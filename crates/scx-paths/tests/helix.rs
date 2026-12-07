@@ -138,6 +138,66 @@ fn a_coil_is_the_section_times_the_helix_length() {
     );
 }
 
+/// The tight box of a coil and of a square-section screw is its closed form, to the box's own
+/// pad: the wall's slopes come from its definition, so the search proves boxes monotone and
+/// stops (PF1689; before, the coil took seconds and the screw minutes, every box near an
+/// extreme halved to the depth cap because the net's range never fell below its bound).
+#[test]
+fn a_coil_and_a_screw_are_boxed_to_their_closed_forms() {
+    let square = Region::new(
+        vec![
+            Segment::line(Point2::new(10.0, 0.0), Point2::new(12.0, 0.0)),
+            Segment::line(Point2::new(12.0, 0.0), Point2::new(12.0, 2.0)),
+            Segment::line(Point2::new(12.0, 2.0), Point2::new(10.0, 2.0)),
+            Segment::line(Point2::new(10.0, 2.0), Point2::new(10.0, 0.0)),
+        ],
+        Vec::new(),
+        doc().resolution(),
+    )
+    .unwrap();
+    // a coil of radius 20 and section 2 rises 3 pitches of 8; the screw 5 pitches of 4 from a
+    // section 2 high
+    for (r, h, truth) in [
+        (
+            disc(2.0, (20.0, 0.0)),
+            helix(8.0, 3.0, &[]),
+            [-22.0, -22.0, -2.0, 22.0, 22.0, 26.0],
+        ),
+        (
+            square,
+            helix(4.0, 5.0, &[]),
+            [-12.0, -12.0, 0.0, 12.0, 12.0, 22.0],
+        ),
+    ] {
+        let b = sweep_helix(
+            &r,
+            &meridian(),
+            Point3::ORIGIN,
+            z(),
+            &h,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        let e = run(|cx| scx_bodyq::tight_body_box(&b.body, cx)).unwrap();
+        let got = [
+            e.min().x,
+            e.min().y,
+            e.min().z,
+            e.max().x,
+            e.max().y,
+            e.max().z,
+        ];
+        for (k, (g, t)) in got.iter().zip(truth).enumerate() {
+            // outside the truth, by no more than the box's pad and the fit's bound
+            let out = if k < 3 { t - g } else { g - t };
+            assert!(
+                (0.0..=2e-5).contains(&out),
+                "{k}: {g} against {t} ({got:?})"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_radial_law_integrates_into_the_volume() {
     // The offset grows 0 to 3 over 3 turns: R(t) = 20 + t, so the volume is A * 2 pi * (60 + 4.5).

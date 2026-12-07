@@ -152,8 +152,8 @@ pub use scx_profile::{
     Region2, Seg2, SketchPlane, simple_loops,
 };
 pub use segment::{
-    MAX_DERIVATIVE_ORDER, MIN_CONIC_WEIGHT, STRAIGHT_ULPS, Segment, SegmentKind, circle_point,
-    seam_axes, seam_axis,
+    ConicPieces, MAX_DERIVATIVE_ORDER, MIN_CONIC_WEIGHT, STRAIGHT_ULPS, Segment, SegmentKind,
+    circle_point, seam_axes, seam_axis,
 };
 pub use segment_measure::MAX_POLYLINE_PIECES;
 pub use sketch_projection::{

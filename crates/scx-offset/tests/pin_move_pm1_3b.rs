@@ -427,3 +427,151 @@ fn a_chamfered_rib_shelled_open_at_a_side_is_its_closed_form() {
     let failed = failures(cases);
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+// ------------------------------------------------------------------- PF81 (#23003)
+
+/// The top of `hollow` (a plane at `z = top`) offset by `d`: the body stays solid with the
+/// same shells, regions and faces, every void in `voids` (a point of each) still empty, the
+/// moved top wall solid, and its volume changed by `d * area` (exact for the boxes and
+/// cylinders here, the certified enclosures' interval for a spline).
+fn top_moves(
+    case: &str,
+    hollow: &Brep,
+    top: f64,
+    d: f64,
+    area: f64,
+    voids: &[[f64; 3]],
+) -> Result<(), String> {
+    let face = plane_face(hollow, [0.0, 0.0, top], [0.0, 0.0, 1.0]);
+    let done = with_cx(|cx| offset_faces(hollow, &[(face, mm(d))], Join::Extend, cx))
+        .map_err(|e| format!("{case}: {e:?}"))?;
+    let moved = done.body;
+    if class(&moved) != Class::Solid {
+        return Err(format!("{case}: not solid"));
+    }
+    if moved.shells().len() != hollow.shells().len()
+        || moved.regions().len() != hollow.regions().len()
+        || moved.faces().count() != hollow.faces().count()
+    {
+        return Err(format!("{case}: topology changed"));
+    }
+    for v in voids {
+        if solid_at(&moved, *v) {
+            return Err(format!("{case}: the void at {v:?} is filled"));
+        }
+    }
+    if !solid_at(&moved, [voids[0][0], voids[0][1], top + d - 0.2]) {
+        return Err(format!("{case}: the top wall is not solid"));
+    }
+    near(case, vol(&moved) - vol(hollow), d * area, 1e-9)
+}
+
+/// PF81: the pin tests the fix on one periodic-spline prism. The top of other kept-void
+/// bodies moved out or in (the inward move leaving a thin wall above the void): a shelled
+/// box, a shelled cylinder, a block with two separate voids, and an open spline prism, each
+/// to its closed form.
+#[test]
+fn the_top_of_a_hollowed_body_moves_by_its_area_whatever_the_void() {
+    let mut cases = Vec::new();
+    // A box shelled closed by 2: the void top is 2 under the top; -1.5 leaves 0.5.
+    let slab = shelled(&block([0.0; 3], [60.0, 40.0, 25.0]), &[], -2.0).unwrap();
+    assert_eq!(slab.regions().len(), 3);
+    for d in [1.5, -1.5] {
+        cases.push(top_moves(
+            &format!("box, {d}"),
+            &slab,
+            25.0,
+            d,
+            2400.0,
+            &[[30.0, 20.0, 12.0]],
+        ));
+    }
+    // A cylinder shelled closed by 3.
+    let can = scx_make::cylinder(
+        &up([0.0; 3]),
+        mm(20.0),
+        mm(30.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let can = shelled(&can, &[], -3.0).unwrap();
+    assert_eq!(can.regions().len(), 3);
+    for d in [2.5, -2.5] {
+        cases.push(top_moves(
+            &format!("cylinder, {d}"),
+            &can,
+            30.0,
+            d,
+            PI * 400.0,
+            &[[0.0, 0.0, 15.0]],
+        ));
+    }
+    // Two separate boxed voids in one block.
+    let mut two = block([0.0; 3], [60.0, 40.0, 30.0]);
+    for lo in [[5.0, 5.0, 5.0], [35.0, 5.0, 5.0]] {
+        two = op(&two, &block(lo, [20.0, 30.0, 15.0]), BooleanOp::Subtract);
+    }
+    assert_eq!(two.regions().len(), 4);
+    for d in [2.0, -4.5] {
+        cases.push(top_moves(
+            &format!("two voids, {d}"),
+            &two,
+            30.0,
+            d,
+            2400.0,
+            &[[15.0, 20.0, 12.0], [45.0, 20.0, 12.0]],
+        ));
+    }
+    // A prism on an open spline: a cubic from (0, 0) to (40, 0), closed by the line back.
+    let b = [[0.0, 0.0], [10.0, 14.0], [30.0, 14.0], [40.0, 0.0]];
+    let back = [
+        [40.0, 0.0],
+        [80.0 / 3.0, 0.0],
+        [40.0 / 3.0, 0.0],
+        [0.0, 0.0],
+    ];
+    let area = bezier_area(&[b, back]);
+    let pt = |p: [f64; 2]| Point2::new(p[0], p[1]);
+    let outline = vec![
+        Segment::cubic(pt(b[0]), pt(b[1]), pt(b[2]), pt(b[3])),
+        Segment::line(pt(b[3]), pt(b[0])),
+    ];
+    let prism = scx_make::extrude(
+        &region(outline),
+        &up([0.0; 3]),
+        Span::new(mm(0.0), mm(10.0)),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    close_to("spline prism", vol(&prism), 10.0 * area);
+    let hollow = shelled(&prism, &[], -1.0).unwrap();
+    assert_eq!(hollow.regions().len(), 3);
+    for d in [2.0, -0.5] {
+        let case = format!("open spline, {d}");
+        let face = plane_face(&hollow, [0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
+        let before = enclosed(&hollow, 2e-2);
+        cases.push(
+            match with_cx(|cx| offset_faces(&hollow, &[(face, mm(d))], Join::Extend, cx)) {
+                Err(e) => Err(format!("{case}: {e:?}")),
+                Ok(done) if class(&done.body) != Class::Solid => Err(format!("{case}: not solid")),
+                Ok(done) if done.body.regions().len() != 3 => Err(format!("{case}: regions")),
+                Ok(done) if solid_at(&done.body, [20.0, 4.0, 5.0]) => {
+                    Err(format!("{case}: the void is filled"))
+                }
+                Ok(done) => {
+                    let after = enclosed(&done.body, 2e-2);
+                    let (lo, hi) = (after.lo - before.hi, after.hi - before.lo);
+                    if lo <= d * area && d * area <= hi {
+                        Ok(())
+                    } else {
+                        Err(format!("{case}: moved by [{lo}, {hi}], want {}", d * area))
+                    }
+                }
+            },
+        );
+    }
+    let failed = failures(cases);
+    assert!(failed.is_empty(), "{failed:#?}");
+}

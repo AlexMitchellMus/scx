@@ -214,3 +214,114 @@ fn screws_of_pieces_meeting_end_to_end_are_not_twins() {
         assert!(!matches!(r, Closed::Solved(Intersection::Coincident(_))));
     }
 }
+
+/// [`screw_wall`] with the screw's pitch and the line's turn given.
+fn screw_wall_by(o: Point3, d: Vec3, pitch: f64, turn: f64) -> Surface {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let m = scx_surface::Screw::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::Z,
+        pitch,
+        Extent1d::new(0.0, turn).unwrap(),
+        None,
+        res,
+    )
+    .unwrap();
+    let sweep = scx_surface::Sweep::new(
+        &Curve::Line(Line::new(o, d).unwrap()),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        m,
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()))
+}
+
+/// `p` turned by `phi` about `z` and lifted `6 phi / 2 pi`: the pitch-6 screw.
+fn screwed_by(p: Point3, phi: f64) -> Point3 {
+    let (s, c) = (scx_num::fmath::sin(phi), scx_num::fmath::cos(phi));
+    Point3::new(
+        p.x * c - p.y * s,
+        p.x * s + p.y * c,
+        p.z + 6.0 * phi / core::f64::consts::TAU,
+    )
+}
+
+/// PF1684: two threads on one helix, the second started `phi` on along the first: the walls
+/// of a line square to the axis (a flank) and of one along it (a crest) are one surface over
+/// the angles both turns reach, one rectangle in each `uv`, every corner one point. Phases off
+/// the net's stations (one radian) read the angle through each net's `u` exactly.
+#[test]
+fn screws_of_one_line_a_phase_apart_share_the_turns_both_reach() {
+    let tau = core::f64::consts::TAU;
+    for phi in [core::f64::consts::PI, 0.5 * core::f64::consts::PI, 1.0] {
+        for (o, d) in [
+            (Point3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
+            (Point3::new(2.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
+        ] {
+            let a = screw_wall_by(o, d, 6.0, tau);
+            let tip = screwed_by(o + d, phi) - screwed_by(o, phi);
+            let b = screw_wall_by(screwed_by(o, phi), tip, 6.0, tau);
+            let e = ext(tau, 0.0, 1.0);
+            let ps = pieces(ask(&a, &e, &b, &e));
+            assert_eq!(ps.len(), 1, "{phi} {d:?}");
+            one_place(&a, &b, &ps);
+            let us: Vec<f64> = ps[0].on_a.iter().map(|q| q.x).collect();
+            let lo = us.iter().copied().fold(tau, f64::min);
+            let hi = us.iter().copied().fold(0.0, f64::max);
+            let Surface::Procedural(p) = &a else {
+                unreachable!()
+            };
+            let scx_surface::Definition::Sweep(w) = p.definition() else {
+                unreachable!()
+            };
+            let scx_surface::Motion::Screw(m) = w.motion() else {
+                unreachable!()
+            };
+            assert!((m.turn_at(lo) - phi).abs() < 1e-14, "{phi} {d:?}: {lo}");
+            assert_eq!(hi, tau, "{phi} {d:?}");
+            // Either order: the same rectangle seen from the other side.
+            let back = pieces(ask(&b, &e, &a, &e));
+            assert_eq!(back.len(), 1);
+            one_place(&b, &a, &back);
+        }
+    }
+}
+
+/// PF1684: a phase is read only for one screw: another pitch, a carrier a hair past the
+/// tolerance, or a copy a whole turn round that overlaps nothing is no twin.
+#[test]
+fn screws_of_one_line_by_another_screw_are_not_phased_twins() {
+    let tau = core::f64::consts::TAU;
+    let (o, d) = (Point3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    let a = screw_wall_by(o, d, 6.0, tau);
+    let e = ext(tau, 0.0, 1.0);
+    let other = screw_wall_by(
+        screwed_by(o, 1.0),
+        screwed_by(o + d, 1.0) - screwed_by(o, 1.0),
+        7.0,
+        tau,
+    );
+    assert!(!matches!(
+        ask(&a, &e, &other, &e),
+        Closed::Solved(Intersection::Coincident(_))
+    ));
+    let lifted = screwed_by(o, 1.0) + Vec3::new(0.0, 0.0, 2e-5);
+    let off = screw_wall_by(
+        lifted,
+        screwed_by(o + d, 1.0) - screwed_by(o, 1.0),
+        6.0,
+        tau,
+    );
+    assert!(!matches!(
+        ask(&a, &e, &off, &e),
+        Closed::Solved(Intersection::Coincident(_))
+    ));
+    // The crest's copy a whole turn and a half on: a pitch and a half up, apart along it.
+    let (o, d) = (Point3::new(2.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let a = screw_wall_by(o, d, 6.0, tau);
+    let far = screw_wall_by(screwed_by(o, 3.0 * core::f64::consts::PI), d, 6.0, tau);
+    assert!(!matches!(
+        ask(&a, &e, &far, &e),
+        Closed::Solved(Intersection::Coincident(_))
+    ));
+}

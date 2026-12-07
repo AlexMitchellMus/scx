@@ -333,7 +333,8 @@ impl RadialLaw {
     }
 
     /// Every offset nought: the law moves nothing.
-    pub(crate) fn is_nought(&self) -> bool {
+    #[must_use]
+    pub fn is_nought(&self) -> bool {
         self.offsets.iter().all(|&o| o == 0.0)
     }
 
@@ -712,6 +713,99 @@ impl Screw {
         let sp = self.span(self.span_of(t, Approach::Above));
         let (m, a) = sp.middle_scale();
         m + 2.0 * fmath::atan(a * (t - m))
+    }
+
+    /// The net's parameter at the definition's angle `theta`, the inverse of
+    /// [`Self::turn_at`]: on the span holding `theta` (`theta(t_i) = t_i`, so the angle's span
+    /// is the parameter's), `t = m + tan((theta - m) / 2) / a`. Exact to the rounding; a
+    /// station is its own (PF1684: a ruling between the turn's ends, a phase between two
+    /// sweeps of one screw).
+    #[must_use]
+    pub fn param_at(&self, theta: f64) -> f64 {
+        let i = self.span_of(theta, Approach::Above);
+        let sp = self.span(i);
+        if theta == sp.t0 || theta == sp.t1 {
+            return theta;
+        }
+        let (m, a) = sp.middle_scale();
+        m + fmath::tan(0.5 * (theta - m)) / a
+    }
+
+    /// The net's `u` on this screw at each net `u` of `from`, one helix read a phase `phi`
+    /// apart (this screw at the angle `theta - phi` where `from` is at `theta`; PF1684), over
+    /// `from`'s `u` in `[lo, hi]`: the breaks (both nets' stations), each with this net's `u`
+    /// and a weight, so that between two breaks the map is the rational line through them.
+    ///
+    /// Exact to the rounding: on one span of each, `theta = m_f + 2 atan(x)` with `x =
+    /// a_f (u - m_f)`, and `u' = m + tan(c + atan x) / a` with `c = (m_f - phi - m) / 2`,
+    /// where `tan(c + atan x) = (tan c + x) / (1 - x tan c)`: a ratio of two maps affine in
+    /// `u`, the rational line whose weights are the denominator's values, here `cos(h)
+    /// sqrt(1 + x^2)` (`h = c + atan x`, the half angle from this span's middle) up to one
+    /// factor per piece. The end spans reach past the turn as the definition does; `None`
+    /// where `[lo, hi]` is empty, the angles leave this screw's turn by more than `past`
+    /// (radians) past their rounding, or a weight is not positive and finite.
+    pub(crate) fn phased_map(
+        &self,
+        from: &Self,
+        phi: f64,
+        lo: f64,
+        hi: f64,
+        past: f64,
+    ) -> Option<Vec<(f64, f64, f64)>> {
+        if lo.partial_cmp(&hi) != Some(core::cmp::Ordering::Less)
+            || !phi.is_finite()
+            || past
+                .partial_cmp(&0.0)
+                .is_none_or(core::cmp::Ordering::is_lt)
+        {
+            return None;
+        }
+        let (t0, t1) = (from.turn_at(lo) - phi, from.turn_at(hi) - phi);
+        // The angles' own rounding, past which `past` is read.
+        let rounding = 64.0 * f64::EPSILON * (self.turn.min().abs() + self.turn.max().abs() + 1.0);
+        let past = past + rounding;
+        if t0 < self.turn.min() - past || t1 > self.turn.max() + past {
+            return None;
+        }
+        let mut us = vec![lo, hi];
+        us.extend(from.stations.iter().copied().filter(|&t| lo < t && t < hi));
+        us.extend(
+            self.stations
+                .iter()
+                .map(|&t| from.param_at(t + phi))
+                .filter(|&u| lo < u && u < hi),
+        );
+        us.sort_unstable_by(f64::total_cmp);
+        us.dedup();
+        let mut out = Vec::with_capacity(us.len());
+        let mut w = 1.0;
+        for pair in us.windows(2) {
+            let &[u0, u1] = pair else { continue };
+            let mid = 0.5 * (u0 + u1);
+            let (mf, af) = from.span(from.span_of(mid, Approach::Above)).middle_scale();
+            let theta = mf + 2.0 * fmath::atan(af * (mid - mf));
+            let (m, a) = self
+                .span(self.span_of(theta - phi, Approach::Above))
+                .middle_scale();
+            let at = |u: f64| {
+                let x = af * (u - mf);
+                let h = 0.5 * (mf - phi - m) + fmath::atan(x);
+                let (s, c) = fmath::sin_cos(h);
+                (m + s / c / a, c * (1.0 + x * x).sqrt())
+            };
+            let ((v0, d0), (v1, d1)) = (at(u0), at(u1));
+            if !(d0 > 0.0 && d1 > 0.0 && d0.is_finite() && d1.is_finite()) {
+                return None;
+            }
+            if out.is_empty() {
+                out.push((u0, v0, w));
+            }
+            w *= d1 / d0;
+            out.push((u1, v1, w));
+        }
+        out.iter()
+            .all(|&(_, v, w)| v.is_finite() && w.is_finite() && w > 0.0)
+            .then_some(out)
     }
 
     /// The path of the point `p` under the net: the net's row through it, a rational
