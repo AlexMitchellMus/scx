@@ -4669,10 +4669,11 @@ pub enum CornerError {
     /// A turn ending on the face between its side edges (row `PF1619`) is not that mitre:
     /// the pin's step.
     EndFace(crate::end_face::EndFaceStep),
-    /// A side-face turn's cut (row `PF1631`) starts off the side face, on its surface
-    /// continued: the pin adds a face there on the extended side surface
-    /// (`add_extended_original_surface_with_map`, faces beside a cone rib's end), which the
-    /// insert does not make yet. Decided once the mitre is solved, before the cut.
+    /// A side-face turn's small side rail (row `PF1631`) meets the large round past its run,
+    /// on its side face's surface continued, and that surface is a net or procedural one,
+    /// bounded: the pin continues it (`extended_sides`, the faces it adds on the extended
+    /// side surface), which scx does for an analytic side surface only (its own
+    /// continuation). Decided from the surface's kind once the meeting is found.
     SideCutOffFace {
         /// The side face.
         face: FaceId,

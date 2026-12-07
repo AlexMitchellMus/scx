@@ -50875,3 +50875,28 @@ shared support. This slice solves that turn; the insert of the cut on the extend
 - Left (PF1631 c): the pin's `add_extended_original_surface_with_map` face pieces (its faces 5 and 9: the torus side
   rail run on, the cut, the hypotenuse from the torus rail to low), the end plane split where the end round's plane rail
   crosses the hypotenuse, and the far-end N x 1 corner (`calc_nx1_corner_vert_geom_rolling`).
+
+## area blend-split-b7 port slice 1 as built (12-06): the side-face turn's run-on over a curved support (PF1631 c)
+On top of blend-split-b6's (a)+(b) (same branch). Case pt-98ed21e0 (`a_round_meeting_a_short_rib_s_end_reads_back`)
+now builds at the pin's volume, 137619.818700 (pin 137619.8187003368), contract clean, the pin's x and low at both ends.
+On main it was built by the setback route (count row "setback ... NotPlanar"); now "built".
+- `net_side_turn`: where the small round's side rail meets the large round past its run (x on the side surface
+  continued), that rail runs on to x along its own curve continued (`run_on_side`'s homogeneous continuation, which
+  keeps a rational conic on its conic; here the torus's circle on the rib cone) and is trimmed there, its pcurves on the
+  side surface and on the round rebuilt over the longer run: the pin's `RailExtension` edge from the small rail's
+  old end to the FilletXFillet vertex. The mitre, the cut x -> low and the large rail's end at low are b6's.
+- The pin's face pieces on the extended side surface (`add_extended_original_surface_with_map`; its faces 5 and 9,
+  each the triangle of the run-on, the cut and the cone's old edge from low back to the small rail's old end) are
+  taken into the side face: the cone is analytic, its own continuation, so the triangle is the same surface as the
+  face beside it, and the edge the pin keeps between them is a smooth edge of one surface. scx: 10 faces, the pin 12
+  (its two pieces). The cone's old edge (end plane / cone) now re-ends at low, the end plane's rail end, which is the
+  pin's end-plane split at low; no vertex is left at the small rail's old end.
+- The far ends (the end rounds' outer N x 1 corners, the pin's `calc_nx1_corner_vert_geom_rolling`) build through scx's
+  existing end handling; the volume agrees with the pin's to 1e-10 relative.
+- `CornerError::SideCutOffFace` narrowed: it no longer refuses a cut off an analytic side face; it refuses (decided from
+  the surface's kind once x is found) only where x lies past the small rail's run and the side surface is a net or a
+  procedural one, which the insert does not continue for a side cut (no traced case reaches it).
+- Tests: scx-difftest `t_fillets::a_cone_rib_s_end_round_meets_its_root_round_on_the_cone_continued` (the pin test's
+  build, ported: contract, the pin's volume at 1e-7 relative, x and low at both ends, no vertex at the old rail end,
+  10 faces). The pin test's read-back and later rim fillet are record checks of the pin's cone label (not portable:
+  scx stores the cone as a cone). None removed.

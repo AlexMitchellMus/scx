@@ -1031,7 +1031,7 @@ pub(crate) fn net_side_turn(
     // `extended_sides(.., 10.0 * gap_dist)`, row `PF1631`)
     let (small_curve, small_over) = run_on_side(small_side, small.2, 10.0 * gap)?;
     let from = end(small_side, small.2);
-    let (_, x, _) =
+    let (tx, x, _) =
         first_meeting(&small_curve, small_over, from, large_on, res, budget, stop)?.ok_or(apart)?;
     let row_a = row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let nets = Nets {
@@ -1056,13 +1056,14 @@ pub(crate) fn net_side_turn(
     // side rail's end on the sharp edge
     let (large_face, large_side) = if a_large { (fa, a1) } else { (fb, b1) };
     let side_face = small_side.face;
-    // the cut from `x` lies on the side face's surface continued past the face where `x` is
-    // off it: the pin's face on the extended side surface, not made yet (row `PF1631`)
-    if crate::tight::on_face(body, side_face, x, reach, false) != Some(true) {
-        return Err(CornerError::SideCutOffFace { face: side_face });
-    }
     let side_f = body.face(side_face).ok_or(CornerError::Faces)?;
     let side = side_f.surface().clone();
+    // the small side rail meets the large round past its run, on the side surface continued:
+    // an analytic surface is its own continuation; a bounded one is not continued here
+    let runs_on = !small_side.over.contains_value(tx, 0.0);
+    if runs_on && matches!(side, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return Err(CornerError::SideCutOffFace { face: side_face });
+    }
     // where the large side rail runs past the side face's edge (traced past the plane end
     // face, row `PF1631`), its cut ends where it crosses the side face's surface, nearest its
     // end at the turn (the pin's large rail's `FilletXSideFace` vertex on the extended side
@@ -1135,8 +1136,15 @@ pub(crate) fn net_side_turn(
         // crosses the side face's surface
         let trims = if is_large {
             vec![(shared, ts[0]), (side, low_t)]
-        } else {
+        } else if !runs_on {
             vec![(shared, ts[0]), (side, ts[1])]
+        } else {
+            // the small side rail meets the large round past its run, on the side surface
+            // continued (row `PF1631`): it runs on to `x` along its own curve continued (a
+            // conic's homogeneous continuation stays on it), the pin's `RailExtension` edge
+            side.curve = small_curve.clone();
+            side.over = small_over;
+            vec![(shared, ts[0]), (side, tx)]
         };
         for (rail, t) in trims {
             match &exact {

@@ -1991,6 +1991,59 @@ fn a_rail_run_on_across_a_periodic_net_s_end_stays_on_it() {
     }
 }
 
+/// Row PF1631 (`pt-98ed21e074eb3200`, the pin's `a_round_meeting_a_short_rib_s_end_reads_back`):
+/// a 12-degree revolved rib on a frustum, its root and both rib-end edges rounded 2 (mitre). At
+/// each end the root's torus and the end round meet by the pin's side-face turn on the curved
+/// frustum (`adjust_concave_corner_topology_with`): the torus's side rail runs on over the rib's
+/// cone continued to x, where it meets the end round, and the end round is cut by the cone from
+/// x to low, where its rail on the end plane crosses the cone. The pin puts the triangle between
+/// the run-on, the cut and the cone's old edge in a face of its own on the extended cone; scx's
+/// cone is its own continuation, so the cone's face takes it in. The pin's body is the truth
+/// here (no closed form): 137619.8187003368, its points x and low below.
+#[test]
+fn a_cone_rib_s_end_round_meets_its_root_round_on_the_cone_continued() {
+    const PIN: f64 = 137_619.818_700_336_8;
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-98ed21e074eb3200"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let o = open(&c.record).unwrap();
+    let (asks, opts) = asks(c, &o).map_err(|l| l.why()).unwrap();
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(BUDGET);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
+        .unwrap()
+        .done
+        .body;
+    scx_check::contract(&b, &mut cx, scx_check::Contacts::Refused).unwrap();
+    let v = scx_volume(&b).unwrap();
+    assert!((v - PIN).abs() <= 1e-7 * PIN, "{v}, the pin's {PIN}");
+    // x and low at both ends (mirrored in z), the pin's points; no vertex is left where the
+    // torus's side rail met the cone's edge before it ran on
+    let points: Vec<Point3> = b.vertices().map(|w| w.point()).collect();
+    let near = |p: Point3| points.iter().any(|q| (*q - p).length() <= 1e-3);
+    for z in [1.0, -1.0] {
+        assert!(
+            near(Point3::new(18.2302, 28.2942, 4.3578 * z)),
+            "x {z}: {points:?}"
+        );
+        assert!(
+            near(Point3::new(24.5524, 31.9614, 3.3593 * z)),
+            "low {z}: {points:?}"
+        );
+        assert!(
+            !near(Point3::new(18.2302, 28.4710, 2.9924 * z)),
+            "xb {z}: {points:?}"
+        );
+    }
+    // the pin's 12 less its two pieces on the extended cone, which the cone takes in here
+    assert_eq!(b.faces().count(), 10);
+}
+
 /// Row PF1594 (#13911): `pt-63b3a26ffac56e55`, a near-straight corner of a planar loop's
 /// rounds, whose rails now trace past the B-spline wall's end. The two rounds' rails graze
 /// at the corner without a settled crossing, so the section mitre refuses at its first
