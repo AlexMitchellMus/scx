@@ -50733,3 +50733,48 @@ retries: none (the across-seam bracket is a route chosen from where the nearest 
 **Census.** pin_tests: 72731fcb and 7985d500 move rail_off -> blend_corner_solve (both unsupported). The fillets corpus count file was re-blessed on 2 lines that main already gives (neither case reaches the unroll, as a debug run showed): 15858-round-circle-loft-larger-end-rim#4 sampled TraceAtSeam -> built certified; 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 owed RibTrace -> RailEnd (both still sampled). t_rig fillets/ passes.
 
 retries: none (the `ok()` on the end line's copy reads a failure as "reached", which picks the unroll route up front; no second attempt). slow-downs: one end-row copy and its box per periodic NURBS support with an open end, per trace run. Not measured: it only narrows slice 2's unroll, which measured +0.014% over all fillets calls. sampled: none new. solidcore bugs: none. pin-shape: none.
+## offset-sc1 port slice 1 as built (12-06): PF1699, PF1700, PF1701
+
+Three SolidCraft shell reports (12-07 gist), each with its repro as a test in
+`crates/scx-offset/tests/shell_gist_1207.rs`. Pin answers from a pin probe on the current pin.
+
+- **PF1701 (lineage).** `shell` is a one-operand call, but its Boolean route (`by_boolean`,
+  the body less its offset) passed the Boolean's lineage through: the cavity's faces, edges
+  and vertices named `Operand(1, ..)` and the coincidences of the open faces were listed.
+  `shell::own_lineage` now names them as the shell's own. Inward (the Boolean edits the body)
+  an entity taken from the offset is `Origin::Offset` of the body's entity it stands for (a
+  kept id the body's of that id, a new one what the offset made it from), as the direct
+  writer's `copy_in` declares its copies. Outward (the Boolean edits the offset) the changes
+  follow the offset's (`Changes::then`), and an entity taken from the body is a piece of the
+  body's entity of that id. Coincidences are not listed (no operand). Every other route that
+  builds the shell from bodies of its own making (`features`, `terms`, `regions`, the thin and
+  consumed routes) leaves no operand either: `shell::one_operand` makes such an origin `Free`
+  (new to the caller, who has none of those bodies) on every shell `shell` returns. The pin's
+  shell has no lineage of this kind (its provenance hook is the application's).
+- **PF1699 (room).** The closed prism (section with an arc, inradius about 4.45) shelled by -5
+  came back unhollowed: the offset refused a change of topology, and the plane reading's
+  sides route (`regions::by_regions`, `empty_refuses: false`) answered an empty cavity with the
+  body. With no face open that is now `OffsetError::NoSolid`, as the pin's room test refuses
+  it (`NoRoom` at -5 and -4.5; at -4.4 and -4 the pin refuses `EdgeVanishes`, scx builds, as
+  on main). `WallTooThin` is not given: its room is not measured on this route (the largest
+  ball in a section with an arc is not built). With a face open an empty cavity still gives
+  the body (all wall), as before.
+- **PF1700 (bosses).** The 100 x 100 x 50 block with two r 10 bosses 18 apart shelled closed
+  by -2 built two r 8 cavities with a fin between them (V 80352.99), by the terms route
+  (`terms::by_terms`, research 80 `OF15`): its sharp reading joins the moved sides of a
+  concave edge by union, and the two bosses' walls moved to r 8 no longer meet (16 < 18). The
+  true wall there is not that: the fin is 4.36 from the outside, and the eroded cavity joins
+  through an r 2 round about each crease. The pin refuses (`OffsetRefused`, `Unsound
+  NotManifoldSolid`). `terms::parted` now decides, before any Boolean runs, whether the moved
+  surfaces of a concave pair part, in closed form: two cylinders of one direction (circles
+  crossing when the axes are `|r1 - r2|` to `r1 + r2` apart) and a plane along a cylinder's
+  axis (crossing when the axis is at most `r` from it). A parted pair declines the route, and
+  the offset's `TopologyChanges` stands. Other pairs (cones, spheres, tori) are not decided
+  there (as before). Building the joined cavity with r 2 rounds at the creases is beyond the
+  pin (suggested as a post-parity row).
+
+Tests added: `shell_gist_1207::{pf1701_inward_shell_names_no_operand,
+pf1701_outward_shell_names_no_operand, pf1699_closed_prism_past_its_room_refuses,
+pf1700_bosses_whose_walls_part_refuse}`. None removed. sampled: none. retries: none.
+slow-downs: none (PF1700's check is closed form on the concave pairs and runs before the terms'
+Booleans; the refused case now stops earlier). solidcore bugs: none. pin-shape: none.
