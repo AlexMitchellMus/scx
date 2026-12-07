@@ -49403,6 +49403,20 @@ PF745's study left five runs of a block above the start face of the 0.75-turn th
 **Tests.** `scx-make/tests/screw_boolean.rs`, `blocks_above_the_start_face_of_a_three_quarter_turn_are_united` (36 runs: x 4, 4.5, 5; y 0, 0.5, 1; both z; both orders). No test is removed.
 
 sampled: none. retries: none. slow-downs: none added (no code change). pin-shape: none. solidcore bugs: none.
+
+## boolean45 port slice 1 as built (12-06, area-boolean45-1): PF1647 cusp noisy seeds, partial
+
+**Gap.** The #15049 cusp test's noisy seeds (cut 3's sketch moved by up to 3e-9) refused `ssi_pair` or `thinner_than_resolution` in scx. The pin builds every seed in both orders, at 8/17/11 (scx 7/15/10, `bug:one-torus-cut-twice-kept-as-two-faces`). It does this by meeting coaxial generators at the contact tolerance (`revolved_contact_tol`), moving points (`meeting_beside`, `stretch_within_circle`) and joining the plane trims.
+
+**Route.** (1) `scx_ssi::analytic::spindle::coaxial_cylinder`: a procedural spindle part (the tool's lemon) on a cylinder's axis is met where its meridian circle meets the cylinder's ruling, by `coaxial::line_circle` at the one reach (no raised tolerance). A hair less than tangent is one touch circle; a crossing is two section circles, clipped to both faces. (2) `scx_boolean::guard::thin_at_contacts`: an edge lying along the boundary edge of a face stage 4 found coincident with the face beside it is that patch's outline, asked as the coincident pair only. An edge lying along the other face's own edge, with the two faces leaving it opposite ways (`abut`), is no wall between voids. (3) `build::selected`: a solid kept elsewhere is bounded by a kept face that is not near the other side (blocks a hair apart still refuse their slab differences). Mapping: pin `revolved_contact_tol` -> ported (`coaxial` + `coaxial_cylinder`). `meeting_beside`, `stretch_within_circle` and `trim_curve_to_plane_domain_joined` were already replaced by the staged pipeline; the seeds that build need no point move.
+
+**Open.** 13 of 22 seed-order runs still refuse `thinner_than_resolution` (ignored test `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding`). Each refusal comes from an edge lying *inside* a coincident face, where the noise leaves a real slab about 2e-10 thick (seed 7 [1, 0]: faces 2/2 at (0, -54.5, 8.4)), in a body kept elsewhere. The pin drops it. Skipping that ask builds all 22 runs to 1.1e-11 relative to the tools' closed sum. But blocks a hair apart refuse at the same kind of ask, where the slabs are the whole result. So the fix needs a `kept`-style reading of such asks, which is the next slice.
+
+**Truth.** The tools' closed sum: every built seed matches to 1e-9 relative (measured at 1.1e-11 or better), with counts 7/15/10.
+
+**Tests.** Added scx-ssi `a_cylinder_on_a_spindle_toruss_axis_meets_it_where_the_meridians_meet` (lemon touch at r 0.4 and +-1e-10, crossing, apart; apple crossings; both orders; tilted frame; off-axis refused). In scx-rig, `a_cusp_swept_onto_a_coaxial_cylinder_cuts_through_sketch_rounding` now runs 9 seed-order runs, up from 3: 12 [0, 1], 7 [0, 1], 28 [0, 1], 32 [0, 1] and 14 [1, 0] moved in from the ignored test. Removed: none.
+
+retries: none. sampled: none (meridian meet exact; feet on the curve). slow-downs: not measured. Added work: one meridian line-circle per coaxial procedural x cylinder pair (only after `end_cylinder` declines), and one curve inversion per along-lying ask that passes the cells test. solidcore bugs: none new. pin-shape: none.
 ## blend-rails3 port slice 1 as built (12-06, PF1663: rounds of a third of a turn or more)
 
 Branch `area-blend-rails3-1`. On the leaning L-step family (`t_blend_replay::leaning_step`, BR2-1's probe) the
