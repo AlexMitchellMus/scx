@@ -56561,3 +56561,34 @@ edgeuse periodic adapters were moved by ledger-offset-6 before this slice).
 
 sampled: none new. retries: none. slow-downs: none (tests and ledger; one doc line in
 scx-surface). solidcore bugs: none. pin-shape: none.
+
+## ledger-nurbs-3 port slice 3 as built (12-06, area-ledger-nurbs3-3): PF1828, the guide-curve restriction with the direct factors
+
+The pin restricts a native Form guide curve (`eval::form_guide_curves::restrict_spline`) and an
+authored spline row (`geom::parameter_line::restrict_row`, by `pcurve::segment_guide`) inserting
+with `insert_guide_knot`: each combination's second factor is `(hi - u) / (hi - lo)`
+(`guide_factors`), not `1 - alpha`. nurbs-embed1 slice 1 gave scx those factors
+(`Factors::Direct`) for `NurbsCurve::embed` only; the guide restriction still cut with
+`trimmed` and `insert_knot`, so beside a heavy weight a cut a few ulps from an end lost the small
+factor and with it the point's share (7.4e-5 off the line for weights 1e12 and 1). Now:
+
+- `scx_nurbs::NurbsCurve::insert_knot_direct` and `NurbsCurve::trimmed_direct` (new, public):
+  `insert_knot` and `trimmed` with the direct factors (`split` and `trimmed` delegate to
+  crate-private `split_with` / `trimmed_with`; no second copy of either).
+- `scx_forms::guide_curves::restrict_spline` cuts with `trimmed_direct` and fills each interior
+  knot with `insert_knot_direct`; `parameter_line`'s `restrict_row` row maps to `trimmed_direct`.
+- Not moved: `NurbsSurface::restrict` (the pin's `segment_guide` per row of a rechart tensor)
+  still inserts with `1 - alpha`; in scx it is reached only by the rechart tests, so the
+  `insert_guide_knot` row stays partial.
+
+Tests: scx-nurbs tests/embed.rs
+`a_direct_trim_or_insertion_a_few_ulps_from_a_heavy_line_s_end_stays_on_the_line` (the rational
+line, weights 1e12 and 1, trimmed and inserted 1, 2, 100 and 1e6 ulps from the light end, against
+the closed form); scx-forms `guide_curves`
+`a_cut_a_few_ulps_from_a_heavy_line_s_end_stays_on_the_line` (the same through `source_curve`).
+None removed.
+
+Cost: the same work per insertion (one division more per combination than `1 - alpha`); no
+op's path changes but the guide restriction's. sampled: none. retries: none. slow-downs: none.
+solidcore bugs: none new. pin-shape: none new (`guide_factors` stays the existing pin-shape
+entry: two factor rules for one insertion).

@@ -5,9 +5,10 @@
 // as it is, and every other kind through its exact NURBS form (`Curve::nurbs_form`, the pin's
 // `form::curve`), on the form's own interval; that takes in the parabola and the hyperbola,
 // which the pin's curve kinds do not have. A polyline (a record kind scx's `Curve` does not
-// have) is [`polyline`]. The restriction is `NurbsCurve::trimmed` and `clamped`, then
-// `insert_knot` to multiplicity `p` at each interior knot (the pin inserted one knot at a time
-// with its own `insert_guide_knot`; A5.1 rounds the same exact values in another order). The
+// have) is [`polyline`]. The restriction is `NurbsCurve::trimmed_direct` and `clamped`, then
+// `insert_knot_direct` to multiplicity `p` at each interior knot, both with the pin's direct
+// factors (PF1828; the pin inserted one knot at a time with its own `insert_guide_knot`; A5.1
+// rounds the same exact values in another order). The
 // work counter is a `Budget`, charged the pin's amounts; the pin's string errors are typed.
 //! Bounded exact rational restrictions of native Form guide curves.
 
@@ -146,8 +147,11 @@ fn restrict_spline(
             count += 1;
         }
     }
+    // The cuts and the interior knots are inserted with the pin's direct factors
+    // (`insert_guide_knot`, PF1828): beside a heavy weight `1 - alpha` loses a factor of a few
+    // ulps and with it the point's share.
     let mut piece = curve
-        .trimmed(Extent1d::new(low, high).ok_or_else(|| invalid(OP, "empty restriction"))?)?
+        .trimmed_direct(Extent1d::new(low, high).ok_or_else(|| invalid(OP, "empty restriction"))?)?
         .clamped()?;
     let runs: Vec<(f64, usize)> = piece
         .knot_vector()
@@ -164,7 +168,7 @@ fn restrict_spline(
                 return Err(FormsError::TooLarge { op: OP });
             }
         }
-        piece = piece.insert_knot(value, missing)?;
+        piece = piece.insert_knot_direct(value, missing)?;
     }
     Ok(bezier_pieces(&piece, budget)?
         .into_iter()
@@ -305,5 +309,34 @@ mod tests {
             assert_eq!(z, 0.0);
         }
         assert!(source_curve(&source, range, &mut Budget::new(32)).is_err());
+    }
+
+    /// A rational line, weights 1e12 and 1 over [-1, 2], restricted to end a few ulps short
+    /// of its light end: the cut's point stays on the line at the closed form (the factor
+    /// `beta` of the heavy end is `ulps eps / 3`, so the point is
+    /// `(beta 1e12 + 2 (1 - beta)) / (beta 1e12 + 1 - beta)`). With `1 - alpha` for the second
+    /// factor the restriction lost that factor and the cut was 7.4e-5 off (PF1828).
+    #[test]
+    fn a_cut_a_few_ulps_from_a_heavy_line_s_end_stays_on_the_line() {
+        let line = NurbsCurve::<3>::new(
+            KnotVector::new(1, vec![-1., -1., 2., 2.]).unwrap(),
+            vec![[1., 0., 0.], [2., 0., 0.]],
+            Some(vec![1e12, 1.]),
+        )
+        .unwrap();
+        let source = Curve::Nurbs(std::sync::Arc::new(line));
+        for ulps in [1.0, 2.0, 100.0, 1e6] {
+            let tiny = 2.0 - ulps * f64::EPSILON;
+            let beta = ulps * f64::EPSILON / 3.0;
+            let w = beta * 1e12 + (1.0 - beta);
+            let want = (beta * 1e12 + 2.0 * (1.0 - beta)) / w;
+            let pieces = source_curve(&source, [-1.0, tiny], &mut Budget::new(4096)).unwrap();
+            let [x, y, z, w] = *pieces.last().unwrap().last().unwrap();
+            assert!(
+                (x / w - want).abs() <= 1e-9 && y == 0.0 && z == 0.0,
+                "{ulps} ulps: the cut is at {}, the line at {want}",
+                x / w
+            );
+        }
     }
 }
