@@ -513,8 +513,11 @@ fn a_blend_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
 }
 
 /// Only an edge that splits one surface is taken out. With a front under the step on a
-/// cylinder of another radius, smooth at the step, and with a plane one, which makes a crease
-/// there, the same blends are refused.
+/// cylinder of another radius, smooth at the step, the same blends are refused. With a plane
+/// front, which makes a crease there, they end on the crease's two faces, the slope's net
+/// rail stopping at the one it meets first (row `PF823`, PF820's end on a net): a sound solid,
+/// a round taking less than the chamfer of its size. The pin's answer on this body was not
+/// had (its extrude refused the profile as written).
 #[test]
 fn an_edge_between_two_surfaces_is_not_taken_for_a_split() {
     // the same tangent at the step, radius 6
@@ -525,11 +528,21 @@ fn an_edge_between_two_surfaces_is_not_taken_for_a_split() {
     let smooth = blocks(low, |low, mid| {
         Segment::arc(wider, low, mid, Sense::Forward)
     });
+    for size in [chamfer(0.5), round(0.5)] {
+        refused_at_the_step(&smooth, size);
+    }
     let crease = blocks(Point2::new(-6.0, 28.0), Segment::line);
-    for part in [smooth, crease] {
-        for size in [chamfer(0.5), round(0.5)] {
-            refused_at_the_step(&part, size);
-        }
+    let before = vol(&crease);
+    for d in [0.5, 1.0] {
+        let taken = [chamfer(d), round(d)].map(|size| {
+            let out = with_cx(|cx| blend(&crease, &end_ask(&crease, size), cx))
+                .unwrap()
+                .done
+                .body;
+            sound(&out);
+            before - vol(&out)
+        });
+        assert!(0.0 < taken[1] && taken[1] < taken[0], "{d}: {taken:?}");
     }
 }
 

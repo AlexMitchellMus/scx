@@ -376,7 +376,7 @@ fn net_asks(e: EdgeId, foot: VertexId) -> Vec<(&'static str, BlendAsk)> {
 /// the ledge is judged as the round's is: on main each was built with the ledge's edges
 /// crossing. The laws are built, the lip whole over them: the volume is the same round's on
 /// the box without the lip, plus the lip. The crease trim takes no curvature section or
-/// cross-section net yet (`RollWhy::Section`), so those are refused, not built wrong.
+/// cross-section net yet (`RollWhy::Section`, row `PF1746`), so those are refused, not built wrong.
 #[test]
 fn a_law_or_curvature_round_under_the_lip() {
     for at in [At::world(), At::turned()] {

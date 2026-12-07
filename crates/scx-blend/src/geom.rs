@@ -5315,6 +5315,52 @@ impl Ctx<'_> {
         Ok(probe)
     }
 
+    /// The short rails of a net's ends ([`Ctx::short`], row `PF823`): an end on two faces
+    /// whose shared edge does not meet the net between its rails, met and cut on the net's
+    /// exact form (`exact_net`; the procedural surface has no intersector). A rail found short
+    /// is cut back to its crossing; its bound and pcurves, kept over its whole run, hold over
+    /// the part. `None` at an end that is not so, or where the net has no exact form.
+    fn net_shorts(
+        &self,
+        surface: &Surface,
+        rails: &mut [FaceRail; 2],
+        ends: &[EndAt; 2],
+        budget: &mut Budget,
+    ) -> Result<[Option<ShortRail>; 2], GeomError> {
+        let mut shorts = [None, None];
+        let two = |at: &EndAt| matches!(at, EndAt::Cuts(_, c) if c.faces.len() == 2);
+        if !ends.iter().any(two) {
+            return Ok(shorts);
+        }
+        let Some((net, re)) = exact_net(surface) else {
+            return Ok(shorts);
+        };
+        for (end, (at, slot)) in ends.iter().zip(&mut shorts).enumerate() {
+            if let EndAt::Cuts(_, chain) = at
+                && chain.faces.len() == 2
+                && !self.met_between(&net, &re, rails, end, chain, budget)?
+            {
+                *slot = self.short(&net, &re, rails, end, chain, budget)?;
+            }
+        }
+        for (end, s) in shorts.iter().enumerate() {
+            if let Some(s) = s
+                && let Some(r) = rails.get_mut(s.rail)
+            {
+                let o = r.over;
+                let (a, b) = if end == 0 {
+                    (s.t, o.max())
+                } else {
+                    (o.min(), s.t)
+                };
+                r.over = Extent1d::new(a, b)
+                    .filter(|x| x.length() > 0.0)
+                    .ok_or_else(|| GeomError::Empty { edge: self.edge() })?;
+            }
+        }
+        Ok(shorts)
+    }
+
     /// The net over `wide` (the run's span `along`, or more where the trace ran on past an
     /// end, row `PF1008`), with its rails over `overs` and its ends at `along`'s.
     #[allow(clippy::too_many_arguments)]
@@ -5443,7 +5489,11 @@ impl Ctx<'_> {
                 pole: false,
             });
         }
-        let rails: [FaceRail; 2] = rails.try_into().map_err(|_| orient)?;
+        let mut rails: [FaceRail; 2] = rails.try_into().map_err(|_| orient)?;
+        // an end whose one face's surface cuts a rail before the other face is reached, as on
+        // a round (row PF823, PF820's on a net): judged on the net's exact form, that rail
+        // then ends there
+        let shorts = self.net_shorts(&surface, &mut rails, &ends, budget)?;
         let section = |t: f64, budget: &mut Budget| -> Result<Rib, GeomError> {
             budget.charge(1)?;
             let u = leader.u(t);
@@ -5463,8 +5513,13 @@ impl Ctx<'_> {
             })
         };
         let mut out = Vec::with_capacity(2);
-        for (end, at) in ends.into_iter().enumerate() {
+        for (end, (at, short)) in ends.into_iter().zip(shorts).enumerate() {
             out.push(match at {
+                EndAt::Cuts(vertex, _) if let Some(s) = short => FaceEnd::Cut {
+                    vertex,
+                    face: s.face,
+                    rib: s.rib,
+                },
                 EndAt::Join(vertex, t) => FaceEnd::Join {
                     vertex,
                     rib: section(t, budget)?,
