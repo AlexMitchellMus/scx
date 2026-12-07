@@ -20,7 +20,7 @@ use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
-use scx_make::{MakeError, Refusal, Screw, ScrewAxis, ScrewFault, Walls, screw};
+use scx_make::{MakeError, Refusal, Screw, ScrewAxis, ScrewFault, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -81,7 +81,6 @@ fn motion(pitch: f64, turns: f64) -> Screw {
         pitch,
         turns,
         law: vec![],
-        walls: Walls::Pieces,
     }
 }
 

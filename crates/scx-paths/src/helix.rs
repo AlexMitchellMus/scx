@@ -26,7 +26,7 @@
 use scx_brep::Document;
 use scx_brep::op::Cx;
 use scx_make::loft::{LoftEnd, LoftError, LoftRefusal, Section, loft_hull_to_point};
-use scx_make::{LawPoint, Made, MakeError, Screw, ScrewAxis, ScrewFaces, Walls};
+use scx_make::{LawPoint, Made, MakeError, Screw, ScrewAxis, ScrewFaces};
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Owed};
 use scx_num::error::ErrorKind;
@@ -52,8 +52,6 @@ pub struct Helix<'a> {
     /// The radial law: `(turn, offset mm)` pairs, turns strictly ascending within
     /// `[0, turns]`; empty for none.
     pub law: &'a [(f64, f64)],
-    /// Whether a wall is cut only where it must be (the pin's `continuous_flanks`).
-    pub continuous_flanks: bool,
 }
 
 /// Why a helical sweep or a loft to a point was refused.
@@ -149,12 +147,7 @@ pub fn sweep_helix(
     if !(axis_origin.is_finite() && k.is_finite()) {
         return Err(HelixCause::Axis);
     }
-    let Helix {
-        pitch,
-        turns,
-        law,
-        continuous_flanks,
-    } = *helix;
+    let Helix { pitch, turns, law } = *helix;
     if !(pitch.is_finite()
         && turns.is_finite()
         && turns > 0.0
@@ -180,11 +173,6 @@ pub fn sweep_helix(
             .iter()
             .map(|&(turn, offset)| LawPoint { turn, offset })
             .collect(),
-        walls: if continuous_flanks {
-            Walls::Joined
-        } else {
-            Walls::Pieces
-        },
     };
     let axis = ScrewAxis {
         origin: axis_origin,

@@ -9,8 +9,7 @@ use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_make::loft::{SegmentsNearest, segment_nearest};
 use scx_make::{
-    MakeError, Refusal, Screw, ScrewAxis, ScrewFault, Walls, join_circle_arcs, screw,
-    screw_holds_axis,
+    MakeError, Refusal, Screw, ScrewAxis, ScrewFault, join_circle_arcs, screw, screw_holds_axis,
 };
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -186,7 +185,6 @@ fn a_section_across_its_axis_is_refused_as_the_screw_refuses_it() {
             pitch: 4.0,
             turns: 1.0,
             law: vec![],
-            walls: Walls::Pieces,
         },
         &mut PlainCx::new().cx(&Document::default()),
     );
@@ -229,7 +227,6 @@ fn a_screw_past_the_turn_cap_is_refused() {
                 pitch: 2.0,
                 turns,
                 law: vec![],
-                walls: Walls::Pieces,
             },
             &mut PlainCx::new().cx(&Document::default()),
         )

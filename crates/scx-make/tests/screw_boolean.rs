@@ -20,7 +20,7 @@ use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean, boolean_
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind};
 use scx_curve::Curve;
-use scx_make::{Screw, ScrewAxis, Span, Turn, Walls, block, cylinder, extrude, revolve, screw};
+use scx_make::{Screw, ScrewAxis, Span, Turn, block, cylinder, extrude, revolve, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -44,7 +44,7 @@ fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
 }
 
 /// The square thread, one turn at pitch 2 about the y axis.
-fn thread(walls: Walls, turns: f64) -> Brep {
+fn thread(turns: f64) -> Brep {
     let p = |x: f64, y: f64| Point2::new(x, y);
     let corners = [p(5.0, 0.0), p(6.0, 0.0), p(6.0, 1.0), p(5.0, 1.0)];
     let segs = (0..4)
@@ -56,7 +56,6 @@ fn thread(walls: Walls, turns: f64) -> Brep {
         pitch: 2.0,
         turns,
         law: vec![],
-        walls,
     };
     let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     screw(
@@ -150,20 +149,18 @@ fn assert_cut_within(what: &str, got: &Brep, want: f64, uv: f64) {
 /// meets a screw wall's certified net within its bound (`BO32c`), and the cut builds too.
 #[test]
 fn a_rod_about_the_axis_cuts_the_walls_along_helices() {
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let t = thread(walls, 0.75);
-        assert_cut(
-            &format!("{walls:?} 0.75"),
-            &run(&t, &rod(5.5), BooleanOp::Subtract),
-            0.75 * PI * (36.0 - 30.25),
-        );
-        let t = thread(walls, 1.0);
-        assert_cut(
-            &format!("{walls:?} 1"),
-            &run(&t, &rod(5.5), BooleanOp::Subtract),
-            PI * (36.0 - 30.25),
-        );
-    }
+    let t = thread(0.75);
+    assert_cut(
+        "0.75",
+        &run(&t, &rod(5.5), BooleanOp::Subtract),
+        0.75 * PI * (36.0 - 30.25),
+    );
+    let t = thread(1.0);
+    assert_cut(
+        "1",
+        &run(&t, &rod(5.5), BooleanOp::Subtract),
+        PI * (36.0 - 30.25),
+    );
 }
 
 /// The same rod through a thread a hair over a turn long, the rod's seam at the thread's start
@@ -174,25 +171,23 @@ fn a_rod_about_the_axis_cuts_the_walls_along_helices() {
 #[test]
 fn a_rod_through_a_thread_a_hair_over_a_turn() {
     let core = PI * 30.25 * 20.0;
-    for walls in [Walls::Pieces, Walls::Joined] {
-        for turns in [1.001, 1.0058, 1.02] {
-            let (t, r) = (thread(walls, turns), rod_with_seam(5.5, [1.0, 0.0, 0.0]));
-            let (over, inside) = (turns * PI * 5.75, turns * PI * 5.25);
-            for (what, a, b, op, want) in [
-                ("united", &t, &r, BooleanOp::Union, core + over),
-                ("rod less", &r, &t, BooleanOp::Subtract, core - inside),
-                ("thread less", &t, &r, BooleanOp::Subtract, over),
-                ("common", &t, &r, BooleanOp::Intersect, inside),
-            ] {
-                let what = format!("{walls:?} {turns} {what}");
-                assert_cut(&what, &run(a, b, op), want);
-            }
+    for turns in [1.001, 1.0058, 1.02] {
+        let (t, r) = (thread(turns), rod_with_seam(5.5, [1.0, 0.0, 0.0]));
+        let (over, inside) = (turns * PI * 5.75, turns * PI * 5.25);
+        for (what, a, b, op, want) in [
+            ("united", &t, &r, BooleanOp::Union, core + over),
+            ("rod less", &r, &t, BooleanOp::Subtract, core - inside),
+            ("thread less", &t, &r, BooleanOp::Subtract, over),
+            ("common", &t, &r, BooleanOp::Intersect, inside),
+        ] {
+            let what = format!("{turns} {what}");
+            assert_cut(&what, &run(a, b, op), want);
         }
     }
 }
 
 /// The pin's #23611 case: a square groove `4 <= r <= 4.4`, `0.5 <= y <= 0.9`, three turns at
-/// pitch 1 (joined walls), cut from a rod of radius 4.2 about the axis from `y = 0` to `6`.
+/// pitch 1, cut from a rod of radius 4.2 about the axis from `y = 0` to `6`.
 /// The flanks meet the rod along exact helices (`PF19-a4`, the closed form of
 /// `scx_ssi::analytic`): each such edge on the rod lies at its radius to rounding, not to a
 /// trace's tolerance, and climbs one pitch a turn from a flank's height. The volume is the
@@ -211,7 +206,6 @@ fn a_grooved_rod_meets_the_flanks_along_exact_helices() {
         pitch: 1.0,
         turns: 3.0,
         law: vec![],
-        walls: Walls::Joined,
     };
     let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let groove = screw(
@@ -282,34 +276,32 @@ fn a_grooved_rod_meets_the_flanks_along_exact_helices() {
 /// on one side and `1.5 <= y <= 2.5` on the other, so of `y = 1.2` exactly one is inside.
 #[test]
 fn points_classify_against_the_walls_nets() {
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let t = thread(walls, 1.0);
-        let inside = |p: [f64; 3]| {
-            let class = classify_point(
-                &t,
-                Point3::new(p[0], p[1], p[2]),
-                &mut Budget::unlimited(),
-                &Stop::new(),
-            )
-            .unwrap_or_else(|e| panic!("{walls:?} {p:?}: {e:?}"));
-            match class {
-                PointClass::In(r) => r != t.outside().id(),
-                PointClass::On(e) => panic!("{walls:?} {p:?}: on {e:?}"),
-                _ => panic!("{walls:?} {p:?}: {class:?}"),
-            }
-        };
-        assert!(inside([-5.5, 1.5, 0.0]), "{walls:?}: in the half turn");
-        for p in [
-            [-5.5, 0.5, 0.0],
-            [-5.5, 2.5, 0.0],
-            [-4.5, 1.5, 0.0],
-            [-6.5, 1.5, 0.0],
-        ] {
-            assert!(!inside(p), "{walls:?} {p:?}: outside the half turn");
+    let t = thread(1.0);
+    let inside = |p: [f64; 3]| {
+        let class = classify_point(
+            &t,
+            Point3::new(p[0], p[1], p[2]),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{p:?}: {e:?}"));
+        match class {
+            PointClass::In(r) => r != t.outside().id(),
+            PointClass::On(e) => panic!("{p:?}: on {e:?}"),
+            _ => panic!("{p:?}: {class:?}"),
         }
-        let (a, b) = (inside([0.0, 1.2, 5.5]), inside([0.0, 1.2, -5.5]));
-        assert!(a != b, "{walls:?}: a quarter turn either way ({a}, {b})");
+    };
+    assert!(inside([-5.5, 1.5, 0.0]), "in the half turn");
+    for p in [
+        [-5.5, 0.5, 0.0],
+        [-5.5, 2.5, 0.0],
+        [-4.5, 1.5, 0.0],
+        [-6.5, 1.5, 0.0],
+    ] {
+        assert!(!inside(p), "{p:?}: outside the half turn");
     }
+    let (a, b) = (inside([0.0, 1.2, 5.5]), inside([0.0, 1.2, -5.5]));
+    assert!(a != b, "a quarter turn either way ({a}, {b})");
 }
 
 /// A pick ray meets a screw wall through its net (`BO32f`). A quarter turn either way of the
@@ -320,58 +312,54 @@ fn points_classify_against_the_walls_nets() {
 /// the ray misses (the other piece of each, every hull of which it clears) are no dip.
 #[test]
 fn a_pick_ray_meets_the_walls_through_their_nets() {
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let t = thread(walls, 1.0);
-        let depths = |z: f64| {
-            let hits = pick(
-                &t,
-                Point3::new(0.0, -5.0, z),
-                Vec3::new(0.0, 1.0, 0.0),
-                EntityKind::Face,
-                Length::from_mm(0.0),
-                &mut Budget::unlimited(),
-                &Stop::new(),
-            )
-            .unwrap_or_else(|e| panic!("{walls:?} {z}: {e:?}"));
-            for h in &hits {
-                let Entity::Face(f) = h.entity else {
-                    panic!("{walls:?} {z}: {h:?}")
-                };
-                assert!(h.distance == 0.0, "{walls:?} {z}: {h:?}");
-                assert!(
-                    matches!(t.face(f).unwrap().surface(), Surface::Procedural(_)),
-                    "{walls:?} {z}: {h:?}"
-                );
-            }
-            hits.iter().map(|h| h.depth).collect::<Vec<_>>()
-        };
-        let (a, b) = (depths(5.5), depths(-5.5));
-        let is = |d: &[f64], lo: f64| {
-            d.len() == 2 && (d[0] - lo).abs() < 1e-5 && (d[1] - lo - 1.0).abs() < 1e-5
-        };
-        assert!(
-            is(&a, 5.5) && is(&b, 6.5) || is(&a, 6.5) && is(&b, 5.5),
-            "{walls:?}: {a:?} {b:?}"
-        );
-    }
+    let t = thread(1.0);
+    let depths = |z: f64| {
+        let hits = pick(
+            &t,
+            Point3::new(0.0, -5.0, z),
+            Vec3::new(0.0, 1.0, 0.0),
+            EntityKind::Face,
+            Length::from_mm(0.0),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{z}: {e:?}"));
+        for h in &hits {
+            let Entity::Face(f) = h.entity else {
+                panic!("{z}: {h:?}")
+            };
+            assert!(h.distance == 0.0, "{z}: {h:?}");
+            assert!(
+                matches!(t.face(f).unwrap().surface(), Surface::Procedural(_)),
+                "{z}: {h:?}"
+            );
+        }
+        hits.iter().map(|h| h.depth).collect::<Vec<_>>()
+    };
+    let (a, b) = (depths(5.5), depths(-5.5));
+    let is = |d: &[f64], lo: f64| {
+        d.len() == 2 && (d[0] - lo).abs() < 1e-5 && (d[1] - lo - 1.0).abs() < 1e-5
+    };
+    assert!(
+        is(&a, 5.5) && is(&b, 6.5) || is(&a, 6.5) && is(&b, 5.5),
+        "{a:?} {b:?}"
+    );
 }
 
 #[test]
 fn a_plane_square_to_the_axis_cuts_the_thread_along_rulings() {
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let t = thread(walls, 1.0);
-        let below = slab(-10.0, 1.5);
-        assert_cut(
-            "below the plane",
-            &run(&t, &below, BooleanOp::Intersect),
-            5.5 * PI,
-        );
-        assert_cut(
-            "above the plane",
-            &run(&t, &below, BooleanOp::Subtract),
-            5.5 * PI,
-        );
-    }
+    let t = thread(1.0);
+    let below = slab(-10.0, 1.5);
+    assert_cut(
+        "below the plane",
+        &run(&t, &below, BooleanOp::Intersect),
+        5.5 * PI,
+    );
+    assert_cut(
+        "above the plane",
+        &run(&t, &below, BooleanOp::Subtract),
+        5.5 * PI,
+    );
 }
 
 /// The bbench `coil` (CO33): a disk of radius 0.5 at (7, 0.75), screwed two turns at pitch
@@ -386,7 +374,6 @@ fn coil_and_rod() -> (Brep, Brep) {
         pitch: 2.5,
         turns: 2.0,
         law: vec![],
-        walls: Walls::Joined,
     };
     let down = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
     let coil = screw(
@@ -634,7 +621,6 @@ fn a_knurled_cap_unites_with_its_inner_thread() {
         pitch: 2.7,
         turns: 5.0,
         law: vec![],
-        walls: Walls::Pieces,
     };
     let ridge = screw(
         &trapezoid,
@@ -748,7 +734,6 @@ fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
         pitch: lead,
         turns,
         law: vec![],
-        walls: Walls::Pieces,
     };
     let origin = Point3::new(0.0, 0.0, lift);
     let section = Frame::new(origin, start.cross(up), start).unwrap();
@@ -807,7 +792,7 @@ fn a_block_grown_from_the_start_face_owes_no_edge_foot() {
         )
         .unwrap()
         .body;
-        let wound = thread(Walls::Pieces, turns);
+        let wound = thread(turns);
         for (what, a, b) in [
             ("thread first", &wound, &grown),
             ("block first", &grown, &wound),
@@ -870,7 +855,7 @@ fn a_block_grown_from_the_start_face_builds_on_any_edge_parameter() {
         )
         .unwrap()
         .body;
-        let wound = thread(Walls::Pieces, 0.5);
+        let wound = thread(0.5);
         for (order, a, b) in [
             ("thread first", &wound, &grown),
             ("block first", &grown, &wound),
@@ -896,7 +881,7 @@ fn a_block_past_the_threads_inner_corner_is_united() {
         )
         .unwrap()
         .body;
-        let wound = thread(Walls::Pieces, turns);
+        let wound = thread(turns);
         for (what, a, b) in [
             ("thread first", &wound, &grown),
             ("block first", &grown, &wound),
@@ -959,7 +944,7 @@ fn a_step_inside_the_resolution_is_recorded_and_closed() {
         )
         .unwrap()
         .body;
-        let wound = thread(Walls::Pieces, 0.5);
+        let wound = thread(0.5);
         let want = half_turn_and_block([x, 0.0, -deep], [x + wide, 1.0, 1.0 - deep]);
         for (order, a, b) in [
             ("block first", &grown, &wound),
@@ -1033,7 +1018,7 @@ fn a_step_inside_the_resolution_is_recorded_and_closed() {
 #[test]
 fn a_block_touching_the_inner_wall_unites_in_either_order() {
     for (turns, pin) in [(0.5, 18.278_759_561_43), (0.75, 26.918_139_358_80)] {
-        let t = thread(Walls::Pieces, turns);
+        let t = thread(turns);
         let f = frame([4.0, 0.0, -0.01], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
         let b = block(
             &f,
@@ -1080,7 +1065,7 @@ fn a_block_touching_the_inner_wall_unites_in_either_order() {
 #[test]
 fn blocks_above_the_start_face_of_a_three_quarter_turn_are_united() {
     let turns = 0.75;
-    let wound = thread(Walls::Pieces, turns);
+    let wound = thread(turns);
     for z in [0.01, 0.25] {
         for y in [0.0, 0.5, 1.0] {
             for x in [4.0, 4.5, 5.0] {
@@ -1121,11 +1106,11 @@ fn a_rod_on_a_round_threads_start_face_shares_its_rim() {
     // Each thread seam with one rod seam: the circles' starts a quarter turn, half a turn,
     // none and an angle off the axes apart.
     let (down, aslant) = ([0.0, -1.0, 0.0], [0.6, 0.8, 0.0]);
-    for (walls, seam, x) in [
-        (Walls::Pieces, Point2::new(5.9, 0.5), down),
-        (Walls::Pieces, Point2::new(5.5, 0.9), [1.0, 0.0, 0.0]),
-        (Walls::Pieces, Point2::new(5.1, 0.5), aslant),
-        (Walls::Joined, Point2::new(5.9, 0.5), aslant),
+    for (seam, x) in [
+        (Point2::new(5.9, 0.5), down),
+        (Point2::new(5.5, 0.9), [1.0, 0.0, 0.0]),
+        (Point2::new(5.1, 0.5), aslant),
+        (Point2::new(5.9, 0.5), aslant),
     ] {
         let seg = Segment::circle_seamed_at(c, 0.4, seam, Sense::Forward).unwrap();
         let region = Region::new(vec![seg], vec![], doc.resolution()).unwrap();
@@ -1133,7 +1118,6 @@ fn a_rod_on_a_round_threads_start_face_shares_its_rim() {
             pitch: 2.0,
             turns: 0.5,
             law: vec![],
-            walls,
         };
         let wound = screw(
             &region,
@@ -1170,7 +1154,7 @@ fn a_rod_on_a_round_threads_start_face_shares_its_rim() {
             ("rod less", &rod, &wound, BooleanOp::Subtract, rod_v),
             ("thread less", &wound, &rod, BooleanOp::Subtract, thread_v),
         ] {
-            let what = format!("{walls:?}, seam {seam:?}, rod x {x:?}, {what}");
+            let what = format!("seam {seam:?}, rod x {x:?}, {what}");
             let got = run(a, b, op);
             let bad = violations(
                 &got.edit(),

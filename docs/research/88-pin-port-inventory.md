@@ -51774,3 +51774,24 @@ pin-shape: none.
     thread_union 16 turns (ignored, slow tier): 13.15e9 vs 13.36e9 (-1.5%; slice 1 left 2 orders undecided, slice 2 decides all)
 
 retries: none. sampled: none. solidcore bugs: none.
+
+### PF1725 as built (12-07): screw wall options removed (screw-faces1 slice 3)
+
+**Row.** PF1725 (tier S, follows PF1713): since PF1713, `scx_make::Walls::{Pieces, Joined}`
+and `scx_paths::Helix.continuous_flanks` built the same body. They are removed: `Walls`,
+`Screw.walls` and `Helix.continuous_flanks` go, and scx_make::screw has one layout, one face
+per surface piece.
+
+**SolidCraft.** The pin's `ScrewWalls` and the app's continuous-flanks option have no
+counterpart: the adapter drops the argument (coord swap-time note, DC-274 and DC-459).
+
+**Tests.** Call sites updated across scx-make, scx-paths, scx-cadir, scx-offset,
+scx-difftest, scx-rig and scx-bench. Loops that ran a test once per layout now run it once.
+The cases they built are the same, so no case is lost. None removed, none added.
+
+**Pin.** The pin keeps both layouts: `Pieces` is its default, and `Joined` is the app's
+continuous flanks. scx builds the union-equivalent body with fewer faces (PF1713). pin-shape:
+none (an option that changes nothing is gone).
+
+**Costs.** None: no code path changed (the options were already ignored).
+retries: none. sampled: none. solidcore bugs: none.
