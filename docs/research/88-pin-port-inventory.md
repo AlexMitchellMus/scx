@@ -56143,3 +56143,24 @@ Dispatch: the pin reads the strip only where both surfaces have a closed-form or
 Tests: `scx-surface blend::tests::a_round_far_from_the_origin_is_solved_and_proved` (#25627: the plane-cylinder round, closed form and net, moved 0, 1000, 5000 and 10000 along all three axes: solved and proved at the closed-form centre; the proved bound grows about 4e-14 of the distance, under `1e-13 (|o| + 10)`). The pin's #25627 test is a SolidCraft record (`issue_25627_notched_rim_chamfer`) measured moved; its station behaviour is what this test checks. The pin's #19680 normal-cone unit tests: the extrusion cone is `normal_angle_tests::an_extruded_parabola_s_interval_holds_its_closed_form_swapped_or_not`; the band test is stage 2's lying proof (scx-make `seam_strip_19680`). None removed.
 
 sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+## ledger-blend-6 slice 2 as built (12-06, area-ledger-blend-6-2): full cliff roll-overs, PF1890
+
+The ledger's two cliff roll-over rows (`process_full_roll_over`, `create_cliff_roll_over_side_fg`, audit LA1: "a side face of any surface", "a rail face of any shape") were probed against the pin with matching scx bodies, rounds and equal chamfers of sizes 0.5 to 3:
+
+- Built as the pin, to 1e-9 of its volume taken off: tube rims (coaxial and eccentric bore), a holed plate whose bottom is flat, an x-axis cylinder or an off-centre sphere, fins whose ends or far side are z cylinders.
+- Refused where the pin builds:
+  - PF1890, fixed here: a fin whose top is a cylinder about the x axis, its top edge an arc. The round is turned about that axis; its end faces are the fin's end planes, along the axis but not through it. At sizes 2 and 3 the section at the vertex had not reached its end plane, and `turned_cap` refused Cap. Now `turn_on` gives the angle past each end at which every circle of the section meets the plane. The circles are the section's corners and, where it lies within an arc, the arc's point nearest the axis; a plane along the axis meets the circles in order of radius. `turned_region` turns the region on by that angle and its existing box cut takes it back to the plane. A section already past its plane turns on by 0, as before.
+  - PF1891, open: a fin whose far side is a cylinder, 1 thick at its middle, rounded at exactly 1. The rail touches the far edge at one point. The plan reads Unsettled NoCrossing and the blend is refused TooLarge. Sizes 1.00001 (Off) and 0.999 (Leaves) build as the pin.
+  - PF1892, open: the same fin at 0.99999, whose rail leaves twice 0.03 apart. The crease Boolean fails with Defect Trace.
+
+Tests: scx-blend `tests/full_roll_over.rs`. The volumes are pin-recorded answers.
+- Built: the fin over a cylindrical top at seven sizes (PF1890); thirteen full roll-overs onto side faces of any surface; the tangent touch's neighbours.
+- Ignored: PF1891 and PF1892.
+
+Ledger rows:
+- `create_cliff_roll_over_side_fg`: replaced by the crease trim.
+- `process_full_roll_over`: stays partial (PF1891, PF1892).
+
+Cost: `turn_on` is a closed form over at most five points, per turned end cap along the axis and per turned region. It adds no trace and no Boolean. Not measured.
+
+sampled: none. retries: none. slow-downs: none measured (the closed form above, not measured). solidcore bugs: none. pin-shape: none.
