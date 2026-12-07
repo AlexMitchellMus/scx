@@ -46,7 +46,7 @@
 //! | `ProceduralSweep` beside the B-spline wall `sweep::screw` builds, riding on a `Nurbs` surface | [`Definition::Sweep`]: its own arm, the net built from the definition in [`Procedural::new`] |
 //! | a deformed face rebuilt as an approximate NURB, its pcurves refitted | [`Definition::InVolume`]: the base, the map and a fitted net with a certified bound, in the base's uv |
 //! | `OffsetSurface` over any base, a nested offset folded into one distance and an offset nested twice refused, no fold check | [`Definition::Offset`]: the base, the distance and a fitted net with a certified bound; a fold refused by a curvature enclosure; nesting to three levels |
-//! | the generator any curve | a line, a circle or ellipse over whole quarter arcs, or a NURBS curve over its domain; a parabola or hyperbola is [`ProceduralError::Generator`] for now |
+//! | the generator any curve | a line, a circle or ellipse over any part of a turn (in closed form, PF1758), or a NURBS curve over its domain; a parabola or hyperbola is [`ProceduralError::Generator`] for now |
 //!
 //! # The uv
 //!
@@ -147,7 +147,7 @@ pub enum ProceduralError {
         kind: &'static str,
     },
     /// The generator's range (or an extrusion's `v` range) is a single value, not finite,
-    /// not whole quarter arcs of a conic (at most a turn), or not a NURBS curve's domain.
+    /// past one turn of a conic, or not a NURBS curve's domain.
     /// `Refused`.
     Range {
         /// Its low end.
@@ -454,8 +454,9 @@ enum Shape {
     Nurbs(Arc<NurbsCurve<3>>),
 }
 
-/// A generator over its range: for a conic, whole quarter arcs `[k0 / 4, k1 / 4]` of the
-/// quarter-arc parameter; for a NURBS curve, its domain.
+/// A generator over its range: for a conic, any part of one turn of the quarter-arc
+/// parameter (whole quarter arcs `[k0 / 4, k1 / 4]`, or an arc of any extent, PF1758); for a
+/// NURBS curve, its domain.
 #[derive(Debug, Clone, PartialEq)]
 struct Profile {
     shape: Shape,
@@ -510,6 +511,47 @@ fn quarters_of(t: f64) -> Option<i64> {
     ok.then_some(k as i64)
 }
 
+/// The range in the quarter-arc parameter of a conic over the angles `min < max`
+/// (radians): whole quarter arcs `k / 4` exactly where both ends are whole quarters (to four
+/// roundings), else the parameter of each angle on the turn ([`Arcs::parameter`]); `None`
+/// past one turn (PF1758: an arc of any extent keeps the closed form).
+fn conic_range(min: f64, max: f64) -> Option<Extent1d> {
+    let at = |t: f64| quarters_of(t).map_or_else(|| TURN.parameter(t), |k| k as f64 / 4.0);
+    let (lo, hi) = (at(min), at(max));
+    let fits = lo.is_finite() && hi.is_finite() && lo.abs() < 1e9 && lo < hi && hi - lo <= 1.0;
+    fits.then(|| Extent1d::new(lo, hi)).flatten()
+}
+
+/// Whether `range` is a usable range of a conic generator in the quarter-arc parameter: within
+/// one turn, finite, not a single value.
+fn conic_fits(range: Extent1d) -> bool {
+    let (lo, hi) = (range.min(), range.max());
+    lo.is_finite() && hi.is_finite() && lo.abs() < 1e9 && lo < hi && hi - lo <= 1.0
+}
+
+/// The exact NURBS image of a conic `o + a cos + b sin` over `range` of the quarter-arc
+/// parameter (PF1758), in the same parameter: the quarter arcs' controls ([`Arcs::bezier`],
+/// knots at the breaks), each coordinate and weight padded by [`ARC_PAD`] in a ring of ranges
+/// for the rounding of their `f64` construction.
+fn arc_controls<T: Ring>(o: Point3, a: Vec3, b: Vec3, range: Extent1d) -> Controls<T> {
+    let (knots, ctrl) = TURN.bezier(range.min(), range.max());
+    let pad = |x: f64| T::lift(x).join_padded(T::lift(x), ARC_PAD);
+    let (o, a, b) = (o.map(T::lift), a.map(T::lift), b.map(T::lift));
+    Controls {
+        degree: 2,
+        knots,
+        pts: ctrl
+            .iter()
+            .map(|&(c, s, _)| o + a * pad(c) + b * pad(s))
+            .collect(),
+        w: ctrl.iter().map(|&(_, _, w)| pad(w)).collect(),
+    }
+}
+
+/// The rounding allowed each unit-circle coordinate and weight of a part arc's controls
+/// ([`Arcs::bezier`]: a handful of `f64` operations on values of at most 2): 16 roundings.
+const ARC_PAD: f64 = 16.0 * f64::EPSILON;
+
 impl Profile {
     /// The generator `curve` over `range` (in the curve's own parameter: radians for a
     /// conic).
@@ -520,11 +562,7 @@ impl Profile {
             return Err(bad);
         }
         let conic = |o: Point3, a: Vec3, b: Vec3| {
-            let (k0, k1) = (quarters_of(min).ok_or(bad)?, quarters_of(max).ok_or(bad)?);
-            if !(1..=4).contains(&(k1 - k0)) {
-                return Err(bad);
-            }
-            let range = Extent1d::new(k0 as f64 / 4.0, k1 as f64 / 4.0).ok_or(bad)?;
+            let range = conic_range(min, max).ok_or(bad)?;
             Ok(Self {
                 shape: Shape::Closed(Closed::Conic { o, a, b }),
                 range,
@@ -567,13 +605,14 @@ impl Profile {
         }
     }
 
-    /// The quarter arcs of a conic's range.
+    /// The quarter arcs of a conic's range, where it is whole quarter arcs (not a part arc,
+    /// PF1758).
     fn quarters(&self) -> Option<(i64, i64)> {
         match self.shape {
-            Shape::Closed(Closed::Conic { .. }) => Some((
-                (4.0 * self.range.min()) as i64,
-                (4.0 * self.range.max()) as i64,
-            )),
+            Shape::Closed(Closed::Conic { .. }) => {
+                let (k0, k1) = (4.0 * self.range.min(), 4.0 * self.range.max());
+                (k0.fract() == 0.0 && k1.fract() == 0.0).then_some((k0 as i64, k1 as i64))
+            }
             _ => None,
         }
     }
@@ -589,7 +628,7 @@ impl Profile {
 
     /// The arcs a box over this direction is cut at.
     fn arcs(&self) -> Option<Arcs> {
-        self.quarters().map(|_| TURN)
+        matches!(self.shape, Shape::Closed(Closed::Conic { .. })).then_some(TURN)
     }
 
     fn point<T: Ranged>(&self, t: T, near: f64) -> Point3<T> {
@@ -634,7 +673,9 @@ impl Profile {
                 }
             }
             Shape::Closed(Closed::Conic { o, a, b }) => {
-                let (k0, k1) = quarters.or_else(|| self.quarters()).unwrap_or((0, 4));
+                let Some((k0, k1)) = quarters.or_else(|| self.quarters()) else {
+                    return arc_controls(*o, *a, *b, self.range);
+                };
                 let (knots, ctrl) = turn_controls(k0, k1, root_half);
                 let (o, a, b) = (o.map(T::lift), a.map(T::lift), b.map(T::lift));
                 Controls {
@@ -724,9 +765,48 @@ pub enum Generator {
     Nurbs(Arc<NurbsCurve<3>>),
 }
 
+impl Generator {
+    /// The conic `origin + a cos t + b sin t` over the angles `angles` (radians, at most one
+    /// turn) as a procedural generator holds it, in closed form at any extent (PF1758): its
+    /// range in the definition's own parameter (the quarter-arc parameter, whole quarters
+    /// `k / 4` exactly at quarter angles) and its exact NURBS image in that same parameter,
+    /// the curve an edge along the generator takes so that the walls' pcurves along it are
+    /// lines. Build the surface by [`Sweep::from_generator`] (or the revolution's and the
+    /// extrusion's) with the conic and the range.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::NotFinite`] for a centre or semi-diameter that is not finite;
+    /// [`ProceduralError::Range`] for angles past one turn or not finite.
+    pub fn conic_arc(
+        origin: Point3,
+        a: Vec3,
+        b: Vec3,
+        angles: Extent1d,
+    ) -> Result<(Self, Extent1d, NurbsCurve<3>), ProceduralError> {
+        if !(origin.is_finite() && a.is_finite() && b.is_finite()) {
+            return Err(ProceduralError::NotFinite);
+        }
+        let (min, max) = (angles.min(), angles.max());
+        let range = conic_range(min, max).ok_or(ProceduralError::Range { min, max })?;
+        let profile = Profile {
+            shape: Shape::Closed(Closed::Conic { o: origin, a, b }),
+            range,
+        };
+        let c = profile.controls(FRAC_1_SQRT_2, None);
+        let nurbs = KnotVector::new(c.degree, c.knots)
+            .ok()
+            .and_then(|k| {
+                NurbsCurve::new(k, c.pts.iter().map(|p| p.to_array()).collect(), Some(c.w)).ok()
+            })
+            .ok_or(ProceduralError::NotFinite)?;
+        Ok((Self::Conic { origin, a, b }, range, nurbs))
+    }
+}
+
 impl Profile {
     /// The generator a definition states ([`Generator`]) over `range` in the definition's own
-    /// parameter (whole quarter arcs `k / 4` for a conic): the profile a record states,
+    /// parameter (the quarter-arc parameter for a conic, within one turn): the profile a record states,
     /// rebuilt to the bit.
     fn of_generator(generator: &Generator, range: Extent1d) -> Result<Self, ProceduralError> {
         let (min, max) = (range.min(), range.max());
@@ -751,9 +831,7 @@ impl Profile {
                 if !(origin.is_finite() && a.is_finite() && b.is_finite()) {
                     return Err(ProceduralError::NotFinite);
                 }
-                let (k0, k1) = (4.0 * min, 4.0 * max);
-                let whole = k0.fract() == 0.0 && k1.fract() == 0.0 && k0.abs() < 1e9;
-                if !whole || !(1.0..=4.0).contains(&(k1 - k0)) {
+                if !conic_fits(range) {
                     return Err(bad);
                 }
                 Shape::Closed(Closed::Conic {
@@ -871,7 +949,7 @@ impl Revolution {
 
     /// The revolution of a generator stated as its definition holds it
     /// ([`Revolution::generator`]), over `range` in the definition's own `v`
-    /// ([`Revolution::range`]: whole quarter arcs `k / 4` for a conic), about the line
+    /// ([`Revolution::range`]: the quarter-arc parameter for a conic), about the line
     /// through `origin` along the unit `axis`: the definition a record states, rebuilt to the
     /// bit.
     ///
@@ -879,7 +957,7 @@ impl Revolution {
     ///
     /// As [`Revolution::new`]; [`ProceduralError::NotFinite`] for a generator or origin that
     /// is not finite, [`ProceduralError::ZeroDirection`] for a line's zero direction, and
-    /// [`ProceduralError::Range`] for a conic's range that is not 1 to 4 whole quarter arcs.
+    /// [`ProceduralError::Range`] for a conic's range past one turn.
     pub fn from_generator(
         generator: &Generator,
         range: Extent1d,
@@ -937,7 +1015,7 @@ impl Revolution {
     }
 
     /// The generator over its range as a NURBS curve, exactly: its own net, a line's two
-    /// ends, a conic's rational quadratic arcs over its whole quarter turns. `None` where
+    /// ends, a conic's rational quadratic arcs over its range. `None` where
     /// the controls make no NURBS curve (a value that is not finite).
     #[must_use]
     pub fn generator_nurbs(&self) -> Option<NurbsCurve<3>> {
@@ -1015,7 +1093,7 @@ impl Extrusion {
 
     /// The extrusion of a generator stated as its definition holds it
     /// ([`Extrusion::generator`]), over `range` in the definition's own `u`
-    /// ([`Extrusion::range`]: whole quarter arcs `k / 4` for a conic), along `along` for `v`
+    /// ([`Extrusion::range`]: the quarter-arc parameter for a conic), along `along` for `v`
     /// in `v`: the definition a record states, rebuilt to the bit.
     ///
     /// # Errors
@@ -1159,16 +1237,15 @@ impl Sweep {
     }
 
     /// The sweep of a generator stated as its definition holds it ([`Sweep::generator`]),
-    /// over `range` in the definition's own `v` ([`Sweep::range`]: whole quarter arcs
-    /// `k / 4` for a conic), carried by `motion`: the definition a record states, rebuilt
+    /// over `range` in the definition's own `v` ([`Sweep::range`]: the quarter-arc parameter
+    /// for a conic, within one turn), carried by `motion`: the definition a record states, rebuilt
     /// to the bit.
     ///
     /// # Errors
     ///
     /// As [`Sweep::new`]; [`ProceduralError::NotFinite`] for a generator that is not
     /// finite, [`ProceduralError::ZeroDirection`] for a line's zero direction, and
-    /// [`ProceduralError::Range`] for a conic's range that is not 1 to 4 whole quarter
-    /// arcs.
+    /// [`ProceduralError::Range`] for a conic's range past one turn.
     pub fn from_generator(
         generator: &Generator,
         range: Extent1d,
@@ -3205,8 +3282,9 @@ mod tests {
         assert_eq!(flat.unwrap_err(), ProceduralError::Flat);
         let c =
             Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap());
-        let part = Revolution::new(&c, ext(0.0, 1.0), Point3::new(5.0, 0.0, 0.0), Vec3::Y);
-        assert!(matches!(part.unwrap_err(), ProceduralError::Range { .. }));
+        // past one turn (a part arc is taken since PF1758, `part_arcs_keep_the_closed_form`)
+        let past = Revolution::new(&c, ext(0.0, 7.0), Point3::new(5.0, 0.0, 0.0), Vec3::Y);
+        assert!(matches!(past.unwrap_err(), ProceduralError::Range { .. }));
         let b = bezier();
         let short = Revolution::new(&b, ext(0.0, 0.5), Point3::ORIGIN, Vec3::Z).unwrap_err();
         assert_eq!(short.name(), "procedural_range");
@@ -3217,6 +3295,53 @@ mod tests {
         );
         assert!(std::error::Error::source(&e).is_some());
         assert!(!ProceduralError::Flat.to_string().is_empty());
+    }
+
+    /// PF1758: a conic over any part of a turn keeps its closed form. `Generator::conic_arc`
+    /// gives the range in the quarter-arc parameter (whole quarters exactly at quarter
+    /// angles) and the exact NURBS image in the same parameter; a revolution of a part arc
+    /// reads the circle at that parameter, and its net agrees with the definition.
+    #[test]
+    fn part_arcs_keep_the_closed_form() {
+        let (o, a, b) = (Point3::new(5.0, 0.0, 0.0), Vec3::X, Vec3::Y);
+        let (g, whole, _) = Generator::conic_arc(o, a, b, ext(0.0, FRAC_PI_2)).unwrap();
+        assert_eq!((whole.min(), whole.max()), (0.0, 0.25));
+        assert!(matches!(g, Generator::Conic { .. }));
+        for (lo, hi) in [(0.0, 1.0), (0.3, 2.0), (-0.4, 0.2), (0.1, 6.0)] {
+            let (g, range, n) = Generator::conic_arc(o, a, b, ext(lo, hi)).unwrap();
+            assert!(n.domain().are_same(&range), "{lo} {hi}");
+            for i in 0..=16 {
+                let t = range.min() + (range.max() - range.min()) * f64::from(i) / 16.0;
+                let phi = TURN.angle(t);
+                let want = o + a * fmath::cos(phi) + b * fmath::sin(phi);
+                let got = Point3::from_array(n.point(t, Approach::Above).unwrap());
+                assert!(
+                    got.distance(want) <= 1e-14,
+                    "{lo} {hi} {t}: {got:?} {want:?}"
+                );
+            }
+            let r = Revolution::from_generator(&g, range, Point3::ORIGIN, UnitVec3::Y).unwrap();
+            let s = Procedural::new(r).unwrap();
+            for i in 0..=8 {
+                let v = range.min() + (range.max() - range.min()) * f64::from(i) / 8.0;
+                let uv = Point2::new(0.0, v);
+                let side = [Approach::Above; 2];
+                let on_net = Point3::from_array(s.net().point([0.0, v], side).unwrap());
+                assert!(
+                    on_net.distance(s.point(uv)) <= s.bound() + 1e-14,
+                    "{lo} {hi} {v}"
+                );
+                let phi = TURN.angle(v);
+                let want = o + a * fmath::cos(phi) + b * fmath::sin(phi);
+                assert!(s.point(uv).distance(want) <= 1e-14);
+            }
+        }
+        let c =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let part = Revolution::new(&c, ext(0.3, 2.0), Point3::new(5.0, 0.0, 0.0), Vec3::Y);
+        assert_eq!(part.unwrap().range().min(), TURN.parameter(0.3));
+        let past = Generator::conic_arc(o, a, b, ext(0.0, 7.0)).unwrap_err();
+        assert_eq!(past.name(), "procedural_range");
     }
 
     // ------------------------------------------------------------ the screw sweep

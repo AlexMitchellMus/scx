@@ -406,6 +406,9 @@ pub(crate) fn face_accuracy_for_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Accuracy>, BooleanError> {
+    if parts.wide.is_empty() {
+        return Ok(parts.off_vertices);
+    }
     let Some(ed) = ops.of(fside.other()).edge(e) else {
         return Ok(parts.accuracy);
     };
