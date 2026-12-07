@@ -2717,11 +2717,24 @@ fn run<R: Reach>(
         runs_out: rims.to_ends(e),
         ..tracer
     };
-    // on the centre's conic (row `PF901` group 11, [`centre`]), each first foot is the centre's
-    let (tracer, seeds) = match centred
-        .then(|| centre::conic(curve, tracer.blend.supports(), size, at.offsets))
-        .flatten()
-    {
+    // on the centre's conic (row `PF901` group 11, [`centre`]), each first foot is the centre's.
+    // Between two cylinders of one radius meeting in an ellipse about where their axes meet
+    // (a mitre seam, row `PF1862`), the run is on the centre's ellipse from the start, decided
+    // from the supports: the pin traces a constant round on its supports' offsets, whose
+    // meeting is that ellipse, and the edge's own planes need not hold any ball near the still
+    // one ([`centre::mitre`])
+    let mitred = if centred {
+        None
+    } else {
+        centre::mitre(curve, tracer.blend.supports(), size, at.offsets, tol)
+    };
+    let centred = centred || mitred.is_some();
+    let conic = match mitred {
+        Some(m) => Some(m),
+        None if centred => centre::conic(curve, tracer.blend.supports(), size, at.offsets),
+        None => None,
+    };
+    let (tracer, seeds) = match conic {
         Some(spine) => {
             let c = spine.point(tm);
             let mut feet = seeds;

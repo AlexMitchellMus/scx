@@ -162,6 +162,11 @@ impl TurnChoice {
 /// highest `group`, ties going `Mitre < Auto < Swept`. So earlier rounds keep their own
 /// choice at the corners they formed, and corners formed by or meeting a later group take
 /// that group's. A turn none of whose edges has a rule takes [`BlendOptions::turn`].
+///
+/// A rule may hold at one end of its edge only ([`EdgeTurn::vertex`], the pin's
+/// `EdgeEndTurns`): where the blend first takes out the splits between two asked edges and
+/// joins them into one ([`crate::own_splits`], the pin's `without_splits_with_ends`), each end of
+/// the joined edge keeps the rule of the asked edge it was the end of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdgeTurn {
     /// The asked edge.
@@ -170,6 +175,21 @@ pub struct EdgeTurn {
     pub turn: TurnChoice,
     /// The chronological precedence group: higher wins where two groups meet at one turn.
     pub group: u32,
+    /// The end of the edge the rule holds at; `None`: both ends.
+    pub vertex: Option<VertexId>,
+}
+
+impl EdgeTurn {
+    /// The rule `turn` in `group` at both ends of `edge`.
+    #[must_use]
+    pub const fn new(edge: EdgeId, turn: TurnChoice, group: u32) -> Self {
+        Self {
+            edge,
+            turn,
+            group,
+            vertex: None,
+        }
+    }
 }
 
 /// How three or more chords or chamfers meeting at a corner are built (rows `BL15`,
@@ -395,13 +415,13 @@ pub struct BlendOptions {
 }
 
 impl BlendOptions {
-    /// The turn choice at a turn whose blended edges are `blended`: the rule of the edge in
-    /// the highest group, ties by [`TurnChoice::rank`], else [`BlendOptions::turn`] (the pin's
-    /// `resolve_turn_choice`).
-    pub(crate) fn turn_at(&self, blended: &[EdgeId]) -> TurnChoice {
+    /// The turn choice at a turn at `v` whose blended edges are `blended`: the rule of the
+    /// edge in the highest group that holds at `v`, ties by [`TurnChoice::rank`], else
+    /// [`BlendOptions::turn`] (the pin's `resolve_turn_choice`).
+    pub(crate) fn turn_at(&self, blended: &[EdgeId], v: VertexId) -> TurnChoice {
         self.edge_turns
             .iter()
-            .filter(|t| blended.contains(&t.edge))
+            .filter(|t| blended.contains(&t.edge) && t.vertex.is_none_or(|x| x == v))
             .max_by_key(|t| (t.group, t.turn.rank()))
             .map_or(self.turn, |t| t.turn)
     }
@@ -423,7 +443,7 @@ fn asked_turn(
     corner: &Corner,
     opts: &BlendOptions,
 ) -> (TurnChoice, Option<Result<(), SweptRefusal>>) {
-    let turn = opts.turn_at(corner.blended());
+    let turn = opts.turn_at(corner.blended(), corner.vertex());
     let swept = (turn != TurnChoice::Mitre)
         .then(|| swept::classify(body, plan, asks, corner, turn == TurnChoice::Auto));
     (turn, swept)
