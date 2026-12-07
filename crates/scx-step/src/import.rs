@@ -551,6 +551,27 @@ pub enum Note {
         /// The `EDGE_CURVE` made one with it.
         gone: u64,
     },
+    /// The face is a wall no wider than the file's allowance (the pin's
+    /// `drop_hairpin_faces`, solidcore#3292): one loop whose two open edges are one curve over
+    /// one interval between the same two vertices, its other edges closed and proved within
+    /// the allowance of their vertex. It is left out, its closed edges left out of every other
+    /// loop, and its two sides made one edge (counted in the pin's "walls no wider than ...
+    /// left out").
+    HairpinDropped {
+        /// The face.
+        face: u64,
+        /// The `EDGE_CURVE` kept.
+        kept: u64,
+        /// The `EDGE_CURVE` made one with it.
+        gone: u64,
+    },
+    /// The face is bounded by nothing but the closed ends of walls left out
+    /// ([`Note::HairpinDropped`]): the cap inside an outline's excursion, no wider than the
+    /// allowance either. It is left out.
+    HairpinCapDropped {
+        /// The face.
+        face: u64,
+    },
     /// The `EDGE_CURVE` names no curve (`$`, as some exporters write an edge between two
     /// faces): its curve is where its two faces' surfaces meet, found by the intersector (the
     /// pin's `Builder::curve_from_faces`, counted in its "edges with no curve rebuilt from

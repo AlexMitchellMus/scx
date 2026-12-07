@@ -9,7 +9,9 @@
 //! curve that misses the axis; this proves the surface sound first, decided up front from
 //! the curve alone, with no retry.
 //!
-//! The certificate splits the curve at its knots, then halves pieces until it settles:
+//! The certificate cuts the curve where its derivative jumps (a knot of multiplicity its
+//! degree, as a circle's NURBS form joins its spans), reads each part's derivative splines
+//! on its own, splits the parts at their knots, then halves pieces until it settles:
 //!
 //! - **Each piece** has `h` or `rho^2` strictly monotone: every B-spline coefficient of the
 //!   sign spline of its derivative (`N' W - N W'` for `h = N / W`, `P' W - 2 P W'` for
@@ -258,37 +260,71 @@ fn apart(a: &Piece, b: &Piece, zone: f64) -> bool {
     gap(a.rho, b.rho) > zone || gap(a.h, b.h) > zone
 }
 
+/// `form` cut at each interior knot of multiplicity its degree or more, where its derivative
+/// jumps (a circle's NURBS form joins its quarter spans so): each part a spline whose
+/// derivative is a spline, which [`Meridian::new`] reads. `None` where a cut fails.
+fn smooth_parts(form: &NurbsCurve<3>) -> Option<Vec<NurbsCurve<3>>> {
+    let p = form.degree();
+    let dom = form.domain();
+    let cuts: Vec<f64> = form
+        .knot_vector()
+        .breakpoints()
+        .filter(|&(k, m)| dom.min() < k && k < dom.max() && m >= p)
+        .map(|(k, _)| k)
+        .collect();
+    let mut parts = Vec::with_capacity(cuts.len() + 1);
+    let mut rest = form.clone();
+    for k in cuts {
+        let (left, right) = rest.split(k).ok()?;
+        parts.push(left);
+        rest = right;
+    }
+    parts.push(rest);
+    Some(parts)
+}
+
 /// Whether `form` (positive weights) turned about the line through `origin` along the unit
 /// `axis` has a regular, one-to-one meridian image (module docs). `zone` is the resolution's:
 /// a piece is halved only while its box is wider than the zone, so a curve whose image comes
 /// back within the zone of itself, or turns along its parallels, is not proved after about
-/// `log2(size / zone)` halvings, each keeping only the pieces next to the trouble.
+/// `log2(size / zone)` halvings, each keeping only the pieces next to the trouble. The form
+/// is first cut where its derivative jumps ([`smooth_parts`]); the pieces of all the parts
+/// are then one sequence along the curve, each read on its own part's splines.
 pub(super) fn one_to_one(form: &NurbsCurve<3>, origin: Point3, axis: Vec3, zone: f64) -> bool {
-    let Some(m) = Meridian::new(form, origin, axis) else {
+    let Some(parts) = smooth_parts(form) else {
         return false;
     };
-    let mut cuts: Vec<f64> = form.knots().to_vec();
-    cuts.dedup();
-    let mut pieces: Vec<([f64; 2], Piece)> = Vec::with_capacity(cuts.len());
-    for w in cuts.windows(2) {
-        let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else {
-            continue;
-        };
-        match m.piece(a, b) {
-            Some(x) => pieces.push(([a, b], x)),
-            None => return false,
+    let Some(ms) = parts
+        .iter()
+        .map(|f| Meridian::new(f, origin, axis))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let mut pieces: Vec<(usize, [f64; 2], Piece)> = Vec::new();
+    for (i, (part, m)) in parts.iter().zip(&ms).enumerate() {
+        let mut cuts: Vec<f64> = part.knots().to_vec();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else {
+                continue;
+            };
+            match m.piece(a, b) {
+                Some(x) => pieces.push((i, [a, b], x)),
+                None => return false,
+            }
         }
     }
     loop {
-        let mut halve: Vec<bool> = pieces.iter().map(|(_, x)| x.mono == 0).collect();
+        let mut halve: Vec<bool> = pieces.iter().map(|(_, _, x)| x.mono == 0).collect();
         if !halve.contains(&true) {
             for i in 0..pieces.len() {
-                let Some((_, x)) = pieces.get(i) else {
+                let Some((_, _, x)) = pieces.get(i) else {
                     continue;
                 };
                 let mut run = x.mono;
                 for j in i + 1..pieces.len() {
-                    let Some((_, y)) = pieces.get(j) else {
+                    let Some((_, _, y)) = pieces.get(j) else {
                         continue;
                     };
                     run &= y.mono;
@@ -307,9 +343,9 @@ pub(super) fn one_to_one(form: &NurbsCurve<3>, origin: Point3, axis: Vec3, zone:
             return true;
         }
         let mut next = Vec::with_capacity(pieces.len() + 2);
-        for (([a, b], x), h) in pieces.into_iter().zip(halve) {
+        for ((part, [a, b], x), h) in pieces.into_iter().zip(halve) {
             if !h {
-                next.push(([a, b], x));
+                next.push((part, [a, b], x));
                 continue;
             }
             let mid = 0.5 * (a + b);
@@ -319,9 +355,12 @@ pub(super) fn one_to_one(form: &NurbsCurve<3>, origin: Point3, axis: Vec3, zone:
             if size <= zone || !(mid > a && mid < b) {
                 return false;
             }
+            let Some(m) = ms.get(part) else {
+                return false;
+            };
             for [lo, hi] in [[a, mid], [mid, b]] {
                 match m.piece(lo, hi) {
-                    Some(y) => next.push(([lo, hi], y)),
+                    Some(y) => next.push((part, [lo, hi], y)),
                     None => return false,
                 }
             }

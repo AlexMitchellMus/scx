@@ -278,11 +278,12 @@ fn a_hole_in_a_top_that_moves_takes_no_retry() {
 }
 
 /// PF1841: the same frustum with its hole at x = 0.50, clear of the round: the pin builds the
-/// plain move (the rounded frustum 3.8 high less the hole, 23.807989678072). scx refuses it
-/// taking the rim round off (`PatchIntersectsFace` on the hole's wall: the delete's gate does
-/// not clear a hole's tube from a ring round's heal).
+/// plain move (the rounded frustum 3.8 high less the hole, 23.807989678072). Taking the rim
+/// round off, the delete's gate must clear the hole's wall: the round's pieces are quarter-turn
+/// control boxes, each holding the whole quarter disc and so the hole, but the ring is coaxial,
+/// so what its heal adds keeps to a band about the axis the bore lies inside (`scx_local`
+/// delete `ring_band`).
 #[test]
-#[ignore = "PF1841: the round's delete does not clear the hole's tube"]
 fn a_hole_clear_of_the_round_follows_the_moved_top() {
     let c = 0.50;
     let want = moved_volume(c);
