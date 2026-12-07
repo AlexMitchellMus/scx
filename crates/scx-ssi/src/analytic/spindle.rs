@@ -19,7 +19,7 @@ use core::f64::consts::{PI, TAU};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
@@ -27,6 +27,7 @@ use scx_surface::{Closed, Definition, Plane, Surface};
 
 use super::Contact::Transversal;
 use super::clip::{Axes, Clip, Part, Raw, Shape, Side, Spindle};
+use super::coaxial::{Form, Meet, Revolution, line_circle};
 use super::section::{Found, Order, clipped};
 use super::{Contact, Intersection, IntersectionPoint};
 
@@ -258,6 +259,92 @@ pub(super) fn end_cylinder(
         return Some(apexes_once(clipped(&clip, found, tol), &part, tol));
     }
     None
+}
+
+/// `a` over `ae` against `b` over `be`, when one is a part of a spindle torus within `tol`
+/// (a procedural revolution read as [`Tube`] reads it) and the other a cylinder on the
+/// torus's axis (row PF1647, the pin's #15049: a cusp's arc swept round the axis of a
+/// cylinder its line sweeps onto). Both are surfaces of revolution about one axis, so they
+/// meet in circles about it where their meridians meet in the half-plane `(rho, h)`: the
+/// cylinder's line `rho = r` and the part's circle about `(R, 0)` on the apple, `(-R, 0)` on
+/// the lemon, of radius `r_t`, met as [`super::coaxial`] meets a line and a circle at the
+/// coincidence tolerance (the pin's `revolved_contact_tol`: generators a hair less than
+/// tangent touch at one point, the surfaces along one circle). The cylinder is on the axis
+/// when moving it there moves no point of its extent by more than `tol` (its offset and tilt
+/// over its reach, the snap's slack as in [`super::coaxial`]). Decided up front from the
+/// shapes, before any solve.
+///
+/// `None` for any other pair, a cylinder off the axis, or a meeting between the tolerance
+/// and the slack.
+// perf: one meridian line-circle per procedural x cylinder pair `end_cylinder` declines
+// (PF1647).
+pub(super) fn coaxial_cylinder(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    tol: f64,
+) -> Option<Closed<Intersection>> {
+    let (spindle_first, s, se, cs, ce) = match (a, b) {
+        (Surface::Procedural(_), Surface::Cylinder(_)) => (true, a, ae, b, be),
+        (Surface::Cylinder(_), Surface::Procedural(_)) => (false, b, be, a, ae),
+        _ => return None,
+    };
+    let tube = Tube::of(s, se, tol)?;
+    let cylinder = Revolution::of(cs, ce)?;
+    let Form::Cylinder { r } = cylinder.form else {
+        return None;
+    };
+    let along = cylinder.axes.z.dot(tube.z);
+    if along.abs() < 0.5 {
+        return None;
+    }
+    // The cylinder's snap onto the torus's axis: its offset there and its tilt over its reach.
+    let w = cylinder.axes.o - tube.o;
+    let off = (w - tube.z * w.dot(tube.z)).length();
+    let delta = off + (cylinder.axes.z - tube.z * along.signum()).length() * cylinder.reach;
+    if delta > tol {
+        return None;
+    }
+    let part = part_over(s, se, &tube, tol)?;
+    let centre = if tube.apple { tube.big } else { -tube.big };
+    let Meet::Points(found) = line_circle(
+        Point2::new(r, 0.0),
+        Vec2::new(0.0, 1.0),
+        None,
+        Point2::new(centre, 0.0),
+        tube.small,
+        tol,
+        tol + delta,
+    )?
+    else {
+        return None;
+    };
+    let axes = part.axes;
+    let mut raws = Found::default();
+    for (q, contact) in found {
+        if q.x <= tol {
+            // On the axis: the apexes, which the part's own clip keeps once.
+            raws.touches.push(axes.o + axes.z * q.y);
+            continue;
+        }
+        raws.raws.push(Raw::new(
+            Shape::Conic {
+                c: axes.o + axes.z * q.y,
+                a: axes.x * q.x,
+                b: axes.y * q.x,
+                circle: true,
+            },
+            contact,
+        ));
+    }
+    let cylinder = Part::of(cs, ce)?;
+    let clip = if spindle_first {
+        Clip::new(Part::spindle(part), cylinder, tol)
+    } else {
+        Clip::new(cylinder, Part::spindle(part), tol)
+    };
+    Some(apexes_once(clipped(&clip, raws, tol), &part, tol))
 }
 
 /// `s` over `se` read as one part of `tube` ([`Spindle`]): the angle about the axis over the
