@@ -170,6 +170,81 @@ fn outline_cuts_refuse_what_they_cannot_read() {
     );
 }
 
+/// A meeting inside a rim edge is cut where the outline meets the surface of the face across
+/// the edge, so an outline that passes the edge's point within the edge's coincidence but runs
+/// parallel to that face, off it, meets it nowhere: `NoCut`, naming the edge and the face. The
+/// unit cube's top face as the set, its front edge (along x at y = 0, z = 1) met by the plane
+/// x = 1/2 at (1/2, 0, 1), and the outline the line along z at y = `off` in that plane, so the
+/// front face (y = 0) lies across the edge. The edge is recorded 1e-3 wide, so its coincidence
+/// is 1e-3 while the face is met to the document's resolution (1e-5): at 5e-4 the outline
+/// passes the edge's point (the meeting is wanted) and still misses the face; on the face it
+/// cuts there, and past the coincidence it passes the edge by and cuts nothing.
+///
+/// (The pin's `OneSided` has no scx test: a rim edge has a use outside the set by definition,
+/// so `across` always finds that face and the refusal cannot be reached from a body.)
+#[test]
+fn an_outline_off_the_face_across_a_rim_edge_is_no_cut() {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    use std::sync::Arc;
+    let cube = common::unit_cube();
+    let at_top_front = |b: &Brep| {
+        b.edges()
+            .find(|e| {
+                let (p, q) = (e.start().point(), e.end().point());
+                [p, q]
+                    .iter()
+                    .all(|r| r.y.abs() < 1e-9 && (r.z - 1.0).abs() < 1e-9)
+            })
+            .unwrap()
+            .id()
+    };
+    let loose = at_top_front(&cube);
+    let mut draft = cube.edit();
+    draft.edge_mut(loose).unwrap().accuracy = Some(Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let body = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let top = body
+        .faces()
+        .find(|f| {
+            f.uses().all(|u| {
+                let e = u.edge();
+                (e.start().point().z - 1.0).abs() < 1e-9 && (e.end().point().z - 1.0).abs() < 1e-9
+            })
+        })
+        .unwrap()
+        .id();
+    let front = front_face(&body);
+    let ask = |off: f64| {
+        let line =
+            Curve::Line(Line::new(Point3::new(0.5, off, -1.0), Vec3::new(0.0, 0.0, 3.0)).unwrap());
+        cuts(
+            &body,
+            &[top],
+            &line,
+            [0.0, 1.0],
+            [0.5, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        )
+    };
+    // on the front face: cut where the line crosses the edge (z = -1 + 3 s = 1 at s = 2/3)
+    let on_it = ask(0.0).unwrap();
+    assert!(close(&on_it, &[2.0 / 3.0]), "{on_it:?}");
+    let missed = ask(5e-4);
+    let Err(BodyqError::Refused(BodyqRefusal::NoCut { edge, face })) = missed else {
+        panic!("{missed:?}");
+    };
+    assert_eq!((edge, face), (loose, front));
+    // past the edge's coincidence the line passes it by
+    assert_eq!(ask(2e-3).unwrap(), Vec::<f64>::new());
+}
+
 /// The face whose edges all lie in y = 0.
 fn front_face(body: &Brep) -> FaceId {
     body.faces()
