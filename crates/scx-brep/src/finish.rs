@@ -255,6 +255,15 @@ pub enum StructureCause {
         /// The edge.
         edge: EdgeId,
     },
+    /// An edge whose interval reaches past the domain of its non-periodic curve (a NURBS
+    /// curve's knot range): the curve is not defined there, so no later reader can take the
+    /// edge's form ([`Curve::nurbs_form`](scx_curve::Curve::nurbs_form) refuses it as
+    /// `OutsideDomain`). A writer that ends an interval at the curve's end must end it at the
+    /// end exactly, not a rounding past it.
+    EdgeOutsideDomain {
+        /// The edge.
+        edge: EdgeId,
+    },
     /// An edge with no fins that no shell lists as a wire.
     LooseEdge {
         /// The edge.
@@ -312,6 +321,7 @@ impl StructureCause {
             Self::PcurveInterval { .. } => "pcurve_interval",
             Self::VertexOnTwoLoops { .. } => "vertex_on_two_loops",
             Self::CollapsedEnds { .. } => "collapsed_edge_ends",
+            Self::EdgeOutsideDomain { .. } => "edge_outside_domain",
             Self::LooseEdge { .. } => "loose_edge",
             Self::SidesDisagree { .. } => "sides_disagree",
             Self::LooseVertex { .. } => "loose_vertex",
@@ -377,6 +387,10 @@ impl fmt::Display for StructureCause {
             Self::VertexOnTwoLoops { face, vertex } => {
                 write!(f, "vertex {vertex} is on two loops of face {face}")
             }
+            Self::EdgeOutsideDomain { edge } => write!(
+                f,
+                "edge {edge}'s interval reaches past the domain of its curve"
+            ),
             Self::CollapsedEnds { edge } => {
                 write!(f, "collapsed edge {edge} has two different end vertices")
             }

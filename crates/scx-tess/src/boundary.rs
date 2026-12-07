@@ -521,11 +521,24 @@ fn close(s: &[Side<'_>], reach: f64) -> Vec<[usize; 2]> {
 }
 
 /// Where the chords of `a` and `b` cross, each's ends strictly on either side of the other's
-/// line (exact), as the fraction along each (rounded).
+/// line, by more than [`STRADDLE`] of the product of their lengths (the pin's `tangle::cross`),
+/// as the fraction along each (rounded). An end within that of the other's line lies on it,
+/// rounded across or not: a node of one curve exactly on another's chord, as where two curves
+/// touching at a vertex along one tangent are sampled at the same turn from it (PF1786), is
+/// [`nodes_on`]'s to cut, on that chord alone, not a crossing cut on both at the node.
 fn crossing(a: &Side<'_>, b: &Side<'_>) -> Option<[f64; 2]> {
     let ([p, q], [r, t]) = (a.uv, b.uv);
+    let least = STRADDLE * (q - p).length() * (t - r).length();
+    // The side of `c` from the line `pq`: `Equal` within `least` of it, else exact.
+    let side = |p: Point2, q: Point2, c: Point2| {
+        if (q - p).cross(c - p).abs() <= least {
+            Ordering::Equal
+        } else {
+            orient2d(p, q, c)
+        }
+    };
     let sides = |p, q, r, t| {
-        let (l, m) = (orient2d(p, q, r), orient2d(p, q, t));
+        let (l, m) = (side(p, q, r), side(p, q, t));
         l != Ordering::Equal && m != Ordering::Equal && l != m
     };
     if !(sides(p, q, r, t) && sides(r, t, p, q)) {
@@ -932,6 +945,45 @@ mod tests {
         near.positions[3] = Point3::new(1e-4, 0.0, 0.0);
         let e = side(4, [3, 4], [[1e-4, 0.0], [1.5, 1.0]]);
         assert_eq!(nodes_on(&a, &e, &near, 2, zone), vec![]);
+    }
+
+    /// The pin's `tangle::cross`: chords cross only where each one's ends lie either side of the
+    /// other's line by more than [`STRADDLE`] of the product of their lengths. A sample of one
+    /// curve rounded a hair across another's chord lies on it (PF1786: a circle touching
+    /// another from inside, both sampled at the same turn from the touch), and is
+    /// [`nodes_on`]'s, cut on that chord alone.
+    #[test]
+    fn a_node_rounded_across_a_chord_lies_on_it() {
+        let line =
+            Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let mut wire = Mesh::default();
+        for (x, y) in [(0.0, 0.0), (2.0, 0.0), (1.0, -1e-13), (1.0, 1.0)] {
+            wire.positions.push(Point3::new(x, y, 0.0));
+        }
+        let side = |line_no: usize, ends: [u32; 2], uv: [[f64; 2]; 2]| Side {
+            line: line_no,
+            segment: 0,
+            ends,
+            uv: uv.map(|p| Point2::new(p[0], p[1])),
+            sense: Sense::Forward,
+            curve: &line,
+            over: [0.0, 1.0],
+            ring: 0,
+            from: 0,
+        };
+        let a = side(0, [0, 1], [[0.0, 0.0], [2.0, 0.0]]);
+        // Node 2 is 1e-13 below `a`, within its measure: no crossing, a node on the chord.
+        let b = side(1, [3, 2], [[1.0, 1.0], [1.0, -1e-13]]);
+        assert_eq!(crossing(&a, &b), None);
+        assert_eq!(crossing(&b, &a), None);
+        let cuts = nodes_on(&a, &b, &wire, 0, Length::from_mm(1e-5));
+        assert_eq!(cuts.len(), 1);
+        assert_eq!((cuts[0].line, cuts[0].segment), (0, 0));
+        assert!((cuts[0].at - 0.5).abs() < 1e-12);
+        // Past it, the chords cross, each cut where they do.
+        let c = side(1, [3, 2], [[1.0, 1.0], [1.0, -1e-6]]);
+        let at = crossing(&a, &c).unwrap();
+        assert!((at[0] - 0.5).abs() < 1e-12 && at[1] > 0.999);
     }
 
     /// The pin's `inside_out`: a loop that runs out past its chord from `(0, 0)` to `(10, 0)` and

@@ -986,6 +986,94 @@ fn a_profile_drawn_part_way_along_a_smooth_path_sweeps_the_whole_path() {
     );
 }
 
+/// The triangle with corners `(-2, 0)`, `(2, 0)` and `(-2, 4)` about the path's point in
+/// `x` and `z`, drawn on the plane `y = at` through the line `x = -20`, square to `+y`, swept
+/// by the law `frame`.
+fn triangle_on_path_at(at: f64, pieces: &[Piece], frame: &PathFrame) -> Result<Brep, MakeError> {
+    let plane = Frame::new(
+        p3(-20.0, at, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    // the frame's y axis is -z
+    let tri = polygon(&[[-2.0, 0.0], [2.0, 0.0], [-2.0, -4.0]]);
+    sweep(
+        &region(&[tri]),
+        &plane,
+        &path(pieces),
+        frame,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .map(|m| m.body)
+}
+
+/// PF1788 (SolidCraft's `a_controlled_sweep_takes_a_profile_drawn_part_way_along_its_path_as_its_start`,
+/// "scaled", drawn at the path's start): up a line of 30 and round a quarter bend of radius 5,
+/// the triangle scaled to 1.5 at the end. Untwisted, it reaches only `2 x 1.5 = 3` towards the
+/// bend's centre, clear of its axis; its reach in every direction, `sqrt(20) x 1.5 = 6.708`,
+/// is not, and refused it `TightArc` (that bound holds only under a twist, which may turn any
+/// point to face the axis). The volume in closed form: the scale `s` runs linearly over the
+/// length `L = 30 + 5 pi / 2`, the section `8 s^2`; on the bend its centroid is `5 + 2 s / 3`
+/// from the axis (Pappus, slice by slice), so `V = 8 int s^2 dl + 8 / 5 int (5 s^2 + 2/3 s^3) dl`
+/// with `dl = 2 L ds`.
+#[test]
+fn a_scaled_profile_swept_round_a_bend_is_clear_of_its_axis_by_its_reach_towards_it() {
+    let pieces = [
+        line(p3(-20.0, -15.0, 0.0), p3(-20.0, 15.0, 0.0)),
+        Piece::Arc {
+            centre: p3(-15.0, 15.0, 0.0),
+            axis: unit(0.0, 0.0, -1.0),
+            start: p3(-20.0, 15.0, 0.0),
+            angle: FRAC_PI_2,
+        },
+    ];
+    let scaled = |end_scale| {
+        PathFrame::Shaped(Shape {
+            end_scale,
+            ..Shape::PLAIN
+        })
+    };
+    let body = triangle_on_path_at(-15.0, &pieces, &scaled(1.5)).unwrap();
+    let length = 30.0 + 2.5 * PI;
+    let s1 = 1.0 + 0.5 * 30.0 / length;
+    let (s3, s4) = (s1 * s1 * s1, s1 * s1 * s1 * s1);
+    let (cube, fourth) = (3.375, 5.0625);
+    let want = 8.0 * 2.0 * length * (s3 - 1.0) / 3.0
+        + 1.6 * 2.0 * length * (5.0 * (cube - s3) / 3.0 + (fourth - s4) / 6.0);
+    let got = measure_to(&body, 1e-10).unwrap();
+    assert_within(got.volume, got.error.volume, want, "scaled round the bend");
+    let bad = violations(&body.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{bad:?}");
+    // Scaled to 3 it reaches 6 towards the centre, past the radius 5: refused by name.
+    match triangle_on_path_at(-15.0, &pieces, &scaled(3.0)) {
+        Err(MakeError::Refused(Refusal::TightArc {
+            piece: 1,
+            radius,
+            reach,
+        })) => {
+            assert!((radius - 5.0).abs() <= 1e-12, "{radius}");
+            assert!((reach - 6.0).abs() <= 1e-12, "{reach}");
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    // Twisted, the reach in every direction holds: scaled 1.5 the triangle may turn its far
+    // corner, `sqrt(20) x 1.5` out, to the axis.
+    let twisted = PathFrame::Shaped(Shape {
+        twist: PI / 3.0,
+        end_scale: 1.5,
+        ..Shape::PLAIN
+    });
+    match triangle_on_path_at(-15.0, &pieces, &twisted) {
+        Err(MakeError::Refused(Refusal::TightArc {
+            piece: 1, reach, ..
+        })) => {
+            assert!((reach - 20.0_f64.sqrt() * 1.5).abs() <= 1e-12, "{reach}");
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
 /// The body of a profile drawn part way along a smooth open path covers the path exactly
 /// (rulings 12-06 SWEEP: PROFILE PART WAY ALONG A SMOOTH OPEN PATH): the unit square drawn
 /// square to a line of 10 at 4 along it runs from the line's start to its end, `z` in

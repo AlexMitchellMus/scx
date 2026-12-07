@@ -13,7 +13,7 @@ use scx_num::frame::Sense;
 use super::face_face::{Z, cyl};
 use super::whole::{INTERSECT, SUBTRACT, UNION, checked, near, volume};
 use super::{cuboid, pt};
-use crate::build::{backwards, lines_run_on};
+use crate::build::{backwards, lines_run_on, run_on};
 
 /// The body with `picked` edges stored the other way: the same solid.
 fn stored_backwards(body: &Brep, doc: Document, picked: fn(&Edge<'_>) -> bool) -> Brep {
@@ -177,4 +177,30 @@ fn arcs_of_a_circle_join_however_each_is_stored() {
             }
         }
     }
+}
+
+/// PF1769: two pieces of one NURBS curve that meet a rounding apart join into a run that ends
+/// at the curve's knot range at most, where `i1` shifted by the gap ran a few ulps past it.
+#[test]
+fn a_run_on_along_a_nurbs_curve_ends_within_its_knot_range() {
+    use std::sync::Arc;
+
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 37.7, 37.7]).unwrap();
+    let n = NurbsCurve::new(knots, vec![[0.0; 3], [37.7, 0.0, 0.0]], None).unwrap();
+    let curve = Curve::Nurbs(Arc::new(n));
+    let gap = 4.0 * 37.7 * f64::EPSILON;
+    let first = Extent1d::new(0.0, 18.85 + gap).unwrap();
+    let second = Extent1d::new(18.85, 37.7).unwrap();
+    let run = run_on(&curve, first, second, 0.0).unwrap();
+    assert_eq!((run.min(), run.max()), (0.0, 37.7));
+    // Inside the range the run ends where the second piece does, moved by the gap.
+    let third = Extent1d::new(18.85, 30.0).unwrap();
+    let run = run_on(&curve, first, third, 0.0).unwrap();
+    assert!(
+        run.max() > 30.0 && run.max() - 30.0 <= 2.0 * gap,
+        "{}",
+        run.max()
+    );
 }

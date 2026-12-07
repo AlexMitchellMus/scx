@@ -7,9 +7,9 @@
 // its hull case).
 // Changes: the rails' maps are the caller's ([`Guides`]), so MK10b's affine and warped
 // stations plug in without this loop knowing them; a span still unproved at the wire cap
-// raises its walls' accuracy (research 75 §4.6, R6) instead of `RailPastStationCap`; the
-// skin is re-made through every wire each round and every span re-certified (below). Errors
-// are typed.
+// is refused typed, as the pin's `RailPastStationCap` (PF1775; it raised the walls' accuracy
+// before, research 75 §4.6, R6); the skin is re-made through every wire each round and every
+// span re-certified (below). Errors are typed.
 
 //! [`loft_guided`]: a loft held to rails (research 75 §4.1, §4.6; task MK10), by stations.
 //!
@@ -21,9 +21,10 @@
 //! the rail and the skin moving together linearly between the nodes. Each span with a bound
 //! above the tolerance, or none, gets a station at its middle parameter, made by the guides
 //! from the skin's row there, and the skin is made again through every wire. This stops when
-//! every span is proved within the tolerance, or at [`MAX_WIRES`] wires, where each wall a
-//! span still unproved crosses is [`Raise`]d to the bound reached; a span with no bound at
-//! the cap is [`LoftError::Unbounded`]. Nothing loosens the tolerance.
+//! every span is proved within the tolerance, or at [`MAX_WIRES`] wires, where a span still
+//! unproved refuses the loft, [`LoftRefusal::RailPastStationCap`] naming the bound reached
+//! (the pin's; PF1775), or [`LoftError::Unbounded`] for a span with no bound at all. Nothing
+//! loosens the tolerance, and no loft off its rails is returned.
 //!
 //! **Not local.** 75 §4.4 asked to re-skin only the spans a station changes "where the
 //! interpolation is local". A skin of degree 2 or more interpolates globally (a banded solve
@@ -32,19 +33,18 @@
 //! one banded solve per column, cheap next to the certificates. A skin of degree 1 is local,
 //! but it is only a loft of two free sections without a station.
 
+use scx_brep::Document;
 use scx_brep::op::Cx;
-use scx_brep::op::Raise;
-use scx_brep::{Document, Entity};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_nurbs::{CompatibleCurves, NurbsCurve};
 use scx_nurbs_surface::skin::Skinned;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, span_bound};
 
-use super::build::{Cuts, Loft, LoftCertificate, LoftFaces, Plan, RailSpan};
+use super::build::{Loft, LoftCertificate, LoftFaces, Plan, RailSpan};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::section::Section;
 use crate::Made;
@@ -214,24 +214,6 @@ pub(super) fn guided(
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }
-    let mut worst: Vec<Option<f64>> = vec![None; faces.walls.len()];
-    for (s, x) in unproved(&done.spans, tolerance.length().mm())? {
-        for j in crossed(s.nodes, &faces.cuts) {
-            if let Some(w) = worst.get_mut(j) {
-                *w = Some(w.map_or(x, |y| y.max(x)));
-            }
-        }
-    }
-    let mut raised = Vec::new();
-    for (face, bound) in faces.walls.iter().zip(worst) {
-        if let Some(after) = bound.and_then(|b| Accuracy::new(Length::from_mm(b))) {
-            raised.push(Raise {
-                entity: Entity::Face(*face),
-                before: tolerance,
-                after,
-            });
-        }
-    }
     Ok(Made {
         body,
         faces: LoftFaces {
@@ -243,7 +225,6 @@ pub(super) fn guided(
                 through: done.skinned.through,
                 wires: done.wires,
                 spans: done.spans,
-                raised,
             },
         },
     })
@@ -306,7 +287,10 @@ pub(super) fn rounds(
             .map(|s| s.wires[0])
             .collect();
         failing.dedup();
-        if failing.is_empty() || wires.len() >= MAX_WIRES {
+        if !failing.is_empty() && wires.len() >= MAX_WIRES {
+            return Err(past_cap(&spans, tol, wires.len()));
+        }
+        if failing.is_empty() {
             return Ok(Rounds {
                 skinned,
                 wires: wires.len(),
@@ -343,23 +327,28 @@ pub(super) fn rounds(
     }
 }
 
-/// The spans of `spans` not proved within `tol`, each with its bound in mm.
-///
-/// # Errors
-///
-/// [`LoftError::Unbounded`] for a span with no bound.
-pub(super) fn unproved(spans: &[RailSpan], tol: f64) -> Result<Vec<(&RailSpan, f64)>, LoftError> {
-    spans
-        .iter()
-        .filter(|s| !within(s.bound, tol))
-        .map(|s| match s.bound {
-            SpanBound::Bounded(x) => Ok((s, x.mm())),
-            SpanBound::Unbounded => Err(LoftError::Unbounded {
-                rail: s.rail,
-                span: s.wires[0],
-            }),
-        })
-        .collect()
+/// The refusal of a loop at [`MAX_WIRES`] `wires` with a span of `spans` still not proved
+/// within `tol` (the pin's `skin_and_certify`): [`LoftError::Unbounded`] for the first span
+/// with no bound at all, else [`LoftRefusal::RailPastStationCap`] with the largest bound the
+/// last skin proved.
+fn past_cap(spans: &[RailSpan], tol: f64, wires: usize) -> LoftError {
+    let mut reached = 0.0_f64;
+    for s in spans {
+        match s.bound {
+            SpanBound::Bounded(x) => reached = reached.max(x.mm()),
+            SpanBound::Unbounded => {
+                return LoftError::Unbounded {
+                    rail: s.rail,
+                    span: s.wires[0],
+                };
+            }
+        }
+    }
+    LoftError::Refused(LoftRefusal::RailPastStationCap {
+        asked: tol,
+        reached,
+        wires,
+    })
 }
 
 /// Whether `bound` is proved within `tol`.
@@ -430,24 +419,4 @@ fn certify(
         }
     }
     Ok(out)
-}
-
-/// The wall faces ([`Cuts`]) a span between `nodes` crosses: those whose `u` bounds meet the
-/// nodes' `u` range, the seam at the skin's first and last `u` being one.
-fn crossed(nodes: [Node; 2], cuts: &Cuts) -> Vec<usize> {
-    let (lo, hi) = (
-        nodes[0].uv.x.min(nodes[1].uv.x),
-        nodes[0].uv.x.max(nodes[1].uv.x),
-    );
-    let mut out = cuts.meeting(lo, hi);
-    let (Some(&first), Some(&last)) = (cuts.us.first(), cuts.us.last()) else {
-        return out;
-    };
-    let count = cuts.of.len();
-    if count > 0 && (lo <= first || hi >= last) {
-        out.extend([0, count - 1]);
-    }
-    out.sort_unstable();
-    out.dedup();
-    out
 }
