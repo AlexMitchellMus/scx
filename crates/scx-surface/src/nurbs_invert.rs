@@ -137,17 +137,24 @@ pub(crate) fn invert(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Inversion<Point2>, SurfaceError> {
-    invert_gapped(n, p, near, domain, budget, stop).map(|(inv, _)| inv)
+    invert_gapped(n, p, near, domain, 0.0, budget, stop).map(|(inv, _)| inv)
 }
 
 /// [`invert`], and the gap the search certified: no point of `n` is nearer to `p` than the
 /// search's foot less it (infinite where `p` is not finite). It is `eps` but where a piece
 /// was closed at its rounding ([`Piece::rounding`]).
+///
+/// `wide` is a gap the caller has use for (finite, not negative): the search certifies the
+/// larger of it and its own relative `eps`, and so ends as soon as no region may beat the
+/// incumbent by more than that. A caller that reads the distance only to within some width
+/// (a gap bracket searched to a width) asks for a fraction of it, and is not held to the
+/// relative `eps` a millionth of it (row SD157).
 pub(crate) fn invert_gapped(
     n: &NurbsSurface<3>,
     p: Point3,
     near: Option<Point2>,
     domain: Option<&Extent2d>,
+    wide: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Inversion<Point2>, f64), SurfaceError> {
@@ -160,7 +167,7 @@ pub(crate) fn invert_gapped(
             f64::INFINITY,
         ));
     }
-    let (uv, gap) = nearest(n, p, near, budget, stop)?;
+    let (uv, gap) = nearest(n, p, near, wide, budget, stop)?;
     let point_at = |uv: Point2| {
         let s = n.point(uv.to_array(), ABOVE).unwrap_or([f64::NAN; 3]);
         invert::foot(p, uv, Point3::new(s[0], s[1], s[2]))
@@ -252,12 +259,13 @@ pub(crate) fn farther_than(
     Ok(Some(true))
 }
 
-/// The `uv` of the nearest point of `n` to `p` (finite), and the gap the search certified
-/// ([`invert_gapped`]).
+/// The `uv` of the nearest point of `n` to `p` (finite), and the gap the search certified,
+/// at least `wide` ([`invert_gapped`]).
 fn nearest(
     n: &NurbsSurface<3>,
     p: Point3,
     near: Option<Point2>,
+    wide: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Point2, f64), Halt> {
@@ -294,7 +302,7 @@ fn nearest(
     // (a surface far from the origin), a piece closes at it and widens the gap (`slack`).
     let (lo, hi) = (root.bounds.bbox.lo, root.bounds.bbox.hi);
     let diagonal = Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length();
-    search.eps = GAP_REL * (diagonal + search.best_sq.sqrt());
+    search.eps = (GAP_REL * (diagonal + search.best_sq.sqrt())).max(wide);
     index.search(&mut search, 0, budget)?;
     // Polish the place: the search fixed the distance, Newton fixes the `uv`.
     let best = search.best_uv;

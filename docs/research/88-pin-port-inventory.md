@@ -57191,6 +57191,15 @@ Test and ledger only. `fillet_geom::p5::calc_rail_limited_fillet_pair` and `spli
 
 sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none. pin-shape: none.
 
+## step-perf1 slice 2 as built (12-07, area step-perf1): a gap searched to a width certifies each point to an eighth of it (SD157)
+
+A curve's gap from a NURBS surface (`curve_surface_gap`, field `CurveToNurbs`) is bracketed from points' nearest-point searches (`nurbs_invert`), each certified to its relative eps (`GAP_REL` of the net's diagonal). A search aimed at a width `w` needs each point's distance only to within part of `w`.
+- Change: `Aim::point_gap` is `w/8` for `Aim::Width(w)`, else 0. `invert_gapped` and `nearest` take `wide`, and a point's search certifies `max(eps, wide)`, so a point's bracket is padded by about `w/4` and the pieces between keep three quarters of the width. `Aim::Against` and `Aim::Decide` keep the exact eps: their callers want the allowance decided, and a wider point gap would leave more brackets straddling it.
+- Every bracket stays certified and meets its width; no tolerance is raised. Accepted as a semantic change (ruled 12-07): on the SD157 body 124 recorded `PcurveOnSurface` accuracies and cert bounds change, every one equal or tighter, none looser. 150 faces, as before.
+- Cost (instructions:u, best of 3, pinned core): the SD157 body 102.8G -> 79.5G (pin 21.0G); `tp_step` 663.5G -> 646.3G; `scx-surface` `nurbs_invert` tests 9.566G -> 9.570G without the new test (1.3G with it).
+- It needed PF1905 (slice 3) first: the coil wire cut's recorded gap tightened by 4.2e-7, which a fit_pcurve ranking fault turned into `step_waits_pcurve_fit`.
+- Tests: `nurbs_invert_tests` `a_query_asked_to_a_wider_gap_is_certified_to_it_in_no_more_units` (32-span net, rational and not, eight points, `wide` 1e-4: the gap is at least `wide`, the distance within the exact one plus the gap, no surface point nearer, and no more units than the exact search). None removed.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## ledger-blend-18 port slice 2 as built (12-06, area-ledger-blend-18-2, ledger only)
 - `exact_round::apex` and `shared` (solidcore-blend): replaced by `scx_blend::corner::shrunk_apex`. A vertex of four or more equal plane rounds is the shrunk solid's corner: `Apex::One` (one ball) or `Apex::Ridge` (two balls and a round). A larger tree is `Apex::Split`, the setback fill (BL29c ruling), where the pin falls back to its fillet sessions. The ops side was mapped by ledger-ops-3.
 - `exact_round::Round::reach_points` and `plane_clear_of`: not needed. They are ops' gate for taking the closed form only where no other face comes near the round. scx has no separate closed-form path to gate: every round runs the one trace and insert, which meets other faces itself, and `scx_surface::blend::exact::analyse` gives the exact surface inside it.
