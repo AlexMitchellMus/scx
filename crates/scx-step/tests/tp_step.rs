@@ -2902,6 +2902,64 @@ fn a_coil_spring_wire_bounded_by_two_closed_edges_and_no_seam_is_its_wire() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
+/// PF1905: the cut of the coil wire above (pitch 1.125, 22 spans, scale 1.002), a closed
+/// spline edge a little off its tube, fits its pcurve at every aim the writer may ask: half
+/// the zone over the upper end of a bracket of the edge's gap from the tube at most half the
+/// zone wide, so anywhere from half the zone to the zone over the gap. The fit once ranked
+/// the span its certificate failed on by that bracket's lower end, which can be under what
+/// was seen on the span, and so halved a span left unproven instead, to the rounding: of 13
+/// aims 1e-7 apart about 0.00323, it built at one alone, and refused the rest after about
+/// 100 s each (`step_waits_pcurve_fit` on the whole body once the gap's bound tightened).
+#[test]
+fn the_coil_wire_cut_fits_its_pcurve_at_every_aim_the_writer_may_ask() {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    use scx_surface::{Aim, PcurveAim, Surface, curve_surface_gap, spline_pcurve};
+    let b = built(&two_bound_coil_wire(1.125, 22, 1.002, 1.62));
+    let doc = Document::default();
+    let zone = doc.resolution().zone().mm();
+    let wire = b
+        .body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap();
+    let (curve, over) = b
+        .body
+        .edges()
+        .find_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: c @ Curve::Nurbs(_),
+                interval,
+                ..
+            } if e.ends()[0] == e.ends()[1] => Some((c.clone(), *interval)),
+            _ => None,
+        })
+        .unwrap();
+    let gap = curve_surface_gap(
+        &curve,
+        &over,
+        wire.surface(),
+        Aim::Width(1e-3 * zone),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    for k in 0..=8 {
+        let within = gap.lower() + zone * (0.5 + f64::from(k) / 16.0);
+        let fit = spline_pcurve(
+            &curve,
+            wire.surface(),
+            over,
+            PcurveAim::within(within),
+            doc.resolution(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{k}: {gap:?} {within}: {e:?}"));
+        assert!(fit.bound <= within, "{k}: {} {within}", fit.bound);
+    }
+}
+
 fn dot3(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
