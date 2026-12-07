@@ -106,6 +106,7 @@ mod spline_walk;
 mod surface;
 #[cfg(test)]
 mod test_surfaces;
+mod uncertainty;
 
 pub use bead::{
     ANGLE_MARGIN, Bead, BeadEnd, BeadFrom, BeadPart, BeadPiece, BeadRefusal, BeadSection,
@@ -157,3 +158,4 @@ pub use spline_inverse::{INVERSE_STEPS, InverseRefusal, Preimage, preimage};
 pub use spline_patch::Unproved;
 pub use spline_walk::{Stand, WalkRefusal, WalkedFace, WalkedLoop, walk_face};
 pub use surface::{Material, Panel, Surface};
+pub use uncertainty::{LaidRefusal, Uncertainty, moved_pcurve};
