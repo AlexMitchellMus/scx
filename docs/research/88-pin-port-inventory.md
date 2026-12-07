@@ -58792,3 +58792,42 @@ reviewed again at pin 303f928276, now that `contact_at` is replaced (ledger-blen
 - Test: `slot_in_revolved_body::rounds_at_the_pins_named_size_build_as_the_pin`. At the size the pin's #18506 refusal names, 1.438613690711697, the one-piece wall's round builds at the pin's volume 8701.369850788946 and all three wall edges at 8676.5763542222 (pin probe on the app's body), each a sound solid within 1e-9 relative. scx builds both on main. Removed: none.
 - Ledger: `edge_refusals::untraced_round_leaves_its_face` -> ported (`insert::reaching_fit` + `fit::wholly_off_face`) and `largest_round_reaching_its_face` -> ported (`fit::largest_reaching_face`), built by ledger-blend-24 slice 2. Notes only, still partial: `tangent_rollover::sections` / `is_ball_at` (the #18506 use is `fit::section_at`; the past-domain read is PF1929), `chain_seams::chain_seam_turns` / `seam_turns_for_open_round` (the #25928 delta, the sphere branch, is replaced by the one pass of ledger-blend-7/8; the open-round arm's conditions are not yet checked against the pin's overflow and roll-over steps).
 - sampled: none. retries: none. slow-downs: none (a test and the ledger only; the new test takes 36 s, as the file's other built cases). solidcore bugs: none. pin-shape: none.
+## ledger-ssi-6 port slice 1 as built (12-07, area-ledger-ssi-6-1): PF1931 part 1, the invert's kept patches
+
+Ledger rows moved: none (scx's own invert index; the pin's `ExactNurbsFace` inverse has no
+per-surface patch index to map).
+
+- **Diagnosis.** In the #21215 six-thick gate each `invert_gapped` blossomed its patches anew
+  (`bezier::patch_at`/`spans`/`lerp` about 60% of the run, `patch_box` 3.5%). With that gone,
+  the seed walk for the best corner of every patch still took about 1244 patches a query on the
+  460 by 30 span flare offset, whose thin patches' boxes crowd about each foot; the queries are on
+  the surface (the foot after Newton 1e-14 off), so the search after it opens none.
+- **Fix.**
+  - `scx_nurbs_surface::hull::Kept` keeps one `OnceLock<Option<Arc<Patch>>>` per span rectangle;
+    `NurbsSurface::kept_patch(at)` blossoms it on first use and shares it with later calls and
+    with clones made after (typed cache, as SD48 asks). Built lazily: a surface never inverted
+    keeps none, and `Kept::cell` (hull users) reads a kept patch but keeps none of its own.
+  - `PatchTree` keeps each patch's box (`patch_boxes()`), built with the tree; leaves fold them.
+  - `nurbs_invert::Index::seed` takes the best corner of the first leaf reached, nearer box first,
+    then Newton from it and from `near`; the search certifies the foot whatever the incumbent.
+    No tolerance, cap or budget changed.
+- **Not yet fixed.** The six-thick shell now reaches the end of the gate in 4 m 52 s and is
+  refused `Exhausted`: four face pairs come back undecided (`Undecided::FacesCross`, why
+  `Exhausted`, depth upper 1.1e-4 to 2.2e-4 against 1e-5 allowed: faces 0/17, 2/13, 14/15,
+  15/16). That run is 51% `Extent3d::are_disjoint` in the pair search, not the invert. The test
+  stays ignored on PF1931 (part 2: the pair search on those pairs).
+- **Tests.** `nurbs_invert_tests::a_patch_blossomed_alone_is_the_one_blossomed_with_the_rest` also
+  checks the kept patch bit for bit, that a repeat call and a later clone share it, that the
+  tree's kept box is `patch_box`'s, and that an index past the net has none. scx-surface 1166
+  pass.
+- **Cost** (cpu_core instructions:u, one pinned P-core):
+  - six-thick shell: main killed at 40 min (2004 s CPU, still before the gate's end); branch
+    282.33G, 4 m 52 s, ends at the gate's undecided pairs.
+  - scx-surface `offsets_of_a_screw_sweep_and_a_spans_revolution_are_b_plus_d_n`: 82.29G ->
+    69.11G (-16.0%).
+  - scx-step `tp_step` (132 tests): 622.65G -> 494.72G (-20.5%), all pass.
+- **Peak RSS.** six-thick: main 17.0 MB when killed (it never got far), branch 344.8 MB at the
+  gate (the kept patches of the 460 by 30 span nets); tp_step: main 46.4 MB, branch 44.7 MB.
+
+sampled: none. retries: none. slow-downs: none new (SD170's case is still long, now in the
+pair search). solidcore bugs: none. pin-shape: none.
