@@ -5869,7 +5869,8 @@ fn on_surfaces(
 ) -> Result<Option<Arc<Recorded>>, GeomError> {
     let mut most = 0.0_f64;
     for (s, pc) in surfaces.into_iter().zip(pcs) {
-        match pcurve_edge_gap(s, pc, curve, &over, Aim::Against(tol), budget, stop) {
+        // a straddle within [`scx_surface::NEAR`] of `tol` is not proved (PF1895)
+        match pcurve_edge_gap(s, pc, curve, &over, Aim::near(tol), budget, stop) {
             Ok(b) if b.exceeds(tol) == Some(false) => most = most.max(b.upper()),
             Err(GapError::Undecided {
                 why: Short::Exhausted(e),

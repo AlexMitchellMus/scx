@@ -388,7 +388,6 @@ fn a_capped_tube_s_foot_rounds_on_either_face_beside_its_cap_s_seam_split() {
 }
 
 #[test]
-#[ignore = "PF1887: the two feet's rounds mitred at the sharp convex crease are refused (ViaSetback, Turn(Mitre), NotPlanar)"]
 fn a_capped_tube_s_feet_rounded_together_mitre_at_the_crease() {
     let (front, slope) = alone();
     let both = front + slope + 2.0 * overlap(FRONT, slope_foot(), 300);

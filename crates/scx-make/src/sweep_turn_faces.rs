@@ -37,13 +37,17 @@
 //!
 //! **Decided up front.** Every face's surface is a plane, sphere, cylinder, cone or torus
 //! ([`takes`]); the body is not one of revolution about one line (those take the revolved
-//! route, `sweep_revolved`, which builds them as one revolve and a band); no vertex of a
-//! front face lies on the axis (the pin's `Refusal::OnAxis`); the turn falls short of a
+//! route, `sweep_revolved`, which builds them as one revolve and a band), or is one about a
+//! parallel line whose section that route declines from its shape alone (an overhang, a hole
+//! the turn does not cover, an end reaching round to the start) and has no torus face
+//! ([`takes_revolution`]: the pin builds these face by face, as it does every turn); no
+//! vertex of a front face lies on the axis (the pin's `Refusal::OnAxis`); the turn falls short of a
 //! whole one by more than the resolution at the body's reach (the pin's `WholeTurn`).
 //!
 //! The pin certifies an envelope shell first for a convex body of revolution about a
-//! parallel axis (`turn_meets_once`); such a body is one of revolution and takes the revolved
-//! route before reaching here, so that branch is not needed on this route.
+//! parallel axis (`turn_meets_once`); the revolved route builds such a body before it reaches
+//! here, unless its ends reach round to its start, where `turn_meets_once` is false and the pin
+//! takes this route too, so that branch is not needed on this route.
 
 use core::f64::consts::TAU;
 use std::collections::BTreeSet;
@@ -89,7 +93,25 @@ pub(crate) fn takes(body: &Brep, of_revolution: bool) -> bool {
             .any(|f| !matches!(f.surface(), Surface::Plane(_)))
 }
 
-/// The solid `body` ([`takes`]) fills as it turns by `angle` radians (positive) about the
+/// Whether this route takes a body of revolution about a line parallel to the turn's axis
+/// whose section the revolved route declines (`sweep_revolved::Revolved::Declined`: an
+/// overhang, a hole wider than the turn carries it, an end reaching round to the start), as
+/// the pin's prism route builds them: every face on a plane, sphere, cylinder or cone, some
+/// face curved. A torus face keeps the revolved route's refusal: the pin's cut does not
+/// separate a torus about a parallel axis there (`NotOneFoot`), and here the union of its
+/// tube pieces is not resolved.
+pub(crate) fn takes_revolution(body: &Brep) -> bool {
+    body.faces().all(|f| {
+        matches!(
+            f.surface(),
+            Surface::Plane(_) | Surface::Sphere(_) | Surface::Cylinder(_) | Surface::Cone(_)
+        )
+    }) && body
+        .faces()
+        .any(|f| !matches!(f.surface(), Surface::Plane(_)))
+}
+
+/// The solid `body` ([`takes`], [`takes_revolution`]) fills as it turns by `angle` radians (positive) about the
 /// line through `origin` along the unit `k` (the module docs). `misfit` is the face that
 /// sent the body here, named by the whole-turn refusal.
 ///
