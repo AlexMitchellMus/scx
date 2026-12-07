@@ -471,7 +471,7 @@ pt-6248965c2ff5a7c4#0 built - pin=built -
 pt-629037fc819560e5#0 built - pin=built -
 pt-629f6e9d2876bc65#0 refused - pin=refused blend_dropping_sizes_not_one_per_edge
 pt-62c67dde22cea517#0 built - pin=built -
-pt-62d2bfdbe5ba0d1b#0 unsupported - pin=built BL16: blend_unrolled NotLine
+pt-62d2bfdbe5ba0d1b#0 setback - pin=built NotPlanar
 pt-62d2d7a475f36bfc#0 built - pin=built -
 pt-62db2f7d2a4d230d#0 built sampled pin=built owed=NurbsEdgeFoot
 pt-631b68c645a49188#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
