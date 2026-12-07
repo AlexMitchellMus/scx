@@ -165,11 +165,18 @@ fn the_mirrored_ring_rounds_its_tab_in_one_call() {
     // the pin's 23 faces: four corner patches among them
     assert_eq!(made.faces().count(), 23);
     // scx's own volume, a regression value. The pin's body (`blend_ordered`, read by a pin
-    // probe) is 24291.623298279, 4.5e-5 more: a different fill shape, not a wrong result
+    // probe) is 24291.623298279, 4.3e-5 more: a different fill shape, not a wrong result
     // (row PF1712, as BL29c). scx's concave N x N face meets the rounds G1 by construction,
     // its side on the convex round a cubic in the round's parameters; the pin cuts that
-    // round by a plane through the side's ends (row PF1719).
-    assert!((v - 24290.522029853713).abs() < 1e-6, "{v}");
+    // round by a plane through the side's ends (row PF1719). The corner interior is not
+    // unique given the G1 boundary, so no closed form fixes this volume; a mesh of the body
+    // at chords 0.04, 0.02, 0.01, 0.005 mm sits 5.1, 2.9, 1.2, 0.66 below it (nearly halving
+    // with the chord), so the body is closed and the exact integral matches its surfaces.
+    // Row PF1734: 24290.522030 (set with PF1712) became 24290.584859 when PF1717 (a concave
+    // N x N corner beside a net round: its mate and side on the net, the pin's
+    // calc_mate_geom section) merged; reverting e713257b9 alone restores the old value. The
+    // new fill is the pin's section, and 0.063 nearer the pin.
+    assert!((v - 24290.584859026647).abs() < 1e-6, "{v}");
 }
 
 /// The pin's `a_round_along_a_whole_circle_builds_alike_on_both_ends_of_a_mirrored_ring`

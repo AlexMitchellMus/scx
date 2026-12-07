@@ -272,6 +272,98 @@ fn a_plane_across_the_sweep_cuts_the_generator_carried_along_it() {
     assert!(Vec3::from(d).dot(Vec3::from(ns).cross(np)) > 0.0);
 }
 
+/// A cubic B-spline with an inner knot (5 control points, knots `0 0 0 0 1/2 1 1 1 1`), not
+/// planar, and a rational quarter arc, each swept along `E` over `v` in `[-1, 3]` and cut by
+/// the plane `y = h` (normal `-y`), the sweep square to it (`E = y`) and leaning
+/// (`E = (0.3, 1, -0.2)`). Truth (TG26, PF543): the cut's knots (and weights) are the
+/// generator's, and its point at `t` is `G(t) + ((h - G_y(t)) / E_y) E`, which lies on the surface (at
+/// `v = (h - G_y) / E_y`) and on the plane (`y = h`).
+#[test]
+fn a_knotted_cubic_and_a_rational_arc_cut_across_the_sweep_keep_their_knots() {
+    let cubic = NurbsCurve::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 2.0],
+            [2.0, 0.5, -1.0],
+            [3.0, 0.0, 1.0],
+            [4.0, 0.2, 0.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let (arc, _, _, _) = leaning_arc();
+    let pe = rect(-10.0, -10.0, 10.0, 10.0);
+    for (what, c) in [("cubic", cubic), ("arc", arc)] {
+        for along in [Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.3, 1.0, -0.2)] {
+            let (s, se) = extrusion(
+                &Curve::Nurbs(Arc::new(c.clone())),
+                ext(0.0, 1.0),
+                along,
+                ext(-1.0, 3.0),
+            );
+            let h = 1.5;
+            let got = one_curve(intersect(&s, &se, &wall_at(h), &pe, acc(1e-6), res(1e-6)));
+            let Curve::Nurbs(n) = &got.curve else {
+                panic!("{what}: {:?}", got.curve)
+            };
+            let reversed = got.span.min() < 0.0;
+            let negate = |ks: &[f64]| -> Vec<f64> {
+                if reversed {
+                    ks.iter().rev().map(|k| -k).collect()
+                } else {
+                    ks.to_vec()
+                }
+            };
+            assert_eq!(n.knots(), &negate(c.knots())[..], "{what} {along:?}");
+            assert_eq!(n.weights().is_some(), c.weights().is_some(), "{what}");
+            for i in 0..=16 {
+                let t = f64::from(i) / 16.0;
+                let u = if reversed { -t } else { t };
+                let g = c.point(t, scx_nurbs::Approach::Above).unwrap();
+                let v = (h - g[1]) / along.y;
+                let want = Point3::new(g[0], g[1], g[2]) + along * v;
+                let p = n.point(u, scx_nurbs::Approach::Above).unwrap();
+                let p = Point3::new(p[0], p[1], p[2]);
+                assert!((p - want).length() < 1e-12, "{what} {along:?} at {t}");
+                // on the plane
+                assert!(
+                    (p.y - h).abs() < 1e-12,
+                    "{what} {along:?} at {t}: y {}",
+                    p.y
+                );
+                // on the surface: the extrusion's point at (t, v) is the same
+                let on = s.point(Point2::new(t, v));
+                assert!((on - p).length() < 1e-12, "{what} {along:?} at {t}");
+            }
+        }
+    }
+}
+
+/// TG26: a plane exactly at the sweep's end (`y = 3`, where `v` reaches its top 3; `y = -1` at
+/// its foot), as the leaning planar arc's every point sits at `v` equal to it. The section
+/// is the whole arc, solved (the heights are inside the sweep's closed `[-1, 3]`), not empty
+/// and not general; a plane 1e-3 past either end meets nothing.
+#[test]
+fn a_plane_exactly_at_the_sweeps_end_is_not_empty() {
+    let (_, _, s, se) = leaning_arc();
+    let pe = rect(-10.0, -10.0, 10.0, 10.0);
+    for y in [3.0, -1.0] {
+        let got = intersect(&s, &se, &wall_at(y), &pe, acc(1e-6), res(1e-6));
+        let c = one_curve(got);
+        assert_eq!(c.contact, super::super::Contact::Transversal, "{y}");
+        let Curve::Nurbs(n) = &c.curve else { panic!() };
+        assert!(n.points().iter().all(|p| (p[1] - y).abs() < 1e-12), "{y}");
+    }
+    for y in [3.0 + 1e-3, -1.0 - 1e-3] {
+        let got = intersect(&s, &se, &wall_at(y), &pe, acc(1e-6), res(1e-6));
+        assert!(
+            matches!(got, Closed::Solved(Intersection::Empty)),
+            "{y}: {got:?}"
+        );
+    }
+}
+
 #[test]
 fn the_plane_first_runs_the_cut_the_other_way() {
     let (_, _, s, se) = leaning_arc();

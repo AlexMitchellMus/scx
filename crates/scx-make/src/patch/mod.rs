@@ -73,6 +73,7 @@ mod folds;
 mod gordon;
 mod hermite;
 mod join;
+mod matched;
 mod monotone;
 mod n_sided;
 mod on_curved;
@@ -562,6 +563,8 @@ pub enum PatchRefusal {
     },
     /// The angle given to [`fit_cross_ends`] is not in `(0, pi]`.
     AcrossAngle,
+    /// A tolerance given to [`fill_matched`] is not a positive number.
+    MatchSpec,
 }
 
 /// What this build does not make.
@@ -637,6 +640,23 @@ pub enum PatchUnsupported {
     /// The side given to [`cross_derivative`] is only continuous at an inner knot: its
     /// derivative, so the derivative across, jumps there.
     Kinked,
+    /// A loop given to [`fill_matched`] bounds no height field over its plane: it runs along
+    /// the plane's normal, folds back or crosses itself seen along it, or encloses no area.
+    NotHeightField,
+    /// A face beside a loop given to [`fill_matched`] stands along the plane's normal: no
+    /// height field is tangent to it.
+    StandsAlong,
+    /// No grid of [`fill_matched`] up to [`MAX_MATCHED_SPANS`] spans meets the tolerances:
+    /// the closest one's distance from the loop, normal angle (radians) and curvature miss
+    /// (1/mm) at its stations.
+    MatchShort {
+        /// The distance from the loop.
+        deviation: f64,
+        /// The largest normal angle to a neighbour.
+        angle: f64,
+        /// The largest curvature miss.
+        curvature: f64,
+    },
 }
 
 /// Why no patch was made.
@@ -720,6 +740,7 @@ impl PatchError {
             Self::Refused(PatchRefusal::ZeroAcross { .. }) => "patch_across_zero",
             Self::Refused(PatchRefusal::EndKnot { .. }) => "patch_across_end_knot",
             Self::Refused(PatchRefusal::AcrossAngle) => "patch_across_angle",
+            Self::Refused(PatchRefusal::MatchSpec) => "patch_match_spec",
             Self::Unsupported(PatchUnsupported::Form(_)) => "patch_curve_form",
             Self::Unsupported(PatchUnsupported::Weights) => "patch_weights",
             Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
@@ -738,6 +759,9 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::Rational(_)) => "patch_coons_rational",
             Self::Unsupported(PatchUnsupported::RationalAcross) => "patch_across_rational",
             Self::Unsupported(PatchUnsupported::Kinked) => "patch_cross_kink",
+            Self::Unsupported(PatchUnsupported::NotHeightField) => "patch_not_height_field",
+            Self::Unsupported(PatchUnsupported::StandsAlong) => "patch_stands_along",
+            Self::Unsupported(PatchUnsupported::MatchShort { .. }) => "patch_match_short",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",
@@ -798,6 +822,10 @@ pub use coons::{coons, coons_chamfer};
 pub use gordon::{
     GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,
     gordon_across, loft_curves,
+};
+pub use matched::{
+    Across as MatchedAcross, FADE_SHARE, MAX_MATCHED_SPANS, MatchedFill, MatchedSpec,
+    Station as MatchedStation, StationsFn as MatchedStationsFn, fill_matched,
 };
 pub use n_sided::{n_sided, n_sided_curvature, n_sided_tangent};
 

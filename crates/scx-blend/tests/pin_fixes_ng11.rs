@@ -149,9 +149,8 @@ fn round_beside_chamfer(r: f64, c: f64) -> f64 {
 /// y = 4.15 rounded, from a little under the chamfer to well over it. Over it, the round's
 /// lower rail passes below the chamfer's foot and the round runs on to the box's end x = 33,
 /// the chamfer trimming it above ([`round_beside_chamfer`]); scx capped it square at the
-/// chamfer's top (x = 32.2) instead, a body short of the round. A hair over (the pin's
-/// 1.3e-5 to 2.5e-5) the box's corner at the chamfer's foot lies on the round within the
-/// tolerance; there scx may refuse (PF527) but never builds a wrong body.
+/// chamfer's top (x = 32.2) instead, a body short of the round. The hair band over it (the
+/// pin's 1.3e-5 to 2.5e-5) is [`a_round_in_the_hair_band_over_the_chamfer_builds_to_the_closed_form`].
 #[test]
 fn a_round_a_hair_larger_than_the_chamfer_beside_it_builds() {
     let (l, w, h) = (33.0_f64, 8.3_f64, 9.7_f64);
@@ -192,10 +191,44 @@ fn a_round_a_hair_larger_than_the_chamfer_beside_it_builds() {
         let c = round(r).unwrap_or_else(|e| panic!("r {r}: {e:?}"));
         check(r, &c);
     }
-    for g in [1.3e-5, 1.5e-5, 1.8e-5, 2.0e-5, 2.5e-5] {
-        if let Ok(c) = round(chamfer + g) {
-            check(chamfer + g, &c);
-        }
+}
+
+/// TG11 (PF527): across the whole hair band, a round of 0.8 + g over the 0.8 chamfer takes
+/// off `round_beside_chamfer` (g = 1e-5 to 4e-3, the pin's own 1.3e-5 to 2.5e-5 inside it).
+/// Where the box's corner at the chamfer's foot lies on the round's cylinder within tolerance
+/// scx once refused (PF527); it builds them all, to the closed form, now.
+#[test]
+fn a_round_in_the_hair_band_over_the_chamfer_builds_to_the_closed_form() {
+    let (l, w, h) = (33.0_f64, 8.3_f64, 9.7_f64);
+    let chamfer = 0.8_f64;
+    let chamfered = l * w * h - chamfer * chamfer / 2.0 * w;
+    let stock = block([0.0, -w / 2.0, 0.0], [l, w, h]);
+    let e = edge_at(&stock, [l, 0.0, h]);
+    let b = blended(
+        "chamfer",
+        &stock,
+        vec![e],
+        Size::Chamfer(Chamfer::Equal(mm(chamfer))),
+        Section::Chord,
+    );
+    let e = edge_at(&b, [l / 2.0, w / 2.0, h]);
+    for g in [1e-5, 1.3e-5, 2.0e-5, 2.5e-5, 1e-4, 1e-3, 4e-3] {
+        let r = chamfer + g;
+        let ask = BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let c = with_cx(|cx| blend(&b, &[ask], cx))
+            .unwrap_or_else(|e| panic!("g {g}: {e:?}"))
+            .done
+            .body;
+        assert_eq!(class(&c), Class::Solid, "g {g}");
+        let (took, want) = (chamfered - vol(&c), round_beside_chamfer(r, chamfer));
+        assert!(
+            (took - want).abs() < 1e-9 * want,
+            "g {g}: took {took}, want {want}"
+        );
     }
 }
 

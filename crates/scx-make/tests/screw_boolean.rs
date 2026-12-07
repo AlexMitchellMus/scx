@@ -1169,3 +1169,73 @@ fn a_rod_on_a_round_threads_start_face_shares_its_rim() {
         }
     }
 }
+
+/// The square thread of [`thread`], one turn, its profile turned `ang` about the axis and
+/// raised `ang / pi`: the same helix started `ang` on.
+fn thread_started(ang: f64) -> Brep {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let corners = [p(5.0, 0.0), p(6.0, 0.0), p(6.0, 1.0), p(5.0, 1.0)];
+    let segs = (0..4)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+        .collect();
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let motion = Screw {
+        pitch: 2.0,
+        turns: 1.0,
+        law: vec![],
+    };
+    let (c, s) = (fmath::cos(ang), fmath::sin(ang));
+    let plain = frame([0.0, ang / PI, 0.0], [s, 0.0, c], [c, 0.0, -s]);
+    screw(
+        &region,
+        &plain,
+        ScrewAxis::of(&plain),
+        &motion,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// PF1684: two threads on one helix, the second started `ang` on:
+/// their walls are one screw surface over the angles both reach (the SSI's phased twin);
+/// each shared helix edge is written on the other's wall by the wall's own writer, exact
+/// from the definitions, and the second's end rulings inside the first's wall get their
+/// exact pcurves. The overlap is the turn both reach, `(1 - ang / 2 pi) 11 pi`, so union,
+/// common and difference in either order have the closed forms, which the pin's volumes
+/// match. `uv` is how far the pcurves of a loop may stand apart where they meet.
+fn threads_a_phase_apart_combine(ang: f64, uv: f64) {
+    let whole = 11.0 * PI;
+    let common = (1.0 - ang / (2.0 * PI)) * whole;
+    let (a, b) = (thread_started(0.0), thread_started(ang));
+    for (which, want) in [
+        (BooleanOp::Union, 2.0 * whole - common),
+        (BooleanOp::Intersect, common),
+        (BooleanOp::Subtract, whole - common),
+    ] {
+        for (o, x, y) in [("ab", &a, &b), ("ba", &b, &a)] {
+            let what = format!("{ang:.3} {which:?} {o}");
+            assert_cut_within(&what, &run(x, y, which), want, uv);
+        }
+    }
+}
+
+/// [`threads_a_phase_apart_combine`] at a half turn: the pin builds all 12 runs (union
+/// 51.836, common and differences 17.279).
+#[test]
+fn threads_on_one_helix_a_half_turn_apart_combine() {
+    threads_a_phase_apart_combine(PI, 1e-9);
+}
+
+/// [`threads_a_phase_apart_combine`] at a quarter turn: the pin builds all 12 runs (union
+/// 43.197, common 25.918, differences 8.639). The second's end rulings lie inside the
+/// first's walls, their pcurves exact at the ruling's angle; the first's helix edge meets
+/// them at a vertex cut on its net row, which stands off the definition along the lift by
+/// the net's recorded bound (under the zone), so the two pcurves' ends there differ in `u`
+/// by that bound over the wall's rate (between 1e-6 and 1e-5; in 3-D within the zone, which
+/// the check holds).
+#[test]
+fn threads_on_one_helix_a_quarter_turn_apart_combine() {
+    threads_a_phase_apart_combine(0.5 * PI, 1e-5);
+}

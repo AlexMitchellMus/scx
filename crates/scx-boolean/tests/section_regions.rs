@@ -314,3 +314,25 @@ fn a_cap_s_circle_starts_at_its_edge_s_vertex() {
         near(on[0].region.area(), 9.0 * PI, 1e-12);
     }
 }
+
+/// A plane through only a vertex of a box bounds no area; one through only an edge, with
+/// the box on both sides of it, cuts the diagonal rectangle `1 x sqrt 2`, not an empty or
+/// degenerate one, and lies in none of the box's faces.
+#[test]
+fn a_plane_through_a_vertex_or_along_an_edge_is_read_exactly() {
+    let doc = Document::default();
+    let b = cuboid([0.0; 3], [1.0; 3], doc);
+    let s3 = 1.0 / f64::sqrt(3.0);
+    let corner = plane([1.0, 1.0, 1.0], [s3, s3, s3]);
+    assert!(regions(&b, &corner, doc).unwrap().is_empty());
+    assert!(planar_faces_on(&b, &corner).unwrap().is_empty());
+    // y = z holds the edge y = z = 0 and the far edge y = z = 1.
+    let s2 = 1.0 / f64::sqrt(2.0);
+    let diagonal = plane([0.0; 3], [0.0, s2, -s2]);
+    let got = regions(&b, &diagonal, doc).unwrap();
+    assert_eq!(got.len(), 1);
+    near(got[0].area(), f64::sqrt(2.0), 1e-12);
+    assert!(got[0].holes().is_empty());
+    assert_eq!(got[0].outer().segments().len(), 4);
+    assert!(planar_faces_on(&b, &diagonal).unwrap().is_empty());
+}

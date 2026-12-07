@@ -13,7 +13,7 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean, planar_faces_on, plane_section_regions};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Contacts, Undecided};
@@ -28,7 +28,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{Net, ParamAxis};
 use scx_ssi::SsiError;
-use scx_surface::Surface;
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
 use scx_testkit::ssi_truth::{bicylinder_volume, sphere_lens_volume, t_union_volume};
 
@@ -447,8 +447,7 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
         let (stop, settings) = (Stop::new(), Settings::new());
         let mut ring = pipe.clone();
         for t in [turn + 0.7, turn + 2.0] {
-            let plane =
-                scx_surface::Plane::new(frame([0.0; 3], [fmath::cos(t), fmath::sin(t), 0.0], Z));
+            let plane = Plane::new(frame([0.0; 3], [fmath::cos(t), fmath::sin(t), 0.0], Z));
             let plane = Surface::Plane(plane);
             let walls: Vec<FaceId> = ring
                 .faces()
@@ -1157,5 +1156,47 @@ fn a_film_as_thick_as_a_net_is_proved_is_no_solid() {
                 }
             }
         }
+    }
+}
+
+/// A plane through a body whose wall is a NURBS face (TG16, `LP3-C`): the section regions
+/// and the planar faces are read as for the analytic body. A 2 mm radius, 4 mm tall
+/// cylinder with its wall the NURBS image of the cylinder: z = 1.5 cuts a disc of area
+/// `pi r^2`, a slant `theta` from the axis cuts `pi r^2 / cos(theta)`, a plane through the
+/// axis the rectangle `2 r x h`, and the caps (planes) are the faces on z = 0 and z = 4.
+#[test]
+#[ignore = "PF1735"]
+fn a_plane_section_of_a_nurbs_wall_is_read_by_its_closed_form() {
+    let doc = Document::default();
+    let (r, h) = (2.0, 4.0);
+    let body = curved(&cyl([0.0; 3], Z, X, r, h, doc));
+    assert!(
+        body.faces()
+            .any(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    );
+    let at = |o: [f64; 3], n: [f64; 3]| {
+        let mut scratch = Scratch::new();
+        let (stop, settings) = (Stop::new(), Settings::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        plane_section_regions(&body, &Plane::new(frame(o, n, [1.0, 0.0, 0.0])), &mut cx)
+    };
+    let flat = at([0.0, 0.0, 1.5], Z).unwrap();
+    assert_eq!(flat.len(), 1);
+    assert!((flat[0].area() - PI * r * r).abs() < 1e-9 * PI * r * r);
+    assert!(flat[0].holes().is_empty());
+    let theta = 0.3_f64;
+    let slant = at([0.0, 0.0, 2.0], [fmath::sin(theta), 0.0, fmath::cos(theta)]).unwrap();
+    assert_eq!(slant.len(), 1);
+    let want = PI * r * r / fmath::cos(theta);
+    assert!((slant[0].area() - want).abs() < 1e-9 * want);
+    let along = at([0.0; 3], [0.0, 1.0, 0.0]).unwrap();
+    assert_eq!(along.len(), 1);
+    assert!((along[0].area() - 2.0 * r * h).abs() < 1e-9 * 2.0 * r * h);
+    for z in [0.0, h] {
+        let caps = planar_faces_on(&body, &Plane::new(frame([0.0, 0.0, z], Z, X))).unwrap();
+        assert_eq!(caps.len(), 1, "z = {z}");
+        assert!((caps[0].region.area() - PI * r * r).abs() < 1e-9 * PI * r * r);
+        let out = caps[0].outward.unwrap();
+        assert!((out.z - if z == 0.0 { -1.0 } else { 1.0 }).abs() < 1e-15);
     }
 }

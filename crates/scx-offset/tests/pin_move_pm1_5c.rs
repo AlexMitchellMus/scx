@@ -26,11 +26,13 @@ use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, offset_faces, shell};
+use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -193,6 +195,186 @@ fn a_napkin_ring_grows_by_its_rims_ring_tori() {
     }
 }
 
+/// TG22, a growth equal to a rim's radius: the grown napkin ring at `d = 3`, a rim's radius
+/// (where the sector round the rim just reaches the axis, the hole closing), and 1e-6 either
+/// side of it, each against [`grown_napkin_ring_volume`] (Pappus). At 3 itself it is the
+/// closed form to 1e-9. Either side the answer is within a tenth of the surface's area times
+/// the kernel's resolution (1e-6 mm: the grown surface, 805 mm^2 here, is placed to that),
+/// which is 1.2e-4 mm^3 of 2076 and not a result of the round.
+#[test]
+fn a_napkin_ring_grown_by_exactly_its_rims_radius_builds() {
+    let ring = napkin_ring();
+    for (d, rel) in [(3.0 - 1e-6, 1e-7), (3.0, 1e-9), (3.0 + 1e-6, 1e-7)] {
+        let asks: Vec<(FaceId, Length)> = ring.faces().map(|f| (f.id(), mm(d))).collect();
+        let got = with_cx(|cx| offset_faces(&ring, &asks, Join::Round, cx))
+            .unwrap_or_else(|e| panic!("grown by {d}: {e:?}"))
+            .body;
+        assert_eq!(class(&got), Class::Solid, "grown by {d}");
+        close(
+            &format!("grown by {d}"),
+            vol(&got),
+            grown_napkin_ring_volume(d),
+            rel,
+        );
+    }
+}
+
+/// The first moment about the axis of the convex meridian polygon `poly` (counter-clockwise,
+/// in `(r, z)`) grown by the disc of radius `d`, times `2 pi`: the volume of the solid of
+/// revolution grown with rounded joins while `d` stays below the least `r` of the polygon (a
+/// point's nearest point lies in its own meridian half-plane, and nothing crosses the axis).
+/// Exact piece by piece: the polygon's own `int r dA`, each edge's rectangle `d` out along
+/// its outward normal, and each vertex's sector of radius `d` between the two normals.
+fn grown_revolved_volume(poly: &[[f64; 2]], d: f64) -> f64 {
+    let n = poly.len();
+    let mut moment = 0.0;
+    for i in 0..n {
+        let (p, q) = (poly[i], poly[(i + 1) % n]);
+        moment += (p[0] + q[0]) * (p[0] * q[1] - q[0] * p[1]) / 6.0;
+    }
+    let normal = |p: [f64; 2], q: [f64; 2]| {
+        let (e, l) = (
+            [q[0] - p[0], q[1] - p[1]],
+            fmath::hypot(q[0] - p[0], q[1] - p[1]),
+        );
+        ([e[1] / l, -e[0] / l], l)
+    };
+    for i in 0..n {
+        let (p, q) = (poly[i], poly[(i + 1) % n]);
+        let (nm, l) = normal(p, q);
+        moment += l * d * (0.5 * (p[0] + q[0]) + 0.5 * d * nm[0]);
+        let (before, _) = normal(poly[(i + n - 1) % n], p);
+        let mut turn = fmath::atan2(nm[1], nm[0]) - fmath::atan2(before[1], before[0]);
+        if turn < 0.0 {
+            turn += 2.0 * PI;
+        }
+        let a0 = fmath::atan2(before[1], before[0]);
+        let a1 = a0 + turn;
+        moment += 0.5 * turn * d * d * p[0] + d * d * d * (fmath::sin(a1) - fmath::sin(a0)) / 3.0;
+    }
+    2.0 * PI * moment
+}
+
+/// The arc of the circle or ellipse `centre + (a cos t, b sin t)` from angle `lo` to `hi`, a
+/// polygon of 20000 vertices.
+fn meridian_arc(centre: [f64; 2], a: f64, b: f64, [lo, hi]: [f64; 2]) -> Vec<[f64; 2]> {
+    let m = 20_000;
+    (0..=m)
+        .map(|i| {
+            let t = lo + (hi - lo) * f64::from(i) / f64::from(m);
+            [centre[0] + a * fmath::cos(t), centre[1] + b * fmath::sin(t)]
+        })
+        .collect()
+}
+
+/// The ring made by turning about z the meridian region bounded by the arc of the ellipse
+/// about `centre` with semi-axes `a`, `b` between the angles `ends` and the straight bore
+/// joining its rims, grown `d` with rounded joins on every face: its volume, and the truth,
+/// [`grown_revolved_volume`] of the section's polygon. Both are returned for the caller.
+fn grown_ring(
+    centre: [f64; 2],
+    a: f64,
+    b: f64,
+    ends: [f64; 2],
+    d: f64,
+) -> Result<[f64; 2], String> {
+    let poly = meridian_arc(centre, a, b, ends);
+    let (lo, hi) = (poly[0], poly[poly.len() - 1]);
+    let p = Point2::new;
+    let (lo, hi) = (p(lo[0], lo[1]), p(hi[0], hi[1]));
+    let arc = Segment::ellipse(
+        p(centre[0], centre[1]),
+        Vec2::new(a, 0.0),
+        b / a,
+        [lo, hi],
+        Sense::Forward,
+    );
+    let doc = Document::default();
+    let region = Region::new(
+        vec![arc, Segment::line(hi, lo)],
+        Vec::new(),
+        doc.resolution(),
+    )
+    .unwrap();
+    let xz = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let ring = scx_make::revolve(
+        &region,
+        &xz,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let asks: Vec<(FaceId, Length)> = ring.faces().map(|f| (f.id(), mm(d))).collect();
+    let got = with_cx(|cx| offset_faces(&ring, &asks, Join::Round, cx))
+        .map_err(|e| format!("grown by {d}: {e:?}"))?
+        .body;
+    assert_eq!(class(&got), Class::Solid, "grown by {d}");
+    Ok([vol(&got), grown_revolved_volume(&poly, d)])
+}
+
+/// TG22's truth: the Minkowski moments of the napkin ring's section, a polygon, against
+/// [`grown_napkin_ring_volume`] (Pappus, closed form) at d = 1, 2 and 2.9, to 1e-6.
+#[test]
+fn the_grown_meridian_moments_are_the_napkin_rings_closed_form() {
+    let t = fmath::asin(0.8);
+    let napkin = meridian_arc([0.0, 0.0], 5.0, 5.0, [-t, t]);
+    for d in [1.0, 2.0, 2.9] {
+        close(
+            &format!("d {d}"),
+            grown_revolved_volume(&napkin, d),
+            grown_napkin_ring_volume(d),
+            1e-6,
+        );
+    }
+}
+
+/// TG22, rings that are not the pin's napkin ring, grown with rounded joins against the exact
+/// Minkowski moments of their (convex) meridian sections ([`grown_revolved_volume`], a polygon
+/// of 20000 vertices, good to 1e-7 here, shown above against Pappus):
+/// - the napkin ring's ball moved up 1.5 on the bore (rims at z -2.5 and 5.5, off the origin),
+///   grown 1 and 2.9;
+/// - a conical bore (radius `3 + z / 4`) through the ball, whose two rims differ in radius
+///   (1.84 and 3.81) and height, grown 1 and 1.8.
+#[test]
+fn rings_off_the_origin_and_with_unequal_rims_grow_by_their_meridians_minkowski_sum() {
+    type Case<'a> = (&'a str, [f64; 2], [f64; 2], &'a [f64]);
+    let t = fmath::asin(0.8);
+    let cases: [Case<'_>; 2] = [
+        ("ball up 1.5", [0.0, 1.5], [-t, t], &[1.0, 2.9]),
+        ("conical bore", [0.0, 0.0], cone_ends(), &[1.0, 1.8]),
+    ];
+    for (what, centre, ends, ds) in cases {
+        for &d in ds {
+            let [got, want] = grown_ring(centre, 5.0, 5.0, ends, d).unwrap();
+            close(&format!("{what} grown {d}"), got, want, 1e-7);
+        }
+    }
+}
+
+/// TG22, a bore of radius 3 through a spheroid (semi-axes 5 across and 4 along z, so rims at
+/// z = +-3.2): the offset of its rational ellipse-turned face is not supported, so it is
+/// refused where a rolling-ball round of it is the Minkowski sum.
+#[test]
+#[ignore = "PF1737"]
+fn a_bore_through_a_spheroid_grows_by_its_meridians_minkowski_sum() {
+    let t = fmath::asin(0.8);
+    for d in [1.0, 2.0, 2.9] {
+        let [got, want] = grown_ring([0.0, 0.0], 5.0, 4.0, [-t, t], d).unwrap();
+        close(&format!("spheroid grown {d}"), got, want, 1e-7);
+    }
+}
+
+/// The angles on the r 5 circle of the conical bore `r = 3 + z / 4`'s two rims: the roots of
+/// `(3 + z / 4)^2 + z^2 = 25` (`z = (-1.5 +- sqrt(70.25)) / 2.125`).
+fn cone_ends() -> [f64; 2] {
+    let root = 70.25_f64.sqrt();
+    [-1.5 - root, -1.5 + root].map(|n| {
+        let z = n / 2.125;
+        fmath::atan2(z, 3.0 + z / 4.0)
+    })
+}
+
 // ------------------------------------------------------------------- #23920
 
 /// #23920: the block 30 x 20 x 10 shelled open at its top by 1.5 leaves a rim face 1.5
@@ -213,6 +395,71 @@ fn a_thin_rim_moves_in() {
     assert_eq!(class(&got), Class::Solid);
     let area = 30.0 * 20.0 - 27.0 * 17.0;
     close("rim moved in 0.2", vol(&got), shelled - 0.2 * area, 1e-9);
+}
+
+/// TG23 (#23920's app-layer tests, "moves in too far", have no kernel counterpart; the first
+/// test above is one rim, 1.5 wide, in 0.2). The block 30 x 20 x 10 shelled open at its top by
+/// `w` and its rim moved in `d`: the rim `w` wide, `0.05` in, takes `0.05` times its area off
+/// (`600 - (30 - 2w)(20 - 2w)`) for `w` 0.1 and 0.5, each against that closed form.
+#[test]
+fn thin_rims_move_in_by_their_area_times_the_depth() {
+    for w in [0.1, 0.5] {
+        let b = block([0.0; 3], [30.0, 20.0, 10.0]);
+        let top = flat_at(&b, 10.0);
+        let cup = with_cx(|cx| shell(&b, &[top], mm(-w), Join::Extend, cx))
+            .unwrap()
+            .body;
+        let inner = (30.0 - 2.0 * w) * (20.0 - 2.0 * w);
+        let wall = 10.0 - w;
+        close("shelled", vol(&cup), 6000.0 - inner * wall, 1e-9);
+        let rim = flat_at(&cup, 10.0);
+        let got = with_cx(|cx| offset_faces(&cup, &[(rim, mm(-0.05))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("rim {w} moved in 0.05: {e:?}"))
+            .body;
+        assert_eq!(class(&got), Class::Solid, "{w}");
+        close(
+            &format!("rim {w} moved in"),
+            vol(&got),
+            vol(&cup) - 0.05 * (600.0 - inner),
+            1e-9,
+        );
+    }
+}
+
+/// TG23: a rim moved in past the wall's depth. The pin's app layer refuses ("moves in too
+/// far"); the kernel has no such refusal and its answer is the geometry, checked here (the
+/// premise of a typed refusal is stale). The wall stands 8.5 above the cup's floor. Moved in
+/// `d` the rim's ring column, `d` deep, is cut away: up to 8.5 the wall shortens; at 8.5 the
+/// wall is gone and the body is the 30 x 20 x 1.5 floor; past it the ring steps down into the
+/// floor round the island of the cavity's floor; at 10 (the whole height) and beyond only that
+/// 27 x 17 x 1.5 island is left. Each is `cup - area . min(d, 10)`, solid.
+#[test]
+fn a_rim_moved_in_past_the_walls_depth_cuts_the_ring_column() {
+    let b = block([0.0; 3], [30.0, 20.0, 10.0]);
+    let top = flat_at(&b, 10.0);
+    let cup = with_cx(|cx| shell(&b, &[top], mm(-1.5), Join::Extend, cx))
+        .unwrap()
+        .body;
+    let rim = flat_at(&cup, 10.0);
+    let area = 30.0 * 20.0 - 27.0 * 17.0;
+    for d in [8.4, 8.5, 8.6, 9.0, 9.9, 10.0, 10.5, 20.0] {
+        let got = with_cx(|cx| offset_faces(&cup, &[(rim, mm(-d))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("rim moved in {d}: {e:?}"))
+            .body;
+        let what = format!("rim moved in {d}");
+        assert_eq!(class(&got), Class::Solid, "{what}");
+        close(&what, vol(&got), vol(&cup) - area * f64::min(d, 10.0), 1e-9);
+    }
+    close(
+        "the wall gone",
+        vol(
+            &with_cx(|cx| offset_faces(&cup, &[(rim, mm(-8.5))], Join::Extend, cx))
+                .unwrap()
+                .body,
+        ),
+        30.0 * 20.0 * 1.5,
+        1e-9,
+    );
 }
 
 // ------------------------------------------------------------------- #23106

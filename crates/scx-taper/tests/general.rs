@@ -949,3 +949,36 @@ fn a_kink_past_the_band_closes_by_tangent_planes_or_a_round_cone() {
         }
     }
 }
+
+/// PF1722: a kink between an arc and a cubic on the side where the moved segments cross
+/// (the closing side). As the pin's offset method builds it, the arc's wall is ruled from
+/// the arc to its moved arc cut at the crossing (exact rational quadratic rows, the pin's
+/// `ruled_surface_from_offset`), the cubic's from the cubic to its moved curve cut there,
+/// and the two share the straight seam from the joint to the crossing: 5 faces, no corner
+/// face, under the tangent and the round rules alike (a closing corner has no gap to
+/// fill). Before, the arc's side was refused `Seam`. The pin builds these with the same
+/// faces and these volumes (303f928276, `solidcore_ops::sweep::extrude`, 1e-9 relative).
+#[test]
+fn an_arc_crossing_a_cubic_at_a_kink_is_ruled_to_the_crossing() {
+    let zone = doc().resolution().zone().mm();
+    let (t, h) = (0.2, 2.0);
+    let d = t * h;
+    let kink_for = |gap: f64| 2.0 * fmath::asin(0.5 * gap / d);
+    let cases = [
+        (kink_for(2.5 * zone), 162.58546122192132),
+        (kink_for(5.0 * zone), 162.58474350706544),
+        (0.05, 162.00372288171894),
+        (0.3, 158.8859761665942),
+    ];
+    for (theta, pin) in cases {
+        let (segs, ..) = kinked_d(theta, true);
+        let r = region(segs, vec![]);
+        for corner in [Corner::Tangent, Corner::Round] {
+            let (body, f) = cornered_built(&r, h, t, corner);
+            assert_eq!(body.faces().len(), 5, "{theta} {corner:?}");
+            assert!(f.corners.is_empty());
+            // the pin's ruled walls: within 3e-8 of its volume (2.2e-8 the worst here)
+            close(volume(&body, Point3::new(-1.0, 0.0, h / 2.0)), pin, REL);
+        }
+    }
+}

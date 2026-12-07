@@ -1,0 +1,195 @@
+// Written for solidcorex. Apache-2.0.
+//! Two patches on opposite sides of the plane of a rim each has in it (the pin's boundary
+//! plane test, proved; row PF693).
+
+use std::sync::Arc;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::Surface;
+
+use super::super::plane::boundary_plane;
+use super::super::{CurveBound, End, Ends, Rim};
+use super::{run, zone};
+
+/// A rigid motion: a turn (the unit quaternion (1, 2, 3, 4) / sqrt 30, whose matrix is
+/// rational), then a move, or none.
+type Motion = Option<([[f64; 3]; 3], [f64; 3])>;
+
+fn turned() -> ([[f64; 3]; 3], [f64; 3]) {
+    let r = [[-20.0, 4.0, 22.0], [20.0, -10.0, 20.0], [10.0, 28.0, 4.0]]
+        .map(|row| row.map(|x: f64| x / 30.0));
+    (r, [10.0, -20.0, 5.0])
+}
+
+fn moved(p: [f64; 3], m: Motion) -> [f64; 3] {
+    match m {
+        None => p,
+        Some((r, d)) => [0, 1, 2].map(|k| r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2] + d[k]),
+    }
+}
+
+/// A biquadratic band over `[0, 1]^2`: along `u` an arch (`x` from -1 to 1 shifted by
+/// `dx`, `y` up to 0.3 in the middle), across `v` its rows at heights `z`; its rim at
+/// `v = 0` lies in the plane `z = z[0]`.
+fn band(z: [f64; 3], dx: f64, m: Motion) -> (Surface, Extent2d) {
+    let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    for i in 0..3_u32 {
+        for zj in z {
+            let x = f64::from(i) - 1.0 + dx;
+            let y = if i == 1 { 0.6 } else { 0.0 };
+            pts.push(moved([x, y, zj], m));
+        }
+    }
+    let n = NurbsSurface::new(kv(), kv(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+    (
+        Surface::Nurbs(Arc::new(n)),
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+    )
+}
+
+fn dist(p: [f64; 3], q: [f64; 3]) -> f64 {
+    let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+fn plane(pair: &[(Surface, Extent2d); 2]) -> Option<super::super::Traced> {
+    let [(a, ae), (b, be)] = pair;
+    boundary_plane(
+        [a, b],
+        [ae, be],
+        zone().mm(),
+        false,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+}
+
+/// Two bands on either side of `z = 0` sharing their rim there (a loft's bands joined at a
+/// section) meet along that rim alone: one curve, the rim, on both patches' rims, the surfaces
+/// touching along it. Both orders, in place and turned.
+#[test]
+fn bands_on_either_side_of_a_shared_rim_meet_along_it() {
+    for m in [None, Some(turned())] {
+        let up = band([0.0, 0.5, 1.0], 0.0, m);
+        let down = band([0.0, -0.5, -1.0], 0.0, m);
+        for pair in [[up.clone(), down.clone()], [down, up.clone()]] {
+            let t = plane(&pair).expect("the plane test answers");
+            assert_eq!(t.branches.len(), 1);
+            assert!(t.touches.is_empty() && t.nodes.is_empty() && t.coincident.is_empty());
+            let b = &t.branches[0];
+            assert_eq!(
+                b.ends,
+                Ends::Open {
+                    start: End::Rim(Rim::Both),
+                    end: End::Rim(Rim::Both)
+                }
+            );
+            assert!(matches!(b.certificate.curve, CurveBound::ToSurfaces(_)));
+            assert!(b.certificate.curve.to_surfaces().mm() <= 0.25 * zone().mm());
+            // The curve is the rim: on the plane `z = 0`, and each pcurve maps onto it.
+            let (lo, hi) = (b.curve.knots()[0], *b.curve.knots().last().unwrap());
+            for k in 0..=16 {
+                let s = lo + (hi - lo) * f64::from(k) / 16.0;
+                let p = b.curve.point(s, Approach::Above).unwrap();
+                let local = match m {
+                    None => p,
+                    Some((r, d)) => {
+                        let q = [p[0] - d[0], p[1] - d[1], p[2] - d[2]];
+                        [0, 1, 2].map(|j| r[0][j] * q[0] + r[1][j] * q[1] + r[2][j] * q[2])
+                    }
+                };
+                assert!(local[2].abs() < 1e-12, "{local:?} is off the rim's plane");
+                for (side, pc) in pair.iter().zip(&b.pcurves) {
+                    let uv = pc.point(s);
+                    assert!(uv.y == 0.0, "the pcurve leaves the rim at {uv:?}");
+                    let q = side.0.point(uv);
+                    let gap = dist([q.x, q.y, q.z], p);
+                    assert!(gap < 1e-12, "pcurve {gap}");
+                }
+            }
+            // The whole intersection: the general method answers the same curve (the bounds
+            // on the two surfaces are those of the patch it takes the rim of, in its order).
+            let whole = run(&pair, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert_eq!(whole.branches.len(), 1);
+            assert_eq!(
+                (&whole.branches[0].curve, &whole.branches[0].pcurves),
+                (&b.curve, &b.pcurves)
+            );
+            assert!(whole.touches.is_empty() && whole.nodes.is_empty());
+        }
+    }
+}
+
+/// Two bands whose rims in one plane meet end to end touch at that point alone.
+#[test]
+fn bands_whose_rims_meet_end_to_end_touch() {
+    for m in [None, Some(turned())] {
+        let up = band([0.0, 0.5, 1.0], 0.0, m);
+        let down = band([0.0, -0.5, -1.0], 2.0, m);
+        for (k, pair) in [[up.clone(), down.clone()], [down, up.clone()]]
+            .into_iter()
+            .enumerate()
+        {
+            let t = plane(&pair).expect("the plane test answers");
+            assert!(t.branches.is_empty() && t.nodes.is_empty());
+            assert_eq!(t.touches.len(), 1);
+            let touch = &t.touches[0];
+            let want = moved([1.0, 0.0, 0.0], m);
+            let gap = dist([touch.point.x, touch.point.y, touch.point.z], want);
+            assert!(gap < 1e-12, "{gap}");
+            // The upper band's end at u = 1, the lower's start at u = 0.
+            let us = if k == 0 { [1.0, 0.0] } else { [0.0, 1.0] };
+            assert_eq!([touch.uv[0].x, touch.uv[1].x], us);
+            assert_eq!([touch.uv[0].y, touch.uv[1].y], [0.0, 0.0]);
+        }
+    }
+}
+
+/// Bands whose rims lie in one plane but apart meet nowhere: the plane test proves it.
+#[test]
+fn bands_with_rims_apart_in_the_plane_do_not_meet() {
+    let up = band([0.0, 0.5, 1.0], 0.0, None);
+    let down = band([0.0, -0.5, -1.0], 2.5, None);
+    for pair in [[up.clone(), down.clone()], [down, up.clone()]] {
+        let t = plane(&pair).expect("the plane test answers");
+        assert!(t.is_empty());
+    }
+}
+
+/// What the test does not take: a band that reaches back over the plane, one whose rim
+/// stands off it, and one on the same side.
+#[test]
+fn bands_not_on_opposite_sides_of_the_plane_are_left_to_the_survey() {
+    let up = band([0.0, 0.5, 1.0], 0.0, None);
+    for other in [
+        // its middle row over the plane
+        band([0.0, 0.2, -1.0], 0.0, None),
+        // its rim a little below the plane: the strip is wider than the bar
+        band([-1.0e-3, -0.5, -1.0], 0.0, None),
+        // on the same side
+        band([0.0, 0.25, 0.5], 0.0, None),
+        // its rim row in the plane, its next row in it too
+        band([0.0, 0.0, -1.0], 0.0, None),
+    ] {
+        for pair in [[up.clone(), other.clone()], [other.clone(), up.clone()]] {
+            assert!(plane(&pair).is_none());
+        }
+    }
+}
+
+/// The strip's bound decides, a rim that stands off the plane by a rounding is still taken:
+/// both orders.
+#[test]
+fn a_rim_a_rounding_off_the_plane_is_still_the_rim() {
+    let up = band([0.0, 0.5, 1.0], 0.0, None);
+    let down = band([-1.0e-15, -0.5, -1.0], 0.0, None);
+    for pair in [[up.clone(), down.clone()], [down, up.clone()]] {
+        let t = plane(&pair).expect("the plane test answers");
+        assert_eq!(t.branches.len(), 1);
+    }
+}

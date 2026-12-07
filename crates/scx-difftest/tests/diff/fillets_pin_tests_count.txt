@@ -481,7 +481,7 @@ pt-6386c742fdf3d780#0 built - pin=built -
 pt-63936ff742666b68#0 built - pin=built -
 pt-63b3a26ffac56e55#0 built sampled pin=built owed=TraceContraction
 pt-6400d41748114592#0 built - pin=built -
-pt-641ebe9be4ffa493#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.12500009543572432, 0.12500009543572432]: the ends are not increasing and finite)
+pt-641ebe9be4ffa493#0 built sampled pin=built owed=TraceContraction
 pt-64d300740cfa1179#0 refused - pin=refused blend_too_large
 pt-64fce2926517c4a2#0 built - pin=built -
 pt-650647f8ed16b745#0 built - pin=built -
@@ -911,7 +911,7 @@ pt-b5f4b261899e9165#0 built - pin=built -
 pt-b603116ecb5f2b3e#0 built - pin=built -
 pt-b6360cc1008a2868#0 built - pin=built -
 pt-b64dbae2ea148c72#0 built sampled pin=built owed=RailMeetings
-pt-b64f1088c62516f3#0 built MISSED pin=built owed=RailEnd differs=1e-4
+pt-b64f1088c62516f3#0 built - pin=built -
 pt-b66d1ca16293d90b#0 unsupported - pin=built plan_trace trace_station (along the edge: the station at t = 2.573995514778714 is not proved (residual 2.2395858504253705))
 pt-b68232f59e7fce5d#0 built - pin=built -
 pt-b6dbe384fadc2b72#0 built - pin=built -
@@ -1039,7 +1039,7 @@ pt-cfb80c78465a0405#0 refused - pin=refused size_not_positive
 pt-cfb9c07afbaf53af#0 built - pin=built -
 pt-d00449d9290113b0#0 built - pin=built -
 pt-d0832451a16aa550#0 built - pin=built -
-pt-d09793dc91925ffa#0 unsupported - pin=built geom_run_out
+pt-d09793dc91925ffa#0 built - pin=built -
 pt-d0c484a103b90942#0 built sampled pin=built owed=RibTrace
 pt-d0cda3c22e875c24#0 built - pin=built -
 pt-d0e0c87458044017#0 built - pin=built -
