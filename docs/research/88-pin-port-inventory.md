@@ -54631,3 +54631,33 @@ sampled: none new (the route's `FittedForm` stays). retries: none (no new fallba
 - `solidcore_ops::body::Body::from_record_bare` -> not needed. It is record-to-kernel plumbing for the pin's swept_volume record round trip (ledger-sweep-1's rows).
 - Tests: scx-boolean `small_parts` (the pin's `a_part_a_thousandth_across_keeps_features_a_hundredth_of_it_apart` and `the_size_rule_leaves_a_part_of_normal_size_at_the_default_tolerance`, both ported). scx-surface `recognize::an_extruded_arc_split_by_simple_knots_is_its_cylinder_on_its_trim` (the pin's `a_wider_fit_must_hold_on_the_whole_trim`). The pin's `a_wider_fit_cannot_skip_a_jump_at_the_trim_end` is not portable: the jump is a p+1 interior knot, which scx-step refuses or joins at read time (PF1637), so no scx surface carries it. None removed.
 - sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: none. pin-shape: none.
+
+## ledger-ops-2 port slice 2 as built (12-06, area-ledger-ops2-2): heal tightens wide accuracies; boolean shrink pass not reachable
+
+- `solidcore::heal::bad_gaps::tighten_wide_tolerances` (#25309) -> ported as `scx_repair::tighten::tighten_wide` (crate-private). `scx_repair::heal::heal` runs it last, as the pin's `heal_short_edges_and_slivers` does. This also moves `heal_short_edges_and_slivers` and the ops rows `heal::{summarise, heal_tolerance_defects}` from partial to ported. An imported edge can record an accuracy at or past the ratio limit (1000 zones) when its geometry fits a much thinner tube. The full check finds it `WideEdge`.
+  - Each such edge gets the largest of: the zone; each face's certified gap (the smaller upper bound of the whole-surface gap and the use's lift, bracketed to limit/100 as the pin's `certified_edge_face_gap`); and each end's gap to its vertex, less the vertex's reach (09 §3: reaches add).
+  - Then each wide end vertex of a tightened edge gets the zone, or each curve end's gap less that edge's reach if larger.
+  - An edit is kept only when it is under the limit, the body finishes, and every wide vertex proved clear before is still clear. The last test is scx-only: a thinner tube can drop out of a wide vertex's neighbourhood.
+  - All edits are tried at once first, one by one only if that is refused.
+  - Not ported, by scx's rules: the pin's trim-gap term (a use is held by its own bound, unchanged), its face tolerances (scx faces record none), and `Invariant 5` (the vertex at least each edge).
+  - Counts: the pin reports tightened counts. scx's `Changes` list the edges and vertices replaced.
+- `scx_repair::heal::heal` dispatch change: bodies with wide accuracies now come back tightened. The truths tests' `no_accuracy_grew` now asserts at most the old accuracy (was: equal), and `given_back` asserts no point or curve changed (was: empty changes). Their bodies record 3e-6 and 2e-6 at resolution 1e-9, which is wide. scx-step's import heal calls `heal` and keeps the result only when the check then finds fewer faults; its tests run in CI.
+- `solidcore_ops::boolean::{boolean_with, union_pair, union_step}` -> ported. `after_boolean` and `solidcore::topology::brep::p4::shrink_folded_faces` -> not needed, by coordinator ruling (a) 12-07. The pin's case is a circle swept round an elliptical hole's rim, wider than the bend, as a cut. scx refuses that sweep up front (`Refusal::TightArc`, PF1091, the 04 12-06 departure), and scx-make has no ellipse path piece, so no scx operand carries a folded NURBS face. `update_tolerances_after_boolean` is `scx_check::gaps::wide` (its own row).
+- `solidcore_ops::spline_projection::cylinder_edge_projection` -> ported. The #25644 `edge_ends` change is the curve's own extent in scx, the `edge_ends` decision already recorded.
+- Tests (scx-repair `tests/centre.rs`):
+  - `a_wide_edge_on_exact_geometry_is_tightened_by_the_heal`
+  - `a_vertex_held_off_its_ends_keeps_its_width_and_its_edge_tightens`
+  - `a_moved_edge_tightens_only_when_its_gap_fits` (bows 0.75 and 1.25 limits)
+
+  These are the pin's `an_imported_edge_tightens_only_when_its_whole_gap_fits`. The pin's `tightening_an_edge_keeps_a_vertex_that_still_covers_a_neighbours_trim` is not portable: a trim end is held by its use's bound in scx, not by the vertex. None removed; two truths helpers loosened as above.
+- Cost, instructions (perf stat, min of 5, test binaries):
+
+  | test | before | after | change |
+  |---|---|---|---|
+  | heal `a_hip_roof_heals_to_the_pyramid` | 13,583,917 | 13,590,419 | +0.05% |
+  | heal `a_chamfer_heals_to_the_prism` | 23,251,919 | 23,307,412 | +0.24% |
+  | truths `a_cut_ends_on_its_exact_vertices` (wide body) | 51,903,390 | 60,002,995 | +16% |
+  | truths `a_bowed_sliver_at_ten_one_and_a_tenth_of_its_accuracy` (wide body) | 361,477,479 | 413,898,382 | +15% |
+
+  A body with no wide accuracy pays one scan. A wide one pays the gap brackets, the clearance searches and one finish (`// perf:` in tighten.rs).
+- sampled: none. retries: none. slow-downs: heal of a body with wide accuracies, +15-16% (declared, the pin's own added work). solidcore bugs: none. pin-shape: none.
