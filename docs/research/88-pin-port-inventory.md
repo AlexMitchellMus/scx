@@ -53923,6 +53923,148 @@ default leave or strength 1.2.
 - Found (side-channel timers, not committed): `trace_links`' `again` pass (PF896/PF1006/PF1017) re-runs the whole front-round link when only its joint end moves, so the leg toward the vanishing end (closing piece and its on-face proof included) is marched twice: about half the trace. r3/r1.5 also certifies its net up to the closing piece (`closing_net`, 20-30% of the op; the pin samples it) and marches 358 knots toward the vanishing end at about 1.4% of what is left per step. Details and ideas in docs/13 (SD140 entry). No code change: re-running only the moved leg changes how `Run`s are rebuilt, significant work, held for a post-parity row.
 - sampled: none. retries: none. slow-downs: SD140 stands (1.62x, 4.67x). solidcore bugs: none. pin-shape: none.
 
+
+## tess-aniso1 slice 2 as built (12-06): PF1805, a NURBS face's lattice spaced per direction
+
+The pin divides each direction of a face apart by its sag and turn along the iso-lines (`solidcore-tess` `mesher::uv::divide`, `size::face_size`, `ASPECT` 2). Here a face's lattice is given one aspect, chosen from its bounds, and every triangle is still held to the proved chord and angle bounds over its cells.
+
+- **Bounds per direction.** `grid::Bend` also keeps `q`, the enclosures of `|S_uu|`, `|S_uv|` and `|S_vv|` in the scaled frame, and `r`, the turn rate along each axis apart: the PF1782 rates, the Weingarten rate each axis apart (`hypot(|S_uu|, |S_uv|) / sqrt(lambda_min)` along `u`), and a pole's own, whichever is less.
+- **Sag of a side `(du, dv)`.** At most `(q0 du^2 + 2 q1 |du dv| + q2 dv^2) / 8`. The chord's sag at a point is the weighted second difference, whose variance under the weights is at most `W^2 / 4` each way (Popoviciu), and the cross term is bounded by Cauchy-Schwarz. The less of this and the even bound `m |d|^2 / 2` is taken.
+- **Turn along a side.** At most the less of `turn |d|` and `r0 |du| + r1 |dv|`.
+- **The aspect.** Of the aspects `2^(i/2)`, `|i| <= 12`, the one whose lattice has the fewest points over the spans, counted from each span's bounds, size-field side and widths. The lattice, edge steps, pole steps, crease stretches and the CDT work in the mesh frame `(su / sqrt(k), sv sqrt(k))`; the bounds stay in the scaled frame.
+- **Not sc-fix3's stretch.** sc-fix3 stretched the frame by the ratio of the rates and kept the even bounds, so the longer cells' bounds grew looser and the count rose. Here the cells are still cut from the even side, and the stretch only pays where the per-direction bounds allow it.
+- Triangle counts at chord 0.1 under 20 degrees, slice 1 (area-tess-aniso1-1) against this branch:
+
+| body | slice 1 | slice 2 | pin |
+|---|---|---|---|
+| thread run-out band | 31,330 | 28,988 | 4,074 |
+| M10 union | 17,496 | 16,072 | not recorded |
+| G2 rounded boss plate | 35,706 | 1,242 | not recorded |
+| twisted notched sweep, filleted | 54,804 | 15,148 | not recorded |
+| G1 five-sided window | 23,064 | 12,400 | not recorded |
+| loft tube joined to a cylinder | 60,064 | 24,736 | 3,812 |
+| G2 corner box, patched | 23,032 | 22,998 | not recorded |
+| issue 851 arc blend | 606 | 606 | not recorded |
+| screwed disc groove cut | 488 | 432 | not recorded |
+| square-to-circle loft | 4,100 | 3,780 | not recorded |
+| coil wire (one face refused on both) | 536 | 191 | not recorded |
+| stitched sheet (faces refused on both) | 191 | 178 | not recorded |
+
+- Lofted tube record (chord extent x 1e-3): slice 1 33,584, this branch 12,062; the pin 2,420. The rounded corners 2,323 to 3,084 each.
+- **Checked apart from the bounds.** For every triangle of every curved face on all bodies above and the tube record, the distance from 7 points of the triangle (corners, side middles, a centroid and three weighted) to the face's surface (damped Gauss-Newton from the nearest of a seed grid), and the turn between its corner normals and from each side's middle normal to its ends. The worst is 0.98 of the chord (the joined loft tube) and 20.00 degrees (the threads, on slice 1 as well); the G2 rounded plate 0.92 of the chord and 13.7 degrees. The thread faces need a seed grid 600 along their six turns, or the search lands a turn away.
+- **What is left against the pin.** The thread faces (run-out band, M10) are procedural sweeps whose span cells, not the lattice, set the count; the joined loft tube's cylinder side and the tube's rounded corners are within 3 to 7 times the pin's. The pin's per-direction divide over whole iso-lines remains a different shape (pin-shape, below).
+- Tests: `grid::tests::a_cylinders_lattice_is_stretched_along_its_straight_direction` (a quarter cylinder: aspect at most 1/16, under a quarter of the even lattice's points). `nurbs::a_lofted_tubes_rounded_corners_are_not_over_meshed` now holds the tube under 6 times the pin's (was 16). No test was removed.
+- pin-shape: one aspect per face, against the pin's division of each direction along its iso-lines. Per-direction division would follow a face whose stretch changes across it (a run-out band) without the even cells.
+- PF1808 (`m` reading `|N . S_ij|`) is not in this slice: `q` reads `|S_ij|`, which only over-bounds.
+
+## tess-aniso1 slice 3 as built (12-07): PF1808, and the cell bounds PF1812 found
+
+PF1812 asked for the pin's graded per-direction divide. Measured first on the lofted tube's rounded corners, whose lattice (not refinement) sets the count:
+
+- A graded tensor divide (each column and row of cells at the least spacing its cells allow, each cell at its own best aspect) would place 1,110 points on a corner face against the 1,373 placed: 1.24x.
+- The corners' around spacing (2.78 on a radius about 20) is set by the turn rate along `u`. It read 0.29 over a span against a true 0.05. Two parts:
+  - the rate read `|s_ij|`, which counts the loft's uneven speed along a section (PF1808);
+  - a box's enclosures part the second partials from the speeds they are divided by, so the looseness shrinks with the box.
+
+As built:
+
+- **PF1808.** The turn reads `L = N . s_uu`, `M = N . s_uv`, `N . s_vv`, each `|n . s_ij| / |n|` over the box, at most `|s_ij|`. Of `∂n/∂u = s_uu × s_v + s_u × s_uv`, only `L N × s_v` and `M s_u × N` lie off `N`, so `r_u = (|L| |s_v| + |s_u| |M|) / |n|`. Weingarten's `|II|` is at most the largest eigenvalue of the entries' bounds (Perron). The chord still reads `|s_ij|`: its sag is a vector in space, the part along the face included.
+- **Cells bounded by their quarters.** Each cell's bounds are also the largest of its four quarters', and the less of the two is kept. Eighths gave little more (tube 9,044 at quarters, 8,696 at sixteenths, before the rim count below).
+- **The aspect counts the rim.** The box's rim through each span adds its length in the mesh frame over the span's side, since edges are stepped in that frame and the faces beside share them. Of the aspects within a point of the fewest, the nearest 1 is taken. Without this, PF1808 left the tube's flat faces no inner points at any aspect, they took aspect 64, and their shared edges were stepped finely (tube 13,722).
+- Triangle counts at chord 0.1 under 20 degrees, slice 2 against this branch, time in the test profile:
+
+| body | slice 2 | slice 3 | pin |
+|---|---|---|---|
+| thread run-out band | 28,988 (0.24 s) | 27,142 (0.25 s) | 4,074 |
+| M10 union | 16,072 (0.10 s) | 14,956 (0.11 s) | not recorded |
+| G2 rounded boss plate | 1,242 | 816 | not recorded |
+| twisted notched sweep, filleted | 15,148 (0.33 s) | 13,292 (0.56 s) | not recorded |
+| G1 five-sided window | 12,400 (0.08 s) | 8,896 (0.25 s) | not recorded |
+| loft tube joined to a cylinder | 24,736 (0.06 s) | 22,108 (0.10 s) | 3,812 |
+| G2 corner box, patched | 22,998 (0.16 s) | 22,798 (0.59 s) | not recorded |
+| issue 851 arc blend | 606 | 606 | not recorded |
+| screwed disc groove cut | 432 | 400 | not recorded |
+| square-to-circle loft | 3,780 | 2,620 | not recorded |
+| coil wire (one face refused on both) | 191 (0.02 s) | 164 (0.09 s) | not recorded |
+| stitched sheet (faces refused on both) | 178 | 170 | not recorded |
+
+- Lofted tube record (chord extent x 1e-3): slice 2 12,062, this branch 6,946; the pin 2,420.
+- **Checked apart from the bounds** (the slice 2 check, every curved face, the threads with the dense seed): worst 0.98 of the chord (joined loft tube) and 20.00 degrees (threads); tube record 0.38 of the chord and 12.4 degrees.
+- **Slow-down, declared** (`// perf:` at the quarters): four more enclosures a cell. The G2 corner box 0.16 s to 0.59 s, the G1 window 0.08 s to 0.25 s, the twisted sweep 0.33 s to 0.56 s.
+- **What is left.** The graded tensor divide (1.24x on the corners' lattice) is not built. The threads stay at 7x the pin, and their span cells set the count. pin-shape: unchanged from slice 2.
+- Tests: `grid::tests::an_uneven_parameter_along_a_cylinder_does_not_turn_its_normal` (PF1808: a cylinder with control heights 0, 5, 90, 100 has a nil turn rate along `v` and `|s_vv|` over 1e-3). `nurbs::a_lofted_tubes_rounded_corners_are_not_over_meshed` now holds the tube under 4 times the pin's (was 6). No test was removed.
+
+## tess-aniso1 slice 4 as built (12-07): PF1807, a rational span's tangents bounded by its control legs
+
+- **The fan.** A rational Bezier span's derivative is a nonnegative combination of its control legs `P_j - P_i` (Floater 1992), and so is any piece of it. When every weight is positive, the circular cone about the sum of the unit legs, with half-angle `a` (the widest leg's angle from it), holds every tangent. Where `a < 90` degrees the span's tangents turn at most `2a`. `edge::Fans` splits a curve into its Bezier spans once (`scx_nurbs::bezier::bezier_spans`), and each window's turn is the least of its spans' fans and the old enclosures. A zero or negative weight, or legs spanning a half turn, claim no cone.
+- **Every span is bisected once.** `grow`'s leaf (pieces needing that many segments or fewer are not split) is now 0. With the cone, a span the angle asks nothing of may still need a segment or two from its loose `|C''|` enclosure, where its halves' tighter ones join across the knots into far fewer (a screw thread's helical edges). `GAIN` still stops a split that does not pay. A leaf of 1 gave the screwed disc groove 408 triangles against 400 on slice 3; the leaf of 0 gives 248.
+- **A still start with `P0 = P1 = P2`** was refused (no cone from the still end). Its legs all lie one way, so it now meshes as the straight segment it is.
+- Triangle counts at chord 0.1 under 20 degrees, slice 3 against this branch, time in the test profile:
+
+| body | slice 3 | slice 4 | pin |
+|---|---|---|---|
+| thread run-out band | 27,142 (0.25 s) | 9,210 (1.15 s) | 4,074 |
+| M10 union | 14,956 (0.11 s) | 5,196 (0.59 s) | not recorded |
+| G2 rounded boss plate | 816 | 684 | not recorded |
+| twisted notched sweep, filleted | 13,292 (0.56 s) | 13,036 (0.48 s) | not recorded |
+| G1 five-sided window | 8,896 (0.25 s) | 8,532 (0.32 s) | not recorded |
+| loft tube joined to a cylinder | 22,108 (0.10 s) | 22,062 (0.19 s) | 3,812 |
+| G2 corner box, patched | 22,798 (0.59 s) | 22,696 (0.60 s) | not recorded |
+| issue 851 arc blend | 606 | 604 | not recorded |
+| screwed disc groove cut | 400 | 248 | not recorded |
+| square-to-circle loft | 2,620 | 2,620 | not recorded |
+| coil wire (one face refused on both) | 164 | 152 | not recorded |
+| stitched sheet (faces refused on both) | 170 | 39 | not recorded |
+
+- Lofted tube record (chord extent x 1e-3): slice 3 6,946, this branch 6,824; the pin 2,420. A circle of short rational arcs at 20 degrees, before the leaf change: 64 arcs 352 to 256 segments, 128 arcs 692 to 384, 256 arcs 1,364 to 512.
+- **Checked apart from the bounds** (the slice 2 check, every curved face, the threads with the dense seed): worst 0.98 of the chord (joined loft tube) and 20.00 degrees (threads); tube record 0.38 of the chord and 12.4 degrees.
+- **Slow-down, declared** (`// perf:` at the leaf): every span is bisected at least once, two more enclosures a span. The run-out band 0.25 s to 1.15 s, the M10 union 0.11 s to 0.59 s, the joined loft tube 0.10 s to 0.19 s, the G1 window 0.25 s to 0.32 s, the tube record 0.07 s to 0.25 s.
+- **What is left.** A rational span's `|C''|` enclosure stays loose (PF1809); it sets the circle's remaining segments and most of the threads' edge steps. The threads are at 2.3x the pin. pin-shape: none.
+- Tests: `edge::tests::a_spans_control_legs_bound_its_tangents_turn` (a quarter circle's fan is 90 degrees, a straight span with a repeated point 0, a zero weight none). `a_circle_of_short_rational_arcs_under_an_angle_is_counted_near_its_turn` now holds 4 segments an arc (was 6). The cusp test's `P0 = P1 = P2` case expected a refusal and now expects a straight segment under 0.2 radians; the refusal it proved is gone on purpose. No test was removed.
+
+## tess-aniso2 slice 1 as built (12-07, area-tess-aniso2-1): PF1809, a rational piece bounded by its numerators' hulls; part of SD145
+
+The pin samples its edges' sag and turn; scx proves them. There is no pin function to port. This slice tightens a proof and keeps it as strong.
+
+- **The bound.** `scx_nurbs::NurbsCurve::<3>::piece_bounds`. On a piece of one knot span, `C = A / w`, and:
+  - `C' = N1 / w²` with `N1 = A' w - A w'`;
+  - `C'' = N2 / w³` with `N2 = M w - 2 w' N1` and `M = A'' w - w'' A`;
+  - `C' × C'' = N1 × M / w⁴`.
+  Each numerator is written in the Bernstein basis, with interval coefficients. The piece's coefficients are blossoms of the span's own control points and knots (de Boor with its arguments in turn), so no knot is inserted. Products are convolutions of the scaled coefficients `C(n, k) c_k`. The coefficients' hull holds each numerator, and over a piece it is within the square of the piece's length of the range. The interval quotient rule divides enclosures that each carry the weight's whole spread, so it stayed many times wide.
+- **Use.** `edge::enclose` reads the hulls on a rational piece with no still end, where they bound the speed away from 0. Otherwise it reads the centred enclosures, met with the hulls where both hold. A polynomial piece keeps the centred enclosures: the hulls cost more there and gained nothing measured (the scaled loft's refused face rose 6%).
+- **What it moved.** Counts move little:
+  - The two long helical edges of the run-out band have 604 and 617 samples. The edge's own bound asks for 229 and 235 of them. The other 457 and 469 are crease breaks: the flank sweeps' nets are rational arcs with double knots, and each helix is sampled where it crosses each such line (PF1817).
+  - The 64-arc circle already took 22 segments on TA1-4 (18 is the least at 20 degrees).
+  - The gain is time. With tight bounds, `grow`'s halves seldom pay, so bisection stops at once.
+- Plan op cost: instructions:u, best of 3 on one core, test profile, each body's read subtracted. TA1-4 (1904321b4) against this branch, triangle counts at chord 0.1 under 20 degrees:
+
+| body | TA1-4 op | branch op | TA1-4 tris | branch tris |
+|---|---|---|---|---|
+| thread run-out band | 24,659M | 2,372M | 9,210 | 9,200 |
+| M10 union | 12,411M | 934M | 5,196 | 5,196 |
+| tube record (chord extent × 1e-3) | 5,614M | 1,828M | 6,824 | 6,836 |
+| loft tube joined to a cylinder | 4,246M | 2,170M | 22,062 | 22,082 |
+| G2 corner box, patched | 14,261M | 13,834M | 22,696 | 22,696 |
+| G1 five-sided window | 7,663M | 5,638M | 8,532 | 8,524 |
+| twisted notched sweep, filleted | 10,632M | 10,300M | 13,036 | 13,036 |
+| G2 rounded boss plate | 1,921M | 448M | 684 | 684 |
+| square-to-circle loft | 1,889M | 129M | 2,620 | 2,620 |
+| screwed disc groove cut | 205M | 22M | 248 | 248 |
+| stitched sheet (faces refused on both) | 3,228M | 1,629M | 39 | 39 |
+| scaled loft (face refused on both) | 1,566M | 1,567M | 0 | 0 |
+| coil wire (one face refused on both) | 2,326M | 2,326M | 152 | 152 |
+| railed helical skin | 512M | 512M | 4,924 | 4,924 |
+| issue 851 arc blend | 27M | 45M | 604 | 610 |
+
+- **Checked apart from the bounds.** The slice 2 oracle ran on every curved face of every body above (threads with the dense seed). Worst results: 0.98 of the chord (joined loft tube) and 20.00 degrees (threads). Tube record: 0.38 of the chord and 12.4 degrees.
+- **Slightly more triangles (declared).** Issue 851 arc blend +6, joined loft tube +20, tube record +12. With tight bounds `grow` keeps a span whole where loose bounds split it, and split halves of one segment or less can join their neighbours across knots (`across`).
+- **Slow-down (declared).** Issue 851 arc blend: 27M to 45M instructions (1.67x, 18M; the hull's products on its few rational edges). Every other body is equal or cheaper.
+- **SD145.** The edge half is won back: run-out band 24.7G to 2.4G, M10 union 12.4G to 0.93G, tube record 5.6G to 1.8G. The G2 corner box (14.3G to 13.8G) and the twisted sweep (10.6G to 10.3G) are still set by the grid's quarter enclosures (PF1808's `// perf:`). That is the next slice.
+- **Re-expected test (own commit, coordinator ruling).** `t_fillets::deviation::a_round_with_a_sharp_tip_is_shaped_to_an_end` is re-expected after PF1805/PF1808:
+  - at 0.005 no face is left (was face 3 at 0.0652 rad);
+  - at 0.02 face 7 is left at 0.0898 rad (was face 5 at 0.1167). It is still narrow and sharper than the pin's 0.117. PF1820 owes it.
+- Tests: `piece_bounds::tests::a_short_piece_of_a_rational_arc_is_bounded_near_its_own_values` (within 5 to 10% of the sampled speed, bend and turn rate on a hundredth of a quarter circle, and inside the interval quotient rule's), `a_piece_over_a_knot_or_a_zero_weight_has_no_bounds` and `a_polynomial_pieces_bounds_hold_its_values`. The scx-tess suite passes unchanged. No test was removed.
+- sampled: none. retries: none. One route is declared: the hulls are read on a rational piece with no still end where they bound the speed away from 0, and the centred enclosures otherwise. Both are proved enclosures, and the less of each is taken where both are read. No refusal is retried. slow-downs: issue 851 arc blend 27M to 45M (above). solidcore bugs: none. pin-shape: none.
 ## sc-fix11 port slice 1 as built (12-06, area-sc-fix11-1): PF1799, the pin's general fill on four sides through points
 
 - Case: the G1 Form Surface box top through its guide (repro patch_through_points_form_surface): walls square to the top bound no height field that is tangent to them, so main refused `FillCause::ThroughPoints` at `Stage::Make`.
@@ -53962,3 +54104,46 @@ default leave or strength 1.2.
   - Past-end reads: `hull::derivatives` keeps main's contract (`None` for a range wholly past the domain). The new `hull::derivatives_continued` (`Curve::enclose_derivs_continued`) continues the end piece's boxes, up to the domain's own length past an end (the pin's run-on reach, `fillet_geom/p2.rs`). Only the blend trace's `station::spine_over` calls it, and only where a support is a screw sweep (`Procedural::is_screw_sweep`: a definition that runs on past its ends unchanged). Every other spine reads nothing past its ends as on main: `end_rail_rollover::the_middle_edge_r1_9...` reads its NURBS spine 1.0955 past the start of a 4.657 range, and continued there it folds.
   - Formula or net, decided up front: `Procedural::formula_arcs_for(Aim::precision)` reads a screw wall by its formula only when the net's own bound (twice `bound()`) is wider than the aim's width; otherwise the closed-form net route, as on main. A path sweep is read by its formula as before. Smoothness and the station kink are computed once when the screw is stationed (`Screw::smooth`, `Screw::kink`), not scanned per piece. On the current base the five tests do not reach the formula read at all (BB2 gives screw-wall edges exact pcurves), and they are back to main's count (below).
   - Station kink padded: a screw whose station widths differ by rounding is C1 only to the jump in its turn rate, `|2 sin(w_i/2)/w_i - 2 sin(w_j/2)/w_j|`, enclosed in intervals (`Screw::turn_rate_jump`, `su_jump`). `scx_num::jet::vector_bound_kinked` pads the chord bound by `h kink / 4` on the end values and `h |D| kink / 2` on the squared chord, and `gap::PcurveField::piece` passes the jump times `|u'|` for a piece across a station.
+## blend-seam-perf2 slice 1 as built (12-06): SD46, a leg past the edge's end ends once the cap could not carry it to its limit
+
+SD46 (BRL7-1, PF1515; follows blend-seam-perf1 slice 1). The #21938 open shaft flat's chamfer fit still marched each `past_end` leg about 3,311 spans (counted by side-channel probes, not committed) before the PF1087 (a) creep test fired: from t 5.35018 toward a point near 5.345826, the step's box-test limit (`CONTRACTION / rate`) falling from 2.3e-5 to 4.6e-9 while each span's feet still moved 5e-6 (the tolerance). Each leg then ends `Stalled`, and `past_end` builds the net over the run as traced (`Ok(None)`). The feet converge (to about `[15.54, -0.140, 80.70, 39.97]` in the supports' parameters) while the rate grows without bound, so the stations near that point cannot be certified and no step passes it.
+
+- scx-blend `trace::Tracer::march`, the PF1087 (a) creep test: the test already rests on every later span being shorter. On that premise the spans the cap (`MAX_SPANS`) still allows, each no longer than the step rule gives at the new knot (`Tracer::step`, before the growth and knot-line caps, which only shorten it), cover at most that step times their count; where that falls short of the leg's limit, the cap would end the leg with the same stall, so the leg ends at once. Read only on a leg run on past a net's open end (`Tracer::past`, past the edge's end), whose stall `past_end` answers with the run as traced; a leg of the trace itself, whose stall is a refusal, keeps the creep test alone. A knot whose rate probe met a knot line gives no step and is not read. The chamfer fit's legs end after about 400 spans. No pin function is ported (the pin's sampled march has no box-test step); mapping: none.
+
+**Rows moved.** None expected (the same stall and the same `Ok(None)`, earlier). t_rig `fillets/` (919 lines) matches `rig_count.txt` line for line.
+
+**Cost** (instructions:u, one pinned core, best of 3; op = the blend alone, the shaft built in both runs; main a6bd83bf0 -> branch): chamfer fit 58.43G -> 38.49G (pin 0.634G: 92x -> 61x); round fit 91.16G -> 68.02G (pin 0.938G: 97x -> 73x); round of 3 14.89G -> 14.89G (pin 0.771G, 19x; no past-end leg creeps). The step rule is read once more per span of a past-end leg (one support jet per support and the rate already stored): not measured apart, inside the totals above.
+
+**What is left** (chamfer fit, 38.5G): the certified net (`net::decide`, 1,433 spans per piece over 0.933 of spine: 1,162 certified within the allowance, 1,661 over it and cut), the main march (2 x (482 + 659) tries, steps 1e-3 to 2e-3 held by the box test where the rails' own shape asks 1e-2 to 5e-2; the certified span bound is already 0.5 to 0.6 of the tolerance at those steps, so a looser box test alone would not lengthen them), the 2 x ~400 spans still crept, and the result's checks.
+
+**Tests.** scx-blend `open_shaft_flat`: `FIT_BUDGET` lowered from 100,000 to 40,000 (the chamfer fit now spends 20,000 to 25,000 units and the round fit 30,000 to 35,000; on main about 48,000 and 60,000, so these fail on main). No test removed.
+
+sampled: none. retries: none (the leg ends with the stall the cap gives; nothing is tried again). slow-downs: none measured (two fits 1.52x and 1.34x faster, round of 3 unchanged; case-cost left to the batch); added work: one step-rule read per span of a past-end leg. solidcore bugs: none. pin-shape: none.
+
+## cadir-weight1 port slice 2 as built (12-06, area-cadir-weight1-2): PF1810, a weight zero by a rational surface's domain
+
+- The surface form of PF1803 (slice 1), under the same ruling (rule R: refuse where a zero of the weight function is proved within one step of doubles of the domain; one-way, no constant).
+- Probe (scx main, scx-step `analytic`): the exact rational B-spline cylinder side of `bspline_cylinder_body`, its net's weights at `v = 0` scaled by `sqrt(R)` and at `v = 10` by `1 / sqrt(R)`. Each line along v is the same segment run at another pace, so the surface is the cylinder for any `R`, but the weight function's zero is `10 / (R - 1)` past `v = 10`. On main, `R = 1` builds (volume `250 pi`). From `R = 1e10` to `1e17` the body is refused as `step_gap_past_body` ("edge lies up to 9.99 mm off its face"; 1.1 s at `1e10`, 15 ms from `1e15`). The surface's inversion loses the crushed end, and recognition does not see the cylinder. That is a wrong refusal of its own, found here and not fixed by this slice: the check reaches only `R >= 1e16`, where the zero is within the `1.8e-15` step at `v = 10`. The pin was not probed for surfaces in this slice. Its surface constructor refuses weights outside `[1e-3, 100]` (scx-nurbs-surface error mapping), so it refuses every such net before any enclosure.
+- The check, `scx_nurbs_surface::NurbsSurface::check_weight_zeros` (`crates/scx-nurbs-surface/src/weight_zeros.rs`), works per Bezier patch (`bernstein_patches`, one refinement).
+  - It reads the weight polynomial restricted to each side of the patch: the side's row or column of weight coefficients, a univariate Bernstein polynomial along the side's own direction. A zero of the restriction is a zero of `w`.
+  - Each side is checked at both its ends with the curve check's closed-form end bound. That bound is now public as `scx_nurbs::weight_zeros::zero_by_end` and `step_at`, one function for both. Its rounding count covers the refinement: four roundings per insertion, `p` insertions per interior knot along u and `q` along v.
+  - Missed zeros keep the late failure they had before: zeros near the inside of a side, and zeros reached only across the patch. Surfaces not clamped in both directions pass.
+- Typed refusal: `NurbsSurfaceError::WeightZero { axis, cause: NurbsError::WeightZeroNearDomain { at, distance, step } }`. It is a context frame over the curve's cause, with kind `Unsupported` and name `weight_zero_near_domain`.
+  - It is called once, on the shared surface route both readers take (`scx_step::geom::cornered`, through `carriers::surface` for scx-cadir), in the B-spline arm.
+  - The call comes only when the net is kept as the file's surface, after quadric recognition. A net recognised as a plane or quadric is built on that and never refused, whatever its weights.
+  - In scx-step the body is refused with `Geometry { entity: the surface, cause: Surface(Nurbs(WeightZero { axis: V, .. })) }`.
+- Costs: the refused case (`R = 1e17`) is refused in 42-70 us (main: 15 ms, as `step_gap_past_body`). The check at read on `rounded-cube-conic-corners.step` covers 20 rational surfaces kept as nets in 157 us (7.8 us each, the refinement included), against a 10.2 s build of that body on a loaded lane. `rod_doubled_edge.step` keeps no rational net (0 checks).
+- Tests:
+  - scx-nurbs-surface `weight_zeros::tests`: `a_heavy_middle_weight_is_refused_along_its_direction`, `a_fast_end_along_the_other_direction_is_refused` and `far_zeros_pass`.
+  - The new variant in `error::tests` (names, one Display frame, kind).
+  - scx-step `analytic::a_rational_surface_with_a_weight_zero_by_its_domain_is_refused` (`R = 1e17` refused typed, naming the surface; `R = 1` builds `250 pi`).
+  - None removed.
+- sampled: none. retries: none. slow-downs: about 7.8 us per rational surface kept as a net at read (above); case-cost left to the batch. solidcore bugs: none new (the pin's surface weight range is already in the error mapping). pin-shape: none (the pin has no such check).
+## blend-limit1 port slice 1 as built (12-06, area-blend-limit1-1): PF1834, a chamfer rail within the check's reach of its cone's apex is refused, not a DogLeg
+- Cause: on the rounded cube (cube 30, vertical edges R5) a bottom chamfer of d from 4.999986 up to `5 - 1e-5 / sqrt(2)` built its corner cones' rails, arcs of radius `5 - d` whose points stand `sqrt(2) (5 - d)` from the apex, within `2e-5`: the check's pole rule (`scx_brep` check geometry `pole_check`, reach `rb + re`, each at least the zone) read the arc's pcurve as running along the apex's line, and the finish ended in `Defect Finish(Geometry(DogLeg))`. `rail_below_resolution` took its resolution as two of the trace's tolerances (`2 approx = 1e-5`), under the check's least reach.
+- Change: pin `solidcore::blend::fillet_exact::rail_below_resolution` -> `scx_blend::meridian::rail_below_resolution` (whole; the resolution's source changed): the resolution is two of the part's zones (`2e-5` at the default), the check's least pole reach. The pin takes `2 approx_tol_3d` of its solver, four times its B-rep tolerance on its rounds' edges (`8e-5` here), wider than its own check, so it never meets the dog-leg. scx's limit stays the closer one to 5 (`5 - 2e-5 / sqrt(2)` against the pin's `5 - 8e-5 / sqrt(2)`): every size the pin builds builds, and the pin refuses every size scx now refuses.
+- Cases: `issue_2546_a_chamfer_just_below_the_limit_builds_at_the_closed_form` un-ignored: 4.999985, limit - 1e-6 and limit - 1e-7 build at the closed form; 4.999986 and 4.99999 move to the refused test (typed `RailBelowResolution`, naming the new limit). Rig chamfer cases (SCX_RIG_ONLY=chamfer, 308 lines): identical to rig_count.
+- Cost (instructions:u, one pinned core, best of 3, op = rounded cube + chamfer less the rounded cube alone, 9.51M): d 4.999985 built 89.35M -> 89.35M; d 4.999986 111.42M (Defect) -> 20.77M (refused); d 4.99999 111.79M -> 20.80M (refused).
+- Left: the rule is the pin's chord test. A cone rail whose points come within the reach of the apex while its chord stays over the resolution (a turn near half a circle on a cone steeper than 30 degrees) is not caught by it (test-gaps.md).
+- Tests: the one above un-ignored; the refused test takes 4.999986 and 4.99999; `meridian::tests` resolution assertion 2e-4 -> 2e-5 (the part's zones, not the test's trace tolerance). None removed.
+- sampled: none. retries: none. slow-downs: none (the refusals come earlier). solidcore bugs: none. pin-shape: none.

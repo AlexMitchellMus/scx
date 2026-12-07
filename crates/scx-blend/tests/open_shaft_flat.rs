@@ -60,9 +60,11 @@ fn within<T>(settings: Settings, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// the net's open end creeps toward a limit point of the rails' system, where the step's box
 /// test shrinks the step without end. The leg stops at the first span whose feet each move
 /// less than the tolerance there, as it does where a rail has left its face (row `PF1087`),
-/// so each fit builds in about 50,000 to 60,000 units; marched to the 65,536-span cap at both
-/// ends it spent about 550,000.
-const FIT_BUDGET: u64 = 100_000;
+/// or sooner, once the step there taken for every span the cap still allows falls short of the
+/// leg's limit (SD46 slice 2). The chamfer fit builds in under 25,000 units and the round fit
+/// in under 35,000; with the first stop alone they spent about 48,000 and 60,000, and marched
+/// to the 65,536-span cap at both ends about 550,000.
+const FIT_BUDGET: u64 = 40_000;
 fn vol(b: &Brep) -> f64 {
     volume(
         b,
