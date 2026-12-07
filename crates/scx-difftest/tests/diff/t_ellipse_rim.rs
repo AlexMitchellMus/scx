@@ -107,15 +107,24 @@ fn taken_in_closed_form(l: f64, lean: f64, r: f64) -> (f64, f64) {
     (s * l - 2.0 * PI * mx, tangent)
 }
 
+/// The widest bound recorded on any edge use of `body` (0 where none is recorded).
+fn widest_use_bound(body: &Brep) -> f64 {
+    body.edges()
+        .flat_map(|e| e.uses())
+        .filter_map(|u| u.bound().map(|rec| rec.acc.length().mm()))
+        .fold(0.0, f64::max)
+}
+
 /// The round of `r` on the rim of the captured body, checked as the pin's test checks it.
 /// `pin_taken` is what the round takes on the pin (its volumes before less after, run on
 /// the pin's own test body): compared by what is taken, as the pin's test does, since the
 /// pin measures each volume only to `1e-8` of itself (`volume(1e-8)`, 7e-5 on the stand-in).
+/// Returns the widest bound recorded on an edge use of the result ([`widest_use_bound`]).
 fn rounds_at_closed_form(
     record: &str,
     (a, b, taper, height, r): (f64, f64, f64, f64, f64),
     pin_taken: f64,
-) {
+) -> f64 {
     let case = format!("ellipse {a} x {b}, taper {taper}, height {height}, round {r}");
     let lean = taper.to_radians();
     let t = fmath::tan(lean);
@@ -171,22 +180,34 @@ fn rounds_at_closed_form(
         (taken - pin_taken).abs() < 1e-5,
         "{case}: the round takes {taken}, {pin_taken} on the pin (after {after})"
     );
+    widest_use_bound(&made)
 }
 
 #[test]
 fn a_round_on_the_top_rim_of_a_drafted_ellipse_takes_what_the_pins_does() {
-    rounds_at_closed_form(
+    let widest = rounds_at_closed_form(
         "935783ef0e865822",
         (7.5, 2.5, 40.0, 6.0, 0.2),
         1017.341633191 - 1017.301623345,
     );
+    assert!(widest <= 2.0 * ZONE_TOL_3D, "{widest}");
 }
 
+/// The rim's four joints are the pin's Joins (its `blend_corner::classify` answers Join at
+/// all four: the walls meet tangentially at each top vertex and along each side edge within
+/// the solvers' tangency tolerance). The walls kink by about seven micro-radians at the
+/// round's wall foot, so the two rounds' sections there stand 1.6e-5 apart: within the
+/// intersection tolerance (twice the zone) the pin's Join holds them to, past the zone. The
+/// second face's use of the shared section records that gap (row `PF115`).
 #[test]
 fn a_round_on_the_top_rim_of_the_plans_drafted_ellipse_takes_what_the_pins_does() {
-    rounds_at_closed_form(
+    let widest = rounds_at_closed_form(
         "5d2cc5dd5d5c9cf3",
         (15.0, 10.0, 25.0, 10.0, 2.0),
         6789.638558033 - 6767.751508821,
+    );
+    assert!(
+        ZONE_TOL_3D < widest && widest <= 2.0 * ZONE_TOL_3D,
+        "the shared sections' recorded gap {widest}"
     );
 }

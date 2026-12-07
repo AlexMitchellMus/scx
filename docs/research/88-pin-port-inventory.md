@@ -51692,3 +51692,37 @@ sampled: none added (PF1731's 2 findings are scx-check's existing `Owed::TrimSha
 - sampled: no new site; the crossing lives inside the existing Owed::TraceContraction trace. retries: none.
   slow-downs: none known (the check runs only on steps that cross a full knot line). solidcore bugs: none.
   pin-shape: none.
+
+## blend-ellipse4 port slice 1 as built (12-07): PF115 after PF1613 a8, the Join's shared section
+
+- After PF1613 a8 (Join across a sharp side edge) the plan's stand-in (pt-641ebe9be4ffa493#0) refused
+  `InsertError::Unbounded { edge 20, face 9 }`: `join_gap::joins_across` answers `Behind` at the four rim vertices
+  (they were `Turns` before a8), and the second round's face ends on its own rib's iso, 1.6225e-5 off the shared
+  section (the first round's rib), past the zone (1e-5).
+- Pin probe (pin 303f928276, all fixes; `blend_corner::classify` called at each rim vertex with the ring's edge
+  uses): `Join` at all four, both at `join_within_xsect_tolerance_deg` (5.7e-4 degrees) and at the solvers' 10
+  degrees. Each side edge is `is_tangent_edge` within 10 degrees and its faces meet at 0 degrees at the top
+  vertex. So the ruling's option (a) applies: scx keeps the Join.
+- Cause: the walls are tangent at the top vertex but kinked below it (the fit is G0 across its knots): at the
+  round's wall foot, 1.15 below the top, the two walls' normals differ by about 14 micro-radians, so the two
+  rounds' end sections stand the radius times that apart (sampled: 1.62e-5 at the wall foot, 0 at the top foot,
+  mirror images about the side edge's plane). Not the run-on past the vertex: forcing `Over` or the plain
+  smooth link gives the same gap (the plain link refuses earlier, `Join(Cliff)`).
+- Fix (scx-blend `insert.rs`, `Insert::joined`, `owe_between`): a plain Join's shared section is searched on
+  the second face's use to the B-rep's intersection tolerance (`Resolution::xsect`, twice the zone: the pin's
+  `XSectTol3d`, the bound `join_within_xsect_tolerance_deg` holds a Join's one section to, as `join_gap` reads
+  it), and the proved gap is recorded on that use (`stands_off`, a certified `PcurveOnSurface` record). A gap
+  proved past the intersection tolerance still refuses `Unbounded`; one not decided still owes
+  `Owed::CurveOnSurface`. Other edges keep the zone.
+- Mapping: pin `blend_corner::classify` Join + `SmVertex::IsWithinXSectTol3dOfFaces` (the Join's gap allowance)
+  -> `scx_blend::insert::Insert::owe_between` on `Insert::joined` (partial: the recorded bound on the joined
+  use; the classification was ported by PF1613). No ledger key changes.
+- Rows moved: pt-641ebe9be4ffa493#0 unsupported -> built sampled (owed=TraceContraction) against the rebased
+  ellipse3 count; no other line of fillets, fillets_pin_tests, blend_replay or rig changed (the 8 PF1613 cases
+  stay built). Taken volume within 1e-5 of the pin's 21.887049212 and of the closed form.
+- Cost (instructions:u, one core, best of 3, op alone: run with the blend less the run without it): scx
+  19.53G, pin 33.69G (0.58x). Main refused.
+- Tests: `t_ellipse_rim` both cases now also assert the widest recorded use bound; the stand-in's lies in
+  (zone, 2 zone] (the joined use's recorded gap). No test removed.
+- sampled: none new. retries: none. slow-downs: none (one gap search per joined use, as before, to a wider
+  reach). solidcore bugs: none. pin-shape: none.
