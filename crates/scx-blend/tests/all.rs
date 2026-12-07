@@ -30,6 +30,7 @@ mod chamfer_offsets;
 mod chamfer_on_arc;
 mod chamfer_patch;
 mod chamfer_sides_chain;
+mod chamfer_spline_notch;
 mod chamfer_turn;
 mod cliff;
 mod cliff_joins;
