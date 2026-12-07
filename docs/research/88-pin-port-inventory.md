@@ -52146,3 +52146,13 @@ slow-downs: d097 and b64f at about 3x the pin (above); the added work is the run
   (zone, 2 zone] (the joined use's recorded gap). No test removed.
 - sampled: none new. retries: none. slow-downs: none (one gap search per joined use, as before, to a wider
   reach). solidcore bugs: none. pin-shape: none.
+
+## blend-pf4 port slice 1 as built (12-06): PF785, a touch inside rails that share an end
+
+Branch `area-blend-pf4-1`. The pin's `split_touching_rails` (`session/touching_rails.rs`) splits each rail at every `curve_contacts` point with another blend's rail on its face. `touch::meet` took one meeting per pair, from the nearest samples; where those were an end both rails share, it found nothing, and a touch further in (rails that leave the end and come back to touch) was not split. The pair still went to `crosses`, so a crossing was refused, but a touch owed `RailMeetings` and kept one loop through the touch.
+
+- `pin touching_rails::split_touching_rails -> scx_blend::touch::meet` (partial before, now whole for this shape): where the nearest samples are a shared end and `returns` says the rails come near again, each other local minimum of the sampled distances within the two spacings and the reach is refined (`touch::refine`, the old body of `meet`), nearest first; the first meeting not at an end of both is taken. A refinement that finds nothing leaves the pair judged across, as before.
+- One meeting per pair is still taken elsewhere (the second touch of `a_second_touch_elsewhere_is_not_proved_away` stays owed).
+- **Test** (`touch.rs`): `a_touch_inside_rails_that_share_an_end_is_found`: an arc of the radius-10 circle and an arc of the 20 by 10 ellipse round it share the end (0, -10), where they touch, and touch again at (0, 10); the meeting is found there, at neither end, for three lengths past it. Shortened short of the touch, and a spoke leaving the arc's end, they meet nowhere inside.
+- **Body.** None found, as before (law corners and a two-arc leaf are refused at the corner, a dumbbell of cubics by `plan_trace`); tested on rails only.
+- retries: none. slow-downs: one refinement (two nested 60-step golden searches) per other local minimum, only on pairs that share an end and come near again past it; not measured on a body (none reaches it), batch case-cost. sampled: none new. pin-shape: none. solidcore bugs: none.
