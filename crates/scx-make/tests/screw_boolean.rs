@@ -16,7 +16,9 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use scx_bodyq::{PointClass, classify_point, pick};
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean, boolean_all};
+use scx_boolean::{
+    BooleanDefect, BooleanError, BooleanOp, BooleanUnsupported, boolean, boolean_all,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind};
 use scx_curve::Curve;
@@ -701,7 +703,10 @@ fn a_knurled_cap_unites_with_its_inner_thread() {
 /// screwed groove `9 <= r <= 11`, half a millimetre each side of its helix (lead 0.5, from
 /// -140 degrees over 280): `80 pi / 3 - 20 pi / 3`. It is cut by the screw sweep of a disc of
 /// radius 1 lying square to the axis on the groove's top or bottom wall, which touches both
-/// its side walls and takes `pi / 24`. The pin refuses both; scx refuses the sweep's NURBS.
+/// its side walls and takes `pi / 24`. The pin refuses both; scx refuses the sweep's NURBS
+/// (`Unsupported(Nurbs)`, today). Once NURBS operands reach the imprint (N1) the cut
+/// must build at `479 pi / 24` or stop at the open loop it cannot close, `Defect(Seeds)` or
+/// `Defect(Loops)`: never an unchanged body (TG38).
 #[test]
 fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
     let doc = Document::default();
@@ -769,6 +774,9 @@ fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
                 matches!(
                     e,
                     BooleanError::Unsupported(BooleanUnsupported::Nurbs { .. })
+                        | BooleanError::Defect(
+                            BooleanDefect::Seeds { .. } | BooleanDefect::Loops { .. }
+                        )
                 ),
                 "{wall}: {e:?}"
             ),
