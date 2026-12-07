@@ -1613,13 +1613,13 @@ solidcore_step::kernel::curve_controls	solidcore-step	kernel.rs	266	7	io	unmappe
 solidcore_step::kernel::pcurve_controls	solidcore-step	kernel.rs	275	6	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::kernel::surface_controls	solidcore-step	kernel.rs	283	7	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::kernel::sign_cells_estimate	solidcore-step	kernel.rs	296	26	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::kernel::intersection_between	solidcore-step	kernel.rs	333	92	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::kernel::trace_box	solidcore-step	kernel.rs	431	49	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_step::kernel::intersection_between	solidcore-step	kernel.rs	333	92	io	replaced	scx_ssi::intersect (in scx_step::build::curveless::Reading::curve_from_faces)	JUDGED	PF1852	closed forms first, then the general intersector, over the trace box; the piece through both vertices is kept, its proved bound held to the allowance
+solidcore_step::kernel::trace_box	solidcore-step	kernel.rs	431	49	io	ported	scx_step::build::curveless::trace_box	JUDGED	PF1852	the cone apex rule is the cone domain's nappe
 solidcore_step::kernel::over_budget	solidcore-step	kernel.rs	519	5	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::kernel::recognise_revolved_bspline	solidcore-step	kernel.rs	616	32	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::topology::Builder::curve_from_faces	solidcore-step	topology.rs	814	34	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::topology::Builder::vertex_tolerance	solidcore-step	topology.rs	850	3	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::topology::Builder::faces_using	solidcore-step	topology.rs	857	47	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_step::topology::Builder::curve_from_faces	solidcore-step	topology.rs	814	34	io	ported	scx_step::build::curveless::Reading::curve_from_faces	JUDGED	PF1852	an EDGE_CURVE with no curve ($): the piece through both vertices of where its two faces meet; closed forms give the exact curve, the general intersector the rest
+solidcore_step::topology::Builder::vertex_tolerance	solidcore-step	topology.rs	850	3	io	replaced	scx_step::assemble::Assembler::allowance	JUDGED	PF1852	the reach a vertex may lie off a face's surface is the body's allowance; scx vertices carry no read-time tolerance
+solidcore_step::topology::Builder::faces_using	solidcore-step	topology.rs	857	47	io	ported	scx_step::build::curveless::curveless_faces	JUDGED	PF1852	the body's faces using each curveless edge, indexed at the first one; the pin indexes the whole file
 solidcore_step::topology::straight_spline	solidcore-step	topology.rs	1833	25	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::topology::map_line	solidcore-step	topology.rs	2113	16	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_convert::blend::net	solidcore-convert	blend.rs	68	52	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -29327,7 +29327,7 @@ solidcore_step::topology::item_shells	solidcore-step	topology.rs	580	31	io	porte
 solidcore_step::topology::shell_faces	solidcore-step	topology.rs	614	25	io	ported	scx_step::skeleton::body	JUDGED	PI-io	STEP topology (shells, faces, loops, edges, vertices) into the kernel body: the entity plan `skeleton` and the build
 solidcore_step::topology::Builder::new	solidcore-step	topology.rs	672	26	io	partial	scx_testkit::bodies::mesh::Builder::new	JUDGED	R8	owner and name match; changed at pin 303f928276 (repin1): port of the old behaviour, #24785 #25988
 solidcore_step::topology::Builder::vertex	solidcore-step	topology.rs	699	15	io	ported	scx_testkit::bodies::mesh::Builder::vertex	JUDGED	R8	owner and name match
-solidcore_step::topology::Builder::edge	solidcore-step	topology.rs	716	91	io	partial	scx_step::build::Reading::edge	JUDGED	R8	PF1122 io3-1: two VERTEX_POINTs at one point read as the closed edge (Reading::joins before any edge); curve mapping in Assembler::add_edge; changed at pin 303f928276 (repin1): port of the old behaviour, #26236 #25988
+solidcore_step::topology::Builder::edge	solidcore-step	topology.rs	716	91	io	partial	scx_step::build::Reading::edge	JUDGED	R8	PF1122 io3-1: two VERTEX_POINTs at one point read as the closed edge (Reading::joins before any edge); curve mapping in Assembler::add_edge; changed at pin 303f928276 (repin1): port of the old behaviour, #26236 #25988; PF1852 (io2-1): the curveless ($) branch rebuilt from the faces (build::curveless)
 solidcore_step::topology::Builder::edge_geometry	solidcore-step	topology.rs	907	27	io	ported	scx_step::skeleton::body	JUDGED	PI-io	STEP topology (shells, faces, loops, edges, vertices) into the kernel body: the entity plan `skeleton` and the build
 solidcore_step::topology::Builder::oriented_edge	solidcore-step	topology.rs	939	14	io	ported	scx_step::skeleton::body	JUDGED	PI-io	STEP topology (shells, faces, loops, edges, vertices) into the kernel body: the entity plan `skeleton` and the build
 solidcore_step::topology::Builder::find	solidcore-step	topology.rs	955	14	io	ported	scx_step::skeleton::body	JUDGED	PI-io	STEP topology (shells, faces, loops, edges, vertices) into the kernel body: the entity plan `skeleton` and the build

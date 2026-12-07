@@ -66,7 +66,8 @@ pub mod write;
 pub use build::{build, build_as_surfaces, build_body, build_closing_gaps, import};
 pub use error::StepError;
 pub use import::{
-    AsSurfaces, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
+    Apart, AsSurfaces, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition, Unbuilt,
+    Waits,
 };
 pub use products::{Instance, Part, PlacedBody, ProductTree, Unplaced, Use, World};
 pub use read::{Imported, ImportedBody, ReadOptions, SolidOrSheet, read};

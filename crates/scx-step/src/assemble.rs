@@ -63,7 +63,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
@@ -354,6 +354,11 @@ impl<'a> Assembler<'a> {
     /// the source's stated uncertainty, never below the document's zone.
     pub fn allowance(&self) -> f64 {
         allowance(*self.doc, self.uncertainty)
+    }
+
+    /// The document's resolution.
+    pub fn resolution(&self) -> Resolution {
+        self.doc.resolution()
     }
 
     /// The vertex already made for `key`.
