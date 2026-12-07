@@ -50658,6 +50658,35 @@ removed. sampled: none. retries: none. slow-downs: none (test drivers and the ri
 `blend_setback_open` now also removes the fills, work the app's call asks). solidcore bugs:
 none. pin-shape: none.
 
+## make-sc1 slice 1 as built (12-06, area-make-sc1-1): PF1705, a loft's one-curve section paired by its seam
+
+SolidCraft (12-07 gist) lofts a square holding a bore of radius 5 straight up 20, the top
+circle given on a frame whose normal is -z. scx built a bore twisted a quarter turn (30952.80 for
+the prism's 30429.20) and `scx_check` passed it: a twisted ruled bore is a valid solid, so the
+check has nothing to catch (it cannot know the pairing asked for); no check row is filed.
+
+Two causes in `scx_make::loft::sheet`, both in how a closed section is started:
+- `Chain::apart` compared the two sections at the same raw parameter. A section turned round
+  runs on its negated domain (`NurbsCurve::reversed`), so the distances were read off the
+  other curve's domain, and a quarter-turned knot could look nearer than the right start. It
+  now reads `before` at the same fraction of its domain, as the pin's `align_section_loop`
+  does (pin -> scx: `align_section_loop` -> `turn` + `Chain::apart`, whole).
+- `turn` restarted a section only when it was turned round or not parallel to the one before
+  (the pin's rule: parallel sections keep the caller's pairing). A section that is one closed
+  curve has no joint to carry a pairing; its start is where its curve was begun (a circle's
+  frame). It is now started at its knot nearest the section before on parallel sections too.
+  Sections with joints are unchanged (`loft_sheet::closed_sections_are_turned_and_restarted`
+  still holds a parallel square started elsewhere as twisted).
+
+The pin twists too (docs/12 `loft-circle-seam-twists`): its `loft` gives 30952.802448803406 for
+the top circle from +y on either axis, 30429.203673205106 from +x. Not covered: a circle whose
+frame is turned by other than a quarter turn has no knot where the pairing wants one.
+
+Tests: added `scx-make loft_capped::a_hole_on_an_opposite_frame_stays_straight` (five frames of
+the top circle, each at the prism's volume, `scx_check` clean). None removed. Pin tests: the pin
+has none for this; test-gaps line added. sampled: none. retries: none. slow-downs: one-curve
+closed sections on parallel planes now score their knot starts (`apart` at two points a span per
+candidate, one candidate per knot): a few dozen curve evaluations per section. pin-shape: none.
 ## blend-ball3 port slice 2 as built (12-06, area-blend-ball3-2): PF1691, the End's fit past its side edges at a ball refusal
 
 **Pin route.** After `refuse_irregular_balls` judges a ball not enclosed, the pin asks `creation_end_fit_past_side_edges` -> `fit_of_end_past_side_edges` for each End and names the smaller fit. For a chamfer it names the distance that rolls a ball of that radius: fit x distance / ball offset (pt-b1e4915796024ddd: 3.9704 x 2 / 8.1244 = 0.97742).
