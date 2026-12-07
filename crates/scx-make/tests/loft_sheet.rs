@@ -28,9 +28,10 @@ use scx_make::{Made, MakeError, PatchSide};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::Segment;
@@ -867,4 +868,179 @@ fn bad_open_sections_are_refused() {
         open_refused(&[line(0.0), line(0.0)]),
         LoftRefusal::SectionsTogether { section: 1 }
     );
+}
+
+/// The `n`-point Gauss-Legendre rule on `[-1, 1]` by Newton's method on the Legendre
+/// polynomial: the nodes and weights the closed forms below are summed with.
+fn gauss(n: usize) -> Vec<(f64, f64)> {
+    (0..n)
+        .map(|i| {
+            let mut x = fmath::cos(PI * (i as f64 + 0.75) / (n as f64 + 0.5));
+            let mut dp = 1.0;
+            for _ in 0..100 {
+                let (mut p0, mut p1) = (1.0, x);
+                for k in 2..=n {
+                    let k = k as f64;
+                    (p0, p1) = (p1, ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k);
+                }
+                dp = n as f64 * (x * p1 - p0) / (x * x - 1.0);
+                let dx = p1 / dp;
+                x -= dx;
+                if dx.abs() < 1e-15 {
+                    break;
+                }
+            }
+            (x, 2.0 / ((1.0 - x * x) * dp * dp))
+        })
+        .collect()
+}
+
+/// `f` summed over `[a, b]` in `panels` equal panels of 16-point Gauss-Legendre.
+fn integral(a: f64, b: f64, panels: usize, mut f: impl FnMut(f64) -> f64) -> f64 {
+    let rule = gauss(16);
+    let h = (b - a) / panels as f64;
+    let mut sum = 0.0;
+    for k in 0..panels {
+        let mid = a + (k as f64 + 0.5) * h;
+        sum += rule
+            .iter()
+            .map(|&(x, w)| w * f(mid + 0.5 * h * x))
+            .sum::<f64>()
+            * 0.5
+            * h;
+    }
+    sum
+}
+
+/// A curve over `u` in `[0, 1]`: the point and the derivative.
+type Curve3<'a> = &'a dyn Fn(f64) -> ([f64; 3], [f64; 3]);
+
+/// The area of the ruled sheet `(1 - v) c0(u) + v c1(u)` over `u, v` in `[0, 1]`.
+fn ruled(c0: Curve3, c1: Curve3) -> f64 {
+    integral(0.0, 1.0, 8, |u| {
+        let ((p0, d0), (p1, d1)) = (c0(u), c1(u));
+        let w = [0, 1, 2].map(|i| p1[i] - p0[i]);
+        integral(0.0, 1.0, 1, |v| {
+            let su = [0, 1, 2].map(|i| (1.0 - v) * d0[i] + v * d1[i]);
+            let n = [
+                su[1] * w[2] - su[2] * w[1],
+                su[2] * w[0] - su[0] * w[2],
+                su[0] * w[1] - su[1] * w[0],
+            ];
+            (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+        })
+    })
+}
+
+/// The straight piece from `a` to `b`, by its length's share.
+fn straight(a: P, b: P) -> impl Fn(f64) -> ([f64; 3], [f64; 3]) {
+    move |u| {
+        (
+            [0, 1, 2].map(|i| a[i] + u * (b[i] - a[i])),
+            [0, 1, 2].map(|i| b[i] - a[i]),
+        )
+    }
+}
+
+/// The arc of the ellipse `(a cos t, b sin t)` at height `z` from `t0` to `t1` as its rational
+/// quadratic Bezier (middle weight `cos((t1 - t0) / 2)`, the apex where the end tangents
+/// meet), by that form's parameter.
+fn ellipse_piece(
+    a: f64,
+    b: f64,
+    z: f64,
+    [t0, t1]: [f64; 2],
+) -> impl Fn(f64) -> ([f64; 3], [f64; 3]) {
+    let (h, m) = ((t1 - t0) / 2.0, (t0 + t1) / 2.0);
+    let w = fmath::cos(h);
+    let at = |t: f64| [a * fmath::cos(t), b * fmath::sin(t)];
+    let (p0, p2) = (at(t0), at(t1));
+    let p1 = [a * fmath::cos(m) / w, b * fmath::sin(m) / w];
+    move |u| {
+        let bern = [(1.0 - u) * (1.0 - u), 2.0 * u * (1.0 - u) * w, u * u];
+        let dbern = [-2.0 * (1.0 - u), 2.0 * w * (1.0 - 2.0 * u), 2.0 * u];
+        let (d, dd) = (bern.iter().sum::<f64>(), dbern.iter().sum::<f64>());
+        let xy = |i: usize| {
+            let n = bern[0] * p0[i] + bern[1] * p1[i] + bern[2] * p2[i];
+            let dn = dbern[0] * p0[i] + dbern[1] * p1[i] + dbern[2] * p2[i];
+            (n / d, (dn * d - n * dd) / (d * d))
+        };
+        ([xy(0).0, xy(1).0, z], [xy(0).1, xy(1).1, 0.0])
+    }
+}
+
+/// The parameter of the ellipse `(a cos t, b sin t)` at which half of its arc from `0` to
+/// `end` is behind it, by bisection on the length summed by Gauss-Legendre.
+fn half_length(a: f64, b: f64, end: f64) -> f64 {
+    let speed = |t: f64| {
+        (a * a * fmath::sin(t) * fmath::sin(t) + b * b * fmath::cos(t) * fmath::cos(t)).sqrt()
+    };
+    let long = |to: f64| integral(0.0, to, 4, speed);
+    let want = long(end) / 2.0;
+    let [mut lo, mut hi] = [0.0, end];
+    for _ in 0..80 {
+        let mid = (lo + hi) / 2.0;
+        if long(mid) < want {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo + hi) / 2.0
+}
+
+/// An ellipse arc against a polyline of two lines is halved to match. The arc's halves are
+/// cut at half its length, not at half its angle as the pin cuts them, so the sheet's area is
+/// not the pin's: it is the area of the two ruled pieces whose ends are the two cuts. Both
+/// areas are summed here from the pieces' own rational forms (the arc's two halves each one
+/// rational quadratic Bezier, the lines linear), and the sheet is held to the by-length one.
+#[test]
+fn an_ellipse_arc_against_two_lines_is_halved_by_length() {
+    let (a, b, z) = (6.0, 3.0, 8.0);
+    let at = |t: f64| Point2::new(a * fmath::cos(t), b * fmath::sin(t));
+    let arc = Segment::Ellipse {
+        centre: Point2::new(0.0, 0.0),
+        major: Vec2::new(a, 0.0),
+        ratio: b / a,
+        start: at(0.0),
+        end: at(FRAC_PI_2),
+        sense: Sense::Forward,
+    };
+    let frame = |z: f64| {
+        Frame::new(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    };
+    let bottom = Section::new(frame(0.0), vec![arc]);
+    let knee = [3.0, 4.5];
+    let top = level(z, &[[a, 0.0], knee, [0.0, b]]);
+    let m = opened(&[bottom, top]);
+    assert_eq!(m.faces.faces.len(), 2);
+    let sources: Vec<_> = m.faces.faces.iter().map(|f| f.sources.clone()).collect();
+    let src = |section, curve| SectionCurve { section, curve };
+    assert_eq!(
+        sources,
+        [vec![src(0, 0), src(1, 0)], vec![src(0, 0), src(1, 1)]]
+    );
+    let sheet = |cut: f64| {
+        let first = ruled(
+            &ellipse_piece(a, b, 0.0, [0.0, cut]),
+            &straight([a, 0.0, z], [knee[0], knee[1], z]),
+        );
+        let second = ruled(
+            &ellipse_piece(a, b, 0.0, [cut, FRAC_PI_2]),
+            &straight([knee[0], knee[1], z], [0.0, b, z]),
+        );
+        first + second
+    };
+    let by_length = sheet(half_length(a, b, FRAC_PI_2));
+    let by_angle = sheet(FRAC_PI_2 / 2.0);
+    assert!(
+        (by_length - by_angle).abs() > 1e-4 * by_angle,
+        "the two matchings are one: {by_length} {by_angle}"
+    );
+    near(area_of(&m.body), by_length, 1e-8);
 }

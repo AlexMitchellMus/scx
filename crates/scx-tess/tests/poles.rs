@@ -756,7 +756,6 @@ fn closed_cone() -> Brep {
 /// every triangle's copy of the apex has the closed-form limit normal `(-cos, -sin, 1) / sqrt 2`
 /// of the net's natural side at the point of the pole its other corners' mean `v` is.
 #[test]
-#[ignore = "PF1832"]
 fn a_pole_across_a_closed_nets_end_has_the_limit_normal_between_its_corners() {
     let body = closed_cone();
     let chord = 0.002 * L * 3f64.sqrt();
