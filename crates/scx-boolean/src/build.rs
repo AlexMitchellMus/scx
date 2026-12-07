@@ -1564,6 +1564,23 @@ fn seam_through(
             .filter(|(a, b)| a.distance(*b) > SAME_UV)
             .map(|(a, b)| (b.x - a.x).abs() >= (b.y - a.y).abs())
     };
+    // Whether the use at `p` keeps one place in the parameter `along` names (`true` for u),
+    // read at its pcurve's ends and middle.
+    let iso = |p: At, along: bool| {
+        let Some(EdgeUse {
+            geom: UseGeom::Pcurve { curve, interval },
+            ..
+        }) = record(p)
+        else {
+            return false;
+        };
+        let at = |t: f64| {
+            let q = curve.point(t);
+            if along { q.x } else { q.y }
+        };
+        let (a, b, c) = (at(interval.min()), at(interval.mid()), at(interval.max()));
+        (a - b).abs() <= SAME_UV && (a - c).abs() <= SAME_UV
+    };
     let ends = |e: EdgeId| m.draft.edge(e).map(|v| v.geometry().ends);
     let poles: BTreeSet<VertexId> = by_edge
         .keys()
@@ -1618,6 +1635,12 @@ fn seam_through(
             let Some(along) = *read.entry(e).or_insert_with(|| apart(p, q)) else {
                 continue;
             };
+            // A seam piece runs along the seam, at one place in the parameter its uses lie
+            // apart along; a piece across it (a band's parallel through the kept seam's end,
+            // its uses a period apart only as the two faces place it) is an edge inside.
+            if !iso(p, along) {
+                continue;
+            }
             if vs.iter().any(|&v| seam_at.contains(&(v, along))) {
                 through.insert(e);
                 seam_at.extend(
