@@ -2326,6 +2326,11 @@ fn blend_turned(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // the pin's first refusal of the build (`refuse_rolled_ends_unbuilt`, T-4583), before
+    // the trace
+    if let Some(refused) = rolled_ends_unbuilt(body, asks, cx)? {
+        return Err(refused);
+    }
     match blend_once(body, asks, opts, cx) {
         Err(e @ (InsertError::Trim { .. } | InsertError::Rib { .. } | InsertError::Finish(_))) => {
             // a blend whose rails run on across a support's own seam (research 80, `SE1h`)
@@ -2686,6 +2691,46 @@ fn faces_fit(
             };
             least.offer(e, own, fit, crate::chain::accuracy(body, edge), site);
         }
+    }
+    Ok(least.refusal())
+}
+
+/// The pin's `refuse_rolled_ends_unbuilt` (T-4583): rounds of several whose rail rolls over a
+/// smooth far edge of its face onto a face that no face at an open end of its edge meets
+/// ([`crate::rolled_end`]) have no face to end on there; the least of their limits (the
+/// largest radius whose rail stays on its face) is refused as too large, less the pin's fit
+/// margin ([`crate::plan::FIT_MARGIN`] accuracies: the bound is open, at it the rail reaches
+/// the smooth edge), at the face that rail lies past. `None` where no round is so. What the
+/// reads owe is noted on `cx`.
+fn rolled_ends_unbuilt(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let mut budget = cx.budget();
+    let tolerance = cx.doc.resolution().approx();
+    let found = match crate::rolled_end::unbuilt(body, asks, tolerance, &mut budget, cx.stop) {
+        Ok(found) => found.noted(cx),
+        Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+        Err(cause) => return Err(InsertError::Plan(cause)),
+    };
+    let mut least = LeastFit::default();
+    for u in found {
+        let Some(edge) = body.edge(u.edge) else {
+            continue;
+        };
+        let site = FitSite {
+            face: u.face,
+            at: None,
+        };
+        least.offer(
+            u.edge,
+            u.own,
+            u.limit,
+            crate::chain::accuracy(body, edge),
+            site,
+        );
     }
     Ok(least.refusal())
 }

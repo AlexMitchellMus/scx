@@ -57212,6 +57212,35 @@ Test and ledger only. `fillet_geom::p5::calc_rail_limited_fillet_pair` and `spli
 
 sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none. pin-shape: none.
 
+## ledger-blend-15 port slice 1 as built (12-06)
+
+PF1900 (pin T-4583, `rolled_end_unbuilt` and `refuse_rolled_ends_unbuilt`): a round of several
+whose rail lies past its face all along its edge, over a smooth far edge, while its edge has an
+open end where no end face meets the face beyond, has no face to end on there. Ported up front,
+as the pin does it, before the trace: `scx_blend::rolled_end::unbuilt` (open ends, smooth far
+edges by `plan::character`, the convex test, the wholly-off side at the asked radius and the
+pin's 40-step bisection on the radius) on `scx_blend::tangent_roll::off_whole_length` (the
+middle section's contact off the face, then `wholly_off`: closed form where the faces are
+prismatic or revolved, else the pin's sections). `insert::rolled_ends_unbuilt` refuses the least
+limit through `LeastFit::offer` (less `FIT_MARGIN` accuracies) as `TooLarge` at the face the
+rail lies past, first in `blend_turned`. T-4583 now names `10 sqrt 2 - 0.01` at r 15, 30 and 60
+(`chain_round_onto_missed_round`, test no longer ignored); r 14 and the named size still build.
+- Left (partial): the pin asks this only of a round its closed form did not decide (`round_apart`
+  then `tangent_rollover_supports`). scx takes an edge that shares no vertex with another asked
+  edge, on two faces prismatic along one direction, as apart and decided, and does not ask it;
+  `round_apart`'s other tests (another round's vertex on a face beside it) are not ported.
+- The pin's `probe` swallows (a tangency test or a wholly-off read that fails finds nothing) owe
+  `Owed::PinRetry` (RD11's kind), noted on the operation.
+- trace.rs `traced_off`: the centred re-trace after Station/Folds/Stalled/StartsOutside is scx's
+  own (the pin builds plane/cylinder ellipse rounds on the centre conic up front,
+  `fillet_exact::rational::plane_section`): tagged `Owed::ScxRetry` on each run it traces (RD74,
+  removal PF1913, tier L).
+- retries: RD74 tag (existing scx retry, now recorded); PinRetry on the new probes (the pin's own
+  swallow). slow-downs: the topology walk runs on every blend of two or more edges; the section
+  reads and the bisection only where an open end and a smooth far edge's face no end face meets
+  are found (see the slice report for counts). sampled: the bisection's wholly-off reads on
+  non-prismatic, non-revolved faces rest on the pin's sections (`ROLL_BASIS`, Owed::RollSections);
+  T-4583's faces are planes (closed form). solidcore bugs: none. pin-shape: none.
 ## ledger-ops-7 port slice 2 as built (12-06, area-ledger-ops7-2): PF1916 part 1, an ellipse's and a cylinder helix's pcurves laid flat
 
 - The pin's `develop::flat_face` rebuilds each use's pcurve in its radians uv (`pcurves_within`), where a helix on a cylinder is a straight pcurve and its chart lays it as a line; other curves get fitted spline pcurves. scx reads the use's own pcurve in the arcs uv; `body_flat` refused every kind other than a line, a circle, a NURBS curve and a flat angle line (`NoExactImage`).
