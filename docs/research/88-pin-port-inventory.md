@@ -59754,6 +59754,17 @@ two-ulp span beside the knot, which `extend_exact`'s `knot_fixup_preserves` refu
   sample; a seam foot now takes the global search). slow-downs: one global search per sample
   whose warm foot lands exactly on a closed seam, measured above. solidcore bugs: none.
   pin-shape: none.
+
+## ledger-nurbs-1 slice 2 as built (12-06, step-corner split cases)
+
+The rest of ledger-offset-29's `split_edges_at_step_corners` probe. The instrumented pin splits an edge there only at gap ends, never at wall corners, and only in four cases, each of which it then refuses.
+
+- `step_gaps::split_edges_at_step_corners`, `split_edges_at_step_corners_in` and `between_vertices` -> `scx_local::replace::split::Work::coplanar_corner` (replaced). The case the pin builds, a gap end at a corner of coplanar faces, was already decided up front (PF1447). The general split is reached only on the way to the pin's refusals. scx builds three of those cases at their closed forms with no split: the far top, the raised coplanar piece and the quarter-turned top. Their refusal is the pin's plane parameterisation, recorded in docs/12 as `plane-parameterisation-refused`. scx refuses the fourth, a side drafted just under a right angle, as the pin does (`Unsupported`, the new side's orientation). Nothing is left to port. Three ledger rows move from partial to replaced.
+- Tests (scx-local):
+  - replace `the_pins_step_corner_split_cases_build_at_their_closed_forms`: 32000, 1117.4603847 and 49200, Class::Solid;
+  - draft `a_side_drafted_just_under_a_right_angle_is_refused`.
+- `step_gaps::on_a_face_of` is not mapped yet (left for the next builder).
+- sampled: none. retries: none. slow-downs: none (test, ledger and docs only). solidcore bugs: `plane-parameterisation-refused` (new). pin-shape: none.
 ## ledger-brep-4 port slice 1 as built (12-06, area-ledger-brep4-1): direct-factor surface restriction (insert_guide_knot)
 
 - `solidcore::eval::pcurve::insert_guide_knot` -> `scx_nurbs::NurbsCurve::{insert_knot_direct, trimmed_direct}`, `scx_nurbs::CompatibleCurves::split_direct`, `scx_nurbs_surface::NurbsSurface::restrict_direct` (whole). The curve uses were ported by nurbs-embed1 and ledger-nurbs-3 (PF1828); the surface use was left: the pin's `form_fill::rechart::chart::restricted` cuts each row of the net with `segment_guide` (direct factors, along u then v), and scx mapped it to `NurbsSurface::restrict`, which inserts with `1 - alpha` (the pin's `srf_tool` `extract_patch`). `restrict_direct` cuts each line with `CompatibleCurves::split_direct`, bit for bit the line's `trimmed_direct`; `restrict` is unchanged.

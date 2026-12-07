@@ -2230,6 +2230,15 @@ Evidence: scx-blend tests/convex_turn_walls.rs (row PF1959, from PR #1 by `@Alex
 
 Evidence: scx-blend tests/cylinder_end_overflow.rs `an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued` (ledger-blend-50 slice 2).
 
+### `plane-parameterisation-refused`
+
+**The pin refuses a face moved onto a valid plane when the plane is parametrised other than the face's own.** Three local operations from the pin's own tests, each refused as not sound after `split_edges_at_step_corners_in` splits an edge at a gap end: a 20 cube's top moved to z = 80 on a plane over the unit square at 20 mm a unit (`a_far_top_on_a_unit_square_plane_is_refused_as_not_sound`, whose docs call it a defect of its own); a 60 x 40 x 20 block's top split at x = 30, the piece x < 30 raised 1 on a plane in another frame (`a_coplanar_neighbour_raised_off_its_twin_is_refused_as_not_sound`); a 10 cube's top moved onto the plane through (0, 0, 11) tilted 2 degrees about x, its frame a quarter turn from the face's (`a_quarter_turned_top_is_refused_typed_not_a_port_invariant`).
+- The truth: each is a valid solid. 20 * 20 * 80 = 32000; 60 * 40 * 20 + 30 * 40 = 49200 (8 faces, a step); 10 * 10 * (11 + 5 tan 2 deg) = 1117.4603847.
+- The pin (303f928276, instrumented probe by ledger-offset-29): refuses all three, `Unsound`.
+- scx: builds each at the truth to 1e-9, Class::Solid, with no gap-end split. An scx plane is its frame only.
+
+Evidence: scx-local tests/replace.rs `the_pins_step_corner_split_cases_build_at_their_closed_forms` (ledger-nurbs-1 slice 2).
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
