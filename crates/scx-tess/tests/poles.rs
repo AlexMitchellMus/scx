@@ -21,7 +21,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{CollapseCause, Net, NurbsSurface, NurbsSurfaceError};
+use scx_nurbs_surface::{CollapseCause, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_record::{Limits, read_text};
 use scx_surface::{Plane, Surface};
 use scx_tess::{Mesh, MeshTolerance, PlanStats, TessSpec, display_plan, extent, plan, tessellate};
@@ -414,4 +414,403 @@ fn a_plans_pole_of_order_three_is_named_with_the_limit_rule() {
 fn a_plans_pole_of_order_four_is_one_averaged_node() {
     let rules = plan_poles(4);
     assert_eq!(rules, vec![scx_tess::PoleRule::Averaged]);
+}
+
+// ---- Poles of the pin's `Kind::Tangent` and `Kind::Cone` revolutions (TG row, bodyq 10) ----
+//
+// The pin builds these two as open shells of quarter turns. Here each is a whole closed solid
+// of revolution, the net's face first and a flat disc cap on its rim, so the mesh is also held
+// to the volume of the solid. The net is the rational one a record holds a revolution as:
+// degree (2, 2), the profile in u from the apex `O` to the rim, the whole turn in v as four
+// rational quarter arcs on `v` in `[0, 1]`.
+
+/// The turn's control points `(x, y, weight)`: four rational quarter arcs of the unit circle.
+fn ring() -> [[f64; 3]; 9] {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    [
+        [1.0, 0.0, 1.0],
+        [1.0, 1.0, w],
+        [0.0, 1.0, 1.0],
+        [-1.0, 1.0, w],
+        [-1.0, 0.0, 1.0],
+        [-1.0, -1.0, w],
+        [0.0, -1.0, 1.0],
+        [1.0, -1.0, w],
+        [1.0, 0.0, 1.0],
+    ]
+}
+
+fn turn_knots() -> KnotVector {
+    let k = [
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    KnotVector::new(2, k.to_vec()).unwrap()
+}
+
+fn unit_knots() -> KnotVector {
+    KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap()
+}
+
+/// The angle about z (rad, `[0, 2 pi)`) of the turn's point at `v`: the quarter arc `(1, 0),
+/// (1, 1), (0, 1)` with weights `1, cos 45, 1` has `tan = (b1 + b2) / (b0 + b1)` in Bernstein
+/// terms (the pin's `pole_faces::angle`), turned a quarter for each arc.
+fn turn_angle(v: f64) -> f64 {
+    let k = (v * 4.0).floor().clamp(0.0, 3.0);
+    let t = v * 4.0 - k;
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let (b0, b1, b2) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t) * w, t * t);
+    scx_num::fmath::atan2(b1 + b2, b0 + b1) + k * core::f64::consts::FRAC_PI_2
+}
+
+/// The `v` in `[0, 1]` at the angle `theta` (rad, any): [`turn_angle`] is increasing, so
+/// bisection to the last bit.
+fn turn_parameter(theta: f64) -> f64 {
+    let tau = core::f64::consts::TAU;
+    let theta = theta.rem_euclid(tau);
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for _ in 0..80 {
+        let mid = 0.5 * (lo + hi);
+        if turn_angle(mid) < theta {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// The profile's control points `(r, z)` from the apex: the pin's `r = z^2 / L` (tangent to the
+/// axis there) and `r = z` as `(L s^2, L s^2)` (a cone whose apex is of third order).
+fn tangent_profile() -> [[f64; 2]; 3] {
+    [[0.0, 0.0], [0.0, 0.5 * L], [L, L]]
+}
+fn cone_profile() -> [[f64; 2]; 3] {
+    [[0.0, 0.0], [0.0, 0.0], [L, L]]
+}
+
+/// The revolution's net: row `i` the profile's point `i`, column `j` the turn's.
+fn turned(profile: [[f64; 2]; 3]) -> NurbsSurface<3> {
+    let ring = ring();
+    let (mut pts, mut ws) = (Vec::new(), Vec::new());
+    for [r, z] in profile {
+        for [x, y, w] in ring {
+            pts.push([r * x, r * y, z]);
+            ws.push(w);
+        }
+    }
+    let net = Net::new(3, 9, pts).unwrap();
+    let weights = Net::new(3, 9, ws).unwrap();
+    NurbsSurface::new(unit_knots(), turn_knots(), net, Some(weights)).unwrap()
+}
+
+/// The meridian at `v` (a corner of the ring: weight 1) and the rim, as curves.
+fn meridian(profile: [[f64; 2]; 3], v: f64) -> Curve {
+    let a = ring()[(v * 8.0).round() as usize];
+    let pts = profile.map(|[r, z]| [r * a[0], r * a[1], z]).to_vec();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(unit_knots(), pts, None).unwrap()))
+}
+
+fn rim() -> Curve {
+    let ring = ring();
+    let pts = ring.iter().map(|a| [L * a[0], L * a[1], L]).collect();
+    let ws = ring.iter().map(|a| a[2]).collect();
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(turn_knots(), pts, Some(ws)).unwrap(),
+    ))
+}
+
+/// The segment of the uv plane from `from` to `to` as the pcurve over `[0, 1]`.
+fn seg(from: [f64; 2], to: [f64; 2]) -> UseGeom {
+    UseGeom::Pcurve {
+        curve: Curve2::Line(
+            Line2::new(
+                Point2::new(from[0], from[1]),
+                Vec2::new(to[0] - from[0], to[1] - from[1]),
+            )
+            .unwrap(),
+        ),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    }
+}
+
+/// The solid of revolution of `profile` about z, cut at `z = L`: `volume` its closed form. The
+/// net's face is face 0, the disc on `z = L` face 1. The net's natural normal `S_u x S_v` points
+/// toward the axis (`-e_r`, both profiles), into the solid, so the face has the solid behind it.
+fn revolution_solid(profile: [[f64; 2]; 3]) -> Brep {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let r = d.add_region(true).unwrap();
+    let inside = d.add_shell(ShellRecord::new(r)).unwrap();
+    let o = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let a = d
+        .add_vertex(VertexRecord::new(Point3::new(L, 0.0, L)))
+        .unwrap();
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let curve = |curve: Curve| EdgeShape::Curve {
+        curve,
+        interval: unit,
+    };
+    let seam = d
+        .add_edge(EdgeGeom::new(curve(meridian(profile, 0.0)), [o, a]))
+        .unwrap();
+    let rim_e = d.add_edge(EdgeGeom::new(curve(rim()), [a, a])).unwrap();
+    let pole = d
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [o, o]))
+        .unwrap();
+    let (fw, rv) = (Sense::Forward, Sense::Reversed);
+    // The net's loop in its uv, counter-clockwise: the seam up, the rim round, the seam back
+    // down at v = 1, the pole.
+    let uses = vec![
+        EdgeUse::new(seam, fw, seg([0.0, 0.0], [1.0, 0.0])),
+        EdgeUse::new(rim_e, fw, seg([1.0, 0.0], [1.0, 1.0])),
+        EdgeUse::new(seam, rv, seg([0.0, 1.0], [1.0, 1.0])),
+        EdgeUse::new(pole, fw, seg([0.0, 1.0], [0.0, 0.0])),
+    ];
+    let net = Surface::Nurbs(Arc::new(turned(profile)));
+    d.add_face(FaceRecord::new(
+        net,
+        [inside, outside],
+        vec![LoopRecord::new(uses)],
+    ))
+    .unwrap();
+    let top = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::new(0.0, 0.0, L),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let loops = d.exact_loops(&top, &[vec![(rim_e, fw)]], &doc).unwrap();
+    d.add_face(FaceRecord::new(top, [outside, inside], loops))
+        .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// Each of face 0's triangles' corner at the origin, with the angle of the other two corners'
+/// parameters in the turn: their mean `v` is the corner's foot on the pole's row, as the net's
+/// limit reads it (the way in comes from the row's point at the other corners' mean).
+fn pole_feet(m: &Mesh) -> Vec<(Vec3, f64)> {
+    let mut out = Vec::new();
+    for (k, t) in m.triangles.iter().enumerate() {
+        if m.face_of[k].index() != 0 {
+            continue;
+        }
+        for (i, &c) in t.iter().enumerate() {
+            if m.positions[c as usize] != Point3::new(0.0, 0.0, 0.0) {
+                continue;
+            }
+            let mut vs: Vec<f64> = t
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, &j)| m.positions[j as usize])
+                .map(|p| turn_parameter(scx_num::fmath::atan2(p.y, p.x)))
+                .collect();
+            // A corner on the seam reads as `v = 0` from its place; on a triangle by the seam's
+            // far side (the others near 1) it is the face's own `v = 1`.
+            if vs.iter().any(|v| *v > 0.5) {
+                for v in &mut vs {
+                    *v = if *v < 1e-9 { 1.0 } else { *v };
+                }
+            }
+            let v = vs.iter().sum::<f64>() / vs.len() as f64;
+            out.push((m.normals[k][i], turn_angle(v)));
+        }
+    }
+    out
+}
+
+/// A revolution about z of `profile`, whose pole at the apex has the closed-form outward limit
+/// normal `outward(theta)` at the point of the pole `theta` round: every copy of the pole in
+/// a triangle has it to rounding, none is averaged, and the mesh holds the solid's `volume`.
+fn assert_revolution_limit(profile: [[f64; 2]; 3], volume: f64, outward: impl Fn(f64) -> Vec3) {
+    let body = revolution_solid(profile);
+    let (m, stats) = display(&body, volume);
+    assert!(
+        stats.averaged_poles.is_empty(),
+        "{:?}",
+        stats.averaged_poles
+    );
+    let feet = pole_feet(&m);
+    // A triangle fan round the pole: a good number of copies, each its own.
+    assert!(feet.len() > 8, "{} copies", feet.len());
+    let worst = feet
+        .iter()
+        .map(|&(n, th)| angle(n, outward(th)))
+        .fold(0.0, f64::max);
+    assert!(worst < 1e-12, "{worst:e} rad off the limit");
+}
+
+/// The pin's `Kind::Tangent` (`a_pole_of_order_two_or_three_has_the_exact_limit_normal_per_
+/// triangle`): `r = z^2 / L` turned about z. At the apex `S_s x S_theta = L^2 (-s^2 cos, -s^2
+/// sin, 2 s^3)`, the first term that does not vanish is `-L^2 e_r`: the limit normal is `-e_r`
+/// along every way in, outward from the solid `r <= z^2 / L` it is `+e_r(theta)` at the point
+/// of the pole `theta` round. The solid's volume is `pi L^3 / 5`.
+#[test]
+fn a_pole_tangent_to_the_axis_has_the_limit_normal_of_each_of_its_triangles() {
+    assert_revolution_limit(
+        tangent_profile(),
+        core::f64::consts::PI * L * L * L / 5.0,
+        |th| Vec3::new(scx_num::fmath::cos(th), scx_num::fmath::sin(th), 0.0),
+    );
+}
+
+/// The pin's `Kind::Cone`: the cone `r = z` parameterised as `(L s^2, L s^2)`, the profile's
+/// first two control points one, so the apex is of third order. `S_s x S_theta = 2 L^2 s^3
+/// (-e_r + e_z)`: the limit `(-cos, -sin, 1) / sqrt 2` turns with the meridian, outward from the
+/// solid `r <= z` it is `(cos, sin, -1) / sqrt 2`. The solid's volume is `pi L^3 / 3`.
+#[test]
+fn an_apex_of_third_order_has_the_limit_normal_of_each_of_its_triangles() {
+    let r = core::f64::consts::FRAC_1_SQRT_2;
+    assert_revolution_limit(
+        cone_profile(),
+        core::f64::consts::PI * L * L * L / 3.0,
+        |th| Vec3::new(scx_num::fmath::cos(th) * r, scx_num::fmath::sin(th) * r, -r),
+    );
+}
+
+/// The cone `r = z` (the apex of third order) on the one closed net of [`turned`], as a sheet of
+/// two half faces cut along the meridians at `v = 1/4` and `3/4`: face 0 runs from `3/4` across
+/// the net's end to `1/4 + 1` (the net is periodic in v, [`NurbsSurface::with_period`]), with its
+/// rim in two edges that meet at `v = 1`, face 1 is `[1/4, 3/4]`. The pin's `closed_cone`.
+fn closed_cone() -> Brep {
+    let doc = Document::default();
+    let profile = cone_profile();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let at = |x: f64, y: f64| VertexRecord::new(Point3::new(x, y, L));
+    let o = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let [p0, p25, p75] = [at(L, 0.0), at(0.0, L), at(0.0, -L)].map(|v| d.add_vertex(v).unwrap());
+    let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let unit = ext(0.0, 1.0);
+    let piece = |curve: Curve, interval: Extent1d| EdgeShape::Curve { curve, interval };
+    let m75 = d
+        .add_edge(EdgeGeom::new(
+            piece(meridian(profile, 0.75), unit),
+            [o, p75],
+        ))
+        .unwrap();
+    let m25 = d
+        .add_edge(EdgeGeom::new(
+            piece(meridian(profile, 0.25), unit),
+            [o, p25],
+        ))
+        .unwrap();
+    let rim_a = d
+        .add_edge(EdgeGeom::new(piece(rim(), ext(0.75, 1.0)), [p75, p0]))
+        .unwrap();
+    let rim_b = d
+        .add_edge(EdgeGeom::new(piece(rim(), ext(0.0, 0.25)), [p0, p25]))
+        .unwrap();
+    let rim_c = d
+        .add_edge(EdgeGeom::new(piece(rim(), ext(0.25, 0.75)), [p25, p75]))
+        .unwrap();
+    let pole0 = d
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [o, o]))
+        .unwrap();
+    let pole1 = d
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [o, o]))
+        .unwrap();
+    // A rim piece's pcurve is the line `u = 1` over the same parameters as the curve, `shift`
+    // past the net's end for the piece after it.
+    let along = |shift: f64, interval: Extent1d| UseGeom::Pcurve {
+        curve: Curve2::Line(Line2::new(Point2::new(1.0, shift), Vec2::new(0.0, 1.0)).unwrap()),
+        interval,
+    };
+    let (fw, rv) = (Sense::Forward, Sense::Reversed);
+    let net = Surface::Nurbs(Arc::new(turned(profile).with_period(ParamAxis::V).unwrap()));
+    let across = vec![
+        EdgeUse::new(m75, fw, seg([0.0, 0.75], [1.0, 0.75])),
+        EdgeUse::new(rim_a, fw, along(0.0, ext(0.75, 1.0))),
+        EdgeUse::new(rim_b, fw, along(1.0, ext(0.0, 0.25))),
+        EdgeUse::new(m25, rv, seg([0.0, 1.25], [1.0, 1.25])),
+        EdgeUse::new(pole0, fw, seg([0.0, 1.25], [0.0, 0.75])),
+    ];
+    let within = vec![
+        EdgeUse::new(m25, fw, seg([0.0, 0.25], [1.0, 0.25])),
+        EdgeUse::new(rim_c, fw, along(0.0, ext(0.25, 0.75))),
+        EdgeUse::new(m75, rv, seg([0.0, 0.75], [1.0, 0.75])),
+        EdgeUse::new(pole1, fw, seg([0.0, 0.75], [0.0, 0.25])),
+    ];
+    for uses in [across, within] {
+        d.add_face(FaceRecord::new(
+            net.clone(),
+            [outside, outside],
+            vec![LoopRecord::new(uses)],
+        ))
+        .unwrap();
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// A cone on one spline closed along its turn, a face across the net's end (the pin's
+/// `a_pole_across_a_closed_spline_s_end_has_the_limit_normal_between_its_corners`): the face's
+/// uv runs past the knots' domain, `v` in `[3/4, 5/4]`, and the net's collapse reads its foot
+/// there as the periodic net's own (not out of domain, so averaged). No pole is averaged, and
+/// every triangle's copy of the apex has the closed-form limit normal `(-cos, -sin, 1) / sqrt 2`
+/// of the net's natural side at the point of the pole its other corners' mean `v` is.
+#[test]
+#[ignore = "PF1832"]
+fn a_pole_across_a_closed_nets_end_has_the_limit_normal_between_its_corners() {
+    let body = closed_cone();
+    let chord = 0.002 * L * 3f64.sqrt();
+    let spec = TessSpec::new(Length::from_mm(chord), body.resolution()).unwrap();
+    let (m, stats) = plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
+    assert!(
+        stats.averaged_poles.is_empty(),
+        "{:?}",
+        stats.averaged_poles
+    );
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let r = core::f64::consts::FRAC_1_SQRT_2;
+    let (mut across, mut copies, mut worst) = (0, 0, 0.0_f64);
+    for (k, t) in m.triangles.iter().enumerate() {
+        for (i, &c) in t.iter().enumerate() {
+            if m.positions[c as usize] != o {
+                continue;
+            }
+            // The other corners' parameters, on the face's own chart: face 0's run from 3/4
+            // past 1, so a corner by the seam that reads as 0 is 1, and the ones after it are
+            // `v - 1` (an angle in `[0, 1/4]`) a turn on.
+            let mut vs: Vec<f64> = (0..3)
+                .filter(|&j| j != i)
+                .map(|j| m.positions[t[j] as usize])
+                .map(|p| turn_parameter(scx_num::fmath::atan2(p.y, p.x)))
+                .collect();
+            let (lo, hi) = vs
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(*v), b.max(*v)));
+            if hi - lo > 0.5 {
+                across += 1;
+                for v in &mut vs {
+                    if *v < 0.5 {
+                        *v += 1.0;
+                    }
+                }
+            }
+            let v = vs.iter().sum::<f64>() / vs.len() as f64;
+            // Past 1 the net's own `v - 1`: the turn's angle repeats.
+            let th = turn_angle(if v > 1.0 { v - 1.0 } else { v });
+            let want = Vec3::new(
+                -scx_num::fmath::cos(th) * r,
+                -scx_num::fmath::sin(th) * r,
+                r,
+            );
+            worst = worst.max(angle(m.normals[k][i], want));
+            copies += 1;
+        }
+    }
+    assert!(copies > 8, "{copies} copies");
+    assert!(
+        across > 0,
+        "no triangle at the pole lies across the net's end"
+    );
+    assert!(worst < 1e-12, "{worst:e} rad off the limit");
 }
