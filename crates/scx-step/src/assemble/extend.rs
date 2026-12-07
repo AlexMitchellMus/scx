@@ -7,7 +7,10 @@
 //! the face, and with no fit of an off-surface edge they wait. The patch is continued instead,
 //! each end it needs by its own end piece's polynomial ([`scx_surface::extend`]: the same
 //! surface on the old range, the same parameters), and kept where every edge of the face that
-//! was off it is then on it within the zone, as the gap pass proves.
+//! was off it is then on it within the allowance (the source's stated uncertainty), as the gap
+//! pass proves. An edge on it past the zone keeps its continued gap as its accuracy, as the
+//! pin's edge tolerance absorbs it (row PF1836: an edge 2e-3 mm off a patch continued to it,
+//! in a file stating 0.01 mm).
 //!
 //! The pin's limits are kept: an end is continued by at most [`MAX_EXTENSION`] of its end span
 //! as given, none of a direction the patch closes in (a trim past that end wraps round), and
@@ -55,14 +58,16 @@ fn end_spans(n: &NurbsSurface<3>, axis: ParamAxis) -> Option<(f64, f64)> {
 
 impl Assembler<'_> {
     /// The surface of face `fi` continued past the ends of its knot range that `off`, its
-    /// edges found off it, need, where each of them is then on it within the zone; `None` to
-    /// leave the face as it is (module notes).
+    /// edges found off it, need, where each of them is then on it within the allowance, with
+    /// each one's gap on it past the zone (in `off`'s order, `None` within the zone); `None`
+    /// to leave the face as it is (module notes).
     ///
     /// # Errors
     ///
     /// [`BuildError::PastPatch`] (held by the caller until the records finish) for an edge
     /// the whole continuation brings nearer (its gap
-    /// falls by more than the zone, past both gaps' brackets) without putting it on: it runs
+    /// falls by more than the zone, past both gaps' brackets) without putting it within the
+    /// allowance: it runs
     /// past the patch's end farther than the pin continues a patch, and the pin's record
     /// refuses its pcurve there ("parameter interval outside the natural domain").
     pub(super) fn continued_patch(
@@ -71,7 +76,7 @@ impl Assembler<'_> {
         off: &[Off],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<Surface>> {
+    ) -> Result<Option<(Surface, Vec<Option<f64>>)>> {
         let Some(Surface::Nurbs(n)) = self.faces.get(fi).map(|f| &f.surface) else {
             return Ok(None);
         };
@@ -103,16 +108,20 @@ impl Assembler<'_> {
         };
         let surface = Surface::Nurbs(n.clone());
         let zone = self.doc.resolution().zone().mm();
-        let on = |s: &Surface, budget: &mut Budget| -> Result<bool> {
+        let allowance = self.allowance();
+        // Each edge's gap on `s` past the zone, or `None` where one is past the allowance.
+        let on = |s: &Surface, budget: &mut Budget| -> Result<Option<Vec<Option<f64>>>> {
+            let mut gaps = Vec::with_capacity(off.len());
             for (entity, id, curve, interval, _) in off {
                 let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aim| {
                     OnSurface::prove(*id, curve, interval, s, aim, budget, stop).map(|(b, _)| b)
                 })?;
-                if g.is_some() {
-                    return Ok(false);
+                if g.is_some_and(|g| g > allowance) {
+                    return Ok(None);
                 }
+                gaps.push(g);
             }
-            Ok(true)
+            Ok(Some(gaps))
         };
         let mut kept = vec![true; ends.len()];
         let Ok(all) = extend(&surface, boxed(&kept)) else {
@@ -121,7 +130,7 @@ impl Assembler<'_> {
         if ends.is_empty() {
             return Ok(None);
         }
-        if !on(&all.surface, budget)? {
+        let Some(mut gaps) = on(&all.surface, budget)? else {
             for (entity, id, curve, interval, was) in off {
                 let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aim| {
                     OnSurface::prove(*id, curve, interval, &all.surface, aim, budget, stop)
@@ -135,7 +144,7 @@ impl Assembler<'_> {
                 }
             }
             return Ok(None);
-        }
+        };
         let mut best = all.surface;
         for k in 0..kept.len() {
             if let Some(slot) = kept.get_mut(k) {
@@ -146,8 +155,23 @@ impl Assembler<'_> {
             } else {
                 None
             };
+            let fewer = match fewer {
+                Some(s) => on(&s, budget)?.map(|g| (s, g)),
+                None => None,
+            };
+            // Kept without the end where no edge's gap grows past its bracket (half the zone).
+            let no_worse = |g: &[Option<f64>]| {
+                g.iter().zip(&gaps).all(|(a, b)| match (a, b) {
+                    (None, _) => true,
+                    (Some(a), Some(b)) => *a <= b + 0.5 * zone,
+                    (Some(_), None) => false,
+                })
+            };
             match fewer {
-                Some(s) if on(&s, budget)? => best = s,
+                Some((s, g)) if no_worse(&g) => {
+                    best = s;
+                    gaps = g;
+                }
                 _ => {
                     if let Some(slot) = kept.get_mut(k) {
                         *slot = true;
@@ -155,6 +179,6 @@ impl Assembler<'_> {
                 }
             }
         }
-        Ok(Some(best))
+        Ok(Some((best, gaps)))
     }
 }

@@ -13,6 +13,7 @@ use scx_num::units::{Length, Resolution};
 use scx_planar::{CrossError, PlanarError, RegionBooleanError, SegmentRef};
 use scx_surface::SurfaceError;
 
+use crate::blended_revolve::BlendedFault;
 use crate::cavity::CavityFault;
 use crate::frames::FrameError;
 use crate::loft::LoftError;
@@ -144,6 +145,8 @@ pub enum Refusal {
     Law(LawFault),
     /// A screw's motion is refused.
     Screw(ScrewFault),
+    /// A blended revolve's two profiles do not pair up ([`blended_revolve`](crate::blended_revolve)).
+    Blended(BlendedFault),
     /// A revolve's profile reaches more than the resolution across the axis, so the body
     /// would pass through itself: `at` is the first segment that does.
     CrossesAxis {
@@ -364,6 +367,14 @@ pub enum Unsupported {
         /// The edges left open.
         open: usize,
     },
+    /// The walls and caps of a [`blended_revolve`](crate::blended_revolve) were not stitched
+    /// into one solid: the stitch's cause, whose kind it keeps, by its name.
+    BlendedJoin {
+        /// The stitch's kind.
+        kind: ErrorKind,
+        /// The stitch's name for its cause.
+        name: &'static str,
+    },
 }
 
 /// A fault of the constructor itself, detected: our bug.
@@ -437,7 +448,9 @@ impl MakeError {
             Self::Unsupported(
                 Unsupported::EndsJoin(e) | Unsupported::SkinHole(e) | Unsupported::CornerJoin(e),
             ) => e.kind(),
-            Self::Unsupported(Unsupported::CornerSew { kind, .. }) => *kind,
+            Self::Unsupported(
+                Unsupported::CornerSew { kind, .. } | Unsupported::BlendedJoin { kind, .. },
+            ) => *kind,
             Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Exhausted(_))) => {
                 ErrorKind::Exhausted
             }
@@ -491,6 +504,7 @@ impl MakeError {
             Self::Refused(Refusal::Cavity(_)) => "cavity",
             Self::Refused(Refusal::Law(_)) => "sweep_law",
             Self::Refused(Refusal::Screw(_)) => "screw",
+            Self::Refused(Refusal::Blended(_)) => "blended_revolve",
             Self::Unsupported(Unsupported::NeedsKind { .. }) => "needs_kind",
             Self::Unsupported(Unsupported::RailsAtCorner) => "rails_at_corner",
             Self::Unsupported(Unsupported::OpenFrameAtCorner) => "open_frame_at_corner",
@@ -517,6 +531,7 @@ impl MakeError {
             Self::Unsupported(Unsupported::CornerWallLost { .. }) => "corner_wall_lost",
             Self::Unsupported(Unsupported::CornerSew { .. }) => "corner_sew",
             Self::Unsupported(Unsupported::CornerSeamOpen { .. }) => "corner_seam_open",
+            Self::Unsupported(Unsupported::BlendedJoin { .. }) => "blended_join",
             Self::Defect(Defect::Station(_)) => "station",
             Self::Defect(Defect::Surface(_)) => "surface",
             Self::Defect(Defect::Curve(_)) => "curve",
@@ -623,6 +638,7 @@ impl fmt::Display for MakeError {
             Self::Refused(Refusal::Cavity(e)) => write!(f, "the cavity: {e}"),
             Self::Refused(Refusal::Law(e)) => write!(f, "the sweep's laws: {e}"),
             Self::Refused(Refusal::Screw(e)) => write!(f, "the screw: {e}"),
+            Self::Refused(Refusal::Blended(e)) => write!(f, "the blended revolve: {e}"),
             Self::Unsupported(Unsupported::NeedsKind { kind }) => {
                 write!(
                     f,
@@ -723,6 +739,10 @@ impl fmt::Display for MakeError {
             Self::Unsupported(Unsupported::CornerWallLost { piece }) => write!(
                 f,
                 "the wall along path piece {piece} is lost to a mitre of a sweep through a corner next to an arc piece"
+            ),
+            Self::Unsupported(Unsupported::BlendedJoin { name, .. }) => write!(
+                f,
+                "the walls and caps of a blended revolve were not stitched into a solid: {name}"
             ),
             Self::Unsupported(Unsupported::CornerSew { name, .. }) => write!(
                 f,

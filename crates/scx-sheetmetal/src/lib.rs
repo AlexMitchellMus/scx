@@ -61,6 +61,13 @@
 //! [`certify_flat`] is the certified class of a development (the pin's `develop/flat.rs`): a
 //! B-spline surface proved to lie flat on its knot cells, its Gaussian curvature's numerator
 //! enclosing zero within the representation's rounding and no crease across a knot line.
+//! [`develop_edge`] lays an edge's pcurve on such a surface into the flat (the pin's
+//! `develop/edge.rs`): cubic Hermite spans from Taylor series of its speed and turning rate, each
+//! proved within its bound, turned at knot corners and across knot lines. [`walk_face`] develops
+//! a face's loops from one anchor, each edge from the pose the one before ends at and each loop's
+//! closure proved (the pin's `develop/walk.rs`, with its bounds over parameter boxes from
+//! `develop/patch.rs`); [`preimage`] folds a flat point back to the surface point it develops
+//! from, within a proved bound and reach (the pin's `develop/inverse.rs`).
 //!
 //! [`fold`] places a development's panels and bends in space from one root per piece: each
 //! panel's frame and the map between its flat and its surface ([`FoldedPanel`]), each bend's
@@ -69,13 +76,6 @@
 
 mod bead;
 mod bend;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "staged: its caller, the edge development (the pin's develop/edge.rs), is the next slice"
-    )
-)]
 mod cells;
 mod chart;
 mod contour;
@@ -95,10 +95,17 @@ mod rigid;
 mod rip;
 mod rule;
 mod seg;
+mod segment;
 mod sheet;
 mod slit;
+mod spline_edge;
 mod spline_flat;
+mod spline_inverse;
+mod spline_patch;
+mod spline_walk;
 mod surface;
+#[cfg(test)]
+mod test_surfaces;
 
 pub use bead::{
     ANGLE_MARGIN, Bead, BeadEnd, BeadFrom, BeadPart, BeadPiece, BeadRefusal, BeadSection,
@@ -142,5 +149,11 @@ pub use seg::{
 };
 pub use sheet::{JointId, MAX_JOINTS, MAX_PANELS, PanelId, Sheet, SheetParts};
 pub use slit::{MIN_REACH, ON_END, tear_slit};
+pub use spline_edge::{
+    DevelopedEdge, EdgeOn, EdgeRefusal, EndFrame, FlatSpan, Pose, develop_edge, read_edge, turn,
+};
 pub use spline_flat::{FlatRefusal, LINE_LEVELS, STORED_ROUNDINGS, SplineFlat, certify_flat};
+pub use spline_inverse::{INVERSE_STEPS, InverseRefusal, Preimage, preimage};
+pub use spline_patch::Unproved;
+pub use spline_walk::{Stand, WalkRefusal, WalkedFace, WalkedLoop, walk_face};
 pub use surface::{Material, Panel, Surface};
