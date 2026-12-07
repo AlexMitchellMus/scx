@@ -867,7 +867,7 @@ fn on_face(
 }
 
 /// Whether `p` is on `face` ([`scx_bodyq::face_contains`]); a face it cannot place is not.
-fn face_holds(
+pub(crate) fn face_holds(
     body: &Brep,
     face: FaceId,
     p: Point3,
