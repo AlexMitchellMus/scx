@@ -53392,6 +53392,52 @@ SolidCraft's #851 in the order arc top edge R2, then top front edge R2 was refus
 - Tests: `scx-make` tests/loft.rs `the_bound_is_above_the_rails_distance_on_every_span` re-expected on purpose (was: the walls by the rail raised to a bound above the rail's sampled distance; now: refused `RailPastStationCap` with `asked` the tolerance, `wires` = `MAX_WIRES` and `reached` at least the rail's distance from the frustum over 257 samples). New `a_rail_not_held_by_the_wire_cap_is_refused` in tests/sweep_two_rails.rs and tests/loft_rails_space.rs (a rail zigzagging 0.2 either side with 400 teeth, more kinks than the cap has spans, tolerance 1e-3: refused at the cap). The `raised.is_empty()` asserts are gone with the field (one in tests/loft_rails_space.rs replaced by every span bounded within 1e-6). None removed.
 - Census: no rig case changes (t_rig with `SCX_RIG_ONLY` loft and rail: every line as blessed; the rig's rail cases, 201 and 771 one-guide-rail cone frustums, are proved within tolerance). The SolidCraft stem on the branch: planar sections refused `RailPastStationCap { asked 0.5, reached 584.96, wires 257 }` in 7.5 s (the pin's refusal takes 909 s); sections in space build (33 wires, 3.7 s), as the pin builds them. No pin-built case flips to a refusal in these; the difftest suites run on CI.
 - sampled: none. retries: none. slow-downs: none (the raise's pass over the spans and walls is gone; the refusal reads the spans once). solidcore bugs: none. pin-shape: none.
+
+
+## boolean-band3 port slice 1 as built (12-06, area-boolean-band3-1): PF1770, one edge per place in the lowered pair either order
+
+**The wrong answer.** TG45's pair lowered by 0.004 or 0.0042 (inside the coincidence) unioned
+to 12 faces, 30 edges and 19 vertices with the small block first, and to 12/29/19 (the pin's
+counts) with the unit block first. `V - E + F = 1` is no closed shell: the union held two
+edges with the same two ends, the small block's and the unit block's copies of the stretch
+from the merged corner to the point where the blocks' edges part, each with its own two faces.
+
+**Source.** Stage 3 merges the two corners (0.0098 apart) into one point at the first
+operand's vertex, its gap 0.0098. Stage 4 cuts the faces' section at that point and at the
+parting point and drops a piece between two merged points that never leaves the near one's
+`reach + gap` (PF983's scrap), unless the far end is its own point the merge kept farther
+than the reach away (PF1109). That second test also used `reach + gap`, so the 0.0128 piece
+from the small corner was a scrap (0.0128 < 0.0198) while the 0.02 piece from the unit corner
+was kept: with the piece dropped, no lying piece ran along that stretch and imprint's
+`shared()` had nothing to merge the two edges with.
+
+**Fix.** `faceface::sections`: the two points are apart by the reach alone (the gap is the
+near point's own spread and says nothing of the far point). Both orders now give 12/29/19 at
+0.004 and 0.0042; every other TG45 test passes unchanged.
+
+**Why scx_check passed it.** The contract (`Contacts::Radial`) checks each edge and vertex
+against its faces, the loops, radial order and vertex clearance (two vertices within
+coincidence). Each copy of the edge was a sound manifold edge with two fins, and its ends are
+one vertex, so no check failed. Nothing compares two edges that share both ends and run
+within coincidence of each other (an edge-edge clearance), and no check reads the Euler count
+of a shell. The face-crossing check (`Scope::Full` only) reads two faces meeting along a line
+as a contact, not a crossing. Filed as PF1801: an edge clearance in scx-check (edges sharing a
+vertex pair, or within the widest reach along their length) and a shell Euler parity check
+(`V - E + F` even per closed orientable shell, counting inner loops).
+
+**Tests.** New `pf48_49::a_small_block_lowered_into_the_merge_keeps_one_edge_per_place_either_way`
+(0.004 and 0.0042, both orders, 12/29/19, contract proved, `V + F = E + 2`). None removed.
+
+**Cost.** One comparison changed. A piece between two merged points apart by more than the
+reach and less than the reach plus the near point's gap is now judged where it was dropped:
+one `judge` per such piece. Counted by a side-channel probe on the corpora: 0 of the 393
+booleans corpus calls, and in the rig only `booleans/19699-draft-cylinder-under-a-turned-pad-touching-its-rim`,
+8 pieces. Its row is unchanged (`built truth`, the call `built pin=built`); every other
+booleans and rig row is unchanged too. Instructions (`instructions:u`, one pinned core, best
+of 3, the rig case run alone, old and new rule in one binary): 80.765M -> 81.440M, +0.68M
+(+0.84%), all of it the boolean call's (about 84k a judged piece).
+
+retries: none. slow-downs: 19699 +0.84% (above). sampled: none. solidcore bugs: none. pin-shape: none.
 ## sc-fix8 slice 1 as built (12-06): a tangent hit beside a G2 round's vertex joins when the edges part (PF1793)
 
 **Case.** SolidCraft's `concave_chord_and_g2_rounds_run_on_past_where_their_face_turns_into_a_round` (G2 r 5) cuts the rounded body by the body it was carried on. The round's profile edge (a degree-7 rational Bezier on the plane z = -24) ends at a vertex on the carried body's rim arc (radius 12.9) in G2 contact: the two are within 1e-14 over the first 2e-4 mm, within the 1e-5 reach for 0.07 mm, and 1e-3 apart 0.24 mm along. The edge-edge solve placed a tangent hit 2e-5 mm from the vertex. `one_touch` (PF1229) compares the squared sine of the angle between the edges at the vertex and at the hit; both enclosures were [-6.9e-13, 6.9e-13] (the arc's direction over the reach stretch), so neither was proved nonzero and the Boolean refused `TouchUndecided` in every operand order.
