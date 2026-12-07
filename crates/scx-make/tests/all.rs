@@ -55,6 +55,7 @@ mod loft_spirals;
 mod loft_to_point;
 mod loft_walls;
 mod mixed_split;
+mod near_tangent_cubic_wall;
 mod nurbs_sheet_stitch;
 mod pair;
 mod paraboloid_cup;
