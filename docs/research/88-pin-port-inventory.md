@@ -56129,6 +56129,57 @@ Left in this group, not moved:
 
 - tests: none added (ledger only); pin tests listed above.
 - sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none new (PS23 for the ring rows).
+## ledger-surface-5 port slice 1 as built (12-06): PF1896, the mate on a NURBS face
+
+- `topology::brep::p2::mate_lamina_edge_to_surface` -> `scx_local::extend::mate_sheet_edge` + `mate_net::Grow::mated_net` (partial: one-face NURBS sheets that are their surface's whole box, the edge one side). Before, scx's mate always took `Grow::plan` (analytic faces only) and refused every NURBS face as `ExtendUnsupported::Surface`.
+- The pin's route: the edge's distance from the mating surface at the pin's 21 points (at most the tolerance: nothing moves); the surface extended ruled past every side by 1.5 times it (`scx_surface::extend_sides`, its first caller); the section with the mating surface (`Work::section_of`, certified branches); the first piece both neighbours meet, each run on or cut back along its iso of the extension (the pin extends the neighbours' uv curves G1, which on a whole box are these isos); the face takes the extension; the new face's pcurves fitted (`write_pcurves_fitting`, decided up front by `Plan::fitted`; raises reported).
+- Against the pin: pieces are tried nearest the edge's middle first (the pin takes its intersector's first); the pin trims the extension to the new uv box joined with the old one (storage only, the face is the same).
+- Pin probe (sheet_on of the parabola sheet, factors 1.5/10): top onto z = 1.5, 0.6 and the leaning plane, side x = 1 onto y = 1.3 build with the closed-form areas scx gives (2.21841, 0.88737, 1.94440, 1.81435); side onto x = 1.3 and top onto x = -5 are the pin's `NoMatingCurve` (the 1.5 factor is short of the ruled run to x = 1.3). scx: NoSection on x = -5 (tested).
+- Cost (op only, instructions:u, main box): top onto z = 1.5 scx 83.9M vs pin 23.6M (3.5x, the traced section and fitted pcurves; `// perf:` at the site, SD row asked); side onto y = 1.3 scx 11.3M vs pin 9.4M (1.2x).
+- Not yet: procedural one-face sheets (needs `extended_in_turn`'s non-NURBS arms), NURBS faces beside other faces or not whole boxes. Dispatch: the pin's only caller is the offset executive's inset at a shell face (`offset_geometry_creation`); scx-offset does not call `mate_sheet_edge` (reported to the coordinator).
+
+## ledger-surface-5 port slice 2 as built (12-06)
+
+- `Surface::extended_in_turn` (pin `surface/extend/sides.rs`), procedural arms -> `scx_surface::extend_sides_over`
+  (partial). It extends a face's box on any surface. A blend is read on its exact net. A revolution or an extrusion is
+  read on its exact NURBS form over the face. An offset is read on its base, flips included, and grows through
+  `extend_offset_by_distance`. The sides of a revolution round its axis are left, as in the pin
+  (`SideGrown::AroundAxis`). The blend's spine-first side order is scx's fixed u spine. A plane's unbounded sides are
+  not needed: analytic kinds are extended by their callers. Left: the pin's arm that turns the revolution of a circle
+  arc as a torus. The final re-measure is not needed, since each extension keeps the net it stands on.
+- `mate_lamina_edge_to_surface` (`brep::p2`, PF1896), continued: one-face blend, revolution and extrusion sheets now
+  take the slice 1 route, with the face box taken from its straight pcurves. A blend is sectioned on its exact net. An
+  offset sheet is refused typed, because an offset's section is not general yet (PF1904 covers the offset dispatch).
+- Tests:
+  - scx-local mate:
+    - `a_procedural_sheet_s_top_mates_with_planes`: a quarter revolution and a quarter extrusion, closed-form areas;
+    - `a_procedural_sheet_s_side_runs_on_its_ruled_extension`: the extrusion's area is (Q + 1)·10, and the
+      revolution's side, which is round the axis, gives NoSection;
+    - `a_blend_sheet_s_end_mates_with_a_plane`: area π·5.5.
+  - scx-local extend: `a_one_face_blend_grows_along_its_spine`, which covers the test-gaps item for a one-face blend
+    sheet through extend_sheet.
+  - scx-surface extend: `procedural_surfaces_extend_on_every_side_in_turn`.
+
+## ledger-surface-5 port slice 3 as built (12-06)
+
+This slice changes the ledger only: 16 unmapped surface rows, all new at pin 303f928276, are decided.
+
+- `surface/normal_cone.rs`, the #19680 seam-strip proof:
+  - Replaced by `scx_boolean::seam_strip`, following that module's table:
+    - `seam_strip_width`, `point_strip_width`, `sweep_intersection_reach` and `reach_of` -> `width`;
+    - `ConeSource::of`/`cone` and `Sweep::of_extrusion`/`of_net`/`cone` -> `ball_uv` with
+      `Surface::normal_angle_over`. scx reads one cone for every kind from certified normals; the pin uses a
+      closed form per kind;
+    - `tube_within_band` -> the seam's stage-2 `Lying` piece.
+  - Not needed:
+    - `may_have_normal_cones`: every kind has a cone in scx;
+    - `to_segment`: it was only a helper of `tube_within_band`.
+- `blend/fillet_section/station.rs`:
+  - `ders_basis_with_scratch`, `ders_basis_into` and `ders_basis_into_deg3` are the pin's speed split of `ders_basis`.
+    They are replaced by `scx_nurbs_surface::enclose::ders_basis`, which takes its work tables from the caller, and by
+    `NurbsSurface::basis_derivatives`.
+  - `foot_move` is the station Newton's stop by the feet's move (#25627). It is replaced by `scx_algo::krawczyk::newton`,
+    which stops when the step no longer shrinks and has no test relative to the point.
 
 ### ledger-ops-5 port slice 2 as built (12-06): cone keyways (tests only)
 
@@ -56189,3 +56240,48 @@ What stays open in this area's share, all deferred by earlier rulings: `eval::sp
 `refine_circle` and `circle_gap_bound` (PF1389), `eval::collapse::CollapseBounds::of` and
 the `certified_line` net memo (post-parity perf), `ExactRound::create` (PF929, the rational
 exact rounds) and `ChamferDefinition::holds` (PF1897, ledger-blend-11).
+## ledger-offset-5 port slice 1 as built (12-06)
+
+Offset area, pin files `offset_executive/p2.rs`, `p1.rs`, `reach.rs` (rows new at the re-pin
+to 303f928276). The pin's offset tests from those commits were ported to scx-offset
+`tests/repin_shells.rs` first. Each failing one became a row.
+
+- **PF1867, wrong result fixed.** This is the pin's `opposing_opening_tubes_refuse_when_their_original_rails_meet`:
+  a cylinder r 5 cut at y = -4, shelled open at the cut. For a wall over 1 the moved circle
+  misses the opening, and `regions` built a closed void inside the body, so the open face was
+  not opened (t = 2: 1036.66 against 996.8). A prism cylinder face of more than a half turn
+  whose two ends lie on one open plane that its moved circle misses or touches now reads as
+  `Side::Opened`. Its cavity is the moved disc and the wedge the face leaves out, less the
+  tube of the wall's radius about each end (the pin's `opening_tube`). Where the two tubes
+  meet (the wall at least half the opening) the shell refuses `FaceCloses`, naming the open
+  face, as the pin's `refuse_closing_opening` does. The closed form is in the test, to 1e-9,
+  at t = 1, 1.5, 2, 2.5 and 2.99. t = 1 (the moved circle touching the plane) was
+  `Boolean(NonManifold)` and now builds; the pin was not run at t = 1. Refused at 3, 3.01
+  and 4.
+- **Already built by scx:** #22792 split sphere x2 (`mate_pending_periodic_edges` replaced),
+  #18252 two pins under a drafted rim (`offset_face_keeps_surface` replaced), #17130 one
+  chamfer and the ridge.
+- **Not needed / replaced:** `offset_brep_mut` (an accessor), `offset_sheet_surface` (the body
+  of `certified_offset_surface`; its sampled branch is Certify Geometry off, by the #25181
+  ruling), `EdgeBounds::cover`/`covers_edge`/`covers_vertex` (scx deletes the covered recess
+  before the draft, PF1764).
+- **Ignored tests:** #17130 with four top chamfers shelled closed refuses TopologyChanges
+  where the pin builds (PF1869). The #3480 dome-out wrong circle is PF1868 (ledger-offset-3).
+- retries: none. slow-downs: one extra planar Boolean (a union and an intersect) per opened
+  arc, only on the cases that used to give the wrong closed void; not measured. sampled: none.
+  solidcore bugs: none.
+
+## ledger-offset-5 port slice 2 as built (12-06)
+
+PF1869: four plane chamfers round a block's top, shelled closed thicker than they close
+(0.5 chamfers at wall 2), went `TopologyChanges`. The pin's `offset_executive::eliminated_strip`
+(rail_from, ridge_outside, neighbour, rails) is ported whole as `scx_offset::strip`: a plane
+face of one four-edge loop whose opposite edges are convex rails on two non-parallel moving
+planes, all three parallel to one direction, with the neighbours' inset ridge on or inside the
+strip's inset (h(d) at most the body's tolerance). The strips found join the faces
+`drop::collapsing` drops, so `drop::hollow_dropped` deletes them before the offset (N1 and N2
+extended to meet); the pin instead mates the rails' offsets in its executive
+(`is_collapsed_rail`, marked replaced). The pin's three unit tests are ported in `strip`'s test
+module; `repin_shells::a_closed_shell_thicker_than_the_chamfers_round_a_top_has_a_plain_cavity`
+is no longer ignored and builds to its closed form. The tangent-sector check on the rails is the
+strip-to-neighbour normal angle within `scx_local::TANGENT_ANGLE` (planes only).

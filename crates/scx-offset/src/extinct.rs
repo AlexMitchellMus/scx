@@ -110,9 +110,9 @@ pub(crate) fn without_branches(
 
 /// A face's plane with its normal turned out of the solid.
 #[derive(Clone, Copy, PartialEq)]
-struct Halfspace {
-    origin: Point3,
-    outward: Vec3,
+pub(crate) struct Halfspace {
+    pub(crate) origin: Point3,
+    pub(crate) outward: Vec3,
 }
 
 /// Whether face `f` has solid on one side and the outside on the other: a face of the
@@ -127,7 +127,7 @@ fn one_sided(body: &Brep, f: FaceId) -> bool {
 
 /// Face `f`'s plane, its normal turned out of the solid; `None` for a face that is not a
 /// plane, is not [`one_sided`], or has a coordinate that is not finite.
-fn plane_of(body: &Brep, f: FaceId) -> Option<Halfspace> {
+pub(crate) fn plane_of(body: &Brep, f: FaceId) -> Option<Halfspace> {
     let face = body.face(f)?;
     let Surface::Plane(p) = face.surface() else {
         return None;
