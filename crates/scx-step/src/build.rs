@@ -713,6 +713,22 @@ impl Joins {
         self.root.get(&k).copied().unwrap_or(k)
     }
 
+    /// The `EDGE_CURVE` that `e` is made one with ([`Self::merged`]), followed through each
+    /// pair it was made one with in turn (a sliver's edge kept, then made one with another's
+    /// as the next sliver goes), and whether it runs against it; `e` itself where it was not.
+    fn edge(&self, mut e: u64) -> (u64, bool) {
+        let mut against = false;
+        // Each step makes a pair's edge one with another, so no chain is longer than the map.
+        for _ in 0..=self.merged.len() {
+            let Some(&(kept, a)) = self.merged.get(&e) else {
+                break;
+            };
+            e = kept;
+            against ^= a;
+        }
+        (e, against)
+    }
+
     /// Makes `a` and `z` one vertex; false where they already are.
     fn join(&mut self, a: u64, z: u64) -> bool {
         let (ra, rz) = (self.find(a), self.find(z));
@@ -1086,7 +1102,7 @@ impl Reading<'_> {
                     .ok_or_else(|| wrong(oe, oid, "ORIENTED_EDGE"))?;
                 let ec = reference(oid, op, 3)?;
                 // A sliver's edge made one with its pair's other ([`Reading::slivers`]).
-                let (ec, against) = self.joins.merged.get(&ec).copied().unwrap_or((ec, false));
+                let (ec, against) = self.joins.edge(ec);
                 if self.joins.collapsed.contains(&ec) {
                     // No edge at the document's resolution ([`Reading::joins`]).
                     dropped.get_or_insert(ec);

@@ -5978,9 +5978,18 @@ fn sampled_gap(
 }
 
 /// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface`
-/// ([`pcurve_edge_gap`]), asked against each allowance in turn: the first proved within
-/// one records that allowance (a gap proved within it is within it, whatever the bracket's
-/// upper end), the last the bracket's upper end.
+/// ([`pcurve_edge_gap`]), asked against each allowance in turn (ascending): the first proved
+/// within one records that allowance (a gap proved within it is within it, whatever the
+/// bracket's upper end), the last the bracket's upper end.
+///
+/// Each allowance is asked as an [`Aim::Decide`] whose width is the step to the next
+/// allowance (the last's, the step from the one before; a lone allowance's, itself): a
+/// bracket that straddles the allowance within that width leaves the gap to the next
+/// allowance's ask, as a straddle the search could not cut finer always did. Asked as
+/// [`Aim::Against`], a gap equal to an allowance to within the bracket's floor (twice a
+/// procedural net's bound) is never decided, and the search ran on until the budget, which
+/// the blend's caller may leave unlimited (row PF1878: a chamfer on a wrapped pocket's floor
+/// ran past 30 minutes on its 5e-6 ask, its bracket held at `[0, 6.5e-6]`).
 fn within<'a>(
     surface: &Surface,
     pc: &'a Curve2,
@@ -5993,15 +6002,17 @@ fn within<'a>(
     let mut lower = None;
     let last = allowances.len().saturating_sub(1);
     for (k, &allowance) in allowances.iter().enumerate() {
-        match pcurve_edge_gap(
-            surface,
-            pc,
-            curve,
-            &over,
-            Aim::Against(allowance),
-            budget,
-            stop,
-        ) {
+        let next = allowances.get(k + 1).map(|&a| a - allowance);
+        let before = k
+            .checked_sub(1)
+            .and_then(|j| allowances.get(j))
+            .map(|&a| allowance - a);
+        let step = next.or(before).unwrap_or(allowance);
+        let aim = Aim::Decide {
+            allowance,
+            width: if step > 0.0 { step } else { allowance },
+        };
+        match pcurve_edge_gap(surface, pc, curve, &over, aim, budget, stop) {
             Ok(b) if b.exceeds(allowance) == Some(false) => {
                 return Ok((pc, if k < last { allowance } else { b.upper() }));
             }

@@ -898,7 +898,7 @@ pub(crate) fn own_lineage(
 
 /// `changes` with every origin naming an operand's entity `x` replaced by `as_own(x)`, and
 /// no coincidence (an operand's entity found on the body's) listed.
-fn operands_as(mut changes: Changes, as_own: impl Fn(Entity) -> Vec<Origin>) -> Changes {
+pub(crate) fn operands_as(mut changes: Changes, as_own: impl Fn(Entity) -> Vec<Origin>) -> Changes {
     let own = |os: &mut Origins| {
         if os.iter().any(|o| matches!(o, Origin::Operand(..))) {
             let list = os
@@ -936,7 +936,7 @@ fn one_operand(changes: Changes) -> Changes {
 /// What the offset's entity `x` stands for in the body it was offset from, as offsets: a
 /// kept entity the body's of that id, a new one what it came from (`offset`, the offset's
 /// changes).
-fn offset_origins(offset: &Changes, x: Entity) -> Vec<Origin> {
+pub(crate) fn offset_origins(offset: &Changes, x: Entity) -> Vec<Origin> {
     let made = match x {
         Entity::Face(f) => offset.faces.origins(f),
         Entity::Edge(e) => offset.edges.origins(e),
