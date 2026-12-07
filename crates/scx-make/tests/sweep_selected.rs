@@ -1496,6 +1496,61 @@ fn an_arc_past_a_half_turn_slid_aslant_sweeps_its_extrusion() {
     assert_checked_clean(&out);
 }
 
+/// A prism 4 high on a hook: the cubic from `(0, 0)` with controls `(6, 0)` and `(6, 1.5)`
+/// to `(5, 2.1)` (it runs right, curls up and comes back left), closed by lines back by
+/// `(0, 2.1)`.
+fn hook_prism() -> Brep {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let p = scx_num::vector2d::Point2::new;
+    let region = scx_planar::Region::new(
+        vec![
+            scx_planar::Segment::cubic(p(0.0, 0.0), p(6.0, 0.0), p(6.0, 1.5), p(5.0, 2.1)),
+            scx_planar::Segment::line(p(5.0, 2.1), p(0.0, 2.1)),
+            scx_planar::Segment::line(p(0.0, 2.1), p(0.0, 0.0)),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+    scx_make::prism(&[region], &frame, span, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// Row PF1962: the pin's `edge_sweep_higher` of a cubic that turns back across its chord
+/// seen along the slide (its end tangent `(-1, 0.6)` points back against the chord
+/// `(5, 2.1)`), not a chain of conics: the hook prism's top edge slid aslant. Its one span
+/// is regular and runs one way along a direction of its own, so it meets itself nowhere
+/// (`simple_across`) and its exact extrusion is built; the area is `int |C'(t) x v| dt` (by
+/// quadrature), the volume unchanged. Before, `SlidEdge`.
+#[test]
+fn a_cubic_that_turns_back_across_its_chord_sweeps_its_extrusion() {
+    let b = hook_prism();
+    let e = [top_arc(&b)];
+    let before = face_areas(&b);
+    let v = Vec3::new(0.5, -0.25, 2.0);
+    let out = run(&b, &edges(&e), &Motion::Translate(v)).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    let (a, m, c) = (
+        Vec3::new(6.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.5, 0.0),
+        Vec3::new(-1.0, 0.6, 0.0),
+    );
+    let element = |t: f64| {
+        let d = (a * ((1.0 - t) * (1.0 - t)) + m * (2.0 * t * (1.0 - t)) + c * (t * t)) * 3.0;
+        d.cross(v).length()
+    };
+    close(
+        face_areas(&out),
+        before + simpson(element, 0.0, 1.0, 20_000),
+    );
+    close(volume(&out), volume(&b));
+}
+
 /// A rod: the disc of radius 2 about the origin, 4 high.
 fn rod() -> Brep {
     let doc = doc();

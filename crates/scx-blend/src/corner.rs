@@ -717,6 +717,17 @@ pub fn classify(
                 || crate::cliff::square(body, plan, corner)
             {
                 CornerRoute::Built(event)
+            } else if rounds
+                && equal_sizes(plan, asks, blended)
+                && corner.others().len() == 2
+                && crate::turn::crossed(body, corner)
+            {
+                // a join where both supports bend, each across one of the two other edges
+                // (the pin's bevel N x 2 corner, #19144): the two links' rounds share no
+                // support, so they meet as a crossed turn's do, on the mitre, each pair of side
+                // rails apart cut as the pin's `calc_rail_limited_fillet_pair` cuts it
+                // ([`crossed_apart`])
+                CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre))
             } else {
                 CornerRoute::Unsupported { event, row: "BL12" }
             }
@@ -5255,22 +5266,31 @@ pub(crate) fn mitre(
         ((*pa1, other), (*pa0, rest), [0, usize::from(fa1 == fb0)])
     } else {
         // no shared support: a crossed turn (row `PF35`), each rail meeting the other
-        // round's across one of the corner's two other edges
+        // round's across one of the corner's two other edges; where a pair reaches its sharp
+        // edge apart, the pin's split end (`calc_rail_limited_fillet_pair`, [`crossed_apart`])
         let pairs = if (*pa0 - *pb0).length() + (*pa1 - *pb1).length()
             <= (*pa0 - *pb1).length() + (*pa1 - *pb0).length()
         {
-            [(*pa0, *pb0), (*pa1, *pb1)]
+            [(0, 0), (1, 1)]
         } else {
-            [(*pa0, *pb1), (*pa1, *pb0)]
+            [(0, 1), (1, 0)]
         };
-        for (p, q) in pairs {
-            let gap = (p - q).length();
-            if !(gap <= reach) {
-                return Err(CornerError::Apart { gap });
-            }
-        }
         let ellipse = plane_cut(m, n, ua, r, ca.frame().x().as_vec())?;
-        return ends_rounded(all, v, [a, b], &ellipse, pairs[0].0, pairs[1].0, res).map(|()| None);
+        return crossed_apart(
+            body,
+            all,
+            v,
+            [a, b],
+            [[*pa0, *pa1], [*pb0, *pb1]],
+            pairs,
+            [(ca, ua), (cb, ub)],
+            &ellipse,
+            reach,
+            res,
+            budget,
+            stop,
+        )
+        .map(|()| None);
     };
     let gap = (shared.0 - shared.1).length();
     if !(gap <= reach) {
@@ -5299,6 +5319,144 @@ pub(crate) fn mitre(
         .map(|()| None);
     }
     ends_rounded(all, v, [a, b], &ellipse, shared.0, side.0, res).map(|()| None)
+}
+
+/// A crossed turn of two equal plane rounds (row `PF35`), each rail of `a` meeting a rail of
+/// `b` across one of the corner's two other edges, by `pairs` (rail of `a`, rail of `b`), the
+/// rails already trimmed at the mitre plane, at `points` (`a`'s, then `b`'s). Where both pairs
+/// meet, the rounds end on the mitre ellipse between them. Where a pair reaches its sharp edge
+/// apart (both supports bend there, the pin's #19144), its split end is the pin's
+/// `calc_rail_limited_fillet_pair` (`fillet_geom/p5.rs`): the rail nearer the other pair
+/// along the mitre (the shallower round's) ends where it meets the other round, on the
+/// ellipse, and the deeper round runs on to the shallower one's side face and is cut by it
+/// ([`deep_cut`], as [`side_turn`] cuts one side). The mitre runs between the two ends. A
+/// round deeper beside both edges ends on its two cuts and the mitre between
+/// ([`FaceEnd::SideCuts`]); deeper beside one, on the mitre and that cut
+/// ([`FaceEnd::SideCut`]); else on the mitre alone. The pin marches the two rounds' seam
+/// (`srf_srf_intersection`); here it is the ellipse they meet in, exact.
+///
+/// # Errors
+///
+/// Those of [`deep_cut`] and [`rib_on`]; [`CornerError::Faces`] where a rail is missing;
+/// [`CornerError::Shape`] where the mitre's arc between its ends is not found.
+#[allow(clippy::too_many_arguments)]
+fn crossed_apart(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    [a, b]: [At; 2],
+    points: [[Point3; 2]; 2],
+    pairs: [(usize, usize); 2],
+    axes: [(scx_surface::Cylinder, Vec3); 2],
+    ellipse: &PlaneCut,
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), CornerError> {
+    let [pa, pb] = points;
+    let ends = pairs.map(|(i, j)| (pa.get(i).copied(), pb.get(j).copied()));
+    let [(Some(p0), Some(q0)), (Some(p1), Some(q1))] = ends else {
+        return Err(CornerError::Faces);
+    };
+    let apart = |p: Point3, q: Point3| !((p - q).length() <= reach);
+    let gaps = [apart(p0, q0), apart(p1, q1)];
+    // each pair's inner end, the one nearer the other pair along the mitre: of the four
+    // pairings of a pair's points, the shortest arc (a met pair's two points are one)
+    let span = |x: Point3, y: Point3| ellipse.arc(x, y).map_or(f64::INFINITY, |o| o.length());
+    let mut best: Option<(f64, [usize; 2])> = None;
+    for k0 in 0..2 {
+        for k1 in 0..2 {
+            let x = if k0 == 0 { p0 } else { q0 };
+            let y = if k1 == 0 { p1 } else { q1 };
+            let l = span(x, y);
+            if best.is_none_or(|(b, _)| l < b) {
+                best = Some((l, [k0, k1]));
+            }
+        }
+    }
+    let Some((_, inner)) = best else {
+        return Err(CornerError::Shape);
+    };
+    let at = |k: usize, which: usize| match (k, which) {
+        (0, 0) => p0,
+        (0, _) => q0,
+        (_, 0) => p1,
+        _ => q1,
+    };
+    let (x0, x1) = (at(0, inner[0]), at(1, inner[1]));
+    // per side: the deeper face (0 for `a`, 1 for `b`), its rail there, its cut's face and rib
+    let mut cut: [Option<(usize, usize, FaceId, Rib)>; 2] = [None, None];
+    for (k, slot) in cut.iter_mut().enumerate() {
+        if !gaps.get(k).copied().unwrap_or(false) {
+            continue;
+        }
+        let (i, j) = pairs.get(k).copied().ok_or(CornerError::Faces)?;
+        let ik = inner.get(k).copied().ok_or(CornerError::Faces)?;
+        // the inner point is the shallower round's; the other round is the deeper
+        let (deep, shallow, i_deep, i_shallow, d) = if ik == 0 {
+            (b, a, j, i, 1)
+        } else {
+            (a, b, i, j, 0)
+        };
+        let axis = axes.get(d).copied().ok_or(CornerError::Faces)?;
+        let adjust = at(k, ik);
+        let gap = (at(k, 0) - at(k, 1)).length();
+        let (face_s, rib) = deep_cut(
+            body,
+            all,
+            [deep, shallow],
+            [i_deep, i_shallow],
+            axis,
+            adjust,
+            gap,
+            reach,
+            res,
+            budget,
+            stop,
+        )?;
+        *slot = Some((d, i_deep, face_s, rib));
+    }
+    let over = ellipse.arc(x0, x1)?;
+    let curve = ellipse.curve.clone();
+    for (d, x) in [a, b].into_iter().enumerate() {
+        let f = face_at(all, x)?;
+        let shared = rib_on(f, &curve, over, res)?;
+        let mut own: Vec<(usize, FaceId, Rib)> = cut
+            .iter()
+            .flatten()
+            .filter(|c| c.0 == d)
+            .map(|c| (c.1, c.2, c.3.clone()))
+            .collect();
+        own.sort_by_key(|c| c.0);
+        let end = match own.as_mut_slice() {
+            [] => FaceEnd::Rounded {
+                vertex: v,
+                slot: 0,
+                rib: shared,
+            },
+            [(i, face, rib)] => FaceEnd::SideCut {
+                vertex: v,
+                slot: 0,
+                face: *face,
+                ribs: Box::new([shared, rib.clone()]),
+                // the chain runs from rail 0's end: the cut first where rail 0 is the side rail
+                cut_first: *i == 0,
+                off: [None; 2],
+            },
+            [(_, f0, r0), (_, f1, r1)] => FaceEnd::SideCuts {
+                vertex: v,
+                slot: 0,
+                faces: [*f0, *f1],
+                ribs: Box::new([r0.clone(), shared, r1.clone()]),
+            },
+            _ => return Err(CornerError::Faces),
+        };
+        if let Some(e) = f.ends.get_mut(x.2) {
+            *e = end;
+        }
+    }
+    Ok(())
 }
 
 /// Ends both rounds of a mitre at `v` on the one arc of `ellipse` from `p` to `q`, the
@@ -5443,7 +5601,6 @@ fn side_turn(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), CornerError> {
-    let apart = CornerError::Apart { gap };
     // the shallower round: its side end comes first along the mitre from the crossing
     let c0 = ellipse.param(crossing);
     let along = |p: Point3| short_arc(c0, ellipse.param(p)).map_or(f64::INFINITY, |x| x.length());
@@ -5453,6 +5610,72 @@ fn side_turn(
     } else {
         (b, a, ib, ia, sa, bx)
     };
+    let (face_s, cut) = deep_cut(
+        body,
+        all,
+        [deep, shallow],
+        [i_deep, i_shallow],
+        (cyl, u),
+        adjust,
+        gap,
+        reach,
+        res,
+        budget,
+        stop,
+    )?;
+    let mitre_over = ellipse.arc(crossing, adjust)?;
+    let mitre = ellipse.curve.clone();
+    let f = face_at(all, shallow)?;
+    let rib = rib_on(f, &mitre, mitre_over, res)?;
+    if let Some(end) = f.ends.get_mut(shallow.2) {
+        *end = FaceEnd::Rounded {
+            vertex: v,
+            slot: 0,
+            rib,
+        };
+    }
+    let f = face_at(all, deep)?;
+    let shared = rib_on(f, &mitre, mitre_over, res)?;
+    // the chain runs from rail 0's end: the cut first where rail 0 is the side rail
+    let cut_first = i_deep == 0;
+    if let Some(end) = f.ends.get_mut(deep.2) {
+        *end = FaceEnd::SideCut {
+            vertex: v,
+            slot: 0,
+            face: face_s,
+            ribs: Box::new([shared, cut]),
+            cut_first,
+            off: [None; 2],
+        };
+    }
+    Ok(())
+}
+
+/// The deeper round's cut by the shallower one's side face beside one sharp edge (row
+/// `BL64a`, the pin's `calc_fillet_int_side_face`; both sides of a crossed turn, the pin's
+/// `calc_rail_limited_fillet_pair`): the deeper round's side rail `i_deep` run on to the side
+/// face of the shallower round's rail `i_shallow`, and the cut from `adjust` (the shallower
+/// side rail's end on the mitre) to that rail's new end. Answers the side face and the cut.
+///
+/// # Errors
+///
+/// As [`side_turn`]'s, `gap` the [`CornerError::Apart`] named where the side face is neither
+/// a plane nor a cylinder or the deeper rail misses it.
+#[allow(clippy::too_many_arguments)]
+fn deep_cut(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    [deep, shallow]: [At; 2],
+    [i_deep, i_shallow]: [usize; 2],
+    (cyl, u): (scx_surface::Cylinder, Vec3),
+    adjust: Point3,
+    gap: f64,
+    reach: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(FaceId, Rib), CornerError> {
+    let apart = CornerError::Apart { gap };
     let face_s = face_at(all, shallow)?
         .rails
         .get(i_shallow)
@@ -5506,42 +5729,19 @@ fn side_turn(
         }
         _ => return Err(apart),
     };
-    let mitre_over = ellipse.arc(crossing, adjust)?;
-    let mitre = ellipse.curve.clone();
-    let f = face_at(all, shallow)?;
-    let rib = rib_on(f, &mitre, mitre_over, res)?;
-    if let Some(end) = f.ends.get_mut(shallow.2) {
-        *end = FaceEnd::Rounded {
-            vertex: v,
-            slot: 0,
-            rib,
-        };
-    }
-    let f = face_at(all, deep)?;
-    let shared = rib_on(f, &mitre, mitre_over, res)?;
-    let cut = Rib {
-        grown: None,
-        curve: cut_curve,
-        over: cut_over,
-        on_blend,
-        on_face: Some(on_face),
-        sampled,
-        stands: None,
-        standoff: None,
-    };
-    // the chain runs from rail 0's end: the cut first where rail 0 is the side rail
-    let cut_first = i_deep == 0;
-    if let Some(end) = f.ends.get_mut(deep.2) {
-        *end = FaceEnd::SideCut {
-            vertex: v,
-            slot: 0,
-            face: face_s,
-            ribs: Box::new([shared, cut]),
-            cut_first,
-            off: [None; 2],
-        };
-    }
-    Ok(())
+    Ok((
+        face_s,
+        Rib {
+            grown: None,
+            curve: cut_curve,
+            over: cut_over,
+            on_blend,
+            on_face: Some(on_face),
+            sampled,
+            stands: None,
+            standoff: None,
+        },
+    ))
 }
 
 /// The spine parameter where line rail `rail` meets `side` (a plane or a cylinder), nearest

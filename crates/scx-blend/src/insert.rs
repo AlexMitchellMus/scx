@@ -6312,6 +6312,7 @@ fn refuse_ends(
                 | FaceEnd::Open { .. }
                 | FaceEnd::Mitred { .. }
                 | FaceEnd::SideCut { .. }
+                | FaceEnd::SideCuts { .. }
                 | FaceEnd::Lens { .. } => {}
             }
         }
@@ -6902,6 +6903,38 @@ impl Insert<'_> {
                             mitred.push((c, r, k, chain));
                             first.ok_or(InsertError::Rib { vertex: *vertex })?
                         }
+                        // a crossed turn apart beside both sharp edges (the pin's
+                        // `calc_rail_limited_fillet_pair`): a side face's cut, the mitre
+                        // shared with the shallower round, the other side face's cut
+                        FaceEnd::SideCuts {
+                            vertex,
+                            slot,
+                            faces,
+                            ribs: three,
+                        } => {
+                            let [cut0, mitre, cut1] = &**three;
+                            let mut chain = Vec::with_capacity(3);
+                            for (i, (face, cut)) in
+                                [(faces[0], cut0), (faces[1], cut1)].into_iter().enumerate()
+                            {
+                                for t in [cut.over().min(), cut.over().max()] {
+                                    self.vertex_or_new(*vertex, cut.curve().point(t), face)?;
+                                }
+                                let id = self.rib(*vertex, cut.curve(), cut.over())?;
+                                self.sampled(id, cut);
+                                let on_face = cut.on_face().ok_or(InsertError::Loop { face })?;
+                                self.grow(face, cut)?;
+                                cuts.push((face, id, on_face.clone(), cut.over()));
+                                side_cuts.push((id, face, (c, r), [None; 2]));
+                                if i == 1 {
+                                    chain.push(self.shared(*vertex, Some(*slot), mitre)?);
+                                }
+                                chain.push(id);
+                            }
+                            let first = chain.first().copied();
+                            mitred.push((c, r, k, chain));
+                            first.ok_or(InsertError::Rib { vertex: *vertex })?
+                        }
                         // a crest end (row NG4): the end face's cut, then the section to the
                         // run-out rail's end; `Q`, on the support's edge there, is where that
                         // edge re-ends (the corner's re-end finds it on the edge)
@@ -7298,6 +7331,7 @@ impl Insert<'_> {
                             touched.push(*face);
                         }
                         FaceEnd::Cuts { cuts: two, .. } => touched.extend(two.iter().map(|c| c.0)),
+                        FaceEnd::SideCuts { faces, .. } => touched.extend(faces),
                         FaceEnd::Lens { face, .. } => touched.push(*face),
                         _ => {}
                     }
@@ -12325,7 +12359,9 @@ impl Insert<'_> {
                         vec![section, cut]
                     })
                 }
-                Some(FaceEnd::Lens { ribs: three, .. }) => Some(three.iter().collect()),
+                Some(FaceEnd::Lens { ribs: three, .. } | FaceEnd::SideCuts { ribs: three, .. }) => {
+                    Some(three.iter().collect())
+                }
                 _ => None,
             };
             match (f.ends().get(k), walked) {

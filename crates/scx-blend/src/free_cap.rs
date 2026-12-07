@@ -50,13 +50,14 @@
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::{OnSurface, Surface, curve_on_surface};
 
 use crate::corner::{self, Cap, EndPlane, Spoke, SpokeKind};
@@ -236,19 +237,62 @@ fn walls(
         body.face(f)
             .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
     };
-    if !ends.iter().all(|&f| planar(f)) {
-        return None;
-    }
     let tol = body.resolution().approx().mm();
     let straight =
         supports.iter().all(|&f| planar(f)) && body.edge(e).is_some_and(|g| is_line(g, tol));
+    let flat = ends.map(planar);
+    match flat {
+        [true, true] => {}
+        // one end face curved (row LB54): its tangent plane at `v` stands in for its plane
+        // in [`end_plane`]'s choice, and the end is capped there only on the planar one;
+        // any other end is the free cap's, as before
+        [true, false] | [false, true] => {
+            let curved = if flat[0] { ends[1] } else { ends[0] };
+            let normals = ends.map(|f| {
+                if f == curved {
+                    tangent_outward(body, f, v)
+                } else {
+                    outward(body, f)
+                }
+            });
+            let on = straight
+                .then(|| end_plane(body, plan, (v, e), middle, supports, ends, normals))
+                .flatten()?;
+            return (on.face != curved).then_some(Walls::Plane(on));
+        }
+        [false, false] => return None,
+    }
+    let normals = ends.map(|f| outward(body, f));
     match straight
-        .then(|| end_plane(body, plan, (v, e), middle, supports, ends))
+        .then(|| end_plane(body, plan, (v, e), middle, supports, ends, normals))
         .flatten()
     {
         Some(on) => Some(Walls::Plane(on)),
         None => (middle.len() == 1).then_some(Walls::Cut),
     }
+}
+
+/// The unit outward normal of the curved face `f` at its vertex `v` (away from the solid): its
+/// surface's normal at the vertex's foot on it. `None` where the foot is not found.
+fn tangent_outward(body: &Brep, f: FaceId, v: VertexId) -> Option<Vec3> {
+    let face = body.face(f)?;
+    let at = body.vertex(v)?.point();
+    let s = face.surface();
+    // perf: one inversion, only at a crowded end beside a curved end face (row LB54)
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let foot = s
+        .invert(at, None, None, &mut budget, &stop)
+        .ok()?
+        .into_foot();
+    if (s.point(foot.at) - at).length() > body.resolution().approx().mm() {
+        return None;
+    }
+    let n = s.normal(foot.at, [Approach::Above; 2])?.as_vec();
+    Some(if face.shell(FaceSide::Front).region().is_solid() {
+        -n
+    } else {
+        n
+    })
 }
 
 /// The end face whose plane closes the round of `e` at its end `v`, where two plane end faces
@@ -290,6 +334,7 @@ pub(crate) fn end_plane(
     middle: &[EdgeId],
     supports: [FaceId; 2],
     ends: [FaceId; 2],
+    normals: [Option<Vec3>; 2],
 ) -> Option<EndPlane> {
     let bend = corner::bend_of(plan, e)?;
     let [s0, s1] = supports;
@@ -304,7 +349,7 @@ pub(crate) fn end_plane(
         })
     };
     let sides = [side(s0)?, side(s1)?];
-    let normals = [outward(body, f0)?, outward(body, f1)?];
+    let normals = [normals[0]?, normals[1]?];
     let mut sharp = [false; 2];
     for (((s, side), n), sharp) in supports.into_iter().zip(sides).zip(normals).zip(&mut sharp) {
         let across = corner::into_face(body, s, side, v).ok()?.dot(n);
