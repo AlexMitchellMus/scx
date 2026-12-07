@@ -167,3 +167,44 @@ fn rounds_on_both_walls_build_at_the_largest_size_the_pin_builds() {
     walls.extend(wall_edges(&b, 7.0));
     builds_as_the_pin(&b, walls, 1.44, 8676.485289841305);
 }
+
+/// The pin's largest size: `(43.25 + 14m) / (2(R + 7 - m))` for the spindle's arc, less its fit
+/// margin (1000 of the edge's accuracy, 1e-5): the ball that still reaches the x = -7 wall
+/// across its side edges at the edge's ends.
+const FITS: f64 = 1.448613690711697 - 0.01;
+
+/// Asked past it, the round is refused as too large at the pin's size, on the wall it is off.
+fn refused_at_the_pins_fit(b: &Brep, edges: Vec<EdgeId>, r: f64) {
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    match with_cx(|cx| blend(b, &[ask], cx)) {
+        Err(scx_blend::InsertError::TooLarge { fits, site, .. }) => {
+            assert!((fits - FITS).abs() <= 1e-9, "fits {fits}, the pin's {FITS}");
+            let at = site.and_then(|s| s.at).expect("the side edge point");
+            assert!((at.x + 7.0).abs() <= 1e-9, "on the x = -7 wall, at {at:?}");
+        }
+        other => panic!("r {r}: {:?}", other.map(|_| ())),
+    }
+}
+
+/// The pin's `rounds_on_a_slots_walls_in_a_revolved_body_stop_at_its_ceiling`, past its
+/// largest size: all three edges at 1.45 and 2 (`untraced_round_leaves_its_face`,
+/// `largest_round_reaching_its_face`).
+#[test]
+fn rounds_on_both_walls_past_the_largest_size_are_refused_at_it() {
+    let b = body();
+    let mut all = wall_edges(&b, -7.0);
+    all.extend(wall_edges(&b, 7.0));
+    refused_at_the_pins_fit(&b, all.clone(), 1.45);
+    refused_at_the_pins_fit(&b, all, 2.0);
+}
+
+/// The same for the one-piece wall's edge alone at 2.
+#[test]
+fn a_round_on_the_one_piece_wall_past_the_largest_size_is_refused_at_it() {
+    let b = body();
+    refused_at_the_pins_fit(&b, wall_edges(&b, -7.0), 2.0);
+}
