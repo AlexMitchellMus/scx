@@ -1108,7 +1108,10 @@ fn plane_turned_off(
                         return None;
                     }
                     let (d, r) = (square(c.frame().origin()).length(), c.radius().mm());
-                    ((d - r).max(0.0), d + r)
+                    // the circle's points lie |d - r| to d + r from the axis: a circle about
+                    // the axis (d = 0) is r from it all round (row PF1919: not 0, which read
+                    // every coaxial ring's foot as near its rim and left it to the sections)
+                    ((d - r).abs(), d + r)
                 }
                 _ => return None,
             },
