@@ -20,6 +20,7 @@ use scx_local::{Deleted, LocalError, delete_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -515,4 +516,56 @@ fn a_small_cap_s_flat_deleted_gives_the_ball() {
     assert_eq!(g.len(), 1);
     let done = healed(&b, &g, 4.0 / 3.0 * PI * 125.0);
     assert_eq!(done.body.faces().count(), 1);
+}
+
+/// The plate `0..160 x 0..100 x 0..10` whose corner at `(160, 100)` is cut by the circle of
+/// radius 32.5 about `(130, 67.5)`, a sketched bevel from `(160, bevel)` on the side to the
+/// circle at 40 degrees standing for the corner between them (SolidCraft's
+/// `deleting_a_sketched_chamfer_beside_a_round_corner_gives_the_sharp_corner`). Returns the
+/// body and the bevel face.
+fn bevelled_arc_corner_plate(bevel: f64) -> (Brep, FaceId) {
+    let (c, r) = (p(130.0, 67.5), 32.5);
+    let a = 40f64.to_radians();
+    let (sin, cos) = fmath::sin_cos(a);
+    let on = p(c.x + r * cos, c.y + r * sin);
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(160.0, 0.0)),
+        Segment::line(p(160.0, 0.0), p(160.0, bevel)),
+        Segment::line(p(160.0, bevel), on),
+        Segment::arc(c, on, p(130.0, 100.0), Sense::Forward),
+        Segment::line(p(130.0, 100.0), p(0.0, 100.0)),
+        Segment::line(p(0.0, 100.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let m = scx_make::extrude(
+        &region,
+        &common::plain(),
+        scx_make::Span::new(mm(0.0), mm(10.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let bevel = m.faces.walls[0][2];
+    (m.body, bevel)
+}
+
+/// The plate with its sharp corner: the side `x = 160` meets the circle at `y = 80`, the
+/// crossing on the circle's arc toward the corner (the other, at `y = 55`, is past the side's
+/// far end of the arc). Area: the polygon to the chord plus the circular segment over it.
+fn sharp_arc_corner_plate_volume() -> f64 {
+    let (r, from) = (32.5_f64, fmath::atan(12.5 / 30.0));
+    let turn = PI / 2.0 - from;
+    let polygon = 160.0 * 100.0 - 0.5 * 30.0 * 20.0;
+    10.0 * (polygon + 0.5 * r * r * (turn - fmath::sin(turn)))
+}
+
+/// PF1795: the bevel deleted gives the sharp corner. At `bevel = 65` the side's own line meets
+/// the circle nearer its old end at `y = 55` (on the side's far, wrong arc), the circle's arc
+/// at `y = 80`; the two must close on one section line.
+#[test]
+fn a_sketched_bevel_beside_a_round_corner_deleted_gives_the_sharp_corner() {
+    for bevel in [70.0, 65.0] {
+        let (b, f) = bevelled_arc_corner_plate(bevel);
+        let done = healed(&b, &[f], sharp_arc_corner_plate_volume());
+        assert_eq!(done.body.faces().count(), 7, "bevel {bevel}");
+    }
 }
