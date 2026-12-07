@@ -58707,3 +58707,9 @@ Builder ledger-blend-39, branch `area-ledger-blend39-2`. Ledger and docs only (n
   `tangent_rollover::contact_at` is ledger-blend-36's (PF1929, `area-ledger-blend36-1` maps it replaced).
 - Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
   pin-shape: none.
+
+## ledger-blend-43 port slice 1 as built (12-06, area-ledger-blend43-1): #18506 builds at the size it names (tests + ledger)
+
+- Test: `slot_in_revolved_body::rounds_at_the_pins_named_size_build_as_the_pin`. At the size the pin's #18506 refusal names, 1.438613690711697, the one-piece wall's round builds at the pin's volume 8701.369850788946 and all three wall edges at 8676.5763542222 (pin probe on the app's body), each a sound solid within 1e-9 relative. scx builds both on main. Removed: none.
+- Ledger: `edge_refusals::untraced_round_leaves_its_face` -> ported (`insert::reaching_fit` + `fit::wholly_off_face`) and `largest_round_reaching_its_face` -> ported (`fit::largest_reaching_face`), built by ledger-blend-24 slice 2. Notes only, still partial: `tangent_rollover::sections` / `is_ball_at` (the #18506 use is `fit::section_at`; the past-domain read is PF1929), `chain_seams::chain_seam_turns` / `seam_turns_for_open_round` (the #25928 delta, the sphere branch, is replaced by the one pass of ledger-blend-7/8; the open-round arm's conditions are not yet checked against the pin's overflow and roll-over steps).
+- sampled: none. retries: none. slow-downs: none (a test and the ledger only; the new test takes 36 s, as the file's other built cases). solidcore bugs: none. pin-shape: none.

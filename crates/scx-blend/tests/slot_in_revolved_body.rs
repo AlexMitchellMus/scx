@@ -208,3 +208,18 @@ fn a_round_on_the_one_piece_wall_past_the_largest_size_is_refused_at_it() {
     let b = body();
     refused_at_the_pins_fit(&b, wall_edges(&b, -7.0), 2.0);
 }
+
+/// The size the pin's refusal names, as it prints it.
+const NAMED: f64 = 1.438613690711697;
+
+/// At the pin's named size itself the rounds build, at the pin's volumes (the pin probe on the
+/// app's body): the size a refusal names is one the insert takes.
+#[test]
+fn rounds_at_the_pins_named_size_build_as_the_pin() {
+    let b = body();
+    let wall = wall_edges(&b, -7.0);
+    builds_as_the_pin(&b, wall.clone(), NAMED, 8701.369850788946);
+    let mut all = wall;
+    all.extend(wall_edges(&b, 7.0));
+    builds_as_the_pin(&b, all, NAMED, 8676.5763542222);
+}
