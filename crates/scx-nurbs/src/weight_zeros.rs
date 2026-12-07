@@ -45,15 +45,19 @@ fn gamma(n: usize) -> f64 {
 }
 
 /// The smallest step between doubles at `u`: the nearer of its neighbours.
-fn step_at(u: f64) -> f64 {
+#[must_use]
+pub fn step_at(u: f64) -> f64 {
     (u - u.next_down()).min(u.next_up() - u)
 }
 
 /// A zero of the weight polynomial `coefficients` (Bernstein, `t` from the first one, over a
 /// span of width `h`) proved within one step of doubles at the end `at`: its distance bound
-/// in the parameter; `None` where none is proved. `rounding` is the relative error the
-/// coefficients may carry from the knot insertions that made them.
-fn near_zero(coefficients: &[f64], h: f64, at: f64, rounding: usize) -> Option<f64> {
+/// in the parameter; `None` where none is proved. `rounding` is the number of rounded
+/// operations the coefficients may carry from the knot insertions that made them (their
+/// relative error is at most `gamma(rounding)`). The surface check reads each patch side's
+/// weights through it.
+#[must_use]
+pub fn zero_by_end(coefficients: &[f64], h: f64, at: f64, rounding: usize) -> Option<f64> {
     let p = coefficients.len().checked_sub(1)?;
     let &b0 = coefficients.first()?;
     let step = step_at(at);
@@ -128,7 +132,7 @@ impl<const D: usize> NurbsCurve<D> {
             let &[lo, hi] = ends else { continue };
             let h = hi - lo;
             let w: Vec<f64> = span.iter().map(|&(_, w)| w).collect();
-            if let Some(distance) = near_zero(&w, h, lo, rounding) {
+            if let Some(distance) = zero_by_end(&w, h, lo, rounding) {
                 return Err(NurbsError::WeightZeroNearDomain {
                     at: lo,
                     distance,
@@ -136,7 +140,7 @@ impl<const D: usize> NurbsCurve<D> {
                 });
             }
             let back: Vec<f64> = w.iter().rev().copied().collect();
-            if let Some(distance) = near_zero(&back, h, hi, rounding) {
+            if let Some(distance) = zero_by_end(&back, h, hi, rounding) {
                 return Err(NurbsError::WeightZeroNearDomain {
                     at: hi,
                     distance,

@@ -13,7 +13,7 @@
 
 use scx_curve::{GapClosed, GapFix, close_gap};
 use scx_num::budget::{Budget, Stop};
-use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
 
 fn line(a: [f64; 3], b: [f64; 3]) -> NurbsCurve<3> {
     let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
@@ -97,4 +97,23 @@ fn collinear_ends_close_on_a_proved_overlap() {
         curves[1].point(0.0, Approach::Above).unwrap(),
         [0.99, 0.0, 0.0]
     );
+}
+
+/// The pin's `issue_2009_trim_gap_unfixed_without_end_points` (a curve with no points): not
+/// portable as a gap case, since no [`NurbsCurve`] has no points (row `TG138`). What holds
+/// instead is that none can be made: the control points must be the knot vector's count, and
+/// a knot vector needs its degree's worth of knots, so [`close_gap`] has nothing to refuse.
+#[test]
+fn a_curve_with_no_points_cannot_be_made() {
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let err = NurbsCurve::<3>::new(kv, Vec::new(), None).unwrap_err();
+    assert_eq!(
+        err,
+        NurbsError::PointCount {
+            count: 0,
+            expected: 2
+        }
+    );
+    assert!(KnotVector::new(1, Vec::new()).is_err());
+    assert!(KnotVector::new(0, Vec::new()).is_err());
 }

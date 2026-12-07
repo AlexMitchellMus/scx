@@ -828,7 +828,8 @@ pub(crate) fn cornered(
                 .flatten()
                 .reduce(|a, b| a + b);
             let over = n.domain();
-            let given = Surface::Nurbs(std::sync::Arc::new(n));
+            let n = std::sync::Arc::new(n);
+            let given = Surface::Nurbs(n.clone());
             // A quadric where one is proved within the allowance (SP2b); otherwise the
             // surface the file writes, exactly (SP5), or closed within the allowance.
             match recognize(&given, &over, rec.accuracy, rec.budget, rec.stop)
@@ -838,7 +839,13 @@ pub(crate) fn cornered(
                     r.surface,
                     Some(closed.map_or(r.deviation, |c| c + r.deviation)),
                 )),
-                None => Ok((given, closed)),
+                // Kept as the file's net: refused at once where a zero of its weights lies
+                // within a double's step of a patch corner along a side, where no enclosure
+                // of it can settle (PF1810, the surface form of `edge_curve`'s check).
+                None => n
+                    .check_weight_zeros()
+                    .map(|()| (given, closed))
+                    .map_err(|e| surface_err(SurfaceError::Nurbs(e))),
             }
         }
         geom::Surface::Revolution { profile, axis } => {

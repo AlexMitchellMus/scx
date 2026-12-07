@@ -103,6 +103,7 @@ pub mod sweeps;
 mod sweeps_tests;
 mod toward;
 mod turns;
+mod weight_zeros;
 
 pub use across::{Across, AcrossError, SideDiameter};
 pub use bernstein::BernsteinForm;

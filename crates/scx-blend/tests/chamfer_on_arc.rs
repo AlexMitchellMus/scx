@@ -200,3 +200,17 @@ fn issue_2546_chamfers_past_the_rounds_radius_are_refused_naming_it() {
         assert!((fits - 5.0).abs() < 1e-12, "d {d}: {fits}");
     }
 }
+
+/// #2546 (`assert_builds(limit - 1e-7)`): just below the limit the chamfer builds, at the
+/// closed form, as the pin builds it. (Row `TG134`: the row's premise, a `TooLarge` naming
+/// about 4.99993, is stale: from 4.999986 up to the limit scx ends in a `Defect`, the
+/// finish's `DogLeg`, a bug, not a refusal.)
+#[test]
+#[ignore = "PF1834"]
+fn issue_2546_a_chamfer_just_below_the_limit_builds_at_the_closed_form() {
+    let b = rounded_cube();
+    let limit = 5.0 - RESOLUTION / SQRT_2;
+    for d in [4.999985, 4.999986, 4.99999, limit - 1e-6, limit - 1e-7] {
+        assert_builds(&b, d);
+    }
+}
