@@ -454,6 +454,7 @@ fn fold(
             return Err(ProceduralError::SelfIntersecting {
                 at: Point2::new(um, v),
                 radius: c2 * c2.sqrt() / w.abs(),
+                owed: None,
             });
         }
         let room = um > u0 && um < u1;

@@ -175,13 +175,13 @@ pub use extend::{
     ACROSS_STOP, ByDistance, ContinueAs, Continuity, Extended, ExtendedSides, Joint, MARGIN_ANGLE,
     MARGIN_BASIS, MARGIN_STATIONS, SideGrown, SideMargins, extend, extend_by_distance,
     extend_by_distance_at, extend_by_margin, extend_by_side_margins, extend_offset_by_distance,
-    extend_sides, grown_by, grown_by_sides,
+    extend_sides, extend_sides_over, grown_by, grown_by_sides,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
 };
 pub use gap::{
-    Aim, Bracket, GapError, Short, curve_curve_gap, curve_surface_gap, pcurve_edge_gap,
+    Aim, Bracket, GapError, NEAR, Short, curve_curve_gap, curve_surface_gap, pcurve_edge_gap,
     point_curve_gap, seam_angle, vertex_curve_gap,
 };
 pub use geodesic_offset::{

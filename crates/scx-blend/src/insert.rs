@@ -12062,7 +12062,8 @@ impl Insert<'_> {
         else {
             return Ok(Some(false));
         };
-        match curve_curve_gap(cb, ib, ca, ia, Aim::Against(self.reach), budget, self.stop) {
+        // a straddle within [`scx_surface::NEAR`] of the reach is `None` (PF1895)
+        match curve_curve_gap(cb, ib, ca, ia, Aim::near(self.reach), budget, self.stop) {
             Ok(g) => Ok(g.exceeds(self.reach).map(|over| !over)),
             Err(GapError::Undecided {
                 why: Short::Exhausted(e),

@@ -280,6 +280,37 @@ fn a_chamfer_of_two_offsets_round_trips() {
     }
 }
 
+/// The pin's #25564 record tests (`a_chamfer_with_a_zero_normal_offset_round_trips`,
+/// `a_stored_chamfer_distinguishes_centres_on_opposite_sides_of_a_support`): a chord's
+/// offsets keep their signs, so cuts whose centres lie on opposite sides of a support but
+/// stand as far from it read back apart, and a zero offset (the centre on a support) reads
+/// back zero. The pin also refuses a record whose stored distances disagree with the signs;
+/// scx stores the signed offsets alone (nothing derived beside them), so there is no second
+/// copy to disagree.
+#[test]
+fn a_chamfer_of_signed_offsets_keeps_its_signs() {
+    let w = 35_f64.to_radians();
+    let (sin, cos) = (scx_num::fmath::sin(w), scx_num::fmath::cos(w));
+    for (a, b) in [
+        (0.0, 0.5 * sin),
+        (-0.5 * sin, 0.2),
+        (0.5 * sin, 0.2),
+        (1.0, -0.5 * cos),
+        (-0.0, 1.0),
+    ] {
+        let blend = square(Size::Offsets([mm(a), mm(b)]), Section::Chord);
+        round_trip(&blend);
+        let back: Blend = from_bin(&bin(&blend)).unwrap();
+        let Size::Offsets([ra, rb]) = back.size() else {
+            panic!("{:?}", back.size());
+        };
+        assert_eq!(
+            [ra.mm().to_bits(), rb.mm().to_bits()],
+            [a.to_bits(), b.to_bits()]
+        );
+    }
+}
+
 #[test]
 fn a_chamfer_of_two_held_setbacks_round_trips() {
     for (a, b) in [(0.3, 1.0), (2.0, 1.0), (2.5e-9, 1e12), (0.1 + 0.2, 0.3)] {

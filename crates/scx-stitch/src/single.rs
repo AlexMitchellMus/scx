@@ -108,8 +108,8 @@ impl Outcome for Sewn {
 ///
 /// - [`StitchError`] as [`stitch`](crate::stitch) gives for its pieces: a piece's own
 ///   vertices within coincidence of each other are one vertex and its own coincident open
-///   edges one seam (the own pass), but two joined by an edge that may be shorter than twice
-///   their distance are
+///   edges one seam (the own pass), a short open edge between two squeezed away, but two
+///   joined by a short edge it does not squeeze are
 ///   [`StitchRefusal::VerticesWithinCoincidence`](crate::StitchRefusal::VerticesWithinCoincidence),
 ///   naming the piece as the operand; an open edge left for `want` [`Want::Solid`] is
 ///   [`StitchRefusal::NotSolid`](crate::StitchRefusal::NotSolid).
