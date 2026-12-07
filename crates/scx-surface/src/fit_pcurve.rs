@@ -765,6 +765,36 @@ struct UvSource {
     /// limit there and the other coordinate's own value (the chart's lift of an axis point
     /// is not finite).
     limits: [Option<Point2>; 2],
+    /// On a cone, the curve and the cone's axes, radius and slope: its chart's `v` is a
+    /// point's height, which off the cone is not its foot's ([`ConeFoot`]).
+    cone: Option<ConeFoot>,
+}
+
+/// The foot on a cone of a point off it, for [`UvSource`]: in the half plane of the axis
+/// through the point, at `(rho, v)`, the nearest point of the line `r + k v` is at
+/// `(v + k (rho - r)) / (1 + k^2)`; the angle is the chart's. The chart's own `v`, the
+/// point's height, puts the uv's image off by the point's distance over `cos(half_angle)`
+/// (the pin drops an edge onto its face by the nearest point, SMLib's trims).
+struct ConeFoot {
+    curve: Curve,
+    axes: Axes,
+    radius: f64,
+    slope: f64,
+}
+
+impl ConeFoot {
+    /// The foot's `v` of the curve's point at `t`, whose height is `v`.
+    fn v<T: Trig>(&self, t: T, v: T) -> T {
+        let q = self.curve.point_over(t);
+        let l = T::lift;
+        let (o, x, y) = (self.axes.o, self.axes.x, self.axes.y);
+        let d = [q.x - l(o.x), q.y - l(o.y), q.z - l(o.z)];
+        let along = |a: scx_num::vector3d::Vec3| d[0] * l(a.x) + d[1] * l(a.y) + d[2] * l(a.z);
+        let (px, py) = (along(x), along(y));
+        let rho = (px * px + py * py).sqrt();
+        let k = self.slope;
+        (v + l(k) * (rho - l(self.radius))) / l(1.0 + k * k)
+    }
 }
 
 impl UvSource {
@@ -883,11 +913,21 @@ impl UvSource {
             breaks.extend(on_chart.iter().skip(1).map(|c| c.over().min()));
             breaks.sort_unstable_by(f64::total_cmp);
         }
+        let cone = match surface {
+            Surface::Cone(c) => Some(ConeFoot {
+                curve: curve.clone(),
+                axes,
+                radius: c.radius().mm(),
+                slope: c.slope(),
+            }),
+            _ => None,
+        };
         Ok(Self {
             on_chart,
             over,
             breaks,
             limits,
+            cone,
         })
     }
 }
@@ -921,7 +961,10 @@ impl CurveFn<2> for UvSource {
             match self.on_chart.get(i).or_else(|| self.on_chart.last()) {
                 Some(piece) => {
                     let p = piece.point_over(t);
-                    [p.x, p.y]
+                    match &self.cone {
+                        Some(cone) => [p.x, cone.v(t, p.y)],
+                        None => [p.x, p.y],
+                    }
                 }
                 None => [T::lift(f64::NAN); 2],
             }
