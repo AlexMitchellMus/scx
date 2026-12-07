@@ -420,29 +420,67 @@ fn a_uv_trim_with_a_pole_end_keeps_its_short_other_end() {
     }
 }
 
-/// The pin's `assert_runs_with_partner` (#21524), as the bound it proves: the UV curve and
-/// the same curve trimmed as a model curve on `z = 0` (which also loses a short span that
-/// is no pole) lie within the zone tolerance of each other at one parameter. The pin proves
-/// it in closed form on its knots; the pieces here are mapped differently (`runs` module
-/// docs), so it is sampled.
+/// A bound on the largest distance between two polynomial curves of one degree over one
+/// domain, certified by the convex hull property: both are refined onto the union of their
+/// knots (each knot at the larger multiplicity), where their difference is the curve of the
+/// control points' differences, which lies in the hull of those, so within their largest
+/// length. (Rounding in the refinement is a few ulps of the points.)
+fn hull_gap(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> f64 {
+    assert_eq!(a.degree(), b.degree());
+    assert_eq!(a.domain(), b.domain());
+    let d = a.domain();
+    let mut inner: Vec<f64> = a
+        .knots()
+        .iter()
+        .chain(b.knots())
+        .copied()
+        .filter(|&u| u > d.min() && u < d.max())
+        .collect();
+    inner.sort_by(f64::total_cmp);
+    inner.dedup();
+    let (mut ra, mut rb) = (a.clone(), b.clone());
+    for u in inner {
+        let m = a
+            .knot_vector()
+            .multiplicity(u)
+            .max(b.knot_vector().multiplicity(u));
+        ra = ra
+            .insert_knot(u, m - a.knot_vector().multiplicity(u))
+            .unwrap();
+        rb = rb
+            .insert_knot(u, m - b.knot_vector().multiplicity(u))
+            .unwrap();
+    }
+    assert_eq!(ra.knots(), rb.knots());
+    ra.points()
+        .iter()
+        .zip(rb.points())
+        .map(|(p, q)| dist(*p, *q))
+        .fold(0.0, f64::max)
+}
+
+/// The pin's `assert_runs_with_partner` (#21524): the UV curve and the same curve trimmed
+/// as a model curve on `z = 0` (which also loses a short span that is no pole) lie within
+/// the zone tolerance of each other. The bound is the pin's closed form, read on the curves
+/// refined onto one knot vector ([`hull_gap`]: the control points' difference), and the
+/// samples at 257 parameters, which it must hold, are inside it.
 fn assert_runs_with_partner(
     original: &NurbsCurve<2>,
     trimmed: &NurbsCurve<2>,
     range: Extent1d,
     label: &str,
 ) {
-    let lifted = NurbsCurve::new(
-        original.knot_vector().clone(),
-        original
-            .points()
-            .iter()
-            .map(|q| [q[0], q[1], 0.0])
-            .collect(),
-        None,
-    )
-    .unwrap();
-    let partner = lifted.zone_trimmed(range, ZONE).unwrap();
+    let lift = |c: &NurbsCurve<2>| {
+        NurbsCurve::new(
+            c.knot_vector().clone(),
+            c.points().iter().map(|q| [q[0], q[1], 0.0]).collect(),
+            None,
+        )
+        .unwrap()
+    };
+    let partner = lift(original).zone_trimmed(range, ZONE).unwrap();
     assert_eq!(partner.range, range, "{label}");
+    let bound = hull_gap(&lift(trimmed), &partner.curve);
     let g = (0..=256)
         .map(|i| {
             let t = range.min() + (range.max() - range.min()) * f64::from(i) / 256.0;
@@ -450,7 +488,14 @@ fn assert_runs_with_partner(
             dist([p[0], p[1], 0.0], q)
         })
         .fold(0.0, f64::max);
-    assert!(g <= ZONE, "{label}: {g:e} from the partner");
+    assert!(
+        g <= bound + 1e-12,
+        "{label}: sampled {g:e} past its bound {bound:e}"
+    );
+    assert!(
+        bound <= ZONE,
+        "{label}: {bound:e} from the partner (zone {ZONE:e})"
+    );
 }
 
 /// The pin's `uv_curve_on_u_axis`.
@@ -545,4 +590,29 @@ fn wr_575_split_pieces_of_a_circle_within_the_zone_tile_as_asked() {
             }
         }
     }
+}
+
+/// [`hull_gap`] reads what it bounds: a copy with one control point moved by `e` is `e`
+/// away at most (the moved point's basis peak), and a curve and its own knot-inserted
+/// refinement are no distance apart.
+#[test]
+fn the_hull_gap_bounds_a_moved_control_point_and_ignores_a_refinement() {
+    let c = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0]).unwrap(),
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [2.0, -1.0, 0.0],
+            [3.0, 1.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let mut pts = c.points().to_vec();
+    pts[2][2] += 0.125;
+    let moved = NurbsCurve::new(c.knot_vector().clone(), pts, None).unwrap();
+    assert_eq!(hull_gap(&c, &moved), 0.125);
+    let finer = c.insert_knot(0.5, 1).unwrap();
+    assert!(hull_gap(&c, &finer) < 1e-14);
 }
