@@ -3820,6 +3820,30 @@ fn centre_on(
     None
 }
 
+/// The centre of the ball of offsets `o` touching both supports at `p`, given the feet of
+/// `p` on them: each foot moved out by its offset along its normal, where both feet lie
+/// within `aim` of `p` and the two centres within `aim` of each other, so both supports pass
+/// through `p` and stand tangent there (row PF1800). `None` where they stand further apart.
+fn touching_centre(
+    supports: &[Support; 2],
+    feet: [Point2; 2],
+    o: [f64; 2],
+    p: Point3,
+    aim: f64,
+) -> Option<Point3> {
+    let mut c = [Point3::ORIGIN; 2];
+    for (((s, foot), ok), slot) in supports.iter().zip(feet).zip(o).zip(&mut c) {
+        let f = s.surface().point(foot);
+        if !((f - p).length() <= aim) {
+            return None;
+        }
+        let m = s.surface().normal(foot, ABOVE)?.as_vec() * s.side().sign();
+        *slot = f + m * ok;
+    }
+    let [c0, c1] = c;
+    ((c1 - c0).length() <= aim).then(|| c0 + (c1 - c0) * 0.5)
+}
+
 /// A spine through the ball's centres along edge `e` (row `BL44`), used where the edge's own
 /// stations' planes may fold (decided up front, row `PF1724`) or the run starts on the centre
 /// curve. An open link (`ring` false, row `PF1029`) is marched the same way
@@ -3937,10 +3961,11 @@ struct Centres {
 
 /// [`centre_spine`] of an open link: the centres from the edge's normal plane at `ta` to
 /// the one at `tb`, by arc length over `[ta, tb]`. The march stops at the step that would
-/// pass the end plane, and the end's centre is found in that plane from the last centre (or
-/// is the last centre, within a step of the plane, where the supports turn tangent at the
-/// end). Without `past` it leaves and reaches those centres square to the edge's own planes
-/// there. With `past` (a run started on the centre curve, row `PF1087`) the centre curve is
+/// pass the end plane, and the end's centre is found in that plane from the last centre. Where
+/// the supports touch at the end (the round vanishes there) it is the ball touching both at
+/// the end point ([`touching_centre`], row PF1800); where they turn tangent there otherwise,
+/// the last centre, within a step of the plane. Without `past` it leaves and reaches those
+/// centres square to the edge's own planes there. With `past` (a run started on the centre curve, row `PF1087`) the centre curve is
 /// marched on past each end by up to that end's arc length, at the same rate, and the spine
 /// leaves and reaches its first and last centres along the centre curve's own tangents: the
 /// pin runs the trace's extension past an end on the centre curve itself, where the rails
@@ -4002,6 +4027,12 @@ fn open_centre_spine(
     // past it; the plane alone would end the march at its first step. Where the end's
     // centre is not found (the supports turn tangent there) the plane alone ends it, as
     // below.
+    // row PF1800: where the supports touch at the end point (the round vanishes there), the
+    // ball touching both at it is the end's centre, decided up front from the feet: the
+    // centre march's last centre is up to a step short of it, a share of the edge's length,
+    // and a closing piece run from that far off the end stood off tangent by a gap that grew
+    // with the part
+    let mut touching = None;
     let end_centre = {
         let mut feet = uv_seed;
         let mut found = true;
@@ -4012,12 +4043,15 @@ fn open_centre_spine(
             }
         }
         if found {
+            touching = touching_centre(supports, feet, offsets, end.point, aim);
+        }
+        if found && touching.is_none() {
             centre_on(
                 supports, &mut feet, offsets, end.point, end.point, end.d[0], scale, budget, stop,
             )
             .map(|(c, _)| c)
         } else {
-            None
+            touching
         }
     };
     let past_end = |x: Point3, pred: Point3| {
@@ -4037,10 +4071,14 @@ fn open_centre_spine(
     loop {
         let pred = x + tan * h;
         if past_end(x, pred) {
-            // the end's centre, in the edge's plane at `tb`, from the last one; where the
-            // supports turn tangent there (a round running on into an earlier one) it is not
-            // found, and the last centre, within a step of that plane, is the end
-            if let Some((y, t1)) = centre_on(
+            // the end's centre: where the supports touch at the end, the ball touching both
+            // there; else in the edge's plane at `tb`, from the last one; where the supports
+            // turn tangent there (a round running on into an earlier one) that is not found,
+            // and the last centre, within a step of that plane, is the end
+            if let Some(c) = touching {
+                s += (c - x).length();
+                path.push((s, c, end.d[0] * (1.0 / end.d[0].length())));
+            } else if let Some((y, t1)) = centre_on(
                 supports, &mut uv, offsets, x, end.point, end.d[0], scale, budget, stop,
             ) {
                 let t1 = if t1.dot(tan) < 0.0 { -t1 } else { t1 };

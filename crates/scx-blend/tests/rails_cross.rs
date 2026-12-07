@@ -677,9 +677,12 @@ fn pick(body: &Brep, at: Point3) -> EdgeId {
 /// closes on the vertex itself: its closing piece ends at the vertex's feet, where the faces
 /// touch, not at the feet of the centre spine's last centre, a step short of the end.
 ///
-/// At r 2 each frame but three times the size builds the same round. Three times the size
-/// is refused: the closing piece's certified gap stays at 5.1e-6 to 5.4e-6 against the
-/// tolerance's 5e-6 however near the end the last station is (row PF1800).
+/// Each frame builds the same round, three times the size too (row PF1800): the centre
+/// spine ends on the ball touching both supports at the vertex, so the stations run on to
+/// the end and the closing piece is short at any size. Before, the spine ended at its last
+/// marched centre, up to a step (a share of the edge's length) short, and at three times
+/// the size the closing piece from there stood off tangent by 8.7e-6 against the
+/// tolerance's 5e-6.
 #[test]
 fn the_peg_s_concave_arc_rounded_then_its_front_edge_runs_on_up_the_first_round_s_end() {
     for (front, concave, want, owed) in [
@@ -716,10 +719,7 @@ fn the_peg_s_concave_arc_rounded_then_its_front_edge_runs_on_up_the_first_round_
             "r{concave}, r{front}: {kinds:?}"
         );
         let here = measure(b).unwrap_or_else(|e| panic!("r{concave}, r{front}: {e}"));
-        for map in maps()
-            .into_iter()
-            .filter(|m| !(front == 2.0 && m.name == "scaled x3"))
-        {
+        for map in maps() {
             let there = round(
                 &moved(&one, &map).unwrap(),
                 chain.to_vec(),
