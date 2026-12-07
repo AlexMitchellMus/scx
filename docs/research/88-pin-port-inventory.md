@@ -58798,6 +58798,46 @@ reviewed again at pin 303f928276, now that `contact_at` is replaced (ledger-blen
 - Test: `slot_in_revolved_body::rounds_at_the_pins_named_size_build_as_the_pin`. At the size the pin's #18506 refusal names, 1.438613690711697, the one-piece wall's round builds at the pin's volume 8701.369850788946 and all three wall edges at 8676.5763542222 (pin probe on the app's body), each a sound solid within 1e-9 relative. scx builds both on main. Removed: none.
 - Ledger: `edge_refusals::untraced_round_leaves_its_face` -> ported (`insert::reaching_fit` + `fit::wholly_off_face`) and `largest_round_reaching_its_face` -> ported (`fit::largest_reaching_face`), built by ledger-blend-24 slice 2. Notes only, still partial: `tangent_rollover::sections` / `is_ball_at` (the #18506 use is `fit::section_at`; the past-domain read is PF1929), `chain_seams::chain_seam_turns` / `seam_turns_for_open_round` (the #25928 delta, the sphere branch, is replaced by the one pass of ledger-blend-7/8; the open-round arm's conditions are not yet checked against the pin's overflow and roll-over steps).
 - sampled: none. retries: none. slow-downs: none (a test and the ledger only; the new test takes 36 s, as the file's other built cases). solidcore bugs: none. pin-shape: none.
+
+
+## ledger-surface-9 slice 2 as built (12-06, PF1946)
+
+`p2::join_touching_loops` (still partial): the pin's `sweep_placed` translate sweep of a pinched profile along
+an arc builds it (right for two holes touching, the WR-591 plate's hole filled: docs/12
+`pinched-profile-turned-loses-its-holes`); scx refused `Pinched`.
+
+Ported: shape laws along a smooth open path hold a pinch on the procedural walls (`along::build`, the route
+every shape-law sweep along lines and arcs without a corner takes). As the extrusion's uprights
+(`extrude::Pins`), each pinch has one vertex at each end and one path (`Rail` edges, the motion's exact path
+of the point where it has one, else the net's row), made by the first loop through it and used by every
+wall through the pinch; its fins are put in the region's certified radial order (`Region::pinch_rays`),
+counter-clockwise about the path where it leaves the plane to the side its normal faces, turned for a
+profile drawn facing back (`with`); the caps are bounded by the region's walks (`Region::walks`), as the
+extrusion's are. A pinched region's walls are all procedural (no band or round wall, whose rims and paths
+are their own). `sweep()` lets a pinch through for shape laws (perpendicular, parallel or upright, twist,
+end scale) along a smooth open path with no helix; the plain sweep off a straight line refuses it in
+`walls::build`, rails and helices up front.
+
+- Not ported, with reason: the translate sweep round a corner of lines (the pin right: plate 708, two
+  triangles 672) takes the skin (`scx_paths` `stitched`, `cap`): each loop's tube is lofted on its own, so a
+  pinch's rail is an inner edge of two tubes' sheets, which the stitch (free edges only) does not merge;
+  it needs scx-stitch work (ask first) or a skin that shares the rail. In coord test-gaps.
+- Tests: scx-make tests/profile_pinches.rs `a_pinched_profile_by_laws_along_a_smooth_path_keeps_its_holes`
+  (WR-591 plate and two triangles touching: parallel round an arc both ways about its axis, `A 30 sin 60`;
+  a quarter twist along a line, `A l`; end scale 0.5, `A l 1.75 / 3`; the #24569 frame round the arc: two
+  shells, fins alternating, the Boolean's radial order at the pinch paths, testkit `violations` within
+  the approximation, volume to 1e-7); scx-rig tests/ops.rs
+  `a_pinched_profile_translated_along_an_arc_keeps_its_holes` (the pin's probe: 59 and 56 `* 20 sin 0.5`).
+  `a_pinched_profile_off_a_straight_line_is_refused_at_the_pinch` became
+  `a_pinched_profile_followed_round_a_corner_is_refused_at_the_pinch`: its twisted straight case now builds
+  (in the new test), on purpose. Removed: none.
+- Cost (instructions:u, one pinned core, best of 3, op alone): the two-triangle plate translated along the
+  arc (radius 20, 0.5 rad), cap on: the pin's `sweep_placed` 363.40M; scx's rig `sweep` 175.6M (0.48x). It
+  was refused before. A pinch adds no work over the same walls unpinched (shared vertices and paths are made
+  once; the fins are set per pinch path edge).
+- sampled: none (the walls are the existing procedural sweep). retries: none. slow-downs: none (a pinched
+  region was refused here before; an unpinched one runs as before: `pinched` is `None` and every new branch
+  is skipped). solidcore bugs: `pinched-profile-turned-loses-its-holes` (scx line updated). pin-shape: none.
 ## ledger-blend-44 port slice 2 as built (12-06, area-ledger-blend44-2)
 
 Builder ledger-blend-44. The fillet_exact build decisions, two small blend partials and the curved end
