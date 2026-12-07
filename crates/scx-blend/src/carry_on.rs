@@ -714,7 +714,8 @@ impl RunOut {
 /// Whether `b`, the part within slab `s`, is a uniform prism along the slab's normal within
 /// its document's tolerances (the pin's `run_out::slab_is_prism`): each face is a wall that
 /// strays across the normal by no more than the approximation tolerance
-/// ([`face_straying`]), or a cap: a plane whose tilt from square to the normal, over the
+/// ([`face_straying`]), or a cap: a plane (a NURBS surface proved one,
+/// [`crate::flat::Flats::plane`]) whose tilt from square to the normal, over the
 /// face's size, is within the zone, every vertex within the zone of the same one of the
 /// slab's two levels. `false` for a body with no faces.
 ///
@@ -745,7 +746,14 @@ pub(crate) fn slab_is_prism(b: &Brep, s: &Slab, cx: &mut Cx<'_>) -> Result<bool,
         let Some(face) = b.face(f) else {
             return Ok(false);
         };
-        let Surface::Plane(p) = face.surface() else {
+        // the pin's `plane_normal`: a plane within the approximation tolerance, a NURBS
+        // plane too (row PF1926), proved as the run-out's faces are ([`Flats::plane`])
+        let mut budget = cx.budget();
+        // perf: a NURBS face that is not a wall is proved a plane or not (PF1926); a plane
+        // face is read as it is
+        let plane = crate::flat::Flats::default().plane(b, f, 0, &mut budget, cx);
+        cx.scratch.note_charged(budget.used());
+        let Some(p) = plane? else {
             return Ok(false);
         };
         let n = Vec3::from(p.frame().z());
@@ -1519,6 +1527,47 @@ mod tests {
         // along z, but levels that miss the box's top and bottom: not this slab's prism
         let shifted = slab(Point3::new(0.0, 0.0, 12.0), Vec3::X, Vec3::Y);
         assert!(!is(&shifted));
+    }
+
+    /// Row `PF1926` (the pin's `slab_is_prism` reads a cap through `plane_normal`, a face
+    /// planar within the approximation tolerance): the cube of 10 with its top and bottom
+    /// written as the NURBS images of their planes is a prism along z as the cube is, and
+    /// still not along a tilted slab. Main read such caps as not planes.
+    #[test]
+    fn caps_written_as_nurbs_planes_are_read_as_their_planes() {
+        let b = leaning_box(0.0);
+        let doc = Document::default();
+        let mut draft = b.clone().into_draft();
+        let mut n = 0;
+        for f in b.faces() {
+            let Surface::Plane(p) = f.surface() else {
+                continue;
+            };
+            if Vec3::from(p.frame().z()).z.abs() < 0.5 {
+                continue;
+            }
+            let over = f.uv_box().unwrap();
+            let over = scx_num::extent2d::Extent2d::from_bounds(
+                over.x_min(),
+                over.y_min(),
+                over.x_max(),
+                over.y_max(),
+            )
+            .unwrap();
+            let image = f.surface().to_nurbs(&over).unwrap();
+            draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(image));
+            n += 1;
+        }
+        assert_eq!(n, 2);
+        let capped = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let is = |s: &Slab| with_cx(|cx| slab_is_prism(&capped, s, cx).unwrap());
+        assert!(is(&slab(Point3::new(0.0, 0.0, 10.0), Vec3::X, Vec3::Y)));
+        let h = 0.5_f64.sqrt();
+        assert!(!is(&slab(
+            Point3::new(10.0, 0.0, 10.0),
+            Vec3::Y,
+            Vec3::new(-h, 0.0, h)
+        )));
     }
 
     /// The pin's `a_leaning_box_is_a_prism_only_within_its_own_tolerance`: leaning a
