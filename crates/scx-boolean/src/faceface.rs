@@ -3737,12 +3737,15 @@ fn sections(
     cuts.extend(oblique);
     // A closed B-spline's end is its start: a cut found at (or within rounding of) the
     // end is the cut at the start, else the piece across the closing point would run on
-    // past the domain (73 §27).
+    // past the domain (73 §27). So is a cut within rounding of the start: [`turned`] keeps
+    // the curve as it is there, and the piece `[t0, t0 + length]` from a cut a few ulps on
+    // ran past the domain's end by as many (PF1754: a NURBS wall's section closed by
+    // [`loop_of`], cut 2e-14 past its start, an edge its reader cannot restrict).
     if let (Curve::Nurbs(n), true) = (&c.curve, closed) {
         let d = n.domain();
         let near = 1e-12 * d.length();
         for cut in &mut cuts {
-            if cut.0 >= d.max() - near {
+            if cut.0 >= d.max() - near || cut.0 <= d.min() + near {
                 cut.0 = d.min();
             }
         }
