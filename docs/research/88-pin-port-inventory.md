@@ -59675,3 +59675,10 @@ Truth: the 135 degree cut corner (`obtuse_block`), with the edge on C rounded q 
 - At equal radii, r = q = 0.25 and 0.5, the volume matches the closed form (`taken_obtuse`: the bisector crease, F, and the far faces, one of them slanted) to 1e-9 of the body.
 
 No code change. Tests added: `end_face_mitre::equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector` and `unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`. Bug entry: `mitre-rails-cross-behind-refused` (docs/12).
+
+## ledger-misc-5 port slice 1 as built (12-06, area-ledger-misc5-1): ledger only
+
+- `topology::face::p1::complete_merged_face_seam`: stays partial; the note now says why the left arms have no scx case. Revolution arm: not needed. A procedural face (the pin's `SurfOfRevolution`) of one operand never merges with a face of the other in `scx_boolean::build`'s merge (both merge arms exclude `Surface::Procedural`, BO32), so no merged group on a revolution exists. NURBS arm: two operands' NURBS faces merge only on equal records, so both use one seam line, and a face that covers that line has its own seam edge on it; the merged seam runs on through it. A seam end inside the group then needs two faces of one operand on the same net meeting along its seam line (an operand face split at its own seam). No corpus, rig or pin-built case has that shape (ledger-boolean-7's census); it still takes slits (`Owed::ScxRetry`, PF1251).
+- `solidcore_tess::mesher::pieces::enclosing_piece`: unmapped -> replaced by `scx_algo::cdt::triangulate`. Its only caller is `pieces::cut`, already replaced by CDT over the whole face (PT-tess2). CDT takes every loop as constraints and floods the inside, so no hole is assigned to a patch.
+- vertex_fans rows: not taken. `split_kept_face_pinches` is on ledger-brep-3's unmerged area-ledger-brep3-1 (PF1978, `touch::touches`); `split_moved_face_pinches` / `cut_pinched_loop` belong to ledger-brep-4.
+- tests: none added or removed (ledger only). sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
