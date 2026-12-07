@@ -200,10 +200,19 @@ fn a_point_on_a_tightly_wound_spline_has_its_foot_on_its_own_turn() {
     let pts: Vec<[f64; 3]> = (0..30)
         .map(|i| {
             let a = f64::from(i) * 100f64.to_radians();
-            [10.0 * a.cos(), 10.0 * a.sin(), 0.5 * a / std::f64::consts::TAU]
+            [
+                10.0 * a.cos(),
+                10.0 * a.sin(),
+                0.5 * a / std::f64::consts::TAU,
+            ]
         })
         .collect();
-    let knots = [vec![0.0; 3], (1..28).map(f64::from).collect(), vec![28.0; 3]].concat();
+    let knots = [
+        vec![0.0; 3],
+        (1..28).map(f64::from).collect(),
+        vec![28.0; 3],
+    ]
+    .concat();
     let c = Curve::Nurbs(Arc::new(
         NurbsCurve::<3>::new(KnotVector::new(2, knots).unwrap(), pts, None).unwrap(),
     ));

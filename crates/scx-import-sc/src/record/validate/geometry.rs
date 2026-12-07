@@ -5,8 +5,8 @@
 use core::f64::consts::{FRAC_PI_2, TAU};
 
 use super::{
-    Brep, Curve, MAX_DEPTH, MAX_SPLINE_DEGREE, Site, StructureCause as C, StructureError, Surface,
-    SweepWhy, blend,
+    Brep, Curve, MAX_DEPTH, MAX_SPLINE_CONTROLS, MAX_SPLINE_DEGREE, Site, StructureCause as C,
+    StructureError, Surface, SweepWhy, blend,
 };
 use crate::record::sweep::{
     MAX_HALF_ANGLE, MAX_LAW, MAX_STATIONS, SweepDefinition, SweepMap, SweepMotion,
@@ -56,7 +56,9 @@ fn knots(values: &[f64], count: usize, b: &mut Budget) -> R {
         .len()
         .checked_sub(count.saturating_add(1))
         .ok_or(C::SplineShape)?;
-    if !((2..=4096).contains(&count) && (1..=MAX_SPLINE_DEGREE).contains(&degree) && degree < count)
+    if !((2..=MAX_SPLINE_CONTROLS).contains(&count)
+        && (1..=MAX_SPLINE_DEGREE).contains(&degree)
+        && degree < count)
     {
         return Err(C::SplineShape);
     }
