@@ -111,6 +111,7 @@ mod sweep_back_to_back;
 mod sweep_bridges;
 mod sweep_collinear_upright;
 mod sweep_corner_faces;
+mod sweep_envelope;
 mod sweep_general;
 mod sweep_horn;
 mod sweep_laws;
