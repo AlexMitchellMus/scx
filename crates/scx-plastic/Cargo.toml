@@ -23,6 +23,8 @@ scx-planar = { path = "../scx-planar" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
+# The pocket floor chamfer of pin #26682 (PF1877, PF1878).
+scx-blend = { path = "../scx-blend" }
 scx-mass = { path = "../scx-mass" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 

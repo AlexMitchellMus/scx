@@ -58,7 +58,7 @@ use crate::sweep_solid::{
 
 /// The pin's `MAX_CUTS`: the most characteristic tools the cut takes in turn before the
 /// slide is refused.
-const MAX_CUTS: usize = 256;
+pub(crate) const MAX_CUTS: usize = 256;
 
 /// The pin's tolerance on unit normals and directions (`swept_volume`'s `1e-9` in
 /// `edge_turn_constant` and `edge_convex`): two unit vectors this close are taken as one.
@@ -230,26 +230,33 @@ fn characteristic_one(surface: &Surface, d: Vec3) -> Option<Surface> {
 }
 
 /// A copy of `body` with every face cut on its characteristic under the slide along the
-/// unit `d`: each tool in turn on the faces that need it, until no face needs one it has
-/// not had (the pin's `cut_at_characteristics`, one tool a pass so a tool cuts only the
-/// faces it is the characteristic of).
+/// unit `d` ([`cut_at`] with [`characteristic`]).
 fn cut_at_characteristics(
     body: &Brep,
     d: UnitVec3,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, SweepSolidError> {
     let d = d.as_vec();
+    cut_at(body, |face| Ok(characteristic(face.surface(), d)), cx)
+}
+
+/// A copy of `body` with every face cut on the tools `tools` gives it (its characteristic
+/// under the motion, unbounded surfaces): each tool in turn on the faces that need it, until
+/// no face needs one it has not had (the pin's `cut_at_characteristics`, one tool a pass so a
+/// tool cuts only the faces it is the characteristic of). A face `tools` refuses refuses the
+/// cut.
+pub(crate) fn cut_at(
+    body: &Brep,
+    tools: impl Fn(Face<'_>) -> Result<Vec<Surface>, SweepSolidError>,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, SweepSolidError> {
     let mut current = body.clone();
     let mut done: Vec<Surface> = Vec::new();
     for _ in 0..MAX_CUTS {
-        let wanted: Vec<(Surface, FaceId)> = current
-            .faces()
-            .flat_map(|f| {
-                characteristic(f.surface(), d)
-                    .into_iter()
-                    .map(move |t| (t, f.id()))
-            })
-            .collect();
+        let mut wanted: Vec<(Surface, FaceId)> = Vec::new();
+        for f in current.faces() {
+            wanted.extend(tools(f)?.into_iter().map(|t| (t, f.id())));
+        }
         let Some((next, _)) = wanted.iter().find(|(t, _)| !done.contains(t)) else {
             return Ok(current);
         };
@@ -284,6 +291,19 @@ fn cut_at_characteristics(
 /// [`SweepSolidRefusal::NotSolid`] for a face with material on both sides or none, and
 /// [`SweepSolidUnsupported::Lean`] where no point inside the face tells.
 fn leads(face: Face<'_>, v: Vec3) -> Result<bool, SweepSolidError> {
+    let along = along_itself(face.surface(), v);
+    leads_by(face, |_| v, along)
+}
+
+/// [`leads`] under any steady motion: `velocity` the motion's velocity at a point (the same
+/// at every instant in the moving body), `along` whether the motion carries the face's
+/// surface along itself everywhere (then a point moving along it decides nothing). The
+/// pin's `sort` with `Motion::side`: `n . v` beyond a billionth of the speed there.
+pub(crate) fn leads_by(
+    face: Face<'_>,
+    velocity: impl Fn(Point3) -> Vec3,
+    along: bool,
+) -> Result<bool, SweepSolidError> {
     let id = face.id();
     let solid = |side| face.shell(side).region().is_solid();
     if solid(FaceSide::Front) == solid(FaceSide::Back) {
@@ -292,13 +312,14 @@ fn leads(face: Face<'_>, v: Vec3) -> Result<bool, SweepSolidError> {
         }));
     }
     let s = face.surface();
-    let tol = UNIT * v.length();
     let sign = if front_out(face) { 1.0 } else { -1.0 };
     let first = face.inner_uv();
     for uv in first.into_iter().chain(face.record().inner_uvs()) {
         let Some(n) = s.normal(uv, [Approach::Above; 2]) else {
             continue;
         };
+        let v = velocity(s.point(uv));
+        let tol = UNIT * v.length();
         let f = sign * n.as_vec().dot(v);
         if f > tol {
             return Ok(true);
@@ -306,7 +327,7 @@ fn leads(face: Face<'_>, v: Vec3) -> Result<bool, SweepSolidError> {
         if f < -tol {
             return Ok(false);
         }
-        if along_itself(s, v) {
+        if along {
             return Ok(false);
         }
     }
@@ -333,7 +354,7 @@ fn along_itself(surface: &Surface, v: Vec3) -> bool {
 }
 
 /// Whether the material is behind `face`'s natural normal (its front side is outside).
-fn front_out(face: Face<'_>) -> bool {
+pub(crate) fn front_out(face: Face<'_>) -> bool {
     !face.shell(FaceSide::Front).region().is_solid()
 }
 

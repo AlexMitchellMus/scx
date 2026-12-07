@@ -429,10 +429,10 @@ fn convex_and_concave_beads_join_in_inside_corners() {
 
 /// Beads of different legs round an outside corner wrap (the pin's Q06, its blended
 /// revolve): the section blends from one bead's into the other's, the wrap between the two
-/// sections' own quarter revolves (`(pi / 2) l^3 / 6` for legs `l`). Ignored: the wrap is
-/// built, but the Boolean does not join it to the beads yet (PF1858).
+/// sections' own quarter revolves (`(pi / 2) l^3 / 6` for legs `l`). The Boolean joins the
+/// wrap to the beads since its crown's corner on the cap plane, where the section's rim and
+/// the axis's meet, is read as both rims (row PF1858).
 #[test]
-#[ignore = "PF1858"]
 fn different_beads_round_an_outside_corner_blend_their_sections() {
     let part = outside(90.0);
     let e = joints(&part, 90.0, false);

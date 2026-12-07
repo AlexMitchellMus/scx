@@ -33,6 +33,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::trig::Trig;
 use scx_num::units::Length;
+use scx_nurbs::Approach;
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, SpanBound, fit_within};
 
 use super::{
@@ -216,11 +217,23 @@ impl VolumeMap {
             over,
             breaks,
         };
+        // The fit leaves and reaches its ends along the image's own tangent there, the map's
+        // derivative of the source's: images of curves that run on smoothly from each other
+        // (a closed curve at its seam, two edges at a smooth vertex) run on smoothly too.
+        // Unheld, a closed source's fit turned through its seam by the fit's slope error (a
+        // wrapped pocket's floor circle, 1.4e-4 rad), and a round along it could not close
+        // on itself (row PF1877).
+        let held = |t: f64, side: Approach| {
+            let jet = curve.jet::<1>(t, side);
+            let d = self.push(jet.point, jet.d[0]);
+            (d.x.is_finite() && d.y.is_finite() && d.z.is_finite() && d.length() > 0.0)
+                .then(|| d.to_array())
+        };
         let aim = FitAim {
             within: aim,
             degree: 3,
-            start: None,
-            end: None,
+            start: held(over.min(), Approach::Above),
+            end: held(over.max(), Approach::Below),
         };
         let fitted = fit_within(&source, &aim, budget, stop)?;
         if fitted.ended != Ended::Within {
