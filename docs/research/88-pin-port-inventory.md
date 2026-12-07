@@ -52884,6 +52884,42 @@ Fix (pin parity: `solidcore::prism::section::plane_section_regions` joins a run 
 - Tests: `scx-boolean` tests/nurbs.rs `a_cut_across_a_nurbs_wall_open_by_a_hair_keeps_the_part_below`; faceface `loop_tests` (`an_open_section_whose_ends_meet_is_a_loop`, `ends_apart_a_line_or_a_speck_stay_open`, `a_circle_short_of_its_turn_by_a_hair_is_the_whole_turn`, `a_join_scales_the_second_pieces_weights_to_the_joint`). No tests removed.
 - Cost (op-only instructions:u on one P-core, best of 3; the run minus the run that stops before the op): the whole-wall flat cut (the guard runs and does not fire) went from 10.37M on main to 9.22M, which is noise with no added cost. The flat cut on the wall open by 1e-8 went from 2.47M on main (wrong: it kept the whole cylinder) to 187.4M (built, right volume). The cost there is downstream of the guard, in interval enclosures of the NURBS wall (`Ivl::mul`, `NurbsSurface::homogeneous`/`taylor`/`piece_in`), on the loop that main dropped. Pin on the same body (the seam row of `turn_to_nurbs_plain`'s 9x2 net moved 1e-8; `plane_section_regions`, tol 1e-6): 19.78M for one region of area 12.566325 (the disc). The pin's Boolean op was not measured. scx's `plane_section_regions` on that body spends 186.1M and then refuses `PlanarEdge`: main answered `Ok(vec![])` (silent). That is a parity gap in reading the closed section edge as segments (scx-planar `edge_segment`), outside this row: PF1754.
 - sampled: none. retries: none. slow-downs: two point evaluations per open section (declared, `// perf:` at the site); the hair-open wall's cut costs 187.4M where main's wrong answer cost 2.47M (about 9.5x the pin's 19.78M section op, which is the nearest pin figure; SD128). solidcore bugs: none. pin-shape: none.
+## PF1750 as built (12-06, orient-panels1 port slice 1): a long helix pcurve's integral cut at its knots
+
+PF1750 (after PF1732): a far synthetic screw (1 x 1 square at r 1e4, pitch 2, 1400 turns) built its walls and then
+finish's orientation check left the shell undecided (`Defect(Orientation Undecided)`). scx-native check, no pin
+function (the pin decides a sign by its certified enclosure).
+
+- Cause, found by probing each face's term: not `curved_flux` (the row's guess). The two screw walls (procedural
+  helicoids, line pcurves) erred by about 1e-7 of their terms at every level. The walls at a fixed radius are
+  cylinders whose helix edges are NURBS curves of one span per station (71 375 spans at 1400 turns), charted as
+  `Curve2::OnChart` pcurves. `panels` cut any pcurve that is not a line into the level's `curve_parts` (2, 8, 32,
+  128) uniform pieces whatever its length, so each piece crossed hundreds of knots (corners of the arc chain) and
+  the rules disagreed: at 20 turns it took level 3 (6 s per pass, 10 s of the build); at 281 and 1400 turns no
+  level decided.
+- Fix (`scx-brep` check/orient.rs `panels`, `knots_on`): an `OnChart` pcurve of a NURBS 3-D curve is cut at that
+  curve's distinct knots (on the pcurve's parameter), the level's `curve_parts` spread over the stretches between
+  (at least one piece each). A pcurve with no knots inside its interval is cut as before. The integral costs one
+  rule pass per span: linear in the edge's spans, no per-face cap. The agreement test is unchanged.
+- One implementation: the knots on the pcurve's parameter are `scx_curve::OnChart::knots` (new), which
+  `scx-mass` breaks.rs `curve_joins` now reads too (it had the same mapping inline).
+- Tried and dropped: a per-turn corner count for screw nets in `Net::breaks` (`MAX_CORNERS` per quarter turn):
+  it changed no face's error (the helicoids were not the cause) and made the 20-turn case 4x slower.
+- Moved: far screw 1400 turns Defect -> built, Pappus's volume to 1e-9 (orientation decided at level 1, its own
+  volume 8.79689e7 vs Pappus 8.79690e7); 281 turns the same. On main at 20 turns the check escalated to level 3;
+  now level 0 (10 ms).
+- Tests: `screw::a_far_profile_of_1400_turns_builds` (was `a_far_profile_of_1400_turns_builds_or_is_refused_by_name`,
+  ignored PF1750: renamed on purpose, it now asks for the build and Pappus's volume); a `ruled_volume` helper
+  (two points across `v`, exact for straight-edged profiles). The test takes about 22 s (build about 16 s).
+- Cost (instructions:u, one core, test programs filtered to the screw files, dev profile, main vs branch, far
+  case skipped): `screw::` (42 tests) 3458.22G -> 3463.90G (+0.16%); `sweep_screw::` (7) 2448.11G -> 2447.98G
+  (-0.01%); `screw_boolean::` (18) 1270.94G -> 1271.81G (+0.07%). The far square at 20 turns (built on main):
+  about 10 s -> 0.22 s wall, the check deciding at level 0 instead of level 3. No pin figure (the pin refuses
+  past its 12 000 spans). t_rig cases holding screw, coil or thread (151 lines) unchanged from rig_count.txt.
+- CI: PASS 467aba612 (tests job 677 s, in the 663-745 s range of the day's runs; the far test 13 s on CI).
+- sampled: none. retries: none (the level escalation is the check's existing refinement by its stated error;
+  nothing new). slow-downs: the +0.16% above (a pcurve of more knots than the level's pieces now costs a rule pass
+  per knot span); corpora not measured, batch case-cost. solidcore bugs: none. pin-shape: none.
 
 ## boolean-band2 port slice 2 as built (12-06, area-boolean-band2-2): PF1745 rest, the lowered pair from 0.0043 to 0.005
 
