@@ -113,8 +113,8 @@ const MIDDLE: [f64; 3] = [
 /// The closed forms' tolerance: off them by rounding only (the pin's).
 const EXACT_TOL: f64 = 1e-9;
 
-/// The pin's #851 plate with its concave R21 corner wall, its top front edge rounded R2.
-fn front_rounded() -> Brep {
+/// The pin's #851 plate with its concave R21 corner wall.
+fn plate() -> Brep {
     let p = Point2::new;
     let plate = prism(
         vec![
@@ -131,6 +131,12 @@ fn front_rounded() -> Brep {
         10.0,
     );
     sound("plate", &plate);
+    plate
+}
+
+/// The pin's #851 plate with its concave R21 corner wall, its top front edge rounded R2.
+fn front_rounded() -> Brep {
+    let plate = plate();
     let b = round(&plate, &[edge_near(&plate, FRONT)], 2.0).unwrap();
     sound("front", &b);
     b
@@ -384,4 +390,53 @@ fn the_middle_edge_r1_9_is_not_refused_as_rolling_past_an_end() {
     let a = middle(&b, r).unwrap();
     sound("r 1.9", &a);
     check_top_end(&a, r, 1e-8);
+}
+
+/// The front edge of `arc` (the plate with its arc's top edge rounded R2) rounded R2: the
+/// front round's rail on the front face (z = 8) reaches the arc round's cut by the front face
+/// (its quarter circle from the wall's upright at (W, -21, 8) up to the top face) just at that
+/// edge's far vertex, where the arc round meets the wall. The edge lies whole inside the front
+/// round and goes (row `BL33`). The pin builds it: 8 faces, volume 9531.31018939753 in turn,
+/// the same as both edges rounded together (9531.310189397527).
+fn check_front_after_arc_top(case: &str, arc: &Brep) {
+    const PIN_VOLUME: f64 = 9_531.310_189_397_53;
+    let b = round(arc, &[edge_near(arc, FRONT)], 2.0).unwrap();
+    sound(case, &b);
+    assert_eq!(b.faces().count(), 8, "{case}");
+    let v = vol(&b);
+    assert!(
+        (v - PIN_VOLUME).abs() <= 1e-9 * PIN_VOLUME,
+        "{case}: volume {v:.12}, pin {PIN_VOLUME:.12}"
+    );
+    // the result meshes whole at SolidCraft's coarse and display chords
+    for chord in [0.585, 0.1] {
+        let spec = scx_tess::TessSpec::new(mm(chord), scx_num::units::Resolution::DEFAULT).unwrap();
+        let (plan, _) =
+            scx_tess::display_plan(&b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(plan.is_whole(), "{case} chord {chord}: {:?}", plan.unmeshed);
+    }
+}
+
+/// SolidCraft's #851 in the other order, on SolidCraft's own record of the plate with its
+/// arc's top edge rounded R2: there the front rail's end reads one ulp past the arc round's
+/// edge on the front face, which was refused `PastFace` as running past the face (row
+/// `PF1785`, the regression SolidCraft reported); it is at that edge's far vertex by insert's
+/// vertex test.
+#[test]
+fn the_front_edge_rounded_after_the_arc_top_edge_on_solidcraft_s_record_builds_as_the_pin() {
+    let text = include_str!("data/851_arc_top_rounded.txt");
+    let arc =
+        scx_record::read_text(text, &Document::default(), scx_record::Limits::default()).unwrap();
+    sound("record", &arc);
+    check_front_after_arc_top("record", &arc);
+}
+
+/// The same on the plate made here: the arc's top edge rounded R2, then the top front edge.
+#[test]
+fn the_front_edge_rounded_after_the_arc_top_edge_builds_as_the_pin() {
+    const ARC_TOP: [f64; 3] = [47.317_424_261_749_17, -6.150_757_595_082_503, 10.0];
+    let plate = plate();
+    let arc = round(&plate, &[edge_near(&plate, ARC_TOP)], 2.0).unwrap();
+    sound("arc top", &arc);
+    check_front_after_arc_top("made", &arc);
 }

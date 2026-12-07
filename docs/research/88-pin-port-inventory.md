@@ -53298,6 +53298,15 @@ Slice 1 left the 3-turn fine thread at 2.79e12 instructions:u (29x the pin), and
   BSC1-1's probe).
 - sampled: none. retries: none. slow-downs: none added against the NURBS form of the same case: instructions:u of the whole test process, one core, best of 3, 24.16G for the revolved-line rib vs 24.51G for the NURBS-cone rib (blend-sidecut1 measured the blend alone: 25.0G NURBS, pin 2.89G; neither re-measured here). The ~8x gap to the pin is the b7 route's existing cost, not added here. Main refused this case (setback NotPlanar). solidcore bugs: none. pin-shape: none.
 
+
+## sc-regress2 slice 1 as built (12-06): PF1785, #851 front edge after the arc top round
+
+SolidCraft's #851 in the order arc top edge R2, then top front edge R2 was refused `PastFace` (`geom_past_face`). The front round's rail on the front face (z = 8) ends just at the far vertex (W, -21, 8) of the arc round's edge with the front face; `reaches_past` (PT10c) read the rail end's foot one ulp past that edge's end and refused it as running past the face. The edge lies whole inside the new round, and insert's re-end already collapses such an edge (row BL33). Not a regression in be2d14960..235922e35: be2d14960 refuses the same record the same way (SolidCraft's earlier "built" was most likely the ulp the other way, leaving a zero-length sliver that failed at meshing).
+- Change (scx-blend `geom.rs`): `reaches_past` does not refuse where a rail end lies at the side edge's far vertex by insert's vertex test; `rib_reach` now calls insert's `vertex_reach`, the reach BL33's collapse uses, so geom and insert decide it one way. No new constant.
+- Pin: builds it (8 faces, check_brep clean, 9531.31018939753 in turn; 9531.310189397527 both together): its rail/side-edge intersection (`calc_rail_int_edgeuse`) lands at the edge's end within tolerance.
+- scx: 8 faces, Solid, 9531.310189397438 (1e-14 of the pin), `display_plan` whole at chord 0.585 and 0.1.
+- Tests (`scx-blend` `tests/end_rail_rollover.rs`): `the_front_edge_rounded_after_the_arc_top_edge_on_solidcraft_s_record_builds_as_the_pin` (SolidCraft's record of the arc-rounded plate, `tests/data/851_arc_top_rounded.txt`; refused `PastFace` without the fix) and `the_front_edge_rounded_after_the_arc_top_edge_builds_as_the_pin` (the plate made here; its bits land the ulp the other way, so it built before too, and guards the result). Both assert Solid, 8 faces, the pin's volume to 1e-9 and `display_plan` whole at chords 0.585 and 0.1. The plate helper is split out of `front_rounded`. No test removed.
+- sampled: none. retries: none. slow-downs: one vertex distance per side edge checked (two points), on the refusing path only. solidcore bugs: none. pin-shape: none.
 ## sc-fix4 port slice 1 as built (12-07, area-sc-fix4-1): PF1791, a mitre holds at any scale
 
 - Case: SolidCraft's arc part at 100x (coordinates about 6000 mm), its tip and arc edges rounded R 200 with `TurnChoice::Mitre`: the mitre's rib march refused (`Declined`), where the same part at 0.2x built. SolidCraft's `corner_blends_hold_at_any_scale` (the SolidCraft kernel's test) asks this at 1x and 100x.
