@@ -580,11 +580,12 @@ fn a_hole_s_rounded_rim_shelled_past_its_round_is_dropped() {
 /// NURBS face beside the rounds, meeting the end walls at sharp vertical edges (the kept
 /// edges run on to the top).
 fn spline_prism() -> Brep {
-    spline_prism_rounded(true)
+    spline_prism_rounded(true, true)
 }
 
-/// The spline prism rounded by 1 on its top rim (`top_only`) or on every edge.
-fn spline_prism_rounded(top_only: bool) -> Brep {
+/// The spline prism rounded by 1 on its top rim (`top_only`) or on every edge, the cubic's
+/// edges among them only where `spline_too`.
+fn spline_prism_rounded(top_only: bool, spline_too: bool) -> Brep {
     use scx_make::Span;
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
@@ -615,6 +616,16 @@ fn spline_prism_rounded(top_only: bool) -> Brep {
                         .ends
                         .iter()
                         .all(|&v| (prism.vertex(v).unwrap().point().z - 10.0).abs() < 1e-9)
+            })
+            .filter(|e| {
+                spline_too
+                    || !matches!(
+                        e.shape(),
+                        EdgeShape::Curve {
+                            curve: scx_curve::Curve::Nurbs(_),
+                            ..
+                        }
+                    )
             })
             .map(scx_brep::Edge::id)
             .collect(),
@@ -702,7 +713,7 @@ fn a_spline_prism_s_rim_rounded_shelled_past_its_rounds() {
 /// is 1686.7966241689, a cavity of 912.6977151809.
 #[test]
 fn a_spline_prism_rounded_all_round_shelled_past_its_rounds() {
-    let b = spline_prism_rounded(false);
+    let b = spline_prism_rounded(false, true);
     let body = vol(&b);
     assert!(
         (body - 2599.4943393498).abs() <= 1e-7 * body,
@@ -714,6 +725,33 @@ fn a_spline_prism_rounded_all_round_shelled_past_its_rounds() {
     assert!((cavity - want).abs() <= 1e-7 * want, "{cavity} vs {want}");
     assert!(
         (vol(&made.body) - 1686.7966241689).abs() <= 1e-7 * want,
+        "the pin's: {}",
+        vol(&made.body)
+    );
+    assert_eq!(class(&made.body), Class::Solid);
+}
+
+/// The spline prism with only its three straight top edges rounded by 1 (the pin's and scx's
+/// 2621.498066838149), shelled 2 inward (row PF1960). Each round runs out at the cubic's wall
+/// onto it convex, not tangent nor concave; it still drops, its material lying in its
+/// supports' corner outside every ball of radius 1 inside the sharp prism, so the cavity is
+/// the sharp prism's offset, its profile inset by 2 from z = 2 to 8. Before, the rounds were
+/// kept and refused as a chain. The pin shells it to 1708.8003516571837 (303f928276), a
+/// cavity of 912.6977151809.
+#[test]
+fn a_spline_prism_s_straight_top_edges_rounded_shelled_past_their_rounds() {
+    let b = spline_prism_rounded(true, false);
+    let body = vol(&b);
+    assert!(
+        (body - 2621.498066838149).abs() <= 1e-9 * body,
+        "the body: {body}"
+    );
+    let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx)).unwrap();
+    let cavity = body - vol(&made.body);
+    let want = 6.0 * spline_inset_area(2.0);
+    assert!((cavity - want).abs() <= 1e-7 * want, "{cavity} vs {want}");
+    assert!(
+        (vol(&made.body) - 1708.8003516571837).abs() <= 1e-7 * want,
         "the pin's: {}",
         vol(&made.body)
     );
