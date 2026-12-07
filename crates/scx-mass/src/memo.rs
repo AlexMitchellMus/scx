@@ -11,7 +11,11 @@
 //! - which integrals ([`Set`]) and the accuracy, as its bits;
 //! - the face's grown box ([`Face::bounding_box`]): it fixes the reference, the floors and
 //!   the rounding test, and holds the face's accuracy and the body's resolution;
-//! - the surface, its sense included (the natural normal the integral is taken about);
+//! - the surface, its sense included (the natural normal the integral is taken about). A
+//!   drafted wall is written as its definition's fields as it holds them, its net and the
+//!   net's bound ([`wall`]), not by its record: the record proves that the face reads back
+//!   by building the wall again, a fit that costs more than the integral (PF1689), and a key
+//!   needs the bits, not that proof. A leading byte tells the two forms apart;
 //! - each loop's uses in order: the use's sense, its pcurve and interval (or its point) and
 //!   its recorded bound; and for a use with a bound on a curve edge, what its gap closure
 //!   reads: the edge's curve and the use's end vertices' points.
@@ -35,7 +39,7 @@ use scx_brep::{EdgeShape, Entity, Face, UseGeom};
 use scx_num::frame::Sense;
 use scx_num::hash::mix;
 use scx_record::{Record, Sink, WriteError, Writer};
-use scx_surface::Surface;
+use scx_surface::{Definition, Generator, Procedural, Surface};
 
 use crate::error::MassError;
 use crate::face::{self, FaceIntegral, fail};
@@ -119,7 +123,13 @@ fn write(
     for x in [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z] {
         w.f64(x)?;
     }
-    surface.put(w)?;
+    match surface {
+        Surface::Procedural(p) if wall(w, p)? => {}
+        _ => {
+            w.u8(0);
+            surface.put(w)?;
+        }
+    }
     w.u64(face.loops().len() as u64);
     for lp in face.loops() {
         w.u64(lp.len() as u64);
@@ -160,6 +170,52 @@ fn write(
         }
     }
     Ok(())
+}
+
+/// A drafted wall's key ([`write`]): everything [`Procedural::jet`] and the net's readers
+/// take from it, as the surface holds them. Each field is its own value, so two walls with
+/// the same bits evaluate and enclose alike: the generator (its kind and data) and range,
+/// the direction, slope, heights, aim and placement, then the net and its bound. `false`
+/// (nothing written) for every other kind, and for a generator kind with no record.
+fn wall(w: &mut Writer, p: &Procedural) -> Result<bool, WriteError> {
+    let Definition::DraftWall(d) = p.definition() else {
+        return Ok(false);
+    };
+    let generator = d.generator();
+    let tag = match &generator {
+        Generator::Line { .. } => 0,
+        Generator::Conic { .. } => 1,
+        Generator::Nurbs(_) => 2,
+        _ => return Ok(false),
+    };
+    w.u8(1);
+    w.u8(tag);
+    match &generator {
+        Generator::Line { origin, direction } => {
+            put_all(w, &[origin.x, origin.y, origin.z])?;
+            put_all(w, &[direction.x, direction.y, direction.z])?;
+        }
+        Generator::Conic { origin, a, b } => {
+            put_all(w, &[origin.x, origin.y, origin.z])?;
+            put_all(w, &[a.x, a.y, a.z, b.x, b.y, b.z])?;
+        }
+        Generator::Nurbs(n) => n.put(w)?,
+        _ => {}
+    }
+    let (range, heights, up) = (d.range(), d.heights(), d.up().as_vec());
+    put_all(w, &[range.min(), range.max(), up.x, up.y, up.z])?;
+    put_all(w, &[d.slope(), heights.min(), heights.max(), d.aim()])?;
+    let a = d.place();
+    for v in [a.x_axis(), a.y_axis(), a.z_axis(), a.translation_part()] {
+        put_all(w, &[v.x, v.y, v.z])?;
+    }
+    p.net().put(w)?;
+    w.f64(p.bound())?;
+    Ok(true)
+}
+
+fn put_all(w: &mut Writer, xs: &[f64]) -> Result<(), WriteError> {
+    xs.iter().try_for_each(|&x| w.f64(x))
 }
 
 #[cfg(test)]
@@ -205,6 +261,67 @@ mod tests {
         // The next accuracy up by one bit is another key too.
         let up = f64::from_bits(1e-9f64.to_bits() + 1);
         assert_ne!(own, bits(wall, wall.surface(), Set::Volume, up).unwrap());
+    }
+
+    /// A drafted wall is keyed by its own fields, net and bound, without building it again
+    /// (PF1689): the same wall gives the same bits; the wall reversed, or with another slope
+    /// or placement, gives others; and a wall's key is never another kind's record.
+    #[test]
+    fn a_drafted_wall_is_keyed_by_its_fields() {
+        use scx_curve::{Circle, Curve};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::math::Affine;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_nurbs_surface::ParamAxis;
+        use scx_surface::{DraftWall, Procedural};
+
+        let body = cylinder();
+        let face = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let res = Document::default().resolution();
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let circle = Curve::Circle(
+            Circle::new(
+                Frame::WORLD,
+                scx_num::units::Length::from_mm(5.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let range = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
+        let heights = Extent1d::new(0.0, 2.0).unwrap();
+        let wall = |slope: f64| {
+            Procedural::new(DraftWall::new(&circle, range, up, slope, heights, res).unwrap())
+                .unwrap()
+        };
+        let key = |p: &Procedural| {
+            bits(
+                face,
+                &Surface::Procedural(std::sync::Arc::new(p.clone())),
+                Set::Volume,
+                1e-9,
+            )
+            .unwrap()
+        };
+        let own = key(&wall(0.1));
+        assert_eq!(own, key(&wall(0.1)));
+        assert_ne!(own, key(&wall(0.2)));
+        assert_ne!(own, key(&wall(0.1).reversed(ParamAxis::U).0));
+        assert_ne!(own, key(&wall(0.1).reversed(ParamAxis::V).0));
+        let moved = Affine::from_axes(
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Point3::new(0.0, 0.0, 1.0),
+        );
+        assert_ne!(own, key(&wall(0.1).transformed(&moved).unwrap().0));
+        // The face's own surface goes by its record, behind another leading byte.
+        let cyl = bits(face, face.surface(), Set::Volume, 1e-9).unwrap();
+        let at = 1 + 8 + 6 * 8;
+        assert_ne!(own[at], cyl[at]);
     }
 
     /// A face closes onto an edge its neighbour's use records, so that record is in its key
