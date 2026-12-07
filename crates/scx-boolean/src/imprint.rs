@@ -1130,14 +1130,22 @@ impl Build<'_> {
         Ok(())
     }
 
-    /// The pcurve of a piece `p` of an edge lying inside a face (`l`) that is a twin of a
-    /// wall the edge has a pcurve on: one line swept by one screw, as the two prisms' walls
-    /// of a fine thread's split edge (BB2), so [`scx_surface::twin_pcurve`] writes the edge's
-    /// own pcurve on it with `v` mapped, exact. Its gap is the use's own (at least the zone)
-    /// plus how far the two carriers stand apart. `None` for any other face, or carriers
-    /// further apart than the zone; the writer then fits as before.
+    /// The pcurve of a piece `p` of an edge lying inside a screw wall (`l`), from the edge's
+    /// own pcurve on a wall of the same screw, exact, decided from the two walls' kinds (no
+    /// fit is tried first):
+    /// - a twin of that wall (one line swept by one screw, as the two prisms' walls of a fine
+    ///   thread's split edge, BB2): [`scx_surface::twin_pcurve`] writes the edge's own pcurve
+    ///   on it with `v` mapped;
+    /// - any other line's sweep, where the edge is a row of its wall (a corner path of one
+    ///   prism lying inside the next one's wall, BB2): [`scx_surface::row_on_wall`] writes the
+    ///   helix's row there.
+    ///
+    /// Its gap is the use's own (at least the zone) plus how far the two carriers stand
+    /// apart. `None` for any other face, or carriers further apart than the zone; the writer
+    /// then fits as before.
     // perf: added work (BB2): per lying piece in a procedural face, one record comparison per
-    // use of its edge on a procedural wall; it saves a fit on a twin wall.
+    // use of its edge on a procedural wall, and on a row a closed-form read of the row's
+    // height; it saves a fit (2-3 s each on the 3-turn fine thread).
     fn twin_lying(&self, l: &crate::faceface::Lying, p: &Piece) -> Option<Given> {
         let t = p.t.filter(|_| !p.reversed && !p.shared)?;
         let Surface::Procedural(onto) = self.ops.of(l.side.other()).face(l.face)?.surface() else {
@@ -1151,8 +1159,14 @@ impl Build<'_> {
             let Surface::Procedural(from) = u.face().surface() else {
                 return None;
             };
-            let row = scx_surface::twin_pcurve(from, curve, onto)?;
-            (row.apart <= zone).then(|| (row, u.bound().copied()))
+            let own = u.bound().copied();
+            let reach = own.as_ref().map_or(zone, |r| r.acc.length().mm().max(zone));
+            // One carrier (a twin) or a row of another: both read from the walls up front.
+            let row = match scx_surface::twin_pcurve(from, curve, onto) {
+                Some(twin) if twin.apart <= zone => twin,
+                _ => scx_surface::row_on_wall(from, curve, onto, t, reach, zone)?,
+            };
+            (row.apart <= zone).then_some((row, own))
         })?;
         let reach = own.as_ref().map_or(zone, |r| r.acc.length().mm().max(zone));
         let basis = own
