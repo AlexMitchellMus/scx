@@ -60124,3 +60124,10 @@ The branch left on `calc_rail_limited_fillet_pair` and `split_end_rail` was name
 - Left: `cut_pinched_loop`'s two-lobe arm (no pin route makes such a face).
 
 sampled: none. retries: none. slow-downs: `pinch_at` now inverts the vertex onto each face across a touch's sides (2-4 inverts per touch vertex of a replaced face) before walls_meet. Measured at landing (instructions, the op alone): 0 degrees main 12.3k, branch 12.1k; 5 degrees main 1.885M (refused), branch 1.778M (built). No slow-down seen. solidcore bugs: the pin refuses the turned top over the tangent boss (+-5: SplitAtEdgeEnd; 1: EdgeVanishes); truth is a valid solid. pin-shape: none.
+
+## ledger-num-1 port slice 1 as built (12-06, area-ledger-num1-1): ledger only
+
+- num area: every open row is `geom::section_reach::*` or `geom::bore_copies::*`, app-crate code (feature-drawing, feature-holes) deferred as OP4; untouched.
+- `geom::form_fill::rechart::chart::restricted` (duplicate): target renamed to `NurbsSurface::restrict_direct` (the pin's direct factors, as `segment_guide`; LBR4-1), which `scx_forms::fill::rechart` already names. One-restriction cleanup is PF1994 (tier L), not here.
+- `surface::procedural_blend::chamfer::ChamferDefinition::holds` partial -> replaced by `scx_blend::insert::edge_fit`'s equal-offset arm (PF1897, LB11-1): `chamfer_fit`'s `holds([r1, r1])` and the solver's fit kind are that arm (`FitKind::Radius` of `r_0`, read back by `own / r_0`); the corner cusp `fit_kind` names 0 either way; the record use is not needed. The pin's `holds` allows `64 eps (d1 + d2) / sin(wedge)`; `edge_fit` uses `fit_size`'s `rolls_a_ball` test `EFF_ZERO (1 + r_0)`, the one the pin's own `fit_size` uses for the same choice.
+- Tests: none (ledger only). sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
