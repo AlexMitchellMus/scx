@@ -58848,6 +58848,13 @@ reviewed again at pin 303f928276, now that `contact_at` is replaced (ledger-blen
 - Cost (instructions:u, op only, best of 3): scx 4430.0M vs the pin 7104.4M (0.62x). The case was refused before.
 - Probe note: the LO25 pin probe picked edges by record index but called `blend` (native indices); the spline figures in PF1955 were for other edges (corrected with `blend_ordered`). Re-run for the holed-block cases: the cavities are unchanged (1656, 1702.3539967061524, 2024.7611019615306 x2); only the cyl outer+rim body changes (5662.745119800206, shell 3637.9840178386758), relevant to LO25-1's test note when it lands.
 - sampled: none. retries: none. slow-downs: none (one convex_along read per non-tangent end edge of a collapsing face, already read for concave ends). solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-28 port slice 2 as built (12-06, area-ledger-offset28-2): torus lenses are parity (test + ledger)
+
+- The offset-19 leftover "empty_lens tori": scx's lens route takes spheres, cylinders, cones and NURBS faces, not a torus. Pin probes (303f928276): the cylinder r10 h20 with its top rim cut by a torus about a vertical axis, material outside (less the torus of major 19, minor 2 about (-30, 0, 20)) or inside (meeting the torus of major 30, minor 28 about (-25, 0, -6)), shelled closed. Short of the event both build the same: outside 894.4324089307388 / 1699.5714173593144 / 3061.237630309453 at d 0.5 / 1 / 2, inside 887.6376297642397 / 3039.4519720733797 / 5458.688278293337 at 0.5 / 2 / 5 (scx within 1e-9, and to the moved cylinder cut by the torus of minor rho -/+ d). Past it (outside d > 3, inside d > 5.9) the pin refuses (`OffsetRefused LoopGapUncertified`) and scx refuses `TopologyChanges`: parity, so no port; a torus lens would go beyond the pin.
+- Test: `offset_topology::a_torus_cut_rim_lens_shells_as_the_pin` (built cases to the construction and the pin; past the event the typed refusal, with the pin's refusal noted). Removed: none.
+- Ledger (notes, both stay partial): `empty_lens::lens`, `empty_lens::OffsetExecutive::eliminate_empty_lenses`.
+- Cost: no code changed. sampled: none. retries: none. slow-downs: none (a test, 1.7 s). solidcore bugs: none. pin-shape: none.
 ## ledger-ssi-8 port slice 1 as built (12-06)
 
 Builder ledger-ssi-8, branch `area-ledger-ssi8-1`. Row: the last open part of the pin's boundary start step.
