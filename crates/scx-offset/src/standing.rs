@@ -340,6 +340,159 @@ fn standing_on(
     })
 }
 
+/// The most pieces [`round_reaches`] cuts a foot edge into before taking it as reached (the
+/// pin's `REACH_PIECES`, `offset_faces.rs`).
+const REACH_PIECES: usize = 512;
+
+/// What stands on a plane that stays beside a round following an asked face, where the round,
+/// made again beside that face's new surface, will reach it (the pin's `reached_features`,
+/// #25310: the side drafted so that the round moves in under a boss on the top). `blends`
+/// are the blends that follow ([`crate::blends::turned_rounds`]: face, supports and a
+/// constant round's radius) and `onto` each asked face's new surface. A plane beside a blend
+/// whose reach is not bounded (not a constant round, or a new surface other than a plane,
+/// cylinder or cone) is taken as reached, as the pin takes it. The first plane in the
+/// blends' order with something reached; `None` for none.
+///
+/// The pin takes off each reached feature with the plane's standing ones (#24990); scx's
+/// [`standing_on`] takes all that stand on the plane together, the reached ones among them.
+pub(crate) fn reached(
+    body: &Brep,
+    asked: &BTreeSet<FaceId>,
+    blends: &[crate::blends::TurnedRound],
+    onto: &[(FaceId, Surface)],
+) -> Option<Standing> {
+    let tol = body.resolution().xsect().mm();
+    let rounds = rounds(body, asked);
+    // each plane that stays beside a followed blend, with how far the blend reaches over it
+    let mut beside: Vec<(FaceId, Option<(f64, &Surface)>)> = Vec::new();
+    for &(_, supports, radius) in blends {
+        for (k, &moved) in supports.iter().enumerate() {
+            let Some(&stand) = supports.get(1 - k) else {
+                continue;
+            };
+            if !asked.contains(&moved) || asked.contains(&stand) || !is_plane(body, stand) {
+                continue;
+            }
+            let new = onto.iter().find(|(f, _)| *f == moved).map(|(_, s)| s);
+            let reach = match (radius, new) {
+                (
+                    Some(r),
+                    Some(s @ (Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_))),
+                ) if r > 0.0 => Some((r, s)),
+                _ => None,
+            };
+            beside.push((stand, reach));
+        }
+    }
+    let mut stands: Vec<FaceId> = beside.iter().map(|&(s, _)| s).collect();
+    stands.dedup();
+    for stand in stands {
+        let Some(on) = standing_on(body, stand, asked, &rounds) else {
+            continue;
+        };
+        // the feet: the standing faces' edges on the plane
+        let feet: Vec<EdgeId> = on
+            .faces
+            .iter()
+            .filter_map(|&f| body.face(f))
+            .flat_map(|f| f.uses().map(scx_brep::Use::edge).collect::<Vec<_>>())
+            .filter(|e| {
+                e.fins().any(|n| !on.faces.contains(&n.face))
+                    && [e.start(), e.end()]
+                        .iter()
+                        .all(|v| (v.point() - on.origin).dot(on.up).abs() <= tol)
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let hit = beside
+            .iter()
+            .filter(|(s, _)| *s == stand)
+            .any(|&(_, reach)| match reach {
+                None => true,
+                Some((r, s)) => feet
+                    .iter()
+                    .any(|&e| round_reaches(body, e, on.up, s, r, tol)),
+            });
+        if hit {
+            return Some(on);
+        }
+    }
+    None
+}
+
+/// Whether a round of radius `r` onto `onto` reaches over the plane (its outward normal `up`)
+/// at edge `e` of a foot on it (the pin's `round_reaches`, #25310): some point of the edge
+/// whose ball of radius `r`, touching the plane there from inside, comes within `r` (and
+/// `tol`) of `onto`, taken unbounded ([`unbounded_distance`]). The ball's centre moves no
+/// farther than the point does, and a point of a piece of the edge is no farther from the
+/// piece's middle than the piece's length (its certified upper bound): a piece whose middle
+/// is reached decides it, one whose middle stays farther than that is clear, others are
+/// halved; an edge still undecided after [`REACH_PIECES`] pieces, or one whose curve or
+/// length cannot be read, is taken as reached (the pin's NaN rule).
+fn round_reaches(body: &Brep, e: EdgeId, up: Vec3, onto: &Surface, r: f64, tol: f64) -> bool {
+    let Some(edge) = body.edge(e) else {
+        return true;
+    };
+    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return true;
+    };
+    let reach = r + tol;
+    let mut pieces = vec![(interval.min(), interval.max())];
+    let mut split = 1usize;
+    while let Some((lo, hi)) = pieces.pop() {
+        let mid = 0.5 * (lo + hi);
+        let away = unbounded_distance(onto, curve.point(mid) - up * r);
+        if !away.is_some_and(|a| a >= reach) {
+            return true;
+        }
+        let away = away.unwrap_or(0.0);
+        let Some(half) = [(lo, mid), (mid, hi)]
+            .iter()
+            .try_fold(0.0_f64, |m, &(a, b)| {
+                let span = scx_num::extent1d::Extent1d::new(a, b)?;
+                curve.length_bracket(span, tol).ok().map(|l| m.max(l.upper))
+            })
+        else {
+            return true;
+        };
+        if away - half >= reach {
+            continue;
+        }
+        if split >= REACH_PIECES {
+            return true;
+        }
+        split += 1;
+        pieces.push((lo, mid));
+        pieces.push((mid, hi));
+    }
+    false
+}
+
+/// The distance from `p` to the whole of `s`, a plane, cylinder or cone taken unbounded (a
+/// cone as the pin's implicit takes it, `|rho - (R + k h)| / sqrt(1 + k^2)`, `h` the height
+/// along its axis); `None` for another surface or a value not finite.
+fn unbounded_distance(s: &Surface, p: Point3) -> Option<f64> {
+    let d = match s {
+        Surface::Plane(q) => (p - q.frame().origin()).dot(q.frame().z().as_vec()).abs(),
+        Surface::Cylinder(c) => {
+            let f = c.frame();
+            let q = p - f.origin();
+            let rho = q.cross(f.z().as_vec()).length();
+            (rho - c.radius().mm()).abs()
+        }
+        Surface::Cone(c) => {
+            let f = c.frame();
+            let z = f.z().as_vec() * c.sense().sign();
+            let q = p - f.origin();
+            let rho = q.cross(z).length();
+            let k = c.slope();
+            (rho - (c.radius().mm() + k * q.dot(z))).abs() / (1.0 + k * k).sqrt()
+        }
+        _ => return None,
+    };
+    d.is_finite().then_some(d)
+}
+
 /// The refusal of a draft or move under what stands over the round `face`.
 pub(crate) fn refused(face: FaceId) -> OffsetError {
     OffsetError::Unsupported(OffsetUnsupported::Blend {

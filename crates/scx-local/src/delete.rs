@@ -105,7 +105,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::patch_tree::patch_box;
 use scx_ssi::analytic::Contact;
-use scx_surface::{Plane, Surface, SurfaceError};
+use scx_surface::{Cylinder, Plane, Surface, SurfaceError};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::reach::SupportReach;
@@ -931,6 +931,7 @@ fn plan(
                 &gaps,
                 &zones,
                 added.fine.then_some(reached.as_slice()),
+                added.band.as_ref(),
             )? {
                 let f = *nth(rest, at)?;
                 let Some(rests) = clears(body, f, cycles, gone, (held, &hull), work.tol)? else {
@@ -948,7 +949,9 @@ fn plan(
                 continue;
             }
             let surface = body.face(f).ok_or_else(|| absent(f.into()))?.surface();
-            if misses_boxes(surface, held, &reached, work.tol) {
+            if misses_boxes(surface, held, &reached, work.tol)
+                || added.band.is_some_and(|b| b.misses(surface, work.tol))
+            {
                 clear.insert(f);
             } else if let Some(rests) = clears(body, f, cycles, gone, (held, &hull), work.tol)? {
                 clear.insert(f);
@@ -1261,6 +1264,7 @@ fn patch_meets(
     gaps: &[Extent3d],
     zones: &[Extent3d],
     pieces: Option<&[Extent3d]>,
+    band: Option<&Band>,
 ) -> Result<Option<(usize, DeleteRefusal)>, LocalError> {
     let body = work.body;
     let tol = work.tol;
@@ -1283,6 +1287,7 @@ fn patch_meets(
             // floor's plane far outside the round between the floor and a boss on it).
             if (on_in_hull || (wide && both) || ball_meets(body, f, c, (held, gaps), tol)?)
                 && !pieces.is_some_and(|p| misses_boxes(face.surface(), held, p, tol))
+                && !band.is_some_and(|b| b.misses(face.surface(), tol))
             {
                 return Ok(Some((at, DeleteRefusal::PatchIntersectsFace { face: f })));
             }
@@ -1426,11 +1431,7 @@ fn in_ball(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], o: Point3, reach: f64) -
 /// from `other`'s axis ([`filled_clear`]). A point of the tube is within its radius of the
 /// axis segment, and a point of `other`'s solid within its radius of its axis, so they share
 /// no point. The segment's nearest approach to a line is in closed form.
-fn off_tube(
-    faces: &[(scx_brep::Face<'_>, Vec<Point3>)],
-    other: &scx_surface::Cylinder,
-    tol: f64,
-) -> bool {
+fn off_tube(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], other: &Cylinder, tol: f64) -> bool {
     let Some(Tube {
         o,
         a,
@@ -1545,8 +1546,10 @@ fn in_cone(
 
 /// Whether `surface` keeps strictly out of every box in `boxes`: a plane with each box's
 /// corners strictly on one side of it, a sphere or cylinder with them strictly inside (the
-/// inside is convex, so the box lies in it and the surface misses the box). Certificates
-/// only; any other surface, or a corner within `tol`, is not cleared.
+/// inside is convex, so the box lies in it and the surface misses the box), or a cylinder
+/// with the box strictly outside it ([`outside_cylinder`]: a bore beside a ring round's
+/// pieces, PF1841). Certificates only; any other surface, or a corner within `tol`, is not
+/// cleared.
 fn misses_boxes(surface: &Surface, held: Held, boxes: &[Extent3d], tol: f64) -> bool {
     if !matches!(
         surface,
@@ -1566,8 +1569,86 @@ fn misses_boxes(surface: &Surface, held: Held, boxes: &[Extent3d], tol: f64) -> 
                 .iter()
                 .filter_map(|p| own.dist(*p))
                 .collect();
-            d.len() == 8 && (d.iter().all(|&x| x < -tol) || (plane && d.iter().all(|&x| x > tol)))
+            d.len() == 8
+                && (d.iter().all(|&x| x < -tol)
+                    || (plane && d.iter().all(|&x| x > tol))
+                    || matches!(surface, Surface::Cylinder(c) if outside_cylinder(c, &held.corners(g), tol)))
         })
+}
+
+/// Whether the box of `corners` lies strictly outside cylinder `c`, farther than `tol` from
+/// it: the box's shadow along the axis is the convex hull of its corners' shadows (a box is
+/// the hull of its corners, and the shadow of a hull is the hull of the shadows), so the box
+/// keeps out of the cylinder exactly when that polygon keeps more than the radius plus `tol`
+/// from the axis. `false` for a polygon holding the axis or a point not finite.
+fn outside_cylinder(c: &Cylinder, corners: &[Point3], tol: f64) -> bool {
+    let f = c.frame();
+    let (x, y) = (f.x().as_vec(), f.y().as_vec());
+    let mut pts: Vec<(f64, f64)> = corners
+        .iter()
+        .map(|&p| {
+            let q = p - f.origin();
+            (q.dot(x), q.dot(y))
+        })
+        .collect();
+    if pts.iter().any(|p| !(p.0.is_finite() && p.1.is_finite())) {
+        return false;
+    }
+    let hull = convex_hull(&mut pts);
+    let reach = c.radius().mm() + tol;
+    let Some(&last) = hull.last() else {
+        return false;
+    };
+    // each edge of the polygon, closing from the last point to the first
+    let edges = || {
+        core::iter::once(last)
+            .chain(hull.iter().copied())
+            .zip(hull.iter().copied())
+    };
+    // the axis inside the polygon (or on it): no edge has it strictly on its right
+    let holds = hull.len() >= 3
+        && edges().all(|(a, b)| (b.0 - a.0) * (0.0 - a.1) - (b.1 - a.1) * (0.0 - a.0) >= 0.0);
+    !holds && edges().all(|(a, b)| segment_from_origin(a, b) > reach)
+}
+
+/// The convex hull of `pts`, counter-clockwise (Andrew's monotone chain), with no repeated
+/// or collinear points.
+fn convex_hull(pts: &mut [(f64, f64)]) -> Vec<(f64, f64)> {
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let turns_left = |h: &[(f64, f64)], p: (f64, f64)| match h {
+        [.., o, a] => (a.0 - o.0) * (p.1 - o.1) - (a.1 - o.1) * (p.0 - o.0) > 0.0,
+        _ => true,
+    };
+    let mut hull: Vec<(f64, f64)> = Vec::with_capacity(2 * pts.len());
+    let chain = |hull: &mut Vec<(f64, f64)>, p: (f64, f64), start: usize| {
+        while hull.len() >= start + 2 && !turns_left(hull.get(start..).unwrap_or_default(), p) {
+            hull.pop();
+        }
+        hull.push(p);
+    };
+    for &p in pts.iter() {
+        chain(&mut hull, p, 0);
+    }
+    hull.pop();
+    let start = hull.len();
+    for &p in pts.iter().rev() {
+        chain(&mut hull, p, start);
+    }
+    hull.pop();
+    hull.dedup();
+    hull
+}
+
+/// The distance from the origin to the segment from `a` to `b`.
+fn segment_from_origin(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (-(a.0 * dx + a.1 * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    scx_num::fmath::hypot(a.0 + t * dx, a.1 + t * dy)
 }
 
 /// Whether plane face `f` keeps apart from the heal where the closure built its patch as faces
@@ -1878,6 +1959,8 @@ struct Reach {
     /// extended rings' kept pieces, [`extended`]): a plane the boxes name is apart from the
     /// heal when each of them and each deleted face keeps to one side of it ([`flat_apart`]).
     pieces: Vec<(Brep, Vec<FaceId>)>,
+    /// The radial band a coaxial ring's heal keeps to ([`ring_band`], PF1841).
+    band: Option<Band>,
 }
 
 impl Reach {
@@ -1888,8 +1971,150 @@ impl Reach {
             fine: false,
             core: None,
             pieces: Vec::new(),
+            band: None,
         }
     }
+}
+
+/// What a coaxial ring's heal adds or takes off lies between `lo` and `hi` from `axis`'s z
+/// axis ([`ring_band`]): a face whose surface keeps strictly out of that shell keeps clear
+/// of the heal, wherever its box lies (PF1841: a bore beside a rim round, inside the
+/// quarter-turn boxes of the round's pieces but clear of the annulus the round sweeps).
+#[derive(Clone, Copy, Debug)]
+struct Band {
+    axis: Frame,
+    lo: f64,
+    hi: f64,
+}
+
+impl Band {
+    /// The distance from the band's axis to `p`.
+    fn rho(&self, p: Point3) -> f64 {
+        (p - self.axis.origin())
+            .cross(self.axis.z().as_vec())
+            .length()
+    }
+
+    /// Whether `surface` keeps out of the band by more than `tol`: a cylinder parallel to
+    /// the axis or a sphere, whose distances from the axis run over `d - r ..= d + r` (`d`
+    /// its axis's or centre's distance, `r` its radius), wholly inside `lo` or outside `hi`.
+    /// Any other surface is not cleared.
+    fn misses(&self, surface: &Surface, tol: f64) -> bool {
+        let (d, r) = match surface {
+            Surface::Cylinder(c) if parallel(c.frame(), &self.axis) => {
+                (self.rho(c.frame().origin()), c.radius().mm())
+            }
+            Surface::Sphere(s) => (self.rho(s.frame().origin()), s.radius().mm()),
+            _ => return false,
+        };
+        d.is_finite() && (d + r < self.lo - tol || d - r > self.hi + tol)
+    }
+}
+
+/// Whether `g`'s z axis runs along `f`'s, either way, exactly.
+fn parallel(f: &Frame, g: &Frame) -> bool {
+    let (d, e) = (f.z(), g.z());
+    (d.x == e.x && d.y == e.y && d.z == e.z) || (d.x == -e.x && d.y == -e.y && d.z == -e.z)
+}
+
+/// The band about a ring's axis its heal keeps to (PF1841), where the ring is coaxial: the
+/// new closed edge `curve` a circle, each deleted face (`faces`) a torus, cylinder or cone
+/// on its axis, and each neighbour (`sides`) a plane across the axis or a cylinder or cone
+/// on it. Then what the heal adds is a solid of revolution whose meridian section is bounded
+/// by the deleted faces' meridian arcs and by straight segments of the neighbours' meridians
+/// from the rails (on the deleted faces) to the new edge, so its distance from the axis takes
+/// its extremes on those: over the deleted faces' `v` ranges (their `uv_box`es, which hold
+/// them) and at the circle's radius. The spokes' growth (a seam run on to the new edge) lies
+/// on the neighbours between rail and new edge, on that boundary, so inside the band too.
+/// `None` otherwise (a ring off its axis keeps to the box test, which is sound and may
+/// refuse).
+fn ring_band(
+    work: &Work<'_, '_>,
+    faces: &[FaceId],
+    sides: &[FaceId],
+    curve: &Curve,
+) -> Result<Option<Band>, LocalError> {
+    let Curve::Circle(c) = curve else {
+        return Ok(None);
+    };
+    let axis = *c.frame();
+    let on = |f: &Frame| on_axis(&axis, f).is_some();
+    // How far along the axis the heal runs: between the deleted faces (their boxes) and the
+    // new edge's plane.
+    let along = |p: Point3| (p - axis.origin()).dot(axis.z().as_vec());
+    let (mut z0, mut z1) = (0.0_f64, 0.0_f64);
+    for &g in faces {
+        let face = work.body.face(g).ok_or_else(|| absent(g.into()))?;
+        let Some(b) = face.bounding_box() else {
+            return Ok(None);
+        };
+        for p in box_corners(&b) {
+            (z0, z1) = (z0.min(along(p)), z1.max(along(p)));
+        }
+    }
+    for &f in sides {
+        let ok = match work.surface_of(f)? {
+            Surface::Plane(p) => parallel(p.frame(), &axis),
+            Surface::Cylinder(s) => on(s.frame()),
+            // A cone's meridian runs through its apex: its distance from the axis is linear
+            // only on one side of it, so the apex must lie past the heal's reach along the
+            // axis (a side drafted in so far that it closes below the top, the closure
+            // running on through the apex to the other nappe).
+            Surface::Cone(s) if on(s.frame()) => {
+                let k = s.slope();
+                k != 0.0 && {
+                    let a = along(s.point(Point2::new(0.0, -s.radius().mm() / k)));
+                    a.is_finite() && (a < z0 - work.tol || a > z1 + work.tol)
+                }
+            }
+            _ => false,
+        };
+        if !ok {
+            return Ok(None);
+        }
+    }
+    let mut band = Band {
+        axis,
+        lo: c.radius().mm(),
+        hi: c.radius().mm(),
+    };
+    for &g in faces {
+        let face = work.body.face(g).ok_or_else(|| absent(g.into()))?;
+        let Some(over) = face.uv_box() else {
+            return Ok(None);
+        };
+        let (v0, v1) = (over.y_min(), over.y_max());
+        // The meridian's turning points inside the range: a torus's tube is farthest from
+        // the axis at its outer equator (`v` a whole turn) and nearest at its inner one
+        // (half a turn); a cylinder or cone has none (its distance is linear in `v`).
+        let mut at = vec![v0, v1];
+        let s = face.surface();
+        match s {
+            Surface::Torus(t) if on(t.frame()) => {
+                let mut k = (2.0 * v0).ceil();
+                while k <= 2.0 * v1 && at.len() < 8 {
+                    at.push(0.5 * k);
+                    k += 1.0;
+                }
+                if k <= 2.0 * v1 {
+                    return Ok(None);
+                }
+            }
+            Surface::Cylinder(x) if on(x.frame()) => {}
+            Surface::Cone(x) if on(x.frame()) => {}
+            _ => return Ok(None),
+        }
+        let u = over.x_min();
+        for v in at {
+            let r = band.rho(s.point(Point2::new(u, v)));
+            if !r.is_finite() {
+                return Ok(None);
+            }
+            band.lo = band.lo.min(r);
+            band.hi = band.hi.max(r);
+        }
+    }
+    Ok(Some(band))
 }
 
 /// A planar cap (the pin's `planar_cap_rebuild`, `blend/feature_executive.rs`): each cycle
@@ -2439,6 +2664,7 @@ fn banded(
             fine: false,
             core: None,
             pieces: Vec::new(),
+            band: None,
         }),
         Err(
             e @ LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
@@ -2623,7 +2849,12 @@ fn ring(
         grown.extend(spoke_growth(body, work.held, e, &c, i)?);
         plan.spokes.insert(e, (c, i));
     }
-    let added = ring_added(work, faces, (&curve, ivl), grown)?;
+    let sides: Vec<FaceId> = b
+        .iter()
+        .chain(rest.iter().copied().flatten())
+        .map(|x| x.face)
+        .collect();
+    let added = ring_added(work, (faces, &sides), (&curve, ivl), grown)?;
     for x in b.iter().chain(rest.iter().copied().flatten()) {
         if x.from != keep {
             plan.merges.insert(x.from, keep);
@@ -2653,10 +2884,11 @@ fn ring(
 /// [`ring_pieces`] cuts it, else as one box.
 fn ring_added(
     work: &mut Work<'_, '_>,
-    faces: &[FaceId],
+    (faces, sides): (&[FaceId], &[FaceId]),
     (curve, ivl): (&Curve, Extent1d),
     grown: Vec<Extent3d>,
 ) -> Result<Reach, LocalError> {
+    let band = ring_band(work, faces, sides, curve)?;
     if let Some(mut parts) = ring_pieces(work, faces, curve, ivl)? {
         parts.extend(grown);
         return Ok(Reach {
@@ -2665,13 +2897,17 @@ fn ring_added(
             fine: true,
             core: None,
             pieces: Vec::new(),
+            band,
         });
     }
     let mut patch = work.held.curve(curve, ivl.min(), ivl.max())?;
     for g in grown {
         patch = patch.union(g);
     }
-    Ok(Reach::whole(patch))
+    Ok(Reach {
+        band,
+        ..Reach::whole(patch)
+    })
 }
 
 /// The most pieces a ring's reach is cut into ([`ring_pieces`]): spans past it are taken
@@ -3294,7 +3530,8 @@ fn ring_chain(
         grown.extend(spoke_growth(body, work.held, e, &c, i)?);
         plan.spokes.insert(e, (c, i));
     }
-    let added = ring_added(work, faces, (&curve, whole), grown)?;
+    let sides: Vec<FaceId> = chain.rails.iter().flatten().map(|x| x.face).collect();
+    let added = ring_added(work, (faces, &sides), (&curve, whole), grown)?;
     for (k, j) in chain.joins.iter().enumerate() {
         let kv = *nth(&keep, k)?;
         for &v in j {
@@ -3415,7 +3652,7 @@ fn ring_fuse(
             .entry(bo.pos)
             .or_default()
             .push((Ins::Old(rk.edge), sense));
-        return ring_added(work, faces, (&curve, ivl), grown).map(Some);
+        return ring_added(work, (faces, &[b[0].face, b[1].face]), (&curve, ivl), grown).map(Some);
     }
     Ok(None)
 }
