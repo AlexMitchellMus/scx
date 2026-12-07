@@ -45,6 +45,7 @@ mod recognition;
 mod region_boolean;
 mod region_sources;
 mod segment_curve;
+mod segment_piece;
 mod sketch_projection;
 mod spline;
 mod tangent_touch;

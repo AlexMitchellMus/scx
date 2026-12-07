@@ -70,7 +70,15 @@ pub fn matched_sections(
     let mut budget = cx.budget();
     let made = matched(sections, to, zone, &mut budget, cx.stop);
     cx.scratch.note_charged(budget.used());
-    let Matched { placed, joins, .. } = made?;
+    let Matched {
+        placed,
+        joins,
+        retried,
+        ..
+    } = made?;
+    if let Some(owed) = retried {
+        cx.scratch.owe(owed, None);
+    }
     let from = piece_sources(sections, &placed)?;
     let bad = || LoftError::Defect(LoftDefect::Matching);
     let mut out = Vec::with_capacity(placed.len());
