@@ -4,7 +4,9 @@
 //!
 //! Between planes along a line a linear rolling-ball law makes the round a cone
 //! ([`scx_surface::blend::law_cone`]): the union of its balls, each touching it along a
-//! parallel. At a corner of three such rounds the ball tangent to all three supports, of
+//! parallel. A constant radius is the law of slope 0 (a constant law is read as its radius,
+//! `Size::law`), its round a cylinder; beside at least one law it joins the corner as such a
+//! leg ([`Leg::law`] false), and three radii stay the constant-radius corner. At a corner of three such rounds the ball tangent to all three supports, of
 //! radius `R` about `c = v + R w` (`w` from the supports' inward normals, `n_j . w = 1`),
 //! is a ball of round `i` exactly where its law at the station of `c` along its edge,
 //! `k_i R` from the vertex, is `R`. For linear laws that is one linear equation per round;
@@ -51,10 +53,14 @@ pub(crate) struct Leg {
     /// The law's value at the vertex and its change per millimetre along the edge.
     pub(crate) at_vertex: f64,
     pub(crate) slope: f64,
+    /// Whether the round is asked by a radius law; a constant radius is a law of slope `0`
+    /// (its round a cylinder, the cone of that slope).
+    pub(crate) law: bool,
 }
 
 /// The leg of `e` at `v` sized by a one-piece linear rolling-ball radius law of a circle
-/// section, the edge a line; `None` otherwise.
+/// section, or by a constant radius (slope `0`: a constant law is read as its radius,
+/// `Size::law`), the edge a line; `None` otherwise.
 pub(crate) fn leg(
     body: &Brep,
     plan: &Plan,
@@ -64,16 +70,6 @@ pub(crate) fn leg(
 ) -> Option<Leg> {
     let ask = crate::corner::ask_of(plan, asks, e)?;
     if ask.section != Section::Circle || !crate::corner::plane_round(body, e) {
-        return None;
-    }
-    let Size::Law(law) = &ask.size else {
-        return None;
-    };
-    if law.measure() != Measure::Radius
-        || law.round() != LawRound::RollingBall
-        || law.pieces() != 1
-        || !crate::law_turn::analytic_round(ask)
-    {
         return None;
     }
     let edge = body.edge(e)?;
@@ -94,6 +90,26 @@ pub(crate) fn leg(
     };
     let length = (far - near).length();
     let dir = (far - near).normalized()?.as_vec();
+    let law = match &ask.size {
+        Size::Law(law) => law,
+        Size::Radius(r) => {
+            return Some(Leg {
+                dir,
+                length,
+                at_vertex: r.mm(),
+                slope: 0.0,
+                law: false,
+            });
+        }
+        Size::ChordWidth(_) | Size::Chamfer(_) => return None,
+    };
+    if law.measure() != Measure::Radius
+        || law.round() != LawRound::RollingBall
+        || law.pieces() != 1
+        || !crate::law_turn::analytic_round(ask)
+    {
+        return None;
+    }
     let on = law.on(e, [ta, tb], [va, vb]).ok()?;
     let at_vertex = on.at(t_near);
     let at_far = on.at(t_far);
@@ -102,11 +118,13 @@ pub(crate) fn leg(
         length,
         at_vertex,
         slope: (at_far - at_vertex) / length,
+        law: true,
     })
 }
 
 /// The end ball of three linear rolling-ball law rounds at the convex corner `corner`
-/// between planes (module docs): `None` unless every round is such a law, the supports'
+/// between planes (module docs): `None` unless every round is such a law or a constant
+/// radius (at least one a law), the supports'
 /// inward normals give one centre line, and every round's law at the station of one ball
 /// tangent to the three supports is that ball's radius within the body's approximation
 /// tolerance, the station inside the edge.
@@ -133,6 +151,10 @@ pub(crate) fn corner_ball(
         return None;
     };
     let legs = [la, lb, lc];
+    // three radii are the constant-radius corner's (the setback route)
+    if !legs.iter().any(|l| l.law) {
+        return None;
+    }
     // the support through legs i and j, its inward normal toward the third leg
     let normal = |i: &Leg, j: &Leg, k: &Leg| -> Option<Vec3> {
         let n = i.dir.cross(j.dir).normalized()?.as_vec();
@@ -179,10 +201,11 @@ pub(crate) fn takes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner
     corner_ball(body, plan, asks, corner).is_some()
 }
 
-/// The cone's axis direction (either way).
+/// The cone's axis direction (either way); a cylinder's, a constant radius's round.
 fn cone_axis(f: &BlendFace) -> Option<Vec3> {
     match &f.surface {
         Surface::Cone(cone) => Some(cone.frame().z().as_vec()),
+        Surface::Cylinder(c) => Some(c.frame().z().as_vec()),
         _ => None,
     }
 }
