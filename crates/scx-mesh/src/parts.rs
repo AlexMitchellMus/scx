@@ -25,6 +25,13 @@
 //!   and at most [`MAX_ATTEMPTS`] cuts are tried over the whole search. Shoulders are tried
 //!   largest area first; the first cut whose every piece is an extrusion is kept. The
 //!   whole mesh is not tried as an extrusion: R14's order tries it first.
+//! - **Wall facets are not shoulders** (PF1830). A piece whose section has an arc ending on
+//!   one of the cuts that bound it, the arc's circle passing that cut by no more than the
+//!   fit's deviation, was cut at a chord facet of its own curved wall, which a tessellation
+//!   within the deviation lays flat wherever its chords fall symmetric about the wall's
+//!   extreme. The union would fill the circle's segment under the chord, unseen by the proof
+//!   (the mesh holds it too), so the piece is not taken and that cut fails
+//!   ([`NotParts::WallFacet`]); the rule's only measure is the fit's deviation.
 //! - **The union** of the pieces' prisms by [`scx_boolean::boolean_all`], then
 //!   [`prove_fit`] of the union against the whole mesh: the one proof, and the result's.
 //!   The pieces are found by ME4's predicate and fit alone, with no proof each (research
@@ -52,14 +59,15 @@ use scx_make::{Made, PrismFaces, Span};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::Segment;
 use scx_tess::cdt::{CdtError, triangulate};
 
 use crate::distance::{Fit, Proof, prove_fit};
 use crate::error::{MeshDefect, MeshError, MeshRefusal};
 use crate::extrusion::{
-    AXIS_KEY, NotExtrusion, Recognised, Swept, extrusion_on, extrusion_unproven, hint,
+    AXIS_KEY, NotExtrusion, Recognised, Swept, extrusion_proven, extrusion_unproven, hint,
 };
 use crate::mesh::{TriMesh, VertexId};
 
@@ -158,6 +166,13 @@ pub enum NotParts {
     Depth,
     /// [`MAX_ATTEMPTS`] cuts were tried.
     Attempts,
+    /// A cut lies on a facet of a curved wall, not on a shoulder: an arc of a piece's
+    /// section ends on the cut and its circle passes the cut by no more than the fit's
+    /// deviation: a chord facet of that wall the mesh lays flat in the cut's plane.
+    WallFacet {
+        /// The cut.
+        cut: Cut,
+    },
     /// The union lies farther than the fit from the mesh (ME11).
     Exceeds {
         /// A certified lower bound above the deviation.
@@ -221,7 +236,7 @@ pub(crate) fn parts_on(
             attempts: 0,
             first: None,
         };
-        let Some((pieces, cuts)) = search.split(mesh, 0, cx)? else {
+        let Some((pieces, cuts)) = search.split(mesh, 0, &[], cx)? else {
             let why = search.first.unwrap_or(NotParts::NoShoulder);
             return Ok(Recognised::NotRecognised { why });
         };
@@ -272,32 +287,47 @@ impl Search<'_> {
         self.first.get_or_insert(why);
     }
 
-    /// `mesh`, made by `depth` cuts, as extrusions: itself when `depth > 0` and it is one,
-    /// else cut at its shoulders. `None` when no cut within the limits gives extrusions.
+    /// `mesh`, made by `depth` cuts (`bounds`, each with the side `mesh` lies on), as
+    /// extrusions: itself when `depth > 0` and it is one, else cut at its shoulders. `None`
+    /// when no cut within the limits gives extrusions.
+    ///
+    /// A piece whose section has an arc ending on one of its bounding cuts, the arc's circle
+    /// passing that cut by no more than the fit's deviation, was cut at a facet of its own
+    /// curved wall: a chord of that circle the mesh lays flat in the cut's plane (a
+    /// tessellation within the deviation puts one wherever its chords fall symmetric about
+    /// the wall's extreme). The union would fill the circle's segment under that chord, which
+    /// the proof cannot see (the mesh holds it too), so the piece is not taken and the cut
+    /// fails ([`NotParts::WallFacet`]). A real shoulder crossed by a bore that passes it by
+    /// no more than the deviation reads the same: at that fit the two are not told apart, and
+    /// the one wall is the reading taken.
     fn split(
         &mut self,
         mesh: &TriMesh,
         depth: usize,
+        bounds: &[Bound],
         cx: &mut Cx<'_>,
     ) -> Result<Option<Split>, MeshError> {
         poll(cx.stop)?;
         if depth > 0 {
             let found = match self.pieces {
                 Pieces::Unproven => match extrusion_unproven(mesh, self.fit, cx, self.budget)? {
-                    Recognised::Found(s) => Ok(Piece::from(s)),
+                    Recognised::Found(s) => Ok(s),
                     Recognised::NotRecognised { why } => Err(why),
                 },
-                Pieces::Proven => match extrusion_on(mesh, self.fit, cx, self.budget)? {
-                    Recognised::Found(e) => Ok(Piece {
-                        made: e.made,
-                        frame: e.frame,
-                        span: e.span,
-                    }),
+                Pieces::Proven => match extrusion_proven(mesh, self.fit, cx, self.budget)? {
+                    Recognised::Found((s, _)) => Ok(s),
                     Recognised::NotRecognised { why } => Err(why),
                 },
             };
             match found {
-                Ok(piece) => return Ok(Some((vec![piece], Vec::new()))),
+                Ok(swept) => {
+                    let deviation = self.fit.deviation.mm();
+                    if let Some(cut) = wall_facet(&swept, bounds, self.zone, deviation) {
+                        self.note(NotParts::WallFacet { cut });
+                        return Ok(None);
+                    }
+                    return Ok(Some((vec![Piece::from(swept)], Vec::new())));
+                }
                 Err(why) => self.note(NotParts::Piece { why }),
             }
         }
@@ -328,8 +358,14 @@ impl Search<'_> {
                 normal: cut.normal,
                 height: Length::from_mm(cut.height),
             }];
-            for piece in &halves {
-                match self.split(piece, depth + 1, cx)? {
+            for (piece, above) in &halves {
+                let mut within = bounds.to_vec();
+                within.push(Bound {
+                    normal: cut.normal,
+                    height: cut.height,
+                    above: *above,
+                });
+                match self.split(piece, depth + 1, &within, cx)? {
                     Some((e, c)) => {
                         found.extend(e);
                         cuts.extend(c);
@@ -363,6 +399,60 @@ struct Shoulder {
     normal: Vec3,
     height: f64,
     area: f64,
+}
+
+/// A cut bounding a piece: its plane and the side the piece lies on.
+#[derive(Clone, Copy)]
+struct Bound {
+    normal: Vec3,
+    height: f64,
+    /// The piece lies on the plane's positive side.
+    above: bool,
+}
+
+/// The first of `bounds` at a facet of `swept`'s curved wall (see [`Search::split`]): a cut
+/// along the prism's axis (its normal off square to the axis by no more than `zone` over the
+/// prism's length) where an arc of the section ends, within `zone`, and the arc's circle
+/// passes to the cut's far side by no more than `deviation`.
+fn wall_facet(swept: &Swept, bounds: &[Bound], zone: f64, deviation: f64) -> Option<Cut> {
+    let f = &swept.frame;
+    let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+    let length = (swept.span.end.mm() - swept.span.start.mm()).abs();
+    let o = f.origin().to_vec();
+    bounds.iter().find_map(|b| {
+        if b.normal.dot(z).abs() * length > zone {
+            return None;
+        }
+        // The cut's trace in the section: m . p = level, m a unit vector.
+        let m = Vec2::new(b.normal.dot(x), b.normal.dot(y));
+        let len = m.length();
+        if len <= 0.0 {
+            return None;
+        }
+        let m = m / len;
+        let level = (b.height - b.normal.dot(o)) / len;
+        let side = if b.above { 1.0 } else { -1.0 };
+        let on = |p: Point2| (p.to_vec().dot(m) - level).abs() <= zone;
+        let facet = swept
+            .regions
+            .iter()
+            .flat_map(|r| core::iter::once(r.outer()).chain(r.holes()))
+            .flat_map(scx_planar::Loop::segments)
+            .any(|s| match *s {
+                Segment::Arc {
+                    centre, start, end, ..
+                } if on(start) || on(end) => {
+                    let r = start.distance(centre);
+                    let past = r - side * (centre.to_vec().dot(m) - level);
+                    past <= deviation
+                }
+                _ => false,
+            });
+        facet.then_some(Cut {
+            normal: b.normal,
+            height: Length::from_mm(b.height),
+        })
+    })
 }
 
 /// The shoulders of `mesh`, largest area first (equal areas in axis-key then height
@@ -526,7 +616,7 @@ fn halve(
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Result<Vec<TriMesh>, NotParts>, MeshError> {
+) -> Result<Result<Vec<(TriMesh, bool)>, NotParts>, MeshError> {
     poll(stop)?;
     let n = cut.normal;
     let mut c = Cutting {
@@ -648,9 +738,9 @@ fn halve(
         }
     }
     let mut out = Vec::new();
-    for half in [&lower, &upper] {
+    for (half, above) in [(&lower, false), (&upper, true)] {
         match pieces(&c.positions, half) {
-            Ok(p) => out.extend(p),
+            Ok(p) => out.extend(p.into_iter().map(|m| (m, above))),
             Err(MeshError::Refused(r)) => return Ok(Err(NotParts::Half(r))),
             Err(e) => return Err(e),
         }

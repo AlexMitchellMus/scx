@@ -1035,3 +1035,64 @@ fn a_revolved_skew_line_or_circle_is_no_cone() {
         None
     );
 }
+
+/// The pin's `a_label_whose_face_starts_past_its_frames_x_axis_keeps_its_numbers`
+/// (solidcore#3512, `surface/face_surface/tests.rs`; `implicit::on_axis_from` and
+/// `cone_conventions_on`): a cylinder or cone face whose angles do not start at its frame's x
+/// axis (180 to 360 degrees, across 180, 90 to 360) is recognised as its own kind with its own
+/// sizes. The pin carried the form's first meridian onto the label's frame unturned (the NIST
+/// `ctc_01` file lost 51 of 61 labels so); the fit here reads no meridian. The pin's fourth
+/// label, a drill point's cone whose form has its first row on the axis, is PF1842: the
+/// certificate refuses some of its turns near the apex.
+#[test]
+fn a_cylinder_or_cone_starting_past_its_frames_x_axis_is_recognised_with_its_sizes() {
+    use core::f64::consts::PI;
+    let (c, s) = (0.877_582_561_890_370_8, 0.479_425_538_604_206_9);
+    let turned = frame([-160.0, 45.0, 0.0], [0.0, 0.0, -1.0], [c, -s, 0.0]);
+    let kinds = [
+        Surface::Cylinder(
+            Cylinder::new(
+                frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                mm(3.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        ),
+        Surface::Cylinder(Cylinder::new(turned, mm(12.5), Sense::Forward).unwrap()),
+        Surface::Cone(Cone::new(turned, mm(10.0), 0.25, Sense::Forward).unwrap()),
+    ];
+    for given in &kinds {
+        for angles in [
+            (PI, 2.0 * PI),
+            (0.75 * PI, 1.25 * PI),
+            (0.6 * PI, 1.4 * PI),
+            (1.5 * PI, 1.9 * PI),
+            (0.5 * PI, 2.0 * PI),
+        ] {
+            // `u` is arc length on a cylinder and turns on a cone
+            let scale = match given {
+                Surface::Cylinder(k) => k.radius().mm(),
+                _ => 0.5 / PI,
+            };
+            let u = (angles.0 * scale, angles.1 * scale);
+            let (n, over) = nurbs(given.to_nurbs(&ext(u, (0.0, 5.0))).unwrap());
+            let r = rec(&n, &over, 1e-6)
+                .unwrap_or_else(|| panic!("{given:?} over {u:?}: not recognised"));
+            assert!(same_kind(&r.surface, given), "{angles:?}: {:?}", r.surface);
+            check(&n, &over, &r, 1e-6);
+            match (&r.surface, given) {
+                (Surface::Cylinder(a), Surface::Cylinder(b)) => {
+                    assert!(
+                        (a.radius().mm() - b.radius().mm()).abs() <= 1e-6,
+                        "{angles:?}: {a:?}"
+                    );
+                }
+                (Surface::Cone(a), Surface::Cone(b)) => {
+                    let (ha, hb) = (a.half_angle().abs(), b.half_angle().abs());
+                    assert!((ha - hb).abs() <= 1e-6, "{angles:?}: {ha} for {hb}");
+                }
+                (got, want) => panic!("{angles:?}: {got:?} for {want:?}"),
+            }
+        }
+    }
+}
