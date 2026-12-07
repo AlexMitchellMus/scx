@@ -277,3 +277,11 @@ fn ring_with_nurbs_side(q: Point3) {
 fn a_ring_on_a_nurbs_top_comes_off_to_the_sharp_cylinder() {
     ring_with_nurbs_side(p(0.0, 0.0, 4.0));
 }
+
+/// The wall of the cylinder as its NURBS image (a closed surface, its seam at the piece\x27s end)
+/// under the rounded rim: the ring comes off to the sharp cylinder, volume pi r^2 h.
+#[test]
+#[ignore = "PF1827"]
+fn a_ring_beside_a_nurbs_cylinder_wall_comes_off_to_the_sharp_cylinder() {
+    ring_with_nurbs_side(p(-5.0, 0.0, 2.0));
+}

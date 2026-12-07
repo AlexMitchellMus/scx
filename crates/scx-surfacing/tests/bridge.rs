@@ -1995,10 +1995,6 @@ fn a_fillet_with_a_joint_anywhere_lofts_to_its_ruled_surface() {
 
 /// A face held at a strength just under the largest that fits (2.99 of 3, 1.92 of 25/13) passes
 /// the import check. The row's premise (the sampled check calls such a face a Fold) is stale at
-/// these strengths: the check accepts all three. The sections least
-
-/// A face held at a strength just under the largest that fits (2.99 of 3, 1.92 of 25/13) passes
-/// the import check. The row's premise (the sampled check calls such a face a Fold) is stale at
 /// these strengths: the check accepts all three. The section's least
 /// slope across the step is positive (closed forms: 0.25 for the loft at 1.9, 0.5 for the
 /// three lines at 2.9, above 0 for the 2.9 pair), so the surface is regular and the proved
