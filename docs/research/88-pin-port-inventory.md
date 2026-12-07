@@ -54323,6 +54323,14 @@ the vertex of each (`survivor_end`, `deleted_end`).
 - Ledger: 16 rows moved (8 replaced to nurbs_invert, 4 cone rows not-needed/replaced, 2 implicit not-needed, 2 implicit replaced), about 1,850 pin loc.
 - sampled: none. retries: none. slow-downs: none (tests only, no kernel code). solidcore bugs: none. pin-shape: none.
 
+## ledger-io-1 slice 1 as built (12-06, area-ledger-io-1): FACETED_BREP solids and POLY_LOOP bounds are read
+
+- Dispatch gap: scx skipped every `FACETED_BREP` body (`SkipReason::BodyKind`) and refused a `POLY_LOOP` bound, while the ledger had the pin's `Builder::poly_loop` as ported. The pin reads both (`topology::item_shells`, `Builder::bound`, `Builder::poly_loop`, `Builder::point_vertex`).
+- Change: `skeleton::body` reads `FACETED_BREP` as a solid of one closed shell, as the pin does. `build::Reading::face` reads a `POLY_LOOP` bound through the new `Reading::poly_loop`. It drops a point repeated in a row and a closing repeat of the first point. Each side is a `Line` edge keyed by its point pair, so the two faces on a side share one edge, and each point is one vertex (`Reading::point_vertex`). A loop of fewer than three points, or a side no longer than the allowance, is `BuildError::Degenerate`. `SkipReason::BodyKind` stays (public, non-exhaustive), unused by the kinds scx-p21 lists today.
+- Mapping: `topology::item_shells` -> `scx_step::skeleton::body`; `Builder::bound` -> `scx_step::build::Reading::face`; `Builder::poly_loop` -> `Reading::poly_loop` (was marked ported in error); `Builder::point_vertex` -> `Reading::point_vertex`. All whole.
+- Cost (instructions:u, one pinned core, best of 3, op = build less parse): icosphere of 80 triangles scx 75.7M, pin 155.9M; of 1280 triangles scx 1,267M, pin 2,449M (scx about 0.5x the pin). Main skipped these bodies, so this is work main did not do.
+- Tests: scx-step tp_step `a_faceted_brep_of_poly_loops_is_a_closed_solid` (the pin's test: [2,2,4,6,4], volume 1000/6), `poly_loops_with_repeated_points_or_turned_bounds_are_their_polygons` (cube, volume 1000), `a_poly_loop_of_two_points_or_a_side_of_no_length_is_refused`. synthetic `bodies_that_cannot_be_read_are_skipped_with_a_reason_and_the_rest_are_read` changed on purpose: its faceted body is now read (bodies Good and Facets, three skipped). None removed.
+- sampled: none. retries: none. slow-downs: faceted bodies are now built where main skipped them (new work, about 0.5x the pin). solidcore bugs: none. pin-shape: none.
 ## PF1828 as built (12-06, area-nurbs-embed1-1): an embed keeps the small factor beside a heavy weight
 
 - Case: scx-nurbs tests/embed.rs `a_split_a_few_ulps_from_a_heavy_line_s_end_stays_on_the_line` (tg-batch18, TG110): a rational line over [-1, 2] (weights 1e12, 1) embedded with a knot 1, 2, 100 and 1e6 ulps before its far end. Main put the split 7.4e-5 off the line (A5.1 took `1 - alpha` for the second factor, which loses a factor of a few ulps against the 1e12 weight).
