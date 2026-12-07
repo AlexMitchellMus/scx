@@ -8,7 +8,8 @@
 //! cut, the two built one after the other, in either order, give the one-feature body (the
 //! pin's own check). Below about 0.26 the bands do not meet and all three agree. From there
 //! the pin builds the one feature in turns (a tangent chain one turn); scx refuses it
-//! (`PF1885`), and refuses two of the two-feature steps the pin builds (`PF1886`).
+//! (`PF1885`, since built), and refused two of the two-feature steps the pin builds (`PF1886`,
+//! since built).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -166,9 +167,10 @@ fn chamfers_clear_of_each_other_near_free_ends_build_as_two_features_do() {
 }
 
 /// The pin's case at 0.4: the bands overlap near both free ends; the pin builds the one
-/// feature in turns, as the chain then the V do here (245.846268336935).
+/// feature in turns, as the chain then the V do here (245.846268336935), and the V then the
+/// chain (`PF1886`: the chain's bottom rail, run on past `P`, leaves onto the V's bevel
+/// before the end plane).
 #[test]
-#[ignore = "PF1886: the V then the chain: the chain's rail leaves onto the V's face, refused Cap"]
 fn chamfers_overlapping_near_free_ends_build_as_two_features_do() {
     let [one, chain_v, v_chain] = three_ways(0.4);
     assert!(rel(chain_v, one) < 1e-10, "{chain_v} {one}");

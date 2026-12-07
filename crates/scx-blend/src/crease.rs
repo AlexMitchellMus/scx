@@ -3318,7 +3318,14 @@ fn turned_cap(
         let Some(q) = crossing(t, w + foot, angle, at, n) else {
             return Err(RollWhy::Cap { vertex: v });
         };
-        if !on_end(body, r, es, q, tol) {
+        // a rail run on past `v` through the end face that leaves its face onto another
+        // before it reaches the plane (#19967's V then the chain: the bottom rail runs onto
+        // the V's bevel past `P`) runs on there, as a line's rail does ([`line_cap`]); the
+        // region is cut by the plane and the faces it changes are checked after the Boolean
+        // ([`ran_past`])
+        if !on_end(body, r, es, q, tol)
+            && !(past.is_some() && leaves_past(plan, r, t, k, (angle, q), tol))
+        {
             return Err(RollWhy::Cap { vertex: v });
         }
     }
@@ -3720,6 +3727,55 @@ fn left(plan: &Plan, r: &Round, k: usize, o: Point3, at: Point3, d: Vec3, tol: f
             let u = unit(rd).unwrap_or(r.dir);
             let off = w - u * w.dot(u);
             off.dot(off).sqrt() <= tol + leave.bound && (leave.point - at).dot(d) > tol
+        }
+        _ => false,
+    })
+}
+
+/// Whether the rail `k` of the turned round `r` leaves its face past its end at `angle` (0
+/// or the sweep) and before it reaches `q`, its crossing with the end plane: a Leaves of the
+/// plan on `r`'s chain with its point on the rail's circle, turned from the end away from the
+/// edge by less than `q` is.
+fn leaves_past(
+    plan: &Plan,
+    r: &Round,
+    t: &Turned,
+    k: usize,
+    (angle, q): (f64, Point3),
+    tol: f64,
+) -> bool {
+    let Some(foot) = r.feet.get(k).copied() else {
+        return false;
+    };
+    let w = r.start - t.centre + foot;
+    let h = w.dot(t.axis);
+    let across = w - t.axis * h;
+    let rho = across.length();
+    let Some(u) = unit(across) else {
+        return false;
+    };
+    let s = t.axis.cross(u);
+    // past the end: on past the sweep at the end, back past 0 at the start
+    let out = if angle > 0.0 { 1.0 } else { -1.0 };
+    let tau = std::f64::consts::TAU;
+    // the turn of `p` past the end, in (-pi, pi], and its distance off the rail's circle
+    let past = |p: Point3| {
+        let x = p - t.centre;
+        let z = x.dot(t.axis) - h;
+        let flat = x - t.axis * x.dot(t.axis);
+        let off = fmath::hypot(flat.length() - rho, z);
+        let a = fmath::atan2(flat.dot(s), flat.dot(u));
+        let d = (out * (a - angle)).rem_euclid(tau);
+        (if d > std::f64::consts::PI { d - tau } else { d }, off)
+    };
+    let (to_q, _) = past(q);
+    if to_q <= 0.0 {
+        return false;
+    }
+    plan.overflows().iter().any(|o| match o {
+        Overflow::Leaves { chain, leave, .. } if *chain == r.chain => {
+            let (a, off) = past(leave.point);
+            off <= tol + leave.bound && a > 0.0 && a < to_q
         }
         _ => false,
     })
