@@ -77,6 +77,7 @@ use scx_surface::{
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
 use crate::{GapKind, Raise, ShellRole, SolidOrSheet, Uncertainty};
 mod extend;
+mod onto_seam;
 mod passes;
 mod seam;
 mod touching;
@@ -1469,6 +1470,34 @@ impl<'a> Assembler<'a> {
                     proofs,
                 } = Self::records(&mut self.draft, *self.doc, &ends, f, near, &mut fit)?;
                 self.notes.push(Note::TurnedFace { face: f.entity });
+            }
+            // A use a hair past a closed direction's seam, beside uses that end on it, is
+            // put on the seam (the pin's `onto_seam`), its certified gap recorded.
+            let zone = self.doc.resolution().zone().mm();
+            let moved = onto_seam::onto_seam(
+                &self.draft,
+                &f.surface,
+                &mut records,
+                zone,
+                &entity,
+                fit.budget,
+                fit.stop,
+            )?;
+            for m in moved {
+                let edge = entity.get(&m.edge).copied().unwrap_or(0);
+                self.notes.push(Note::OntoSeam {
+                    face: f.entity,
+                    edge,
+                    bound: m.bound,
+                });
+                if let Some(after) = m.bound.filter(|&b| b > allowance) {
+                    self.raised.push(Raise {
+                        entity: edge,
+                        gap: GapKind::PcurveToEdge,
+                        before: allowance,
+                        after,
+                    });
+                }
             }
             self.proofs.append(&mut proofs);
             for u in fitted {

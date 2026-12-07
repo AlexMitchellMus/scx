@@ -6,3 +6,9 @@ at commit 303f9282760cc997129e377f9afa507d9be500b9 (the pin, "303f928276"; pin P
 is written entity by entity from formulas (its FILE_NAME says so); none comes from another
 program. Copyright (c) 2026 SolidCraft contributors, licensed MIT OR Apache-2.0 (the
 repository root's licence).
+
+spline_tube_top_vertex_off_seam.step is copied unchanged from SolidCraft's repro case
+step_spline_tube_seam (its kernel test
+a_spline_tube_whose_top_vertex_is_a_hair_off_its_seam_imports_closed). It is written by hand,
+entity by entity (its FILE_NAME says so); none comes from another program. Copyright (c) 2026
+SolidCraft contributors, licensed MIT OR Apache-2.0.

@@ -1220,6 +1220,57 @@ mod tests {
         }
     }
 
+    /// Two spline edges (Bezier cubics) that meet at (10, 0, 0), the first arriving along +x and
+    /// the second leaving `deg` degrees up from it, read the way a chain reads recorded edges
+    /// ([`tangent_at`] at the end and the start): the control polygons' own angle is the truth,
+    /// so a pair 9.99 degrees apart runs on whatever the legs' lengths and one 10.01 degrees
+    /// apart does not, blended; unblended neither does.
+    #[test]
+    fn spline_edges_turned_either_side_of_the_pin_s_ten_degrees() {
+        let cubic = |points: [[f64; 3]; 4]| {
+            let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+            ))
+        };
+        let blended = Turns::of(Some(Length::from_mm(2.0)));
+        let bare = Turns::of(None);
+        for (deg, runs_on) in [
+            (0.5, true),
+            (9.99, true),
+            (9.999_999, true),
+            (10.000_001, false),
+            (10.01, false),
+            (30.0, false),
+        ] {
+            let t = f64::to_radians(deg);
+            for (before, after) in [(1.0, 1.0), (0.2, 7.0)] {
+                let a = cubic([
+                    [0.0, 0.0, 0.0],
+                    [3.0, 0.0, 0.0],
+                    [10.0 - before, 0.0, 0.0],
+                    [10.0, 0.0, 0.0],
+                ]);
+                let b = cubic([
+                    [10.0, 0.0, 0.0],
+                    [10.0 + after * fmath::cos(t), after * fmath::sin(t), 0.0],
+                    [14.0, 3.0, 1.0],
+                    [18.0, 3.0, 2.0],
+                ]);
+                let (end, start) = (
+                    tangent_at(&a, 1.0, Approach::Below, true),
+                    tangent_at(&b, 0.0, Approach::Above, true),
+                );
+                assert_eq!(
+                    blended.joint(end, start).is_some(),
+                    runs_on,
+                    "{deg} degrees, legs {before} and {after}"
+                );
+                assert!(bare.joint(end, start).is_none(), "{deg} degrees");
+            }
+        }
+    }
+
     #[test]
     fn an_analytic_curves_direction_carries_no_rounding_of_its_place() {
         let c = Curve::Line(

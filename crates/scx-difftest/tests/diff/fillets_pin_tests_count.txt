@@ -35,7 +35,7 @@ pt-0858ea9f86bf9707#0 built - pin=built -
 pt-08656c40dea68b9b#0 built - pin=built -
 pt-088ce3ee5229fc10#0 built - pin=built -
 pt-08a61de7793f8314#0 built - pin=built -
-pt-0949faaf6094a54a#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = -0.9796270772148531: its step has shrunk to 0.0000000031128252656753394 and the leg takes too many spans)
+pt-0949faaf6094a54a#0 built sampled pin=built owed=ScxRetry
 pt-094e1f2526303218#0 refused - pin=refused blend_too_large
 pt-09a10bfa466b8a11#0 built sampled pin=built owed=ScxRetry
 pt-0a1242cbb4ce6cf0#0 refused - pin=refused blend_too_large
@@ -204,7 +204,7 @@ pt-2cbf1fd638fbb8a0#0 built - pin=built -
 pt-2cc702612cd34d52#0 built - pin=built -
 pt-2d5e2dc08a5e49cd#0 built sampled pin=built owed=PinRetry
 pt-2dc945ea24e29321#0 built - pin=built -
-pt-2e2e14391b4b4ca1#0 built sampled pin=built owed=ScxRetry
+pt-2e2e14391b4b4ca1#0 built - pin=built -
 pt-2e2fc0087a3b1643#0 built - pin=built -
 pt-2e57669b827b73cc#0 refused - pin=refused geom_passes_over_end_face fits 0.4600000
 pt-2e6bb49fea1ce4f4#0 built - pin=built -
@@ -236,7 +236,7 @@ pt-34f85ebf7300f804#0 built - pin=built -
 pt-35356bef4eeebbbf#0 built sampled pin=built owed=ScxRetry
 pt-354d79c4f680b5a8#0 built - pin=built -
 pt-361358f15e4c5b73#0 refused - pin=refused blend_breaks_through
-pt-3632034755c83a4d#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = -0.944490993131534: its step has shrunk to 0.000000003089886598822982 and the leg takes too many spans)
+pt-3632034755c83a4d#0 built - pin=built -
 pt-365ff61b7489c770#0 built - pin=built -
 pt-36733fcc1a656eb6#0 built - pin=built -
 pt-36dc85a639596c10#0 built - pin=built -
@@ -530,7 +530,7 @@ pt-6d530d9364573fab#0 built - pin=refused -
 pt-6d5b56a63948f424#0 built - pin=built -
 pt-6da2b7050819c631#0 built sampled pin=built owed=RibTrace
 pt-6df980673a77ddd1#0 built - pin=built -
-pt-6e2aba36f5bfd404#0 built sampled pin=built owed=RibTrace
+pt-6e2aba36f5bfd404#0 built - pin=built -
 pt-6e2e0feb67f716c1#0 built - pin=built -
 pt-6e3aa9ace04cd6d5#0 built - pin=built -
 pt-6e46063a6bb6c956#0 built - pin=built -
@@ -783,7 +783,7 @@ pt-9e0100794a381f9d#0 refused - pin=refused blend_too_large
 pt-9e26e4d20f3078a1#0 built - pin=built -
 pt-9e54db673bf625b7#0 built - pin=built -
 pt-9e77ae63d633f203#0 built - pin=refused -
-pt-9e9970ee4ada622e#0 built sampled pin=built owed=ScxRetry
+pt-9e9970ee4ada622e#0 built - pin=built -
 pt-9ef9bb24a6efd491#0 built - pin=refused -
 pt-9f34c9452d25e060#0 built - pin=built -
 pt-9f50dac10e1934ff#0 built - pin=built -
@@ -807,7 +807,7 @@ pt-a2380e0ff74c2d15#0 built sampled pin=built owed=RibTrace
 pt-a23cd84fff75a4fc#0 built - pin=refused -
 pt-a25fc4fa034683b2#0 built - pin=built -
 pt-a2645867db5b46de#0 built - pin=built -
-pt-a2840e2f67989450#0 unsupported - pin=built plan_trace trace_folds (along the edge the stations' planes fold at t = 0.4346431745370361: the ball's centre runs back along its path)
+pt-a2840e2f67989450#0 built - pin=built -
 pt-a2a64f5fcb191612#0 built - pin=built -
 pt-a2c04c6c93c3e686#0 built - pin=built -
 pt-a2d41e809fbc1c96#0 built - pin=built -
@@ -990,7 +990,7 @@ pt-c6f8883763eb7373#0 built - pin=built -
 pt-c716dcd61cbb66cb#0 built - pin=refused -
 pt-c733b4cbbd481001#0 built - pin=built -
 pt-c78a8344d1176513#0 built sampled pin=built owed=RailEnd
-pt-c7cfdc933da8c55a#0 built sampled pin=built owed=RibTrace
+pt-c7cfdc933da8c55a#0 built - pin=built -
 pt-c7f587c8da3a92a1#0 built - pin=built -
 pt-c85faa39f168d07f#0 built - pin=built -
 pt-c8cc2c6dcd552538#0 built - pin=built -
@@ -1251,7 +1251,7 @@ pt-fa15d73e8ea495a1#0 built - pin=built -
 pt-fa71fab448f56976#0 built - pin=built -
 pt-fa7e64d56d8ad219#0 built - pin=built -
 pt-fa80fb2376806981#0 built - pin=built -
-pt-fae405a11be93b4d#0 built sampled pin=built owed=ScxRetry
+pt-fae405a11be93b4d#0 built - pin=built -
 pt-fb0502ca5e03cc03#0 refused - pin=refused blend_breaks_through
 pt-fb315feef96198d4#0 built - pin=built -
 pt-fb729a08c124caea#0 built - pin=built -

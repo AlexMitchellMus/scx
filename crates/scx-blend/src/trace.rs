@@ -2737,12 +2737,11 @@ fn run<R: Reach>(
         }
         None => (tracer, seeds),
     };
-    // the march along the edge's own spine; where its stations' planes fold (row BL44), once
-    // more along a spine through the ball's centres (round a ring, or from end to end of an
-    // open link: the pin traces along the centre curve, PF1029). A march that stalls is
-    // tried again too: where the fold begins the planes turn tangent to the centre's path
-    // and the steps shrink before a knot shows the fold. Should the second march fail, the
-    // first one's error stands.
+    // the march along the edge's own spine, or along a spine through the ball's centres
+    // (round a ring, or from end to end of an open link: the pin traces along the centre
+    // curve, PF1029) where the route is decided so up front below; row PF1724 took out
+    // BL44's second march after a fold or stall (RD68): where the edge's planes may fold,
+    // the centre curve's run is taken from the start ([`planes_may_fold`])
     let ring = beside.iter().all(|b| *b == Some(e));
     let marched_from =
         |tracer: &Tracer<'_>, from: f64, first: Station, lims: [f64; 2], budget: &mut Budget| {
@@ -2931,15 +2930,47 @@ fn run<R: Reach>(
                 marched(&tracer, at_first, lims, budget).map(|r| R::owing(r, Owed::ScxRetry))
             }
         },
-        Ok(at_first) => match marched(&tracer, at_first, lims, budget) {
-            Err(first @ (TraceError::Folds { .. } | TraceError::Stalled { .. })) => {
-                match on_centre(Some(lims), None, budget) {
-                    Some(r) => r.map_err(|_| first),
-                    None => return Err(first),
-                }
+        // row PF1724: where the edge's own planes may fold over the link (their family turns
+        // back on the centre's path where the edge's curvature times the centre's height
+        // toward it passes 1, [`planes_may_fold`]), the run is the centre curve's from the
+        // start, decided
+        // up front: the pin traces a constant-radius round on the supports' offsets, whose
+        // meeting is the centre curve (fillet_solver `surfaces.rs`, the rails' offset
+        // surfaces), so its route is this one; the spine is the one a run started on the
+        // centre curve takes (`lims` none, row `PF1087`), marched on past each open end by the
+        // reach. Where no centre spine is built, the edge's own march as below.
+        Ok(at_first)
+            if centre_start
+                && planes_may_fold(
+                    curve,
+                    moving(&tracer.blend, lims, tol),
+                    centre_distances(
+                        &tracer,
+                        &reading,
+                        curve,
+                        &at_first,
+                        [ta.max(lims[0]), tb.min(lims[1])],
+                        budget,
+                        stop,
+                    )?,
+                    [ta, tb],
+                    |t, budget| centre_at(&tracer, &reading, [ta, tb], t, budget, stop),
+                    tol,
+                    budget,
+                    stop,
+                )? =>
+        {
+            // past an open end the centre curve itself runs on, by the reach; a link joined
+            // at both ends runs over its own limits on it, as far as the edge's march would
+            // (the knife-tip loop of `knife_tip_loop.rs`: run on its spine's own limits, a
+            // face of the loop's round comes out with an internal pole)
+            let open = joins.iter().any(Option::is_none);
+            match on_centre((!open).then_some(lims), None, budget) {
+                Some(r) => r,
+                None => marched(&tracer, at_first, lims, budget),
             }
-            r => r,
-        },
+        }
+        Ok(at_first) => marched(&tracer, at_first, lims, budget),
         Err(none @ TraceError::Station { .. }) if centre_start => {
             on_centre(None, None, budget).unwrap_or(Err(none))
         }
@@ -2975,6 +3006,269 @@ fn run<R: Reach>(
         }
     }
     traced
+}
+
+/// Row `PF1724`: the run `[a, b]` the fold decision reads, an end with no speed (row
+/// `PF1246`, a [`Lead`](scx_surface::blend::Lead) whose curvature there is finite, else the
+/// trace has refused `Folds` already) held in by `δ = sqrt(2 tol / |D(t0)|)`. There
+/// `C' = |t - t0| D`, so the edge moves `|D| δ² / 2 = tol` from its end over `δ`: within the
+/// kernel's tolerance of one point, where the stations' planes turn by no more than the
+/// curvature times `tol`. The curvature `|C' x C''| / |C'|^3` is `0 / 0` at such an end: read
+/// up to it, its enclosure is unbounded on every piece that touches the end and the zero
+/// search halves toward it down to the subnormal floats (minutes, the zero-speed arc of
+/// `zero_speed_spine.rs`); held in by `δ` it is bounded within a few halvings. An end that
+/// runs on past the edge, or has speed, is read to `[a, b]` itself; an edge all within `tol`
+/// of its ends reads no run.
+fn moving(blend: &Blend, [a, b]: [f64; 2], tol: f64) -> ([f64; 2], bool) {
+    let held = |t: f64, inward: f64| match blend.lead_at(t).filter(|l| l.t0() == t) {
+        Some(l) => {
+            let d = (l.jet::<0>(t).point - Point3::ORIGIN).length();
+            if d > 0.0 {
+                t + inward * (2.0 * tol / d).sqrt()
+            } else {
+                t
+            }
+        }
+        None => t,
+    };
+    let (lo, hi) = (held(a, 1.0), held(b, -1.0));
+    if lo < hi {
+        ([lo, hi], hi < b)
+    } else {
+        ([a, a], false)
+    }
+}
+
+/// Row `PF1724`: the least and greatest distance from the edge to the ball's centre over the
+/// link, read at the middle station `at_first` and at the link's ends `ends` (each solved
+/// from the edge's own point there, [`centre_at`]; an end with no section there is not
+/// read). Between two curved supports the distance changes along the edge (`r / sin(θ/2)`
+/// for a dihedral angle `θ`): read at the middle alone it misses the planes' fold near an end
+/// (the replay case `ladder_021_round_runs_on_into_the_earlier_round`, edge 19: 2.42 at the
+/// middle, 3.12 at the start, folding at t = 0.584 where the curvature is 0.32). Only a route
+/// choice reads it ([`planes_may_fold`]); a line's or a circle's planes never fold, so
+/// neither is read.
+#[allow(clippy::too_many_arguments)]
+fn centre_distances(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    curve: &Curve,
+    at_first: &Station,
+    ends: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[f64; 2], TraceError> {
+    let d = (at_first.centre() - curve.point(at_first.t())).length();
+    let mut range = [d, d];
+    if matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+        return Ok(range);
+    }
+    for t in ends {
+        // an end with no section (a ball wider than a face there, or a solve that does not
+        // settle) is not read: the middle's and the other end's distances decide, as the
+        // middle's alone did before
+        if let Some(x) = centre_at(tracer, reading, ends, t, budget, stop)? {
+            let d = (x - curve.point(t)).length();
+            range = [range[0].min(d), range[1].max(d)];
+        }
+    }
+    Ok(range)
+}
+
+/// Row `PF1724`: the ball's centre in the edge's plane at `t` (on the run, past the link
+/// `[ta, tb]` too), solved from the edge's own point at `t` held to the link, as
+/// [`end_on_faces`] solves an end's section; `None` where that point lies between other
+/// faces or the section does not settle. Not from the middle station's feet: far along the
+/// edge (round the closed edge 1 of fillets case
+/// `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1`) that seed settles on another section,
+/// its centre 21 from the edge for a ball of radius about 1.
+fn centre_at(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    [ta, tb]: [f64; 2],
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, TraceError> {
+    let here = read(tracer.body, tracer.edge, t.clamp(ta, tb), budget, stop)?;
+    if here.faces != reading.faces {
+        return Ok(None);
+    }
+    budget.charge(1)?;
+    Ok(tracer
+        .blend
+        .station_from(t, here.uv)
+        .ok()
+        .map(|st| st.centre()))
+}
+
+/// Row `PF1724`: whether the edge's own stations' planes may fold over the run `[a, b]` (the
+/// link and the run-on past its open ends: a spline continued as its end pieces' own
+/// polynomials, as the march's spine is) for the centre `near` to `far` from the edge
+/// ([`centre_distances`]), decided up front from the geometry. The planes normal to the
+/// edge `c` meet a centre path `x` as `g(x, t) = (x - c(t)) · T(t) = 0`, whose rate along the
+/// edge is `|c'| (κ (x - c) · N - 1)`: the family turns back on the centre's path where
+/// `κ (x - c) · N` passes 1. With the centre `d` from the edge that can happen only where
+/// `κ d` reaches 1 somewhere (`κ far`) and stays under it somewhere else (`κ near`); an edge
+/// of one curvature (a line, a circle) never folds. Where `κ far` reaches 1 (certified as the
+/// zeros of `far κ - 1`, [`Curve::property_zeros`], to `tol / far`), the fold also needs
+/// `κ (x - c) · N` itself to reach 1: the centre `centre(t)` is solved at each such zero and
+/// between them where `κ far` stays above 1 (an unsolved one within the `link` counts as
+/// folding), and where none reaches 1 the planes are taken not to fold
+/// (the traced SolidCraft cases `report-peg-concave-round-then-front-round-r2` edge 1 and
+/// `report-peg-front-and-concave-rounds-together-r5` edge 18: the ball outside the peg's
+/// bend, `κ d` passing 1 while `(x - c) · N` stays below 0; main's edge march builds both).
+/// A centre not solved within the link counts as one that may fold. Distances and sides are read
+/// at stations, not bounded between them: a fold this misses is refused by the march's own
+/// fold test (`Folds`), not retried.
+/// A route choice, not a claim: the run on either route is certified by its own march.
+fn planes_may_fold(
+    curve: &Curve,
+    ([a, b], still_end): ([f64; 2], bool),
+    [near, far]: [f64; 2],
+    link: [f64; 2],
+    mut centre: impl FnMut(f64, &mut Budget) -> Result<Option<Point3>, TraceError>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    use scx_curve::{Property, PropertyError, Zero};
+    // a line's planes are parallel, a circle's curvature is the same all round (kd passes
+    // one nowhere): by their definition neither folds, no search asked
+    if matches!(curve, Curve::Line(_) | Curve::Circle(_)) || !(near > tol) {
+        return Ok(false);
+    }
+    let Some(over) = Extent1d::new(a, b).filter(|o| o.length() > 0.0) else {
+        return Ok(false);
+    };
+    // the run-on's spine: a spline's end pieces continued; a continuation refused (a weight
+    // that turns non-positive) leaves the edge's own route, as before this row
+    let continued = match curve {
+        Curve::Nurbs(n) if over.min() < n.domain().min() || over.max() > n.domain().max() => {
+            match n.extended(over) {
+                Ok(x) => Some(Curve::Nurbs(Arc::new(x))),
+                Err(_) => return Ok(false),
+            }
+        }
+        _ => None,
+    };
+    let curve = continued.as_ref().unwrap_or(curve);
+    // the curvature vector `K = κ N` at `t`
+    let bend = |t: f64| {
+        let [d1, d2] = curve.jet::<2>(t, Approach::Above).d;
+        let s2 = d1.dot(d1);
+        (d2 - d1 * (d2.dot(d1) / s2)) * (1.0 / s2)
+    };
+    // `κ r` passes 1 exactly where `r κ - 1` (the curve's [`Property::Radius`] of `r`) has a
+    // zero within the run, to `tol / r` (as `κ r` is read); with no zero it stays on the
+    // side it starts on. A threshold, not an extreme: the curvature's greatest and least to
+    // `tol / d²` took minutes on some splines (the search refines every near-flat extreme),
+    // where the zeros are refined only where `κ r` is near 1. A search with no answer for
+    // the range (a range or break count it does not take) leaves the edge's own route, as
+    // before this row; out of budget or stopped is refused so
+    let kappa = |t: f64| bend(t).length();
+    // where `κ r` crosses 1 within the run; `None` where the search takes no answer, every
+    // parameter where the curve stops (its curvature unbounded there: `κ r` passes every
+    // value)
+    // a held-in end with no speed at the run's high end ([`moving`]) is read on the reversed
+    // curve, from that end: the enclosures the search refines (`enclose_derivs_over`) are
+    // tight near a span's start where `C'` runs to zero and loose near its end (the
+    // zero-speed arc of `zero_speed_spine.rs`, its end within 6e-4 of the run's: 7 s read
+    // forward, under 1 ms reversed), so the run's half next to it is searched reversed
+    let reversed = match (still_end, curve) {
+        (true, Curve::Nurbs(n)) => Some(Curve::Nurbs(Arc::new(n.reversed()))),
+        _ => None,
+    };
+    let halves: Vec<(Extent1d, Option<&Curve>)> = match &reversed {
+        Some(rc) => {
+            let m = 0.5 * a + 0.5 * b;
+            [
+                (Extent1d::new(a, m), None),
+                (Extent1d::new(-b, -m), Some(rc)),
+            ]
+            .into_iter()
+            .filter_map(|(o, c)| o.filter(|o| o.length() > 0.0).map(|o| (o, c)))
+            .collect()
+        }
+        None => vec![(over, None)],
+    };
+    let zeros = |r: f64, budget: &mut Budget| -> Result<Option<Vec<f64>>, TraceError> {
+        let mut out = Vec::new();
+        for &(o, rc) in &halves {
+            // the reversed curve's parameter `u` is `-t`
+            let sign = if rc.is_some() { -1.0 } else { 1.0 };
+            match rc
+                .unwrap_or(curve)
+                .property_zeros(o, Property::Radius(r), tol / r, budget, stop)
+            {
+                Ok(zeros) => out.extend(zeros.iter().flat_map(|z| match z {
+                    Zero::At(t) | Zero::Near(t) => vec![sign * t],
+                    Zero::Along(x) => vec![sign * x.min(), sign * x.max()],
+                })),
+                Err(PropertyError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                Err(PropertyError::Stopped) => return Err(TraceError::Stopped),
+                Err(PropertyError::Stationary { at, .. }) => out.push(sign * at),
+                Err(_) => return Ok(None),
+            }
+        }
+        Ok(Some(out))
+    };
+    // `κ far` reaches 1 somewhere (crossing it, or over it from the start); `κ near` staying
+    // under it somewhere (crossing it, or under it from the start) is read after the probes
+    let Some(mut at) = zeros(far, budget)? else {
+        return Ok(false);
+    };
+    if at.is_empty() && kappa(a) * far < 1.0 {
+        return Ok(false);
+    }
+    // the centre's side where `κ far` reaches 1: at each crossing, and between crossings (and
+    // the run's ends) where `κ far` stays over 1
+    at.sort_by(f64::total_cmp);
+    let mut marks = vec![a];
+    marks.extend(at.iter().copied());
+    marks.push(b);
+    let inside = marks
+        .iter()
+        .zip(marks.iter().skip(1))
+        .map(|(x, y)| 0.5 * (x + y))
+        .filter(|&t| kappa(t) * far >= 1.0);
+    // perf: the zero searches and one edge read and station solve per probe, only where
+    // `κ far` reaches 1. Split on the traced case report-peg-front-and-concave-rounds-together-r5
+    // (SD138; whole case 25.80G on main, 38.26G with this decision before the reorder below,
+    // 25.80G with it skipped: the decision is all of the 12.46G): the zero searches are all
+    // but a fraction of a percent of it (its spline edge's `κ r` lies near 1 over a long
+    // stretch, so each search refines some 7,400-12,600 pieces), the four probes and two
+    // end solves well under a millisecond. `κ near`'s search, which can only turn a fold
+    // found into none, is asked only once a probe finds one
+    let probes: Vec<f64> = at.iter().copied().chain(inside).collect();
+    let mut folds = false;
+    for t in probes {
+        match centre(t, budget)? {
+            // `κ (x - c) · N` reaches 1 here
+            Some(x) if bend(t).dot(x - curve.point(t)) >= 1.0 => {
+                folds = true;
+                break;
+            }
+            // no section within the link where `κ far` reaches 1: the planes may fold there
+            // (the knife-tip loop of `knife_tip_loop.rs`, edge 9 at its tip); past the link
+            // the section is solved from the end's point, far off, and an unsolved one is
+            // not read (`rails_cross.rs`'s peg rounded at r5, edge 21 at 1.44 past its end
+            // at 1, where main's edge march builds)
+            None if (link[0]..=link[1]).contains(&t) => {
+                folds = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    // `κ near` over 1 all along (from the start, never crossing it): the planes turn back
+    // on the centre's path all along and never fold; read only where a probe found a fold,
+    // as it can only undo one (the same answer as reading it first, without its search
+    // where none is found)
+    if folds && kappa(a) * near >= 1.0 && zeros(near, budget)?.is_none_or(|z| z.is_empty()) {
+        return Ok(false);
+    }
+    Ok(folds)
 }
 
 /// The first station of `tracer`'s blend at `tm`, on the root seeded at `seeds`, else at the
@@ -3527,7 +3821,8 @@ fn centre_on(
 }
 
 /// A spine through the ball's centres along edge `e` (row `BL44`), used where the edge's own
-/// stations' planes fold. An open link (`ring` false, row `PF1029`) is marched the same way
+/// stations' planes may fold (decided up front, row `PF1724`) or the run starts on the centre
+/// curve. An open link (`ring` false, row `PF1029`) is marched the same way
 /// from the centre in the edge's normal plane at `ta` until it passes the one at `tb`, which
 /// it ends on, and parametrized by arc length over `[ta, tb]`; the rest of this is the ring's. The centre curve, where the supports' offsets by the
 /// centre's `offsets` meet, is marched once round from the centre at the edge's start
@@ -6316,6 +6611,175 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// The centre `d` from the curve `c` at `t` toward its frame's origin (inside an ellipse
+    /// or circle about it: on its concave side), or away from it for `d` below 0.
+    fn toward_origin(c: &Curve, t: f64, d: f64) -> Point3 {
+        let p = c.point(t);
+        let out = p - Point3::ORIGIN;
+        p - out * (d / out.length())
+    }
+
+    /// Row `PF1724`: the edge's planes may fold only where its curvature times the centre's
+    /// distance passes 1 within the run: an ellipse 2 by 1 (curvature 2 at the ends of its
+    /// long axis, 1/4 at its short) with the centre 1 off may; the same ellipse with the
+    /// centre 1/4 off (2 x 1/4 = 1/2) may not, nor with it 5 off (1/4 x 5 > 1 everywhere: the
+    /// planes turn back all along, never fold); a circle never does, whatever the distance;
+    /// a run on a quarter of the ellipse about its short axis's end stays under 1 and does
+    /// not.
+    #[test]
+    fn the_planes_may_fold_only_where_curvature_times_the_centres_distance_passes_one() {
+        use scx_curve::{Circle, Ellipse};
+        use scx_num::frame::{Frame, Sense};
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let ellipse = Curve::Ellipse(
+            Ellipse::new(
+                Frame::WORLD,
+                Length::from_mm(2.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let circle =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let half = core::f64::consts::FRAC_PI_2;
+        let tol = 1e-9;
+        let mut folds = |c: &Curve, run: [f64; 2], d: f64| {
+            let at = |t: f64, _: &mut Budget| Ok(Some(toward_origin(c, t, d)));
+            planes_may_fold(c, (run, false), [d, d], run, at, tol, &mut budget, &stop).unwrap()
+        };
+        assert!(folds(&ellipse, [0.0, half], 1.0));
+        assert!(!folds(&ellipse, [0.0, half], 0.25));
+        assert!(!folds(&ellipse, [0.0, half], 5.0));
+        assert!(!folds(&circle, [0.0, half], 0.5));
+        assert!(!folds(&circle, [0.0, half], 2.0));
+        assert!(!folds(&ellipse, [half - 0.25, half + 0.25], 1.0));
+    }
+
+    /// Row `PF1724`: a run whose high end is held in from an end with no speed ([`moving`])
+    /// has its half next to that end searched on the reversed curve, its zeros read back on
+    /// the edge's own parameter: the ellipse 2 by 1 written as a NURBS quarter decides as it
+    /// does read forward (a centre 1 off may fold, 1/4 off may not), and every probe it
+    /// solves is within the run.
+    #[test]
+    fn a_run_read_from_its_high_end_decides_as_read_forward() {
+        use scx_curve::Ellipse;
+        use scx_num::frame::{Frame, Sense};
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let ellipse = Ellipse::new(
+            Frame::WORLD,
+            Length::from_mm(2.0),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let half = core::f64::consts::FRAC_PI_2;
+        let quarter = Extent1d::new(0.0, half).unwrap();
+        let n = Curve::Ellipse(ellipse).nurbs_over(quarter).unwrap();
+        let c = Curve::Nurbs(Arc::new(n));
+        let dom = match &c {
+            Curve::Nurbs(n) => n.domain(),
+            _ => unreachable!(),
+        };
+        let run = [dom.min(), dom.max()];
+        for d in [1.0, 0.25] {
+            let mut asked = Vec::new();
+            let mut folds = |still_end: bool, asked: &mut Vec<f64>| {
+                let at = |t: f64, _: &mut Budget| {
+                    asked.push(t);
+                    Ok(Some(toward_origin(&c, t, d)))
+                };
+                planes_may_fold(
+                    &c,
+                    (run, still_end),
+                    [d, d],
+                    run,
+                    at,
+                    1e-9,
+                    &mut budget,
+                    &stop,
+                )
+                .unwrap()
+            };
+            let forward = folds(false, &mut asked);
+            let reversed = folds(true, &mut asked);
+            assert_eq!(forward, reversed, "{d}");
+            assert_eq!(forward, d == 1.0, "{d}");
+            assert!(
+                asked.iter().all(|t| (run[0]..=run[1]).contains(t)),
+                "{asked:?}"
+            );
+        }
+    }
+
+    /// Row `PF1724`: the centre's distance changes along the edge, so the decision reads its
+    /// range, not the middle's alone (replay `ladder_021_round_runs_on_into_the_earlier_round`,
+    /// edge 19: 2.42 at the middle, 3.12 at the link's start, where its planes fold). On the
+    /// ellipse 2 by 1 (curvature 1/4 to 2) a centre 0.4 off all along never reaches 1 (0.8);
+    /// one 0.4 to 0.6 off may (2 x 0.6 = 1.2 at the far end, 1/4 x 0.4 under 1 at the near).
+    #[test]
+    fn the_planes_may_fold_where_the_centres_farthest_distance_passes_one() {
+        use scx_curve::Ellipse;
+        use scx_num::frame::{Frame, Sense};
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let ellipse = Curve::Ellipse(
+            Ellipse::new(
+                Frame::WORLD,
+                Length::from_mm(2.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let run = [0.0, core::f64::consts::FRAC_PI_2];
+        let mut folds = |d: [f64; 2]| {
+            let at = |t: f64, _: &mut Budget| Ok(Some(toward_origin(&ellipse, t, d[1])));
+            planes_may_fold(&ellipse, (run, false), d, run, at, 1e-9, &mut budget, &stop).unwrap()
+        };
+        assert!(!folds([0.4, 0.4]));
+        assert!(folds([0.4, 0.6]));
+    }
+
+    /// Row `PF1724`: a centre on the edge's convex side never folds its planes, however far
+    /// it is: the traced SolidCraft cases `report-peg-concave-round-then-front-round-r2`
+    /// (edge 1) and `report-peg-front-and-concave-rounds-together-r5` (edge 18) have such a
+    /// ball, whose distance times the curvature passes 1. On the ellipse 2 by 1 (curvature 1/4
+    /// to 2) a centre 1 off may fold on the concave side and not on the convex; one that is
+    /// not solved where `κ d` reaches 1 counts as one that may.
+    #[test]
+    fn the_planes_never_fold_where_the_centre_is_on_the_edges_convex_side() {
+        use scx_curve::Ellipse;
+        use scx_num::frame::{Frame, Sense};
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let ellipse = Curve::Ellipse(
+            Ellipse::new(
+                Frame::WORLD,
+                Length::from_mm(2.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let run = [0.0, core::f64::consts::FRAC_PI_2];
+        let mut folds = |side: Option<f64>| {
+            let at = |t: f64, _: &mut Budget| Ok(side.map(|d| toward_origin(&ellipse, t, d)));
+            planes_may_fold(
+                &ellipse,
+                (run, false),
+                [1.0, 1.0],
+                run,
+                at,
+                1e-9,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+        };
+        assert!(folds(Some(1.0)));
+        assert!(!folds(Some(-1.0)));
+        assert!(folds(None));
+    }
 
     /// A revolution is read as the sphere, torus or cylinder it is by its definition, as the
     /// analytic kinds are ([`round_of`], the pin's `narrower_than_the_ball_by_definition`

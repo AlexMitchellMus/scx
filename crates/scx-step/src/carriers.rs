@@ -28,6 +28,19 @@ pub fn curve(entity: u64, c: &geom::Curve) -> Result<Curve, BuildError> {
     crate::geom::curve(c).map_err(|n| n.at(entity))
 }
 
+/// The curve `c` is as an edge reads it, and whether it runs at `c`'s own parameter, named
+/// `entity` in an error: [`curve`], with a two-point degree-1 B-spline of positive weights
+/// read as the straight segment it is (PF1781, PF1802). Where the weights differ, the line
+/// meets the curve's ends at its end parameters but runs evenly between them, so a pcurve
+/// given over `c` is not one over the line (`false`).
+///
+/// # Errors
+///
+/// As [`curve`].
+pub fn edge_curve(entity: u64, c: &geom::Curve) -> Result<(Curve, bool), BuildError> {
+    crate::geom::edge_curve(c).map_err(|n| n.at(entity))
+}
+
 /// The surface `s` is, and where it is built as another kind than written (a B-spline proved a
 /// quadric within `rec.accuracy`), the proved deviation from the written one; named `entity`
 /// in an error.

@@ -68,7 +68,7 @@ fn rim(b: &Brep) -> Vec<EdgeId> {
     .collect()
 }
 
-/// Asked G1, the window takes the matched fill: one face, its normal within the pin's 0.1
+/// Asked G1, the window takes the matched fill on a 20 x 20 grid (SD142): one face, its normal within the pin's 0.1
 /// degree of the wall's at the stations, every join proved within [`G1_ANGLE`], and the
 /// body closes to a solid holding about the whole cylinder.
 #[test]
@@ -81,6 +81,9 @@ fn a_five_sided_window_patched_g1_meets_the_wall_within_a_tenth_of_a_degree() {
     let m = h.matched.unwrap();
     assert!(m.angle < 0.1f64.to_radians(), "{m:?}");
     assert!(m.curvature_tol.is_infinite(), "G1 asks no curvature: {m:?}");
+    // SD142: the grid is sized by how far the last fell short (16 spans just short in
+    // deviation), not doubled to 32 as the pin's G2 grids are.
+    assert_eq!(m.spans, [20, 20], "{m:?}");
     assert_eq!(h.joins.len(), 5, "{:?}", h.joins);
     for j in &h.joins {
         assert!(
