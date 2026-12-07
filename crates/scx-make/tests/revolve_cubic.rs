@@ -402,3 +402,53 @@ fn a_periodic_spline_section_turned_a_whole_turn_is_a_closed_ring() {
         assert_eq!(b.faces().count(), 4, "one face per span");
     }
 }
+
+/// A cubic whose control hull reaches across the axis but which stays off it (x controls 2,
+/// -0.4, -0.4, 2: the curve comes no nearer than x = 0.2, at its middle) is built, as the pin
+/// builds it by halving the curve (PF1847), and judged against Pappus: the volume is `pi` times
+/// the integral of `rho^2 h'` round the profile (the cubic up `h = 3t`, then the lines at
+/// `h = 3`, `rho = 3` and `h = 0`), the cubic's integrand a polynomial of degree 6 the 16-point
+/// rule takes exactly.
+#[test]
+fn a_cubic_whose_hull_crosses_the_axis_but_which_stays_off_it_is_built() {
+    let xs = [2.0, -0.4, -0.4, 2.0];
+    let (nodes, weights) = gauss16();
+    let mut cubic = 0.0;
+    for (x, w) in nodes.iter().zip(&weights) {
+        let t = 0.5 + 0.5 * x;
+        let u = 1.0 - t;
+        let rho = xs[0] * u * u * u
+            + 3.0 * xs[1] * u * u * t
+            + 3.0 * xs[2] * u * t * t
+            + xs[3] * t * t * t;
+        cubic += 0.5 * w * rho * rho * 3.0;
+    }
+    // Down the line rho = 3 from h = 3 to 0: the integral of 9 dh is -27.
+    let want = PI * (27.0 - cubic);
+    assert!(want > 0.0);
+    let off = region(vec![
+        Segment::cubic(p([2.0, 0.0]), p([-0.4, 1.0]), p([-0.4, 2.0]), p([2.0, 3.0])),
+        line([2.0, 3.0], [3.0, 3.0]),
+        line([3.0, 3.0], [3.0, 0.0]),
+        line([3.0, 0.0], [2.0, 0.0]),
+    ]);
+    for frame in [plain(), tilted()] {
+        for t in turns() {
+            let made = revolve(
+                &off,
+                &frame,
+                t,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_or_else(|e| panic!("{t:?}: {e:?}"));
+            assert_valid(&made.body);
+            let m = measure(&made.body, frame.origin());
+            let v = want * fraction(t);
+            assert!(
+                (m.volume - v).abs() <= 1e-8 * v && m.error.volume <= 1e-8 * v,
+                "{t:?}: volume {:e} vs {v:e}",
+                m.volume
+            );
+        }
+    }
+}

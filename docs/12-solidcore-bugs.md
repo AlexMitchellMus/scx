@@ -153,6 +153,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`conic-evaluation-through-degrees`](#conic-evaluation-through-degrees): points on circles and ellipses lose digits as the angle grows.
 - [`bernstein-roots-inexact-and-repeated`](#bernstein-roots-inexact-and-repeated): roots of a Bernstein polynomial lose digits, repeat or come out of order.
 - [`polynomial-roots-miscounted`](#polynomial-roots-miscounted): quadratic, cubic and quartic equations get the wrong number of roots near double roots.
+- [`sin-cos-reduction-by-point-tau`](#sin-cos-reduction-by-point-tau): the certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.
 
 **Differences by choice**
 
@@ -404,6 +405,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore's #15767 end (`rail_passes_side_edge_end`) ends the rail there and cuts the round on the end face's plane. That is the end its test of #15767 case 2 holds as right. It applies only where it proves every edge of the face clear of the segment from W to the rail's end, and it proves only lines and B-splines. Here the front face's edge at W is the foot round's arc, a circle, so it is not proved, and the pin carries the cut across the foot round (#23834). It takes 1.717029418 at r = 1, a sliver of 2.147e-4 more. Its #3462 test holds that as right. In #15767 case 2 the same edge is a plane-torus spline, proved, and it builds the plane cut. Both are sound solids. Which one it builds turns on the curve kind alone.
 - scx proves every curve kind by interval enclosures (`scx_blend::turned_back`), so it ends on the end face's plane in both: (1 - pi/4) r^2 along the edge's height 8, 1.716814693 at r = 1. The pin's `refuse_end_short_of_its_face` refuses a case like this as too large, where its global merge cannot cut the face. scx needs no such refusal.
 - Evidence: `crates/scx-blend/tests/end_short_of_face.rs`, `a_round_whose_end_rail_runs_past_its_end_faces_edge_ends_on_the_end_faces_plane`; the pin's `blend_room.rs` #3462 test and `tangent_rollover.rs` #15767 tests; research 88, "ledger-blend-1 slice 3".
+- Seen: current pin.
+
+### `unseeded-fit-names-less-than-it-builds`
+
+**A lone round of a plate's side top edge past the plate's thickness is built at one size and refused at a larger one, the refusal naming a size below the one it built.**
+
+- Input: pin #10843's plate (`crates/scx-blend/tests/overflow_first.rs`, `rounded_plate(1.1)`): a 60 x 40 plate 1.1 thick with corner arcs of radius 8. The front side's top edge alone (y = -20) is rounded `r`.
+- Truth: the round runs on straight past both smooth vertices into the corners' cylinders and is cut at the plate's bottom. It takes the round's section at each y times the plate's length along x there: 14.732229049 at 1.2, 17.304625293 at 1.3 (a quadrature, `front_run_on`).
+- solidcore: builds 1.2 (14.732229049). Refuses 1.3 `TooLarge` 1.09 (no `why`), a size below the 1.2 it builds.
+- scx: builds both to the quadrature within 1e-8, and on to 2.
+- Evidence: `a_plate_s_side_or_arc_alone_at_or_past_its_thickness_builds`; research 88, "ledger-blend-1 slice 6".
 - Seen: current pin.
 
 ### `blend-end-through-a-hollow-crosses-itself`
@@ -1485,6 +1497,17 @@ Evidence: research 88, "check10 slice 1 as built" (PF1532). Current pin.
 - scx: right; all 34 recorded failures pass.
 - Evidence: research 71 (summary and §5); research 87, QK11.
 - Seen: earlier pin. One case, #22595, has since been fixed in solidcore.
+
+### `sin-cos-reduction-by-point-tau`
+
+**The certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.**
+
+- Input: `blend::fillet_section::interval::sin_cos_certified` of the point angle `FRAC_PI_2` (the double nearest pi/2). It subtracts `quadrant * (TAU / 4)` with `TAU` the double, taken as a point interval, but the double `TAU` lies 2.449e-16 below 2 pi, so each quadrant is reduced by 6.12e-17 too little. Here the remainder is exactly 0, and the cosine comes back as the point 0.
+- Truth: the closed form. `cos(fl(pi/2)) = pi/2 - fl(pi/2) = 6.123233995736766e-17` to the digits shown, which the pin's enclosure `[0, 0]` leaves out. At larger quadrants the miss grows as `quadrant * 6.12e-17`, unless the product's outward rounding happens to cover it.
+- solidcore: the enclosure misses the truth by up to `quadrant * 6.12e-17`. It is used by the sheet-metal development (`develop/edge.rs` `Pose::at` and the edge spans, `develop/spiral.rs`), whose certified bounds are far wider, so no wrong result has been seen.
+- scx: the interval `Trig::sin_cos` (scx-num `trig.rs`) takes each end's correctly rounded sine and cosine, widened, and widens the quadrant test, so its enclosure holds the truth; scx-sheetmetal's `Pose::at` and edge spans use it.
+- Evidence: by reading at pin 303f928276 (no pin probe run); research 88 "sheetmetal slice 3".
+- Seen: pin 303f928276.
 
 ## Differences by choice
 

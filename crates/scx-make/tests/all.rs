@@ -2,6 +2,7 @@
 //! All of this crate's integration tests as one test program: each file of `tests/` is a module
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
+mod blended_revolve;
 mod block;
 mod circle_seam;
 mod closed_form;
@@ -53,6 +54,7 @@ mod loft_rails_space;
 mod loft_runs;
 mod loft_sheet;
 mod loft_slab_tp;
+mod loft_soft_vertices;
 mod loft_sources;
 mod loft_spirals;
 mod loft_to_point;
@@ -111,6 +113,7 @@ mod sweep_back_to_back;
 mod sweep_bridges;
 mod sweep_collinear_upright;
 mod sweep_corner_faces;
+mod sweep_envelope;
 mod sweep_general;
 mod sweep_horn;
 mod sweep_laws;

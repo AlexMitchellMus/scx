@@ -6853,3 +6853,234 @@ fn an_exterior_doubled_void_keeps_an_edge_connected_shell_within_the_outer_bound
         "the interior triangle stays left out"
     );
 }
+
+/// A quarter of a rod of radius 5 and height 10 (x >= 0, y >= 0): its wall on the cylinder
+/// about z and four plane faces, in a file of uncertainty 1e-6 mm (the pin's `quarter_rod`).
+/// The edges named in `curveless` are written with no curve (`$`), as some exporters write an
+/// edge between two faces: `"wall line"` (where the wall meets the plane y = 0, the line x = 5,
+/// y = 0) and `"top arc"` (where it meets the top, the quarter circle of radius 5 at z = 10).
+/// `alone` writes the wall without the plane y = 0 (an open sheet of four faces, the wall line
+/// used once). With the file, the wall line's and the top arc's `EDGE_CURVE`s.
+fn quarter_rod(curveless: &[&str], alone: bool) -> (Exchange, [u64; 2]) {
+    let (r, h) = (5.0, 10.0);
+    let mut w = W::default();
+    let pts = [
+        [0.0, 0.0, 0.0],
+        [r, 0.0, 0.0],
+        [0.0, r, 0.0],
+        [0.0, 0.0, h],
+        [r, 0.0, h],
+        [0.0, r, h],
+    ];
+    let v: Vec<(u64, V)> = pts.iter().map(|&p| (w.vertex(p), p)).collect();
+    let (o0, a0, b0, o1, a1, b1) = (v[0], v[1], v[2], v[3], v[4], v[5]);
+    let arc = |w: &mut W, (va, _): (u64, V), (vb, _): (u64, V), z: f64, name: &str| {
+        if curveless.contains(&name) {
+            w.add(format!("EDGE_CURVE('',#{va},#{vb},$,.T.)"))
+        } else {
+            let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+            w.add(format!("EDGE_CURVE('',#{va},#{vb},#{k},.T.)"))
+        }
+    };
+    let a_bot = arc(&mut w, a0, b0, 0.0, "bottom arc");
+    let a_top = arc(&mut w, a1, b1, h, "top arc");
+    let line = |w: &mut W, a: (u64, V), b: (u64, V), name: &str| {
+        if curveless.contains(&name) {
+            w.add(format!("EDGE_CURVE('',#{},#{},$,.T.)", a.0, b.0))
+        } else {
+            w.line_edge(a, b, true)
+        }
+    };
+    let (oa0, ob0, oa1, ob1) = (
+        line(&mut w, o0, a0, ""),
+        line(&mut w, o0, b0, ""),
+        line(&mut w, o1, a1, ""),
+        line(&mut w, o1, b1, ""),
+    );
+    let (oo, aa, bb) = (
+        line(&mut w, o0, o1, ""),
+        line(&mut w, a0, a1, "wall line"),
+        line(&mut w, b0, b1, ""),
+    );
+    let face = |w: &mut W, uses: &[(u64, bool)], surface: u64| {
+        let oes: Vec<u64> = uses.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        let bound = w.bound(&oes, true, true);
+        w.face(&[bound], surface, true)
+    };
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cyl = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let wall = face(
+        &mut w,
+        &[(a_bot, true), (bb, true), (a_top, false), (aa, false)],
+        cyl,
+    );
+    let p = w.plane([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    let bottom = face(&mut w, &[(ob0, true), (a_bot, false), (oa0, false)], p);
+    let p = w.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = face(&mut w, &[(oa1, true), (a_top, true), (ob1, false)], p);
+    let p = w.plane([0.0; 3], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let flat_x = face(
+        &mut w,
+        &[(oo, true), (ob1, true), (bb, false), (ob0, false)],
+        p,
+    );
+    let item = if alone {
+        let shell = w.add(format!(
+            "OPEN_SHELL('',({}))",
+            list(&[wall, bottom, top, flat_x])
+        ));
+        w.add(format!(
+            "SHELL_BASED_SURFACE_MODEL('quarter rod',(#{shell}))"
+        ))
+    } else {
+        let p = w.plane([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let flat_y = face(
+            &mut w,
+            &[(oa0, true), (aa, true), (oa1, false), (oo, false)],
+            p,
+        );
+        let shell = closed_shell(&mut w, &[wall, bottom, top, flat_y, flat_x]);
+        w.add(format!("MANIFOLD_SOLID_BREP('quarter rod',#{shell})"))
+    };
+    (w.file_in(&[item], 1e-6, false), [aa, a_top])
+}
+
+/// Some exporters write an edge between two faces with no curve (`EDGE_CURVE('', #a, #b, $,
+/// .T.)`); reading it as a reference refused the body. Its curve is where its two faces'
+/// surfaces meet (the pin's `an_edge_with_no_curve_is_where_its_two_faces_meet`, PF1852): on
+/// the quarter rod, the line where the wall meets the plane y = 0, and the quarter circle where
+/// it meets the top. Here the closed forms give both exactly, so the rod is the one written
+/// with its curves: the same counts, each rebuilt edge on its exact line or circle (the pin's
+/// traced splines lie within their tolerance of them), noted, and the volume pi R^2 H / 4.
+#[test]
+fn an_edge_with_no_curve_is_where_its_two_faces_meet() {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    let (r, h) = (5.0, 10.0);
+    let whole = built(&quarter_rod(&[], false).0);
+    for curveless in [&["wall line"][..], &["top arc"], &["wall line", "top arc"]] {
+        let (ex, [line, arc]) = quarter_rod(curveless, false);
+        let b = built(&ex);
+        assert_eq!(counts(&b), counts(&whole), "{curveless:?}");
+        let rebuilt: Vec<u64> = b
+            .notes
+            .iter()
+            .filter_map(|n| match n {
+                Note::CurveFromFaces { edge, .. } => Some(*edge),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            rebuilt.len(),
+            curveless.len(),
+            "{curveless:?}: {:?}",
+            b.notes
+        );
+        let shape = |entity: u64| {
+            let (_, e) = b.edges.iter().find(|(k, _)| *k == entity).unwrap();
+            match b.body.edge(*e).unwrap().shape() {
+                EdgeShape::Curve { curve, .. } => curve.clone(),
+                s => panic!("{s:?}"),
+            }
+        };
+        if curveless.contains(&"wall line") {
+            assert!(rebuilt.contains(&line), "{curveless:?}");
+            let Curve::Line(l) = shape(line) else {
+                panic!("{curveless:?}: the wall line is no line");
+            };
+            for t in [-3.0, 0.0, 7.0] {
+                let p = l.point(t);
+                assert!(fmath::hypot(p.x - r, p.y) <= 1e-12, "{curveless:?}: {p:?}");
+            }
+        }
+        if curveless.contains(&"top arc") {
+            assert!(rebuilt.contains(&arc), "{curveless:?}");
+            let Curve::Circle(c) = shape(arc) else {
+                panic!("{curveless:?}: the top arc is no circle");
+            };
+            let f = c.frame();
+            assert!((c.radius().mm() - r).abs() <= 1e-12, "{curveless:?}");
+            let o = f.origin();
+            assert!(fmath::hypot(o.x, o.y) <= 1e-12 && (o.z - h).abs() <= 1e-12);
+            assert!(f.z().as_vec().z.abs() >= 1.0 - 1e-15, "{curveless:?}");
+        }
+        near(vol(&b), PI * r * r * h / 4.0);
+    }
+}
+
+/// An edge with no curve whose two faces do not meet along it cannot be rebuilt: the body is
+/// refused with that cause, not as an unreadable reference (the pin's
+/// `an_edge_with_no_curve_whose_faces_do_not_meet_is_refused_with_its_cause`). Here the wall
+/// line runs between the wall and a plane y = -1, which misses both its vertices by 1 mm; and
+/// an edge with no curve that one face alone uses has no second face to be found from.
+#[test]
+fn an_edge_with_no_curve_whose_faces_do_not_meet_is_refused_with_its_cause() {
+    use scx_step::{Apart, Curveless};
+    let (r, h) = (5.0, 10.0);
+    let mut w = W::default();
+    let (va, vb) = (w.vertex([r, 0.0, 0.0]), w.vertex([r, 0.0, h]));
+    let (vc, vd) = (w.vertex([0.0, r, 0.0]), w.vertex([0.0, r, h]));
+    let shared = w.add(format!("EDGE_CURVE('',#{va},#{vb},$,.T.)"));
+    let k0 = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+    let bottom = w.add(format!("EDGE_CURVE('',#{va},#{vc},#{k0},.T.)"));
+    let k1 = w.circle([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+    let top = w.add(format!("EDGE_CURVE('',#{vb},#{vd},#{k1},.T.)"));
+    let side = w.line_edge((vc, [0.0, r, 0.0]), (vd, [0.0, r, h]), true);
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cyl = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let uses = [
+        w.oe(bottom, true),
+        w.oe(side, true),
+        w.oe(top, false),
+        w.oe(shared, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let wall = w.face(&[bound], cyl, true);
+    let (ve, vf) = (w.vertex([0.0, 0.0, 0.0]), w.vertex([0.0, 0.0, h]));
+    let lo = w.line_edge((ve, [0.0; 3]), (va, [r, 0.0, 0.0]), true);
+    let hi = w.line_edge((vf, [0.0, 0.0, h]), (vb, [r, 0.0, h]), true);
+    let axis = w.line_edge((ve, [0.0; 3]), (vf, [0.0, 0.0, h]), true);
+    let uses = [
+        w.oe(lo, true),
+        w.oe(shared, true),
+        w.oe(hi, false),
+        w.oe(axis, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0, -1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let flat = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{wall},#{flat}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('apart',(#{shell}))"));
+    let e = try_built(&w.file_in(&[model], 1e-6, false)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Curveless {
+                edge,
+                cause: Curveless::Apart {
+                    faces,
+                    why: Apart::VertexOff { face, distance },
+                },
+            } if edge == shared && faces == [wall, flat] && face == flat && (distance - 1.0).abs() <= 1e-12
+        ),
+        "{e:?}"
+    );
+    assert_eq!(e.name(), "step_curveless_edge");
+    assert!(
+        e.to_string()
+            .contains("an edge with no curve whose faces do not meet along it"),
+        "{e}"
+    );
+
+    let (ex, [line, _]) = quarter_rod(&["wall line"], true);
+    let e = try_built(&ex).unwrap_err();
+    assert!(
+        matches!(e, BuildError::Curveless { edge, cause: Curveless::Faces(1) } if edge == line),
+        "{e:?}"
+    );
+    assert!(
+        e.to_string()
+            .contains("an edge with no curve that only one face uses"),
+        "{e}"
+    );
+}
