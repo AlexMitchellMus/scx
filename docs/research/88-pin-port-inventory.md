@@ -54165,6 +54165,41 @@ sampled: none. retries: none (the leg ends with the stall the cap gives; nothing
 - Tests: the one above un-ignored; the refused test takes 4.999986 and 4.99999; `meridian::tests` resolution assertion 2e-4 -> 2e-5 (the part's zones, not the test's trace tolerance). None removed.
 - sampled: none. retries: none. slow-downs: none (the refusals come earlier). solidcore bugs: none. pin-shape: none.
 
+## PF1813 as built (12-06, area-check-zone1-1): walls that cross a zone and a half from their shared edge are found
+
+**Case.** `faces_cross` on `turned_back(back)` (crates/scx-check/tests/faces_cross_shared.rs): a flat face and a wall that leaves their shared straight edge smoothly, turns back and comes down through the flat face `back` beside the edge. At `back` = 1.5e-5 and 3e-5 (1.5 and 3 zones of the 1e-5 allowance) main left the pair undecided (`FacesCross`, `Exhausted` past 2e6 units).
+
+**Pin answer.** The pin has no face-crossing check (research 74: FacesCross is new). Its surface intersection (`intersect_surfaces_within`, tol 1e-6, through a pin probe on the same two surfaces) finds two curves at `back` = 1.5e-5, 3e-5 and 1e-4: the shared edge x = 0 and the crossing line x = -back, y 0..8. Truth (the wall's own turn) and the pin agree: the walls cross at x = -back, depth past the zone.
+
+**Why it ran out (instrumented, three causes in a chain).**
+1. The flat band's ask: the seed solve of the wall piece's edge against the flat face (`Iso`, scx-ssi `general/loops.rs`) took 1.18M + 0.82M units. The edge runs parallel to the flat face's ruling, so the Iso system's Jacobian is singular all along it: Krawczyk stays Open, component-wise exclusion needs boxes as narrow as the gap over the slope, and the default halving also cut the boxes along the edge.
+2. With that decided, the march stalled at the seed (`Marcher::inward`): the curve runs along the piece's side (velocity across it 0 within rounding), and a seed inside that side, a zone and a half from it, was taken as tangent to the rim.
+3. With that traced, the branch at x = -1.5e-5 lay within the follow reach (2 allowed + claim) of the shared edge and was cut as the edge's own trace: a false clean.
+
+**Now.**
+- scx-ssi `solve.rs` (module doc "Apart along a combination"): `System::combination(at)` (default none) gives a fixed combination `r` of the equations; where Krawczyk is not contained or the inverse fails, a box is dropped when the mean value form of `r · f` over it, `r · f(m) + sum_j (r · J_j(X)) (x_j - m_j)`, excludes 0. Only boxes Krawczyk left Open are dropped, and only when that interval excludes 0, so no root is lost. `Iso` gives the other surface's normal `S_s x S_t` at the box's middle: the derivative along the edge cancels to first order, and the box is decided at second order (narrow across the curve to the root of the gap over the curvature, not to the gap itself).
+- scx-ssi `march.rs` `Marcher::inward`: a side the curve runs along bounds neither way when the seed lies inside it (`depth > 0`); on it, it is still `Stalled`.
+- scx-check `cross.rs` (module doc "Followed edges"): a branch within the follow reach of a shared edge is cut as the edge's trace only where, at each follow sample and its foot, each face's point midway in uv (the short way round a closed direction, `between`) between the edge's pcurve and the branch's lies within the reach of the edge's point. `followed_at` returns the sample pairs; `unshared` takes the test as `sheet`. A branch the face reaches from far off over its surface has its uv far from the edge's and is scored, not cut. Where a pcurve is missing, or for closed-form curves, the reach alone decides, as before. The test only withholds cuts: a branch it keeps is scored, so it cannot hide a crossing.
+
+**Measured** (instructions:u, one pinned core, best of 3, main a6bd83bf0 -> branch).
+- Target: `walls_that_cross_within_a_few_zones_of_their_shared_edge_are_found` 183.61G -> 8.19G (main undecided at 2e6 units; branch found, 55,971 units at 1.5e-5, both within 2e5). `walls_that_cross_just_past_the_zone_of_their_shared_edge_are_found` 262.84G -> 6.09G (main's run includes the 1.5e-5 case spending its 2e5 budget; the rest decide the same edge seed solve, now at second order).
+- The other 27 scx-check faces_cross and radial_order tests: unchanged within 0.6% except
+  - `walls_that_cross_beside_a_crease_are_found` 116.02G -> 2.12G (-98%: its ten-allowance near miss no longer spends 2e6 units; the test now holds it and a 1e-4 crossing at the crease to 2e5),
+  - `faces_cross_nurbs::an_unresolved_pair_is_refused_not_found` 14.59G -> 19.46G (+33%): the tilted cylinder's cap pair (research 74, CF4 Open) is now resolved clean (244,876 units) where main refused it (`Unresolved`) after 184,989; the test is renamed (below),
+  - `faces_cross_nurbs::a_void_poking_through_its_wall_is_found_on_nurbs_twins` 0.84G -> 1.05G (+25%): seven asks that stalled at a seed inside a side they run along (cause 2) now trace; same findings, same work units,
+  - `faces_cross_nurbs::explore` (ignored, research) 57.05G -> 69.16G (+21%), the same two,
+  - `the_same_twin_gives_the_same_findings` +1.15%.
+  Sum over the 27: 211.30G -> 114.61G.
+- scx-ssi, whole test programs one thread: 2293.67G -> 2295.04G (+0.06%; largest survey +0.42%, coaxial +0.35%).
+
+**Tests.**
+- Un-ignored: `faces_cross_shared::walls_that_cross_within_a_few_zones_of_their_shared_edge_are_found` (1.5e-5 and 3e-5 found, depth past the zone, witness on x = -back), now at a 2e5 budget.
+- Changed: `walls_that_cross_just_past_the_zone_of_their_shared_edge_are_found` drops its "1.5e-5 is undecided at 2e5" assertion, on purpose: that case is now found (the test above holds it). `walls_that_cross_beside_a_crease_are_found` adds the 1e-4 crossing and holds the near miss to 2e5 (was 2e6).
+- Renamed, on purpose: `faces_cross_nurbs::an_unresolved_pair_is_refused_not_found` (proved the unresolved cap pair was refused, never found) -> `the_tilted_cylinders_caps_are_resolved_clean` (the pair is now resolved: nothing found, nothing undecided).
+
+Pin mapping: none (no ledger key: the pin has no face-crossing check; its SSI decides these surfaces by its own route).
+
+sampled: none (the sheet test is read at the follow samples but only withholds cuts; the dropped boxes are proved). retries: none. slow-downs: +25% on the poking-void twins and +33% on the tilted cylinder (work that now decides what main stalled or refused), +0.06% across scx-ssi tests; declared at the sites with `// perf:` comments. solidcore bugs: none. pin-shape: none.
 ## PF1819 as built (12-06, area-blend-join1-1): a join of two edges that run against each other
 
 On scx's tube-across-crease part (`tube_across_crease.rs`), the r=1 round of the joint left a
