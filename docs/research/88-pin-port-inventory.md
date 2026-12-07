@@ -59552,3 +59552,16 @@ Test, docs/12 and ledger only, on LB47-1 (whose curved_cap runs on in every case
 - `fillet_cliff_overflow::cut_fillet_at_open_end`, NURBS edge at a curved end face: pin case found. The 10 x 20 x 30 box less a torus (radii 25 and 20, axis upright through (5, 56.23), centre z 15), its top edge x = 10 rounded past the cliff. The end face's edges with the box's sides are spirics written as NURBS. The pin builds r 6, 9.9 and 12 at the closed form and refuses r 10.01; scx on LB47-1 builds all four at the closed form to 1e-10. A rail-plane meet for the NURBS edge (`nurbs_meets`) was built first and dropped once LB47-1 made `meets_end` unneeded. Row stays partial for LB47's other arms.
 - tests: 1 added (`cylinder_end_overflow::an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued`), none removed.
 - sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: `torus-end-overflow-moved-edge-refused` (new). pin-shape: none.
+
+
+## ledger-blend-43 port slice 4 as built (12-06, area-ledger-blend43-4): the p2 rails crossing behind the vertex
+
+Mapping: `fillet_geom::p2::RailAtVertex::at_vertex`, `crossings_ahead`, `rails_at_vertex` and `rails_cross_beside_vertex` are moved from partial to ported, by replacement. The pin's second-order rails are already replaced by the exact rails' crossing nearest the vertex (`scx_blend::turn::crossing`, used by `scx_blend::end_face::mitre`). What remained was the pin's refusal when that crossing lies behind the vertex along one rail (`EndFaceMitreRailsDoNotCrossAhead`). At an obtuse corner the crossing still lies on the top face and the turn is valid, so by ruling (12-07) the refusal is not ported, and scx builds the turn.
+
+Truth: the 135 degree cut corner (`obtuse_block`), with the edge on C rounded q = 0.25 and the edge along y rounded r in 0.1, 0.25, 0.3, 0.33 and 0.5. The crossing is behind the vertex at 0.1 and 0.5.
+- Each result is a solid under the full check and the contract, and the volume taken grows with r.
+- Each round face is a cylinder of its radius on its ball's centre line.
+- Every edge of a round lies on both its faces' surfaces: to 1e-9, or for the marched crease within its recorded accuracy.
+- At equal radii, r = q = 0.25 and 0.5, the volume matches the closed form (`taken_obtuse`: the bisector crease, F, and the far faces, one of them slanted) to 1e-9 of the body.
+
+No code change. Tests added: `end_face_mitre::equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector` and `unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`. Bug entry: `mitre-rails-cross-behind-refused` (docs/12).
