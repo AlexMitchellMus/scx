@@ -22,7 +22,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_cadir::{BodyKind, Gaps, Loaded, Model, Read, SurfaceCarrier, Written, read, write};
-use scx_make::{LawPoint, Screw, Walls};
+use scx_make::{LawPoint, Screw};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
@@ -223,7 +223,6 @@ fn a_screws_procedural_walls_are_nets_with_a_certified_bound() {
             turn: 0.0,
             offset: 0.0,
         }],
-        walls: Walls::Pieces,
     };
     let b = scx_make::screw(
         &region,

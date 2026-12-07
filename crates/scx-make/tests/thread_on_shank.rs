@@ -18,11 +18,11 @@
 
 use core::f64::consts::TAU;
 
-use scx_boolean::{BooleanOp, boolean, boolean_with};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::Document;
 use scx_brep::op::{PlainCx, Scratch};
-use scx_make::{Screw, ScrewAxis, Turn, Walls, cylinder, revolve, screw};
+use scx_make::{Screw, ScrewAxis, Turn, cylinder, revolve, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -83,7 +83,6 @@ fn thread() -> Brep {
         pitch: rise * TAU,
         turns: 59.690_260_418_206_07 / TAU,
         law: vec![],
-        walls: Walls::Joined,
     };
     let doc = Document::default();
     let plane = meridian();
@@ -105,19 +104,7 @@ fn thread() -> Brep {
     )
     .unwrap()
     .body;
-    // The screw's own same-surface splits merge in this cut, both operands being made here
-    // (`PF1686`); the screw makes none once `PF1713` lands.
-    let doc = Document::default();
-    let across = scx_brep::op::MergeFaces::AcrossOperandEdges;
-    boolean_with(
-        &made,
-        &can,
-        BooleanOp::Intersect,
-        across,
-        &mut PlainCx::new().cx(&doc),
-    )
-    .unwrap_or_else(|e| panic!("Intersect: {e:?}"))
-    .body
+    run(&made, &can, BooleanOp::Intersect)
 }
 
 fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {

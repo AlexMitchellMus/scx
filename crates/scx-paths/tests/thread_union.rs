@@ -34,7 +34,6 @@ fn thread(turns: f64) -> (Brep, scx_check::Findings) {
         pitch: 6.0,
         turns,
         law: &[],
-        continuous_flanks: true,
     };
     let z = Vec3::new(0.0, 0.0, 1.0);
     let thread = sweep_helix(&region, &plane, o, z, &h, &mut PlainCx::new().cx(&doc))
@@ -62,9 +61,7 @@ fn thread(turns: f64) -> (Brep, scx_check::Findings) {
 #[test]
 fn a_two_turn_thread_on_its_shaft_is_one_clean_solid_checked_in_little_work() {
     let (u, f) = thread(2.0);
-    // 11: the Boolean keeps the sweep's own same-surface splits (`PF1686`); 8 again once the
-    // helix sweep makes no per-turn splits of one surface (`PF1713`).
-    assert_eq!(u.faces().count(), 11);
+    assert_eq!(u.faces().count(), 8);
     assert_eq!(f.class, Class::Solid);
     assert!(f.list.is_empty(), "{:?}", f.list);
     // PF523: every radial order at the fins' meeting edges is decided (the screw walls'
@@ -82,7 +79,9 @@ fn a_sixteen_turn_thread_is_checked_in_work_linear_in_the_turns() {
     assert_eq!(f.class, Class::Solid);
     assert!(f.list.is_empty(), "{:?}", f.list);
     // PF523: every radial order at the fins' meeting edges is decided (the screw walls'
-    // interval normals); main left 8 undecided at 2 turns.
+    // interval normals); main left 8 undecided at 2 turns. The thread's helices run all 16
+    // turns as one edge each (`PF1713`); the radial certificate's runs follow the edge's
+    // turning, half a turn each (`PF1727`), so their orders are decided as at 2 turns.
     assert!(f.undecided.is_empty(), "{:?}", f.undecided);
     // 18296 units here (about 1150 a turn, as at 2 turns); main before PF34 spent 93596.
     assert!(f.spent.work <= 21_000, "{:?}", f.spent);

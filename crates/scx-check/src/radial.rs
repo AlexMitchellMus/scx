@@ -98,9 +98,13 @@ const FLOOR: f64 = 1.0 / (1u64 << 40) as f64;
 const SMALL: f64 = 1.0 / (1u64 << 16) as f64;
 
 /// The most halvings, along one line of pieces, made because a piece's normal could not be
-/// enclosed (its interval is then `1 / 2^MAX_MISSES` of the edge's); past it the edge is
-/// [`Why::Enclosure`].
+/// enclosed (its interval is then `1 / 2^MAX_MISSES` of its run's: the stretch between two
+/// kinks or bends, [`bends`]); past it the edge is [`Why::Enclosure`].
 const MAX_MISSES: u8 = 6;
+
+/// The most a run's tangent turns, by its certified bound ([`bends`]): half a turn, what an
+/// edge of a screw's half-turn face turned when the halvings were set (`PF1727`).
+const RUN_TURN: f64 = core::f64::consts::PI;
 
 /// The most halvings a proved swap's bracket is narrowed by.
 const NARROW: usize = 48;
@@ -127,6 +131,8 @@ pub(crate) struct Edgewise<'a> {
     pairs: Vec<Pair>,
     /// The curve's `C^0` knots strictly inside the interval, in order (see the module doc).
     kinks: Vec<f64>,
+    /// Where the runs between kinks are cut so each turns at most [`RUN_TURN`] ([`bends`]).
+    bends: Vec<f64>,
     /// The edge's mean speed, its chord over its interval (`0` for a closed edge).
     speed: f64,
 }
@@ -221,6 +227,7 @@ impl<'a> Edgewise<'a> {
             });
         }
         let kinks = kinks(curve, lo, hi);
+        let bends = bends(curve, lo, hi);
         let speed = (curve.point(hi) - curve.point(lo)).length() / (hi - lo);
         Some(Self {
             curve,
@@ -229,6 +236,7 @@ impl<'a> Edgewise<'a> {
             legs,
             pairs,
             kinks,
+            bends,
             speed,
         })
     }
@@ -260,15 +268,24 @@ impl<'a> Edgewise<'a> {
         // The runs between kinks go in from the last; between two runs, the kink itself as
         // an empty piece `(k, k)`, whose one-sided angles are compared there.
         let mut stack: Vec<(f64, f64, Vec<usize>, u8)> = Vec::new();
-        let mut ends = Vec::with_capacity(self.kinks.len() + 2);
-        ends.push(self.lo);
-        ends.extend_from_slice(&self.kinks);
-        ends.push(self.hi);
-        for (i, w) in ends.windows(2).enumerate().rev() {
-            let [a, b] = w else { continue };
-            stack.push((*a, *b, ask.clone(), 0));
-            if i > 0 {
-                stack.push((*a, *a, ask.clone(), 0));
+        // A bend only cuts a run in two: no empty piece there, the curve being smooth.
+        let mut ends: Vec<(f64, bool)> =
+            Vec::with_capacity(self.kinks.len() + self.bends.len() + 2);
+        ends.push((self.lo, false));
+        ends.extend(self.kinks.iter().map(|&k| (k, true)));
+        ends.extend(
+            self.bends
+                .iter()
+                .filter(|b| !self.kinks.contains(b))
+                .map(|&b| (b, false)),
+        );
+        ends.push((self.hi, false));
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for w in ends.windows(2).rev() {
+            let [(a, kink), (b, _)] = *w else { continue };
+            stack.push((a, b, ask.clone(), 0));
+            if kink {
+                stack.push((a, a, ask.clone(), 0));
             }
         }
         let mut pieces = 0usize;
@@ -534,6 +551,101 @@ fn kinks(curve: &Curve, lo: f64, hi: f64) -> Vec<f64> {
         // The run's last copy is `i`; `i + 1 - run` its first.
         if run.1 == p.max(1) && lo < k && k < hi && jumps(n, k, (i + 1).saturating_sub(run.1)) {
             out.push(k);
+        }
+    }
+    out
+}
+
+/// Where `curve`'s runs over `(lo, hi)` are cut so that each turns at most [`RUN_TURN`]
+/// (`PF1727`), by a bound on the turning of its tangent: the halvings an enclosure may make
+/// ([`MAX_MISSES`]) are then counted from a run that turns half a turn at most, however
+/// many turns the edge makes (a thread's helix, one edge round all its turns, `PF1713`).
+///
+/// - **A circle** turns by its parameter, an angle: a cut every [`RUN_TURN`] of it.
+/// - **A spline** with positive weights turns no more over a stretch than the control
+///   polygon of the stretch does: a rational B-spline is variation diminishing, so a height
+///   along any direction has no more extrema on the curve than on its polygon, and the
+///   total turning of a curve is the mean count of those extrema times `pi` (Fary); knot
+///   insertion cuts corners, so the stretch's own polygon turns no more than the original
+///   legs over it. A cut goes at the first knot at which the turning of the legs since the
+///   last cut (the corners from the first control point of the last cut's span to the last
+///   of the knot's) passes [`RUN_TURN`]; one span that turns further alone is one run.
+///   For a helix (a screw's path row, rational quadratic arcs) that is about half a turn.
+/// - **Other curves** (lines; ellipses, parabolas and hyperbolas, each under a turn) are not
+///   cut, as before.
+///
+/// The cuts only seed the certificate's pieces: every piece is still proved on its own, so a
+/// loose bound costs pieces, never soundness.
+fn bends(curve: &Curve, lo: f64, hi: f64) -> Vec<f64> {
+    match curve {
+        Curve::Circle(_) => {
+            let n = ((hi - lo) / RUN_TURN).ceil();
+            if !(n.is_finite() && n > 1.0) {
+                return Vec::new();
+            }
+            (1..n as usize)
+                .map(|k| lo + k as f64 * RUN_TURN)
+                .filter(|&t| t < hi)
+                .collect()
+        }
+        Curve::Nurbs(n) => spline_bends(n, lo, hi),
+        _ => Vec::new(),
+    }
+}
+
+/// [`bends`] for a spline.
+fn spline_bends(n: &scx_nurbs::NurbsCurve<3>, lo: f64, hi: f64) -> Vec<f64> {
+    if n.weights()
+        .is_some_and(|w| w.iter().any(|&w| w <= 0.0 || w.is_nan()))
+    {
+        return Vec::new();
+    }
+    let pts = n.points();
+    let p = n.degree();
+    // The turn at each control point: between the last non-zero leg before it and the
+    // first after it (zero where there is none).
+    let leg = |i: usize| -> Option<Vec3> {
+        let (a, b) = (pts.get(i)?, pts.get(i + 1)?);
+        let d = Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        (d.length() > 0.0).then_some(d)
+    };
+    let mut turn = vec![0.0; pts.len()];
+    let mut before: Option<Vec3> = None;
+    for i in 0..pts.len().saturating_sub(1) {
+        if let Some(d) = leg(i) {
+            if let (Some(b), Some(t)) = (before, turn.get_mut(i)) {
+                *t = fmath::atan2(b.cross(d).length(), b.dot(d));
+            }
+            before = Some(d);
+        }
+    }
+    // The running sum of turns through control point `i`.
+    let mut upto = Vec::with_capacity(turn.len());
+    let mut sum = 0.0;
+    for t in &turn {
+        sum += t;
+        upto.push(sum);
+    }
+    let through = |i: usize| upto.get(i.min(upto.len().saturating_sub(1))).copied();
+    let knots = n.knots();
+    let mut out = Vec::new();
+    // The first control point the current run's first span depends on.
+    let mut from: Option<usize> = None;
+    for (j, w) in knots.windows(2).enumerate() {
+        let [a, b] = *w else { continue };
+        // Span `j` is `[a, b]`, on control points `j - p ..= j`.
+        if b <= a || b <= lo || a >= hi {
+            continue;
+        }
+        let first = j.saturating_sub(p);
+        let start = *from.get_or_insert(first);
+        let (Some(end), Some(base)) = (through(j), start.checked_sub(1).map_or(Some(0.0), through))
+        else {
+            return out;
+        };
+        if end - base > RUN_TURN && a > lo && start < first {
+            out.push(a);
+            from = Some(first);
         }
     }
     out
@@ -824,7 +936,7 @@ mod tests {
     use scx_curve::Curve;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::kinks;
+    use super::{bends, kinks};
 
     fn cubic(knots: Vec<f64>) -> Curve {
         let n = knots.len() - 4;
@@ -951,5 +1063,52 @@ mod tests {
             .unwrap(),
         ));
         assert_eq!(kinks(&bent, 0.0, top), vec![7.0]);
+    }
+
+    /// A spline's runs are cut where its control polygon has turned past half a turn
+    /// (`PF1727`): the unit circle as four rational quarter arcs turns a quarter at each
+    /// square corner, so it is cut once, half way; twice round (a helix's path row is the
+    /// same arcs, lifted) it is cut every half turn; a line is not cut.
+    #[test]
+    fn bends_cut_a_spline_every_half_turn_of_its_polygon() {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let circle = |turns: usize| {
+            let corners = [
+                [1., 0.],
+                [1., 1.],
+                [0., 1.],
+                [-1., 1.],
+                [-1., 0.],
+                [-1., -1.],
+                [0., -1.],
+                [1., -1.],
+            ];
+            let mut pts = Vec::new();
+            let mut weights = Vec::new();
+            let mut knots = vec![0.0; 3];
+            for q in 0..4 * turns {
+                let [a, b] = [corners[(2 * q) % 8], corners[(2 * q + 1) % 8]];
+                pts.push([a[0], a[1], q as f64]);
+                pts.push([b[0], b[1], q as f64 + 0.5]);
+                weights.extend([1.0, w]);
+                if q > 0 {
+                    knots.extend([q as f64; 2]);
+                }
+            }
+            pts.push([1.0, 0.0, (4 * turns) as f64]);
+            weights.push(1.0);
+            knots.extend([(4 * turns) as f64; 3]);
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(KnotVector::new(2, knots).unwrap(), pts, Some(weights)).unwrap(),
+            ))
+        };
+        assert_eq!(bends(&circle(1), 0.0, 4.0), vec![2.0]);
+        assert_eq!(bends(&circle(3), 0.0, 12.0), vec![2.0, 4.0, 6.0, 8.0, 10.0]);
+        assert_eq!(bends(&circle(3), 1.0, 5.0), vec![3.0]);
+        let line = through(
+            vec![0., 0., 0., 0., 1., 1., 1., 1.],
+            (0..4).map(|i| [f64::from(i), 0.0, 0.0]).collect(),
+        );
+        assert!(bends(&line, 0.0, 1.0).is_empty());
     }
 }

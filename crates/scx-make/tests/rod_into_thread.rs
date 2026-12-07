@@ -10,7 +10,7 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::{Screw, ScrewAxis, Walls, cylinder, screw};
+use scx_make::{Screw, ScrewAxis, cylinder, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -59,7 +59,6 @@ fn bodies(doc: Document, seam: [f64; 2], rod_x: [f64; 3]) -> (Brep, Brep) {
         pitch: 2.0,
         turns: 0.5,
         law: vec![],
-        walls: Walls::Pieces,
     };
     let wound = screw(
         &region,

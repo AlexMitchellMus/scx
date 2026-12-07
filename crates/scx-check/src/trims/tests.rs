@@ -317,3 +317,60 @@ fn a_zero_speed_end_off_a_tangent_vertex_is_sharp() {
     let off = faults(&c, &s, |_| false, &mut Budget::unlimited()).unwrap();
     assert!(off.iter().any(|f| f.kind == TrimFault::Sharp), "{off:?}");
 }
+
+/// TG24 (the pin never builds it; its own test note says so): a whole trim with a zero-speed
+/// start, a corner inside its stretch and a false-alarm turn elsewhere, on the r 6 ball. The
+/// start is the cubic `(t^2, 1000 t^3)` over `[0, a]` (`a` 1e-5, so that its offsets are
+/// resolved at `v` 0.5), then a corner onto the near-pole trim of
+/// [`a_turn_near_a_pole_is_passed_and_a_kink_is_sharp`] (elevated to a cubic, so one curve),
+/// whose turn reads below the tolerance in the mapped `(u, v)` and clears on the ball.
+/// The corner kills the stretch: its radius at the stretch's far end is the corner's other
+/// side's, not the growth line's, so `stretch` is 0 (what is true of the stretch is read at its
+/// far end, as at the pin), the start's readings are not passed over, and the trim is `Sharp`
+/// there, at the start, not at the turn (which clears). (The same start with no corner, a
+/// genuine zero-speed end, has its stretch and is passed: [`a_zero_speed_end_off_a_tangent_vertex_is_sharp`].)
+#[test]
+fn a_corner_inside_a_zero_speed_stretch_is_sharp() {
+    let (surface, s) = sphere();
+    let top = 0.5 * PI - 0.01;
+    let ll = |lon, lat| lon_lat(&s, lon, lat);
+    let turn = curve(
+        2,
+        &[0.0, 0.0, 0.0, 0.9, 0.95, 1.0, 1.0, 1.0],
+        &[
+            ll(0.0, 0.0),
+            ll(0.0, top - 0.04),
+            ll(0.0, top),
+            ll(2.0, top),
+            ll(2.06, top),
+        ],
+    )
+    .elevate(1)
+    .unwrap();
+    assert!(
+        run(&turn, &surface)
+            .iter()
+            .all(|f| f.kind != TrimFault::Sharp)
+    );
+    let a = 1e-5;
+    let q0 = turn.points()[0];
+    let (dx, dy) = (a * a, 1e3 * a * a * a);
+    let mut knots = vec![0.0, 0.0, 0.0, 0.0, a, a, a];
+    let rest = turn.knots();
+    knots.extend(rest[4..rest.len() - 4].iter().map(|k| a + k * (1.0 - a)));
+    knots.extend([1.0; 4]);
+    let mut pts = vec![
+        [q0[0] - dx, q0[1] - dy],
+        [q0[0] - dx, q0[1] - dy],
+        [q0[0] - dx / 1.5, q0[1] - dy],
+        q0,
+    ];
+    pts.extend_from_slice(&turn.points()[1..]);
+    let trim = curve(3, &knots, &pts);
+    let l = super::metric(&trim, &surface, 0.5);
+    assert_eq!(stretch(&trim, l, 0, 1e-3), 0.0);
+    let got = run(&trim, &surface);
+    let [.., f] = &got[..] else { panic!("{got:?}") };
+    assert_eq!(f.kind, TrimFault::Sharp, "{got:?}");
+    assert!(f.at < a && f.value < f.tol, "{f:?}");
+}

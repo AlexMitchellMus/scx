@@ -24,7 +24,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use scx_brep::{Entity, EntityKind, FaceId};
 use scx_local::{Motion, delete_faces, draft_faces, move_faces};
 use scx_make::loft::{Loft, Section, Spiral, loft, loft_hull, loft_rails, loft_spirals};
-use scx_make::{Path, PathFrame, Piece, RailFit, Screw, Walls, screw, sweep};
+use scx_make::{Path, PathFrame, Piece, RailFit, Screw, screw, sweep};
 use scx_num::frame::{Frame as NFrame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2 as P2n;
@@ -1266,7 +1266,6 @@ fn coil_with_rod(doc: Document) -> Result<Brep, String> {
         pitch: 2.5,
         turns: 2.0,
         law: Vec::new(),
-        walls: Walls::Joined,
     };
     let coil = screw(
         &r,
