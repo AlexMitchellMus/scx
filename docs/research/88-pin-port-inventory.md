@@ -49492,3 +49492,14 @@ the family's existing ratio is 1.51x. solidcore bugs: none. pin-shape: none.
 - retries: the no-vertex fallback to `limit`'s cut (certify.rs, `Verdict::Turn` arm) is declared: it mirrors the
   existing `knots` fallback. It is not a pin retry, and no Owed tag is needed: no sampled result. slow-downs: none
   measured (the case got cheaper). sampled: none. solidcore bugs: none. pin-shape: none.
+## ssi46 slice 1 as built (12-06)
+
+PF1577 (tier S, BB2), the screwed bar cases. Branch area-ssi46-1.
+
+- The bar cases (sweep-solid4's screw prism route stacked on main) stopped at `SsiPair [Plane, Procedural] Unresolved` at (12, -7.6e-6, 1): the bar end plane `x = 12` against the wall of its top edge `z = 1`. The edge is the wall's ruling at the start, on the face's top side; the quartics leave it at `y = 0` and at the edge's ends rising out of the face at about 9 degrees, so they stay within the tolerance of the side for 6.4e-5 to 1.3e-4 mm. SS45-1's cut-back sent every such bit longer than twice the tolerance the general way, which refused at the corner. Suspect confirmed by printing screw_plane's exits (no bisect needed: the exit was `curve` -> `clip_curve` -> `margin`).
+- Fix in the closed form, not a wider margin: `screw_plane::clip_curve` also cuts a bit off where it ends on a side the tolerance out (not the curve's own end) and its distance from every side it is past grows all the way from the cut (`leaves`: the Bernstein coefficients of `h' w - h w'`, the side distance's derivative numerator, all of the outward sign over the bit). A crossing, not a run along the side; a bit that runs along a side still goes the general way. A curve end on a side (to rounding) counts as on the extent, so a curve meeting the face at that end alone gives no curve.
+- With it both bar cases go one pair further, to the twin-walls pair (faces 7 vs 3, `[Procedural, Procedural]` at (12, -0.973, 1)), where ssi44 had reached.
+- Seen, not changed: a wall tangent to the plane along a ruling a whole turn on (the screwed vertical edge at radius 12) merges the rulings at 0 and 4 pi when the middle (2 pi) is a ruling too, then `ruling` refuses (both senses zero) and the pair goes the general way, which answers it.
+- Tests: `screw_plane_tests::a_quartic_crossing_a_side_at_a_shallow_angle_is_cut_back_to_it` (fails on main: the closed form gave `None`). None removed. scx-ssi 398 pass; scx-make screw/thread/sweep/knurl 340 pass; t_rig screw cases unchanged (1 built truth, 4 unsupported #4).
+- Pin mapping: none (beyond the pin, whose SMLib general intersector reads the pair on the net). No ledger keys.
+- sampled: none. retries: none (the new test decides the cut up front; the general way on its failure is the existing route choice, not a retry). slow-downs: not measured; the added sign test runs only on bits that formerly went the general way, and no main case reaches it (screw rig cases unchanged). pin-shape: none. solidcore bugs: none.
