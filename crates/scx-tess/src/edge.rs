@@ -974,6 +974,10 @@ struct Bound {
     least_speed: f64,
     /// `sup |C''|`.
     m2: f64,
+    /// A bound on the rate the unit tangent turns per unit of parameter, `|C' x C''| /
+    /// |C'|²` (PF1784): the least of that from the enclosures and `m2 / least_speed`, which
+    /// also counts the change of speed; infinite where `least_speed` is 0.
+    rate: f64,
     /// A bound on the angle between any two of the curve's tangents over the interval, where
     /// `least_speed` is 0: from a [`Still`] end's cone ([`fan`]), else infinite. Indivisible:
     /// it bounds a segment's turn only by the whole interval's. Over knots ([`across`]) it is
@@ -1020,7 +1024,7 @@ impl Bound {
             if m2 == 0.0 {
                 0.0
             } else if self.least_speed > 0.0 {
-                h * m2 / (self.least_speed * limit)
+                h * self.rate / limit
             } else if self.turn <= limit {
                 0.0
             } else {
@@ -1046,7 +1050,7 @@ impl Bound {
         } else if self.m2 == 0.0 {
             0.0
         } else if self.least_speed > 0.0 {
-            (self.hi - self.lo) * self.m2 / self.least_speed
+            (self.hi - self.lo) * self.rate
         } else {
             self.turn
         }
@@ -1068,6 +1072,7 @@ impl Bound {
             m1: self.m1.max(o.m1),
             least_speed: self.least_speed.min(o.least_speed),
             m2: self.m2.max(o.m2),
+            rate: self.rate.max(o.rate),
             turn,
             kink: 0.0,
         }
@@ -1130,6 +1135,38 @@ fn fan(d2: [Ivl; 3]) -> f64 {
     2.0 * asin(round_up(sqrt(round_up(r2 / c2)))) * (1.0 + 16.0 * f64::EPSILON)
 }
 
+/// Enclosures of `C'` and `C''` over `[lo, hi]`, inside one knot span: the basis form's, met
+/// with the centred forms `C^(k)(m) + C^(k+1)(u) (u - m)` about the middle `m` (the mean value
+/// theorem, coordinate by coordinate; the curve is smooth inside a span). The basis form's
+/// width shrinks only like the interval with a large constant (each basis term's width times
+/// its control point), so on a short piece of a rational arc's span it bounded `|C''|` at
+/// about 20 times its most (PF1784); the centred one's width is the interval's times the
+/// third derivative's.
+fn centred_jet(curve: &NurbsCurve<3>, lo: f64, hi: f64) -> ([Ivl; 3], [Ivl; 3]) {
+    let u = Ivl::new(lo, hi);
+    let (_, [d1, d2, d3]) = curve.jet_over::<Ivl, 3>(u, Approach::Above);
+    let m = 0.5 * lo + 0.5 * hi;
+    if !(lo < m && m < hi) {
+        return (d1, d2);
+    }
+    let (_, [e1, e2]) = curve.jet_over::<Ivl, 2>(Ivl::from(m), Approach::Above);
+    let dt = u - Ivl::from(m);
+    // The two enclosures' common part where they meet; the basis form's alone otherwise (a
+    // NaN or an empty meet: never narrower than what holds).
+    let meet = |a: Ivl, b: Ivl| {
+        let (l, h) = (a.lo.max(b.lo), a.hi.min(b.hi));
+        if l <= h { Ivl::new(l, h) } else { a }
+    };
+    let centred = |d: [Ivl; 3], e: [Ivl; 3], next: [Ivl; 3]| {
+        let mut out = d;
+        for ((o, e), n) in out.iter_mut().zip(e).zip(next) {
+            *o = meet(*o, e + n * dt);
+        }
+        out
+    };
+    (centred(d1, e1, d2), centred(d2, e2, d3))
+}
+
 /// One enclosure, charged one unit.
 fn enclose(
     curve: &NurbsCurve<3>,
@@ -1139,11 +1176,27 @@ fn enclose(
     budget: &mut Budget,
 ) -> Result<Bound, TessError> {
     budget.charge(1)?;
-    let (_, [d1, d2]) = curve.jet_over::<Ivl, 2>(Ivl::new(lo, hi), Approach::Above);
+    let (d1, d2) = centred_jet(curve, lo, hi);
     let speed = scx_num::vector3d::Vec3::new(d1[0], d1[1], d1[2]).norm();
     let bend = scx_num::vector3d::Vec3::new(d2[0], d2[1], d2[2]).norm();
     let nan_to_inf = |x: f64| if x.is_nan() { f64::INFINITY } else { x };
     let least_speed = if speed.lo > 0.0 { speed.lo } else { 0.0 };
+    // The unit tangent `T = C' / |C'|` has `T' = (C'' - (C''.T) T) / |C'|`, of length
+    // `|C' x C''| / |C'|²`: per unit of parameter it turns at most that, and at most
+    // `|C''| / |C'|`, which also counts the change of speed (PF1784).
+    let rate = if least_speed > 0.0 {
+        let cross = scx_num::vector3d::Vec3::new(
+            d1[1] * d2[2] - d1[2] * d2[1],
+            d1[2] * d2[0] - d1[0] * d2[2],
+            d1[0] * d2[1] - d1[1] * d2[0],
+        )
+        .norm();
+        let by_cross = nan_to_inf(cross.hi) / (least_speed * least_speed);
+        let by_bend = nan_to_inf(bend.hi) / least_speed;
+        by_cross.min(by_bend) * (1.0 + 8.0 * f64::EPSILON)
+    } else {
+        f64::INFINITY
+    };
     let turn = if least_speed == 0.0 && (still.at(lo) || still.at(hi)) {
         fan([d2[0], d2[1], d2[2]])
     } else {
@@ -1155,6 +1208,7 @@ fn enclose(
         m1: nan_to_inf(speed.hi),
         least_speed,
         m2: nan_to_inf(bend.hi),
+        rate,
         turn,
         kink: 0.0,
     })
@@ -1283,7 +1337,7 @@ mod tests {
     use std::sync::Arc;
 
     use scx_curve::{Circle, Ellipse, Hyperbola, Parabola};
-    use scx_num::fmath::{atan2, cosh, sinh};
+    use scx_num::fmath::{atan2, cos, cosh, sinh};
     use scx_num::frame::{Frame, Sense};
     use scx_num::math::{PI, TWO_PI};
     use scx_num::vector3d::Vec3;
@@ -1494,6 +1548,61 @@ mod tests {
                     exact.segments()
                 );
             }
+        }
+    }
+
+    /// A circle of radius `r` as `n` rational quadratic arcs, each its own span between
+    /// double knots (a section curve's shape: many short arcs).
+    fn arcs_circle(r: f64, n: u32) -> Curve {
+        let h = TWO_PI / f64::from(n);
+        let mut k = vec![0.0; 3];
+        let (mut p, mut w) = (Vec::new(), Vec::new());
+        for i in 0..n {
+            let a = h * f64::from(i);
+            let m = a + 0.5 * h;
+            let far = r / cos(0.5 * h);
+            p.push([r * cos(a), r * sin(a), 0.0]);
+            p.push([far * cos(m), far * sin(m), 0.0]);
+            w.extend([1.0, cos(0.5 * h)]);
+            if i + 1 < n {
+                k.extend([f64::from(i + 1); 2]);
+            }
+        }
+        p.push([r, 0.0, 0.0]);
+        w.push(1.0);
+        k.extend([f64::from(n); 3]);
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(2, k).unwrap(), p, Some(w)).unwrap(),
+        ))
+    }
+
+    /// PF1784: under an angle bound a circle of many short rational arcs holds the chord and
+    /// the angle, and its count, read from the tangent's own turning rate on centred
+    /// enclosures, is well under the basis form's: over a short piece of a span that
+    /// enclosure of `|C''|` is many times its most.
+    #[test]
+    fn a_circle_of_short_rational_arcs_under_an_angle_is_counted_near_its_turn() {
+        let angle = 20f64.to_radians();
+        for (r, n) in [(1.0, 64_u32), (5.0, 256), (100.0, 128)] {
+            let curve = arcs_circle(r, n);
+            let Curve::Nurbs(c) = &curve else {
+                panic!("nurbs")
+            };
+            let mut nd = need(r, 3);
+            nd.angle = Some(angle);
+            let s = run(&curve, 0.0, f64::from(n), &nd).unwrap();
+            let gap = circle_gap(Point3::ORIGIN, r, &polyline(&curve, 0.0, f64::from(n), &s));
+            assert!(gap <= s.chord().mm() * (1.0 + 1e-9), "r {r}: {gap}");
+            let turn = sampled_turn(c, 0.0, f64::from(n), &s);
+            assert!(turn <= angle, "r {r}: {turn} over {}", s.segments());
+            // Each short arc turns 360/n degrees, far under the angle, yet each span still
+            // takes a few segments: the enclosures of a rational span stay loose. The basis
+            // form alone asked for 14 a span here.
+            assert!(
+                s.segments() <= 6 * n as usize,
+                "r {r}: {} segments over {n} arcs",
+                s.segments()
+            );
         }
     }
 

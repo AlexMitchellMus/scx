@@ -24,6 +24,7 @@ mod chamfer_apex;
 mod chamfer_band_scale;
 mod chamfer_corner;
 mod chamfer_end_disc;
+mod chamfer_loft_seam;
 mod chamfer_notched_loop;
 mod chamfer_offsets;
 mod chamfer_on_arc;

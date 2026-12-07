@@ -53512,3 +53512,93 @@ Op alone (instructions:u, best of 3, one pinned core): scx 11,587 M on SolidCraf
 - Pin: no such reading (its reader keeps the spline) and no pin test; the fixture test is new.
 - Tests: `scx-step` `tests/analytic.rs` new `a_two_point_degree_one_spline_edge_is_its_segment_whatever_the_weights` (a unit square sheet whose edge from (1,0) to (1,1) is the degree-1 B-spline over `[0, 20]`, weights none, `[1,1]`, `[3,1]`, `[1e8,1]`, `[1,1e-20]`: each built 1/4/4, area 1, the edge a `Curve::Line` through both points at the spline's end parameters, nothing raised; on main it fails, the edge kept as the NURBS). A weight of 1e20 cannot reach the build from a STEP file: `scx-p21` refuses numbers past `MAX_COORD` (1e9). Removed on purpose: `a_spline_edge_is_built_as_its_spline`, which proved the same unweighted square kept its degree-1 NURBS edge; that fixture is now the `None` case of the new test, which proves the edge is its line. Changed on purpose: `tests/nurbs.rs` `same_nets` (round-trip nets bit for bit) accepts a written two-point degree-1 spline read back as its line, checking the line meets the spline's points at its end parameters (`a_square_to_circle_loft_round_trips_with_its_volume` has such edges). `scx-cadir`'s PF1781 test is unchanged and passes through the shared route.
 - sampled: none. retries: none. slow-downs: added work is one constant-time check per edge curve read (not measured on its own; the test cases build in under 10 ms both ways); case-cost left to the batch. pin-shape: none. solidcore bugs: none.
+## boolean-band3 port slice 2 as built (12-06, area-boolean-band3-2): PF1801, scx-check finds two copies of one edge and odd Euler counts
+
+- Case: PF1770's union before its fix (the 0.004 block lowered into the merge, small operand first: 12/30/19) passed `contract` and `check` with only a `VertexNotManifold` finding, though it carried two edges between the same two vertices running about 0.0098 apart, within the two edges' reaches summed. No pin function: SMLib's checker has no edge-edge clearance test; both checks are scx's own.
+- Edge clearance (`clearance::edges`, `check` only): curve edges are grouped by their unordered pair of end vertices; each pair costs one budget unit and is first read at the mid-points (`point_curve_gap`), then by `curve_curve_gap` both ways. Two edges that come within the sum of their reaches are `Finding::EdgesWithinCoincidence`; a bracket that straddles that allowance, or a search that ends first, is `Undecided::EdgesWithinCoincidence` (sort key 22). Under the wider reach alone the PF1770 pair is undecided at the allowance (gap 0.009797..., allowed 0.009797...); under the sum it is found.
+- Euler parity (`structure::odd_surfaces`, in `check` only as `Finding::OddEuler`, sort key 23; kept out of `contract`, see cost): per connected face set, V - E + L must be even on a closed orientable surface. Radial edges of 2k fins are resolved into k copies paired round the solid sectors; V counts vertex link pieces (so a solid touching itself at a vertex, BO7, stays even), point loops count once as V and once as L; a face set through an edge that cannot be resolved is skipped. It cannot catch PF1770: that body, resolved, is even (it has a 4-fin edge and a pinched vertex, both legal under `Contacts::Radial`). It guards against loop and edge counts that cannot close; no corpus or test body finishes odd (the hand-built odd bodies are refused by `finish` first), so the positive case is untested (`coord/test-gaps.md`).
+- Results: booleans corpus `boundaries` found {} and undecided {} (376 bodies) as on main; rig 1020 cases, no row moves.
+- Cost (side-channel probe, not committed: the 13 generated `Kind`s at sizes 1, 4, 16, 20 rounds each, optimized test profile, wall time): `odd_surfaces` is 297 ms of `contract` (Radial) 1322 ms, so in the contract it adds about 29% (1025 ms without it); it is left out of the contract for that. `check` (Import) 5625 ms of which `odd_surfaces` 297 ms and `clearance::edges` 255 ms: about +11% on `check` against what it was. Booleans corpus (instructions:u, one pinned core, same base 71707e8e3): 1610.96e9 -> 1610.53e9 (noise; the suite calls `check` on few bodies). No op calls `check`; app exits call `contract`, which is unchanged.
+- Tests (`scx-check` `tests/edge_twins.rs`): `two_copies_of_a_touching_edge_are_found` (a split touching edge, found), `primitives_have_even_euler_counts_and_no_twin_edges`, `the_pf1770_union_s_two_copies_of_an_edge_are_found` (fixture `tests/data/pf1770_small_first_0_004.scxr`: one twin pair, VertexNotManifold, even Euler, Radial contract Ok, Refused contract NonManifoldEdge with 4 fins). None removed.
+- Note: `loops.rs` reads edges lying along each other between two shared vertices as an undecided contact; the new finding now names such pairs as twins when they are within the summed reaches.
+- sampled: none. retries: none. slow-downs: `check` about +11% on the generated bodies (two walks); `contract` none. solidcore bugs: none. pin-shape: none.
+
+## sc-fix9 slice 1 as built (12-06): PF1784, tighter proved turn bounds for NURBS faces and edges
+
+SolidCraft's thread run-out band (`perf_thread_runout_band`, an M10 groove cut from a shaft) meshed 136,310 triangles at chord 0.1 under 20 degrees, against SolidCraft's bound of 60,000. Two proved bounds were loose. Both are tightened here and both stay proved. No tolerance is raised and nothing is sampled.
+
+- **Face turn (`grid::bend_over`).** The normal's turning rate was `m tr^(3/2) / det`. Weingarten's equations give `|DN d|^2 = (II d)^T G^-1 (II d)`, so the rate is at most `m / sqrt(lambda_min(G))`. `lambda_min` is taken from below by `grid::least_stretch`, the larger of `det / lambda_max` and the eigenvalue's closed form at the enclosures' ends. The old bound is at least twice the new one (`tr >= 2 sqrt(det)`), and about 2.8 times on a nearly isometric `uv`. Flank triangles fell from 54.8k to 19.0k.
+- **Edge turn (`edge::enclose`).** A boolean's section edge on a screw flank is about 1000 short rational quadratic arcs. The basis form's enclosures of `C'` and `C''` over a short piece of such a span were about 20 times `|C''|`'s real most: 78 against 4.19 on the run-out edge, at any piece width. The turn term `h |C''| / |C'|` then asked for about 5 segments a span where 0.25 do. Two changes:
+  - `edge::centred_jet` meets the basis form with the centred forms `C^(k)(m) + C^(k+1)(u)(u - m)`.
+  - The turn rate is `|C' x C''| / |C'|^2`, the least of that and `|C''| / |C'|`.
+  - Helical edges went from about 6,800 samples to about 2,600, and the shaft and root cylinders (all edge samples) from about 14k triangles to about 5.5k.
+
+Triangle counts and plan wall time, chord 0.1 and 0.01 at 20 degrees: main 71707e8e3 against this branch, one run each on the main box (wall time, not instructions; the box was loaded).
+
+| body | main 0.1 | branch 0.1 | main 0.01 | branch 0.01 | time 0.1, main to branch |
+|---|---|---|---|---|---|
+| thread run-out band | 136,310 | 31,330 | 140,034 | 45,688 | 3.18 s to 0.86 s |
+| M10 union | 79,184 | 17,496 | 80,112 | 24,788 | 1.25 s to 0.35 s |
+| G2 rounded boss plate | 75,046 | 23,832 | 78,408 | 27,432 | 1.06 s to 0.38 s |
+| twisted notched sweep, filleted | 289,604 | 66,820 | 295,780 | 97,620 | 12.6 s to 3.5 s |
+| G1 five-sided window | 167,022 | 25,696 | 177,958 | 35,770 | 1.34 s to 0.61 s |
+| loft tube joined to a cylinder | 187,580 | 57,914 | 456,134 | 391,252 | 2.06 s to 0.45 s |
+| G2 corner box, patched | 24,760 | 23,032 | 24,808 | 23,080 | 0.61 s to 0.63 s |
+| issue 851 arc blend | 662 | 606 | 3,348 | 3,322 | under 0.01 s |
+| screwed disc groove cut | 1,916 | 488 | 1,976 | 1,028 | under 0.02 s |
+| railed helical skin | 1,924, one face refused | 4,924, whole | 4,586, one refused | 17,940, whole | 0.01 s to 0.03 s |
+| square-to-circle loft | 3,237, one face refused | 4,100, whole | 6,953, one refused | 16,572, whole | 0.08 s to 0.02 s |
+
+- The coil wire, the stitched sheet and the scaled loft keep the same refused faces as on main, with the same causes. Their met faces have fewer triangles.
+- Two faces refused on main now mesh: the railed skin's and the loft's. Their bounds were not proved on main.
+- The pin, probed at 303f928276 on its own SMLib bodies (76 faces for the run-out band, where scx has 7), gives 4,074 triangles at chord 0.1 and 9,350 at 0.01. On a similar M10 ridge it gives 2,260 under 20 degrees. scx is 7.7 times the pin on the run-out band, down from 33. The pin samples its sag and turn where scx proves them.
+- What is left of the gap:
+  - The edge spans' enclosures are still a few times loose: a 64-arc circle takes 5.5 segments a span where 0.3 hold (`edge::tests::a_circle_of_short_rational_arcs_under_an_angle_is_counted_near_its_turn`). A rational Bezier span's tangents lie in the cone of its control legs, which would bound a span's whole turn nearly exactly.
+  - The face bound reads `|S_ij|`, not `|N . S_ij|`.
+  - Suggested as a follow-up row.
+- Tests: `edge::tests::a_circle_of_short_rational_arcs_under_an_angle_is_counted_near_its_turn` (chord and angle held; at most 6 segments a span, where the basis form asked 14) and `grid::tests::the_least_stretch_holds_the_forms_least_eigenvalue`. The scx-tess suite passes unchanged (chord, angle and truth checks).
+- PF1798 (wall round just past a face end) is closed by design (12-07): `bug: wall-round-just-past-face-end-carried` in docs/12.
+- `t_fillets::deviation::a_round_with_a_sharp_tip_is_shaped_to_an_end` reblessed: at chord 0.005 of the diagonal one face is left narrow (face 3, sharpest 0.0652 rad) where main left two (0.11 and 0.1863). The rails beside the tip take fewer points, so the sliver beside the tip is thinner. It is still named narrow, closed and without a fold. The pin's sharpest there is 0.117 rad.
+
+## tess-aniso1 slice 1 as built (12-06): PF1784 on main, with PF1782's axis bound kept
+
+sc-fix9's slice 1 (above) rebased onto main, which had meanwhile taken sc-fix3's PF1782 bound (`grid::bend_over` also bounds the turn each axis apart). Both bounds stay, and the smaller is taken.
+
+- **Bounds kept.** Weingarten's `m / sqrt(lambda_min(G))` and PF1782's `hypot(r_u, r_v)` with `r_u = (|s_uu| |s_v| + |s_u| |s_uv|) / |n|`. Neither is always the less: on a one-way bend (the lofted tube's rounded corners) the axis bound is, on a screw flank Weingarten's.
+- **Bound dropped.** The crude `m tr^(3/2) / det`. It is never under Weingarten's: twice it at least on exact partials, and over 1.9 times on enclosures, since `least_stretch`'s `det / lambda_max` term is at least `det / (1.07 tr)`.
+- **Edges.** sc-fix9's centred enclosures and `|C' x C''| / |C'|^2` turn rate, unchanged.
+- Triangle counts at chord 0.1 under 20 degrees (SolidCraft's repro bodies), main 5a734fca8 against this branch:
+
+| body | main | branch | sc-fix9 alone (base 191b32bb5) |
+|---|---|---|---|
+| thread run-out band | 73,176 | 31,330 | 31,330 |
+| M10 union | 41,164 | 17,496 | 17,496 |
+| G2 rounded boss plate | 36,146 | 35,706 | 23,832 |
+| twisted notched sweep, filleted | 60,708 | 54,804 | 66,820 |
+| G1 five-sided window | 24,258 | 23,064 | 25,696 |
+| loft tube joined to a cylinder | 61,026 | 60,064 | 57,914 |
+| G2 corner box, patched | 23,358 | 23,032 | 23,032 |
+| issue 851 arc blend | 662 | 606 | 606 |
+| screwed disc groove cut | 944 | 488 | 488 |
+| railed helical skin | 1,314, one face refused | 4,924, whole | 4,924, whole |
+| square-to-circle loft | 1,255, one face refused | 4,100, whole | 4,100, whole |
+| coil wire (one face refused on both) | 572 | 536 | 582 |
+| stitched sheet (faces refused on both) | 617 | 191 | not run |
+
+- Lofted tube record (`tests/nurbs.rs` `a_lofted_tubes_rounded_corners_are_not_over_meshed`, chord extent x 1e-3): main 34,288, branch 33,584; the pin 2,420. Per face: the rounded corners 6,260 to 9,353, the flat sides 506 to 606.
+- **Why the G2 rounded plate is above sc-fix9 alone.** Its one procedural blend face is a single knot span. The axis bound is less over the whole span, so the span is cut into fewer cells: 39 x 12, against 61 x 19 with Weingarten's alone. The larger cells' own bounds are looser: the median turn is 2.20 against 1.77. Every bound is smaller on each box, but the cells are sized from the span's bound.
+  - Cutting a span again where a cell's bound is far above the bound at its middle does help that face: 9,890 triangles.
+  - But it cuts other faces' cells below the lattice side, and the lattice rounds every cell up to a whole point. The G2 corner box went to 240,656.
+  - Left for PF1805, where the lattice and the cells are reworked per direction.
+- Tests: no new test. sc-fix9's `grid::tests::the_least_stretch_holds_the_forms_least_eigenvalue` and `edge::tests::a_circle_of_short_rational_arcs_under_an_angle_is_counted_near_its_turn`, and sc-fix3's `nurbs::a_lofted_tubes_rounded_corners_are_not_over_meshed`, all pass. No test was removed.
+- t_rig, `SCX_RIG_ONLY=tessellation`: all 25 lines as blessed. The rig builds the bodies and does not mesh them.
+- sampled: none. retries: none. slow-downs: none measured. Plan wall times at chord 0.1 are equal or lower than main's on every body above (e.g. run-out band 0.47 s to 0.25 s). solidcore bugs: none new. pin-shape: none.
+## sc-fix4 port slice 3 as built (12-07, area-sc-fix4-3): PF1789, a rim edge re-ended at a closed B-spline's wrap
+
+- Case: SolidCraft's square-to-circle loft (a 40 x 40 square at z 0 to an r 20 circle at z 40, four NURBS faces over `u` in `[0, 4]`, both rims closed B-splines over `[0, 4]`, not periodic), chamfered 1.568 on each crease. The crease from `(-20, -20, 0)`, where the rims wrap, was refused `blend_trim` ("the edge at the vertex cannot be trimmed back to a rail's end"); the other three built.
+- Cause: at the circle the two faces are tangent and the chamfer's rails vanish at the crease's top vertex, so the circle's edge `[3, 4]` is re-ended there (`reend`). The new vertex's foot on the circle came back at `0`, the domain's other end, the same point; with no period to move it by, the trimmed interval `[3, 0]` was empty.
+- Pin -> scx: `scx_blend::insert` `reend` (the pin's trim of a side edge back to a rail's end) whole. Fix: new `closed_wrap`: a foot on a closed curve with a bounded domain (its ends one point, within the reach) at one end of the domain, outside the edge's interval, is the other end where that end lies on the edge. Only reached where the foot misses the edge's interval; the analytic and periodic kinds are as before.
+- Tests: `scx-blend` tests/chamfer_loft_seam.rs `every_crease_of_a_square_to_circle_loft_chamfers_alike` (each crease alone a clean solid at `Scope::Import`, each taking off 54.150735 to the volumes' accuracy, all four together four times it). No pin test to port. Removed: none.
+- Also seen, not changed here: at `Scope::Full` each of the four chamfered bodies has two undecided `SsiRefused` pairs (each loft face beside the crease against the chamfer face, `Unresolved` near z 30.4, where the chamfer narrows towards the circle). The same on all four creases; the check's, not the chamfer's.
+- Cost: no added work on any path that built before: `closed_wrap` runs only where the foot lies off the edge's interval on a bounded closed curve (two to four curve points).
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
