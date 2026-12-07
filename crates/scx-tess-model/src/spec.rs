@@ -18,7 +18,10 @@ use crate::error::{TessError, TessRefusal};
 ///   or surface it stands for, and no point of those farther from the mesh. A proved bound,
 ///   not a target (research 72 §6.2, §12.4 row 6).
 /// - **Angle** (radians). No segment turns its curve's tangent by more, and none is longer
-///   than the length over which an adjacent face's normal could turn by more.
+///   than the length over which an adjacent face's normal could turn by more, or, on a ring
+///   torus, the face's normal turns by no more along it (read for its direction: a parallel
+///   turns it `|cos psi|` per radian, so the outer equator's segments may be longer than the
+///   tube's radius allows, PF1697).
 /// - **Angle floor** (a sag). The angle binds only where a curve or surface of radius `r`
 ///   sags more than the floor over a turn of the angle, `r (1 - cos(angle / 2)) > floor`;
 ///   below, the chord alone does: a tiny radius on a large body is not divided into

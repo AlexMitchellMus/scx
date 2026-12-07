@@ -168,7 +168,17 @@ pub(crate) fn sample_edge_for(
     let mut breaks = Vec::new();
     for u in edge.uses().filter(|u| meshed(u.face().id())) {
         match face_need(u.face().surface(), spec) {
-            Ok(len) => face_len = face_len.min(len),
+            Ok(len) => {
+                // A ring torus's parallel or meridian: the turn along it, not the face's
+                // tightest (PF1697).
+                let along = if let UseGeom::Pcurve { curve, .. } = u.geom() {
+                    crate::curved::torus_turn_length(u.face().surface(), spec, curve)
+                        .map_or(len, |t| chord_need(u.face().surface(), spec).min(t))
+                } else {
+                    len
+                };
+                face_len = face_len.min(along.max(len));
+            }
             Err(kind) => {
                 // A NURBS face: its segments short enough in its scaled `uv` for a triangle
                 // on them to pass (crate::grid).
@@ -521,14 +531,30 @@ fn face_need(surface: &Surface, spec: &TessSpec) -> Result<f64, SurfaceKind> {
         }
         other => return Err(SurfaceKind::of(other)),
     };
-    // The curved faces' lattice side (`SIDE` of the equilateral side whose enclosing circle
-    // the chord allows on a sphere of radius `rho`): a boundary segment no longer leaves a
-    // triangle on it room to pass without being obtuse.
     let rho = 1.0 / kappa;
-    let c = spec.chord().mm().min(rho);
-    let chord = crate::curved::SIDE * sqrt(3.0) * sqrt(c * (2.0 * rho - c));
+    let chord = chord_side(rho, spec);
     // The angle where the face's tightest radius sags above its floor (the pin's rule).
     Ok(spec.angle_at(rho).map_or(chord, |a| chord.min(a / kappa)))
+}
+
+/// The curved faces' lattice side (`SIDE` of the equilateral side whose enclosing circle the
+/// chord allows on a sphere of radius `rho`): a boundary segment no longer leaves a triangle
+/// on it room to pass without being obtuse.
+fn chord_side(rho: f64, spec: &TessSpec) -> f64 {
+    let c = spec.chord().mm().min(rho);
+    crate::curved::SIDE * sqrt(3.0) * sqrt(c * (2.0 * rho - c))
+}
+
+/// [`face_need`]'s chord side alone, on a ring torus (its tightest radius's): the bound
+/// [`crate::curved::torus_turn_length`] is read with.
+fn chord_need(surface: &Surface, spec: &TessSpec) -> f64 {
+    match surface {
+        Surface::Torus(t) => {
+            let (major, minor) = (t.major().mm(), t.minor().mm());
+            chord_side(minor.min(major - minor), spec)
+        }
+        _ => f64::INFINITY,
+    }
 }
 
 /// What one edge's segments must hold.

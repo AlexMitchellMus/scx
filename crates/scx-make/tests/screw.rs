@@ -1526,3 +1526,18 @@ fn a_general_curve_touching_the_axis_at_an_end_builds() {
     );
     assert!(matches!(got, ScrewFault::Axis { .. }), "{got:?}");
 }
+
+/// The pin's #23576 (`issue_22577_a_lead_screw_coil_of_281_turns_decides_positive_volume`): a
+/// 446 long lead screw thread, 281 turns of pitch 1.5875, its V 1.2 wide at radius 8.5 with
+/// its point at 7.2. The pin builds it and its certified enclosure decides a positive volume
+/// holding Pappus's.
+///
+/// Not yet the pin's answer (PF1732): holding the walls within the resolution needs more
+/// spans than the whole wall's cap (`Screw::MAX_SPANS`, 12 000), so scx refuses `TooFine`.
+/// PF1732 makes the cap per turn; this test then checks the sign's enclosure holds Pappus.
+#[test]
+fn a_lead_screw_coil_of_281_turns_is_refused_too_fine() {
+    let v = [polygon(&[[7.2, 0.6], [8.5, 0.0], [8.5, 1.2]])];
+    let got = refusal(&v, &motion(1.5875, 281.0, &[], Walls::Joined));
+    assert!(matches!(got, ScrewFault::TooFine { .. }), "{got:?}");
+}

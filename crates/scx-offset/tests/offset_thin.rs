@@ -315,3 +315,53 @@ fn a_pin_on_an_open_face_keeps_the_walls_refusal() {
         "{e:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// TG3 (PF44, the pin's #23953): a thin NURBS neck, certified through its control net's hull.
+
+/// A neck lofted through circles `(z, r)`, a section of them each, on a cylinder `r 6`, `h 10`.
+fn neck_on_cylinder(secs: &[(f64, f64)]) -> Brep {
+    use scx_make::loft::{Loft, Section, loft};
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    use scx_planar::Segment;
+    let secs: Vec<Section> = secs
+        .iter()
+        .map(|&(z, r)| {
+            Section::new(
+                at([0.0, 0.0, z]),
+                vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)],
+            )
+        })
+        .collect();
+    let neck = with_cx(|cx| loft(&secs, &Loft::new(), cx)).unwrap().body;
+    op(&cyl([0.0; 3], 6.0, 10.0), &neck, BooleanOp::Union)
+}
+
+/// The shell of `b` by the wall `t` with the neck left solid: the body less the cavity of the
+/// cylinder alone, `r 6 - t` wide and `10 - 2 t` high (the neck's footprint drops from the cap).
+fn neck_held(b: &Brep, t: f64) {
+    let cavity = PI * (6.0 - t) * (6.0 - t) * (10.0 - 2.0 * t);
+    held(b, &[], -t, vol(b) - cavity);
+}
+
+/// A neck whose net is no wider than twice the wall along an axis stays solid at the first cut.
+#[test]
+fn a_thin_lofted_neck_stays_solid() {
+    neck_held(&neck_on_cylinder(&[(10.0, 0.4), (13.0, 0.3)]), 0.5);
+}
+
+/// A waisted neck (radii 0.45, 0.3, 0.45, 0.3) bulges its net: the net's width along an axis is
+/// 1.6 whole, 1.1 in 2 pieces, 0.93125 in 4 and 0.9297 in 8. The wall 0.6 (width 1.2) is met at 2
+/// pieces and the wall 0.5 (width 1.0) only at 4. The wall 0.45 (width 0.9) is not met at 8, so
+/// the neck keeps the wall's refusal: the certificate never claims what the net cannot show.
+#[test]
+fn a_neck_whose_net_bulges_certifies_only_on_a_finer_cut() {
+    let b = neck_on_cylinder(&[(10.0, 0.45), (11.0, 0.3), (12.0, 0.45), (13.0, 0.3)]);
+    neck_held(&b, 0.6);
+    neck_held(&b, 0.5);
+    assert!(matches!(
+        shelled(&b, &[], -0.45),
+        Err(OffsetError::WallTooThin { .. })
+    ));
+}

@@ -523,3 +523,34 @@ fn a_cone_apex_has_the_limit_normal_of_each_of_its_triangles() {
         "{worst:e} rad off the cone's normal"
     );
 }
+
+/// PF1697: a ring torus under a turning bound is meshed for the turn of its normal, not for
+/// its tube's radius in every direction. The torus of radii 6 and 2 at a chord of 3 mm and
+/// 20 degrees (SolidCraft's display) gave 5,764 triangles where the turn needs about a
+/// thousand (the pin's grid gives 2,048), and 21,460 at 10 degrees (the pin 8,192). Each
+/// triangle's corner normals stay within the angle of each other, and the mesh is closed.
+#[test]
+fn a_torus_is_meshed_for_the_turn_of_its_normal() {
+    let d = Document::default();
+    for frame in [at(), tilted()] {
+        let body = torus(&frame, mm(6.0), mm(2.0), &d).unwrap().body;
+        for (degrees, most) in [(20.0_f64, 1_600), (10.0, 6_000)] {
+            let a = degrees.to_radians();
+            let mesh = mesh_of(&body, &spec(3.0).with_angle(a).unwrap());
+            let v = oracle::violations(&adapt(&mesh), oracle::Limits::default());
+            assert!(v.is_empty(), "{degrees}: {v:?}");
+            for normals in &mesh.normals {
+                for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                    let (n, m) = (normals[i], normals[j]);
+                    let turn = scx_num::fmath::atan2(n.cross(m).length(), n.dot(m));
+                    assert!(
+                        turn <= a * (1.0 + 1e-9),
+                        "{degrees}: corners {turn} rad apart"
+                    );
+                }
+            }
+            let count = mesh.triangles.len();
+            assert!(count <= most, "{degrees}: {count} triangles, over {most}");
+        }
+    }
+}

@@ -58,8 +58,9 @@
 
 use std::collections::BTreeMap;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean, boolean_all, trim};
+use scx_boolean::{BooleanError, BooleanOp, boolean_all, boolean_with, trim};
 use scx_brep::op::Cx;
+use scx_brep::op::MergeFaces;
 use scx_brep::{Absent, Brep, Changes, Entity, FaceId, Operand, Origin};
 use scx_num::budget::Stopped;
 use scx_num::frame::Frame;
@@ -1321,7 +1322,15 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
 
 /// `a` and `b` united, their walls and caps carried.
 pub(super) fn unite(a: Part, b: Part, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
-    let done = boolean(&a.body, &b.body, BooleanOp::Union, cx).map_err(joined)?;
+    // both pieces are the sweep's own: merge across their construction edges
+    let done = boolean_with(
+        &a.body,
+        &b.body,
+        BooleanOp::Union,
+        MergeFaces::AcrossOperandEdges,
+        cx,
+    )
+    .map_err(joined)?;
     let (body, changes): (&Brep, &Changes) = (&done.body, &done.changes);
     let left = |f: FaceId| kept(body, changes, f);
     let right = |g: FaceId| taken(changes, g);

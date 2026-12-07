@@ -144,7 +144,7 @@ fillets/16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#8 built pin pin
 fillets/16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#8 built pin pin=built
 fillets/16654-fillet-tube-joint-across-a-chamfer-crease-r1#12 built pin pin=built
 fillets/16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#8 built pin pin=built
-fillets/17346-drafted-wall-near-miss-r5-over-r2-refused#2 unsupported extrude draft pin=unsupported
+fillets/17346-drafted-wall-near-miss-r5-over-r2-refused#2 built unchecked pin=unsupported
 fillets/17346-pocket-floor-round-r4-over-r2-corners#2 built unchecked pin=unsupported
 fillets/17346-pocket-floor-round-r5-over-r2-corners#2 built unchecked pin=unsupported
 fillets/20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#8 built pin pin=built
@@ -310,7 +310,7 @@ sweeps/3191-revolve-cut-leaves-a-cone#6 built truth+pin pin=built
 sweeps/3505-extrude-the-flat-wall-of-a-sweep-with-a-corner#6 built truth+pin pin=built
 sweeps/3528-revolved-dome-cut-by-a-ball-on-its-seam#6 built truth+pin pin=built
 sweeps/3832-coil-cut-with-negative-pitch-inside-a-cylinder#6 built truth+pin pin=built
-sweeps/3897-sweep-ring-along-a-short-arc-joined-to-a-collar#6 built sampled owed=RunAlongSampled pin=built
+sweeps/3897-sweep-ring-along-a-short-arc-joined-to-a-collar#6 built truth+pin pin=built
 sweeps/3936-loft-join-circle-to-rectangle-on-a-cylinder#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/396-loft-join-standing-on-a-box-face#6 built sampled owed=NurbsEdgeFoot pin=built
 sweeps/4008-symmetric-revolve-cut-end-faces-in-the-side-face#6 built truth+pin pin=built

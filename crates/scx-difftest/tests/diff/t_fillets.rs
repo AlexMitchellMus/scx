@@ -2149,3 +2149,36 @@ fn the_round_whose_first_span_was_kept_over_the_tolerance_refuses() {
     assert_eq!(land.category(), "unsupported", "{}", land.why());
     assert!(land.why().starts_with("geom_run_out"), "{}", land.why());
 }
+
+/// Row PF1715: a call lands the same whatever ran before it in the process. Each traced call
+/// once reported different count lines in a full run than in a filtered one (15858#4 sampled
+/// or certified, 16654#12 owing RibTrace or RailEnd); the rows had moved with a merge
+/// (BPT6-1), not with the order. Each is run alone, then after the other and the corpus's
+/// first calls, and must land bit for bit the same: volume, work and owed.
+#[test]
+fn a_call_lands_the_same_after_other_calls_as_alone() {
+    let pick = |case: &str, index: usize| {
+        calls_of(|n| n == case)
+            .into_iter()
+            .find(|c| c.index == index)
+            .expect("the traced call")
+    };
+    let targets = [
+        pick("15858-round-circle-loft-larger-end-rim", 4),
+        pick(
+            "16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5",
+            12,
+        ),
+    ];
+    let alone: Vec<Land> = targets.iter().map(|c| guarded(|| scx_run(c))).collect();
+    let first: Vec<Call> = calls_of(|_| true).into_iter().take(3).collect();
+    let warming: Vec<&Call> = first.iter().chain(targets.iter().rev()).collect();
+    for c in warming {
+        let _ = guarded(|| scx_run(c));
+    }
+    let after: Vec<Land> = targets.iter().map(|c| guarded(|| scx_run(c))).collect();
+    for ((c, a), b) in targets.iter().zip(&alone).zip(&after) {
+        assert!(matches!(a, Land::Built { .. }), "{}: {}", c.case, a.why());
+        assert_eq!(a, b, "{}#{}", c.case, c.index);
+    }
+}
