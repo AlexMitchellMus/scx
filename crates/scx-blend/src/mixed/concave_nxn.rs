@@ -309,13 +309,10 @@ pub(crate) fn corner(
         if !inside(&r, p, tol) {
             return Err(bad);
         }
-        // the rail leaves its run at `p` toward `V`: `fa` (or `fb`) lies inside the round's
-        // run, `K`'s rail being offset from `V` into the shared face
-        let toward = (vp - p).dot(d);
-        if toward.is_nan() || toward == 0.0 {
-            return Err(refuse(ConcaveNxNStep::NoRoom));
-        }
-        Ok((p, if toward > 0.0 { d } else { -d }))
+        // the rail leaves its run at `p` the way the run goes into its corner end (the pin's
+        // incoming rail tangent, `calc_rail_rail_interpolation`'s `same_orient`), whichever
+        // side of `V` the mate lies on: a wall leaning out puts it past `V`
+        Ok((p, if x.2 == 0 { -d } else { d }))
     };
     let (ta, da) = mate(all, a, fa)?;
     let (tb, db) = mate(all, b, fb)?;
@@ -918,7 +915,7 @@ const WR300_BULGE: f64 = 0.3;
 
 /// The WR-300 replacement of the side (the pin's `create_cubic_rail_rail_interpolant`): the
 /// cubic B-spline over knots `0 0 0 0 .5 1 1 1 1` with control points `s`, `s + l1 ds`, `x`,
-/// `e + l2 de`, `e`, where `ds` and `de` are the rails' unit directions toward `V` at `s`
+/// `e + l2 de`, `e`, where `ds` and `de` are the rails' unit directions into their ends at `s`
 /// and `e`, `x` their crossing, and `l = 0.3 |x - s| / |cos|` of the angle between the rail
 /// and `x - s`. It starts and ends on the rails' ends tangent to them. The pin builds it of
 /// degree 2 with the same points and knots, which misses the start vertex and `x`

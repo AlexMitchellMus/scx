@@ -100,6 +100,7 @@ pub(crate) fn thin_at_contacts(
     // coincident pair below (`PF1647`, one reading of the pair). An edge inside the face (a
     // pin's seam a hair off its hole's) is still asked as a tangent line.
     let paired: BTreeSet<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
+    let near = near_faces(ff);
     let lying = ff.lying.iter().flat_map(|l| {
         let edge = ops.of(l.side).edge(l.edge);
         let line = edge.and_then(|e| match e.shape() {
@@ -131,6 +132,25 @@ pub(crate) fn thin_at_contacts(
                 _ => None,
             }
         });
+        // Where the edge lies inside the face and the face beside it is that face's
+        // coincident partner, the cell between the pair ends at the edge and opens, past it,
+        // into the cell the edge's other face bounds against the face (no face crosses
+        // between them): one cell with it. That cell holds material past the resolution
+        // unless the other face lies within coincidence of a face of the other side too
+        // (blocks a hair apart, whose cells are all slabs), so then nothing is lost at the
+        // edge and the pair is asked as a coincident pair alone (`PF1647`).
+        let open = |own: FaceId| {
+            let mut others = beside.iter().filter(|(f, _)| **f != own);
+            match (others.next(), others.next()) {
+                (Some((&h, Some(_))), None) => !near.contains(&(l.side, h)),
+                _ => false,
+            }
+        };
+        let opens: BTreeSet<FaceId> = beside
+            .keys()
+            .copied()
+            .filter(|&own| l.along.is_none() && open(own))
+            .collect();
         let paired = &paired;
         beside.into_iter().filter_map(move |(own, own_sense)| {
             let (at, tangent) = line?;
@@ -144,11 +164,12 @@ pub(crate) fn thin_at_contacts(
                 edge,
                 other: sense,
             });
-            (along.is_none() || !paired.contains(&faces)).then_some((
-                faces,
-                at,
-                Asked::Lying(tangent, beside),
-            ))
+            let inside_pair = paired.contains(&faces);
+            let asked = match along {
+                None => !(inside_pair && opens.contains(&own)),
+                Some(_) => !inside_pair,
+            };
+            asked.then_some((faces, at, Asked::Lying(tangent, beside)))
         })
     });
     // A coincident pair is asked at its first polygon's centroid and halfway from it to each

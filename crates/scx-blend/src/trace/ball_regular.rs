@@ -27,10 +27,13 @@
 //! trace's own first station is not found the scan adds nothing: the march refuses that
 //! station as before (a ball wider than a face by its definition, else the station itself).
 //!
-//! Judged: one ball (a constant radius, a circular section) and unequal offsets (the pin's
-//! constant-radius solver of two radii, judged by check 1 alone). A chamfer's setbacks or
-//! chord width are the pin's constant-distance solver, whose offsets are its own and not
-//! scx's: they are not judged here.
+//! Judged: one ball, a constant radius (the pin's `rolls_a_ball` reads the radii only): a
+//! round, or a chamfer of equal offsets, whose chord section is judged over its feet alone;
+//! and unequal offsets (a chamfer's: the pin's constant-radius solver of two radii, judged by
+//! check 1 alone). The pin makes every chamfer that solver, its offsets fixed at the wedge it
+//! measures once. Setbacks held at every station and a constant chord width roll a ball whose
+//! radius follows the wedge along the edge, which no fixed offsets of the pin's are: they are
+//! not judged here (the pin would judge a ball scx does not roll).
 //!
 //! Where every station is regular, each margin's least between the stations about its least
 //! one is found by golden section and judged the same way. Where the section moves rigidly
@@ -55,9 +58,9 @@
 //! ([`dip_limit`]). A section moved rigidly along the edge, or one on two planes, keeps one
 //! wedge and has no dip.
 //!
-//! Not yet the pin's: the cap of a ball's limit by a face as wide as the ball along part of
-//! the edge (`refuse_irregular_balls`, #2652): scx names the face's own least radius of
-//! curvature, where the pin takes the fit margin off it.
+//! Where a face does not enclose the ball, the trace caps the size named by the open zone of a
+//! face as wide as the ball along part of the edge only (the pin's `refuse_irregular_balls`,
+//! #2652; `closed::still::open_zone`), its least radius there less the fit margin.
 
 use scx_brep::EdgeShape;
 use scx_curve::Curve;
@@ -316,12 +319,14 @@ pub(super) fn irregular(
 /// (`// perf:` below).
 fn judged_as(tracer: &Tracer<'_>) -> Option<bool> {
     let blend = &tracer.blend;
-    // one ball rolls where its radius is constant and its section is its circle (the pin's
-    // `rolls_a_ball`); unequal offsets (the pin's constant-radius solver of two radii) roll
-    // none and are judged by their offsets alone. A chamfer's setbacks or chord width are
-    // the pin's constant-distance solver, whose offsets are not scx's: not judged here
+    // one ball rolls where its radius is constant (the pin's `rolls_a_ball`, which reads the
+    // radii only): a round, or a chamfer of equal offsets, whose chord section is judged over
+    // its feet ([`judge`]); unequal offsets (a chamfer's, the pin's constant-radius solver of
+    // two radii) roll none and are judged by their offsets alone. Setbacks held at every
+    // station and a constant chord width roll a ball whose radius follows the wedge, which
+    // the pin's fixed offsets at one measured wedge are not: not judged here
     let rolls = match blend.size() {
-        Size::Constant(_) if blend.section() == Section::Circle => true,
+        Size::Constant(_) => true,
         Size::Offsets(_) => false,
         _ => return None,
     };
@@ -726,11 +731,18 @@ const DIP_LESS: f64 = 1e-3;
 
 /// The supports' unit normals at the edge's `t`, each toward the ball (the pin's
 /// `face_normals_at`): the edge's point dropped on each support (Newton started at the
-/// support's rail there). `None` where a drop finds no foot or a support has no normal there.
+/// support's rail there). `None` where a drop finds no foot, as the pin's (its `drop.success`
+/// false): the dip pass then reads no wedge there, the pin's own skip (pin-shape, below).
+///
+/// pin-shape: a wedge not read counts as no dip (a station's skips the pass, a golden step's
+/// reads no dip, a limit's keeps the ball), so a fold where no foot is found is left to the
+/// scan's stations, as the pin leaves it. The scx idiom would owe the scan's `Owed` for an
+/// unread wedge instead; it would refuse where the pin builds, so the pin's skip is kept.
 ///
 /// # Errors
 ///
-/// The budget's and the stop's.
+/// [`TraceError::NoFoot`] where a support has no normal at its foot (the pin's
+/// `evaluate_normal` fails there and so does its op); the budget's and the stop's.
 fn face_normals_at(
     tracer: &Tracer<'_>,
     t: f64,
@@ -740,7 +752,7 @@ fn face_normals_at(
     let blend = &tracer.blend;
     let p = blend.spine().point(t);
     let mut normals = [Vec3::ZERO; 2];
-    for (s, normal) in blend.supports().iter().zip(&mut normals) {
+    for ((s, normal), face) in blend.supports().iter().zip(&mut normals).zip(tracer.faces) {
         budget.charge(1)?;
         let uv = match s
             .surface()
@@ -751,9 +763,10 @@ fn face_normals_at(
             Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
             Err(_) => return Ok(None),
         };
-        let Some(n) = s.surface().normal(uv, ABOVE) else {
-            return Ok(None);
-        };
+        let n = s.surface().normal(uv, ABOVE).ok_or(TraceError::NoFoot {
+            edge: tracer.edge,
+            face,
+        })?;
         *normal = n.as_vec() * s.side().sign();
     }
     Ok(Some(normals))

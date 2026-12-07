@@ -201,25 +201,29 @@ fn leaning_slot() -> (Brep, EdgeId, f64) {
 /// #25646 (#12030): a round on the end arc of a leaning slot. Each end wall of the loft is an
 /// oblique cylinder whose rulings rise atan(40 / 98.67) from the top. Square to its rulings
 /// the wall is a half ellipse whose tip radius is 4.5 sin^2 of that slope,
-/// 4.5 * 1600 / (1600 + 98.67^2) = 0.635158: no ball wider than it fits along the top arc. Asked above it, the
-/// round is refused naming that radius (`TooTight`: the wall's largest curvature toward the
-/// ball at the arc's middle, the pin's `refuse_irregular_balls` focal test, blend-exec9 slice
-/// 3). The pin names it less its fit margin (`NoRoom`); scx names the face's limit itself, as
-/// its other `TooTight` refusals.
+/// 4.5 * 1600 / (1600 + 98.67^2) = 0.635158: no ball wider than it fits along the top arc. Asked
+/// above it, the round is refused before the march naming that radius less the fit margin, as
+/// the pin's `NoRoom` (`OffsetCollapses`: the wall, a procedural face as wide as the ball
+/// along part of the arc, the pin's `ball_zone_open_at_an_end` and its #2652 cap, blend-ball2
+/// slice 2).
 #[test]
 fn a_round_on_a_leaning_slot_s_end_arc_names_the_wall_s_tip_radius() {
     let (b, arc, lean) = leaning_slot();
     let tip = 4.5 * 1600.0 / (1600.0 + lean * lean);
+    let margin = 1000.0 * Document::default().resolution().zone().mm();
     for r in [2.0, 1.5, 1.2, 0.8, 0.7] {
         let err = round(&b, vec![arc], r).unwrap_err();
         let InsertError::Plan(scx_blend::PlanError::Trace {
-            cause: scx_blend::TraceError::TooTight { fits, .. },
+            cause: scx_blend::TraceError::OffsetCollapses { fits, .. },
             ..
         }) = err
         else {
             panic!("r {r}: {err:?}");
         };
-        assert!((fits - tip).abs() <= 1e-9, "r {r}: named {fits}, tip {tip}");
+        assert!(
+            (fits - (tip - margin)).abs() <= 1e-9,
+            "r {r}: named {fits}, tip {tip} less the fit margin"
+        );
     }
 }
 
