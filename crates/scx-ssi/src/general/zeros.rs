@@ -549,6 +549,12 @@ pub(super) fn off_pole(g: &Bounded, k: usize) -> Option<(Bounded, bool)> {
         return None;
     }
     let runs = strict_sign(&edge).is_none();
+    Some((in_square(h, k)?, runs))
+}
+
+/// The quotient `h` off edge `k` ([`quotient`]: its rows from the edge inward) in the
+/// square's own parameters.
+fn in_square(h: Bounded, k: usize) -> Option<Bounded> {
     let (n, m) = h.f.degrees();
     let inward = if k == 1 || k == 3 {
         let rows = (0..=n).rev().flat_map(|i| row(&h.f, i)).collect();
@@ -559,8 +565,80 @@ pub(super) fn off_pole(g: &Bounded, k: usize) -> Option<(Bounded, bool)> {
     } else {
         h
     };
-    let quotient = if k < 2 { inward } else { transpose(&inward)? };
-    Some((quotient, runs))
+    if k < 2 {
+        Some(inward)
+    } else {
+        transpose(&inward)
+    }
+}
+
+/// `g` divided by the distance from its edge `k`, where `g` is zero along that edge to its
+/// rounding and the quotient's restriction to the edge is strictly monotone with its ends
+/// signed apart, past its rounding (row PF1859): the edge lies on both surfaces, and exactly
+/// one curve leaves it, crossing it once at a simple zero of the quotient (a ruling of a wall
+/// through its straight rim on a plane). The quotient's zeros are that curve; the edge itself
+/// is the other branch, answered as a rim run. `None` otherwise: `g` is read as it is.
+pub(super) fn off_rim(g: &Bounded, k: usize) -> Option<Bounded> {
+    let (first, h) = quotient(g, k)?;
+    if first.iter().any(|x| x.abs() > g.err) {
+        return None;
+    }
+    let edge = Bounded {
+        f: Bernstein2::new(0, h.f.degrees().1, row(&h.f, 0)).ok()?,
+        err: h.err,
+    };
+    let c = edge.f.coefficients();
+    let ends = [c.first()?, c.last()?].map(|&x| {
+        strict_sign(&Bounded {
+            f: Bernstein2::new(0, 0, vec![x]).ok()?,
+            err: h.err,
+        })
+    });
+    let apart = matches!(ends, [Some(a), Some(b)] if a != b);
+    if !apart || strict_sign(&edge.deriv_v()).is_none() {
+        return None;
+    }
+    in_square(h, k)
+}
+
+/// `g` divided by the distances from two adjacent edges of the square, `k` (`s = 0` or
+/// `s = 1`) and `k2` (`t = 0` or `t = 1`), where `g` is zero along both to its rounding and
+/// that double quotient `H` is strictly signed past its rounding (row PF1858): both edges lie
+/// on both surfaces, meeting at the corner, and no other curve crosses the square (the
+/// blended wrap's crown on its cap plane, holding the section's rim and the axis's).
+///
+/// With `g0` the edge `k`'s restriction, `h` the quotient off it ([`quotient`]) and `h0` that
+/// quotient's restriction to the edge `k2`, `g = g0 + d h0 + d e H` (`d`, `e` the distances
+/// from the edges in the unit square), so a zero of the exact field has
+/// `d e <= eps = (max |g0| + err g + max |h0| + err h) / min |H|`, and lies within `sqrt(eps)`
+/// of one edge or the other. Returns `H`'s sign (the field's past that strip) and
+/// `sqrt(eps)`. `None` otherwise ([`off_rim`] reads one edge alone).
+pub(super) fn off_corner(g: &Bounded, k: usize, k2: usize) -> Option<(i8, f64)> {
+    if k > 1 || !(2..4).contains(&k2) {
+        return None;
+    }
+    let (g0, h) = quotient(g, k)?;
+    if g0.iter().any(|x| x.abs() > g.err) {
+        return None;
+    }
+    // `h`'s rows run from the edge `k` inward; its columns are the square's `t`, so `k2` is
+    // its edge as it is the square's.
+    let (h0, hh) = quotient(&h, k2)?;
+    if h0.iter().any(|x| x.abs() > h.err) {
+        return None;
+    }
+    let sign = strict_sign(&hh)?;
+    let r = range(&hh);
+    let least = if sign > 0 { r.lo } else { -r.hi };
+    let max = |c: &[f64]| c.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+    let eps = (Ivl::from(max(&g0)) + Ivl::from(g.err) + Ivl::from(max(&h0)) + Ivl::from(h.err))
+        / Ivl::from(least);
+    let root = eps.hi.sqrt();
+    if !root.is_finite() {
+        return None;
+    }
+    // The square root rounds within an ulp of the exact one: `up` keeps it a bound.
+    Some((sign, up(root)))
 }
 
 /// The row `i` (fixed first parameter index) of a 2D coefficient array.
@@ -779,6 +857,17 @@ enum Class {
     Loop,
     /// A rim square whose zeros are its rim edge ([`RimSpan`]).
     Rim(RimSpan),
+    /// A rim square at a corner of the cell whose zeros are its two rim edges there
+    /// ([`off_corner`]).
+    Corner([RimSpan; 2]),
+}
+
+/// How a rim square's zeros run along the cell's rim ([`Cell::runs_along_the_rim`]).
+enum Along {
+    /// Along one edge.
+    Edge(RimSpan),
+    /// Along two edges meeting at a corner of the cell.
+    Corner([RimSpan; 2]),
 }
 
 /// A span of a cell's rim edge that is the zero set of every square it bounds (research
@@ -1066,7 +1155,8 @@ impl<R: Rules> Cell<'_, R> {
             }
         }
         match self.runs_along_the_rim(q) {
-            Some(Ok(span)) => return Ok((Class::Rim(span), bbox)),
+            Some(Ok(Along::Edge(span))) => return Ok((Class::Rim(span), bbox)),
+            Some(Ok(Along::Corner(spans))) => return Ok((Class::Corner(spans), bbox)),
             // A proved saddle has at most one critical point and no loop: its zero set is
             // the two branches through (or beside) that point, which cross the rim and do
             // not run along it. Split towards a node square on the rim (PF1148: a crossing
@@ -1122,7 +1212,7 @@ impl<R: Rules> Cell<'_, R> {
     /// rules an edge along which the field is strictly monotone is passed over: the field
     /// has at most one zero on it, so the curve crosses the rim there and does not run
     /// along it. The edge's coefficients are the square's own: no arithmetic.
-    fn runs_along_the_rim(&self, q: &Square) -> Option<Result<RimSpan, usize>> {
+    fn runs_along_the_rim(&self, q: &Square) -> Option<Result<Along, usize>> {
         let [s0, s1, t0, t1] = q.grid();
         let end = 1_u64 << MAX_LEVEL;
         let edge = |b: &Bounded, k: usize| -> Option<Bounded> {
@@ -1156,21 +1246,34 @@ impl<R: Rules> Cell<'_, R> {
                     strict_sign(&g.deriv_u()).is_some()
                 }
         };
-        for k in 0..4 {
+        // Whether the field runs along the rim edge `k` (on the rim, within the margin, not
+        // monotone), with the edge's restriction.
+        let along = |k: usize| -> Option<Bounded> {
             if !(self.rim.get(k).copied().unwrap_or(false) && on.get(k).copied().unwrap_or(false)) {
-                continue;
+                return None;
             }
-            let Some(g) = edge(&q.g, k) else { continue };
+            let g = edge(&q.g, k)?;
             let within = match &q.wk {
                 Some(wk) => edge(wk, k).is_some_and(|wk| self.rules.rim_within(&g, Some(&wk))),
                 None => self.rules.rim_within(&g, None),
             };
-            if monotone(&g, k) || !within {
-                continue;
-            }
+            (!monotone(&g, k) && within).then_some(g)
+        };
+        for k in 0..4 {
+            let Some(g) = along(k) else { continue };
             if R::RIM {
                 if let Some(span) = self.rim_span(q, k) {
-                    return Some(Ok(span));
+                    return Some(Ok(Along::Edge(span)));
+                }
+                // The edge meets another the field runs along at a corner of the cell (row
+                // PF1858): the double quotient off both may answer the square as both.
+                if k < 2
+                    && let Some(spans) = [2, 3]
+                        .into_iter()
+                        .filter(|&k2| along(k2).is_some())
+                        .find_map(|k2| self.corner_spans(q, k, k2))
+                {
+                    return Some(Ok(Along::Corner(spans)));
                 }
                 if length(k).is_some_and(|l| crossed(&g, l, self.tol)) {
                     continue;
@@ -1179,6 +1282,31 @@ impl<R: Rules> Cell<'_, R> {
             return Some(Err(k));
         }
         None
+    }
+
+    /// The rim spans of `q` along its rim edges `k` (`s = 0` or `s = 1`) and `k2` (`t = 0` or
+    /// `t = 1`), which meet at a corner of the cell (row PF1858), or `None` when the double
+    /// quotient off them is not strictly signed or the strip it bounds is wider than an eighth
+    /// of the tolerance in space ([`rim_span`](Self::rim_span)'s bar). Every zero of the exact
+    /// field in the square lies within `sqrt(eps)` (in the unit square, [`off_corner`]) of one
+    /// edge or the other: the wider of the square's sides at that depth is both spans' strip.
+    fn corner_spans(&self, q: &Square, k: usize, k2: usize) -> Option<[RimSpan; 2]> {
+        let (sign, root) = off_corner(&q.g, k, k2)?;
+        let side = q.side() as f64 / SCALE;
+        let x = Ivl::from(side) * Ivl::from(self.uv.x_length()) * Ivl::from(*self.j.first()?);
+        let y = Ivl::from(side) * Ivl::from(self.uv.y_length()) * Ivl::from(*self.j.get(1)?);
+        let strip = (Ivl::from(root) * x).hi.max((Ivl::from(root) * y).hi);
+        if strip.is_nan() || strip > 0.125 * self.tol {
+            return None;
+        }
+        let [s0, s1, t0, t1] = q.grid().map(|x| x as f64 / SCALE);
+        let span = |edge: usize, along: [f64; 2]| RimSpan {
+            edge,
+            along,
+            strip,
+            sign,
+        };
+        Some([span(k, [t0, t1]), span(k2, [s0, s1])])
     }
 
     /// The rim span of `q` along its rim edge `k` (research 73 §34), or `None` when the
@@ -2243,6 +2371,10 @@ impl Trace {
             Class::Split => split_into(cell, &q, bbox, false, &mut self.todo)?,
             Class::Loop => split_into(cell, &q, bbox, true, &mut self.todo)?,
             Class::Rim(span) => self.rims.push(((q.i, q.j, q.level), span)),
+            Class::Corner(spans) => {
+                self.rims
+                    .extend(spans.map(|span| ((q.i, q.j, q.level), span)));
+            }
         }
         Ok(())
     }

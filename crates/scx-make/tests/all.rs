@@ -131,6 +131,7 @@ mod sweep_solid;
 mod sweep_spindle;
 mod sweep_stations;
 mod sweep_turn;
+mod sweep_turn_faces;
 mod sweep_turn_planes;
 mod sweep_two_rails;
 mod tangent_chain;

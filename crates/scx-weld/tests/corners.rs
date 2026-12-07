@@ -429,10 +429,10 @@ fn convex_and_concave_beads_join_in_inside_corners() {
 
 /// Beads of different legs round an outside corner wrap (the pin's Q06, its blended
 /// revolve): the section blends from one bead's into the other's, the wrap between the two
-/// sections' own quarter revolves (`(pi / 2) l^3 / 6` for legs `l`). Ignored: the wrap is
-/// built, but the Boolean does not join it to the beads yet (PF1858).
+/// sections' own quarter revolves (`(pi / 2) l^3 / 6` for legs `l`). The Boolean joins the
+/// wrap to the beads since its crown's corner on the cap plane, where the section's rim and
+/// the axis's meet, is read as both rims (row PF1858).
 #[test]
-#[ignore = "PF1858"]
 fn different_beads_round_an_outside_corner_blend_their_sections() {
     let part = outside(90.0);
     let e = joints(&part, 90.0, false);
@@ -857,7 +857,8 @@ fn two_walls_leaning_alike_within_the_fit_wrap_round_an_outside_corner() {
 /// A wall leaning out over its bead past the fit tolerance, at 0.003 (its foot 0.015 mm
 /// out), wraps round the outside corner with the part's corner cut from the wrap behind
 /// both walls' planes (the pin's `corner_wedge`) and the lean told (`Leaning`): the volume
-/// is the square corner's to the lean.
+/// is the square corner's to the lean. The Boolean joins the blended wrap to the beads
+/// since PF1856 and PF1859 (row PF1858).
 #[test]
 fn a_wall_leaning_out_past_the_fit_wraps_with_the_corner_cut() {
     let square = 2.0 * FLAT * 25.0 + FLAT * (L / 3.0) * (PI / 2.0);
