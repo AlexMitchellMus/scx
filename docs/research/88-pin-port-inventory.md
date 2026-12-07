@@ -57159,3 +57159,54 @@ sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore
 - `fillet_cliff_overflow::plane_of`: back to ported. #26764 moved its body into `plane_within(EFF_ZERO)`, so its behaviour is unchanged. `plane_within` is ledger-blend-11's.
 - `blend_corner::mixed::calc_mixed_edge_geom`: partial -> ported. The round branch is ported Sampled (`Owed::MixedCorner`, BL65b/c). The chamfer branch, which the LA1 audit flagged as missing, is not needed by the 04 rulings PF889/PF917: the pin's corner there is the wrong solid.
 - tests: none (ledger only). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## ledger-io-5 slice 1 as built (12-06, area-ledger-io5-1): the spline pole as the pin reads it (#26121), seams partials closed
+
+- Pin: `assembly::seams::spline_axis_in`'s pole and `eval::collapse::iso_reach` (#26121). `NurbsSurface::iso_reach` (scx-nurbs-surface `collapse::near`) answers `Some(true)`, `Some(false)` (a certified excursion) or `None` (open). A whole side at a clamped end, on a direction clamped at both ends, is read from its control row as written (the pin's `clamped_end` and `clamped_row_reach`). So a side whose controls are all one point is a pole whatever its weights. Of a degree-one row on strictly rising knots, a control outside the ball is an excursion. Any other piece takes `iso_within`'s Bezier hull. `seam::pole_of_side` reads the pin's seven eighths where the enclosure is open (coordinator ruling 12-07: parity, tagged). A pole found that way owes `Owed::SplinePoleSampled` (164) on the edges run to it: the seam (`add_seam`) and a slit's meridian (`slit::meridian_edge`).
+- This supersedes PF1851's "not ported: the 8-point sample". Two of the pin's three #26121 unit tests failed on main. The exact pole with unequal weights (2^-30) was no pole. The rational rim with a control 3r out, rim within 0.6r, was no pole. The excursion test passed.
+- Mapping: `spline_axis` / `spline_axis_in` -> `seam::nurbs_poles` + `pole_of_side` (whole); `eval::collapse::iso_reach`, `clamped_end`, `clamped_row_reach` -> `NurbsSurface::iso_reach` + `collapse::near::clamped_end` (whole). Ledger rows moved partial -> ported: `spline_axis`, `start_splines_clear_of_faces`, `add_seams`, `complete_slits`, `closed_at_poles` (their remaining repin deltas were #26121's fallible pole read; #25900, #25903 and #26381 were already in `seam::bands`), and `slivers::collapse_slivers` (its #25820 delta moves the renumbering into `drop_faces`, which `Joins::dropped` replaces).
+- Difference kept: the pin refuses a face whose pole enclosure errors. scx reads it as no pole. Its nets are validated at the read, so only an unbounded rounding refuses.
+- Tests: `seam::tests::io5_a_spline_rim_with_an_excursion_between_eighths_is_not_a_pole`, `io5_a_rational_spline_rim_inside_pole_tolerance_can_have_controls_outside` (sampled, owes), and `io5_a_rational_spline_rim_with_unequal_weights_can_be_an_exact_pole` (the pin's three). Also `collapse::near::tests::a_whole_clamped_side_is_read_from_its_control_row`. And `tp_step::a_cone_band_with_two_rims_winding_alike_imports_closed`, the pin's #26381 STEP test: its two files, each with both bounds also turned, are 3 faces, volume `98 pi / 3` and area `(34 + 16 sqrt 2) pi` to 1e-9.
+- Costs (`instructions:u`, one pinned core, one run each, test alone, main -> branch):
+  - closed spline dome with no seam edge: 1051.64M -> 1052.00M (+0.03%);
+  - hair dome: 124.948M -> 124.950M;
+  - spline ellipsoid slit along its column: 6932.64M -> 6933.09M (+0.007%);
+  - spline dome bounded by its rim: 471.442M -> 471.446M.
+  - Work added: `pole_owed` reads the sides again for each seam or meridian edge built on a NURBS face (one `iso_reach` per side).
+- sampled: `scx-step/src/assemble/seam.rs` `pole_of_side`, `Owed::SplinePoleSampled`; no corpus case is known to land on it. retries: none (the eighths are the pin's one route where the certified read is open, not a second try after a refusal). slow-downs: the figures above, all under 0.04%. solidcore bugs: none. pin-shape: none.
+
+## ledger-io-5 slice 2 as built (12-06, area-ledger-io5-2): straight splines and straight edges off their vertices (#26236)
+
+- Pin: `topology::straight_spline`, `map_line`, `open_or_closed`'s straight branch and `Builder::edge`'s segment between vertices (#26236).
+- `scx_step::assemble::straight_spline` (whole) is the line through a B-spline's ends where every weight is positive and every control lies within the allowance of that line. The pin uses the file's uncertainty; scx uses the allowance, which is the uncertainty or the zone.
+- In `Assembler::add_edge`:
+  - **Both feet at one end.** Two vertices whose feet on an open straight spline are one end (both past it) are read on its line. The edge is the piece between their feet. Before, this was `Degenerate`.
+  - **Both vertices far off.** A line or straight spline whose two vertices both lie far off it becomes the segment between them, with `Note::SegmentBetweenVertices`. "Far" is the pin's rule: `VERTEX_GAP_MARGIN` (1.5) times the gap past 1 mm, its `MAX_TOLERANCE`.
+- **Departure (coordinator 12-07, accepted).** The pin applies the segment rule when one vertex is far off. scx needs both, because a curve through one of its vertices names the other as the one written off. That vertex is raised and noted. Case: `tp_step::a_vertex_far_off_its_edges_is_raised_and_noted_not_refused` (corner 0 written 5 mm off its lines). The pin refuses it, at 1 mm. With the pin's one-vertex rule, scx would refuse it too (`step_gap_past_body`).
+- Mapping: `straight_spline` -> `assemble::straight_spline` (whole); `map_line` -> `Assembler::add_edge` (whole); `open_or_closed`, `map_edge`, `Builder::edge` and `Assembly::new` (the count, now a `Note`): their #26236 deltas are ported, and each row moves partial -> ported.
+- Tests: `tp_step::a_straight_spline_edge_whose_vertices_lie_off_it_is_read_on_its_line` ports the pin's `a_straight_spline_edge_whose_vertices_lie_off_it_is_the_segment_between_them`. A 40 x 25 x 12 block at 1e-5 mm has its edge written as a straight cubic spline 0.75 mm off, over each of the pin's eight spans. Each builds one solid with 6 faces, volume 12000, and the note. On main, every span was refused: `step_gap_past_body` for the spans along the edge, `Degenerate` for the spans past one end. A spline that bows 0.5 mm, with both vertices past one end, stays `Degenerate`, as in the pin. The pin's bowed [0, 1] refusal ("a vertex lies 0.75 off") is not asserted: scx raises there instead (12-05 ruling, departure item 2).
+- Costs (`instructions:u`, one pinned core, best of 3, test alone, slice 1 tip -> branch):
+  - `analytic::two_vertices_at_one_point_are_not_joined` (a box of lines): 9.312M -> 9.317M (+0.06%).
+  - closed spline dome: 1051.997M -> 1051.999M.
+  - spline ellipsoid slit: 6933.105M -> 6933.110M.
+  - Work added: two curve points per open edge. The straightness scan runs only where both vertices are far.
+- sampled: none. retries: none (each branch is decided up front from the feet and the gaps). slow-downs: those above, at most +0.06%. solidcore bugs: none (the one-far-vertex refusal is the pin's 1 mm SMLib cap, recorded as a departure, not a new docs/12 entry). pin-shape: none.
+
+## ledger-io-5 slice 3 as built (12-06, area-ledger-io5-3): the last io partials checked (seat_seam_trims, finish_as_given, face_pcurves)
+
+Test and ledger slice. No kernel code changed.
+
+- **`seat_seam_trims` -> replaced.** The pin puts a file seam's two trims on the base period's lines when they lie a sliver inside it (within 1e-3 of the period, and within the edge's tolerance under an enclosed bound). The pin needs this because its seam completion deletes such a seam and inserts it again, and that insertion can leave a loop a period short. The assembler inserts no file seam again: it keeps the seam's uses where their feet put them. So there is nothing to seat.
+  - Case: `tp_step::a_spline_tube_whose_seam_lies_a_sliver_inside_its_period_imports_closed`. The spline tube's net is turned 1e-4 and 1e-3 rad either way about its axis, which puts the file's seam line a sliver inside the period's start or its end.
+  - Each import is closed with 3 faces. The volume is the seam-on-line import's 6284.944665, within 1e-4. No `OntoSeam` move is made.
+  - The pin's unit test (`a_trim_is_seated_only_under_an_enclosed_bound_within_the_tolerance`) is on its post-record pcurves, which have no scx twin, so it is not ported.
+- **`finish_as_given` -> ported.** Its two open parts are closed:
+  - the #26236 straight-spline read (slice 2);
+  - `seat_seam_trims` (above).
+  - Its other callees are all in the ledger as ported, replaced or not-needed.
+- **`face_pcurves` -> ported.** One difference from the pin is left, and it is by design. A general revolution (the parabolic barrel of #25659) stays on its exact file nets, where the pin builds a `PlacedRevolution`.
+  - Test: `analytic::the_barrel_halves_on_their_nets_are_one_revolution` proves that the barrel's two halves, on their nets, are one `same_revolution` with one outward side, so SolidCraft groups them as it does on the pin.
+  - The same net with its outward side turned is not the same revolution, and neither is a flatter barrel over the same rims.
+- **Surface rows from slice 1.** `collapse::iso_reach`, `clamped_end` and `clamped_row_reach` move from replaced to ported (`NurbsSurface::iso_reach`). Their notes said the excursion answer and the clamped-row read were not ported; slice 1 ported both.
+- Left in io: the five `kernel.rs` big-net volume-sign rows (`sign_cells_estimate`, `over_budget` and the control counters). The pin refuses a shell up front when its estimate passes 16384 cells. scx runs `volume_sign` under the build's `Budget`. Whether an up-front estimate is wanted is a budget-design question for the coordinator.
+- CI time: the two tests add about 3 s to the tests job (`tp_step` 2.5 s, 4 imports; `analytic` 0.5 s).
+- sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
