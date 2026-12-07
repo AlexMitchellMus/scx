@@ -40,7 +40,8 @@
 //! ([`scx_curve::Curve::enclose_derivs_over`], not about the edge piece's middle, which
 //! changes the rounding only); a support the proof cannot enclose (a procedural surface)
 //! has no cover, so the pin's `StripCover::widen` (a procedural blend's net's bound) has no
-//! use here.
+//! use here: the stations a cover is asked over are widened by the edge's pad alone
+//! ([`StripRoots::widened`]).
 
 use scx_brep::op::Cx;
 use scx_brep::{EdgeId, EdgeShape};
@@ -123,6 +124,34 @@ impl StripCover {
             }
         }
         over
+    }
+}
+
+/// The stations of an edge's piece's points in [`Joint::strip_off_face`] (the pin's
+/// `StripRoots`): `ts` holds each point's one root of `g = (c − e)·e′` in the joint's piece
+/// `piece`, where `g_t` lies in `gt` (one sign) and `|e′|` is at most `speed`.
+#[derive(Debug, Clone, Copy)]
+struct StripRoots {
+    ts: Ivl,
+    piece: [f64; 2],
+    gt: Ivl,
+    speed: f64,
+}
+
+impl StripRoots {
+    /// The stations in the piece of the points within `pad` of the edge's (the pin's
+    /// `StripRoots::widened`): `g` moves by at most `pad |e′|` with the point, and `|g|`
+    /// grows at least `|g_t|` per unit of `t` away from the roots, so no root lies farther
+    /// than `pad |e′| / |g_t|` from `ts`, rounded outward, within the piece. `None` where
+    /// that bound is not finite.
+    fn widened(self, pad: f64) -> Option<Ivl> {
+        let shift = pad * self.speed / self.gt.mig() * (1.0 + 8.0 * f64::EPSILON);
+        if !(shift.is_finite() && shift >= 0.0) {
+            return None;
+        }
+        let t = self.ts + Ivl::new(-shift, shift);
+        let [a, b] = self.piece;
+        Some(Ivl::new(t.lo.max(a), t.hi.min(b)))
     }
 }
 
@@ -378,7 +407,12 @@ impl Joint<'_> {
             if ts.lo > ts.hi || ts.lo.is_nan() || ts.hi.is_nan() || band.in_margin(ts) {
                 return Ok(StripPair::Clear);
             }
-            roots = Some(ts);
+            roots = Some(StripRoots {
+                ts,
+                piece: [sa, sb],
+                gt,
+                speed: ds.norm().hi,
+            });
             // a root for every τ of the piece, the only one: the image inside it
             if n.lo > sa && n.hi < sb {
                 found = Some((sm, gt, jm, dm, ts));
@@ -390,8 +424,8 @@ impl Joint<'_> {
             // a closed joint's seam), the edge's points may still lie outside the strip's
             // enclosure over every station they can have
             if band.across.is_none()
-                && let Some(ts) = roots
-                && self.outside_strip(band, c, ts, pad, budget, cx)?
+                && let Some(roots) = roots
+                && self.outside_strip(band, c, roots, pad, budget, cx)?
             {
                 return Ok(StripPair::Clear);
             }
@@ -425,7 +459,10 @@ impl Joint<'_> {
         }
         // a curved support: the edge's points outside the strip's enclosure at their
         // stations are not on it (on the other side of the root, or another sheet)
-        if band.across.is_none() && self.outside_strip(band, c, ts, pad, budget, cx)? {
+        if band.across.is_none()
+            && let Some(roots) = roots
+            && self.outside_strip(band, c, roots, pad, budget, cx)?
+        {
             return Ok(StripPair::Clear);
         }
         let inside =
@@ -437,13 +474,14 @@ impl Joint<'_> {
     }
 
     /// Whether the edge's points `p`, each within `pad` of the edge's curve, lie outside the
-    /// strip's enclosure over the stations `ts` ([`StripCover::clears`]), the cover made the
-    /// first time it is asked ([`Joint::strip_cover`]).
+    /// strip's enclosure over every station they can have ([`StripCover::clears`] over
+    /// `roots` widened by the pad, [`StripRoots::widened`]), the cover made the first time
+    /// it is asked ([`Joint::strip_cover`]).
     fn outside_strip(
         &self,
         band: &mut Band,
         p: Vec3<Ivl>,
-        ts: Ivl,
+        roots: StripRoots,
         pad: f64,
         budget: &mut Budget,
         cx: &Cx<'_>,
@@ -452,6 +490,9 @@ impl Joint<'_> {
             band.asked = true;
             band.cover = self.strip_cover(band.i, budget, cx)?;
         }
+        let Some(ts) = roots.widened(pad) else {
+            return Ok(false);
+        };
         Ok(band.cover.as_ref().is_some_and(|c| c.clears(p, ts, pad)))
     }
 
@@ -532,5 +573,60 @@ impl Joint<'_> {
             Some(face) => BeadError::Unsupported(BeadUnsupported::StripNotProved { face, at }),
             None => BeadError::Defect(BeadDefect::Station),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::interval::Ivl;
+    use scx_num::vector3d::Vec3;
+
+    use super::{StripCover, StripRoots};
+
+    /// Pin `a_point_within_the_pad_of_the_next_station_s_box_is_not_cleared`: the stations a
+    /// strip's enclosure is asked over are the point's own widened by as far as the pad moves
+    /// them ([`StripRoots::widened`]). Two boxes along x over the stations 0 to 1 and 1 to 2,
+    /// a gap between them; the joint `e(t) = (t, 0, 0)` (`g = x − t`, `g_t = −1`, `|e′| = 1`);
+    /// the point at x = 0.9995, its station 0.9995, the pad 0.001: within the pad of the
+    /// second box only. Asked over its own station alone it would be cleared.
+    #[test]
+    fn a_point_within_the_pad_of_the_next_stations_box_is_not_cleared() {
+        let span = |x0: f64, x1: f64| {
+            Vec3::new(Ivl::new(x0, x1), Ivl::new(-1.0, 1.0), Ivl::new(-1.0, 1.0))
+        };
+        let cover = StripCover {
+            boxes: vec![([0.0, 1.0], span(0.0, 0.998)), ([1.0, 2.0], span(1.0, 2.0))],
+        };
+        let p = Vec3::new(Ivl::from(0.9995), Ivl::from(0.0), Ivl::from(0.0));
+        let roots = StripRoots {
+            ts: Ivl::from(0.9995),
+            piece: [0.0, 2.0],
+            gt: Ivl::from(-1.0),
+            speed: 1.0,
+        };
+        let own = Ivl::from(0.9995);
+        assert!(cover.clears(p, own, 0.0), "off both boxes with no pad");
+        assert!(
+            cover.clears(p, own, 1e-3),
+            "its own station's box alone is not within the pad"
+        );
+        let widened = roots.widened(1e-3).unwrap_or_else(|| panic!("not finite"));
+        assert!(widened.hi >= 1.0005, "{widened:?}");
+        assert!(widened.lo <= 0.9985 && widened.lo >= 0.0, "{widened:?}");
+        assert!(
+            !cover.clears(p, widened, 1e-3),
+            "cleared within the pad of the next station's box"
+        );
+        // held to the piece, and no bound where g_t may be zero
+        let at_end = StripRoots {
+            piece: [0.0, 1.0],
+            ..roots
+        };
+        assert!(at_end.widened(1e-3).is_some_and(|t| t.hi == 1.0));
+        let flat = StripRoots {
+            gt: Ivl::new(-1.0, 1.0),
+            ..roots
+        };
+        assert!(flat.widened(1e-3).is_none());
     }
 }

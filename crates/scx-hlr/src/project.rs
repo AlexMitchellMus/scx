@@ -713,7 +713,7 @@ impl Spans {
 }
 
 /// The distance from `p` to the segment from `a` to `b`.
-fn point_segment(p: Point2, a: Point2, b: Point2) -> f64 {
+pub(crate) fn point_segment(p: Point2, a: Point2, b: Point2) -> f64 {
     let ab = b - a;
     let l2 = ab.dot(ab);
     let s = if l2 > 0.0 {

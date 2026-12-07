@@ -822,3 +822,147 @@ fn beads_round_lapped_bars_cross_at_the_corners_and_run_through() {
     assert_eq!(w.body().faces().count(), 20, "four beads of five faces");
     near(volume(w.body()), 4.0 * leg * leg / 2.0 * 20.0);
 }
+
+// Corners on curved walls (the pin's T29): a rod (a tube's outside) standing on the floor,
+// and a gusset `GAP` off its axis (its faces y = GAP and y = GAP + THICK, from inside the
+// rod out to x = 30). On the gusset's near side the two beads meet at `acos(GAP / ROD)`,
+// 60 degrees: below 90 degrees each runs into the other's wall, the gusset's bead into the
+// rod and the rod's bead into the gusset, and each is cut there: at the gusset's plane, and
+// at the rod's own cylinder.
+
+/// The rod's radius (mm).
+const ROD: f64 = 10.0;
+/// How far the gusset's near face lies off the rod's axis (mm).
+const GAP: f64 = 5.0;
+
+/// A rod of radius `ROD`, 30 high, standing on the floor at `(x, 0)`, its seam toward +x.
+fn rod_at(x: f64) -> Brep {
+    let d = doc();
+    let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    scx_make::cylinder(&f, mm(ROD), mm(30.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body
+}
+
+/// An 80 x 80 x 4 floor (its top z = 0), the rod on the origin and the gusset, as one part.
+fn rod_and_gusset() -> Brep {
+    let f = Frame::new(Point3::new(0.0, 0.0, -4.0), Vec3::Z, Vec3::X).unwrap();
+    let r = [(-40.0, -40.0), (40.0, -40.0), (40.0, 40.0), (-40.0, 40.0)];
+    let plate = prism(
+        (0..4).map(|i| line(r[i], r[(i + 1) % 4])).collect(),
+        &f,
+        4.0,
+    );
+    let g = [
+        (0.0, GAP),
+        (30.0, GAP),
+        (30.0, GAP + THICK),
+        (0.0, GAP + THICK),
+    ];
+    let gusset = prism(
+        (0..4).map(|i| line(g[i], g[(i + 1) % 4])).collect(),
+        &up(),
+        HIGH,
+    );
+    union(&union(&plate, &rod_at(0.0)), &gusset)
+}
+
+/// The point of the rod's foot at `angle` radians from x.
+fn on_rod(angle: f64) -> [f64; 3] {
+    let (s, c) = fmath::sin_cos(angle);
+    [ROD * c, ROD * s, 0.0]
+}
+
+/// Whether `p` lies inside a rod about the vertical through `(x, 0)`, deeper than `e`.
+fn in_rod(p: Point3, x: f64, e: f64) -> bool {
+    fmath::hypot(p.x - x, p.y) < ROD - e && p.z > e
+}
+
+/// The weld's vertices lie in no wall deeper than `1e-6` (a bead not cut at a wall it runs
+/// into has its end section's toe there), nor below the floor.
+fn clear_of(weld: &Brep, inside: &dyn Fn(Point3, f64) -> bool) {
+    for v in weld.vertices() {
+        let p = v.point();
+        assert!(
+            !inside(p, 1e-6) && p.z > -1e-6,
+            "a vertex of the weld in a wall: {p:?}"
+        );
+    }
+}
+
+/// A bead in a corner below 90 degrees against a rod is cut at the rod's own cylinder, and
+/// the rod's bead at the gusset's plane (the pin's T29). The rod's foot is split by its seam
+/// (at x) 5.2 mm from the corner, less than the rod's bead's part behind the gusset: that
+/// part runs on into the next piece of the foot, cut as well. Flat, convex and concave:
+/// sound, the part unchanged, the weld clear of the part.
+#[test]
+fn beads_in_a_corner_below_ninety_degrees_against_a_rod_are_cut_at_its_cylinder() {
+    let part = rod_and_gusset();
+    let cx = (ROD * ROD - GAP * GAP).sqrt();
+    let edges = [
+        pick(&part, [cx + 8.0, GAP, 0.0]),
+        pick(&part, on_rod(fmath::atan2(GAP, cx) - 0.4)),
+        pick(&part, on_rod(-0.4)),
+    ];
+    let inside = |p: Point3, e: f64| {
+        let gusset = p.x > e
+            && p.x < 30.0 - e
+            && p.y > GAP + e
+            && p.y < GAP + THICK - e
+            && p.z > e
+            && p.z < HIGH - e;
+        in_rod(p, 0.0, e) || gusset
+    };
+    for h in [0.0, 1.0, -0.5] {
+        let ws = try_welds(&part, &edges.map(|e| (e, L)), h).unwrap();
+        for w in &ws {
+            assert_eq!(class(w.body()), Class::Solid, "h {h}");
+            clear_of(w.body(), &inside);
+        }
+    }
+}
+
+/// Two rods standing on the floor, overlapping (centres 16 apart, radius 10): the air
+/// between them at their crossing is a corner of 74 degrees, both walls curved. Each bead is
+/// cut at the other's cylinder (the pin's T29): sound, the part unchanged, the weld clear.
+#[test]
+fn beads_in_a_corner_between_two_rods_are_cut_at_each_other() {
+    let f = Frame::new(Point3::new(0.0, 0.0, -4.0), Vec3::Z, Vec3::X).unwrap();
+    let r = [(-40.0, -40.0), (40.0, -40.0), (40.0, 40.0), (-40.0, 40.0)];
+    let plate = prism(
+        (0..4).map(|i| line(r[i], r[(i + 1) % 4])).collect(),
+        &f,
+        4.0,
+    );
+    let part = union(&union(&plate, &rod_at(-8.0)), &rod_at(8.0));
+    let edges = [
+        pick(&part, [-8.0, -ROD, 0.0]),
+        pick(&part, [8.0, -ROD, 0.0]),
+    ];
+    let ws = try_welds(&part, &edges.map(|e| (e, L)), 0.0).unwrap();
+    for w in &ws {
+        assert_eq!(class(w.body()), Class::Solid);
+        clear_of(w.body(), &|p, e| in_rod(p, -8.0, e) || in_rod(p, 8.0, e));
+    }
+}
+
+/// A rod's bead no longer than the bound on its part behind the gusset's wall (only the
+/// piece of the foot up to the seam named, 5.2 mm, against `lead / sin` = 6.9 mm at legs 6)
+/// is refused at the corner, the part unchanged (the pin's T29). The bound is a plane's, so
+/// the refusal is conservative, as the pin's.
+#[test]
+fn a_rod_s_bead_no_longer_than_its_part_behind_the_gusset_is_refused_at_the_corner() {
+    let part = rod_and_gusset();
+    let cx = (ROD * ROD - GAP * GAP).sqrt();
+    let edges = [
+        (pick(&part, [cx + 8.0, GAP, 0.0]), 6.0),
+        (pick(&part, on_rod(fmath::atan2(GAP, cx) - 0.4)), 6.0),
+    ];
+    match try_welds(&part, &edges, 0.0) {
+        Err(BeadsError::Corner { at, why, .. }) => {
+            assert!((at - Point3::new(cx, GAP, 0.0)).length() < 1e-6, "{at:?}");
+            assert_eq!(why, CornerWhy::TooShort);
+        }
+        other => panic!("{other:?}"),
+    }
+}
