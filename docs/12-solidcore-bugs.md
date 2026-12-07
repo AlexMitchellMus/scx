@@ -110,6 +110,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Curves and surfaces**
 
+- [`blend-extended-growth-over-interior-knots`](#blend-extended-growth-over-interior-knots): a blend continued past a foot claims a bound that the continued net breaks when the net has a knot inside its section.
 - [`spline-tangent-backwards-at-cusp`](#spline-tangent-backwards-at-cusp): a spline's tangent at a cusp points backwards or is zero.
 - [`spline-degree-raise-unstable`](#spline-degree-raise-unstable): raising the degree of a spline with clustered knots gives a very different curve.
 - [`spline-split-across-a-break`](#spline-split-across-a-break): a knot inserted into, or a split of, a spline with a break runs across the break.
@@ -1318,6 +1319,16 @@ Evidence: research 88, "check10 slice 1 as built" (PF1532). Current pin.
 - scx: multiplies by the station map's slope `dt/dv` (spine parameter steps over skin parameter steps, over the same neighbours as the distances), so the derivative is per skin parameter: 5.2e-6 off the torus on `[0, 1]`, `[0, 0.5]` and `[0, 4]` alike (with the derivatives at the ends only, 6.0e-5 on all three, against the pin's 1.7e-4 on `[0, 1]`) (`crates/scx-surface/src/spine_skin.rs`, `the_held_derivative_does_not_depend_on_the_spines_parameter_scale`). A spine running against the profiles' order has its derivative turned with it.
 - Evidence: by reading `nurbs/srf_adv/p1.rs` (`create_skin_spine`: `tangents`, `der0`, `der_k` from `spine.derivs`, times `factor`); the scx port gave the pin's figures before the fix. Row PF1733.
 - Seen: current pin, by reading.
+
+### `blend-extended-growth-over-interior-knots`
+
+**The pin's bound on a blend continued past a foot is not a bound when the net has a knot inside its section.** `surface::extend::blend::blend_extended` continues the net Natural across `t` and grows the blend's bound `eps` by `T_m(x)`, `m` the section's degree plus the net's degree in `t` and `x = |2 te - t0 - t1| / (t1 - t0)` over the whole source range `[t0, t1]`. Chebyshev's extremal property holds for one polynomial on `[t0, t1]`. With an interior knot `tk` the gap is a piecewise polynomial, and Natural continues only the last piece, which is bounded on `[tk, t1]` alone; past `t1` it can grow as `T_m` over that shorter range. The pin never checks the net's knots down `t`.
+- The truth: the definition past the foot is the ball's circle in closed form, the rational quadratic arc (weights 1, cos 45 degrees, 1) about the leader at the definition's `t`; the pin's definition points agree with it to 1.3e-15, and the continued net's distance from it is read point by point.
+- The pin (303f928276, probe on its `round_blend(1, true)` round of radius 2, the net's `v` knot `0.99` inserted exactly and its `t = 1` row moved `1e-4`, the blend's bound set to the sound `1.41e-4`; extended Ruled past `VMax`): asked `0.2`, it claims `8.17e-4`, and the continued net lies `6.14e-3` from the definition (7.5 times the claim); asked `0.05`, it claims `3.20e-4` against `7.51e-4`. With the knot at `0.9` the claim held (`7.83e-4` against `2.84e-4`). The source's sampled gap was `1.0e-4`, under the bound given.
+- Reach: `ProceduralBlend::create` takes the net it is given, so a read record's net with knots down `t` reaches it. Whether the pin's own constructions make such a net was not checked.
+- scx: refuses by name (`BlendSurface::across_to`, `NotExtendable`, "a net of more than one span down v"). A sound bound would use the last piece's range `[tk, t1]` (and the earlier pieces' gaps at `tk`), which is post-parity work.
+
+Evidence: pin probe (ledger-surface-4, 303f928276); research 88 "ledger-surface-4 port slice 1 as built".
 
 ## Solver, boxes and queries
 
