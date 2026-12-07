@@ -312,6 +312,8 @@ fn a_round_flat_on_the_plane_beside_its_knife_edge_is_meshed_again() {
 /// grid lays halved in the face (PF1096). With the pin's narrow rule (PF727) the slivers lower
 /// than the chord beside the tip are not cut toward their width: one or two faces are left
 /// sharper than asked, named narrow, as in solidcore, whose sharpest triangle there is 0.117 rad.
+/// With the edges' tighter turn bound (PF1784) the rails beside the tip take fewer points, so at
+/// the finer chord one face is left (0.0652 rad, narrow) where two were (0.11 and 0.1863).
 ///
 /// [tee]: cov-junction-tee-equal-round
 #[test]
@@ -324,8 +326,7 @@ fn a_round_with_a_sharp_tip_is_shaped_to_an_end() {
         // Each face left, its sharpest angle to 1e-4 rad: with the pin's narrow rule (PF727)
         // the slivers beside the tip lower than the chord are left as they are, named narrow,
         // as the pin leaves them (its sharpest there 0.117 rad).
-        let left: [(f64, &[(_, f64)]); 2] =
-            [(0.005, &[(3, 0.11), (7, 0.1863)]), (0.02, &[(5, 0.1167)])];
+        let left: [(f64, &[(_, f64)]); 2] = [(0.005, &[(3, 0.0652)]), (0.02, &[(5, 0.1167)])];
         for (share, left) in left {
             let spec = scx_tess::TessSpec::new(super::mm(share * d), b.resolution())
                 .unwrap()
