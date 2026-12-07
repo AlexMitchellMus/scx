@@ -1021,6 +1021,9 @@ fn a_drafted_loop_of_cubics_is_boxed_in_a_few_cells() {
     {
         // outside the truth, by no more than the box's pad and the walls' bound
         let out = if i < 3 { t - g } else { g - t };
-        assert!((0.0..=2e-5).contains(&out), "{i}: {g} against {t} ({got:?})");
+        assert!(
+            (0.0..=2e-5).contains(&out),
+            "{i}: {g} against {t} ({got:?})"
+        );
     }
 }
