@@ -96,6 +96,19 @@ fn blocks_sloped(
     front: impl FnOnce(Point2, Point2) -> Segment,
     slope: Segment,
 ) -> Brep {
+    blocks_coved(low, front, slope, |mid, high| {
+        Segment::arc(CENTRE, mid, high, Sense::Forward)
+    })
+}
+
+/// [`blocks_sloped`] with the upper block's front from the step up to `(-4.9, 29.96)` as
+/// `up`, the cove's arc there in [`blocks_sloped`].
+fn blocks_coved(
+    low: Point2,
+    front: impl FnOnce(Point2, Point2) -> Segment,
+    slope: Segment,
+    up: impl FnOnce(Point2, Point2) -> Segment,
+) -> Brep {
     let p = Point2::new;
     let (mid, high) = (p(TURN.x, TURN.y), p(-4.9, 29.962_912_017_836_1));
     let round = |ps: &[Point2]| -> Vec<Segment> {
@@ -104,7 +117,7 @@ fn blocks_sloped(
     let mut wide = round(&[mid, p(20.9, 29.0), p(12.9, 9.0), p(-12.9, 9.0), low]);
     wide.push(front(low, mid));
     let mut narrow = round(&[high, p(-4.9, 65.0), p(20.9, 65.0), p(20.9, 29.0), mid]);
-    narrow.push(Segment::arc(CENTRE, mid, high, Sense::Forward));
+    narrow.push(up(mid, high));
     let (low, high) = (extruded(wide, 14.0), extruded(narrow, 14.0));
     // the upper block's faces across, its step at 45 degrees up from the lower one's side
     let mut across = vec![slope];
@@ -266,6 +279,46 @@ fn two_chamfers_that_share_no_support_meet_on_a_seam_and_a_cut_each() {
     let seam = between(&out, low, high);
     let owed = seam.accuracy().and_then(|r| r.basis.owed());
     assert_eq!(owed, Some(Owed::RibTrace));
+}
+
+/// The part with its cove flat: the front a plane up each block, so the two chamfers that share
+/// no support at the step are both between planes (the pin's `calc_rail_limited_fillet_pair`
+/// and `split_end_rail` for two analytic faces at a bevel). The pin refuses it, chamfered 0.5
+/// or 1 (`Vertex Computation Failure`, status 1001; pin-probed at 303f928276 on the same part,
+/// 33232.638534029, 14 faces), and so does scx, by the corner's turn.
+#[test]
+fn two_flat_chamfers_that_share_no_support_are_refused_as_the_pin() {
+    let p = Point2::new;
+    let low = p(-5.257_616_545_573_7, 28.105_958_636_065_74);
+    let part = blocks_coved(
+        low,
+        Segment::line,
+        Segment::line(p(14.0, 29.0), p(10.0, 33.0)),
+        Segment::line,
+    );
+    assert_eq!(part.faces().len(), 14);
+    assert!((vol(&part) - 33_232.638_534_029).abs() <= 1e-8);
+    for d in [0.5, 1.0] {
+        let asks = [BlendAsk {
+            edges: [DOWN, COVE, SLOPE, UP]
+                .iter()
+                .map(|q| edge_at(&part, *q))
+                .collect(),
+            size: chamfer(d),
+            section: Section::Chord,
+        }];
+        let err = with_cx(|cx| blend(&part, &asks, cx)).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                InsertError::Corner {
+                    kind: scx_blend::CornerKind::Turn,
+                    ..
+                }
+            ),
+            "{d}: {err:?}"
+        );
+    }
 }
 
 /// The ask for the slope's edge and the one above it alone, `size` a chamfer or a round.
