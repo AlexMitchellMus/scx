@@ -51456,6 +51456,41 @@ Branch `area-taper4-1`. Row PF1692 (tier P). **Before** (main `f7da206bd`), in a
 **Cost** (instructions:u, one core, best of 3, 10 extrudes, one host): arc-cubic 0.3 rad `Tangent` scx 211.04G vs pin 12.51G; `Round` 211.05G vs 12.64G; cubic-cubic `Round` 245.00G vs 12.80G (16.9x, 16.7x, 19.1x): the drafted walls' cost (SD37); the cone or the two planes add one face. Main refused these.
 
 sampled: none. retries: none (the fill is chosen up front from the corner rule and the joint's side). slow-downs: none added beyond SD37 (one cone face per round gap); refused-case cost unchanged (the refusal for `Extend` and arc crossings is reached at the same point). solidcore bugs: none. pin-shape: none.
+
+## PF1703 as built (12-06, area-blend-loft1-1)
+
+`scx_blend::trace::run` now reads its spine on the edge's own piece (`own_piece`) where the
+edge's interval ends at an interior knot of multiplicity at least the degree of its NURBS curve.
+A loft writes its square section as one degree-2 NURBS curve with a joint at each corner, and
+each wall's rim edge runs on it over one span ([0, 1], [1, 2], ...). The station solve reads
+the spine from above (`heading_over(.., Approach::Above)`), so at the edge's end t = 1 it took
+the next side's tangent: the section plane turned a quarter turn, Newton left the face and the
+march refused `Station{Undecided, t: 1.0}` (edge 9, starting at a joint, refused NoBox at t 3).
+The blend-sc1 handoff read this as the side foot carrying past the wall's seam; the side foot
+past u = 1 is expected there (the seam leans inward, the end station's foot lies on wall 0
+continued) and the exit tests take it once the spine is right. The piece is the curve trimmed
+to the interval (`NurbsCurve::trimmed`, nothing inserted at such a knot), on the same
+parameter; past the end the trace reads the end span's polynomial continued, as on any edge
+whose curve ends there. Edges whose ends are not such joints keep the curve as it was.
+
+Pin: builds every case (probe on 303f928276: one rim edge, chamfer and round of 0.1, 1, 3:
+7 faces, 15 edges, 10 vertices; the whole rim: 10, 20, 12, mitred). scx now builds the same
+counts, Solid by `scx_check`. Volumes against the pin: the whole rim within 7.1e-9 relative;
+one edge within 2.4e-10 at size 1 and 7.8e-8 under at size 3 (1.4e-3 mm^3; growing about as
+the size's fifth power): the single edge's ends lie past the side seams, where the blend meets
+the next wall from wall 0 continued; scx continues the wall's own polynomial and the pin's
+continuation is not known to be closer to anything. Held, not ruled on.
+
+Tests: `scx-blend loft_square_rim` (4 tests: one edge and the whole rim, chamfer and round of
+0.1, 1, 3; counts, Solid, the pin's volume to 1e-7). None removed.
+sampled: none. retries: none. slow-downs: one `trimmed` per traced edge whose end is a joint
+(split at a full-multiplicity knot, no insertion). Op-only instructions:u (best of 3, one
+core, op run minus the run without it), size 1: one edge chamfer 4861.4M against the pin's
+2652.1M (1.83x, over 1.5x: not looked into; an SD row is asked), one edge round 5969.2M against
+6615.7M (0.90x), whole rim chamfer 8899.8M against 10344.4M (0.86x), whole rim round 5719.4M
+against 24336.6M (0.24x). These cases refused on main; nothing else is reached unless an edge
+ends at such a joint. Corpus case-cost: not run (per gate batch, coordinator).
+solidcore bugs: none. pin-shape: none.
 ## blend-8d02-1 slice 1 as built (12-06): PF1712, the pin's concave N x N corner in one call
 
 Case: `pt-8d024e2f5657e09f`, the pin's

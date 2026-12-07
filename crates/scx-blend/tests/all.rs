@@ -81,6 +81,7 @@ mod law_turn;
 mod leave;
 mod ledge;
 mod loft_cut_rim;
+mod loft_square_rim;
 mod mitre_elbow;
 mod mixed_end_overflow;
 mod mixed_setback;
