@@ -418,18 +418,30 @@ fn round_rows(sides: &[FillSide], tolerance: f64) -> Result<Vec<[Vec<[f64; 4]>; 
     let n = sides.len();
     let mut out = Vec::with_capacity(n);
     for (m, ((side, planes), &middle)) in with_next(sides).zip(&middles).enumerate() {
-        let mut step_len = (middle - centre).length() / 5.0;
-        if let (Some((s_low, _, _)), Some((_, t_high, _))) = (
-            springs.get(m).copied().flatten(),
-            springs.get((m + 1) % n).copied().flatten(),
-        ) {
-            step_len = step_len.min(0.1875 * s_low.min(t_high));
-        }
-        let step = side.toward * step_len;
+        let mid_step = (middle - centre).length() / 5.0;
+        let low_step = springs
+            .get(m)
+            .copied()
+            .flatten()
+            .map_or(mid_step, |(s_low, _, _)| mid_step.min(0.1875 * s_low));
+        let high_step = springs
+            .get((m + 1) % n)
+            .copied()
+            .flatten()
+            .map_or(mid_step, |(_, t_high, _)| mid_step.min(0.1875 * t_high));
+        let last = side.section.len().saturating_sub(1).max(1) as f64;
         let moved = |times: f64| -> Vec<[f64; 4]> {
-            let d = step * times;
-            let row = side.section.iter();
-            row.map(|&[x, y, z, w]| [x + d.x * w, y + d.y * w, z + d.z * w, w])
+            side.section
+                .iter()
+                .enumerate()
+                .map(|(j, &[x, y, z, w])| {
+                    let t = j as f64 / last;
+                    let end_step = (1.0 - t) * low_step + t * high_step;
+                    let bump = 4.0 * t * (1.0 - t);
+                    let step_j = end_step + bump * (mid_step - end_step);
+                    let d = side.toward * (step_j * times);
+                    [x + d.x * w, y + d.y * w, z + d.z * w, w]
+                })
                 .collect()
         };
         // the homogeneous derivatives are (w d, 0) and 0, so each row is the section moved on
@@ -643,6 +655,81 @@ fn raised(row: &[[f64; 4]], q: usize) -> Result<Vec<[f64; 4]>, FillError> {
     Ok(columns.map(|(((&x, &y), &z), &w)| [x, y, z, w]).collect())
 }
 
+/// For a convex corner whose face planes meet at a common vertex `V` and whose rounds all
+/// converge ahead on their faces, returns the natural dome apex `F(0, 0)` along the outward
+/// corner axis `e`, matching the exact spherical apex for circular rounds and scaling
+/// proportionally with the round's fullness for G2 rounds.
+fn dome_apex(sides: &[FillSide], springs: &[Option<(f64, f64, [Point3; 3])>]) -> Option<Point3> {
+    if springs.iter().any(Option::is_none) {
+        return None;
+    }
+    let e = sides
+        .iter()
+        .fold(Vec3::ZERO, |acc, s| acc + s.face.normal)
+        .normalized()?
+        .as_vec();
+    // Solve for the common vertex V of the face planes via normal equations (A^T A) V = A^T b.
+    let mut ata = [[0.0_f64; 3]; 3];
+    let mut atb = [0.0_f64; 3];
+    for s in sides {
+        let n = s.face.normal.to_array();
+        let rhs = s.face.normal.dot(s.face.point - Point3::ORIGIN);
+        for i in 0..3 {
+            atb[i] += n[i] * rhs;
+            for j in 0..3 {
+                ata[i][j] += n[i] * n[j];
+            }
+        }
+    }
+    // Invert 3x3 symmetric positive-definite matrix ata.
+    let det = ata[0][0] * (ata[1][1] * ata[2][2] - ata[1][2] * ata[2][1])
+        - ata[0][1] * (ata[1][0] * ata[2][2] - ata[1][2] * ata[2][0])
+        + ata[0][2] * (ata[1][0] * ata[2][1] - ata[1][1] * ata[2][0]);
+    if det.abs() <= 1e-12 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let cofactor = |r: usize, c: usize| -> f64 {
+        let r0 = (r + 1) % 3;
+        let r1 = (r + 2) % 3;
+        let c0 = (c + 1) % 3;
+        let c1 = (c + 2) % 3;
+        (ata[r0][c0] * ata[r1][c1] - ata[r0][c1] * ata[r1][c0]) * inv_det
+    };
+    let mut v_arr = [0.0_f64; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            v_arr[i] += cofactor(i, j) * atb[j];
+        }
+    }
+    let vertex = Point3::new(v_arr[0], v_arr[1], v_arr[2]);
+    // Verify all face planes pass through `vertex` and measure each round's ridge depth along -e.
+    let mut depth_sum = 0.0_f64;
+    for s in sides {
+        if s.face.distance(vertex).abs() > 1e-4 {
+            return None;
+        }
+        let section = HomNet {
+            p: 0,
+            q: s.section.len().saturating_sub(1),
+            pts: s.section.clone(),
+        };
+        let middle = section.first(0.0, 0.5).ok()?.0;
+        let rel = middle - vertex;
+        let perp = rel - s.toward * rel.dot(s.toward);
+        let d = (-perp).dot(e);
+        if !(d > 0.0) {
+            return None;
+        }
+        depth_sum += d;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let avg_depth = depth_sum / sides.len() as f64;
+    // Exact sphere-to-ridge depth ratio `(3 - sqrt(3)) / (2 - sqrt(2))` for a 90-degree corner.
+    const DOME_RATIO: f64 = 2.164_784_400_584_786;
+    Some(vertex - e * (DOME_RATIO * avg_depth))
+}
+
 /// The nets of the map of least bending energy whose patches' columns lie on the faces
 /// (module docs); `None` where the conditions cannot be met, or leave nothing free.
 fn fair(
@@ -682,6 +769,18 @@ fn fair(
                     rhs.push(target);
                 }
             }
+        }
+    }
+    // Pin the interior centre F(0, 0) (monomial 0) to the natural dome apex for convex corners
+    // so thin-plate bending energy does not flatten the corner into a chamfered bevel.
+    if let Some(apex) = dome_apex(sides, &springs) {
+        for (axis, target) in (apex - Point3::ORIGIN).to_array().into_iter().enumerate() {
+            for c in 0..3 {
+                for m_idx in 0..count {
+                    a.push(if c == axis && m_idx == 0 { 1.0 } else { 0.0 });
+                }
+            }
+            rhs.push(target);
         }
     }
     let size = rhs.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
