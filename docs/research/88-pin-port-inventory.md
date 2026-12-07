@@ -57566,3 +57566,9 @@ pin-shape: none.
 - #26159 in `is_ball_at`, `contact_at`, `classify`, `side_of` and `off` is visibility only. Its room refusal is covered by `tests/slot_in_revolved_body.rs`.
 - #26028 (#26014): the pin reads each rail's contact past a non-periodic base's domain only where the side may roll onto an edge (`contact_at`, `sections`/`is_ball_at` `past_domain`), so a chain round beside wide faces builds. Ported test `tests/tangent_chain_wide_faces.rs` `a_tangent_chain_round_beside_wide_faces_builds` (the pin's bound on the removed volume per length). scx refuses it with `Geom { RollOn { edge, boundary, face } }`: the chain's last edge's rail crosses the front's r 12 round's seam beside the chain's two 0.3 mm edges on that round, and `trace::roll_on_piece` builds no piece. The test is ignored on PF1929 (tier P); the fix is in trace.rs and geom.rs.
 - Rows: the five tangent_rollover rows keep their state, with notes added. tests: one added (ignored, PF1929), none removed. sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-surface-8 port slice 1 as built (12-07)
+
+- The offset-of-a-revolution turn (extended_in_turn) was already built by ledger-surface-7 slice 2; surface-8's copy of it was not merged.
+- Mate dispatch: the mate on a face that is not its surface's whole box, or that sits in a multi-face sheet, is not needed. The pin reaches it only from the offset inset at a shell face (offset_geometry_creation, result ignored soft), which scx does in replace_faces (PF1904). SolidCraft calls no mate, and scx's mate_sheet_edge has no production caller. New test: scx-offset shell_open_nurbs_face::an_inset_wall_meets_an_open_face_on_a_patch_wider_than_the_face (closed form 848).
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none new.
