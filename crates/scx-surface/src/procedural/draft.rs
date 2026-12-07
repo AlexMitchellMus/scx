@@ -252,6 +252,16 @@ impl DraftWall {
     /// `S(u, v)` in any [`Trig`] scalar, the generator's formulas those of the arc holding
     /// `near` (a NURBS generator's span picked by `side`).
     pub(crate) fn eval<T: Trig>(&self, u: T, v: T, near: f64, side: Approach) -> Point3<T> {
+        let (g, w) = self.column(u, near, side);
+        self.at(g, w, v)
+    }
+
+    /// The wall's line at `u`, `S(u, v) = g + v w` before the placement: the generator's
+    /// point `g` and the rise `w = k + t n(u)`, in any [`Trig`] scalar, the generator's
+    /// formulas those of the arc holding `near`. Neither depends on `v`, so a run of samples
+    /// along one iso-`u` line reads the generator once ([`DraftWall::at`]); [`DraftWall::eval`]
+    /// is the two composed, so both give the same bits.
+    pub(crate) fn column<T: Trig>(&self, u: T, near: f64, side: Approach) -> (Point3<T>, Vec3<T>) {
         let g = self.profile.point_on(D1::u(u), near, side);
         let l = T::lift;
         let k = self.up.as_vec().map(l);
@@ -264,7 +274,12 @@ impl DraftWall {
             (c.y / len).clip(-1.0, 1.0),
             (c.z / len).clip(-1.0, 1.0),
         );
-        let p = Point3::new(g.x.v, g.y.v, g.z.v) + (k + n * l(self.slope)) * v;
+        (Point3::new(g.x.v, g.y.v, g.z.v), k + n * l(self.slope))
+    }
+
+    /// `S(u, v)` from the line at `u` ([`DraftWall::column`]): `g + w v`, placed.
+    pub(crate) fn at<T: Trig>(&self, g: Point3<T>, w: Vec3<T>, v: T) -> Point3<T> {
+        let p = g + w * v;
         if self.place == Affine::IDENTITY {
             p
         } else {

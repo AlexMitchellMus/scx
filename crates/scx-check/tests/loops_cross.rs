@@ -433,6 +433,49 @@ fn arcs_that_leave_a_vertex_almost_together_are_clear() {
     }
 }
 
+/// A plate 40 x 30 whose bottom side touches a round hole of radius 10 at the origin, the
+/// face's one loop passing that vertex twice: in along the bottom, round the hole, out along
+/// the bottom. The hole's circle is split `turn` radians round from the touch (a boss's seam
+/// a little off a round's touch, row PF1693), every edge recorded 1e-3.
+fn touched(turn: f64) -> Brep {
+    let (r, down) = (10.0, -0.25 * TAU);
+    let mut s = Sheet::new(&[
+        [-20.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [20.0, 0.0, 0.0],
+        [20.0, 30.0, 0.0],
+        [-20.0, 30.0, 0.0],
+        [r * fmath::sin(turn), r - r * fmath::cos(turn), 0.0],
+    ]);
+    s.acc = Some(1e-3);
+    let c = [0.0, r, 0.0];
+    // Round the hole clockwise from the touch, so the face is on its left.
+    let hole = if turn < 0.0 {
+        let short = s.arc(c, r, down + turn, down, 5, 1);
+        let long = s.arc(c, r, down - TAU, down + turn, 1, 5);
+        [short.0, long.0]
+    } else {
+        let long = s.arc(c, r, down + turn - TAU, down, 5, 1);
+        let short = s.arc(c, r, down, down + turn, 1, 5);
+        [long.0, short.0]
+    };
+    let mut ring = vec![s.line(0, 1)];
+    ring.extend(hole.map(|e| (e, Sense::Reversed)));
+    ring.extend([s.line(1, 2), s.line(2, 3), s.line(3, 4), s.line(4, 0)]);
+    s.on(&plane(), &[ring])
+}
+
+/// The hole's short edge, from the touch to the split, lies within the bottom's reach all
+/// along and is longer than ten reaches, but the two leave the touch one way and part: a
+/// contact, as with the circle whole (row PF1693). A boundary that runs back along itself
+/// from a vertex is an overlap still (`a_boundary_that_runs_back_along_itself_is_an_overlap`).
+#[test]
+fn a_contact_cut_short_by_a_vertex_is_no_overlap() {
+    for turn in [5e-3, -5e-3, 1e-2, -1e-2] {
+        clean(&touched(turn));
+    }
+}
+
 /// A cubic through `points` as Bezier control points.
 fn cubic(points: [[f64; 2]; 4]) -> Curve {
     let p = points.map(|[x, y]| [x, y, 0.0]).to_vec();

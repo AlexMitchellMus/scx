@@ -678,7 +678,7 @@ pt-881121e785df7fb7#0 built - pin=built -
 pt-881cc27c62e69473#0 built sampled pin=built owed=RibTrace
 pt-88593053d7927aec#0 built sampled pin=built owed=RibTrace
 pt-889bae22f333cd98#0 refused - pin=refused blend_too_large
-pt-88a10d773d5febc5#0 refused - pin=built blend_face_closes_to_point
+pt-88a10d773d5febc5#0 built sampled pin=built owed=RailEnd
 pt-892e7565262982d0#0 built - pin=built -
 pt-893970ef12d60e5d#0 refused - pin=refused blend_via_setback: AtEnd
 pt-89577b2d9fea4f7f#0 built sampled pin=built owed=RibTrace
@@ -748,7 +748,7 @@ pt-987fbb7c70165e70#0 built - pin=built -
 pt-988b67e9b154dad3#0 built - pin=built -
 pt-9895fe01cbfe9cc7#0 built sampled pin=built owed=ScxRetry
 pt-989cc74863d02ce3#0 built - pin=built -
-pt-98ed21e074eb3200#0 setback - pin=built NotPlanar
+pt-98ed21e074eb3200#0 built sampled pin=built owed=RibTrace
 pt-9913d300f2f98cb4#0 built - pin=built -
 pt-99421a5bd6657148#0 built - pin=built -
 pt-9972ef444af579b4#0 built - pin=built -

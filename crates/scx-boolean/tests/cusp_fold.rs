@@ -18,7 +18,7 @@
 
 use core::f64::consts::FRAC_1_SQRT_2;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, boolean_with};
 use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
@@ -82,11 +82,19 @@ fn prism(wall: Segment, end: Point2, z: (f64, f64)) -> Brep {
     extrude(&region, &frame, span, &doc).unwrap().body
 }
 
+/// `a` and `b` combined, merging the prisms' own coplanar faces (`PF1686`): the line
+/// `y = 0` is two segments of one prism's region.
 fn op(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
     let doc = Document::default();
-    boolean(a, b, op, &mut PlainCx::new().cx(&doc))
-        .unwrap_or_else(|e| panic!("{op:?}: {e:?}"))
-        .body
+    boolean_with(
+        a,
+        b,
+        op,
+        scx_brep::op::MergeFaces::AcrossOperandEdges,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap_or_else(|e| panic!("{op:?}: {e:?}"))
+    .body
 }
 
 /// The step: the lower wall below z = 0, the upper above, each 1 high.
