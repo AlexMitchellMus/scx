@@ -340,3 +340,40 @@ fn a_v_wheel_slid_across_its_axis_fills_its_bicone_and_a_slab() {
     let e = sweep(&wheel, Motion::Translate(Vec3::new(5.0, 0.0, 0.0))).unwrap_err();
     assert_eq!(e, SweepSolidError::Unsupported(SweepSolidUnsupported::Gap));
 }
+
+/// The pin's envelope route for a turn (`swept_volume`'s `envelope_embeds`, turn arm): a
+/// convex body whose faces all turn about one line parallel to the turn's axis, farther
+/// from it than the body's widest radius, turned short of wrapping round
+/// (`turn_meets_once`), is built as its envelope shell. scx builds every such body on the
+/// revolved route (a revolve and a band): the same solid. Here the bull-nose mill (radius
+/// 2, a quarter-torus corner of radius 0.5, planes at z = -1.5 and 5) about the line
+/// through (6, 0) along z, turned 1.2 about z (`1.2 + 2 asin(2 / 6) < 2 pi`): `V(T') +
+/// theta d A(M)`, `A(M)` twice the half profile `2 x 6.5 - (0.25 - pi / 16)`.
+#[test]
+fn a_convex_mill_turned_about_a_parallel_axis_is_its_envelope_solid() {
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let segs = vec![
+        Segment::line(q(0.0, -1.5), q(1.5, -1.5)),
+        Segment::arc(
+            q(1.5, -1.0),
+            q(1.5, -1.5),
+            q(2.0, -1.0),
+            scx_num::frame::Sense::Forward,
+        ),
+        Segment::line(q(2.0, -1.0), q(2.0, 5.0)),
+        Segment::line(q(2.0, 5.0), q(0.0, 5.0)),
+        Segment::line(q(0.0, 5.0), q(0.0, -1.5)),
+    ];
+    let region = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    let f = Frame::new(p(6.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec3::X).unwrap();
+    let mill = revolve(&region, &f, Turn::Full, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let quarter = PI * 0.25 / 4.0;
+    let corner = TAU * (1.5 + 2.0 / (3.0 * PI)) * quarter;
+    let v = PI * 4.0 * 6.0 + PI * 2.25 * 0.5 + corner;
+    let section = 2.0 * (2.0 * 6.5 - (0.25 - quarter));
+    let theta = 1.2;
+    let s = turn_z(&mill, theta).unwrap();
+    swept_to(&s, v + theta * 6.0 * section, 3);
+}
