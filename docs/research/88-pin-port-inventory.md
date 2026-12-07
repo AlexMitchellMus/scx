@@ -51456,6 +51456,60 @@ Branch `area-taper4-1`. Row PF1692 (tier P). **Before** (main `f7da206bd`), in a
 **Cost** (instructions:u, one core, best of 3, 10 extrudes, one host): arc-cubic 0.3 rad `Tangent` scx 211.04G vs pin 12.51G; `Round` 211.05G vs 12.64G; cubic-cubic `Round` 245.00G vs 12.80G (16.9x, 16.7x, 19.1x): the drafted walls' cost (SD37); the cone or the two planes add one face. Main refused these.
 
 sampled: none. retries: none (the fill is chosen up front from the corner rule and the joint's side). slow-downs: none added beyond SD37 (one cone face per round gap); refused-case cost unchanged (the refusal for `Extend` and arc crossings is reached at the same point). solidcore bugs: none. pin-shape: none.
+## blend-8d02-1 slice 1 as built (12-06): PF1712, the pin's concave N x N corner in one call
+
+Case: `pt-8d024e2f5657e09f`, the pin's
+`a_round_along_a_whole_circle_builds_alike_on_both_ends_of_a_mirrored_ring` (solidcraft#12175),
+its first call: the ring and tab of blend-pt4 slice 1, the tab's six edges on the ring and
+its four long edges rounded at 2 in one call. At each of the tab's four corners on the ring
+three edges meet, every one rounded: the long edge (convex) and the two edges on the ring
+(concave). The pin's `SmFilletCorner::Create` makes that vertex a `ConcaveNByN` corner
+(fillet_corner p3.rs, `find_concave_edgeuses` non-empty) and fills it, in its one call, with
+the concave N x N patch bounded by the convex round, the two concave rounds and the ring wall
+(the pin's F4). scx already ports that corner ([`CornerRoute::ConcaveNxN`],
+`mixed::concave_nxn`, rows PT67g'b1/b2, PF1664 for the cylinder `T` here), but took it only
+where a wrap seam forced one pass (PT67g'a). Otherwise BL11's two passes (concave first)
+ran, and the second pass ended the convex round at a smooth vertex with no cap that fits
+(BL10 `End(AtSmooth)`, blend-pt6's finding).
+
+Change (`insert.rs`, `passes`): the blend is one pass, chosen up front from the plan's
+topology as the pin's one call, where every Mixed corner of the plan is the pin's concave
+N x N corner (`one_pass`) with at most one convex round there (`concave_pair_corners`: the
+corner's two alike rounds are the concave ones). A corner with two convex rounds keeps
+BL11's two passes, where BL32 wraps the convex round around the concave one. That wrap is
+the accepted closed-form truth (04, 11-30; `mixed_wrap`, the L-block tests in `corner` and
+`offset_drop`). The pin fills that corner with its patch too, but it is not taken here: the
+first CI run, with no convex-count test, moved those 7 tests off their truth (e.g. 2036.1475
+vs 2036.1540). PT67g'a's off-section one pass is unchanged. No `concave_nxn.rs` change.
+
+Mapping:
+- solidcore::blend::fillet_corner::p3::FilletCorner::create -> scx_blend::corner::classify; scx_blend::insert::one_pass (replaced: its ConcaveNByN arm now routes the one call where the alike pair is concave; with a convex pair BL32's wrap stays)
+- solidcore::blend::fillet_corner::p2::find_concave_edgeuses -> scx_blend::corner::concave_nxn; scx_blend::mixed::concave_nxn::corner (replaced)
+
+Rows (blessed fillets corpus, fillets_pin_tests, blend_replay, rig): pt-8d024e2f
+unsupported BL10 -> built (differs=1e-4). No other row moves.
+
+Result: Solid, contract-clean, 23 faces (the pin's 23). V = 24290.522029854 against the pin's
+24291.623298279 (-1.101, rel 4.5e-5). Ruled (coordinator, 12-07): a fill-shape difference,
+as BL29c, not a wrong result. Face areas put it in the corner fill. At each corner the
+convex round is 0.68 mm^2 longer (137.098 vs 136.418): scx's side on it is concave_nxn's
+twist-compatible cubic in the round's parameters (G1 by construction), while the pin cuts
+the round by a plane through the side's ends (an ellipse). The corner face is 12.596 vs the
+pin's 13.117/13.238 (the pin's four are not alike), and the ring wall is 1885.507 vs
+1885.742. The pin's plane-cut side is PF1719 (tier L).
+
+Cost (instructions:u, one pinned core, best of 3, op alone = run minus run without the op):
+scx 1,326,517,492; the pin 65,376,641,396 (scx 0.020x).
+
+Tests (scx-difftest `t_mirrored_ring`):
+- `the_mirrored_ring_rounds_its_tab_in_one_call`: the pin test's first call. Solid, contract-clean, 23 faces, scx's volume as a regression value (the pin's and the 4.5e-5 gap in a comment).
+- `a_round_along_a_whole_circle_builds_alike_on_both_ends_of_a_mirrored_ring`: the pin test's second part, ported. On that body the ring's outer circle at z = +-10 is rounded at r 0.14 and 2 (Pappus, rel 1e-9, one face more) and chamfered at d 2 (pi d^2 (R - d/3), rel 1e-9).
+- The pin's face-kind checks (a 360-degree revolution, within 1e-9 of the torus) are not ported: scx keeps a round's own surface. Removed: none.
+
+retries: none (one pass is chosen up front from the plan's topology; no fallback between the routes).
+slow-downs: no measured op got slower. Not measured: refused corpus cases whose every Mixed corner is a concave N x N corner with a concave pair now run one pass instead of two (no count row moved; batch case-cost).
+sampled: none new. solidcore bugs: none.
+pin-shape: none.
 
 ## tess-drop1 slice 3 as built (12-07, area-tess-drop1-3): PF1714, narrow chamfers at the display tolerance
 
