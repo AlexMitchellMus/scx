@@ -65,6 +65,7 @@ mod section;
 mod section_regions;
 mod sliver;
 mod small_parts;
+mod sphere_run_on;
 mod split;
 mod split_faces;
 mod split_nurbs;

@@ -4489,7 +4489,8 @@ fn once(
     // `RoundIntoMaterial`, PF1375): refused before any overflow is built
     into_material(body, plan, asks)?;
     // a concave round wider than the face it rolls off, whose far edge is sharp and convex:
-    // the ball rolls on that edge (row LP1-NG2), built whole
+    // the ball rolls on that edge (row LP1-NG2), built whole; a decided roll whose region is
+    // refused falls through to the routed path owing ScxRetry (RD72, `on_edge` module docs)
     if plan
         .overflows()
         .iter()
