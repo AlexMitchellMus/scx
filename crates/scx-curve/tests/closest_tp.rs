@@ -189,3 +189,29 @@ fn a_cubic_foot_is_square_to_its_tangent_and_no_sample_is_nearer() {
         }
     }
 }
+
+/// The pin's `an_edge_on_a_tightly_wound_spline_ends_on_its_vertexs_own_turn` (#22991, #23015):
+/// a quadratic spline round a helix whose turns (0.5 apart) lie closer together than its
+/// control points (100 degrees apart). The point the curve passes at 14.07 has its foot there,
+/// on its own turn, not on the next one up or down: the inversion is global, so the pin's
+/// local-minimum sweep over samples has no scx counterpart to port.
+#[test]
+fn a_point_on_a_tightly_wound_spline_has_its_foot_on_its_own_turn() {
+    let pts: Vec<[f64; 3]> = (0..30)
+        .map(|i| {
+            let a = f64::from(i) * 100f64.to_radians();
+            [10.0 * a.cos(), 10.0 * a.sin(), 0.5 * a / std::f64::consts::TAU]
+        })
+        .collect();
+    let knots = [vec![0.0; 3], (1..28).map(f64::from).collect(), vec![28.0; 3]].concat();
+    let c = Curve::Nurbs(Arc::new(
+        NurbsCurve::<3>::new(KnotVector::new(2, knots).unwrap(), pts, None).unwrap(),
+    ));
+    let q = c.point(14.07);
+    let f = c
+        .invert_within(q, None, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .into_foot();
+    assert!((f.at - 14.07).abs() < 1e-9, "foot at {}", f.at);
+    assert!(f.distance < 1e-9, "{}", f.distance);
+}
