@@ -551,6 +551,21 @@ pub fn classify(
             .any(|&e| ask(e).is_some_and(|a| a.size.radius().is_none()))
         {
             via(event, SetbackWhy::SizeNotRadius)
+        } else if matches!(event, CornerEvent::Turn(TurnKind::Mitre))
+            && opts.turn_at(blended, v) == TurnChoice::Mitre
+            && blended
+                .iter()
+                .all(|&e| ask(e).is_some_and(|a| matches!(a.section, Section::Smooth { .. })))
+            && !blended
+                .iter()
+                .chain(corner.others())
+                .any(|&e| opts.asked(e, v).is_some())
+            && crate::turn::closes(body, plan, corner)
+            && corner.others().len() == sharp
+        {
+            // Explicit Mitre turn asked on two Gⁿ rounds whose side rails meet at one point:
+            // intersect the two nets cleanly via `turn::net_mitre`.
+            CornerRoute::Built(event)
         } else if !blended.iter().all(|&e| ball_round(plan, asks, e)) {
             via(event, SetbackWhy::Section)
         } else if blended.iter().any(|&e| opts.asked(e, v).is_some())
