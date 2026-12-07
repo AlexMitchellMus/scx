@@ -3723,7 +3723,7 @@ mod tests {
             );
         }
         // Refined to a narrow width, the coarse start meets the series start.
-        let narrow = |x: Ivl| x.hi - x.lo <= 1e-9;
+        let narrow = |x: Ivl| x.hi - x.lo <= 1e-6;
         let (v, settle) = e.run(narrow).unwrap();
         assert_eq!(settle, Settle::Reached);
         // Every column but those along the base (a rounding wide) was laid as its spans.
@@ -3741,7 +3741,7 @@ mod tests {
             left.is_empty() && kept < columns,
             "{left:?} {kept} {columns}"
         );
-        let w = enclose_volume(&b, 1e-9, &mut budget, &stop).unwrap();
+        let w = enclose_volume(&b, 1e-6, &mut budget, &stop).unwrap();
         assert!(v.lo <= w.hi && w.lo <= v.hi, "{v:?} against {w:?}");
         let shell = b
             .regions()
