@@ -800,6 +800,15 @@ impl Reading<'_> {
             Err(n) if geom::sided(read) => Err(n),
             m => Ok(m.map_err(|n| made(surface, n))?),
         };
+        if alone.is_ok()
+            && let Some(j) = geom::knots_joined(read, rec.accuracy)
+        {
+            self.asm.note(Note::KnotsJoined {
+                face: id,
+                count: j.count,
+                moved: j.moved.mm(),
+            });
+        }
         if let Ok((surf, Some(deviation))) = &alone {
             self.asm.note(Note::Recognized {
                 face: id,

@@ -73,6 +73,23 @@ scx-weld
 scx-fabrication
 scx-drawing
 
+# The base crates (PF1668): libraries an application may link without scx's topology,
+# modelling or file crates (SolidCraft links them beside another kernel). Each depends only on
+# others listed here, and on a test kit as a dev-dependency: no other workspace crate and no
+# crate outside the workspace. A part that needs topology goes in a crate of its own, as
+# scx-cadir-model and scx-tess-model were split from scx-cadir and scx-tess.
+[base]
+scx-num
+scx-nurbs
+scx-nurbs-surface
+scx-algo
+scx-curve
+scx-surface
+scx-p21
+scx-interchange
+scx-cadir-model
+scx-tess-model
+
 # Crates outside the order. `difftest` may depend on any library (and on the pinned
 # solidcore's `solidcore` and `solidcore-record`); `tool` crates depend on no workspace
 # crate. Nothing may depend on either.

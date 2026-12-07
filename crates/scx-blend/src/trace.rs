@@ -201,6 +201,8 @@ pub struct Run {
     /// the plan settles by its roll-on to an End (the parameter and the last step,
     /// [`Run::stall`]).
     stalls: [Option<[f64; 2]>; 2],
+    /// Per end, whether it belongs to a roll-on to an End ([`Run::rolls_on`]).
+    rolls_on: [bool; 2],
     /// The proof owed for a retry its trace took ([`Run::retried`]); `None` where none was.
     retried: Option<Owed>,
 }
@@ -212,6 +214,15 @@ impl Run {
     #[must_use]
     pub(crate) const fn retried(&self) -> Option<Owed> {
         self.retried
+    }
+
+    /// Whether end `end` belongs to a roll-on to an End (the pin's #2406): the plan settles it
+    /// by its roll-on ([`closed::Rims::to_ends`]), the march toward it running out where a
+    /// rail leaves its face, or the run is a roll-on piece itself, its rails the march past
+    /// the rollover.
+    #[must_use]
+    pub(crate) fn rolls_on(&self, end: usize) -> bool {
+        self.rolls_on.get(end).copied().unwrap_or(false)
     }
 
     /// Where the march toward end `end` stalled after a rail had already left its face
@@ -2397,6 +2408,7 @@ fn run<R: Reach>(
                 tol,
                 swapped: [None; 2],
                 stalls: [None; 2],
+                rolls_on: [false; 2],
                 retried: None,
             }));
         }
@@ -3092,6 +3104,7 @@ fn march_run<R: Reach>(
         tol: tracer.tol,
         swapped: tracer.swapped,
         stalls: [bwd.stall, fwd.stall],
+        rolls_on: tracer.runs_out,
         retried: None,
     }))
 }
