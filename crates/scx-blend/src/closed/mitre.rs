@@ -188,6 +188,7 @@ pub(super) fn ellipse(
         bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
         round: None,
         pole: None,
+        rim: None,
     };
     Ok(Some((
         Turned {
