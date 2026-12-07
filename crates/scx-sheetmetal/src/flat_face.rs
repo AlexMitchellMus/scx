@@ -26,6 +26,7 @@
 //! | `develop_certified_face` | [`develop_certified_face`], refusing with [`WalkRefusal`] |
 //! | `same_image` and `reversed_edge`, `end_samples`, `over_disc`, `arcs_agree`, `arc_against_line`, `control_samples`, `compare`, `dist_to_segment`, `same_knots`, `against_line` | [`same_image`] and private helpers of the same names; `is_line` is a match |
 //! | `flip`, `flip_vec`, `grow`, `control_growth`, `grow_vector`, `mirror_seg`, `mirror_curve`, `flat_ends`, `clamped` | private helpers; `flat_ends` is [`FlatEdge::ends`], `clamped` is [`KnotVector::is_clamped`](scx_nurbs::KnotVector::is_clamped) |
+//! | `spiral::develop_cone_edge` (a cone's non-iso pcurve as Hermite spans) | `straight_spans` for a straight pcurve on a cylinder or a cone, in closed form over the arcs angle (PF1873); any other pcurve through `spline_edge` |
 //! | `no_image`, `apart` (`SolidError` builders) | [`FaceRefusal::NoExactImage`], [`FaceRefusal::ImagesApart`] |
 //!
 //! An arc here is its centre, its two end points and its sense (scx-planar's arc), not the
@@ -528,6 +529,11 @@ fn flat_edge(chart: &FaceChart, c: &NurbsCurve<2>, target: f64) -> Result<FlatEd
     {
         return Ok(edge);
     }
+    if chart.kind() != Kind::Plane
+        && let Some(ends) = straight(c)
+    {
+        return straight_spans(chart, c, ends, target);
+    }
     if chart.kind() == Kind::Plane {
         curve_ends(c).ok_or(FaceRefusal::NoExactImage)?;
         return Ok(FlatEdge::Curve {
@@ -600,6 +606,134 @@ fn chart_sin(chart: &FaceChart) -> f64 {
     match chart.surface() {
         scx_surface::Surface::Cone(c) => scx_num::fmath::sin(c.half_angle()),
         _ => 0.0,
+    }
+}
+
+/// The most spans one straight pcurve is cut into before its development is refused.
+const MAX_STRAIGHT_SPANS: usize = 1 << 14;
+
+/// A straight pcurve on a cylinder or a cone developed as cubic Hermite spans in closed form
+/// (PF1873; the pin's `spiral::develop_cone_edge`, there on a cone whose `u` is its angle).
+/// The image's fourth derivative is bounded over the whole segment
+/// ([`FaceChart::straight_bounds`]), so the span length that meets `target` is read off the
+/// Hermite remainder `h^4 / 384 max|F^(4)|` (Birkhoff and Priver 1967); the segment is cut at
+/// the arcs' breaks (where the angle is `C1` only) and evenly between them. Each span's
+/// bound is the remainder, its ends' rounding (the larger point bound, the rates' bounds
+/// times `4 h / 27`, the parameter's rounding through the chart's Lipschitz constants) and
+/// the cubic's own evaluation; a span past `target` halves the step, up to
+/// `MAX_STRAIGHT_SPANS`.
+fn straight_spans(
+    chart: &FaceChart,
+    c: &NurbsCurve<2>,
+    [a, b]: [Point2; 2],
+    target: f64,
+) -> Result<FlatEdge, FaceRefusal> {
+    let domain = c.domain();
+    let (t0, t1) = (domain.min(), domain.max());
+    let len = t1 - t0;
+    if !(len.is_finite() && len > 0.0 && target > 0.0) {
+        return Err(FaceRefusal::NotFinite);
+    }
+    let duv = [(b.x - a.x) / len, (b.y - a.y) / len];
+    let [fourth, lu, lv] = chart
+        .straight_bounds(a, b, duv)
+        .ok_or(FaceRefusal::NoExactImage)?;
+    let uv = |t: f64| {
+        let s = ((t - t0) / len).clamp(0.0, 1.0);
+        Point2::new(a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s)
+    };
+    // The parameter point's rounding (a division, a difference, a product and a sum each
+    // way), carried by the chart's Lipschitz constants.
+    let uv_rounding = gamma(5) * (lu * (a.x.abs() + b.x.abs()) + lv * (a.y.abs() + b.y.abs()));
+    // The cuts: the arcs' breaks in u, mapped to t, between the ends.
+    let mut cuts = vec![t0];
+    if a.x != b.x {
+        let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+        let breaks = chart
+            .arcs()
+            .and_then(|arcs| arcs.breaks(lo, hi))
+            .ok_or(FaceRefusal::NotFinite)?;
+        let mut ts: Vec<f64> = breaks
+            .iter()
+            .map(|&u| t0 + (u - a.x) / (b.x - a.x) * len)
+            .filter(|&t| t > t0 && t < t1)
+            .collect();
+        ts.sort_by(f64::total_cmp);
+        cuts.extend(ts);
+    }
+    cuts.push(t1);
+    let pieces: Vec<[f64; 2]> = cuts
+        .iter()
+        .zip(cuts.iter().skip(1))
+        .map(|(&p, &q)| [p, q])
+        .collect();
+    // The first step count from the remainder with half the target.
+    let steps_for = |h: f64| -> f64 {
+        if fourth > 0.0 {
+            (h * scx_num::fmath::powf(fourth / (384.0 * 0.5 * target), 0.25))
+                .ceil()
+                .max(1.0)
+        } else {
+            1.0
+        }
+    };
+    let mut scale = 1usize;
+    loop {
+        let mut spans = Vec::new();
+        let mut worst = 0.0_f64;
+        for &[p0, p1] in &pieces {
+            let n = steps_for(p1 - p0) * scale as f64;
+            if n.is_nan() || n > MAX_STRAIGHT_SPANS as f64 {
+                return Err(FaceRefusal::Edge(EdgeRefusal::NotCertified {
+                    t: [p0, p1],
+                    bound: worst,
+                    target,
+                }));
+            }
+            let n = n as usize;
+            let node = |i: usize| {
+                if i == n {
+                    p1
+                } else {
+                    p0 + (p1 - p0) * (i as f64 / n as f64)
+                }
+            };
+            let at = |t: f64| -> Result<(Point2, f64, Vec2, f64), FaceRefusal> {
+                let q = uv(t);
+                let p = chart.point(q)?;
+                let pb = chart.point_bound(q)? + uv_rounding;
+                let (d, db) = chart.rate(q, duv)?.ok_or(FaceRefusal::NoExactImage)?;
+                Ok((p, pb, d, db))
+            };
+            let mut prev = at(node(0))?;
+            for i in 1..=n {
+                let (ta, tb) = (node(i - 1), node(i));
+                let next = at(tb)?;
+                let h = tb - ta;
+                let (pa, pba, da, dba) = prev;
+                let (pb, pbb, db, dbb) = next;
+                let remainder = h * h * h * h / 384.0 * fourth;
+                let size = l1(pa) + l1(pb) + h * (l1(da.to_point()) + l1(db.to_point()));
+                let bound =
+                    (remainder + pba.max(pbb) + 4.0 / 27.0 * h * (dba + dbb) + gamma(16) * size)
+                        * (1.0 + gamma(4));
+                worst = worst.max(bound);
+                spans.push(FlatSpan {
+                    t: [ta, tb],
+                    p: [pa, pb],
+                    d: [da, db],
+                    bound,
+                });
+                prev = next;
+            }
+        }
+        if worst <= target {
+            return Ok(FlatEdge::Spans {
+                spans,
+                bound: worst,
+            });
+        }
+        scale *= 2;
     }
 }
 
@@ -1456,6 +1590,20 @@ mod tests {
         let ([_, l1], [_, el]) = line.ends().unwrap();
         assert!((s0 - l1).length() <= bound + el);
         assert!((s1 - a0).length() <= bound + ea);
+        // Every span within its bound of the closed form at its ends and middle.
+        let FlatEdge::Spans { spans: parts, .. } = spans else {
+            unreachable!()
+        };
+        let spiral = seg([u, 1.0], [0.0, 0.0]);
+        for sp in parts {
+            for t in [sp.t[0], 0.5 * (sp.t[0] + sp.t[1]), sp.t[1]] {
+                let [pu, pv] = spiral.point(t, Approach::Above).unwrap();
+                let q = Point2::new(pu, pv);
+                let want = chart.point(q).unwrap();
+                let slack = sp.bound + chart.point_bound(q).unwrap() + 1e-12;
+                assert!((sp.point(t) - want).length() <= slack, "at {t}");
+            }
+        }
     }
 
     // The pin's a_face_with_no_boundary_is_refused_no_loop and _empty_loop.
@@ -1506,18 +1654,28 @@ mod tests {
                 let rho = 10.0 + sense.sign() * depth;
                 let (a, b) = ([0.3, 0.5], [arcs.parameter(2.5), 4.0]);
                 let chart = FaceChart::of(&s, depth).unwrap();
-                let pc = seg(a, b);
-                let FlatEdge::Spans { spans, bound } = flat_edge(&chart, &pc, 1e-6).unwrap() else {
-                    panic!("a sloped pcurve on a cylinder is spans");
-                };
-                assert!(bound <= 1e-6);
-                for sp in &spans {
-                    for t in [sp.t[0], 0.5 * (sp.t[0] + sp.t[1]), sp.t[1]] {
-                        let [u, v] = pc.point(t, Approach::Above).unwrap();
-                        let want = [rho * arcs.angle(u), v];
-                        let slack =
-                            sp.bound + chart.point_bound(Point2::new(u, v)).unwrap() + 1e-12;
-                        assert!(near(sp.point(t), want, slack), "{sense:?} {depth} at {t}");
+                // A straight pcurve (the closed-form spans, PF1873) and a quadratic one (the
+                // spans through spline_edge on the NURBS image).
+                let quad = NurbsCurve::new(
+                    KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                    vec![a, [0.5 * (a[0] + b[0]), 3.5], b],
+                    None,
+                )
+                .unwrap();
+                for pc in [seg(a, b), quad] {
+                    let FlatEdge::Spans { spans, bound } = flat_edge(&chart, &pc, 1e-6).unwrap()
+                    else {
+                        panic!("a sloped pcurve on a cylinder is spans");
+                    };
+                    assert!(bound <= 1e-6);
+                    for sp in &spans {
+                        for t in [sp.t[0], 0.5 * (sp.t[0] + sp.t[1]), sp.t[1]] {
+                            let [u, v] = pc.point(t, Approach::Above).unwrap();
+                            let want = [rho * arcs.angle(u), v];
+                            let slack =
+                                sp.bound + chart.point_bound(Point2::new(u, v)).unwrap() + 1e-12;
+                            assert!(near(sp.point(t), want, slack), "{sense:?} {depth} at {t}");
+                        }
                     }
                 }
             }

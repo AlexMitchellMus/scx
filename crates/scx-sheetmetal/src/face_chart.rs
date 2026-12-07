@@ -35,7 +35,7 @@ use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
@@ -296,6 +296,124 @@ impl FaceChart {
                 let rho_max = radial / sin.abs();
                 rho_max
                     * (gamma(8) + gamma(2) * (1.0 + theta.abs()) + sin.abs() * angle_rounding(phi))
+            }
+        })
+    }
+
+    /// The arcs of the surface's `u`: a cylinder's own, a cone's [`scx_surface::Cone::arcs`];
+    /// `None` on a plane.
+    pub(crate) fn arcs(&self) -> Option<Arcs> {
+        match self.form {
+            Form::Plane => None,
+            Form::Cylinder { arcs, .. } => Some(arcs),
+            Form::Cone { .. } => Some(scx_surface::Cone::arcs()),
+        }
+    }
+
+    /// Bounds over a straight parameter segment from `a` to `b` (run at the rate `duv` per unit
+    /// of its parameter) of the flat image's fourth derivative and of the chart's Lipschitz
+    /// constants in `u` and `v`, `[fourth, lu, lv]`; `None` on a plane.
+    ///
+    /// The arcs angle is `A(u) = mid + 2 atan(tau)` with `tau = (u - mid_u) a` on each arc, and
+    /// `|atan^(k)| <= (k - 1)!`, so `|A^(k)| <= 2 (k - 1)! a^k` (`a` from
+    /// [`Arcs::rates_most`], rounded up). On a cylinder the image is `(rho A(u(t)), v(t))`, so
+    /// its fourth derivative is `rho A^(4) du^4`. On a cone it is `R(t) e^(i theta(t))` with
+    /// `R` linear in `t` (`R'' = 0`) and `theta = -sin(a) A(u(t))`, so by Leibniz
+    /// `|F^(4)| <= R |E^(4)| + 4 |R'| |E'''|`, `E = e^(i theta)`, whose derivatives are
+    /// bounded by the Bell polynomials of the bounds `T_k` of `theta^(k)`.
+    pub(crate) fn straight_bounds(&self, a: Point2, b: Point2, duv: [f64; 2]) -> Option<[f64; 3]> {
+        let arcs = self.arcs()?;
+        let rate = 0.5 * arcs.rates_most()[0];
+        let du = duv[0].abs();
+        let dv = duv[1].abs();
+        let ak = |k: i32, fact: f64| 2.0 * fact * fmath::powi(rate * du, k);
+        let pad = 1.0 + gamma(16);
+        match self.form {
+            Form::Plane => None,
+            Form::Cylinder { neutral, .. } => Some([
+                neutral.abs() * ak(4, 6.0) * pad,
+                neutral.abs() * 2.0 * rate * pad,
+                1.0,
+            ]),
+            Form::Cone {
+                r0,
+                slope,
+                sin,
+                cos,
+                sense,
+            } => {
+                let s = sin.abs();
+                let radius = |v: f64| (r0 + slope * v + sense * cos * self.depth).abs() / s;
+                let r_most = radius(a.y).max(radius(b.y)) * pad;
+                let r_rate = slope.abs() * dv / s * pad;
+                let [t1, t2, t3, t4] = [
+                    s * ak(1, 1.0),
+                    s * ak(2, 1.0),
+                    s * ak(3, 2.0),
+                    s * ak(4, 6.0),
+                ];
+                let e3 = t1 * t1 * t1 + 3.0 * t1 * t2 + t3;
+                let e4 =
+                    t1 * t1 * t1 * t1 + 6.0 * t1 * t1 * t2 + 3.0 * t2 * t2 + 4.0 * t1 * t3 + t4;
+                Some([
+                    (r_most * e4 + 4.0 * r_rate * e3) * pad,
+                    r_most * s * 2.0 * rate * pad,
+                    slope.abs() / s * pad,
+                ])
+            }
+        }
+    }
+
+    /// The flat image's rate at `uv` for the parameter rate `duv`, and a bound on its rounding
+    /// (by inspection: the arcs rate's few roundings, the angle's, the correctly rounded
+    /// `sin_cos`, and the products and sums); `None` on a plane.
+    ///
+    /// # Errors
+    /// The refusals of [`FaceChart::point`].
+    pub(crate) fn rate(
+        &self,
+        uv: Point2,
+        duv: [f64; 2],
+    ) -> Result<Option<(Vec2, f64)>, ChartRefusal> {
+        self.point(uv)?;
+        let Some(arcs) = self.arcs() else {
+            return Ok(None);
+        };
+        let tr = arcs.trig::<1>(uv.x, Approach::Above);
+        let (dc, ds) = tr.derivs[0];
+        let a1 = fmath::hypot(dc, ds);
+        let phi = arcs.angle(uv.x);
+        Ok(match self.form {
+            Form::Plane => None,
+            Form::Cylinder { neutral, .. } => {
+                let x = neutral * a1 * duv[0];
+                Some((
+                    Vec2::new(x, duv[1]),
+                    gamma(20) * x.abs() + gamma(1) * duv[1].abs(),
+                ))
+            }
+            Form::Cone {
+                r0,
+                slope,
+                sin,
+                cos,
+                sense,
+            } => {
+                let s = sin.abs();
+                let r = (r0 + slope * uv.y + sense * cos * self.depth) / s;
+                let r_rate = slope * duv[1] / s;
+                let theta = -sin * phi;
+                let theta_rate = -sin * a1 * duv[0];
+                let (sn, cs) = fmath::sin_cos(theta);
+                let d = Vec2::new(
+                    r_rate * cs - r * theta_rate * sn,
+                    r_rate * sn + r * theta_rate * cs,
+                );
+                // The unit vector's error: the angle's rounding (times |sin|) and the
+                // correctly rounded sin_cos; then the products and sums.
+                let de = s * angle_rounding(phi) + gamma(2);
+                let size = r_rate.abs() + (r * theta_rate).abs();
+                Some((d, size * (de + gamma(24))))
             }
         })
     }
