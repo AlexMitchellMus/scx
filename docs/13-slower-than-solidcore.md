@@ -1347,3 +1347,20 @@ coordinator).
   the gaps of the edges on the wall. The slice's own additions (the stretch node's bisection to the last bit,
   `sweep_rims`) add 0.04% (thread less rod: 20.744G before them, 20.752G after).
 - Tried: nothing beyond the measurement.
+
+Found on 2026-12-06 (offset-pf2 port slice 2, PF716). **Refused cases that now build, slower than solidcore.** A
+sheet on a placed procedural offset (the offset trough of slice 1 turned in space), thickened 1. Op alone, one core,
+instructions:u, best of 3, both kernels on one host (pin probe: the offset sheet transformed, then
+`shell_brep_simple` with `create_offset_solid`). Follow-up: an SD row (asked of the coordinator).
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| placed offset trough thickened 1 | 14.1G | 425.7G | 30 | SD row asked |
+
+- Where the time goes: the layers. `Surface::offset` folds an offset of an offset into one offset of the base only
+  when the first is neither placed nor flipped (`folded`), so each layer of a placed offset is an offset of an offset,
+  fitted through two levels of interval jets (`approximate::box_jet`, `procedural::base::base_eval`: about 90% of
+  samples). The slice's own sweep on the fitted net is a small share. The unplaced case folds and costs 0.236G
+  (0.024x the pin).
+- Tried: nothing beyond the measurement. A fix: fold a rigid placement too (`place(B + d1 N) + d2 N' =
+  place(B + (d1 ± d2) N)`, the sign the map's orientation), the nets mapped as `Offset::transformed` does.

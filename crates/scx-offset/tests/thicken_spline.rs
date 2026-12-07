@@ -953,3 +953,38 @@ fn a_sheet_on_a_procedural_offset_thickens_to_its_closed_form() {
     let want = trough_volume(1.5, 0.0) - trough_volume(0.5, 0.0);
     close("offset trough", vol(&made), want, 1e-6 * 110.0);
 }
+
+/// PF716 slice 2: the offset trough turned in space is a placed offset (`Offset::place` not
+/// the identity), which has no exact route to its base's net: its sweep is proved on its own
+/// fitted net, owing the proof on the surface (`Owed::FittedSweep`), and it thickens to the
+/// same closed form as the unturned one.
+#[test]
+fn a_sheet_on_a_placed_procedural_offset_thickens_on_its_fitted_net() {
+    let map = turn();
+    let doc = Document::default();
+    let mut draft = offset_trough(0.5).edit();
+    draft.transform(&map, &doc).unwrap();
+    let sheet = draft.finish(&doc).unwrap().0;
+    let on = sheet.faces().next().unwrap();
+    assert!(matches!(
+        on.surface(),
+        Surface::Procedural(p) if matches!(p.definition(), scx_surface::Definition::Offset(o) if *o.place() != Affine::IDENTITY)
+    ));
+    let toward = Thicken::Toward {
+        point: map.apply(Point3::new(0.0, 5.0, 1.5)),
+        thickness: mm(1.0),
+    };
+    let made = thick(&sheet, toward).unwrap();
+    sound(&made);
+    let owes = scx_brep::op::sampled_warnings(&made).iter().any(|w| {
+        matches!(
+            w.kind,
+            scx_brep::op::WarningKind::Sampled {
+                owed: scx_num::cert::Owed::FittedSweep
+            }
+        )
+    });
+    assert!(owes, "the fitted sweep is owed");
+    let want = trough_volume(1.5, 0.0) - trough_volume(0.5, 0.0);
+    close("placed offset trough", vol(&made), want, 1e-6 * 110.0);
+}

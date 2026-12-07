@@ -52512,3 +52512,28 @@ No pin case: an scx-internal fault.
 Tests added: the two above. None removed. sampled: none. retries: none. slow-downs: none (PF716
 0.024x the pin; PF1147 adds nothing on live rails). solidcore bugs: none. pin-shape: none. Ledger: no
 pin function maps to either row (both are scx's own reading of procedurals).
+
+## offset-pf2 port slice 2 as built (12-06): PF716, the procedurals with no exact route
+
+Branch `area-offset-pf2-2`, after slice 1. Ruled by the coordinator 12-07: port the remaining kinds from the
+pin's fitted net, Owed code 162.
+
+- `thicken.rs` `swept_net`: where the exact route of slice 1 (`exact_swept`) has no net, a procedural whose own
+  fitted net covers the face's box within the resolution's approximation tolerance (`Procedural::net_over`) is
+  swept on that net at height 0, and the thickened body owes `Owed::FittedSweep` (162, "fitted_sweep", pin method
+  `OffsetExecutive::shell_brep`): the net's points are within its bound of the surface, its normals unbounded, so
+  the one-to-one proof is the net's, not the surface's. The pin reads the same net and checks the built faces in
+  pairs. The kinds: path and screw sweeps, in-volume surfaces, drafted walls, placed or flipped offsets. A net
+  that does not cover the box or is not within the tolerance stays `SheetWhy::Net`.
+- `exact_swept` now reads `Surface::unmoved_offset` (new, public, scx-surface): `Surface::offset`'s own fold test,
+  so the two readings of "moving this offset is moving its base" are one.
+- Cases: no pin test and no corpus or rig case thickens a sheet on any of these kinds (the pin's thicken tests
+  sweep lines and arcs, which scx makes analytic or exact-net surfaces; the 11 rig thicken cases all built
+  before, unchanged). Test `thicken_spline::a_sheet_on_a_placed_procedural_offset_thickens_on_its_fitted_net`
+  (slice 1's trough turned in space: Solid, the closed form within 1.4e-6 relative, owes FittedSweep); main
+  refused it `SheetWhy::Net` (by reading). Sweeps, in-volume surfaces and drafted walls: no case, not built here.
+- Cost: the turned trough, op alone, scx 425.7G against the pin's 14.1G (30x), nearly all in the layers' nested
+  offset fit (`Surface::offset` folds no placed offset); docs/13 entry, SD row asked, `// perf:` at the site.
+- sampled: thicken.rs `swept_net` fitted branch, `Owed::FittedSweep`; cases: the test above; proof tried: none
+  (an interval jet of the definition's sweep over cells, as `crate::sweep` does on a net, is the owed proof).
+  retries: none. solidcore bugs: none. pin-shape: none.
