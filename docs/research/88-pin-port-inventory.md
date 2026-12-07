@@ -57457,3 +57457,14 @@ pin-shape: none.
   - other views within 0.1%
 - Test (scx-hlr tests/freeform.rs): `a_sliver_cell_at_the_box_s_end_is_no_region_seen_edge_on`. The twisted patch with a knot at u = 1/2 and the box 2e-14 past it, at either end, traces the line y = -k x exactly as over the box from the knot. Without the change it is refused EdgeOn. None removed.
 - sampled: none. retries: none. slow-downs: none (4191 and 2526 faster). solidcore bugs: none. pin-shape: none.
+
+## step-perf2 slice 1 as built (12-07, area step-perf2): one gap search asked the zone's question and then the recorded width (SD157)
+
+The import asks each edge's gap from its face twice (`Assembler::gap`): `Aim::Against(zone)`, then, past the zone or undecided at it, `Aim::Width(zone/2)` for the value it records. Each was a search from the cuts, so an edge past the zone evaluated its points twice.
+- Change: `scx_surface::curve_surface_gap_then(curve, over, surface, first, then, carry_on, ..)` searches once. Its points are those a search to `then` evaluates (on a NURBS surface each point's own search to `then`'s `Aim::point_gap`). The search cuts pieces in an order no aim changes (largest bound first), so the search to `first` is a prefix of the search to `then`. The search watches for `then` while it runs to `first` (`Search::watch`): where `then` was met on the way, that bracket is the answer; otherwise the search carries on to `then`. Either way the second bracket is the one a search to `then` alone ends at, to the bit.
+- Where those points cannot decide `first` (a gap within their wider ends of the allowance, `Short::Precision`), `first` is searched at exact points as before, and `then` afresh: the old path.
+- `gap.rs`'s search is now a state (`Search::start`, `Search::run`) that `search_from` runs once. `OnSurface::prove_then` (scx-brep) carries the proof of the last bracket. `Assembler::gap` hands its callers both aims and the predicate. The edge-to-face callers in `assemble.rs` and `extend.rs` search once; the vertex and pcurve-to-edge callers keep their own searches.
+- Results: none change. On the SD157 body all 89163 dumped values are equal to SP1-2's (0 tighter, 0 looser).
+- Cost (instructions:u, best of 3, pinned core): the SD157 body 79.5G -> 66.0G (pin 21.0G).
+- Tests: `gap_truth` `a_search_asked_an_allowance_then_a_width_ends_where_the_width_alone_does`: the bowed quartic on the plane and on a NURBS patch, with allowances under the gap, at it and over it. The second bracket equals a search to the width alone, bit for bit; it costs fewer units than the two searches apart; and no second bracket is given within the allowance. None removed.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
