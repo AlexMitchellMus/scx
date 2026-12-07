@@ -1900,3 +1900,39 @@ fn a_cylinder_on_a_line_where_a_block_meets_itself_unites_along_it() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// The pin's #18494 (solidcraft#18475): a hole across an equal hole whose axis misses by a hair
+
+/// Two equal holes of radius 0.9 crossing at right angles in a 25 x 20.9 x 4.5 block, one
+/// along z, the other along y with its axis `d` off the first's along x (the pin's
+/// `a_hole_whose_axis_misses_an_equal_crossing_holes_by_a_hair_cuts`, #18494). The y hole's
+/// seam lies on its +x side. At d = 0 the walls cross in two ellipses; for nonzero d they
+/// cross in one loop, and for negative d the y hole's seam crosses that loop twice,
+/// 2 sqrt(2 r |d| - d^2) apart, cutting it into two arcs with the same ends (the pin took them
+/// for one edge at d = -1e-5 and -2e-5 and refused). Each cut is one valid solid: the block
+/// less both holes plus what they share, 16/3 r^3, which the miss changes by under 3e-5.
+#[test]
+fn a_hole_whose_axis_misses_an_equal_crossing_hole_by_a_hair_cuts() {
+    let r = 0.9;
+    let want = 25.0 * 20.9 * 4.5 - PI * r * r * (4.5 + 20.9) + 16.0 / 3.0 * r * r * r;
+    let block = blk([0.0, -10.45, 0.0], [25.0, 20.9, 4.5]);
+    let first = go(&block, &cyl([12.5, 0.0, -1.0], r, 6.5), BooleanOp::Subtract);
+    for d in [0.0, -1e-7, -1e-6, -5e-6, -1e-5, -2e-5, 1e-5, -1e-4, 1e-3] {
+        let along_y = cyl_on(
+            &frame([12.5 + d, -11.45, 2.25], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            r,
+            22.9,
+        );
+        let what = format!("d {d}");
+        let cut =
+            run(&first, &along_y, BooleanOp::Subtract).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        proved(&cut, &what);
+        assert_eq!(solids(&cut), 1, "{what}: solids");
+        let v = volume(&cut);
+        assert!(
+            (v - want).abs() <= 3e-5,
+            "{what}: volume {v}, closed form {want}"
+        );
+    }
+}

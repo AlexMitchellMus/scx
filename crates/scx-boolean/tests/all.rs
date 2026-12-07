@@ -20,6 +20,7 @@ mod dipped_ball;
 mod drum;
 mod far_balls_mass;
 mod fitted_pcurves;
+mod flush_joins;
 mod given;
 mod grazing_cap;
 mod hair_through;
