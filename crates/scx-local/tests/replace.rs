@@ -5,10 +5,10 @@
 
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, FaceId, PcurveWriteError};
 use scx_check::{Class, Scope};
 use scx_local::{
-    LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported, Replaced,
+    LocalCause, LocalDefect, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported, Replaced,
     replace_faces,
 };
 use scx_mass::{RelAccuracy, volume};
@@ -911,4 +911,127 @@ fn a_net_pyramid_side_given_the_plane_through_its_edges_stays() {
     );
     assert_eq!(class(out), Class::Solid);
     close(vol(out), 1000.0 / 3.0);
+}
+
+// ---------------------------------------------------------------- PF610: a passed seam
+
+/// A cylinder of radius `r` and height `h` on `z0` about +Z, its seam ruling at the frame's x
+/// axis turned `seam` radians, centred at `c`.
+fn turned_cylinder(c: [f64; 2], z0: f64, r: f64, h: f64, seam: f64) -> Brep {
+    let f = Frame::new(
+        Point3::new(c[0], c[1], z0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(seam.cos(), seam.sin(), 0.0),
+    )
+    .unwrap();
+    scx_make::cylinder(
+        &f,
+        mm(r),
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
+}
+
+/// The cylinder r 10, 50 high (its seam at x), notched at each of `at` degrees round the axis
+/// by a cylinder r 1.2, 10 high from z 40 through the rim.
+fn notched(at: &[f64]) -> Brep {
+    at.iter().fold(turned_cylinder([0.0; 2], 0.0, 10.0, 50.0, 0.0), |b, d| {
+        let a = d.to_radians();
+        let notch = turned_cylinder([10.0 * a.cos(), 10.0 * a.sin()], 40.0, 1.2, 10.0, 0.0);
+        with_cx(|cx| scx_boolean::boolean(&b, &notch, scx_boolean::BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    })
+}
+
+/// The faces on a cylinder of radius `r` (about the +Z through any point).
+fn cylinders_of(b: &Brep, r: f64) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9))
+        .map(|f| f.id())
+        .collect()
+}
+
+/// Every wall and notch wall of `b` replaced at the shell's inward offset 1 (the outer wall to
+/// r 9, each notch's to r 2.2, about their own axes).
+fn offset_walls(b: &Brep) -> Vec<(FaceId, Surface)> {
+    let mut with = Vec::new();
+    for (r, to) in [(10.0, 9.0), (1.2, 2.2)] {
+        for id in cylinders_of(b, r) {
+            let Surface::Cylinder(c) = b.face(id).unwrap().surface() else {
+                unreachable!()
+            };
+            with.push((
+                id,
+                Surface::Cylinder(Cylinder::new(*c.frame(), mm(to), Sense::Forward).unwrap()),
+            ));
+        }
+    }
+    with
+}
+
+/// The area of the overlap of two discs of radii `r1`, `r2` whose centres are `d` apart.
+fn discs_overlap(r1: f64, r2: f64, d: f64) -> f64 {
+    let a1 = ((d * d + r1 * r1 - r2 * r2) / (2.0 * d * r1)).acos();
+    let a2 = ((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2)).acos();
+    let k = ((-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2)).sqrt();
+    r1 * r1 * a1 + r2 * r2 * a2 - 0.5 * k
+}
+
+/// PF610 (the pin's #23976): the replacement alone, as the shell makes it of a cylinder notched
+/// on its rim. Replacing the wall (r 10 to 9) and the notch's wall (r 1.2 to 2.2) grows the notch
+/// over 12.3 degrees of the rim, it started with 6.9. Truth: the part is the cylinder r 9 less the
+/// lens of the notch's disc r 2.2 on its axis, 10 deep.
+///
+/// A notch 20 degrees from the seam leaves the seam on the rim (the arc between them is
+/// longer than what the notch took), so the body is built to that closed form. One 9 degrees
+/// from it grows over the seam's top end: the arc between them has its ends passed, and the
+/// seam's end is named in the refusal (`SeamPassed { vertex }`) on either side of the seam.
+#[test]
+fn a_notch_grown_over_a_seams_end_names_that_end() {
+    let want = PI * 81.0 * 50.0 - 10.0 * discs_overlap(9.0, 2.2, 10.0);
+    let b = notched(&[20.0]);
+    let done = replace(&b, &offset_walls(&b)).unwrap();
+    close(vol(&done.body), want);
+    assert_eq!(class(&done.body), Class::Solid);
+    for at in [9.0, -9.0, 7.0, -11.0] {
+        let b = notched(&[at]);
+        let e = replace(&b, &offset_walls(&b)).unwrap_err();
+        let LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::SeamPassed { vertex })) = e
+        else {
+            panic!("notch at {at}: {e:?}");
+        };
+        // the seam's end on the rim: its edge is the one the wall uses twice, and the vertex
+        // is at x = 10 on the top
+        let p = b.vertex(vertex).unwrap().point();
+        assert!(
+            p.distance(Point3::new(10.0, 0.0, 50.0)) < 1e-9,
+            "notch at {at}: {p:?}"
+        );
+        assert!(
+            b.edges().any(|x| {
+                x.ends().contains(&vertex) && {
+                    let mut on = x.fins().map(|f| f.face);
+                    matches!((on.next(), on.next(), on.next()), (Some(f), Some(g), None) if f == g)
+                }
+            }),
+            "notch at {at}: the vertex is no seam's end"
+        );
+    }
+}
+
+/// PF610: where no seam helps (two notches grown into each other consume the rim between them,
+/// the pin's `Winds`), the first refusal stands wherever the seam is: not a passed seam's.
+#[test]
+fn notches_grown_into_each_other_keep_the_pcurve_defect_not_a_passed_seam() {
+    for at in [[8.0, -8.0], [8.0, -15.0], [5.0, 20.0], [100.0, 115.0]] {
+        let b = notched(&at);
+        let e = replace(&b, &offset_walls(&b)).unwrap_err();
+        assert!(
+            matches!(&e, LocalError::Defect(LocalDefect::Pcurves(PcurveWriteError::Winds { .. }))),
+            "notches at {at:?}: {e:?}"
+        );
+    }
 }
