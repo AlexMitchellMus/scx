@@ -199,6 +199,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`wall-round-just-past-face-end-carried`](#wall-round-just-past-face-end-carried): a round whose ball would touch a face just past its end: the pin carries the face on (within its 0.5 degree angle tolerance) and cuts the round off at the end, scx rolls the ball on the end.
 - [`pin-round-refuses-past-trace-domain`](#pin-round-refuses-past-trace-domain): a round wider than both its faces is refused in solidcore once the ball's contact leaves the trace's capped domain; scx builds the body it builds below that size.
 
+- [`mitre-rails-cross-behind-refused`](#mitre-rails-cross-behind-refused): two rounds of unequal radii mitred at an obtuse corner, whose rails cross behind the vertex along one of them, are refused, though the turn is valid.
+
 **Suspected**
 
 - [`oblique-g2-corner-weight`](#oblique-g2-corner-weight): a curvature-continuous corner where the edges meet at different angles may be slightly off.
@@ -1761,6 +1763,17 @@ Evidence: the pin test above and its two closed forms (current pin, `303f928276`
 - The same on a quarter washer (radii 9 to 10, a quarter turn, 1 thick), its outer top arc rounded `r`. The truth is the washer inside the ball's torus, by Pappus: 10.2317025728, 8.0104230780, 4.5865547223 and 0.4121825522 at `r` 1.2, 1.5, 2 and 3. The pin builds 10.231702572763442 and 8.01042307801801 at 1.2 and 1.5, and refuses at 2 and 3. scx builds all four at the truth (row `PF1967`).
 
 Evidence: scx-blend tests/rails_off_faces.rs `a_round_wider_than_both_faces_is_the_bar_inside_its_ball_past_the_pins_trace_domain` and `a_quarter_washer_s_arc_rounded_wider_than_both_faces_keeps_it_inside_the_torus`; research 88, "ledger-blend-49 port slice 1 as built".
+
+### `mitre-rails-cross-behind-refused`
+
+**Two rounds of unequal radii, mitred where their edges meet at an obtuse corner, are refused when their rails cross behind the vertex along one of them, though the turn is valid.**
+
+- Input: a block whose top T has a 135 degree corner. The vertex is (0, 0, 2). Its wall W is x = 0, its wall C runs from the vertex along (1, -1)/sqrt 2, and a face F cuts the corner below it (`end_face_mitre::obtuse_block`). The top's edge along y is rounded r, the edge along C is rounded q = 0.25, and the turn is mitred.
+- Truth: on T, the first round's rail is the line x = r and the second's is (x + y)/sqrt 2 = q. They cross behind the vertex along the first rail when r > sqrt 2 q (0.354), and along the second when r < q / sqrt 2 (0.177). That crossing still lies on T, and the crease between the two rounds runs from it. Each round is a cylinder whose axis is the ball's centre line, at its radius from T and from its wall. At r = q the crease lies on the walls' bisector plane and the volume has a closed form (`taken_obtuse`).
+- Pin: by its source, refuses r 0.1 and 0.5 with `EndFaceMitreRailsDoNotCrossAhead` (`fillet_geom::p2::crossings_ahead`). This is a check on where the second-order rails cross, not a limit of the geometry.
+- scx: builds every r in 0.1, 0.25, 0.3, 0.33 and 0.5. Each result is a solid under the full check and the contract, and the volume taken grows with r. Each round is a cylinder of its radius with its axis on the ball's centre line, to 1e-9. Every edge lies on both its faces' surfaces at 17 points: to 1e-9, or for the marched crease within its recorded accuracy (largest miss 9.6e-8). At r = q = 0.25 and 0.5, the volume matches the closed form to 1e-9 of the body. Ruling 12-07: valid input never becomes a refusal, so the refusal is not ported.
+
+Evidence: `crates/scx-blend/tests/end_face_mitre.rs` (`unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`, `equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector`). The pin's refusal is read from the current pin source (`303f928276`), not run.
 
 ## Suspected
 
