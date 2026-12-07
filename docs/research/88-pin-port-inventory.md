@@ -56958,3 +56958,9 @@ through both ends, and the replacement refuses the gap (`GapDoesNotClose`, read 
 - **Ledger (reach::quadric::Radical, new at the repin):** `planes`, `touching`,
   `sphere_and_cylinder`, `crosses` unmapped -> not-needed: they serve only the kept-quadric reach
   arms scx never continues (as `Radical::of`, ruling (a)).
+- **Ledger (new at the repin):** `crossing_loops::unkeep_original_edge` and
+  `relate_split_wall_edge` (#25317) replaced by `Draft::split_edge`'s piece records (scx keeps
+  no kept-edge set to restore); `crossing_loops::vertex_on` ported as
+  `scx_local::crossing::resolve_face`'s junction; `edgeuse::strip_rails` replaced by
+  `scx_offset::strip` (the strip is deleted before the offset). The same file pair in
+  `offset_geometry_creation` (`strip_rails`, `collapsed_rail`) is ledger-offset-9's.
