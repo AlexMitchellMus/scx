@@ -56447,3 +56447,23 @@ asserting truth: counts, a clean import check, and the closed-form volume or are
 Not ported: the OFFSET_SURFACE part of #25659's test, `swept::map_surface` on an offset barrel.
 That is pin-internal, and scx's `a_side_on_an_offset_of_a_revolved_spline_is_built` covers the
 read.
+
+## ledger-io-4 slice 4 as built (12-06)
+
+- `solidcore_convert::blend::net`: unmapped, now replaced by
+  `scx_import_sc::build::geom::nurbs_surface`. Its only pin caller is
+  `blend_definition::offset_bound`, ported as `scx_import_sc::build::offset_bound`.
+- One gap was found and closed. A net whose rows differ in length, but whose points still fill
+  the first row's shape, was read as a different net. `offset_bound`'s net is not validated as
+  a record is, so this could happen. It is now refused with `StructureCause::RaggedNet`, as the
+  pin's `None` refuses it. Test: scx-import-sc `an_offset_bound_on_a_ragged_net_is_refused`.
+  The cost is one pass over the rows' lengths.
+- `swept::map_surface_in` and `swept::offset` are now ported, covering the #25659 delta.
+  - Quadric revolutions written as B-splines are recognised at the read.
+  - A general revolution keeps its exact file net. It is read as a revolution only where
+    faces merge, through `same_revolution` and `as_revolution` on NURBS nets.
+  - So the pin's import-time `PlacedRevolution` and its raw-basis offset fallback have no
+    scx twin.
+- `open_or_closed` stays partial. Its #26236 delta is the `straight_spline` branch, which
+  belongs to that row's owner.
+- `seat_seam_trims` stays partial: the sliver-inside-the-base-period seam, with no traced case.
