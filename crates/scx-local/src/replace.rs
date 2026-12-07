@@ -78,10 +78,7 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::seam::seam_frame;
-use scx_brep::{
-    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Face, FaceId, FinishCause, GeometryCause,
-    PcurveWriteError, VertexId,
-};
+use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_curve::{Circle, Curve, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
@@ -187,6 +184,14 @@ pub enum ReplaceRefusal {
     SeamPassed {
         /// The seam's end.
         vertex: VertexId,
+    },
+    /// The new ends of an arc passed each other: the stretch of its rim between them is
+    /// consumed, as where two notches grow into each other (PF1747, the pin's `Winds`). The
+    /// rim would need cutting where they meet, a change of the body's topology, which a
+    /// replacement does not make.
+    EndsPassed {
+        /// The arc.
+        edge: EdgeId,
     },
 }
 
@@ -1070,13 +1075,13 @@ fn replace_core(
                 .write_pcurves_fitting(*f, cx.doc, &mut budget, cx.stop)
                 .map_err(|e| match cx.stop.check() {
                     Err(_) => LocalError::Stopped,
-                    Ok(()) => unwritten(body, &plan.edges, res, e),
+                    Ok(()) => LocalDefect::Pcurves(e).into(),
                 })?;
             raised.extend(fitted.into_iter().filter_map(|u| u.raise));
         } else {
             draft
                 .write_pcurves(*f, cx.doc)
-                .map_err(|e| unwritten(body, &plan.edges, res, e))?;
+                .map_err(LocalDefect::Pcurves)?;
         }
     }
     for &f in &capping {
@@ -1135,14 +1140,7 @@ fn replace_core(
     } else {
         draft.finish(cx.doc)
     };
-    let (made, changes) = finished.map_err(|u| match u.cause {
-        // Both ends of a seam passed: the loop closes a period on, and the face wraps.
-        cause @ FinishCause::Geometry(GeometryCause::FaceWraps { .. }) => {
-            passed_seam(body, &plan.edges, res)
-                .map_or_else(|| LocalDefect::Finish(cause).into(), LocalError::from)
-        }
-        cause => LocalDefect::Finish(cause).into(),
-    })?;
+    let (made, changes) = finished.map_err(|u| LocalDefect::Finish(u.cause))?;
     Ok((
         Done::new(
             made,
@@ -1153,68 +1151,30 @@ fn replace_core(
     ))
 }
 
-/// The refusal of a face whose pcurves were not written for `e`: the passed seam's where its
-/// loop winds because of one ([`passed_seam`]).
-fn unwritten(
-    body: &Brep,
-    edges: &BTreeMap<EdgeId, (Curve, Extent1d)>,
-    res: Resolution,
-    e: PcurveWriteError,
-) -> LocalError {
-    match e {
-        PcurveWriteError::Winds { .. } => passed_seam(body, edges, res),
-        _ => None,
-    }
-    .map_or_else(|| LocalDefect::Pcurves(e).into(), LocalError::from)
-}
-
-/// [`ReplaceRefusal::SeamPassed`], where every arc whose ends passed each other in the new
-/// `edges` ends at a seam's end and is outweighed by the arc beyond it. An arc whose ends
-/// passed elsewhere, or a rim's whole stretch lost with the seam on it, has no place in the
-/// result wherever the seam is: `None`.
+/// [`ReplaceRefusal::SeamPassed`], where every arc whose ends passed each other (a negative
+/// length in `lengths`, [`Work::passed_ends`]) ends at a seam's end and is outweighed by the
+/// arc beyond it. An arc whose ends passed elsewhere, or a rim's whole stretch lost with the
+/// seam on it, has no place in the result wherever the seam is: `None`.
 fn passed_seam(
     body: &Brep,
-    edges: &BTreeMap<EdgeId, (Curve, Extent1d)>,
+    lengths: &BTreeMap<EdgeId, (f64, Circle)>,
     res: Resolution,
 ) -> Option<ReplaceRefusal> {
-    // An arc's new length, signed: an arc whose ends passed was given the rest of the turn.
-    let signed = |e: EdgeId| {
-        let (Curve::Circle(c), now) = edges.get(&e)? else {
-            return None;
-        };
-        let edge = body.edge(e)?;
-        let EdgeShape::Curve {
-            curve: Curve::Circle(_),
-            interval: was,
-        } = &edge.geometry().shape
-        else {
-            return None;
-        };
-        let [a, b] = edge.ends();
-        let (was, now) = (was.max() - was.min(), now.max() - now.min());
-        let turned = now - was > core::f64::consts::PI;
-        let length = if turned {
-            now - core::f64::consts::TAU
-        } else {
-            now
-        };
-        (a != b).then(|| (length * c.radius().mm(), c))
-    };
     let is_seam = |e: scx_brep::Edge<'_>| {
         let mut on = e.fins().map(|f| f.face);
         matches!((on.next(), on.next(), on.next()), (Some(f), Some(g), None) if f == g)
     };
     let mut passed = None;
-    for &e in edges.keys() {
-        let Some((lost, c)) = signed(e).filter(|(length, _)| *length < 0.0) else {
+    for (&e, (lost, c)) in lengths {
+        if *lost >= 0.0 {
             continue;
-        };
+        }
         let vertex = body.edge(e)?.ends().into_iter().find(|&v| {
             let round = || body.edges().filter(move |x| x.ends().contains(&v));
             round().any(is_seam)
                 && round().any(|x| {
                     x.id() != e
-                        && signed(x.id()).is_some_and(|(length, d)| {
+                        && lengths.get(&x.id()).is_some_and(|(length, d)| {
                             (c.frame().origin() - d.frame().origin()).length() <= res.xsect().mm()
                                 && length + lost > res.xsect().mm()
                         })
@@ -1960,6 +1920,11 @@ impl Work<'_, '_> {
         dropped.extend(gone);
         if let Some(&face) = at_apex.first() {
             return Err(ReplaceRefusal::ConePastApex { face }.into());
+        }
+        // An arc whose new ends passed each other (PF1747, the pin's `Winds`): decided here,
+        // from the ends' places, before anything is built.
+        if let Some(refusal) = self.passed_ends(&edges)? {
+            return Err(refusal.into());
         }
         Ok(Plan {
             vertices,
@@ -3212,6 +3177,60 @@ impl Work<'_, '_> {
             }
         }
         None
+    }
+
+    /// [`ReplaceRefusal::SeamPassed`] or [`ReplaceRefusal::EndsPassed`] where an arc of the
+    /// new `edges` had its ends pass each other, else `None`.
+    ///
+    /// [`Self::edge`] runs a periodic curve on from the new start to the next turn of its
+    /// end, so an arc whose ends passed is given the rest of the turn there. Each end's
+    /// move is read here on the new curve, from the foot of its old place, as less than
+    /// half a turn either way: the arc's signed new run is its old run plus the end's move
+    /// less the start's, and an arc whose signed run is negative had its ends pass. A circle
+    /// arc's signed length (its run times the radius) decides whether a passed seam explains
+    /// it ([`passed_seam`]).
+    // perf: two feet per open periodic edge of a replacement (closed form on a circle or
+    // ellipse), on every replacement; PF1747.
+    fn passed_ends(
+        &mut self,
+        edges: &BTreeMap<EdgeId, (Curve, Extent1d)>,
+    ) -> Result<Option<ReplaceRefusal>, LocalError> {
+        let body = self.body;
+        let half = |d: f64, per: f64| {
+            let d = d.rem_euclid(per);
+            if d > 0.5 * per { d - per } else { d }
+        };
+        let mut lengths: BTreeMap<EdgeId, (f64, Circle)> = BTreeMap::new();
+        let mut passed = None;
+        for (&e, (curve, ivl)) in edges {
+            let Some(per) = curve.domain().period() else {
+                continue;
+            };
+            let [v0, v1] = body.edge(e).ok_or_else(|| absent(e.into()))?.ends();
+            if v0 == v1 {
+                continue;
+            }
+            let mut foot = |v: VertexId| -> Result<f64, LocalError> {
+                let p = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+                Ok(self
+                    .feet
+                    .invert(curve, p, None, self.budget, self.stop)?
+                    .foot()
+                    .at)
+            };
+            let s0 = foot(v0)?;
+            let s1 = s0 + (foot(v1)? - s0).rem_euclid(per);
+            let run = (s1 - s0) + half(ivl.max() - s1, per) - half(ivl.min() - s0, per);
+            if run < 0.0 {
+                passed = passed.or(Some(e));
+            }
+            if let Curve::Circle(c) = curve {
+                lengths.insert(e, (run * c.radius().mm(), *c));
+            }
+        }
+        Ok(passed.map(|edge| {
+            passed_seam(body, &lengths, self.res).unwrap_or(ReplaceRefusal::EndsPassed { edge })
+        }))
     }
 
     /// The new curve and interval of edge `e`.
