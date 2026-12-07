@@ -1042,13 +1042,21 @@ fn a_revolved_skew_line_or_circle_is_no_cone() {
 /// axis (180 to 360 degrees, across 180, 90 to 360) is recognised as its own kind with its own
 /// sizes. The pin carried the form's first meridian onto the label's frame unturned (the NIST
 /// `ctc_01` file lost 51 of 61 labels so); the fit here reads no meridian. The pin's fourth
-/// label, a drill point's cone whose form has its first row on the axis, is PF1842: the
-/// certificate refuses some of its turns near the apex.
+/// label is a drill point's cone, whose form has its first row on the axis: the certificate
+/// bounds its pieces at the apex by their ball about it, also where the fitted apex lies a
+/// rounding past the row (PF1842: over a turn from 0, or from 0.75 exactly, the radial bound
+/// never held and the pieces split to the limit), so it is recognised over each range too,
+/// and over the first fifth of a turn.
 #[test]
 fn a_cylinder_or_cone_starting_past_its_frames_x_axis_is_recognised_with_its_sizes() {
     use core::f64::consts::PI;
     let (c, s) = (0.877_582_561_890_370_8, 0.479_425_538_604_206_9);
     let turned = frame([-160.0, 45.0, 0.0], [0.0, 0.0, -1.0], [c, -s, 0.0]);
+    let drill = frame(
+        [30.0, -73.991_393_809_724_5, -25.0],
+        [0.0, -1.0, 0.0],
+        [c, 0.0, -s],
+    );
     let kinds = [
         Surface::Cylinder(
             Cylinder::new(
@@ -1060,6 +1068,7 @@ fn a_cylinder_or_cone_starting_past_its_frames_x_axis_is_recognised_with_its_siz
         ),
         Surface::Cylinder(Cylinder::new(turned, mm(12.5), Sense::Forward).unwrap()),
         Surface::Cone(Cone::new(turned, mm(10.0), 0.25, Sense::Forward).unwrap()),
+        Surface::Cone(Cone::new(drill, mm(0.0), 1.029_744_258_676_658, Sense::Forward).unwrap()),
     ];
     for given in &kinds {
         for angles in [
@@ -1068,6 +1077,7 @@ fn a_cylinder_or_cone_starting_past_its_frames_x_axis_is_recognised_with_its_siz
             (0.6 * PI, 1.4 * PI),
             (1.5 * PI, 1.9 * PI),
             (0.5 * PI, 2.0 * PI),
+            (0.0, 0.4 * PI),
         ] {
             // `u` is arc length on a cylinder and turns on a cone
             let scale = match given {
