@@ -554,6 +554,15 @@ pub enum InsertError {
         /// The query's cause.
         cause: scx_bodyq::BodyqError,
     },
+    /// A point of the band checks (a rail's sample inside another blend's band, or where two
+    /// chamfers' bands meet) could not be placed on or off its face: the query's own answer,
+    /// as the pin propagates `sample_off_face`'s error ([`crate::planar_bands::face_holds`]).
+    BandSample {
+        /// The face the point is judged on.
+        face: FaceId,
+        /// The query's cause.
+        cause: scx_bodyq::BodyqError,
+    },
     /// A support the blend consumes (its rails meet the edge across, row `BL33`) whose
     /// strip between two coincident edges has more loops in it, or a face with a loop in the
     /// strip a blend takes off it (a hole's mouth, row `PF677`): the rounds would swallow what
@@ -742,7 +751,7 @@ impl InsertError {
             Self::Fill { cause, .. } => cause.kind(),
             Self::EndFaces { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
-            Self::Joint { cause, .. } => cause.kind(),
+            Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } => cause.kind(),
@@ -791,7 +800,7 @@ impl InsertError {
             Self::CornerSolve { .. } => "blend_corner_solve",
             Self::Mitre { .. } => "blend_mitre",
             Self::Geom { cause, .. } => cause.name(),
-            Self::Joint { cause, .. } => cause.name(),
+            Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "blend_unbounded",
             Self::AtSeam { .. } => "blend_rail_at_seam",
             Self::Trim { .. } => "blend_trim",
@@ -1016,6 +1025,10 @@ impl fmt::Display for InsertError {
             Self::Joint { cause, .. } => write!(
                 f,
                 "the joint a round's rail leaves its face across cannot be read: {cause}"
+            ),
+            Self::BandSample { cause, .. } => write!(
+                f,
+                "a point of the band check cannot be placed on or off its face: {cause}"
             ),
             Self::Consumed { loops, .. } => {
                 write!(
@@ -7754,12 +7767,15 @@ impl Insert<'_> {
     /// The pin's band test (`geometry_bands_clear_other_rails`, #18823, #20532, #16654,
     /// #19967, #24996, [`crate::touch::rail_in_band`]) on every pair of rails of two chains'
     /// blends on one support whose edges share no vertex and that [`crate::touch::meetings`]
-    /// found to meet nowhere: a sample of one rail inside the other's band is refused
+    /// found to meet nowhere: a sample of one rail inside the other's band, on its face (the
+    /// pin's `sample_off_face`), is refused
     /// [`InsertError::BandsCross`] there, which the caller sizes by the bands' fit
     /// (`bands_fit`, the pin's `refuse_overlapping_bands`), as it sizes rails that cross.
     /// Pairs whose edges share a vertex (a chain's neighbours, a corner's) are the corner's
     /// and the meetings'. Each band is judged against its run: its edge and the edges of its
-    /// chain that meet it (#18823).
+    /// chain that meet it (#18823). Rails that meet are not read: the pin reads touching
+    /// rails too, with the middles of the pieces the meetings cut them into (#18178), not
+    /// ported (`PF` row asked in the report).
     ///
     /// (#19967) A sample inside the band near a free end of the run (one no other blended
     /// edge meets), within the band's width of it and farther than that from the run's other
@@ -7899,7 +7915,21 @@ impl Insert<'_> {
                                 _ => InsertError::Stopped,
                             })?;
                         let edges = [a.edge(), b.edge()];
+                        // whether a sample inside the band lies on rail `a`'s face
+                        let mut counted = false;
                         for x in &inside {
+                            // the pin's `sample_off_face`: a sample off its face is dropped,
+                            // beside the edge (#18823) as past its end (#18563)
+                            if !crate::planar_bands::face_holds(
+                                body,
+                                ra.face(),
+                                x.point,
+                                budget,
+                                self.stop,
+                            )? {
+                                continue;
+                            }
+                            counted = true;
                             if let Some(end) = x.past_end {
                                 match self.past_end_band(
                                     &faces,
@@ -7961,7 +7991,7 @@ impl Insert<'_> {
                                 near_ends.push((edges, ra.face(), x.point));
                             }
                         }
-                        if inside.is_empty() && !sampled.contains(&[ca, fa, ia]) {
+                        if !counted && !sampled.contains(&[ca, fa, ia]) {
                             sampled.push([ca, fa, ia]);
                         }
                     }
@@ -8010,8 +8040,8 @@ impl Insert<'_> {
 
     /// The pin's judgement of a sample of rail `a` found in band `b`'s run-on past an end
     /// `end` of `b`'s edge (#18563; [`crate::touch::rail_in_band`]'s
-    /// [`InBand::past_end`](crate::touch::InBand)). A sample off its `face` is dropped
-    /// ([`PastEndBand::Clear`]; the pin's `sample_off_face`). Where other blended edges meet
+    /// [`InBand::past_end`](crate::touch::InBand)), on its `face` (the caller drops one off
+    /// it, the pin's `sample_off_face`). Where other blended edges meet
     /// `b`'s edge at `end` (a corner, #21749), the sample refuses only inside the corner's
     /// wedge ([`crate::touch::in_corner_wedge`], over those edges' blends' rails on `face`,
     /// closed edges left out). At a free end, the caller tests edge `a` (#22798).
@@ -8027,9 +8057,6 @@ impl Insert<'_> {
         let body = self.body;
         let tol = body.resolution().approx().mm();
         let apart = 10.0 * tol;
-        if !crate::planar_bands::face_holds(body, face, sample, budget, self.stop)? {
-            return Ok(PastEndBand::Clear);
-        }
         // `b`'s vertex at `end`, and the other blended edges there
         let Some(edge_b) = body.edge(b) else {
             return Ok(PastEndBand::FreeEnd);

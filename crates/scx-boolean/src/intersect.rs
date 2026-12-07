@@ -25,19 +25,18 @@ use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, Origin, RegionId, ShellRecord, VertexId,
-    VertexRecord,
+    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, Origin, RegionId, ShellId, ShellRecord,
+    VertexId, VertexRecord,
 };
 use scx_num::vector3d::Point3;
 
 use crate::boolean::{Interference, NoItems, interfere};
 use crate::contact::On;
-use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::imprint::{measured, unbounded};
 use crate::points::Point;
-use crate::section::SectionUnsupported;
 use crate::wires::face_shell;
 use scx_curve::Inversion;
 use scx_ssi::analytic::Contact;
@@ -87,6 +86,7 @@ pub(crate) fn wire(
         verts: Vec::new(),
         edges: Vec::new(),
         lone: Vec::new(),
+        cut: BTreeMap::new(),
     };
     w.write(ff)?;
     w.finish(doc)
@@ -108,13 +108,16 @@ pub(crate) enum Beside {
 /// crossings): each section (with [`Beside::Touches`], each tangent section), lying edge,
 /// touch point and merged point the sheet holds on none of its vertices or edges, as
 /// [`wire`] writes them. A piece ending at a vertex of the sheet ends there and joins the
-/// sheet's shell; the others are shells of their own.
+/// sheet's shell; a piece ending inside an edge of the sheet cuts the edge there
+/// ([`Draft::split_edge`]) and ends at the cut, joining that shell; a piece joining two of
+/// the sheet's shells makes them one; the others are shells of their own. The pin's
+/// `create_planar_section_curves` answers the crossings' curves and the tangent curves
+/// beside them as one set of curves, a tangent curve ending on a crossing curve's inside
+/// included; here the two meet at the cut vertex.
 ///
 /// # Errors
 ///
-/// [`SectionUnsupported::TouchBesideSheet`] where a piece beside the sheet meets it inside
-/// one of its edges (the edge would need cutting there) or joins two of its shells; a draft
-/// failure is [`BooleanError::Defect`].
+/// A draft failure is [`BooleanError::Defect`].
 pub(crate) fn wire_beside(
     ops: Operands<'_>,
     found: &Interference,
@@ -134,17 +137,12 @@ pub(crate) fn wire_beside(
         verts: Vec::new(),
         edges: Vec::new(),
         lone: Vec::new(),
+        cut: BTreeMap::new(),
     };
     w.write(ff)?;
     let (body, changes) = w.finish(doc)?;
     let changes = sheet.changes.then(changes, &body, |o| o);
     Ok(Done::new(body, changes, sheet.report))
-}
-
-const fn touch_beside() -> BooleanError {
-    BooleanError::Unsupported(BooleanUnsupported::Section(
-        SectionUnsupported::TouchBesideSheet,
-    ))
 }
 
 /// Whether `p` lies within `zone` of a vertex or an edge of `sheet`.
@@ -191,6 +189,9 @@ struct Wire<'a> {
     edges: Vec<(EdgeId, [VertexId; 2], Point3)>,
     /// Vertices that are no edge's end.
     lone: Vec<VertexId>,
+    /// The vertices cut into the sheet's edges ([`Wire::cut_edge`]), each with the sheet
+    /// shell of the edge's face.
+    cut: BTreeMap<VertexId, ShellId>,
 }
 
 impl Wire<'_> {
@@ -324,18 +325,16 @@ impl Wire<'_> {
             .points
             .get(i)
             .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
-        if let Some(sheet) = self.sheet {
-            if let Some(v) = near_vertex(sheet, p.at, self.zone) {
-                // The sheet's own vertex: kept as it is, its lineage the sheet's.
-                self.verts.push((v, p.at));
-                self.at.insert(i, v);
-                return Ok(v);
-            }
-            if holds(sheet, p.at, self.zone) {
-                return Err(touch_beside());
-            }
+        if let Some(v) = self.sheet.and_then(|s| near_vertex(s, p.at, self.zone)) {
+            // The sheet's own vertex: kept as it is, its lineage the sheet's.
+            self.verts.push((v, p.at));
+            self.at.insert(i, v);
+            return Ok(v);
         }
-        let v = self.fresh(p.at, p.gap)?;
+        let v = match self.sheet {
+            Some(sheet) if holds(sheet, p.at, self.zone) => self.cut_edge(p.at, p.gap)?,
+            _ => self.fresh(p.at, p.gap)?,
+        };
         for (side, on) in Side::BOTH.into_iter().zip(&p.on) {
             for o in on {
                 let entity = match *o {
@@ -347,6 +346,61 @@ impl Wire<'_> {
             }
         }
         self.at.insert(i, v);
+        Ok(v)
+    }
+
+    /// The sheet's edge (or the piece of one an earlier cut left) within the zone of `at`,
+    /// the nearest, cut in two at the foot of `at` on its curve: the new vertex, recorded
+    /// with the shell of the edge's face. `at` lies within the zone of the edge's inside
+    /// and of none of the sheet's vertices ([`holds`], [`near_vertex`]), so the foot is
+    /// inside the edge's interval. The vertex keeps the edge's recorded accuracy
+    /// ([`Draft::split_edge`]), raised to `gap` (the merged point's) plus the foot's
+    /// distance where that is past the zone, as [`Wire::fresh`] records a gap.
+    fn cut_edge(&mut self, at: Point3, gap: f64) -> Result<VertexId, BooleanError> {
+        let written: std::collections::BTreeSet<EdgeId> =
+            self.edges.iter().map(|&(e, _, _)| e).collect();
+        let mut best: Option<(f64, EdgeId, f64, ShellId)> = None;
+        for e in self.draft.edges() {
+            if written.contains(&e.id()) {
+                continue;
+            }
+            let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+                continue;
+            };
+            let Ok(Inversion::Inside(f)) = curve.invert(at, Some(interval)) else {
+                continue;
+            };
+            if f.distance > self.zone || best.is_some_and(|b| b.0 <= f.distance) {
+                continue;
+            }
+            let Some(face) = e.fins().next().map(|fin| fin.face) else {
+                continue;
+            };
+            let shell = self
+                .draft
+                .face(face)
+                .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
+                .record()
+                .sides[0];
+            best = Some((f.distance, e.id(), f.at, shell));
+        }
+        let (off, edge, t, shell) = best.ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+        let (v, _) = self.draft.split_edge(edge, t).map_err(draft_defect)?;
+        let rec = self
+            .draft
+            .vertex_mut(v)
+            .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+        let need = gap + off;
+        // A NaN gap is recorded (refused), never left exact (PF1570).
+        if need.is_nan() || need > self.zone {
+            let had = rec.accuracy.as_ref().map_or(0.0, |r| r.acc.length().mm());
+            if need.is_nan() || need > had {
+                rec.accuracy = Some(measured(need).ok_or_else(unbounded)?);
+            }
+        }
+        let point = rec.point;
+        self.verts.push((v, point));
+        self.cut.insert(v, shell);
         Ok(v)
     }
 
@@ -375,6 +429,42 @@ impl Wire<'_> {
         Ok(Some(e))
     }
 
+    /// The sheet's shells joined by a piece beside it made one: each shell of `merged`'s
+    /// keys gives its faces, wires and lone vertices to the shell it maps to, and goes.
+    fn merge_shells(&mut self, merged: &BTreeMap<ShellId, ShellId>) -> Result<(), BooleanError> {
+        if merged.is_empty() {
+            return Ok(());
+        }
+        let faces: Vec<_> = self
+            .draft
+            .faces()
+            .filter(|f| f.record().sides.iter().any(|s| merged.contains_key(s)))
+            .map(scx_brep::Face::id)
+            .collect();
+        for f in faces {
+            let rec = self
+                .draft
+                .face_mut(f)
+                .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+            for side in &mut rec.sides {
+                *side = joined(merged, *side);
+            }
+        }
+        for (&from, &to) in merged {
+            let gone = self
+                .draft
+                .remove_shell(from)
+                .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+            let into = self
+                .draft
+                .shell_mut(to)
+                .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+            into.wires.extend(gone.wires);
+            into.lone_vertices.extend(gone.lone_vertices);
+        }
+        Ok(())
+    }
+
     /// One shell of the outside region per connected piece: edges joined at vertices, and
     /// each lone vertex that no edge ends at alone.
     fn finish(
@@ -400,24 +490,45 @@ impl Wire<'_> {
             }
         }
         let mut shells: BTreeMap<usize, ShellRecord> = BTreeMap::new();
-        // Beside a sheet: a piece holding a sheet vertex joins the sheet's shell there.
-        let mut into: BTreeMap<usize, scx_brep::ShellId> = BTreeMap::new();
+        // Beside a sheet: a piece holding a sheet vertex (or one cut into a sheet edge)
+        // joins the sheet's shell there; a piece holding two shells' vertices makes them one
+        // (`merged`: each shell to the one it joins, the lowest of its set).
+        let mut into: BTreeMap<usize, ShellId> = BTreeMap::new();
+        let mut merged: BTreeMap<ShellId, ShellId> = BTreeMap::new();
         if let Some(sheet) = self.sheet {
             for (k, &(v, _)) in self.verts.iter().enumerate() {
-                if sheet.vertex(v).is_none() {
+                let s = if let Some(&s) = self.cut.get(&v) {
+                    s
+                } else if sheet.vertex(v).is_some() {
+                    face_shell(sheet, v, RegionId::OUTSIDE)
+                        .ok_or(BooleanError::Defect(BooleanDefect::Build))?
+                } else {
                     continue;
-                }
-                let s = face_shell(sheet, v, RegionId::OUTSIDE)
-                    .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
+                };
+                let s = joined(&merged, s);
                 let root = find(&mut parent, k);
-                if into.insert(root, s).is_some_and(|t| t != s) {
-                    return Err(touch_beside());
+                match into.get(&root).map(|&t| joined(&merged, t)) {
+                    Some(t) if t != s => {
+                        let (lo, hi) = (s.min(t), s.max(t));
+                        for to in merged.values_mut() {
+                            if *to == hi {
+                                *to = lo;
+                            }
+                        }
+                        merged.insert(hi, lo);
+                        into.insert(root, lo);
+                    }
+                    Some(_) => {}
+                    None => {
+                        into.insert(root, s);
+                    }
                 }
             }
+            self.merge_shells(&merged)?;
         }
         for &(e, [v0, _], _) in &self.edges {
             let root = index.get(&v0).map_or(0, |&i| find(&mut parent, i));
-            if let Some(&s) = into.get(&root) {
+            if let Some(s) = into.get(&root).map(|&s| joined(&merged, s)) {
                 self.draft
                     .shell_mut(s)
                     .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
@@ -450,6 +561,11 @@ impl Wire<'_> {
             .finish(&doc)
             .map_err(|_| BooleanError::Defect(BooleanDefect::Build))
     }
+}
+
+/// The shell `s` is now part of: its entry in `merged`, or itself.
+fn joined(merged: &BTreeMap<ShellId, ShellId>, s: ShellId) -> ShellId {
+    merged.get(&s).copied().unwrap_or(s)
 }
 
 /// The root of `i` in a union-find over indices; the root of a set is its lowest index.

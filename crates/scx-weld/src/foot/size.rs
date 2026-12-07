@@ -191,7 +191,27 @@ impl<'a> Joint<'a> {
         let Some(sup) = self.supports.get(i) else {
             return Ok(0.0);
         };
-        let z = sup.leg;
+        self.room_from(i, sup.leg, plan, budget, cx)
+    }
+
+    /// [`Joint::room`] searched down from the leg `z` on support `i`, not its own: from the
+    /// leg a station's feet are found at, where no toe is found at the joint's (the pin's
+    /// `toes_held`, its search from the `no_toe` fit, #25512).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Joint::room`].
+    pub(super) fn room_from(
+        &self,
+        i: usize,
+        z: f64,
+        plan: &Plan,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<f64, BeadError> {
+        let Some(sup) = self.supports.get(i) else {
+            return Ok(0.0);
+        };
         let zone = cx.doc.resolution().zone().mm();
         let ts = self.check_stations(&plan.within);
         // whether the toes hold at `leg`; `Err(at)` where the strip's proof did not finish at
