@@ -130,8 +130,9 @@ pub enum BooleanRefusal {
     /// A tangent hit of `edge` with an edge of this operand that ends at `vertex`, `edge`
     /// already touching `vertex`, the piece between them within coincidence of `edge`, and
     /// the angle between the two edges proved nonzero neither at the vertex nor at the hit:
-    /// both may be tangent, so whether the hit is the vertex's own touch (one point) or a
-    /// tangency of its own (two) is not decided (PF1229).
+    /// both may be tangent, and the other edge does not part from the first past the hit (the
+    /// two run along each other), so whether the hit is the vertex's own touch (one point) or
+    /// a tangency of its own (two) is not decided (PF1229, PF1793).
     TouchUndecided {
         /// The operand of the vertex.
         operand: Operand,

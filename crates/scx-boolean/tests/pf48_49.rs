@@ -788,6 +788,34 @@ fn a_small_block_lowered_inside_the_coincidence_unions_to_the_shared_volume() {
     }
 }
 
+/// PF1770: the pair lowered by 0.004 and 0.0042, inside the coincidence, where the small
+/// block's corner merges with the unit block's 0.0098 away. Its edge to the point where the
+/// two blocks' edges part (0.0128 from the small corner, 0.02 from the unit one) is one edge of
+/// the union, either operand first: 12 faces, 29 edges and 19 vertices, as the pin builds it,
+/// and the shell closes (`V - E + F = 2`). With the small block first the piece between the
+/// two points was read as a scrap of the near point (its reach widened by the corner's gap)
+/// and dropped, the two blocks' copies of the edge stayed apart, and the union had 30 edges
+/// (`V - E + F = 1`), which the contract did not flag: it checks each edge and vertex on its
+/// own and two vertices' clearance, not two edges that share both ends and run within the
+/// coincidence of each other.
+#[test]
+fn a_small_block_lowered_into_the_merge_keeps_one_edge_per_place_either_way() {
+    for h in [0.004, 0.0042] {
+        let (unit, small, _) = lowered_pair(h);
+        for (what, a, b) in [
+            ("unit, small", &unit, &small),
+            ("small, unit", &small, &unit),
+        ] {
+            let what = format!("h {h} {what}");
+            let u = go(a, b, BooleanOp::Union, &what);
+            proved(&u, &what);
+            let [f, e, v] = counts(&u);
+            assert_eq!([f, e, v], [12, 29, 19], "{what}");
+            assert_eq!(v + f, e + 2, "{what}: the shell closes");
+        }
+    }
+}
+
 /// TG45: the same pair lowered past the largest accuracy of the unit block (0.01 at its corner;
 /// 0.0105 and more), where the edge crosses the face for real: the union is the exact shared
 /// volume, to rounding, and has the same 12 faces, 30 edges and 20 vertices at every depth.

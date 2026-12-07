@@ -1009,9 +1009,14 @@ fn floor_sides(b: &Brep) -> Vec<FaceId> {
 /// Parts on z = 0 to 50 with a notch r 1.2, 10 deep, through the rim at (0, 10): a cylinder
 /// r 10, a block 20 x 20 and a frustum r 25 to 10. Their sides drafted 3 degrees about the
 /// floor pass the notch's wall at the top: leaning in to y 7.38 (frustum 7.14), short of the
-/// wall's y 8.8, leaning out to 12.62 (12.79), past its 11.2. The refusal names the side,
-/// the wall and a corner of the notch on the rim. A round side leaning in builds instead
-/// (row `PF1446`: the notch lies inside the old wall, the body less the radial sweep,
+/// wall's y 8.8, leaning out to 12.62 (12.79), past its 11.2. Leaning out, the side passes
+/// outside the notch over its whole height (row `PF1764`, the pin's #18252 `covered_recess`):
+/// the notch closes into a pocket, the drafted part less the notch's whole disc over its 10 of
+/// height, the pin's 20138.347563289, 25653.301548989 and 58045.321477400, with the pin's
+/// counts ([5, 6, 4] faces, edges and vertices; the block [8, 15, 10]). The block leaning in
+/// is refused, naming the side, the wall and a corner of the notch on the rim (the pin's
+/// `SideMissesFace`; scx-offset takes the notch off first, PF1748). A round side leaning in
+/// builds (row `PF1446`: the notch lies inside the old wall, the body less the radial sweep,
 /// [`a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form`]).
 ///
 /// Truth for the bound: the side's radius (or y) `h0 - k z` is in the wall's 8.8 to 11.2 only
@@ -1019,7 +1024,7 @@ fn floor_sides(b: &Brep) -> Vec<FaceId> {
 /// (+-1.2, 10, 50), and the one at y 8.8 or 11.2 is nearer than that and a step of 1.2 each
 /// way across; the bound found is more than a third of that and no more than it.
 #[test]
-fn a_side_drafted_past_a_notch_in_its_rim_is_refused_naming_the_wall() {
+fn a_side_drafted_past_a_notch_in_its_rim_closes_it_or_is_refused_naming_the_wall() {
     let d = doc();
     let cyl = |at: Point3, r: f64, h: f64| {
         let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
@@ -1050,11 +1055,30 @@ fn a_side_drafted_past_a_notch_in_its_rim_is_refused_naming_the_wall() {
             .unwrap()
             .body;
         let sides = floor_sides(&body);
+        // leaning out: the pocket (PF1764)
+        let pocket = draft(&body, &sides, &floor(), up(), -3.0 * DEG)
+            .unwrap_or_else(|e| panic!("part {i} out: {e:?}"));
+        let want = [20_138.347_563_289, 25_653.301_548_989, 58_045.321_477_400][i];
+        let got = vol(&pocket.body);
+        assert!(
+            (got - want).abs() < 1e-9 * want,
+            "part {i} out: {got} vs {want}"
+        );
+        let counts = [
+            pocket.body.faces().count(),
+            pocket.body.edges().count(),
+            pocket.body.vertices().count(),
+        ];
+        assert_eq!(
+            counts,
+            if i == 1 { [8, 15, 10] } else { [5, 6, 4] },
+            "part {i}"
+        );
         // a round side leaning in contracts past the notch (the test below)
         let angles: &[f64] = if *k0 > 0.0 || i == 0 {
-            &[-3.0 * DEG]
+            &[]
         } else {
-            &[3.0 * DEG, -3.0 * DEG]
+            &[3.0 * DEG]
         };
         for &angle in angles {
             let DraftRefusal::MissesWall {

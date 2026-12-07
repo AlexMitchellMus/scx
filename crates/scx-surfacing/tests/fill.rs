@@ -155,7 +155,11 @@ fn a_ball_corner_is_patched_tangent_to_its_rounds() {
     };
     let p = with_cx(|cx| patch_edges(&b, &at, &spec, cx)).unwrap();
     let s = p.featured.body.body();
-    assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Tangent, 3));
+    // The corner stands as a height field over its plane: the matched fill with its tangent
+    // rows (row PF1792), one face.
+    assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Matched, 1));
+    let m = p.hole.matched.unwrap();
+    assert!(m.angle <= m.angle_tol, "{m:?}");
     // The patch stays in the ball's corner cube of side 3.
     assert!((vol(s) - truth).abs() < 27.0, "{} {truth}", vol(s));
     // The same asked edge by edge.
@@ -195,15 +199,21 @@ fn the_ball_corner_at_g0_g1_and_g2() {
     assert!(open_edges(s).is_empty());
     assert_eq!(p.holes.len(), 1);
     let h = &p.holes[0];
+    // The corner stands as a height field over its plane, so asked G1 it takes the matched
+    // fill with its tangent rows only (row PF1792; it was the tangent n-sided patch of three
+    // faces, made tangent at its sides' ends and middles only): one face, every join far
+    // nearer tangent than the plain patch's.
     assert_eq!(
         (h.fill, h.edges.len(), h.faces.len()),
-        (Fill::Tangent, 3, 3)
+        (Fill::Matched, 3, 1)
     );
-    assert!(h.jumps.is_empty());
-    // Each side is two of the patch's edges, each joined to its cylinder; the patch is
-    // made tangent at the sides' ends and middles only, so the joins are measured and
-    // not proved, and lie far nearer tangent than the plain patch's.
-    assert_eq!(h.joins.len(), 6, "{:?}", h.joins);
+    assert!(h.jumps.is_empty() && h.inner.is_empty());
+    let m1 = h.matched.unwrap();
+    assert!(
+        m1.angle <= m1.angle_tol && m1.curvature_tol.is_infinite(),
+        "{m1:?}"
+    );
+    assert_eq!(h.joins.len(), 3, "{:?}", h.joins);
     for j in &h.joins {
         assert!(h.faces.contains(&j.faces[0]), "{j:?}");
     }
@@ -213,14 +223,6 @@ fn the_ball_corner_at_g0_g1_and_g2() {
         h.joins,
         plain.holes[0].joins
     );
-    // Inside the patch its faces are proved G1.
-    assert_eq!(h.inner.len(), 3);
-    for j in &h.inner {
-        assert!(
-            matches!(j.tangency, Tangency::Within { angle } if angle <= G1_ANGLE),
-            "{j:?}"
-        );
-    }
     // The patch stays in the ball's corner cube of side 3.
     assert!((vol(s) - truth).abs() < 27.0, "{} {truth}", vol(s));
     // The picks in any order, repeated, are the same hole.

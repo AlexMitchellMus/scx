@@ -112,7 +112,7 @@ pub struct MatchedSpec {
     /// How far (radians) its normal may turn from a G1/G2 neighbour's.
     pub angle_tol: f64,
     /// How far (1/length) its normal curvature across the loop may be from a G2 neighbour's,
-    /// clear of the corners' fades.
+    /// clear of the corners' fades; infinite where no station asks G2 (a G1 fill).
     pub curvature_tol: f64,
 }
 
@@ -169,43 +169,19 @@ pub fn fill_matched(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<MatchedFill, PatchError> {
-    if sides == 0 || sides.saturating_mul(16) > MAX_LOOP_POINTS / 2 {
-        return Err(PatchError::Refused(PatchRefusal::Count { given: sides }));
-    }
+    count_sides(sides)?;
     let positive = |x: f64| x.is_finite() && x > 0.0;
-    if !(positive(spec.tol) && positive(spec.angle_tol) && positive(spec.curvature_tol)) {
+    // The curvature tolerance may be infinite: a G1 fill asks no curvature.
+    if !(positive(spec.tol) && positive(spec.angle_tol) && spec.curvature_tol > 0.0) {
         return Err(PatchError::Refused(PatchRefusal::MatchSpec));
     }
-    let mut sample = |ts: &[f64]| -> Result<Vec<Vec<Station>>, PatchError> {
-        (0..sides)
-            .map(|k| {
-                let got = stations(k, ts)?;
-                if got.len() == ts.len() && got.iter().all(finite_station) {
-                    Ok(got)
-                } else {
-                    Err(PatchError::Refused(PatchRefusal::Neighbour(k)))
-                }
-            })
-            .collect()
-    };
-    let mut per = 16usize;
-    let mut fit = sample(&(0..per).map(|i| i as f64 / per as f64).collect::<Vec<_>>())?;
+    let mut per = FIRST_PER_SIDE;
+    let mut fit = sample(sides, stations, &fitted_at(per))?;
     let mut best = Shortfall::default();
     let mut level = MIN_SPANS;
     loop {
-        let check = sample(
-            &(0..per)
-                .map(|i| (i as f64 + 0.5) / per as f64)
-                .collect::<Vec<_>>(),
-        )?;
-        // The loop in order: fitted and checked stations alternating, side by side.
-        let mut all: Vec<(Station, bool)> = Vec::with_capacity(2 * per * sides);
-        for (f, c) in fit.iter().zip(&check) {
-            for (a, b) in f.iter().zip(c) {
-                all.push((*a, true));
-                all.push((*b, false));
-            }
-        }
+        let check = sample(sides, stations, &checked_at(per))?;
+        let all = in_order(&fit, &check);
         match fit_round(&all, spec, level, budget, stop)? {
             Round::Done(fill) => return Ok(*fill),
             Round::Denser(s, at) => {
@@ -232,6 +208,98 @@ pub fn fill_matched(
         angle: best.angle,
         curvature: best.curvature,
     }))
+}
+
+/// Whether the loop of `sides` sides stands as a height field over its plane where
+/// [`fill_matched`] reads it first (its first round's stations, [`FIRST_PER_SIDE`] fitted and
+/// as many checked per side): the loop projects onto the plane of its fitted stations without
+/// running along its normal, folding back or crossing itself, and no face across stands along
+/// that normal. A caller choosing between the matched fill and another route decides by this
+/// before filling; `false` is [`fill_matched`]'s [`PatchUnsupported::NotHeightField`] or
+/// [`PatchUnsupported::StandsAlong`] at its first round. Denser rounds can still refuse.
+///
+/// # Errors
+///
+/// [`PatchRefusal::Count`] for no side or too many; [`PatchRefusal::Neighbour`] for a side
+/// whose stations are not finite or not as many as asked; what `stations` returns.
+pub fn stands_as_height_field(
+    sides: usize,
+    stations: &mut StationsFn<'_>,
+) -> Result<bool, PatchError> {
+    count_sides(sides)?;
+    let fit = sample(sides, stations, &fitted_at(FIRST_PER_SIDE))?;
+    let check = sample(sides, stations, &checked_at(FIRST_PER_SIDE))?;
+    let all = in_order(&fit, &check);
+    let fitted: Vec<Point3> = all
+        .iter()
+        .filter(|(_, f)| *f)
+        .map(|(s, _)| s.point)
+        .collect();
+    let projected = loop_frame(&fitted).and_then(|frame| {
+        let rows = rows(&all, &frame)?;
+        let points: Vec<Point3> = all.iter().map(|(s, _)| s.point).collect();
+        let uv: Vec<[f64; 2]> = rows.iter().map(|r| r.q).collect();
+        check_projectable(&points, &uv)
+    });
+    match projected {
+        Ok(()) => Ok(true),
+        Err(PatchError::Unsupported(
+            PatchUnsupported::NotHeightField | PatchUnsupported::StandsAlong,
+        )) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Stations per side in [`fill_matched`]'s first round, fitted (and as many checked).
+const FIRST_PER_SIDE: usize = 16;
+
+/// [`PatchRefusal::Count`] for no side or more than the loop's stations allow.
+fn count_sides(sides: usize) -> Result<(), PatchError> {
+    if sides == 0 || sides.saturating_mul(FIRST_PER_SIDE) > MAX_LOOP_POINTS / 2 {
+        return Err(PatchError::Refused(PatchRefusal::Count { given: sides }));
+    }
+    Ok(())
+}
+
+/// The fitted stations' side parameters at `per` a side: `i / per`.
+fn fitted_at(per: usize) -> Vec<f64> {
+    (0..per).map(|i| i as f64 / per as f64).collect()
+}
+
+/// The checked stations' side parameters at `per` a side, halfway between the fitted ones.
+fn checked_at(per: usize) -> Vec<f64> {
+    (0..per).map(|i| (i as f64 + 0.5) / per as f64).collect()
+}
+
+/// Every side's stations at `ts`.
+fn sample(
+    sides: usize,
+    stations: &mut StationsFn<'_>,
+    ts: &[f64],
+) -> Result<Vec<Vec<Station>>, PatchError> {
+    (0..sides)
+        .map(|k| {
+            let got = stations(k, ts)?;
+            if got.len() == ts.len() && got.iter().all(finite_station) {
+                Ok(got)
+            } else {
+                Err(PatchError::Refused(PatchRefusal::Neighbour(k)))
+            }
+        })
+        .collect()
+}
+
+/// The loop in order: fitted and checked stations alternating, side by side (`true` for a
+/// fitted one).
+fn in_order(fit: &[Vec<Station>], check: &[Vec<Station>]) -> Vec<(Station, bool)> {
+    let mut all = Vec::with_capacity(2 * fit.iter().map(Vec::len).sum::<usize>());
+    for (f, c) in fit.iter().zip(check) {
+        for (a, b) in f.iter().zip(c) {
+            all.push((*a, true));
+            all.push((*b, false));
+        }
+    }
+    all
 }
 
 fn finite_station(s: &Station) -> bool {
