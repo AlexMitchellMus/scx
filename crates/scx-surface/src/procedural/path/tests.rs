@@ -280,6 +280,48 @@ fn the_twist_and_end_scale_are_the_laws() {
     assert!((w0.cross(w1).normalized().unwrap().as_vec() - Vec3::Z).length() <= 1e-12);
 }
 
+/// SD141: a line swept up a line and round a quarter bend, scaled. Its `u` lines turn at
+/// another rate past the joint, so the net is cut there, continuous across it (the knot
+/// `p` times), and each side fitted on its own: the line's side, where the surface is affine
+/// in `u`, is one span, and the generator, a line, is of degree 1 across (the surface is
+/// affine in `v`). Each within the bound of the definition, which holds at the joint from
+/// either side.
+#[test]
+fn a_net_is_cut_at_a_joint_and_a_line_is_one_span_of_degree_one() {
+    let pieces = [
+        line(p(0.0, 0.0, 0.0), p(0.0, 10.0, 0.0)),
+        arc(p(5.0, 10.0, 0.0), p(0.0, 10.0, 0.0), p(5.0, 15.0, 0.0)),
+    ];
+    let pa = path(&pieces);
+    let m = PathMotion::new(pa, 0.0, 1.5, res()).unwrap();
+    let g =
+        Curve::Line(scx_curve::Line::new(p(-1.0, 0.0, -1.0), Vec3::new(2.0, 0.0, 2.0)).unwrap());
+    let s = Procedural::new(Sweep::new(&g, Extent1d::new(0.0, 1.0).unwrap(), m).unwrap()).unwrap();
+    assert!(
+        matches!(s.proof(), NetProof::Certified { .. }),
+        "{:?}",
+        s.proof()
+    );
+    let net = s.net();
+    let ku = net.knots(ParamAxis::U);
+    let at = |t: f64| ku.iter().filter(|&&k| k == t).count();
+    assert_eq!(at(10.0), net.degree(ParamAxis::U), "{ku:?}");
+    assert!(!ku.iter().any(|&k| 0.0 < k && k < 10.0), "{ku:?}");
+    assert_eq!(net.degree(ParamAxis::V), 1);
+    assert_eq!(net.knots(ParamAxis::V), &[0.0, 0.0, 1.0, 1.0]);
+    net_within(&s, 23, 5);
+    for v in [0.0, 0.3, 1.0] {
+        for side in [Approach::Below, Approach::Above] {
+            let q = Point3::from_array(net.point([10.0, v], [side, Approach::Above]).unwrap());
+            let gap = (q - s.point(Point2::new(10.0, v))).length();
+            assert!(
+                gap <= s.bound() + 64.0 * f64::EPSILON * size(&s),
+                "{v} {side:?} {gap}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_surface_is_continuous_across_joints_and_its_jet_is_right_sided() {
     let s = tube(&wire());

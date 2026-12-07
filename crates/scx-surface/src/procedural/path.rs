@@ -36,8 +36,11 @@
 //! # The net
 //!
 //! `FT7`'s certified fit ([`approximate`]) of the definition over its domain, cubic in both
-//! directions, aimed at the resolution's approximation tolerance, the pieces' joints and the
-//! profile's breaks its breaks. Its work is bounded by `FT7`'s constant control-point cap, not
+//! directions (of degree 1 across a line's sweep, which is affine in `v`), aimed at the
+//! resolution's approximation tolerance, the pieces' joints and the profile's breaks its
+//! breaks. Each joint is a kink of the fit: off the path the surface's `u` partial steps
+//! there (the frame turns at another rate), so the net is cut there and only continuous
+//! across it, each piece fitted on its own (SD141). Its work is bounded by `FT7`'s constant control-point cap, not
 //! by a budget: the fit is part of building the value. Where the certificate does not come
 //! within the aim (the cap reached, or the aim under the evaluation's rounding) the net is
 //! kept with the bound reached, and [`Procedural::proof`](super::Procedural::proof) says
@@ -523,8 +526,13 @@ impl PathMotion {
         let one = l(1.0);
         // The profile turned about the twist's axis and scaled, where it is drawn.
         let w = g - self.start.map(l);
-        let (st, ct) = (l(self.twist) * f).sin_cos();
-        let w = rotate(self.axis.as_vec().map(l), st, ct, w);
+        // No twist turns nothing: the rotation by the angle 0 is skipped, not enclosed.
+        let w = if self.twist == 0.0 {
+            w
+        } else {
+            let (st, ct) = (l(self.twist) * f).sin_cos();
+            rotate(self.axis.as_vec().map(l), st, ct, w)
+        };
         let w = w * (one + l(self.end_scale - 1.0) * f);
         let s = a - l(leg.start);
         let mend = leg.mend.map(l) * (one - s / l(leg.length));
@@ -673,6 +681,26 @@ impl SurfaceFn<3> for Source<'_> {
         }
     }
 
+    /// The pieces' joints in `u`: the surface is only continuous across one (module docs).
+    fn joints(&self, axis: ParamAxis) -> &[f64] {
+        match axis {
+            ParamAxis::U => &self.breaks[0],
+            ParamAxis::V => &[],
+        }
+    }
+
+    /// The pieces' joints in `u`, every one a kink. The path is tangent-continuous there, but
+    /// the frame's turning rate steps (a line meets an arc, or an arc one of another radius or
+    /// axis), so `R(a) w` turns at another rate on either side and `S_u` steps off the path
+    /// (the surface is G1, its `u` lines' lengths differing); a gap the definition closes
+    /// across a piece steps it too. A net once or more differentiable across it closes on the
+    /// step only by halving towards it down to the aim (SD141: the 127 spans of a scaled
+    /// triangle's wall up a line and round a bend, most of them within a span of the joint);
+    /// cut there and continuous across it, each side is fitted on its own smooth piece.
+    fn kinks(&self, axis: ParamAxis) -> &[f64] {
+        self.joints(axis)
+    }
+
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
         let (lo, hi) = v.ends();
         let g = self.profile.point(v, lo + (hi - lo) / 2.0);
@@ -724,12 +752,18 @@ pub(super) fn fit(
         over,
         breaks: [motion.joints(), profile_breaks(profile)],
     };
+    // A line's sweep is affine in `v` (`S(u, v)` is `R(a) k(a)` applied to a point affine in
+    // `v`): degree 1 across holds it exactly, as the pin's skin of lines does (SD141).
+    let across = match profile.shape {
+        Shape::Closed(super::Closed::Line { .. }) => 1,
+        _ => 3,
+    };
     // The cap bounds the work; nothing else stops the fit.
     let fit = approximate(
         &source,
         &SurfaceAim {
             within: motion.aim,
-            degrees: (3, 3),
+            degrees: (3, across),
         },
         &mut Budget::unlimited(),
         &Stop::new(),

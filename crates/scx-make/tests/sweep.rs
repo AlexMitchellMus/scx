@@ -1008,6 +1008,25 @@ fn triangle_on_path_at(at: f64, pieces: &[Piece], frame: &PathFrame) -> Result<B
     .map(|m| m.body)
 }
 
+/// The oracle's tolerances for a law sweep's body: a scaled or twisted wall's rails are rows
+/// of its net, each within the net's certified bound of the definition the pcurves lie on,
+/// at most the aim (SD141: fitted to the aim, cut at the path's joints; the net halved
+/// towards a joint was finer than that by accident).
+fn within_nets(body: &Brep) -> Tolerance {
+    let bound = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Procedural(p) => Some(p.bound()),
+            _ => None,
+        })
+        .fold(0.0_f64, f64::max);
+    assert!(bound <= 5e-6, "{bound}");
+    Tolerance {
+        space: bound.max(Tolerance::default().space),
+        ..Tolerance::default()
+    }
+}
+
 /// PF1788 (SolidCraft's `a_controlled_sweep_takes_a_profile_drawn_part_way_along_its_path_as_its_start`,
 /// "scaled", drawn at the path's start): up a line of 30 and round a quarter bend of radius 5,
 /// the triangle scaled to 1.5 at the end. Untwisted, it reaches only `2 x 1.5 = 3` towards the
@@ -1043,7 +1062,7 @@ fn a_scaled_profile_swept_round_a_bend_is_clear_of_its_axis_by_its_reach_towards
         + 1.6 * 2.0 * length * (5.0 * (cube - s3) / 3.0 + (fourth - s4) / 6.0);
     let got = measure_to(&body, 1e-10).unwrap();
     assert_within(got.volume, got.error.volume, want, "scaled round the bend");
-    let bad = violations(&body.edit(), Tolerance::default());
+    let bad = violations(&body.edit(), within_nets(&body));
     assert!(bad.is_empty(), "{bad:?}");
     // Scaled to 3 it reaches 6 towards the centre, past the radius 5: refused by name.
     match triangle_on_path_at(-15.0, &pieces, &scaled(3.0)) {
@@ -1643,7 +1662,7 @@ fn a_profile_by_laws_drawn_part_way_is_carried_back_to_the_start() {
             measure_to(&triangle_on_path_at(-15.0, &pieces, &frame).unwrap(), 1e-10).unwrap();
         let body =
             triangle_on_path_at(0.0, &pieces, &frame).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        let bad = violations(&body.edit(), Tolerance::default());
+        let bad = violations(&body.edit(), within_nets(&body));
         assert!(bad.is_empty(), "{what}: {bad:?}");
         let got = measure_to(&body, 1e-10).unwrap();
         assert!(
