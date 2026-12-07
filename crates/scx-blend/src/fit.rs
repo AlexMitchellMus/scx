@@ -448,6 +448,71 @@ pub(crate) fn largest_size_on_its_faces(
     Ok(found)
 }
 
+/// The pin's `largest_round_reaching_its_face` (#18506): the largest radius of the ball that
+/// touches face `rail` of `ball` at a point of one of that face's side edges (an edge of it
+/// other than the blended `edge`, at an end of `edge`) and the other face ([`ball_through`],
+/// up to twice `own`), with the face and that point: below it the ball's contact comes back
+/// onto the face across those edges. Each side edge is read at [`STEPS`] + 1 even stations,
+/// then [`GOLDEN`] golden-section steps about the largest, as the pin reads it. `None` where
+/// no point has such a ball.
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+pub(crate) fn largest_reaching_face(
+    body: &Brep,
+    edge: EdgeId,
+    ball: &Ball<'_>,
+    rail: usize,
+    own: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, FitSite)>, InsertError> {
+    let (Some(blended), Some(&face)) = (body.edge(edge), ball.faces.get(rail)) else {
+        return Ok(None);
+    };
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    let ends = [blended.start().id(), blended.end().id()];
+    let max = 2.0 * own;
+    let mut found: Option<(f64, FitSite)> = None;
+    let mut seen: Vec<EdgeId> = Vec::new();
+    for u in f.uses() {
+        let e = u.edge();
+        if e.id() == edge || seen.contains(&e.id()) {
+            continue;
+        }
+        seen.push(e.id());
+        if !(ends.contains(&e.start().id()) || ends.contains(&e.end().id())) {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let at = |s: f64| {
+            curve.point(interval.min() + (interval.max() - interval.min()) * s.clamp(0.0, 1.0))
+        };
+        // the largest radius is the least of its negative; no ball is no bound
+        let mut less_size = |s: f64, budget: &mut Budget| -> Result<f64, InsertError> {
+            Ok(
+                ball_through(ball, rail, at(s), max, [1.0, 1.0], budget, stop)?
+                    .map_or(f64::INFINITY, |through| -through.rho),
+            )
+        };
+        let (least, s) = least_along(&mut less_size, budget)?;
+        let rho = -least;
+        if rho.is_finite() && rho > 0.0 && found.is_none_or(|(r, _)| rho > r) {
+            let site = FitSite {
+                face,
+                at: Some(at(s)),
+            };
+            found = Some((rho, site));
+        }
+    }
+    Ok(found)
+}
+
 /// One of the two constant balls [`corner_leaves_face`] reads: its blended edge and its ball.
 pub(crate) struct Round<'a> {
     /// The blended edge.
@@ -601,6 +666,37 @@ fn rolls_through(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<bool>, InsertError> {
+    let section = section_at(
+        ball,
+        supports,
+        through.t,
+        through.rho,
+        rolled.accuracy,
+        budget,
+        stop,
+    )?;
+    Ok(section
+        .and_then(|feet| feet.get(rail).copied())
+        .map(|on| (on - q).length() <= rolled.tolerance))
+}
+
+/// The feet of the ball of radius `rho` on `supports` (the ball's surfaces, its sides) in its
+/// section at the blended edge's `t`, solved from the edge's point dropped on each surface,
+/// unproved as the pin's are; `None` where the section does not settle to a share of
+/// `accuracy` (the pin's `ball_section_at` and `is_ball_at`).
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+fn section_at(
+    ball: &Ball<'_>,
+    supports: &[std::sync::Arc<Surface>; 2],
+    t: f64,
+    rho: f64,
+    accuracy: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point3; 2]>, InsertError> {
     use scx_curve::{Curve2, Line2};
     use scx_num::units::Length;
     use scx_num::vector2d::Vec2;
@@ -618,12 +714,12 @@ fn rolls_through(
             Support::new(s1.clone(), side1, Curve2::Line(line)),
         ],
         curve.clone(),
-        Size::Constant(Length::from_mm(through.rho)),
+        Size::Constant(Length::from_mm(rho)),
         Section::Circle,
     ) else {
         return Ok(None);
     };
-    let p = curve.point(through.t);
+    let p = curve.point(t);
     let mut seed = [Point2::ORIGIN; 2];
     for (slot, surface) in seed.iter_mut().zip(ball.surfaces) {
         match foot(surface, p, None, budget, stop)? {
@@ -632,14 +728,64 @@ fn rolls_through(
         }
     }
     budget.charge(1)?;
-    let section = match blend.feet_from(through.t, seed) {
-        Ok(n) if n.residual <= crate::trace::SETTLED * rolled.accuracy => n,
-        _ => return Ok(None),
+    Ok(match blend.feet_from(t, seed) {
+        Ok(n) if n.residual <= crate::trace::SETTLED * accuracy => Some(n.feet),
+        _ => None,
+    })
+}
+
+/// The pin's sections of `untraced_round_leaves_its_face`: at each edge parameter strictly
+/// between the blended edge's ends at this many even steps, the ball's section is judged.
+const UNTRACED_STEPS: usize = 8;
+
+/// The pin's judge in `untraced_round_leaves_its_face` (#18506): whether the ball of radius
+/// `own` on `ball`'s surfaces has its contact on face `rail` off that face at every section
+/// judged, at [`UNTRACED_STEPS`] even steps strictly inside the blended edge
+/// ([`section_at`], within a share of `accuracy`); a section not found is not judged, and at
+/// least one must be. `false` where any judged contact is on the face or near its boundary,
+/// or where the face cannot tell.
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+pub(crate) fn wholly_off_face(
+    body: &Brep,
+    ball: &Ball<'_>,
+    rail: usize,
+    own: f64,
+    accuracy: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    use scx_brep::UvSide;
+    let (Some(&face), Some(&surface)) = (ball.faces.get(rail), ball.surfaces.get(rail)) else {
+        return Ok(false);
     };
-    Ok(section
-        .feet
-        .get(rail)
-        .map(|&on| (on - q).length() <= rolled.tolerance))
+    let Some(f) = body.face(face) else {
+        return Ok(false);
+    };
+    let supports = ball.surfaces.map(|s| std::sync::Arc::new(s.clone()));
+    let (_, interval, _) = ball.spine;
+    let mut judged = false;
+    for step in 1..UNTRACED_STEPS {
+        #[allow(clippy::cast_precision_loss)] // step < UNTRACED_STEPS, small
+        let share = step as f64 / UNTRACED_STEPS as f64;
+        let t = interval.min() + (interval.max() - interval.min()) * share;
+        let Some(feet) = section_at(ball, &supports, t, own, accuracy, budget, stop)? else {
+            continue;
+        };
+        let Some(&on) = feet.get(rail) else {
+            continue;
+        };
+        let Some(uv) = foot(surface, on, None, budget, stop)? else {
+            return Ok(false);
+        };
+        judged = true;
+        if f.contains_uv(uv) != Some(UvSide::Outside) {
+            return Ok(false);
+        }
+    }
+    Ok(judged)
 }
 
 /// The least of `f` over `[0, 1]` and where it is, as the pin finds it: at the [`STEPS`] + 1
