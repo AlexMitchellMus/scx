@@ -56973,4 +56973,5 @@ ported: `p1::seams_onto_iso_curves` and `p1::seam_iso_curve` (#26315: the closed
 not-needed, ledger-offset-8 slice 1), `reach::edge_interval_maximum_to` (#26769: a field rename
 only), `p2::opening_tube` (#25614: `refuse_closing_opening` ported, ledger-offset-5 slice 1,
 PF1867). sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none.
-pin-shape: none.
+pin-shape: none. `p1::edgeuse_across_collapsed_face` keeps partial (its earlier reasons); its
+#25318 delta (`is_collapsed_rail`) is replaced by `scx_offset::strip`.
