@@ -627,31 +627,29 @@ impl Piece {
         if !(su || sv) {
             return Ok(Vec::new());
         }
-        let mut parts = vec![(self.lo, self.hi, self.net.clone())];
-        if su {
-            parts = parts
+        // Each part halved straight from its net (row SD157: the whole net was copied first).
+        let halve_u = |lo: Point2, hi: Point2, net: &[Hb]| {
+            let (a, b) = halved(net, self.degrees, true);
+            [
+                (lo, Point2::new(m.x, hi.y), a),
+                (Point2::new(m.x, lo.y), hi, b),
+            ]
+        };
+        let halve_v = |lo: Point2, hi: Point2, net: &[Hb]| {
+            let (a, b) = halved(net, self.degrees, false);
+            [
+                (lo, Point2::new(hi.x, m.y), a),
+                (Point2::new(lo.x, m.y), hi, b),
+            ]
+        };
+        let parts: Vec<(Point2, Point2, Vec<Hb>)> = match (su, sv) {
+            (true, false) => halve_u(self.lo, self.hi, &self.net).into(),
+            (false, _) => halve_v(self.lo, self.hi, &self.net).into(),
+            (true, true) => halve_u(self.lo, self.hi, &self.net)
                 .into_iter()
-                .flat_map(|(lo, hi, net)| {
-                    let (a, b) = halved(&net, self.degrees, true);
-                    [
-                        (lo, Point2::new(m.x, hi.y), a),
-                        (Point2::new(m.x, lo.y), hi, b),
-                    ]
-                })
-                .collect();
-        }
-        if sv {
-            parts = parts
-                .into_iter()
-                .flat_map(|(lo, hi, net)| {
-                    let (a, b) = halved(&net, self.degrees, false);
-                    [
-                        (lo, Point2::new(hi.x, m.y), a),
-                        (Point2::new(lo.x, m.y), hi, b),
-                    ]
-                })
-                .collect();
-        }
+                .flat_map(|(lo, hi, net)| halve_v(lo, hi, &net))
+                .collect(),
+        };
         let mut out = Vec::with_capacity(parts.len());
         for (lo, hi, net) in parts {
             out.extend(Self::below(lo, hi, self.degrees, net, target_sq)?);
@@ -662,7 +660,44 @@ impl Piece {
 
 /// A net of degrees `(du, dv)` halved in `u` (`along_u`) or in `v`.
 pub(crate) fn halved(net: &[Hb], degrees: (usize, usize), along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
+    if degrees == (3, 3)
+        && let Ok(net) = <&[Hb; 16]>::try_from(net)
+    {
+        return halved_bicubic(net, along_u);
+    }
     split_net(net, degrees, along_u, mid)
+}
+
+/// [`halved`] of a bicubic net: each line's de Casteljau levels written out, the same
+/// midpoints of the same points as [`split_net`] makes, so the same parts bit for bit
+/// (row SD157: the patches a NURBS inversion halves are bicubic, and the general levels'
+/// buffer and lookups were most of a halving's work).
+fn halved_bicubic(net: &[Hb; 16], along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
+    let (mut lower, mut upper) = (*net, *net);
+    let put = |part: &mut [Hb; 16], k: usize, x: Hb| {
+        if let Some(slot) = part.get_mut(k) {
+            *slot = x;
+        }
+    };
+    for line in 0..4 {
+        let idx = |t: usize| if along_u { t * 4 + line } else { line * 4 + t };
+        let p = |t: usize| {
+            net.get(idx(t))
+                .copied()
+                .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
+        };
+        let (p0, p1, p2, p3) = (p(0), p(1), p(2), p(3));
+        let (a, b, c) = (mid(&p0, &p1), mid(&p1, &p2), mid(&p2, &p3));
+        let (d, e) = (mid(&a, &b), mid(&b, &c));
+        let f = mid(&d, &e);
+        for (k, x) in [(0, p0), (1, a), (2, d), (3, f)] {
+            put(&mut lower, idx(k), x);
+        }
+        for (k, x) in [(3, p3), (2, c), (1, e), (0, f)] {
+            put(&mut upper, idx(k), x);
+        }
+    }
+    (lower.to_vec(), upper.to_vec())
 }
 
 /// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v` at the fraction `s` in
