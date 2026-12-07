@@ -56736,6 +56736,32 @@ edgeuse periodic adapters were moved by ledger-offset-6 before this slice).
 sampled: none new. retries: none. slow-downs: none (tests and ledger; one doc line in
 scx-surface). solidcore bugs: none. pin-shape: none.
 
+## ledger-blend-13 slice 2 as built (12-06, area-ledger-blend-13-2): a rail touching its face's far edge, PF1891
+
+The fin whose far side is a z cylinder about `(-9, 0)`, 1 thick at its middle, rounded or chamfered at exactly 1: the rail touches the far edge at one point and is off the face elsewhere. The pin rolls it fully over (`process_full_roll_over`). scx started its trace at the edge's middle, where the foot lies on that edge (Near). It read no crossing either way (Unsettled NoCrossing) and refused TooLarge.
+
+- `trace/rest.rs` `touches`, beside PF835's straight-edge `rests`: a curved edge of the plane face touches the straight rail when
+  - the foot lies within the zone of the edge, read by the coincidence rule (`zone_reach_3d`: the zone plus the rounding of copies),
+  - the edge runs along the rail there, within the zone over the round's width,
+  - and the edge bends into the face (its curvature toward the edge rounded is positive).
+  The rail is then outside the face except where it is within the zone of the edge, so the face beyond it has no width. The round is read as off (StartsOutside), as for a rail resting on a straight edge, and the roll-over ends it on the edge.
+- An edge bending away from the face (a concave far side touched from inside) keeps the round on its face, as the pin does. Equal curvature is not read.
+- An enclosure test (`Curve::enclose_over`) skips edges farther than the zone from the foot before inverting.
+- Only a touch at the first station (the edge's middle) is read. A touch elsewhere along the rail is not; no case for it.
+- PF1892 (0.99999, where the rail leaves twice inside the zone) is now also read off, its gap 9.99999999984e-6 being within the zone. It fails later, in the crease Boolean (scx-boolean imprint, Defect Trace on the body's face 11). It moves to ledger-boolean-5 and its test stays ignored.
+
+Tests (scx-blend `tests/full_roll_over.rs`, pin-recorded volumes):
+- `a_rail_touching_its_far_edge_at_one_point_builds_as_the_pin`: un-ignored (round and chamfer at 1).
+- New `a_rail_touching_an_edge_bending_away_from_its_face_stays_on_it_as_the_pin`: the `finin` fin, far side the concave cylinder about `(11, 0)`, at 0.999, 1, 1.00001 and chamfer 1. Recorded with the pin probe at 303f928276.
+- The scx-blend filters full_roll_over, rest, overflow, roll, crease and cliff: 210 passed.
+
+Ledger: `process_full_roll_over` stays partial (PF1892; a touch away from the middle).
+
+Cost (instructions:u, one pinned core, best of 3):
+- Existing cases (whole test, main -> branch): the far-edge neighbours 858.3M -> 857.9M; fintop 4976.0M -> 4976.0M.
+- finfar at 1, op only. scx (blend alone, minus body making): round 242.5M, chamfer 20.9M. Pin (blend and the result's volume, minus the run with SKIP): round 2391M, chamfer 302M. Main refused the case at 393M for the whole test (both rows).
+
+sampled: none. retries: none. The `Ok(Inversion::Outside(_)) | Err(_) => Ok(false)` arm in `touches` is not a retry: an edge that cannot be inverted is not read as a touch, as before. slow-downs: none measured (above). solidcore bugs: none. pin-shape: none.
 ## ledger-nurbs-3 port slice 3 as built (12-06, area-ledger-nurbs3-3): PF1828, the guide-curve restriction with the direct factors
 
 The pin restricts a native Form guide curve (`eval::form_guide_curves::restrict_spline`) and an
