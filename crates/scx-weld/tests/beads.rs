@@ -585,13 +585,6 @@ fn beads_round_an_outside_corner_are_one_wrapped_weld() {
     .unwrap());
     assert_eq!(js, [0, 1, 2]);
     close_to(v3, 3.0 * flat * 20.0 + 2.0 * wrap, 1e-8);
-    // beads of different legs do not turn one onto the other
-    let r = run_welds(&p, &[joint(a, LEG, LEG), joint(b, LEG, 4.0)], Crown::Flat);
-    let Err(BeadsError::Corner { at, joints, why }) = r else {
-        panic!("{r:?}")
-    };
-    assert!((at - Point3::new(40.0, 40.0, 10.0)).length() < 1e-9);
-    assert_eq!((joints, why), (vec![0, 1], CornerWhy::LegsDiffer));
     // two opposite feet share no corner: two welds
     assert_eq!(
         run(&p, &[joint(a, LEG, LEG), joint(far, LEG, LEG)], Crown::Flat)
@@ -600,6 +593,37 @@ fn beads_round_an_outside_corner_are_one_wrapped_weld() {
         2
     );
     assert_eq!(scx_record::encode(&p).unwrap(), before);
+}
+
+/// Beads of different legs round the block's outside foot corner wrap too (the pin's Q06, its
+/// blended revolve): the wrap's section blends from one bead's into the other's, and lies
+/// between the two sections' own quarter revolves. Each leg in turn: the wall's, then the
+/// floor's. Ignored: the wrap is built, but the Boolean does not join it to the beads yet
+/// (`PF1858`: a bead edge along the wrap's wall on the turning axis, and a bead plane meeting
+/// the wrap's NURBS wall tangentially along their shared section).
+#[test]
+#[ignore = "PF1858"]
+fn beads_of_different_legs_round_an_outside_corner_blend_their_sections() {
+    let p = block_on_plate();
+    let a = edge_at(&p, [50.0, 40.0, 10.0]);
+    let b = edge_at(&p, [40.0, 50.0, 10.0]);
+    let flat = 0.5 * LEG * LEG;
+    let q = core::f64::consts::FRAC_PI_2;
+    for other in [joint(b, LEG, 4.0), joint(b, 4.0, LEG)] {
+        let ws = run_welds(&p, &[joint(a, LEG, LEG), other], Crown::Flat).unwrap();
+        let [w] = &ws[..] else {
+            panic!("{} welds", ws.len())
+        };
+        assert_eq!(class(w.body()), Class::Solid);
+        assert_eq!(w.joints().to_vec(), [0, 1]);
+        let blended = volume(w.body()) - (flat + 0.5 * LEG * 4.0) * 20.0;
+        let ends = [LEG * LEG * LEG, LEG * LEG * 4.0, 16.0 * LEG].map(|m| q * m / 6.0);
+        let (lo, hi) = (
+            ends.iter().copied().fold(f64::INFINITY, f64::min),
+            ends.iter().copied().fold(0.0, f64::max),
+        );
+        assert!(blended > lo && blended < hi, "{lo} {blended} {hi}");
+    }
 }
 
 /// PF590: spans and shaped ends apply to every joint (the pin's `beads_together`): on the

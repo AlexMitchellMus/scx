@@ -377,3 +377,83 @@ fn a_turned_ellipse_writes_its_wall_as_its_net_and_reads_back() {
     assert!((v - v0).abs() <= 1e-8 * v0, "{v} vs {v0}");
     assert!((c - Point3::ORIGIN).length() <= 1e-7, "{c:?}");
 }
+
+/// Row PF1836: the whole build draws on one budget of the context's limit (the joins, the
+/// recognition, the gaps and the fitter, the stitch and the check), not a fresh one a step.
+/// The build notes its work on the context; a limit short of it refuses the build, typed, as
+/// exhausted, and the work noted stays near the limit the build was given.
+#[test]
+fn one_budget_bounds_the_whole_build() {
+    use scx_num::error::ErrorKind;
+    let w = write(&square_to_circle());
+    let ex = parse(&w.text).unwrap().exchange;
+    let r = scx_step::read(&ex, &ReadOptions::default().closing_gaps()).unwrap();
+    let doc = Document::default();
+    let mut whole = PlainCx::new();
+    scx_step::build_closing_gaps(&ex, &r.bodies[0], &mut whole.cx(&doc)).unwrap();
+    let spent = whole.charged();
+    assert!(spent > 1000, "{spent}");
+    // The check alone spends what its share leaves (undecided findings, not a refusal), so a
+    // limit just short of the whole may still build; a quarter short runs out in the gaps.
+    for limit in [spent * 3 / 4, spent / 2, spent / 10, 100] {
+        let mut short = PlainCx::with_budget(limit);
+        let e = scx_step::build_closing_gaps(&ex, &r.bodies[0], &mut short.cx(&doc))
+            .map(|b| b.faces.len())
+            .expect_err("a budget short of the build refuses it");
+        assert_eq!(
+            e.kind(),
+            ErrorKind::Exhausted,
+            "{limit}: {e} ({})",
+            e.name()
+        );
+        // The charge that ran out is counted: at most one step's charge past the limit.
+        assert!(
+            short.charged() <= limit + limit / 4,
+            "{limit}: {}",
+            short.charged()
+        );
+    }
+}
+
+/// Row PF1836: a stop set while builds of freeform faces run ends the build under way
+/// promptly (every long stretch polls it), as cancelled.
+#[test]
+#[allow(clippy::disallowed_types)] // the stop's lateness reads the wall clock; no result depends on it
+fn a_stop_set_during_a_build_ends_it_promptly() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let w = write(&square_to_circle());
+    let ex = parse(&w.text).unwrap().exchange;
+    let r = scx_step::read(&ex, &ReadOptions::default().closing_gaps()).unwrap();
+    let doc = Document::default();
+    let stop = Stop::new();
+    let set_at = std::sync::Mutex::new(None::<Instant>);
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(30));
+            *set_at.lock().unwrap() = Some(Instant::now());
+            stop.set();
+        });
+        let mut ended = None;
+        while ended.is_none() {
+            let mut own = PlainCx::new();
+            let made =
+                scx_step::build_closing_gaps(&ex, &r.bodies[0], &mut own.cx_stopping(&doc, &stop));
+            if stop.is_set() {
+                assert!(
+                    made.as_ref()
+                        .is_err_and(|e| matches!(e, scx_step::BuildError::Cancelled))
+                        || made.is_ok(),
+                    "{:?}",
+                    made.map(|b| b.faces.len())
+                );
+                ended = Some(Instant::now());
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        let set = set_at.lock().unwrap().expect("the stop was set");
+        let late = ended.unwrap().saturating_duration_since(set);
+        assert!(late < Duration::from_secs(1), "{late:?}");
+    });
+}

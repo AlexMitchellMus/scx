@@ -38,6 +38,7 @@ mod rebuild;
 mod repair;
 mod sew;
 mod sliver;
+mod tighten;
 
 pub use centre::centre_wide_vertices;
 pub use error::{
