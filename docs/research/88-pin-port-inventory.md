@@ -59647,3 +59647,7 @@ Truth: the 135 degree cut corner (`obtuse_block`), with the edge on C rounded q 
 - At equal radii, r = q = 0.25 and 0.5, the volume matches the closed form (`taken_obtuse`: the bisector crease, F, and the far faces, one of them slanted) to 1e-9 of the body.
 
 No code change. Tests added: `end_face_mitre::equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector` and `unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`. Bug entry: `mitre-rails-cross-behind-refused` (docs/12).
+
+## ledger-blend-56 port slice 1 as built (12-06)
+
+Ledger only. `edge_refusals::untraced_round_leaves_its_face` -> `scx_blend::insert::reaching_fit` + `fit::wholly_off_face` (whole). Its both-sides sizing (pin edec178a46) is not built, because no case behaves differently. On cubic-Bezier strip prisms (24 cases) and the #18506 slot wall at r 2.5-12, the pin and scx main name the same size or none. Where both faces are off, the pin leaves one side unsized and names nothing, as scx does. The strip itself builds in the pin and refuses Unrolled{Off, NotLine} in scx: that is PF1986 (trim_sheet_into, not this row). Tests: none added (no code). retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
