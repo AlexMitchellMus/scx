@@ -4,7 +4,7 @@
 //!
 //! **The event.** An open plane face `O`, a round `N1` (a cylinder) tangent to it along a
 //! straight edge (the shell steps down from `O` to `N1`'s offset along it), and a column `N2`
-//! (a cylinder whose axis is along `O`'s normal: a boss or hole) that crosses that tangent
+//! (a cylinder or cone whose axis is along `O`'s normal: a boss or hole, drafted or not) that crosses that tangent
 //! edge and meets `N1` along an edge `E` whose two ends `A`, `B` are where `O`, `N1` and `N2`
 //! meet, and only they. The step's wall is the plane through the tangent line along `O`'s
 //! normal. Moved in, `N2`'s cylinder can miss that wall: `E` has no offset, the step runs on
@@ -16,7 +16,8 @@
 //! from its mating (its offsets were not mated, or both trim ends were drops). Here it is
 //! decided up front in closed form, before anything is offset: the moved column's radius
 //! `r'` against the distance `d` of its axis from the wall plane; `E` parts where
-//! `|d| > r'` by more than the resolution. A column that still reaches the wall keeps the
+//! `|d| > r'` by more than the resolution over the wall's height, from the open plane down to
+//! the round's offset (a cone's `r'` is linear in the height, so its two ends decide). A column that still reaches the wall keeps the
 //! step's ends on it (`scx_local`'s step, the pin's #17892), and one that just touches it is
 //! left to that step, which refuses it as before.
 //!
@@ -28,8 +29,10 @@
 //! become a closed loop of `O` (`B` merged into `A`, the last arc run on round the circle to
 //! it). The rewired body is the cavity's source only; the shell is still cut from the body.
 //!
-//! **Not built** (left to the face-by-face offset, which refuses them as before): a round or
-//! column on another surface (the pin's `carried_to_plane` takes straight column edges only),
+//! **Not built** (left to the face-by-face offset, which refuses them as before): a round
+//! other than a cylinder along a straight tangent edge (the pin's `carried_to_plane` takes
+//! straight edges only), a column other than a cylinder or cone (no closed form decides it
+//! here), a cone whose apex lies within the wall's height,
 //! `O`'s edges with `N2` not arcs of one circle, an outward shell.
 
 use std::collections::BTreeSet;
@@ -118,29 +121,60 @@ fn by_topology(body: &Brep, e: EdgeId, open: &BTreeSet<FaceId>) -> Option<(FaceI
     Some((o?, [n1, n2]))
 }
 
-/// The moved cylinders of `faces` of `body`, each by `thickness` away from its material, in
-/// that order; `None` where one is not a cylinder or its offset is refused.
-fn moved_cylinders(
-    body: &Brep,
-    faces: [FaceId; 2],
-    thickness: Length,
-    cx: &Cx<'_>,
-) -> Option<[Cylinder; 2]> {
+/// The moved surfaces of `faces` of `body`, each by `thickness` away from its material, in
+/// that order; `None` where an offset is refused.
+fn moved(body: &Brep, faces: [FaceId; 2], thickness: Length, cx: &Cx<'_>) -> Option<[Surface; 2]> {
     let asks = faces.map(|f| (f, thickness));
     let aim = body.resolution().zone().mm();
     let mut budget = Budget::unlimited();
-    // Detection only: a moved cylinder that is refused (a collapse) is no lens here, and the
+    // Detection only: a moved surface that is refused (a collapse) is no lens here, and the
     // offset itself names that refusal.
     let made = offsets_by(body, &asks, cx.stop, |face, along| {
-        // O(1): a cylinder's offset never reads the box.
+        // O(1): a cylinder's or cone's offset never reads the box.
         offset_over(face.surface(), along, || None, aim, &mut budget, cx.stop)
     })
     .ok()?;
-    let cyl = |i: usize| match made.get(i).map(|m| &m.3.surface) {
-        Some(Surface::Cylinder(c)) => Some(*c),
-        _ => None,
+    let at = |i: usize| made.get(i).map(|m| m.3.surface.clone());
+    Some([at(0)?, at(1)?])
+}
+
+/// The radius of column `s` (a cylinder or a cone whose axis is along `out`) at the heights
+/// `hs` along `out` above the plane through `on`, and its axis's distance from the plane
+/// through `at` normal to `w`; `None` for any other surface, an axis not along `out`, or a
+/// cone whose apex lies at or within the heights (no radius there).
+fn column_radii<const N: usize>(
+    s: &Surface,
+    (on, out): (Point3, Vec3),
+    hs: [f64; N],
+    (at, w): (Point3, Vec3),
+    tol: f64,
+) -> Option<([f64; N], f64)> {
+    let (frame, r, slope) = match s {
+        Surface::Cylinder(c) => (*c.frame(), c.radius().mm(), 0.0),
+        Surface::Cone(c) => (
+            *c.frame(),
+            c.radius().mm(),
+            scx_num::fmath::tan(c.half_angle()),
+        ),
+        _ => return None,
     };
-    Some([cyl(0)?, cyl(1)?])
+    let z = frame.z().as_vec();
+    let along = z.dot(out);
+    if z.cross(out).length() > tol / (1.0 + r) || along == 0.0 {
+        return None;
+    }
+    // The axial parameter at height h: (origin + z v - on) . out = h.
+    let h0 = (frame.origin() - on).dot(out);
+    let mut radii = [0.0; N];
+    for (ri, h) in radii.iter_mut().zip(hs) {
+        let rad = r + slope * (h - h0) / along;
+        // NaN is no radius either.
+        if rad.is_nan() || rad <= 0.0 {
+            return None;
+        }
+        *ri = rad;
+    }
+    Some((radii, (frame.origin() - at).dot(w)))
 }
 
 /// The straight edges between `open` and `round` at `ends` (one at each), as `(edge, line
@@ -208,19 +242,19 @@ fn parting(
                 if tangent_to(c, on, out, tol))
     })?;
     let (_, at, dir) = tangent_edges(body, o, round, ends, tol)?;
-    let Some(Surface::Cylinder(col)) = body.face(column).map(scx_brep::Face::surface) else {
-        return None;
-    };
-    // The column stands along the open face's normal.
-    if col.frame().z().as_vec().cross(out).length() > tol / (1.0 + col.radius().mm()) {
+    let col = body.face(column)?.surface();
+    if !matches!(col, Surface::Cylinder(_) | Surface::Cone(_)) {
         return None;
     }
-    let [_, moved] = moved_cylinders(body, [round, column], thickness, cx)?;
-    // The step's wall: the plane through the tangent line along the open face's normal.
+    let [_, moved] = moved(body, [round, column], thickness, cx)?;
+    // The step's wall: the plane through the tangent line along the open face's normal, from
+    // the open plane down to the round's offset, `|thickness|` below it. The moved column
+    // misses it where its radius at both heights stays short of the axis's distance from
+    // the wall (a cone's radius runs linearly between them; a cylinder's is one).
     let w = *out.cross(dir).normalized()?;
-    let d = (moved.frame().origin() - at).dot(w);
-    let r = moved.radius().mm();
-    (d.abs() > r + tol).then_some(Lens {
+    let t = thickness.mm().abs();
+    let (radii, d) = column_radii(&moved, (on, out), [0.0, -t], (at, w), tol)?;
+    radii.iter().all(|r| d.abs() > r + tol).then_some(Lens {
         edge: e,
         open: o,
         round,
@@ -475,4 +509,57 @@ fn rewire(draft: &mut scx_brep::Draft, body: &Brep, lens: &Lens, tol: f64) -> Op
     draft.merge_edge(lb, la)?;
     draft.merge_vertex(b, a)?;
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::Cone;
+
+    /// A cone column's radius runs linearly with the height along the open face's normal,
+    /// either way its axis points; a cone whose apex lies within the heights has no radius
+    /// there and decides nothing, nor does a column leaning off the normal.
+    #[test]
+    fn a_cone_columns_radius_is_read_at_each_height_and_its_apex_decides_nothing() {
+        let tol = 1e-9;
+        let wall = (Point3::new(0.0, 5.0, 0.0), Vec3::Y);
+        let open = (Point3::new(0.0, 0.0, 11.0), Vec3::Z);
+        let k = 0.1_f64;
+        for z in [Vec3::Z, -Vec3::Z] {
+            // radius 4 at z = 10, narrowing upward by 0.1 a mm
+            let f = Frame::new(Point3::new(0.0, 0.0, 10.0), z, Vec3::X).unwrap();
+            let half = scx_num::fmath::atan(-k * z.z);
+            let c =
+                Surface::Cone(Cone::new(f, Length::from_mm(4.0), half, Sense::Forward).unwrap());
+            let (r, d) = column_radii(&c, open, [0.0, -1.0], wall, tol).unwrap();
+            assert!(
+                (r[0] - 3.9).abs() < 1e-12 && (r[1] - 4.0).abs() < 1e-12,
+                "{r:?}"
+            );
+            assert!((d + 5.0).abs() < 1e-12);
+        }
+        // the apex at z = 11.5, between the heights 0 and 1 above the open plane
+        let f = Frame::new(Point3::new(0.0, 0.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+        let c = Surface::Cone(
+            Cone::new(
+                f,
+                Length::from_mm(1.5),
+                scx_num::fmath::atan(-1.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        assert!(column_radii(&c, open, [1.0, 0.0], wall, tol).is_none());
+        // a column leaning off the normal
+        let lean = Frame::new(
+            Point3::new(0.0, 0.0, 10.0),
+            Vec3::new(0.1, 0.0, 1.0),
+            Vec3::Y,
+        );
+        let c = Surface::Cone(
+            Cone::new(lean.unwrap(), Length::from_mm(4.0), 0.1, Sense::Forward).unwrap(),
+        );
+        assert!(column_radii(&c, open, [0.0, -1.0], wall, tol).is_none());
+    }
 }
