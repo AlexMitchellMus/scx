@@ -263,3 +263,64 @@ fn a_clip_that_still_crosses_the_plane_is_left_to_the_survey() {
         assert!(plane(&pair).is_none());
     }
 }
+
+/// A rational band: along `u` a quarter of the unit circle (weights `1, w, 1`, `w` the
+/// circle's `sqrt(2) / 2` as some side rounds it), across `v` its rows at heights `z`.
+fn arc_band(z: [f64; 3], w: f64) -> (Surface, Extent2d) {
+    let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let arch = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let mut pts = Vec::new();
+    let mut ws = Vec::new();
+    for (i, xy) in arch.iter().enumerate() {
+        for zj in z {
+            pts.push([xy[0], xy[1], zj]);
+            ws.push(if i == 1 { w } else { 1.0 });
+        }
+    }
+    let n = NurbsSurface::new(
+        kv(),
+        kv(),
+        Net::new(3, 3, pts).unwrap(),
+        Some(Net::new(3, 3, ws).unwrap()),
+    )
+    .unwrap();
+    (
+        Surface::Nurbs(Arc::new(n)),
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+    )
+}
+
+/// Bands whose rims are one circle with its middle weight rounded a unit apart on each side
+/// (`booleans/1140`'s halving-cut pairs) meet along the rim: the weights' share of the gap
+/// is bounded and within the bar, both orders. Weights far apart are another rim.
+#[test]
+fn rims_whose_weights_are_a_rounding_apart_are_one_rim() {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let up = arc_band([0.0, 0.5, 1.0], w);
+    let down = arc_band([0.0, -0.5, -1.0], w.next_up());
+    for pair in [[up.clone(), down.clone()], [down, up.clone()]] {
+        let t = plane(&pair).expect("the plane test answers");
+        assert_eq!(t.branches.len(), 1);
+        let b = &t.branches[0];
+        assert!(b.certificate.curve.to_surfaces().mm() <= 0.25 * zone().mm());
+        let (lo, hi) = (b.curve.knots()[0], *b.curve.knots().last().unwrap());
+        for j in 0..=16 {
+            let s = lo + (hi - lo) * f64::from(j) / 16.0;
+            let p = b.curve.point(s, Approach::Above).unwrap();
+            // On the unit circle in the plane z = 0.
+            assert!(
+                ((p[0] * p[0] + p[1] * p[1]).sqrt() - 1.0).abs() < 1e-14 && p[2] == 0.0,
+                "{p:?}"
+            );
+            for (side, pc) in pair.iter().zip(&b.pcurves) {
+                let q = side.0.point(pc.point(s));
+                assert!(dist([q.x, q.y, q.z], p) < 1e-14);
+            }
+        }
+    }
+    // A rim whose middle weight is half the circle's is another conic: no branch here.
+    let other = arc_band([0.0, -0.5, -1.0], 0.5 * w);
+    for pair in [[up.clone(), other.clone()], [other, up.clone()]] {
+        assert!(plane(&pair).is_none_or(|t| t.branches.is_empty()));
+    }
+}
