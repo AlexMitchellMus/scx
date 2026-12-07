@@ -178,6 +178,49 @@ pub(crate) fn curve(c: &geom::Curve) -> Result<Curve, NotMade> {
     })
 }
 
+/// An edge's curve: [`curve`], with a two-point degree-1 B-spline read as its line
+/// ([`segment`]), and whether the result runs at the written curve's own parameter (a pcurve
+/// a source gives over the written curve is one over the result only then).
+pub(crate) fn edge_curve(c: &geom::Curve) -> Result<(Curve, bool), NotMade> {
+    curve(c).map(segment)
+}
+
+/// A curve as an edge reads it, and whether it runs at the curve's own parameter.
+///
+/// A degree-1 NURBS curve of two control points with positive weights (PF1781, PF1802) is the
+/// straight segment between them whatever the weights: it is
+/// `(w0 (1-u) P0 + w1 u P1) / (w0 (1-u) + w1 u)` at `u` across its domain, a convex
+/// combination of the two points that runs from one to the other once. It is read as its
+/// line, which holds the same points exactly. With one weight (or two equal ones) the line
+/// runs at the curve's own parameter ([`Curve::as_line`]); with two, the line meets the
+/// curve's ends at the curve's end parameters and runs evenly between them, while the curve
+/// runs through `u` at `w1 u / (w0 (1-u) + w1 u)` of the way (not its parameter, so `false`).
+/// A near-singular parametrisation (weights 1e20 and 1) otherwise sends every enclosure of
+/// the curve through ever finer subdivision.
+pub(crate) fn segment(made: Curve) -> (Curve, bool) {
+    if let Some(line) = made.as_line() {
+        let moved = !matches!(made, Curve::Line(_));
+        return (if moved { Curve::Line(line) } else { made }, true);
+    }
+    let Curve::Nurbs(n) = &made else {
+        return (made, true);
+    };
+    let ([p, q], Some(&[w0, w1])) = (n.points(), n.weights()) else {
+        return (made, true);
+    };
+    let positive = |w: f64| w > 0.0 && w.is_finite();
+    if n.degree() != 1 || !positive(w0) || !positive(w1) {
+        return (made, true);
+    }
+    let over = n.domain();
+    let (p, q) = (point(*p), point(*q));
+    let velocity = (q - p) / over.length();
+    match Line::new(p - velocity * over.min(), velocity) {
+        Ok(line) => (Curve::Line(line), false),
+        Err(_) => (made, true),
+    }
+}
+
 /// A B-spline curve as a file writes it (distinct knots and multiplicities; weights where
 /// rational), as the kernel's NURBS curve on the same parameter: ISO 10303-42's
 /// `B_SPLINE_CURVE_WITH_KNOTS` is the curve over `[U[p], U[m-p]]` of its full knot vector,

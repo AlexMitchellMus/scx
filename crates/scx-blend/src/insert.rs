@@ -9421,10 +9421,13 @@ impl Insert<'_> {
             let foot = inv.foot();
             // a closed curve's foot on the turn of the edge's interval (a conic's angle comes
             // back in its principal turn, which an edge's interval need not be)
-            let at = curve.domain().period().map_or(foot.at, |period| {
-                let mid = 0.5 * (interval.min() + interval.max());
-                foot.at + period * ((mid - foot.at) / period).round()
-            });
+            let at = curve.domain().period().map_or_else(
+                || closed_wrap(curve, interval, foot.at, reach),
+                |period| {
+                    let mid = 0.5 * (interval.min() + interval.max());
+                    foot.at + period * ((mid - foot.at) / period).round()
+                },
+            );
             let past = !(foot.distance <= reach && interval.contains_value(at, 0.0));
             if best.is_none_or(|b| (past, foot.distance) < (b.0, b.1)) {
                 best = Some((past, foot.distance, at, n.id));
@@ -12787,6 +12790,32 @@ fn invert_on(
         budget,
         stop,
     ))?))
+}
+
+/// A foot `at` on a closed curve whose domain is bounded (a closed B-spline's, not
+/// periodic): at one end of the domain it is the same point as at the other, so where its
+/// point lies within `reach` of the curve's wrap and only the other end lies on the edge's
+/// `interval`, it is that end (row PF1789: a rim's edge `[3, 4]` of its curve over `[0, 4]`
+/// re-ended at the wrap, where the rails of a chamfer vanish, its foot found at `0`).
+fn closed_wrap(curve: &Curve, interval: &Extent1d, at: f64, reach: f64) -> f64 {
+    let ParamDomain::Bounded(d) = curve.domain() else {
+        return at;
+    };
+    let (lo, hi) = (d.min(), d.max());
+    if interval.contains_value(at, 0.0) || (curve.point(lo) - curve.point(hi)).length() > reach {
+        return at;
+    }
+    let other = if (at - lo).abs() <= (hi - at).abs() {
+        hi
+    } else {
+        lo
+    };
+    let near = (curve.point(at) - curve.point(other)).length() <= reach;
+    if near && interval.contains_value(other, 0.0) {
+        other
+    } else {
+        at
+    }
 }
 
 /// The distance from `p` to its foot on `curve` within `interval`, `None` where the foot

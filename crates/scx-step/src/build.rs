@@ -620,7 +620,7 @@ impl Reading<'_> {
         let p = self.ex.get(edge)?.record("EDGE_CURVE")?;
         let g = p.get(3)?.as_ref_id()?;
         let read = self.reader.curve(g).ok()?;
-        let curve = geom::curve(&read).ok()?;
+        let (curve, _) = geom::edge_curve(&read).ok()?;
         let [s, t] = if same { ends } else { [ends[1], ends[0]] };
         Assembler::length_at_most(&curve, [s, t], zone, g, budget, stop)
     }
@@ -657,7 +657,9 @@ impl Reading<'_> {
         let same = boolean(id, p, 4)?;
         let (start, end) = (self.vertex(v1)?, self.vertex(v2)?);
         let read = self.reader.curve(g).map_err(|x| x.within(id))?;
-        let curve = geom::curve(&read).map_err(|n| made(g, n))?;
+        // A two-point degree-1 B-spline is its line (PF1802); an edge is bounded by its
+        // vertices, so the line's parameter need not be the file's.
+        let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
         // A rational spline that is exactly a circle is that circle's arc (PF1123).
         let ends = [start.point(), end.point()];
         let closed = start.id() == end.id();

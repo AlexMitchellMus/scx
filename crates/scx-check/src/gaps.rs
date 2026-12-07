@@ -742,6 +742,10 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
         Finding::VerticesWithinCoincidence { a, b, .. } => {
             (10, Entity::Vertex(*a), Some(Entity::Vertex(*b)), 0, 0)
         }
+        Finding::EdgesWithinCoincidence { a, b, .. } => {
+            (22, Entity::Edge(*a), Some(Entity::Edge(*b)), 0, 0)
+        }
+        Finding::OddEuler { face, .. } => (23, Entity::Face(*face), None, 0, 0),
         Finding::TubeNotClear {
             entity, reaches, ..
         } => (15, *entity, Some(*reaches), 0, 0),
@@ -814,6 +818,9 @@ pub(crate) fn undecided_key(u: &Undecided) -> (u8, Entity, Option<Entity>, u8, u
         }
         Undecided::VerticesWithinCoincidence { a, b, .. } => {
             (10, Entity::Vertex(*a), Some(Entity::Vertex(*b)), 0, 0)
+        }
+        Undecided::EdgesWithinCoincidence { a, b, .. } => {
+            (22, Entity::Edge(*a), Some(Entity::Edge(*b)), 0, 0)
         }
         Undecided::TubeNotClear {
             entity, reaches, ..
