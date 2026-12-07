@@ -52168,6 +52168,19 @@ slow-downs: d097 and b64f at about 3x the pin (above); the added work is the run
 - sampled: none new. retries: none. slow-downs: none (one gap search per joined use, as before, to a wider
   reach). solidcore bugs: none. pin-shape: none.
 
+## sweep-solid5 slice 1 as built (12-06, area-sweep-solid5-1): BB2, a screwed bar turned by an edit first
+
+**Census (BB2, on main 057f917b6, brep-bench runner).** The 223789d41 wip is already on main (eb02ef665, ssi47), so it adds nothing now. ssi46's Left 1-2 (through-rod bar, box) were closed by ssi47's screw_wall forms. Of brep-bench's swept cases SolidCraft passes, scx still refuses: ball-end-mill-screwed, ball-thread-groove, frustum-screwed, tetrahedron-screwed, ellipsoid-pushed-aslant, ring-slid-flat-short, coin-turned, cone-spun (and x10), cube-spun-on-its-diagonal. A pin probe (303f928276, its swept_volume on the same inputs) refuses every one of them (screw of a face it may carry across itself, a cone screwed off its axis, a non-quadric face, status 1001, a whole turn), so by the 12-06 BB2 SCOPE ruling they are not gaps. bar-end-turned-into-a-floor and creased-bar build (PF1560 done), bull-nose-along-line-arc-line builds (PF1571 done). Of the bar cases the pin builds: square-bar-through, short-bar, box-inside, square-thread-with-a-run-out build on main; box-inside-a-tilted-rod is refused, but the pin's body for it is invalid (check fails), so it is not a target (as drum-screwed-across). Left: square-bar-screwed-partway-up-rod (this slice) and fine-thread-with-sharp-crests (pin 12574.046634117838, valid; scx refuses after 233 s, SsiPair Procedural/Procedural at the corner (-4.5, 8, -0.05)).
+
+**Cause.** The runner turns the bar -120 degrees and lowers it by edits before the screw; scx's own test built it from a block placed by a frame, which put the corners on the walls exactly. Turned by an edit, the bar's upright edge touches the wall of its top edge at the corner only to the rounding, and `screw_wall`'s upright lay read the touch from the roots' half angle `acos(d0 / rho)` against the rounding. A rounding `delta` of `d0` moves that angle by about `sqrt(2 delta / rho)` (1e-8 here), so the touch went to the net: `UndecidedSpan` (masked as `Nurbs AfterFoot` at edge 15), the class ssi46 saw on the box.
+
+**Change (scx-surface `intersect/screw_wall.rs`).** The upright lay reads the touch as the line's distance outside the circle the generator's line turns about, `rho - |d0|`, against the rounding (well conditioned), and answers it as one touch per turn at `theta = phi` (`d0 > 0`) or `phi + pi` (`d0 < 0`). Crossings stay with the net, as before; the two-crossing branch of `hits` was unreachable (the gate admitted touches and misses only) and is gone. No tolerance changed; nothing sampled.
+
+**Rows moved.** brep-bench square-bar-screwed-partway-up-rod: refused -> built. The swept cutter is the pin's volume (test `sweep_screw::the_bar_moved_to_the_benchs_start_and_screwed_partway_has_the_pins_volume`, 4550.143336650328 to 1e-6).
+
+**Tests.** Added `screw_wall::tests::a_turned_box_s_upright_edge_still_touches_its_top_edge_s_wall_at_the_corner` and the sweep_screw test above. Removed: none. No pin test to port (the pin reads these pairs through SMLib's curve-surface intersector on fitted walls).
+
+sampled: none. retries: none. slow-downs: none added (a closed form now answers what went to the net and refused). solidcore bugs: none. pin-shape: none.
 ## parity-pf2 port slice 1 as built (12-06, area-parity-pf2-1): PF1030 and PF1035 found fixed on main
 
 Test-only slice: both rows were run on main d4620c821 and already have the pin's answer; the tests now hold it.
