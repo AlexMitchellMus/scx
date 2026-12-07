@@ -177,8 +177,14 @@ fn components(
 /// are 7.5e-4 radians apart). The tangent form of the pin's one proto vertex per crossing
 /// (`is_same_edge_face_crossing`, #17595), which proves a piece in the band the same way.
 /// Where the piece is in reach but neither angle is proved nonzero (the two may be tangent at
-/// both points), whether the hit is the vertex's touch is not decided:
-/// [`BooleanRefusal::TouchUndecided`].
+/// both points), the hit is the vertex's touch where the other edge parts from the first past
+/// the hit ([`parts_past`]) with no other contact of the two before it: the stretch within
+/// reach then runs from the vertex through the hit and ends in the edge, one touch (PF1793: a
+/// G2 round's profile ending on the rim arc of the body it was carried on, the two within
+/// 1e-14 over the 2e-5 to the hit, their angles enclosed to 7e-13 at both, within the reach
+/// for 0.07 along and parted by 0.24).
+/// Where it does not part (two edges running along each other to an end), whether the hit is
+/// the vertex's touch is not decided: [`BooleanRefusal::TouchUndecided`].
 fn one_touch(
     ops: Operands<'_>,
     contacts: &[Contact],
@@ -263,12 +269,36 @@ fn one_touch(
             PieceError::Boolean(b) => b,
             PieceError::Curve(x) => curve_error(x, g, other),
         })? {
+            // Neither angle proved nonzero: the hit is the vertex's touch where the stretch
+            // the two share, from the vertex through the hit, ends in `g` (it parts from `e`
+            // past the hit) with no other contact of the two before it parts.
             if at_end == AtEnd::Undecided {
-                return Err(BooleanError::Refused(BooleanRefusal::TouchUndecided {
-                    operand: other.operand(),
-                    vertex: v,
-                    edge: e,
-                }));
+                let parts = parts_past(gc, gi, (tg, tv), budget, &|p, budget| {
+                    let inv = ec
+                        .invert_within(p, Some(ei), budget, stop)
+                        .map_err(|x| curve_error(x, e, side))?;
+                    let foot = inv.foot();
+                    Ok(inv.is_inside()
+                        && ei.min() < foot.at
+                        && foot.at < ei.max()
+                        && foot.distance > c.reach)
+                })?;
+                let alone = parts.is_some_and(|out| {
+                    let (lo, hi) = (tg.min(out), tg.max(out));
+                    !contacts.iter().any(|k| {
+                        !core::ptr::eq(k, c)
+                            && !core::ptr::eq(k, d)
+                            && matches!(member(k, side).on, On::Edge { edge, .. } if edge == e)
+                            && matches!(member(k, other).on, On::Edge { edge, t } if edge == g && lo <= t && t <= hi)
+                    })
+                });
+                if !alone {
+                    return Err(BooleanError::Refused(BooleanRefusal::TouchUndecided {
+                        operand: other.operand(),
+                        vertex: v,
+                        edge: e,
+                    }));
+                }
             }
             return Ok(true);
         }
@@ -314,7 +344,7 @@ enum AtEnd {
     /// the two not compared), or an enclosure could not be taken.
     Apart,
     /// Neither angle is proved nonzero: both points may be tangent, and which one the hit
-    /// stands for is not decided.
+    /// stands for is decided by whether the edges part past the hit ([`one_touch`]).
     Undecided,
 }
 
@@ -353,6 +383,51 @@ fn tangent_at_end(
     } else {
         AtEnd::Apart
     }
+}
+
+/// Most doublings of the step [`parts_past`] takes along an edge: from the hit's distance to
+/// the vertex up past 2^64 of it, any edge's whole interval.
+const PARTING_STEPS: u32 = 64;
+
+/// The first parameter of `g` (its interval `gi`) past the hit at `tg`, going away from the
+/// vertex at `tv`, at which `g` has proved parted from the other edge (`parted`: its point is
+/// farther than the reach from that edge's curve, the foot strictly inside the edge, the
+/// distance a certified least); `None` where `g` ends first. Steps double from the hit's
+/// distance to the vertex (the hit and the vertex lie in one stretch within reach, proved by
+/// the caller, which then ends before the parting: a touch, not a run of one edge along the
+/// other). The adaptive search decides once; nothing is retried. An edge that only leaves the
+/// other past that edge's end has not parted (two edges running along each other to an end:
+/// `a_tangent_hit_along_an_edge_running_along_it_is_refused_undecided`).
+fn parts_past(
+    gc: &Curve,
+    gi: &Extent1d,
+    (tg, tv): (f64, f64),
+    budget: &mut Budget,
+    parted: &dyn Fn(Point3, &mut Budget) -> Result<bool, BooleanError>,
+) -> Result<Option<f64>, BooleanError> {
+    let (dir, end) = if tg >= tv {
+        (1.0, gi.max())
+    } else {
+        (-1.0, gi.min())
+    };
+    let room = (end - tg).abs();
+    if room.is_nan() || room <= 0.0 {
+        return Ok(None);
+    }
+    let mut step = (tg - tv).abs().max(room * f64::EPSILON);
+    for _ in 0..PARTING_STEPS {
+        budget.charge(1).map_err(BooleanError::of_budget)?;
+        let last = step >= room;
+        let s = if last { end } else { tg + dir * step };
+        if parted(gc.point(s), budget)? {
+            return Ok(Some(s));
+        }
+        if last {
+            return Ok(None);
+        }
+        step *= 2.0;
+    }
+    Ok(None)
 }
 
 /// A curve error of a search on `edge` of `side`.
