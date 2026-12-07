@@ -52339,3 +52339,13 @@ Fix (pin parity: the pin's `plane_section_regions` joins loop ends within `tol` 
 - Tests: `scx-boolean` tests/nurbs.rs `a_plane_section_of_a_nurbs_wall_is_read_by_its_closed_form` un-ignored (TG16). Added `a_cut_across_a_whole_nurbs_wall_keeps_the_part_below`: a square and a slanted slab across the NURBS cylinder, volume pi r^2 z within 1e-8 and full contract. It fails on main, which keeps the whole cylinder. No tests removed.
 - Cost: op-only instructions:u (flat z = 1.5 section; best of 5; the run minus the run without the op). scx 8.31M against the pin's 20.75M (0.40x). Main gave an empty answer. Added work elsewhere: one `closes` test (O(degree)) per `carried` answer; not measured beyond that.
 - sampled: none. retries: none. slow-downs: none measured; the O(degree) closing test per carried answer is declared. solidcore bugs: none (the pin is right). pin-shape: none.
+
+
+## blend-pf4 port slice 3 as built (12-06): PF822, the end section of a net blend
+
+Branch `area-blend-pf4-3`, on slice 2. `end_fits` (PF819) meets the end face with each rib through `scx_surface::intersect_curve`, which has no procedural surfaces, so a variable-law or net round's end was never judged: under a lip it ran past the end face and the body came out wrong (the ledge face's edges cross). It now judges on the round's exact net (`geom::exact_net`, the blend's NURBS form; a round without one keeps its own surface), as the pin's `end_sections_fit` meets the end face with the section. The search box on the round is the enclosure where it is finite; a linear-law (cone) rib's chart enclosure is not, so the box is then padded around the rib's own points (`bounds`, `padded_in_period`, now `pub(crate)`).
+
+- Ball laws 4 to 5 and 4, 5, 4 under the lip: the body is the unlipped body plus the lip (volume to about 1e-11), no crossing edges; on main both are wrong bodies.
+- Curvature (G2, r4) and cross-section (4 to 5) nets under the lip: on main wrong bodies; now refused `Unrolled { why: Section }`, because the crease trim (`crease_net`) takes only curved rolling-ball laws. Follow-up row asked of the coordinator.
+- **Test** (`scx-blend` `tests/end_section.rs`): `a_law_or_curvature_round_under_the_lip` (both laws built to the volume; both nets refused with `Section`). No test removed.
+- retries: none. slow-downs: one surface clone per judged end (the net, or the round's own surface) and, for a cone rib, a point box instead of the infinite enclosure; not measured (no built case moves; left to batch case-cost). sampled: none new. pin-shape: none. solidcore bugs: none.
