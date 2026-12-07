@@ -56951,3 +56951,7 @@ through both ends, and the replacement refuses the gap (`GapDoesNotClose`, read 
   (the retry's refusal printed after the first) not ported: no decision reads it, and scx's
   typed refusal is the first's as the pin's class is; `do_extended_offset` stays partial only
   through its pieces' rows (open lens, step gaps, opening tube).
+- **Ledger (repin deltas of reach):** `reach::local_extension_reach` (#26769, #25998, #25806)
+  and `reach::corner` (#25998) moved partial -> ported: every delta is a helper already decided
+  (covered recesses replaced by `scx_local::draft::covered`; the radical-plane and boundary-side
+  pieces not-needed, ledger-offset-8 slices 1 and 3).
