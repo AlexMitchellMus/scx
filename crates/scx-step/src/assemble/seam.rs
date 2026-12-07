@@ -647,6 +647,13 @@ impl Assembler<'_> {
                     }
                 })
                 .collect();
+            // A use whose curve starts at a pole passes it there though its vertex stands off
+            // it within that vertex's gap (the pin's nearly round spindle pin end: meridians
+            // ending 5.3e-7 short of the pole at an apex written 3.6e-5 above it).
+            let at = edge.curve.point(*ts.first()?);
+            if poles.iter().any(|q| (at - q.point).length() <= reach) {
+                pole = true;
+            }
             let first = pc.point(*ts.first()?);
             let mut shift = Vec2::default();
             if let Some(p) = prev {

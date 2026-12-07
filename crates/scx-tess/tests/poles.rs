@@ -24,7 +24,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{CollapseCause, Net, NurbsSurface, NurbsSurfaceError};
 use scx_record::{Limits, read_text};
 use scx_surface::{Plane, Surface};
-use scx_tess::{Mesh, PlanStats, TessSpec, plan, tessellate};
+use scx_tess::{Mesh, MeshTolerance, PlanStats, TessSpec, display_plan, extent, plan, tessellate};
 use scx_testkit::mesh as oracle;
 
 /// Chords as shares of the body's diagonal, near together: at which of them a triangle along a
@@ -88,6 +88,58 @@ fn a_round_closed_at_its_last_row_has_no_triangle_along_a_rail() {
 fn a_round_closed_at_both_ends_has_no_triangle_without_area() {
     let body = read(include_str!("data/round_closed_at_both_ends.txt"));
     meshes("both ends", &body, volume_of(&body));
+}
+
+/// The display mesh (`MeshTolerance::display_of`, the 20 degree angle) of rounds that close to
+/// a point: every face is meshed (PF1806: a blend's face whose net is a pole along its closed
+/// row had no angle bound and was left out), the mesh has no violation and holds its volume.
+/// The pin builds the round closed at its last row and the corner's rounds alone (it refuses a
+/// law that is zero at both ends) and meshes each whole at the display angle.
+#[test]
+fn rounds_closed_to_a_point_are_meshed_whole_at_the_display_angle() {
+    for (name, text) in [
+        ("corner", include_str!("data/rounds_close_to_a_corner.txt")),
+        (
+            "last row",
+            include_str!("data/round_closed_at_its_last_row.txt"),
+        ),
+        (
+            "both ends",
+            include_str!("data/round_closed_at_both_ends.txt"),
+        ),
+    ] {
+        let body = read(text);
+        let size = extent(&body);
+        let tol = MeshTolerance::display_of(size);
+        let spec = tol.spec(size, body.resolution()).unwrap();
+        let (p, _) = display_plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(p.is_whole(), "{name}: {:?}", p.unmeshed);
+        let (m, stats) = plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(stats.unmeshed.is_empty(), "{name}: {:?}", stats.unmeshed);
+        // The angle holds: no two of a triangle's corner normals are farther apart.
+        let bound = tol.angle.unwrap();
+        for (k, n) in m.normals.iter().enumerate() {
+            for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                let turn = angle(n[i], n[j]);
+                assert!(
+                    turn <= bound * (1.0 + 1e-9),
+                    "{name}: triangle {k} turns {turn}"
+                );
+            }
+        }
+        let o = oracle::Mesh {
+            vertices: m.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
+            triangles: m.triangles,
+        };
+        let bad = oracle::violations(&o, oracle::Limits::default());
+        assert!(bad.is_empty(), "{name}: {bad:?}");
+        let gap = oracle::volume_gap(
+            &o,
+            volume_of(&body),
+            oracle::chord_bound(tol.chord, o.area()),
+        );
+        assert!(gap.holds(), "{name}: {gap:?}");
+    }
 }
 
 /// The bodies' scale (mm), the pin's `L`.
@@ -330,8 +382,7 @@ fn plan_poles(n: usize) -> Vec<scx_tess::PoleRule> {
     let (body, _) = patch_solid(n);
     let chord = 0.002 * L * 3f64.sqrt();
     let spec = TessSpec::new(Length::from_mm(chord), body.resolution()).unwrap();
-    let (p, _) =
-        scx_tess::display_plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let (p, _) = display_plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
     let face = p.faces.iter().find(|f| f.face.index() == 0).unwrap();
     // Every pole node is fixed, at the pole's point.
     for q in &face.poles {

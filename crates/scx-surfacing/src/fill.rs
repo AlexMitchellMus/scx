@@ -14,12 +14,15 @@
 //! loop by name and patches the hole with the faces round it ([`scx_repair`]'s module notes):
 //! a plane, a Coons or n-sided patch, with G1 asked the n-sided patch made tangent to the
 //! planes and cylinders round it, and with G2 the pin's curvature-matching fill (or a typed
-//! refusal where no grid meets its tolerances). The body is proved at the exit
-//! ([`crate::exit_since`]), so the patch must close the body's last hole.
+//! refusal where no grid meets its tolerances). Points to pass through, at G0, G1 or G2, go
+//! to the same matched fill (row PF1797, [`scx_make::fill_matched`]): one height field over
+//! the loop's plane through each point within the fill's tolerance, else a typed refusal.
+//! The body is proved at the exit ([`crate::exit_since`]), so the patch must close the
+//! body's last hole.
 //!
 //! What the pin's general fill does beyond that is refused by name as unsupported, the work
-//! Open in 88 PT32 as built: a crown, points to pass through, G3 and G4, and orders that
-//! differ edge to edge.
+//! Open in 88 PT32 as built: a crown, points to pass through on a loop that bounds no height
+//! field (row PF1799), G3 and G4, and orders that differ edge to edge.
 
 use core::fmt;
 
@@ -28,9 +31,10 @@ use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_check::Contacts;
 use scx_curve::CurveError;
 use scx_curve::Inversion;
+use scx_make::{PatchError, PatchUnsupported};
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::Point3;
-use scx_repair::{Hole, PatchCause, RepairDefect, RepairError, patch_loop};
+use scx_repair::{Hole, PatchCause, RepairCause, RepairDefect, RepairError, patch_loop};
 
 use crate::error::Feature;
 use crate::error::{Caused, FeatureError, Stage, StepName};
@@ -43,7 +47,7 @@ pub const MIN_CROWN: f64 = -0.9;
 /// The greatest crown, the pin's.
 pub const MAX_CROWN: f64 = 3.0;
 /// The most points a patch passes through, the pin's.
-pub const MAX_FILL_POINTS: usize = 64;
+pub const MAX_FILL_POINTS: usize = scx_make::MAX_FILL_POINTS;
 
 /// How a patch meets the face beside an edge, the pin's orders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +149,9 @@ pub enum FillCause {
     },
     /// The edges' orders differ; one order for the loop has a fill here.
     MixedOrders,
-    /// Points to pass through have no fill here yet.
+    /// Points to pass through on a loop that bounds no height field over its plane, or beside
+    /// a face standing along that plane's normal: the pin's general fill there has no port
+    /// yet (row PF1799).
     ThroughPoints {
         /// How many.
         count: usize,
@@ -276,10 +282,11 @@ fn fail(stage: Stage, cause: FillCause) -> Error {
 /// At [`Stage::Params`], [`FillCause::Picks`], [`FillCause::Crown`],
 /// [`FillCause::EdgePicks`] and [`FillCause::Points`] for a spec out of range,
 /// [`FillCause::NoEdgeAt`] and [`FillCause::NotOnLoop`] for picks off the edges, and the
-/// unsupported [`FillCause::Order`], [`FillCause::MixedOrders`],
-/// [`FillCause::ThroughPoints`] and [`FillCause::Crowned`]; at [`Stage::Select`],
-/// [`FillCause::Nearest`]; at [`Stage::Make`], [`FillCause::Patch`] with
-/// [`scx_repair::patch_loop`]'s causes; the contract at the exit.
+/// unsupported [`FillCause::Order`], [`FillCause::MixedOrders`] and
+/// [`FillCause::Crowned`]; at [`Stage::Select`], [`FillCause::Nearest`]; at [`Stage::Make`],
+/// [`FillCause::Patch`] with [`scx_repair::patch_loop`]'s causes, and the unsupported
+/// [`FillCause::ThroughPoints`] for points on a loop the matched fill cannot take; the
+/// contract at the exit.
 pub fn patch_edges(
     body: &Brep,
     at: &[Point3],
@@ -327,11 +334,6 @@ pub fn patch_edges(
     if orders.iter().any(|&g| g != order) {
         return Err(params(FillCause::MixedOrders));
     }
-    if !spec.points.is_empty() {
-        return Err(params(FillCause::ThroughPoints {
-            count: spec.points.len(),
-        }));
-    }
     if spec.crown != 0.0 {
         return Err(params(FillCause::Crowned { crown: spec.crown }));
     }
@@ -341,8 +343,15 @@ pub fn patch_edges(
         Continuity::G2 => scx_repair::Continuity::G2,
         g => return Err(params(FillCause::Order { continuity: g })),
     };
-    let patched = patch_loop(body, &picked, continuity, cx)
-        .map_err(|e| fail(Stage::Make, FillCause::Patch(e)))?;
+    let patched = patch_loop(body, &picked, continuity, &spec.points, cx).map_err(|e| {
+        let count = spec.points.len();
+        let cause = if count > 0 && beyond_height_field(&e) {
+            FillCause::ThroughPoints { count }
+        } else {
+            FillCause::Patch(e)
+        };
+        fail(Stage::Make, cause)
+    })?;
     let hole = patched.holes.into_iter().next().ok_or_else(|| {
         fail(
             Stage::Make,
@@ -351,6 +360,20 @@ pub fn patch_edges(
     })?;
     let featured = exit_since(Feature::Fill, body, patched.done, cx, Contacts::Refused)?;
     Ok(Patch { featured, hole })
+}
+
+/// Whether the matched fill refused the loop as no height field, or a face beside it as
+/// standing along the plane's normal: where points need the pin's general fill (PF1799).
+fn beyond_height_field(e: &RepairError) -> bool {
+    matches!(
+        e,
+        RepairError::Cause(RepairCause::Patch(PatchCause::Patch {
+            cause: PatchError::Unsupported(
+                PatchUnsupported::NotHeightField | PatchUnsupported::StandsAlong
+            ),
+            ..
+        }))
+    )
 }
 
 /// The edge of `body` nearest `p` within `reach`, by each edge curve's closest point over
