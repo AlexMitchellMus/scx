@@ -340,6 +340,59 @@ fn a_procedural_sheet_s_side_runs_on_its_ruled_extension() {
     }
 }
 
+/// The quarter turn about z of the quarter circle of radius 3 about `(10, 0, 0)` in the xz
+/// plane, `(10 + 3 cos t, 0, 3 sin t)` for `t` in `[0, pi/2]`: a torus but for its label.
+fn quarter_torus() -> Brep {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_num::extent1d::Extent1d;
+    let c = scx_curve::Circle::new(
+        Frame::new(
+            Point3::new(10.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        mm(3.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let s: Surface = scx_surface::Procedural::new(
+        scx_surface::Revolution::new(
+            &scx_curve::Curve::Circle(c),
+            Extent1d::new(0.0, FRAC_PI_2).unwrap(),
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .into();
+    procedural_sheet(&s, procedural_box(&s))
+}
+
+/// The pin's `revolution_turned_on` under the mate (ledger-surface-7): the quarter torus's
+/// side in the yz plane (`phi = pi/2` round z) onto the plane through the axis at
+/// `phi = pi/2 + 0.2`. The extension turns the side on round the axis as a torus's, so the
+/// section is the generator circle turned by 0.2 and the sheet runs `pi/2 + 0.2` round the
+/// axis: area `(pi/2 + 0.2) 3 (5 pi + 3)` (`∫∫ (10 + 3 cos t) 3 dt dphi`). Before, the side
+/// was left round the axis and the mate met nothing. Truth: closed form.
+#[test]
+fn a_revolved_circle_arc_s_side_mates_round_its_axis() {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    let b = quarter_torus();
+    let h = 3.0 * core::f64::consts::FRAC_1_SQRT_2;
+    let e = edge_through(&b, [0.0, 10.0 + h, h]);
+    let phi = FRAC_PI_2 + 0.2;
+    let to = plane([0.0, 0.0, 0.0], [-fmath::sin(phi), fmath::cos(phi), 0.0]);
+    let made = with_cx(|cx| mate_sheet_edge(&b, e, &to, cx)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(made.body.faces().count(), 1);
+    assert_eq!(made.body.edges().count(), 4);
+    assert_eq!(class(&made.body), scx_check::Class::Sheet);
+    let want = phi * 3.0 * (5.0 * PI + 3.0);
+    let got = total_area(&made.body);
+    assert!(rel(got, want) < 1e-9, "{got} vs {want}");
+}
+
 /// A one-face blend sheet (the round of radius 2 between `z = 0` and `y = 0`, spine along x
 /// over `[0, 4]`, a quarter cylinder): its spine end `x = 4` onto `x = 5.5` (`π · 5.5`, the
 /// round's quarter arc `π` times the run). Truth: closed form.

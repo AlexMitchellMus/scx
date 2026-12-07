@@ -1603,15 +1603,20 @@ impl SpanCertificate<2> for EdgeGap<'_> {
                 floor: false,
             })
             .collect();
-        for (k, _) in order {
+        for (k, at) in order {
             let (Some(span), Some(slot)) = (spans.get(k), out.get_mut(k)) else {
                 continue;
             };
+            // The lower end is the larger of the bracket's and the samples' (each a distance
+            // the span is known to reach). A straddling bracket's lower end may be under what
+            // was seen; ranked by it, the span not proved within would lose to the spans left
+            // unproven (ranked by what was seen on them), and the search would halve one of
+            // those to the rounding, never this one (PF1905).
             *slot =
                 match pcurve_edge_gap(self.surface, &pcurve, self.curve, span, aim, budget, stop) {
                     Ok(b) => Certified {
                         bound: b.upper(),
-                        lower: b.lower(),
+                        lower: b.lower().max(at),
                         method: Method::Interval,
                         floor: false,
                     },
@@ -1620,7 +1625,7 @@ impl SpanCertificate<2> for EdgeGap<'_> {
                         why: Short::Precision,
                     }) => Certified {
                         bound: reached.upper(),
-                        lower: reached.lower(),
+                        lower: reached.lower().max(at),
                         method: Method::Interval,
                         floor: true,
                     },

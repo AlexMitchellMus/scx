@@ -76,10 +76,10 @@ pub enum Motion {
     },
     /// A screw: the turn of [`Motion::Turn`] with an advance of `pitch` millimetres along
     /// the axis per whole turn (negative: the advance runs against the axis). One whose
-    /// whole advance is within the resolution is swept as the turn; a body bounded by planes
-    /// with straight edges is the body united with its front pieces' screw prisms
-    /// ([`Route::ScrewFaces`]); any other body is refused
-    /// ([`SweepSolidUnsupported::ScrewFace`]).
+    /// whole advance is within the resolution is swept as the turn; a body bounded by planes,
+    /// spheres, cylinders, cones and tori is the body (cut on its characteristics) united
+    /// with its front pieces' screw prisms ([`Route::ScrewFaces`]); a face the screw route
+    /// does not take is refused ([`SweepSolidUnsupported::ScrewFace`]).
     Screw {
         /// A point of the axis.
         origin: Point3,
@@ -130,8 +130,8 @@ pub enum Route {
     /// the boundary of the body summed with the motion, written face by face with no union
     /// (`sweep_drum`).
     Drum,
-    /// A screw of a body bounded by planes: the body and the screw prism of each front piece
-    /// of its faces (`sweep_screw`, the pin's prism route).
+    /// A screw: the body and the screw prism of each front piece of its faces (`sweep_screw`
+    /// for planes, `sweep_screw_faces` for curved faces, the pin's prism route).
     ScrewFaces,
     /// A convex body slid where the union routes do not build it: its envelope shell, the
     /// faces that do not lead where they are, the leading ones moved and the walls their
@@ -362,7 +362,11 @@ pub enum SweepSolidUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// Under a screw, a face is not a plane bounded by straight edges.
+    /// Under a screw, a face the screw route does not take: not on a plane, sphere, cylinder,
+    /// cone or torus; a cylinder, cone or torus whose characteristic is no plane (an axis not
+    /// parallel to the screw's, or a cone or torus about a parallel one off it: the pin's
+    /// `ScrewOffAxis`); or a front piece with an edge other than a line or a circle about the
+    /// screw's axis, whose screw wall the union does not read yet (PF1917).
     ScrewFace {
         /// The face.
         face: FaceId,
@@ -725,7 +729,7 @@ impl fmt::Display for SweepSolidError {
             ),
             Self::Unsupported(SweepSolidUnsupported::ScrewFace { .. }) => write!(
                 f,
-                "sweep_solid: under a screw, a face is not a plane bounded by straight edges"
+                "sweep_solid: under a screw, a face is not one the screw route sweeps yet"
             ),
             Self::Unsupported(SweepSolidUnsupported::ScrewCrosses { .. }) => write!(
                 f,
@@ -766,7 +770,7 @@ impl From<BooleanError> for SweepSolidError {
 ///   resolution, and [`SweepSolidRefusal::NotSolid`] for a sheet or a face between solids.
 /// - [`SweepSolidUnsupported`] for a face across the motion on a torus or a freeform
 ///   surface, curved faces on two quadrics, an undecided lean, or a planar face with an edge
-///   that is neither a line nor a circle; under a screw, a face not a straight-edged polygon
+///   that is neither a line nor a circle; under a screw, a face the screw route does not take
 ///   ([`SweepSolidUnsupported::ScrewFace`]) and a front piece whose screw prism may cross
 ///   itself ([`SweepSolidUnsupported::ScrewCrosses`]), after [`SweepSolidRefusal::Screw`]
 ///   for a screw not finite or without an axis or angle, and [`SweepSolidRefusal::OnAxis`]
