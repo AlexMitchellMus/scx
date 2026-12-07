@@ -62,7 +62,7 @@ const UNIT: u64 = 1;
 ///   finished under another resolution than `cx.doc`'s.
 /// - [`StitchRefusal::VerticesWithinCoincidence`](crate::StitchRefusal::VerticesWithinCoincidence)
 ///   for two vertices of one sheet within coincidence of each other that its own pass
-///   cannot make one (an edge joining them may be shorter than twice their distance).
+///   cannot make one (a short edge joining them that is not squeezed away).
 /// - [`StitchRefusal::RegionsMeet`](crate::StitchRefusal::RegionsMeet) for a join of faces
 ///   in different regions; [`StitchRefusal::NotSolid`](crate::StitchRefusal::NotSolid)
 ///   for [`Want::Solid`] when an edge is left open, a wire or lone vertex remains, or a

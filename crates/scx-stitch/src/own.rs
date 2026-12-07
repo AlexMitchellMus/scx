@@ -7,7 +7,7 @@
 //! | solidcore at the pin (`heal/stitch/p2.rs`) | here |
 //! |---|---|
 //! | `do_stitching_body`: every coincident vertex pair glued, whatever face or sheet it lies on | [`identify_own`]: each component of "within coincidence" of one sheet is one vertex, kept by the merged-points rule |
-//! | `glue_or_squeeze`: a common edge shorter than twice the pair's distance is squeezed away | such an edge is refused, [`StitchRefusal::VerticesWithinCoincidence`]: no squeeze (a lower bound on its length, through its midpoint, decides it up front) |
+//! | `glue_or_squeeze`: a common edge shorter (its 10-segment polygon) than twice the pair's distance is squeezed away when it is the pair's only short edge and lamina or wire; neither glued nor squeezed when it is manifold or a second short edge joins the pair | [`short`]: the same rule and length, decided up front; the squeezed edge leaves its loops (or its shell's wires) and the merged vertex's accuracy is grown, as `Measured`, to the certified farthest point of the squeezed curve. A pair the pin leaves unglued, a squeeze in a group of three or more, or one that would empty a loop, is refused, [`StitchRefusal::VerticesWithinCoincidence`] |
 //! | `glue_edges_at_vertex`: edges with the same glued ends, a 5-sample distance | the edge stage's join, its candidates two open edges of the sheet, the gap certified |
 //!
 //! Sheet 0's pass is composed into the result's changes; another sheet's pass keeps the
@@ -18,16 +18,34 @@
 use std::collections::BTreeMap;
 
 use scx_brep::op::{Raise, Warning};
-use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, Operand, VertexId};
+use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, Operand, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
+use scx_num::units::Accuracy;
+use scx_num::vector3d::Point3;
 
 use crate::error::{StitchDefect, StitchError, StitchRefusal, StitchUnsupported};
 use crate::points::{Group, Item, chained_own, identify_own};
 use crate::report::{Identified, Joined, Left};
-use crate::stitch::{Build, Index, group_of, sheet_items};
+use crate::stitch::{Build, Index, group_of, measured, sheet_items};
 
 /// Work charged per edge read.
 const UNIT: u64 = 1;
+
+/// The polygon a common edge's length is read on: the pin's `edge_length(.., 10)`.
+const SEGMENTS: u32 = 10;
+
+/// The pieces a squeezed curve's farthest point from its vertex is enclosed over.
+const PIECES: u32 = 16;
+
+/// A common edge the pass squeezes away (the pin's `glue_or_squeeze`): the edge, and the
+/// group its two ends are in.
+struct Squeeze {
+    edge: EdgeId,
+    group: usize,
+}
 
 /// A sheet after its own pass, and what the pass did, in the sheet's ids.
 pub(crate) struct Own {
@@ -47,8 +65,8 @@ pub(crate) struct Own {
 ///
 /// # Errors
 ///
-/// [`StitchRefusal::VerticesWithinCoincidence`] for two such vertices joined by an edge that
-/// may be shorter than twice their distance (the pin squeezes it; not here);
+/// [`StitchRefusal::VerticesWithinCoincidence`] for two such vertices joined by a short edge
+/// that is not squeezed ([`short`]);
 /// [`StitchUnsupported::Chain`] for a component with a vertex beyond coincidence of its kept
 /// one; and the edge stage's errors for the joins.
 pub(crate) fn own(
@@ -66,7 +84,7 @@ pub(crate) fn own(
     if groups.is_empty() {
         return Ok(None);
     }
-    short(s, &items, &groups, budget).map_err(|e| named(e, operand))?;
+    let squeezed = short(s, &items, &groups, budget).map_err(|e| named(e, operand))?;
     chained_own(&items, &groups).map_err(|e| named(e, operand))?;
     let start = [0, items.len()];
     let ix = Index {
@@ -91,6 +109,7 @@ pub(crate) fn own(
     let run = |b: &mut Build<'_>, budget: &mut Budget| {
         b.vertices()?;
         let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, stop)?;
+        squeeze(b, s, &squeezed, zone, budget, &mut warnings, &mut raised)?;
         let edges = b.edges(zone, doc, budget, stop, &mut warnings, &mut raised)?;
         Ok::<_, StitchError>((warnings, raised, identified, edges))
     };
@@ -111,15 +130,23 @@ pub(crate) fn own(
     }))
 }
 
-/// Refuses a group two of whose members one edge joins when the edge may be shorter than
-/// twice their distance: its length is at least the path through its midpoint, and below
-/// that the pin squeezes the edge away (`glue_or_squeeze`), which this pass does not.
+/// The common edges the pass squeezes away, by the pin's `glue_or_squeeze` for two members
+/// of one group: an edge whose 10-segment polygon is shorter than twice their distance is
+/// short; a pair with no short edge is glued (its edges close at the merged vertex), and
+/// its one short edge, lamina or wire, is squeezed. Decided up front, before any edit.
+///
+/// # Errors
+///
+/// [`StitchRefusal::VerticesWithinCoincidence`] where the pin glues nothing (a short
+/// manifold edge, or a second short edge between the pair; it leaves the pair apart, which
+/// one sheet's merged points cannot), and where scx does not squeeze: an edge with no
+/// curve, a group of three or more, or a loop the squeeze would leave empty.
 fn short(
     s: &Brep,
     items: &[Item],
     groups: &[Group],
     budget: &mut Budget,
-) -> Result<(), StitchError> {
+) -> Result<Vec<Squeeze>, StitchError> {
     let mut group: BTreeMap<VertexId, usize> = BTreeMap::new();
     for (g, gr) in groups.iter().enumerate() {
         for &m in &gr.members {
@@ -128,6 +155,14 @@ fn short(
             }
         }
     }
+    let refused = |a: VertexId, b: VertexId| {
+        StitchError::Refused(StitchRefusal::VerticesWithinCoincidence {
+            operand: Operand::from_raw(0),
+            vertices: [a.min(b), a.max(b)],
+        })
+    };
+    // Each pair's short edges.
+    let mut pairs: BTreeMap<[VertexId; 2], Vec<EdgeId>> = BTreeMap::new();
     for e in s.edges() {
         budget.charge(UNIT)?;
         let [a, b] = e.ends();
@@ -140,19 +175,145 @@ fn short(
         let dist = pa.point().distance(pb.point());
         let long = match &e.geometry().shape {
             EdgeShape::Curve { curve, interval } => {
-                let [p, m, q] =
-                    [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
-                p.distance(m) + m.distance(q) >= 2.0 * dist
+                budget.charge(u64::from(SEGMENTS))?;
+                polygon(curve, *interval) >= 2.0 * dist
             }
             EdgeShape::Collapsed => false,
         };
         if !long {
-            return Err(StitchError::Refused(
-                StitchRefusal::VerticesWithinCoincidence {
-                    operand: Operand::from_raw(0),
-                    vertices: [a.min(b), a.max(b)],
-                },
-            ));
+            pairs.entry([a.min(b), a.max(b)]).or_default().push(e.id());
+        }
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for ([a, b], es) in pairs {
+        let (&[id], Some(&g)) = (es.as_slice(), group.get(&a)) else {
+            return Err(refused(a, b));
+        };
+        let edge = s.edge(id).ok_or(StitchError::Defect(StitchDefect::Draft))?;
+        let pair = groups.get(g).is_some_and(|gr| gr.members.len() == 2);
+        let curve = matches!(edge.geometry().shape, EdgeShape::Curve { .. });
+        // A use's loop keeps another use once the edge leaves it.
+        let kept = edge.uses().all(|u| {
+            u.face().loops().all(|l| {
+                let n = l.uses().count();
+                let here = l.uses().filter(|x| x.record().edge == id).count();
+                here == 0 || n > here
+            })
+        });
+        if edge.fins().len() >= 2 || !pair || !curve || !kept {
+            return Err(refused(a, b));
+        }
+        out.push(Squeeze { edge: id, group: g });
+    }
+    Ok(out)
+}
+
+/// The length of the polygon through `SEGMENTS + 1` equally spaced points of `curve` over
+/// `interval` (the pin's `ApproximateLength`): a lower bound on its length.
+fn polygon(curve: &Curve, interval: Extent1d) -> f64 {
+    let (a, b) = (interval.min(), interval.max());
+    let n = f64::from(SEGMENTS);
+    let at = |k: u32| curve.point(a + (b - a) * (f64::from(k) / n));
+    (0..SEGMENTS).map(|k| at(k).distance(at(k + 1))).sum()
+}
+
+/// The certified farthest distance from `p` of `curve` over `interval`, enclosed over
+/// [`PIECES`] pieces; `None` when it overflows.
+fn farthest(curve: &Curve, interval: Extent1d, p: Point3) -> Option<f64> {
+    let (a, b) = (interval.min(), interval.max());
+    let n = f64::from(PIECES);
+    let mut far: f64 = 0.0;
+    for k in 0..PIECES {
+        let lo = a + (b - a) * (f64::from(k) / n);
+        let hi = if k + 1 == PIECES {
+            b
+        } else {
+            a + (b - a) * (f64::from(k + 1) / n)
+        };
+        let d = curve.point_over(Ivl::new(lo.min(hi), lo.max(hi))) - p.map(Ivl::from);
+        let r = (d.x * d.x + d.y * d.y + d.z * d.z).sqrt();
+        if !r.hi.is_finite() {
+            return None;
+        }
+        far = far.max(r.hi);
+    }
+    Some(far)
+}
+
+/// Each squeezed edge out of the draft: out of its faces' loops, or its shell's wires, and
+/// removed; its group's vertex's accuracy grown, as `Measured`, to the certified farthest
+/// point of its curve, where that is beyond the vertex's reach (one raise per vertex, the
+/// identification's grown in place).
+fn squeeze(
+    b: &mut Build<'_>,
+    s: &Brep,
+    squeezed: &[Squeeze],
+    zone: f64,
+    budget: &mut Budget,
+    warnings: &mut Vec<Warning>,
+    raised: &mut Vec<Raise>,
+) -> Result<(), StitchError> {
+    let defect = || StitchError::Defect(StitchDefect::Draft);
+    for sq in squeezed {
+        budget.charge(u64::from(PIECES))?;
+        let edge = s.edge(sq.edge).ok_or_else(defect)?;
+        let v = b
+            .group_at
+            .get(sq.group)
+            .copied()
+            .flatten()
+            .ok_or_else(defect)?;
+        let vertex = b.draft.vertex(v).ok_or_else(defect)?;
+        let p = vertex.point();
+        let before = vertex.accuracy().copied();
+        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            return Err(defect());
+        };
+        let far =
+            farthest(curve, *interval, p).ok_or(StitchError::Defect(StitchDefect::Query {
+                operand: Operand::from_raw(0),
+                at: Entity::Edge(sq.edge),
+            }))?;
+        let mut faces: Vec<FaceId> = edge.uses().map(|u| u.face().id()).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        for f in faces {
+            b.draft
+                .edit_face(f, |rec| {
+                    for l in &mut rec.loops {
+                        l.uses.retain(|u| u.edge != sq.edge);
+                    }
+                })
+                .ok_or_else(defect)?;
+        }
+        let shells: Vec<_> = s.shells().map(scx_brep::Shell::id).collect();
+        for sh in shells {
+            if let Some(r) = b.draft.shell_mut(sh) {
+                r.wires.retain(|&w| w != sq.edge);
+            }
+        }
+        b.draft.remove_edge(sq.edge).ok_or_else(defect)?;
+        let reach = before
+            .as_ref()
+            .map_or(zone, |r| r.acc.length().mm().max(zone));
+        if far > reach {
+            let after = measured(far);
+            let a = after.as_ref().map(|r| r.acc).ok_or_else(defect)?;
+            let entity = Entity::Vertex(v);
+            if let Some(r) = raised.iter_mut().find(|r| r.entity == entity) {
+                r.after = a;
+            } else {
+                raised.push(Raise {
+                    entity,
+                    before: before.as_ref().map_or(Accuracy::ZERO, |r| r.acc),
+                    after: a,
+                });
+                warnings.push(Warning {
+                    entity,
+                    kind: scx_brep::op::WarningKind::AccuracyRaised,
+                });
+            }
+            b.draft.vertex_mut(v).ok_or_else(defect)?.accuracy = after;
         }
     }
     Ok(())

@@ -403,7 +403,7 @@ fn offsets_past_the_least_radius_are_refused() {
     let over = boxed(0.1, 0.35, 0.2, 0.55);
     for (base, d) in [(&s, -1.5), (&s, -1.0), (&t, -1.5), (&t, -1.0)] {
         let e = try_offset(base, d, over, AIM).unwrap_err();
-        let ProceduralError::SelfIntersecting { at, radius } = e else {
+        let ProceduralError::SelfIntersecting { at, radius, .. } = e else {
             panic!("{d}: {e:?}");
         };
         assert_eq!(e.kind(), ErrorKind::Refused);
@@ -1591,4 +1591,120 @@ fn the_offset_of_a_smoothly_closed_net_is_fitted_closed_across_its_seam() {
     let net = Surface::Nurbs(Arc::new(o.net().clone()));
     let (a, b) = (Point2::new(0.0, 0.5), Point2::new(4.0, 0.5));
     assert!(net.point(a).distance(net.point(b)) > 1e-3);
+}
+
+/// The pin's `a_bend_that_tightens_between_the_samples_names_a_wall_less_than_the_distance`
+/// (`sheets.rs`, #26282): a quadratic by linear spline whose `v = 1` profile has two control
+/// points at one place (its bend tightens to a crease between the 9 x 9 samples of a span),
+/// its `v = 0` profile rounded there by 300. Moved 5 into the bend it folds, and the radius
+/// the refusal names is a wall thinner than the move; the fold is on the tight corner. Each
+/// move it refuses for a fold names a wall thinner than itself.
+#[test]
+fn a_bend_that_tightens_between_the_samples_names_a_wall_less_than_the_distance() {
+    let profile = |c: f64| {
+        [
+            (0.0, 0.0),
+            (400.0, 0.0),
+            (800.0 - c, 0.0),
+            (800.0, c),
+            (800.0, 400.0),
+            (800.0, 800.0),
+            (760.0, 840.0),
+            (700.0, 840.0),
+        ]
+    };
+    let points = profile(300.0)
+        .iter()
+        .zip(profile(0.0).iter())
+        .flat_map(|(&(x0, y0), &(x1, y1))| [[x0, y0, 0.0], [x1, y1, 100.0]])
+        .collect();
+    let mut u = vec![0.0; 3];
+    u.extend((1..6).map(|i| f64::from(i) / 6.0));
+    u.extend([1.0; 3]);
+    let s = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(2, u).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(8, 2, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let over = boxed(0.0, 0.0, 1.0, 1.0);
+    let e = try_offset(&s, -5.0, over, AIM).unwrap_err();
+    let ProceduralError::SelfIntersecting { at, radius, owed } = e else {
+        panic!("a -5 offset folds where the bend tightens: {e:?}");
+    };
+    assert!(radius < 5.0, "{radius}");
+    assert_eq!(owed, Some(scx_num::cert::Owed::FoldWall));
+    let p = s.point(at);
+    assert!(
+        p.x > 600.0
+            && p.x <= 800.0 + 1e-6
+            && p.y > -1e-6
+            && p.y < 200.0
+            && (0.0..=100.0).contains(&p.z),
+        "{p:?}"
+    );
+    for d in [-5.0, 5.0, -0.5, 0.5] {
+        if let Err(ProceduralError::SelfIntersecting { radius, .. }) = try_offset(&s, d, over, AIM)
+        {
+            assert!(radius < d.abs(), "{d}: {radius}");
+        }
+    }
+}
+
+/// The wall a fold names is the least radius of curvature over the box, not the radius where
+/// the fold check first proves the fold: an elliptic cylinder (semi-axes 2 and 1, the
+/// rational ellipse extruded 1 along z) moved 0.8 into its bend folds about the ends of its
+/// major axis, where the radius of curvature `b^2 / a` is 0.5, its least; the refusal names
+/// 0.5 (the pin's `largest_wall_among`, owed `FoldWall`).
+#[test]
+fn a_fold_names_the_least_radius_over_the_box() {
+    let c = core::f64::consts::FRAC_1_SQRT_2;
+    let ring = [
+        (2.0, 0.0, 1.0),
+        (2.0, 1.0, c),
+        (0.0, 1.0, 1.0),
+        (-2.0, 1.0, c),
+        (-2.0, 0.0, 1.0),
+        (-2.0, -1.0, c),
+        (0.0, -1.0, 1.0),
+        (2.0, -1.0, c),
+        (2.0, 0.0, 1.0),
+    ];
+    let points = ring
+        .iter()
+        .flat_map(|&(x, y, _)| [[x, y, 0.0], [x, y, 1.0]])
+        .collect();
+    let weights = ring.iter().flat_map(|&(_, _, w)| [w, w]).collect();
+    let s = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(
+                2,
+                vec![
+                    0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+                ],
+            )
+            .unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(9, 2, points).unwrap(),
+            Some(Net::new(9, 2, weights).unwrap()),
+        )
+        .unwrap(),
+    ));
+    let over = boxed(0.0, 0.0, 1.0, 1.0);
+    let mut folds = 0;
+    for d in [0.8, -0.8] {
+        match try_offset(&s, d, over, AIM) {
+            Err(ProceduralError::SelfIntersecting { radius, owed, .. }) => {
+                folds += 1;
+                assert!((radius - 0.5).abs() <= 1e-9, "{d}: {radius}");
+                assert_eq!(owed, Some(scx_num::cert::Owed::FoldWall));
+            }
+            Ok(o) => assert_eq!(o.proof(), OffsetProof::Certified, "{d}"),
+            Err(e) => panic!("{d}: {e:?}"),
+        }
+    }
+    assert_eq!(folds, 1);
 }

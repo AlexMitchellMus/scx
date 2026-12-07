@@ -11,10 +11,13 @@
 //! fillet surface with side face", status 1001) and built it by a second pass that turns the
 //! sphere's seam off the chain, kept only where the result checks as sound as its input
 //! (`pass_turning_seams_sound`, `side_face_across_seam`, `sphere_seam_turns_off_chain`). scx
-//! has no such second pass. The case should build beside the seam and turned away from it
-//! alike, each at the pin's volume `29.823861188`, and take a cut after it. scx refuses it at
-//! every turn, its rim and notch rounds apart at their corner (`CornerSolve` `Apart`, gap
-//! 0.399, PF1889), so the seam is not yet what decides it.
+//! has no such second pass and needs none: it builds the case beside the seam and turned away
+//! from it alike, each at the pin's volume `29.823861188`, and takes a cut after it.
+//!
+//! It refused every turn once (`CornerSolve` `Apart`, gap 0.399, PF1889): the notch round's
+//! rails, radius 0.41 and run on past each end of the notch's arc, reach more than a turn, and
+//! the crossing past the arc's far end was read a turn early, so that end ran on round the
+//! notch and met the rim round at the wrong place (`closed::every_lap`).
 
 #![allow(
     clippy::unwrap_used,
@@ -138,7 +141,6 @@ fn solid(b: &Brep) {
 }
 
 #[test]
-#[ignore = "PF1889"]
 fn a_cut_spheres_rim_rounded_past_a_notch_beside_its_seam_builds_as_turned_elsewhere() {
     let mut volumes = Vec::new();
     let mut failed = Vec::new();
