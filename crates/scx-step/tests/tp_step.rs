@@ -1443,6 +1443,188 @@ fn a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge() {
     }
 }
 
+/// A `FACE_SURFACE` on a plane through `o` with normal `z`, bounded by one `POLY_LOOP` of the
+/// points `ids` (`FACE_OUTER_BOUND` with `orientation`); the face and its loop.
+fn poly_face_loop(w: &mut W, ids: &[u64], orientation: bool, o: V, z: V, x: V) -> (u64, u64) {
+    let l = w.add(format!("POLY_LOOP('',({}))", list(ids)));
+    let bound = w.add(format!("FACE_OUTER_BOUND('',#{l},{})", b(orientation)));
+    let s = w.plane(o, z, x);
+    (w.add(format!("FACE_SURFACE('',(#{bound}),#{s},.T.)")), l)
+}
+
+/// [`poly_face_loop`]'s face.
+fn poly_face(w: &mut W, ids: &[u64], orientation: bool, o: V, z: V, x: V) -> u64 {
+    poly_face_loop(w, ids, orientation, o, z, x).0
+}
+
+/// The pin's `a_faceted_brep_of_poly_loops_is_a_closed_solid` (topology_tests.rs): a
+/// `FACETED_BREP` tetrahedron of four `FACE_SURFACE`s on planes, each bounded by a `POLY_LOOP`
+/// of three of its four points. Each point is one vertex and each side one edge, shared by the
+/// two faces it bounds, so the shell closes: the solid of volume 10³/6.
+#[test]
+fn a_faceted_brep_of_poly_loops_is_a_closed_solid() {
+    let mut w = W::default();
+    let p = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [0.0, 0.0, 10.0],
+    ]
+    .map(|q| w.pt(q));
+    let k = 1.0 / 3f64.sqrt();
+    let x = [-(0.5f64.sqrt()), 0.5f64.sqrt(), 0.0];
+    // Each face's points counter-clockwise seen from outside.
+    let faces = [
+        poly_face(
+            &mut w,
+            &[p[0], p[2], p[1]],
+            true,
+            [0.0; 3],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        poly_face(
+            &mut w,
+            &[p[0], p[1], p[3]],
+            true,
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        poly_face(
+            &mut w,
+            &[p[0], p[3], p[2]],
+            true,
+            [0.0; 3],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+        poly_face(
+            &mut w,
+            &[p[1], p[2], p[3]],
+            true,
+            [10.0, 0.0, 0.0],
+            [k, k, k],
+            x,
+        ),
+    ];
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("FACETED_BREP('tetra',#{shell})"));
+    let b = built(&w.file(&[solid]));
+    assert_eq!(counts(&b), [2, 2, 4, 6, 4]);
+    near(vol(&b), 1000.0 / 6.0);
+}
+
+/// A `FACETED_BREP` cube whose square `POLY_LOOP`s are written as files write them: one with
+/// its first point again at its end, one with a point twice in a row, and one wound the other
+/// way under a bound of `orientation` `.F.` (the pin's `Builder::poly_loop`, which drops the
+/// repeats). Each is still its square: the cube of volume 10³, twelve edges.
+#[test]
+fn poly_loops_with_repeated_points_or_turned_bounds_are_their_polygons() {
+    let mut w = W::default();
+    let c: Vec<u64> = (0..8)
+        .map(|i| {
+            let q = |bit: usize| if i & bit == 0 { 0.0 } else { 10.0 };
+            w.pt([q(1), q(2), q(4)])
+        })
+        .collect();
+    let f = |w: &mut W, ids: &[usize], orientation: bool, o: V, z: V, x: V| {
+        let ids: Vec<u64> = ids.iter().map(|&i| c[i]).collect();
+        poly_face(w, &ids, orientation, o, z, x)
+    };
+    let (o, t) = ([0.0; 3], [10.0; 3]);
+    let faces = [
+        // Bottom (-z), its first point again at its end.
+        f(
+            &mut w,
+            &[0, 2, 3, 1, 0],
+            true,
+            o,
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        // Top (+z), a point twice in a row.
+        f(
+            &mut w,
+            &[4, 5, 5, 7, 6],
+            true,
+            t,
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        // Front (-y), wound clockwise seen from outside under a turned bound.
+        f(
+            &mut w,
+            &[0, 4, 5, 1],
+            false,
+            o,
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        f(
+            &mut w,
+            &[2, 3, 7, 6],
+            true,
+            t,
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        f(
+            &mut w,
+            &[0, 2, 6, 4],
+            true,
+            o,
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+        f(
+            &mut w,
+            &[1, 5, 7, 3],
+            true,
+            t,
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+    ];
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("FACETED_BREP('cube',#{shell})"));
+    let b = built(&w.file(&[solid]));
+    assert_eq!(counts(&b), [2, 2, 6, 12, 8]);
+    near(vol(&b), 1000.0);
+}
+
+/// A `POLY_LOOP` of fewer than three points, or with a side no longer than the file's
+/// uncertainty, bounds no polygon: the body is refused naming the loop (the pin refuses both).
+#[test]
+fn a_poly_loop_of_two_points_or_a_side_of_no_length_is_refused() {
+    for second in [None, Some([1e-9, 0.0, 0.0])] {
+        let mut w = W::default();
+        let a = w.pt([0.0; 3]);
+        let bp = w.pt([10.0, 0.0, 0.0]);
+        let mut ids = vec![a, bp];
+        if let Some(q) = second {
+            let c = w.pt([0.0, 10.0, 0.0]);
+            let near_a = w.pt(q);
+            ids.extend([c, near_a]);
+        }
+        let (face, l) = poly_face_loop(
+            &mut w,
+            &ids,
+            true,
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        );
+        let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        let e = try_built(&w.file(&[model])).unwrap_err();
+        assert!(
+            matches!(e, BuildError::Degenerate { edge } if edge == l),
+            "{second:?}: {e:?}"
+        );
+    }
+}
+
 /// A cube file with one reference or kind spoilt at a time: each is a typed refusal (a body
 /// skipped with its reason, an unbuilt body with its cause, or an error of the whole file) and
 /// the unspoilt cube is the only body built; none panics.
@@ -6440,4 +6622,800 @@ fn a_hole_low_in_the_strip_stays_on_the_first_turn() {
     let s = built(&ex);
     assert_eq!(counts(&s)[2], 1);
     near(sheet_area(&s), want);
+}
+
+/// The pin's `a_void_of_no_volume_is_left_out` (topology_tests.rs): a solid with a void of no
+/// volume, a square at z = 5 written as two triangles on each side, all four faces round the
+/// diagonal they share, as mesh converters write a flat cavity. The void bounds no material,
+/// so it is left out (the pin's `drop_flat_voids`, #15018): the body is the outer cube, with
+/// one note naming the void's shell.
+#[test]
+fn a_void_of_no_volume_is_left_out() {
+    let mut w = W::default();
+    let outer = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0; 3],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let outer = closed_shell(&mut w, &outer);
+    let ps: [V; 4] = [
+        [2.0, 2.0, 5.0],
+        [8.0, 2.0, 5.0],
+        [8.0, 8.0, 5.0],
+        [2.0, 8.0, 5.0],
+    ];
+    let vs: Vec<(u64, V)> = ps.iter().map(|p| (w.vertex(*p), *p)).collect();
+    let e01 = w.line_edge(vs[0], vs[1], true);
+    let e12 = w.line_edge(vs[1], vs[2], true);
+    let e23 = w.line_edge(vs[2], vs[3], true);
+    let e30 = w.line_edge(vs[3], vs[0], true);
+    let e02 = w.line_edge(vs[0], vs[2], true);
+    let triangle = |w: &mut W, uses: [(u64, bool); 3], z: V| {
+        let oes: Vec<u64> = uses.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        let bound = w.bound(&oes, true, true);
+        let plane = w.plane([5.0, 5.0, 5.0], z, [1.0, 0.0, 0.0]);
+        w.face(&[bound], plane, true)
+    };
+    let (up, down) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
+    let faces = [
+        triangle(&mut w, [(e01, true), (e12, true), (e02, false)], up),
+        triangle(&mut w, [(e02, true), (e23, true), (e30, true)], up),
+        triangle(&mut w, [(e02, true), (e12, false), (e01, false)], down),
+        triangle(&mut w, [(e30, false), (e23, false), (e02, false)], down),
+    ];
+    let inner = closed_shell(&mut w, &faces);
+    let void = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{inner},.F.)"));
+    let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 6, 12, 8]);
+    near(vol(&s), 1000.0);
+    assert_eq!(s.notes, [Note::FlatVoidLeftOut { shell: inner }]);
+}
+
+/// A void a hair out of one plane is not flat: within the allowance (1e-7 mm here) it is
+/// left out, past it the void is kept and the build refuses its two faces in one plane or
+/// builds it, but never drops it.
+#[test]
+fn a_void_out_of_its_plane_by_more_than_the_allowance_is_not_left_out() {
+    for (lift, flat) in [(5e-8, true), (1e-3, false)] {
+        let mut w = W::default();
+        let outer = box_faces(
+            &mut w,
+            [0.0; 3],
+            [10.0; 3],
+            BoxStyle::default(),
+            &mut |_, _| Vec::new(),
+        );
+        let outer = closed_shell(&mut w, &outer);
+        // A tetrahedron of height `lift` over a triangle at z = 5.
+        let p = [
+            [2.0, 2.0, 5.0],
+            [8.0, 2.0, 5.0],
+            [2.0, 8.0, 5.0],
+            [4.0, 4.0, 5.0 + lift],
+        ];
+        let ids = p.map(|q| w.pt(q));
+        let tri = |w: &mut W, [a, c, d]: [usize; 3]| {
+            let n = cross3(sub3(p[c], p[a]), sub3(p[d], p[a]));
+            let x = sub3(p[c], p[a]);
+            poly_face(w, &[ids[a], ids[c], ids[d]], true, p[a], n, x)
+        };
+        // Wound to face into the tetrahedron: out of the material round the cavity.
+        let faces = [
+            tri(&mut w, [0, 1, 2]),
+            tri(&mut w, [0, 3, 1]),
+            tri(&mut w, [0, 2, 3]),
+            tri(&mut w, [1, 3, 2]),
+        ];
+        let inner = closed_shell(&mut w, &faces);
+        let void = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{inner},.T.)"));
+        let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
+        let ex = w.file(&[solid]);
+        let left_out = try_built(&ex).is_ok_and(|s| {
+            s.notes
+                .iter()
+                .any(|n| matches!(n, Note::FlatVoidLeftOut { .. }))
+        });
+        assert_eq!(left_out, flat, "lift {lift}");
+    }
+}
+
+/// The pin's `tetrahedron_with_doubled_voids`: the tetrahedron of corner (0, 0, 10) and legs
+/// 10 mm of `POLY_LOOP` triangles, with each of `triangles` written as a void of two faces,
+/// the triangle each way round.
+fn tetrahedron_with_doubled_voids(triangles: &[([usize; 3], V)]) -> (Exchange, u64) {
+    let mut w = W::default();
+    let points: [V; 14] = [
+        [0.0, 0.0, 10.0],
+        [10.0, 0.0, 10.0],
+        [0.0, 10.0, 10.0],
+        [0.0, 0.0, 20.0],
+        [1.0, 1.0, 0.0],
+        [4.0, 1.0, 0.0],
+        [1.0, 5.0, 0.0],
+        [1.0, 1.0, 11.0],
+        [2.0, 1.0, 11.0],
+        [1.0, 2.0, 11.0],
+        [4.0, 6.0, 10.0],
+        [6.0, 4.0, 10.0],
+        [5.0, 6.0, 0.0],
+        [8.0, 6.0, 14.0],
+    ];
+    let ids = points.map(|p| w.pt(p));
+    let triangle = |w: &mut W, [a, c, d]: [usize; 3], normal: V| {
+        let x = sub3(points[c], points[a]);
+        poly_face(w, &[ids[a], ids[c], ids[d]], true, points[a], normal, x)
+    };
+    let outer = [
+        triangle(&mut w, [0, 2, 1], [0.0, 0.0, -1.0]),
+        triangle(&mut w, [0, 1, 3], [0.0, -1.0, 0.0]),
+        triangle(&mut w, [0, 3, 2], [-1.0, 0.0, 0.0]),
+        triangle(&mut w, [1, 2, 3], [1.0, 1.0, 1.0]),
+    ];
+    let voids: Vec<u64> = triangles
+        .iter()
+        .map(|&([a, c, d], normal)| {
+            let faces = [
+                triangle(&mut w, [a, c, d], normal),
+                triangle(&mut w, [a, d, c], neg(normal)),
+            ];
+            let shell = closed_shell(&mut w, &faces);
+            w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"))
+        })
+        .collect();
+    let outer = closed_shell(&mut w, &outer);
+    let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},({}))", list(&voids)));
+    (w.file(&[solid]), solid)
+}
+
+/// The tetrahedron's faces and the kept triangles as a sheet: each face on edges and vertices
+/// of its own, of area three right triangles with 10 mm legs, an equilateral triangle with
+/// 10√2 mm sides and `added`, with the note naming the faces kept.
+#[track_caller]
+fn exterior_kept(triangles: &[([usize; 3], V)], faces: usize, added: f64) -> Built {
+    let (ex, solid) = tetrahedron_with_doubled_voids(triangles);
+    let s = try_built(&ex).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Sheet, "the facets are open surfaces");
+    let c = counts(&s);
+    assert_eq!(c[2..], [faces, 3 * faces, 3 * faces], "{c:?}");
+    near(sheet_area(&s), 150.0 + 50.0 * 3f64.sqrt() + added);
+    assert_eq!(s.notes, [Note::ExteriorVoidsKept { body: solid, faces }]);
+    s
+}
+
+fn points_of(s: &Built) -> Vec<V> {
+    s.body
+        .vertices()
+        .map(|v| {
+            let p = v.point();
+            [p.x, p.y, p.z]
+        })
+        .collect()
+}
+
+/// The pin's `an_exterior_doubled_void_keeps_its_facets_as_surfaces`: a triangulated file can
+/// label faces below its outer shell as a doubled void. They cannot bound a cavity; the four
+/// faces of the tetrahedron and the lower triangle are visible, as a sheet.
+#[test]
+fn an_exterior_doubled_void_keeps_its_facets_as_surfaces() {
+    let s = exterior_kept(&[([4, 5, 6], [0.0, 0.0, 1.0])], 5, 6.0);
+    let min_z = points_of(&s)
+        .iter()
+        .map(|p| p[2])
+        .fold(f64::INFINITY, f64::min);
+    assert!(min_z.abs() < 1e-12, "the exterior triangle is at z = 0");
+}
+
+/// The pin's `an_exterior_doubled_void_does_not_recover_an_unrelated_interior_void`: a doubled
+/// triangle wholly inside the tetrahedron and touching no exterior one stays left out.
+#[test]
+fn an_exterior_doubled_void_does_not_recover_an_unrelated_interior_void() {
+    let s = exterior_kept(
+        &[([4, 5, 6], [0.0, 0.0, 1.0]), ([7, 8, 9], [0.0, 0.0, 1.0])],
+        5,
+        6.0,
+    );
+    let ps = points_of(&s);
+    assert!(
+        ps.iter().any(|p| p[2].abs() < 1e-12),
+        "the exterior triangle is visible"
+    );
+    assert!(
+        ps.iter().all(|p| (p[2] - 11.0).abs() > 1e-9),
+        "the interior triangle stays left out"
+    );
+}
+
+/// The pin's `an_exterior_doubled_void_keeps_an_edge_connected_shell_within_the_outer_bounds`:
+/// a doubled triangle within the outer box that shares a side with an exterior one continues
+/// the exterior sheet and is kept too.
+#[test]
+fn an_exterior_doubled_void_keeps_an_edge_connected_shell_within_the_outer_bounds() {
+    let s = exterior_kept(
+        &[
+            ([10, 11, 13], [-8.0, -8.0, 8.0]),
+            ([7, 8, 9], [0.0, 0.0, 1.0]),
+            ([10, 11, 12], [20.0, 20.0, 2.0]),
+        ],
+        6,
+        201f64.sqrt() + 4.0 * 3f64.sqrt(),
+    );
+    let ps = points_of(&s);
+    assert!(
+        ps.iter()
+            .any(|p| sub3(*p, [8.0, 6.0, 14.0]).iter().all(|d| d.abs() < 1e-12)),
+        "the connected triangle is visible"
+    );
+    assert!(
+        ps.iter().all(|p| (p[2] - 11.0).abs() > 1e-9),
+        "the interior triangle stays left out"
+    );
+}
+
+/// A quarter of a rod of radius 5 and height 10 (x >= 0, y >= 0): its wall on the cylinder
+/// about z and four plane faces, in a file of uncertainty 1e-6 mm (the pin's `quarter_rod`).
+/// The edges named in `curveless` are written with no curve (`$`), as some exporters write an
+/// edge between two faces: `"wall line"` (where the wall meets the plane y = 0, the line x = 5,
+/// y = 0) and `"top arc"` (where it meets the top, the quarter circle of radius 5 at z = 10).
+/// `alone` writes the wall without the plane y = 0 (an open sheet of four faces, the wall line
+/// used once). With the file, the wall line's and the top arc's `EDGE_CURVE`s.
+fn quarter_rod(curveless: &[&str], alone: bool) -> (Exchange, [u64; 2]) {
+    let (r, h) = (5.0, 10.0);
+    let mut w = W::default();
+    let pts = [
+        [0.0, 0.0, 0.0],
+        [r, 0.0, 0.0],
+        [0.0, r, 0.0],
+        [0.0, 0.0, h],
+        [r, 0.0, h],
+        [0.0, r, h],
+    ];
+    let v: Vec<(u64, V)> = pts.iter().map(|&p| (w.vertex(p), p)).collect();
+    let (o0, a0, b0, o1, a1, b1) = (v[0], v[1], v[2], v[3], v[4], v[5]);
+    let arc = |w: &mut W, (va, _): (u64, V), (vb, _): (u64, V), z: f64, name: &str| {
+        if curveless.contains(&name) {
+            w.add(format!("EDGE_CURVE('',#{va},#{vb},$,.T.)"))
+        } else {
+            let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+            w.add(format!("EDGE_CURVE('',#{va},#{vb},#{k},.T.)"))
+        }
+    };
+    let a_bot = arc(&mut w, a0, b0, 0.0, "bottom arc");
+    let a_top = arc(&mut w, a1, b1, h, "top arc");
+    let line = |w: &mut W, a: (u64, V), b: (u64, V), name: &str| {
+        if curveless.contains(&name) {
+            w.add(format!("EDGE_CURVE('',#{},#{},$,.T.)", a.0, b.0))
+        } else {
+            w.line_edge(a, b, true)
+        }
+    };
+    let (oa0, ob0, oa1, ob1) = (
+        line(&mut w, o0, a0, ""),
+        line(&mut w, o0, b0, ""),
+        line(&mut w, o1, a1, ""),
+        line(&mut w, o1, b1, ""),
+    );
+    let (oo, aa, bb) = (
+        line(&mut w, o0, o1, ""),
+        line(&mut w, a0, a1, "wall line"),
+        line(&mut w, b0, b1, ""),
+    );
+    let face = |w: &mut W, uses: &[(u64, bool)], surface: u64| {
+        let oes: Vec<u64> = uses.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        let bound = w.bound(&oes, true, true);
+        w.face(&[bound], surface, true)
+    };
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cyl = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let wall = face(
+        &mut w,
+        &[(a_bot, true), (bb, true), (a_top, false), (aa, false)],
+        cyl,
+    );
+    let p = w.plane([0.0; 3], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+    let bottom = face(&mut w, &[(ob0, true), (a_bot, false), (oa0, false)], p);
+    let p = w.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = face(&mut w, &[(oa1, true), (a_top, true), (ob1, false)], p);
+    let p = w.plane([0.0; 3], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let flat_x = face(
+        &mut w,
+        &[(oo, true), (ob1, true), (bb, false), (ob0, false)],
+        p,
+    );
+    let item = if alone {
+        let shell = w.add(format!(
+            "OPEN_SHELL('',({}))",
+            list(&[wall, bottom, top, flat_x])
+        ));
+        w.add(format!(
+            "SHELL_BASED_SURFACE_MODEL('quarter rod',(#{shell}))"
+        ))
+    } else {
+        let p = w.plane([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let flat_y = face(
+            &mut w,
+            &[(oa0, true), (aa, true), (oa1, false), (oo, false)],
+            p,
+        );
+        let shell = closed_shell(&mut w, &[wall, bottom, top, flat_y, flat_x]);
+        w.add(format!("MANIFOLD_SOLID_BREP('quarter rod',#{shell})"))
+    };
+    (w.file_in(&[item], 1e-6, false), [aa, a_top])
+}
+
+/// Some exporters write an edge between two faces with no curve (`EDGE_CURVE('', #a, #b, $,
+/// .T.)`); reading it as a reference refused the body. Its curve is where its two faces'
+/// surfaces meet (the pin's `an_edge_with_no_curve_is_where_its_two_faces_meet`, PF1852): on
+/// the quarter rod, the line where the wall meets the plane y = 0, and the quarter circle where
+/// it meets the top. Here the closed forms give both exactly, so the rod is the one written
+/// with its curves: the same counts, each rebuilt edge on its exact line or circle (the pin's
+/// traced splines lie within their tolerance of them), noted, and the volume pi R^2 H / 4.
+#[test]
+fn an_edge_with_no_curve_is_where_its_two_faces_meet() {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    let (r, h) = (5.0, 10.0);
+    let whole = built(&quarter_rod(&[], false).0);
+    for curveless in [&["wall line"][..], &["top arc"], &["wall line", "top arc"]] {
+        let (ex, [line, arc]) = quarter_rod(curveless, false);
+        let b = built(&ex);
+        assert_eq!(counts(&b), counts(&whole), "{curveless:?}");
+        let rebuilt: Vec<u64> = b
+            .notes
+            .iter()
+            .filter_map(|n| match n {
+                Note::CurveFromFaces { edge, .. } => Some(*edge),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            rebuilt.len(),
+            curveless.len(),
+            "{curveless:?}: {:?}",
+            b.notes
+        );
+        let shape = |entity: u64| {
+            let (_, e) = b.edges.iter().find(|(k, _)| *k == entity).unwrap();
+            match b.body.edge(*e).unwrap().shape() {
+                EdgeShape::Curve { curve, .. } => curve.clone(),
+                s => panic!("{s:?}"),
+            }
+        };
+        if curveless.contains(&"wall line") {
+            assert!(rebuilt.contains(&line), "{curveless:?}");
+            let Curve::Line(l) = shape(line) else {
+                panic!("{curveless:?}: the wall line is no line");
+            };
+            for t in [-3.0, 0.0, 7.0] {
+                let p = l.point(t);
+                assert!(fmath::hypot(p.x - r, p.y) <= 1e-12, "{curveless:?}: {p:?}");
+            }
+        }
+        if curveless.contains(&"top arc") {
+            assert!(rebuilt.contains(&arc), "{curveless:?}");
+            let Curve::Circle(c) = shape(arc) else {
+                panic!("{curveless:?}: the top arc is no circle");
+            };
+            let f = c.frame();
+            assert!((c.radius().mm() - r).abs() <= 1e-12, "{curveless:?}");
+            let o = f.origin();
+            assert!(fmath::hypot(o.x, o.y) <= 1e-12 && (o.z - h).abs() <= 1e-12);
+            assert!(f.z().as_vec().z.abs() >= 1.0 - 1e-15, "{curveless:?}");
+        }
+        near(vol(&b), PI * r * r * h / 4.0);
+    }
+}
+
+/// An edge with no curve whose two faces do not meet along it cannot be rebuilt: the body is
+/// refused with that cause, not as an unreadable reference (the pin's
+/// `an_edge_with_no_curve_whose_faces_do_not_meet_is_refused_with_its_cause`). Here the wall
+/// line runs between the wall and a plane y = -1, which misses both its vertices by 1 mm; and
+/// an edge with no curve that one face alone uses has no second face to be found from.
+#[test]
+fn an_edge_with_no_curve_whose_faces_do_not_meet_is_refused_with_its_cause() {
+    use scx_step::{Apart, Curveless};
+    let (r, h) = (5.0, 10.0);
+    let mut w = W::default();
+    let (va, vb) = (w.vertex([r, 0.0, 0.0]), w.vertex([r, 0.0, h]));
+    let (vc, vd) = (w.vertex([0.0, r, 0.0]), w.vertex([0.0, r, h]));
+    let shared = w.add(format!("EDGE_CURVE('',#{va},#{vb},$,.T.)"));
+    let k0 = w.circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+    let bottom = w.add(format!("EDGE_CURVE('',#{va},#{vc},#{k0},.T.)"));
+    let k1 = w.circle([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+    let top = w.add(format!("EDGE_CURVE('',#{vb},#{vd},#{k1},.T.)"));
+    let side = w.line_edge((vc, [0.0, r, 0.0]), (vd, [0.0, r, h]), true);
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cyl = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let uses = [
+        w.oe(bottom, true),
+        w.oe(side, true),
+        w.oe(top, false),
+        w.oe(shared, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let wall = w.face(&[bound], cyl, true);
+    let (ve, vf) = (w.vertex([0.0, 0.0, 0.0]), w.vertex([0.0, 0.0, h]));
+    let lo = w.line_edge((ve, [0.0; 3]), (va, [r, 0.0, 0.0]), true);
+    let hi = w.line_edge((vf, [0.0, 0.0, h]), (vb, [r, 0.0, h]), true);
+    let axis = w.line_edge((ve, [0.0; 3]), (vf, [0.0, 0.0, h]), true);
+    let uses = [
+        w.oe(lo, true),
+        w.oe(shared, true),
+        w.oe(hi, false),
+        w.oe(axis, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let plane = w.plane([0.0, -1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let flat = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{wall},#{flat}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('apart',(#{shell}))"));
+    let e = try_built(&w.file_in(&[model], 1e-6, false)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Curveless {
+                edge,
+                cause: Curveless::Apart {
+                    faces,
+                    why: Apart::VertexOff { face, distance },
+                },
+            } if edge == shared && faces == [wall, flat] && face == flat && (distance - 1.0).abs() <= 1e-12
+        ),
+        "{e:?}"
+    );
+    assert_eq!(e.name(), "step_curveless_edge");
+    assert!(
+        e.to_string()
+            .contains("an edge with no curve whose faces do not meet along it"),
+        "{e}"
+    );
+
+    let (ex, [line, _]) = quarter_rod(&["wall line"], true);
+    let e = try_built(&ex).unwrap_err();
+    assert!(
+        matches!(e, BuildError::Curveless { edge, cause: Curveless::Faces(1) } if edge == line),
+        "{e:?}"
+    );
+    assert!(
+        e.to_string()
+            .contains("an edge with no curve that only one face uses"),
+        "{e}"
+    );
+}
+
+/// A 40 x 30 x 10 mm block with a pocket `depth` deep over x 10..30, y 10..20, its corners
+/// rounded at `round` (0 for sharp), written as some writers write a step they find too shallow
+/// to matter: the pocket's side walls left out, its floor (the plane z = 10 - depth) bounded by
+/// the edges of the top's hole themselves, which lie in z = 10 (the pin's
+/// `pocket_without_walls`).
+fn pocket_without_walls(depth: f64, round: f64) -> Exchange {
+    use std::f64::consts::FRAC_PI_2;
+    let mut w = W::default();
+    let (x0, x1, y0, y1, h) = (10.0, 30.0, 10.0, 20.0, 10.0);
+    let corners = [
+        ([x1 - round, y0 + round], -FRAC_PI_2),
+        ([x1 - round, y1 - round], 0.0),
+        ([x0 + round, y1 - round], FRAC_PI_2),
+        ([x0 + round, y0 + round], PI),
+    ];
+    let at = |c: [f64; 2], a: f64| {
+        [
+            c[0] + round * fmath::cos(a),
+            c[1] + round * fmath::sin(a),
+            h,
+        ]
+    };
+    let mut points = Vec::new();
+    for (c, a) in corners {
+        points.push(at(c, a));
+        if round > 0.0 {
+            points.push(at(c, a + FRAC_PI_2));
+        }
+    }
+    let vs: Vec<(u64, V)> = points.iter().map(|&p| (w.vertex(p), p)).collect();
+    let n = vs.len();
+    let mut rim = Vec::new();
+    for k in 0..n {
+        let (a, b) = (vs[k], vs[(k + 1) % n]);
+        let e = if round > 0.0 && k % 2 == 0 {
+            let (c, _) = corners[k / 2];
+            let circle = w.circle([c[0], c[1], h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], round);
+            w.add(format!("EDGE_CURVE('',#{},#{},#{circle},.T.)", a.0, b.0))
+        } else {
+            w.line_edge(a, b, true)
+        };
+        rim.push(e);
+    }
+    let mut faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [40.0, 30.0, h],
+        BoxStyle::default(),
+        &mut |w, sign| {
+            if sign < 0.0 {
+                return Vec::new();
+            }
+            let oes: Vec<u64> = rim.iter().rev().map(|&e| w.oe(e, false)).collect();
+            vec![w.bound(&oes, false, true)]
+        },
+    );
+    let oes: Vec<u64> = rim.iter().map(|&e| w.oe(e, true)).collect();
+    let bound = w.bound(&oes, true, true);
+    let floor = w.plane([x0, y0, h - depth], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    faces.push(w.face(&[bound], floor, true));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('pocket',#{shell})"));
+    w.file_in(&[solid], 1e-5, false)
+}
+
+/// The walls a file's floor gets back: the [`Note::WallsRebuilt`] walls, summed.
+fn walls_rebuilt(b: &Built) -> usize {
+    b.notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::WallsRebuilt { walls, .. } => Some(*walls),
+            _ => None,
+        })
+        .sum()
+}
+
+/// A shallow step whose walls the file leaves out, its floor bounded by the edges of the face
+/// above it 0.1 mm or more off the floor, past what any raise covers in a 40 mm block (the
+/// body's size over 1000): the floor was refused. The walls are built again along the floor's
+/// normal, so the solid is closed with exact geometry (nothing raised) and passes the check;
+/// its volume is the formula's, by the divergence theorem V = sum z n_z dA (the walls are
+/// vertical: they add nothing whether written or not): 40 * 30 * 10 - depth * A, A the pocket's
+/// area, 20 * 10 - (4 - pi) round^2 with its corners rounded (the pin's
+/// `a_pocket_whose_side_walls_the_file_leaves_out_gets_them_back`). The pin reads the 0.1 mm
+/// pocket with its floor's edges raised to 0.15 mm, under its own largest tolerance; here it
+/// gets its walls as the deeper ones do.
+#[test]
+fn a_pocket_whose_side_walls_the_file_leaves_out_gets_them_back() {
+    for (depth, round, walls) in [
+        (0.5, 0.0, 4),
+        (2.0, 0.0, 4),
+        (0.5, 2.0, 8),
+        (1.0, 3.0, 8),
+        (0.1, 0.0, 4),
+    ] {
+        let case = format!("depth {depth}, corners {round}");
+        let b = built(&pocket_without_walls(depth, round));
+        let rim = if round > 0.0 { 8 } else { 4 };
+        assert_eq!(walls_rebuilt(&b), walls, "{case}: {:?}", b.notes);
+        assert!(b.raised.is_empty(), "{case}: {:?}", b.raised);
+        // One region and its two shells; the block's 6 faces, the floor and its walls; the
+        // block's 12 edges, the rim, its copy on the floor and a rise at each moved vertex.
+        assert_eq!(
+            counts(&b),
+            [2, 2, 7 + walls, 12 + 3 * rim, 8 + 2 * rim],
+            "{case}"
+        );
+        let expected = 40.0 * 30.0 * 10.0 - depth * (200.0 - (4.0 - PI) * round * round);
+        near(vol(&b), expected);
+    }
+}
+
+/// A step deeper than the walls built again (5 mm at most, the pin's `MAX_WALL_HEIGHT`) is no
+/// wall left out: its floor keeps the refusal (the pin's
+/// `a_floor_further_off_than_a_shallow_step_keeps_its_refusal`).
+#[test]
+fn a_floor_further_off_than_a_shallow_step_keeps_its_refusal() {
+    let e = try_built(&pocket_without_walls(6.0, 0.0)).unwrap_err();
+    assert!(matches!(e, BuildError::GapPastBody { .. }), "{e}");
+}
+
+/// The block of [`pocket_without_walls`] with a round pocket of radius 5 about (20, 15), `depth`
+/// deep, its wall left out: the floor's one edge is the top's closed circle.
+fn round_pocket_without_wall(depth: f64) -> Exchange {
+    let mut w = W::default();
+    let h = 10.0;
+    let v = w.vertex([25.0, 15.0, h]);
+    let circle = w.circle([20.0, 15.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{circle},.T.)"));
+    let mut faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [40.0, 30.0, h],
+        BoxStyle::default(),
+        &mut |w, sign| {
+            if sign < 0.0 {
+                return Vec::new();
+            }
+            let oe = w.oe(rim, false);
+            vec![w.bound(&[oe], false, true)]
+        },
+    );
+    let oe = w.oe(rim, true);
+    let bound = w.bound(&[oe], true, true);
+    let floor = w.plane([20.0, 15.0, h - depth], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    faces.push(w.face(&[bound], floor, true));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('round pocket',#{shell})"));
+    w.file_in(&[solid], 1e-5, false)
+}
+
+/// A round pocket whose wall the file leaves out gets it back as a band of the cylinder about
+/// the floor's normal through its rim: one closed solid of 8 faces, 40 * 30 * 10 - depth * 25 pi
+/// (the pin's `a_round_pocket_whose_wall_the_file_leaves_out_gets_it_back`).
+#[test]
+fn a_round_pocket_whose_wall_the_file_leaves_out_gets_it_back() {
+    for depth in [0.5, 3.0] {
+        let b = built(&round_pocket_without_wall(depth));
+        assert_eq!(walls_rebuilt(&b), 1, "{depth}: {:?}", b.notes);
+        assert!(b.raised.is_empty(), "{depth}: {:?}", b.raised);
+        assert_eq!(counts(&b)[..3], [2, 2, 8], "{depth}");
+        near(vol(&b), 12000.0 - depth * 25.0 * PI);
+    }
+}
+
+/// A rod of radius 10 about z from z = 0 to 30 with a flat `depth` deep cut in it from z = 10 to
+/// 20 (the plane x = depth - 10), its two end walls (each a circular segment in z = 10 and
+/// z = 20) left out: the flat is bounded by the rod's lines along it and by the rod's own arcs
+/// at its ends, which lie up to `depth` off it (the pin's `flat_without_end_walls`).
+fn flat_without_end_walls(depth: f64) -> Exchange {
+    let mut w = W::default();
+    let (r, l) = (10.0, 30.0);
+    let (x, c) = (r - depth, (r * r - (r - depth) * (r - depth)).sqrt());
+    let circle = |w: &mut W, z: f64| w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+    // The rims, each one closed edge from (r, 0) round counter-clockwise about +z.
+    let rims: Vec<u64> = [0.0, l]
+        .into_iter()
+        .map(|z| {
+            let v = w.vertex([r, 0.0, z]);
+            let k = circle(&mut w, z);
+            w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+        })
+        .collect();
+    // The window, about the angle pi: A (y c, z 10), B (c, 20), C (-c, 20), D (-c, 10).
+    let corner = |y: f64, z: f64| [-x, y, z];
+    let [a, bb, cc, d] = [
+        corner(c, 10.0),
+        corner(c, 20.0),
+        corner(-c, 20.0),
+        corner(-c, 10.0),
+    ]
+    .map(|p| (w.vertex(p), p));
+    let ab = w.line_edge(a, bb, true);
+    let cd = w.line_edge(cc, d, true);
+    let k20 = circle(&mut w, 20.0);
+    let bc = w.add(format!("EDGE_CURVE('',#{},#{},#{k20},.T.)", bb.0, cc.0));
+    let k10 = circle(&mut w, 10.0);
+    let ad = w.add(format!("EDGE_CURVE('',#{},#{},#{k10},.T.)", a.0, d.0));
+    let mut faces = Vec::new();
+    for (k, z) in [0.0, l].into_iter().enumerate() {
+        let plane = w.plane([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let oe = w.oe(rims[k], k == 1);
+        let bound = w.bound(&[oe], true, true);
+        faces.push(w.face(&[bound], plane, k == 1));
+    }
+    let rod = {
+        let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)))
+    };
+    let (bottom, top) = (w.oe(rims[0], true), w.oe(rims[1], false));
+    let window = [
+        w.oe(ab, true),
+        w.oe(bc, true),
+        w.oe(cd, true),
+        w.oe(ad, false),
+    ];
+    let bounds = [
+        w.bound(&[bottom], true, true),
+        w.bound(&[top], false, true),
+        w.bound(&window, false, true),
+    ];
+    faces.push(w.face(&bounds, rod, true));
+    let flat = w.plane([-x, 0.0, 15.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]);
+    let around = [
+        w.oe(ab, false),
+        w.oe(ad, true),
+        w.oe(cd, false),
+        w.oe(bc, false),
+    ];
+    let bound = w.bound(&around, true, true);
+    faces.push(w.face(&[bound], flat, true));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('flat',#{shell})"));
+    w.file_in(&[solid], 1e-5, false)
+}
+
+/// A flat cut in a rod of radius 10, its two end walls (circular segments) left out so the
+/// flat is bounded by the rod's arcs, which lie up to `depth` off it: the flat was refused.
+/// Each end wall is built again in the arc's own plane, between the arc and its chord on the
+/// flat. Volume: the rod, pi r^2 30, less the flat's 10 mm of circular segment of height d,
+/// r^2 acos((r - d) / r) - (r - d) sqrt(2 r d - d^2) (the pin's
+/// `a_flat_on_a_rod_whose_end_walls_the_file_leaves_out_gets_them_back`).
+#[test]
+fn a_flat_on_a_rod_whose_end_walls_the_file_leaves_out_gets_them_back() {
+    for depth in [0.5, 1.5] {
+        let b = built(&flat_without_end_walls(depth));
+        assert_eq!(walls_rebuilt(&b), 2, "{depth}: {:?}", b.notes);
+        assert!(b.raised.is_empty(), "{depth}: {:?}", b.raised);
+        assert_eq!(counts(&b)[..3], [2, 2, 6], "{depth}");
+        let r: f64 = 10.0;
+        let segment = r * r * fmath::acos((r - depth) / r)
+            - (r - depth) * (2.0 * r * depth - depth * depth).sqrt();
+        near(vol(&b), PI * r * r * 30.0 - 10.0 * segment);
+    }
+}
+
+/// A full-turn circle edge of radius `r` at height `z` about the z axis, its one vertex at the
+/// end of `x` (a unit vector in the plane).
+fn ring_about_z(w: &mut W, r: f64, z: f64, x: V) -> u64 {
+    let v = w.vertex([r * x[0], r * x[1], z]);
+    let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], x, r);
+    w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+}
+
+/// A grooved shaft (r 10, z 0..20, its groove r 6 over z 8..12) whose two lands are written as
+/// one cylinder face of four full-turn circle loops, out of order, the top rim's vertex a half
+/// turn round from the others (the pin's
+/// `a_grooved_shaft_with_two_lands_in_one_cylinder_face_splits_and_closes`, #25900).
+fn grooved_shaft_lands_in_one_face() -> Exchange {
+    let mut w = W::default();
+    let (r, rg) = (10.0, 6.0);
+    let x = [1.0, 0.0, 0.0];
+    let e0 = ring_about_z(&mut w, r, 0.0, x);
+    let e1 = ring_about_z(&mut w, r, 8.0, x);
+    let e2 = ring_about_z(&mut w, r, 12.0, x);
+    let e3 = ring_about_z(&mut w, r, 20.0, [-1.0, 0.0, 0.0]);
+    let g0 = ring_about_z(&mut w, rg, 8.0, x);
+    let g1 = ring_about_z(&mut w, rg, 12.0, x);
+    let up = [0.0, 0.0, 1.0];
+    let plane = |w: &mut W, z: f64| w.plane([0.0, 0.0, z], up, x);
+    let cylinder = |w: &mut W, r: f64| {
+        let a = w.axis([0.0; 3], up, x);
+        w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)))
+    };
+    let mut faces = Vec::new();
+    // Each bound runs counter-clockwise about the face's outward normal.
+    let disc = |w: &mut W, z: f64, e: u64, top: bool| {
+        let s = plane(w, z);
+        let oe = w.oe(e, top);
+        let bound = w.bound(&[oe], true, true);
+        w.face(&[bound], s, top)
+    };
+    faces.push(disc(&mut w, 0.0, e0, false));
+    faces.push(disc(&mut w, 20.0, e3, true));
+    // The groove's shoulders: z 8 facing up, z 12 facing down.
+    for (z, rim, inner, upward) in [(8.0, e1, g0, true), (12.0, e2, g1, false)] {
+        let s = plane(&mut w, z);
+        let (o, i) = (w.oe(rim, upward), w.oe(inner, !upward));
+        let (bo, bi) = (w.bound(&[o], true, true), w.bound(&[i], false, true));
+        faces.push(w.face(&[bo, bi], s, upward));
+    }
+    let floor = cylinder(&mut w, rg);
+    let (lo, hi) = (w.oe(g0, true), w.oe(g1, false));
+    let (blo, bhi) = (w.bound(&[lo], false, true), w.bound(&[hi], false, true));
+    faces.push(w.face(&[blo, bhi], floor, true));
+    let lands = cylinder(&mut w, r);
+    let mut bounds = Vec::new();
+    for (e, o) in [(e2, true), (e0, true), (e3, false), (e1, false)] {
+        let oe = w.oe(e, o);
+        bounds.push(w.bound(&[oe], false, true));
+    }
+    faces.push(w.face(&bounds, lands, true));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('grooved shaft',#{shell})"));
+    w.file_in(&[solid], 1e-6, false)
+}
+
+/// The two lands written as one face are one face each: seven faces, the face's key on both,
+/// noted, and the shaft's volume pi (r^2 (h - g) + rg^2 g) = 1744 pi.
+#[test]
+fn a_grooved_shaft_with_two_lands_in_one_cylinder_face_splits_and_closes() {
+    let b = built(&grooved_shaft_lands_in_one_face());
+    let split: Vec<usize> = b
+        .notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::BandsSplit { bands, .. } => Some(*bands),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(split, [2], "{:?}", b.notes);
+    assert_eq!(counts(&b)[..3], [2, 2, 7]);
+    near(vol(&b), 1744.0 * PI);
 }

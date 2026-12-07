@@ -594,6 +594,10 @@ pub fn extend_by_distance_at(
     if how != ContinueAs::Natural {
         return mirror::by_distance(n, dom, at, side, distance, how);
     }
+    // Natural keeps each row on its last span's conic, and an ellipse closes: an ask past the
+    // turn of a side's edge row is refused, naming the length across at the turn (the pin's,
+    // solidcore#3481); where the turn is not proved the ask goes on as before.
+    mirror::natural_turn_refused(n, dom, at, side, distance)?;
     let (row, span) = match across {
         ParamAxis::U => (
             n.iso(ParamAxis::V, at.y_interval().mid())?,

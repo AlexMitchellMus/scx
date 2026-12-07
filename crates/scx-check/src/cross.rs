@@ -113,6 +113,19 @@
 //! A closed edge and a closed branch each start where they were cut, and are followed over
 //! each other's starts.
 //!
+//! **Followed edges** (row PF1813). A traced branch within the follow reach of a shared
+//! edge is taken to be the edge's own trace only where it lies on the edge's own sheet of each
+//! face: at each sample of the edge and its foot on the branch, the face's point midway in uv
+//! (the short way round a closed direction) between the edge's pcurve and the branch's lies
+//! within the reach of the edge's point too. Near the edge's own trace the two uv points
+//! are a reach apart at most, and the midway point lies between. A branch the face reaches
+//! from far off over its surface (a wall that turns back over its edge and comes down
+//! through the other face a zone and a half beside it) has its uv far from the edge's, and
+//! the point midway is far from both: that branch is scored, not cut, so its crossing is
+//! found and never taken as the edge (it is clean otherwise, wrongly). Where a face's use
+//! has no pcurve, or the samples run on past a closed branch's end, the reach alone decides,
+//! as before; a closed-form curve has no pcurves and is cut by the reach alone.
+//!
 //! **Shared corners** (row PF1213). No point lies further inside a face than its distance
 //! from the end of one of the face's boundary edges, so a point within `d` of a vertex both
 //! faces use scores at most `d` plus the vertex's gap: the least distance from it of an end
@@ -270,6 +283,7 @@ use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length, coincident};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::SsiError;
@@ -826,6 +840,7 @@ fn pair(
                     &shared_bounds,
                     2.0 * allowed + claim,
                     None,
+                    None,
                     budget,
                     stop,
                 );
@@ -846,12 +861,44 @@ fn pair(
     for (curve, br, c) in &fitted {
         let claim = claim_of(*c);
         let tol = 2.0 * allowed + claim;
+        // A branch follows a shared edge only on the edge's own sheet of each face (module
+        // doc, "Followed edges"): the edge's pcurve on each face, and the branch's, at each
+        // sample and its foot.
+        // perf: two surface points per follow sample of a branch near a shared edge.
+        let sheet = |bd: &Bound<'_>, t: f64, s: f64| {
+            let edge_uv = [
+                bd.uv,
+                pair.bounds[1]
+                    .iter()
+                    .find(|x| x.edge == bd.edge)
+                    .and_then(|x| x.uv),
+            ];
+            let q = bd.curve.point(t);
+            // A closed branch's feet are unwrapped past its ends.
+            let d = br.curve.domain();
+            let s = if (d.min()..=d.max()).contains(&s) {
+                s
+            } else {
+                d.min() + (s - d.min()).rem_euclid(d.max() - d.min())
+            };
+            [a.surface(), b.surface()]
+                .into_iter()
+                .zip(edge_uv)
+                .zip(&br.pcurves)
+                .all(|((surface, on_edge), on_branch)| {
+                    on_edge.is_none_or(|e| {
+                        let mid = between(surface, e.point(t), on_branch.point(s));
+                        (surface.point(mid) - q).length() <= tol
+                    })
+                })
+        };
         let spans = unshared(
             curve,
             br.curve.domain(),
             &shared_bounds,
             tol,
             Some(allowed - claim),
+            Some(&sheet),
             budget,
             stop,
         );
@@ -1035,14 +1082,19 @@ fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {
         // slice 1"); "Asks apart" and the intersector's hulls over each ask's boxes alone
         // took most of that back (docs/research/88 "check-cross-perf1 slice 1").
         Surface::Procedural(p) => match (p.exact_net(), p.definition()) {
-            (Some(net), _) => (Cow::Owned(Surface::Nurbs(Arc::new(net.clone()))), 0.0),
+            // The copy shares the face's net's hulls, built once for the face, not once a pair
+            // (SD48).
+            (Some(net), _) => (
+                Cow::Owned(Surface::Nurbs(Arc::new(net.clone_with_hulls()))),
+                0.0,
+            ),
             // perf: a revolution's or an extrusion's pairs were refused at once; now they
             // are asked (row PF1620, docs/research/88 "check14 slice 1", "check16 slice 2").
             (None, Definition::Revolution(_) | Definition::Extrusion(_))
                 if p.bound().is_finite() =>
             {
                 (
-                    Cow::Owned(Surface::Nurbs(Arc::new(p.net().clone()))),
+                    Cow::Owned(Surface::Nurbs(Arc::new(p.net().clone_with_hulls()))),
                     p.bound(),
                 )
             }
@@ -1362,12 +1414,14 @@ fn span_of(f: Face<'_>) -> f64 {
 /// Both tests sample, at [`FOLLOW_SAMPLES`] evenly spaced parameters, an eighth of the part
 /// apart, and then bound the part between them ([`followed`]): a branch that leaves the edge by
 /// more than the allowance and is back on it between two neighbours does not follow it.
+#[allow(clippy::too_many_arguments)]
 fn unshared(
     c: &Curve,
     span: Extent1d,
     shared: &[&Bound<'_>],
     tol: f64,
     reach: Option<f64>,
+    sheet: Option<&OnSheet<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(f64, f64)>, Halt> {
@@ -1375,11 +1429,21 @@ fn unshared(
     let turn = turn(c, tol);
     for bd in shared {
         let whole = (bd.over.min(), bd.over.max());
-        let mut on = followed(bd.curve, whole, c, None, tol, budget, stop)?;
+        // The edge's samples and their feet on `c` must also be on the edge's own sheet of
+        // each face, where `sheet` asks it (module doc, "Followed edges").
+        let on_sheet = |(span, pairs): Followed| {
+            let kept = match (sheet, pairs) {
+                (Some(f), Some(p)) => p.iter().all(|&(t, s)| f(bd, t, s)),
+                _ => true,
+            };
+            kept.then_some(span)
+        };
+        let mut on = followed_at(bd.curve, whole, c, None, tol, budget, stop)?.and_then(on_sheet);
         if on.is_none()
             && let Some(reach) = reach
             && let Some(part) = covered(c, span, bd, tol, reach, budget, stop)?
-            && let Some(beside) = followed(bd.curve, part, c, None, tol, budget, stop)?
+            && let Some(beside) =
+                followed_at(bd.curve, part, c, None, tol, budget, stop)?.and_then(on_sheet)
             && followed(c, beside, bd.curve, Some(&bd.over), reach, budget, stop)?.is_some()
         {
             on = Some(beside);
@@ -1399,6 +1463,29 @@ fn unshared(
         }
     }
     Ok(left)
+}
+
+/// Whether a shared edge's sample `t` and its foot `s` on a branch lie on the edge's own sheet
+/// of each face (module doc, "Followed edges").
+type OnSheet<'s> = dyn Fn(&Bound<'_>, f64, f64) -> bool + 's;
+
+/// A followed part `(lo, hi)` of a curve, with its samples' `(t, foot)` pairs where they were
+/// sampled ([`followed_at`]).
+type Followed = ((f64, f64), Option<Vec<(f64, f64)>>);
+
+/// The middle of `p` and `q` in `surface`'s uv, the short way round a closed direction
+/// (module doc, "Followed edges").
+fn between(surface: &Surface, p: Point2, q: Point2) -> Point2 {
+    let domain = surface.domain();
+    let half = |a: f64, b: f64, period: Option<f64>| {
+        let d = b - a;
+        let d = period.map_or(d, |t| d - t * (d / t).round());
+        a + 0.5 * d
+    };
+    Point2::new(
+        half(p.x, q.x, domain.u.period()),
+        half(p.y, q.y, domain.v.period()),
+    )
 }
 
 /// The parameter a closed curve comes round in: a circle's or an ellipse's turn, and the domain
@@ -1429,13 +1516,28 @@ fn round(bd: &Bound<'_>, tol: f64) -> Option<f64> {
 /// `tol` from `on` (over `within`).
 fn followed(
     c: &Curve,
-    (t0, t1): (f64, f64),
+    span: (f64, f64),
     on: &Curve,
     within: Option<&Extent1d>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, f64)>, Halt> {
+    Ok(followed_at(c, span, on, within, tol, budget, stop)?.map(|(s, _)| s))
+}
+
+/// [`followed`], with its samples: each `(t, s)`, a sample of `c` and its foot on `on`
+/// (`None` where a closed curve runs on past its end).
+#[allow(clippy::type_complexity)]
+fn followed_at(
+    c: &Curve,
+    (t0, t1): (f64, f64),
+    on: &Curve,
+    within: Option<&Extent1d>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Followed>, Halt> {
     let turn = turn(on, tol);
     let mut prev: Option<f64> = None;
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -1473,7 +1575,7 @@ fn followed(
     // nine samples (five fix a conic) stay near each other between them, and are not asked.
     let nurbs = |x: &Curve| matches!(x, Curve::Nurbs(_));
     if !(nurbs(c) || nurbs(on)) {
-        return Ok(Some((lo, hi)));
+        return Ok(Some(((lo, hi), pairs)));
     }
     let end = match c {
         Curve::Nurbs(n) => t1.min(n.domain().max()),
@@ -1488,12 +1590,12 @@ fn followed(
     // Only where the samples' own correspondence does not bound the distance within `tol`
     // ([`unbounded`]) is the search asked; with no samples to read (a closed curve run on past
     // its end), over the whole part.
-    let runs = match pairs {
-        Some(p) => unbounded(c, on, &p, turn.is_some(), tol, budget, stop)?,
+    let runs = match &pairs {
+        Some(p) => unbounded(c, on, p, turn.is_some(), tol, budget, stop)?,
         None => vec![(t0, end)],
     };
     let Some(near) = within.copied().or(whole) else {
-        return Ok(Some((lo, hi)));
+        return Ok(Some(((lo, hi), pairs)));
     };
     for (a, b) in runs {
         let Some(part) = Extent1d::new(a, b.min(end)) else {
@@ -1516,7 +1618,7 @@ fn followed(
             _ => {}
         }
     }
-    Ok(Some((lo, hi)))
+    Ok(Some(((lo, hi), pairs)))
 }
 
 /// The runs of `c`'s parameter between the samples `pairs` (each `(t, s)`: a sample of `c`
@@ -3074,7 +3176,17 @@ mod tests {
             panic!("a traced curve")
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        unshared(c, n.domain(), &[rim], 1e-7, Some(1e-7), &mut budget, &stop).unwrap_or_default()
+        unshared(
+            c,
+            n.domain(),
+            &[rim],
+            1e-7,
+            Some(1e-7),
+            None,
+            &mut budget,
+            &stop,
+        )
+        .unwrap_or_default()
     }
 
     /// The length in the parameter of what is left.

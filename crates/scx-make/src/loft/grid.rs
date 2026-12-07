@@ -8,6 +8,13 @@
 //! plane, so the wall does too (its weights are positive, and it is in their hull). An edge
 //! between flat walls only, or at the rim of one, whose control points run one way along their
 //! chord is a line; any other edge is the skin's iso-line.
+//!
+//! A skin solid's flat walls are planes too ([`Flat::Solid`], the pin's `flat_walls_as_planes`,
+//! WR-782): a loft through three or more sections whose corners line up, or with lines beside
+//! arcs, has trapezoids that the skin writes as bilinear, quadratic or cubic patches. There a
+//! wall that is not flat, closes on itself, has a side that is one point, or whose sides cross
+//! stays its piece of the skin, as the pin leaves such a wall its B-spline: the solid's
+//! walls are decided, never refused, here.
 
 use std::sync::Arc;
 
@@ -48,9 +55,24 @@ pub(super) struct Grid<'a> {
     pub(super) shift: usize,
     /// The sides that are points.
     pub(super) points: Points,
-    /// The distance (mm) within which a wall is flat and an edge straight; `None` to write
-    /// every wall as its piece of the skin (a solid's).
-    pub(super) flat: Option<f64>,
+    /// Which walls are planes ([`Flat`]).
+    pub(super) flat: Flat,
+}
+
+/// Which of a [`Grid`]'s walls are written as planes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Flat {
+    /// Every wall its piece of the skin.
+    Skin,
+    /// A sheet's: a wall flat within the zone (mm) is its plane, and an edge straight within
+    /// it a line; a side that is one point where none is declared is
+    /// [`LoftRefusal::SectionsMeet`], a flat wall whose sides cross or that has no area
+    /// [`LoftRefusal::Folded`].
+    Sheet(f64),
+    /// A skin solid's: as [`Flat::Sheet`], but a wall that would be refused there stays its
+    /// piece of the skin (the pin's `flat_walls_as_planes` leaves a wall with no clear side its
+    /// B-spline).
+    Solid(f64),
 }
 
 /// The sides of a skin that are collapsed on a point, and the point: its first and last row
@@ -408,7 +430,12 @@ impl Grid<'_> {
                     plane: None,
                     straight: [false; 4],
                 };
-                if let Some(zone) = self.flat {
+                let (zone, solid) = match self.flat {
+                    Flat::Skin => (None, false),
+                    Flat::Sheet(zone) => (Some(zone), false),
+                    Flat::Solid(zone) => (Some(zone), true),
+                };
+                if let Some(zone) = zone {
                     let refused = |r| MakeError::from(LoftError::Refused(r));
                     let sides = wall.sides();
                     let declared = [
@@ -420,15 +447,19 @@ impl Grid<'_> {
                     let met = |(side, &declared): (&Vec<Point3>, &bool)| {
                         !declared && one_point(side, zone)
                     };
-                    if sides.iter().zip(&declared).any(met) {
+                    let meets = sides.iter().zip(&declared).any(met);
+                    if meets && !solid {
                         return Err(refused(LoftRefusal::SectionsMeet { at: [u0, v0] }));
                     }
                     // A wall that closes on itself is no region of a plane.
                     let closed =
                         (self.round && self.us.len() == 2) || (self.across && self.vs.len() == 2);
-                    if !closed {
-                        wall.flatten(&sides, zone)
-                            .map_err(|Folded| refused(LoftRefusal::Folded { at: [u0, v0] }))?;
+                    if !closed && !meets {
+                        // A solid's folded wall keeps the skin: `flatten` set no plane.
+                        let folded = wall.flatten(&sides, zone).is_err();
+                        if folded && !solid {
+                            return Err(refused(LoftRefusal::Folded { at: [u0, v0] }));
+                        }
                     }
                 }
                 out.push(wall);

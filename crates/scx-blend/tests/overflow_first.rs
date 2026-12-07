@@ -239,3 +239,140 @@ fn a_plate_s_whole_top_rounded_past_its_thickness_is_trimmed_at_its_bottom() {
         }
     }
 }
+
+/// The plate's top edges of [`rounded_plate`] (h = 1.1) at the front side y = -20 and at the
+/// corner arc about (22, -12).
+fn front_and_arc(plate: &Brep, h: f64) -> [EdgeId; 2] {
+    let front = edges_where(plate, |p| {
+        (p.z - h).abs() < 1e-9 && (p.y + 20.0).abs() < 1e-9
+    });
+    let arc = edges_where(plate, |p| {
+        (p.z - h).abs() < 1e-9 && p.x >= 22.0 - 1e-9 && p.y <= -12.0 + 1e-9
+    });
+    assert_eq!((front.len(), arc.len()), (1, 1));
+    [front[0], arc[0]]
+}
+
+/// The pin's `a_plate_s_corner_arc_alone_reports_the_radius_that_fits` (pin #10843's plate):
+/// one corner arc of the 1.1 plate rounded alone. Past the thickness the pin's trace has no
+/// section on the faces, and it refuses 1.2 and 1.3 `TooLarge` (`RailLeavesFace`) naming the
+/// thickness less its fit margin, 1.09 (`fit_size::unseeded_wall_fit`). scx builds them:
+/// the round over the wall's foot, trimmed where it crosses the bottom face and capped at
+/// both smooth vertices, takes its section turned a quarter about the arc's axis (Pappus,
+/// `(pi / 2) (8 area - moment)`). 1.09 builds to it in both. The front side alone builds 1.09
+/// to the pin's 12.116980278 (its ends run on past the smooth vertices).
+#[test]
+fn a_plate_s_corner_arc_alone_past_its_thickness_builds_trimmed_at_its_bottom() {
+    use std::f64::consts::FRAC_PI_2;
+    let h = 1.1;
+    let (plate, _) = rounded_plate(h);
+    let [front, arc] = front_and_arc(&plate, h);
+    let before = vol(&plate);
+    for r in [1.09, 1.2, 1.3] {
+        let made = with_cx(|cx| blend(&plate, &[round(vec![arc], r)], cx))
+            .unwrap_or_else(|e| panic!("arc r {r}: {e:?}"));
+        let class = with_cx(|cx| {
+            scx_check::check(&made.done.body, cx, Scope::Import)
+                .unwrap()
+                .class
+        });
+        assert_eq!(class, Class::Solid, "arc r {r}");
+        let (area, moment) = round_section(r, h);
+        let want = FRAC_PI_2 * (8.0 * area - moment);
+        let took = before - vol(&made.done.body);
+        assert!(
+            (took - want).abs() <= 1e-9,
+            "arc r {r}: took {took}, want {want}"
+        );
+    }
+    let made = with_cx(|cx| blend(&plate, &[round(vec![front], 1.09)], cx)).unwrap();
+    let took = before - vol(&made.done.body);
+    assert!(
+        (took - 12.116_980_278).abs() <= 1e-8,
+        "front 1.09: took {took}"
+    );
+}
+
+/// The double-exponential (tanh-sinh) rule for `f` over `[a, b]`: exact to rounding for
+/// the integrands below, whose square-root ends it absorbs.
+fn tanh_sinh(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+    use std::f64::consts::FRAC_PI_2;
+    let (n, h) = (400_i32, 6.0 / 400.0);
+    let (mid, half) = ((a + b) / 2.0, (b - a) / 2.0);
+    let mut sum = 0.0;
+    for k in -n..=n {
+        let t = f64::from(k) * h;
+        let u = FRAC_PI_2 * fmath::sinh(t);
+        let x = fmath::tanh(u);
+        if x.abs() >= 1.0 {
+            continue;
+        }
+        sum += FRAC_PI_2 * fmath::cosh(t) / (fmath::cosh(u) * fmath::cosh(u)) * f(mid + half * x);
+    }
+    sum * h * half
+}
+
+/// What the front side's top edge (`y = -20`, `z = h`) rounded alone at `r` takes off the
+/// plate when its region runs on straight past both smooth vertices: the round's section at
+/// each `y` (its height above the arc, cut at the bottom past `r = h`) times the plate's
+/// length along x there, `2 (22 + sqrt(64 - (y + 12)^2))`.
+fn front_run_on(r: f64, h: f64) -> f64 {
+    let (cy, cz) = (r - 20.0, h - r);
+    let along = |y: f64| 2.0 * (22.0 + (64.0 - (y + 12.0) * (y + 12.0)).max(0.0).sqrt());
+    let high = |y: f64| {
+        let top = cz + (r * r - (y - cy) * (y - cy)).max(0.0).sqrt();
+        (h - top.max(0.0)).max(0.0)
+    };
+    let f = |y: f64| along(y) * high(y);
+    if r > h {
+        // the arc meets the bottom where its height is the whole wall's
+        let y0 = cy - (r * r - (r - h) * (r - h)).sqrt();
+        tanh_sinh(f, -20.0, y0) + tanh_sinh(f, y0, cy)
+    } else {
+        tanh_sinh(f, -20.0, cy)
+    }
+}
+
+/// Rows `PF1854`, `PF1855` (pin #10843's plate). The front side's top edge rounded alone past
+/// the thickness: the plan has its round off the side wall, which runs on smoothly into the
+/// corners' cylinders, the round's end faces. The crease trim refused it (`Rollover` at the
+/// wall's edge into the cylinder, then `Cap` there, the run-on asking a convex edge where the
+/// edge is smooth). It now runs the region on past both ends as at 1.09 and 1.1, to the
+/// run-on's quadrature: at 1.2 the pin's 14.732229049; past it, where the pin refuses
+/// `TooLarge` 1.09, on to 2. The corner arc rounded at exactly the thickness (its wall rail on
+/// the wall's bottom edge) was refused at its smooth vertices (`AtSmooth`, no cap: the cap's
+/// spoke down the wall is the whole edge there); it builds the pin's 3.162867624, Pappus.
+#[test]
+fn a_plate_s_side_or_arc_alone_at_or_past_its_thickness_builds() {
+    use std::f64::consts::FRAC_PI_2;
+    let h = 1.1;
+    let (plate, _) = rounded_plate(h);
+    let [front, arc] = front_and_arc(&plate, h);
+    let before = vol(&plate);
+    let took = |e: EdgeId, r: f64| {
+        let made = with_cx(|cx| blend(&plate, &[round(vec![e], r)], cx))
+            .unwrap_or_else(|x| panic!("r {r}: {x:?}"));
+        let class = with_cx(|cx| {
+            scx_check::check(&made.done.body, cx, Scope::Import)
+                .unwrap()
+                .class
+        });
+        assert_eq!(class, Class::Solid, "r {r}");
+        before - vol(&made.done.body)
+    };
+    for r in [1.09, 1.1, 1.2, 1.3, 2.0] {
+        let (got, want) = (took(front, r), front_run_on(r, h));
+        assert!(
+            (got - want).abs() <= 1e-8,
+            "front r {r}: took {got}, want {want}"
+        );
+    }
+    assert!((front_run_on(1.2, h) - 14.732_229_049).abs() <= 1e-8);
+    let (area, moment) = round_section(h, h);
+    let (got, want) = (took(arc, h), FRAC_PI_2 * (8.0 * area - moment));
+    assert!(
+        (got - want).abs() <= 1e-9,
+        "arc at h: took {got}, want {want}"
+    );
+    assert!((want - 3.162_867_624).abs() <= 1e-8);
+}

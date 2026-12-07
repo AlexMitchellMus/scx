@@ -285,26 +285,18 @@ fn valid_twins_are_clean() {
     }
 }
 
-/// The tilted cylinder's side and caps: the general intersector does not resolve the
-/// near-contact along the caps' circles (research 74, CF4 Open). What it says is about
-/// those pairs, and never a crossing.
+/// The tilted cylinder's side and caps: the near-contact along the caps' circles (research
+/// 74, CF4 Open), which the general intersector refused, is now resolved and clean (row
+/// PF1813: the circle's seed solve is decided along the other surface's normal where the
+/// edge runs along it). A valid body: no crossing, and nothing left undecided.
 #[test]
-fn an_unresolved_pair_is_refused_not_found() {
+fn the_tilted_cylinders_caps_are_resolved_clean() {
     let (_, b) = made_bodies()
         .into_iter()
         .find(|(n, _)| *n == "cylinder-tilted")
         .unwrap();
     let f = found(&twin(&b, 0), Scope::Full);
-    assert!(crosses(&f).is_empty(), "{:?}", f.list);
-    for x in &f.undecided {
-        assert!(
-            matches!(
-                x,
-                Undecided::SsiRefused { .. } | Undecided::FacesCross { .. }
-            ),
-            "{x:?}"
-        );
-    }
+    assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
 }
 
 #[test]

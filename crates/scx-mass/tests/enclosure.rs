@@ -271,6 +271,54 @@ fn a_gap_is_closed_by_strips() {
     assert_outward(&b, "gapped box");
 }
 
+/// The pin's flux axis (#22577, `Work::over_within`): a box 40 long, its face at `x = 1`
+/// (or `y = 1`) moved 5e-5 outward as in [`a_gap_is_closed_by_strips`], laid along `z` and
+/// along `x`. A strip is bounded by its largest `|x_k - c|`: along `z` with the field along
+/// `z` that is 20, and the strips' bounds alone (about `82 * 5e-5 * 20` a side) pass the
+/// width asked. The field along the box's short side (the pin's choice for a set long along
+/// `z`) reads 0.5, so both lays reach 2e-2 and hold `40 + 40 * 5e-5`.
+#[test]
+fn a_long_gapped_box_is_read_across_its_length() {
+    const D: f64 = 5e-5;
+    let long = |cols: [[f64; 3]; 3], moved: usize| {
+        let draft = || mapped_draft(Kind::Block, 1, cols, [0.0; 3]);
+        let found = finish(draft());
+        let id = found
+            .faces()
+            .find(|f| {
+                f.bounding_box()
+                    .is_some_and(|b| [b.x_min(), b.y_min()][moved] > 0.5)
+            })
+            .unwrap()
+            .id();
+        let mut d = draft();
+        let rec = d.face_mut(id).unwrap();
+        let Surface::Plane(p) = rec.surface.clone() else {
+            panic!("a box face is a plane");
+        };
+        let mut by = [0.0; 3];
+        by[moved] = D;
+        let shift = Affine::from_axes(
+            v3(EYE[0]),
+            v3(EYE[1]),
+            v3(EYE[2]),
+            Point3::new(by[0], by[1], by[2]),
+        );
+        rec.surface = Surface::Plane(p.transformed(&shift).unwrap().0);
+        finish(d)
+    };
+    let along_z = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 40.0]];
+    let along_x = [[40.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for (what, b) in [("along z", long(along_z, 0)), ("along x", long(along_x, 1))] {
+        let e = enclose(&b, 2e-2);
+        assert!(
+            e.holds(40.0 + 40.0 * D) && e.settle == Settle::Reached && e.width() <= 2e-2,
+            "{what}: {e:?}"
+        );
+        assert_outward(&b, what);
+    }
+}
+
 /// A sheet's shell has no face counted once: its sign is exactly zero.
 #[test]
 fn a_sheet_shell_is_zero() {

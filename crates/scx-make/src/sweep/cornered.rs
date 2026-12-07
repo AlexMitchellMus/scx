@@ -602,7 +602,7 @@ fn in_plane(m: &Mitre, at: &Section<'_>, t: Vec3) -> Result<bool, MakeError> {
 }
 
 /// Where face `g` of operand `k` of a stitch went.
-fn stitched_face(changes: &Changes, k: usize, g: FaceId) -> Option<FaceId> {
+pub(crate) fn stitched_face(changes: &Changes, k: usize, g: FaceId) -> Option<FaceId> {
     let o = Origin::Operand(Operand::from_raw(u32::try_from(k).ok()?), Entity::Face(g));
     changes
         .faces

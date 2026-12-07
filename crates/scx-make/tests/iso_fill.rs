@@ -10,7 +10,18 @@
 //! - a square in `z = 0`, G1 to faces whose normal is `z` leaving inwards, through a point 1
 //!   above its middle: held flat along the rim (every station within the angle tolerance);
 //! - hostile specs refused by name: a tolerance not positive, more than
-//!   [`MAX_FILL_POINTS`] points, one not finite.
+//!   [`MAX_FILL_POINTS`] points, one not finite;
+//! - a circle in four quarter arcs (no corner): the ring of four patches and one inside, at
+//!   G0 through a point above its centre, and G1 to a cylinder's wall (the cap leaves the
+//!   rim upright) through the same point, every station within the angle tolerance;
+//! - a regular pentagon at G0 through a point above its centre: five patches about the
+//!   centre, each side in two halves;
+//! - a window in a sphere bounded by four circular arcs, filled G1 to G4 to the sphere's
+//!   height jets (row PF1848, the pin's
+//!   `a_sphere_window_on_rational_arcs_holds_each_order_asked_and_not_the_next`): each
+//!   order asked held within the angle tolerance by the fill's own report, and from G2 the
+//!   face's normal curvature across and along its sides the sphere's;
+//! - a triangle refused by name: three corners take the pin's pole, not ported.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -19,17 +30,19 @@ use core::f64::consts::FRAC_PI_2;
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{Circle, Curve, Line};
+use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
-    IsoSpec, MAX_FILL_POINTS, MatchedAcross, MatchedStation, MatchedStationsFn, PatchError,
-    PatchRefusal, PatchSide, iso_fill,
+    IsoLayout, IsoSpec, MAX_FILL_POINTS, MatchedAcross, MatchedStation, MatchedStationsFn,
+    PatchError, PatchRefusal, PatchSide, PatchUnsupported, iso_fill,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_nurbs::Approach;
 use scx_surface::certificate::SpanBound;
+use scx_surface::{Sphere, Surface};
 
 const TOL: f64 = 1e-5;
 const ANGLE: f64 = 0.05 * core::f64::consts::PI / 180.0;
@@ -51,7 +64,7 @@ fn arc(origin: Point3, r: f64, a0: f64, a1: f64) -> PatchSide {
 
 /// G0 stations: the sides' points, nothing across.
 fn plain(
-    sides: &[PatchSide; 4],
+    sides: &[PatchSide],
 ) -> impl FnMut(usize, &[f64]) -> Result<Vec<MatchedStation>, PatchError> + '_ {
     move |k, ts| {
         let s = &sides[k];
@@ -81,13 +94,14 @@ fn off(b: &Brep, face: FaceId, p: Point3) -> f64 {
 }
 
 fn fill(
-    sides: &[PatchSide; 4],
+    sides: &[PatchSide],
     stations: &mut MatchedStationsFn<'_>,
     points: &[Point3],
 ) -> Result<scx_make::Made<scx_make::IsoFaces>, PatchError> {
     let spec = IsoSpec {
         tol: TOL,
         angle_tol: ANGLE,
+        corner_turn: 1f64.to_radians(),
         points,
     };
     iso_fill(
@@ -100,7 +114,7 @@ fn fill(
 
 #[track_caller]
 fn sides_on(m: &scx_make::Made<scx_make::IsoFaces>) {
-    for b in m.faces.sides {
+    for b in &m.faces.sides {
         match b {
             SpanBound::Bounded(l) => assert!(l.mm() <= 1e-9, "{l:?}"),
             SpanBound::Unbounded => panic!("unbounded side"),
@@ -131,7 +145,7 @@ fn a_skew_quad_passes_through_a_point() {
     );
     sides_on(&m);
     assert!(m.faces.achieved.point_deviation <= TOL);
-    let d = off(&m.body, m.faces.face, point);
+    let d = off(&m.body, m.faces.faces[0], point);
     assert!(d <= TOL, "{d}");
 }
 
@@ -149,10 +163,10 @@ fn a_quarter_cylinder_window_passes_through_a_point_inside() {
     let m = fill(&sides, &mut st, &[point]).unwrap();
     eprintln!("window: {:?} spans {:?}", m.faces.achieved, m.faces.spans);
     sides_on(&m);
-    let d = off(&m.body, m.faces.face, point);
+    let d = off(&m.body, m.faces.faces[0], point);
     assert!(d <= TOL, "{d}");
     assert!(matches!(
-        m.body.face(m.faces.face).unwrap().surface(),
+        m.body.face(m.faces.faces[0]).unwrap().surface(),
         Surface::Nurbs(_)
     ));
 }
@@ -183,6 +197,7 @@ fn a_square_held_flat_along_its_rim_through_a_point() {
                     leave: up.cross(along),
                     normal: up,
                     bend: None,
+                    jet: None,
                 }),
                 corner: false,
                 clash: false,
@@ -198,7 +213,7 @@ fn a_square_held_flat_along_its_rim_through_a_point() {
         a.normal_excess <= ANGLE && a.normal_deviation <= ANGLE,
         "{a:?}"
     );
-    let d = off(&m.body, m.faces.face, point);
+    let d = off(&m.body, m.faces.faces[0], point);
     assert!(d <= TOL, "{d}");
 }
 
@@ -221,6 +236,7 @@ fn hostile_specs_are_refused() {
     let zero = IsoSpec {
         tol: 0.0,
         angle_tol: ANGLE,
+        corner_turn: 1f64.to_radians(),
         points: &[],
     };
     let e = iso_fill(&sides, &mut st, &zero, &mut PlainCx::new().cx(&doc)).unwrap_err();
@@ -238,4 +254,313 @@ fn hostile_specs_are_refused() {
         e,
         PatchError::Refused(PatchRefusal::MatchPoints { given: 1 })
     );
+}
+
+/// The distance from `p` to the nearest of the sheet's faces.
+fn off_any(m: &scx_make::Made<scx_make::IsoFaces>, p: Point3) -> f64 {
+    m.faces
+        .faces
+        .iter()
+        .map(|f| off(&m.body, *f, p))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A circle of radius 10 about the origin in `z = 0`, in four quarter arcs.
+fn quarters() -> Vec<PatchSide> {
+    (0..4)
+        .map(|k| {
+            let a = f64::from(k) * FRAC_PI_2;
+            arc(Point3::ORIGIN, 10.0, a, a + FRAC_PI_2)
+        })
+        .collect()
+}
+
+#[test]
+fn a_circle_in_four_arcs_takes_the_ring() {
+    let sides = quarters();
+    let point = Point3::new(1.0, 2.0, 3.0);
+    let mut st = plain(&sides);
+    let m = fill(&sides, &mut st, &[point]).unwrap();
+    eprintln!("ring G0: {:?} spans {:?}", m.faces.achieved, m.faces.spans);
+    assert_eq!(m.faces.layout, IsoLayout::Ring);
+    assert_eq!(m.faces.faces.len(), 5);
+    assert_eq!(
+        m.faces.borders.iter().map(Vec::len).collect::<Vec<_>>(),
+        [1; 4]
+    );
+    sides_on(&m);
+    let d = off_any(&m, point);
+    assert!(d <= TOL, "{d}");
+}
+
+#[test]
+fn a_cylinder_cap_in_four_arcs_leaves_the_wall_upright() {
+    let sides = quarters();
+    let mut st = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
+        let s = &sides[k];
+        Ok(ts
+            .iter()
+            .map(|&t| {
+                let a = s.interval.min() + (s.interval.max() - s.interval.min()) * t;
+                MatchedStation {
+                    point: s.curve.point(a),
+                    across: Some(MatchedAcross {
+                        leave: Vec3::new(0.0, 0.0, 1.0),
+                        normal: Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.0),
+                        bend: None,
+                        jet: None,
+                    }),
+                    corner: false,
+                    clash: false,
+                }
+            })
+            .collect())
+    };
+    let point = Point3::new(0.0, 0.0, 5.0);
+    let m = fill(&sides, &mut st, &[point]).unwrap();
+    let a = m.faces.achieved;
+    eprintln!("ring G1: {a:?} spans {:?}", m.faces.spans);
+    assert_eq!(m.faces.layout, IsoLayout::Ring);
+    sides_on(&m);
+    assert!(a.normal_excess <= ANGLE, "{a:?}");
+    let d = off_any(&m, point);
+    assert!(d <= TOL, "{d}");
+}
+
+#[test]
+fn a_pentagon_takes_patches_about_its_centre() {
+    let c: Vec<Point3> = (0..5)
+        .map(|k| {
+            let a = f64::from(k) * core::f64::consts::TAU / 5.0;
+            Point3::new(
+                10.0 * scx_num::fmath::cos(a),
+                10.0 * scx_num::fmath::sin(a),
+                0.0,
+            )
+        })
+        .collect();
+    let sides: Vec<PatchSide> = (0..5).map(|k| line(c[k], c[(k + 1) % 5])).collect();
+    let point = Point3::new(0.5, -0.5, 2.0);
+    let mut st = plain(&sides);
+    let m = fill(&sides, &mut st, &[point]).unwrap();
+    eprintln!(
+        "centre G0: {:?} spans {:?}",
+        m.faces.achieved, m.faces.spans
+    );
+    assert_eq!(m.faces.layout, IsoLayout::Centre);
+    assert_eq!(m.faces.faces.len(), 5);
+    assert_eq!(
+        m.faces.borders.iter().map(Vec::len).collect::<Vec<_>>(),
+        [2; 5]
+    );
+    sides_on(&m);
+    let d = off_any(&m, point);
+    assert!(d <= TOL, "{d}");
+}
+
+#[test]
+fn a_triangle_has_no_layout_here() {
+    let c = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(10.0, 0.0, 0.0),
+        Point3::new(0.0, 10.0, 0.0),
+    ];
+    let sides: Vec<PatchSide> = (0..3).map(|k| line(c[k], c[(k + 1) % 3])).collect();
+    let mut st = plain(&sides);
+    let e = fill(&sides, &mut st, &[Point3::new(3.0, 3.0, 1.0)]).unwrap_err();
+    assert_eq!(
+        e,
+        PatchError::Unsupported(PatchUnsupported::IsoLayout {
+            sides: 3,
+            corners: 3
+        })
+    );
+}
+
+/// The sphere window's radius and half-widths in longitude and latitude (the pin's `R`,
+/// `ALPHA`, `BETA`).
+const R: f64 = 10.0;
+const ALPHA: f64 = 0.5;
+const BETA: f64 = 0.35;
+
+/// A window in the sphere of radius [`R`] about the origin: longitudes `+-ALPHA`, latitudes
+/// `+-BETA`; the bottom latitude east, the east meridian up, the top latitude west, the west
+/// meridian down (circular arcs: rational sides).
+fn window() -> Vec<PatchSide> {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let radial = |u: f64| Vec3::new(scx_num::fmath::cos(u), scx_num::fmath::sin(u), 0.0);
+    let latitude = |v: f64| {
+        let f = Frame::new(
+            Point3::new(0.0, 0.0, R * scx_num::fmath::sin(v)),
+            z,
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        Curve::Circle(
+            Circle::new(
+                f,
+                Length::from_mm(R * scx_num::fmath::cos(v)),
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
+    };
+    let meridian = |u: f64| {
+        let f = Frame::new(Point3::ORIGIN, radial(u).cross(z), radial(u)).unwrap();
+        Curve::Circle(Circle::new(f, Length::from_mm(R), Sense::Forward).unwrap())
+    };
+    let (lon, lat) = (
+        Extent1d::new(-ALPHA, ALPHA).unwrap(),
+        Extent1d::new(-BETA, BETA).unwrap(),
+    );
+    vec![
+        PatchSide::new(latitude(-BETA), lon),
+        PatchSide::new(meridian(ALPHA), lat),
+        PatchSide::new(latitude(BETA), lon),
+        PatchSide::new(meridian(-ALPHA), lat),
+    ]
+}
+
+/// The sphere of radius [`R`] about the origin.
+fn sphere() -> Surface {
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    Surface::Sphere(Sphere::new(f, Length::from_mm(R), Sense::Forward).unwrap())
+}
+
+/// The sphere's outward unit normal at `p`, the way it leaves side `k` into the window
+/// (north, west, south, east), and from `order` 2 its height jet there, read off the
+/// sphere surface by [`surface_jet`] (as the pin's test reads its own).
+fn sphere_at(k: usize, p: Point3, order: usize) -> MatchedAcross {
+    let n = p.to_vec() * (1.0 / R);
+    let east = Vec3::new(-p.y, p.x, 0.0) * (1.0 / scx_num::fmath::hypot(p.x, p.y));
+    let north = n.cross(east);
+    let leave = match k {
+        0 => north,
+        1 => east * -1.0,
+        2 => north * -1.0,
+        _ => east,
+    };
+    let jet = (order >= 2).then(|| {
+        let s = sphere();
+        let uv = s
+            .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .foot()
+            .at;
+        surface_jet(&s, uv, [Approach::Above; 2], n, leave, order).unwrap()
+    });
+    MatchedAcross {
+        leave,
+        normal: n,
+        bend: None,
+        jet,
+    }
+}
+
+/// The sphere's stations on the window's sides at continuity `order`.
+fn sphere_beside(
+    sides: &[PatchSide],
+    order: usize,
+) -> impl FnMut(usize, &[f64]) -> Result<Vec<MatchedStation>, PatchError> + '_ {
+    move |k, ts| {
+        let s = &sides[k];
+        let (a, b) = (s.interval.min(), s.interval.max());
+        Ok(ts
+            .iter()
+            .map(|&t| {
+                // The top latitude and the west meridian run back along their arcs.
+                let x = if k < 2 {
+                    a + (b - a) * t
+                } else {
+                    b - (b - a) * t
+                };
+                let point = s.curve.point(x);
+                MatchedStation {
+                    point,
+                    across: Some(sphere_at(k, point, order)),
+                    corner: false,
+                    clash: false,
+                }
+            })
+            .collect())
+    }
+}
+
+/// The largest miss of the fill's normal curvature across the window's sides from the
+/// sphere's `1 / R`, read off the face's own surface (independent of the fill's report)
+/// at the sides' points clear of the corners, both across and along each side.
+fn curvature_miss(m: &scx_make::Made<scx_make::IsoFaces>, sides: &[PatchSide]) -> f64 {
+    let face = m.body.face(m.faces.faces[0]).unwrap();
+    let surface = face.surface();
+    let mut worst = 0.0f64;
+    for (k, s) in sides.iter().enumerate() {
+        let (a, b) = (s.interval.min(), s.interval.max());
+        for i in 4..=16 {
+            let x = a + (b - a) * f64::from(i) / 20.0;
+            let p = s.curve.point(x);
+            let foot = surface
+                .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .foot()
+                .at;
+            let across = sphere_at(k, p, 2);
+            let along = across.normal.cross(across.leave);
+            for d in [across.leave, along] {
+                let bend = surface
+                    .normal_curvature(foot, [Approach::Above; 2], d)
+                    .unwrap();
+                worst = worst.max((bend.along.abs() - 1.0 / R).abs());
+            }
+        }
+    }
+    worst
+}
+
+/// The pin's `a_sphere_window_on_rational_arcs_holds_each_order_asked_and_not_the_next`
+/// (row PF1848): a window in a sphere bounded by four circular arcs, filled G1 to G4. Each
+/// fill of order n holds its jumps of orders 2 to n within the angle tolerance over the
+/// window's size by its own report, and from G2 its normal curvature read off the face is
+/// the sphere's within twice that, many times nearer than the G1 fill's, which nothing
+/// holds to it.
+#[test]
+fn a_sphere_window_on_arcs_holds_each_order_asked() {
+    let sides = window();
+    // The window's size as the fill takes it: the diagonal of its sides' control points
+    // (each arc's middle control point lies off the sphere, outside it).
+    let mut misses = Vec::new();
+    for order in 1..=4 {
+        let mut st = sphere_beside(&sides, order);
+        let m = fill(&sides, &mut st, &[]).unwrap();
+        let a = m.faces.achieved;
+        sides_on(&m);
+        let miss = curvature_miss(&m, &sides);
+        eprintln!(
+            "G{order}: spans {:?}, {a:?}, curvature miss {miss:e}",
+            m.faces.spans
+        );
+        assert_eq!(m.faces.layout, IsoLayout::One);
+        assert!(a.normal_deviation <= ANGLE, "G{order}: {a:?}");
+        // turn(jump, k, size) = jump (size / 2)^(k - 1) / (k - 1)!, size at most 2 R.
+        for (k, jump) in a.jumps.iter().enumerate().skip(2) {
+            if k <= order {
+                let factorial: f64 = (1..k).map(|i| i as f64).product();
+                let turned = jump * scx_num::fmath::powi(R, k as i32 - 1) / factorial;
+                assert!(turned <= ANGLE, "G{order}: order {k} turns {turned:e}");
+            } else {
+                assert_eq!(*jump, 0.0, "G{order}: order {k} is not measured");
+            }
+        }
+        misses.push(miss);
+    }
+    // From G2 the curvature is the sphere's within the angle tolerance carried over the
+    // window (`miss * R <= 2 ANGLE`); at G1 it is not held, and far from it.
+    for (k, miss) in misses.iter().enumerate().skip(1) {
+        assert!(miss * R <= 2.0 * ANGLE, "G{}: {miss:e}", k + 1);
+    }
+    assert!(misses[0] > 10.0 * misses[1], "{misses:?}");
 }

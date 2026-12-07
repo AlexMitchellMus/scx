@@ -63,7 +63,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
@@ -81,6 +81,7 @@ mod onto_seam;
 mod passes;
 mod seam;
 mod touching;
+mod walls;
 
 type Result<T> = core::result::Result<T, BuildError>;
 
@@ -354,6 +355,11 @@ impl<'a> Assembler<'a> {
     /// the source's stated uncertainty, never below the document's zone.
     pub fn allowance(&self) -> f64 {
         allowance(*self.doc, self.uncertainty)
+    }
+
+    /// The document's resolution.
+    pub fn resolution(&self) -> Resolution {
+        self.doc.resolution()
     }
 
     /// The vertex already made for `key`.
@@ -836,16 +842,29 @@ impl<'a> Assembler<'a> {
     /// [`BuildError`]: a gap the budget leaves undecided or cannot measure, a face whose loops
     /// cannot be placed, a shell that cannot be oriented or bounds no volume, a kind or shape a
     /// later task reads ([`BuildError::Pending`]), or records that do not finish.
-    pub fn finish(mut self, cx: &mut Cx<'_>) -> Result<(Brep, Assembled)> {
-        self.split_at_poles()?;
+    pub fn finish(self, cx: &mut Cx<'_>) -> Result<(Brep, Assembled)> {
         let mut budget = cx.budget();
-        self.seams(&mut budget, cx.stop)?;
-        self.gaps(&mut budget, cx.stop)?;
+        self.finish_on(cx, &mut budget)
+    }
+
+    /// [`Assembler::finish`], the gaps and the fitter charged to `budget`: the rest of a
+    /// build's one budget (row PF1836).
+    ///
+    /// # Errors
+    ///
+    /// As [`Assembler::finish`].
+    pub fn finish_on(mut self, cx: &mut Cx<'_>, budget: &mut Budget) -> Result<(Brep, Assembled)> {
+        // A shallow step's floor bounded straight by the edges of the face above it (its walls
+        // left out) gets those walls back, before anything is measured on its edges.
+        self.walls(budget, cx.stop)?;
+        self.split_at_poles()?;
+        self.seams(budget, cx.stop)?;
+        self.gaps(budget, cx.stop)?;
         let shells = self.shells()?;
         self.write_faces(
             &shells,
             Fit {
-                budget: &mut budget,
+                budget: &mut *budget,
                 stop: cx.stop,
                 held: self.held.clone(),
                 entities: self.edges.iter().map(|e| (e.id, e.entity)).collect(),
@@ -853,7 +872,7 @@ impl<'a> Assembler<'a> {
         )?;
         self.orient(&shells)?;
         self.wedges(&shells)?;
-        let body = self.finish_draft(&shells, &mut budget, cx.stop)?;
+        let body = self.finish_draft(&shells, budget, cx.stop)?;
         if let Some(e) = self.held.take() {
             return Err(e);
         }
@@ -1025,7 +1044,7 @@ impl<'a> Assembler<'a> {
                 }
                 r => r?,
             };
-            if let Some(s) = continued {
+            if let Some((s, gaps)) = continued {
                 if let Some(f) = self.faces.get_mut(fi) {
                     f.surface = s;
                     // The source's pcurves are in the surface's uv as given.
@@ -1034,10 +1053,11 @@ impl<'a> Assembler<'a> {
                 self.notes.push(Note::PatchContinued {
                     face: self.faces.get(fi).map_or(0, |f| f.entity),
                 });
+                // Each edge that was off keeps its gap on the continued patch.
                 for ((_, id, ..), per) in edges.iter().zip(found.iter_mut()) {
-                    if list.iter().any(|o| o.1 == *id) {
+                    if let Some(k) = list.iter().position(|o| o.1 == *id) {
                         for slot in per.iter_mut().filter(|x| x.0 == fi) {
-                            slot.1 = None;
+                            slot.1 = gaps.get(k).copied().flatten();
                         }
                     }
                 }
@@ -1311,8 +1331,11 @@ impl<'a> Assembler<'a> {
                             waits: Waits::PcurveFit,
                         },
                         // A fit that fails waits for the fitter, as the pin's fit refusal
-                        // does; a stop stays the caller's.
-                        PcurveWriteError::Fit { cause, .. } if cause != FitCause::Stopped => {
+                        // does; a stop stays the caller's, and a budget that runs out is the
+                        // caller's limit, not the fitter's refusal.
+                        PcurveWriteError::Fit { cause, .. }
+                            if !matches!(cause, FitCause::Stopped | FitCause::Exhausted(_)) =>
+                        {
                             BuildError::Pending {
                                 entity: face.entity,
                                 waits: Waits::PcurveFit,
@@ -2036,21 +2059,46 @@ fn restarted(n: &NurbsCurve<3>, t: f64, gap: f64) -> Option<NurbsCurve<3>> {
 /// sheets' faces, kept under their keys or derived from them; each source edge and vertex is
 /// listed with every entity of the sewn body that stands for one of its copies ([`through`]).
 ///
+/// The stitch runs on a fresh budget of `cx`'s limit ([`sew_on`] for a build's own).
+///
 /// # Errors
 ///
 /// [`BuildError::Stitch`] where the stitch refuses, or cannot close a solid.
 pub fn sew(
     exploded: &Brep,
+    parts: Assembled,
+    kind: SolidOrSheet,
+    join: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Assembled, StitchReport)> {
+    let mut work = cx.budget();
+    sew_on(exploded, parts, kind, join, cx, &mut work)
+}
+
+/// [`sew`] on what is left of `work`, charged the stitch's work: a build's one budget.
+///
+/// # Errors
+///
+/// [`BuildError::Stitch`] where the stitch refuses, or cannot close a solid.
+pub fn sew_on(
+    exploded: &Brep,
     mut parts: Assembled,
     kind: SolidOrSheet,
     join: f64,
     cx: &mut Cx<'_>,
+    work: &mut Budget,
 ) -> Result<(Brep, Assembled, StitchReport)> {
     let want = match kind {
         SolidOrSheet::Solid => Want::Solid,
         SolidOrSheet::Sheet => Want::Sheets,
     };
-    let sewn = sew_within(exploded, Length::from_mm(join), want, cx).map_err(BuildError::Stitch)?;
+    let sewn = cx
+        .metered(work, |cx| {
+            sew_within(exploded, Length::from_mm(join), want, cx)
+        })
+        .map_err(BuildError::Stitch)?;
+    // Past the limit, the next step's first charge refuses the build.
+    let _ = work.charge(sewn.done.report.work);
     // The sewn body's faces are the sheets' faces: kept under their ids or derived from them.
     let sheet_face: BTreeMap<FaceId, u64> = parts.faces.iter().map(|&(e, f)| (f, e)).collect();
     parts.faces = sewn

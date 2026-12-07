@@ -73,8 +73,10 @@
 //! [`SliverCause`]: HealCause::Sliver
 
 mod ends;
+mod into;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, Skipped};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
@@ -90,6 +92,7 @@ use scx_surface::{Bracket, Plane, Surface};
 
 pub use self::ends::EmptyPieces;
 use self::ends::Reshaped;
+pub use self::into::squeezed_into;
 use crate::error::{HealCause, RepairCause, RepairDefect, RepairError};
 use crate::sliver::{Apart, Collapse, Side, Sliver, apart, keep_first, lift_line, side, slivers};
 
@@ -215,12 +218,21 @@ pub fn heal(
                 .collect(),
         ));
     }
+    let (healed, changes) =
+        if state.targets.is_empty() && state.reshaped.is_empty() && state.collapsed.is_empty() {
+            (body.clone(), Changes::default())
+        } else {
+            state.apply(*cx.doc)?
+        };
+    // Last, as the pin's heal: wide accuracies tightened to what the healed body needs.
+    let (healed, changes) = match crate::tighten::tighten_wide(&healed, &mut budget, cx)? {
+        Some(t) => {
+            let changes = changes.then(t.changes, &t.body, |o| o);
+            (t.body, changes)
+        }
+        None => (healed, changes),
+    };
     let work = budget.used();
-    if state.targets.is_empty() && state.reshaped.is_empty() && state.collapsed.is_empty() {
-        let report = Report::new(Vec::new(), failed, Vec::new(), work);
-        return Ok(Done::new(body.clone(), Changes::default(), report));
-    }
-    let (healed, changes) = state.apply(*cx.doc)?;
     Ok(Done::new(
         healed,
         changes,
@@ -545,6 +557,8 @@ struct State<'a> {
     collapsed_edges: BTreeSet<EdgeId>,
     /// The faces done clusters squeezed whole.
     vanished: BTreeSet<FaceId>,
+    /// Survivors given a wider accuracy ([`squeezed_into`]); the heal itself grows none.
+    widened: BTreeMap<VertexId, Arc<Recorded>>,
 }
 
 /// Charges `n` units, or returns `Ok(None)` from the enclosing certification.
@@ -561,12 +575,18 @@ macro_rules! charge {
 
 impl<'a> State<'a> {
     fn new(body: &'a Brep, stop: &'a Stop) -> Self {
+        Self::reaching(body, stop, 0.0)
+    }
+
+    /// [`State::new`] with the clearance grid binned for a cluster reach of at least
+    /// `floor` (a [`squeezed_into`] cluster's reach is the other operand's vertex's).
+    fn reaching(body: &'a Brep, stop: &'a Stop, floor: f64) -> Self {
         let res = body.resolution();
         let points: Vec<(VertexId, Point3, f64)> = body
             .vertices()
             .map(|v| (v.id(), v.point(), reach(v.accuracy(), res)))
             .collect();
-        let widest = points.iter().map(|v| v.2).fold(0.0, f64::max);
+        let widest = points.iter().map(|v| v.2).fold(floor, f64::max);
         let grid = Grid::new(points.iter().map(|v| v.1), widest);
         Self {
             body,
@@ -584,6 +604,7 @@ impl<'a> State<'a> {
             collapsed_faces: BTreeSet::new(),
             collapsed_edges: BTreeSet::new(),
             vanished: BTreeSet::new(),
+            widened: BTreeMap::new(),
         }
     }
 
@@ -1152,6 +1173,9 @@ impl<'a> State<'a> {
         for (&v, &p) in &self.targets {
             d.vertex_mut(v).ok_or_else(defect)?.point = p;
         }
+        for (&v, acc) in &self.widened {
+            d.vertex_mut(v).ok_or_else(defect)?.accuracy = Some(Arc::clone(acc));
+        }
         let removed: BTreeSet<FaceId> = self
             .collapsed
             .iter()
@@ -1236,7 +1260,7 @@ impl<'a> State<'a> {
             }
             let g = d.edge_mut(e).ok_or_else(defect)?;
             g.shape = EdgeShape::Curve {
-                curve: Curve::Nurbs(std::sync::Arc::clone(&r.curve)),
+                curve: Curve::Nurbs(Arc::clone(&r.curve)),
                 interval: r.interval(),
             };
             g.ends = r.ends;
@@ -1246,6 +1270,25 @@ impl<'a> State<'a> {
         }
         for (&gone, &(keep, _)) in &merged {
             d.merge_edge(gone, keep).ok_or_else(defect)?;
+        }
+        // An edge at a merged vertex that keeps its curve ([`squeezed_into`]) ends at the
+        // survivor; the heal's own edges there were all rebuilt, re-ended or squeezed.
+        for (&v, &s) in &self.merged {
+            let Some(x) = self.body.vertex(v).filter(|_| v != s) else {
+                continue;
+            };
+            for e in x.edges() {
+                let id = e.id();
+                if self.squeezed.contains(&id)
+                    || self.rebuilt.contains_key(&id)
+                    || self.reshaped.contains_key(&id)
+                    || merged.contains_key(&id)
+                {
+                    continue;
+                }
+                let g = d.edge_mut(id).ok_or_else(defect)?;
+                g.ends = g.ends.map(|end| if end == v { s } else { end });
+            }
         }
         for (&v, &s) in &self.merged {
             if v != s {

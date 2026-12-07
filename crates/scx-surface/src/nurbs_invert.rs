@@ -49,6 +49,16 @@
 //!   answer less `eps`, so the foot is the global nearest over the floating point `uv`s to
 //!   `eps`: [`GAP_REL`] of the control net's diagonal (the box of every control point)
 //!   plus the first incumbent's distance.
+//! - **Rounding.** A piece's coefficients carry their blossoming's, shift's and halvings'
+//!   rounding ([`Piece::rounding`]), which no halving takes off, so a piece's bound sits up
+//!   to about that far below its true least distance however small the piece. A piece still
+//!   open whose bound lies within `eps` plus twice its rounding of the incumbent is not
+//!   halved: it is closed, and how far its bound lies below the incumbent widens the gap the
+//!   search certifies ([`invert_gapped`]). Halving such a piece would keep every piece around
+//!   the foot open down to the ulp (row PF1836: a bicubic net 356 mm from the origin, a gap
+//!   of 3.1e-12 under a rounding of 3.4e-12, and pieces kept by the million). The twice is
+//!   for the spread of the piece's coefficients, which halves with each halving: once it is
+//!   under the rounding the piece closes. The certified gap is exact whatever closes a piece.
 //! - **Newton** on `|S - q|^2 / 2`, projected onto the domain, with a Gauss-Newton step
 //!   where the Hessian is not positive and a gradient step where that is singular; a step
 //!   is kept only when it lowers the distance (halved up to [`HALVINGS`] times), so it never
@@ -71,7 +81,6 @@ use std::collections::{BinaryHeap, HashMap};
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent2d::Extent2d;
-use scx_num::extent3d::Extent3d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -85,10 +94,6 @@ use crate::invert::{self, Closest, Inversion, Periods};
 /// `GAP_REL * (diagonal + distance)` of the true nearest distance.
 pub(crate) const GAP_REL: f64 = 1e-12;
 
-/// The coordinate rounding floor of the gap, in ulps of the largest coordinate in play (the
-/// patches' boxes and the query): the bounds' own error is a few of these.
-const NOISE: f64 = 32.0 * f64::EPSILON;
-
 /// The most steps of one Newton run.
 const NEWTON_STEPS: u32 = 40;
 
@@ -97,8 +102,11 @@ const HALVINGS: u32 = 30;
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
-/// A homogeneous point `(w x, w y, w z, w)`.
-pub(crate) type H = [f64; 4];
+// The certified Bézier extraction is the NURBS surface's own (it keeps the hulls made from
+// it); the inversion, the certificates and the hulls here read it.
+pub(crate) use scx_nurbs_surface::bezier::{
+    Hb, Patch, at, lerp, mid, patch_at, patches, spans, up,
+};
 
 /// Why a search stopped.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,24 +135,37 @@ pub(crate) fn invert(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Inversion<Point2>, SurfaceError> {
+    invert_gapped(n, p, near, domain, budget, stop).map(|(inv, _)| inv)
+}
+
+/// [`invert`], and the gap the search certified: no point of `n` is nearer to `p` than the
+/// search's foot less it (infinite where `p` is not finite). It is `eps` but where a piece
+/// was closed at its rounding ([`Piece::rounding`]).
+pub(crate) fn invert_gapped(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    near: Option<Point2>,
+    domain: Option<&Extent2d>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Inversion<Point2>, f64), SurfaceError> {
     stop.check().map_err(|_| SurfaceError::Stopped)?;
     if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
         let nan = Point2::new(f64::NAN, f64::NAN);
         let point = Point3::new(f64::NAN, f64::NAN, f64::NAN);
-        return Ok(Inversion::Outside(invert::foot(p, nan, point)));
+        return Ok((
+            Inversion::Outside(invert::foot(p, nan, point)),
+            f64::INFINITY,
+        ));
     }
-    let uv = nearest(n, p, near, budget, stop)?;
+    let (uv, gap) = nearest(n, p, near, budget, stop)?;
     let point_at = |uv: Point2| {
         let s = n.point(uv.to_array(), ABOVE).unwrap_or([f64::NAN; 3]);
         invert::foot(p, uv, Point3::new(s[0], s[1], s[2]))
     };
     let foot = point_at(uv);
-    Ok(invert::invert(
-        Closest::One(foot),
-        Periods::NONE,
-        domain,
-        point_at,
-    ))
+    let inv = invert::invert(Closest::One(foot), Periods::NONE, domain, point_at);
+    Ok((inv, gap))
 }
 
 /// A point of `n` near `p`, found by Newton from `start` alone (no search): its `uv` and
@@ -167,6 +188,7 @@ pub(crate) fn local_foot(
         best_sq: f64::INFINITY,
         best_uv: start,
         eps: 0.0,
+        slack: 0.0,
         stop,
         seq: 0,
     };
@@ -228,14 +250,15 @@ pub(crate) fn farther_than(
     Ok(Some(true))
 }
 
-/// The `uv` of the nearest point of `n` to `p` (finite).
+/// The `uv` of the nearest point of `n` to `p` (finite), and the gap the search certified
+/// ([`invert_gapped`]).
 fn nearest(
     n: &NurbsSurface<3>,
     p: Point3,
     near: Option<Point2>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Point2, Halt> {
+) -> Result<(Point2, f64), Halt> {
     stop.check().map_err(|_| Halt::Stopped)?;
     let tree = n.patch_tree();
     let mut index = Index::new(n, tree, p);
@@ -246,6 +269,7 @@ fn nearest(
         best_sq: f64::INFINITY,
         best_uv: n.domain().min(),
         eps: 0.0,
+        slack: 0.0,
         stop,
         seq: 0,
     };
@@ -264,98 +288,19 @@ fn nearest(
     let Some(root) = tree.nodes().first() else {
         return Err(Halt::Defect("the surface has no patch"));
     };
-    // The gap is relative to the problem's size, but never below the rounding of the
-    // coordinates the bounds are built from: `D = w P - q w` is taken at `|w P|` ulps, so a
-    // surface 1e4 from the origin cannot certify a gap of 1e-12 and would refine to the ulp.
+    // The gap is relative to the problem's size; where the bounds' own rounding is larger
+    // (a surface far from the origin), a piece closes at it and widens the gap (`slack`).
     let (lo, hi) = (root.bounds.bbox.lo, root.bounds.bbox.hi);
     let diagonal = Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length();
-    let scale = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], p.x, p.y, p.z]
-        .iter()
-        .fold(0.0_f64, |m, c| m.max(c.abs()));
-    search.eps = (GAP_REL * (diagonal + search.best_sq.sqrt())).max(NOISE * scale);
+    search.eps = GAP_REL * (diagonal + search.best_sq.sqrt());
     index.search(&mut search, 0, budget)?;
     // Polish the place: the search fixed the distance, Newton fixes the `uv`.
     let best = search.best_uv;
     search.newton(best, budget)?;
-    Ok(search.best_uv)
+    Ok((search.best_uv, search.eps.max(search.slack)))
 }
 
 // ---------------------------------------------------------------- the Bezier patches
-
-/// One Bezier patch: its uv rectangle, its homogeneous points with their error bounds
-/// (`(p + 1) x (q + 1)`, row `i` along `u`).
-#[derive(Clone, Debug)]
-pub(crate) struct Patch {
-    pub(crate) lo: Point2,
-    pub(crate) hi: Point2,
-    pub(crate) degrees: (usize, usize),
-    pub(crate) net: Vec<Hb>,
-}
-
-/// A homogeneous point as computed, with a bound of each coordinate's error.
-pub(crate) type Hb = (H, H);
-
-/// `x (1 + 4 eps)` and a little more: an error bound rounded up, underflow included.
-pub(crate) fn up(x: f64) -> f64 {
-    x * (1.0 + 4.0 * f64::EPSILON) + 4.0 * f64::MIN_POSITIVE
-}
-
-fn knot(t: &[f64], i: usize) -> f64 {
-    t.get(i).copied().unwrap_or(f64::NAN)
-}
-
-/// The coordinate `k` of a homogeneous point.
-fn at(h: &H, k: usize) -> f64 {
-    h.get(k).copied().unwrap_or(f64::NAN)
-}
-
-/// The blossom step at `x` between the knots `tj < tk`: `(1 - s) a + s b` with
-/// `s = (x - tj) / (tk - tj)`, and its error.
-///
-/// It is computed from the nearer end, `a + s (b - a)` or `b + r (a - b)` with
-/// `r = (tk - x) / (tk - tj)` taken from the knots itself, so the small fraction carries its
-/// own `3 eps` relative error and the result stays accurate where it is tiny beside a large
-/// end (a tiny weight beside a clustered knot). The error is the inputs' errors mixed as the
-/// values are (`r e_a + s e_b`, with `8 eps` to spare for the rounding of `r` and `s`) and
-/// the rounding of the fraction, the difference, the product and the sum, under
-/// `5 eps t |b - a| + eps |out|` for the fraction `t` used, taken as
-/// `6 eps (t |b - a| + |out|)`; rounded up. `x` lies in `[tj, tk]`, so `r` and `s` are in
-/// `[0, 1]`.
-fn lerp(a: &Hb, b: &Hb, x: f64, tj: f64, tk: f64) -> Hb {
-    let (s, r) = ((x - tj) / (tk - tj), (tk - x) / (tk - tj));
-    let mut out = ([0.0; 4], [0.0; 4]);
-    for k in 0..4 {
-        let (va, vb) = (at(&a.0, k), at(&b.0, k));
-        let (v, t) = if s <= r {
-            (va + s * (vb - va), s)
-        } else {
-            (vb + r * (va - vb), r)
-        };
-        let mixed = r * at(&a.1, k) + s * at(&b.1, k);
-        let e = mixed * (1.0 + 8.0 * f64::EPSILON)
-            + 6.0 * f64::EPSILON * (t * (vb - va).abs() + v.abs());
-        if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
-            *slot = v;
-            *err = up(e);
-        }
-    }
-    out
-}
-
-/// The midpoint `(a + b) / 2` and its error: the mean of the errors and one rounding of
-/// the sum (the halving is exact), as `eps |m|`, rounded up.
-fn mid(a: &Hb, b: &Hb) -> Hb {
-    let mut out = ([0.0; 4], [0.0; 4]);
-    for k in 0..4 {
-        let m = 0.5 * (at(&a.0, k) + at(&b.0, k));
-        let e = 0.5 * (at(&a.1, k) + at(&b.1, k)) + f64::EPSILON * m.abs();
-        if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
-            *slot = m;
-            *err = up(e);
-        }
-    }
-    out
-}
 
 /// The control points of a Bezier curve's two halves, by de Casteljau at 1/2.
 fn halves(c: &[Hb]) -> (Vec<Hb>, Vec<Hb>) {
@@ -385,184 +330,6 @@ fn parts(c: &[Hb], step: impl Fn(&Hb, &Hb) -> Hb) -> (Vec<Hb>, Vec<Hb>) {
     }
     upper.reverse();
     (lower, upper)
-}
-
-/// The Bezier points of each span of the B-spline of degree `p` on knots `t` with points
-/// `c`: `(a, b, points)` for every span `[a, b]` of positive length, in order.
-pub(crate) fn spans(t: &[f64], p: usize, c: &[Hb]) -> Vec<(f64, f64, Vec<Hb>)> {
-    let mut out = Vec::new();
-    // De Boor's levels, one buffer for every blossom.
-    let mut d: Vec<Hb> = Vec::with_capacity(p + 1);
-    for s in p..c.len() {
-        let (a, b) = (knot(t, s), knot(t, s + 1));
-        if a.partial_cmp(&b) != Some(Ordering::Less) {
-            continue;
-        }
-        let Some(window) = c.get(s - p..=s) else {
-            continue;
-        };
-        let points = (0..=p)
-            .map(|k| {
-                // The blossom f(a^(p - k), b^k): de Boor's levels, level r at its argument.
-                d.clear();
-                d.extend_from_slice(window);
-                for r in 1..=p {
-                    let x = if r <= p - k { a } else { b };
-                    for j in (s - p + r..=s).rev() {
-                        let i = j - (s - p);
-                        let (tj, tk) = (knot(t, j), knot(t, j + p + 1 - r));
-                        let (Some(&prev), Some(&cur)) = (d.get(i - 1), d.get(i)) else {
-                            continue;
-                        };
-                        // At a knot the blossom is a point itself: exact, so a tiny
-                        // weight keeps its own relative error.
-                        if let Some(slot) = d.get_mut(i) {
-                            *slot = if x == tj || tk <= tj {
-                                prev
-                            } else if x == tk {
-                                cur
-                            } else {
-                                lerp(&prev, &cur, x, tj, tk)
-                            };
-                        }
-                    }
-                }
-                d.get(p).copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
-            })
-            .collect();
-        out.push((a, b, points));
-    }
-    out
-}
-
-/// Every Bezier patch of `n`, `u` spans outer.
-pub(crate) fn patches(n: &NurbsSurface<3>) -> Vec<Patch> {
-    let (p, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
-    let (tu, tv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
-    let points = n.points();
-    let nv = points.ncols();
-    // The weighted points are the net's own (exact) data: no error yet.
-    let hom: Vec<Hb> = match (n.weighted_points(), n.weights()) {
-        (Some(wp), Some(w)) => wp
-            .points()
-            .iter()
-            .zip(w.points())
-            .map(|(a, &w)| ([a[0], a[1], a[2], w], [0.0; 4]))
-            .collect(),
-        _ => points
-            .points()
-            .iter()
-            .map(|a| ([a[0], a[1], a[2], 1.0], [0.0; 4]))
-            .collect(),
-    };
-    // Along u, column by column: per u span, its (p + 1) x nv points.
-    let columns: Vec<Vec<(f64, f64, Vec<Hb>)>> = (0..nv)
-        .map(|j| {
-            let col: Vec<Hb> = hom.iter().skip(j).step_by(nv.max(1)).copied().collect();
-            spans(tu, p, &col)
-        })
-        .collect();
-    let u_spans = columns.first().map_or(0, Vec::len);
-    let mut out = Vec::new();
-    for su in 0..u_spans {
-        let Some(&(ua, ub, _)) = columns.first().and_then(|c| c.get(su)) else {
-            continue;
-        };
-        // Along v, Bezier row by row: per v span, its q + 1 points.
-        let rows: Vec<Vec<(f64, f64, Vec<Hb>)>> = (0..=p)
-            .map(|k| {
-                let row: Vec<Hb> = columns
-                    .iter()
-                    .map(|c| {
-                        c.get(su)
-                            .and_then(|s| s.2.get(k))
-                            .copied()
-                            .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
-                    })
-                    .collect();
-                spans(tv, q, &row)
-            })
-            .collect();
-        let v_spans = rows.first().map_or(0, Vec::len);
-        for sv in 0..v_spans {
-            let Some(&(va, vb, _)) = rows.first().and_then(|r| r.get(sv)) else {
-                continue;
-            };
-            let bounded: Vec<Hb> = rows
-                .iter()
-                .flat_map(|r| r.get(sv).map_or_else(Vec::new, |s| s.2.clone()))
-                .collect();
-            let euclid = bounded
-                .iter()
-                .map(|(h, _)| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
-            // A patch without a finite box (a weight's quotient past the range) is left out.
-            if Extent3d::hull(euclid).is_none() {
-                continue;
-            }
-            out.push(Patch {
-                lo: Point2::new(ua, va),
-                hi: Point2::new(ub, vb),
-                degrees: (p, q),
-                net: bounded,
-            });
-        }
-    }
-    out
-}
-
-/// The patch of `n` over the span pair `(su, sv)` (`knots_u[su] < knots_u[su + 1]`, the
-/// same in `v`), bit for bit [`patches`]'s: its window of the net blossomed alone, on the
-/// same knots. `None` where [`patches`] has no such patch.
-pub(crate) fn patch_at(n: &NurbsSurface<3>, su: usize, sv: usize) -> Option<Patch> {
-    let (p, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
-    let (tu, tv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
-    let (tu, tv) = (tu.get(su.checked_sub(p)?..)?, tv.get(sv.checked_sub(q)?..)?);
-    let hom = |i: usize, j: usize| -> Hb {
-        match (n.weighted_points(), n.weights()) {
-            (Some(wp), Some(w)) => {
-                let (a, w) = (wp.get(i, j), w.get(i, j));
-                a.zip(w).map_or(([f64::NAN; 4], [0.0; 4]), |(a, &w)| {
-                    ([a[0], a[1], a[2], w], [0.0; 4])
-                })
-            }
-            _ => n.points().get(i, j).map_or(([f64::NAN; 4], [0.0; 4]), |a| {
-                ([a[0], a[1], a[2], 1.0], [0.0; 4])
-            }),
-        }
-    };
-    // Along u, the window's columns; then along v, its Bezier rows.
-    let columns: Vec<(f64, f64, Vec<Hb>)> = (sv - q..=sv)
-        .map(|j| {
-            let col: Vec<Hb> = (su - p..=su).map(|i| hom(i, j)).collect();
-            spans(tu, p, &col).into_iter().next()
-        })
-        .collect::<Option<_>>()?;
-    let &(ua, ub, _) = columns.first()?;
-    let rows: Vec<(f64, f64, Vec<Hb>)> = (0..=p)
-        .map(|k| {
-            let row: Vec<Hb> = columns
-                .iter()
-                .map(|c| {
-                    c.2.get(k)
-                        .copied()
-                        .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
-                })
-                .collect();
-            spans(tv, q, &row).into_iter().next()
-        })
-        .collect::<Option<_>>()?;
-    let &(va, vb, _) = rows.first()?;
-    let bounded: Vec<Hb> = rows.into_iter().flat_map(|r| r.2).collect();
-    let euclid = bounded
-        .iter()
-        .map(|(h, _)| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
-    Extent3d::hull(euclid)?;
-    Some(Patch {
-        lo: Point2::new(ua, va),
-        hi: Point2::new(ub, vb),
-        degrees: (p, q),
-        net: bounded,
-    })
 }
 
 // ---------------------------------------------------------------- the bound
@@ -657,6 +424,25 @@ impl Piece {
         };
         piece.lb_sq = quotient.max(piece.hull_bound_sq());
         Ok(piece)
+    }
+
+    /// The most a coefficient's rounding moves its Euclidean `S - q`: the largest
+    /// `(|e_x| + |e_y| + |e_z| + 4 eps |D_k|) / (w_k - e_w)` over the coefficients (the
+    /// coefficient errors and the hull bound's own rounding, over the least weight they
+    /// allow), rounded up; infinite where a weight is not certainly positive. No halving takes
+    /// it off: a piece's bound may sit this far under its true least distance however small.
+    fn rounding(&self) -> f64 {
+        let mut most = 0.0_f64;
+        for (h, e) in &self.net {
+            let size = h[0].abs() + h[1].abs() + h[2].abs();
+            let num = up(e[0] + e[1] + e[2] + 4.0 * f64::EPSILON * size);
+            let den = (h[3] - e[3]) * (1.0 - 2.0 * f64::EPSILON);
+            if den.is_nan() || den <= 0.0 {
+                return f64::INFINITY;
+            }
+            most = most.max(up(num / den));
+        }
+        most
     }
 
     /// The Euclidean `S - q` of coefficient `k`, `D_k / w_k`.
@@ -1172,6 +958,9 @@ struct Search<'a> {
     best_uv: Point2,
     /// The certified gap.
     eps: f64,
+    /// The most a piece closed at its rounding ([`Piece::rounding`]) may hold a point nearer
+    /// than the incumbent: the certified gap is the larger of this and `eps`.
+    slack: f64,
     stop: &'a Stop,
     seq: u64,
 }
@@ -1338,6 +1127,16 @@ impl Search<'_> {
                 }
             }
             if !self.open(piece.lb_sq) {
+                continue;
+            }
+            // Within `eps` and twice its rounding of the incumbent: no halving would close
+            // it, so it is closed here and widens the certified gap (the two square roots
+            // rounded, each under `eps / 2` of the incumbent).
+            let best = self.best_sq.sqrt();
+            let short = up(best - piece.lb_sq.sqrt() + f64::EPSILON * best);
+            let rounding = piece.rounding();
+            if rounding.is_finite() && short <= self.eps + 2.0 * rounding {
+                self.slack = self.slack.max(short);
                 continue;
             }
             for child in piece.split()? {

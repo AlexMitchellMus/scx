@@ -39,8 +39,17 @@
 //! - below the floor, `m(u) >= g_i - h_i^2 / (2 lambda)` at each vertex and
 //!   `|m''| = |g_uu - g_ud^2 / g_dd| <= |g_uu| + g_ud^2 / lambda` between, so
 //!   `m >= -coincident W^k`: no pair of crossings deeper than the coincidence hides under
-//!   the floor. A vertex past it (`g_i < -coincident W^k`) is a crossing, not a tangency,
-//!   and the piece is refused as before.
+//!   the floor. A vertex past it (`g_i < -coincident W^k`) is a crossing, not a tangency:
+//!   outside the field side's face the square is split (PF815), inside it the square is a
+//!   *crossing square* (below).
+//!
+//! A *crossing square* (row PF1829: a tangent line beside a crossing line in one net piece)
+//! is one with a deep floor vertex inside the face, or a graph square (`g_s` or `g_t`
+//! strictly signed) with two corners proved past the coincidence on opposite sides: its zeros
+//! are a crossing, never a contact within the tolerance. It is answered by neither floor nor
+//! split; the piece returns it beside its floors, and the field path traces each crossing
+//! square as a piece of its own (`field::traced`), its arcs linked with the others' by place.
+//! The squares are decided once, by their own proofs, before any is traced.
 //!
 //! Every exact zero of the square lies where `sigma g <= exact W^k`, so within
 //! `sqrt(2 (exact W^k - m) / lambda)` of the floor across it: the band of the tangency,
@@ -188,9 +197,16 @@ struct Sq {
     wk: Bounded,
 }
 
+/// What a valley piece came to: its floors, and the squares (in the net side's uv) proved to
+/// hold a crossing inside the field side's face, which are left to the trace.
+pub(super) struct Valleys {
+    pub(super) floors: Vec<Floor>,
+    pub(super) crossings: Vec<Extent2d>,
+}
+
 /// The floors of the piece over `uv` with field `g` (weights `wk`), or `None` when the
-/// piece is not cut into valley squares and squares with no exact zero, or holds no floor
-/// and borders none (module docs).
+/// piece is not cut into valley squares, squares with no exact zero and crossing squares,
+/// or holds no floor and borders none (module docs).
 pub(super) fn piece(
     uv: &Extent2d,
     g: &Bounded,
@@ -198,7 +214,7 @@ pub(super) fn piece(
     m: &Margins<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Vec<Floor>>, SsiError> {
+) -> Result<Option<Valleys>, SsiError> {
     let mut todo = vec![Sq {
         s: [0.0, 1.0],
         t: [0.0, 1.0],
@@ -207,6 +223,7 @@ pub(super) fn piece(
         wk: wk.clone(),
     }];
     let mut floors = Vec::new();
+    let mut crossings = Vec::new();
     let mut shoulders = false;
     while let Some(q) = todo.pop() {
         budget.charge(1)?;
@@ -243,7 +260,19 @@ pub(super) fn piece(
                         neither = false;
                         break;
                     }
-                    Test::Deep(_) => return Ok(None),
+                    // A crossing inside the face, in a valley square (row PF1829: a
+                    // tangent line beside a crossing line in one net piece): the square is
+                    // left to the trace, which follows the crossing; its floor, deep below
+                    // the coincidence, is no contact. A crossing square only, never a floor
+                    // beside it: the floor's other squares still answer the floor.
+                    Test::Deep(_) => match q_uv(uv, &q) {
+                        Some(r) => {
+                            crossings.push(r);
+                            settled = true;
+                            break;
+                        }
+                        None => return Ok(None),
+                    },
                     Test::Shoulder => {
                         shoulders = true;
                         settled = true;
@@ -265,6 +294,15 @@ pub(super) fn piece(
                 floors.push(f);
                 continue;
             }
+        }
+        // A graph square across which the field is proved to change sign past the
+        // coincidence (row PF1829): a crossing, not a tangency, left to the trace.
+        if crossing(&q, coincident) {
+            let Some(r) = q_uv(uv, &q) else {
+                return Ok(None);
+            };
+            crossings.push(r);
+            continue;
         }
         if q.depth >= MAX_DEPTH {
             // A square on the rim whose exact common points all lie in a strip along it;
@@ -295,7 +333,7 @@ pub(super) fn piece(
         }
     }
     // A piece with no floor of its own and none beside it is left to its trace.
-    Ok((!floors.is_empty() || shoulders).then_some(floors))
+    Ok((!floors.is_empty() || shoulders).then_some(Valleys { floors, crossings }))
 }
 
 /// Whether the piece with field `g` (weights `wk`) may hold one floor from side to side:
@@ -333,6 +371,34 @@ fn outside(at: &[Point2], m: &Margins<'_>) -> bool {
             .and_then(|r| m.ns.box_over(r))
             .is_some_and(|b| m.partners.iter().all(|f| boxes_apart(&b, f, m.tol)))
     })
+}
+
+/// Whether the square is one the trace takes as a graph square of a crossing: `g` strictly
+/// monotone along one parameter, and two of its corners proved past the coincidence on
+/// either side (`|g| > coincident W^k` with opposite signs), so its zeros cross the square
+/// from side to side and none is a contact within the tolerance.
+fn crossing(q: &Sq, coincident: f64) -> bool {
+    let graph = strict_sign(&q.g.deriv_u()).is_some() || strict_sign(&q.g.deriv_v()).is_some();
+    if !graph {
+        return false;
+    }
+    let cw = (Ivl::from(coincident) * Ivl::from(range(&q.wk).lo)).lo;
+    if cw.is_nan() || cw <= 0.0 {
+        return false;
+    }
+    let corners = [false, true]
+        .iter()
+        .flat_map(|&last| {
+            let e = edge_d(&q.g, last);
+            [e.first().copied(), e.last().copied()]
+        })
+        .flatten();
+    let (mut above, mut below) = (false, false);
+    for c in corners {
+        above |= (Ivl::from(c) - Ivl::from(q.g.err)).lo > cw;
+        below |= (Ivl::from(c) + Ivl::from(q.g.err)).hi < -cw;
+    }
+    above && below
 }
 
 /// The square's extent in the net side's uv.

@@ -24,7 +24,7 @@ use scx_num::cert::{Basis, Recorded};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Vec3;
 use scx_repair::{
-    CentreCause, OnItemFailure, RepairCause, RepairError, Step, centre_wide_vertices, repair,
+    CentreCause, OnItemFailure, RepairCause, RepairError, Step, centre_wide_vertices, heal, repair,
 };
 use scx_testkit::bodies::{Kind, generate};
 
@@ -287,5 +287,129 @@ fn a_wide_vertex_whose_edge_stands_a_hair_off_is_centred_and_covers_it() {
             volume(&done.body),
             volume(&there)
         );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Tightening wide accuracies (the pin's `tighten_wide_tolerances`, #25309, which its heal
+// runs last). The block's edges are exact lines on its planes, so each gap an edge's
+// accuracy must cover is 0 (bracketed to a hundredth of the limit) or the vertex's move.
+
+fn reach_of(r: Option<&Recorded>) -> f64 {
+    r.map(|r| r.acc.length().mm()).unwrap()
+}
+
+fn widest(b: &Brep) -> (bool, bool) {
+    let f = check(b);
+    (
+        f.list.iter().any(|f| matches!(f, Finding::WideEdge { .. })),
+        f.list
+            .iter()
+            .any(|f| matches!(f, Finding::WideVertex { .. })),
+    )
+}
+
+/// The pin's `an_imported_edge_tightens_only_when_its_whole_gap_fits` (the fitting case): an
+/// edge and its first vertex recorded four limits wide, on geometry that meets exactly, are
+/// tightened by the heal to what the geometry needs (the zone for the vertex, at most the
+/// gap's bracket width for the edge); every curve and point is kept and the full check,
+/// which found both wide, is clean.
+#[test]
+fn a_wide_edge_on_exact_geometry_is_tightened_by_the_heal() {
+    let (zone, limit) = limit();
+    let (b, v) = moved(0.0, 4.0 * limit, Some(4.0 * limit));
+    let e = b.vertex(v).unwrap().edges().next().unwrap().id();
+    assert_eq!(widest(&b), (true, true));
+    let done = run(&b, &Stop::new(), |b, cx| heal(b, OnItemFailure::Stop, cx)).unwrap();
+    let out = &done.body;
+    let edge = reach_of(out.edge(e).unwrap().accuracy());
+    assert!((zone..=limit / 100.0).contains(&edge), "{edge}");
+    assert_eq!(reach_of(out.vertex(v).unwrap().accuracy()), zone);
+    assert!(check(out).is_clean(), "{:?}", check(out));
+    assert_eq!(
+        out.vertices().map(|v| v.point()).collect::<Vec<_>>(),
+        b.vertices().map(|v| v.point()).collect::<Vec<_>>()
+    );
+    assert!(!done.changes.is_empty());
+}
+
+/// The pin's same test with a displaced vertex: the vertex stands two limits off its edges'
+/// ends, so the edge (its end held by the vertex's four limits) still tightens, and the
+/// vertex, which needs the two limits, stays as it was: the check still finds it wide.
+#[test]
+fn a_vertex_held_off_its_ends_keeps_its_width_and_its_edge_tightens() {
+    let (_, limit) = limit();
+    let (b, v) = moved(2.0 * limit, 4.0 * limit, Some(4.0 * limit));
+    let e = b.vertex(v).unwrap().edges().next().unwrap().id();
+    let done = run(&b, &Stop::new(), |b, cx| heal(b, OnItemFailure::Stop, cx)).unwrap();
+    let out = &done.body;
+    assert!(reach_of(out.edge(e).unwrap().accuracy()) <= limit / 100.0);
+    assert_eq!(reach_of(out.vertex(v).unwrap().accuracy()), 4.0 * limit);
+    assert_eq!(widest(out), (false, true));
+}
+
+/// `edge_off` with each of the edge's uses also recorded `2 delta` (their pcurves stay on the
+/// corner), as an importer records them.
+fn bowed(delta: f64) -> (Brep, VertexId) {
+    let (_, limit) = limit();
+    let b = plain();
+    let v = b.vertices().next().unwrap();
+    let (id, edge) = (v.id(), v.edges().next().unwrap());
+    let e = edge.id();
+    let faces: Vec<_> = edge.uses().map(|u| u.face().id()).collect();
+    let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+    d.vertex_mut(id).unwrap().accuracy = recorded(3.0 * limit);
+    let g = d.edge_mut(e).unwrap();
+    let EdgeShape::Curve {
+        curve: Curve::Line(l),
+        interval,
+    } = g.shape.clone()
+    else {
+        panic!("the block's edge is not a line");
+    };
+    let dir = l.direction();
+    let side = if dir.x.abs() < 0.5 { Vec3::X } else { Vec3::Y };
+    g.shape = EdgeShape::Curve {
+        curve: Curve::Line(Line::new(l.origin() + side * delta, dir).unwrap()),
+        interval,
+    };
+    g.accuracy = recorded(2.0 * delta);
+    for f in faces {
+        for u in d
+            .face_mut(f)
+            .unwrap()
+            .loops
+            .iter_mut()
+            .flat_map(|l| l.uses.iter_mut())
+            .filter(|u| u.edge == e)
+        {
+            u.bound = recorded(2.0 * delta);
+        }
+    }
+    (finish(d), id)
+}
+
+/// The pin's same test with the gap a bow of 0.75 and 1.25 limits: the block's first edge
+/// moved square off one face (`bowed`) by `delta` and recorded `2 delta`, its vertex
+/// three limits. At 0.75 limits the edge tightens to the move, to within the bracket's
+/// width (a hundredth of the limit); at 1.25 it needs past the limit and the heal changes
+/// nothing.
+#[test]
+fn a_moved_edge_tightens_only_when_its_gap_fits() {
+    let (_, limit) = limit();
+    for (delta, fits) in [(0.75 * limit, true), (1.25 * limit, false)] {
+        let (b, v) = bowed(delta);
+        let e = b.vertex(v).unwrap().edges().next().unwrap().id();
+        let done = run(&b, &Stop::new(), |b, cx| heal(b, OnItemFailure::Stop, cx)).unwrap();
+        let edge = reach_of(done.body.edge(e).unwrap().accuracy());
+        if fits {
+            assert!(
+                (delta..=delta + limit / 100.0).contains(&edge),
+                "{delta}: {edge}"
+            );
+        } else {
+            assert!(done.changes.is_empty(), "{delta}");
+            assert_eq!(edge, 2.0 * delta);
+        }
     }
 }

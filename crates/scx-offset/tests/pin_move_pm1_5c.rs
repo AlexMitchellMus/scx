@@ -376,6 +376,41 @@ fn cone_ends() -> [f64; 2] {
     })
 }
 
+/// The pin's `napkin_ring_rim_tubes_are_regular` (#25823, for #23493): each rim circle at
+/// `z = +-4` has curvature `1 / 3`, so the tube of radius 1 about it is regular in every normal
+/// direction, read either way. The outset half of the pin test is
+/// `a_napkin_ring_grows_by_its_rims_ring_tori` above.
+#[test]
+fn napkin_ring_rim_tubes_are_regular() {
+    let ring = napkin_ring();
+    let mut rims = 0;
+    for e in ring.edges() {
+        let EdgeShape::Curve { curve, .. } = e.shape() else {
+            continue;
+        };
+        let scx_curve::Curve::Circle(c) = curve else {
+            continue;
+        };
+        if (c.frame().origin().z.abs() - 4.0).abs() > 1e-9 {
+            continue;
+        }
+        rims += 1;
+        for outward in [false, true] {
+            let got = scx_bodyq::tube_regularity(
+                &ring,
+                e.id(),
+                1.0,
+                outward,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(got, scx_bodyq::TubeRegularity::Regular, "outward {outward}");
+        }
+    }
+    assert_eq!(rims, 2, "both rim circles are checked");
+}
+
 // ------------------------------------------------------------------- #23920
 
 /// #23920: the block 30 x 20 x 10 shelled open at its top by 1.5 leaves a rim face 1.5
