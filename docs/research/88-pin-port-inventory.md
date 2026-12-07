@@ -58742,3 +58742,8 @@ rectangles, each cut where the line meets it, and the line). scx's edges are tho
   `a_tangent_line_between_two_sections_joins_their_shells` (two faces, one shell, area 16, the pin's 11
   curves); both were `TouchBesideSheet` before. Removed: none.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+- census (complete_merged_face_seam, revolution/NURBS seams under Owed::ScxRetry PF1251): a probe at
+  build.rs's slit loop (after `run_on::plan` answers NotShape) over t_booleans, t_fillets and the rig
+  corpus saw it reached 8 times, all on cylinders (groups of 2, 3 and 4 faces), never a revolution or
+  NURBS survivor. No pin-built case reaches the unported revolution/NURBS run-on; ledger note added,
+  state unchanged (partial).
