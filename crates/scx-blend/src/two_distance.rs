@@ -129,6 +129,9 @@ pub fn two_distance_conic(
         };
         // the rails stay on their faces (module docs, the pin's `check_conic_room`): refused
         // only below the size asked, with no margin, as the pin does
+        // perf: one fit search per edge (32 stations per boundary edge of both faces), about
+        // 1.1M instructions:u an edge on a block side or a cylinder rim (asks 3.21M -> 5.41M for
+        // the two; the whole fillet 11980.6M -> 11982.8M, +0.02%); the pin runs the same search
         let own = ask.size.scale();
         if let Some((fits, site)) = crate::insert::room_on_asked_faces(body, e, &ask, budget, stop)?
             && fits < own.mm()

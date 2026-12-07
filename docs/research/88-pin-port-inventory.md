@@ -57264,5 +57264,8 @@ and loses the boss, docs/12 `kept-boss-below-support-plane-lost`); scx refuses i
   `ConicNoRoom` now, `Unrolled` before). None removed.
 - retries: none (the helper maps the fit's stop to `TraceError::Stopped`; it fails by nothing
   else). slow-downs: one fit search per two-distance edge (32 stations + bisection on each
-  boundary edge of the two faces), not yet measured (handed back before the count; owed in the next slice). sampled: the fit is `FIT_BASIS`
+  boundary edge of the two faces), measured (ledger-blend-21, instructions:u, one core, best of 3,
+  main vs head with the call toggled): `two_distance_conic` on the block side [5, 2] and the cylinder
+  rim [4, 2] together 3.21M -> 5.41M (about 1.1M an edge); the whole fillet of both 11980.6M ->
+  11982.8M (+0.02%); the pin runs the same search (`largest_size_on_its_faces`); `// perf:` at the call. sampled: the fit is `FIT_BASIS`
   (`Owed::FitSize`), now also read by `two_distance_conic`; no new site. solidcore bugs: none.
