@@ -55342,6 +55342,40 @@ None removed.
 
 sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
 
+## ledger-surface-3 port slice 2 as built (12-06)
+
+The pin's pole drops in `cover_coincident_surface_inner` (solidcraft#20980: `pole_drop`, `add_drop`, `with_pole_v`) ported into `scx_surface::cover::Surface::covers`: for a sphere covering a sphere, a foot within `tol` of one of the sphere's poles (the pin's `LocationType::Pole`, within the tolerance's angle) takes the last foot's `u` and adds only its `v`; the feet's box is grown in `v` to the poles reached; feet that all fell on a pole give no box (`Cover::Outside`, the pin's failure). Before, a pole foot carried whatever `u` the inversion named (the domain start, or the direction of rounding noise off the axis), widening the box `covers_grown` hands to merge as the face's domain. Every other kind keeps the global foot (the pin refuses a pole drop there; scx's foot is the nearest point over the whole surface, as before).
+
+Mapping:
+- `surface::surface::p3::{pole_drop, add_drop, with_pole_v}` -> `scx_surface::cover::Surface::covers` (whole).
+- `surface::surface::exact_pieces::point_at_trim` -> replaced: its one caller, `heal::bad_gaps::trim_ends_within` (a tightened vertex still covers its pcurve ends), is `scx_repair::tighten::tighten_wide`'s finish, which proves every use end against the vertex.
+- `surface::surface::assert_valid::fails_net_fold_test` -> not needed: its one caller `topology::brep::p4::shrink_folded_faces` is not needed (coordinator ruling (a) 12-07); test #5 itself is `scx_surface::health::nurbs_health`.
+- `query::curve_surface_gap::cone_residual::span_holding` -> not needed, and `Setup::piece` -> ported: the repin change (#25588) is the ulp-wide piece between the net's and the SMLib polar circle's knots; scx evaluates a cone by its own closed form, with no polar conversion.
+
+Tests: `cover::tests::a_sphere_region_reaching_its_pole_is_covered_by_its_own_u_extent` (the feet's box is the region's own `u` extent and its `v` to the pole, both poles; it fails on main). None removed. rig `SCX_RIG_ONLY=sphere`: 79 lines, identical to rig_count.
+
+Cost: one distance per foot to the two pole points, sphere-on-sphere only; not measured (no case on it moves).
+
+sampled: none (the cover stays Sampled under Owed::SurfaceCover as before). retries: none. slow-downs: none measured. solidcore bugs: none. pin-shape: none.
+
+## ledger-surface-3 port slice 3 as built (12-06)
+
+Ledger only: 16 surface rows decided against code already on main.
+
+- `surface::implicit::{AnalyticSupport::proved_about_axis, exact_form_converter}` -> not needed; `AnalyticSupport::{build, on_form}` -> replaced by `scx_surface::recognize` and the scx record's exact forms; `radius_floor` -> ported.
+- `surface::surface::assert_valid::b_spline_surface_assert_valid` -> ported (`scx_surface::health::nurbs_health`).
+- `surface::procedural_sweep::path::{span_anchor, shifted_largest}` -> not needed; `PathMotion::certify`, `PathBounds::derivative_bounds`, `Column::second_bound` -> replaced by `scx_surface::procedural::path` fit (FT7).
+- `eval::collapse::CollapseBounds::of` -> not ported (post-parity perf).
+- `eval::sphere::curve_on_sphere` and its helper `curve_coefficients` -> replaced: reached only through the BallPatch label certificate (face_surface record read, `BallPatch::is_curve_on_sphere`), which scx replaces by recognising the sphere.
+- `eval::sphere::{refine_circle, circle_gap_bound}` -> not ported: PF1389 DEFERRED 12-06 (only SolidCraft's SMLib bridge import calls them).
+
+Tests: none (ledger only). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## ledger-surface-3 port slice 4 as built (12-06)
+
+Ledger only. `surface::extend::blend::blend_extended` -> ported (`scx_surface::extend::mirror::across_by_distance` + `BlendSurface::across_to`, PF1203): whole for the pin's section kinds (chord, circle, Gⁿ at the equal-area thumbweight, the only one the pin's ops builds). The refusals left are scx-only section kinds (conic; `Fullness::MiddleRadius`, whose weight is not enclosed) and nets with interior knots down `v` (a two-arc circle, joints), where the Chebyshev bound over `[t0, t1]` does not hold for one polynomial; the pin applies it there with the net's degree (suspected unsound bound, reported to the coordinator, not catalogued).
+
+Tests: none (ledger only). sampled: none. retries: none. slow-downs: none. solidcore bugs: one suspected, above. pin-shape: none.
 ## ledger-brep-2 port slice 1 as built (12-06, area-ledger-brep-2): the contracted wall's rims keep their lineage
 
 - Pin (303f928276): `local_operation::contract_complete_cone` copies the drafted face's marks to the sweep's inner wall and, on each capped end, the old rim's marks to the sweep's rim there (`rims_by_end` on the old face, cuts excluded, and on the tool; `copy_local_sweep_attributes` over every old-new pair), before the Boolean. At the hinge the old rim survives the Boolean.
