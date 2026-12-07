@@ -1096,8 +1096,15 @@ fn a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read() {
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let rim = scx_stitch::open_edges(&can.body);
-    let back =
-        scx_repair::patch_loop(&can.body, &rim, scx_repair::Continuity::G0, &[], &mut cx).unwrap();
+    let back = scx_repair::patch_loop(
+        &can.body,
+        &rim,
+        scx_repair::Continuity::G0,
+        &[],
+        0.0,
+        &mut cx,
+    )
+    .unwrap();
     let v = volume(
         &back.done.body,
         RelAccuracy::new(1e-10).unwrap(),

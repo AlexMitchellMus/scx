@@ -261,7 +261,10 @@ impl<'a> Joint<'a> {
     /// `miss` of support `i` at `t` with "no toe at the leg" decided from the face's section
     /// where the foot's solve did not settle (#23874): such a miss is "no toe" where some
     /// station (`t` first, then each of [`Joint::segments`]' proof stations) has every point
-    /// of that side's face in its plane nearer the root than the leg ([`Joint::reach_below`]):
+    /// of that side's face in its plane nearer the root than the leg the law `law` gives
+    /// there ([`Joint::reach_below`]; in a shaped end's zone the leg falls to the tip, so a
+    /// face short of the weld's leg may still reach the station's; a station with no
+    /// positive leg decides nothing: the pin's `decided` under its leg law, #26844):
     /// the section leaves the root at distance 0 and is continuous, so it meets the leg's
     /// circle only where it reaches it. The miss is then "no toe" at that station. A "no
     /// toe" the solve itself ended on, and any other miss, is left as it is (the pin's
@@ -274,7 +277,7 @@ impl<'a> Joint<'a> {
         &self,
         t: f64,
         i: usize,
-        z: f64,
+        law: LegLaw,
         miss: Miss,
         budget: &mut Budget,
         cx: &Cx<'_>,
@@ -287,7 +290,8 @@ impl<'a> Joint<'a> {
             stations.extend(self.proof_stations(a, b));
         }
         for at in stations {
-            if self.reach_below(i, at, z, budget, cx)? {
+            let z = law.leg(i, at);
+            if z > 0.0 && self.reach_below(i, at, z, budget, cx)? {
                 return Ok((at, Miss::NoToe));
             }
         }

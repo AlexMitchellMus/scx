@@ -1483,3 +1483,165 @@ fn a_revolved_line_grows_to_its_apex_at_most() {
     let skew = scx_surface::grown_by(&rev(Point3::new(2.0, 0.5, 0.0)), fb, 100.0);
     assert!(skew.y_min() < -50.0, "{skew:?}");
 }
+
+/// A wall on `quarters` quarter arcs of the unit circle in `u` (rational quadratic, one span
+/// each, `1/8` wide), straight from `z = 0` to `1` in `v`.
+fn arc_wall(quarters: usize) -> Surface {
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    let corners = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+    let mut knots = vec![0.0; 3];
+    let (mut pts, mut ws) = (Vec::new(), Vec::new());
+    for k in 0..quarters {
+        let [a, b] = [corners[k], corners[k + 1]];
+        let mut row = vec![(a, 1.0), ([a[0] + b[0], a[1] + b[1]], c)];
+        if k + 1 == quarters {
+            row.push((b, 1.0));
+        }
+        for (p, w) in row {
+            for z in [0.0, 1.0] {
+                pts.push([p[0], p[1], z]);
+                ws.push(w);
+            }
+        }
+        let x = (k + 1) as f64 / 8.0;
+        knots.extend(vec![x; if k + 1 == quarters { 3 } else { 2 }]);
+    }
+    let n = pts.len() / 2;
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(2, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(n, 2, pts).unwrap(),
+            Some(Net::new(n, 2, ws).unwrap()),
+        )
+        .unwrap(),
+    ))
+}
+
+/// solidcore#3481: Natural keeps an edge row on its last span's ellipse, so a wall on three
+/// quarters of the unit circle closes after a quarter turn more, an arc of `π/2` across. An
+/// ask past it is refused naming that length (to the measure's stop); one within it goes
+/// on to the continuation.
+#[test]
+fn natural_past_a_full_turn_of_an_edge_rows_circle_is_refused() {
+    let s = arc_wall(3);
+    let dom = boxed(0.0, 0.0, 0.375, 1.0);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    match extend_by_distance(&s, dom, Boundary::UMax, 2.0, ContinueAs::Natural) {
+        Err(SurfaceError::OverATurn {
+            workable: Some(lower),
+        }) => assert!((lower - quarter).abs() <= 1e-6 * quarter, "{lower}"),
+        other => panic!("{other:?}"),
+    }
+    // within the turn the ask goes on to the continuation, and builds (PF1866)
+    assert!(extend_by_distance(&s, dom, Boundary::UMax, 0.5, ContinueAs::Natural).is_ok());
+    // the other end turns the same way, back onto (1, 0) from (0, -1)
+    assert!(matches!(
+        extend_by_distance(&s, dom, Boundary::UMin, 2.0, ContinueAs::Natural),
+        Err(SurfaceError::OverATurn { workable: Some(_) })
+    ));
+    // a Tangent mirror is no ellipse continued: not refused
+    assert!(extend_by_distance(&s, dom, Boundary::UMax, 2.0, ContinueAs::Tangent).is_ok());
+}
+
+/// PF1866: Natural at the net's end takes the pin's route (the mirror's solve on the rows'
+/// own continuation), so the three-quarter unit circle wall, which the iso-row path refused
+/// at every distance (`Across(BelowFloor)`), continues on its circle at both ends: the new
+/// end is at the old end's angle plus the distance (an arc of the unit circle), the joint the
+/// end piece's own, the length met to the stop.
+#[test]
+fn natural_at_the_net_end_continues_a_three_quarter_circle_on_itself() {
+    let s = arc_wall(3);
+    let dom = boxed(0.0, 0.0, 0.375, 1.0);
+    let d = 0.5;
+    for (side, from, end_angle) in [
+        (Boundary::UMax, 0.375, -std::f64::consts::FRAC_PI_2 + d),
+        (Boundary::UMin, 0.0, -d),
+    ] {
+        let e = extend_by_distance(&s, dom, side, d, ContinueAs::Natural).unwrap();
+        meets(&e, d);
+        assert_eq!(e.extended.joints.len(), 1, "{side:?}");
+        assert_eq!(e.extended.joints[0].continuity, Continuity::SamePiece);
+        assert_eq!(e.extended.joints[0].at, from);
+        let to = if side == Boundary::UMax {
+            e.to.x_max()
+        } else {
+            e.to.x_min()
+        };
+        let pts = past(&e.extended.surface, from, to);
+        for p in &pts {
+            assert!((hypot(p.x, p.y) - 1.0).abs() < 1e-12, "{side:?} {p:?}");
+        }
+        let end = pts.last().unwrap();
+        let got = fmath::atan2(end.y, end.x);
+        assert!((got - end_angle).abs() < 1e-6, "{side:?} {got} {end_angle}");
+        for p in grid(&dom) {
+            assert_eq!(e.extended.surface.point(p), s.point(p), "{side:?} {p:?}");
+        }
+    }
+}
+
+/// Natural off the net's end (a face box inside the net, which the pin refuses) keeps the
+/// iso-row path: the parabola's half box grown past `u = 1/2` stays on the parabola, its arc
+/// from the old side the distance in closed form, the surface's own continuation (no
+/// construction bound).
+#[test]
+fn natural_off_the_net_end_continues_the_iso_row() {
+    let s = parabola();
+    let dom = boxed(0.0, 0.0, 0.5, 1.0);
+    let d = 0.25;
+    let e = extend_by_distance(&s, dom, Boundary::UMax, d, ContinueAs::Natural).unwrap();
+    assert_eq!(e.extension, None);
+    let pts = past(&e.extended.surface, 0.5, e.to.x_max());
+    for p in &pts {
+        assert!((p.y - p.x * p.x).abs() < 1e-12, "{p:?}");
+    }
+    let end = pts.last().unwrap().x;
+    assert!(
+        (parabola_arc(end) - parabola_arc(0.5) - d).abs() < 1e-7,
+        "{end}"
+    );
+}
+
+/// The pin's Natural arm of `extended_in_turn` (solidcore#3481): round the three-quarter
+/// circle the u sides are asked a quarter of the open quarter turn at most, `π/8` of the
+/// unit circle, and said so ([`SideGrown::UpToLimit`]); the straight v sides take the whole
+/// distance. A full circle's u sides are closed.
+#[test]
+fn natural_sides_round_an_edge_rows_circle_stop_at_a_quarter_of_the_turn_left() {
+    let s = arc_wall(3);
+    let d = 1.0;
+    let e = extend_sides(&s, ContinueAs::Natural, d).unwrap();
+    assert_eq!(
+        e.sides,
+        [
+            SideGrown::UpToLimit,
+            SideGrown::UpToLimit,
+            SideGrown::Extended,
+            SideGrown::Extended
+        ]
+    );
+    let eighth = std::f64::consts::FRAC_PI_8;
+    let angle = |u: f64| {
+        let p = e.surface.point(Point2::new(u, 0.5));
+        assert!((hypot(p.x, p.y) - 1.0).abs() < 1e-12, "{p:?}");
+        fmath::atan2(p.y, p.x)
+    };
+    // the quarter turn's length is met to its measure's stop, the ask a quarter of it
+    assert!(
+        (angle(e.to.x_min()) + eighth).abs() < 1e-6,
+        "{}",
+        angle(e.to.x_min())
+    );
+    assert!(
+        (angle(e.to.x_max()) - (-std::f64::consts::FRAC_PI_2 + eighth)).abs() < 1e-6,
+        "{}",
+        angle(e.to.x_max())
+    );
+    let z = |v: f64| e.surface.point(Point2::new(0.1, v)).z;
+    assert!((z(e.to.y_min()) + d).abs() <= 1e-6 && (z(e.to.y_max()) - 1.0 - d).abs() <= 1e-6);
+    // a full circle closes round u
+    let full = extend_sides(&arc_wall(4), ContinueAs::Natural, d).unwrap();
+    assert_eq!(full.sides[0], SideGrown::Closed);
+    assert_eq!(full.sides[1], SideGrown::Closed);
+}

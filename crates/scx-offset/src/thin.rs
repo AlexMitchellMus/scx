@@ -53,6 +53,12 @@
 //! from `p`. The pin takes such a single face whose rim is all creases where its inset
 //! collapses; the radius is that collapse, certified.
 //!
+//! **A dome's own void** (the pin's `dome_void`, solidcraft#22788): a dome whose radius is
+//! past the wall but whose inset ball misses the insets of the planes it stands on keeps that
+//! ball as a void of its own; the offset of its sphere face builds it so. Where the ball
+//! touches one of those insets at one point the two voids would meet there, and the shell is
+//! refused by name before any offset ([`voids_touch`], [`OffsetError::VoidsTouch`]).
+//!
 //! Not built (research 80 `OF13 as built`): features on curved bases or on an open face,
 //! faces of other kinds (a dome of several faces, a torus, a procedural surface), outward
 //! shells (an outward wall
@@ -411,6 +417,76 @@ pub(crate) fn shell_without_pins(
         Ok(done) => Ok(Some(done)),
         Err(e) => kept(e),
     }
+}
+
+/// The first dome of `body` whose inset ball, for an inward shell by `t < 0` with no face open,
+/// touches the inset of a plane it stands on at one point: the face and that point (the pin's
+/// `dome_void` and `domes`, `thin_features.rs`, solidcraft#22788; the shell refuses it by name,
+/// [`OffsetError::VoidsTouch`], before any offset). `None` where there is none.
+///
+/// A dome is a sphere face holding its material inside ([`holds_inside`]), radius `r > |t|`,
+/// standing only on planes (every face across its edges). Its inset ball, radius `r - |t|`
+/// about the centre, against each plane's inset (the plane `|t|` inside along its outward
+/// normal): the centre's distance `s` from it decides, exactly from the definitions, within the
+/// body's crossing resolution. Below `r - |t|` the ball crosses the inset and runs into the main
+/// cavity (no decision here, as the pin); at it, it touches. A ball that misses every inset is
+/// a void of its own, which the shell's offset builds as such (the pin takes the dome off and
+/// cuts the ball back in; scx's offset of the sphere face is that ball already).
+///
+/// The touch is the cavity's only where nothing else comes into the ball: each plane the dome
+/// stands on meets the sphere only along the dome's rim, outside its footprint, so every point
+/// of it is at least `r` from the centre; every other face is shown at least `r` from it by its
+/// box (the pin proves it by a certified lower bound of the face's distance,
+/// `face_distance_lower_bound`; a box is a weaker certificate, so a face whose box comes nearer
+/// declines the decision, and the shell goes on as before).
+pub(crate) fn voids_touch(body: &Brep, t: Length) -> Option<(FaceId, Point3)> {
+    let wall = -t.mm();
+    if wall.is_nan() || wall <= 0.0 {
+        return None;
+    }
+    let tol = body.resolution().xsect().mm();
+    body.faces().find_map(|face| {
+        let Surface::Sphere(s) = face.surface() else {
+            return None;
+        };
+        if !holds_inside(face, s) {
+            return None;
+        }
+        let r = s.radius().mm();
+        let inner = r - wall;
+        if inner.is_nan() || inner <= 0.0 {
+            return None;
+        }
+        let centre = s.frame().origin();
+        let mut feet: BTreeSet<FaceId> = BTreeSet::new();
+        let mut touch = None;
+        for u in face.uses() {
+            for g in u.edge().fins().map(|x| x.face) {
+                if g == face.id() || !feet.insert(g) {
+                    continue;
+                }
+                let (o, n) = outward_plane(body.face(g)?)?;
+                // The inset plane lies `wall` inside along -n: the centre's distance from it.
+                let d = n.dot(centre - o) + wall;
+                if d.abs() < inner - tol {
+                    return None;
+                }
+                if d.abs() <= inner + tol {
+                    touch = Some(centre - n * (inner * d.signum()));
+                }
+            }
+        }
+        let at = touch?;
+        let point = scx_num::extent3d::Extent3d::from_point(centre)?;
+        let clear = body
+            .faces()
+            .filter(|g| g.id() != face.id() && !feet.contains(&g.id()))
+            .all(|g| {
+                g.bounding_box()
+                    .is_some_and(|b| b.min_distance(&point) >= r)
+            });
+        clear.then_some((face.id(), at))
+    })
 }
 
 /// Whether the sphere face `face` (on `s`) holds its material inside the sphere: its solid

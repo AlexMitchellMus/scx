@@ -19,6 +19,9 @@
 //!   the face's surface's certified foot), and holds what the rim asks; a point outside the
 //!   loop, too many points, and points on a loop whose faces stand along its plane's normal
 //!   (PF1799) refused by name.
+//! - the Form Surface box top and the cylinder's end through the ring of 4 guides asked
+//!   G1 and G2 (rows PF1799, PF1848): the pin's general fill, its volume and guide gap
+//!   checked against the pin's (303f928276).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -200,7 +203,7 @@ fn the_ball_corner_at_g0_g1_and_g2() {
     let (b, _, truth) = ball_less();
     let open = open_edges(&b);
     assert_eq!(open.len(), 3);
-    let picked = |edges: &[EdgeId], c| with_cx(|cx| patch_loop(&b, edges, c, &[], cx));
+    let picked = |edges: &[EdgeId], c| with_cx(|cx| patch_loop(&b, edges, c, &[], 0.0, cx));
     // Asked G0 the hole is the n-sided patch, made with no regard to the cylinders.
     let plain = picked(&open, repair::Continuity::G0).unwrap();
     assert_eq!(plain.holes[0].fill, Fill::NSided);
@@ -647,8 +650,8 @@ fn the_r5_box_corner_is_filled_g2() {
     let o = with_cx(|cx| scx_blend::blend_open(&b, &[ask], &opts, cx)).unwrap();
     assert_eq!(o.holes.len(), 1);
     let edges: Vec<EdgeId> = o.holes[0].edges.iter().map(|x| x.edge).collect();
-    let p =
-        with_cx(|cx| patch_loop(&o.done.body, &edges, repair::Continuity::G2, &[], cx)).unwrap();
+    let p = with_cx(|cx| patch_loop(&o.done.body, &edges, repair::Continuity::G2, &[], 0.0, cx))
+        .unwrap();
     let s = &p.done.body;
     assert!(open_edges(s).is_empty());
     let h = &p.holes[0];
@@ -903,8 +906,9 @@ fn a_cylinder_end_passes_through_4_and_64_guides() {
 /// in four equal pieces of its parameter, four patches round it and one inside. The
 /// cylinder is turned so its rim's seam is where the pin's is (its frame's x towards
 /// `(-8.1787, -5.7541)`), the pieces' ends the pin's.
-#[test]
-fn a_cylinder_end_g1_passes_through_4_guides_in_a_ring() {
+/// The cylinder's end of [`a_cylinder_end_g1_passes_through_4_guides_in_a_ring`] opened,
+/// its rim's picks and the ring of 4 guides.
+fn cylinder_end_ring() -> (Brep, Vec<Point3>, Vec<Point3>) {
     let x = Vec3::new(-8.178_681_931_579_773, -5.754_056_122_601_736, 0.0);
     let frame = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), x).unwrap();
     let c = scx_make::cylinder(
@@ -934,6 +938,12 @@ fn a_cylinder_end_g1_passes_through_4_guides_in_a_ring() {
             )
         })
         .collect();
+    (b, at, ring)
+}
+
+#[test]
+fn a_cylinder_end_g1_passes_through_4_guides_in_a_ring() {
+    let (b, at, ring) = cylinder_end_ring();
     let spec = PatchSpec {
         continuity: Continuity::G1,
         points: ring.clone(),
@@ -1057,4 +1067,208 @@ fn the_ball_corner_g1_through_a_point_on_the_ball() {
         "{m:?}"
     );
     assert!((vol(&s) - truth).abs() < 27.0, "{} {truth}", vol(&s));
+}
+
+/// The fill's faces through `guides` at `continuity` (the pin's general fill, `Fill::Iso`,
+/// `faces` faces): the body closed, every guide within the pin's face tolerance (1e-6 of the
+/// body's size, at least 1e-5 mm) of the nearest face's certified foot. The body, the
+/// largest guide gap and the volume.
+fn iso_through(
+    b: &Brep,
+    at: &[Point3],
+    guides: &[Point3],
+    continuity: Continuity,
+    faces: usize,
+) -> (Brep, f64, f64) {
+    let spec = PatchSpec {
+        continuity,
+        points: guides.to_vec(),
+        ..PatchSpec::default()
+    };
+    let p = with_cx(|cx| patch_edges(b, at, &spec, cx)).unwrap();
+    let s = p.featured.body.body().clone();
+    assert!(open_edges(&s).is_empty());
+    assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, faces));
+    let gap = guides
+        .iter()
+        .map(|g| {
+            p.hole
+                .faces
+                .iter()
+                .map(|f| off_face(&s, *f, *g))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(0.0, f64::max);
+    let v = vol(&s);
+    eprintln!("guides off the patch {gap:e}, volume {v}");
+    assert!(gap <= 1e-5, "{gap}");
+    (s, gap, v)
+}
+
+/// The Form Surface box top asked G2 through its guide (row PF1848): the pin's general fill
+/// at order 2 (`fill_iso`'s jets and `linkage_rows`), one patch whose height jet across each
+/// wall is the wall's (flat) clear of the corners. The walls are planes, so G2 to them is a
+/// patch leaving each wall upright and straight across it: a little less volume than G1's.
+#[test]
+fn a_form_surface_box_top_g2_passes_through_its_guide() {
+    let (b, at) = open_top(10.0, 10.0, 2.0);
+    let (_, _, v) = iso_through(&b, &at, &[Point3::new(5.7, 4.6, 3.0)], Continuity::G2, 1);
+    // The pin's general fill on this case (303f928276): 305.3041556195 mm^3, through the
+    // guide within 1.48e-6 (G1: 305.4300873285).
+    assert!((v - 305.304_155_619_5).abs() <= 1e-6, "{v}");
+}
+
+/// The cylinder's end G2 to its wall through the ring of 4 guides (row PF1848): the pin's
+/// ring layout at order 2, five faces, each patch on the rim matching the wall's height jet
+/// across it (the wall curves along the rim, so the patch must too).
+#[test]
+fn a_cylinder_end_g2_passes_through_4_guides_in_a_ring() {
+    let (b, at, ring) = cylinder_end_ring();
+    let (_, _, v) = iso_through(&b, &at, &ring, Continuity::G2, 5);
+    // The pin's general fill on this case (303f928276): 6677.3843693363 mm^3, through the
+    // guides within 1.29e-7, five faces (G1: 6696.1835821933). The faces across are read
+    // from the exact cylinder here, the pin's from its own forms, as at G1.
+    assert!((v - 6_677.384_369_336_3).abs() <= 5e-3, "{v}");
+}
+
+/// `spec` with its crown on the hole picked by `at` of `b`: the general fill (`Fill::Iso`,
+/// `faces` faces), the body closed. The hole and the body's volume.
+fn crowned(b: &Brep, at: &[Point3], spec: &PatchSpec, faces: usize) -> (repair::Hole, f64) {
+    let p = with_cx(|cx| patch_edges(b, at, spec, cx)).unwrap();
+    let s = p.featured.body.body().clone();
+    assert!(open_edges(&s).is_empty());
+    assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, faces));
+    let v = vol(&s);
+    eprintln!(
+        "crown {} {:?}: volume {v}, joins {:e} rad, inner {:e} rad",
+        spec.crown,
+        spec.continuity,
+        worst(&p.hole.joins),
+        worst(&p.hole.inner)
+    );
+    (p.hole, v)
+}
+
+/// The Form Surface box top crowned at G1 with no guide (row PF1848): the pin's general fill
+/// crowned (`fill_iso::crowned`), one patch, its middle raised (lowered) by the crown times
+/// the loop's size where the walls' tangent rows are kept, so it still meets each wall G1.
+#[test]
+fn a_box_top_crowned_at_g1_is_the_pins_general_fill_crowned() {
+    let (b, at) = open_top(10.0, 10.0, 2.0);
+    // The pin's general fill on this case (303f928276): crown 0.25 614.8722344698 mm^3,
+    // -0.25 192.8054380114 mm^3, normals within 0.0374 degrees of the walls'.
+    for (crown, pin) in [(0.25, 614.872_234_469_8), (-0.25, 192.805_438_011_4)] {
+        let spec = PatchSpec {
+            continuity: Continuity::G1,
+            crown,
+            ..PatchSpec::default()
+        };
+        let (_, v) = crowned(&b, &at, &spec, 1);
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "{crown}: {v} vs the pin's {pin}"
+        );
+    }
+    // At G2 the pin's general fill holds no patch within its tolerances on this loop, crowned
+    // or not ("not supported yet: a patch on these edges within the tolerances").
+    let spec = PatchSpec {
+        continuity: Continuity::G2,
+        crown: 0.25,
+        ..PatchSpec::default()
+    };
+    let (stage, c) = cause(with_cx(|cx| patch_edges(&b, &at, &spec, cx)));
+    eprintln!("G2 crowned: {c:?}");
+    assert_eq!(stage, Stage::Make);
+    assert_eq!(scx_surfacing::Caused::kind(&c), ErrorKind::Unsupported);
+}
+
+/// The cylinder's end crowned at G1 and G2 with no guide (row PF1848): the ring layout
+/// crowned, five faces, each held to the wall. The pin's crown moves each patch's control
+/// points along that patch's own normals, so the patches no longer meet tangent across the
+/// spokes: scx proves the same kink on the inner joins as the pin's report gives
+/// (`normal_deviation` across the spokes), recorded in docs/12 (`fill-crown-spoke-kink`).
+#[test]
+fn a_cylinder_end_crowned_is_the_pins_ring_crowned() {
+    let (b, at, _) = cylinder_end_ring();
+    // The pin's general fill on this case (303f928276): its volume and its report's largest
+    // normal angle at a station (radians; the spokes').
+    let pin = [
+        (Continuity::G1, 0.25, 12_977.316_024_229_9, 0.254_023),
+        (Continuity::G1, -0.25, 5_939.695_436_849_0, 1.060_746),
+        (Continuity::G2, 0.25, 12_929.864_918_389_2, 0.420_330),
+        (Continuity::G2, -0.25, 5_959.229_769_440_9, 2.261_804),
+    ];
+    for (g, crown, volume, spoke) in pin {
+        let spec = PatchSpec {
+            continuity: g,
+            crown,
+            ..PatchSpec::default()
+        };
+        let (hole, v) = crowned(&b, &at, &spec, 5);
+        // The faces across are read from the exact cylinder here, the pin's from its own
+        // forms, as uncrowned (a few parts in a million).
+        assert!(
+            (v - volume).abs() <= 5e-6 * volume,
+            "{g:?} {crown}: {v} vs {volume}"
+        );
+        // The wall is held as uncrowned: the crown keeps the rows the sides hold.
+        let wall = worst(&hole.joins);
+        assert!(wall <= 1e-3, "{g:?} {crown}: {wall}");
+        let kink = worst(&hole.inner);
+        assert!(kink > G1_ANGLE, "{g:?} {crown}: {kink}");
+        assert!(
+            (kink - spoke).abs() <= 0.25 * spoke,
+            "{g:?} {crown}: {kink} vs {spoke}"
+        );
+    }
+}
+
+/// A crown through guides (row PF1848): the crown moves the fill off its guides, refused
+/// as the pin refuses it ("the crowned fill does not meet the guide tolerance"); at G0 a
+/// crown through points is refused as the pin's "a crown on a patch through points with no
+/// g1 or higher edge".
+#[test]
+fn a_crown_through_guides_is_refused_as_the_pins() {
+    let (b, at) = open_top(10.0, 10.0, 2.0);
+    let guide = vec![Point3::new(5.7, 4.6, 3.0)];
+    for g in [Continuity::G1, Continuity::G2] {
+        let spec = PatchSpec {
+            continuity: g,
+            points: guide.clone(),
+            crown: 0.25,
+            ..PatchSpec::default()
+        };
+        let (stage, c) = cause(with_cx(|cx| patch_edges(&b, &at, &spec, cx)));
+        eprintln!("{g:?}: {c:?}");
+        assert_eq!(stage, Stage::Make);
+        assert!(
+            matches!(
+                c,
+                FillCause::Patch(RepairError::Cause(RepairCause::Patch(PatchCause::Patch {
+                    cause: scx_make::PatchError::Refused(
+                        scx_make::PatchRefusal::CrownMissesPoints { .. }
+                    ),
+                    ..
+                })))
+            ),
+            "{g:?}: {c:?}"
+        );
+    }
+    let spec = PatchSpec {
+        points: guide,
+        crown: 0.25,
+        ..PatchSpec::default()
+    };
+    let (stage, c) = cause(with_cx(|cx| patch_edges(&b, &at, &spec, cx)));
+    assert_eq!(stage, Stage::Make);
+    assert_eq!(
+        c,
+        FillCause::Patch(RepairError::Cause(RepairCause::Patch(
+            PatchCause::CrownAtG0 {
+                crown: 0.25,
+                points: 1
+            }
+        )))
+    );
+    assert_eq!(scx_surfacing::Caused::kind(&c), ErrorKind::Unsupported);
 }

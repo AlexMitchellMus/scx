@@ -116,6 +116,7 @@ use crate::trim_image::KNOT_RANGE_SLACK;
 
 mod extruded;
 mod flat;
+mod rim;
 mod stretches;
 
 /// A box's image size, in tolerances, at which it is undecided if nothing proved it.
@@ -287,6 +288,67 @@ fn intersect_core(
     if let Some(hits) = flat::along_flat_patch(c, ce, n, &clip, tol, budget, stop)? {
         return Ok((hits, false));
     }
+    let along = rim::along_straight_side(c, ce, n, &clip, tol);
+    if along.is_empty() {
+        return searched(c, ce, s, n, clip, tol, fine, ranged, budget, stop);
+    }
+    // perf: the stretches along a straight side take no search; the rest of `ce` is searched
+    // as before, in up to one more piece than it was.
+    let mut hits: Vec<CurveSurfaceHit> = Vec::new();
+    let mut from = ce.min();
+    for piece in along.iter().map(|t| Some(*t)).chain([None]) {
+        let to = piece.map_or_else(|| ce.max(), |t| t.min());
+        if let Some(rest) = Extent1d::new(from, to).filter(|r| r.length() > 0.0) {
+            hits.extend(searched(c, &rest, s, n, clip, tol, fine, ranged, budget, stop)?.0);
+        }
+        if let Some(t) = piece {
+            from = t.max();
+        }
+    }
+    // A hit of a piece that reaches a stretch is the same touch as the stretch.
+    let within = |t: f64| along.iter().any(|a| a.min() <= t && t <= a.max());
+    let mut runs = along.clone();
+    hits.retain(|h| match h {
+        CurveSurfaceHit::Point { t, .. } => !within(*t),
+        CurveSurfaceHit::Overlap { t } => {
+            if let Some(r) = runs
+                .iter_mut()
+                .find(|a| t.min() <= a.max() && a.min() <= t.max())
+            {
+                *r = Extent1d::new(r.min().min(t.min()), r.max().max(t.max())).unwrap_or(*r);
+                false
+            } else {
+                true
+            }
+        }
+    });
+    hits.extend(runs.into_iter().map(|t| CurveSurfaceHit::Overlap { t }));
+    hits.sort_by(|a, b| start(a).total_cmp(&start(b)));
+    Ok((hits, false))
+}
+
+/// The curve parameter a hit starts at.
+fn start(h: &CurveSurfaceHit) -> f64 {
+    match h {
+        CurveSurfaceHit::Point { t, .. } => *t,
+        CurveSurfaceHit::Overlap { t } => t.min(),
+    }
+}
+
+/// [`intersect_core`]'s search, after the steps that decide a line up front.
+#[allow(clippy::too_many_arguments)]
+fn searched(
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    clip: Extent2d,
+    tol: f64,
+    fine: f64,
+    ranged: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
     let Some(hulls) = s.hulls() else {
         return Err(SurfaceError::Undecided { t: ce.mid() });
     };

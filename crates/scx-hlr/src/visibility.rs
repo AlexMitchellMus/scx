@@ -43,7 +43,9 @@ use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve
 use crate::clip::Omissions;
 use crate::error::HlrError;
 use crate::outline::Faces;
-use crate::project::{Drawn, Lens, NoImage, Piece, chorded, finer, flush, meet, segment_gap};
+use crate::project::{
+    Drawn, Lens, NoImage, Piece, chorded, finer, flush, meet, point_segment, segment_gap,
+};
 use crate::scene::Scene;
 use crate::silhouette::{OnFace, SilhouetteCurve, Undecided, Unsupported, of_body, rims};
 use crate::tolerance::{ROUNDING, Tolerances};
@@ -268,6 +270,104 @@ const CHORD: f64 = 1e-7;
 /// The finer chords a chord is cut into where it misses another but the curves may not (the
 /// pin's `sub(track, i, 16)`).
 const SUB_CHORDS: usize = 16;
+
+/// A curve's pieces by their control points and weights ([`groups`]).
+type Ends = Vec<([Point2; 3], f64)>;
+
+/// A group bucket: the piece count and three ends rounded ([`groups`]).
+type Bucket = (usize, [[i64; 2]; 3]);
+
+/// Each curve's group, for curves whose images are `pieces`: the first curve whose image it
+/// lies on end to end, piece for piece (PF1857, the pin's grouping in `hlr.rs`
+/// `crossings_past`, #26050). Curves that lie on each other (one turn of a thread and the
+/// next seen along the axis, aligned holes seen along theirs, a plate's top and bottom
+/// outlines from above) cross nowhere in particular: their pieces lie on each other, which
+/// is no crossing, or touch where both go on together, which is none either, and a curve is
+/// cut at its own ends anyway. So the curves of one group are never crossed with each other,
+/// only with the other curves, each for itself: K curves on each other cost K times one
+/// curve's searches, not K^2.
+///
+/// The test is on the images themselves, not on samples of them. A group's curves have the
+/// same number of pieces, each a chord of a curve with a sag, a single straight piece, or a
+/// conic arc (straight pieces of an exact curve that touch are crossings, as the pin keeps
+/// them), and each piece's control points lie within half the zone `pad` of the first
+/// curve's, its weight the same: every point of one is then a combination of its control
+/// points with the same coefficients as the other's, so within `pad / 2` of it, and any two
+/// curves of a group are within `pad`, the distance at which crossings are one meet.
+/// `scale` is the scene's size, for the buckets only.
+fn groups(pieces: &[&[Piece]], pad: f64, scale: f64) -> Vec<usize> {
+    let near = 0.5 * pad;
+    let ends = |ps: &[Piece]| -> Option<Ends> {
+        let single = ps.len() == 1;
+        ps.iter()
+            .map(|p| match &p.image {
+                Curve2::Line { start, end } if single || p.sag > 0.0 => {
+                    Some(([*start, *start, *end], 1.0))
+                }
+                Curve2::Conic {
+                    start,
+                    apex,
+                    end,
+                    weight,
+                } => Some(([*start, *apex, *end], *weight)),
+                _ => None,
+            })
+            .collect()
+    };
+    #[allow(clippy::float_cmp)]
+    // the same weight, bit for bit: the bound needs the same coefficients
+    let on = |a: &Ends, b: &Ends| {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|((p, w), (q, v))| {
+                w == v && p.iter().zip(q).all(|(x, y)| x.distance(*y) <= near)
+            })
+    };
+    // Buckets by the piece count and three ends rounded to the pin's quantum (1e-6 of the
+    // scene's size): curves on each other fall in one bucket but for the few astride a
+    // bucket's edge, which are then crossed as before. Only an index: `on` decides.
+    let quantum = 1e-6 * scale.max(f64::MIN_POSITIVE);
+    let cell = |p: Point2| {
+        #[allow(clippy::cast_possible_truncation)] // a bucket index: any rounding will do
+        let q = |v: f64| (v / quantum).round() as i64;
+        [q(p.x), q(p.y)]
+    };
+    let mut firsts: BTreeMap<Bucket, Vec<(usize, Ends)>> = BTreeMap::new();
+    let mut group: Vec<usize> = (0..pieces.len()).collect();
+    for (n, ps) in pieces.iter().enumerate() {
+        let Some(e) = ends(ps) else { continue };
+        let (Some(first), Some(mid), Some(last)) = (e.first(), e.get(e.len() / 2), e.last()) else {
+            continue;
+        };
+        let key = (e.len(), [cell(first.0[0]), cell(mid.0[0]), cell(last.0[2])]);
+        let list = firsts.entry(key).or_default();
+        match list.iter().find(|(_, r)| on(r, &e)) {
+            Some((r, _)) => {
+                if let Some(g) = group.get_mut(n) {
+                    *g = *r;
+                }
+            }
+            None => list.push((n, e)),
+        }
+    }
+    group
+}
+
+/// Whether two straight pieces lie on each other end to end, within `pad` (the pin's
+/// `coincide` in `crossings_past`): chords of two curves on each other cross only within that,
+/// everywhere and nowhere in particular; visibility changes where such a run starts or ends,
+/// which pieces that only partly overlap find. Chords merely within each other's sag are not
+/// skipped: the curves between them can still cross.
+fn coincide(a: &Piece, b: &Piece, pad: f64) -> bool {
+    let (&Curve2::Line { start: a0, end: a1 }, &Curve2::Line { start: b0, end: b1 }) =
+        (&a.image, &b.image)
+    else {
+        return false;
+    };
+    point_segment(a0, b0, b1) <= pad
+        && point_segment(a1, b0, b1) <= pad
+        && point_segment(b0, a0, a1) <= pad
+        && point_segment(b1, a0, a1) <= pad
+}
 
 /// The finest resolution of the scene's bodies: crossings closer than it are one meet.
 /// Element `i` of `v`: the indices are the work's own, so a miss is a defect.
@@ -610,6 +710,9 @@ impl<'a> Work<'a, '_> {
     }
 
     /// Cuts every curve where its image meets another curve's image.
+    ///
+    /// Two curves of one group ([`groups`]) are not crossed with each other, nor are
+    /// two chords that lie on each other ([`coincide`]): see there.
     fn image_cuts(&mut self) -> Result<(), HlrError> {
         let mut all: Vec<(usize, usize, [f64; 4])> = Vec::new();
         for (i, item) in self.items.iter().enumerate() {
@@ -619,13 +722,15 @@ impl<'a> Work<'a, '_> {
         }
         all.sort_by(|a, b| a.2[0].total_cmp(&b.2[0]).then((a.0, a.1).cmp(&(b.0, b.1))));
         let pad = self.res.zone().mm();
+        let pieces: Vec<&[Piece]> = self.items.iter().map(|i| i.pieces.as_slice()).collect();
+        let group = groups(&pieces, pad, self.chord / CHORD);
         let mut pairs = Vec::new();
         for (n, a) in all.iter().enumerate() {
             for b in all.iter().skip(n + 1) {
                 if b.2[0] > a.2[2] + pad {
                     break;
                 }
-                if a.0 != b.0 && meet(&a.2, &b.2, pad) {
+                if a.0 != b.0 && group.get(a.0) != group.get(b.0) && meet(&a.2, &b.2, pad) {
                     let (x, y) = ((a.0, a.1), (b.0, b.1));
                     pairs.push(if x < y { (x, y) } else { (y, x) });
                 }
@@ -636,6 +741,9 @@ impl<'a> Work<'a, '_> {
             self.stop.check()?;
             let pa = at(&at(&self.items, i)?.pieces, k)?.clone();
             let pb = at(&at(&self.items, j)?.pieces, l)?.clone();
+            if pa.sag + pb.sag > 0.0 && coincide(&pa, &pb, pad) {
+                continue;
+            }
             let first = crossings(&pa.image, &pb.image, self.res, self.budget, self.stop);
             for (pa, pb, got) in self.refined(i, pa, j, pb, first, pad)? {
                 self.take_crossings(i, &pa, j, &pb, got, pad)?;
@@ -1763,6 +1871,104 @@ fn query(points: &[(Point2, usize)], axis: usize, b: &[f64; 4], out: &mut Vec<us
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+
+    /// A piece of image `image`, sag `sag` (box and depth are not read by the grouping).
+    fn piece(image: Curve2, sag: f64) -> Piece {
+        Piece {
+            image,
+            map: crate::project::Map::Linear { t0: 0.0, t1: 1.0 },
+            t: [0.0, 1.0],
+            bounds: [0.0; 4],
+            depth: [0.0; 2],
+            sag,
+        }
+    }
+
+    fn chord(a: [f64; 2], b: [f64; 2], sag: f64) -> Piece {
+        piece(
+            Curve2::Line {
+                start: Point2::new(a[0], a[1]),
+                end: Point2::new(b[0], b[1]),
+            },
+            sag,
+        )
+    }
+
+    /// Chords of a circle of radius 5, `n` of them, moved by `dx` and turned by `turn`.
+    fn ring(n: usize, dx: f64, turn: f64) -> Vec<Piece> {
+        let at = |k: usize| {
+            let a = core::f64::consts::TAU * k as f64 / n as f64 + turn;
+            let (s, c) = scx_num::fmath::sin_cos(a);
+            [5.0 * c + dx, 5.0 * s]
+        };
+        (0..n).map(|k| chord(at(k), at(k + 1), 1e-3)).collect()
+    }
+
+    /// PF1857 (the pin's grouping, #26050): curves whose images lie on each other piece for
+    /// piece, within half the zone, are one group; one moved by more, turned, or with
+    /// another piece count, is not.
+    #[test]
+    fn curves_lying_on_each_other_are_one_group() {
+        let pad = 1e-5;
+        let base = ring(64, 0.0, 0.0);
+        let same = ring(64, 0.4 * pad, 0.0);
+        let off = ring(64, 0.6 * pad, 0.0);
+        let turned = ring(64, 0.0, 0.01);
+        let fewer = ring(63, 0.0, 0.0);
+        let again = ring(64, -0.3 * pad, 0.0);
+        let curves: Vec<&[Piece]> = vec![&base, &same, &off, &turned, &fewer, &again];
+        assert_eq!(groups(&curves, pad, 1e4), vec![0, 0, 2, 3, 4, 0]);
+    }
+
+    /// Straight pieces of an exact curve (no sag) that touch are crossings, as the pin keeps
+    /// them: a curve of several such pieces has no group. A single straight piece, and
+    /// conic arcs of the same weight, do.
+    #[test]
+    fn exact_straight_runs_are_not_grouped_but_lines_and_conics_are() {
+        let pad = 1e-5;
+        let run = vec![
+            chord([0.0, 0.0], [1.0, 0.0], 0.0),
+            chord([1.0, 0.0], [2.0, 0.0], 0.0),
+        ];
+        let line = vec![chord([0.0, 1.0], [2.0, 1.0], 0.0)];
+        let arc = |w: f64| {
+            vec![piece(
+                Curve2::Conic {
+                    start: Point2::new(1.0, 0.0),
+                    apex: Point2::new(1.0, 1.0),
+                    end: Point2::new(0.0, 1.0),
+                    weight: w,
+                },
+                0.0,
+            )]
+        };
+        let (a, b, c) = (
+            arc(core::f64::consts::FRAC_1_SQRT_2),
+            arc(core::f64::consts::FRAC_1_SQRT_2),
+            arc(0.7),
+        );
+        let curves: Vec<&[Piece]> = vec![&run, &run, &line, &line, &a, &b, &c];
+        assert_eq!(groups(&curves, pad, 1e4), vec![0, 1, 2, 2, 4, 4, 6]);
+    }
+
+    /// Two chords lie on each other when each end of one is within the zone of the other;
+    /// one that only overlaps part of the other, or lies farther off, does not.
+    #[test]
+    fn chords_coincide_only_end_to_end_within_the_zone() {
+        let pad = 1e-5;
+        let a = chord([0.0, 0.0], [1.0, 0.0], 1e-3);
+        assert!(coincide(
+            &a,
+            &chord([1.0, 0.5 * pad], [0.0, -0.5 * pad], 1e-3),
+            pad
+        ));
+        assert!(!coincide(
+            &a,
+            &chord([0.0, 2.0 * pad], [1.0, 2.0 * pad], 1e-3),
+            pad
+        ));
+        assert!(!coincide(&a, &chord([0.5, 0.0], [1.5, 0.0], 1e-3), pad));
+    }
 
     #[test]
     fn the_tree_finds_exactly_the_points_in_a_box() {

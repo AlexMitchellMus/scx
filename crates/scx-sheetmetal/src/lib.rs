@@ -63,7 +63,11 @@
 //! enclosing zero within the representation's rounding and no crease across a knot line.
 //! [`develop_edge`] lays an edge's pcurve on such a surface into the flat (the pin's
 //! `develop/edge.rs`): cubic Hermite spans from Taylor series of its speed and turning rate, each
-//! proved within its bound, turned at knot corners and across knot lines.
+//! proved within its bound, turned at knot corners and across knot lines. [`walk_face`] develops
+//! a face's loops from one anchor, each edge from the pose the one before ends at and each loop's
+//! closure proved (the pin's `develop/walk.rs`, with its bounds over parameter boxes from
+//! `develop/patch.rs`); [`preimage`] folds a flat point back to the surface point it develops
+//! from, within a proved bound and reach (the pin's `develop/inverse.rs`).
 //!
 //! [`fold`] places a development's panels and bends in space from one root per piece: each
 //! panel's frame and the map between its flat and its surface ([`FoldedPanel`]), each bend's
@@ -78,10 +82,14 @@ mod contour;
 mod corner_tail;
 mod cross;
 mod develop;
+mod face_chart;
+mod flat_face;
 mod fold;
+mod folded;
 pub mod hermite;
 mod holes;
 mod joint;
+mod laid;
 mod meet;
 mod outline;
 mod perforation;
@@ -91,19 +99,18 @@ mod rigid;
 mod rip;
 mod rule;
 mod seg;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "staged: its caller, the walk over a face (the pin's develop/walk.rs), is a later slice"
-    )
-)]
 mod segment;
 mod sheet;
 mod slit;
 mod spline_edge;
 mod spline_flat;
+mod spline_inverse;
+mod spline_patch;
+mod spline_walk;
 mod surface;
+#[cfg(test)]
+mod test_surfaces;
+mod uncertainty;
 
 pub use bead::{
     ANGLE_MARGIN, Bead, BeadEnd, BeadFrom, BeadPart, BeadPiece, BeadRefusal, BeadSection,
@@ -123,12 +130,16 @@ pub use develop::{
     CROSSING_WORK, Development, EDGE_TOL, EdgeFrom, Fit, FitBound, Fitted, FlatPanel, Mismatch,
     PIECE_GAP, REACH_TOL, Trim, Zone, develop,
 };
+pub use face_chart::{ChartRefusal, FaceChart};
+pub use flat_face::{FaceRefusal, FlatEdge, FlatFace, along, develop_certified_face};
 pub use fold::{ACROSS_TOL, Bent, Fold, FoldedPanel, Unwrapped, fold};
+pub use folded::{FoldRefusal, FoldedEdge, FoldedFace, flat_frame, fold_face, fold_point};
 pub use holes::{Circle, same_circle};
 pub use joint::{
     Anchor, Bend, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointKind, LAP_ALONG_TOL, Lap,
     Relief, Rip, Tail, ZoneEnds,
 };
+pub use laid::{AxisSide, Laid, TangentRefusal, tangent_cylinder, tangent_plane};
 pub use meet::{
     MeetRefusal, Overrun, SharedEdges, overlap_across, shared_edge_ways, zone_middle, zones_cross,
 };
@@ -151,4 +162,8 @@ pub use spline_edge::{
     DevelopedEdge, EdgeOn, EdgeRefusal, EndFrame, FlatSpan, Pose, develop_edge, read_edge, turn,
 };
 pub use spline_flat::{FlatRefusal, LINE_LEVELS, STORED_ROUNDINGS, SplineFlat, certify_flat};
+pub use spline_inverse::{INVERSE_STEPS, InverseRefusal, Preimage, preimage};
+pub use spline_patch::Unproved;
+pub use spline_walk::{Stand, WalkRefusal, WalkedFace, WalkedLoop, walk_face};
 pub use surface::{Material, Panel, Surface};
+pub use uncertainty::{LaidRefusal, Uncertainty, moved_pcurve};

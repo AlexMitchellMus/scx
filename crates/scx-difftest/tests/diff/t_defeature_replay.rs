@@ -2971,3 +2971,45 @@ fn defeature_replay_count() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// The pin's `blend.fillet_removal` goldens that #17292 moved from refused to built: each is a
+/// 45 degree chamfer strip of the inset-cube fixtures (two edges 1.0 long along the faces it
+/// joins, ends `0.2 sqrt 2`), taken off by the pin's chamfer removal. scx's Delete Face takes
+/// each off by `delete_faces` (no chamfer classifier): one face fewer, a solid, and the
+/// chamfer's prism `0.2 * 0.2 / 2 * 1.0` given back.
+#[test]
+fn inset_cube_chamfers_the_pin_now_removes_are_deleted() {
+    let cases: [(&str, &[usize]); 4] = [
+        ("fe-inset_cube_1x1fillet", &[4]),
+        ("fe-inset_cube_1x2fillet", &[4, 5]),
+        ("fe-inset_cube_1x3fillet", &[4, 5, 7]),
+        ("fe-inset_cube_3x1fillet", &[5, 7, 8]),
+    ];
+    for (name, picks) in cases {
+        let (b, faces) = converted(name).unwrap_or_else(|_| panic!("{name}: no input"));
+        let before = volume(&b).unwrap();
+        for &i in picks {
+            let doc = Document::default();
+            let done = scx_local::delete_faces(&b, &[faces[i]], &mut PlainCx::new().cx(&doc))
+                .unwrap_or_else(|e| panic!("{name} face{i}: {e:?}"));
+            assert_eq!(
+                done.body.faces().count(),
+                b.faces().count() - 1,
+                "{name} face{i}"
+            );
+            let class = scx_check::check(
+                &done.body,
+                &mut PlainCx::new().cx(&doc),
+                scx_check::Scope::Import,
+            )
+            .unwrap()
+            .class;
+            assert_eq!(class, scx_check::Class::Solid, "{name} face{i}");
+            let v = volume(&done.body).unwrap();
+            assert!(
+                (v - (before + 0.02)).abs() < 1e-9,
+                "{name} face{i}: {v} {before}"
+            );
+        }
+    }
+}

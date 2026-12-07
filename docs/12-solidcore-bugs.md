@@ -153,6 +153,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`conic-evaluation-through-degrees`](#conic-evaluation-through-degrees): points on circles and ellipses lose digits as the angle grows.
 - [`bernstein-roots-inexact-and-repeated`](#bernstein-roots-inexact-and-repeated): roots of a Bernstein polynomial lose digits, repeat or come out of order.
 - [`polynomial-roots-miscounted`](#polynomial-roots-miscounted): quadratic, cubic and quartic equations get the wrong number of roots near double roots.
+- [`sin-cos-reduction-by-point-tau`](#sin-cos-reduction-by-point-tau): the certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.
 
 **Differences by choice**
 
@@ -1497,6 +1498,17 @@ Evidence: research 88, "check10 slice 1 as built" (PF1532). Current pin.
 - Evidence: research 71 (summary and §5); research 87, QK11.
 - Seen: earlier pin. One case, #22595, has since been fixed in solidcore.
 
+### `sin-cos-reduction-by-point-tau`
+
+**The certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.**
+
+- Input: `blend::fillet_section::interval::sin_cos_certified` of the point angle `FRAC_PI_2` (the double nearest pi/2). It subtracts `quadrant * (TAU / 4)` with `TAU` the double, taken as a point interval, but the double `TAU` lies 2.449e-16 below 2 pi, so each quadrant is reduced by 6.12e-17 too little. Here the remainder is exactly 0, and the cosine comes back as the point 0.
+- Truth: the closed form. `cos(fl(pi/2)) = pi/2 - fl(pi/2) = 6.123233995736766e-17` to the digits shown, which the pin's enclosure `[0, 0]` leaves out. At larger quadrants the miss grows as `quadrant * 6.12e-17`, unless the product's outward rounding happens to cover it.
+- solidcore: the enclosure misses the truth by up to `quadrant * 6.12e-17`. It is used by the sheet-metal development (`develop/edge.rs` `Pose::at` and the edge spans, `develop/spiral.rs`), whose certified bounds are far wider, so no wrong result has been seen.
+- scx: the interval `Trig::sin_cos` (scx-num `trig.rs`) takes each end's correctly rounded sine and cosine, widened, and widens the quadrant test, so its enclosure holds the truth; scx-sheetmetal's `Pose::at` and edge spans use it.
+- Evidence: by reading at pin 303f928276 (no pin probe run); research 88 "sheetmetal slice 3".
+- Seen: pin 303f928276.
+
 ## Differences by choice
 
 Neither answer is wrong, or the two were not asked the same thing.
@@ -1990,6 +2002,15 @@ Evidence: scx-step `geom::breaks::tests::lines_without_support_are_dropped_exact
 - scx (row `PF1835`, step-reweight1 slice 1): builds the solid as the cylinder for every `R` from `1e2` to `1e17` (the file's number limit stops `1e20`), volume `250 pi`, recognition levelling the weights exactly (powers of two) first. `scx-step analytic::a_reweighted_cylinder_is_built_as_the_cylinder`.
 
 Evidence: pin probe (step-reweight1, 303f928276), research 88 "step-reweight1 slice 1 as built".
+
+### `fill-crown-spoke-kink`
+
+**The pin's crowned general fill kinks across the spokes between its patches.** `geom` `fill_iso::crowned` moves each control point clear of the held rows along its own patch's normal at its Greville abscissae, a shared point once. Across a spoke (between a ring patch and its neighbour or the inner patch, or between two patches about a centre) the rows beside the shared one move along different normals by different bumps, so the patches no longer meet tangent there. The pin measures it again (`measure`) but checks only the points, so the kink is returned at any continuity asked, only reported in `PatchReport::normal_deviation_deg`.
+- The truth: a G1 fill's patches meet tangent across their own joins (the uncrowned fill holds them within the angle tolerance, 0.05 degree).
+- The pin (303f928276, probe on the 20 mm cylinder's end, its rim in the ring layout, no guides): G1 crown 0.25 reports 14.55 degrees, crown -0.25 60.78 degrees; G2 crown 0.25 24.08 degrees, -0.25 94.65 (129.59 at any station). The walls are held. The one-patch box top has no spokes and no kink (0.037 degree).
+- scx (PF1848, sc-fix14 slice 1): the pin's crown as written, for parity; the spoke joins' proved angles (`Hole::inner`) are the pin's within a few hundredths of a radian (0.250, 1.056, 0.421, 2.474 rad), so the kink is reported, not hidden. A crown that moves the rows beside a spoke together (one normal per spoke) is post-parity work.
+
+Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_crowned_is_the_pins_ring_crowned`; research 88 "sc-fix14 port slice 1 as built".
 
 ## Fixed in solidcore
 
