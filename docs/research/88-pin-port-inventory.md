@@ -56169,3 +56169,23 @@ Ledger and one test: the procedural blend definition rows the repin left partial
 Tests: scx-record `a_chamfer_of_signed_offsets_keeps_its_signs` (the pin's `a_chamfer_with_a_zero_normal_offset_round_trips` and `a_stored_chamfer_distinguishes_centres_on_opposite_sides_of_a_support`: signed, zero and negative-zero offsets read back to the bit). Not portable: the pin's half that edits the stored distances and expects a refusal (scx stores no distances beside the signed offsets), and `a_chamfer_record_retains_which_side_of_each_foot_its_centre_lies_on` (the same check on the exact round's record). The #17875 body tests are on main (pole_rim, delete_chamfer). None removed.
 
 sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+
+## ledger-surface-6 port slice 3 as built (12-06)
+
+Ledger only, 5 rows (593 pin loc):
+
+- `GnSectionFsg::build` (section.rs, 574 loc) partial -> ported
+  (`scx_surface::blend::section::area::certified`). The repin's only change to it (#25564,
+  the chamfer's signed lengths passed into the definition) is `Blend::new`'s signed
+  `Size::Offsets` with `Section::Chord` (PF1864); slice 2's scx-record test keeps the signs.
+- `Surface::certified_hull` and `BSplineSurface::piece_points` unmapped -> replaced
+  (`scx_surface::hull::Surface::hulls_over`). Their one pin caller, the validation's
+  `surface_cell_hull`, is already replaced by `scx_check::tube` over `Surface::box_over`,
+  which boxes the analytic kinds directly instead of making a NURB first.
+- `Surface::polar_memo` and `ContinuityMemo::polar` not-ported -> replaced: accessors of
+  `PolarMemo`, whose own rows are replaced by scx-surface's certified boxes.
+
+What stays open in this area's share, all deferred by earlier rulings: `eval::sphere`
+`refine_circle` and `circle_gap_bound` (PF1389), `eval::collapse::CollapseBounds::of` and
+the `certified_line` net memo (post-parity perf), `ExactRound::create` (PF929, the rational
+exact rounds) and `ChamferDefinition::holds` (PF1897, ledger-blend-11).
