@@ -1138,6 +1138,26 @@ fn replace_core(
     // whole and oriented) or refuses them by its check of the loops. Its orientation is not
     // checked here (solidcraft#18278: three holes' offsets round an island, covering the
     // face's outer loop, wind the temporary's volume negative).
+    // A curved face whose one loop crosses itself (a band the move turns over, #25013)
+    // bounds no region of its surface, whichever way the body is finished: the move changes
+    // the topology there, which the offset's caller builds another way (a shell's regions,
+    // `scx_offset::shell`). Decided here, on the draft, before the finish reads the loop's
+    // turning (the pin's `crossing_loops::loop_crosses_itself`, asked of the offset temporary's
+    // faces of one loop).
+    // perf: the meetings of each pair of edges of each replaced curved face of one loop, per
+    // offset (PF1888).
+    if known.finish == Finish::Crossing {
+        for &f in &faces {
+            let Some(face) = draft.face(f) else {
+                continue;
+            };
+            if face.loops().len() == 1
+                && crate::crossing::draft_loop_crosses_itself(face, res, &mut budget, cx.stop)?
+            {
+                return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
+            }
+        }
+    }
     let crossing = known.finish == Finish::Crossing
         && faces.iter().any(|&f| {
             draft

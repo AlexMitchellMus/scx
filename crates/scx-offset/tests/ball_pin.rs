@@ -91,6 +91,11 @@ const PINS: [(bool, [f64; 3]); 3] = [
 /// it, halved along the plane y = base y (the far half kept); `turned`, the ball's poles turned
 /// off the cut and off the circle where it meets the pin (the pin's `halved_ball_pin`).
 fn halved_ball_pin(turned: bool, base: [f64; 3]) -> Brep {
+    ball_pin(turned, base, 5.0)
+}
+
+/// [`halved_ball_pin`] with a ball of radius `rb`.
+fn ball_pin(turned: bool, base: [f64; 3], rb: f64) -> Brep {
     let [x, y, z] = base;
     let d = Document::default();
     // half a right angle: sin = cos = 1 / sqrt 2
@@ -101,7 +106,7 @@ fn halved_ball_pin(turned: bool, base: [f64; 3]) -> Brep {
     };
     let ball = scx_make::sphere(
         &frame([x, y, z + 10.0], [0.0, -s, c]),
-        mm(5.0),
+        mm(rb),
         &mut PlainCx::new().cx(&d),
     )
     .unwrap()
@@ -225,5 +230,69 @@ fn a_ball_ended_pins_side_moves_in_and_its_ball_follows() {
             + 25.0 * acos(k / 5.0)
             - 4.5 * k;
         check_moved(&what, &moved, before, (v, a), base);
+    }
+}
+
+/// The pin's #3480 review (solidcore b5cd39e0a4, `reach::touching_before`): the cut is on the
+/// sphere's side only where the ball was tangent to its pin along their circle exactly. A ball
+/// a little wider than its pin (radius `rb` 5.0002, 5.01, 5.1 on a pin of 5) meets it on two
+/// circles, and its face runs down from the upper to the lower one, below the centre, where the
+/// pin's side ends; moved, the faces meet again on the lower of the two new circles (the pin
+/// builds all six so, probed at 303f928276: the cylinder's face ends at z = 7.708 for 5.0002
+/// with the dome moved out, 7.820 with the side moved in).
+///
+/// The dome moved out 0.5 is the sphere of radius R = rb + 0.5; the kept side meets it
+/// h = sqrt(R^2 - 25) below the centre, and the dome is the cap above, of height c = R + h.
+/// Halved: V = (25 pi (10 - h) + pi c^2 (3 R - c) / 3) / 2; A = 5 pi (10 - h) on the side, pi R c
+/// on the cap, 25 pi / 2 on the bottom, and the flat face: the rectangle 10 (10 - h) and the
+/// disc of radius R less its segment below the chord h below the centre,
+/// pi R^2 - R^2 acos(h / R) + 5 h. The side moved in 0.5 is the cylinder of radius 4.5, which
+/// meets the kept ball k = sqrt(rb^2 - 4.5^2) below the centre, the cap above of height
+/// c = rb + k: the same forms with 4.5, rb and k. The move keeps every face, edge and vertex.
+#[test]
+fn a_ball_wider_than_its_pin_meets_it_below_its_centre() {
+    let base = [0.0; 3];
+    for rb in [5.0002, 5.01, 5.1] {
+        let halved = |r: f64, big: f64, below: f64| {
+            let c = big + below;
+            let v = (PI * r * r * (10.0 - below) + PI * c * c * (3.0 * big - c) / 3.0) / 2.0;
+            let a = PI * r * (10.0 - below)
+                + PI * big * c
+                + PI * r * r / 2.0
+                + 2.0 * r * (10.0 - below)
+                + PI * big * big
+                - big * big * acos(below / big)
+                + r * below;
+            (v, a)
+        };
+        let what = format!("ball {rb} dome out");
+        let b = ball_pin(false, base, rb);
+        let before = counts(&b);
+        let dome = face(&b, |s| matches!(s, Surface::Sphere(_)));
+        let moved = with_cx(|cx| offset_faces(&b, &[(dome, mm(0.5))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
+        let big = rb + 0.5;
+        check_moved(
+            &what,
+            &moved,
+            before,
+            halved(5.0, big, (big * big - 25.0).sqrt()),
+            base,
+        );
+
+        let what = format!("ball {rb} side in");
+        let b = ball_pin(false, base, rb);
+        let side = face(&b, |s| matches!(s, Surface::Cylinder(_)));
+        let moved = with_cx(|cx| offset_faces(&b, &[(side, mm(-0.5))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .body;
+        check_moved(
+            &what,
+            &moved,
+            before,
+            halved(4.5, rb, (rb * rb - 20.25).sqrt()),
+            base,
+        );
     }
 }

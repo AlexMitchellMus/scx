@@ -7772,14 +7772,19 @@ fn a_face_between_two_edges_within_the_tolerance_is_left_out_as_read() {
 
 /// #25731 (the pin's `the_rest_of_a_sphere_round_a_lens_is_not_left_out`): on a sphere a loop of
 /// two edges bounds either what lies between them or all the rest of the sphere, so a face of
-/// two edges there is never read as a lens. The sphere of radius 10 is three faces: a lens
-/// between V1 = 10 (cos δ, −sin δ, 0) and V2 = 10 (cos δ, sin δ, 0) (δ = 1e-3, a chord of 0.02)
-/// split in two by a middle arc C, and the rest of the sphere round it, bounded by the lens's
-/// outer arcs A and B: minor arcs of circles through V1 and V2 in planes turned −0.3, 0 and 0.3
-/// rad about the chord from the equator's, within 3.1e-6 of each other.
+/// two edges there is never read as a lens, and the rest is never read as a sliver. The sphere
+/// of radius 10 is three faces: a lens between V1 = 10 (cos δ, −sin δ, 0) and V2 = 10 (cos δ,
+/// sin δ, 0) (δ = 1e-3, a chord of 0.02) split in two by a middle arc C, and the rest of the
+/// sphere round it, bounded by the lens's outer arcs A and B: minor arcs of circles through V1
+/// and V2 in planes turned −0.3, 0 and 0.3 rad about the chord from the equator's, within
+/// 3.1e-6 of each other.
+///
+/// The rest is kept, as in the pin (PF1880: scx took it for a sliver and left the shell no
+/// face). Differs from the pin, which keeps all three faces: each half of the lens is narrower
+/// than the zone (1e-5), so it is a sliver, left out with its two arcs made one, and the rest's
+/// loop is then that one arc out and back, a slit, which makes it the whole sphere: one face, a
+/// ball of 4000π/3 mm³, nothing found.
 #[test]
-#[ignore = "PF1880: scx does not yet build this ball (a shell bounds nothing), apart from the \
-            lens pass, which takes planes, cylinders and cones only"]
 fn the_rest_of_a_sphere_round_a_lens_is_not_left_out() {
     let (rho, delta) = (10.0_f64, 1e-3_f64);
     let mut w = W::default();
@@ -7812,10 +7817,19 @@ fn the_rest_of_a_sphere_round_a_lens_is_not_left_out() {
     let faces = [face(&mut w, b, a), face(&mut w, a, c), face(&mut w, c, b)];
     let shell = closed_shell(&mut w, &faces);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('ball',#{shell})"));
-    let b = try_built(&w.file_in(&[solid], 1e-5, false)).unwrap_or_else(|e| panic!("{e}"));
+    let b = built(&w.file_in(&[solid], 1e-5, false));
     assert!(lenses(&b).is_empty(), "{:?}", b.notes);
-    assert_eq!(counts(&b)[2], 3, "{:?}", b.notes);
-    assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+    let slivers: Vec<u64> = b
+        .notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::SliverDropped { face, pairs: 1 } => Some(*face),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(slivers, faces[1..], "{:?}", b.notes);
+    assert_eq!(counts(&b)[2], 1, "{:?}", b.notes);
+    near(vol(&b), 4000.0 * PI / 3.0);
 }
 
 /// #25731 (the pin's `the_floor_of_a_hole_narrower_than_the_tolerance_is_kept`): a blind hole
