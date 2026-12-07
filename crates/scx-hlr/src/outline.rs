@@ -430,6 +430,10 @@ fn cuts_of(
     };
     let id = s.face.id();
     let frames: Vec<Frame> = match &s.quadric.surface {
+        // A NURBS edge's crossings with the contour are found along it.
+        scx_surface::Surface::Torus(t) if matches!(rim.curve, Curve::Nurbs(_)) => {
+            return contour::nurbs_edge::crossings(rim, t, view, budget, stop);
+        }
         scx_surface::Surface::Torus(t) => match contour::edge_planes(rim, t, view) {
             Ok(f) => f,
             Err(u) => return Ok(Err(u)),

@@ -48,11 +48,12 @@
 //!      `cut_wall`). The curve is the replacement's own section of the two surfaces
 //!      (`Work::section`: the closed form, or the general method's trace held to the
 //!      approximation tolerance), the piece through both crossings on the walls' side.
-//!    - **along several walls** (#26597: a chamfer moved out past a block's corner edge): one
-//!      stretch runs along several walls in turn, the one wall across met by each in turn
-//!      (`meet_along`), each leg ending at the hit of their shared edge on the one wall's
-//!      surface, where that edge is cut. A hanging edge the meet crosses inside a piece (the
-//!      one wall's seam) parts the piece there and is cut there too.
+//!    - **along several walls** (#26597: a chamfer moved out past a block's corner edge, the
+//!      chamfer one cone or two half cones): a stretch, or both, runs along several walls in
+//!      turn, the walls across met pair by pair (`meet_along`), each leg ending at the hit of
+//!      a run's shared edge on the other run's current wall's surface, where that edge is
+//!      cut. A hanging edge the meet crosses inside a piece (a wall's seam) parts the piece
+//!      there and is cut there too.
 //! 4. **Join.** The face keeps the stretches of winding 1: one face per counter-clockwise
 //!    loop (the pin's one face per outer loop, #26597's corner cut off from the top by two
 //!    lenses; an island of holes' stretches, the pin's `chain_orientation`, is one such),
@@ -594,26 +595,20 @@ fn resolve_face(
                     .flat_map(|s| [s.start, s.end])
                     .filter(|v| !ends.contains(v))
                     .collect();
-                // A stretch along several walls: the other's one wall met by each in turn (one
-                // side only, `lens_kind`), the second stretch's run turned to run from
-                // `ends[0]` as the first does.
+                // A stretch along several walls (one side only, `lens_kind`): the walls met
+                // pair by pair, the second stretch's walls turned to run from `ends[0]` as
+                // the first's do.
                 let met = match (walls[0].as_slice(), walls[1].as_slice()) {
                     (&[x], &[y]) => meet(&mut work, &draft, [x, y], named, ends, sides, outward)?,
-                    (&[single], run) | (run, &[single]) => {
-                        let run: Vec<FaceId> = if walls[0].len() == 1 {
-                            run.iter().rev().copied().collect()
-                        } else {
-                            run.to_vec()
-                        };
+                    (one, two) => {
+                        let two: Vec<FaceId> = two.iter().rev().copied().collect();
                         let along = Along {
-                            single,
-                            run: &run,
+                            runs: [one, &two],
                             inner: &inner,
                             lens: &lens,
                         };
                         meet_along(&mut work, &draft, &along, named, ends, sides[0], outward)?
                     }
-                    _ => return Ok(None),
                 };
                 let path = match met {
                     Met::Run(path) => path,
@@ -1234,14 +1229,13 @@ fn lens_kind(
         return Ok(Some(Lens::Turned));
     }
     // One side, or walled: each stretch along its walls, no wall on both. A stretch along
-    // several walls in turn (a lens across their corner, #26597) is built on one side with
-    // the other stretch along one wall ([`meet_along`]); both stretches along several, or a
-    // walled lens along several, is not built yet.
+    // several walls in turn (a lens across their corner, #26597, one stretch or both) is
+    // built on one side ([`meet_along`]); a walled lens along several is not built yet.
     let [wa, wb] = &walls;
     if wa.is_empty() || wb.is_empty() || wa.iter().any(|w| wb.contains(w)) {
         return Ok(None);
     }
-    if wa.len() > 1 && wb.len() > 1 || (wa.len() > 1 || wb.len() > 1) && a != b {
+    if (wa.len() > 1 || wb.len() > 1) && a != b {
         return Ok(None);
     }
     let (Some(s0), Some(s1)) = (one.first(), two.first()) else {
@@ -1434,31 +1428,33 @@ fn meet(
     Ok(found.map_or(Met::NoRun, Met::Run))
 }
 
-/// A one-sided lens whose one stretch runs along several walls in turn ([`meet_along`]).
+/// A one-sided lens whose stretches run along several walls in turn ([`meet_along`]).
 struct Along<'a> {
-    /// The other stretch's one wall.
-    single: FaceId,
-    /// The walls of the stretch along several, in the order the meet passes them (from the
-    /// lens's first end).
-    run: &'a [FaceId],
+    /// Each stretch's walls in the order the meet passes them (from the lens's first end):
+    /// one or several each, not one and one.
+    runs: [&'a [FaceId]; 2],
     /// The lens's vertices besides its ends.
     inner: &'a BTreeSet<VertexId>,
     /// The lens's edges.
     lens: &'a BTreeSet<EdgeId>,
 }
 
-/// The meet of a one-sided lens across a corner of its walls (the pin's
-/// `cut_passing_walls` at pin 303f928276, #26597: a chamfer moved out past a box's corner
-/// edge): the single wall met by each wall of the run in turn, from `ends[0]` to
-/// `ends[1]`. Two neighbours of the run meet the single wall's surface at a junction on
-/// their shared edge, the one hanging into the lens from its vertex between their stretches:
-/// that edge's hit on the single wall's surface nearest the vertex ([`Work::hit`]), inside
-/// the edge. Between two of the lens's ends and junctions, the leg is the one run of the
-/// section of the single wall and that wall of the run through both ([`chain::runs`]),
-/// leaving the face on `side` and lying on both walls' regions at its middle, as [`meet`]
-/// holds its path. The legs in turn are the meet; the junctions cut their edges there (the
-/// caller's hanging edges, the pin's `vertex_on`). [`Met::Undecided`] where a junction or a
-/// leg is not the one found: the lens is not built (the pin's `LoopCrossing::Unmerged`).
+/// The meet of a one-sided lens across corners of its walls (the pin's `cut_passing_walls`
+/// at pin 303f928276, #26597: a chamfer moved out past a box's corner edge, the chamfer
+/// itself one cone or two half cones): from `ends[0]` to `ends[1]`, the walls of the two
+/// stretches met pair by pair. At each pair the next junction is where a run's shared edge
+/// with its next wall, the one hanging into the lens from its vertex between their
+/// stretches, hits the other run's current wall's surface: that edge's hit nearest the
+/// vertex ([`Work::hit`]), inside the edge. Where both runs' edges hit inside, the one whose
+/// hit lies on the other run's current wall's region is the junction (one cone's corner
+/// edge hits the surface the next half cone shares too). Between two of the lens's ends and
+/// junctions, the leg is the one run of the section of the pair through both
+/// ([`chain::runs`]), leaving the face on `side` and lying on both walls' regions at its
+/// middle, as [`meet`] holds its path. The legs in turn are the meet; the junctions cut
+/// their edges there (the caller's hanging edges, the pin's `vertex_on`). The pin walks every
+/// pair's intersection curves from crossing to crossing; the pairs here are those the
+/// junctions pass, each section read once. [`Met::Undecided`] where a junction or a leg is
+/// not the one found: the lens is not built (the pin's `LoopCrossing::Unmerged`).
 #[allow(clippy::too_many_arguments)]
 fn meet_along(
     work: &mut Work<'_, '_>,
@@ -1470,53 +1466,94 @@ fn meet_along(
     outward: scx_num::vector3d::Vec3,
 ) -> Result<Met, LocalError> {
     let corners = work.work_box(&BTreeSet::new())?;
-    let single = work.surface_of(along.single)?.clone();
     let (Some(a), Some(b)) = (draft.vertex(ends[0]), draft.vertex(ends[1])) else {
         return Ok(Met::Undecided);
     };
     let (pa, pb) = (a.record().point, b.record().point);
     let tol = work.tol;
+    // The section of a pair is read with the run of one wall first, as the one-run meet
+    // always read it.
+    let first = along.runs[0].len() > 1 && along.runs[1].len() == 1;
+    let mut at = [0_usize; 2];
     let mut points = vec![pa];
-    for pair in along.run.windows(2) {
-        let &[w, x] = pair else {
+    let mut pairs: Vec<[FaceId; 2]> = Vec::new();
+    loop {
+        let (Some(&w0), Some(&w1)) = (along.runs[0].get(at[0]), along.runs[1].get(at[1])) else {
             return Ok(Met::Undecided);
         };
-        // The edge of the two walls hanging into the lens from one of its vertices.
-        let mut shared: Vec<(EdgeId, Point3)> = Vec::new();
-        for &v in along.inner {
-            let vx = draft.vertex(v).ok_or_else(|| absent(v.into()))?;
-            for e in vx.edges() {
-                let faces: BTreeSet<FaceId> = e.fins().map(|fin| fin.face).collect();
-                if !along.lens.contains(&e.id()) && faces == BTreeSet::from([w, x]) {
-                    shared.push((e.id(), vx.record().point));
+        let now = [w0, w1];
+        // Each run's junction with its next wall on the other run's current wall.
+        let mut found: Vec<(usize, Point3, FaceId)> = Vec::new();
+        for (r, (run, &i)) in along.runs.iter().zip(&at).enumerate() {
+            let (Some(&w), Some(&x)) = (run.get(i), run.get(i + 1)) else {
+                continue;
+            };
+            let across = if r == 0 { w1 } else { w0 };
+            let other = work.surface_of(across)?.clone();
+            // The edge of the two walls hanging into the lens from one of its vertices.
+            let mut shared: Vec<(EdgeId, Point3)> = Vec::new();
+            for &v in along.inner {
+                let vx = draft.vertex(v).ok_or_else(|| absent(v.into()))?;
+                for e in vx.edges() {
+                    let faces: BTreeSet<FaceId> = e.fins().map(|fin| fin.face).collect();
+                    if !along.lens.contains(&e.id()) && faces == BTreeSet::from([w, x]) {
+                        shared.push((e.id(), vx.record().point));
+                    }
                 }
             }
+            let [(e, near)] = shared[..] else {
+                return Ok(Met::Undecided);
+            };
+            let geom = draft.edge(e).ok_or_else(|| absent(e.into()))?.geometry();
+            let EdgeShape::Curve { curve, interval } = &geom.shape else {
+                return Ok(Met::Undecided);
+            };
+            let Some(p) = work.hit(curve, &other, near, &corners)? else {
+                continue;
+            };
+            if let Inversion::Inside(foot) =
+                work.feet
+                    .invert(curve, p, Some(interval), work.budget, work.stop)?
+                && foot.distance <= tol
+            {
+                found.push((r, p, across));
+            }
         }
-        let [(e, near)] = shared[..] else {
+        if found.is_empty() {
+            if at[0] + 1 == along.runs[0].len() && at[1] + 1 == along.runs[1].len() {
+                pairs.push(now);
+                break;
+            }
+            return Ok(Met::Undecided);
+        }
+        if found.len() > 1 {
+            let mut held = Vec::new();
+            for &(r, p, across) in &found {
+                if on_region(work, across, p)? {
+                    held.push((r, p, across));
+                }
+            }
+            found = held;
+        }
+        let [(r, p, _)] = found[..] else {
             return Ok(Met::Undecided);
         };
-        let geom = draft.edge(e).ok_or_else(|| absent(e.into()))?.geometry();
-        let EdgeShape::Curve { curve, interval } = &geom.shape else {
-            return Ok(Met::Undecided);
-        };
-        let Some(p) = work.hit(curve, &single, near, &corners)? else {
-            return Ok(Met::Undecided);
-        };
-        match work
-            .feet
-            .invert(curve, p, Some(interval), work.budget, work.stop)?
-        {
-            Inversion::Inside(foot) if foot.distance <= tol => points.push(p),
-            _ => return Ok(Met::Undecided),
+        pairs.push(now);
+        points.push(p);
+        if r == 0 {
+            at[0] += 1;
+        } else {
+            at[1] += 1;
         }
     }
     points.push(pb);
     let mut path: Vec<Piece> = Vec::new();
-    for (k, &w) in along.run.iter().enumerate() {
+    for (k, pair) in pairs.iter().enumerate() {
         let (Some(&from), Some(&to)) = (points.get(k), points.get(k + 1)) else {
             return Ok(Met::Undecided);
         };
-        let pieces = match work.section(named, along.single, w, &corners) {
+        let [x, y] = if first { [pair[1], pair[0]] } else { *pair };
+        let pieces = match work.section(named, x, y, &corners) {
             Ok(NewCurve::Pieces(pieces, _)) => pieces,
             Ok(_) | Err(LocalError::Unsupported(_)) => return Ok(Met::Undecided),
             Err(e) => return Err(e),
@@ -1524,7 +1561,7 @@ fn meet_along(
         let mut legs = Vec::new();
         for run in chain::runs(work, &pieces, from, to)? {
             let leaves = |(c, iv, _): &Piece| (c.point(iv.mid()) - pa).dot(outward) * side > 0.0;
-            if run.iter().all(leaves) && on_walls(work, &[along.single, w], &run)? {
+            if run.iter().all(leaves) && on_walls(work, &[x, y], &run)? {
                 legs.push(run);
             }
         }
@@ -1550,21 +1587,25 @@ enum Met {
 /// Whether each piece of `path` lies on the regions of `walls` at its middle (a run of the
 /// section past a wall's other edges is not their meet).
 fn on_walls(work: &mut Work<'_, '_>, walls: &[FaceId], path: &[Piece]) -> Result<bool, LocalError> {
-    let body = work.body;
     for (c, iv, _) in path {
         let p = c.point(iv.mid());
         for &w in walls {
-            let face = body.face(w).ok_or_else(|| absent(w.into()))?;
-            let (uv, _) = work.foot(face.surface(), p)?;
-            if !matches!(
-                face.contains_uv(uv),
-                Some(scx_brep::UvSide::Inside | scx_brep::UvSide::Near)
-            ) {
+            if !on_region(work, w, p)? {
                 return Ok(false);
             }
         }
     }
     Ok(true)
+}
+
+/// Whether `p`'s foot on the wall's surface lies on its region (inside or near its loops).
+fn on_region(work: &mut Work<'_, '_>, wall: FaceId, p: Point3) -> Result<bool, LocalError> {
+    let face = work.body.face(wall).ok_or_else(|| absent(wall.into()))?;
+    let (uv, _) = work.foot(face.surface(), p)?;
+    Ok(matches!(
+        face.contains_uv(uv),
+        Some(scx_brep::UvSide::Inside | scx_brep::UvSide::Near)
+    ))
 }
 
 /// The parameter of `c`, past the end of `iv` at its start (`at_start`) or its end, where its

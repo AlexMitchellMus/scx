@@ -80,11 +80,13 @@ pub(crate) fn takes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner
 /// The section of the deeper round's cone `cone` by the shallower round's side plane `plane`
 /// (row `PF712`; [`crate::turn`]'s side turn, the pin's `calc_fillet_int_side_face` on a
 /// variable fillet): the closed-form conic ([`analytic::section_by_plane`]), the ellipse or
-/// circle nearest `at` on the nappe that holds it. The cone is read over one turn and from
-/// its apex to three times `at`'s height above it, the plane over a square about `at` as wide
-/// as every point of that cone lies from `at`, so the section near `at` is within both.
-/// `None` where the section there is no ellipse or circle (a parabola or hyperbola has no
-/// closed short arc), or is not solved in closed form within `tol`'s zone.
+/// circle nearest `at` on the nappe that holds it, or, where the plane holds the cone's axis,
+/// the generator nearest `at` (a chamfer's cone cut by a side face through its axis: the
+/// groove's front face beside its top arc's chamfer, SolidCraft #12316, row `PF1297`). The
+/// cone is read over one turn and from its apex to three times `at`'s height above it, the
+/// plane over a square about `at` as wide as every point of that cone lies from `at`, so the
+/// section near `at` is within both. `None` where the section there is a parabola or a
+/// hyperbola (no closed short arc), or is not solved in closed form within `tol`'s zone.
 pub(crate) fn cone_cut(cone: &Cone, plane: &Plane, at: Point3, tol: Resolution) -> Option<Curve> {
     let apex = cone.pole();
     let rise = (at - apex.point).dot(axis(cone));
@@ -113,6 +115,7 @@ pub(crate) fn cone_cut(cone: &Cone, plane: &Plane, at: Point3, tol: Resolution) 
             let foot = match &c.curve {
                 Curve::Ellipse(e) => e.invert(at, None),
                 Curve::Circle(e) => e.invert(at, None),
+                Curve::Line(l) => l.invert(at, None),
                 _ => return None,
             };
             Some((c.curve, foot.foot().distance))

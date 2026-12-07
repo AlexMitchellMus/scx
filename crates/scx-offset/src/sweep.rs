@@ -75,6 +75,8 @@ struct Cell {
     room: f64,
     /// `None` where the normal is not known to be.
     over: Option<Frame>,
+    /// The unit normal at the middle; `None` where it is not known to be.
+    up: Option<Vec3<Ivl>>,
 }
 
 /// The sheet's derivatives over a box: `S_u`, `S_v`, the unit normal and its derivatives.
@@ -105,6 +107,12 @@ fn half(x: Ivl) -> f64 {
     (x.hi - x.lo) / 2.0
 }
 
+/// The meet of two enclosures of one quantity (the first where rounding leaves them apart).
+fn meet(a: Ivl, b: Ivl) -> Ivl {
+    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
+    if lo <= hi { Ivl::new(lo, hi) } else { a }
+}
+
 fn apart(a: Ivl, b: Ivl) -> bool {
     a.hi < b.lo || b.hi < a.lo
 }
@@ -128,6 +136,24 @@ impl Frame {
             normal,
             turns,
         })
+    }
+
+    /// The frame with its normal narrowed to the meet of the box's and `centre`'s (the normal
+    /// at the box's middle) moved by the turns over the box, `half` each way from it: each
+    /// an enclosure of the normal over the box (the mean value theorem), so their meet is
+    /// one too (row `PF1951`).
+    fn narrowed(self, centre: Vec3<Ivl>, half: [Ivl; 2]) -> Self {
+        let [tu, tv] = self.turns;
+        let [du, dv] = half;
+        let moved = centre + times(tu, du) + times(tv, dv);
+        Self {
+            normal: Vec3::new(
+                meet(self.normal.x, moved.x),
+                meet(self.normal.y, moved.y),
+                meet(self.normal.z, moved.z),
+            ),
+            ..self
+        }
     }
 
     /// The derivative of `P` over the box and `heights`, its columns the parameters'.
@@ -187,7 +213,8 @@ impl Sweep<'_> {
             half(uv[1]) * (mag(j.suv) / a + mag(j.svv) / b),
         ];
         let middle = self.box_over(uv.map(|x| Ivl::from(x.mid())))?;
-        let room = Frame::of(&middle).map_or(f64::INFINITY, |f| f.room(self.heights));
+        let centre = Frame::of(&middle);
+        let room = centre.map_or(f64::INFINITY, |f| f.room(self.heights));
         self.cells.push(Cell {
             uv,
             halvings,
@@ -195,7 +222,12 @@ impl Sweep<'_> {
             at: middle.p,
             bends,
             room,
-            over: Frame::of(&j),
+            over: Frame::of(&j).map(|f| {
+                centre.map_or(f, |c| {
+                    f.narrowed(c.normal, uv.map(|x| x - Ivl::from(x.mid())))
+                })
+            }),
+            up: centre.map(|f| f.normal),
         });
         Some(self.cells.len() - 1)
     }
@@ -279,13 +311,17 @@ impl Sweep<'_> {
         let up = mid(f.normal) + mid(g.normal);
         let lean = line.dot(up) / up.dot(up);
         [line - up * lean, line].into_iter().any(|d| {
+            // The normal over the cell: the box's narrowed by the middle's ([`Frame::narrowed`]),
+            // met again with the middle's moved along `d` alone, which keeps the dependence.
             let reach = |c: &Cell, f: &Frame| {
                 let [u, v] = c.uv.map(|x| x - Ivl::from(x.mid()));
                 let [p, q] = f.tangents;
-                along(d, c.at)
-                    + along(d, p) * u
-                    + along(d, q) * v
-                    + along(d, f.normal) * self.heights
+                let boxed = along(d, f.normal);
+                let leans = c.up.map_or(boxed, |n| {
+                    let [tu, tv] = f.turns;
+                    meet(boxed, along(d, n) + along(d, tu) * u + along(d, tv) * v)
+                });
+                along(d, c.at) + along(d, p) * u + along(d, q) * v + leans * self.heights
             };
             apart(reach(a, &f), reach(b, &g))
         })
@@ -402,6 +438,7 @@ impl Sweep<'_> {
         while let Some((i, j)) = left.pop() {
             asked += 1;
             if asked > PAIRS {
+                eprintln!("LO26 pairs out");
                 return Ok(false);
             }
             step(budget, stop)?;
@@ -416,6 +453,7 @@ impl Sweep<'_> {
             };
             left.extend(p.into_iter().flat_map(|x| q.map(|y| (x, y))));
         }
+        eprintln!("LO26 proved in {asked} pairs, {} cells", self.cells.len());
         Ok(true)
     }
 }
@@ -460,4 +498,90 @@ pub(crate) fn one_to_one(
         cells: Vec::new(),
     }
     .proved(budget, stop)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+
+    use super::*;
+
+    /// The parabolic trough `z = x^2 / 8 - 2` over `y` in `[0, 10]` (least radius 4).
+    fn trough() -> Surface {
+        let row = |x: f64, z: f64| [[x, 0.0, z], [x, 10.0, z]];
+        let pts: Vec<[f64; 3]> = [row(-4.0, 2.0), row(0.0, -2.0), row(4.0, 2.0)]
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        let s = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, pts).unwrap(),
+            None,
+        )
+        .unwrap();
+        Surface::Nurbs(std::sync::Arc::new(s))
+    }
+
+    fn jet(s: &Surface, [u0, v0, u1, v1]: [f64; 4]) -> Jet {
+        s.jet_over(Extent2d::from_bounds(u0, v0, u1, v1).unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn meet_of_enclosures_is_their_overlap() {
+        let m = meet(Ivl::new(0.0, 2.0), Ivl::new(1.0, 3.0));
+        assert_eq!((m.lo, m.hi), (1.0, 2.0));
+        // apart by rounding only: the first is kept
+        let m = meet(Ivl::new(0.0, 1.0), Ivl::new(1.5, 2.0));
+        assert_eq!((m.lo, m.hi), (0.0, 1.0));
+    }
+
+    /// The narrowed normal of a box (row `PF1951`) holds the normal at every sampled point of
+    /// it and lies inside the box's own enclosure, narrower across the bend.
+    #[test]
+    fn a_narrowed_normal_encloses_the_box_and_is_tighter() {
+        let s = trough();
+        let b = [0.3, 0.2, 0.45, 0.6];
+        let boxed = Frame::of(&jet(&s, b)).unwrap();
+        let (um, vm) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        let centre = Frame::of(&jet(&s, [um, vm, um, vm])).unwrap().normal;
+        let half = [
+            Ivl::new(b[0], b[2]) - Ivl::from(um),
+            Ivl::new(b[1], b[3]) - Ivl::from(vm),
+        ];
+        let n = boxed.narrowed(centre, half).normal;
+        for i in 0..=10 {
+            for k in 0..=10 {
+                let u = b[0] + (b[2] - b[0]) * f64::from(i) / 10.0;
+                let v = b[1] + (b[3] - b[1]) * f64::from(k) / 10.0;
+                let at = mid(Frame::of(&jet(&s, [u, v, u, v])).unwrap().normal);
+                for (x, c) in [(at.x, n.x), (at.y, n.y), (at.z, n.z)] {
+                    assert!(c.lo <= x && x <= c.hi, "{x} outside {c:?} at {u}, {v}");
+                }
+            }
+        }
+        let width = |x: Ivl| x.hi - x.lo;
+        for (a, o) in [
+            (n.x, boxed.normal.x),
+            (n.y, boxed.normal.y),
+            (n.z, boxed.normal.z),
+        ] {
+            assert!(o.lo <= a.lo && a.hi <= o.hi);
+        }
+        let pairs = [
+            (n.x, boxed.normal.x),
+            (n.y, boxed.normal.y),
+            (n.z, boxed.normal.z),
+        ];
+        assert!(
+            pairs.iter().any(|&(a, o)| width(a) < width(o)),
+            "{n:?} {:?}",
+            boxed.normal
+        );
+    }
 }
