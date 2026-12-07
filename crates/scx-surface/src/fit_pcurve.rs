@@ -58,7 +58,11 @@
 //! bound). That needs the bound certified and under the aim (decided up front): a net whose
 //! bound is unproven, or at or past the aim, leaves no room for a fit, and is
 //! [`PcurveFitError::ProceduralFace`]. The pin fits its pcurves by inversion on its exact
-//! surface of revolution or extrusion the same way.
+//! surface of revolution or extrusion the same way. A bound under the aim but near it leaves
+//! the net's own gap little room: a span's bracket then ends at the net's width
+//! ([`pcurve_edge_gap`] widens a straddle by twice the bound), the span is halved as any
+//! span not proved within, and a search that never proves it ends short
+//! ([`PcurveFitError::Missed`], `PF1648`), never searching on.
 //!
 //! [`pcurve_edge_gap`]: crate::pcurve_edge_gap
 

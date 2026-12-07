@@ -12,14 +12,16 @@
 //! `A h`, the area by Green's theorem over the input curves in closed form (the pin's
 //! `area_bounded`); `scx_check`'s full check (a solid, no finding, nothing undecided); and
 //! the face, edge and vertex counts, which differ from the pin's on purpose: one upright at
-//! a pinch where the pin has one per loop.
+//! a pinch where the pin has one per loop; and the Boolean's radial order
+//! (`scx_boolean::order_fins`) agreeing with the extrusion's at each pinch upright (PF1670).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_boolean::order_fins;
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, Fin};
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::{MakeError, Span, Turn, Unsupported, extrude_joined, revolve};
@@ -142,7 +144,39 @@ fn extruded(drawn: &[Drawn], h: f64) -> Result<([usize; 3], usize, f64), String>
         body.edges().len(),
         body.vertices().len(),
     ];
+    radial_orders_agree(&body, doc)?;
     Ok((counts, one.region.pinches().len(), v.abs()))
+}
+
+/// The Boolean's radial order ([`scx_boolean::order_fins`]) agrees with the order the
+/// extrusion set from the region's certified rays at every edge of three or more fins (the
+/// pinch uprights), up to where the cycle starts (PF1670: on #9216's six tangent walls it
+/// put the r 3.5 wall, leaving 7.4e-9 off the slit's plane, out of its tangent run).
+fn radial_orders_agree(body: &Brep, doc: Document) -> Result<(), String> {
+    let zone = doc.resolution().zone().mm();
+    for e in body.edges().filter(|e| e.fins().len() > 2) {
+        let set: Vec<Fin> = e.fins().collect();
+        let mut draft = body.edit();
+        order_fins(&mut draft, e.id(), false, zone).map_err(|err| format!("{err:?}"))?;
+        let got = draft
+            .adjacency_mut(e.id())
+            .ok_or("no adjacency")?
+            .fins
+            .clone();
+        let turned = set.first().and_then(|f| got.iter().position(|g| g == f));
+        let same = turned.is_some_and(|k| {
+            let mut g = got.clone();
+            g.rotate_left(k);
+            g == set
+        });
+        if !same {
+            return Err(format!(
+                "edge {:?}: set {set:?}, order_fins {got:?}",
+                e.id()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The #24569 profile: the inside of a 58.3 x 67.3 frame less an L-shaped strip, a slot,

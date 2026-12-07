@@ -49493,6 +49493,70 @@ the family's existing ratio is 1.51x. solidcore bugs: none. pin-shape: none.
   existing `knots` fallback. It is not a pin retry, and no Owed tag is needed: no sampled result. slow-downs: none
   measured (the case got cheaper). sampled: none. solidcore bugs: none. pin-shape: none.
 
+## swap-gaps1 slice 2 as built (PF1641, 12-06): a geodesic offset that folds is refused; steps cut at piece breaks
+
+**Row.** PF1641 (tier P, SolidCraft swap gap, gist triage PF-new-h): the pin's `curve::geodesic_offset` refuses an offset whose neighbouring ends run back against the curve's direction carried to them (`an_offset_past_the_curves_radius_folds_and_is_refused`); scx's port (research 86 IN3) predates it and gave a folded curve.
+
+**Built.** `scx_surface::geodesic_offset`:
+- `Shoot::end_at` also returns the curve's tangent carried along the geodesic to its end (`w x n` at the end, `n x w` to the right, `w` the geodesic's arriving direction; the end read on the pieces it arrives from), and `integrate` returns the end's parameter direction for it (the pin's `Shoot::end_at`).
+- After the stations are shot, each chord between neighbouring ends is tested against the carried tangents at both its ends; a chord against either refuses `GeodesicOffsetError::Folds` (new variant) before the fit.
+- The pin's helix test (`a_helix_round_a_cylinder_offsets_to_the_far_side_without_folding`) failed on main with `NotSettled`: scx's cylinder is read in its rational-quarter uv, whose second derivatives jump at the quarters, and main's RK4 stepped across them (errors ~1e-4 that do not converge with more steps; found by a probe at t = 0.9 crossing u = 3 pi / 2). The pin fixed this with knot cuts (its newest `Shoot::integrate`), which the port lacked (the ledger's "scx integrates per span" was wrong). Ported whole: each step cut where it meets a piece break, the state put on the break by the pin's 3 Newton corrections, a break up to half a step past a step's end reached in one longer step, at most 8 steps per step asked (`MAX_CUTS`, `NEWTON_CUTS`, `CUT_MARGIN` the pin's); `rate` reads a stage rounded past a break on the break from the step's start side. The breaks come from `Surface::piece_breaks` (an analytic kind's quarter arcs, a NURBS surface's knot lines, periodic copies included), so scx needs no knot list of its own (the pin's `knot_on_way` with `KNOT_COPIES`); a way past piece_breaks' few-thousand-turn limit refuses `GeodesicOffsetError::Winds` (new; the pin refuses past 2^20 turns, both well past any real offset). Cuts are placed from the surface's breaks up front: not a retry.
+- Measured, not proved, as before: `Basis::Sampled` owing `Owed::GeodesicOffset` (unchanged).
+
+Mapping:
+- `pin curve::geodesic_offset::geodesic_offset -> scx_surface::geodesic_offset::geodesic_offset` (whole: fold refusal added).
+- `pin Shoot::end_at, Shoot::integrate, Shoot::rate -> scx Shoot::end_at, integrate, rate` (whole).
+- `pin knot_on_way -> scx Shoot::break_on_way` over `Surface::piece_breaks` (whole, scx idiom); `pin Shoot::first_knot -> scx Shoot::first_break` (whole).
+- `pin Shoot::inside, derivs, parameter_direction` (already ported; ledger rows corrected from a wrong `project_curve` mapping).
+
+**Tests** (`scx-surface/tests/geodesic_offset.rs`, 4 -> 8): ported `an_offset_past_the_curves_radius_folds_and_is_refused`, `a_helix_round_a_cylinder_offsets_to_the_far_side_without_folding` (plus the down side's `LeavesSurface`), `a_geodesic_from_the_seam_reads_the_spans_across_it` (as `..._reads_the_pieces_across_it`; the pin's `stations == 17` check left out: scx's analytic cylinder may need more stations than the pin's NURBS one for the same measure, the closed-form checks stay), `an_offset_winding_too_often_round_a_cylinder_is_refused` (`Winds` at 1e20). Not portable as written: `a_periodic_knot_is_met_first_in_the_direction_of_travel` and `a_knot_lookup_past_2_to_the_20_turns_is_refused_and_ends` (unit tests of the pin's private `knot_on_way`; scx reads the copies from `Surface::piece_breaks`, whose own tests cover them, and the seam and winding tests cover the route). Removed: none.
+
+**Cost.** No scx caller (SolidCraft calls it): no case reaches it. The added work: per RK stage, `Surface::piece_breaks` on each parameter's way (an allocation and a scan of the breaks), and up to 3 Newton re-steps at each break crossed. Measured (instructions:u, best of 3, whole test process, before vs after): the cylinder circle test 194.5M -> 247.4M (+27%), the sphere equator test 230.7M -> 330.9M (+43%; the sphere's rational quarters are crossed, so the Newton re-steps run), the plane line test 11.9M -> 15.5M (+29%, the break queries alone).
+
+sampled: none new (the existing `Owed::GeodesicOffset` site, unchanged). retries: none (the cut loop is the pin's step placement from the surface's breaks, decided up front; the station doubling and step doubling are the pin's adaptive refinement by a stated measure, unchanged). slow-downs: the per-stage `piece_breaks` query and the re-steps at breaks, +27-43% on the geodesic_offset tests (declared with a `// perf:` comment at `break_on_way`; reading the breaks once per shot would remove most of the query cost; SD row suggested). solidcore bugs: none. pin-shape: none.
+## loft-swap1 slice 2 as built (PF1636, 12-06): the planar G1 sheet between two sections
+
+**Row.** PF1636 (tier P, SolidCraft swap gap): SolidCraft's surface evaluation calls `solidcore_ops::sweep::loft_sheet_planar_g1` (the pin's `skin_planar_g1`) for a sheet through two closed planar sections that leaves one tangent to the step between their centres; scx had no such operation (the ledger mapped it to `loft::flat`, which is a different shape).
+
+**Built.** `scx_make::loft::loft_sheet_planar_g1(first, last, at: End, crown, faced, cx) -> Made<Vec<SheetFace>>` (new module `loft/g1.rs`), the pin's arguments. The sections are matched by the loft's own match (`section::matched`) and written as the loft's section curves (`nurbs::curves`), given one denominator as the pin's `compatible`/`common_basis` do (`shared_weights`: unit, equal, one-sided and cross reweighting, then `CompatibleCurves::from_curves`), then one quadratic-across skin whose middle row is the tangent rim moved by half the end derivative. The speed is the pin's `chord_scale` (a lower bound of the forward chords from each span's hull, halving a span at most ten times while its hull holds zero), with interval sums rounded outward (the pin rounds to nearest; truth over pin). The pin's `refine_control_net` (three rounds of midpoint insertion while the net turns back) is `refined_along`. Differences from the pin: one skin over the whole loops, cut into one face per matched segment by the loft's grid writer (edges shared as made) where the pin made a face per segment and stitched them; the surface is the same, since with shared weights the blend is the Euclidean one. Two new refusals: `LoftRefusal::Crown` (out of `-0.9..=3`, or NaN) and `LoftRefusal::ChordsMeet`; a step in the tangent plane is `StepInPlane`. Faces are `SheetFace`s naming the section curves they run over (section 0 and section 1 as given).
+
+- `pin solidcore_ops::sweep::loft_sheet_planar_g1 -> scx_make::loft::loft_sheet_planar_g1` (whole).
+- `pin solidcore::sweep::skin_planar_g1::{skin_planar_g1, compatible + common_basis, chord_scale, patch, refine_control_net, section_curve} -> scx_make::loft::g1::{loft_sheet_planar_g1, shared_weights, chord_scale, skin, refined_along}`, `loft::nurbs::curves`.
+
+**Rails retry tagged.** `section::matched`'s fallback (a match the rails turn that refuses is matched without them; the pin's own) now carries `Matched::retried = Some(Owed::PinRetry)` at the site (RD67, removal PF1669 tier L), owed on the operation by each caller that can pass rails (`loft_rails`, `loft_rails_to_point`, `loft_connectors`, `matched_sections`).
+
+**Tests.** Ported from the pin: `planar_g1_circle_to_slot_keeps_the_original_caps` and `planar_g1_keeps_caps_when_their_supporting_planes_cross` (`scx-make/tests/loft_g1.rs`; the pin sews the sheet with the section planes and checks the solid, here the sheet is checked clean as a sheet, its two rims counted as the eight free edges the caps would close, faces' sources and sides asserted), and the module tests of `skin_planar_g1.rs` (a polynomial and a semicircle make a smooth wall through both rims; the chord bound subdivides when only the control hull holds zero, and a budget of 1 exhausts; arc products keep distinct span knots; unequal conic weights are kept in the blend). New: unfaced sides follow the first section as given; every crown in range builds; a crown out of range (and NaN) is refused; a step in the tangent plane is refused; half circles in a slot meet the circle smoothly.
+
+**Cost.** New entry point; no recorded pin or rig case calls it (SolidCraft's surface evaluation is its caller). The rails tag adds one `Option` per match. Not measured.
+
+sampled: none. retries: the rails fallback in `section::matched` tagged Owed::PinRetry (RD67, PF1669); none added. slow-downs: none known (not measured). solidcore bugs: none. pin-shape: none.
+## pcurve-fit1 port slice 1 as built (PF1648, 12-06): a gap through a procedural net ends at the net's width
+
+- Cause: `pcurve_edge_gap` reads a procedural surface that is not exactly its net through the net, each bracket
+  widened by `Procedural::bound` on both sides, so no bracket is narrower than twice the bound. The fitter's
+  `EdgeGap` asks `Aim::Decide` with a straddle width of an eighth of the aim; on area-ssi44-1's screw wall the
+  aim is zone/2 = 5e-6 and the bound 4.5e-6, so a straddling span could never end: the search refined pieces it
+  could not narrow (screw_boolean::a_step_inside_the_resolution_is_recorded_and_closed, CI cancelled at 2717 s;
+  traced to the 5th round's gap call, not the halving search).
+- Fix: `Aim::widened` (gap.rs) widens a `Width` or `Decide` aim's width by twice the bound on the net path only
+  (the definition-exact revolution rim and lift paths are untouched); the allowance is not moved, so the fit's
+  target is unchanged. A straddling span is then halved as any span not proved within, and a search that never
+  proves it ends short: `PcurveFitError::Missed` (on the repro, `Ended::NoRoom` after 55-89 fits), a typed
+  refusal. Callers that see it: scx-boolean `split_faces::pcurve_of` (crossing unanswered -> its typed Crossing),
+  `imprint_curves::uv::read` (`CutUnsupported::Pcurve`), and every other `fit_pcurve`/`spline_pcurve` caller
+  through its own `Missed` arm. On the repro with area-ssi44-1 the zone/2 fits end `Missed` and the test passes
+  in 0.67 s (main 0.57 s by another route).
+- Pin mapping: the pin has no certified gap search through a net (its pcurves are fitted and accepted by sampled
+  error under a span cap, eval/pcurve.rs `MAX_SPANS`); scx's equivalent stop is the fitter's own
+  `Cap`/`NoRoom`/`Floor`, which this makes reachable. No ledger keys move (scx-only certificate).
+- Tests: scx-surface `gap::tests::a_straddle_through_a_net_ends_at_its_bound` (screwed line wall, Decide aim a
+  quarter of the bound wide: ends straddling, width at most width + 2 bound, under 100k budget units; fails on
+  main with `Undecided{Precision}`). No pin test (scx-only). Test gap: a fitter-level test on a procedural net
+  whose bound is near half the aim (the ssi44 repro lands with area-ssi44-1/ssi45-1).
+- retries: none (diff checked: no fallback, no loosened tolerance; the allowance is unchanged). slow-downs: none
+  added; a padded-net gap with a narrow width now ends sooner than before (it searched to Precision or the
+  budget); case-cost not run (batch case-cost by the coordinator). sampled: none. solidcore bugs: none.
+  pin-shape: none.
 ## swap-gaps1 slice 3 as built (PF1639, 12-06): a space curve followed by proved cubic pieces
 
 **Row.** PF1639 (tier P, SolidCraft swap gap, gist triage PF-new-f): SolidCraft's flat layout (`feature-sheet-metal/src/flat/layout.rs` `follow`) carries outline curves under a bend into the zone as proved cubic pieces through the pin's `develop::hermite::smooth_pieces(&Curve, span)`. scx-sheetmetal had only the 2-D `rates` over a `Segment` ("the 3-D form waits for a caller").
@@ -49578,3 +49642,39 @@ every rolled blend not on two planes and not rigid, +0.03 to +0.07 % of the op o
 cases measured; slope r 2.2 refusal +2.9 % over main. sampled: the dip's refusals owe what the
 scan's do (`TooTight` -> `Owed::BallNotEnclosed`, `BallFolds` -> `Owed::BallsFold`), read in f64
 at stations as the pin reads them. solidcore bugs: none. pin-shape: none.
+## boolean50 slice 1 as built (12-06, PF1670): tangent fins tie at the body's resolution
+
+`scx_boolean::order_fins` (`pinch::radial`) was right in design and wrong in one threshold.
+On #9216's pinch upright (six walls, all tangent to the slits' plane at the pinch: two
+planes, two r 60 and two r 3.5 cylinder pieces) it put one r 3.5 piece out of its tangent
+run: the r 3.5 circle's centre stands 2.6e-8 off the pinch (the sketch solver's), so at the
+upright its wall leaves 7.4e-9 rad off the plane's direction, over the fixed `TIED` (1e-9),
+and was sorted by angle after the r 60 piece instead of by bend before the plane. The
+finish refused that order (`SidesDisagree`); the region's certified ray order (RC2-1) and
+the true order agree: at +x the r 3.5 piece, the plane, the r 60 piece, counter-clockwise.
+
+- Fix: two directions tie when closer than `TIED + (kmax_x + kmax_y) rho`, `rho` the
+  edge's recorded accuracy (else the body's zone): the turn of `d` that moving the sample by
+  `rho` can cause, the same reading the bend slack already makes. Ordering such a pair by
+  bend is right wherever it matters: where a direction gap `a` and a bend gap `b` disagree,
+  the faces stand at most `a^2 / 2b` apart, which with `a <= (kx + ky) rho` and `b` past the
+  bend slack `4 (kx^2 + ky^2) rho` is under `rho / 4`. No new constant; certified, no
+  sampling near the edge.
+- The pin (`topology::edge::find_radial_sector_between`) reads binormals at the edge and,
+  below `SECTOR_CLEAR_ANGLE` (10 deg), steps off the edge into the faces (sampled, its
+  parabola model `theta s + kappa s^2 / 2`); at the tolerance's scale that model reads by
+  `kappa` too, so the pin and scx order these fins the same. Nothing to port: scx's closed
+  form stays (ledger rows unchanged, `replaced by scx_boolean::pinch::order_fins`).
+- Extrude keeps the region's ray order (cheaper, already certified); the test checks the two
+  agree.
+- Tests: `profile_pinches::extruded` (scx-make) now also asserts, at every edge of three or
+  more fins, that `order_fins` on the built body gives the extrusion's order up to the
+  cycle's start (#9216 and the #24569 cases). Fails on main for #9216, passes here.
+- Probe beyond the row: a block less an r 2 hole touching its top face along a line, united
+  with an r 2 cylinder standing on that line (a plane tangent to two cylinders, offsets 0,
+  2.6e-8, 1e-6): the pin builds it at 2000 + 8 pi (both orders); scx refuses
+  `NonManifold { at: Face }` (a tangent-line contact the BO31b slit or touch step cannot
+  keep), before any fin ordering.
+  Reported for a row; not this slice.
+- sampled: none. retries: none. slow-downs: none (one multiply-add per neighbouring pair in
+  a sort already done; no extra pass). pin-shape: none. solidcore bugs: none.

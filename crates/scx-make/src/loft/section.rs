@@ -51,6 +51,7 @@
 use core::f64::consts::TAU;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -744,6 +745,10 @@ pub(super) struct Matched {
     pub(super) connectors: Vec<Option<usize>>,
     /// Where each rail crosses each section's plane.
     pub(super) crossings: Vec<Vec<Crossing>>,
+    /// What the match owes for a retry it took: [`Owed::PinRetry`] where the rails could not
+    /// turn the sections and they were matched without them. The caller owes it on its
+    /// operation (`Scratch::owe`).
+    pub(super) retried: Option<Owed>,
 }
 
 impl Matched {
@@ -809,20 +814,31 @@ pub(super) fn matched(
     } else {
         Vec::new()
     };
+    let mut retried = None;
     let made = if to.connectors.is_empty() {
         if guides.is_empty() {
             loops.matched(&[], runs, budget, stop)
         } else {
             // Rails only turn the sections: where they cannot, the loft is as without them.
             match loops.clone().matched(&guides, runs, budget, stop) {
-                Err(LoftError::Refused(_)) => loops.matched(&[], runs, budget, stop),
+                Err(LoftError::Refused(_)) => {
+                    // Owed::PinRetry (RD67, removal PF1669): the pin's own retry ("Rails only
+                    // turn the pairing"): the match refused with the rails is run again without
+                    // them.
+                    retried = Some(Owed::PinRetry);
+                    loops.matched(&[], runs, budget, stop)
+                }
                 made => made,
             }
         }
     } else {
         loops.connected(to.connectors, &turned, &guides, runs, budget, stop)
     }?;
-    Ok(Matched { crossings, ..made })
+    Ok(Matched {
+        crossings,
+        retried,
+        ..made
+    })
 }
 
 /// The sections as they are matched.
@@ -1069,6 +1085,7 @@ impl Loops {
             joins,
             connectors,
             crossings: Vec::new(),
+            retried: None,
         })
     }
 
