@@ -3124,8 +3124,8 @@ fn curved_cap(
 }
 
 /// Whether the rail through `o` along `r`'s edge meets the edge at the vertex between its
-/// face `f` and the end face `g` (both in `f`'s plane): `None` when that edge is not a line
-/// or a circle.
+/// face `f` and the end face `g` (both in `f`'s plane): `None` when that edge is a NURBS
+/// curve, or a conic out of the rail's plane.
 fn meets_end(
     body: &Brep,
     r: &Round,
@@ -3171,6 +3171,36 @@ fn meets_end(
                 let s = ((rad * rad - h * h).max(0.0) / uu).sqrt();
                 vec![t0 - s, t0 + s]
             }
+            // a conic in the rail's plane, as a planar face cut by a cone, a sphere or a
+            // torus leaves it (the pin's #26204 cut by any end face continued as itself)
+            Curve::Ellipse(c) => {
+                let [a, b] = [c.semi_x().mm(), c.semi_y().mm()];
+                let (aa, bb) = (a * a, b * b);
+                conic_meets(c.frame(), o, u, tol, |[x0, xu], [y0, yu]| {
+                    [
+                        xu * xu / aa + yu * yu / bb,
+                        2.0 * (x0 * xu / aa + y0 * yu / bb),
+                        x0 * x0 / aa + y0 * y0 / bb - 1.0,
+                    ]
+                })?
+            }
+            Curve::Hyperbola(c) => {
+                let [a, b] = [c.semi_x().mm(), c.semi_y().mm()];
+                let (aa, bb) = (a * a, b * b);
+                conic_meets(c.frame(), o, u, tol, |[x0, xu], [y0, yu]| {
+                    [
+                        xu * xu / aa - yu * yu / bb,
+                        2.0 * (x0 * xu / aa - y0 * yu / bb),
+                        x0 * x0 / aa - y0 * y0 / bb - 1.0,
+                    ]
+                })?
+            }
+            Curve::Parabola(c) => {
+                let f4 = 4.0 * c.focal().mm();
+                conic_meets(c.frame(), o, u, tol, |[x0, xu], [y0, yu]| {
+                    [yu * yu, 2.0 * y0 * yu - f4 * xu, y0 * y0 - f4 * x0]
+                })?
+            }
             _ => return None,
         };
         let hit = ts.into_iter().any(|t| {
@@ -3182,6 +3212,42 @@ fn meets_end(
         }
     }
     seen.then_some(false)
+}
+
+/// The parameters `t` where the line `o + t u` crosses a conic in `frame`, the line lying in
+/// the conic's plane (to `tol`; `None` otherwise). `q` gives the conic's implicit equation
+/// along the line as the quadratic's coefficients `[A, B, C]` (`A t^2 + B t + C`) from the
+/// line's coordinates in the frame, `[x0, xu]` and `[y0, yu]` (`x = x0 + t xu`). A double
+/// root's rounding below zero is taken as the touch; a false root is dropped by the caller's
+/// foot on the edge within `tol`.
+fn conic_meets(
+    frame: &Frame,
+    o: Point3,
+    u: Vec3,
+    tol: f64,
+    q: impl Fn([f64; 2], [f64; 2]) -> [f64; 3],
+) -> Option<Vec<f64>> {
+    let (fx, fy, fz): (Vec3, Vec3, Vec3) = (frame.x().into(), frame.y().into(), frame.z().into());
+    let w = o - frame.origin();
+    let ul = u.length();
+    if ul.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+        || u.dot(fz).abs() > 1e-9 * ul
+        || w.dot(fz).abs() > tol
+    {
+        return None;
+    }
+    let [a, b, c] = q([w.dot(fx), u.dot(fx)], [w.dot(fy), u.dot(fy)]);
+    if a.abs() <= 1e-14 * (b.abs() + c.abs()) {
+        return Some(if b == 0.0 { Vec::new() } else { vec![-c / b] });
+    }
+    let root = (b * b - 4.0 * a * c).max(0.0).sqrt();
+    // the stable pair: no cancellation between `-b` and the root
+    let h = -0.5 * (b + root.copysign(b));
+    Some(if h == 0.0 {
+        vec![0.0]
+    } else {
+        vec![h / a, c / h]
+    })
 }
 
 /// The open end of the circular round `r` at a crease `v` (row `PT7b`): an edge `c` at `v`

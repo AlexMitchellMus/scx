@@ -75,6 +75,10 @@
 //! extrusion, blend or offset) the same way, by its own extension ([`extend_sides_over`]: the
 //! pin's non-B-spline arms of `extended_in_turn`), round its whole turn or short of it; its
 //! band or ring made on the extension's exact NURBS image, then given the extension itself.
+//! A NURBS or procedural face met twice round the cycle (a keyway through a NURBS shaft's
+//! whole length: the side on both its runs) is one ring, its loop one hole, as the pin extends
+//! each face once; `close` sends such a cycle here on its shape, before any collapse
+//! (`collapse` fuses a face with itself only on an analytic surface).
 //! A sphere face round the whole turn
 //! alone on a gap of one closed edge (a ball's flat) runs on to its pole ([`pole`]), from
 //! `close`'s one-neighbour arm.
@@ -173,8 +177,25 @@ pub(super) fn close(
     let mut discs = Vec::with_capacity(runs.len());
     for r in &runs {
         let lp = nth(&r.bounds, 0)?.lp;
-        if !seen.insert(r.face) || r.bounds.iter().any(|b| b.lp != lp) {
+        if r.bounds.iter().any(|b| b.lp != lp) {
             return Ok(None);
+        }
+        // A face met twice round the cycle (a keyway through a shaft's whole length, the side
+        // on both its runs): one extended surface, as the pin extends each face once. Its runs
+        // on one loop, the face's outer, short of its whole turn.
+        if !seen.insert(r.face) {
+            let first = runs
+                .iter()
+                .find(|x| x.face == r.face)
+                .and_then(|x| x.bounds.first());
+            let face = body.face(r.face).ok_or_else(|| absent(r.face.into()))?;
+            if lp != 0
+                || first.is_none_or(|b| b.lp != lp)
+                || seam_uses(face.record()).is_some()
+                || !matches!(face.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
+            {
+                return Ok(None);
+            }
         }
         let face = body.face(r.face).ok_or_else(|| absent(r.face.into()))?;
         // A neighbour holding the gap on its outer loop may have holes of its own: the pin
@@ -228,7 +249,10 @@ pub(super) fn close(
         for &i in g {
             let h = *nth(&holes, i)?;
             uv = Some(uv.map_or(h, |u| u.union(h)));
-            fs.push(nth(&runs, i)?.face);
+            let f = nth(&runs, i)?.face;
+            if !fs.contains(&f) {
+                fs.push(f);
+            }
             if let Some(slot) = ring_of.get_mut(i) {
                 *slot = k;
             }
@@ -750,6 +774,13 @@ fn groups(
         let mut home = None;
         for (k, g) in out.iter().enumerate() {
             let first = nth(runs, *nth(g, 0)?)?.face;
+            // The same face met again round the cycle: its own group.
+            if g.iter()
+                .any(|&j| runs.get(j).is_some_and(|x| x.face == r.face))
+            {
+                home = Some(k);
+                break;
+            }
             let other = body.face(first).ok_or_else(|| absent(first.into()))?;
             let ob = other.bounding_box().ok_or(LocalDefect::NoBox)?;
             let over = Extent3d::hull(box_corners(&fb).into_iter().chain(box_corners(&ob)))
@@ -771,8 +802,13 @@ fn groups(
         // Apart: no vertex of one face's loop is another's.
         let mut seen = BTreeSet::new();
         let mut turn: Option<(f64, Extent2d)> = None;
+        let mut met = BTreeSet::new();
         for &i in g {
             let f = nth(runs, i)?.face;
+            // A face met twice round the cycle is one hole.
+            if !met.insert(f) {
+                continue;
+            }
             let face = body.face(f).ok_or_else(|| absent(f.into()))?;
             let mut own = BTreeSet::new();
             for u in face.uses() {
