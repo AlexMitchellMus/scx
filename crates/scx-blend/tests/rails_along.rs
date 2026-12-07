@@ -14,12 +14,13 @@ use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Contacts, Scope};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -136,11 +137,21 @@ fn vol_within(b: &Brep, rel: f64) -> f64 {
 
 /// `b` has `want`, nothing wrong with it and nothing sampled.
 fn sound(case: &str, b: &Brep, want: f64) {
+    sound_owing(case, b, want, None);
+}
+
+/// [`sound`], but where `owed` is named the build may owe it and nothing else.
+fn sound_owing(case: &str, b: &Brep, want: f64, owed: Option<Owed>) {
     let report = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
     assert!(report.list.is_empty(), "{case}: {report:?}");
     assert!(report.undecided.is_empty(), "{case}: {report:?}");
     with_cx(|cx| scx_check::contract(b, cx, Contacts::Refused)).unwrap();
-    assert!(sampled_warnings(b).is_empty(), "{case}");
+    assert!(
+        sampled_warnings(b)
+            .iter()
+            .all(|w| matches!(w.kind, WarningKind::Sampled { owed: o } if Some(o) == owed)),
+        "{case}"
+    );
     let got = vol(b);
     assert!(
         (got - want).abs() <= 1e-9 * want,
@@ -277,7 +288,9 @@ fn rails_that_run_together_in_the_middle_of_a_face() {
             for order in ["upper first", "lower first"] {
                 let case = format!("bent, {section:?}, r {r}, {order}");
                 let b = blended(&bent, &[ask(&edges, r, section)]).unwrap();
-                sound(&case, &b, want);
+                // at r 0.25 the two rails lie apart on the front, near enough to be read at
+                // the band test's samples (row PF1940): sampled, not certified
+                sound_owing(&case, &b, want, (r < 0.5).then_some(Owed::RailBand));
                 if r == 0.5 {
                     assert_eq!(fronts(&b), 2, "{case}");
                     let got = along(&b);

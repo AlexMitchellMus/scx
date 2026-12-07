@@ -58122,6 +58122,46 @@ take this route now and build as before.
   Owed::ScxRetry PF1251 chain; groups with a rim vertex on the ruling now leave the slit tries).
   slow-downs: none measured; the vertex scan is one pass over the group's boundary edges' ends.
   solidcore bugs: none. pin-shape: none.
+## ledger-blend-31 slice 1 as built (12-06, area-ledger-blend-31-1): the band test at any sample (PF1940)
+
+The pin's `geometry_bands_clear_other_rails` (`session.rs`) refuses where any of fifteen samples
+of one blend's rail (its sixteenths) lies inside another blend's band on a support they share.
+ledger-blend-21 slice 3 ported it only where every sample was inside. This slice ports the
+any-sample refusal with the exceptions scx's callers reach:
+
+- Pin -> scx: `geometry_bands_clear_other_rails` -> `scx_blend::touch::rail_in_band` (per
+  sample) + `insert` `bands_clear` (pairs, near-end notes, the record), partial. The band is
+  judged against its run (#18823: its edge and the edges of its chain that meet it,
+  `touch::RunEdge`); a sample whose foot is at a run end is beside the band (#18563); one whose
+  nearest band-rail point is an end of the rail's kept part lies on its run-on (#24996); a
+  chord longer than twice the band's width at its foot plus `apart` is to the rail's far side
+  (#16654); a sample inside near free ends of both edges is noted and refused once every pair
+  is judged, as `BandsCross { near_ends }` (#19967, the pin's `bands_meeting_at_free_ends`,
+  which equal chamfers build in turns). `band_hull_box`/`band_reach_bound` (the prune, #16645)
+  -> `touch::band_width_bound` + `touch::band_clear`: a sound bound on the band's width (a
+  straight run edge read whole by convexity, else witnesses at 32 steps) and certified piece
+  boxes (32 a curve), so a pair is pruned exactly; the pin prunes on whole-rail boxes.
+- Left (partial, ledger note): the past-end band (#18563 `inside_band_past_run_end`, #21749
+  `inside_corner_wedge`, #22798 crossing noted past ends): samples past the band's own edge's
+  end are not read; the rolled-off-face loop; `planar_bands` straight-band overlap; the #18178
+  crossing-piece midpoints (scx refuses crossing rails in `touch::meetings`); the
+  `run_ons_along_rails` note (#24996, the caller's one-after-the-other build).
+- sampled: `insert.rs` `bands_clear`, `Owed::RailBand` (165, row PF1940): a rail read at the
+  band test's samples that passes owes the proof that it stays outside the band between them,
+  recorded at its first vertex (the OpenRail path `RailMeetings` uses); a pair pruned by the
+  boxes owes nothing. Coordinator ruling 12-07 (option 1). A refusal from a sample stands as
+  the pin's. Cases moved certified -> sampled: scx-blend tests `quadric_ball` D prism and drum
+  (picks reversed: the plan's chains part two rounds whose rails share a support),
+  `rails_along` bent r 0.25; difftest count lines in the slice report.
+- retries: none. slow-downs: per pair on a shared support, the prune (32 x 32 piece boxes and
+  the width bound) and, where it does not clear, 15 samples of up to five drops each; measured
+  in the slice report.
+- solidcore bugs: none. pin-shape: none.
+- Tests: `touch::tests::the_band_width_bound_holds_the_width` (the pin's
+  `band_reach_bound_includes_outward_rounding_and_tightens_straight_rail`, its straight half),
+  `touch::tests::a_rail_inside_the_band_is_found_at_its_samples`. Re-expected on purpose:
+  `quadric_ball` D prism and drum and `rails_along::rails_that_run_together_in_the_middle_of_a_face`
+  (bent r 0.25) may owe `RailBand`. None removed.
 ## ledger-sweep-6 port slice 1 as built (12-06, area-ledger-sweep-6-1): PF1939, arcs on curved front pieces under a screw
 
 PF1917's remainder. The ScrewFace refusal of a circle beside the axis on a curved front piece is lifted (`scx_make::sweep_screw_faces::read`: any circle square to the axis).
