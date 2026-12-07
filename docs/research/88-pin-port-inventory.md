@@ -49882,3 +49882,28 @@ docs/12 `sub-resolution-wall-pinched-to-four-fins`; the scx test names the slug.
 
 **Tests.** None added or removed (a doc comment names the slug). **Sampled:** none.
 **Retries:** none. **Slow-downs:** none (no code change). **Pin-shape:** none.
+## PF1637 as built (12-06): swap-gaps2 slice 1, knot breaks joined on STEP and IGES import
+
+A B-spline written with an interior knot repeated `degree + 1` times (a *break*; typically a
+Bezier chain written with full multiplicity) was refused by scx (`NurbsError::Multiplicity`), so
+such STEP and IGES files did not import. Route (A), ruled 12-06: `scx_step::geom::breaks::join`
+joins each break: the two control lines either side become their mean in homogeneous form, and
+one knot copy and one line are dropped. The spline is then C0 there, and every other piece stays
+as written.
+- Edge curves (`nurbs_curve`): joined only where the two points are one (exact). An edge curve
+  has no deviation to carry a move, so any other break keeps the typed Multiplicity refusal.
+- Face surfaces (`nurbs_joined`): joined where the summed bound over both directions is within
+  the record's accuracy. The bound is `0.5 gap + 0.5 dweight * net size / least weight`, the
+  `closed_within` bound, so there is no new constant. A nonzero bound goes into the face's
+  deviation (`Note::Recognized`). Every join is noted as `Note::KnotsJoined { face, count, moved }`.
+  A real jump keeps the typed refusal.
+- scx-iges restates IGES as STEP, so it takes the same route.
+- Pin: the STEP reader (`solidcore-step` `read::knots`, `assembly::spline_surface`) accepts
+  interior multiplicity up to `degree + 1` with no check, and NLib evaluates the spline one-sided.
+  Its NLib IGES routine (`nurbs::iges::correct_dir`) averages the two points with no bound.
+  Face and edge counts match the pin's. scx refuses a real jump (beyond the accuracy) where the
+  pin keeps it.
+- Ledger: `nurbs::iges::correct_dir`, `correct_curve_knots`, `correct_surface_knots` -> partial
+  (interior multiplicity above `degree + 1` is still refused; the pin reduces it).
+- retries: none. slow-downs: `knots_joined` recomputes the join for the note, only on surfaces
+  with breaks (`// perf:` at the site); not measured. No case was found that has breaks.
