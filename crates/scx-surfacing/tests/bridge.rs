@@ -1992,3 +1992,416 @@ fn a_fillet_with_a_joint_anywhere_lofts_to_its_ruled_surface() {
         }
     }
 }
+
+/// The pin builds a network of one conditioned curve crossed by two (its
+/// `a_strength_on_a_single_conditioned_curve`: the edge on the plane `z = 0` held with strength
+/// `sigma`, two lines across it); `boundary_surface` takes 2 and 2 or at least 2 each way, so
+/// the shape is refused by name before any curve's strength is read: the same refusal at every
+/// strength, one the surface could not take (`0`, a negative, not a number) as much as the
+/// pin's `0.5`, `2` and `3`. The pin builds this network; scx's bridge does not take one
+/// curve a way (a gap of capability, recorded in the test-gaps row).
+#[test]
+fn a_strength_on_a_single_held_curve_is_refused_by_shape_before_it_is_read() {
+    let a = flat(0.0, 10.0, 0.0);
+    let cross = |x0: f64, x1: f64| pts(&[(x0, 0.0, 0.0), (x1, 10.0, 0.0)]);
+    for sigma in [0.5, 2.0, 3.0, 0.0, -1.0, f64::NAN] {
+        let mut edge = held(&a, p(10.0, 3.0, 0.0), EndOrder::G1);
+        edge.strength = sigma;
+        let r = boundary_surface(
+            &[edge],
+            &[cross(0.0, 0.0), cross(10.0, 12.0)],
+            &mut PlainCx::new().cx(&doc()),
+        );
+        assert_eq!(
+            r.unwrap_err(),
+            BridgeError::Curves { us: 1, vs: 2 },
+            "strength {sigma}"
+        );
+    }
+}
+
+/// The least of `|S_u x S_v| / |S_u|` over a grid (21 along, 801 across): the section's speed
+/// square to the held edge, which is 0 where the surface folds. And whether the sign of the
+/// normal's part along `reference` never changes along the grid's columns (the normal does not
+/// reverse).
+fn least_normal(made: &Made<FaceId>) -> f64 {
+    let f = made.body.face(made.faces).unwrap();
+    let s = f.surface();
+    let mut least = f64::INFINITY;
+    for i in 0..=20 {
+        for j in 0..=800 {
+            let uv = scx_num::vector2d::Point2::new(f64::from(i) / 20.0, f64::from(j) / 800.0);
+            let jet = s.jet::<1>(uv, [Approach::Above; 2]);
+            let (su, sv) = (jet.get(1, 0).unwrap(), jet.get(0, 1).unwrap());
+            least = least.min(su.cross(sv).length() / su.length());
+        }
+    }
+    least
+}
+
+/// The distance from the origin to the segment `p0 p1` in the plane (the pin's
+/// `least_on_segment`).
+fn least_on_segment(p0: [f64; 2], p1: [f64; 2]) -> f64 {
+    let d = [p1[0] - p0[0], p1[1] - p0[1]];
+    let t = (-(p0[0] * d[0] + p0[1] * d[1]) / (d[0] * d[0] + d[1] * d[1])).clamp(0.0, 1.0);
+    (p0[0] + t * d[0]).hypot(p0[1] + t * d[1])
+}
+
+/// The pin's `a_section_that_overhangs_its_neighbour_builds`: the held edge at x = 10 on the
+/// plane z = 0, the far line at x = 20 and height `h = 10 tan(phi)`, so `D = (10, 0, h)` and
+/// the natural tangent is `L = |D|` along +x. The section's derivative is
+/// `S_v = sigma L x (1 - 2v) + 2 D v`, along the segment from `(sigma L, 0)` to
+/// `(20 - sigma L, 2h)` in `(x, z)`; past `sigma = 2 / cos(phi)` its part along `D` turns
+/// negative before the far line (an overhang), but the segment misses 0, so `S_v` never
+/// vanishes and `S_u` (along y) is square to it: the surface is regular and builds, with
+/// `|S_u x S_v| / |S_u|` at least the segment's distance from 0. At 5 degrees and 2 the
+/// section stops short of an overhang and its least `S_v . D` is `L (2 - 2 cos phi)`. At 30
+/// degrees and 3 the normal at the far line points against the normal at the edge (past 90
+/// degrees, which is no fold).
+#[test]
+fn a_section_that_overhangs_its_neighbour_builds() {
+    let a = flat(0.0, 10.0, 0.0);
+    let loft = |degrees: f64, sigma: f64| {
+        let h = 10.0 * degrees.to_radians().tan();
+        held_near_fold(&[plane_edge(&a, sigma), y_line(20.0, h)])
+    };
+    let h = 10.0 * 5.0_f64.to_radians().tan();
+    let len = (100.0 + h * h).sqrt();
+    // S_v . D / |D| least at the far end: no overhang at 5 degrees and 2
+    let made = loft(5.0, 2.0);
+    let least = (0..=20)
+        .flat_map(|i| (0..=800).map(move |j| (i, j)))
+        .map(|(i, j)| {
+            let sv = sv(&made, f64::from(i) / 20.0, f64::from(j) / 800.0);
+            (sv.x * 10.0 + sv.z * h) / len
+        })
+        .fold(f64::INFINITY, f64::min);
+    let want = len * (2.0 - 2.0 * 10.0 / len);
+    assert!((least - want).abs() < 1e-6, "{least} against {want}");
+    for (degrees, sigma) in [(5.0_f64, 2.1), (5.0, 3.0), (30.0, 3.0)] {
+        let h = 10.0 * degrees.to_radians().tan();
+        let l = (100.0 + h * h).sqrt();
+        let want = least_on_segment([sigma * l, 0.0], [20.0 - sigma * l, 2.0 * h]);
+        let made = loft(degrees, sigma);
+        let least = least_normal(&made);
+        assert!(
+            least > want * (1.0 - 1e-6) && least < want + 1e-3,
+            "{degrees} degrees, sigma {sigma}: {least} against {want}"
+        );
+        if degrees == 30.0 {
+            // the normal at the far line points against the one at the edge
+            let f = made.body.face(made.faces).unwrap();
+            let s = f.surface();
+            let normal = |w: f64| {
+                s.normal(scx_num::vector2d::Point2::new(0.5, w), [Approach::Above; 2])
+                    .unwrap()
+                    .as_vec()
+            };
+            assert!(normal(0.0).dot(normal(1.0)) < 0.0, "turns past 90 degrees");
+        }
+    }
+}
+
+/// The pin's `crossing_curves_moved_onto_their_crossings_keep_moving_at_three`: the two held
+/// edges of `crossing_curves_carry_the_section_past_the_operator` at 3 and 3, but the cross
+/// lines run from x = 10.008 to 19.992, inside a crossing zone of 0.01. Each crossing is the
+/// gap's middle, so each line is moved by -0.004 along x at its first crossing and +0.004 at
+/// its last, the move spread linearly: 0.008 per unit of the network's parameter. The
+/// placement stands still at the middle as before, so there the lines' derivative is that move
+/// alone, `S_v = 0.008 x` (lines, a cubic placement and a linear move are exact), square to
+/// `S_u`: the surface is regular and builds, `|S_u x S_v| / |S_u|` least at that midline,
+/// 0.008. With exact crossings it stands still and is refused (the test above). scx refuses
+/// this one too, as `StrengthFolds` (largest 2.99896): its cross lines are kept as given, not
+/// moved onto their crossings.
+#[test]
+#[ignore = "PFTG19B"]
+fn crossing_curves_moved_onto_their_crossings_keep_moving_at_three() {
+    let (a, b) = (flat(0.0, 10.0, 0.0), flat(20.0, 30.0, 0.0));
+    let sides = || {
+        [
+            pts(&[(10.008, 0.0, 0.0), (19.992, 0.0, 0.0)]),
+            pts(&[(10.008, 6.0, 0.0), (19.992, 6.0, 0.0)]),
+        ]
+    };
+    let far = strong(held(&b, p(20.0, 3.0, 0.0), EndOrder::G1), 3.0);
+    let coarse =
+        Document::with_resolution(scx_num::units::Resolution::new(Length::from_mm(0.01)).unwrap());
+    assert!(
+        coarse.resolution().zone().mm() >= 0.01,
+        "{:?}",
+        coarse.resolution().zone()
+    );
+    let m = boundary_surface(
+        &[plane_edge(&a, 3.0), far],
+        &sides(),
+        &mut PlainCx::new().cx(&coarse),
+    )
+    .unwrap();
+    let made = Made {
+        body: m.body,
+        faces: m.faces.face,
+    };
+    let least = least_normal(&made);
+    assert!((least - 0.008).abs() < 1e-6, "{least}");
+}
+
+/// The pin's `g2_with_a_tangent_strength_keeps_the_face_curvature`, on the quarter cylinder of
+/// radius 10 about z held G2 at its open edge `(0, 10)` (the face lies at +x behind it,
+/// outward -x): the normal part of the second cross derivative is `II(sigma d, sigma d) =
+/// sigma^2 II(d, d)` and the tangent is `sigma d`, so the normal curvature across the edge,
+/// `S_vv . N / |S_v|^2`, is the face's `-1/r` at any strength. Here the loft: the held edge
+/// and a far line at `(-12, 3)`, `D = (-12, -7, 0)`, held to the face's curvature to rounding
+/// (1e-6 of `1/r`) at 0.5, 1.3 and 2.
+///
+/// The loft overhangs at 2 and does not fold: its section is the cubic with the edge's value,
+/// tangent `T = sigma a` (`a = |D| = sqrt(193)`), second derivative `K` (the face's
+/// `sigma^2 a^2 / r` toward the axis) and the far line's value, so with `E = D - T - K / 2` its
+/// derivative is `S_v = T + K v + 3 E v^2`; the closed form of its least `|S_v|` at 2 is read
+/// at 801 stations.
+#[test]
+fn g2_with_a_tangent_strength_keeps_the_face_curvature() {
+    let r = 10.0;
+    let c = quarter(r);
+    let edge = |sigma: f64| strong(held(&c, p(0.0, r, 3.0), EndOrder::G2), sigma);
+    let far = || pts(&[(-12.0, 3.0, 0.0), (-12.0, 3.0, 6.0)]);
+    let a = 193.0_f64.sqrt();
+    let sigma = 2.0;
+    let closed = (0..=800)
+        .map(|j| {
+            let w = f64::from(j) / 800.0;
+            let y = -19.3 * sigma * sigma * w + 3.0 * (9.65 * sigma * sigma - 7.0) * w * w;
+            let x = sigma * a + 3.0 * (12.0 - sigma * a) * w * w;
+            x.hypot(y)
+        })
+        .fold(f64::INFINITY, f64::min);
+    let least = least_normal(&held_near_fold(&[edge(sigma), far()]));
+    assert!((least - closed).abs() < 1e-6, "{least} against {closed}");
+    for sigma in [0.5, 1.3, 2.0] {
+        let made = held_near_fold(&[edge(sigma), far()]);
+        for i in 0..=8 {
+            let u = f64::from(i) / 8.0;
+            let (n, bend) = across(&made, u, 0.0);
+            let k = bend * n.dot(v(0.0, 1.0, 0.0)).signum();
+            assert!(
+                (k + 1.0 / r).abs() < 1e-6 / r,
+                "sigma {sigma}, u {u}: normal curvature {k} against {}",
+                -1.0 / r
+            );
+        }
+    }
+}
+
+/// The Coons half of the pin's `g2_with_a_tangent_strength_keeps_the_face_curvature`: the held
+/// edge, a line at the end angle and two cross arcs of the cylinder, at strengths 0.5, 1.3 and
+/// 2; each keeps the face's curvature across the edge to 1e-6 of `1/r`. scx refuses the
+/// network at every strength but 1 as `PastTolerance` (the fit of the cross arcs at their new
+/// end speed, bound 6.6e-5 at 0.9 up to 1.3e-3 at 3, past the zone), where the pin builds it.
+#[test]
+#[ignore = "PFTG19A"]
+fn g2_with_a_tangent_strength_keeps_the_face_curvature_on_a_coons_patch() {
+    let r = 10.0;
+    let c = quarter(r);
+    let turn = 0.6;
+    let end = core::f64::consts::FRAC_PI_2 + turn;
+    let (x, y) = (r * end.cos(), r * end.sin());
+    for sigma in [0.5, 1.3, 2.0] {
+        let made = held_near_fold_network(
+            &[
+                strong(held(&c, p(0.0, r, 3.0), EndOrder::G2), sigma),
+                pts(&[(x, y, 0.0), (x, y, 6.0)]),
+            ],
+            &[arc(r, 0.0, turn), arc(r, 6.0, turn)],
+        );
+        for i in 0..=8 {
+            let u = f64::from(i) / 8.0;
+            let (n, bend) = across(&made, u, 0.0);
+            let k = bend * n.dot(v(0.0, 1.0, 0.0)).signum();
+            assert!(
+                (k + 1.0 / r).abs() < 1e-6 / r,
+                "sigma {sigma}, u {u}: normal curvature {k} against {}",
+                -1.0 / r
+            );
+        }
+    }
+}
+
+/// A held network that builds, without the import check (see [`held_near_fold`]).
+fn held_near_fold_network(u: &[BoundaryCurve], w: &[BoundaryCurve]) -> Made<FaceId> {
+    let m = boundary_surface(u, w, &mut PlainCx::new().cx(&doc())).unwrap();
+    Made {
+        body: m.body,
+        faces: m.faces.face,
+    }
+}
+
+/// The face of `known` over the box `u x v`.
+fn known_face(known: &Surface, u: [f64; 2], w: [f64; 2]) -> Brep {
+    use scx_make::{Bound, face};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    face(
+        known,
+        &Bound::Box(Extent2d::from_intervals(
+            Extent1d::new(u[0], u[1]).unwrap(),
+            Extent1d::new(w[0], w[1]).unwrap(),
+        )),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// The distance from `q` to the curve of `edge` of `body`.
+fn gap_to_edge(body: &Brep, edge: EdgeId, q: Point3) -> f64 {
+    let EdgeShape::Curve { curve, .. } = body.edge(edge).unwrap().shape() else {
+        panic!("no curve")
+    };
+    curve
+        .invert_within(q, None, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .foot()
+        .distance
+}
+
+/// The edge of `body` whose curve passes through `q`.
+fn edge_through(body: &Brep, q: Point3) -> EdgeId {
+    body.edges()
+        .map(scx_brep::Edge::id)
+        .find(|&e| gap_to_edge(body, e, q) < 1e-6)
+        .unwrap_or_else(|| panic!("no edge through {q:?}"))
+}
+
+/// The edge `edge` of `body` as a boundary curve held to order `order`.
+fn through(body: &Brep, edge: EdgeId, order: EndOrder) -> BoundaryCurve {
+    BoundaryCurve {
+        source: CurveSource::Edge {
+            body: body.clone(),
+            edge,
+        },
+        order,
+        strength: 1.0,
+    }
+}
+
+/// The pin's `tangent_strength_at_known_corners_stays_tangent`, on the sphere of radius 20
+/// and the torus of radii 20 and 8 (the pin's sphere cap and torus patch; its bilinear sheet
+/// is no analytic surface here): the patch `u x w` of `known`, its first `u`-iso curve
+/// `(w = w0)` and first `w`-iso curve `(u = u0)` held G1 against the faces of `known` beside
+/// them (the patch continued), its far curves the patch's own edges. With the tangent
+/// strengths 0.5 and 2 on the first curve, on the cross curve and on both, the surface stays
+/// tangent to `known` along both held edges within 0.01 degrees (the fields' tolerance). Away
+/// from the edges it is not `known`: a strength other than 1 asks for another tangent length.
+fn known_corner_stays_tangent(
+    name: &str,
+    known: &Surface,
+    normal: &dyn Fn(Point3) -> Vec3,
+    u: [f64; 2],
+    w: [f64; 2],
+    cases: &[[f64; 2]],
+) {
+    let at = |a: f64, b: f64| known.point(scx_num::vector2d::Point2::new(a, b));
+    let (um, wm) = (0.5 * (u[0] + u[1]), 0.5 * (w[0] + w[1]));
+    let (du, dw) = (u[1] - u[0], w[1] - w[0]);
+    let patch = known_face(known, u, w);
+    let below = known_face(known, u, [w[0] - dw, w[0]]);
+    let left = known_face(known, [u[0] - du, u[0]], w);
+    let first_u = edge_through(&below, at(um, w[0]));
+    let first_w = edge_through(&left, at(u[0], wm));
+    let far_u = edge_through(&patch, at(um, w[1]));
+    let far_w = edge_through(&patch, at(u[1], wm));
+    for strengths in cases.iter().copied() {
+        let us = [
+            strong(through(&below, first_u, EndOrder::G1), strengths[0]),
+            through(&patch, far_u, EndOrder::G0),
+        ];
+        let vs = [
+            strong(through(&left, first_w, EndOrder::G1), strengths[1]),
+            through(&patch, far_w, EndOrder::G0),
+        ];
+        let made = held_near_fold_network(&us, &vs);
+        let f = made.body.face(made.faces).unwrap();
+        let s = f.surface();
+        let (mut worst, mut seen) = (0.0_f64, 0);
+        for k in 0..=40 {
+            let t = f64::from(k) / 40.0;
+            for uv in [(t, 0.0), (t, 1.0), (0.0, t), (1.0, t)] {
+                let uv = scx_num::vector2d::Point2::new(uv.0, uv.1);
+                let q = s.point(uv);
+                if gap_to_edge(&below, first_u, q) > 1e-6 && gap_to_edge(&left, first_w, q) > 1e-6 {
+                    continue;
+                }
+                let n = s.normal(uv, [Approach::Above; 2]).unwrap().as_vec();
+                let want = normal(q).normalized().unwrap().as_vec();
+                seen += 1;
+                worst = worst.max(n.cross(want).length().asin().to_degrees());
+            }
+        }
+        assert!(
+            seen >= 80,
+            "{name}, {strengths:?}: {seen} points on the held edges"
+        );
+        assert!(
+            worst < 0.01,
+            "{name}, {strengths:?}: {worst} degrees off along the edges"
+        );
+    }
+}
+
+const STRENGTHS: [[f64; 2]; 6] = [
+    [0.5, 1.0],
+    [1.0, 0.5],
+    [0.5, 0.5],
+    [2.0, 1.0],
+    [1.0, 2.0],
+    [2.0, 2.0],
+];
+
+fn sphere_and_torus(cases: &[[f64; 2]]) {
+    let sphere = Surface::Sphere(
+        scx_surface::Sphere::new(
+            Frame::WORLD,
+            Length::from_mm(20.0),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap(),
+    );
+    known_corner_stays_tangent(
+        "sphere",
+        &sphere,
+        &|q| q - Point3::ORIGIN,
+        [0.1, 0.2],
+        [0.35, 0.45],
+        cases,
+    );
+    let torus = Surface::Torus(
+        scx_surface::Torus::new(
+            Frame::WORLD,
+            Length::from_mm(20.0),
+            Length::from_mm(8.0),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let ring = |q: Point3| {
+        let r = q.x.hypot(q.y);
+        q - Point3::new(q.x * 20.0 / r, q.y * 20.0 / r, 0.0)
+    };
+    known_corner_stays_tangent("torus", &torus, &ring, [0.1, 0.2], [0.1, 0.2], cases);
+}
+
+/// The pin's `conditions_both_ways_on_known_surfaces` edge half (strength 1): the surface
+/// through a known sphere's and torus's curves, held G1 against the known surface on a curve
+/// and a cross curve, is tangent to it along both within 0.01 degrees.
+#[test]
+fn known_corners_are_tangent_at_strength_one() {
+    sphere_and_torus(&[[1.0, 1.0]]);
+}
+
+/// `known_corner_stays_tangent` at the strengths 0.5 and 2. scx refuses the network of
+/// circular arcs as `PastTolerance` at every strength but 1 (the fit of the cross curves at
+/// their new end speed, bound 3.6e-4 at the sphere's 0.5), where the pin builds it.
+#[test]
+#[ignore = "PFTG19A"]
+fn tangent_strength_at_known_corners_stays_tangent() {
+    sphere_and_torus(&STRENGTHS);
+}
