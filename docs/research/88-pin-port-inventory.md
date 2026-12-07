@@ -53846,3 +53846,17 @@ sampled: none. retries: none (both are decided up front: the hulls are read over
 - slow-downs: none on existing paths (fills without points take the same frame, pad, weight and checks; one `is_empty` test per round). Points add one row each.
 - solidcore bugs: none found.
 - pin-shape: none (points are a slice on the spec, refusals typed; no out-params or setters).
+
+## PF1816 as built (12-06): b27 r 1.0, which side is right
+
+**Question.** Edge 28 of `b27` rounded r 1.0 (`t_past_end`): scx 5574.282840083, the pin 5574.282822720 (1.74e-5 apart, 5.6x the round face's volume band; open since blend-pt8).
+
+**Truth.** The round's supports are exact (the R3 cylinder about x = 3, z = 4.5 and the radius-10 pocket sphere about (2.5, 50, 0)), so the balls' centres are in closed form: 2 from the cylinder's axis and 11 from the sphere's centre, and where the ball rolls over the cylinder's tangent edge onto the plane z = 7.5, on z = 6.5 and 11 from the centre. A point of a round is off the true surface by its distance to that centre curve less 1. The pin's result (its `blend_ordered` of edge 28 alone, record dumped by a pin probe) has two round faces: a rational spline (cubic along the edge, exact quadratic arcs across) and a small procedural rolled-over piece. Integrating each face's distance off the true surface over its trimmed area (Gauss-Legendre 5x5 per knot span, 4 and 8 sub-spans agree to 2e-10; script outside the repo) gives -1.73622e-5 over 7.5125 mm² for the spline (mean 2.31e-6 inside, worst 3.70e-5 inside, above the body's 2e-5 tolerance) and +5.3e-9 for the rolled-over piece. The pin's body moved onto the true surface: 5574.282822720 + 1.73622e-5 + 5.3e-9 = **5574.282840088**.
+
+**Answer.** scx is right: 5574.282840083, 5e-9 from the truth. Meshing scx's two round faces at 0.01, every point is within 7.0e-8 (round on the cylinder) and 8.5e-12 (rolled over) of the true surface. The pin is wrong: its fit lies inside the rolling-ball surface. Recorded as `bug:round-fit-inside-rolling-ball` in docs/12. No scx code changes.
+
+**Tests.** Added `t_past_end::the_r1_round_lies_on_the_rolling_balls_and_holds_the_true_volume`: each scx round face's mesh points against the closed-form centres within the face's recorded accuracy; the volume within the rounds' band (accuracy x area, 6.5e-6) of the truth; the pin's volume outside it. The existing 1e-3 check against the pin stays. None removed.
+
+Pin mapping: none (a truth check; no ledger key moves).
+
+sampled: none. retries: none. slow-downs: none (test only; no kernel code changed). solidcore bugs: `round-fit-inside-rolling-ball`. pin-shape: none.

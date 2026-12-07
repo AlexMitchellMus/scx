@@ -244,3 +244,120 @@ fn a_round_in_the_sliver_below_the_cutoff_builds_its_end_cap() {
 fn a_round_whose_planes_turn_tangent_past_an_end_runs_on_the_centre_curve() {
     builds_as_the_pin(&[(1.0, 5574.2828)]);
 }
+
+/// The distance from `p` to the centres of the balls that roll edge 28's round at r 1.0, in
+/// closed form: on the R3 round (centres 2 from its axis x = 3, z = 4.5, from its tangent
+/// edge z = 7.5 on round past x = 0) and, where the ball rolls over that edge, on the plane
+/// z = 7.5 (centres on z = 6.5, x >= 3), each 11 from the pocket's centre (2.5, 50, 0), on
+/// its y < 50 side. Each curve is sampled, then its nearest sample refined by golden-section.
+fn from_centres(p: Point3) -> f64 {
+    use core::f64::consts::PI;
+    let on_round = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        let (x, z) = (3.0 + 2.0 * c, 4.5 + 2.0 * s);
+        let y = 50.0 - (121.0 - (x - 2.5) * (x - 2.5) - z * z).sqrt();
+        Point3::new(x, y, z)
+    };
+    // the plane's centres: (x - 2.5)^2 + (y - 50)^2 = 121 - 6.5^2, from x = 3 on
+    let ring = (121.0_f64 - 6.5 * 6.5).sqrt();
+    let on_plane = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        Point3::new(2.5 + ring * c, 50.0 + ring * s, 6.5)
+    };
+    let plane_from = scx_num::fmath::atan2(-(ring * ring - 0.25).sqrt(), 0.5);
+    let nearest = |at: &dyn Fn(f64) -> Point3, lo: f64, hi: f64| {
+        let d = |t: f64| (at(t) - p).length();
+        let n = 2000;
+        let step = (hi - lo) / f64::from(n);
+        let i = (0..=n)
+            .min_by(|&a, &b| d(lo + step * f64::from(a)).total_cmp(&d(lo + step * f64::from(b))))
+            .unwrap_or(0);
+        let (mut a, mut b) = (
+            (lo + step * (f64::from(i) - 1.0)).max(lo),
+            (lo + step * (f64::from(i) + 1.0)).min(hi),
+        );
+        let g = (5.0_f64.sqrt() - 1.0) / 2.0;
+        for _ in 0..100 {
+            let (c1, c2) = (b - g * (b - a), a + g * (b - a));
+            if d(c1) < d(c2) {
+                b = c2;
+            } else {
+                a = c1;
+            }
+        }
+        d(0.5 * (a + b))
+    };
+    nearest(&on_round, PI / 2.0, 1.25 * PI).min(nearest(&on_plane, plane_from, 0.0))
+}
+
+/// Row `PF1816`: edge 28 of `b27` rounded r 1.0 lies on the true rolling-ball surface and
+/// holds the true volume. Every point of scx's round (its faces meshed at 0.01) is 1 from
+/// the balls' closed-form centres within the face's recorded accuracy. The true volume is
+/// the pin's body (5574.282822720, `blend_ordered` of edge 28 alone, its volume at 1e-12)
+/// with its rounds moved onto the true surface: the integral over each of the pin's round
+/// faces of its distance off the true surface (its rational spline round, -1.73622e-5 over
+/// 7.5125 mm^2, up to 3.70e-5 inside; its rolled-over round, +5.3e-9), 5574.282840088. scx
+/// holds that within the volume band of its round (the faces' accuracy times their area,
+/// 6.5e-6; measured, its round is within 7e-8 of the true surface and its rolled-over piece
+/// within 1e-11); the pin's own volume lies outside it (`bug:round-fit-inside-rolling-ball`).
+#[test]
+fn the_r1_round_lies_on_the_rolling_balls_and_holds_the_true_volume() {
+    const TRUE_VOLUME: f64 = 5574.282840088;
+    const PIN_VOLUME: f64 = 5574.282822720;
+    let b = b27();
+    let made = round(&b, edge_28(&b), 1.0).unwrap();
+    let rounds: Vec<_> = made
+        .faces()
+        .filter(|f| match f.surface() {
+            scx_surface::Surface::Procedural(p) => {
+                matches!(p.definition(), scx_surface::Definition::Blend(_))
+            }
+            _ => false,
+        })
+        .collect();
+    assert!(!rounds.is_empty(), "no round face");
+    let mut band = 0.0;
+    for f in &rounds {
+        let acc = f
+            .accuracy()
+            .map_or_else(|| made.resolution().zone().mm(), |a| a.length().mm());
+        let area = scx_mass::face_area(
+            *f,
+            scx_mass::RelAccuracy::new(1e-9).unwrap(),
+            &mut Scratch::new(),
+            &mut scx_num::budget::Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        band += acc * area;
+        let spec = scx_tess::TessSpec::new(Length::from_mm(0.01), made.resolution()).unwrap();
+        let mesh = scx_tess::tessellate_faces(
+            &made,
+            &spec,
+            &[f.id()],
+            &mut scx_num::budget::Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        // the positions the face's triangles use (the mesh keeps every vertex of the body)
+        let mut used: Vec<u32> = mesh.triangles.iter().flatten().copied().collect();
+        used.sort_unstable();
+        used.dedup();
+        let worst = used
+            .iter()
+            .map(|&i| (from_centres(mesh.positions[i as usize]) - 1.0).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            worst <= acc,
+            "face {:?}: {worst} off, accuracy {acc}",
+            f.id()
+        );
+    }
+    let after = volume(&made);
+    assert!(
+        (after - TRUE_VOLUME).abs() <= band,
+        "{after} against {TRUE_VOLUME} within {band}"
+    );
+    assert!((PIN_VOLUME - TRUE_VOLUME).abs() > band);
+}
