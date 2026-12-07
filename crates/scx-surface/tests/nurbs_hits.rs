@@ -14,6 +14,8 @@
 //! - a circle crossing the sphere gives its two crossings;
 //! - a circle beside the sphere at one distance all round is clear of it within a budget that
 //!   holds only if boxes are dropped along the surface's normal (N1a);
+//! - a line along `-y` crossing a thread band, whose feet run past the band's end to the side
+//!   of the box they were proved in, crosses where `C_x(u) = x0` (PF1936);
 //! - the budget and the stop end the search with their errors; a search that finishes gives
 //!   the same bits under any budget (a NURBS curve: `nurbs_curve_hits.rs`).
 
@@ -1055,4 +1057,156 @@ fn a_line_beside_a_straight_side_of_degree_two_is_no_overlap() {
     };
     assert!(!overlaps(&line([-1.0, 0.0, -100.0 * TOL], [1.0, 0.0, 0.0])));
     assert!(!overlaps(&line([-1.0, -1e-3, 0.0], [1.0, 1e-3, 0.0])));
+}
+
+/// A band over six rational arcs (weights `1`, `0.99`) climbing a helix's pitch, with a
+/// height along `z`: the side face of a cut thread (PF1936, the 024 taper thread's front
+/// view). Its points are `C(u) + v h z`, so where a line along `-y` crosses it is
+/// `C_x(u) = x0` alone.
+fn thread_band() -> NurbsSurface<3> {
+    let pts: Vec<[f64; 3]> = vec![
+        [
+            -2.0103007287747014e-13,
+            10.518571428571438,
+            14.362975084634375,
+        ],
+        [
+            -2.0103007287747014e-13,
+            10.518571428571438,
+            14.665596343937063,
+        ],
+        [-1.5286304706632212, 10.51987351190474, 14.40464175130104],
+        [-1.5286304706632212, 10.51987351190474, 14.707263010603732],
+        [-2.994413345194331, 10.086060907210305, 14.44630841796771],
+        [-2.994413345194331, 10.086060907210305, 14.748929677270398],
+        [-4.46055897863464, 9.652140604364062, 14.487975084634373],
+        [-4.46055897863464, 9.652140604364062, 14.790596343937063],
+        [-5.742573264018445, 8.81888840979729, 14.529641751301043],
+        [-5.742573264018445, 8.81888840979729, 14.83226301060373],
+        [-7.0249046542390765, 7.985429726875829, 14.571308417967709],
+        [-7.0249046542390765, 7.985429726875829, 14.873929677270398],
+        [-8.016994616781746, 6.821477547143255, 14.612975084634371],
+        [-8.016994616781746, 6.821477547143255, 14.91559634393706],
+        [-9.009329801656328, 5.65723716795518, 14.654641751301037],
+        [-9.009329801656328, 5.65723716795518, 14.957263010603727],
+        [-9.629273469311714, 4.258718441371209, 14.696308417967707],
+        [-9.629273469311714, 4.258718441371209, 14.998929677270395],
+        [-10.249370193920184, 2.8598536418364366, 14.73797508463437],
+        [-10.249370193920184, 2.8598536418364366, 15.04059634393706],
+        [-10.445693683649635, 1.3423557793575278, 14.779641751301039],
+        [-10.445693683649635, 1.3423557793575278, 15.082263010603727],
+        [
+            -10.642065405279041,
+            -0.17551740511904737,
+            14.821308417967701,
+        ],
+        [
+            -10.642065405279041,
+            -0.17551740511904737,
+            15.123929677270391,
+        ],
+        [-10.39831673367035, -1.686506300610336, 14.862975084634371],
+        [-10.39831673367035, -1.686506300610336, 15.16559634393706],
+    ];
+    let ws: Vec<f64> = vec![
+        1.0,
+        1.0,
+        0.9896069698863664,
+        0.9896069698863664,
+        1.0,
+        1.0,
+        0.9896069698863664,
+        0.9896069698863664,
+        1.0,
+        1.0,
+        0.9896069698863664,
+        0.9896069698863664,
+        1.0,
+        1.0,
+        0.9896069698863664,
+        0.9896069698863664,
+        1.0,
+        1.0,
+        0.9896069698863664,
+        0.9896069698863664,
+        1.0,
+        1.0,
+        0.9896069698863664,
+        0.9896069698863664,
+        1.0,
+        1.0,
+    ];
+    let knots = vec![
+        56.5486677646163,
+        56.5486677646163,
+        56.5486677646163,
+        56.83726551494607,
+        56.83726551494607,
+        57.12586326527583,
+        57.12586326527583,
+        57.414461015605596,
+        57.414461015605596,
+        57.70305876593537,
+        57.70305876593537,
+        57.99165651626514,
+        57.99165651626514,
+        58.2802542665949,
+        58.2802542665949,
+        58.2802542665949,
+    ];
+    NurbsSurface::new(
+        KnotVector::new(2, knots).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(13, 2, pts).unwrap(),
+        Some(Net::new(13, 2, ws).unwrap()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_line_whose_feet_run_to_the_side_of_their_box_crosses_a_thread_band() {
+    // PF1936: past the crossing the line's feet run off the band's end, to the side of
+    // the box they were proved in; Krawczyk's image there stuck out of that box by
+    // `1.3e-5` at every `t`, and cutting `t` to its rounding halted Undecided.
+    let s = Surface::from(thread_band());
+    let se =
+        Extent2d::from_bounds(56.5486677646163, 0.0, 58.2802542665949, 0.9999999999999912).unwrap();
+    let o = [-10.498985557659994, 0.8336268057277146, 15.096233360494383];
+    let at = |u: f64, v: f64| s.point(Point2::new(u, v));
+    // truth: `C_x(u) = x0` by bisection where `C_x` rises through `x0`, then `y` and `v`
+    let (mut lo, mut hi) = (58.1, 58.28);
+    assert!(at(lo, 0.0).x < o[0] && at(hi, 0.0).x > o[0]);
+    for _ in 0..200 {
+        let m = 0.5 * (lo + hi);
+        if at(m, 0.0).x < o[0] {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    let base = at(lo, 0.0);
+    let h = at(lo, 1.0).z - base.z;
+    let (t_true, v_true) = (o[1] - base.y, (o[2] - base.z) / h);
+    assert!(t_true > 1.0 && (0.0..1.0).contains(&v_true));
+    for far in [3.0, 30.0] {
+        let ce = Extent1d::new(0.0, far).unwrap();
+        let got = intersect_curve(
+            &line(o, [0.0, -1.0, 0.0]),
+            &ce,
+            &s,
+            &se,
+            Resolution::DEFAULT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let got = points(&got);
+        // the line starts on the band's top rim, then crosses it once
+        assert_eq!(got.len(), 2, "{far}: {got:?}");
+        assert!(got[0].0.abs() <= 1e-9, "{got:?}");
+        let (t, p, contact) = got[1];
+        assert_eq!(contact, Contact::Crossing, "{far}");
+        assert!((t - t_true).abs() <= 1e-6, "{far}: {t} vs {t_true}");
+        assert!((p - at(lo, v_true)).length() <= 1e-6, "{p:?}");
+    }
 }

@@ -12,17 +12,22 @@
 //! ([`Part::Everywhere`](crate::Part::Everywhere), [`scx_surface::collapses_everywhere`]).
 //! A cone past its apex and a fold over part of a face are not whole collapses and are not
 //! dropped. Every edge of a dropped face to a face that stays must be proved tangent all along
-//! (two fins, within [`TANGENT_ANGLE`]); an edge between two dropped faces (the mitre of two
-//! rounds meeting at a corner) goes with both (row `PF1404`). The face is then a rolling-ball
-//! round of radius at most the wall, so the body is the opening of the body without it,
-//! `delete(body, C)`, and both erode alike.
+//! (two fins, within [`TANGENT_ANGLE`]), or, where it is not tangent, concave all along (an
+//! end of the round where it runs into a face it meets inside the material: a lobe's top round
+//! ending on the wall the lobe stands against, the pin's #25686 lobes, which the pin's
+//! executive mates across as it mates every edge of a collapsed face); an edge between two
+//! dropped faces (the mitre of two rounds meeting at a corner) goes with both (row `PF1404`).
+//! The face is then a rolling-ball round of radius at most the wall, whose balls at a concave
+//! end lie in the material past the face it ends on, so the body is the opening of the body
+//! without it, `delete(body, C)`, and both erode alike: a ball of the wall's radius `t >= r`
+//! inside the body is a union of balls of radius `r` inside it.
 //! The cavity is the offset of that body, and the shell the body less it (the Boolean).
 //! A set with an edge not proved tangent drops nothing, and a face with no neighbour (a
 //! whole ball) is no round and is not dropped.
 
 use std::collections::BTreeSet;
 
-use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
+use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_along};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeShape, FaceId};
 use scx_local::TANGENT_ANGLE;
@@ -86,7 +91,18 @@ pub(crate) fn collapsing(
                 return Ok(BTreeSet::new());
             }
             match tangent_all_along(body, e, TANGENT_ANGLE, &mut budget, stop) {
-                Ok(Tangency::Tangent { .. }) => {}
+                Ok(Tangency::Tangent { .. }) => continue,
+                Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+                Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+                Ok(Tangency::NotTangent { .. }) => {}
+                Ok(_) | Err(_) => return Ok(BTreeSet::new()),
+            }
+            // An end where the round runs into a face it meets concave all along (a lobe's
+            // top round ending on the wall the lobe stands against): the rolling balls there
+            // lie in the material past that face too, so the round is still the opening of
+            // the body without it (module docs).
+            match convex_along(body, e, TANGENT_ANGLE, &mut budget, stop) {
+                Ok(ConvexAlong::Concave) => {}
                 Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
                 Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
                 Ok(_) | Err(_) => return Ok(BTreeSet::new()),
