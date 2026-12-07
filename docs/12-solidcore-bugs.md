@@ -361,6 +361,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-blend/tests/chamfer_angle.rs`; research 74 §79; research 80, "BL30 as built".
 - Seen: earlier pin. The current source still measures the wedge at the edge's middle (`wedge_at_middle`); not run again.
 
+### `shell-notch-wall-ends-at-step`
+
+**Shelling a rounded rim cut by a notch, open at the top, leaves the wall beside the notch thinner than asked under the opening.**
+
+- Input: a cylinder of radius 1.5 and height 4, its top rim rounded 0.3, less the notch `|x| <= 0.18, 1.32 <= y <= 1.68, z >= 2.5`, shelled 0.15 inward with the top open and extended joins (#26798, solidcraft #26773).
+- Truth: 6.35172185512 (closed form by z slices, the pin's own test's hand value, recomputed in scx's test). The cavity is the intersection of the faces' insets: the notch's back wall inset `y <= 1.17` runs on through the step from the round's inset (radius 1.2, z 3.85) up to the opening.
+- solidcore: 6.3501179371. Its merge ends the back wall's inset at z = 3.85, so the sliver `y > 1.17, r < 1.2, 3.85 <= z <= 4` (0.00160392) stays in the cavity, and the wall there is under 0.15 thick. Its own test takes either value.
+- scx: right (6.351721855122, to 1e-12), through the feature split (the rounded cup's inset less the notch grown by the wall).
+- Evidence: `crates/scx-offset/tests/crossing_lenses.rs`, `a_notch_through_a_round_under_the_open_top_shells_to_its_closed_form`.
+- Seen: current pin.
+
 ### `shell-of-hollow-body-fills-its-void`
 
 **Shelling a body that already has a void fills the void in.**
