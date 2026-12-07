@@ -338,3 +338,199 @@ fn the_closed_forms_branches_carry_few_vertices() {
         assert!(c.iter().all(|n| *n <= most), "{name}: {c:?}");
     }
 }
+
+/// The arc run's lead out of the corner's plane (PF1751): a cylinder of the tube's radius
+/// along `y`, its axis on the tangent of the tube's centre circle at the corner, ending on
+/// the start meridian's plane, over the half turn the check's face 13 keeps (`x >= 20`).
+fn lead() -> (Surface, Extent2d) {
+    let c = Cylinder::new(
+        Frame::new(Point3::new(20.0, -2.20401, 0.0), Vec3::Y, -Vec3::X).unwrap(),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    (
+        Surface::Cylinder(c),
+        ex(
+            3.141592653589784,
+            0.20400999999999925,
+            9.424777960769394,
+            2.2040100000000016,
+        ),
+    )
+}
+
+/// The tube as the check's face 14 carries it, its uv box reaching past the start meridian
+/// (`u < 0`) by its pcurves' hull, and round more than a whole turn of the tube.
+fn lead_tube() -> (Surface, Extent2d) {
+    let t = Torus::new(
+        Frame::new(Point3::new(20.0, 0.0, 10.0), Vec3::X, -Vec3::Z).unwrap(),
+        Length::from_mm(10.0),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    (
+        Surface::Torus(t),
+        ex(
+            -0.0014036101927111801,
+            -0.2500125751467192,
+            0.25000000000000067,
+            0.7630162403241608,
+        ),
+    )
+}
+
+/// `a` against `b`, at the resolution `1e-5`, each branch within `within`.
+fn traced_pair(a: &(Surface, Extent2d), b: &(Surface, Extent2d), within: f64) -> Traced {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let acc = |s: &Surface| {
+        let mm = if matches!(s, Surface::Torus(_)) {
+            1.1066519668199048e-6
+        } else {
+            0.0
+        };
+        Accuracy::new(Length::from_mm(mm)).unwrap()
+    };
+    intersect(
+        &a.0,
+        &a.1,
+        &b.0,
+        &b.1,
+        [acc(&a.0), acc(&b.0)],
+        res,
+        Length::from_mm(within),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// The distances of `p` from the lead and from its tube.
+fn lead_off(p: [f64; 3]) -> [f64; 2] {
+    let [x, y, z] = p;
+    let cyl = (hypot(x - 20.0, z) - 2.0).abs();
+    let rho = hypot(y, z - 10.0);
+    let tor = (hypot(rho - 10.0, x - 20.0) - 2.0).abs();
+    [cyl, tor]
+}
+
+/// A touching pair's branches (`general::tube` "Touching"): the contact arcs on the
+/// meridian `y = 0` (`(x - 20)^2 + z^2 = 4`), the crossing arcs on the loop
+/// (`y^2 = 4 R r |cos tau|`), every vertex on both surfaces, each certificate within
+/// `within`; returns the
+/// contact and crossing branches' counts and the crossing arcs' farthest `|y|`.
+fn touching(t: &Traced, within: f64) -> (usize, usize, f64) {
+    assert!(t.owed.is_none(), "{:?}", t.owed);
+    assert!(t.coincident.is_empty() && t.touches.is_empty());
+    let (mut contact, mut crossing, mut far) = (0, 0, 0.0_f64);
+    for b in &t.branches {
+        let on = b.certificate.on_surface.map(|o| match o {
+            OnSurface::Within(l) => l.mm(),
+            other @ OnSurface::Exact => panic!("{other:?}"),
+        });
+        let (to, meridian) = match b.certificate.curve {
+            CurveBound::ToSurfaces(d) => (d.mm(), true),
+            CurveBound::ToIntersection(d) => (d.mm(), false),
+        };
+        assert!(
+            to <= within && on.iter().all(|o| *o <= within),
+            "{:?}",
+            b.certificate
+        );
+        let c = &b.curve;
+        for w in c.knots().windows(2) {
+            let p = c.point(w[0], scx_nurbs::Approach::Above).unwrap();
+            let [dc, dt] = lead_off(p);
+            assert!(dc <= 1e-12 && dt <= 1e-12, "{p:?} {dc} {dt}");
+            if meridian {
+                assert!(p[1].abs() <= 1e-12, "{p:?}");
+            } else {
+                far = far.max(p[1].abs());
+            }
+        }
+        if meridian {
+            contact += 1;
+        } else {
+            crossing += 1;
+        }
+    }
+    (contact, crossing, far)
+}
+
+/// PF1751: the out-of-plane corner's check pair, the arc run's lead against the tube, which
+/// touch along the start meridian. The check's ask refused `Unresolved` at `(20, 0, -2)`: the
+/// tube's box reaches past the meridian, so `analytic::bend` (which needs the extents on
+/// either side of it) declines, and the general method cannot trace a contact curve. The
+/// closed form gives the lead's half of the meridian (two contact arcs, split at the node
+/// `(22, 0, 0)`) and the loop's two short stretches from that node into the box's overshoot
+/// (`y < 0`, under 0.1 long), at the union's bar and the check's, in either order.
+#[test]
+fn a_leg_touching_its_tube_along_a_meridian_meets_it_in_closed_form() {
+    for within in [1e-5, 1e-5 / 16.0] {
+        for first in [true, false] {
+            let t = if first {
+                traced_pair(&lead(), &lead_tube(), within)
+            } else {
+                traced_pair(&lead_tube(), &lead(), within)
+            };
+            let node = Point3::new(22.0, 0.0, 0.0);
+            let crossing: Vec<&Point3> = t
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Crossing)
+                .map(|n| &n.point)
+                .collect();
+            assert_eq!(crossing.len(), 1, "{:?}", t.nodes);
+            assert!((*crossing[0] - node).length() <= 1e-12, "{crossing:?}");
+            let (contact, cross, far) = touching(&t, within);
+            assert_eq!((contact, cross), (2, 2), "{within} {first}");
+            assert!(far > 0.0 && far < 0.1, "{far}");
+        }
+    }
+}
+
+/// The same pair over the whole lead (both halves, `y` from -10 to 10) and the whole tube,
+/// its seam away from the meridian: the whole circle in contact and the whole loop, which
+/// reaches `|y| = 2 sqrt(R r)` at the circle's far side (`tau = pi`).
+#[test]
+fn a_touching_pair_over_whole_surfaces_gives_the_circle_and_the_loop() {
+    let c = Cylinder::new(
+        Frame::new(Point3::new(20.0, -10.0, 0.0), Vec3::Y, -Vec3::X).unwrap(),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let whole_lead = (Surface::Cylinder(c), ex(0.0, 0.0, 12.566370614359172, 20.0));
+    let t = Torus::new(
+        Frame::new(Point3::new(20.0, 0.0, 10.0), Vec3::X, Vec3::Z).unwrap(),
+        Length::from_mm(10.0),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let whole_tube = (Surface::Torus(t), ex(0.0, 0.0, 1.0, 1.0));
+    for first in [true, false] {
+        let t = if first {
+            traced_pair(&whole_lead, &whole_tube, 1e-5)
+        } else {
+            traced_pair(&whole_tube, &whole_lead, 1e-5)
+        };
+        let (contact, cross, far) = touching(&t, 1e-5);
+        assert!(contact >= 2 && cross >= 2, "{contact} {cross}");
+        let lobe = 2.0 * 20.0_f64.sqrt();
+        assert!((far - lobe).abs() < 1e-3, "{far} {lobe}");
+        let nodes: Vec<Point3> = t
+            .nodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Crossing)
+            .map(|n| n.point)
+            .collect();
+        for q in [Point3::new(22.0, 0.0, 0.0), Point3::new(18.0, 0.0, 0.0)] {
+            assert!(
+                nodes.iter().any(|p| (*p - q).length() <= 1e-12),
+                "{q:?} {nodes:?}"
+            );
+        }
+    }
+}
