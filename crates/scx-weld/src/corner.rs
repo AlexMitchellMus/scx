@@ -23,9 +23,10 @@
 //!
 //! Everything else is refused with its cause ([`CornerWhy`]).
 
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::op::Cx;
-use scx_make::{MakeError, Turn, block, revolve};
+use scx_make::{MakeError, Span, Turn, blended_revolve, block, prism, revolve};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::EFF_ZERO_RAD;
@@ -163,10 +164,12 @@ pub enum CornerWhy {
     NoFloor,
     /// One bead turns inside and the other outside.
     Mixed,
-    /// Below 90° inside, a wall is not a plane (each bead is cut in the other's plane).
+    /// Below 90° inside, a wall is not a plane (each bead is cut in the other's plane); or
+    /// wrapped outside with a wall leaning out over its bead, a wall is not a plane (the
+    /// part's corner is cut from the wrap behind both walls' planes).
     WallNotPlane,
-    /// A wall is not square to the floor at the corner to the weld's fit (the cut's block
-    /// and the wrap are sized for a square wall).
+    /// Below 90° inside or mitred outside, a wall is not square to the floor at the corner
+    /// to the weld's fit (the cut's block and the mitre are sized for a square wall).
     WallNotSquare,
     /// Below 90° inside, a bead is no longer than its part behind the other's wall.
     TooShort,
@@ -175,11 +178,14 @@ pub enum CornerWhy {
     NotStraight,
     /// Outside, the floor is not a plane (its normal is the turning axis).
     FloorNotPlane,
-    /// Outside, the two beads' legs differ on the floor or on the walls.
+    /// Mitred outside, the two beads' legs differ on the floor or on the walls.
     LegsDiffer,
-    /// Outside, the first bead's end turned onto the second's misses it by more than the
-    /// weld's fit.
+    /// Mitred outside, the first bead's end turned onto the second's misses it by more than
+    /// the weld's fit.
     TurnedGap,
+    /// Wrapped outside, a wall leans back from its bead past the weld's fit: the wrap's
+    /// section would reach behind its turning axis (the pin refuses the corner too).
+    LeansAway,
 }
 
 impl CornerWhy {
@@ -202,6 +208,7 @@ impl CornerWhy {
             Self::FloorNotPlane => "floor_not_plane",
             Self::LegsDiffer => "legs_differ",
             Self::TurnedGap => "turned_gap",
+            Self::LeansAway => "leans_away",
         }
     }
 }
@@ -252,6 +259,22 @@ impl CornerEnd {
         Some((rise - axis * rise.dot(axis)).length())
     }
 
+    /// How the wall (support `w`) stands over the floor (support `j`) at the end (the pin's
+    /// `wrap_end`): how far its toe stands out over the bead from the floor's normal through
+    /// the root (negative: back from it), the wall's lean off square to the floor in degrees
+    /// (signed alike), and the wall's unit normal toward the bead.
+    fn stand(&self, j: usize, w: usize) -> Option<(f64, f64, Vec3)> {
+        let u = self.toward(j)?;
+        let rise = *self.end.feet.get(w)? - self.end.root;
+        let off = rise.dot(u);
+        let lean = fmath::atan2(off, (rise - u * off).length()).to_degrees();
+        let mut normal = self.end.away.cross(self.toward(w)?).normalized()?.as_vec();
+        if normal.dot(u) < 0.0 {
+            normal = -normal;
+        }
+        Some((off, lean, normal))
+    }
+
     /// The end's profile from the floor's toe (support `floor`) to the wall's.
     fn profile(&self, floor: usize) -> Profile {
         let mut points: Vec<Point3> = Vec::with_capacity(self.end.rows.len());
@@ -273,13 +296,23 @@ impl CornerEnd {
     }
 }
 
-/// The outside corner's piece: end `end` of the corner's ends (its floor support `floor`)
-/// turned by `angle` about the line through its root along `axis`.
+/// The outside corner's piece: end `end` of the corner's ends turned by `angle` about the
+/// line through its root along `axis` while its section blends into end `other`'s (their
+/// floor supports `floors`). Where a wall leans out over its bead, `corner` holds both
+/// walls' unit normals toward their beads and the block's reach: the part's corner is cut
+/// from the piece behind both walls' planes; `lean` is then the larger lean in degrees,
+/// what the user is told ([`Leaning`](crate::Leaning)). `plain` where the first end's
+/// profile turned meets the second's within the weld's fit: the blend is then the plain
+/// revolve of the first, made with its exact surfaces.
 pub(crate) struct Wrap {
     pub end: usize,
-    pub floor: usize,
+    pub other: usize,
+    pub floors: [usize; 2],
     pub axis: Vec3,
     pub angle: f64,
+    pub corner: Option<([Vec3; 2], f64)>,
+    pub lean: Option<f64>,
+    pub plain: bool,
 }
 
 /// What a corner adds: the cuts on each end's bead (by end index), the wraps, and how far
@@ -447,17 +480,11 @@ fn pair(
         }
         return Ok(());
     }
-    // an outside corner: a planar floor; two beads wrapped unless a mitre is asked, more
-    // mitred (an L of sheets welded on both sides); either way two beads of the same legs
-    // (until the wrap blends one section into the other)
-    let mitre = count != 2 || outside == OutsideCorner::Mitre;
+    // an outside corner: a planar floor, whose normal (exact for a plane) is the turning
+    // axis, turning `ua` to `ub`
     if !(ea.planar(ja) && eb.planar(jb)) {
         return Err(CornerWhy::FloorNotPlane);
     }
-    if ea.leg(ja) != eb.leg(jb) || ea.leg(wa) != eb.leg(wb) {
-        return Err(CornerWhy::LegsDiffer);
-    }
-    // the floor's normal, exact for a plane, is the turning axis, turning `ua` to `ub`
     let Some(&normal) = ea.end.root_normals.get(ja) else {
         return Err(CornerWhy::NoFloor);
     };
@@ -466,18 +493,60 @@ fn pair(
     } else {
         -normal
     };
+    let angle = fmath::acos(ua.dot(ub).clamp(-1.0, 1.0));
+    // two beads: wrapped round, the section blending from the first's to the second's,
+    // whatever their legs and faces and however the walls lean (the pin's Q06), unless a
+    // mitre is asked (Q03)
+    if count == 2 && outside == OutsideCorner::Wrap {
+        let (Some(sa), Some(sb)) = (ea.stand(ja, wa), eb.stand(jb, wb)) else {
+            return Err(CornerWhy::NoFloor);
+        };
+        // a wall leaning back puts the section behind the axis; one leaning out turns into
+        // the part's corner, which is cut from the piece behind both walls' planes, so both
+        // must then be planes
+        if sa.0 < -FIT || sb.0 < -FIT {
+            return Err(CornerWhy::LeansAway);
+        }
+        let over = sa.0 > FIT || sb.0 > FIT;
+        if over && !(ea.planar(wa) && eb.planar(wb)) {
+            return Err(CornerWhy::WallNotPlane);
+        }
+        let lead = ea.legs[0].max(ea.legs[1]).max(eb.legs[0]).max(eb.legs[1]) + sagitta.abs();
+        let leaning = sa.0.abs() > FIT || sb.0.abs() > FIT;
+        // the blend of two sections the turn carries one onto the other within the fit is
+        // their revolve: made as one, its walls the exact surfaces of revolution (planes,
+        // cones, tori) rather than the blend's NURBS form of them
+        let turned = ea.profile(ja).turned(ea.end.root, axis, angle);
+        let plain = turned_gap(&turned, &eb.profile(jb)).is_some_and(|g| g <= FIT);
+        let lean = if sa.1.abs() >= sb.1.abs() { sa.1 } else { sb.1 };
+        out.wraps.push(Wrap {
+            end: a,
+            other: b,
+            floors: [ja, jb],
+            axis,
+            angle,
+            corner: over.then_some(([sa.2, sb.2], 4.0 * lead)),
+            lean: leaning.then_some(lean),
+            plain,
+        });
+        return Ok(());
+    }
+    // mitred on request, or more beads (an L of sheets welded on both sides): the outside
+    // pair is mitred, two beads of the same legs
+    if ea.leg(ja) != eb.leg(jb) || ea.leg(wa) != eb.leg(wb) {
+        return Err(CornerWhy::LegsDiffer);
+    }
     if off(ea, ja, wa) + off(eb, jb, wb) > FIT {
         return Err(CornerWhy::WallNotSquare);
     }
     // the first end's profile turned to the second's meets it within the weld's fit, the
     // gap bounded over the whole profile
-    let angle = fmath::acos(ua.dot(ub).clamp(-1.0, 1.0));
     let turned = ea.profile(ja).turned(ea.end.root, axis, angle);
     let receiving = eb.profile(jb);
     if !turned_gap(&turned, &receiving).is_some_and(|g| g <= FIT) {
         return Err(CornerWhy::TurnedGap);
     }
-    if mitre {
+    {
         // each bead carried past the vertex along its own line and kept to its cell,
         // `(p - v)·a_i >= (p - v)·a_j` (`a` the beads' directions away from the vertex): a
         // block behind the plane between the two cells is cut from each. Straight joints
@@ -501,14 +570,7 @@ fn pair(
             out.cuts.push((me, cut));
             out.carry.push((me, carry));
         }
-        return Ok(());
     }
-    out.wraps.push(Wrap {
-        end: a,
-        floor: ja,
-        axis,
-        angle,
-    });
     Ok(())
 }
 
@@ -574,40 +636,51 @@ fn turned_gap(a: &Profile, b: &Profile) -> Option<f64> {
 }
 
 /// Why a corner's block or wrap is not made: its frame has no direction, its profile is
-/// not a region, or the maker refused it.
+/// not a region, the maker refused it, or the wrap's corner was not cut.
 #[derive(Debug)]
 pub(crate) enum PieceFault {
     Frame,
     Profile(PlanarError),
     Make(MakeError),
+    Boolean(BooleanError),
 }
 
-/// The outside corner's piece (the pin's rotational sweep of the end's rungs and section):
-/// the end's section, closed by its two rungs, turned about the floor's normal through
-/// the root.
-pub(crate) fn wrap(e: &CornerEnd, w: &Wrap, cx: &mut Cx<'_>) -> Result<Brep, PieceFault> {
-    let root = e.end.root;
+/// End `e`'s profile (floor support `floor`) in the half-plane through the axis along `x`
+/// (the line through `root` along the unit `axis`; the pin's `wrap_end`): from the root along
+/// the floor to its toe, the end section to the wall's toe, and back to the root, each
+/// point read as its distance out along `x` and its height along `axis`. A point off that
+/// half-plane past the weld's fit is [`PieceFault::Frame`]; one within the fit behind the
+/// axis is on it.
+fn wrap_end(
+    e: &CornerEnd,
+    floor: usize,
+    root: Point3,
+    axis: Vec3,
+    x: Vec3,
+    cx: &Cx<'_>,
+) -> Result<Region, PieceFault> {
     let defect = || PieceFault::Frame;
-    let floor_toe = *e.end.feet.get(w.floor).ok_or_else(defect)?;
-    let out = floor_toe - root;
-    let x = (out - w.axis * out.dot(w.axis))
-        .normalized()
-        .ok_or_else(defect)?
-        .as_vec();
-    let frame = Frame::new(root, x.cross(w.axis), x).ok_or_else(defect)?;
-    let flat = |p: Point3| {
+    let side = axis.cross(x);
+    let flat = |p: Point3| -> Result<Point2, PieceFault> {
         let d = p - root;
-        Point2::new(d.dot(x), d.dot(w.axis))
+        if d.dot(side).abs() > FIT {
+            return Err(defect());
+        }
+        let r = d.dot(x);
+        Ok(Point2::new(
+            if (-FIT..0.0).contains(&r) { 0.0 } else { r },
+            d.dot(axis),
+        ))
     };
-    let profile = e.profile(w.floor);
+    let profile = e.profile(floor);
     let (Some(&first), Some(&last)) = (profile.points.first(), profile.points.last()) else {
         return Err(defect());
     };
-    let (p0, f, g) = (Point2::new(0.0, 0.0), flat(first), flat(last));
+    let (p0, f, g) = (flat(root)?, flat(first)?, flat(last)?);
     let crown = match profile.points.len() {
         2 => Segment::Line { start: f, end: g },
         5 => {
-            let apex = flat(*profile.points.get(2).ok_or_else(defect)?);
+            let apex = flat(*profile.points.get(2).ok_or_else(defect)?)?;
             let centre = circumcentre(f, apex, g).ok_or_else(defect)?;
             let turn = (apex.x - f.x) * (g.y - f.y) - (apex.y - f.y) * (g.x - f.x);
             Segment::Arc {
@@ -629,13 +702,92 @@ pub(crate) fn wrap(e: &CornerEnd, w: &Wrap, cx: &mut Cx<'_>) -> Result<Brep, Pie
         crown,
         Segment::Line { start: g, end: p0 },
     ];
-    let region =
-        Region::new(outer, Vec::new(), cx.doc.resolution()).map_err(PieceFault::Profile)?;
-    let turn = Turn::Partial {
-        from: 0.0,
-        to: w.angle,
+    Region::new(outer, Vec::new(), cx.doc.resolution()).map_err(PieceFault::Profile)
+}
+
+/// The outside corner's piece (the pin's `wrap_piece`): end `ea`'s profile turned about the
+/// floor's normal through its root to end `eb`'s, the section blending from the first's
+/// into the second's ([`wrap_end`], [`blended_revolve`]), any legs and sections (the plain
+/// [`revolve`] of the first where the turn carries it onto the second within the fit). Where a
+/// wall leans out over its bead the part's corner, the block behind both walls' planes
+/// ([`corner_wedge`]), is cut from the piece. With the work its cut took.
+pub(crate) fn wrap(
+    ea: &CornerEnd,
+    eb: &CornerEnd,
+    w: &Wrap,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, u64), PieceFault> {
+    let root = ea.end.root;
+    let defect = || PieceFault::Frame;
+    let [ja, jb] = w.floors;
+    let floor_toe = *ea.end.feet.get(ja).ok_or_else(defect)?;
+    let out = floor_toe - root;
+    let x = (out - w.axis * out.dot(w.axis))
+        .normalized()
+        .ok_or_else(defect)?
+        .as_vec();
+    let frame = Frame::new(root, x.cross(w.axis), x).ok_or_else(defect)?;
+    // `x` turned `angle` about the axis: the second end's half-plane
+    let (sin, cos) = fmath::sin_cos(w.angle);
+    let xb = x * cos + w.axis.cross(x) * sin;
+    let from = wrap_end(ea, ja, root, w.axis, x, cx)?;
+    let piece = if w.plain {
+        let turn = Turn::Partial {
+            from: 0.0,
+            to: w.angle,
+        };
+        revolve(&from, &frame, turn, cx)
+            .map_err(PieceFault::Make)?
+            .body
+    } else {
+        let to = wrap_end(eb, jb, root, w.axis, xb, cx)?;
+        blended_revolve(&from, &to, &frame, w.angle, cx)
+            .map_err(PieceFault::Make)?
+            .body
     };
-    Ok(revolve(&region, &frame, turn, cx)
+    let Some(([na, nb], reach)) = w.corner else {
+        return Ok((piece, 0));
+    };
+    let wedge = corner_wedge(root, na, nb, reach, cx)?;
+    let done = boolean(&piece, &wedge, BooleanOp::Subtract, cx).map_err(PieceFault::Boolean)?;
+    Ok((done.body, done.report.work))
+}
+
+/// The block of a part's outside corner at `at` between two planar walls of unit normals
+/// `na` and `nb` (toward their beads, out of the part; the pin's `corner_wedge`): every
+/// point behind both walls' planes within `reach` of their line, along that line `reach`
+/// either way.
+fn corner_wedge(
+    at: Point3,
+    na: Vec3,
+    nb: Vec3,
+    reach: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, PieceFault> {
+    let e = na.cross(nb).normalized().ok_or(PieceFault::Frame)?.as_vec();
+    // each wall's direction square to the corner's line, into the part along it
+    let mut ta = e.cross(na);
+    if ta.dot(nb) > 0.0 {
+        ta = -ta;
+    }
+    let mut tb = e.cross(nb);
+    if tb.dot(na) > 0.0 {
+        tb = -tb;
+    }
+    let x = ta.normalized().ok_or(PieceFault::Frame)?.as_vec();
+    let frame = Frame::new(at - e * reach, e, x).ok_or(PieceFault::Frame)?;
+    let y = e.cross(x);
+    let flat = |v: Vec3| Point2::new(v.dot(x) * reach, v.dot(y) * reach);
+    let corners = [Point2::new(0.0, 0.0), flat(ta), flat(ta + tb), flat(tb)];
+    let sides = corners
+        .iter()
+        .zip(corners.iter().cycle().skip(1))
+        .map(|(&start, &end)| Segment::Line { start, end })
+        .collect();
+    let region =
+        Region::new(sides, Vec::new(), cx.doc.resolution()).map_err(PieceFault::Profile)?;
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(2.0 * reach));
+    Ok(prism(core::slice::from_ref(&region), &frame, span, cx)
         .map_err(PieceFault::Make)?
         .body)
 }
