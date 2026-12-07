@@ -9,7 +9,7 @@ use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, FaceId, Origin};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -176,61 +176,69 @@ fn parts_drafted_beside_a_notch_inside_their_tops_are_their_closed_forms() {
     assert!(fails.is_empty(), "{fails:#?}");
 }
 
-/// #18252: with the notch about (0, 10), through the rim, the drafted side and the notch's
-/// wall part near the corner where they met the top (leaning in, the side passes inside the
-/// notch's 8.8 from the axis, leaning out outside its 11.2): the draft is refused naming the
-/// drafted face beside the notch and the notch's wall, proved apart past the tolerance, as the
-/// pin refuses it (`SideMissesFace`). The right bodies need the notch's wall cut back or
-/// deleted. A round side leaning in now builds (row `PF1446`, the pin's 44645.6729051 for the
-/// frustum: the notch lies inside the old wall, so the body less the radial sweep; scx-local's
-/// `a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form`), and so does
-/// the block leaning in: its notch lies wholly past the new side and comes off first (row
-/// `PF1748`, the pin's #18252 `move_onto_past`; the pin's own pass fails there and it refuses
-/// `SideMissesFace`), the drafted block's closed form. Leaning out all three stay refused.
+/// #18252: with the notch about (0, 10), through the rim. Leaning in, the side passes inside
+/// the notch's 8.8 from the axis: a round side builds (row `PF1446`, the pin's 44645.6729051
+/// for the frustum: the notch lies inside the old wall, so the body less the radial sweep;
+/// scx-local's `a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form`),
+/// and the cylinder's and the block's notch lies wholly past the new side and comes off first
+/// (row `PF1748`, the pin's #18252 `move_onto_past`; the pin refuses the block,
+/// `SideMissesFace`): the drafted part's closed form. Leaning out (row `PF1764`, the pin's
+/// `covered_recess`), the side passes outside the notch's 11.2 from the axis over its whole
+/// height (the cylinder and the block 12.096 at z = 40, the frustum's top 12.812), so the notch
+/// closes into a pocket: the drafted part less the notch's whole disc over its 10 of height,
+/// the pin's 20138.347563289 (cylinder), 25653.301548989 (block) and 58045.321477400
+/// (frustum), with the pin's counts: the band with its seam, the floor's disc and a circle in
+/// the top, [5, 6, 4] faces, edges and vertices for the round parts, [8, 15, 10] for the block.
 #[test]
-fn parts_drafted_past_a_notch_in_their_rims_are_refused_naming_its_wall() {
+fn parts_drafted_past_a_notch_in_their_rims_build_to_their_closed_forms() {
     let three = 3f64.to_radians();
     let neutral = Plane::new(Frame::WORLD);
     for kind in ["frustum", "cylinder", "block"] {
         let b = less(&part(kind), &notch(10.0));
-        let wall = b
-            .faces()
-            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 1.2).abs() < 1e-9))
-            .unwrap()
-            .id();
         let faces = sides(&b);
         for angle in [three, -three] {
+            let d =
+                with_cx(|cx| scx_offset::draft_faces(&b, &faces, &neutral, UnitVec3::Z, angle, cx))
+                    .unwrap_or_else(|e| panic!("{kind} {angle}: {e:?}"));
+            assert_eq!(class(&d.body), Class::Solid, "{kind} {angle}");
+            let got = vol(&d.body);
             if angle > 0.0 {
-                let d = with_cx(|cx| {
-                    scx_offset::draft_faces(&b, &faces, &neutral, UnitVec3::Z, angle, cx)
-                })
-                .unwrap();
-                assert_eq!(class(&d.body), Class::Solid, "{kind}");
-                // the block's notch is passed whole and comes off (PF1748), and so is the
-                // cylinder's: each is the drafted part
+                // the frustum's bite is scx-local's test
                 if kind != "frustum" {
-                    let (got, want) = (vol(&d.body), drafted(kind, angle));
+                    let want = drafted(kind, angle);
                     assert!((got - want).abs() < 1e-9 * want, "{kind}: {got} vs {want}");
                 }
                 continue;
             }
-            let e =
-                with_cx(|cx| scx_offset::draft_faces(&b, &faces, &neutral, UnitVec3::Z, angle, cx))
-                    .unwrap_err();
-            let scx_offset::OffsetError::Local(scx_local::LocalError::Refused(
-                scx_local::LocalRefusal::Draft(scx_local::DraftRefusal::MissesWall {
-                    face,
-                    wall: named,
-                    clear,
-                    ..
-                }),
-            )) = e
-            else {
-                panic!("{kind} {angle}: {e:?}");
+            let want = drafted(kind, angle) - PI * 1.44 * 10.0;
+            assert!(
+                (got - want).abs() < 1e-9 * want,
+                "{kind} out: {got} vs {want}"
+            );
+            let counts = [
+                d.body.faces().count(),
+                d.body.edges().count(),
+                d.body.vertices().count(),
+            ];
+            let pin = if kind == "block" {
+                [8, 15, 10]
+            } else {
+                [5, 6, 4]
             };
-            assert!(faces.contains(&face), "{kind} {angle}: {face:?}");
-            assert_eq!(named, wall, "{kind} {angle}");
-            assert!(clear > 1e-5, "{kind} {angle}: {clear}");
+            assert_eq!(counts, pin, "{kind} out");
+            // the pocket's wall and floor stand for the notch's (new faces, each from one face
+            // the draft took away); every other face is the part's own
+            let made: Vec<_> = d
+                .body
+                .faces()
+                .filter_map(|f| d.changes.faces.origins(f.id()))
+                .map(|os| match os.as_slice() {
+                    [Origin::Face(g)] if d.body.face(*g).is_none() && b.face(*g).is_some() => *g,
+                    other => panic!("{kind} out: {other:?}"),
+                })
+                .collect();
+            assert_eq!(made.len(), 2, "{kind} out: {made:?}");
+            assert_ne!(made[0], made[1], "{kind} out");
         }
     }
 }

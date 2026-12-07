@@ -156,7 +156,7 @@ fn at(s: &NurbsSurface<3>, u: f64, v: f64) -> Point3 {
     Point3::from_array(s.point([u, v], [Approach::Above; 2]).unwrap())
 }
 
-/// Every span proved within `tol`, and nothing raised.
+/// Every span proved within `tol` (else the loft is refused at the cap).
 fn assert_certified(m: &Made<SpaceLoft>, rails: usize, tol: f64) {
     let cert = &m.faces.certificate;
     assert_eq!(cert.spans.len(), rails * (cert.wires - 1));
@@ -172,7 +172,6 @@ fn assert_certified(m: &Made<SpaceLoft>, rails: usize, tol: f64) {
             b.mm()
         );
     }
-    assert!(cert.raised.is_empty(), "{:?}", cert.raised);
 }
 
 /// The distance from `q` to the sheet of `m`.
@@ -205,6 +204,50 @@ fn a_bow_along_a_straight_rail_sweeps_the_translational_sheet() {
                 );
             }
         }
+    }
+}
+
+/// PF1775 (SolidCraft's `a_hull_side_follows_a_stem_that_turns_tightly`, whose planar
+/// sections were built 42.7 mm and 578.5 mm off their rails at a tolerance of 0.5 with the
+/// sheet's accuracy raised): a rail the skin cannot be held to by [`MAX_WIRES`] wires is
+/// refused by name, the pin's `RailPastStationCap`. Here the bow along a rail zigzagging 0.2
+/// either side of its straight line with 400 teeth, more kinks than the cap has spans.
+///
+/// [`MAX_WIRES`]: scx_make::loft::MAX_WIRES
+#[test]
+fn a_rail_not_held_by_the_wire_cap_is_refused() {
+    let sections = [space(bow(1.0, [0.0; 3])), space(bow(1.0, [0.0, 20.0, 0.0]))];
+    let teeth = 400;
+    let rail = polyline(
+        (0..=2 * teeth)
+            .map(|i| {
+                let side = if i == 0 || i == 2 * teeth {
+                    0.0
+                } else if i % 2 == 1 {
+                    0.2
+                } else {
+                    -0.2
+                };
+                [
+                    -10.0 + side,
+                    20.0 * f64::from(i) / f64::from(2 * teeth),
+                    0.0,
+                ]
+            })
+            .collect(),
+    );
+    let tol = 1e-3;
+    match lofted(&sections, &[rail], RailFit::Scale, tol) {
+        Err(LoftError::Refused(LoftRefusal::RailPastStationCap {
+            asked,
+            reached,
+            wires,
+        })) => {
+            assert_eq!(asked, tol);
+            assert!(reached > tol, "{reached}");
+            assert_eq!(wires, scx_make::loft::MAX_WIRES);
+        }
+        other => panic!("{:?}", other.map(|_| ())),
     }
 }
 
@@ -472,9 +515,11 @@ fn a_closed_loop_in_space_along_a_straight_rail_sweeps_its_tube() {
     let made = lofted(&sections, &[rail], RailFit::Scale, 1e-6).unwrap();
     assert_eq!(walls(&made).len(), 2);
     assert!(
-        made.faces.certificate.raised.is_empty(),
-        "{:?} {:?}",
-        made.faces.certificate.raised,
+        made.faces.certificate.spans.iter().all(|s| matches!(
+            s.bound,
+            SpanBound::Bounded(b) if b.mm() <= 1e-6
+        )),
+        "{:?}",
         made.faces.certificate.spans
     );
     let area = scx_mass::area(
@@ -519,7 +564,7 @@ fn area_of(m: &Made<SpaceLoft>) -> f64 {
 /// `PF28b`, the seam: a rail that runs from the skew loop's last side (`u = 0.95`) at the
 /// bottom to its first (`u = 0.05`) at the top crosses the sections' seam at their first
 /// corner. The tube's seam is moved clear of it, the same on both sections, so every span
-/// is proved within the tolerance and nothing is raised; the rail's points lie on the tube.
+/// is proved within the tolerance; the rail's points lie on the tube.
 #[test]
 fn a_rail_across_the_seam_of_a_tube_is_proved() {
     let sections = [space(skew_loop(0.0)), space(skew_loop(5.0))];
@@ -531,7 +576,6 @@ fn a_rail_across_the_seam_of_a_tube_is_proved() {
     let made = lofted(&sections, core::slice::from_ref(&rail), RailFit::Scale, tol).unwrap();
     assert_eq!(walls(&made).len(), 2);
     let cert = &made.faces.certificate;
-    assert!(cert.raised.is_empty(), "{:?}", cert.raised);
     for s in &cert.spans {
         let SpanBound::Bounded(b) = s.bound else {
             panic!("unbounded span {:?}", s.wires);
@@ -637,7 +681,6 @@ fn capped_circles_along_a_rail_close_the_cylinder() {
         panic!("not a solid: {:?}", made.faces.skin);
     };
     assert_eq!((walls.len(), ends.len()), (2, 2));
-    assert!(made.faces.certificate.raised.is_empty());
     let volume = scx_mass::volume(
         &made.body,
         scx_mass::RelAccuracy::new(1e-10).unwrap(),
