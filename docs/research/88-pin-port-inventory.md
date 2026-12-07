@@ -59719,3 +59719,40 @@ retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs
 - `solidcore_tess::mesher::pieces::enclosing_piece`: unmapped -> replaced by `scx_algo::cdt::triangulate`. Its only caller is `pieces::cut`, already replaced by CDT over the whole face (PT-tess2). CDT takes every loop as constraints and floods the inside, so no hole is assigned to a patch.
 - vertex_fans rows: not taken. `split_kept_face_pinches` is on ledger-brep-3's unmerged area-ledger-brep3-1 (PF1978, `touch::touches`); `split_moved_face_pinches` / `cut_pinched_loop` belong to ledger-brep-4.
 - tests: none added or removed (ledger only). sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-52 port slice 1 as built (12-06, area-ledger-blend52-1): equal chamfers join over a near-straight corner (PF1297, #13911)
+
+- why the four #13911 chamfers (pt b0acbb6e, bd13874c, ee075372, f58fe487; sizes 0.34 to 1)
+  refused `Mitre{Uncertified}`: scx's over-side join bound (`join_gap::over_side`, the pin's
+  `join_tolerance_deg`) took only offsets fixed by the ask (rounds, `Chamfer::Offsets`). Equal
+  chamfers fell to the first-order bound (#16627, 1.15e-3 degrees at size 1), below the
+  corners' 3.4e-3 degrees, so they were mitred, and a mitre of two rails 3.4e-3 degrees apart
+  cannot be certified. The pin joins them: its chamfer offsets are fixed at preparation
+  (`session::two_offsets`) and go through `join_tolerance_deg` like a round's. The trace and
+  its certificate are unchanged; the corner now takes the pin's route.
+- pin -> scx: `join_gap::at_vertex` -> `scx_blend::join_gap::at_vertex` +
+  `join_gap::chamfer_offsets`; `join_gap::join_tolerance_deg` -> `join_gap::over_side` +
+  `join_gap::Spans`. scx fixes an equal chamfer's offset `d tan(W/2)` at the chain's measured
+  wedge W after the links are decided, so the bound cannot read W. W is a wedge on a link of
+  the chain, and links need the same size and section, so W lies within [narrowest, widest]
+  wedge over every edge asked that size (`wedge::narrowest_wedge` beside `widest_wedge`, one
+  search `least_key`; each widened by the angle rounding `64 eps / sin w`). The reach is the
+  middle of the two ends' offsets with the half spread and rounding in its bound; the walls
+  gap adds twice each side's shift. Two-distance and distance-angle chamfers keep the
+  first-order bound (offsets not monotone in the wedge with one bound; test-gap line).
+- result: all four build, volumes against the pin to about 2e-10 relative, owed
+  TraceContraction like the other #13911 rows (b0ac 29369.137560 vs 29369.137566, bd13
+  29409.973233 vs .973237, ee07 29238.151767 vs .151774, f58f 29419.029278 vs .029281).
+- tests: `join_gap::tests::an_equal_chamfer_s_offset_covers_its_wedge_span` (the offset
+  enclosure against `tan(w/2)` at both ends), `join_gap::tests::equal_chamfers_join_over_past_the_first_order_angle`
+  (two arcs r50/r40 turning 3.4e-3 degrees: Over with Equal(1), a right-angle span; a turn with
+  two distances), `wedge::tests::the_narrowest_wedge_of_the_crossing_curve_is_off_its_middle`
+  extended with the proved ends; fillets pin rows of the four cases blessed. Removed: none.
+- found (PF1982, tier P, test-gaps): two equal chamfers joined across a sharp side edge of two
+  cylinder walls refuse `Rib` once d k is above about 2e-6, on the Behind route that predates
+  this slice too; rounds build there.
+- sampled: none new. retries: none (a span whose wedge search errs other than Exhausted or
+  Stopped gives no span, so the first-order bound, as the pin's "behind where a quantity
+  cannot be bounded"). slow-downs: two wedge searches per asked edge of an equal-chamfer ask
+  that reaches a side edge, once per ask (cached); about 92 budget units on the #13911
+  chamfers. solidcore bugs: none. pin-shape: none.
