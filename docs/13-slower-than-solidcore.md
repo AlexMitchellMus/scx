@@ -1143,6 +1143,24 @@ offset nets' interval enclosures (`scx_nurbs_surface::enclose`, `ders_basis`, in
 parts' and the round's nets. Not tried: it is the net certification's general cost (as PF927), not this slice's
 route. At y 45 the shell is refused after about 450 s (SD106, PF1677).
 
+### The open shaft flat's fits run on across the seam: certified march and net (blend-seam-perf1 slice 1, 2026-12-06, SD46)
+
+Found on 2026-12-06 (BRL7-1, PF1515), **partly fixed, measured.** SolidCraft #21938's shaft with a flat (pin test
+`open_shaft_flat_end_refusals_name_the_interior_peak_that_fits`): the round fit 3.9704 and the chamfer fit 0.9774,
+run on across the cylinder's seam, were refused before BRL7-1 and cost 509.0 G and 479.7 G instructions after it
+(one pinned core, best of 3, the blend alone). blend-seam-perf1 slice 1 stopped the run on past the net's open ends
+at its limit point (they crept 65,536 spans per end before a stall that drops the leg): 87.8 G and 58.5 G, against
+the pin's 0.938 G and 0.634 G (94x and 92x). The round of 3 costs 14.87 G against 0.771 G (19x), unchanged.
+
+What is left, by LBR profile of the chamfer fit: the past-end legs still take about 3,500 spans each before a span's
+feet move less than the tolerance (about 38%); the certified net (about 29%: 1,433 spans per piece, every span wider
+than about 2e-3 refused by the station's box test and cut, 1,477 failed tries per piece); the main march (steps held
+to about 2e-3 by the box test's contraction, where the rails' own shape asks about 4e-2); the result's checks (about
+12%). The march and the net are the certified rail and net cost on this plane and cylinder at a size near the
+largest that fits (the pin's sampled trace takes tens of steps). Not tried: seeding the net's first cuts from the
+trace's proved spans, and a box test over the run tight enough for the rails' own step; both are general certified
+march and net work, not this case's route.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
