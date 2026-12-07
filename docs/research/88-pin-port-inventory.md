@@ -54282,3 +54282,24 @@ Ruling (coordinator, 12-06), option (b): keep scx's end and record docs/12 `turn
 
 - Test added: `end_short_of_face::a_round_whose_end_rail_runs_past_its_end_faces_edge_ends_on_the_end_faces_plane`. It covers r 0.45, 0.5 and 1 with the foot round, and 0.5 and 1 with the foot square. Each is Solid and within 1e-8 of scx's closed form. Its doc comment records the pin's values. No scx code changed.
 - sampled: none. retries: none. slow-downs: none (test only). solidcore bugs: `turned-back-end-by-curve-kind` (new). pin-shape: none.
+
+## ledger-blend-1 slice 4 as built (12-06, area-ledger-blend-1-4): #21345 built beyond the pin
+
+Pin #21345 is rounds on a roof's two slopes, which converge onto a cap 2w wide. The pin's `fit_size::bands_meet_past_an_end` (with `runs_on_to`) refuses every size past 57 w / L as BandsOverlap, naming 57 w / L: the radius at which the bands meet at the cap's middle.
+
+scx builds them. Each round is mitred at x = 0 and cut by the cap or the mitre, whichever it meets first, and matches the closed form `mitred` (a 1D integral over the spandrel's section, all its clipping planes upright) within 1e-6:
+
+| w | r | scx took | closed form |
+|---|---|---|---|
+| 0 (the pentagon's apex) | 2 | 249.358100 | 249.358100 |
+| 0.0079 (the issue's cap) | 2 | 249.384748 | 249.384748 |
+| 0.0079 | 0.006 | 0.00224416 | 0.00224416 |
+| 2 | 2.505 | 390.773009 | 390.773009 |
+
+At the apex, the pin's 37100.642 is matched.
+
+On the wide cap (w = 2), scx refuses r = 3 TooLarge, naming w L / 57 = 2.505273. That is the size where the top rail's end on the cap reaches the mitre. The size it names builds. On the thin cap scx builds past its own w L / 57 (0.0100) up to r = 2. Why the wide cap refuses there is not traced.
+
+- Ledger: rows bands_meet_past_an_end and runs_on_to are now not-needed (beyond pin, 183 loc).
+- Test added: `roof_cap::rounds_converging_onto_a_narrow_cap_build_mitred`. No scx code changed.
+- sampled: none. retries: none. slow-downs: none (test only). solidcore bugs: none. The pin's refusal is a capability limit, not a wrong result. pin-shape: none.
