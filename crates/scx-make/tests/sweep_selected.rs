@@ -1447,3 +1447,76 @@ fn an_arc_the_axis_crosses_inside_is_refused() {
         SweepSolidRefusal::MeetsAxis { .. }
     ));
 }
+
+/// The pin's `edge_sweep_higher` for a circular arc no plane through the axis holds (it
+/// turns any curve the axis meets at most at its ends, `CreateSurfOfRevolution` of its
+/// B-spline): the top arc of the radius 2 disc above `y = 0.5`, `(2 cos t, 2 sin t, 4)` for
+/// `t` in `[asin 0.25, pi - asin 0.25]`, turned half a radian about the line through
+/// `(0, 0, 20)` along `a = (1, 0, 1) / sqrt 2`. Its height along `a`, `sqrt 2 cos t` plus a
+/// constant, falls strictly, so the surface passes each parallel once and is built (the
+/// arc's exact NURBS form turned, as [`a_curve_off_every_meridian_plane_turns_where_its_height_is_monotone`]).
+/// Pappus does not hold off a meridian plane: the area element of `rot(u) r(t)` is
+/// `|(a x r) x r'| du dt`, `r` from the axis's origin (by quadrature). Before,
+/// `TurnedEdge`.
+#[test]
+fn an_arc_off_every_meridian_plane_turns_where_its_height_is_monotone() {
+    let b = disc_cap_prism(0.5);
+    let e = [top_circle(&b)];
+    let before = face_areas(&b);
+    let a = Vec3::new(1.0, 0.0, 1.0) * (0.5 * SQRT_2);
+    let lo = scx_num::fmath::asin(0.25);
+    let element = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        let r = Vec3::new(2.0 * c, 2.0 * s, -16.0);
+        let dr = Vec3::new(-2.0 * s, 2.0 * c, 0.0);
+        a.cross(r).cross(dr).length()
+    };
+    let swept = 0.5 * simpson(element, lo, PI - lo, 20_000);
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, 0.0, 20.0),
+        axis: a,
+        angle: 0.5,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    let others = |x: &Brep| kinds(x).iter().filter(|k| **k == "other").count();
+    assert_eq!(others(&out), others(&b) + 1);
+    close(face_areas(&out), before + swept);
+    close(volume(&out), volume(&b));
+    let bad = scx_testkit::bodies::check::violations(
+        &out.edit(),
+        scx_testkit::bodies::check::Tolerance::default(),
+    );
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// An arc in a plane parallel to the axis but not through it: the same top arc turned a
+/// quarter turn about the line `y = -5` of the plane `z = 10`, along x. The arc's height
+/// along the axis, `2 cos t`, falls strictly over the arc, so it is built as above; the
+/// element is `|(a x r) x r'|`, `r = (2 cos t, 2 sin t + 5, -6)` from the axis's origin.
+/// Before, `TurnedEdge`.
+#[test]
+fn an_arc_in_a_plane_beside_the_axis_turns_to_its_revolution() {
+    let b = disc_cap_prism(0.5);
+    let e = [top_circle(&b)];
+    let before = face_areas(&b);
+    let a = Vec3::X;
+    let lo = scx_num::fmath::asin(0.25);
+    let element = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        let r = Vec3::new(2.0 * c, 2.0 * s + 5.0, -6.0);
+        let dr = Vec3::new(-2.0 * s, 2.0 * c, 0.0);
+        a.cross(r).cross(dr).length()
+    };
+    let swept = FRAC_PI_2 * simpson(element, lo, PI - lo, 20_000);
+    let turn = Motion::Turn {
+        origin: Point3::new(0.0, -5.0, 10.0),
+        axis: a,
+        angle: FRAC_PI_2,
+    };
+    let out = run(&b, &edges(&e), &turn).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    close(face_areas(&out), before + swept);
+    close(volume(&out), volume(&b));
+    assert_checked_clean(&out);
+}

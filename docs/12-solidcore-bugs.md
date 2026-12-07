@@ -110,6 +110,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Curves and surfaces**
 
+- [`blend-extended-growth-over-interior-knots`](#blend-extended-growth-over-interior-knots): a blend continued past a foot claims a bound that the continued net breaks when the net has a knot inside its section.
 - [`spline-tangent-backwards-at-cusp`](#spline-tangent-backwards-at-cusp): a spline's tangent at a cusp points backwards or is zero.
 - [`spline-degree-raise-unstable`](#spline-degree-raise-unstable): raising the degree of a spline with clustered knots gives a very different curve.
 - [`spline-split-across-a-break`](#spline-split-across-a-break): a knot inserted into, or a split of, a spline with a break runs across the break.
@@ -1319,6 +1320,16 @@ Evidence: research 88, "check10 slice 1 as built" (PF1532). Current pin.
 - Evidence: by reading `nurbs/srf_adv/p1.rs` (`create_skin_spine`: `tangents`, `der0`, `der_k` from `spine.derivs`, times `factor`); the scx port gave the pin's figures before the fix. Row PF1733.
 - Seen: current pin, by reading.
 
+### `blend-extended-growth-over-interior-knots`
+
+**The pin's bound on a blend continued past a foot is not a bound when the net has a knot inside its section.** `surface::extend::blend::blend_extended` continues the net Natural across `t` and grows the blend's bound `eps` by `T_m(x)`, `m` the section's degree plus the net's degree in `t` and `x = |2 te - t0 - t1| / (t1 - t0)` over the whole source range `[t0, t1]`. Chebyshev's extremal property holds for one polynomial on `[t0, t1]`. With an interior knot `tk` the gap is a piecewise polynomial, and Natural continues only the last piece, which is bounded on `[tk, t1]` alone; past `t1` it can grow as `T_m` over that shorter range. The pin never checks the net's knots down `t`.
+- The truth: the definition past the foot is the ball's circle in closed form, the rational quadratic arc (weights 1, cos 45 degrees, 1) about the leader at the definition's `t`; the pin's definition points agree with it to 1.3e-15, and the continued net's distance from it is read point by point.
+- The pin (303f928276, probe on its `round_blend(1, true)` round of radius 2, the net's `v` knot `0.99` inserted exactly and its `t = 1` row moved `1e-4`, the blend's bound set to the sound `1.41e-4`; extended Ruled past `VMax`): asked `0.2`, it claims `8.17e-4`, and the continued net lies `6.14e-3` from the definition (7.5 times the claim); asked `0.05`, it claims `3.20e-4` against `7.51e-4`. With the knot at `0.9` the claim held (`7.83e-4` against `2.84e-4`). The source's sampled gap was `1.0e-4`, under the bound given.
+- Reach: `ProceduralBlend::create` takes the net it is given, so a read record's net with knots down `t` reaches it. Whether the pin's own constructions make such a net was not checked.
+- scx: refuses by name (`BlendSurface::across_to`, `NotExtendable`, "a net of more than one span down v"). A sound bound would use the last piece's range `[tk, t1]` (and the earlier pieces' gaps at `tk`), which is post-parity work.
+
+Evidence: pin probe (ledger-surface-4, 303f928276); research 88 "ledger-surface-4 port slice 1 as built".
+
 ## Solver, boxes and queries
 
 ### `global-solver-reads-wrong-objects`
@@ -2020,6 +2031,41 @@ Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_crowned_is_the_pins_ring_c
 - scx (ledger-sweep-2 slice 3): the square slide builds on the revolved route (`square_axis`), the ring plus block on the prism route with the pin's torus characteristics, at the closed form; a lean stays refused (`TorusSlide`) as in the pin.
 
 Evidence: scx-make tests/sweep_revolved.rs `a_ring_beside_a_block_slid_square_to_its_axis_is_cut_on_its_meridians_and_rims`; research 88 "ledger-sweep-2 slice 3".
+
+### `edge-roll-near-wall-normal-refused`
+
+**The pin refuses a concave round that rolls onto a sharp edge when the ball lies within its angle tolerance of the wall's normal, though the ball touches the floor and the edge.** The pin's `carried_rolled` (#24374) asks the ball's direction from the edge it rolls on to lie inside the edge's fan by a margin: the kernel's angle tolerance (0.5 degrees) for a lone round, the 10 degree tangency tolerance for a ball on two edges. An L wall (a 2 thick wall 10 high on a 2 thick floor, 20 long) with its inside edge rounded at 8.0001: the ball's direction from the wall's top edge is 0.14 degrees off the wall's normal, so the pin refuses (`TooLarge`, `RailLeavesFace`, naming 7.98..8.0), and builds 8.1.
+- The truth: a ball of radius `r > 8` resting on the floor and the top edge exists for every such `r`; its section adds `20 (r c - (c (r - 8) + r^2 asin(c / r)) / 2)`, `c = sqrt(r^2 - (r - 8)^2)` (the pin's own `edge_contact_section`): 274.69721805 at 8.0001.
+- The pin: refuses 8.0001 by the margin, a tolerance cap rather than a geometric limit (pin test `concave_round_edge_contact_variants_and_l_wall_margin`).
+- scx: builds both at the closed form; its fan test is strict (`on_edge::in_fan`, 1e-9 rad), as for a single ball on one edge only the side of the fan matters.
+
+Evidence: scx-blend tests/edge_contact.rs `a_round_just_past_an_l_wall_rolls_on_its_top_edge`; research 88 "ledger-blend-5 port slice 1 as built".
+
+### `boss-rim-edge-roll-refused`
+
+**The pin refuses a concave round at a shallow boss's foot that is wider than the boss is high, though the ball can roll on the boss's sharp top rim.** A boss of radius 4 and height 0.3 on a plate, its foot edge rounded at 0.6: the pin refuses (`TooLarge`, `RailLeavesFace`, naming 0.28..0.3) because its rolls onto an edge are looked for only on a straight edge or a closed form that rolls no side, not on a curved edge's sections (pin test `concave_round_edge_contact_variants_and_l_wall_margin`, "Shallow circular boss").
+- The truth: the ball of 0.6 resting on the plate and the rim touches both (its centre 0.6 above the plate, 0.6 from the rim at `rho = 4 + sqrt(0.27)`); the round is the torus it sweeps, adding the section `P F Q` less the ball's segment turned about the axis (Pappus): 1.17420... mm^3.
+- The pin: refused.
+- scx: builds the torus at the closed form (row PF1865). Before this slice, scx main built the round continued past the rim and trimmed at the boss's top (1.80927), a ledge under a ball that touches no wall: wrong, now gone.
+
+Evidence: scx-blend tests/edge_contact.rs `a_round_past_a_shallow_boss_rolls_on_its_rim`; research 88 "ledger-blend-5 port slice 1 as built".
+
+### `horn-torus-pole-checked-manifold`
+
+**The pin's body check passes a horn torus, whose boundary is not a manifold at its pole.** A horn torus (minor radius equal to the major) touches its axis at one point. Near that point the solid is everything but two thin cusps along the axis, one above and one below. So its boundary is two sheets that meet only at the pole. The pin's #26883 (SolidCraft #20428) moved the pole onto the tube's seam so that its check stops reporting "Bad Internal Pole", and its test `a_horn_torus_passes_the_check_with_its_pole_on_the_seam` asserts no failures at Level0 and Level2 (read from the pin source, at 2, 1e5 and 1e-3).
+- The truth: the boundary is not a 2-manifold at the pole (two sheets meet at one point), so the body is a solid with one non-manifold vertex. Its volume, `2 pi^2 R r^2`, is the same either way.
+- scx (ledger-misc-1 slice 1): `scx_make::torus` builds the horn torus with its pole on the face's boundary (its two collapsed edges), as the pin now does. `scx_check` reports the one true finding, `VertexNotManifold` at the pole, at every scale, and nothing else. The ring torus is clean. The test asserts exactly that.
+
+Evidence: scx-make `round::a_horn_torus_passes_the_check_with_its_pole_on_the_seam`; research 88 "misc port slice 1 as built".
+
+### `draft-boss-over-side-unmerged`
+
+**The pin's draft with a boss over the drafted side returns the body and the boss as two unmerged shells sharing a face.** The cylinder r 20 x 60, its top rim rounded 2, a boss r 2.4 x 4.8 standing on the top's plane at rho 21 (or 22.3), overhanging the side; the side drafted out 3 degrees about the floor. The pin takes the boss off (#25310), drafts, remakes the round and puts the boss back, and returns the two pieces touching over the band of the top they share (87822.857883312 at rho 21), which is no solid.
+- The truth: the drafted top's flat runs to rho 21.04, so the boss's underside shares the band of the flat from its foot (rho 18.6, or 19.9) to 21.04 with it, and overhangs the remade round past it (a tangent cusp at the contact arc, a boundary edge). The body is the lean-out cylinder and the boss merged: one solid, its volume the two summed (87822.857883312 at rho 21).
+- The pin: by the scx test's record of it (`draft_standing.rs`, row `PF737`), two pieces.
+- scx (PF1841, ledger-offset-6 slice 1, ruled 12-07): builds the merged solid, Class::Solid, at the closed form; before PF1841 it refused `BreaksThrough`.
+
+Evidence: scx-offset tests/draft_standing.rs `a_boss_over_the_side_itself_stays_while_the_side_drafts_in`; research 88 "ledger-offset-6 port slice 1 as built".
 
 ## Fixed in solidcore
 

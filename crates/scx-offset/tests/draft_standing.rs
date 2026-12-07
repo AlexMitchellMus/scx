@@ -31,7 +31,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId, Origin};
 use scx_check::{Class, Scope};
-use scx_local::{DeleteRefusal, DraftRefusal, Drafted, LocalError, LocalRefusal};
+use scx_local::{Drafted, LocalError, LocalRefusal, ReplaceRefusal};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin, tan};
@@ -380,9 +380,15 @@ fn some_sides_under_mitred_rounds_draft_as_the_block_drafted_first() {
 /// round lies 0.09 under the boss's foot at rho 18.6). Leaning in, the drafted top's flat ends at
 /// rho 14.96, the boss stays apart, and the body is the drafted cylinder and the boss, as the pin
 /// builds it (64173.502784853). Leaning out the flat runs to rho 21.04, under the boss's foot
-/// (from rho 18.6 or 19.9): the pin returns the two pieces touching over that face
-/// (87822.857883312), which is no solid; scx refuses. The draft's check of the drafted cone
-/// against the boss's wall, off its axis, has no closed form and is traced.
+/// (from rho 18.6 or 19.9): the boss's underside shares the band of the flat from its foot to
+/// rho 21.04 and overhangs the remade round past it (a tangent cusp at the contact arc, a
+/// boundary edge). The body is the drafted cylinder and the boss merged, one solid
+/// (87822.857883312 at rho 21: the lean-out cylinder and the boss). The pin returns the two
+/// pieces unmerged, sharing that face, which is no solid (docs/12
+/// `draft-boss-over-side-unmerged`); scx built it since PF1841 (the boss comes off up front,
+/// #25310) and refused `BreaksThrough` before: an on-purpose test change. The draft's check
+/// of the drafted cone against the boss's wall, off its axis, has no closed form and is
+/// traced.
 #[test]
 fn a_boss_over_the_side_itself_stays_while_the_side_drafts_in() {
     let part = rounded(&post([0.0; 3], 20.0, 60.0, 0.0), 60.0);
@@ -396,6 +402,8 @@ fn a_boss_over_the_side_itself_stays_while_the_side_drafts_in() {
     };
     let lean_in = drafted(&part, &[side(&part)], THREE).unwrap().body;
     assert!((vol(&lean_in) / CYLINDER - 1.0).abs() < 1e-12);
+    let lean_out = vol(&drafted(&part, &[side(&part)], -THREE).unwrap().body);
+    assert!(((lean_out + BOSS) / 87_822.857_883_312 - 1.0).abs() < 1e-12);
     for rho in [21.0, 22.3] {
         let b = join(
             &part,
@@ -404,17 +412,9 @@ fn a_boss_over_the_side_itself_stays_while_the_side_drafts_in() {
         );
         let d = drafted(&b, &[side(&b)], THREE).unwrap_or_else(|e| panic!("rho {rho}: {e:?}"));
         assert_solid(&format!("rho {rho}"), &d.body, CYLINDER + BOSS);
-        let out = drafted(&b, &[side(&b)], -THREE);
-        assert!(
-            matches!(
-                out,
-                Err(OffsetError::Local(LocalError::Refused(
-                    LocalRefusal::Draft(DraftRefusal::BreaksThrough { .. })
-                )))
-            ),
-            "rho {rho} out: {:?}",
-            out.map(|d| vol(&d.body))
-        );
+        let out =
+            drafted(&b, &[side(&b)], -THREE).unwrap_or_else(|e| panic!("rho {rho} out: {e:?}"));
+        assert_solid(&format!("rho {rho} out"), &out.body, lean_out + BOSS);
     }
 }
 
@@ -563,7 +563,11 @@ fn rounds_cut_by_notches_that_touch_or_overlap_are_exact_or_refused() {
 }
 
 /// At 25 degrees the cylinder's side closes to a point at z 42.9, below the top at 60: the
-/// refusal is the one with the boss, not looked for again without it.
+/// draft's own refusal, not looked for again without the boss. The boss (rho 2.6 to 7.4) is
+/// clear of what the rim round's deletion adds (rho 18 to 20 about the axis, PF1841's band),
+/// so the deletion builds and the first refusal met is the drafted cone's, past its apex
+/// (`ConePastApex`; it was `PatchIntersectsFace` on the boss while the deletion's box test
+/// could not clear it).
 #[test]
 fn a_side_that_closes_below_the_boss_is_refused_as_it_was() {
     let b = rounded(&post([0.0; 3], 20.0, 60.0, 0.0), 60.0);
@@ -571,7 +575,7 @@ fn a_side_that_closes_below_the_boss_is_refused_as_it_was() {
     assert!(matches!(
         drafted(&u, &sides(&u), 25.0 * PI / 180.0),
         Err(OffsetError::Local(LocalError::Refused(
-            LocalRefusal::Delete(DeleteRefusal::PatchIntersectsFace { .. })
+            LocalRefusal::Replace(ReplaceRefusal::ConePastApex { .. })
         )))
     ));
 }

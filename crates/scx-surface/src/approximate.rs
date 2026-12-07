@@ -204,6 +204,14 @@ pub trait SurfaceFn<const D: usize> {
         &[]
     }
 
+    /// The directions, u then v, in which the surface closes on itself smoothly across its
+    /// domain's two ends: its points and first partials at one end are those at the other (an
+    /// offset of a net that closes smoothly). The net is then closed across that seam, its end
+    /// points one and its end derivatives one ([`close_seams`]). Neither by default.
+    fn seams(&self) -> [bool; 2] {
+        [false; 2]
+    }
+
     /// `F(u, v)`; over intervals (or jets), an enclosure over them.
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; D];
 
@@ -663,6 +671,11 @@ trait Measure<const D: usize> {
     /// The source's kinks ([`SurfaceFn::kinks`]).
     fn kinks(&self, axis: ParamAxis) -> &[f64];
 
+    /// The source's seams ([`SurfaceFn::seams`]): none for a sampled source.
+    fn seams(&self) -> [bool; 2] {
+        [false; 2]
+    }
+
     /// A new fit is to be measured.
     fn refitted(&mut self) {}
 
@@ -737,6 +750,93 @@ fn decide<const D: usize>(
 /// than its first boxes' corners.
 const NEAR_FLOOR: f64 = 16.0;
 
+/// `fit` closed across each seam of `seams` (u, then v; [`SurfaceFn::seams`]), the pin's
+/// `close_seam` (`offset::construction::sheets`): along each line of control points across the
+/// seam, the two end points take their mean and the two end derivatives theirs, by moving the
+/// end points and their neighbours. A clamped degree-`p` end's derivative is
+/// `p (P1 - P0) / (k[p + 1] - k[1])` at the start and `p (Pn - Pn-1) / (k[L - 1] - k[L - 1 - p])`
+/// at the end, `L` the last knot's index. The source is closed and smooth there, so the two
+/// ends' interpolants differ from each other by their own errors only; the certificate bounds
+/// the closed net as any other, and a round that misses the aim refines it. A direction of
+/// fewer than four points (whose ends' neighbours would be one point) is left as fitted.
+///
+/// # Errors
+///
+/// [`ApproximateError::Defect`] for a net whose points do not match its knots; those of the
+/// closed net's checks.
+fn close_seams<const D: usize>(
+    fit: NurbsSurface<D>,
+    seams: [bool; 2],
+) -> Result<NurbsSurface<D>, ApproximateError> {
+    if seams == [false; 2] {
+        return Ok(fit);
+    }
+    let defect = || ApproximateError::Defect {
+        why: "a net closed across its seam matches its knots",
+    };
+    let (nu, nv) = (fit.points().nrows(), fit.points().ncols());
+    let mut points = fit.points().points().to_vec();
+    for (axis, closes) in [ParamAxis::U, ParamAxis::V].into_iter().zip(seams) {
+        if !closes {
+            continue;
+        }
+        let knots = fit.knot_vector(axis);
+        let (p, k) = (knots.degree(), knots.knots());
+        let (n, lines) = match axis {
+            ParamAxis::U => (nu, nv),
+            ParamAxis::V => (nv, nu),
+        };
+        if n < 4 {
+            continue;
+        }
+        let last = k.len().checked_sub(1).ok_or_else(defect)?;
+        #[allow(clippy::cast_precision_loss)] // a degree of at most MAX_DEGREE
+        let pf = p as f64;
+        let gap = |a: usize, b: usize| match (k.get(a), k.get(b)) {
+            (Some(&x), Some(&y)) if y > x => Some((y - x) / pf),
+            _ => None,
+        };
+        let (Some(c0), Some(c1)) = (
+            gap(1, p + 1),
+            last.checked_sub(p + 1)
+                .zip(last.checked_sub(1))
+                .and_then(|(a, b)| gap(a, b)),
+        ) else {
+            return Err(defect());
+        };
+        for line in 0..lines {
+            let at = |i: usize| match axis {
+                ParamAxis::U => i * nv + line,
+                ParamAxis::V => line * nv + i,
+            };
+            let read = |i: usize| points.get(at(i)).copied().ok_or_else(defect);
+            let (p0, p1, q1, q0) = (read(0)?, read(1)?, read(n - 2)?, read(n - 1)?);
+            let mut ends = [[0.0; D]; 4];
+            for c in 0..D {
+                let (Some(&a0), Some(&a1), Some(&b1), Some(&b0)) =
+                    (p0.get(c), p1.get(c), q1.get(c), q0.get(c))
+                else {
+                    return Err(defect());
+                };
+                let mid = 0.5 * (a0 + b0);
+                let tangent = 0.5 * ((a1 - a0) / c0 + (b0 - b1) / c1);
+                for (slot, x) in
+                    ends.iter_mut()
+                        .zip([mid, mid + tangent * c0, mid - tangent * c1, mid])
+                {
+                    if let Some(e) = slot.get_mut(c) {
+                        *e = x;
+                    }
+                }
+            }
+            for (i, e) in [0, 1, n - 2, n - 1].into_iter().zip(ends) {
+                *points.get_mut(at(i)).ok_or_else(defect)? = e;
+            }
+        }
+    }
+    Ok(fit.with_points(Net::new(nu, nv, points)?)?)
+}
+
 /// The search of the module docs.
 fn search<const D: usize>(
     source: &mut impl Measure<D>,
@@ -779,6 +879,7 @@ fn search<const D: usize>(
         source.kinks(ParamAxis::U).to_vec(),
         source.kinks(ParamAxis::V).to_vec(),
     );
+    let seams = source.seams();
     let mut bu = vec![ulo, uhi];
     let mut bv = vec![vlo, vhi];
     let mut fits = 0_usize;
@@ -803,7 +904,7 @@ fn search<const D: usize>(
             }
         }
         let grid = Net::new(gu.len(), gv.len(), grid)?;
-        let fit = interpolate_on(&grid, &ku, &kv, &gu, &gv)?;
+        let fit = close_seams(interpolate_on(&grid, &ku, &kv, &gu, &gv)?, seams)?;
         fits += 1;
 
         source.refitted();
@@ -1413,6 +1514,10 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
 
     fn kinks(&self, axis: ParamAxis) -> &[f64] {
         self.source.kinks(axis)
+    }
+
+    fn seams(&self) -> [bool; 2] {
+        self.source.seams()
     }
 
     fn refitted(&mut self) {

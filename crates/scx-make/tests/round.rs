@@ -763,6 +763,56 @@ fn a_horn_torus_has_analytic_properties() {
     }
 }
 
+/// The pin's `a_horn_torus_passes_the_check_with_its_pole_on_the_seam` (#26883, SolidCraft
+/// #20428): a horn torus (minor radius equal to the major) touches its axis at one point,
+/// a pole of its tube, kept on the face's boundary (here its two collapsed edges, the face
+/// over `v` in `[1/2, 3/2]`). At every scale the full check finds only the pole's
+/// `VertexNotManifold`, which is true: the boundary's two sheets meet there. The pin's
+/// check passes it (docs/12 `horn-torus-pole-checked-manifold`). The volume is the closed
+/// form `2 pi^2 R r^2`. The ring torus `(2, 1)` is clean.
+#[test]
+fn a_horn_torus_passes_the_check_with_its_pole_on_the_seam() {
+    use scx_brep::op::{Cx, NoTrace, Settings};
+    let f = at([0.0; 3]);
+    for (major, minor) in [(2.0, 2.0), (1e5, 1e5), (1e-3, 1e-3), (2.0, 1.0)] {
+        let doc = doc();
+        let m = torus(&f, mm(major), mm(minor), &mut PlainCx::new().cx(&doc)).unwrap();
+        assert_eq!(m.body.faces().count(), 1, "{major} {minor}");
+        let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&m.body, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.undecided.is_empty(), "{major} {minor}: {found:?}");
+        if major == minor {
+            // The one true finding: the boundary's two sheets meet at the pole (docs/12
+            // `horn-torus-pole-checked-manifold`; the pin's check passes it).
+            assert!(
+                matches!(
+                    found.list.as_slice(),
+                    [scx_check::Finding::VertexNotManifold { .. }]
+                ),
+                "{major} {minor}: {found:?}"
+            );
+        } else {
+            assert!(found.list.is_empty(), "{major} {minor}: {found:?}");
+        }
+        assert_eq!(found.class, scx_check::Class::Solid, "{major} {minor}");
+        let volume = scx_mass::volume(
+            &m.body,
+            RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        let exact = 2.0 * PI * PI * major * minor * minor;
+        assert!(
+            (volume - exact).abs() <= 1e-6 * exact,
+            "{major} {minor}: {volume} {exact}"
+        );
+    }
+}
+
 fn assert_close(a: f64, b: f64) {
     assert!((a - b).abs() <= 1e-12 * b.abs(), "{a} against {b}");
 }
