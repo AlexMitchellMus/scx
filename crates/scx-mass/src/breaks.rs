@@ -117,6 +117,45 @@ pub(crate) fn curve_joins(c: &Curve2, lo: f64, hi: f64) -> Vec<(f64, usize)> {
     }
 }
 
+/// The samples a trim piece over `[lo, hi]` is searched for crossings at, each `(t, point)`:
+/// for a spline of degree `p` (a NURBS or an exact pcurve with knots), `4 (p + 1)` in each
+/// span between its own `breaks`, as the pin's `trim_curve_breaks` samples each knot span
+/// of the trim; for any other path `whole` over the piece. A spline that wanders about a
+/// break line within its spans (a fitted seam pcurve on a closed net, about the period
+/// line) crosses it in many spans, and samples spread over the whole piece miss most of
+/// those crossings, leaving the integrand a jump inside a piece that halving never passes.
+pub(crate) fn crossing_samples(
+    c: Option<&Curve2>,
+    (lo, hi): (f64, f64),
+    whole: u32,
+    mut point: impl FnMut(f64) -> Point2,
+) -> Vec<(f64, Point2)> {
+    let degree = match c {
+        Some(Curve2::Nurbs(n)) => Some(n.degree()),
+        Some(Curve2::OnChart(o)) => o.knots().map(|(_, d)| d),
+        _ => None,
+    };
+    let mut ends = vec![lo];
+    let per = match (degree, c) {
+        (Some(p), Some(c)) => {
+            ends.extend(curve_breaks(c, lo, hi));
+            u32::try_from(4 * (p + 1)).unwrap_or(whole)
+        }
+        _ => whole,
+    };
+    ends.push(hi);
+    let mut out = Vec::with_capacity(ends.len() * per as usize + 1);
+    out.push((lo, point(lo)));
+    for w in ends.windows(2) {
+        let [a, b] = *w else { continue };
+        for i in 1..=per {
+            let t = a + (b - a) * f64::from(i) / f64::from(per);
+            out.push((t, point(t)));
+        }
+    }
+    out
+}
+
 /// The distinct values of the sorted `knots` of a degree-`p` curve strictly inside
 /// `(lo, hi)`, each with `p` less its multiplicity (at least `0`).
 fn joins(knots: &[f64], p: usize, lo: f64, hi: f64) -> Vec<(f64, usize)> {
