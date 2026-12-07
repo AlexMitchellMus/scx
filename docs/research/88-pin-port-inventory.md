@@ -55935,6 +55935,25 @@ sampled: none. retries: none. slow-downs: no code changed; measured existing cos
 - Tests: scx-make `iso_fill::a_triangle_takes_one_patch_about_a_pole` (one face, three borders, the point within the tolerance, one collapsed edge); scx-surfacing `fill::a_triangle_top_crowned_at_g1_is_the_pins_pole_crowned` (the pin's volume with its pole at `(0, 0)`, every rotation of the picks). Removed: scx-make `iso_fill::a_triangle_has_no_layout_here` (three corners have the pole layout now; on purpose).
 - sampled: none new. retries: none. slow-downs: the triangle's crowned fill 2.2x the pin's (new work where refused). solidcore bugs: `fill-pole-pick-order` (new). pin-shape: none.
 
+## ledger-offset-6 port slice 3 as built (12-06, area-ledger-offset-6-3): PF1901, a solid with cavities offset shell by shell (#3526); past_axis replaced
+
+- PF1901 (tier P, wrong result): `offset_faces` on a hollow cube (outer 20, cavity 10) moved every face at once, so the cavity's walls passed the outer walls and both were built inside out. At d -3 and -4 it returned `Class::Solid` with negative volume (-1352, -4104); at -2.5 it returned a zero-volume body. The pin offsets such a body shell by shell (`offset_executive::by_shell`, #3526).
+- Pin -> scx: `by_shell::void_regions`, `cavities` and `borders` -> `scx_offset::by_shell::cavities`; `without_faces` -> `scx_offset::by_shell::outer` + `cavity_solid`; `offset_by_shell` -> `scx_offset::by_shell::offset_faces_by_shell`. All are ported, and `offset_faces` reaches them when every face is asked once at one distance.
+  - The outer shell's solid is offset by d. Each cavity's solid is offset by -d and subtracted (`solid_boolean`, Subtract).
+  - A cavity whose offset vanishes (Collapses or NoSolid) is passed over. A difference that leaves nothing is `OffsetError::NoSolid`.
+  - Cavities become solids by turning their void region to material. No faces are flipped.
+  - Lineage maps each subtracted face to its body face through `shell::operands_as` / `offset_origins`.
+  - Only one lump with one-shell voids is taken. Any other body is offset face by face, as before.
+- `past_axis::torus_grown_past_its_hole` -> replaced by `scx_offset::regions::by_section` (CO20, reached from `join.rs` `sectioned`). It is covered by `offset_section::a_torus_grown_past_its_hole_is_a_spindle_apple`.
+- Tests: `offset_by_shell::a_cube_with_a_cubic_cavity_offsets_shell_by_shell` checks the closed form within 1e-9 rel:
+  - Extend at d 1, -1, -2, 3 and 6: box volumes.
+  - Round at 1 and -1: Steiner volumes of the rounded outer box less the rounded cavity, or the cavity box less the rounded inner.
+  - At -2.5, -3 and -4, nothing is left and the result is NoSolid.
+  - Removed: none. The pin's answers were not probed; truth is the closed form.
+- Cost (instructions:u, one core, main 6d546583a join vs branch):
+  - Hollow cube at d 1, Extend and Round: 71.6M -> 81.9M (+10.2M, +14%: two offsets plus a Boolean per cavity, where main built one offset).
+  - Bodies without voids: within noise (+5k to +7k, one face-id set and a region scan). Examples: torus spindle 1354.8M -> 1354.0M; offset_plain_holes 134.11M -> 134.12M and 22.461M -> 22.466M.
+- sampled: none. retries: none. slow-downs: bodies with cavities offset whole pay 1 + n offsets and n Booleans (+14% on the hollow cube), as the pin does. solidcore bugs: none (the wrong result was scx's). pin-shape: none.
 ## misc port slice 2-1 as built (ledger-misc-2, 12-06)
 
 Area make, core, num, brep, check, bodyq and stitch (successor of ledger-misc-1). Branch area-ledger-misc2-1.
