@@ -418,30 +418,19 @@ fn round_rows(sides: &[FillSide], tolerance: f64) -> Result<Vec<[Vec<[f64; 4]>; 
     let n = sides.len();
     let mut out = Vec::with_capacity(n);
     for (m, ((side, planes), &middle)) in with_next(sides).zip(&middles).enumerate() {
-        let mid_step = (middle - centre).length() / 5.0;
-        let low_step = springs
-            .get(m)
-            .copied()
-            .flatten()
-            .map_or(mid_step, |(s_low, _, _)| mid_step.min(0.1875 * s_low));
-        let high_step = springs
-            .get((m + 1) % n)
-            .copied()
-            .flatten()
-            .map_or(mid_step, |(_, t_high, _)| mid_step.min(0.1875 * t_high));
-        let last = side.section.len().saturating_sub(1).max(1) as f64;
+        let mut step_len = (middle - centre).length() / 5.0;
+        if let (Some((s_low, _, _)), Some((_, t_high, _))) = (
+            springs.get(m).copied().flatten(),
+            springs.get((m + 1) % n).copied().flatten(),
+        ) {
+            step_len = step_len.min(0.1875 * s_low.min(t_high));
+        }
+        let step = side.toward * step_len;
         let moved = |times: f64| -> Vec<[f64; 4]> {
+            let d = step * times;
             side.section
                 .iter()
-                .enumerate()
-                .map(|(j, &[x, y, z, w])| {
-                    let t = j as f64 / last;
-                    let end_step = (1.0 - t) * low_step + t * high_step;
-                    let bump = 4.0 * t * (1.0 - t);
-                    let step_j = end_step + bump * (mid_step - end_step);
-                    let d = side.toward * (step_j * times);
-                    [x + d.x * w, y + d.y * w, z + d.z * w, w]
-                })
+                .map(|&[x, y, z, w]| [x + d.x * w, y + d.y * w, z + d.z * w, w])
                 .collect()
         };
         // the homogeneous derivatives are (w d, 0) and 0, so each row is the section moved on
@@ -703,8 +692,7 @@ fn dome_apex(sides: &[FillSide], springs: &[Option<(f64, f64, [Point3; 3])>]) ->
         }
     }
     let vertex = Point3::new(v_arr[0], v_arr[1], v_arr[2]);
-    // Verify all face planes pass through `vertex` and measure each round's ridge depth along -e.
-    let mut depth_sum = 0.0_f64;
+    // Verify all face planes pass through `vertex` and each round bends convexly toward -e.
     for s in sides {
         if s.face.distance(vertex).abs() > 1e-4 {
             return None;
@@ -717,17 +705,31 @@ fn dome_apex(sides: &[FillSide], springs: &[Option<(f64, f64, [Point3; 3])>]) ->
         let middle = section.first(0.0, 0.5).ok()?.0;
         let rel = middle - vertex;
         let perp = rel - s.toward * rel.dot(s.toward);
-        let d = (-perp).dot(e);
-        if !(d > 0.0) {
+        if !((-perp).dot(e) > 0.0) {
             return None;
         }
-        depth_sum += d;
+    }
+    // Exact spherical dome apex: average distance from vertex to rail intersections along -e
+    // gives the inscribed ball radius R; apex = O + R * e.
+    let mut r_sum = 0.0_f64;
+    for s in sides {
+        let end = s.section.first()?;
+        let p = Point3::new(end[0] / end[3], end[1] / end[3], end[2] / end[3]);
+        let rel = p - vertex;
+        let perp = rel - s.toward * rel.dot(s.toward);
+        r_sum += perp.length();
     }
     #[allow(clippy::cast_precision_loss)]
-    let avg_depth = depth_sum / sides.len() as f64;
-    // Exact sphere-to-ridge depth ratio `(3 - sqrt(3)) / (2 - sqrt(2))` for a 90-degree corner.
-    const DOME_RATIO: f64 = 2.164_784_400_584_786;
-    Some(vertex - e * (DOME_RATIO * avg_depth))
+    let radius = r_sum / sides.len() as f64;
+    // Distance from vertex to ball centre along -e is `radius / (n_m . e)`; apex is `radius` back.
+    let cos_sum: f64 = sides.iter().map(|s| s.face.normal.dot(e)).sum();
+    #[allow(clippy::cast_precision_loss)]
+    let avg_cos = cos_sum / sides.len() as f64;
+    if !(avg_cos > 1e-6) {
+        return None;
+    }
+    let depth = radius * (1.0 / avg_cos - 1.0);
+    Some(vertex - e * depth)
 }
 
 /// The nets of the map of least bending energy whose patches' columns lie on the faces
