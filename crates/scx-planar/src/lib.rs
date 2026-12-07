@@ -119,7 +119,8 @@ pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use general::conic_share_lift;
 pub use general::{
-    Clearance, CornerCut, smooth_joint, smooth_joint_moved, walls_apart, walls_apart_cut,
+    Clearance, CornerCut, one_wall_across, smooth_joint, smooth_joint_moved, walls_apart,
+    walls_apart_cut,
 };
 pub use inward::{InwardBoundError, inward_bound, inward_bound_along};
 pub use join::{
@@ -151,8 +152,8 @@ pub use scx_profile::{
     Region2, Seg2, SketchPlane, simple_loops,
 };
 pub use segment::{
-    MAX_DERIVATIVE_ORDER, MIN_CONIC_WEIGHT, Segment, SegmentKind, circle_point, seam_axes,
-    seam_axis,
+    MAX_DERIVATIVE_ORDER, MIN_CONIC_WEIGHT, STRAIGHT_ULPS, Segment, SegmentKind, circle_point,
+    seam_axes, seam_axis,
 };
 pub use segment_measure::MAX_POLYLINE_PIECES;
 pub use sketch_projection::{

@@ -12,7 +12,8 @@
 //! scx runs the asked edge on across the seam before it plans, as the pin does (PF1515), so
 //! the round of 3 and both fits build from the one piece as from both. Larger sizes are
 //! refused by both. The pin names its fit (`TooLarge`) there;
-//! scx refuses by another name (coord test-gaps line).
+//! scx refuses by another name (coord test-gaps line): the chamfer of 2 as a ball wider than
+//! the shaft (row `PF1682`).
 
 #![allow(
     clippy::unwrap_used,
@@ -21,7 +22,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -233,5 +234,29 @@ fn sizes_past_the_interior_peak_are_refused() {
     ] {
         let got = with_cx(|cx| blend(&body, &[ask(e, size.clone())], cx));
         assert!(got.is_err(), "{size:?} built");
+    }
+}
+
+/// The chamfer of 2, an equal chamfer, rolls one ball whose radius, its offsets at the wedge
+/// it is measured at, is wider than the shaft: no section of it is found on the cylinder.
+/// The pin judges that ball not enclosed by the cylinder (`refuse_irregular_balls`); scx
+/// names the cylinder as narrower than the ball by its definition, as for a round (row
+/// `PF1682`), not an unproved station. The pin goes on to name the smaller open-end fit
+/// 0.9774 (its second cause, the End past its side edge); scx names the cylinder's radius.
+#[test]
+fn a_chamfer_whose_ball_is_wider_than_the_shaft_is_refused_naming_the_shaft() {
+    let body = shaft();
+    let e = side_piece(&body);
+    let size = Size::Chamfer(Chamfer::Equal(mm(2.0)));
+    match with_cx(|cx| blend(&body, &[ask(e, size)], cx)) {
+        Err(InsertError::Plan(PlanError::Trace {
+            cause: TraceError::TooTight { offset, fits, .. },
+            ..
+        })) => {
+            assert!(offset > 5.0, "{offset}");
+            assert!((fits - 5.0).abs() <= 1e-12, "{fits}");
+        }
+        Err(e) => panic!("{e:?}"),
+        Ok(_) => panic!("built"),
     }
 }

@@ -270,7 +270,7 @@ pt-3d829da6383856c0#0 built - pin=built -
 pt-3dac9c39714f0df5#0 built - pin=built -
 pt-3daf76f5b8564fa8#0 built - pin=built -
 pt-3de14dd4b6e2927e#0 built - pin=built -
-pt-3df9bd5ccf461c38#0 refused - pin=refused plan_trace trace_size (at the edge: the size 0 mm is not finite and above zero)
+pt-3df9bd5ccf461c38#0 refused - pin=refused size_not_positive
 pt-3dffc4af34542ca5#0 refused - pin=refused blend_too_large
 pt-3e00460fe203843f#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 5.05 off it at the edge: an offset below 5 fits)
 pt-3e02f0036037c067#0 built - pin=refused -
@@ -469,7 +469,7 @@ pt-620256307a265789#0 built - pin=built -
 pt-6227cfdfb5e62631#0 built - pin=built -
 pt-6248965c2ff5a7c4#0 built - pin=built -
 pt-629037fc819560e5#0 built - pin=built -
-pt-629f6e9d2876bc65#0 input - pin=refused blend_dropping: sizes
+pt-629f6e9d2876bc65#0 refused - pin=refused blend_dropping_sizes_not_one_per_edge
 pt-62c67dde22cea517#0 built - pin=built -
 pt-62d2bfdbe5ba0d1b#0 unsupported - pin=built blend_mitre
 pt-62d2d7a475f36bfc#0 built - pin=built -
@@ -879,7 +879,7 @@ pt-b1679c8c7c052429#0 built - pin=built -
 pt-b19a61f7ccbba92c#0 built - pin=built -
 pt-b1c790c4c59ca778#0 built - pin=built -
 pt-b1dc627f77eb35d1#0 built sampled pin=built owed=RibTrace
-pt-b1e4915796024ddd#0 unsupported - pin=refused plan_trace trace_station (along the edge: the station at t = -0.4636476090008064 is not proved (residual 0.6095112710370688))
+pt-b1e4915796024ddd#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 8.124355125389037 off it at the edge: an offset below 5 fits)
 pt-b23959b3007bea29#0 built - pin=refused -
 pt-b23ea562cfef912c#0 built - pin=built -
 pt-b25d1a0c0b835fb2#0 built - pin=built -
@@ -1035,7 +1035,7 @@ pt-cf40112f4980d717#0 built sampled pin=built owed=PinRetry
 pt-cf4c586a424c6c69#0 built - pin=built -
 pt-cf738cf7be887bc0#0 built - pin=built -
 pt-cfb64d5c84409ec7#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
-pt-cfb80c78465a0405#0 input - pin=refused blend_dropping: sizes
+pt-cfb80c78465a0405#0 refused - pin=refused size_not_positive
 pt-cfb9c07afbaf53af#0 built - pin=built -
 pt-d00449d9290113b0#0 built - pin=built -
 pt-d0832451a16aa550#0 built - pin=built -

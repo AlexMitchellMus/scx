@@ -9,8 +9,8 @@ use scx_num::fmath;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::{
-    Clearance, Corner, Degenerate, Draft, OffsetError, Place, PlanarError, Region, Segment, Sense,
-    offset_within, walls_apart,
+    Clearance, Corner, Degenerate, Draft, OffsetError, Place, PlanarError, Polycurve, Region,
+    Segment, Sense, offset_within, walls_apart,
 };
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -249,17 +249,22 @@ fn closed_by_lines(s: Segment) -> Vec<Segment> {
     ]
 }
 
-/// A cubic on its chord, running forward, is the line; one bowing ten resolutions off it,
-/// or running back along it, stays the cubic.
+/// A cubic on its chord, running forward, is the line; one bowing off it by more than
+/// rounding (a thousandth of the resolution at most), or running back along it, stays the
+/// cubic (the pin's `p3::sweeps::straight_bound`, #26596).
 #[test]
 fn a_cubic_on_its_chord_is_read_as_the_line() {
     let a = p(0.0, 0.0);
     let b = p(30.0, 0.0);
     let on = Segment::cubic(a, p(10.0, 0.0), p(20.0, 0.0), b);
     assert_eq!(first(closed_by_lines(on)), Some(Segment::line(a, b)));
-    // Within the resolution of the chord: still the line.
+    // Off its chord by rounding (128 ulps of 30 is 8.5e-13): still the line.
+    let rounded = Segment::cubic(a, p(10.0, -4e-13), p(20.0, 4e-13), b);
+    assert_eq!(first(closed_by_lines(rounded)), Some(Segment::line(a, b)));
+    // Within the resolution of its chord but past rounding: the cubic it is. Read as the
+    // line before #26596 (changed on purpose).
     let near = Segment::cubic(a, p(10.0, -4e-7), p(20.0, 4e-7), b);
-    assert_eq!(first(closed_by_lines(near)), Some(Segment::line(a, b)));
+    assert_eq!(first(closed_by_lines(near)), Some(near));
     let bowed = Segment::cubic(a, p(10.0, -1e-5), p(20.0, -1e-5), b);
     assert_eq!(first(closed_by_lines(bowed)), Some(bowed));
     // Running back along its chord: no line (a region refuses it as folded on itself).
@@ -849,4 +854,32 @@ fn a_joint_is_smooth_while_its_moved_ends_are_within_the_zone() {
     let back = Segment::line(p(1.0, 0.0), p(0.0, 1e-12));
     let arc_back = Segment::arc(p(1.0, 1.0), p(1.0, 0.0), p(2.0, 1.0), Sense::Forward);
     assert!(!scx_planar::smooth_joint_moved(&back, &arc_back, 1e-9, r));
+}
+
+/// The pin's `a_profile_with_a_piece_shorter_than_its_bend_shows_sweeps_one_wall` (#26596),
+/// at the segment: a Hermite piece 1.5e-4 long of the circle of radius 1 about (70, 20) lies
+/// 2.8e-9 off its chord, well inside the resolution, yet it is no line: read in a polycurve
+/// between its neighbours it stays the cubic it is, so the curve keeps its tangent at both
+/// joints.
+#[test]
+fn a_short_bent_piece_stays_a_cubic() {
+    let c = p(70.0, 20.0);
+    let on = |t: f64| p(c.x + fmath::cos(t), c.y + fmath::sin(t));
+    let tangent = |t: f64| Vec2::new(-fmath::sin(t), fmath::cos(t));
+    let hermite = |t0: f64, t1: f64| {
+        let h = t1 - t0;
+        Segment::cubic(
+            on(t0),
+            on(t0) + tangent(t0) * (h / 3.0),
+            on(t1) - tangent(t1) * (h / 3.0),
+            on(t1),
+        )
+    };
+    let at = [0.0, 0.5, 0.5 + 1.5e-4, 1.0 + 1.5e-4];
+    let pieces: Vec<Segment> = at.windows(2).map(|w| hermite(w[0], w[1])).collect();
+    let short = pieces[1];
+    let res = Resolution::DEFAULT;
+    assert_eq!(short.exact_form(res.zone().mm()), short);
+    let chain = Polycurve::new(pieces.clone(), res).unwrap();
+    assert_eq!(chain.segments(), pieces.as_slice());
 }

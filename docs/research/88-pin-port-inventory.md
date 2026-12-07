@@ -50436,7 +50436,75 @@ Follows boolean49's handoff: the d 1e-5 union (R1, d <= z) refused `Defect(Build
   match-pin on main.
 - No pin functions mapped (no ledger keys move). sampled: none. retries: none. slow-downs: none (test-only).
   solidcore bugs: none. pin-shape: none.
+## make-rev1 port slice 1 as built (12-06): PF1678, #26596 straight bound
 
+**Pin.** #26596 changed `p3::sweeps::joined_free_form`'s test for "this profile piece is a line"
+to `straight_bound`: 128 ulps of the piece's largest coordinate (at least 1), never more than a
+thousandth of the body tolerance. Before, a bent Hermite piece 1.5e-4 long (2.8e-9 off its
+chord) passed as a line and swept into a sliver wall.
+
+**scx.** scx decides this in one place, `scx_planar::Segment::exact_form`, which `Region::new`
+and `Polycurve::new` run on every general segment. It took a cubic for its chord within the
+zone itself (1e-5 by default), a thousand times looser than the pin's old bound. So every short
+piece of a smooth spline (any piece under about 0.009 long at radius 1) became a line, and a
+joined run turned into a faceted wall. The cubic rule now uses `straight_bound` (the pin's rule,
+the zone standing for the body tolerance). The chord must still be longer than the zone.
+Ellipse arcs keep their zone rule. The taper keeps the pin's looser read: the pin's drafted
+extrusion reads its profile by `prism::read` (`line_span` within the zone, #23378, #23598), so
+`scx_taper::extrude` reads its region by `Region::lines_within` (`Segment::read_line`, a cubic
+within the zone of its chord is that line), which keeps
+`a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners` (its assertion now reads
+the taper's read; the first CI run failed on it). Mapping: `p3::sweeps::straight_bound ->
+scx_planar::segment::straight_bound (whole)`. The cut rule of `joined_free_form` is PF1680
+(slice 2).
+
+**Tests.** `general_segments::a_cubic_on_its_chord_is_read_as_the_line` changed on purpose: a
+cubic 4e-7 off its chord was read as the line and now stays the cubic; a cubic off by rounding
+(4e-13) is still the line. Added: `general_segments::a_short_bent_piece_stays_a_cubic`, the
+pin's `a_profile_with_a_piece_shorter_than_its_bend_shows_sweeps_one_wall` at the segment
+level (scx's joined run already made one wall; the wall count with the cut rule is ported in
+slice 2). t_rig passes locally (no line worse).
+
+sampled: none. retries: none. slow-downs: none measured (the bound is a fold over four points
+in place of none; the line test runs as before). pin-shape: none. solidcore bugs: none.
+
+## make-rev1 port slice 2 as built (12-07): PF1680, where a drawn curve's walls part
+
+**Pin.** `create_linear_sweep` and the rotational sweeps cut a profile curve with `split`
+(`subdivide_at_discontinuity` at C1, angle 0.5 degrees): at every joint short of C1 with
+matching curvature. `joined_free_form` (#24004, its line test changed by #26596) then joins
+back the joints that are G1 between two polynomial pieces, neither of them straight to
+rounding. So a line or an arc next to a curved piece still sweeps into its own plane or
+cylinder, a corner still parts the walls, and a fillet rail of Hermite pieces is one wall.
+
+**scx.** `extrude_joined`, `extrude_sheet_joined` and `revolve_joined` made one wall of every
+run the caller marked. Now `scx_planar::one_wall_across` decides each marked joint the pin's
+way. The tangents must meet within 0.5 degrees (the pin's `continuity_angle_tol`). Then either
+both pieces are free-form (a cubic or a polynomial Bézier, not `Segment::is_straight` to the
+slice 1 bound), or the signed curvatures agree within the pin's G2 gap, `1e-7 (1 + max |k|)`.
+Collinear lines, arcs of one circle and an ellipse's quarters stay one wall.
+`scx_make::extrude::cut_where_walls_part` applies the rule in `ring` (every extrude) and
+in `revolve`'s loop runs. The pin's parametric C1 test has no part here: scx joins a run's
+pieces at matched speed (`joined_pieces`), so the geometric test is the same test.
+
+Mapping: `p3::sweeps::joined_free_form -> scx_planar::general::one_wall_across +
+scx_make::extrude::cut_where_walls_part (whole)`.
+
+**Tests.** `scx-make tests/drawn_curve_walls.rs` ports the pin's six tests in
+`solidcore-sweep sweep/api_brep.rs`: the C1 S-curve (1 wall), the short bent piece (#26596,
+1 wall), the straight piece between curved ones (3 walls), the speed jump at a tangent joint
+(1 wall), the line and tangent arc in one rational spline (2 walls), and the triangle of
+straight cubics (3 walls, 5 faces). Two tests were changed on purpose. Their joints are now
+cut, so each was redrawn to keep what it proves.
+`extrude_runs::an_arc_and_a_cubic_of_one_run_join_at_the_higher_degree`: the cubic now leaves
+the arc with its curvature (inner point (0, 8.8), was (0, 7)), so the arc and cubic stay one
+run. `revolve_runs::an_inner_control_point_on_the_axis_is_refused`: the two cubics now meet
+along the axis (G1), where they used to meet at a corner. scx-planar, scx-offset pf88_named
+and t_rig pass locally (no rig line worse).
+
+sampled: none. retries: none. slow-downs: not measured. The rule adds work at each marked
+joint: two derivative pairs, and for two free-form neighbours a line test of each (at most
+MAX_BEZIER_CTRL points). pin-shape: none. solidcore bugs: none.
 ## boolean54 port slice 1 as built (12-06): PF746 re-check, arc kind
 
 Branch `area-boolean54-1`, test only. PF746 said `imprint::Build::carried` moves a shared piece's pcurve onto A's edge only for two lines or two equal curves, so another shared edge of a procedural face of B (an arc or a helix on another parameter) would be `Unsupported(Pcurve)`.
@@ -50475,3 +50543,78 @@ Branch `area-boolean54-1`, test only. PF746 said `imprint::Build::carried` moves
 
 - Tests: `cross::band::tests::a_crease_on_a_closed_surface_is_banded_by_tubes` (testkit `cut_sphere`: the cut's crease on a closed sphere and on the disc gets two tubes); `cross::band::tube::tests::a_boundary_piece_a_period_away_is_lifted_onto_the_tube` (a piece beside `u = 1` is lifted onto `H` beside `u = 0`, one in the middle is not, `H` spanning a period is refused, no lift without a closed axis). scx-check's tests all pass. Changed: `t_rig::rig_021_blend_faces_are_asked_as_their_nets` expects one Procedural and one Unresolved refusal (was two Procedural). None removed.
 - retries: none (the tube is chosen from the geometry up front; a tube not proved leaves the pair asked whole, as for any unproved band). slow-downs: as in Cost (16806 1.13x, 23077 1.29-1.31x, rig 021 test 1.38x, 4567 result 1.03x, 4492 0.04 G -> 0.94 G now decided); corpus not measured (batch case-cost). sampled: none. solidcore bugs: none. pin-shape: none.
+## blend-ball3 port slice 1 as built (12-06, area-blend-ball3-1): PF1682, an equal chamfer's ball wider than a face
+
+**Cause.** pt-b1e4915796024ddd (the pin's `open_shaft_flat_end_refusals_name_the_interior_peak_that_fits`, an equal chamfer of 2 on the open shaft's flat side edge) was `unsupported` at `trace_station`. The chamfer's offsets at its measured wedge (about 152 degrees there) are 8.124, wider than the shaft's radius of 5, so the trace's first station finds no section on the cylinder. `first_station` names a ball wider than a face by its definition (`wider_than_a_face`, the pin's `ball_wider_than_a_face_along_the_edge`) only for `Section::Circle`, so the chamfer fell through to the bare station error. The ball scan (PF1292) adds nothing there: it is seeded from that same first station.
+
+**Pin route** (traced under gdb, pin 303f928276). The pin solves the station on its offset beyond the axis, and `refuse_irregular_balls` judges the ball `NotEnclosed` (`BallDoesNotFit`). Its second cause, `creation_end_fit_past_side_edges` -> `fit_of_end_past_side_edges` -> `radius_reaching_side_edge_end` -> `max_ball_over_side_edge`, then names the smaller open-end fit, `TooLarge` Distance 0.97742.
+
+**Change.** `wider_than_a_face` judges a constant ball of any section (the pin's `rolls_a_ball` reads the radii only; ball2 slice 3 judges the same set in the scan). The chamfer of 2 is refused `TooTight` (offset 8.124, the cylinder's radius 5 fits). `first_station` and the neighbour start no longer take the section. Mapping: `fillet_exact::ball_wider_than_a_face_along_the_edge -> scx_blend::trace::wider_than_a_face` (whole, widened to every section). Not ported here: the pin's second cause (the end fit named where it is smaller than the ball's). It needs the open-end fit sized from the supports without a traced run (`runout::past_side::fit` reads a `Run`), and the pin's radius-to-Distance naming for a chamfer. Round 5.05 on the same shaft names 5 in scx and 3.9704 in the pin for the same reason. Suggested row below.
+
+**X-pin 0.8 with an equal chamfer of 1.** Not the same cause. Its first station is found and it fails deep in the march (`Rail { Order }`), so `wider_than_a_face` is never asked. No change.
+
+**Rows moved** (a bless of the fillets corpus, fillets pin tests, blend replay and rig): pt-b1e4915796024ddd `unsupported trace_station` -> `refused trace_too_tight` (pin refused). Nothing else moved. Two fillets_count rows differ from the committed file on main too, without this change (drift): `15858-round-circle-loft-larger-end-rim#4` (sampled TraceAtSeam -> built) and `16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12` (owed RibTrace -> RailEnd). They are not committed here.
+
+**Tests.** New: scx-blend `open_shaft_flat::a_chamfer_whose_ball_is_wider_than_the_shaft_is_refused_naming_the_shaft`. None removed.
+
+retries: none (`wider_than_a_face` is a closed-form judgement of the refusal already made; it no longer reaches the centred re-trace or the neighbour start, which the station error did). sampled: none new (a cylinder is judged by its definition; other faces keep the existing `Owed::BallNotEnclosed` focal read). slow-downs: see the cost line. solidcore bugs: none. pin-shape: none.
+## taper3 port slice 1 as built (12-06): PF19-a2 near-tangent gaps closed by one plane
+
+Branch `area-taper3-1`. Row PF19-a2 (tier P). **Re-check on main** (`8f4b516c5`): no rig or count-file case refuses or fails in scx-taper (every `taper` rig line built, truth or rig pass). Constructed kinks (the D of `kinked_d`, `t = 0.2`, `h = 2`, gaps `g` of the moved ends at the top from 0.9 to 10^4 zones, both turns, every corner rule) against the pin (303f928276, `solidcore_ops::sweep::extrude`): the pin builds every Tangent and Round case (5 faces while `g` is under its section tolerance, twice the zone; 6 or 7 past it) and refuses every Curvature case (`NotExact`), as scx refuses `Extend`. On main scx (a) on the side where the moved segments part, for two cubics with `g` in (zone, 2 zones], built tangent planes whose top edges (`g / (2 cos(theta/2))`) were no longer than the accuracy: a `Build` defect; (b) refused every arc-cubic corner past taper2's smooth rule `Seam`; (c) refused two cubics' Round corners `Seam`.
+
+**Fix (a), and (b) in that band.** The pin's `add_corner` B632 branch: when every corner curve is shorter than the tolerance it closes the gap with straight pieces between the moved ends. scx: `general::Build::chord_gap` reads the gap's tangent planes' top edges on the points as placed at the top (as the body's check reads edges); when one is no longer than the zone, the gap is closed by one plane through the joint and the two moved ends (`chord_plane`), which holds both walls' end rulings exactly, under `Tangent` or `Round`, for any pair but two lines (arcs included: an arc's end ruling lies on its cone). Its top edge is the gap itself, longer than the zone (taper2's rule reads anything within one zone smooth). The certificate (`walls_apart_cut`) still reads the tangent planes' `Gap`, whose region holds the chord's. Widening taper2's smooth rule to the pin's two zones was tried first and refused `pcurve_needs_fit`: the exact pcurve writer lifts at half the zone, so walls sharing a seam must stay within half the zone of it, which taper2's rule keeps.
+
+**Mapping.** `solidcore::curve::composite_curve::p2::add_corner` -> `scx_taper::extrude` `general::Build::chord_gap` + `chord_plane` (partial: the B632 straight-piece fill for degenerate corners is ported; the no-corner rule was taper2's; corner curves otherwise as before).
+
+**Left (follow-up rows, not in this slice):** an arc meeting a cubic past the band (the pin builds 7 faces Tangent, 6 Round): arcs are not in the crossing or tangent-plane routes; the closing side of an arc-cubic kink at any size; two cubics' Round corners past the band. Each refuses `Seam` by name.
+
+**Tests.** `general.rs` `a_kink_just_past_the_zone_closes_its_gap_by_one_plane` (arc-cubic and cubic-cubic, Tangent and Round, `g` 1.1 to 1.9 zones: valid solid, 6 faces, one corner face, the smooth offset volume within 1e-7; `g` exactly 2 zones builds; 2.5 zones takes tangent planes, 7 faces). `a_kink_within_the_zone_at_the_top_is_smooth_and_one_past_it_a_corner`: its past-the-rule half now asserts `Seam` under `Extend` only (Tangent at that kink now builds, covered above). Pin tests: the pin has no test of `add_corner`'s tolerance skip or B632 fill (goldens `curve_composite_curve_p2` is a generated harness); gap recorded in test-gaps.md. No tests removed.
+
+**Cost** (instructions:u, one core, best of 3, 10 extrudes each): cubic-cubic 1.5 zones Tangent scx 224.6G vs pin 11.26G; arc-cubic 1.1 zones 224.6G vs 10.81G (20x, both); the same profile smooth (0.9 zones) 224.6G and with tangent planes (5 zones) 224.7G: the cost is the drafted-wall route's (SD37), the chord adds no measurable work. Main refused or broke on these inputs.
+
+sampled: none. retries: none (the chord is chosen up front from the placed points; no fallback). slow-downs: none added (the chord builds one face where tangent planes build two; per gap joint one meet and two point distances); existing SD37 (drafted walls ~20x the pin) applies. solidcore bugs: none. pin-shape: none.
+### PF1674 as built (2026-12-06)
+
+The rest of PF1666's lenient driver readings (pin-driver2-1), each now read as the pin reads it:
+
+- **(a) booleans call reader** (`t_booleans.rs` `calls_in`): a `boolean` whose `params.op` is
+  missing or not union/subtract/intersect, or that has other than two inputs, is bad replay
+  data (`input op` / `input two inputs`) on both sides, as the pin's driver
+  (`kernel_cases.rs` `call_with_copy`) stops it; it was read as an intersect of its first two
+  inputs. Its outputs are not threaded on. The bad reason is hashed into the pin inputs only
+  when present, so no recorded row's hash changes. `union_all` takes any operands, as the pin's.
+- **(b) `blend_setback_open`** (ruled 12-07, route A): the pin's driver has no such op (not in
+  PORTED: it lands unported), but the pin's API runs the app's call as `blend_ordered` with
+  `Corners::Open` (the sheet with each set-back corner's hole). Both sides now run it open:
+  the pin driver with `Corners::Open`, scx with `scx_blend::blend_open`, in t_fillets and in
+  scx-rig's blend arm (was `blend_with`, filled corners, on both sides). t_fillets lands such a
+  call `opened` (the sheet's area and its hole count; record word `opened`), compared by area
+  (`differs`, 1e-7 of the pin's and 1e-3 mm²) and by exact hole count (a different count fails
+  the progress test). An open sheet has no volume truth. scx-rig names a fill that is no disc
+  `blend_open_corner_not_a_disc`.
+- **(c) scx-rig blend sizes**: sizes neither one nor one per pick are a refusal,
+  `<op>_sizes_not_one_per_edge`, as the pin's `blend` refuses them (`Error::Argument`, its test
+  `arguments_are_checked_before_the_kernel`); they were bad data (`input`).
+
+- (c, found here) a size or setback not finite and above zero (a captured `null` is a
+  non-finite size) is refused before a repeated pick drops it, by scx's name for it,
+  `size_not_positive` (`SizeError::NotPositive`), as the pin's `blend` refuses every bad value
+  given; a `null` was bad data (`input`). The pin's `MAX_SIZE` cap is not taken (an SMLib cap).
+
+**Re-recorded** fillets, fillets_pin_tests, booleans (driver hashes changed; every other pin row
+byte-equal): cov-fillet-g2-oblique-three-edge-corner#3 pin built filled (volume) -> opened, one
+hole, area 1841.3181288. The beside-a-cylinder call stays pin unsupported (the blend refuses
+before any corner opens).
+
+**Rows moved:** fillets_count: cov-fillet-g2-oblique-three-edge-corner#3 built sampled
+owed=ConvexFill pin=built -> opened, pin=opened (areas agree within 1e-7, holes 1 = 1).
+fillets_pin_tests_count: pt-629f6e9d#0 input -> refused `blend_dropping_sizes_not_one_per_edge`
+(pin refused); pt-cfb80c78#0 input -> refused `size_not_positive` (pin refused);
+pt-3df9bd5c#0 refused `plan_trace trace_size` -> refused `size_not_positive` (both refuse a
+zero size; now named at the call). booleans_count and rig_count (fillets/ run): none moved.
+
+Tests: added `t_booleans::a_boolean_without_its_op_or_two_inputs_is_bad_data`,
+`t_fillets::the_pin_opens_a_set_back_corner` (reads the recorded opened pin answer). None
+removed. sampled: none. retries: none. slow-downs: none (test drivers and the rig's mapping;
+`blend_setback_open` now also removes the fills, work the app's call asks). solidcore bugs:
+none. pin-shape: none.
