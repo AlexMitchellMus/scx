@@ -27,10 +27,13 @@
 //! trace's own first station is not found the scan adds nothing: the march refuses that
 //! station as before (a ball wider than a face by its definition, else the station itself).
 //!
-//! Judged: one ball (a constant radius, a circular section) and unequal offsets (the pin's
-//! constant-radius solver of two radii, judged by check 1 alone). A chamfer's setbacks or
-//! chord width are the pin's constant-distance solver, whose offsets are its own and not
-//! scx's: they are not judged here.
+//! Judged: one ball, a constant radius (the pin's `rolls_a_ball` reads the radii only): a
+//! round, or a chamfer of equal offsets, whose chord section is judged over its feet alone;
+//! and unequal offsets (a chamfer's: the pin's constant-radius solver of two radii, judged by
+//! check 1 alone). The pin makes every chamfer that solver, its offsets fixed at the wedge it
+//! measures once. Setbacks held at every station and a constant chord width roll a ball whose
+//! radius follows the wedge along the edge, which no fixed offsets of the pin's are: they are
+//! not judged here (the pin would judge a ball scx does not roll).
 //!
 //! Where every station is regular, each margin's least between the stations about its least
 //! one is found by golden section and judged the same way. Where the section moves rigidly
@@ -316,12 +319,14 @@ pub(super) fn irregular(
 /// (`// perf:` below).
 fn judged_as(tracer: &Tracer<'_>) -> Option<bool> {
     let blend = &tracer.blend;
-    // one ball rolls where its radius is constant and its section is its circle (the pin's
-    // `rolls_a_ball`); unequal offsets (the pin's constant-radius solver of two radii) roll
-    // none and are judged by their offsets alone. A chamfer's setbacks or chord width are
-    // the pin's constant-distance solver, whose offsets are not scx's: not judged here
+    // one ball rolls where its radius is constant (the pin's `rolls_a_ball`, which reads the
+    // radii only): a round, or a chamfer of equal offsets, whose chord section is judged over
+    // its feet ([`judge`]); unequal offsets (a chamfer's, the pin's constant-radius solver of
+    // two radii) roll none and are judged by their offsets alone. Setbacks held at every
+    // station and a constant chord width roll a ball whose radius follows the wedge, which
+    // the pin's fixed offsets at one measured wedge are not: not judged here
     let rolls = match blend.size() {
-        Size::Constant(_) if blend.section() == Section::Circle => true,
+        Size::Constant(_) => true,
         Size::Offsets(_) => false,
         _ => return None,
     };
