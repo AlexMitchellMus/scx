@@ -71,6 +71,48 @@ fn a_box_s_upright_edge_touches_its_top_edge_s_wall_at_the_corner_only() {
 }
 
 #[test]
+fn a_turned_box_s_upright_edge_still_touches_its_top_edge_s_wall_at_the_corner() {
+    // The box of the test above, turned -120 degrees about z first (as brep-bench's runner
+    // turns a bar by an edit before screwing it): the corner now lies on the circle the
+    // generator's line turns about only to the rounding, which moves the roots' half angle
+    // `acos(d0 / rho)` by about its square root. The touch is read from `rho - |d0|`.
+    let (sa, ca) = fmath::sin_cos((-120f64).to_radians());
+    let turn = |x: f64, y: f64| (x * ca - y * sa, x * sa + y * ca);
+    let (ox, oy) = turn(2.0, 1.0);
+    let (dx, dy) = turn(0.0, -1.0);
+    let (cx, cy) = turn(2.0, 0.0);
+    let (s, se) = wall(
+        Point3::new(ox, oy, 1.0),
+        Vec3::new(dx, dy, 0.0),
+        unit(),
+        2.0,
+        unit(),
+    );
+    let c = upright(cx, cy);
+    assert!(crate::reads_exactly_along(&c, &unit(), &s));
+    let h = hits(&c, &unit(), &s, &se);
+    let [
+        CurveSurfaceHit::Point {
+            t,
+            uv,
+            point,
+            contact,
+        },
+    ] = h.as_slice()
+    else {
+        panic!("{h:?}");
+    };
+    assert_eq!(*contact, Contact::Tangent);
+    assert!((t - 1.0).abs() <= 1e-12 && uv.x.abs() <= 1e-12 && (uv.y - 1.0).abs() <= 1e-12);
+    assert!(
+        (*point - Point3::new(cx, cy, 1.0)).length() <= 1e-12,
+        "{point:?}"
+    );
+    let low = Extent1d::new(0.0, 0.9).unwrap();
+    assert!(hits(&c, &low, &s, &se).is_empty());
+}
+
+#[test]
 fn an_upright_line_crossing_a_wall_is_left_to_the_net() {
     // The radial generator x in 1..2 at z = 0, two turns at pitch 6: the line x = 0, y = 1.5
     // crosses the wall a quarter turn on. Only a touch (the roots a turn meeting) is read in

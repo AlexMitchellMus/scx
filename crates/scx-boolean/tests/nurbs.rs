@@ -1165,7 +1165,6 @@ fn a_film_as_thick_as_a_net_is_proved_is_no_solid() {
 /// `pi r^2`, a slant `theta` from the axis cuts `pi r^2 / cos(theta)`, a plane through the
 /// axis the rectangle `2 r x h`, and the caps (planes) are the faces on z = 0 and z = 4.
 #[test]
-#[ignore = "PF1735"]
 fn a_plane_section_of_a_nurbs_wall_is_read_by_its_closed_form() {
     let doc = Document::default();
     let (r, h) = (2.0, 4.0);
@@ -1199,4 +1198,50 @@ fn a_plane_section_of_a_nurbs_wall_is_read_by_its_closed_form() {
         let out = caps[0].outward.unwrap();
         assert!((out.z - if z == 0.0 { -1.0 } else { 1.0 }).abs() < 1e-15);
     }
+}
+
+/// `PF1735`: a cut square across a NURBS cylinder's whole wall (its net round a whole turn,
+/// the seam columns a few ulps apart) is the generator's section, a closed loop with no
+/// vertex on it. It was read as an open curve whose two ends were one cut, dropped whole as a
+/// stub, so the slab's intersection kept the whole cylinder. Square and slanted cuts keep the
+/// part below: `pi r^2 z` and, through the axis at mid height, half the cylinder.
+#[test]
+fn a_cut_across_a_whole_nurbs_wall_keeps_the_part_below() {
+    let doc = Document::default();
+    let (r, h) = (2.0, 4.0);
+    let body = curved(&cyl([0.0; 3], Z, X, r, h, doc));
+    let flat = run(
+        &body,
+        &cuboid([-5.0, -5.0, -1.0], [5.0, 5.0, 1.5], doc),
+        BooleanOp::Intersect,
+        doc,
+    )
+    .unwrap();
+    checked(&flat);
+    let want = PI * r * r * 1.5;
+    let got = volume(&flat).unwrap();
+    assert!((got - want).abs() < 1e-8 * want, "{got} vs {want}");
+    let theta = 0.3_f64;
+    let tilt = frame(
+        [0.0, 0.0, 2.0],
+        [fmath::sin(theta), 0.0, fmath::cos(theta)],
+        [1.0, 0.0, 0.0],
+    );
+    let slab = made::block(
+        &Frame::new(
+            tilt.to_world(Point3::new(-5.0, -5.0, -6.0)),
+            *tilt.z(),
+            *tilt.x(),
+        )
+        .unwrap(),
+        [10.0, 10.0, 6.0].map(mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let slant = run(&body, &slab, BooleanOp::Intersect, doc).unwrap();
+    checked(&slant);
+    let want = PI * r * r * 2.0;
+    let got = volume(&slant).unwrap();
+    assert!((got - want).abs() < 1e-8 * want, "{got} vs {want}");
 }

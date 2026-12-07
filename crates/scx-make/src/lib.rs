@@ -90,12 +90,13 @@ pub use frames::{
 pub use nurbs_solid::{NurbsSolidFaces, NurbsSolidFault, nurbs_solid};
 pub use patch::{
     AcrossFace, CORNER_TOLERANCE, CoonsCurve, CoonsData, CoonsFaces, Corners, CurvatureJump,
-    CurvedFaces, G1_ANGLE, GordonFaces, GordonFit, HeldGordonFaces, HeldLoftFaces, InnerJoin,
-    LoftCurvesFaces, MAX_CURVES, MAX_SIDES, MAX_STRENGTH, MIN_CURVES, MIN_SIDES, MIN_STRENGTH,
-    NSidedFaces, Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide, PatchUnsupported,
-    TWIST_TOLERANCE, Tangency, TangentFaces, chain_side, coons, coons_bicubic, coons_chamfer,
-    cross_derivative, fit_cross_ends, gordon, gordon_across, loft_curves, loft_curves_across,
-    n_sided, n_sided_curvature, n_sided_tangent,
+    CurvedFaces, FADE_SHARE, G1_ANGLE, GordonFaces, GordonFit, HeldGordonFaces, HeldLoftFaces,
+    InnerJoin, LoftCurvesFaces, MAX_CURVES, MAX_MATCHED_SPANS, MAX_SIDES, MAX_STRENGTH, MIN_CURVES,
+    MIN_SIDES, MIN_STRENGTH, MatchedAcross, MatchedFill, MatchedSpec, MatchedStation,
+    MatchedStationsFn, NSidedFaces, Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide,
+    PatchUnsupported, TWIST_TOLERANCE, Tangency, TangentFaces, chain_side, coons, coons_bicubic,
+    coons_chamfer, cross_derivative, fill_matched, fit_cross_ends, gordon, gordon_across,
+    loft_curves, loft_curves_across, n_sided, n_sided_curvature, n_sided_tangent,
 };
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};
@@ -106,8 +107,7 @@ pub use revolve::{
 };
 pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Which, ruled};
 pub use screw::{
-    LawPoint, MeetingFault, Screw, ScrewAxis, ScrewFaces, ScrewFault, Walls, screw,
-    screw_holds_axis,
+    LawPoint, MeetingFault, Screw, ScrewAxis, ScrewFaces, ScrewFault, screw, screw_holds_axis,
 };
 pub use sewn::{
     FACES as SEW_FACES, MAX_CHAIN_DEGREE, MAX_CHAIN_POINTS, MAX_EDGE_USES, SewEdge, SewFace,

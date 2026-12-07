@@ -528,3 +528,205 @@ fn the_resolution_parts_edges_mended_from_edges_meshed_where_they_meet() {
         }
     }
 }
+
+/// The node a pinch puts into the arc's chord is the notch's corner, which stands `gap` inside
+/// the circle of radius 10 (its radius is `10 - gap` by construction). Where the arc and the
+/// corner are nearer than the resolution the arc's polyline holds that corner, off the circle
+/// by `gap`; where they are farther the polyline is cut on the circle instead and holds no such
+/// node. Either way the polyline's `chord` bounds its own deviation from the circle, read
+/// exactly: a segment between two nodes comes no nearer the centre than the centre's distance
+/// from the segment, so it is off the circle by at most `10 -` that (the pin's `touch` adds the
+/// node's distance to the chord).
+#[test]
+fn the_node_a_touch_snaps_in_is_recorded_in_the_arcs_chord() {
+    let gap = 4.0 * zone();
+    for first in 0..7 {
+        let made = write_text(&notched(gap, first)).unwrap();
+        for (out, snapped) in [(1.1, false), (2.0, false), (0.99, true), (0.5, true)] {
+            let doc = Document::with_resolution(Resolution::new(mm(gap / out)).unwrap());
+            let b = read_text(&made, &doc, Limits::default()).unwrap();
+            let s = TessSpec::new(mm(0.5), b.resolution()).unwrap();
+            let m = mesh(&b, &s).unwrap();
+            assert_eq!(
+                oracle::violations(&plain(&m), oracle::Limits::default()),
+                vec![],
+                "{first} {out}"
+            );
+            let radius = |i: u32| {
+                let p = m.positions[i as usize];
+                fmath::hypot(p.x, p.y)
+            };
+            let mut arcs = 0;
+            for l in &m.edges {
+                // The quarter circle's edges: more than a segment, both ends on the circle.
+                let [a, .., z] = l.points.as_slice() else {
+                    continue;
+                };
+                if l.points.len() < 3
+                    || (radius(*a) - 10.0).abs() > 1e-9
+                    || (radius(*z) - 10.0).abs() > 1e-9
+                {
+                    continue;
+                }
+                arcs += 1;
+                let has = l
+                    .points
+                    .iter()
+                    .any(|i| (radius(*i) - (10.0 - gap)).abs() < 1e-9);
+                assert_eq!(
+                    has, snapped,
+                    "{first} {out}: the corner on the arc's polyline"
+                );
+                // The true deviation of the polyline from the circle.
+                let mut deviation: f64 = 0.0;
+                for w in l.points.windows(2) {
+                    let [p, q] = [w[0], w[1]].map(|i| m.positions[i as usize]);
+                    let (p, q) = (Point2::new(p.x, p.y), Point2::new(q.x, q.y));
+                    let d = q - p;
+                    let f = (-(p.x * d.x + p.y * d.y) / (d.x * d.x + d.y * d.y)).clamp(0.0, 1.0);
+                    let near = fmath::hypot(p.x + f * d.x, p.y + f * d.y);
+                    deviation = deviation.max(10.0 - near);
+                }
+                assert!(
+                    l.chord.mm() >= deviation - 1e-9 && l.chord.mm() <= 0.5,
+                    "{first} {out}: chord {} deviation {deviation}",
+                    l.chord.mm()
+                );
+                if snapped {
+                    assert!(deviation >= gap * 0.99, "{first} {out}: {deviation}");
+                }
+            }
+            // The cap's and the base's arcs.
+            assert_eq!(arcs, 2, "{first} {out}");
+        }
+    }
+}
+
+/// A plate 4 x 4 x 1 with two triangular holes through it that touch at a vertex (the pin's
+/// `closed_boundary` weld: its mesher's `loops_touching_at_a_shared_vertex_bound_the_face`).
+/// No body has such a face to mesh: the planar region refuses the loops by name
+/// (`holes_touching_at_a_vertex_are_refused...`), and a body built face by face with the same
+/// holes is refused at its finish, `vertex_on_two_loops`, on the cap that has the shared vertex
+/// on two of its loops. The weld is reached only in the curved mesher's own unit tests
+/// (`loops_touching_at_a_shared_vertex_bound_the_face`, `a_slit_in_a_face_has_the_face_on_both_sides`
+/// in `curved.rs`), so the row's "through a face to a closed mesh" has no body to run on.
+fn plate_with_touching_holes() -> Result<Brep, Box<scx_brep::Unfinished>> {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let cell = d.add_region(true).unwrap();
+    let inside = d.add_shell(ShellRecord::new(cell)).unwrap();
+    // The outline's corners, then hole A's (1,1) (1,3) and hole B's (3,3) (3,1), and the shared
+    // (2,2): each at the top (z = 1) and the foot (z = 0).
+    let xy: [[f64; 2]; 9] = [
+        [0.0, 0.0],
+        [4.0, 0.0],
+        [4.0, 4.0],
+        [0.0, 4.0],
+        [1.0, 1.0],
+        [1.0, 3.0],
+        [3.0, 3.0],
+        [3.0, 1.0],
+        [2.0, 2.0],
+    ];
+    let top: Vec<VertexId> = xy
+        .iter()
+        .map(|p| {
+            d.add_vertex(VertexRecord::new(Point3::new(p[0], p[1], 1.0)))
+                .unwrap()
+        })
+        .collect();
+    let foot: Vec<VertexId> = xy
+        .iter()
+        .map(|p| {
+            d.add_vertex(VertexRecord::new(Point3::new(p[0], p[1], 0.0)))
+                .unwrap()
+        })
+        .collect();
+    let mut lines: BTreeMap<(VertexId, VertexId), EdgeId> = BTreeMap::new();
+    let mut line = |d: &mut Draft, a: VertexId, b: VertexId| {
+        let (lo, hi) = (a.min(b), a.max(b));
+        let e = *lines.entry((lo, hi)).or_insert_with(|| {
+            let [p, q] = [lo, hi].map(|v| d.vertex(v).unwrap().point());
+            let curve = Curve::Line(Line::new(p, q - p).unwrap());
+            let interval = Extent1d::new(0.0, 1.0).unwrap();
+            d.add_edge(EdgeGeom::new(
+                EdgeShape::Curve { curve, interval },
+                [lo, hi],
+            ))
+            .unwrap()
+        });
+        (
+            e,
+            if a < b {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            },
+        )
+    };
+    // Counter-clockwise from above, the outline; clockwise, the holes.
+    let outline = [0, 1, 2, 3];
+    let holes = [[4, 5, 8], [8, 6, 7]];
+    let rings: Vec<Vec<usize>> = core::iter::once(outline.to_vec())
+        .chain(holes.iter().map(|h| h.to_vec()))
+        .collect();
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    for (up, vs) in [(true, &top), (false, &foot)] {
+        let normal = Vec3::new(0.0, 0.0, if up { 1.0 } else { -1.0 });
+        let surface = Surface::Plane(Plane::new(
+            Frame::new(vs_point(&d, vs[0]), normal, x).unwrap(),
+        ));
+        let loops: Vec<Vec<(EdgeId, Sense)>> = rings
+            .iter()
+            .map(|r| {
+                let mut r = r.clone();
+                if !up {
+                    r.reverse();
+                }
+                (0..r.len())
+                    .map(|k| line(&mut d, vs[r[k]], vs[r[(k + 1) % r.len()]]))
+                    .collect()
+            })
+            .collect();
+        let loops = d.exact_loops(&surface, &loops, &doc).unwrap();
+        d.add_face(FaceRecord::new(surface, [outside, inside], loops))
+            .unwrap();
+    }
+    // The walls, each facing out of the plate, from every side of every ring.
+    for ring in &rings {
+        for k in 0..ring.len() {
+            let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+            let q = [top[b], top[a], foot[a], foot[b]];
+            let lp: Vec<(EdgeId, Sense)> =
+                (0..4).map(|i| line(&mut d, q[i], q[(i + 1) % 4])).collect();
+            let o = vs_point(&d, top[a]);
+            let u = vs_point(&d, top[b]) - o;
+            let normal = u.cross(Vec3::new(0.0, 0.0, 1.0));
+            let surface = Surface::Plane(Plane::new(Frame::new(o, normal, u).unwrap()));
+            let loops = d.exact_loops(&surface, &[lp], &doc).unwrap();
+            d.add_face(FaceRecord::new(surface, [outside, inside], loops))
+                .unwrap();
+        }
+    }
+    d.finish(&doc).map(|(b, _)| b)
+}
+
+fn vs_point(d: &Draft, v: VertexId) -> Point3 {
+    d.vertex(v).unwrap().point()
+}
+
+#[test]
+fn holes_that_touch_at_a_vertex_are_no_body() {
+    let Err(refused) = plate_with_touching_holes() else {
+        panic!("a plate whose holes touch at a vertex finished");
+    };
+    assert!(
+        matches!(
+            refused.cause,
+            scx_brep::FinishCause::Structure(scx_brep::StructureCause::VertexOnTwoLoops { .. })
+        ),
+        "{:?}",
+        refused.cause
+    );
+}

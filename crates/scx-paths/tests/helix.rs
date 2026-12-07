@@ -92,12 +92,7 @@ fn disc(r: f64, c: (f64, f64)) -> Region {
 }
 
 fn helix(pitch: f64, turns: f64, law: &[(f64, f64)]) -> Helix<'_> {
-    Helix {
-        pitch,
-        turns,
-        law,
-        continuous_flanks: false,
-    }
+    Helix { pitch, turns, law }
 }
 
 fn z() -> Vec3 {

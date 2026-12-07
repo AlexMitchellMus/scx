@@ -20,11 +20,13 @@
 //!   sweep, whose net turns exactly and lifts to within `approx` of the definition.
 //! - **Faces.** A wall's face is a `uv` rectangle of its surface between two stations. It is
 //!   bounded by the profile placed at each station (an exact line, or the arc's, circle's or
-//!   other curve's rational form) and by the paths of its two vertices. Every wall breaks at the law's
-//!   angles, because the surface creases there. A cylinder face must stay under one turn.
-//!   So when there are cylinders, every wall of [`Walls::Pieces`] and each cylinder wall of
-//!   [`Walls::Joined`] also breaks at the station nearest each half turn. The other walls of
-//!   [`Walls::Joined`] run on, their paths split where a cylinder's are.
+//!   other curve's rational form) and by the paths of its two vertices. A wall breaks only
+//!   at the law's angles, because the surface creases there: one face per surface piece,
+//!   no construction splits (`PF1713`), so a Boolean that keeps an operand's own edges
+//!   (`PF1686`) keeps no seam the screw made for itself. A cylinder face runs on round as
+//!   many turns as the wall does: its helical sides never meet in a coil that stays apart,
+//!   and its pcurves are the turns' continuous lifts (the pin breaks a cylinder at half
+//!   turns, its bounded cylinder's domain; `scx_surface::Cylinder` is periodic).
 //! - **Any curve** (PF1045; the pin's screw takes any B-spline). An ellipse arc, a cubic, a
 //!   hyperbola arc or a Bézier sweeps the procedural sweep of its exact NURBS form
 //!   (`segment_nurbs`) over `[0, 1]`. Its reach (side of the axis, clearance, height) is the
@@ -45,8 +47,8 @@
 //! - **Turns that meet** (research 88 `PF656`; the pin's #24205). Where a profile with no law
 //!   is as tall along the axis as the pitch, its copies a pitch apart in a half-plane may
 //!   touch or overlap. The coil is then the union of its turns: the walls are the stretches
-//!   of the profile no other turn covers, broken at the coil's two ends' half-planes (and half
-//!   way round where there is a cylinder) for either [`Walls`], and the caps are the ends less
+//!   of the profile no other turn covers, broken at the coil's two ends' half-planes, and the
+//!   caps are the ends less
 //!   the turns beside them. Turns that only touch are refused ([`MeetingFault::Touch`]).
 //!
 //! **Any axis** ([`ScrewAxis`], research 88 `PT41b`; the pin's `helix::sweep_helix`, whose
@@ -102,17 +104,6 @@ mod meeting;
 use meeting::Meeting;
 pub use meeting::MeetingFault;
 
-/// How a screw's walls are cut into faces along the turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Walls {
-    /// Every wall breaks wherever any wall does: at the law's angles, and at each half turn
-    /// when some wall is a cylinder.
-    Pieces,
-    /// A wall breaks only where it must: at the law's angles, and a cylinder wall also at
-    /// each half turn (the app's joined spline walls).
-    Joined,
-}
-
 /// A point of a screw's radial law.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LawPoint {
@@ -133,8 +124,6 @@ pub struct Screw {
     /// The radial law: the offset is linear in the turn between its points and held beyond
     /// its ends. With no points there is no offset.
     pub law: Vec<LawPoint>,
-    /// How the walls are cut into faces.
-    pub walls: Walls,
 }
 
 impl Screw {
@@ -754,11 +743,8 @@ struct Plan {
     loops: Vec<Vec<WallPlan>>,
     /// Each loop's walls' given segment indices.
     given: Vec<Vec<usize>>,
-    walls: Walls,
-    /// The station indices every wall breaks at, and those a wall that also breaks at half
-    /// turns breaks at.
-    law_breaks: Vec<usize>,
-    all_breaks: Vec<usize>,
+    /// The station indices every wall breaks at: the turn's ends and the law's angles.
+    breaks: Vec<usize>,
     /// For an axis out of the region's plane, the cap's plane at angle zero.
     cap: Option<TiltCap>,
     /// The resolution's zone (mm): heights on the axis this near are one.
@@ -1269,7 +1255,6 @@ impl Plan {
             pitch,
             turns,
             ref law,
-            walls,
         } = *motion;
         if !pitch.is_finite() {
             return Err(refused(ScrewFault::Pitch { pitch }));
@@ -1450,38 +1435,15 @@ impl Plan {
             plans.push(out);
             given.push(idx);
         }
-        // The breaks: the turn's ends and the law's angles inside it, which are stations;
-        // with a cylinder, also the station nearest each half turn, unless it is within an
-        // eighth of a turn of a law break.
+        // The breaks: the turn's ends and the law's angles inside it, which are stations.
         let stations = screw.stations();
         let last = stations.len().saturating_sub(1);
-        let mut law_set = BTreeSet::from([0, last]);
+        let mut breaks = BTreeSet::from([0, last]);
         if let Some(l) = &law {
             for &a in l.angles() {
                 if let Some(i) = stations.iter().position(|&s| s == a) {
-                    law_set.insert(i);
+                    breaks.insert(i);
                 }
-            }
-        }
-        let mut all_set = law_set.clone();
-        if plans.iter().flatten().any(|w| w.axial.is_some()) {
-            let mut k = 1.0;
-            while k * PI < total {
-                let half = k * PI;
-                let near = (0..=last).min_by(|&a, &b| {
-                    let d = |i: usize| (stations.get(i).copied().unwrap_or(f64::NAN) - half).abs();
-                    d(a).total_cmp(&d(b))
-                });
-                if let Some(i) = near {
-                    let s = stations.get(i).copied().unwrap_or(f64::NAN);
-                    let clear = law_set.iter().all(|&j| {
-                        (stations.get(j).copied().unwrap_or(f64::NAN) - s).abs() >= TAU / 16.0
-                    });
-                    if clear {
-                        all_set.insert(i);
-                    }
-                }
-                k += 1.0;
             }
         }
         Ok(Planned::Apart(Self {
@@ -1495,9 +1457,7 @@ impl Plan {
             motion: screw,
             loops: plans,
             given,
-            walls,
-            law_breaks: law_set.into_iter().collect(),
-            all_breaks: all_set.into_iter().collect(),
+            breaks: breaks.into_iter().collect(),
             cap,
             zone,
         }))
@@ -1523,24 +1483,9 @@ impl Plan {
         self.loops.get(l).map_or(0, Vec::len)
     }
 
-    /// The stations wall `w` of loop `l` breaks at.
-    fn breaks(&self, l: usize, w: usize) -> Result<&[usize], MakeError> {
-        let wall = self.wall(l, w)?;
-        Ok(if self.walls == Walls::Pieces || wall.axial.is_some() {
-            &self.all_breaks
-        } else {
-            &self.law_breaks
-        })
-    }
-
-    /// The stations the path of vertex `w` (the start of wall `w`, the end of the wall
-    /// before it) breaks at: where either wall does.
-    fn vertex_breaks(&self, l: usize, w: usize) -> Result<Vec<usize>, MakeError> {
-        let n = self.count(l);
-        let before = (w + n - 1) % n.max(1);
-        let mut set: BTreeSet<usize> = self.breaks(l, w)?.iter().copied().collect();
-        set.extend(self.breaks(l, before)?.iter().copied());
-        Ok(set.into_iter().collect())
+    /// The stations every wall, and so every vertex's path, breaks at.
+    fn breaks(&self) -> &[usize] {
+        &self.breaks
     }
 }
 
@@ -1997,7 +1942,7 @@ impl Build<'_, '_> {
                 if !plan.wall(l, w)?.start_on_axis {
                     continue;
                 }
-                for i in plan.vertex_breaks(l, w)? {
+                for &i in plan.breaks() {
                     if let Some(h) = self.axis_height(l, w, i)? {
                         heights.push(h);
                     }
@@ -2056,7 +2001,7 @@ impl Build<'_, '_> {
                 .path(plan.wall(l, w)?.start)
                 .map_err(procedural)?;
             let row = Curve::Nurbs(Arc::new(row));
-            let breaks = plan.vertex_breaks(l, w)?;
+            let breaks = plan.breaks();
             let mut edges = BTreeMap::new();
             for pair in breaks.windows(2) {
                 let &[i, j] = pair else { continue };
@@ -2121,7 +2066,7 @@ impl Build<'_, '_> {
         if wall.on_axis {
             return Ok(Vec::new());
         }
-        let breaks = plan.breaks(l, w)?.to_vec();
+        let breaks = plan.breaks();
         let mut sweep: Option<Surface> = None;
         let mut out = Vec::with_capacity(breaks.len().saturating_sub(1));
         for pair in breaks.windows(2) {
@@ -2160,7 +2105,7 @@ impl Build<'_, '_> {
     fn cap(&mut self, end: bool) -> Result<FaceId, MakeError> {
         let plan = self.plan;
         let i = if end {
-            plan.all_breaks.last().copied().unwrap_or(0)
+            plan.breaks().last().copied().unwrap_or(0)
         } else {
             0
         };

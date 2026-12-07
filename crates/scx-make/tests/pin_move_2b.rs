@@ -10,7 +10,7 @@ use scx_brep::op::PlainCx;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::{Screw, ScrewAxis, Turn, Walls, cylinder, revolve, screw, sphere};
+use scx_make::{Screw, ScrewAxis, Turn, cylinder, revolve, screw, sphere};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -217,7 +217,6 @@ fn coil_cut(arc: bool, twin: bool) -> (f64, (usize, usize, usize)) {
         pitch: 1.25,
         turns: 21.25,
         law: vec![],
-        walls: Walls::Joined,
     };
     let coil = screw(
         &section,
@@ -289,9 +288,12 @@ fn a_right_handed_flat_root_coil_cut_on_a_rod_builds_like_its_twin() {
     assert_eq!(c, ct);
     // The thread's crests cross the rod's seam once a turn and run on there as one edge, as
     // far as a body's edge may turn (PF605: 228 edges while each crossing kept its vertex).
-    // (56, 159, 105) while the Boolean keeps the screw's own per-turn splits of one surface
-    // (`PF1686`); (16, 43, 29) again once the screw makes none (`PF1713`).
-    assert_eq!(c, (56, 159, 105));
+    // The flat root is one cylinder face round all 21.25 turns (`PF1713`), its two helices
+    // one edge each as the arc root's are: (16, 39, 25), the arc root's counts. (16, 43, 29)
+    // while the screw broke the root at half turns and the Boolean joined the pieces' helices
+    // only as far as an edge may turn; (56, 159, 105) while the Boolean kept the pieces
+    // (`PF1686`).
+    assert_eq!(c, (16, 39, 25));
     assert!((v - vt).abs() <= 1e-9 * vt, "{v} vs twin {vt}");
     // the section's first moment about the axis, int r dA over the quadrilateral a b c d
     let q = [

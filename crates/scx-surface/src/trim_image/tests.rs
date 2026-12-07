@@ -95,6 +95,28 @@ fn a_trim_on_the_analytic_plane_clears_the_radius_of_its_image() {
     assert!(!radius(&mm, &plane, 0.0, 1.0, 1.0));
 }
 
+/// TG25 (the piece budget, `TooManyPieces`): the pin has no test aimed at it. On the analytic
+/// plane (millimetres, exact net) the parabola `(-1, 1) (0, -1) (1, 1)` has its least radius
+/// `a^2 / 2b = 0.5` at its apex, in closed form. A tolerance equal to it can never be
+/// cleared at the apex (the pieces about it halve and halve) and runs the 4096-piece budget
+/// out before the 64 halvings: [`ImageRefusal::TooManyPieces`]. One 1 % below, and the
+/// nearest tolerances either side, clear within the budget; one 1 % above is refused as
+/// not cleared or as over budget, never certified.
+#[test]
+fn a_radius_equal_to_the_apex_radius_runs_out_the_piece_budget() {
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let trim = bezier(&[[-1.0, 1.0], [0.0, -1.0], [1.0, 1.0]]);
+    let apex = 0.5;
+    let got = |tol| certify_image(&trim, &plane, 0.0, 1.0, ImageBound::Radius(tol));
+    assert_eq!(got(apex), Err(ImageRefusal::TooManyPieces));
+    assert_eq!(got(apex * 0.99), Ok(()));
+    assert_eq!(got(apex * 0.5), Ok(()));
+    assert!(matches!(
+        got(apex * 1.01),
+        Err(ImageRefusal::TooManyPieces | ImageRefusal::NotCleared { .. })
+    ));
+}
+
 /// The speed of a straight trim across the 600 x 3 patch, 0.6 of its u range at a constant
 /// rate, is 360 in its parameter: it clears 300 and does not clear 400.
 #[test]

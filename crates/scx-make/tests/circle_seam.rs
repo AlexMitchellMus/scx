@@ -24,8 +24,7 @@ use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_make::loft::{Loft, Section, loft};
 use scx_make::{
-    Path, PathFrame, Piece, Screw, ScrewAxis, Shape, Span, Turn, Walls, extrude, revolve, screw,
-    sweep,
+    Path, PathFrame, Piece, Screw, ScrewAxis, Shape, Span, Turn, extrude, revolve, screw, sweep,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -193,7 +192,6 @@ fn a_screwed_circle_is_seamed_where_its_profile_puts_it() {
         pitch: 2.0,
         turns: 1.0,
         law: vec![],
-        walls: Walls::Pieces,
     };
     let make = |a: f64| {
         screw(
