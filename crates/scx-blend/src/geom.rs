@@ -2203,8 +2203,8 @@ fn ready(
         // crosses both faces (row PF1863, the pin's #23834)
         // perf: the cut across the face beyond is enclosed and trimmed as a chain end
         // (`EndAt::Cuts`): #23834's rib top round at r 2.5 costs 787.1M instructions against
-        // the plane end's 67.9M (11.6x), #3462 at r 1 61.7M against 47.5M (1.30x); the plane
-        // end built a wrong volume (PF1863, SD row asked)
+        // the plane end's 67.9M (11.6x) and the pin's 197.7M (4.0x), #3462 at r 1 61.7M
+        // against 47.5M (1.30x); the plane end built a wrong volume (PF1863, SD159)
         if let Some(t) = &tb {
             let convex_round = crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex)
                 && blend.section() != Section::Chord;

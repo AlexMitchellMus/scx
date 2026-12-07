@@ -50,7 +50,7 @@ use scx_surface::Surface;
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 
 use crate::Size;
-use crate::corner::BlendOptions;
+use crate::corner::{BlendOptions, EdgeTurn};
 use crate::plan::BlendAsk;
 
 /// The pieces and points one spline face's proof and its pcurves may take.
@@ -66,6 +66,9 @@ pub(crate) struct Clean {
     pub asks: Vec<BlendAsk>,
     /// The place of each of `asks` among the asks given.
     pub places: Vec<usize>,
+    /// The turn rules on it ([`BlendOptions::edge_turns`]): a joined edge's ends each keep
+    /// the rule of the asked edge they were the end of ([`ends_keep_their_rules`]).
+    pub turns: Vec<EdgeTurn>,
 }
 
 /// [`Clean`] for `asks` on `body`; `None` where no split comes out (module docs).
@@ -128,7 +131,7 @@ pub(crate) fn out(
             })
             .collect();
         if held.is_empty() {
-            return joined(draft, asks, &at, cx);
+            return joined(draft, asks, &opts.edge_turns, &at, cx);
         }
         for v in held {
             at.remove(&v);
@@ -311,15 +314,39 @@ fn free_at(
 fn joined(
     mut draft: Draft,
     asks: &[BlendAsk],
+    turns: &[EdgeTurn],
     at: &BTreeSet<VertexId>,
     cx: &Cx<'_>,
 ) -> Option<Clean> {
     let none = BTreeSet::new();
     let mut gone: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut turns = turns.to_vec();
     for &v in at {
+        let far = |draft: &Draft, e: EdgeId| {
+            draft
+                .edge(e)
+                .and_then(|x| x.ends().into_iter().find(|&w| w != v))
+        };
+        let pair = draft.vertex(v).map(|x| {
+            x.edges()
+                .map(|e| (e.id(), far(&draft, e.id())))
+                .collect::<Vec<_>>()
+        });
         // a vertex that stays is refused, and the draft is as it was
         if let Ok(j) = draft.join_edges_at(v, &none) {
             gone.insert(j.absorbed);
+            let end = |e: EdgeId| {
+                pair.iter()
+                    .flatten()
+                    .find(|(x, _)| *x == e)
+                    .and_then(|(_, w)| *w)
+            };
+            turns = ends_keep_their_rules(
+                &turns,
+                (j.survivor, end(j.survivor)),
+                (j.absorbed, end(j.absorbed)),
+                v,
+            );
         }
     }
     let one = asks
@@ -354,7 +381,41 @@ fn joined(
         changes,
         asks: left,
         places,
+        turns,
     })
+}
+
+/// The turn rules once `absorbed` is joined onto `survivor` at `v` (the pin's `EdgeEndTurns`
+/// through `without_splits_with_ends`, #16654): the joined edge runs from the survivor's far
+/// end `s` to the absorbed edge's far end `a`, and each end keeps the rules of the asked edge
+/// it was the end of. A rule at `v` alone goes with `v`; a whole-edge rule holds at its edge's
+/// far end. Rules of other edges are kept as they are.
+fn ends_keep_their_rules(
+    turns: &[EdgeTurn],
+    (survivor, s): (EdgeId, Option<VertexId>),
+    (absorbed, a): (EdgeId, Option<VertexId>),
+    v: VertexId,
+) -> Vec<EdgeTurn> {
+    turns
+        .iter()
+        .filter_map(|&t| {
+            let far = if t.edge == survivor {
+                s
+            } else if t.edge == absorbed {
+                a
+            } else {
+                return Some(t);
+            };
+            if t.vertex == Some(v) {
+                return None;
+            }
+            Some(EdgeTurn {
+                edge: survivor,
+                vertex: t.vertex.or(far),
+                ..t
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

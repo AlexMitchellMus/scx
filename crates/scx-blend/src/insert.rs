@@ -1188,13 +1188,22 @@ fn blend_asked(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // a swept turn is a ball's: every ask a circular round, decided before anything is read
-    // (row `PF1376`, the pin's argument check; a chord has no swept turn to answer)
-    if opts.turn == crate::TurnChoice::Swept
-        && let Some(ask) = asks.iter().position(|a| {
-            a.section != scx_surface::blend::Section::Circle
-                || !matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_))
-        })
-    {
+    // (row `PF1376`, the pin's argument check; a chord has no swept turn to answer). An ask may
+    // take a swept turn where one of its edges has a swept rule ([`EdgeTurn`]) or has none
+    // while the blend's turn is swept (the pin's `any_swept` over its `EdgeEndTurns`)
+    let swept_at = |e: &EdgeId| {
+        let mut rules = opts.edge_turns.iter().filter(|t| t.edge == *e).peekable();
+        if rules.peek().is_none() {
+            opts.turn == crate::TurnChoice::Swept
+        } else {
+            rules.any(|t| t.turn == crate::TurnChoice::Swept)
+        }
+    };
+    if let Some(ask) = asks.iter().position(|a| {
+        (a.section != scx_surface::blend::Section::Circle
+            || !matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_)))
+            && a.edges.iter().any(swept_at)
+    }) {
         return Err(InsertError::Plan(PlanError::SweptNotRound { ask }));
     }
     // a straight NURBS edge with no speed at an end is the line it is, by an even parameter,
@@ -1257,7 +1266,15 @@ fn blend_asked(
         mut made,
         fills,
         removed,
-    } = blend_clean(&clean.body, &clean.asks, opts, cx)?;
+    } = blend_clean(
+        &clean.body,
+        &clean.asks,
+        &BlendOptions {
+            edge_turns: clean.turns,
+            ..opts.clone()
+        },
+        cx,
+    )?;
     for m in &mut made {
         m.ask = clean.places.get(m.ask).copied().unwrap_or(m.ask);
     }
@@ -1766,7 +1783,7 @@ fn turned_over_in_turns(
     let Some(turns) = turns.value else {
         return Ok(None);
     };
-    in_turns(body, asks, &turns, budget.used(), opts, cx).map(Some)
+    in_turns(body, asks, &turns, budget.used(), false, opts, cx)
 }
 
 /// (pin #19065, `blend_corner::crossing_ends`) Equal chamfers whose Ends meet across an
@@ -1800,7 +1817,7 @@ fn crossing_ends_in_turns(
     let Some(turns) = turns.map_err(InsertError::Plan)? else {
         return Ok(None);
     };
-    in_turns(body, asks, &turns, budget.used(), opts, cx).map(Some)
+    in_turns(body, asks, &turns, budget.used(), false, opts, cx)
 }
 
 /// `ask` of an earlier body as it is asked of `at`, which the edits `before` made of it: an
@@ -1896,6 +1913,14 @@ fn past_free_end(body: &Brep, edge: EdgeId, blended: &[EdgeId], p: Point3, tol: 
 /// other takes off: the result is the body less both rounds' removal regions, whichever goes
 /// first.
 ///
+/// (pin #25865, #19967) Equal chamfers whose bands meet past free ends of their edges are
+/// built the same way, with two differences the pin makes for them. A tangent chain of the
+/// asked edges is one turn ([`chains_of`]): an edge of it alone cannot end its chamfer where
+/// the chain runs on, so a crossing inside one chain leaves the refusal standing. And a later
+/// turn is built only while each of its edges is whole ([`in_turns`]' `whole`): a chamfer
+/// keeps the half-space on the material's side of its plane near its edge, and intersections
+/// commute, only while the earlier turns have not cut that edge.
+///
 /// Each asked edge takes the first turn that none of the edges it crosses has taken, in the
 /// body's edge order (so the turns do not depend on the order of selection). The turns are
 /// built in that order, else, where a turn refuses, the other way round (the pin's: where the
@@ -1903,9 +1928,10 @@ fn past_free_end(body: &Brep, edge: EdgeId, blended: &[EdgeId], p: Point3, tol: 
 /// the pin's own retries after the blend's refusal, so every face the turns make owes
 /// [`Owed::PinRetry`] (RD64, PF1612).
 ///
-/// `None` where `refused` names no such pairs, an ask is not a round of constant radius, a
-/// setback is asked, fewer than two turns are needed, or the turns refuse in both orders: the
-/// first refusal then stands.
+/// `None` where `refused` names no such pairs, the asks are not all rounds of constant radius
+/// or all equal chamfers, a setback is asked, two crossing chamfers are on one tangent chain,
+/// fewer than two turns are needed, or the turns refuse in both orders: the first refusal
+/// then stands.
 ///
 /// # Errors
 ///
@@ -1923,7 +1949,12 @@ fn crossing_in_turns(
     let round = |a: &BlendAsk| {
         matches!(a.size, crate::Size::Radius(_)) && a.section == scx_surface::blend::Section::Circle
     };
-    if past_ends.is_empty() || !opts.setbacks.is_empty() || !asks.iter().all(round) {
+    let chamfer = |a: &BlendAsk| {
+        matches!(a.size, crate::Size::Chamfer(crate::Chamfer::Equal(_)))
+            && a.section == scx_surface::blend::Section::Chord
+    };
+    let chamfers = asks.iter().all(chamfer);
+    if past_ends.is_empty() || !opts.setbacks.is_empty() || !(chamfers || asks.iter().all(round)) {
         return Ok(None);
     }
     // the asked edges in the body's edge order, each with its ask
@@ -1934,25 +1965,59 @@ fn crossing_in_turns(
         .collect();
     edges.sort_unstable();
     edges.dedup_by_key(|x| x.0);
+    // (#19967) a chamfer's tangent chain is one turn; a round's every edge its own
+    let chain_of = if chamfers {
+        let ids: Vec<(EdgeId, Option<Length>)> = edges
+            .iter()
+            .map(|&(e, i)| {
+                let size = match asks.get(i).map(|a| &a.size) {
+                    Some(crate::Size::Chamfer(crate::Chamfer::Equal(d))) => Some(*d),
+                    _ => None,
+                };
+                (e, size)
+            })
+            .collect();
+        match chains_of(body, &ids) {
+            Some(c) => c,
+            // an asked edge whose joint cannot be read: the refusal stands, as the pin's
+            // `chains_among` error leaves it
+            None => return Ok(None),
+        }
+    } else {
+        (0..edges.len()).collect()
+    };
+    let chain = |i: usize| chain_of.get(i).copied().unwrap_or(i);
+    let place = |e: EdgeId| edges.iter().position(|x| x.0 == e);
+    let same_chain = |&[a, b]: &[EdgeId; 2]| match (place(a), place(b)) {
+        (Some(i), Some(j)) => chain(i) == chain(j),
+        _ => false,
+    };
+    if past_ends.iter().any(same_chain) {
+        return Ok(None);
+    }
     let mut turn_of: Vec<Option<usize>> = vec![None; edges.len()];
     for i in 0..edges.len() {
-        let Some(&(e, _)) = edges.get(i) else {
+        if turn_of.get(i).copied().flatten().is_some() {
             continue;
-        };
+        }
+        let members: Vec<usize> = (0..edges.len()).filter(|&j| chain(j) == chain(i)).collect();
+        let mine = |e: EdgeId| place(e).is_some_and(|j| members.contains(&j));
         let taken: Vec<usize> = past_ends
             .iter()
-            .filter_map(|&[a, b]| match (a == e, b == e) {
+            .filter_map(|&[a, b]| match (mine(a), mine(b)) {
                 (true, _) => Some(b),
                 (_, true) => Some(a),
                 _ => None,
             })
-            .filter_map(|other| edges.iter().position(|x| x.0 == other))
+            .filter_map(place)
             .filter_map(|j| turn_of.get(j).copied().flatten())
             .collect();
         // at most as many turns are taken as it has crossings, so one is free
         let first = (0..=taken.len()).find(|t| !taken.contains(t));
-        if let Some(slot) = turn_of.get_mut(i) {
-            *slot = first;
+        for j in members {
+            if let Some(slot) = turn_of.get_mut(j) {
+                *slot = first;
+            }
         }
     }
     let turns = turn_of.iter().flatten().max().map_or(0, |&t| t + 1);
@@ -1985,10 +2050,10 @@ fn crossing_in_turns(
     let forward: Vec<Vec<BlendAsk>> = (0..turns).map(turn).collect();
     let backward: Vec<Vec<BlendAsk>> = forward.iter().rev().cloned().collect();
     for sequence in [forward, backward] {
-        let done = match in_turns(body, asks, &sequence, 0, opts, cx) {
-            Ok(done) => done,
+        let done = match in_turns(body, asks, &sequence, 0, chamfers, opts, cx) {
+            Ok(Some(done)) => done,
             Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
-            Err(_) => continue,
+            Ok(None) | Err(_) => continue,
         };
         let Blended {
             done,
@@ -2017,6 +2082,11 @@ fn crossing_in_turns(
 /// the turns before ([`carried`]). The changes are the turns' composed ([`Changes::then`]);
 /// each [`MadeFace`] names its ask in `asks`, its chain numbered on from the turns before.
 ///
+/// With `whole` (the pin's `Turned::whole`, #25865), a later turn is built only while each
+/// of its edges is as it was: carried as one edge whose ends are the asked edge's ends, in
+/// either order, within the edge's accuracy ([`same_ends`]); `None` where one is not (cut,
+/// shortened or gone).
+///
 /// # Errors
 ///
 /// The first error of a turn: its refusal, a spent budget or a stop.
@@ -2025,9 +2095,10 @@ fn in_turns(
     asks: &[BlendAsk],
     turns: &[Vec<BlendAsk>],
     mut work: u64,
+    whole: bool,
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
+) -> Result<Option<Blended>, InsertError> {
     // each turn's asks' places in `asks`
     let place = |a: &BlendAsk| {
         asks.iter()
@@ -2045,6 +2116,12 @@ fn in_turns(
                 None => vec![a.clone()],
                 Some(before) => carried(a, before, &at),
             };
+            if whole
+                && let Some(before) = &changes
+                && !a.edges.iter().all(|&e| kept_whole(body, e, before, &at))
+            {
+                return Ok(None);
+            }
             places.extend(now.iter().map(|_| place(a)));
             asked.extend(now);
         }
@@ -2072,14 +2149,74 @@ fn in_turns(
         at = done.body;
     }
     let report = reported(&at, work);
-    Ok(Blended {
+    Ok(Some(Blended {
         removed,
         ..Blended::new(
             Done::new(at, changes.unwrap_or_default(), report),
             made,
             fills,
         )
-    })
+    }))
+}
+
+/// Whether `edge` of `body` is whole on `at`, which the edits `before` made of `body`: not
+/// split, still there, and its ends where they were ([`same_ends`], within its accuracy on
+/// `at`; the pin's `in_turns` check with `edge_end_points` and `edge::tolerance`).
+fn kept_whole(body: &Brep, edge: EdgeId, before: &Changes, at: &Brep) -> bool {
+    if before.edges.split_of(edge).is_some() {
+        return false;
+    }
+    let (Some(was), Some(now)) = (body.edge(edge), at.edge(edge)) else {
+        return false;
+    };
+    same_ends(
+        [now.start().point(), now.end().point()],
+        [was.start().point(), was.end().point()],
+        crate::chain::accuracy(at, now),
+    )
+}
+
+/// Whether `now`'s ends are `was`'s, in either order, within `tol` (the pin's `same_ends`).
+fn same_ends(now: [Point3; 2], was: [Point3; 2], tol: f64) -> bool {
+    let near = |p: Point3, q: Point3| (p - q).length() <= tol;
+    let [a0, a1] = now;
+    let [b0, b1] = was;
+    (near(a0, b0) && near(a1, b1)) || (near(a0, b1) && near(a1, b0))
+}
+
+/// Which tangent chain among `edges` each is on (the pin's `blend_refusal::chains_among`):
+/// one number per edge, the same for two edges exactly when a run of `edges` joins them,
+/// each running on into the next at a shared vertex by the joint test a blended chain is
+/// held to ([`crate::chain::rolls_on`] at the edge's size: parallel to rounding, or turned
+/// within the pin's tangency, 10 degrees, its `BAND_CHAIN_TANGENCY`); an edge not in `edges`
+/// joins nothing. `None` where a joint cannot be read. The work is one joint test per pair
+/// of edges sharing a vertex.
+fn chains_of(body: &Brep, edges: &[(EdgeId, Option<Length>)]) -> Option<Vec<usize>> {
+    let mut chain: Vec<usize> = (0..edges.len()).collect();
+    let mut ends = Vec::with_capacity(edges.len());
+    for &(e, _) in edges {
+        let x = body.edge(e)?;
+        ends.push([x.start().id(), x.end().id()]);
+    }
+    for (i, (&(a, size), ea)) in edges.iter().zip(&ends).enumerate() {
+        for (j, (&(b, _), eb)) in edges.iter().zip(&ends).enumerate().skip(i + 1) {
+            for &v in ea.iter().filter(|v| eb.contains(v)) {
+                match crate::chain::rolls_on(body, a, b, v, size) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(_) => return None,
+                }
+                if let (Some(&keep), Some(&gone)) = (chain.get(i), chain.get(j)) {
+                    for c in &mut chain {
+                        if *c == gone {
+                            *c = keep;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some(chain)
 }
 
 /// [`blend_with`] of `asks` at once, each asked edge of a constant size first run on across

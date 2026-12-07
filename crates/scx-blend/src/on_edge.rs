@@ -22,7 +22,15 @@
 //! face's material side); the ball's direction from `Q` in the fan between the two faces'
 //! outward normals; for a circle, the swept arc clear of the axis (the pin's `clip_at_fold`:
 //! a fan past the pipe's fold has no support). A line edge's strip ends on planes square to
-//! it; a circle edge is closed, its faces coaxial.
+//! it, or on the ends below; a circle edge is closed, its faces coaxial.
+//!
+//! **Ends** (the pin's `end_rail_on_rolled_edge_end`, its ring tab: the rail ends where the
+//! edge rolled on meets the end face, at the side edge's far end): a line edge's strip may end
+//! on an oblique plane, or on a cylinder whose axis is square to the edge and meets its line
+//! (the ring about a radial tab). The region is swept past each end as far as the end's
+//! surface may cross it (bounded in closed form, decided with the touch) and cut by each
+//! end's surface, keeping the side behind its outward normal; the round then ends on the end
+//! face's surface, as the pin's End on it does.
 //!
 //! **Built.** The section region `P F (arc) Q`, turned a whole turn about the axis (circle)
 //! or extruded along the edge (line), is added to the body by one Boolean union, which
@@ -215,12 +223,94 @@ struct Touch {
     /// Line edges: the strip's end faces and the edge's length along z.
     ends: Vec<FaceId>,
     length: f64,
+    /// Line edges: the end faces not square to the edge, which cut the strip's region
+    /// (module docs: **Ends**); empty where both are planes square to it.
+    cuts: Vec<EndCut>,
+    /// How far the region is swept past each end before the cuts ([`EndCut::reach`]).
+    past: f64,
     p: Point2,
     f: Point2,
     c: Point2,
     q: Point2,
     r: f64,
     kept_side: Side,
+}
+
+/// An end face of a line edge's strip that is not a plane square to the edge (the pin's
+/// `end_rail_on_rolled_edge_end`, its ring tab): the strip's region is swept past the end and
+/// cut by the face's surface, keeping the side behind its outward normal `out` at the end
+/// point `at`.
+#[derive(Clone)]
+enum EndCut {
+    /// An oblique plane.
+    Plane { at: Point3, out: Vec3 },
+    /// A cylinder whose axis is square to the edge and meets the edge's line.
+    Cylinder {
+        cyl: Cylinder,
+        at: Point3,
+        out: Vec3,
+    },
+}
+
+impl EndCut {
+    /// How far past the end, along the edge, the end's surface may cross a line along the
+    /// edge at most `w` from it in the section, given as the section's two points `v` off the
+    /// edge (3D, square to it) that bound the region; `None` where no such bound exists (a
+    /// cylinder no wider than `w`: a line could miss it).
+    fn reach(&self, du: Vec3, v: [Vec3; 2]) -> Option<f64> {
+        match self {
+            // a plane's crossing moves along the edge linearly with the line's offset, so
+            // the region's extreme points (P, on the edge, and F, Q) bound it
+            Self::Plane { out, .. } => {
+                let along = out.dot(du).abs();
+                let most = v.iter().map(|x| out.dot(*x).abs()).fold(0.0, f64::max);
+                (along > 0.0).then(|| most / along)
+            }
+            // the axis square to the edge and meeting it: a line at offset `w` from the edge
+            // crosses `sqrt(R^2 - w_perp^2)` from the axis, at most `R - sqrt(R^2 - w^2)` short
+            // of the end's point
+            Self::Cylinder { cyl, .. } => {
+                let r = cyl.radius().mm();
+                let w = v.iter().map(|x| x.length()).fold(0.0, f64::max);
+                (r > w).then(|| r - (r * r - w * w).sqrt())
+            }
+        }
+    }
+}
+
+/// End face `g` at the strip's end point `at` as a cut (module docs: **Ends**): `Ok(None)` for
+/// a plane square to the edge (the region ends on it as swept), `Err(())` where it is no end
+/// the edge roll takes.
+fn end_cut(
+    body: &Brep,
+    g: FaceId,
+    at: Point3,
+    line: &Line,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EndCut>, ()> {
+    let du: Vec3 = *line.direction().normalized().ok_or(())?;
+    let surface = body.face(g).ok_or(())?.surface();
+    match surface {
+        Surface::Plane(gp) if Vec3::from(gp.frame().z()).cross(du).length() <= 1e-9 => Ok(None),
+        Surface::Plane(_) => {
+            let out = outward_at(body, g, at, budget, stop).ok_or(())?;
+            Ok(Some(EndCut::Plane { at, out }))
+        }
+        Surface::Cylinder(c) => {
+            let (o, a): (Point3, Vec3) = (c.frame().origin(), c.frame().z().into());
+            // the axis square to the edge, and the edge's line through it
+            let d = line.origin() - o;
+            let off = d - a * d.dot(a) - du * (d - a * d.dot(a)).dot(du);
+            if a.dot(du).abs() > 1e-9 || off.length() > tol {
+                return Err(());
+            }
+            let out = outward_at(body, g, at, budget, stop).ok_or(())?;
+            Ok(Some(EndCut::Cylinder { cyl: *c, at, out }))
+        }
+        _ => Err(()),
+    }
 }
 
 /// Edge `e` as a line: its own line, or a curve proved to lie within `tol` of one
@@ -293,7 +383,7 @@ fn touch(
     let s_kept = body.face(kept)?.surface().clone();
     let off_edges = face_edges(body, off);
     let circle = matches!(spine, Curve::Circle(_));
-    let (sect, far, ends, length) = match &spine {
+    let (sect, far, ends, length, cuts) = match &spine {
         Curve::Circle(c) => {
             if ed.start().id() != ed.end().id() {
                 return None;
@@ -329,7 +419,7 @@ fn touch(
             let radial = ((p3 - o) - a * (p3 - o).dot(a)).normalized()?;
             let radial = *radial;
             let frame = Frame::new(o, radial.cross(a), radial)?;
-            (Sect { frame, circle }, *far, Vec::new(), 0.0)
+            (Sect { frame, circle }, *far, Vec::new(), 0.0, Vec::new())
         }
         Curve::Line(l) => {
             if !matches!(s_kept, Surface::Plane(_)) {
@@ -344,22 +434,22 @@ fn touch(
             }
             let mut far = None;
             let mut ends = Vec::new();
+            let mut cuts = Vec::new();
             for x in others {
                 let lx = straight(body, x, tol)?;
                 if lx.direction().cross(du).length() <= 1e-9 * lx.direction().length() {
                     far = Some(x);
                     continue;
                 }
-                let g = faces_of(body, x).into_iter().find(|f| *f != off);
-                let Some(Surface::Plane(gp)) =
-                    g.and_then(|g| body.face(g)).map(scx_brep::Face::surface)
-                else {
-                    return None;
-                };
-                if Vec3::from(gp.frame().z()).cross(du).length() > 1e-9 {
-                    return None;
-                }
-                ends.extend(g);
+                let g = faces_of(body, x).into_iter().find(|f| *f != off)?;
+                // the strip's end: the side edge's vertex on the edge
+                let xe = body.edge(x)?;
+                let at = [xe.start(), xe.end()]
+                    .into_iter()
+                    .find(|v| [ed.start().id(), ed.end().id()].contains(&v.id()))?
+                    .point();
+                cuts.extend(end_cut(body, g, at, l, tol, budget, stop).ok()?);
+                ends.push(g);
             }
             let far = far?;
             let length = (ed.end().point() - p3).dot(du);
@@ -373,7 +463,7 @@ fn touch(
             };
             let x = (rd.n[0] - du * rd.n[0].dot(du)).normalized()?;
             let frame = Frame::new(p3, du, *x)?;
-            (Sect { frame, circle }, far, ends, length)
+            (Sect { frame, circle }, far, ends, length, cuts)
         }
         _ => return None,
     };
@@ -417,6 +507,14 @@ fn touch(
     let q = sect.flat(q3);
     let c = centre_on_edge(p, k, m, q, r)?;
     let f = Point2::new(c.x - m.x * r, c.y - m.y * r);
+    // how far past its ends the strip is swept before an end not square to it cuts it: every
+    // end's crossing bounded, decided here (module docs: **Ends**)
+    let du: Vec3 = sect.frame.z().into();
+    let v = [sect.lift(f), sect.lift(q)].map(|x| x - sect.frame.origin());
+    let mut past = 0.0_f64;
+    for cut in &cuts {
+        past = past.max(cut.reach(du, v)?);
+    }
     // the far edge sharp and convex, and the ball in its fan
     let c3 = sect.lift(c);
     let (Some(o_off), Some(o_onto)) = (
@@ -442,6 +540,8 @@ fn touch(
         over,
         ends,
         length,
+        cuts,
+        past,
         p,
         f,
         c,
@@ -610,7 +710,21 @@ pub(crate) fn roll(
     // whose foot is above the wall's top). Refused by name; a trim the test cannot decide
     // keeps the roll.
     for (chain, t, _, rail_k) in &rolls {
-        match curve_lies_on_face(body, t.kept, rail_k, t.over, res.approx(), budget, cx.stop) {
+        // past an end that cuts the strip the foot's rail runs on to the end's surface, which
+        // crosses it within `past` of the edge's end ([`EndCut::reach`]): the rail inside
+        // that is the foot's, wholly (none left: nothing to test)
+        let over = match (&t.cuts[..], rail_k) {
+            ([], _) => Some(t.over),
+            (_, Curve::Line(l)) => {
+                let k = t.past / l.direction().length();
+                Extent1d::new(t.over.min() + k, t.over.max() - k).filter(|x| x.length() > 0.0)
+            }
+            _ => None,
+        };
+        let Some(over) = over else {
+            continue;
+        };
+        match curve_lies_on_face(body, t.kept, rail_k, over, res.approx(), budget, cx.stop) {
             Ok(Lies::OutsideTrim) => {
                 return Err(InsertError::Unrolled {
                     overflow: Box::new(Overflow::Off {
@@ -733,24 +847,36 @@ fn region(
     };
     budget.charge(1)?;
     let w = if t.sect.circle {
-        revolve(&section, &t.sect.frame, Turn::Full, cx).map(|m| m.body)
-    } else {
+        match revolve(&section, &t.sect.frame, Turn::Full, cx) {
+            Ok(m) => Some(m.body),
+            Err(_) => None,
+        }
+    } else if t.cuts.is_empty() {
         let span = Span {
             start: Length::from_mm(0.0),
             end: Length::from_mm(t.length),
         };
-        extrude(&section, &t.sect.frame, span, cx).map(|m| m.body)
+        match extrude(&section, &t.sect.frame, span, cx) {
+            Ok(m) => Some(m.body),
+            Err(_) => None,
+        }
+    } else {
+        cut_strip(&section, t, budget, cx)?
     };
-    let Ok(w) = w else {
+    let Some(w) = w else {
         return Ok(None);
     };
+    // the arc's sweep: a torus about the axis, or a cylinder along the strip (a kept
+    // cylinder wall revolves to a cylinder too, so the kind is picked by the edge; an end's
+    // cylinder cut is told from it by its axis)
+    let du: Vec3 = t.sect.frame.z().into();
     let round = w
         .faces()
-        // the arc's sweep: a torus about the axis, or a cylinder along the strip (a kept
-        // cylinder wall revolves to a cylinder too, so the kind is picked by the edge)
         .find(|f| match f.surface() {
             Surface::Torus(_) => t.sect.circle,
-            Surface::Cylinder(_) => !t.sect.circle,
+            Surface::Cylinder(c) => {
+                !t.sect.circle && Vec3::from(c.frame().z()).cross(du).length() <= 1e-9
+            }
             _ => false,
         })
         .map(scx_brep::Face::id);
@@ -784,6 +910,98 @@ fn region(
     }
     let changes = crate::crease::own(done.changes, &[(round, t.edge)]);
     Ok(Some((done.body, changes)))
+}
+
+/// The strip's region `section` swept along a line edge whose ends are not both planes square
+/// to it (module docs: **Ends**): swept `t.past` past each end (as far as an end's surface may
+/// cross the region, [`EndCut::reach`]), then cut by each such end, keeping the side behind
+/// it: an oblique plane by the half-space behind it (a block), a cylinder by its solid, kept
+/// (`Intersect`) where its outward normal points away from the axis, taken away
+/// (`Subtract`) where it points towards it. `None` where the sweep or a cut is refused, which
+/// [`roll`] leaves to the routed path (RD72).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn cut_strip(
+    section: &Region,
+    t: &Touch,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let du: Vec3 = t.sect.frame.z().into();
+    let o = t.sect.frame.origin();
+    // the section's reach from the edge (every point of the region is within it), and a
+    // margin past the swept region on every side, so no tool's face meets the sweep's but
+    // where it cuts (the sweep's whole size; any positive margin serves)
+    let w = [t.f, t.q]
+        .map(|x| (t.sect.lift(x) - o).length())
+        .into_iter()
+        .fold(0.0, f64::max);
+    let size = t.length + 2.0 * t.past + 2.0 * w;
+    budget.charge(1)?;
+    let span = Span {
+        start: Length::from_mm(-t.past),
+        end: Length::from_mm(t.length + t.past),
+    };
+    let Ok(mut swept) = extrude(section, &t.sect.frame, span, cx) else {
+        return Ok(None);
+    };
+    for c in &t.cuts {
+        budget.charge(1)?;
+        cx.stop.check()?;
+        let (tool, op) = match c {
+            EndCut::Plane { at, out } => {
+                // the half-space behind the plane: a block on its inner side, reaching
+                // `size` past the sweep's every point
+                let z = -*out;
+                let Some(x) = (du - z * du.dot(z)).normalized() else {
+                    return Ok(None);
+                };
+                let x: Vec3 = *x;
+                let y = z.cross(x);
+                let reach = (*at - o).length() + size;
+                let Some(frame) = Frame::new(*at - x * reach - y * reach, z, x) else {
+                    return Ok(None);
+                };
+                let side = Length::from_mm(2.0 * reach);
+                (
+                    scx_make::block(&frame, [side, side, Length::from_mm(reach)], cx)
+                        .map(|m| m.body),
+                    BooleanOp::Intersect,
+                )
+            }
+            EndCut::Cylinder { cyl, at, out } => {
+                let (ax, a): (Point3, Vec3) = (cyl.frame().origin(), cyl.frame().z().into());
+                // the sweep lies within `w` of the edge's line, which is square to the axis
+                let level = (o - ax).dot(a);
+                let Some(frame) = Frame::new(ax + a * (level - size), a, cyl.frame().x().into())
+                else {
+                    return Ok(None);
+                };
+                let foot = ax + a * (*at - ax).dot(a);
+                let op = if out.dot(*at - foot) > 0.0 {
+                    BooleanOp::Intersect
+                } else {
+                    BooleanOp::Subtract
+                };
+                let tall = Length::from_mm(2.0 * size);
+                (
+                    scx_make::cylinder(&frame, cyl.radius(), tall, cx).map(|m| m.body),
+                    op,
+                )
+            }
+        };
+        let Ok(tool) = tool else {
+            return Ok(None);
+        };
+        let Ok(cut) = boolean(&swept.body, &tool, op, cx) else {
+            cx.stop.check()?;
+            return Ok(None);
+        };
+        swept.body = cut.body;
+    }
+    Ok(Some(swept.body))
 }
 
 #[cfg(test)]

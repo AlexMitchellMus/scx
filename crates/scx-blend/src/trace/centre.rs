@@ -87,6 +87,67 @@ pub(super) fn conic(
         .map(Curve::Ellipse)
 }
 
+/// The centre's ellipse of the ball of `size` at `offsets` off two cylinders of one radius
+/// whose axes meet at the centre of `edge`, the ellipse they meet in (a mitre seam between two
+/// rounds of one size, pin #26424; row `PF1862`). Scaled about the axes' meeting point by
+/// `k`, each cylinder goes to the cylinder of radius `k r` about its own axis, so the two
+/// offset cylinders (both drawn in, or both out, by one offset) meet in the edge's ellipse
+/// scaled by `k = 1 + o / r` about its centre, read at the edge's own parameter: the ball whose
+/// centre is at `t` touches each cylinder on the ruling through the edge's point at `t`.
+/// `None` where the supports are not two such cylinders (radii, axes through the ellipse's
+/// centre and the drawn ratio each within `tol`), where the offsets draw the cylinders out
+/// (`k >= 1`, a concave seam: the centre's ellipse is the larger, and the edge's own normal
+/// planes reach it, so the edge stays the spine, as for the elbow of `tests/open_round_seam.rs`),
+/// or where the offset cylinders have no radius left (the still ball's lune,
+/// [`crate::closed::still`]).
+///
+/// The conic is the spine only: every station on it is solved and certified as on any spine,
+/// so `tol` decides the route, not the result.
+pub(super) fn mitre(
+    edge: &Curve,
+    supports: &[Support; 2],
+    size: Size,
+    offsets: [f64; 2],
+    tol: f64,
+) -> Option<Curve> {
+    let (Curve::Ellipse(edge), Size::Constant(_) | Size::Offsets(_)) = (edge, size) else {
+        return None;
+    };
+    let [s0, s1] = supports;
+    let (Surface::Cylinder(a), Surface::Cylinder(b)) = (s0.surface(), s1.surface()) else {
+        return None;
+    };
+    let f = edge.frame();
+    let centre = f.origin();
+    let r = a.radius().mm();
+    if !((r - b.radius().mm()).abs() <= tol) {
+        return None;
+    }
+    let mut drawn = [0.0; 2];
+    for ((s, c), (o, k)) in [s0, s1]
+        .into_iter()
+        .zip([a, b])
+        .zip(offsets.into_iter().zip(&mut drawn))
+    {
+        let (at, axis) = (c.frame().origin(), c.frame().z().as_vec());
+        let off = centre - at;
+        if !((off - axis * off.dot(axis)).length() <= tol) {
+            return None;
+        }
+        let facing = c.normal(Point2::ORIGIN).as_vec();
+        let outward = facing.dot(c.point(Point2::ORIGIN) - at).signum();
+        *k = 1.0 + o * s.side().sign() * outward / c.radius().mm();
+    }
+    let [k0, k1] = drawn;
+    if !(k0 * r > tol && k0 < 1.0 && ((k0 - k1) * r).abs() <= tol) {
+        return None;
+    }
+    let semi = [edge.semi_x(), edge.semi_y()].map(|s| Length::from_mm(s.mm() * k0));
+    Ellipse::new(*f, semi[0], semi[1], edge.sense())
+        .ok()
+        .map(Curve::Ellipse)
+}
+
 /// The ball of `run` at its edge's end `i` (0 its start), with the station's bound, where
 /// both its rails reach the join there; `None` where either does not.
 pub(super) fn end_ball(

@@ -22,7 +22,7 @@ use core::f64::consts::PI;
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, EdgeTurn, InsertError, Size, TurnChoice, blend_with,
 };
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -33,8 +33,8 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 const R: f64 = 2.0;
@@ -130,7 +130,7 @@ fn run(
         turn,
         edge_turns: edges
             .iter()
-            .map(|&(edge, turn, group)| EdgeTurn { edge, turn, group })
+            .map(|&(edge, turn, group)| EdgeTurn::new(edge, turn, group))
             .collect(),
         ..BlendOptions::default()
     };
@@ -265,6 +265,49 @@ fn an_edges_swept_rule_is_kept_where_the_blends_turn_is_mitre() {
     );
 }
 
+/// A chamfer may not take a swept turn (row `PF1376`): the pin's `any_swept` reads the blend's
+/// turn only where no edge has a rule of its own, else the edges' rules. A chamfer whose edge
+/// asks Swept is refused whatever the blend's turn; one whose edges all ask Mitre builds under
+/// a swept blend turn.
+#[test]
+fn a_chamfer_is_refused_a_swept_rule_and_not_a_blend_turn_its_rules_override() {
+    let body = l_block();
+    let chamfer = |rules: &[(EdgeId, TurnChoice, u32)], turn: TurnChoice| {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let opts = BlendOptions {
+            turn,
+            edge_turns: rules
+                .iter()
+                .map(|&(edge, turn, group)| EdgeTurn::new(edge, turn, group))
+                .collect(),
+            ..BlendOptions::default()
+        };
+        let ask = BlendAsk {
+            edges: rules.iter().map(|e| e.0).collect(),
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(1.0))),
+            section: Section::Chord,
+        };
+        blend_with(&body, &[ask], &opts, &mut cx)
+    };
+    let top = edges_at_height(&body, 10.0);
+    let mut rules: Vec<_> = top.iter().map(|&e| (e, TurnChoice::Mitre, 0)).collect();
+    let built = chamfer(&rules, TurnChoice::Swept).unwrap();
+    sound(&built.done.body);
+    rules[0].1 = TurnChoice::Swept;
+    let got = chamfer(&rules, TurnChoice::Mitre).map(|_| ());
+    assert!(
+        matches!(
+            got,
+            Err(InsertError::Plan(scx_blend::PlanError::SweptNotRound {
+                ask: 0
+            }))
+        ),
+        "{got:?}"
+    );
+}
+
 #[test]
 fn each_groups_auto_is_decided_at_its_own_turns() {
     // pin case 4: a 60 x 40 x 25 block with a wide 10 x 10 notch on its bottom front edge
@@ -315,7 +358,7 @@ fn a_turn_with_no_edge_rule_takes_the_blends_turn() {
         edge_turns: asks
             .split_off(6)
             .into_iter()
-            .map(|(edge, turn, group)| EdgeTurn { edge, turn, group })
+            .map(|(edge, turn, group)| EdgeTurn::new(edge, turn, group))
             .collect(),
         ..BlendOptions::default()
     };
@@ -332,4 +375,83 @@ fn a_turn_with_no_edge_rule_takes_the_blends_turn() {
     assert_eq!(tori.len(), 1, "{tori:?}");
     assert!((tori[0] - 10.0).abs() < R, "{tori:?}");
     assert!(rel(vol(&b), l_volume()) < 1e-9);
+}
+
+/// The L block with its top split by the plane x = 24: the front's and the inner side's top
+/// edges are each in two pieces, the split between them on one plane.
+fn split_l_block() -> Brep {
+    let b = l_block();
+    let top: Vec<_> = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => (p.frame().origin().z - 10.0).abs() < 1e-9,
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(top.len(), 1);
+    let frame = Frame::new(
+        Point3::new(24.0, 0.0, 0.0),
+        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let tool = Surface::Plane(Plane::new(frame));
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    split_faces(&b, &top, &[Tool::Surface(&tool)], &mut cx)
+        .unwrap()
+        .body
+}
+
+/// The pin's `EdgeEndTurns` through `without_splits_with_ends` (#16654): two asked pieces of
+/// one edge with different rules are joined across the split between them before the blend,
+/// and each end of the joined edge keeps its own piece's rule. The reflex turn at (15, 15)
+/// takes the inner piece's rule whichever piece's id the joined edge keeps, so the body is the
+/// unsplit block's with that rule on the whole edge (the outer end's convex turn is mitred
+/// under either rule).
+#[test]
+fn each_end_of_a_joined_edge_keeps_its_own_pieces_rule() {
+    use TurnChoice::{Auto, Mitre};
+    for (inner, outer) in [(Auto, Mitre), (Mitre, Auto)] {
+        let split = split_l_block();
+        let mut asks: Vec<_> = TOP
+            .iter()
+            .filter(|p| p[1] != 15.0 || p[0] != 22.5)
+            .filter(|p| p[1] != 0.0)
+            .map(|&p| (edge_at(&split, p), Mitre, 0))
+            .collect();
+        asks.push((edge_at(&split, [12.0, 0.0, 10.0]), Mitre, 0));
+        asks.push((edge_at(&split, [27.0, 0.0, 10.0]), Mitre, 0));
+        asks.push((edge_at(&split, [19.5, 15.0, 10.0]), inner, 1));
+        asks.push((edge_at(&split, [27.0, 15.0, 10.0]), outer, 1));
+        let got = run(&split, &asks, R, Mitre).unwrap().done.body;
+        sound(&got);
+        let whole = l_block();
+        let want_asks: Vec<_> = TOP
+            .iter()
+            .map(|&p| {
+                if p == [22.5, 15.0, 10.0] {
+                    (edge_at(&whole, p), inner, 1)
+                } else {
+                    (edge_at(&whole, p), Mitre, 0)
+                }
+            })
+            .collect();
+        let want = run(&whole, &want_asks, R, Mitre).unwrap().done.body;
+        assert_eq!(counts(&got), counts(&want), "{inner:?}");
+        assert_eq!(
+            tori_heights(&got).len(),
+            usize::from(inner == Auto),
+            "{inner:?}"
+        );
+        assert_eq!(
+            tori_heights(&want).len(),
+            usize::from(inner == Auto),
+            "{inner:?}"
+        );
+        let (v, w) = (vol(&got), vol(&want));
+        assert!(rel(v, w) < 1e-9, "{inner:?}: {v} vs {w}");
+    }
 }
