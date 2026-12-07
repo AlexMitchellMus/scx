@@ -57137,6 +57137,18 @@ pin-shape: none. `p1::edgeuse_across_collapsed_face` keeps partial (its earlier 
 - Dropped as duplicates of ledger-offset-10 slice 1 (4d22e5c1): this builder's `edge_level_range` and `holes::cylinder_of` code. Dropped as already decided by ledger-offset-11 slice 1: the `Radical` rows.
 - tests: none (ledger only). sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
 
+
+## ledger-ops-6 slice 3 (12-07): PF1918, a hyperbola edge in a plane face's region check
+
+- `scx_local::loops::use_segment` read a plane face's line, circle and ellipse edges, and nothing else. A flat parallel to a cone's axis meets the cone in a hyperbola. So the delete's region check on the rebuilt flat (`plane_region_loops`) refused it as `MixedLoops`, after the plan had built.
+- A parabola's or hyperbola's arc is now read as its exact conic segment (`open_conic_arc`):
+  - the ends, and the point where the end tangents meet;
+  - middle weight 1 for a parabola, and `cosh` of half the span for a hyperbola (its NURBS form's weight). That weight comes from the ends' own `cosh` and `sinh` in the curve's frame, with no parameter solved for.
+- The same reader serves crossing, extend and replace. Each of them refused such a face before.
+- Tests:
+  - `loops::tests::an_open_conic_s_arc_is_its_exact_conic_segment`: both kinds, both senses, both directions; the points on the curve's equation, and the middle at the middle parameter.
+  - `delete_gaps::a_notch_across_a_frustum_s_hyperbola_edge_deleted_gives_the_flatted_frustum`: against the closed-form volume. Without the new arm it is refused as `MixedLoops`.
+- Also: testkit `made::sphere_cap` doc now says the offset must be positive.
 ## ledger-blend-17 port slice 1 as built (12-06, area-ledger-blend-17)
 
 - **PF1871, ported (pin #25320 nx1_end).** A traced roll-over whose far edge runs past the
