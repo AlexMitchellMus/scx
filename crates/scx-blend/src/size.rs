@@ -1055,6 +1055,21 @@ pub enum SizeError {
         /// The edge.
         edge: EdgeId,
     },
+    /// A two-distance fillet ([`crate::two_distance_conic`]) whose setbacks put a rail off the
+    /// face it is asked on: the largest size whose rails stay on their faces, the offsets
+    /// scaled together (or the ball's radius, for equal setbacks), is less than the size
+    /// asked. The pin's `check_conic_room` (`NoRoom(RailLeavesFace)` at the face), at the
+    /// setup, before any roll-over or overflow is read. Sampled, as every fit
+    /// ([`crate::FIT_BASIS`]).
+    ConicNoRoom {
+        /// The edge.
+        edge: EdgeId,
+        /// The face whose boundary the rail reaches.
+        face: FaceId,
+        /// The largest size that fits, in the ask's scale (a setback scale factor times the
+        /// larger setback for unequal setbacks, the ball's radius for equal ones).
+        fits: Length,
+    },
 }
 
 impl SizeError {
@@ -1091,6 +1106,7 @@ impl SizeError {
             Self::AngleMissesFace { .. } => "size_angle_misses_face",
             Self::AngleNotHeld { .. } => "size_angle_not_held",
             Self::ConicNotStraight { .. } => "size_conic_not_straight",
+            Self::ConicNoRoom { .. } => "size_conic_no_room",
         }
     }
 }
@@ -1209,6 +1225,12 @@ impl fmt::Display for SizeError {
                 f,
                 "the two-distance fillet's faces at the edge are not two planes or a plane and \
                  a cylinder meeting in a circle"
+            ),
+            Self::ConicNoRoom { fits, .. } => write!(
+                f,
+                "the two-distance fillet's setbacks at the edge put a rail off its face; it fits \
+                 up to {} mm",
+                fits.mm()
             ),
         }
     }
