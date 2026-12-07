@@ -333,6 +333,15 @@ pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Stati
         value_finite(&v).then_some(v)
     };
     let at_x = over(x.map(Ivl::from));
+    if at_x.is_none() {
+        // a support not enclosed at its foot is refused by its name, not as a root Newton
+        // missed (read only on this refusal, so a proved station pays nothing for it)
+        for (support, (patch, h)) in [(p1, h1), (p2, h2)].into_iter().enumerate() {
+            if patch.jet(Ivl::from(h.x), Ivl::from(h.y)).is_none() {
+                return Err(StationError::NotEnclosed { t, support });
+            }
+        }
+    }
     let residual = at_x
         .as_ref()
         .map(|v| v.f.iter().fold(0.0_f64, |m, f| m.max(f.mag())));

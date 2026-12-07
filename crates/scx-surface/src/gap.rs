@@ -1395,6 +1395,12 @@ fn on_arcs(a: Option<Arcs>, i: Ivl) -> Option<Vec<Ivl>> {
     )
 }
 
+/// Whether a procedural surface is read by its own formula here: a revolution
+/// ([`revolution_arcs`]) or a one-piece path sweep ([`Procedural::one_piece_sweep_arcs`]).
+fn own_formula(p: &Procedural) -> bool {
+    matches!(p.definition(), Definition::Revolution(_)) || p.one_piece_sweep_arcs().is_some()
+}
+
 fn eval_jet(s: &Surface, u: Jet2, v: Jet2, near: Point2) -> Option<[Jet2; 3]> {
     let p = match s {
         Surface::Plane(k) => k.eval(u, v, near),
@@ -1402,9 +1408,7 @@ fn eval_jet(s: &Surface, u: Jet2, v: Jet2, near: Point2) -> Option<[Jet2; 3]> {
         Surface::Cone(k) => k.eval(u, v, near),
         Surface::Sphere(k) => k.eval(u, v, near),
         Surface::Torus(k) => k.eval(u, v, near),
-        Surface::Procedural(k) if matches!(k.definition(), Definition::Revolution(_)) => {
-            k.eval(u, v, near)
-        }
+        Surface::Procedural(k) if own_formula(k) => k.eval(u, v, near),
         Surface::Nurbs(_) | Surface::Procedural(_) => return None,
     };
     Some([p.x, p.y, p.z])
@@ -1419,9 +1423,7 @@ fn eval_ivl(s: &Surface, u: Ivl, v: Ivl, near: Point2) -> Option<[Ivl; 3]> {
         Surface::Cone(k) => k.eval(u, v, near),
         Surface::Sphere(k) => k.eval(u, v, near),
         Surface::Torus(k) => k.eval(u, v, near),
-        Surface::Procedural(k) if matches!(k.definition(), Definition::Revolution(_)) => {
-            k.eval(u, v, near)
-        }
+        Surface::Procedural(k) if own_formula(k) => k.eval(u, v, near),
         Surface::Nurbs(_) | Surface::Procedural(_) => return None,
     };
     Some([p.x, p.y, p.z])
@@ -1895,6 +1897,20 @@ pub fn pcurve_edge_gap(
     // own formula on each arc, as an analytic kind's (row `PF1620`).
     if let Surface::Procedural(p) = surface
         && let Some(arcs) = revolution_arcs(p, pcurve)
+    {
+        let field = PcurveField {
+            surface,
+            pcurve,
+            curve,
+            arcs,
+            lift: None,
+        };
+        return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
+    }
+    // A path sweep of one smooth piece (a twisted sweep's wall): the definition's own
+    // formula, as a revolution's rim above, not its fitted net (row PF1739).
+    if let Surface::Procedural(p) = surface
+        && let Some(arcs) = p.one_piece_sweep_arcs()
     {
         let field = PcurveField {
             surface,

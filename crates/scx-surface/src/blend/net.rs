@@ -1078,7 +1078,7 @@ fn surface_series(s: &Surface, near: Point2, u: Ser, v: Ser) -> Option<[Vec3<Ser
         Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
         Surface::Torus(k) => k.eval(du, dv, near).to_array(),
         Surface::Nurbs(n) => deboor::point(n, near, du, dv)?,
-        Surface::Procedural(_) => return None,
+        Surface::Procedural(p) => return procedural_series(p, near, u, v),
     };
     let [x, y, z] = p;
     Some([
@@ -1086,6 +1086,70 @@ fn surface_series(s: &Surface, near: Point2, u: Ser, v: Ser) -> Option<[Vec3<Ser
         Vec3::new(x.u, y.u, z.u),
         Vec3::new(x.v, y.v, z.v),
     ])
+}
+
+/// [`surface_series`] on a procedural surface (row PF1739): its definition's Taylor
+/// coefficients `F^(i,j) / (i! j!)` to total order `n` (the series' order), enclosed over the
+/// box of the feet's constant terms (`procedural::series::Ser` over intervals, the arc
+/// that holds `near`), composed with the feet's series less their constant terms. Each
+/// point `t` of the run has its feet inside that box, so each coefficient of the composite
+/// holds that point's: the Taylor sum past total order `n - 1` reaches no coefficient held.
+fn procedural_series(
+    p: &crate::Procedural,
+    near: Point2,
+    u: Ser,
+    v: Ser,
+) -> Option<[Vec3<Ser>; 3]> {
+    use crate::procedural::series::Ser as Taylor;
+    let n = u.order().min(v.order());
+    let one = Ivl::from(1.0);
+    let s = p.eval(
+        Taylor::<Ivl>::variable(u.value(), one, 0, n),
+        Taylor::<Ivl>::variable(v.value(), one, 1, n),
+        near,
+    );
+    // the feet's moves off their constant terms, and their powers to `n - 1`
+    let moved = |mut x: Ser| {
+        x.c[0] = Ivl::from(0.0);
+        x.to_order(n)
+    };
+    let powers = |d: Ser| -> Option<Vec<Ser>> {
+        let mut out = vec![Ser::constant(one).to_order(n)];
+        for k in 1..n {
+            let next = out.get(k - 1).copied()? * d;
+            out.push(next);
+        }
+        Some(out)
+    };
+    let (pu, pv) = (powers(moved(u))?, powers(moved(v))?);
+    // sum over i + j < n of coef(i, j) du^i dv^j, coef read from a coordinate's series
+    let compose = |coef: &dyn Fn(usize, usize) -> Ivl| -> Option<Ser> {
+        let mut sum = Ser::constant(Ivl::from(0.0)).to_order(n);
+        for i in 0..n {
+            for j in 0..n - i {
+                let term = Ser::constant(coef(i, j)) * *pu.get(i)? * *pv.get(j)?;
+                sum = sum + term;
+            }
+        }
+        Some(sum)
+    };
+    let mut out = [Vec3::new(Ser::lift(0.0), Ser::lift(0.0), Ser::lift(0.0)); 3];
+    for (k, c) in [s.x, s.y, s.z].iter().enumerate() {
+        let f = compose(&|i, j| c.at(i, j))?;
+        // the first partials' coefficients: (i + 1) c(i + 1, j) and (j + 1) c(i, j + 1)
+        #[allow(clippy::cast_precision_loss)]
+        let fu = compose(&|i, j| Ivl::from((i + 1) as f64) * c.at(i + 1, j))?;
+        #[allow(clippy::cast_precision_loss)]
+        let fv = compose(&|i, j| Ivl::from((j + 1) as f64) * c.at(i, j + 1))?;
+        for (slot, x) in out.iter_mut().zip([f, fu, fv]) {
+            match k {
+                0 => slot.x = x,
+                1 => slot.y = x,
+                _ => slot.z = x,
+            }
+        }
+    }
+    Some(out)
 }
 
 /// The spine's point and derivative as series over `ts`, and the spine parameter's own.

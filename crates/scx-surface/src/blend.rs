@@ -801,6 +801,15 @@ pub enum StationError {
         /// Which support, 0 or 1.
         support: usize,
     },
+    /// Newton settled, but a support's point and partials are not enclosed over a box about
+    /// its foot, so the root cannot be proved there (a surface kind with no enclosure, or a
+    /// value not finite over the box).
+    NotEnclosed {
+        /// The spine parameter.
+        t: f64,
+        /// Which support, 0 or 1.
+        support: usize,
+    },
     /// Newton's iterate is not proved to be a root (no root near the rails' seed, the
     /// supports' normals parallel there, or the root not isolated).
     Undecided {
@@ -818,7 +827,9 @@ impl StationError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::ParamNotFinite { .. } => ErrorKind::Refused,
-            Self::NoFoot { .. } | Self::Undecided { .. } => ErrorKind::Unsupported,
+            Self::NoFoot { .. } | Self::NotEnclosed { .. } | Self::Undecided { .. } => {
+                ErrorKind::Unsupported
+            }
         }
     }
 
@@ -828,6 +839,7 @@ impl StationError {
         match self {
             Self::ParamNotFinite { .. } => "station_param_not_finite",
             Self::NoFoot { .. } => "station_no_foot",
+            Self::NotEnclosed { .. } => "station_not_enclosed",
             Self::Undecided { .. } => "station_undecided",
         }
     }
@@ -840,6 +852,10 @@ impl fmt::Display for StationError {
             Self::NoFoot { t, support } => {
                 write!(f, "support {support} has no normal at its foot at t = {t}")
             }
+            Self::NotEnclosed { t, support } => write!(
+                f,
+                "the station at t = {t} is not proved: support {support} is not enclosed about its foot"
+            ),
             Self::Undecided { t, residual } => match residual {
                 Some(r) => write!(f, "the station at t = {t} is not proved (residual {r})"),
                 None => write!(f, "the station at t = {t} is not proved (no Newton root)"),

@@ -5,7 +5,8 @@
 //! **The surface.** As in [`ruling`](super::ruling): the screw sweep of `g(v) = O + D v`
 //! about the axis through `A` along the unit `k`, lift `lambda = pitch / 2 pi` per radian,
 //! no radial law. With `O - A = k h0 + o` (`o` square to `k`) its points are
-//! `S(theta, v) = A + k (h0 + lambda theta) + R(theta) (o + D v)`, `u = theta`. Where `D` is
+//! `S(theta, v) = A + k (h0 + lambda theta) + R(theta) (o + D v)`, at the net's `u =
+//! param_at(theta)` ([`Screw::param_at`]; `theta = u` at the stations only). Where `D` is
 //! square to `k`, every point of the ruling at `theta` is at the height `h0 + lambda theta`;
 //! where `D` is along `k`, the wall lies on the cylinder of radius `|o|` about the axis.
 //!
@@ -59,7 +60,7 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use super::{Contact, CurveSurfaceHit};
 use crate::error::SurfaceError;
-use crate::procedural::{Definition, Generator, Motion, Procedural};
+use crate::procedural::{Definition, Generator, Motion, Procedural, Screw};
 
 /// The rounding of a coordinate of size `size` (as [`ruling`](super::ruling) reads it).
 fn rounding(size: f64) -> f64 {
@@ -89,6 +90,9 @@ enum Lay {
 /// The pair, decided up front.
 pub(super) struct ScrewWall<'a> {
     line: &'a Line,
+    /// The screw: its net's `u` is the definition's angle only at its stations
+    /// ([`Screw::turn_at`], [`Screw::param_at`]).
+    screw: &'a Screw,
     /// The axis point and direction, and the lift per radian.
     a: Point3,
     k: Vec3,
@@ -192,6 +196,7 @@ impl<'a> ScrewWall<'a> {
         };
         Some(Self {
             line,
+            screw: m,
             a,
             k,
             lambda,
@@ -213,9 +218,17 @@ impl<'a> ScrewWall<'a> {
         res: Resolution,
     ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
         let tol = res.zone().mm();
+        let slack = |x: f64| 8.0 * f64::EPSILON * (1.0 + x.abs());
         let Some(ue) = se.x_interval().intersect(self.turn) else {
             return Ok(Vec::new());
         };
+        // The roots are angles (`theta` of the module docs); the face's `u` is the net's,
+        // whose angle is `turn_at(u)`, exactly the angle at the stations only (BB2: a root
+        // read at `u = theta` placed its foot up to the lift's error times the turn's arm
+        // off, 9e-5 on the fine thread). Monotone, so the window's angles are its ends'.
+        let (t0, t1) = (self.screw.turn_at(ue.min()), self.screw.turn_at(ue.max()));
+        let within = |theta: f64| theta >= t0 - slack(theta) && theta <= t1 + slack(theta);
+        let u_at = |theta: f64| self.screw.param_at(theta).clamp(ue.min(), ue.max());
         let Some(ve) = se.y_interval().intersect(self.range) else {
             return Ok(Vec::new());
         };
@@ -224,7 +237,6 @@ impl<'a> ScrewWall<'a> {
         let h0 = o.dot(self.k);
         let o = o - self.k * h0;
         let l = self.line.direction();
-        let slack = |x: f64| 8.0 * f64::EPSILON * (1.0 + x.abs());
         // The wall's point at `theta`, `v`, and the line's `t` there.
         let at = |theta: f64, v: f64| {
             self.a
@@ -234,22 +246,22 @@ impl<'a> ScrewWall<'a> {
         let t_of = |p: Point3| (p - self.line.point(0.0)).dot(l) / l.dot(l);
         // A root inside the turn, the face's box and the line's extent, onto them.
         let hit = |theta: f64, v: f64, contact: Contact| -> Option<CurveSurfaceHit> {
-            if !ue.contains_value(theta, slack(theta)) {
+            if !within(theta) {
                 return None;
             }
-            let u = theta.clamp(ue.min(), ue.max());
+            let theta = theta.clamp(t0, t1);
             if !ve.contains_value(v, self.eps / dd.sqrt() + slack(v)) {
                 return None;
             }
             let v = v.clamp(ve.min(), ve.max());
-            let t = t_of(at(u, v));
+            let t = t_of(at(theta, v));
             if !ce.contains_value(t, self.eps / l.length() + slack(t)) {
                 return None;
             }
             let t = t.clamp(ce.min(), ce.max());
             Some(CurveSurfaceHit::Point {
                 t,
-                uv: Point2::new(u, v),
+                uv: Point2::new(u_at(theta), v),
                 point: self.line.point(t),
                 contact,
             })
@@ -271,23 +283,23 @@ impl<'a> ScrewWall<'a> {
             let p = self.line.point(t);
             let rel = p - self.a;
             let alpha = fmath::atan2(rel.dot(y), rel.dot(x));
-            let first = ((ue.min() - alpha) / TAU).floor();
-            let last = ((ue.max() - alpha) / TAU).ceil();
+            let first = ((t0 - alpha) / TAU).floor();
+            let last = ((t1 - alpha) / TAU).ceil();
             let mut j = first;
             while j <= last {
                 let theta = alpha + j * TAU;
                 j += 1.0;
-                if !ue.contains_value(theta, slack(theta)) {
+                if !within(theta) {
                     continue;
                 }
-                let u = theta.clamp(ue.min(), ue.max());
-                let v = (rel.dot(self.k) - h0 - self.lambda * u) / dk;
+                let theta = theta.clamp(t0, t1);
+                let v = (rel.dot(self.k) - h0 - self.lambda * theta) / dk;
                 if !ve.contains_value(v, self.eps / dd.sqrt() + slack(v)) {
                     continue;
                 }
                 out.push(CurveSurfaceHit::Point {
                     t,
-                    uv: Point2::new(u, v.clamp(ve.min(), ve.max())),
+                    uv: Point2::new(u_at(theta), v.clamp(ve.min(), ve.max())),
                     point: p,
                     contact,
                 });
@@ -337,8 +349,8 @@ impl<'a> ScrewWall<'a> {
                 let v_at = |theta: f64| {
                     (qv.dot(turned(self.direction, self.k, theta)) - o.dot(self.direction)) / dd
                 };
-                let first = ((ue.min() - touch) / TAU).floor() - 1.0;
-                let last = ((ue.max() - touch) / TAU).ceil() + 1.0;
+                let first = ((t0 - touch) / TAU).floor() - 1.0;
+                let last = ((t1 - touch) / TAU).ceil() + 1.0;
                 if !(first.is_finite() && last.is_finite()) {
                     return Err(SurfaceError::NurbsIntersection);
                 }
