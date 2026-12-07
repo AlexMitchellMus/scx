@@ -249,6 +249,99 @@ fn a_chamfered_hole_near_a_corner_moved_past_its_walls_and_corner() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// [`chamfered_hole_near_corner`] with the hole a prism on two half circles (the pin's
+/// `use_extrude` variant: `Loop2::circle` extruded, its wall two half cylinders meeting at
+/// `(13, 10)` and `(7, 10)`), each half's top rim chamfered 1: two cone faces.
+fn chamfered_half_holes_near_corner() -> (Brep, [FaceId; 2]) {
+    use scx_planar::{Region, Segment, Sense};
+    let doc = Document::default();
+    let p = |x: f64, y: f64| scx_num::vector2d::Point2::new(x, y);
+    let c = p(10.0, 10.0);
+    let segs = vec![
+        Segment::arc(c, p(13.0, 10.0), p(7.0, 10.0), Sense::Forward),
+        Segment::arc(c, p(7.0, 10.0), p(13.0, 10.0), Sense::Forward),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let tool = scx_make::extrude(
+        &region,
+        &up([0.0, 0.0, -1.0]),
+        scx_make::Span::new(mm(0.0), mm(12.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let b = op(
+        &block([-15.0, -15.0, 0.0], [30.0, 30.0, 10.0]),
+        &tool,
+        BooleanOp::Subtract,
+    );
+    let rims: Vec<EdgeId> = [[10.0, 13.0, 10.0], [10.0, 7.0, 10.0]]
+        .iter()
+        .map(|&q| edge_at(&b, q))
+        .collect();
+    let ask = BlendAsk {
+        edges: rims,
+        size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+        section: Section::Chord,
+    };
+    let b = with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body;
+    let cone_at = |y: f64| {
+        b.faces()
+            .filter(|f| matches!(f.surface(), Surface::Cone(_)))
+            .find(|f| {
+                f.uses().any(|u| match u.edge().shape() {
+                    EdgeShape::Curve { curve, interval } => {
+                        let q = curve.point(interval.mid());
+                        (q.y - 10.0) * (y - 10.0) > 1.0
+                    }
+                    EdgeShape::Collapsed => false,
+                })
+            })
+            .unwrap()
+            .id()
+    };
+    let cones = [cone_at(13.5), cone_at(6.5)];
+    (b, cones)
+}
+
+/// #26597's two-half variant (the pin's `use_extrude`): the chamfer, two cone faces meeting at
+/// `(13, 10)`, moved 1.6 and 2.0 out crosses each side wall in a lens of its own, the one
+/// past `x = 15` over both cones; 2.5 out crosses the corner edge in one lens whose two
+/// stretches each run along two walls (both side walls, both cones). The pin builds each at
+/// the closed form (its test `offset_chamfered_hole_near_corner_past_adjacent_walls_and_corner`);
+/// moved 0.7071 out, the pinch narrower than the resolution is walls that touch, as the pin
+/// refuses it.
+#[test]
+// The pin's distance as written, not 1/sqrt 2: the rim stops 9.6e-6 short of the walls.
+#[allow(clippy::approx_constant)]
+fn chamfered_half_holes_near_a_corner_moved_past_their_walls_and_corner() {
+    let mut failures = Vec::new();
+    for d in [-1.6, -2.0, -2.5] {
+        let (b, cones) = chamfered_half_holes_near_corner();
+        let asks: Vec<_> = cones.iter().map(|&f| (f, mm(d))).collect();
+        match with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)) {
+            Ok(done) => {
+                let (got, want) = (vol(&done.body), chamfered_hole_volume(d));
+                if (got - want).abs() > 1e-8 * want {
+                    failures.push(format!("d {d}: volume {got} vs {want}"));
+                }
+                let c = class(&done.body);
+                if c != Class::Solid {
+                    failures.push(format!("d {d}: {c:?}"));
+                }
+            }
+            Err(e) => failures.push(format!("d {d}: {e:?}")),
+        }
+    }
+    let (b, cones) = chamfered_half_holes_near_corner();
+    let asks: Vec<_> = cones.iter().map(|&f| (f, mm(-0.7071))).collect();
+    match with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx)) {
+        Err(OffsetError::WallsTouch { .. }) => {}
+        other => failures.push(format!("-0.7071: {:?}", other.map(|d| vol(&d.body)))),
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 /// The area of the disc of radius `r` where `y > c` and `|x| < a`.
 fn strip(r: f64, c: f64, a: f64) -> f64 {
     if c >= r {

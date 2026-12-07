@@ -59119,6 +59119,19 @@ The FootBlend group's re-pin deltas (repin1 put 14 `foot_blend` rows back to `pa
 - Cost (instructions:u, one pinned core, best of 3, op alone): drum r 2 was refused (Geom OverflowsSideEdge) at 224.0M before; it now builds at 79.7M, against the pin's 524.7M (0.15x). Drum r 1 (built before and now, no roll): 3.98M -> 3.99M (+4K, +0.1%; this chain is not off its face, so not traced to a cause). `an_l_bracket_past_both_faces_is_refused`: 5.482M either way.
 - sampled: none. retries: none (`takes` is decided up front, before the trace; nothing is built). slow-downs: a chain that is off a plane face and goes the PF1160 route now first reads the edge roll's closed-form gates (measured +0.1% on drum r 1; not measured on a PF1160 case). solidcore bugs: none. pin-shape: none.
 
+### ledger-offset-27 slice 2 as built (12-06): a lens with both stretches over several walls
+
+The pin's `cut_passing_walls` walks the intersection curves of every pair of the two
+stretches' walls from crossing to crossing. scx's `meet_along` (crates/scx-local/src/crossing.rs)
+now takes both runs over several walls, not one: the walls are met pair by pair, the next
+junction the hit of a run's shared edge with its next wall on the other run's current wall's
+surface (where both runs' edges hit inside, the hit on that wall's region), each leg the one
+run of the pair's section leaving the face on the lens's side. `lens_kind` no longer refuses
+both stretches over several walls; a walled (two-sided) lens over several walls stays refused,
+as the pin cuts one-sided lenses only. Test: crossing_lenses
+`chamfered_half_holes_near_a_corner_moved_past_their_walls_and_corner` (#26597's use_extrude
+variant: 1.6, 2.0, 2.5 out at the closed form, solid; 0.7071 WallsTouch). Ledger:
+`cut_passing_walls` partial -> ported.
 ## ledger-blend-38 port slice 2 as built (12-07, area-ledger-blend38-2): the cone wall over a ruling split in two (PF1290)
 
 A revolve of a profile whose slanted side is two collinear pieces gives two faces on one cone
