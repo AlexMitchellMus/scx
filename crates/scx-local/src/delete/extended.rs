@@ -5,7 +5,7 @@
 //!
 //! **When.** One gap cycle over two, or five or more, neighbours (or four whose collapse meets
 //! tangent), each along one run of the cycle on the one loop it has or on one inner loop (its
-//! disc), every neighbour a plane, a cylinder that leaves part of its
+//! disc), every neighbour a plane, a cylinder, cone, sphere or torus that leaves part of its
 //! turn open, or a NURBS surface (its edges any curves); neighbours on one surface share one parameterisation,
 //! keep apart from one another and leave part of a cylinder's turn open together. This is
 //! decided from the topology and the surfaces' kinds alone, before any geometry is built
@@ -52,8 +52,11 @@
 //!    pieces), not their hull, and the pieces themselves, against which a plane the gate
 //!    names is tested in its own frame (`flat_apart`).
 //!
-//! A cylinder's ring grows along its axis by `ext` and round it by `ext` of arc, at most a
-//! quarter of the turn the face leaves open (the pin's `analytic_extended_sides`). A NURBS
+//! A cylinder's, cone's, sphere's or torus's ring grows by `ext` across each side, measured
+//! at the side's middle: round the axis along the parallel there, at most a quarter of the
+//! turn the face leaves open; along a cylinder's line, a cone's ruling (never past its apex),
+//! a sphere's meridian (never past its pole) or a torus's tube (the pin's
+//! `analytic_extended_sides`, [`grown`]). A NURBS
 //! neighbour's ring is its surface extended by `ext` past every side of its domain, tangent
 //! continuous, a closed direction or a pole left ([`scx_surface::extend_sides`], the pin's
 //! `extended_sides` with `Continuity::Tangent`): the ring is that whole surface less the face,
@@ -62,14 +65,14 @@
 //! check after the build (`bounds_region`) reads planes only; a cylinder's pieces are judged
 //! by the body check.
 //!
-//! A cylinder face round the whole turn, its one loop crossing the seam, has the turn
-//! closed already: its ring runs on along the axis only, a band beyond the side of the face
-//! the gap is on ([`turned`]). A sphere face round the whole turn alone on a gap of one
+//! A cylinder, cone, sphere or torus face round the whole turn, its one loop crossing the
+//! seam, has the turn closed already: its ring runs on along the generator only, a band
+//! beyond the side of the face the gap is on ([`turned`]). A sphere face round the whole turn alone on a gap of one
 //! closed edge (a ball's flat) runs on to its pole ([`pole`]), from `close`'s one-neighbour
 //! arm.
 //!
-//! Not yet: the rings of cones, spheres, tori and procedural faces otherwise; a whole-turn
-//! cylinder alone on its gap, or a whole-turn face with others on its surface; neighbours on
+//! Not yet: the rings of procedural faces; a NURBS face round its whole turn among other
+//! neighbours (alone, [`lone_turn`]); a whole-turn cylinder alone on its gap, or a whole-turn face with others on its surface; neighbours on
 //! one surface that touch; a disc sharing its surface with another neighbour.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -89,6 +92,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::invert::Inversion;
 use scx_num::units::Length;
@@ -658,20 +662,19 @@ fn lies_on(work: &mut Work<'_, '_>, s: &Side, r: &Ring, tol: f64) -> Result<bool
 }
 
 /// Face `f`'s region in its surface's uv, where the face is one whose ring this closure
-/// builds (step 1): on a plane, on a cylinder short of the whole turn, round the whole
-/// turn of a cylinder with its one loop crossing the seam ([`turned`]), each of its edges a
-/// curve, or on a NURBS surface. `None` for other kinds (the rings of cones, spheres, tori and
-/// procedural faces wait), a collapsed edge, or a region whose extent is not found.
+/// builds (step 1): on a plane, on a cylinder, cone, sphere or torus short of the whole turn,
+/// round the whole turn of a cylinder, cone, sphere or torus with its one loop crossing the
+/// seam ([`turned`]), each of its edges a curve, or on a NURBS surface. `None` for other kinds
+/// (procedural faces wait), a collapsed edge, or a region whose extent is not found.
 fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
     // A face round its surface's whole turn, its loop crossing the seam (`turned`).
     let round = seam_uses(face.record()).is_some();
-    let open = match face.surface() {
+    let turn = match face.surface() {
         // A NURBS face is extended past every side of its domain (`ring`), a closed
         // direction left.
-        Surface::Plane(_) | Surface::Nurbs(_) => None,
-        Surface::Cylinder(c) if !round => Some(core::f64::consts::TAU * c.radius().mm()),
-        Surface::Cylinder(_) if round => None,
+        Surface::Plane(_) | Surface::Nurbs(_) => false,
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_) => !round,
         _ => return Ok(None),
     };
     for u in face.uses() {
@@ -682,15 +685,41 @@ fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
         }
     }
     let uv = face.record().uv_extent();
-    // A cylinder face round the whole turn with no seam in its loop (a band between two
-    // rims): its ring runs on along the axis only (the pin leaves a closed direction as it
-    // is); not yet here.
-    if let (Some(turn), Some(uv)) = (open, uv)
-        && uv.x_length() >= turn - body.resolution().xsect().mm()
+    // A face round the whole turn with no seam in its loop (a band between two rims): its
+    // ring runs on along the generator only (the pin leaves a closed direction as it is);
+    // not yet here.
+    if let (true, Some(uv)) = (turn, uv)
+        && arc_left(face.surface(), uv) <= body.resolution().xsect().mm()
     {
         return Ok(None);
     }
     Ok(uv)
+}
+
+/// The arc (a length) of the turn about its axis that region `uv` of a cylinder, cone,
+/// sphere or torus leaves open, at the region's widest parallel: the angle left, read through
+/// the kind's own uv, times the largest radius over the region. Infinite for other kinds.
+fn arc_left(surface: &Surface, uv: Extent2d) -> f64 {
+    let (lo, hi) = (
+        Point2::new(uv.x_min(), uv.y_min()),
+        Point2::new(uv.x_max(), uv.y_max()),
+    );
+    let (a, b, rho) = match surface {
+        Surface::Cylinder(c) => (c.to_step(lo).x, c.to_step(hi).x, c.radius().mm()),
+        Surface::Cone(c) => {
+            let at = |v: f64| (c.radius().mm() + c.slope() * v).abs();
+            let rho = at(uv.y_min()).max(at(uv.y_max()));
+            (c.to_step(lo).x, c.to_step(hi).x, rho)
+        }
+        Surface::Sphere(s) => (s.to_step(lo).x, s.to_step(hi).x, s.radius().mm()),
+        Surface::Torus(t) => (
+            t.to_step(lo).x,
+            t.to_step(hi).x,
+            t.major().mm().abs() + t.minor().mm(),
+        ),
+        _ => return f64::INFINITY,
+    };
+    (core::f64::consts::TAU - (b - a)) * rho
 }
 
 /// The runs grouped by the surface their neighbours lie on, each group in run order, the
@@ -824,19 +853,15 @@ fn ring(
         surface = grown.surface;
         whole = Some(grown.to);
     }
-    // A cylinder grows round its axis by `ext` of arc, but no more than a quarter of the
-    // turn the face leaves open (the pin's `analytic_extended_sides`: it never laps itself).
-    let du = match &surface {
-        Surface::Cylinder(c) => {
-            ext.min(0.25 * (core::f64::consts::TAU * c.radius().mm() - uv.x_length()))
-        }
-        _ => ext,
-    };
+    // An analytic surface grows by `ext` across each side, capped as the pin's
+    // `analytic_extended_sides` (`grown`): round its axis no more than a quarter of the turn
+    // the face leaves open, never past an apex or a pole.
     let grown = match whole {
         Some(to) => to,
-        None => uv
-            .expanded_vec(Vec2::new(du, ext))
-            .ok_or(LocalDefect::NoBox)?,
+        None => match grown(&surface, uv, ext, false) {
+            Some(g) => g,
+            None => return Ok(None),
+        },
     };
     let made = scx_make::face(&surface, &Trim::Box(grown), cx)
         .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
@@ -1114,9 +1139,10 @@ pub(super) fn extension(body: &Brep, c: &[Bound]) -> Result<f64, LocalError> {
 /// chains, each round the turn from one end of the seam back to it, and the extension less
 /// the face is a band beyond each. Only the band beyond the chain holding the gap can hold a
 /// kept piece (step 3), so it alone is built: the surface over the whole turn from the
-/// seam's end at that chain out to `ext` past the face, the band's edge at the seam's end replaced by that chain copied in
-/// reverse, closing at the band's own vertex there. `None` where both chains or neither hold
-/// the gap.
+/// seam's end at that chain out to the face grown along its generator ([`grown`]: `ext`,
+/// capped at an apex or a pole), the band's edge at the seam's end replaced by that chain
+/// copied in reverse, closing at the band's own vertex there. `None` where both chains or
+/// neither hold the gap, or where the seam runs along the turn (a torus face round its tube).
 fn turned(
     body: &Brep,
     (f, flip): (FaceId, bool),
@@ -1130,9 +1156,10 @@ fn turned(
     let ParamDomain::Periodic { period, base, .. } = domain.u else {
         return Ok(None);
     };
-    let reach = match &surface {
-        Surface::Cylinder(_) => ext,
-        _ => return Ok(None),
+    // The face's region grown along its generator alone, capped at an apex or a pole
+    // (`grown`, the pin's rule).
+    let Some(along) = grown(&surface, uv, ext, true) else {
+        return Ok(None);
     };
     let lp = face.record().loops.first().ok_or(LocalDefect::Boundary)?;
     let n = lp.uses.len();
@@ -1162,14 +1189,14 @@ fn turned(
         Sense::Reversed => (interval.min(), interval.max()),
     };
     let (vx, vy) = (curve.point(t_end).y, curve.point(t_start).y);
+    // A seam along the turn (a torus face round its tube) is not the turn's: not taken.
+    if vx == vy {
+        return Ok(None);
+    }
     let (lo, hi) = if vx > vy {
-        (vx, uv.y_max() + reach)
+        (vx, along.y_max())
     } else {
-        (uv.y_min() - reach, vx)
-    };
-    let (lo, hi) = match domain.v {
-        ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
-        _ => (lo, hi),
+        (along.y_min(), vx)
     };
     let band = Extent2d::from_corners(Point2::new(base, lo), Point2::new(base + period, hi))
         .ok_or(LocalDefect::NoBox)?;
@@ -1231,6 +1258,109 @@ fn turned(
         surface,
         flip,
     }))
+}
+
+/// Region `uv` of a face on `surface` (a plane, cylinder, cone, sphere or torus) grown past
+/// its sides by `ext`, as the pin's `analytic_extended_sides` grows a face's analytic surface
+/// (`extend_side`): the distance is measured across each side at its middle, on the iso there,
+/// in closed form, and capped.
+/// - **Round the axis** (`u`, a cylinder's, cone's, sphere's or torus's angle): by `ext` along
+///   the parallel at the middle of the face's `v`, an angle `ext / rho` at that parallel's
+///   radius `rho`, no more than a quarter of the turn the face leaves open (it never laps
+///   itself). With `round` (the face round the whole turn) the direction is left as it is.
+/// - **Along the generator** (`v`): a cylinder's line by `ext`; a cone's ruling by `ext`, its
+///   height `ext / sqrt(1 + k^2)` at slope `k`, never past the apex; a sphere's meridian by
+///   an angle `ext / r`, never past the pole; a torus's tube by an angle `ext / r` of its
+///   minor radius, no more than half the tube's turn the face leaves open (the pin caps each
+///   side at the whole of it, so its two sides grown together lap each other, which no
+///   face here holds).
+/// - A plane by `ext` both ways.
+///
+/// Angles are read through each kind's own uv (its quarter arcs, [`scx_surface::Cone::to_step`] and the
+/// like), so a cone's `u`, a turn over `[0, 1]`, is grown by its angle, not by `ext` in
+/// `u`. `None` for any other kind, or a region that does not grow.
+pub(super) fn grown(surface: &Surface, uv: Extent2d, ext: f64, round: bool) -> Option<Extent2d> {
+    use core::f64::consts::{FRAC_PI_2, TAU};
+    let lo = Point2::new(uv.x_min(), uv.y_min());
+    let hi = Point2::new(uv.x_max(), uv.y_max());
+    let mid_v = 0.5 * (uv.y_min() + uv.y_max());
+    // Each kind's STEP uv (angles in radians, a height) and back, the radius of the parallel
+    // at the middle of `v`, and the side growth along `v` in STEP's `v`, with its limits.
+    let (to, from): (Point2, Point2);
+    let rho: f64;
+    let (v_lo, v_hi): (f64, f64);
+    let (mut pole_lo, mut pole_hi) = (false, false);
+    match surface {
+        Surface::Plane(_) => return uv.expanded_vec(Vec2::new(ext, ext)),
+        Surface::Cylinder(c) => {
+            (to, from) = (c.to_step(lo), c.to_step(hi));
+            rho = c.radius().mm();
+            (v_lo, v_hi) = (to.y - ext, from.y + ext);
+        }
+        Surface::Cone(c) => {
+            (to, from) = (c.to_step(lo), c.to_step(hi));
+            let k = c.slope();
+            rho = (c.radius().mm() + k * mid_v).abs();
+            let dv = ext / (1.0 + k * k).sqrt();
+            // The apex caps the side it lies beyond (the domain runs from it).
+            let apex = c.pole().v;
+            (v_lo, v_hi) = if k > 0.0 {
+                ((to.y - dv).max(apex), from.y + dv)
+            } else {
+                (to.y - dv, (from.y + dv).min(apex))
+            };
+        }
+        Surface::Sphere(s) => {
+            (to, from) = (s.to_step(lo), s.to_step(hi));
+            let r = s.radius().mm();
+            let lat = s.to_step(Point2::new(lo.x, mid_v)).y;
+            rho = r * fmath::cos(lat);
+            let d = ext / r;
+            (v_lo, v_hi) = (to.y - d, from.y + d);
+            // At or past a pole: the domain's end there, exactly.
+            (pole_lo, pole_hi) = (v_lo <= -FRAC_PI_2, v_hi >= FRAC_PI_2);
+        }
+        Surface::Torus(t) => {
+            (to, from) = (t.to_step(lo), t.to_step(hi));
+            let (big, small) = (t.major().mm(), t.minor().mm());
+            let w = t.to_step(Point2::new(lo.x, mid_v)).y;
+            rho = (big + small * fmath::cos(w)).abs();
+            let d = (ext / small).min(0.5 * (TAU - (from.y - to.y)).max(0.0));
+            (v_lo, v_hi) = (to.y - d, from.y + d);
+        }
+        _ => return None,
+    }
+    let (u_lo, u_hi) = if round {
+        (to.x, from.x)
+    } else {
+        let open = (TAU - (from.x - to.x)).max(0.0);
+        let d = if rho > 0.0 { ext / rho } else { 0.0 }.min(0.25 * open);
+        (to.x - d, from.x + d)
+    };
+    let back = |p: Point2| match surface {
+        Surface::Cylinder(c) => c.from_step(p),
+        Surface::Cone(c) => c.from_step(p),
+        Surface::Sphere(s) => s.from_step(p),
+        Surface::Torus(t) => t.from_step(p),
+        _ => p,
+    };
+    let (a, b) = (back(Point2::new(u_lo, v_lo)), back(Point2::new(u_hi, v_hi)));
+    // A whole-turn face keeps its own `u` bit for bit; the `v` ends stay in the domain.
+    let (ua, ub) = if round { (lo.x, hi.x) } else { (a.x, b.x) };
+    let (mut va, mut vb) = (a.y, b.y);
+    if pole_lo {
+        va = f64::NEG_INFINITY;
+    }
+    if pole_hi {
+        vb = f64::INFINITY;
+    }
+    match surface.domain().v {
+        ParamDomain::Bounded(e) => (va, vb) = (va.max(e.min()), vb.min(e.max())),
+        ParamDomain::AtLeast { from, .. } => va = va.max(from),
+        ParamDomain::AtMost { to, .. } => vb = vb.min(to),
+        _ => {}
+    }
+    Extent2d::from_bounds(ua, va, ub, vb)
 }
 
 /// The sides of piece `f` of a cut ring, along its loops read the way out: each reversed
