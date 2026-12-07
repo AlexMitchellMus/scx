@@ -278,6 +278,15 @@ pub enum TraceError {
         /// The face.
         face: FaceId,
     },
+    /// A link ends on another link's Join section across a sharp side edge (row `PF1613`),
+    /// but a rail of it is not found to cross that section's plane over its run, or the
+    /// other link's edge gives no plane there.
+    JoinUncrossed {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The joint's vertex.
+        vertex: VertexId,
+    },
     /// A rail ends on its face's boundary, but no boundary edge of the face is certified to
     /// cross it there (no sign change of a neighbour's form across the exit, or none whose
     /// crossing lies on its edge). Returned by [`crate::leaves`].
@@ -392,6 +401,7 @@ impl TraceError {
             | Self::LeavesWedge { .. }
             | Self::WedgeUnbounded { .. }
             | Self::Undecided { .. }
+            | Self::JoinUncrossed { .. }
             | Self::RollOn { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -456,6 +466,7 @@ impl TraceError {
             Self::Size { .. } => "trace_size",
             Self::Procedural { .. } => "trace_procedural",
             Self::NoCrossing { .. } => "trace_no_crossing",
+            Self::JoinUncrossed { .. } => "trace_join_uncrossed",
             Self::Grazing { .. } => "trace_grazing",
             Self::Undecided { .. } => "trace_undecided",
             Self::RollOn { .. } => "trace_roll_on",
@@ -587,6 +598,11 @@ impl fmt::Display for TraceError {
                 f,
                 "the face or its boundary is procedural: no enclosure certifies a \
                  crossing with it"
+            ),
+            Self::JoinUncrossed { .. } => write!(
+                f,
+                "a rail of the link does not cross the plane of the join's section across the \
+                 sharp side edge"
             ),
             Self::NoCrossing { .. } => write!(
                 f,

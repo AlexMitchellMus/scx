@@ -16,6 +16,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::units::Length;
@@ -206,6 +207,9 @@ pub struct Run {
     rolls_on: [bool; 2],
     /// The proof owed for a retry its trace took ([`Run::retried`]); `None` where none was.
     retried: Option<Owed>,
+    /// Per end, the plane of the Join section the run ends on where that is another link's
+    /// (row `PF1613`, [`Run::join_cut`]).
+    join_cuts: [Option<Frame>; 2],
 }
 
 impl Run {
@@ -337,6 +341,120 @@ impl Run {
 
     pub(crate) const fn closed(&self) -> Option<&Closed> {
         self.closed.as_ref()
+    }
+
+    /// The plane the run's end `end` is cut by where it ends on another link's Join section
+    /// across a sharp side edge (row `PF1613`, the pin's `FilletBrep::calc_join_section`):
+    /// the plane through the joint's vertex square to the other link's edge there. Each rail
+    /// ends where it crosses it ([`Run::rails`]), and the round cut by it is the end's rib.
+    #[must_use]
+    pub const fn join_cut(&self, end: usize) -> Option<Frame> {
+        match end {
+            0 => self.join_cuts[0],
+            _ => self.join_cuts[1],
+        }
+    }
+
+    /// Where each rail crosses the plane `frame` of a Join section at its end `end` (row
+    /// `PF1613`), nearest that end: the spine parameter, rail by rail. A rail whose end is on
+    /// the plane within the tolerance it was traced to ends there (the second wall's rail,
+    /// through the side edge, which lies in the plane, traced only to the vertex). Otherwise
+    /// the rail's run is walked from that end by its spans' ends to the first that lies on the
+    /// plane's other side, and the change of side bisected to rounding there (the rail leaves
+    /// the joint across the plane at the edges' angle). The walk takes the crossing nearest
+    /// the joint: a rail may come back to the plane far off (a window's rim, one arc of a
+    /// closed loop whose other end is on the plane too).
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::JoinUncrossed`] where a rail does not change side over its run.
+    fn crossings(
+        &self,
+        end: usize,
+        frame: Frame,
+        vertex: VertexId,
+    ) -> Result<[f64; 2], TraceError> {
+        let uncrossed = TraceError::JoinUncrossed {
+            edge: self.edge,
+            vertex,
+        };
+        let o = frame.origin();
+        let z = Vec3::from(frame.z());
+        let mut at = [0.0; 2];
+        for (j, slot) in at.iter_mut().enumerate() {
+            let s = self.blend.supports().get(j).ok_or(uncrossed)?;
+            let side = |t: f64| (s.surface().point(s.rail().point(t)) - o).dot(z);
+            let [lo, hi] = self.rails.get(j).copied().ok_or(uncrossed)?;
+            let near = if end == 0 { lo } else { hi };
+            let g_near = side(near);
+            if g_near.abs() <= self.tol {
+                *slot = near;
+                continue;
+            }
+            // the rail's span ends inside its run, walked from `near`
+            let mut knots: Vec<f64> = self
+                .spans
+                .iter()
+                .flat_map(RailSpan::t)
+                .filter(|&t| lo < t && t < hi)
+                .chain([lo, hi])
+                .collect();
+            knots.sort_by(f64::total_cmp);
+            knots.dedup();
+            if end != 0 {
+                knots.reverse();
+            }
+            let mut from = near;
+            let mut bracket = None;
+            for &t in knots.iter().skip(1) {
+                if !(g_near * side(t) > 0.0) {
+                    bracket = Some((from, t));
+                    break;
+                }
+                from = t;
+            }
+            let (mut near, mut far) = bracket.ok_or(uncrossed)?;
+            loop {
+                let mid = 0.5 * (near + far);
+                if mid == near || mid == far {
+                    break;
+                }
+                let g = side(mid);
+                if g == 0.0 {
+                    near = mid;
+                    break;
+                }
+                if (g > 0.0) == (g_near > 0.0) {
+                    near = mid;
+                } else {
+                    far = mid;
+                }
+            }
+            *slot = near;
+        }
+        Ok(at)
+    }
+
+    /// The run ended at `end` on the plane `frame` of the Join section at `vertex` (row
+    /// `PF1613`): each rail ends where it crosses the plane ([`Run::crossings`]), joined there.
+    /// The rail curves are the traced ones: the run was traced to its vertex, which every
+    /// crossing lies inside of.
+    ///
+    /// # Errors
+    ///
+    /// As [`Run::crossings`].
+    fn cut_at(&mut self, end: usize, frame: Frame, vertex: VertexId) -> Result<(), TraceError> {
+        let at = self.crossings(end, frame, vertex)?;
+        for ((run, ends), t) in self.rails.iter_mut().zip(self.ends.iter_mut()).zip(at) {
+            if let (Some(x), Some(e)) = (run.get_mut(end), ends.get_mut(end)) {
+                *x = t;
+                *e = TraceEnd::Join { vertex };
+            }
+        }
+        if let Some(slot) = self.join_cuts.get_mut(end) {
+            *slot = Some(frame);
+        }
+        Ok(())
     }
 
     /// Whether the run is joined at `v` to its chain's next link.
@@ -873,7 +991,8 @@ fn trace_links(
     let ask_of = |e: EdgeId,
                   m: crate::chain::Measured,
                   joins: [Option<VertexId>; 2],
-                  beside: [Option<EdgeId>; 2]| LinkAsk {
+                  beside: [Option<EdgeId>; 2],
+                  across: [bool; 2]| LinkAsk {
         body,
         rims,
         e,
@@ -892,7 +1011,21 @@ fn trace_links(
         neighbours,
         centred,
         to,
+        across,
         stop,
+    };
+    // per link, its end on the section of the link before across a sharp side edge by the
+    // first-order bound (row `PF1613`): the second link's end at such a joint
+    // ([`Chain::behind_at`]), which runs on past the vertex
+    let across_of = |k: usize, link: &crate::chain::Link, joins: [Option<VertexId>; 2]| {
+        let second = usize::from(!link.is_forward());
+        let mut ends = [false; 2];
+        if (k > 0 || chain.is_closed())
+            && let (Some(slot), Some(Some(v))) = (ends.get_mut(second), joins.get(second))
+        {
+            *slot = chain.behind_at(*v);
+        }
+        ends
     };
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
         let same = |first| before.and_then(|b| b.same_across_seams(link.edge(), centred, first));
@@ -904,7 +1037,7 @@ fn trace_links(
             continue;
         }
         let (_, tv) = curve_of(body, link.edge())?;
-        let ask = ask_of(link.edge(), m, joins, beside);
+        let ask = ask_of(link.edge(), m, joins, beside, across_of(k, link, joins));
         let Started {
             first,
             out: mut r,
@@ -970,6 +1103,9 @@ fn trace_links(
     // section both reach (the pin's Join). The next link moves where its spine has that
     // section, else the one before
     let pairs = n - usize::from(!chain.is_closed());
+    // the joints joined across a sharp side edge: the first link, its end there, the second,
+    // its end there, and the vertex
+    let mut cuts: Vec<(usize, usize, usize, usize, VertexId)> = Vec::new();
     for k in 0..pairs {
         let next = (k + 1) % n;
         let (Some(a), Some(b), Some(la), Some(lb)) =
@@ -990,6 +1126,13 @@ fn trace_links(
             continue;
         }
         let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));
+        // across a sharp side edge (row `PF1613`) the two links' sections square to their own
+        // edges differ by the side faces' angle on their other faces: the Join is the first
+        // link's section, and the second's rails end where they cross its plane
+        if chain.across_at(v) {
+            cuts.push((k, ea, next, eb, v));
+            continue;
+        }
         let mut moved = None;
         for (from, fe, to, te, j) in [(a, ea, b, eb, next), (b, eb, a, ea, k)] {
             let Some((c, _)) = centre::end_ball(body, from, fe, budget)? else {
@@ -1056,8 +1199,19 @@ fn trace_links(
     }
     for ((r, on), (m, first, joins, beside, _)) in runs.iter_mut().zip(again).zip(asked) {
         if let Some(on) = on {
-            *r = ask_of(r.edge(), m, joins, beside).run::<Whole>(first, on, budget)?;
+            let k = links.iter().position(|l| l.edge() == r.edge());
+            let across = match k.and_then(|k| links.get(k).map(|l| (k, l))) {
+                Some((k, l)) => across_of(k, l, joins),
+                None => [false; 2],
+            };
+            *r = ask_of(r.edge(), m, joins, beside, across).run::<Whole>(first, on, budget)?;
             *off |= off_own(body, r);
+        }
+    }
+    for (first, fe, second, se, v) in cuts {
+        let frame = join_plane(body, runs.get(first), fe, v)?;
+        if let Some(r) = runs.get_mut(second) {
+            r.cut_at(se, frame, v)?;
         }
     }
     Ok(Trace {
@@ -1140,6 +1294,41 @@ fn leans_toward(body: &Brep, x: EdgeId, b: EdgeId, v: VertexId, size: f64) -> bo
         return false;
     };
     seam.dot(across) * size > body.resolution().zone().mm()
+}
+
+/// The plane of the Join section at `v` (row `PF1613`, the pin's
+/// `FilletBrep::calc_join_section`): through the vertex, square to the edge of `first` there,
+/// its end `end`.
+///
+/// # Errors
+///
+/// [`TraceError::NoEdge`], [`TraceError::NoVertex`]-like refusals as [`curve_of`] reads, and
+/// [`TraceError::JoinUncrossed`] where the edge's tangent there gives no plane.
+fn join_plane(
+    body: &Brep,
+    first: Option<&Run>,
+    end: usize,
+    v: VertexId,
+) -> Result<Frame, TraceError> {
+    let first = first.ok_or(TraceError::Stopped)?;
+    let e = first.edge();
+    let (curve, ts) = curve_of(body, e)?;
+    let (t, side) = if end == 0 {
+        (ts[0], Approach::Above)
+    } else {
+        (ts[1], Approach::Below)
+    };
+    let jet = curve.jet::<1>(t, side);
+    let o = body.vertex(v).map_or(jet.point, scx_brep::Vertex::point);
+    let z = jet.d[0];
+    let x = if z.x.abs() <= z.y.abs() && z.x.abs() <= z.z.abs() {
+        Vec3::X
+    } else if z.y.abs() <= z.z.abs() {
+        Vec3::Y
+    } else {
+        Vec3::Z
+    };
+    Frame::new(o, z, z.cross(x)).ok_or(TraceError::JoinUncrossed { edge: e, vertex: v })
 }
 
 /// A link's joins (its edge's start vertex, then its end's, where the chain goes on there)
@@ -1291,6 +1480,10 @@ struct LinkAsk<'a, 'b> {
     /// Where the march past each open end stops when nothing else runs it on
     /// ([`traced_past_to`]).
     to: [Option<f64>; 2],
+    /// Per end, whether the link ends there on the section of the link before across a
+    /// sharp side edge by the first-order bound (row `PF1613`, [`Chain::behind_at`]): its
+    /// march runs on past the vertex as past an open end, to cross that section's plane.
+    across: [bool; 2],
     stop: &'a Stop,
 }
 
@@ -1319,6 +1512,7 @@ impl LinkAsk<'_, '_> {
             self.centred,
             self.rolled,
             [on[0].or(self.to[0]), on[1].or(self.to[1])],
+            self.across,
             budget,
             self.stop,
         )
@@ -1492,6 +1686,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
                 neighbours: self.neighbours,
                 centred: false,
                 to: [None; 2],
+                across: [false; 2],
                 stop,
             },
             retried: unfolded.retried,
@@ -1948,6 +2143,7 @@ fn run<R: Reach>(
     centred: bool,
     rolls: [bool; 2],
     on: [Option<f64>; 2],
+    across: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
@@ -2286,13 +2482,21 @@ fn run<R: Reach>(
     // a spine with no speed at an end (row `PF1246`) is not run on past it: its pieces'
     // continuation turns back along itself there
     let still = |t: f64| tracer.blend.lead_at(t).is_some_and(|l| l.t0() == t);
-    let limit = |join: Option<VertexId>, t: f64, dir: f64| match join {
-        Some(_) => t,
-        None if still(t) => t,
-        None => t + dir * closing.map_or_else(|| reach / speed(t), |c| c.min(reach / speed(t))),
+    // a link that ends on the section of the link before across a sharp side edge by the
+    // first-order bound (row `PF1613`) runs on past its vertex as past an open end: that
+    // section may stand past its end, and the pin solves that end's ball on the section's
+    // plane on its supports, extended by the same reach (WR-609); the run is cut back where
+    // its rails cross the plane (`Run::cut_at`)
+    let limit = |join: Option<VertexId>, across: bool, t: f64, dir: f64| match join {
+        Some(_) if !across => t,
+        _ if still(t) => t,
+        _ => t + dir * closing.map_or_else(|| reach / speed(t), |c| c.min(reach / speed(t))),
     };
     let [start_join, end_join] = joins;
-    let mut lims = [limit(start_join, ta, -1.0), limit(end_join, tb, 1.0)];
+    let mut lims = [
+        limit(start_join, across[0], ta, -1.0),
+        limit(end_join, across[1], tb, 1.0),
+    ];
     // run on past an open end (row `PT10b`), no further than an arc's closing extension
     for ((l, o), (t, dir)) in lims.iter_mut().zip(on).zip([(ta, -1.0), (tb, 1.0)]) {
         if let Some(o) = o {
@@ -2464,6 +2668,7 @@ fn run<R: Reach>(
                 stalls: [None; 2],
                 rolls_on: [false; 2],
                 retried: None,
+                join_cuts: [None; 2],
             }));
         }
     }
@@ -3156,6 +3361,7 @@ fn march_run<R: Reach>(
         stalls: [bwd.stall, fwd.stall],
         rolls_on: tracer.runs_out,
         retried: None,
+        join_cuts: [None; 2],
     }))
 }
 
@@ -5021,7 +5227,7 @@ impl<'a> Tracer<'a> {
                 )?;
                 continue;
             }
-            let next = here.knot_at(&cur, t1, budget);
+            let next = here.knot_from(&cur, t1, h_prev.is_none(), budget);
             let (knot, span) = match next {
                 Ok(x) => x,
                 Err(
@@ -5390,14 +5596,27 @@ impl<'a> Tracer<'a> {
     }
 
     /// The certified knot at `t1` seeded from `cur`, and the span to it.
+    #[cfg(test)]
     fn knot_at(
         &self,
         cur: &RailKnot,
         t1: f64,
         budget: &mut Budget,
     ) -> Result<(RailKnot, RailSpan), TraceError> {
+        self.knot_from(cur, t1, false, budget)
+    }
+
+    /// [`Tracer::knot_at`] where `first` says whether no earlier span of the leg sizes the
+    /// step ([`Tracer::knot_aimed`]).
+    fn knot_from(
+        &self,
+        cur: &RailKnot,
+        t1: f64,
+        first: bool,
+        budget: &mut Budget,
+    ) -> Result<(RailKnot, RailSpan), TraceError> {
         if !self.sampled() {
-            return self.knot_aimed(cur, t1, budget);
+            return self.knot_aimed(cur, t1, first, budget);
         }
         // a sampled trace halves a span whose measured deviation passes the tolerance, as
         // the pin's does (research 80 `SE1j`); a certified one aims its step
@@ -5429,10 +5648,23 @@ impl<'a> Tracer<'a> {
     /// length, and the answer stays inside the asked step. This is adaptive step control,
     /// not a retry (the 12-05 RD17 ruling): one method, a stated bounded rule, no looser
     /// terms. Any other refusal at the least step is the march's answer, as before.
+    ///
+    /// The least step bounds where a refusal is believed, not where a proved span is kept: on
+    /// the first span of a leg (`first`: no earlier span sized the step, which comes from the
+    /// step rule's probe alone), a span at or under it that is proved but whose bound passes
+    /// the tolerance is cut as a longer one is, by the same aim, within the same tries. Each
+    /// shorter span is proved by the same certified test, so the cut changes no certified
+    /// claim (row `PF1613`, 12-06 ruling: `pt-63b3a26ffac56e55`'s legs start at their edges'
+    /// middles on a B-spline wall's knot line; the first step, halved off the line to under
+    /// the least, proved a span of bound 0.45 where a fifth of it holds 1.5e-6, and the march
+    /// then steps at that fifth within the tolerance). Where the tries run out the last,
+    /// shortest span is the answer, its bound as found. Later spans are sized by the ones
+    /// before ([`Last`]) and stop at the least step as before.
     fn knot_aimed(
         &self,
         cur: &RailKnot,
         t1: f64,
+        first: bool,
         budget: &mut Budget,
     ) -> Result<(RailKnot, RailSpan), TraceError> {
         let dir = (t1 - cur.t()).signum();
@@ -5460,16 +5692,17 @@ impl<'a> Tracer<'a> {
                 Err(_) => 0.5,
             };
             if !(h > least) || t1 == last {
-                if !matches!(
-                    tried,
+                let cut = match &tried {
+                    // the first span of a leg (row PF1613): no earlier span sized its step,
+                    // so a proved span past the tolerance is cut by the same aim
+                    Ok(_) if first => part,
                     Err(TraceError::Rail {
                         cause: RailError::NoSeries { past: true, .. },
                         ..
-                    })
-                ) {
-                    return tried;
-                }
-                t1 = cur.t() + dir * 0.5 * h;
+                    }) => 0.5,
+                    _ => return tried,
+                };
+                t1 = cur.t() + dir * cut * h;
                 short = Some(tried);
                 continue;
             }
@@ -6577,7 +6810,7 @@ mod tests {
         let doc = scx_brep::Document::default();
         let region = Region::new(sides, vec![], doc.resolution()).unwrap();
         let span = Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
-        let body = made::extrude(&region, &scx_num::frame::Frame::WORLD, span, &doc)
+        let body = made::extrude(&region, &Frame::WORLD, span, &doc)
             .unwrap()
             .body;
         let (e, t) = body

@@ -709,12 +709,15 @@ impl InsertError {
                     },
                 ..
             }
-            // the mixed corner's closed form reads a straight unblended edge; the pin's
-            // corner over a curved one is a route not built yet (row PF1602)
+            // the mixed corner's unblended edge neither a line nor a conic between analytic
+            // faces (row PF1602), or its pin-shaped patch folded over a curved one (row
+            // PF1683): routes not built yet
             | Self::CornerSolve {
                 cause:
                     CornerError::Mixed(crate::mixed::MixedError::ThreeTwo {
-                        step: crate::mixed::ThreeTwoStep::UnblendedNotLine { .. },
+                        step:
+                            crate::mixed::ThreeTwoStep::UnblendedNotLine { .. }
+                            | crate::mixed::ThreeTwoStep::Folded { .. },
                     }),
                 ..
             } => ErrorKind::Unsupported,
@@ -9304,9 +9307,15 @@ impl Insert<'_> {
                 Err(_) => continue,
             };
             let foot = inv.foot();
-            let past = !(foot.distance <= reach && interval.contains_value(foot.at, 0.0));
+            // a closed curve's foot on the turn of the edge's interval (a conic's angle comes
+            // back in its principal turn, which an edge's interval need not be)
+            let at = curve.domain().period().map_or(foot.at, |period| {
+                let mid = 0.5 * (interval.min() + interval.max());
+                foot.at + period * ((mid - foot.at) / period).round()
+            });
+            let past = !(foot.distance <= reach && interval.contains_value(at, 0.0));
             if best.is_none_or(|b| (past, foot.distance) < (b.0, b.1)) {
-                best = Some((past, foot.distance, foot.at, n.id));
+                best = Some((past, foot.distance, at, n.id));
             }
         }
         let Some((_, d, mut s, id)) = best else {
