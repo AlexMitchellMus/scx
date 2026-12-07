@@ -109,6 +109,7 @@ mod keeps_nothing;
 mod law_ball;
 mod law_coons;
 mod law_corner;
+mod law_hole;
 mod law_split;
 mod law_turn;
 mod leave;

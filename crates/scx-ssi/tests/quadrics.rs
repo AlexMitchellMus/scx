@@ -21,6 +21,7 @@ mod common;
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use common::*;
+use scx_curve::Curve;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -594,7 +595,7 @@ fn equal_cylinders_at_any_angle() {
         let mut long: Vec<f64> = curves
             .iter()
             .map(|c| match &c.curve {
-                scx_curve::Curve::Ellipse(e) => e.semi_x().mm().max(e.semi_y().mm()),
+                Curve::Ellipse(e) => e.semi_x().mm().max(e.semi_y().mm()),
                 other => panic!("{name}: {other:?}"),
             })
             .collect();
@@ -1695,5 +1696,90 @@ fn cones_sharing_an_apex_and_an_axis() {
             panic!("{points:?}");
         };
         assert!(x.point.distance(o) <= 1e-12, "{x:?}");
+    }
+}
+
+// ------------------------------------------------ a cone and a cylinder sharing a generator
+
+/// The wedge's cone of `ledger-blend-54`'s probe (b) set upright: apex at the origin, axis
+/// `z`, slope `1 / 2` (a generator through `(5, 0, 10)` and `(10, 0, 20)`), heights 10 to 20
+/// above the apex, `+- 0.4` rad about the generator along `x`; and a cylinder of radius `r`
+/// whose axis runs along that generator `r` from it towards `side y` (the cone's way round
+/// there), over twice the generator's length. Every order and sense.
+fn wedge_and_rod(r: f64, side: f64, around: [f64; 2]) -> Vec<Closed<Intersection>> {
+    let k = 0.5;
+    let half = fmath::atan(k);
+    let span = [0.0, around[1] - around[0]];
+    let d = *v(k, 0.0, 1.0).normalized().unwrap();
+    // The frame's z is the axis times the sense, so its `y`, and the way `u` turns, flip
+    // with it: the reversed cone starts its angles at the wedge's other end.
+    let a = move |s: Sense| {
+        let (z, at) = if s == Sense::Forward {
+            (1.0, around[0])
+        } else {
+            (-1.0, around[1])
+        };
+        let x0 = v(fmath::cos(at), fmath::sin(at), 0.0);
+        cone(
+            frame(p(0.0, 0.0, 10.0), v(0.0, 0.0, z), x0),
+            5.0,
+            half,
+            s,
+            span,
+            [0.0, 10.0],
+        )
+    };
+    let b = move |s: Sense| {
+        let z = if s == Sense::Forward { d } else { -d };
+        cylinder(
+            frame(p(0.0, side * r, 0.0), z, square_to(z)),
+            r,
+            s,
+            TURN,
+            [0.0, 50.0],
+        )
+    };
+    each_order(&a, &b, TOL)
+}
+
+/// Row PF1996: a cone and a cylinder whose axis runs along one of its generators at its
+/// radius from it share that generator; the rest of their quartic (a cubic) stays off the
+/// wedge's angles for the probe's radii 20 and 60 (on the `+y` side the wedge's part past the
+/// generator runs inside the rod, on the `-y` side outside it). The answer is the generator
+/// itself, a `Line`, from height 10 to 20 (`(5, 0, 10)` to `(10, 0, 20)`), crossing. The
+/// general path traced it as a cubic NURBS, which a blend on the edge cannot read as a ruling.
+#[test]
+fn a_cone_and_a_cylinder_sharing_a_generator_meet_along_it() {
+    let (lo, hi) = (p(5.0, 0.0, 10.0), p(10.0, 0.0, 20.0));
+    for r in [20.0, 60.0] {
+        for side in [1.0, -1.0] {
+            for got in wedge_and_rod(r, side, [-0.4, 0.4]) {
+                let (curves, points) = pieces("generator", got);
+                assert!(points.is_empty(), "{points:?}");
+                let [c] = curves.as_slice() else {
+                    panic!("r {r} side {side}: {curves:?}");
+                };
+                assert!(matches!(c.curve, Curve::Line(_)), "{c:?}");
+                assert_eq!(c.contact, Contact::Transversal);
+                let (p0, p1) = (c.curve.point(c.span.min()), c.curve.point(c.span.max()));
+                let ends = [
+                    p0.distance(lo) + p1.distance(hi),
+                    p0.distance(hi) + p1.distance(lo),
+                ];
+                assert!(ends[0].min(ends[1]) <= 1e-12, "{p0:?} {p1:?}");
+            }
+        }
+    }
+}
+
+/// The same pair where the rest of the quartic reaches both extents: a rod of radius 2 (the
+/// wedge leaves it within its angles) and the whole turn of the cone (the rest meets it past
+/// the wedge's angles): the closed form leaves the pair to the general path.
+#[test]
+fn a_cone_and_a_cylinder_sharing_a_generator_whose_rest_reaches_both_are_general() {
+    for (r, around) in [(2.0, [-0.4, 0.4]), (20.0, [-PI, PI])] {
+        for got in wedge_and_rod(r, 1.0, around) {
+            assert!(matches!(got, Closed::General), "r {r}: {got:?}");
+        }
     }
 }

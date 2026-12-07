@@ -976,24 +976,25 @@ fn a_curved_back_beside_the_short_end() {
     }
 }
 
-/// Row LB54, not yet built: the upright's end face a cylinder through the end vertex (axis
-/// along `y` through the end's foot line). The rails reach it first, so the round ends on the
-/// curved end face alone, cut by its surface continued (the pin's open end); the crease trim
-/// caps on a plane only at a vertex of four edges, and refuses `Crowded` today. The pin builds
-/// it (pin probe, 303f928276, valid at Level2): radius 50, lean 1.5, drop 2, size 2.
+/// Row PF1997 (LB54's variant 2): the upright's end face a cylinder through the end vertex
+/// (axis along `y` through the end's foot line). The rails reach it first, so the round ends
+/// on the curved end face alone, cut by its surface continued (the pin's open end): the
+/// region is cut past the vertex and less the solid cylinder (`crease::end_wall`). It was
+/// refused `Crowded`. The pin builds it (pin probe, 303f928276, valid at Level2): radius 50,
+/// lean 1.5, drop 2, size 2.
 #[test]
-#[ignore = "LB54: a curved end face at a vertex of four edges is refused Crowded; the pin builds it"]
 fn a_curved_end_face_at_the_short_end() {
-    let at = At::world();
-    let b = at.curved([1.5, 0.25], 2.0, 2, 50.0);
-    let e = at.edge(&b, [1.5, 0.25], 2.0, 1, 1.0);
-    let out = blended(&b, &[e], 2.0, true).unwrap();
-    assert_eq!(counts(&out), [13, 30, 19]);
-    assert!(
-        (vol(&out) - 21_390.552_053_438).abs() < 1e-8,
-        "{}",
-        vol(&out)
-    );
+    for at in [At::world(), At::turned()] {
+        let b = at.curved([1.5, 0.25], 2.0, 2, 50.0);
+        let e = at.edge(&b, [1.5, 0.25], 2.0, 1, 1.0);
+        let out = blended(&b, &[e], 2.0, true).unwrap();
+        assert_eq!(counts(&out), [13, 30, 19]);
+        assert!(
+            (vol(&out) - 21_390.552_053_438).abs() < 1e-8,
+            "{}",
+            vol(&out)
+        );
+    }
 }
 
 /// Row PF1984: the back leaning in (lean -0.25, drop 4), its edge rounded 1. The round ends on

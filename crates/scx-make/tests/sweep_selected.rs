@@ -1453,7 +1453,7 @@ fn a_curve_slid_where_it_turns_back_across_the_slide_is_named() {
 /// `[0, pi]` (a prism's rational form), slid straight up and aslant. Seen along the slide it
 /// is a convex chain of conic arcs turning once (`convex_across`), so its exact extrusion is
 /// built; its area is `int |C'(t) x v| dt` (by quadrature), the volume unchanged. Before,
-/// `SlidEdge`.
+/// `SlidEdge`. Both check clean (full check).
 #[test]
 fn a_half_ellipse_slid_out_of_its_plane_sweeps_its_extrusion() {
     let h = half_ellipse_prism();
@@ -1468,6 +1468,10 @@ fn a_half_ellipse_slid_out_of_its_plane_sweeps_its_extrusion() {
         };
         close(face_areas(&out), before + simpson(element, 0.0, PI, 20_000));
         close(volume(&out), volume(&h));
+        // The sheet stands on the prism's top rim, an edge of three fins; the wall and the
+        // sheet are read on their own two fins there and banded (PF1963: straight up they
+        // are one translational surface parted at the rim, 292 s before, searched along it).
+        assert_checked_clean(&out);
     }
 }
 
@@ -1794,4 +1798,38 @@ fn an_arc_in_a_plane_beside_the_axis_turns_to_its_revolution() {
     close(face_areas(&out), before + swept);
     close(volume(&out), volume(&b));
     assert_checked_clean(&out);
+}
+
+/// A slid edge that crosses itself seen along the slide (`bug:slid-edge-self-crossing-unchecked`):
+/// the looped cubic Bezier `(0, 0), (3, 3), (-1, 3), (2, 0)` in `z = 0`, a wire, slid 3 up. Its
+/// `y = 9 t (1 - t)` and `x = 9 t - 21 t^2 + 14 t^3` meet themselves where `t (1 - t) = 1 / 7`, at
+/// `(1, 9 / 7)` (`t = (1 -+ sqrt(3 / 7)) / 2`), so the extrusion would be a sheet crossing itself
+/// along the ruling there. No tangent lies along the slide, so the pin builds it, one face, and
+/// its own full check passes it; scx refuses it by name.
+#[test]
+fn a_wire_that_crosses_itself_seen_along_the_slide_is_named() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let looped = NurbsCurve::new(
+        knots,
+        vec![[0.0; 3], [3.0, 3.0, 0.0], [-1.0, 3.0, 0.0], [2.0, 0.0, 0.0]],
+        None,
+    )
+    .unwrap();
+    let curve = Curve::Nurbs(looped.into());
+    let w = scx_testkit::bodies::made::wire(
+        &curve,
+        scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap(),
+        &doc(),
+    )
+    .unwrap();
+    let e: Vec<EdgeId> = w.edges().map(scx_brep::Edge::id).collect();
+    assert!(matches!(
+        unsupported(run(
+            &w,
+            &edges(&e),
+            &Motion::Translate(Vec3::new(0.0, 0.0, 3.0))
+        )),
+        SweepSolidUnsupported::SlidEdge { .. }
+    ));
 }

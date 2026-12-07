@@ -28,6 +28,9 @@
 //!   sphere (Miller-Goldman, two cylinders of one radius whose axes meet among them), and two
 //!   cones sharing an apex (generators through it): the off-axis pairs below (research 73
 //!   §4.2);
+//! - a cone and a cylinder sharing a generator (the cylinder's axis along it, its radius the
+//!   generator's distance), where the rest of their quartic, a cubic, misses both extents:
+//!   the generator (`generator.rs`, row PF1996);
 //! - a sphere and a cylinder or ring torus off its axis, where they touch or stand apart:
 //!   the touch point or nothing (the off-axis pairs below, BO22);
 //! - a ring torus and a cylinder with parallel axes, their extents on opposite sides of the
@@ -140,6 +143,7 @@ mod bend;
 mod clip;
 mod coaxial;
 mod extruded;
+mod generator;
 mod mirrored;
 mod nodal;
 mod overlap;

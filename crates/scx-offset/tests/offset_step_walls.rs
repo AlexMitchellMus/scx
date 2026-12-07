@@ -567,3 +567,169 @@ fn a_step_across_an_open_ellipse_arc_is_built() {
         held(&got, 12000.0 + area * d, 9, &what);
     }
 }
+
+/// The four C1 cubic spans of a closed blob (no circle or ellipse), about `(20, 15)`.
+const BLOB: [[[f64; 2]; 4]; 4] = [
+    [[6.0, 0.0], [6.0, 4.0], [2.0, 6.0], [0.0, 6.0]],
+    [[0.0, 6.0], [-2.0, 6.0], [-7.0, 3.0], [-7.0, 0.0]],
+    [[-7.0, 0.0], [-7.0, -3.0], [-3.0, -5.0], [0.0, -5.0]],
+    [[0.0, -5.0], [3.0, -5.0], [6.0, -4.0], [6.0, 0.0]],
+];
+
+/// The point and derivative of the cubic Bézier span `span` at `t`.
+fn bezier(span: &[[f64; 2]; 4], t: f64) -> ([f64; 2], [f64; 2]) {
+    let s = 1.0 - t;
+    let b = [s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t];
+    let db = [
+        -3.0 * s * s,
+        3.0 * s * s - 6.0 * t * s,
+        6.0 * t * s - 3.0 * t * t,
+        3.0 * t * t,
+    ];
+    let (mut p, mut d) = ([0.0; 2], [0.0; 2]);
+    for k in 0..4 {
+        for j in 0..2 {
+            p[j] += b[k] * span[k][j];
+            d[j] += db[k] * span[k][j];
+        }
+    }
+    (p, d)
+}
+
+/// Green's `1/2 (x y' - y x')` integrated over `[t0, t1]` of the span: the integrand is of
+/// degree 5, so three Gauss points give it exactly (to rounding).
+fn green(span: &[[f64; 2]; 4], t0: f64, t1: f64) -> f64 {
+    let g = [
+        (-(0.6_f64.sqrt()), 5.0 / 9.0),
+        (0.0, 8.0 / 9.0),
+        (0.6_f64.sqrt(), 5.0 / 9.0),
+    ];
+    let h = 0.5 * (t1 - t0);
+    g.iter()
+        .map(|&(x, w)| {
+            let (p, d) = bezier(span, t0 + h * (x + 1.0));
+            0.5 * h * w * (p[0] * d[1] - p[1] * d[0])
+        })
+        .sum()
+}
+
+/// The blob's area, by Green's theorem over each cubic span.
+fn blob_area() -> f64 {
+    BLOB.iter().map(|span| green(span, 0.0, 1.0)).sum()
+}
+
+/// The `t` where the span's `x`, monotone over it, is `x`: bisection to the last bit.
+fn crossing(span: &[[f64; 2]; 4], x: f64) -> f64 {
+    let rising = bezier(span, 1.0).0[0] > bezier(span, 0.0).0[0];
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    while hi - lo > f64::EPSILON {
+        let mid = 0.5 * (lo + hi);
+        if (bezier(span, mid).0[0] < x) == rising {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// The blob's area left of its own `x = 4` (a block's side through it, the blob about
+/// `(36, 15)` on a 40-wide block): Green over the spans from the first span's crossing round
+/// to the last's (the first falls from `x = 6` to 0, the last rises back), closed by the
+/// chord up the line `x = 4`, which adds `1/2 x dy`.
+fn blob_area_left_of_4() -> f64 {
+    let (a, b) = (crossing(&BLOB[0], 4.0), crossing(&BLOB[3], 4.0));
+    let curve = green(&BLOB[0], a, 1.0)
+        + green(&BLOB[1], 0.0, 1.0)
+        + green(&BLOB[2], 0.0, 1.0)
+        + green(&BLOB[3], 0.0, b);
+    let (ya, yb) = (bezier(&BLOB[0], a).0[1], bezier(&BLOB[3], b).0[1]);
+    curve + 0.5 * 4.0 * (ya - yb)
+}
+
+/// A 40 x 30 x 10 block whose top is imprinted with the blob about `(cx, 15)` extruded from
+/// z = 5 to 15 (one wall, the four spans joined into one cubic B-spline): about `(20, 15)`
+/// the top split by a closed NURBS curve, one vertex on it; about `(36, 15)` by an open arc of
+/// it from the side `x = 40` round and back, the side split too.
+fn blobbed_block(cx: f64) -> Brep {
+    let doc = Document::default();
+    let body = scx_make::block(
+        &at([0.0; 3]),
+        [40.0, 30.0, 10.0].map(mm),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let pt = |q: [f64; 2]| scx_num::vector2d::Point2::new(q[0] + cx, q[1] + 15.0);
+    let spans = BLOB.iter().map(|c| scx_planar::Segment::Cubic {
+        start: pt(c[0]),
+        c1: pt(c[1]),
+        c2: pt(c[2]),
+        end: pt(c[3]),
+    });
+    let region = scx_planar::Region::new(spans.collect(), vec![], doc.resolution()).unwrap();
+    let tool = scx_make::extrude_joined(
+        &region,
+        &[vec![true; 4]],
+        &at([0.0; 3]),
+        scx_make::Span::new(mm(5.0), mm(15.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| scx_boolean::imprint(&body, &tool, scx_boolean::Imprint::Edges, cx))
+        .unwrap()
+        .body
+}
+
+/// A step across a closed NURBS curve on a plane (the pin's ruled wall between two trimmed
+/// NURBS rails, `create_step_wall`): the blobbed block's blob, or the rest of its top, moved
+/// up or down 2. The step adds or takes off the piece's area times 2. The pin builds all
+/// four (probed on the pin's ops `offset_faces`, the profile one closed cubic NURBS curve
+/// of these spans): 12218.9 / 11781.1 for the blob, 14181.1 / 9818.9 for the rest, within
+/// 2e-16 of the closed form, 8 faces.
+#[test]
+fn a_step_across_a_closed_nurbs_curve_on_a_plane_is_built() {
+    let blob = blob_area();
+    assert!((blob - 109.45).abs() < 1e-12, "blob area {blob}");
+    for (moves_blob, d) in [(true, 2.0), (true, -2.0), (false, 2.0), (false, -2.0)] {
+        let b = blobbed_block(20.0);
+        let piece = tops(&b, 10.0)
+            .into_iter()
+            .find(|&f| (b.face(f).unwrap().uses().count() == 1) == moves_blob)
+            .unwrap();
+        let area = if moves_blob { blob } else { 1200.0 - blob };
+        let what = format!("blob {moves_blob} by {d}");
+        let got = moved(&b, piece, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+        held(&got, 12000.0 + area * d, 8, &what);
+    }
+}
+
+/// A step across an open NURBS arc on a plane (the pin's ruled wall between the two trimmed
+/// rails, `create_step_wall`): the blob about `(36, 15)` runs out past the block's side
+/// `x = 40`, so the top is split by an open arc of it, ending on the side's top edge. The blob's
+/// piece of the top, or the rest, moved up or down 2, adds or takes off that piece's area
+/// times 2; each end of the wall lies on the side plane (the wall's rulings there). The pin
+/// builds all four (probed on the pin's ops `offset_faces`, the blob at `(36, 15)`):
+/// 12195.056972058 / 11804.943027942 for the blob's piece, 14204.943027942 / 9795.056972058
+/// for the rest, 9 faces, within 3e-12 of the closed form (its volume's own accuracy).
+#[test]
+fn a_step_across_an_open_nurbs_arc_on_a_plane_is_built() {
+    let inside = blob_area_left_of_4();
+    assert!(
+        (12000.0 + 2.0 * inside - 12195.056972058).abs() < 1e-9 * 12000.0,
+        "blob area left of the side {inside}"
+    );
+    for (moves_blob, d) in [(true, 2.0), (true, -2.0), (false, 2.0), (false, -2.0)] {
+        let b = blobbed_block(36.0);
+        // The blob's piece is bounded by the arc and one piece of the side's top edge.
+        let piece = tops(&b, 10.0)
+            .into_iter()
+            .find(|&f| (b.face(f).unwrap().uses().count() == 2) == moves_blob)
+            .unwrap();
+        let area = if moves_blob { inside } else { 1200.0 - inside };
+        let what = format!("open blob {moves_blob} by {d}");
+        let got = moved(&b, piece, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+        held(&got, 12000.0 + area * d, 9, &what);
+    }
+}

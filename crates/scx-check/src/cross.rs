@@ -12,6 +12,12 @@
 //! (a crease or a smooth joint) meet along it; a fold whose bends part separates at second
 //! order; a fold whose bends tie is [`Undecided::FacesTangent`], and the pair is not
 //! searched. A tangent joint (a blend on its support) is so decided from the edge alone.
+//! An edge of more fins (a sheet standing on a solid's edge) is read on the pair's own two
+//! fins (row `PF1963`): how two faces leave an edge is theirs alone, so a crease or smooth
+//! joint there is classified and banded as on a two-fin edge. A pair whose two fins there do
+//! not part is searched as before, not taken as tangent (the half-ellipse wall and the sheet
+//! slid straight up off its rim, one translational surface parted at that rim: 292 s searched
+//! along the whole rim, milliseconds banded).
 //!
 //! **The intersection** is `scx_ssi::analytic::intersect` over the faces' uv boxes at the
 //! pair's coincidence reach `allowed = coincidence_reach_3d(res, acc_a, acc_b, size)` (the
@@ -507,10 +513,15 @@ fn pair(
         let Some(edge) = body.edge(e) else {
             continue;
         };
-        if edge.fins().len() != 2 {
+        // An edge of more fins (a sheet standing on a solid's edge) is read on the pair's two
+        // fins (row PF1963); where those do not part (a fold whose bends tie, or a leaving
+        // not read) it is left to the search as before, not taken as tangent.
+        let manifold = edge.fins().len() == 2;
+        let read = fold(edge, [ia, ib], zone);
+        if !manifold && matches!(read, Some(Fold::Tied) | None) {
             continue;
         }
-        match fold(edge, zone) {
+        match read {
             Some(Fold::Apart { smooth }) => {
                 apart = true;
                 if smooth {

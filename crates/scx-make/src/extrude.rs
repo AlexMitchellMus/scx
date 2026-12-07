@@ -1067,8 +1067,14 @@ fn extruded_wall(
 /// section is): row `i` the control point `i` of `bot` then of `tip`, the same numbers as
 /// the rims', so the surface's `v = lo, hi` iso curves are the rims to the bit. Where `tip`
 /// is `bot` carried along one direction (an extrusion, or a sweep's line piece between two
-/// mitres), every ruling is along it and the surface is that cylinder over the curve.
-pub(crate) fn ruled_net(
+/// mitres), every ruling is along it and the surface is that cylinder over the curve (the
+/// pin's `BSplineSurface::create_ruled_surface` between two such rails, as a step wall is).
+///
+/// # Errors
+///
+/// [`MakeError`] where the curves' control data do not make a net (rows of other lengths, a
+/// `[lo, hi]` that is no interval).
+pub fn ruled_net(
     [bot, tip]: [&NurbsCurve<3>; 2],
     [lo, hi]: [f64; 2],
 ) -> Result<NurbsSurface<3>, MakeError> {
