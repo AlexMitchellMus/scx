@@ -1213,7 +1213,9 @@ fn chord_corner(
                 && corner.others().len() == 1
                 && !curved()))
         || (if curved() {
-            sharp != 1 || !crate::turn::chord_turn(body, plan, corner)
+            sharp != 1
+                || !(crate::turn::chord_turn(body, plan, corner)
+                    || crate::turn::chamfer_side_turn(body, plan, corner))
         } else {
             sharp == 1 && !chord_turn_reaches(body, plan, asks, corner)
         })
