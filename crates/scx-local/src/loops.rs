@@ -19,8 +19,8 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_planar::Segment;
 use scx_surface::Surface;
 /// Face `face`'s loops as plane segments, outer first, one segment a use: `None` when the face
-/// is not on a plane, or an edge is other than a line, a circle or an ellipse arc
-/// ([`use_segment`]).
+/// is not on a plane, or an edge is other than a line, a circle, an ellipse arc or a parabola's
+/// or hyperbola's arc ([`use_segment`]).
 pub(crate) fn plane_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
     one_segment_a_use(plane_use_pieces(face, None)?)
 }
@@ -191,7 +191,8 @@ pub fn nurbs_spans(
 /// One use of an edge lying in a plane as a plane segment, in the coordinates
 /// `((p - o).x, (p - o).y)` of the plane's frame `fr` (origin `o`, axes `x`, `y`): the line,
 /// the circle's arc from `ends[0]` to `ends[1]` (the whole circle where the use is `closed`),
-/// or the ellipse's arc between them, turning about the frame's `z` by the use's `sense`.
+/// or the ellipse's arc between them, turning about the frame's `z` by the use's `sense`, or
+/// a parabola's or hyperbola's arc between them as its exact conic ([`open_conic_arc`]).
 /// `None` for another curve, or a whole ellipse.
 pub(crate) fn use_segment(
     curve: &Curve,
@@ -234,8 +235,68 @@ pub(crate) fn use_segment(
                 sense,
             ))
         }
+        // A parabola's or a hyperbola's arc as its exact conic segment (PF1918: a flat
+        // parallel to a cone's axis meets it in a hyperbola).
+        Curve::Parabola(_) | Curve::Hyperbola(_) if !closed => open_conic_arc(curve, [s, e], fr),
         _ => None,
     }
+}
+
+/// The arc of parabola or hyperbola `curve` from `s` to `e` (on it, in the use's direction)
+/// as the plane's exact conic segment in the frame `fr`: its ends, the point where the end
+/// tangents meet, and the middle weight, 1 for a parabola and `cosh` of half the parameter
+/// span for a hyperbola (its NURBS form's, `scx_curve::Curve::nurbs_form`). The weight is
+/// read from the ends' own `cosh` and `sinh` (`x / a`, `y / b` in the curve's frame) by
+/// `cosh(h) = sqrt((1 + cosh(t1 - t0)) / 2)`, so no parameter is solved for. `None` for
+/// another kind, ends whose tangents are parallel in the plane, or a weight the segment
+/// refuses.
+fn open_conic_arc(curve: &Curve, [s, e]: [Point3; 2], fr: &Frame) -> Option<Segment> {
+    let local = |f: &Frame, p: Point3| {
+        let d = p - f.origin();
+        (d.dot(f.x().as_vec()), d.dot(f.y().as_vec()))
+    };
+    // Each end's tangent (any length, either way) in space, and the middle weight.
+    let (ts, te, w) = match curve {
+        Curve::Parabola(c) => {
+            let (f, sg) = (c.frame(), c.sense().sign());
+            // vertex + F t^2 x + 2 F t sg y: the tangent along (t, sg), t = y / (2 F sg)
+            let two_f = 2.0 * c.focal().mm();
+            let tan = |p: Point3| {
+                let (_, y) = local(f, p);
+                f.x().as_vec() * (y / (two_f * sg)) + f.y().as_vec() * sg
+            };
+            (tan(s), tan(e), 1.0)
+        }
+        Curve::Hyperbola(c) => {
+            let (f, sg) = (c.frame(), c.sense().sign());
+            let (a, b) = (c.semi_x().mm(), c.semi_y().mm());
+            // centre + a cosh t x + b sinh t sg y: the tangent a sinh t x + b cosh t sg y
+            let hyp = |p: Point3| {
+                let (x, y) = local(f, p);
+                (x / a, y / (b * sg))
+            };
+            let ((c0, s0), (c1, s1)) = (hyp(s), hyp(e));
+            let tan = |ch: f64, sh: f64| f.x().as_vec() * (a * sh) + f.y().as_vec() * (b * ch * sg);
+            let span = c0 * c1 - s0 * s1;
+            (
+                tan(c0, s0),
+                tan(c1, s1),
+                (0.5 * (1.0 + span)).max(1.0).sqrt(),
+            )
+        }
+        _ => return None,
+    };
+    let flat = |v: Vec3| Vec2::new(v.dot(fr.x().as_vec()), v.dot(fr.y().as_vec()));
+    let (p, q) = (plane_point(fr, s), plane_point(fr, e));
+    let (u, v) = (flat(ts), flat(te));
+    // p + l u = q + m v
+    let det = u.x * v.y - u.y * v.x;
+    if det.is_nan() || det.abs() <= f64::EPSILON * u.length() * v.length() {
+        return None;
+    }
+    let d = q - p;
+    let l = (d.x * v.y - d.y * v.x) / det;
+    Segment::conic(p, p + u * l, q, w)
 }
 
 /// `p` in the coordinates `((p - o).x, (p - o).y)` of the plane frame `fr`.
@@ -2019,5 +2080,55 @@ mod tests {
         let mut arc = Segment::arc(a, o, Point2::new(0.0, 1.0), Sense::Forward);
         onto(&mut arc, true, Point2::new(1.0, 1e-5), 1.0);
         assert_eq!(arc.start(), o);
+    }
+
+    /// PF1918: a hyperbola's arc and a parabola's, in a frame turned in the plane, either way
+    /// round, are the plane's conic segment through their own points: the ends, the middle
+    /// parameter's point at the segment's middle, and every point on the curve's equation.
+    #[test]
+    fn an_open_conic_s_arc_is_its_exact_conic_segment() {
+        use scx_curve::{Hyperbola, Parabola};
+        use scx_num::frame::Sense;
+        use scx_num::units::Length;
+        let fr = Frame::new(Point3::new(1.0, 2.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let own = Frame::new(
+            Point3::new(-1.0, 0.5, 0.0),
+            Vec3::Z,
+            Vec3::new(0.6, 0.8, 0.0),
+        )
+        .unwrap();
+        let local = |p: Point2| {
+            let d = Point3::new(p.x, p.y, 0.0) + (fr.origin() - Point3::ORIGIN) - own.origin();
+            (d.dot(own.x().as_vec()), d.dot(own.y().as_vec()))
+        };
+        let (t0, t1) = (-0.3, 1.1);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let h = Hyperbola::new(own, Length::from_mm(2.0), Length::from_mm(3.0), sense).unwrap();
+            let p = Parabola::new(own, Length::from_mm(1.5), sense).unwrap();
+            for (curve, on) in [
+                (
+                    Curve::Hyperbola(h),
+                    &(|(x, y): (f64, f64)| x * x / 4.0 - y * y / 9.0 - 1.0)
+                        as &dyn Fn((f64, f64)) -> f64,
+                ),
+                (Curve::Parabola(p), &|(x, y): (f64, f64)| y * y - 6.0 * x),
+            ] {
+                for (a, b) in [(t0, t1), (t1, t0)] {
+                    let seg =
+                        open_conic_arc(&curve, [curve.point(a), curve.point(b)], &fr).unwrap();
+                    let at = |t: f64| plane_point(&fr, curve.point(t));
+                    assert!(seg.start().distance(at(a)) < 1e-12);
+                    assert!(seg.end().distance(at(b)) < 1e-12);
+                    assert!(
+                        seg.point_at(0.5).distance(at(0.5 * (a + b))) < 1e-12,
+                        "{curve:?}"
+                    );
+                    for k in 0..=8 {
+                        let q = seg.point_at(f64::from(k) / 8.0);
+                        assert!(on(local(q)).abs() < 1e-11, "{curve:?} {k}");
+                    }
+                }
+            }
+        }
     }
 }
