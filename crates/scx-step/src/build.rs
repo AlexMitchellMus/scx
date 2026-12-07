@@ -397,6 +397,46 @@ fn run(
     finished
 }
 
+/// One body of `ex` built as [`import`] builds it, under `opts`: [`build_closing_gaps`] when
+/// [`ReadOptions::close_gaps`] is set, else [`build`]; on a refusal,
+/// [`build_as_surfaces`] when [`ReadOptions::surfaces_of_refused`] is set; and the import-time
+/// heal when [`ReadOptions::heal`] is set.
+///
+/// This is the per-body step of `import`, for callers that run each body on their own thread
+/// and [`Cx`] (to report progress and stop between bodies). `body` comes from
+/// [`read`](crate::read)'s [`bodies`](crate::Imported::bodies); the report's
+/// [`raised`](crate::ImportReport::raised) is the caller's to collect from
+/// [`Built::raised`], as `import` does. Stopping is the caller's: a build that sees
+/// `cx.stop` returns [`BuildError::Cancelled`].
+///
+/// # Errors
+///
+/// [`BuildError`] where the body cannot be built (and, with `surfaces_of_refused`, cannot be
+/// built as surfaces either).
+pub fn build_body(
+    ex: &Exchange,
+    body: &ImportedBody,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Built> {
+    let made = if opts.close_gaps {
+        build_closing_gaps(ex, body, cx)
+    } else {
+        build(ex, body, cx)
+    };
+    let made = match made {
+        Err(refused) if opts.surfaces_of_refused => build_as_surfaces(ex, body, refused, cx),
+        made => made,
+    };
+    made.map(|b| {
+        if opts.heal {
+            crate::heal::healed(b, cx)
+        } else {
+            b
+        }
+    })
+}
+
 /// Reads `ex` and builds each body it lists, once. A body that cannot be built is
 /// [`Unbuilt`] with its cause, and the rest are built, until `cx.stop` is set: every body
 /// after that is [`BuildError::Cancelled`] without being started. The report's
@@ -422,22 +462,9 @@ pub fn import(
             });
             continue;
         }
-        let made = if opts.close_gaps {
-            build_closing_gaps(ex, body, cx)
-        } else {
-            build(ex, body, cx)
-        };
-        let made = match made {
-            Err(refused) if opts.surfaces_of_refused => build_as_surfaces(ex, body, refused, cx),
-            made => made,
-        };
+        let made = build_body(ex, body, opts, cx);
         match made {
             Ok(b) => {
-                let b = if opts.heal {
-                    crate::heal::healed(b, cx)
-                } else {
-                    b
-                };
                 read.report.raised.extend(b.raised.iter().copied());
                 built.push(b);
             }

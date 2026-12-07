@@ -69,6 +69,8 @@
 //! is refused under an angle bound, and read as before under the chord alone.
 
 use core::cell::OnceCell;
+use std::borrow::Cow;
+use std::sync::Arc;
 
 use scx_brep::{Brep, Face, UseGeom};
 use scx_num::extent2d::Extent2d;
@@ -173,6 +175,11 @@ pub(crate) struct Grid {
     vs: Vec<f64>,
     /// Each cell's bounds in the scaled `uv`, `u` fastest.
     m: Vec<Bend>,
+    /// Each cell's bounds met with its quarters' ([`Grid::fine`]), read when first asked, `u`
+    /// fastest.
+    fine: Vec<OnceCell<Bend>>,
+    /// The net the quarters are read on where `read` is not set: the face's own.
+    own: Option<Box<NurbsSurface<3>>>,
 }
 
 /// The NURBS net of `surface` over the box, and its gap from the surface: a NURBS surface is
@@ -973,6 +980,13 @@ impl Grid {
     pub(crate) fn of(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
         let surface = face.surface();
         let (lo, hi) = face_box(face)?;
+        // The bounds read the same net with its weights near one: the same to the bit but
+        // where huge weights overflow its partials' sums (PF1833).
+        if let Surface::Nurbs(n) = surface
+            && let Some(Cow::Owned(near)) = n.weights_near_one()
+        {
+            return Self::over_box(&Surface::Nurbs(Arc::new(near)), (lo, hi), spec);
+        }
         Self::over_box(surface, (lo, hi), spec)
     }
 
@@ -1029,8 +1043,9 @@ impl Grid {
         // Under an angle bound, a side of a net that is the face's own points (a NURBS face's,
         // a blend's placed net) that is a pole to within the zone is made one.
         // perf: a blend face closed to a point is meshed under the angle where it was left out
-        // (PF1806): 491M to 817M instructions and 8.3k to 10.2k triangles per round face at the
-        // display angle, against the pin's 0.7M to 1.4M and 252 (the lattice's spacing, PF1805).
+        // (PF1806): 34M to 289M instructions and 152 to 880 triangles a body at the display
+        // angle with the lattice spaced per direction (PF1805) and rational spans bounded by
+        // their hulls (PF1809), against the pin's 0.7M to 1.4M and 308 to 624 (SD146).
         let own = spec.angle().is_some() && is_own_net(surface);
         let snapped = if own {
             snap_poles(net, lo, hi, zone)
@@ -1077,6 +1092,8 @@ impl Grid {
             us: Vec::new(),
             vs: Vec::new(),
             m: Vec::new(),
+            fine: Vec::new(),
+            own: None,
         };
         // The spans' own bounds, then each span cut so a cell is about `CELL` lattice sides
         // across at that bound, and each cell bounded on its own.
@@ -1184,21 +1201,71 @@ impl Grid {
                     grid.boxes(net, a, b, DEPTH, &mut boxes)?;
                     largest(&boxes).min(span)
                 };
-                // Each cell also bounded as the largest of its quarters' bounds: a box's
-                // enclosures part the second partials from the speeds they are read over,
-                // and over a quarter that parting is about half as wide.
-                // perf: four more enclosures a cell (PF1812): the G2 corner box meshes in
-                // 0.59 s for 0.16 s, the twisted sweep 0.56 s for 0.33 s (test profile).
-                let m = quarters(*u0, *u1, *v0, *v1)
-                    .try_fold(Bend::ZERO, |acc, (a, b)| {
-                        Some(acc.max(grid.over(net, a, b)?))
-                    })
-                    .map_or(m, |q| q.min(m));
-                grid.m.push(m);
+                // A cell the lattice gives one point or none at its own bound keeps it: its
+                // quarters' bound, less, cannot give fewer. The steps along edges, creases
+                // and poles, and a triangle the cell's own bound fails, read its quarters
+                // when they first ask ([`Grid::fine`]), so they see what they saw before.
+                let side = grid.side(m);
+                let (su, sv) = grid.mesh;
+                let points =
+                    ((u1 - u0) * su / side).ceil() * ((v1 - v0) * sv / (ROW * side)).ceil();
+                if points <= 1.0 {
+                    grid.m.push(m);
+                    grid.fine.push(OnceCell::new());
+                } else {
+                    let m = grid.quartered(net, (*u0, *u1, *v0, *v1), m);
+                    grid.m.push(m);
+                    grid.fine.push(OnceCell::from(m));
+                }
             }
+        }
+        if read.is_none() && grid.fine.iter().any(|f| f.get().is_none()) {
+            grid.own = Some(Box::new(net.clone()));
         }
         grid.read = read;
         Some(grid)
+    }
+
+    /// `m`, a bound over the box `(u0, u1, v0, v1)`, met with the largest of its quarters'
+    /// bounds: a box's enclosures part the second partials from the speeds they are read
+    /// over, and over a quarter that parting is about half as wide.
+    /// perf: four more enclosures a cell (PF1812), now only for a cell the lattice puts more
+    /// than one point in, or one a step or a triangle reads ([`Grid::fine`], SD145): the G2
+    /// corner box 13.8G to 5.1G instructions (3.7G with no quarters), the twisted sweep 10.2G
+    /// to 8.5G (6.6G), the same triangles.
+    fn quartered(
+        &self,
+        net: &NurbsSurface<3>,
+        (u0, u1, v0, v1): (f64, f64, f64, f64),
+        m: Bend,
+    ) -> Bend {
+        quarters(u0, u1, v0, v1)
+            .try_fold(Bend::ZERO, |acc, (a, b)| {
+                Some(acc.max(self.over(net, a, b)?))
+            })
+            .map_or(m, |q| q.min(m))
+    }
+
+    /// Cell `(i, j)`'s bounds met with its quarters', read on first ask.
+    fn fine(&self, i: usize, j: usize) -> Bend {
+        let nu = self.us.len().saturating_sub(1);
+        let k = j * nu + i;
+        let m = self.m.get(k).copied().unwrap_or(Bend::NONE);
+        let (Some(cell), Some(&u0), Some(&u1), Some(&v0), Some(&v1)) = (
+            self.fine.get(k),
+            self.us.get(i),
+            self.us.get(i + 1),
+            self.vs.get(j),
+            self.vs.get(j + 1),
+        ) else {
+            return m;
+        };
+        *cell.get_or_init(|| {
+            self.read
+                .as_deref()
+                .or(self.own.as_deref())
+                .map_or(m, |net| self.quartered(net, (u0, u1, v0, v1), m))
+        })
     }
 
     /// [`bend_over`] the box `[lo, hi]` under these rules.
@@ -1352,8 +1419,8 @@ impl Grid {
     }
 
     /// The largest bounds over the cells meeting the box `[lo, hi]`, `grow` more cells each
-    /// way.
-    fn bend_at(&self, lo: Point2, hi: Point2, grow: usize) -> Bend {
+    /// way: their own, or met with their quarters' where `fine` ([`Grid::fine`]).
+    fn bend_at(&self, lo: Point2, hi: Point2, grow: usize, fine: bool) -> Bend {
         let (i0, i1) = Self::range(&self.us, lo.x, hi.x);
         let (j0, j1) = Self::range(&self.vs, lo.y, hi.y);
         let nu = self.us.len().saturating_sub(1);
@@ -1363,7 +1430,12 @@ impl Grid {
         let mut out = Bend::ZERO;
         for j in j0..j1 {
             for i in i0..i1 {
-                out = out.max(self.m.get(j * nu + i).copied().unwrap_or(Bend::NONE));
+                let m = if fine {
+                    self.fine(i, j)
+                } else {
+                    self.m.get(j * nu + i).copied().unwrap_or(Bend::NONE)
+                };
+                out = out.max(m);
             }
         }
         out
@@ -1487,7 +1559,7 @@ impl Grid {
         let d = hypot((b.x - a.x) * su, (b.y - a.y) * sv);
         let lo = Point2::new(a.x.min(b.x), a.y.min(b.y));
         let hi = Point2::new(a.x.max(b.x), a.y.max(b.y));
-        (d / self.side_or_span(self.bend_at(lo, hi, 1))).max(2.0)
+        (d / self.side_or_span(self.bend_at(lo, hi, 1, true))).max(2.0)
     }
 
     /// The spec's size field.
@@ -1533,11 +1605,14 @@ impl Grid {
             hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
         }
         let shape = self.shape(t.uv);
-        let cells = self.bend_at(lo, hi, 0);
-        if let Some(sag) = self.sag(cells, self.delta, &shape)
-            && self.turns(cells, &shape)
-        {
-            return Ok(held(sag));
+        // The cells' own bounds, then met with their quarters' ([`Grid::fine`]).
+        for fine in [false, true] {
+            let cells = self.bend_at(lo, hi, 0, fine);
+            if let Some(sag) = self.sag(cells, self.delta, &shape)
+                && self.turns(cells, &shape)
+            {
+                return Ok(held(sag));
+            }
         }
         // The cells' bounds are too loose for this triangle: its own box's.
         let (net, delta) = match self.read.as_deref() {
@@ -1755,7 +1830,7 @@ impl Grid {
                     let (p, q) = (c.point(a), c.point(b));
                     let lo = Point2::new(p.x.min(q.x), p.y.min(q.y));
                     let hi = Point2::new(p.x.max(q.x), p.y.max(q.y));
-                    let side = self.side_or_span(self.bend_at(lo, hi, 1));
+                    let side = self.side_or_span(self.bend_at(lo, hi, 1, true));
                     let n = ((b - a) * sc / side).ceil();
                     let n = if n.is_finite() && n >= 1.0 {
                         (n as u32).min(MAX_PARTS as u32 * CELL as u32)
@@ -1981,6 +2056,7 @@ pub(crate) fn step(grid: &Grid, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> 
             Point2::new(p.x.lo, p.y.lo),
             Point2::new(p.x.hi, p.y.hi),
             1,
+            true,
         ));
         let q = hypot(d.x.mag() * su, d.y.mag() * sv) * (1.0 + 4.0 * f64::EPSILON);
         if q > 0.0 {
@@ -2393,6 +2469,37 @@ mod tests {
         assert!(svv > 1e-3, "|s_vv| {svv}");
     }
 
+    /// SD145: a cell the lattice puts one point in keeps its own bound and reads its quarters
+    /// only when a step or a triangle first asks; what it reads then is the bound every cell
+    /// held before, its own met with its quarters'.
+    #[test]
+    fn a_cells_quarters_are_read_when_first_asked_as_they_were_read_before() {
+        let surface = Surface::Nurbs(Arc::new(round_band(64)));
+        let spec = crate::MeshTolerance::display(0.0586)
+            .spec(58.6, Resolution::default())
+            .unwrap();
+        let (lo, hi) = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let grid = Grid::over_box(&surface, (lo, hi), &spec).expect("a bound");
+        let net = grid.read.as_deref().or(grid.own.as_deref()).expect("a net");
+        let (nu, nv) = (grid.us.len() - 1, grid.vs.len() - 1);
+        let unread = grid.fine.iter().filter(|f| f.get().is_none()).count();
+        assert!(
+            unread > 0 && unread < nu * nv,
+            "{unread} of {} unread",
+            nu * nv
+        );
+        // Every 16th cell, so the check stays quick.
+        for k in (0..nu * nv).step_by(16) {
+            let (i, j) = (k % nu, k / nu);
+            let own = grid.m[k];
+            let cell = (grid.us[i], grid.us[i + 1], grid.vs[j], grid.vs[j + 1]);
+            let before = grid.quartered(net, cell, own);
+            let read = grid.fine(i, j);
+            assert_eq!(format!("{read:?}"), format!("{before:?}"), "cell {i}, {j}");
+            assert!(read.m <= own.m && read.turn <= own.turn, "cell {i}, {j}");
+        }
+    }
+
     /// PF1805: a quarter cylinder of radius 10 and length 100 bends round `u` only. Its
     /// lattice is drawn at an aspect that stretches it along the straight `v`, and holds
     /// under a quarter of the points of the even (aspect 1) lattice over the same cells.
@@ -2455,6 +2562,8 @@ mod tests {
             us: vec![0.0, 1.0],
             vs: vec![0.0, 0.5, 1.0],
             m: vec![Bend::ZERO; 2],
+            fine: vec![OnceCell::new(), OnceCell::new()],
+            own: None,
         };
         (surface, grid)
     }

@@ -1166,3 +1166,287 @@ fn the_upright_round_runs_on_until_it_leaves_the_material() {
         assert!(((got - want) / want).abs() < 1e-8, "{r}: {got} {want}");
     }
 }
+
+/// The pin's `round_ending_at_a_slight_bend.rs` (#16908, row PF936): a disc with a handle,
+/// extruded, its handle's straight top running tangentially into a concave arc that meets the
+/// disc's rim at the vertex V a few degrees off tangent. The disc's circle and the arc's then
+/// cross twice, at V and a few millimetres on; between them the disc stands across the arc
+/// continued.
+mod slight {
+    use super::*;
+
+    /// The disc's radius, the arc's, the round's, the part's height, the handle's length and
+    /// width.
+    pub const DISC: f64 = 55.0;
+    pub const ARC: f64 = 49.0;
+    pub const ROUND: f64 = 2.0;
+    pub const HEIGHT: f64 = 16.0;
+    pub const HANDLE: f64 = 84.0;
+    pub const WIDTH: f64 = 16.0;
+    /// Where V lies on the disc's rim, and the angle the arc sweeps to it.
+    pub const AT: f64 = 50.0 * PI / 180.0;
+    pub const SWEEP: f64 = 48.0 * PI / 180.0;
+
+    type V2 = [f64; 2];
+
+    /// V, on the rim (before mirroring).
+    pub fn vertex() -> V2 {
+        [DISC * fmath::cos(AT), DISC * fmath::sin(AT)]
+    }
+
+    /// What the round takes along exactly its two edges: its section, `(1 - pi/4) r^2`,
+    /// straight along the handle and, by Pappus, round the arc's centre at the section's
+    /// centroid (outside the arc: the arc is concave).
+    pub fn along_its_edges() -> f64 {
+        let area = (1.0 - FRAC_PI_4) * ROUND * ROUND;
+        let centroid = ROUND * (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI));
+        area * (HANDLE + SWEEP * (ARC + centroid))
+    }
+
+    /// The part whose arc meets the disc's rim `bend` (radians) off tangent: positive, the rim
+    /// leaves V away from the round (the circles cross again past V); negative, towards it.
+    /// `mirrored` in the x axis.
+    pub struct Part {
+        pub bend: f64,
+        pub mirrored: bool,
+    }
+
+    impl Part {
+        pub fn point(&self, p: V2, z: f64) -> Point3 {
+            Point3::new(p[0], if self.mirrored { -p[1] } else { p[1] }, z)
+        }
+
+        /// The arc's centre: from V, the rim's outward normal turned by the bend.
+        fn centre(&self) -> V2 {
+            let v = vertex();
+            let a = AT + self.bend;
+            [v[0] + ARC * fmath::cos(a), v[1] + ARC * fmath::sin(a)]
+        }
+
+        /// The point at `radius` from the arc's centre, at `angle` about it.
+        pub fn about_centre(&self, radius: f64, angle: f64) -> V2 {
+            let c = self.centre();
+            [
+                c[0] + radius * fmath::cos(angle),
+                c[1] + radius * fmath::sin(angle),
+            ]
+        }
+
+        /// The angles about the arc's centre of the arc's start (where the handle's top runs
+        /// into it) and of V.
+        pub fn arc_angles(&self) -> (f64, f64) {
+            let at_v = AT + self.bend + PI;
+            (at_v + SWEEP, at_v)
+        }
+
+        /// The handle's top edge, from its far end to the arc's start, and its unit
+        /// direction.
+        pub fn top(&self) -> (V2, V2, V2) {
+            let (start, _) = self.arc_angles();
+            let end = self.about_centre(ARC, start);
+            // the arc runs clockwise about its centre from its start
+            let dir = [fmath::sin(start), -fmath::cos(start)];
+            (
+                [end[0] - HANDLE * dir[0], end[1] - HANDLE * dir[1]],
+                end,
+                dir,
+            )
+        }
+
+        pub fn body(&self) -> Brep {
+            let (far, end, dir) = self.top();
+            // the handle's end, square to its top, and its bottom back to the rim
+            let corner = [far[0] - WIDTH * dir[1], far[1] + WIDTH * dir[0]];
+            // corner + t dir on the rim: t^2 + 2 t (corner . dir) + |corner|^2 - DISC^2 = 0
+            let along = corner[0] * dir[0] + corner[1] * dir[1];
+            let near = corner[0] * corner[0] + corner[1] * corner[1];
+            let t = -along - (along * along - near + DISC * DISC).sqrt();
+            let foot = [corner[0] + t * dir[0], corner[1] + t * dir[1]];
+            let at = |p: V2| {
+                let q = self.point(p, 0.0);
+                Point2::new(q.x, q.y)
+            };
+            // The part mirrored runs the other way about each centre.
+            let (ccw, cw) = if self.mirrored {
+                (Sense::Reversed, Sense::Forward)
+            } else {
+                (Sense::Forward, Sense::Reversed)
+            };
+            let line = |a: V2, b: V2| Segment::line(at(a), at(b));
+            let centre = self.centre();
+            // counter-clockwise: the rim from V round to the handle's foot, the handle, the
+            // arc back to V
+            let profile = vec![
+                Segment::arc(at([0.0, 0.0]), at(vertex()), at(foot), ccw),
+                line(foot, corner),
+                line(corner, far),
+                line(far, end),
+                Segment::arc(at(centre), at(end), at(vertex()), cw),
+            ];
+            extrude(profile, HEIGHT)
+        }
+
+        /// The edges of the handle's top and the arc, where they are asked.
+        pub fn asked(&self) -> [Point3; 2] {
+            let (start, at_v) = self.arc_angles();
+            let (far, end, _) = self.top();
+            let on_arc = self.about_centre(ARC, 0.5 * (start + at_v));
+            let on_top = [0.5 * (far[0] + end[0]), 0.5 * (far[1] + end[1])];
+            [self.point(on_arc, HEIGHT), self.point(on_top, HEIGHT)]
+        }
+
+        /// Where the round's rail on the top (the circle of radius `ARC + ROUND` about the
+        /// arc's centre) meets the rim past V (before mirroring): the two circles' crossing
+        /// counter-clockwise from the line through their centres.
+        pub fn rail_meets_rim(&self) -> V2 {
+            let c = self.centre();
+            let apart = (c[0] * c[0] + c[1] * c[1]).sqrt();
+            let rail = ARC + ROUND;
+            let along = (apart * apart + DISC * DISC - rail * rail) / (2.0 * apart);
+            let across = (DISC * DISC - along * along).sqrt();
+            let (ux, uy) = (c[0] / apart, c[1] / apart);
+            [along * ux - across * uy, along * uy + across * ux]
+        }
+    }
+
+    pub fn has_vertex(b: &Brep, p: Point3) -> bool {
+        b.vertices().any(|v| v.point().distance(p) < 1e-6)
+    }
+}
+
+/// The part rounded: the handle's top and the arc in one ask, a solid under the contract with
+/// nothing sampled but the boolean's splice chain, and the volume it took.
+fn rounded(part: &slight::Part) -> (Brep, Blended, f64) {
+    let body = part.body();
+    let out = blend_all(&body, &part.asked(), Section::Circle, slight::ROUND).unwrap();
+    let name = format!("bend {} mirrored {}", part.bend.to_degrees(), part.mirrored);
+    within(|cx| {
+        let report = scx_check::check(&out.done.body, cx, Scope::Import).unwrap();
+        assert_eq!(report.class, Class::Solid, "{name}: {report:?}");
+        scx_check::contract(&out.done.body, cx, Contacts::Refused).unwrap();
+    });
+    let owed: Vec<_> = sampled_warnings(&out.done.body)
+        .into_iter()
+        .filter(|w| {
+            !matches!(
+                w.kind,
+                WarningKind::Sampled {
+                    owed: Owed::ScxRetry
+                }
+            )
+        })
+        .collect();
+    assert!(owed.is_empty(), "{name}: {owed:?}");
+    let removed = mass(&body) - mass(&out.done.body);
+    (body, out, removed)
+}
+
+/// The rim leaves V away from the round, by a bend within the tangency tolerance (10 degrees)
+/// that takes it deeper under the arc continued than the top face's zone tolerance (from about
+/// 0.05 degrees here): the round ends at V on a cap square to the arc. It takes exactly its
+/// section along its two edges, its rails end in V's section (on the wall under V, and on the
+/// top where the arc's radius through V meets the rail), and the rim is whole: V is still its
+/// vertex and nothing ends where the rail on the top would meet it.
+#[track_caller]
+fn widens(degrees: f64, mirrored: bool) {
+    use slight::*;
+    let part = Part {
+        bend: f64::to_radians(degrees),
+        mirrored,
+    };
+    let what = format!("bend {degrees} mirrored {mirrored}");
+    let (body, out, removed) = rounded(&part);
+    let want = along_its_edges();
+    assert!(
+        (removed - want).abs() < 1e-6,
+        "{what}: removed {removed}, the section along the two edges {want}"
+    );
+    // two rounds and the cap: the cap is no made face, but one more in the body
+    assert_eq!(out.made.len(), 2, "{what}");
+    assert_eq!(
+        out.done.body.faces().count(),
+        body.faces().count() + 3,
+        "{what}: two rounds and the cap"
+    );
+    let (_, at_v) = part.arc_angles();
+    let on_top = part.about_centre(ARC + ROUND, at_v);
+    let blended = &out.done.body;
+    assert!(
+        has_vertex(blended, part.point(vertex(), HEIGHT - ROUND)),
+        "{what}: the wall rail's end"
+    );
+    assert!(
+        has_vertex(blended, part.point(on_top, HEIGHT)),
+        "{what}: the top rail's end"
+    );
+    assert!(
+        has_vertex(blended, part.point(vertex(), HEIGHT)),
+        "{what}: V"
+    );
+    assert!(
+        !has_vertex(blended, part.point(part.rail_meets_rim(), HEIGHT)),
+        "{what}: the round ran on to the rim"
+    );
+}
+
+/// Controls, which the rule for the bend must leave as they were: the arc tangent to the rim,
+/// the rim leaving V away from the round by a bend that takes it no deeper than the tolerance
+/// (1e-4 degrees: 4e-11), and the rim leaving V towards the round (6 degrees the other way).
+/// The rim turns towards the round, so the round runs on past V and out through the disc's
+/// wall: it ends on the rim where its rail on the top meets it, takes more than its section
+/// along its two edges, and has no cap.
+#[track_caller]
+fn runs_out_through_the_wall(degrees: f64, mirrored: bool) {
+    use slight::*;
+    let part = Part {
+        bend: f64::to_radians(degrees),
+        mirrored,
+    };
+    let what = format!("bend {degrees} mirrored {mirrored}");
+    let (body, out, removed) = rounded(&part);
+    assert_eq!(out.made.len(), 2, "{what}");
+    assert_eq!(
+        out.done.body.faces().count(),
+        body.faces().count() + 2,
+        "{what}: two rounds, no cap"
+    );
+    assert!(
+        has_vertex(&out.done.body, part.point(part.rail_meets_rim(), HEIGHT)),
+        "{what}: the round ends where its rail meets the rim"
+    );
+    assert!(
+        removed > along_its_edges() + 1.0,
+        "{what}: removed {removed}, more than the section along the two edges"
+    );
+}
+
+/// One test for each bend and side, so that they run side by side: a case takes tens of
+/// seconds.
+macro_rules! bends {
+    ($($(#[$meta:meta])* $name:ident: $check:ident($degrees:expr, $mirrored:expr);)*) => {
+        $(
+            #[test]
+            $(#[$meta])*
+            fn $name() {
+                $check($degrees, $mirrored);
+            }
+        )*
+    };
+}
+
+bends! {
+    a_round_ends_at_a_bend_of_a_tenth_of_a_degree_where_the_part_widens: widens(0.1, false);
+    a_round_ends_at_a_bend_of_a_tenth_of_a_degree_where_the_part_widens_mirrored: widens(0.1, true);
+    a_round_ends_at_a_bend_of_one_degree_where_the_part_widens: widens(1.0, false);
+    a_round_ends_at_a_bend_of_one_degree_where_the_part_widens_mirrored: widens(1.0, true);
+    a_round_ends_at_a_bend_of_six_degrees_where_the_part_widens: widens(6.0, false);
+    a_round_ends_at_a_bend_of_six_degrees_where_the_part_widens_mirrored: widens(6.0, true);
+    a_round_ends_at_a_bend_of_nine_degrees_where_the_part_widens: widens(9.0, false);
+    a_round_ends_at_a_bend_of_nine_degrees_where_the_part_widens_mirrored: widens(9.0, true);
+    a_round_runs_out_through_the_wall_where_the_arc_is_tangent: runs_out_through_the_wall(0.0, false);
+    a_round_runs_out_through_the_wall_where_the_arc_is_tangent_mirrored: runs_out_through_the_wall(0.0, true);
+    a_round_runs_out_through_the_wall_at_a_bend_within_the_zone: runs_out_through_the_wall(1e-4, false);
+    a_round_runs_out_through_the_wall_at_a_bend_within_the_zone_mirrored: runs_out_through_the_wall(1e-4, true);
+    a_round_runs_out_through_the_wall_where_the_rim_turns_towards_it: runs_out_through_the_wall(-6.0, false);
+    a_round_runs_out_through_the_wall_where_the_rim_turns_towards_it_mirrored: runs_out_through_the_wall(-6.0, true);
+}

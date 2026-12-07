@@ -142,6 +142,18 @@ pub fn intersect(
     moved(a, ae, b, be, acc, res, within, false, budget, stop).map(|(t, _)| t)
 }
 
+/// Whether [`intersect`] answers the pair `a`, `b` in closed form wherever its general
+/// method does not: a ring torus and a cylinder on parallel axes off the torus's axis, or on
+/// square axes of the tube's radius (the `tube` module, research 80 `BL15s`, PF1723). The
+/// form holds the whole curves, so such a pair is answered over any extents, a crease's
+/// coincident strip included; asked at the tolerances [`intersect`] reads (`res`, `within`).
+/// Decided from the surfaces alone.
+#[must_use]
+pub fn in_closed_form(a: &Surface, b: &Surface, res: Resolution, within: Length) -> bool {
+    let bar = within.mm().min(res.approx().mm());
+    tube::tangent(a, b, res.approx().mm(), bar).is_some()
+}
+
 /// [`intersect`], and where that refuses two NURBS patches, the pin's boundary-curve step (row
 /// PF693): the sides that lie along the other patch, the points where a side only touches it,
 /// and the survey's method away from both.
