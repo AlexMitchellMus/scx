@@ -25,6 +25,7 @@
 //! | a NURBS curve within the tolerance of a procedural surface's net iso curve (a screw wall's row), as it runs or reversed, lifting onto it through the definition | [`Line2`] on the net's uv, which is the surface's: `t -> (t, f)`, or `(-t, f)` reversed |
 //! | circle about a procedural revolution's axis at a generator parameter that turns to it (a rim: the range's ends, or a line generator's exact root) | [`AngleLine2`] in `u`, the turn parameter's arc map, `v` fixed (row PF1135) |
 //! | line on a procedural revolution of a line (the generator turned: a hyperboloid's or cone's ruling) | [`Line2`]: `u` fixed, `v` affine in `t` (row PF1135) |
+//! | line on a ruling of a screw wall of a line (an end ruling, or the one between the ends it can lie on) | [`Line2`]: `u` fixed at the net's parameter of the ruling's angle, `v` affine in `t` (row PF1684) |
 //!
 //! A circle is tried as a parallel or a meridian when its axis and centre are within
 //! `1e-6` (relative) of that configuration, an ellipse on a cylinder as a section when its
@@ -367,6 +368,126 @@ pub fn pcurve_of(
     pcurve_standing(curve, surface, over, res).map(|(pc, _)| pc)
 }
 
+/// A row of one screw wall written on another wall of the same helix ([`phased_row`]).
+#[derive(Clone, Debug)]
+pub struct PhasedRow {
+    /// The pcurve on the second wall, on the row's parameter.
+    pub pcurve: Curve2,
+    /// How far the two definitions' helices stand apart (the rounding of their profiles):
+    /// the pcurve lifts to the second's helix, which is the first's within this.
+    pub apart: f64,
+}
+
+/// The exact pcurve on the screw wall `onto` of an edge that is a row of the screw wall
+/// `from` (PF1684, the screw wall's own writer for a helix it shares with another sweep of
+/// the same screw up to a phase): `row` is the edge's pcurve on `from` (an iso line of the
+/// net, `u` affine in the edge's parameter, `v` fixed), and `at` any pcurve on `onto` of the
+/// same helix (an iso line, its `v` read).
+///
+/// Both walls sweep a line by one screw (one axis line and pitch, no law), so the helix
+/// through the first's profile point `q` is the second's through `q'` up to the phase `phi`
+/// that lifts `q` to `q'` (`phi = (q' - q).k / lambda`): at the first's angle `theta` the
+/// helix point is the second's at `theta - phi`. The pcurve is `u' = param_at'(turn_at(u) -
+/// phi)` at the fixed `v'`, exact to the rounding: a rational line between the two nets'
+/// stations ([`crate::Screw`]'s map), no sampling. Its lift is the second's definition at the
+/// first's angle, which stands from the edge by the edge's own gap from its definition (the
+/// net's), plus [`PhasedRow::apart`] (the caller bounds it). `None` where the walls or
+/// pcurves are not of that kind, the axes are not one line to the rounding, or the angles
+/// leave the second's turn by more than `reach` (mm, the edge's ends' bound) along the
+/// helix's circle.
+#[must_use]
+pub fn phased_row(
+    from: &Procedural,
+    row: &Curve2,
+    onto: &Procedural,
+    at: &Curve2,
+    over: Extent1d,
+    reach: f64,
+) -> Option<PhasedRow> {
+    let line_screw = |p: &Procedural| {
+        let Definition::Sweep(w) = p.definition() else {
+            return None;
+        };
+        let crate::Motion::Screw(m) = w.motion() else {
+            return None;
+        };
+        let Generator::Line { origin, direction } = w.generator() else {
+            return None;
+        };
+        if m.law().is_some_and(|l| !l.is_nought()) {
+            return None;
+        }
+        Some((m.clone(), origin, direction))
+    };
+    let iso = |c: &Curve2| match c {
+        Curve2::Line(l) if l.direction().y == 0.0 && l.direction().x != 0.0 => {
+            Some((l.origin(), l.direction().x))
+        }
+        _ => None,
+    };
+    let ((ma, ao, ad), (mb, bo, bd)) = (line_screw(from)?, line_screw(onto)?);
+    let ((ra, sa), (rb, _)) = (iso(row)?, iso(at)?);
+    if ma.axis() != mb.axis() || ma.pitch() != mb.pitch() {
+        return None;
+    }
+    let (k, o) = (ma.axis().as_vec(), ma.origin());
+    let lambda = ma.pitch() / TAU;
+    let (qa, qb) = (ao + ad * ra.y, bo + bd * rb.y);
+    let size = |p: Point3| (p - Point3::ORIGIN).length();
+    let eps = 32.0 * f64::EPSILON * (size(o) + size(mb.origin()) + size(qa) + size(qb));
+    if (mb.origin() - o).cross(k).length() > eps || lambda == 0.0 || !lambda.is_finite() {
+        return None;
+    }
+    let phi = (qb - qa).dot(k) / lambda;
+    let w = qa - o;
+    let along = k * w.dot(k);
+    let (s, c) = fmath::sin_cos(phi);
+    let turned = along + (w - along) * c + k.cross(w - along) * s;
+    let apart = (o + turned + k * (lambda * phi) - qb).length();
+    if !apart.is_finite() {
+        return None;
+    }
+    // The first's net `u` at the edge's parameter `t`: `ra.x + sa t`.
+    let ua = |t: f64| ra.x + sa * t;
+    let (lo, hi) = (
+        ua(over.min()).min(ua(over.max())),
+        ua(over.min()).max(ua(over.max())),
+    );
+    // The edge's ends are its vertices, placed within `reach` of the helix: their angles may
+    // stand past the second's turn by up to `reach` over the helix's radius (the end spans
+    // reach past the turn, exactly as the definition does).
+    let radius = (w - along).length();
+    let past = if radius > 0.0 {
+        reach / radius
+    } else {
+        f64::NAN
+    };
+    let mut map = mb.phased_map(&ma, phi, lo, hi, past)?;
+    if sa < 0.0 {
+        map.reverse();
+    }
+    let n = map.len();
+    let mut knots = Vec::with_capacity(n + 2);
+    knots.push(over.min());
+    for (i, &(u, _, _)) in map.iter().enumerate() {
+        knots.push(if i == 0 {
+            over.min()
+        } else if i + 1 == n {
+            over.max()
+        } else {
+            (u - ra.x) / sa
+        });
+    }
+    knots.push(over.max());
+    let knots = KnotVector::new(1, knots).ok()?;
+    let points = map.iter().map(|&(_, u, _)| [u, rb.y]).collect();
+    let weights = map.iter().map(|&(_, _, w)| w).collect();
+    let pcurve = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points, Some(weights)).ok()?,
+    ));
+    Some(PhasedRow { pcurve, apart })
+}
+
 /// The exact pcurve over `over` of a circle that is the iso curve of the NURBS `surface`
 /// through `at`, as [`pcurve_of`]'s of one at a side of the domain: the caller has a point of
 /// the circle's, and no other is sought. `None` where the circle is no such iso curve within
@@ -499,6 +620,15 @@ pub fn pcurve_standing(
             over,
             tol,
         )
+        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+    {
+        return Ok((pc, fit));
+    }
+    // A line on a ruling of a screw wall (PF1684: the end face of one thread inside the
+    // wall of another on the same helix): `u` fixed at the ruling's angle, `v` affine, when
+    // it lifts onto the line; otherwise as before.
+    if let Surface::Procedural(s) = surface
+        && let Some(pc) = crate::intersect::ruling_pcurve(curve, &over, s)
         && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
     {
         return Ok((pc, fit));

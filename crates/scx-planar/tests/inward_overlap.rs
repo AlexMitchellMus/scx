@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! [`inward_bound`] and [`regions_overlap`] (LP3-C, LP3-D) against closed forms: the
+//! [`reach_lower`] and [`regions_overlap`] (LP3-C, LP3-D, #25657) against closed forms: the
 //! least `(p - at) . d` over known polygons, a disc, an ellipse and a cubic's hull, and the
 //! area-sharing test on overlapping, nested, touching and apart regions. The pin's
 //! `regions_overlap_only_where_they_share_area` cases are ported as the overlap cases.
@@ -17,7 +17,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_planar::{
-    InwardBoundError, Region, RegionBooleanError, Segment, inward_bound, inward_bound_along,
+    ReachError, Region, RegionBooleanError, Segment, reach_lower, reach_lower_along,
     regions_overlap,
 };
 
@@ -58,21 +58,22 @@ fn below(got: f64, exact: f64) {
 
 /// A 4 by 2 rectangle from (1, 1): along +x from (3, 2) the least is 1 - 3 = -2; along the
 /// diagonal (1, 1) from (5, 5), the corner (1, 1) gives -8; from (0, 2) along +x every point
-/// is ahead, so the bound is capped at 0.
+/// is ahead, and the bound is the near side's 1 (the pin's `region_reach_lower` is not capped
+/// at 0: its caller caps it).
 #[test]
 fn a_rectangle_s_bound_is_its_nearest_corner() {
     let r = rect(p(1.0, 1.0), p(5.0, 3.0));
     below(
-        inward_bound(&r, p(3.0, 2.0), Vec2::new(1.0, 0.0)).unwrap(),
+        reach_lower(&r, p(3.0, 2.0), Vec2::new(1.0, 0.0)).unwrap(),
         -2.0,
     );
     below(
-        inward_bound(&r, p(5.0, 5.0), Vec2::new(1.0, 1.0)).unwrap(),
+        reach_lower(&r, p(5.0, 5.0), Vec2::new(1.0, 1.0)).unwrap(),
         -8.0,
     );
-    assert_eq!(
-        inward_bound(&r, p(0.0, 2.0), Vec2::new(1.0, 0.0)).unwrap(),
-        0.0
+    below(
+        reach_lower(&r, p(0.0, 2.0), Vec2::new(1.0, 0.0)).unwrap(),
+        1.0,
     );
 }
 
@@ -82,7 +83,7 @@ fn a_rectangle_s_bound_is_its_nearest_corner() {
 fn a_triangle_s_bound_is_its_extreme_vertex() {
     let r = region(poly(&[p(0.0, 0.0), p(6.0, 0.0), p(0.0, 3.0)]), vec![]);
     below(
-        inward_bound(&r, p(0.0, 0.0), Vec2::new(-1.0, -2.0)).unwrap(),
+        reach_lower(&r, p(0.0, 0.0), Vec2::new(-1.0, -2.0)).unwrap(),
         -6.0,
     );
 }
@@ -93,11 +94,11 @@ fn a_triangle_s_bound_is_its_extreme_vertex() {
 fn a_disc_s_bound_is_its_radius() {
     let r = disc(p(3.0, 4.0), 2.0);
     below(
-        inward_bound(&r, p(3.0, 4.0), Vec2::new(0.6, 0.8)).unwrap(),
+        reach_lower(&r, p(3.0, 4.0), Vec2::new(0.6, 0.8)).unwrap(),
         -2.0,
     );
     below(
-        inward_bound(&r, p(3.0, 4.0), Vec2::new(3.0, 4.0)).unwrap(),
+        reach_lower(&r, p(3.0, 4.0), Vec2::new(3.0, 4.0)).unwrap(),
         -10.0,
     );
 }
@@ -115,10 +116,10 @@ fn an_arc_is_bounded_by_its_circle() {
         vec![],
     );
     below(
-        inward_bound(&r, p(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap(),
+        reach_lower(&r, p(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap(),
         -1.0,
     );
-    let down = inward_bound(&r, p(0.0, 0.0), Vec2::new(0.0, -1.0)).unwrap();
+    let down = reach_lower(&r, p(0.0, 0.0), Vec2::new(0.0, -1.0)).unwrap();
     below(down, -1.0);
 }
 
@@ -139,7 +140,7 @@ fn an_ellipse_s_bound_is_its_support() {
         vec![],
     );
     below(
-        inward_bound(&r, p(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
+        reach_lower(&r, p(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
         -(5f64.sqrt()),
     );
 }
@@ -155,7 +156,7 @@ fn a_cubic_is_bounded_by_its_controls() {
         ],
         vec![],
     );
-    let got = inward_bound(&r, p(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap();
+    let got = reach_lower(&r, p(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap();
     below(got, -1.0);
 }
 
@@ -168,7 +169,7 @@ fn holes_are_inside_the_outline() {
         vec![hole],
     );
     below(
-        inward_bound(&r, p(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
+        reach_lower(&r, p(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
         -2.0,
     );
 }
@@ -178,7 +179,7 @@ fn holes_are_inside_the_outline() {
 #[test]
 fn along_a_radial_in_three_d() {
     let r = rect(p(1.0, 1.0), p(5.0, 3.0));
-    let got = inward_bound_along(
+    let got = reach_lower_along(
         &r,
         p(3.0, 2.0),
         [Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)],
@@ -188,20 +189,49 @@ fn along_a_radial_in_three_d() {
     below(got, -2.0);
 }
 
+/// A disc of radius 1 about (5, 0) seen from the origin: along +x it reaches from 4, along
+/// (0.6, 0.8) from 3 - 1 = 2, and along a direction of length 2 the bound doubles; the
+/// supporting circle's bound turns with the direction and never grows past the disc.
+#[test]
+fn a_region_ahead_reaches_from_its_near_side() {
+    let r = disc(p(5.0, 0.0), 1.0);
+    below(
+        reach_lower(&r, p(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
+        4.0,
+    );
+    below(
+        reach_lower(&r, p(0.0, 0.0), Vec2::new(0.6, 0.8)).unwrap(),
+        2.0,
+    );
+    below(
+        reach_lower(&r, p(0.0, 0.0), Vec2::new(2.0, 0.0)).unwrap(),
+        8.0,
+    );
+    // Seen in a plane whose x axis is world z: onto (0, 0, 1) reads as (1, 0).
+    let got = reach_lower_along(
+        &r,
+        p(0.0, 0.0),
+        [Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)],
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    below(got, 4.0);
+}
+
 #[test]
 fn not_finite_is_refused() {
     let r = rect(p(0.0, 0.0), p(1.0, 1.0));
     assert_eq!(
-        inward_bound(&r, p(f64::NAN, 0.0), Vec2::new(1.0, 0.0)),
-        Err(InwardBoundError::NotFinite)
+        reach_lower(&r, p(f64::NAN, 0.0), Vec2::new(1.0, 0.0)),
+        Err(ReachError::NotFinite)
     );
     assert_eq!(
-        inward_bound(&r, p(0.0, 0.0), Vec2::new(f64::INFINITY, 0.0)),
-        Err(InwardBoundError::NotFinite)
+        reach_lower(&r, p(0.0, 0.0), Vec2::new(f64::INFINITY, 0.0)),
+        Err(ReachError::NotFinite)
     );
     assert_eq!(
-        inward_bound(&r, p(0.0, 0.0), Vec2::new(1e308, 1e308)),
-        Err(InwardBoundError::NotFinite)
+        reach_lower(&r, p(0.0, 0.0), Vec2::new(1e308, 1e308)),
+        Err(ReachError::NotFinite)
     );
 }
 

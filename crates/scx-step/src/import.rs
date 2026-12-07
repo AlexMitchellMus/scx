@@ -190,6 +190,9 @@ pub enum BuildError {
     Check(CheckError),
     /// The body has more entities than a table holds.
     TableFull(TableFull),
+    /// The caller's stop was set during the build: it ends without a body, whatever its
+    /// steps decided before they saw the stop (the pin's `STEP import cancelled`, #25377).
+    Cancelled,
 }
 
 impl BuildError {
@@ -217,6 +220,7 @@ impl BuildError {
             Self::Check(e) => e.kind(),
             Self::TableFull(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
+            Self::Cancelled => ErrorKind::Cancelled,
         }
     }
 
@@ -240,6 +244,7 @@ impl BuildError {
             Self::Check(e) => e.name(),
             Self::TableFull(e) => e.name(),
             Self::Stitch(e) => e.name(),
+            Self::Cancelled => "step_cancelled",
         }
     }
 }
@@ -286,6 +291,7 @@ impl fmt::Display for BuildError {
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
             Self::Check(e) => write!(f, "{e}"),
             Self::TableFull(e) => write!(f, "{e}"),
+            Self::Cancelled => f.write_str("STEP import cancelled"),
             Self::Stitch(e) => write!(f, "closing gaps: {e}"),
         }
     }

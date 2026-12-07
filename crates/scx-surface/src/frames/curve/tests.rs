@@ -462,3 +462,54 @@ fn carried_rotation_minimising_normals_on_a_helix_meet_the_closed_form() {
         assert!(close(s.normal.as_vec(), want, 1e-5), "{}", s.param);
     }
 }
+
+/// A closed square of side 2 as a degree-1 curve: one point at the seam, two tangents there.
+fn square() -> NurbsCurve<3> {
+    NurbsCurve::new(
+        KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap(),
+        vec![
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ],
+        None,
+    )
+    .unwrap()
+}
+
+/// TG5 (#18117): the closing angle is spread only where the curve closes by every test, so a
+/// closed rational circle whose stations stop short of an end, a closed curve with two
+/// tangents at the seam, an open curve, and two stations alone all stay open.
+#[test]
+fn a_closed_curve_is_closed_only_when_all_its_conditions_hold() {
+    let c = circle(1.0);
+    let n = Vec3::new(1.0, 0.0, 1.0);
+    let whole = curve_frames(&c, n, &spaced(16, 0.0, 1.0), res()).unwrap();
+    assert!(whole.closed);
+    // Stations short of the last end, or starting after the first, do not cover the domain.
+    for at in [
+        spaced(16, 0.0, 0.999),
+        spaced(16, 0.001, 1.0),
+        spaced(16, 0.25, 0.75),
+    ] {
+        let f = curve_frames(&c, n, &at, res()).unwrap();
+        assert!(!f.closed, "{at:?}");
+        assert_eq!(f.stations.len(), at.len());
+    }
+    // The stations it shares with the whole run are the same: nothing was spread on a circle.
+    let part = curve_frames(&c, n, &spaced(16, 0.0, 1.0)[..9], res()).unwrap();
+    for (a, b) in part.stations.iter().zip(&whole.stations) {
+        assert!(close(a.normal.as_vec(), b.normal.as_vec(), 1e-9));
+    }
+    // Two stations are never a closed frame, though they sit at the ends.
+    let two = curve_frames(&c, n, &[0.0, 1.0], res()).unwrap();
+    assert!(!two.closed);
+    // Closed in position but with a corner at the seam: the tangents differ.
+    let sq = curve_frames(&square(), Vec3::Z, &[0.0, 0.25, 0.5, 0.75, 1.0], res()).unwrap();
+    assert!(!sq.closed);
+    // An open curve whose ends are apart.
+    let open = curve_frames(&line(), Vec3::Z, &spaced(4, 0.0, 1.0), res()).unwrap();
+    assert!(!open.closed);
+}

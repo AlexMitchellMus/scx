@@ -481,7 +481,7 @@ pt-6386c742fdf3d780#0 built - pin=built -
 pt-63936ff742666b68#0 built - pin=built -
 pt-63b3a26ffac56e55#0 built sampled pin=built owed=TraceContraction
 pt-6400d41748114592#0 built - pin=built -
-pt-641ebe9be4ffa493#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.12500009543572432, 0.12500009543572432]: the ends are not increasing and finite)
+pt-641ebe9be4ffa493#0 built sampled pin=built owed=TraceContraction
 pt-64d300740cfa1179#0 refused - pin=refused blend_too_large
 pt-64fce2926517c4a2#0 built - pin=built -
 pt-650647f8ed16b745#0 built - pin=built -

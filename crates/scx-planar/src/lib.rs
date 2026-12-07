@@ -67,7 +67,6 @@ pub mod error;
 pub mod fill;
 mod fit;
 mod general;
-mod inward;
 mod join;
 pub mod line_split;
 mod loop_offset;
@@ -79,6 +78,7 @@ mod placement;
 pub mod point_identity;
 mod polyline;
 mod profiles;
+mod reach;
 mod recognition;
 mod region;
 mod segment;
@@ -122,7 +122,6 @@ pub use general::{
     Clearance, CornerCut, one_wall_across, smooth_joint, smooth_joint_moved, walls_apart,
     walls_apart_cut,
 };
-pub use inward::{InwardBoundError, inward_bound, inward_bound_along};
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };
@@ -142,6 +141,7 @@ pub use polyline::{
     polyline_closest, polyline_crossings, tangent_circles, tangent_segment_circle,
 };
 pub use profiles::{Profile, Profiles, ProfilesError, find_profiles};
+pub use reach::{ReachError, reach_lower, reach_lower_along};
 pub use recognition::{
     DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,
 };
@@ -152,8 +152,8 @@ pub use scx_profile::{
     Region2, Seg2, SketchPlane, simple_loops,
 };
 pub use segment::{
-    MAX_DERIVATIVE_ORDER, MIN_CONIC_WEIGHT, STRAIGHT_ULPS, Segment, SegmentKind, circle_point,
-    seam_axes, seam_axis,
+    ConicPieces, MAX_DERIVATIVE_ORDER, MIN_CONIC_WEIGHT, STRAIGHT_ULPS, Segment, SegmentKind,
+    circle_point, seam_axes, seam_axis,
 };
 pub use segment_measure::MAX_POLYLINE_PIECES;
 pub use sketch_projection::{

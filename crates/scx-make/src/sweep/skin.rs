@@ -31,8 +31,9 @@
 
 use std::sync::Arc;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, boolean_with};
 use scx_brep::op::Cx;
+use scx_brep::op::MergeFaces;
 use scx_brep::{Brep, Entity, FaceId, Operand, Origin};
 use scx_curve::{Circle, Curve, CurveError};
 use scx_num::cert::{Basis, Owed};
@@ -394,8 +395,15 @@ fn tubes(
                 body = Some(tube.body);
             }
             Some(outer) => {
-                let done = boolean(&outer, &tube.body, BooleanOp::Subtract, cx)
-                    .map_err(|e| MakeError::Unsupported(Unsupported::SkinHole(e)))?;
+                // both are the sweep's own bodies: merge across their construction edges
+                let done = boolean_with(
+                    &outer,
+                    &tube.body,
+                    BooleanOp::Subtract,
+                    MergeFaces::AcrossOperandEdges,
+                    cx,
+                )
+                .map_err(|e| MakeError::Unsupported(Unsupported::SkinHole(e)))?;
                 let kept = |f: FaceId| traced(&done.changes, f, Operand::from_raw(0), true);
                 start = start.map(kept).transpose()?;
                 end = end.map(kept).transpose()?;
