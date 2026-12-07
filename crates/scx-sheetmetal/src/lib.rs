@@ -84,6 +84,7 @@ mod cross;
 mod develop;
 mod face_chart;
 mod fold;
+mod folded;
 pub mod hermite;
 mod holes;
 mod joint;
@@ -130,6 +131,7 @@ pub use develop::{
 };
 pub use face_chart::{ChartRefusal, FaceChart};
 pub use fold::{ACROSS_TOL, Bent, Fold, FoldedPanel, Unwrapped, fold};
+pub use folded::{FoldRefusal, FoldedEdge, FoldedFace, flat_frame, fold_face, fold_point};
 pub use holes::{Circle, same_circle};
 pub use joint::{
     Anchor, Bend, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointKind, LAP_ALONG_TOL, Lap,

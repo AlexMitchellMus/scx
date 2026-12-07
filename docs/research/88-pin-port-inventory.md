@@ -54335,4 +54335,13 @@ Ruling (coordinator, 12-07, option A): the pin's world-frame chart is a new `Fac
 - Cost: closed forms per call as the pin's, plus one `Arcs::angle` (an atan) per cylinder/cone `point` and one `Arcs::parameter` per `param`; no probe run, no corpus caller yet (fold and face development, not ported).
 - Tests: `face_chart::tests` (new: the chart is an isometry of the neutral surface and `param` undoes `point`, both senses and depths; the chart keeps the normal on the flat's `+z`; a sphere, a cylinder whose neutral radius reaches the axis and cone points past or behind the apex refused) and `laid::tests`, the pin's 11 tangent.rs tests on scx surfaces (a cone's ruling taken by angle through `Cone::arcs().parameter`). None removed.
 - sampled: none. retries: none. slow-downs: none measured (see cost). solidcore bugs: none. pin-shape: none (`Laid` kept as data, per the ruling).
-- Remaining sheetmetal rows: face.rs 32, fold.rs 5.
+- Remaining sheetmetal rows after this slice: face.rs 32, fold.rs 5 (slice 7).
+
+## sheetmetal port slice 7 as built (12-07, area-ledger-sheetmetal-2): a flat region folded back onto its surface
+
+- Mapping: pin `develop/fold.rs` folding rows (5) -> `scx_sheetmetal::folded` (public): `fold_point(&FaceChart, &Rigid2, mirrored, Point2, at)`, `flat_frame` (a plane's flat as an scx `Frame`, built by `Frame::new` from the folded unit steps, so orthonormalised where the pin keeps the raw differences), `fold_face(&FaceChart, &Rigid2, mirrored, &[Vec<Segment>], at, tolerance) -> Result<FoldedFace, FoldRefusal>`. `FoldedEdge { curve: scx_curve::Curve (Line over [0, 1] by `Line::through`, Circle over angles from the frame's x), interval, vertices: [usize; 2], forward, bound }`; `FoldedFace { surface: scx_surface::Surface, domain, vertices: Vec<Point3>, edges, loops: Vec<Vec<usize>>, forward }`, its `domain` in the folded cylinder's own parameters (arcs `u`, height `v`; the pin's is angles). Typed `FoldRefusal { NotFinite, NoLoops, NotExactClass, NoExactImage, NeutralRadius, VertexGap, EdgeNoLength, Chart }` for the pin's `fail`; `mirror` private. Indices are `usize`, so the pin's u32 overflow refusal is gone.
+- The angles and heights are the chart's (`x / neutral`, `y`), as the pin's `param`, so the rounding bounds (`gamma(4)`, `gamma(5)`) are the pin's; the vertices are lifted at those angles in closed form. An scx-surface cylinder's `Sense` moves the folded radius by `sense at` (the pin's are outward).
+- Cost: closed forms per segment as the pin's (one sin_cos per vertex, two divisions), plus two `Arcs::parameter` for the domain; no probe run, no corpus caller yet.
+- Tests: `folded::tests`, the pin's 8 fold.rs tests on scx types (plus, in the quarter-cylinder test, each circle edge's interval ends checked at its vertices). None removed.
+- sampled: none. retries: none. slow-downs: none measured. solidcore bugs: none. pin-shape: none.
+- Remaining sheetmetal rows: face.rs 32.

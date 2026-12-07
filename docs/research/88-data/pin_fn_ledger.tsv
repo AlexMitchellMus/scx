@@ -528,11 +528,11 @@ solidcore::develop::flat::certify_flat	solidcore-kernel	develop/flat.rs	569	114	
 solidcore::develop::flat::box_centre	solidcore-kernel	develop/flat.rs	685	13	sheetmetal	ported	scx_sheetmetal::spline_flat::box_centre		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
 solidcore::develop::flat::widen	solidcore-kernel	develop/flat.rs	702	12	sheetmetal	ported	scx_sheetmetal::spline_flat::widen		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
 solidcore::develop::flat::read	solidcore-kernel	develop/flat.rs	723	22	sheetmetal	replaced	scx_sheetmetal::spline_flat::homogeneous		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): reads NurbsSurface weighted points and weights (the stored homogeneous net)
-solidcore::develop::fold::fail	solidcore-kernel	develop/fold.rs	42	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::fold::mirror	solidcore-kernel	develop/fold.rs	47	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::fold::fold_point	solidcore-kernel	develop/fold.rs	96	13	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::fold::flat_frame	solidcore-kernel	develop/fold.rs	115	17	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::fold::fold_face	solidcore-kernel	develop/fold.rs	143	149	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::develop::fold::fail	solidcore-kernel	develop/fold.rs	42	3	sheetmetal	replaced	scx_sheetmetal::folded::FoldRefusal		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 7 (12-07): the SolidError builder; typed refusal
+solidcore::develop::fold::mirror	solidcore-kernel	develop/fold.rs	47	7	sheetmetal	ported	scx_sheetmetal::folded::mirror		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 7 (12-07)
+solidcore::develop::fold::fold_point	solidcore-kernel	develop/fold.rs	96	13	sheetmetal	ported	scx_sheetmetal::folded::fold_point		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 7 (12-07)
+solidcore::develop::fold::flat_frame	solidcore-kernel	develop/fold.rs	115	17	sheetmetal	ported	scx_sheetmetal::folded::flat_frame		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 7 (12-07): scx Frame (orthonormalised)
+solidcore::develop::fold::fold_face	solidcore-kernel	develop/fold.rs	143	149	sheetmetal	ported	scx_sheetmetal::folded::fold_face		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 7 (12-07): scx-curve Line/Circle edges; domain in the folded cylinder own parameters
 solidcore::develop::inverse::refuse	solidcore-kernel	develop/inverse.rs	70	8	sheetmetal	ported	scx_sheetmetal::spline_inverse::refuse		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): InverseRefusal::Unproved here; the walk's own spline_walk::refuse
 solidcore::develop::inverse::inside	solidcore-kernel	develop/inverse.rs	81	14	sheetmetal	ported	scx_sheetmetal::spline_inverse::inside		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): over the knot vectors' ends; the pin's NotSpline is unreachable
 solidcore::develop::inverse::radius	solidcore-kernel	develop/inverse.rs	96	3	sheetmetal	replaced	scx_sheetmetal::spline_walk::radius		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): the walk's radius, one helper
