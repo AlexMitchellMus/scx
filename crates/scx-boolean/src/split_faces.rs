@@ -927,9 +927,14 @@ fn planar_meets(
 /// uv route of [`imprint_curves`](crate::imprint_curves) meets them the same way): each
 /// meet's point on `c`. A procedural face is met the same way (PF1454): its cuts carry their
 /// sections' traced pcurves, and the meets are read through the definition's points. `None`
-/// for a cut with no pcurve in one piece (it crosses the surface's seam or a pole, or a
-/// closed form's curve on a procedural face, which the fitter does not take), or where a pair of ranges stays singular (a
-/// touch or a shared stretch), so the crossing is not answered.
+/// for a cut with no pcurve in one piece (it crosses the surface's seam, or a closed form's
+/// curve on a procedural face, which the fitter does not take), or where a pair of ranges
+/// stays singular (a touch or a shared stretch), so the crossing is not answered. A cut never
+/// runs through a pole here: a face holds a pole only on its boundary (a collapsed edge's
+/// vertex; a loop round a pole inside the face has no area in uv and is refused at finish,
+/// `LoopOrientation`), so the face's section ends there and the cut is in parts either side
+/// of it, each with its pcurve, as the pin's `merge_curves_on_surface` splits a curve at the
+/// pole before meeting it.
 fn uv_meets(
     view: scx_brep::Face<'_>,
     c: &Cut,

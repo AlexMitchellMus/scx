@@ -56733,3 +56733,11 @@ sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore
 ## ledger-blend-12 port slice 4 as built (12-06, area-ledger-blend-12-4): rails whose corners pass each other (pin #25824)
 
 - Ledger only. `refuse_corner_past_its_face` -> ported. Its re-pin delta (`RailEndsCross`, the fit `L r / (L + overlap)` less the fit margin) is `taken_whole::corners_take` where the corners are planes at one ball: the same fit, named before the blend, with tests in tests/taken_whole.rs and pin_move_pm1_8c (#25477). A probe of a 1 x 20 x 20 slab's twelve edges built Steiner's volume (to 1e-15) up to r 0.5 and refused r 0.51 to 1 naming 0.49 (0.5 less 1000 accuracies). The pin's other way in, a round ended on a plane carried on past its edge (#25137), ends on the squarer wall in scx and builds, so no scx rail is cut back past itself.
+
+## ledger-ops-6 slice 2 (12-07): cut_face through a pole, settled by dispatch
+
+- The pin's `merge_curves_on_surface` splits a curve at the surface's pole before meeting it in uv. In scx a face holds a pole only on its boundary, as a collapsed edge's vertex: a loop round a pole inside a face has no area in uv and finish refuses it (`LoopOrientation`). So `face_face`'s section of a tool through the pole ends there, the cut comes in parts either side of it, and each part has its own pcurve. `fit_pcurve`'s `CrossesPole` never reaches `split_faces`, and no split code is needed.
+- A probe confirmed it: a sphere tool's circle through the ball's north pole reaches `uv_meets` as two cuts that end at the pole.
+- Test: `split_faces::crossings_through_a_pole`. The ball is crossed by a cylinder, and by a second sphere tool through the pole (a meet at the pole). The pieces are checked against one tool at a time, and against the closed-form caps.
+- Left on `cut_face`: `SplitUnsupported::Crossing` where a uv pair stays singular off a plane (cuts touching, or sharing a stretch, on a curved face).
+- Seen in passing: testkit `made::sphere_cap` with a negative offset (a cap holding both poles) fails `LoopOrientation`, though its doc allows that offset.
