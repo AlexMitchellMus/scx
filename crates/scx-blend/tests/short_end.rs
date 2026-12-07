@@ -852,3 +852,178 @@ fn a_law_round_whose_rail_stops_at_the_upright_s_end() {
         }
     }
 }
+
+impl At {
+    /// The polygon of lines and arcs `segs` in the axes `[i, i + 1]` (mod 3) extruded along the third.
+    fn sweep(&self, i: usize, segs: Vec<Segment>, span: [f64; 2]) -> Brep {
+        let axes = [self.frame.x(), self.frame.y(), self.frame.z()].map(Vec3::from);
+        let frame = Frame::new(self.frame.origin(), axes[(i + 2) % 3], axes[i]).unwrap();
+        with_cx(|cx| {
+            let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+            scx_make::extrude(&region, &frame, Span::new(mm(span[0]), mm(span[1])), cx)
+                .unwrap()
+                .body
+        })
+    }
+
+    /// [`At::body`] with one face of the upright at the end vertex a cylinder of radius `r`
+    /// through the same vertex: 1 its back (axis along `x`, convex), 3 its back concave, 2 its
+    /// end (axis along `y`, convex).
+    fn curved(&self, s: [f64; 2], drop: f64, variant: u32, r: f64) -> Brep {
+        use scx_planar::Sense;
+        let q = Point2::new;
+        let h = 65.0 - TOP;
+        let base = {
+            let h0 = TOP - LOW;
+            let x = X + self.out;
+            let slab = self.prism(
+                1,
+                &[
+                    [Y[0] - s[1] * h0, LOW],
+                    [Y[1] - s[0] * h0, LOW],
+                    [Y[1], TOP],
+                    [Y[0], TOP],
+                ],
+                [-x, x],
+            );
+            let end = |k: f64| {
+                let mut pts = [
+                    [TOP, k * X],
+                    [TOP + drop, k * X],
+                    [TOP + drop, k * (X + 2.0 * self.out)],
+                    [TOP - 2.0 * drop, k * (X + 2.0 * self.out)],
+                ];
+                if k < 0.0 {
+                    pts.reverse();
+                }
+                self.prism(2, &pts, [-40.0, 40.0])
+            };
+            cut(&cut(&slab, &end(1.0)), &end(-1.0))
+        };
+        let w = (r * r - h * h).sqrt();
+        let up = match variant {
+            1 | 3 => {
+                let (c, ye, sense) = if variant == 1 {
+                    (q(Y[1] - r, TOP), Y[1] - r + w, Sense::Forward)
+                } else {
+                    (q(Y[1] + r, TOP), Y[1] + r - w, Sense::Reversed)
+                };
+                let segs = vec![
+                    Segment::line(q(Y[0], TOP), q(Y[1], TOP)),
+                    Segment::arc(c, q(Y[1], TOP), q(ye, 65.0), sense),
+                    Segment::line(q(ye, 65.0), q(Y[0], 65.0)),
+                    Segment::line(q(Y[0], 65.0), q(Y[0], TOP)),
+                ];
+                self.sweep(1, segs, [-X, X])
+            }
+            _ => {
+                let xe = X - r + w;
+                let segs = vec![
+                    Segment::line(q(TOP, -X), q(TOP, X)),
+                    Segment::arc(q(TOP, X - r), q(TOP, X), q(65.0, xe), Sense::Reversed),
+                    Segment::line(q(65.0, xe), q(65.0, -X)),
+                    Segment::line(q(65.0, -X), q(TOP, -X)),
+                ];
+                self.sweep(2, segs, [Y[0], Y[1]])
+            }
+        };
+        join(&base, &up)
+    }
+}
+
+/// Row LB54: PF1436's steeper leans with one of the upright's faces at the end vertex a
+/// cylinder through the same vertex, the vertex still of four edges: the back face bowed out
+/// (1) or in (3) about an axis along `x` through the back's top line, radius 50 or 200. The
+/// back's tangent plane at the vertex is the plane back's, so the rails reach the end plane
+/// first as before, and the round ends on the end plane alone: it takes the same prism as
+/// the plane upright's (the closed form), and leaves the curved back whole. The routed crease
+/// trim refused these `Crowded` (`short_face` read planes only). The pin builds each at the
+/// same volume (pin probe, 303f928276, `fillet_edges`; to 1e-9).
+#[test]
+fn a_curved_back_beside_the_short_end() {
+    for at in [At::world(), At::turned()] {
+        for variant in [1, 3] {
+            for r in [50.0, 200.0] {
+                for (s, d) in [(1.5, 2.0), (1.5, 2.5), (1.2, 2.5)] {
+                    let drop = 2.0;
+                    let what = format!("variant {variant} radius {r} lean {s} size {d}");
+                    let b = at.curved([s, 0.25], drop, variant, r);
+                    let e = at.edge(&b, [s, 0.25], drop, 1, 1.0);
+                    let out =
+                        blended(&b, &[e], d, true).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                    assert_eq!(counts(&out), [13, 30, 19], "{what}");
+                    let want = vol(&b) - at.section(s, drop, d, true) * at.length(s, drop);
+                    assert_solid(&out, want, &what);
+                }
+            }
+        }
+    }
+    // the pin's volumes, world frame
+    let at = At::world();
+    for (variant, r, s, d, pin) in [
+        (1, 50.0, 1.5, 2.0, 22_380.566_800_487),
+        (1, 200.0, 1.2, 2.5, 26_684.511_172_178),
+        (3, 50.0, 1.5, 2.5, 29_190.345_917_117),
+        (3, 200.0, 1.5, 2.0, 26_575.399_262_474),
+    ] {
+        let b = at.curved([s, 0.25], 2.0, variant, r);
+        let out = blended(&b, &[at.edge(&b, [s, 0.25], 2.0, 1, 1.0)], d, true).unwrap();
+        assert!(
+            (vol(&out) - pin).abs() < 1e-8,
+            "variant {variant} radius {r} lean {s} size {d}: {}",
+            vol(&out)
+        );
+    }
+}
+
+/// Row LB54, not yet built: the upright's end face a cylinder through the end vertex (axis
+/// along `y` through the end's foot line). The rails reach it first, so the round ends on the
+/// curved end face alone, cut by its surface continued (the pin's open end); the crease trim
+/// caps on a plane only at a vertex of four edges, and refuses `Crowded` today. The pin builds
+/// it (pin probe, 303f928276, valid at Level2): radius 50, lean 1.5, drop 2, size 2.
+#[test]
+#[ignore = "LB54: a curved end face at a vertex of four edges is refused Crowded; the pin builds it"]
+fn a_curved_end_face_at_the_short_end() {
+    let at = At::world();
+    let b = at.curved([1.5, 0.25], 2.0, 2, 50.0);
+    let e = at.edge(&b, [1.5, 0.25], 2.0, 1, 1.0);
+    let out = blended(&b, &[e], 2.0, true).unwrap();
+    assert_eq!(counts(&out), [13, 30, 19]);
+    assert!(
+        (vol(&out) - 21_390.552_053_438).abs() < 1e-8,
+        "{}",
+        vol(&out)
+    );
+}
+
+/// Row PF1984: the back leaning in (lean -0.25, drop 4), its edge rounded 1. The round ends on
+/// the upright's end plane `x = 10`, the wall squarer to the edge, and takes the prism between
+/// `x = 10` and `x = 14` (0.814222323155). The pin ends it on the upright's back `y = 17.9`
+/// instead, carried down below the top (`bug:blend-end-wall-by-order-round-the-vertex`): it
+/// takes 0.714570823 (pin probe, 303f928276) and leaves the round's part across that plane
+/// standing, a square edge along the chamfer from the corner to (13.416, 17.9, 25.584).
+///
+/// The upright's back bowed out or in (radius 50 or 200, row LB54) is the same body at and
+/// below the top, and its tangent plane at the corner is `y = 17.9`: the round ends on
+/// `x = 10` the same, beside the curved back (`free_cap::walls`). The free cap square to the
+/// edge took 0.836426536 there before. The pin takes 0.721486513 bowed out at radius 50, and
+/// refuses it bowed in (`ExecutiveStepFailed`).
+#[test]
+fn a_back_leaning_in_ends_its_round_on_the_squarer_wall() {
+    for at in [At::world(), At::turned()] {
+        for (variant, r) in [(0, 0.0), (1, 50.0), (1, 200.0), (3, 50.0), (3, 200.0)] {
+            let what = format!("lean -0.25 variant {variant} radius {r}");
+            let b = if variant == 0 {
+                at.body([-0.25, 0.25], 4.0)
+            } else {
+                at.curved([-0.25, 0.25], 4.0, variant, r)
+            };
+            let e = at.edge(&b, [-0.25, 0.25], 4.0, 1, 1.0);
+            let out = blended(&b, &[e], 1.0, true).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert_eq!(counts(&out), [13, 30, 19], "{what}");
+            let removed = at.section(-0.25, 4.0, 1.0, true) * at.length(-0.25, 4.0);
+            assert!((removed - 0.814_222_323_155).abs() < 1e-9, "{removed}");
+            assert_solid(&out, vol(&b) - removed, &what);
+        }
+    }
+}

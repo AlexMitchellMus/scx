@@ -169,7 +169,7 @@ use scx_brep::{
 use scx_curve::{Circle, Curve, Line};
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, Turn, extrude, polyhedron, revolve};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -478,6 +478,10 @@ struct Cut {
     /// neighbour whose wall this plane is. Each region is cut on the other's wall, so the two
     /// are taken away in either order.
     wall: Option<EdgeId>,
+    /// At a vertex of four edges capped on one planar end face alone ([`short_face`]), the
+    /// other end face where it is curved: the order of the two was read from its tangent plane
+    /// at the vertex, so the region must leave it whole (checked after the Boolean, [`take`]).
+    beside: Option<FaceId>,
 }
 
 /// At a turn of two circular rounds of unequal radii ([`crossed`], row `PF1438`): the
@@ -629,6 +633,8 @@ struct Ready {
     cuts_of: Vec<[Option<(FaceId, VertexId)>; 2]>,
     /// The faces each region runs off across a cliff, by round (row `BL16-rest`).
     cliffs_of: Vec<[Option<FaceId>; 2]>,
+    /// The curved end faces each region must leave whole, with their vertex ([`Cut::beside`]).
+    besides_of: Vec<[Option<(FaceId, VertexId)>; 2]>,
     flats: Flats,
     tol: f64,
     /// Every chain concave: the regions are added to the body, not taken away (row `BL36d`).
@@ -970,10 +976,12 @@ fn cut_rounds(
             if whole {
                 break;
             }
+            // the tangent planes at a crowded end vertex's curved faces ([`short_face`])
+            let tangents = curved_tangents(body, r, v, budget, cx.stop)?;
             let cut: Cut = loop {
                 // an end face written as a NURBS surface is read (`flat`) when a cut first
                 // asks for it, and the cut tried again
-                match end_cut(body, plan, &rounds, r, v, &flats, tol) {
+                match end_cut(body, plan, &rounds, r, v, &flats, &tangents, tol) {
                     Ok(c) => break c,
                     Err(RollWhy::NotPlane { face }) if !flats.tried(face) => {
                         flats.plane(body, face, r.chain, budget, cx)?;
@@ -1059,6 +1067,8 @@ fn prepare(
     let mut cuts_of: Vec<[Option<(FaceId, VertexId)>; 2]> = Vec::with_capacity(rounds.len());
     // the faces each region runs off across a cliff, by round (row BL16-rest)
     let mut cliffs_of: Vec<[Option<FaceId>; 2]> = Vec::with_capacity(rounds.len());
+    // the curved end faces each region leaves whole, by round
+    let mut besides_of: Vec<[Option<(FaceId, VertexId)>; 2]> = Vec::with_capacity(rounds.len());
     let ends_cuts = ends_of.clone();
     for (r, cuts) in rounds.iter().zip(ends_of) {
         budget.charge(1)?;
@@ -1070,17 +1080,12 @@ fn prepare(
             };
             region(r, &[c0, c1], budget, cx)
         };
-        // a run-on that does not make its region answers the refusal it had before
-        let ran_on = r
-            .ends
-            .into_iter()
-            .zip(cuts)
-            .find_map(|(v, c)| c.and_then(|c| c.past).map(|_| v));
-        let made = match (made, ran_on) {
-            (Ok(Ok(w)), _) => w,
-            (Ok(Err(_)) | Err(_), Some(v)) => return Err(refuse(RollWhy::Cap { vertex: v })),
-            (Ok(Err(why)), None) => return Err(refuse(why)),
-            (Err(cause), None) => {
+        // a region that is not made, run on or not, answers its own cause (row PF1965: a
+        // run-on's was named `Cap`, which hid it)
+        let made = match made {
+            Ok(Ok(w)) => w,
+            Ok(Err(why)) => return Err(refuse(why)),
+            Err(cause) => {
                 return Err(InsertError::Crease {
                     chain: r.chain,
                     cause,
@@ -1093,6 +1098,11 @@ fn prepare(
             *slot = c.and_then(|c| c.past).map(|g| (g, v));
         }
         cuts_of.push(pasts);
+        let mut besides = [None; 2];
+        for ((slot, v), c) in besides.iter_mut().zip(r.ends).zip(cuts) {
+            *slot = c.and_then(|c| c.beside).map(|g| (g, v));
+        }
+        besides_of.push(besides);
         // a region off a face across its cliff runs off both faces it rounds: the faces
         // across either one's edges are its creases
         let cliff = cuts.iter().flatten().any(|c| c.cliff.is_some());
@@ -1165,6 +1175,7 @@ fn prepare(
         regions,
         cuts_of,
         cliffs_of,
+        besides_of,
         flats,
         tol,
         fill,
@@ -1187,6 +1198,7 @@ fn take(
         regions,
         cuts_of,
         cliffs_of,
+        besides_of,
         flats,
         tol,
         fill,
@@ -1235,14 +1247,10 @@ fn take(
         // perf: PF1215 (SD7): a curved law's net region costs 3.3-21.4x the pin's op, nearly
         // all of it this Boolean's tangent contact between each support plane and the net
         // along its v rim (the rail)
+        // a Boolean that does not finish, run on or not, answers its own typed cause (row
+        // PF1965: a run-on's was named `Cap`, which hid an `SsiPair` refusal)
         let done = match boolean(&at, w, op, cx) {
             Ok(done) => done,
-            // a run-on the Boolean does not finish answers the refusal it had before
-            Err(e) if e.kind() == ErrorKind::Unsupported && ran_on.is_some() => {
-                return Err(refuse(RollWhy::Cap {
-                    vertex: ran_on.unwrap_or(r.ends[0]),
-                }));
-            }
             Err(e) => {
                 return Err(InsertError::Crease {
                     chain: r.chain,
@@ -1283,6 +1291,27 @@ fn take(
             &done.changes,
         ) {
             return Err(refuse(RollWhy::Blocked { face }));
+        }
+        // a region capped on one end face alone beside a curved one, decided from that face's
+        // tangent plane at the vertex: had the round met the curved face, the Boolean would
+        // have changed it, and the end is crowded after all (row `LB54`)
+        for (g, v) in besides_of
+            .get(i)
+            .copied()
+            .unwrap_or([None; 2])
+            .into_iter()
+            .flatten()
+        {
+            let f = &done.changes.faces;
+            if f.replaced
+                .iter()
+                .map(|(id, _)| *id)
+                .chain(f.split.iter().map(|s| s.from))
+                .chain(f.removed.iter().copied())
+                .any(|id| id == g)
+            {
+                return Err(refuse(RollWhy::Crowded { vertex: v }));
+            }
         }
         // a concave round's region adds only its round: a face left of the region alone, not
         // its round (its side on a support past the face's edge, over a pocket or past a rim),
@@ -1503,6 +1532,7 @@ pub(crate) fn tangent_ring(
         gap: None,
         crossing: None,
         wall: None,
+        beside: None,
     };
     let region = turned_region(&r, &t, &[Some(cut), None], budget, cx)
         .map_err(|cause| InsertError::Crease { chain: 0, cause })?;
@@ -2660,6 +2690,7 @@ fn end_cut(
     r: &Round,
     v: VertexId,
     flats: &Flats,
+    tangents: &[(FaceId, Vec3)],
     tol: f64,
 ) -> Check<Cut> {
     let Some(vx) = body.vertex(v) else {
@@ -2737,8 +2768,18 @@ fn end_cut(
                 // body under the other face: its rail on the support away from that face
                 // meets the plane inside its own face
                 [f0, f1] if short => {
-                    return short_face(body, r, v, at, [*f0, *f1], tol)
-                        .and_then(|(g, n)| plane_cap(r, v, at, g, n))
+                    return short_face(body, r, v, at, [*f0, *f1], tangents, tol)
+                        .and_then(|(g, n)| {
+                            let other = if g == *f0 { *f1 } else { *f0 };
+                            let curved = !matches!(
+                                body.face(other).map(scx_brep::Face::surface),
+                                Some(Surface::Plane(_))
+                            );
+                            plane_cap(r, v, at, g, n).map(|c| Cut {
+                                beside: curved.then_some(other),
+                                ..c
+                            })
+                        })
                         .ok_or(RollWhy::Crowded { vertex: v });
                 }
                 _ if short => return Err(RollWhy::Crowded { vertex: v }),
@@ -2826,14 +2867,20 @@ fn short_face(
     v: VertexId,
     at: Point3,
     faces: [FaceId; 2],
+    tangents: &[(FaceId, Vec3)],
     tol: f64,
 ) -> Option<(FaceId, Vec3)> {
     let (d, _, _) = at_end(r, v);
+    // a planar face's plane; a curved one's tangent plane at `v` ([`curved_tangents`]), which
+    // decides the order only: the round is capped on a planar face alone
     let normals = faces.map(|f| match body.face(f).map(scx_brep::Face::surface) {
-        Some(Surface::Plane(p)) => Some(Vec3::from(p.frame().z())),
-        _ => None,
+        Some(Surface::Plane(p)) => Some((Vec3::from(p.frame().z()), true)),
+        _ => tangents
+            .iter()
+            .find(|(g, _)| *g == f)
+            .map(|(_, n)| (*n, false)),
     });
-    let [Some(n0), Some(n1)] = normals else {
+    let [Some((n0, flat0)), Some((n1, flat1))] = normals else {
         return None;
     };
     // how far back from `v` along the edge rail `k` meets the plane of normal `n` through `at`
@@ -2849,10 +2896,62 @@ fn short_face(
         first[1] &= b1 > b0 + tol;
     }
     match first {
-        [true, false] => Some((faces[0], n0)),
-        [false, true] => Some((faces[1], n1)),
+        [true, false] if flat0 => Some((faces[0], n0)),
+        [false, true] if flat1 => Some((faces[1], n1)),
         _ => None,
     }
+}
+
+/// The unit normals at the end vertex `v` of the round `r` of each curved face there that is
+/// not one of `r`'s own, where `v` has four edges ([`short_face`]'s two end faces, one of them
+/// curved: row `LB54`): each face's surface read at the vertex's foot on it. Empty at any
+/// other vertex, or where a face's foot is not found (the end is then crowded).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn curved_tangents(
+    body: &Brep,
+    r: &Round,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(FaceId, Vec3)>, InsertError> {
+    let Some(vx) = body.vertex(v) else {
+        return Ok(Vec::new());
+    };
+    let mut es: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
+    es.sort_unstable();
+    es.dedup();
+    if es.len() != 4 || r.turned.is_some() || r.taper.is_some() {
+        return Ok(Vec::new());
+    }
+    let mut faces: Vec<FaceId> = es
+        .iter()
+        .filter_map(|e| body.edge(*e))
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .filter(|f| !r.faces.contains(f))
+        .collect();
+    faces.sort_unstable();
+    faces.dedup();
+    let at = vx.point();
+    let mut out = Vec::with_capacity(faces.len());
+    for f in faces {
+        let Some(s) = body.face(f).map(scx_brep::Face::surface) else {
+            continue;
+        };
+        if matches!(s, Surface::Plane(_)) {
+            continue;
+        }
+        budget.charge(1)?;
+        let Some(inv) = crate::foot::on_surface(s.invert(at, None, None, budget, stop))? else {
+            continue;
+        };
+        if let Some(n) = s.normal(inv.foot().at, [Approach::Above; 2]) {
+            out.push((f, n.as_vec()));
+        }
+    }
+    Ok(out)
 }
 
 /// The cap on the planar end face `g` of the straight round `r` whose rail runs out at `v`
@@ -2887,6 +2986,7 @@ fn plane_cap(r: &Round, v: VertexId, at: Point3, g: FaceId, n: Vec3) -> Option<C
         gap: None,
         crossing: None,
         wall: None,
+        beside: None,
     })
 }
 
@@ -2908,6 +3008,7 @@ fn section_cut(r: &Round, v: VertexId, at: Point3) -> Cut {
         gap: None,
         crossing: None,
         wall: None,
+        beside: None,
     }
 }
 
@@ -2982,6 +3083,7 @@ fn line_cap(
             gap: None,
             crossing: None,
             wall: None,
+            beside: None,
         });
     }
     // run on: square to the edge, past every point of the body; a circular round at a
@@ -3096,6 +3198,7 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
         gap: None,
         crossing: None,
         wall: None,
+        beside: None,
     })
 }
 
@@ -3187,6 +3290,7 @@ fn crease_end(
             gap: None,
             crossing: None,
             wall: None,
+            beside: None,
         });
     }
     None
@@ -3326,6 +3430,7 @@ fn turned_cap(
         gap: None,
         crossing: None,
         wall: None,
+        beside: None,
     })
 }
 
@@ -3883,6 +3988,7 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
         gap: None,
         crossing: None,
         wall: None,
+        beside: None,
     })
 }
 
@@ -4106,6 +4212,7 @@ impl TurnWalls {
             gap: None,
             crossing: None,
             wall: Some(o.edge),
+            beside: None,
         }
     }
 }
@@ -4189,6 +4296,7 @@ fn uneven(o: &Round, at: Point3, w: &TurnWalls, tol: f64) -> Option<Cut> {
         }),
         crossing: None,
         wall: None,
+        beside: None,
     })
 }
 
@@ -4248,6 +4356,7 @@ fn crossed(r: &Round, o: &Round, at: Point3, w: &TurnWalls) -> Option<Cut> {
             reach: 3.1 * longest / sin,
         }),
         wall: None,
+        beside: None,
     })
 }
 
@@ -4271,6 +4380,7 @@ fn corner_piece(
             gap: None,
             crossing: None,
             wall: None,
+            beside: None,
         };
         // the start cut keeps what is past it along the edge, the end cut what is before it:
         // the prism within the reach of the vertex either way
@@ -5020,6 +5130,7 @@ mod tests {
             gap: None,
             crossing: None,
             wall: None,
+            beside: None,
         };
         let r = Round {
             chain: 0,

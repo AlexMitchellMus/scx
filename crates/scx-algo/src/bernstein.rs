@@ -169,6 +169,36 @@ fn binomials(n: usize) -> &'static [f64] {
     }
 }
 
+/// [`Bernstein2::mul_within`] of two bicubics scaled by their binomials
+/// ([`Bernstein2::bicubic`]): the same sums in the same order as [`accumulate`] (`a`'s row,
+/// `b`'s row, `a`'s column), in arrays of the known sizes, then over the product's
+/// binomials; the coefficients row by row (row SD157: the patches a NURBS inversion bounds
+/// are bicubic, and the general loop's slices and allocations were most of its work).
+fn bicubic_product(a: &[[f64; 4]; 4], b: &[[f64; 4]; 4]) -> Vec<f64> {
+    let mut out = [[0.0_f64; 7]; 7];
+    for (ia, ra) in a.iter().enumerate() {
+        for (ib, rb) in b.iter().enumerate() {
+            let Some(row) = out.get_mut(ia + ib) else {
+                continue;
+            };
+            for (ja, &x) in ra.iter().enumerate() {
+                let Some(slots) = row.get_mut(ja..ja + 4) else {
+                    continue;
+                };
+                for (slot, &y) in slots.iter_mut().zip(rb) {
+                    *slot += x * y;
+                }
+            }
+        }
+    }
+    let b6 = binomials(6);
+    let mut flat = Vec::with_capacity(49);
+    for (row, &bi) in out.iter().zip(b6) {
+        flat.extend(row.iter().zip(b6).map(|(&x, &bj)| x / (bi * bj)));
+    }
+    flat
+}
+
 /// [`Bernstein2::mul_within`]'s sums for `other`'s rows `N` long: `a`'s rows `wa` long into
 /// `out`'s `w` long, each coefficient's terms in `a`'s order (`a`'s row, then its column).
 fn accumulate<const N: usize>(a: &[f64], b: &[f64], (wa, w): (usize, usize), out: &mut [f64]) {
@@ -337,6 +367,22 @@ impl Bernstein2 {
         self.c.chunks(self.dv + 1)
     }
 
+    /// A bicubic's coefficients times their binomials, as [`Self::mul_within`] scales them
+    /// (`(c C(3, i)) C(3, j)`); `None` for other degrees.
+    fn bicubic(&self) -> Option<[[f64; 4]; 4]> {
+        if (self.du, self.dv) != (3, 3) {
+            return None;
+        }
+        let b = binomials(3);
+        let mut out = [[0.0; 4]; 4];
+        for ((row, r), &bi) in out.iter_mut().zip(self.rows()).zip(b) {
+            for ((slot, &x), &bj) in row.iter_mut().zip(r).zip(b) {
+                *slot = x * bi * bj;
+            }
+        }
+        Some(out)
+    }
+
     /// The smallest coefficient: a lower bound of the polynomial on the square.
     #[must_use]
     pub fn min_coefficient(&self) -> f64 {
@@ -429,6 +475,9 @@ impl Bernstein2 {
         let (du, dv) = (self.du + other.du, self.dv + other.dv);
         if du > bound || dv > bound {
             return Err(invalid(Invalid::Unrepresentable));
+        }
+        if let (Some(a), Some(b)) = (self.bicubic(), other.bicubic()) {
+            return Self::new_within(du, dv, bicubic_product(&a, &b), bound);
         }
         // each factor's coefficients times their binomials, once: `(c C(du, i)) C(dv, j)`,
         // the same products in the same order as scaling at every use, so the same bits
