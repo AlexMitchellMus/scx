@@ -35,7 +35,7 @@ use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion};
+use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::domain::ParamDomain;
@@ -2736,6 +2736,75 @@ fn past_end(rail: &FaceRail, k: usize, cyl: &Cylinder) -> Option<f64> {
     past.then_some(t)
 }
 
+/// `over`, line `l`'s run, continued past its end `k` to where the line leaves the ball of
+/// radius `r` about `centre` (never shortened), or `over` itself where the line misses
+/// that ball.
+fn run_on_within(l: &Line, over: Extent1d, k: usize, centre: Point3, r: f64) -> Extent1d {
+    let (w, d) = (l.origin() - centre, l.direction());
+    let (a, b, c) = (d.dot(d), 2.0 * w.dot(d), w.dot(w) - r * r);
+    let disc = b * b - 4.0 * a * c;
+    if !(a > 0.0 && disc >= 0.0) {
+        return over;
+    }
+    // the roots without cancellation
+    let q = -0.5 * (b + b.signum() * disc.sqrt());
+    let roots = [q / a, if q == 0.0 { q / a } else { c / q }];
+    let (lo, hi) = (roots[0].min(roots[1]), roots[0].max(roots[1]));
+    let run = if k == 0 {
+        Extent1d::new(lo.min(over.min()), over.max())
+    } else {
+        Extent1d::new(over.min(), hi.max(over.max()))
+    };
+    run.unwrap_or(over)
+}
+
+/// The crossing of shared rails `a` and `b` beyond their runs: of two lines (row `PF933`,
+/// [`line_crossing`]), or of a line and a circle (row `PF1602`, [`line_circle_crossing`]:
+/// two concave rounds across a convex sharp edge, one's shared rail a ruling of their
+/// cylinder support, the other's a circle of it). `None` for two circles.
+fn past_crossing(a: &FaceRail, b: &FaceRail) -> Option<(Point3, f64)> {
+    match (&a.curve, &b.curve) {
+        (Curve::Line(_), Curve::Line(_)) => line_crossing(a, b),
+        (Curve::Line(l), Curve::Circle(c)) | (Curve::Circle(c), Curve::Line(l)) => {
+            line_circle_crossing(l, c)
+        }
+        _ => None,
+    }
+}
+
+/// Where line `l` passes circle `c`: the line's point in the circle's plane and its foot on
+/// the circle, their middle and how far apart they are. `None` where the line runs along
+/// the plane or meets it on the circle's axis.
+fn line_circle_crossing(l: &Line, c: &Circle) -> Option<(Point3, f64)> {
+    let (o, n) = (c.frame().origin(), c.frame().z().as_vec());
+    let along = n.dot(l.direction());
+    if !(along.abs() > 0.0) {
+        return None;
+    }
+    let p = l.origin() + l.direction() * (n.dot(o - l.origin()) / along);
+    let w = p - o;
+    let across = w - n * n.dot(w);
+    let len = across.length();
+    if !(len > 0.0) {
+        return None;
+    }
+    let q = o + across * (c.radius().mm() / len);
+    Some((p + (q - p) * 0.5, (q - p).length()))
+}
+
+/// The foot of `p` on line or circle rail `rail`, past its run as well (a circle's in the
+/// period of its run): its parameter and distance. `None` for a rail of another kind.
+fn past_foot(rail: &FaceRail, p: Point3) -> Option<(f64, f64)> {
+    match &rail.curve {
+        Curve::Line(_) => line_foot(rail, p),
+        Curve::Circle(c) => {
+            let f = *c.invert(p, None).foot();
+            Some((in_run(rail, f.at), f.distance))
+        }
+        _ => None,
+    }
+}
+
 /// The crossing of the lines of shared rails `a` and `b` beyond their runs (row `PF933`):
 /// the middle of their nearest points, and how far apart those are. `None` for a rail that is
 /// no line, or two parallel lines.
@@ -2799,7 +2868,7 @@ fn rail_stops(
         }
         // a linear rolling-ball law's cone (row PF712): the line's roots on the quadric
         (ExactRound::Cone(c), _) => crate::law_turn::rail_on_cone(rail, k, c).map(|t| (t, true)),
-        (ExactRound::Torus(_), Cut::Marched) => {
+        (ExactRound::Torus(torus), Cut::Marched) => {
             let Some(domain) = face_box(fd) else {
                 return Ok(None);
             };
@@ -2808,9 +2877,22 @@ fn rail_stops(
             } else {
                 rail.over.max()
             };
+            // beside a reflex angle a line rail meets the torus past its end, as on a
+            // cylinder ([`past_end`]): it is searched on past end `k` as far as it stays
+            // inside the ball about the torus's centre that holds the whole torus
+            let over = match &rail.curve {
+                Curve::Line(l) => run_on_within(
+                    l,
+                    rail.over,
+                    k,
+                    torus.frame().origin(),
+                    torus.major().mm() + torus.minor().mm(),
+                ),
+                _ => rail.over,
+            };
             first_meeting(
                 &rail.curve,
-                rail.over,
+                over,
                 from,
                 (&fd.surface, domain),
                 res,
@@ -3011,7 +3093,7 @@ fn exact_side_turn(
     };
     let low = d1.curve.point(td);
     let (c, cgap) = if past {
-        line_crossing(s0, d0).ok_or(apart)?
+        past_crossing(s0, d0).ok_or(apart)?
     } else {
         crossing(s0, d0, vertex, budget, stop)?
     };
@@ -3091,8 +3173,8 @@ fn exact_side_turn(
     // the shared rails at the crossing
     let ((t_s0, ds), (t_d0, dd)) = if past {
         (
-            line_foot(s0, c).ok_or(CornerError::Faces)?,
-            line_foot(d0, c).ok_or(CornerError::Faces)?,
+            past_foot(s0, c).ok_or(CornerError::Faces)?,
+            past_foot(d0, c).ok_or(CornerError::Faces)?,
         )
     } else {
         (

@@ -2177,6 +2177,27 @@ fn ready(
         };
         *slot = crate::turned_back::turned_back(body, run, v, f, c.others(), tol);
     }
+    // an end on its end face that no rail turned back at, whose rail stopped past the vertex
+    for (end, v) in [(0, verts.0), (1, verts.1)] {
+        if kinds.get(end).copied().flatten() == Some(CornerKind::End(EndKind::OnEndFace))
+            && turned.get(end).is_some_and(Option::is_none)
+            && seams.get(end).is_some_and(Option::is_none)
+            && let Some(f) = crate::runout::end_face(body, plan, v, e)
+        {
+            stopped_past(
+                body,
+                run,
+                (v, f, end),
+                &mut runs,
+                &mut crossed_past,
+                &mut owed,
+                |k| leave(k, end).is_some(),
+                (tv, tol),
+                budget,
+                stop,
+            )?;
+        }
+    }
     for (end, tb) in turned.iter().enumerate() {
         if let Some(tb) = tb {
             if let Some(slot) = runs.get_mut(tb.rail).and_then(|r| r.get_mut(end)) {
@@ -5985,6 +6006,86 @@ fn spoke_or(
         .ok_or(crate::runout::Missed::PastFar(t))?;
     *slot = Some(at);
     Ok(t)
+}
+
+/// At an end on end face `f` at vertex `v` (end `end` of `run`), a rail that stopped on its
+/// own face's boundary past the vertex without leaving it ([`crate::runout::stops_past`]):
+/// #2843's chamfer clear of the seam, whose rail on the flat runs on past the end disc to
+/// the seam. It ends where it crosses the end face's surface, as a run-out rail does
+/// ([`crate::runout::crossing`]): its run's end there, whether past the face (row `TB16`),
+/// and the proof a tangent seam's test owes. Where it crosses none, the stop is read as
+/// before; a crossing that could not be read refuses the end, never read as none.
+#[allow(clippy::too_many_arguments)]
+fn stopped_past(
+    body: &Brep,
+    run: &Run,
+    (v, f, end): (VertexId, FaceId, usize),
+    runs: &mut [[f64; 2]; 2],
+    crossed_past: &mut [bool; 2],
+    owed: &mut [[Option<Owed>; 2]; 2],
+    left: impl Fn(usize) -> bool,
+    (tv, tol): ([f64; 2], f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), GeomError> {
+    let reach = 4.0 * tol + run.bound();
+    let Some(&t_v) = tv.get(end) else {
+        return Ok(());
+    };
+    for (k, traced) in run.ends().iter().enumerate() {
+        let Some(at @ TraceEnd::Boundary { bracket: [a, b] }) = traced.get(end) else {
+            continue;
+        };
+        let Some(&inner) = runs.get(k).and_then(|r| r.get(1 - end)) else {
+            continue;
+        };
+        if !crate::runout::stops_past(at, end, t_v, left(k)) {
+            continue;
+        }
+        let crossed = crate::runout::crossing(
+            body,
+            run,
+            k,
+            f,
+            v,
+            [t_v, 0.5 * (a + b), inner],
+            reach,
+            budget,
+            stop,
+        );
+        // a crossing short of the vertex, by more than the trace's bracket, is not this end's
+        // (an upright round's rail stopped past its end face's edge crosses the face's
+        // surface back inside the run): the stop is read as before
+        let (t, beyond) = match crossed.value {
+            Ok(got) => got,
+            Err(crate::runout::Missed::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+            Err(crate::runout::Missed::Stopped) => return Err(GeomError::Stopped),
+            Err(crate::runout::Missed::Unread) => {
+                return Err(GeomError::RunOut {
+                    edge: run.edge(),
+                    face: f,
+                });
+            }
+            Err(_) => continue,
+        };
+        let short = if end == 0 { t - t_v } else { t_v - t };
+        if short > (b - a).abs() {
+            continue;
+        }
+        if let Some(slot) = runs.get_mut(k).and_then(|r| r.get_mut(end)) {
+            *slot = t;
+        }
+        if beyond && let Some(slot) = crossed_past.get_mut(end) {
+            *slot = true;
+        }
+        if let (Some(o), Some(slot)) = (
+            crossed.retried,
+            owed.get_mut(k).and_then(|e| e.get_mut(end)),
+        ) {
+            *slot = Some(o);
+        }
+    }
+    Ok(())
 }
 
 /// The end face at an [`EndKind::OnEndFace`] vertex `v`: the one face every edge of the

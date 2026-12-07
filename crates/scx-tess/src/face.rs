@@ -28,7 +28,7 @@ use crate::cdt::{CdtError, Lenient, triangulate_as};
 pub(crate) use crate::curved::Written;
 use crate::curved::{
     CornerPole, Corners, Held, Lines, Points, Rules, SLACK, Split, TriCorners, curved_face, folds,
-    gather, refine,
+    gather, refine, side_key,
 };
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{Grid, Grids};
@@ -764,6 +764,21 @@ fn rounds<T>(
             wire_points,
             pinched: Vec::new(),
         };
+        // A face meshed before a cusp strip's face in this round may have asked a cut of the
+        // strip's unresolved part ([`crate::curved::Points::unresolved`]): it is not made.
+        if !done.points.unresolved.is_empty() {
+            let positions = &done.mesh.positions;
+            let unresolved = &done.points.unresolved;
+            let kept = |c: &Split| match (
+                positions.get(c.ends[0] as usize),
+                positions.get(c.ends[1] as usize),
+            ) {
+                (Some(&p), Some(&q)) => unresolved.binary_search(&side_key(p, q)).is_err(),
+                _ => true,
+            };
+            done.points.splits.retain(kept);
+            done.points.stations.retain(kept);
+        }
         let asked = !(done.points.splits.is_empty() && done.points.stations.is_empty());
         if !asked || cuts >= CUT_ROUNDS {
             let folds = finish(&mut done, budget)?;

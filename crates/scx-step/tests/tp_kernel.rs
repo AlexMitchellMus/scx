@@ -929,28 +929,179 @@ fn can_with_its_lid_at(lid_z: f64) -> Exchange {
     exchange(&w.s)
 }
 
-/// The pin's `a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read` (PF1642), as
-/// far as scx goes with it: the pin refuses the can whose lid lies 1.5 mm off its rim and
-/// brings in its bottom and wall as surfaces. scx builds that can as the solid, the rim's
-/// accuracy raised to the 1.5 mm gap and noted past the ratio (its import's rule for a gap
-/// it encloses), so the option leaves it alone: only a refused build is kept as surfaces.
+/// The can of [`can_with_its_lid_at`] with a cavity, a 1 mm ball at its middle (a sphere of
+/// one face about +z, its seam a half meridian used both ways), written as a
+/// `BREP_WITH_VOIDS` whose void is used through an `ORIENTED_CLOSED_SHELL` `.F.` (the pin's
+/// `hollow_can_with_its_lid_at`).
+fn hollow_can_with_its_lid_at(lid_z: f64) -> Exchange {
+    let mut w = W {
+        s: format!(
+            "#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#5=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#7=CARTESIAN_POINT('',(5.,0.,0.));
+#8=VERTEX_POINT('',#7);
+#9=CIRCLE('',#5,5.);
+#10=EDGE_CURVE('',#8,#8,#9,.T.);
+#11=ORIENTED_EDGE('',*,*,#10,.F.);
+#12=EDGE_LOOP('',(#11));
+#13=FACE_OUTER_BOUND('',#12,.T.);
+#14=PLANE('',#5);
+#15=ADVANCED_FACE('Bottom',(#13),#14,.F.);
+#16=ORIENTED_EDGE('',*,*,#10,.T.);
+#17=EDGE_LOOP('',(#16));
+#18=FACE_BOUND('',#17,.T.);
+#19=CYLINDRICAL_SURFACE('',#5,5.);
+#20=ADVANCED_FACE('Wall',(#18,#37),#19,.T.);
+#30=CARTESIAN_POINT('',(0.,0.,10.));
+#31=AXIS2_PLACEMENT_3D('',#30,#2,#3);
+#32=CARTESIAN_POINT('',(5.,0.,10.));
+#33=VERTEX_POINT('',#32);
+#34=CIRCLE('',#31,5.);
+#35=EDGE_CURVE('',#33,#33,#34,.T.);
+#36=ORIENTED_EDGE('',*,*,#35,.F.);
+#37=FACE_BOUND('',#38,.T.);
+#38=EDGE_LOOP('',(#36));
+#39=ORIENTED_EDGE('',*,*,#35,.T.);
+#40=EDGE_LOOP('',(#39));
+#41=FACE_OUTER_BOUND('',#40,.T.);
+#42=CARTESIAN_POINT('',(0.,0.,{lid_z:?}));
+#43=AXIS2_PLACEMENT_3D('',#42,#2,#3);
+#44=PLANE('',#43);
+#45=ADVANCED_FACE('Lid',(#41),#44,.T.);
+#21=CLOSED_SHELL('',(#15,#20,#45));
+#1001=CARTESIAN_POINT('',(0.,0.,5.));
+#1004=AXIS2_PLACEMENT_3D('',#1001,#2,#3);
+#1005=SPHERICAL_SURFACE('',#1004,1.);
+#1006=CARTESIAN_POINT('',(0.,0.,6.));
+#1007=VERTEX_POINT('',#1006);
+#1008=CARTESIAN_POINT('',(0.,0.,4.));
+#1009=VERTEX_POINT('',#1008);
+#1010=DIRECTION('',(0.,1.,0.));
+#1011=AXIS2_PLACEMENT_3D('',#1001,#1010,#1012);
+#1012=DIRECTION('',(1.,0.,0.));
+#1013=CIRCLE('',#1011,1.);
+#1016=EDGE_CURVE('',#1007,#1009,#1013,.T.);
+#1014=ORIENTED_EDGE('',*,*,#1016,.T.);
+#1015=ORIENTED_EDGE('',*,*,#1016,.F.);
+#1017=EDGE_LOOP('',(#1014,#1015));
+#1018=FACE_OUTER_BOUND('',#1017,.T.);
+#1019=ADVANCED_FACE('',(#1018),#1005,.T.);
+#1020=CLOSED_SHELL('',(#1019));
+#1200=ORIENTED_CLOSED_SHELL('',*,#1020,.F.);
+#22=BREP_WITH_VOIDS('Can',#21,(#1200));
+"
+        ),
+        n: 2000,
+    };
+    w.rep(&[22], 1e-7, false);
+    exchange(&w.s)
+}
+
+/// The pin's `a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read` (PF1642,
+/// PF1659): the can whose lid lies 1.5 mm off its rim is refused as a solid, its rim edge
+/// past what a body its size carries as accuracy (a raise there would cover a band the faces
+/// leave open: the solid's volume would be 250 pi or 287.5 pi by how it is measured). With
+/// the option it comes in as its bottom and wall, the lid left out and named, their area
+/// exact; the existing patch closes the can again at the rim, a solid of the can's volume.
 #[test]
-fn a_body_built_by_raising_its_accuracy_is_not_kept_as_surfaces() {
+fn a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read() {
     let whole = imported_as_surfaces(&can_with_its_lid_at(10.0));
     assert!(whole.unbuilt.is_empty(), "{:?}", whole.unbuilt);
     assert!(whole.built[0].surfaces.is_none());
     near(vol(&whole.built[0]), 250.0 * PI);
 
-    let off = imported_as_surfaces(&can_with_its_lid_at(11.5));
-    assert!(off.unbuilt.is_empty(), "{:?}", off.unbuilt);
-    let can = &off.built[0];
-    assert_eq!(can.kind, scx_step::SolidOrSheet::Solid);
-    assert!(can.surfaces.is_none());
+    let ex = can_with_its_lid_at(11.5);
+    let plain = imported(&ex);
+    assert!(plain.built.is_empty());
+    let why = plain.unbuilt[0].why.clone();
+    match why {
+        BuildError::GapPastBody { entity, gap, size } => {
+            assert_eq!(entity, 35);
+            assert!((gap - 1.5).abs() <= 1e-9, "{gap}");
+            assert!(gap * scx_num::consts::MAX_ACCURACY_RATIO > size, "{size}");
+        }
+        ref e => panic!("{e:?}"),
+    }
+    assert_eq!(why.name(), "step_gap_past_body");
+
+    let imp = imported_as_surfaces(&ex);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let can = &imp.built[0];
+    assert_eq!(can.kind, scx_step::SolidOrSheet::Sheet);
+    let s = can.surfaces.as_ref().unwrap();
+    assert_eq!(s.refused, why);
+    assert_eq!(s.left_out.len(), 1, "{:?}", s.left_out);
+    assert_eq!(s.left_out[0].entity, 45);
+    let mut kept: Vec<u64> = can.faces.iter().map(|(e, _)| *e).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, [15, 20]);
     assert!(
         can.notes
             .iter()
-            .any(|n| matches!(n, scx_step::Note::PastRatio { entity: 35, .. }))
+            .any(|n| matches!(n, scx_step::Note::ImportedAsSurfaces { left_out: 1, .. }))
     );
+    // Exact: the bottom's disk and the wall's 10 mm of cylinder, sharing the bottom rim.
+    near(sheet_area(can), 125.0 * PI);
+    assert_eq!(scx_stitch::open_edges(&can.body).len(), 1);
+    // Closed again at the rim with the existing patch: the can of the file's edges.
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let rim = scx_stitch::open_edges(&can.body);
+    let back =
+        scx_repair::patch_loop(&can.body, &rim, scx_repair::Continuity::G0, &mut cx).unwrap();
+    let v = volume(
+        &back.done.body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    near(v, 250.0 * PI);
+}
+
+/// The pin's `a_refused_solid_with_a_cavity_comes_in_as_surfaces` (PF1642, PF1659): the
+/// hollow can whose lid lies 1.5 mm off its rim is refused as a solid as the plain can is,
+/// and with the option comes in as its bottom, wall and cavity, the lid left out and named;
+/// with its lid on its rim it is the solid, the can less the ball.
+#[test]
+fn a_refused_solid_with_a_cavity_comes_in_as_surfaces() {
+    let whole = imported_as_surfaces(&hollow_can_with_its_lid_at(10.0));
+    assert!(whole.unbuilt.is_empty(), "{:?}", whole.unbuilt);
+    assert_eq!(whole.built[0].kind, scx_step::SolidOrSheet::Solid);
+    assert!(whole.built[0].surfaces.is_none());
+    let want = 250.0 * PI - 4.0 / 3.0 * PI;
+    near(vol(&whole.built[0]), want);
+
+    let ex = hollow_can_with_its_lid_at(11.5);
+    let plain = imported(&ex);
+    assert!(plain.built.is_empty());
+    assert!(
+        matches!(
+            plain.unbuilt[0].why,
+            BuildError::GapPastBody { entity: 35, .. }
+        ),
+        "{:?}",
+        plain.unbuilt
+    );
+    let imp = imported_as_surfaces(&ex);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let can = &imp.built[0];
+    assert_eq!(can.kind, scx_step::SolidOrSheet::Sheet);
+    let s = can.surfaces.as_ref().unwrap();
+    assert_eq!(s.refused, plain.unbuilt[0].why);
+    assert_eq!(s.left_out.len(), 1, "{:?}", s.left_out);
+    assert_eq!(s.left_out[0].entity, 45);
+    let mut kept: Vec<u64> = can.faces.iter().map(|(e, _)| *e).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, [15, 20, 1019]);
+    // The bottom's disk, the wall's 10 mm and the ball.
+    near(sheet_area(can), 125.0 * PI + 4.0 * PI);
 }
 
 /// Committed STEP fixtures of the pin cases, each imported with and without
