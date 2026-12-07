@@ -162,7 +162,14 @@ fn what_the_coefficients_do_not_bound_is_left_to_the_search() {
     let g = equation(target.shape, &x, &y, &z, &h).unwrap();
     let ask = |shape, h: &Bounded| flat_within(shape, &g, h, &span.net, TOL).unwrap();
     assert!(ask(target.shape, &h));
-    assert!(!ask(Shape::Cone { r: 5.0, k: 0.0 }, &h));
+    assert!(!ask(
+        Shape::Cone {
+            r: 5.0,
+            k: 0.0,
+            dz: 1.0
+        },
+        &h
+    ));
     let wide = Bounded {
         f: h.f.clone(),
         err: 1.0,

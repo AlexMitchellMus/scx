@@ -328,7 +328,8 @@ fn grows(m: f64) -> f64 {
 /// The face's box `fb` grown on every side by `margin` (in model length) at the face's
 /// least chord speed across the box in each direction, the same `scale` in both. A direction
 /// that repeats is grown to one period at most, and a side that is one point (a pole) is
-/// not grown: past it the surface turns over itself.
+/// not grown: past it the surface turns over itself; nor is a revolved line grown past its
+/// apex ([`crate::Revolution::line_apex`]).
 #[must_use]
 pub fn grown_by(s: &Surface, fb: Extent2d, margin: f64) -> Extent2d {
     grown_by_sides(s, fb, SideMargins::all(margin))
@@ -371,11 +372,25 @@ pub fn grown_by_sides(s: &Surface, fb: Extent2d, margins: SideMargins) -> Extent
     let (su, sv) = (speed(u, v, false), speed(v, u, true));
     let (ru, rv) = (room(d.u, u), room(d.v, v));
     let past = |side: Boundary, by: f64| if s.collapsed_side(side) { 0.0 } else { by };
+    // a revolved line is grown in `v` to its apex at most: past it the surface turns over
+    // itself, as past a pole (row `PF1766`)
+    let apex = match s {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Revolution(r) => r.line_apex(),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (below, above) = match apex {
+        Some(t) if t <= v.min() => (v.min() - t, f64::INFINITY),
+        Some(t) if t >= v.max() => (f64::INFINITY, t - v.max()),
+        _ => (f64::INFINITY, f64::INFINITY),
+    };
     Extent2d::from_bounds(
         u.min() - past(Boundary::UMin, by(margins.u_min, su).min(ru)),
-        v.min() - past(Boundary::VMin, by(margins.v_min, sv).min(rv)),
+        v.min() - past(Boundary::VMin, by(margins.v_min, sv).min(rv)).min(below),
         u.max() + past(Boundary::UMax, by(margins.u_max, su).min(ru)),
-        v.max() + past(Boundary::VMax, by(margins.v_max, sv).min(rv)),
+        v.max() + past(Boundary::VMax, by(margins.v_max, sv).min(rv)).min(above),
     )
     .unwrap_or(fb)
 }

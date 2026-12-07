@@ -228,3 +228,42 @@ fn an_upright_edge_off_the_top_edge_s_radius_is_apart() {
     let b = wall(Point3::new(8.0, -4.5, 0.2), Vec3::new(0.0, 0.0, -0.9));
     assert!(matches!(ask(&a, &b), Closed::Solved(Intersection::Empty)));
 }
+
+/// Each curve's given pcurves lift onto their walls within their stated gaps of the curve
+/// (sweep-solid7: the fitter reads them in place of a foot per sample, whose warm foot on the
+/// second wall's net sat past its acceptance): the corner's path, the crossing of a top edge
+/// and a bottom edge a turn's 0.9 on, and a top edge against an upright edge, in either order.
+/// The second wall's gap holds both nets' bounds, the first's its own.
+#[test]
+fn the_corner_curves_carry_exact_pcurves_on_both_walls() {
+    let top = (Point3::new(-8.0, -12.0, 0.2), Point3::new(8.0, -12.0, 0.2));
+    let pairs = [
+        (top, (top.1, Point3::new(8.0, -4.5, 0.2))),
+        (
+            top,
+            (Point3::new(8.0, -12.0, -0.7), Point3::new(8.0, -4.5, -0.7)),
+        ),
+        (top, (top.1, top.1 + Vec3::new(0.0, 0.0, -0.9))),
+    ];
+    for ((p, q), (r, s)) in pairs {
+        let (a, b) = (wall(p, q - p), wall(r, s - r));
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            let cs = curves(ask(x, y));
+            assert!(!cs.is_empty());
+            for c in &cs {
+                for (k, surface) in [x, y].into_iter().enumerate() {
+                    let given = c.pcurves[k].as_ref().expect("given");
+                    let gap = given.gap.mm();
+                    assert!(gap > 0.0 && gap <= 2e-5, "{gap}");
+                    for i in 0..=64 {
+                        let t = c.span.min() + c.span.length() * f64::from(i) / 64.0;
+                        let uv = given.curve.point(t, scx_nurbs::Approach::Above).unwrap();
+                        let on = surface.point(scx_num::vector2d::Point2::new(uv[0], uv[1]));
+                        let miss = on.distance(c.curve.point(t));
+                        assert!(miss <= gap, "pair {k} t {t}: {miss} over {gap}");
+                    }
+                }
+            }
+        }
+    }
+}
