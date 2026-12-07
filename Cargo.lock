@@ -816,6 +816,7 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-planar",
+ "scx-surface",
 ]
 
 [[package]]

@@ -54321,3 +54321,18 @@ the vertex of each (`survivor_end`, `deleted_end`).
 - Tests: `uncertainty::tests`, the pin's 3 rigid.rs Uncertainty/curve2 tests (a rational pcurve moves by its weighted controls, here with a polynomial one too; a laid face is within its uncertainty where its lengths differ; an uncertainty grows with its lever, with the zero-length and negative-bound refusals). None removed.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 - Remaining sheetmetal rows: face.rs 32, chart.rs 8 (the tangent's helpers), tangent.rs 6, fold.rs 5.
+
+## sheetmetal port slice 6 as built (12-07, area-ledger-sheetmetal-2): a face's surface laid flat in space, and the surfaces laid tangent to it
+
+Ruling (coordinator, 12-07, option A): the pin's world-frame chart is a new `FaceChart` in scx-sheetmetal over scx-surface's `Surface::{Plane, Cylinder, Cone}`, scx-sheetmetal now depending on scx-surface (below it in layers.txt). It reads the same surface the B-rep face holds, with no second surface-frame type. This is compatible with PF1850 (scx-sheetmetal below scx-brep): scx-surface is below scx-brep too.
+
+- Mapping: pin `develop/chart.rs` world-chart rows (8) -> `scx_sheetmetal::face_chart` (public): `FaceChart::of(&scx_surface::Surface, depth) -> Result<FaceChart, ChartRefusal>`, `surface`, `depth`, `point`, `param`, `normal`, `lift`. Typed `ChartRefusal { NotFinite, NotDevelopable { curvature }, NotExactClass, NeutralRadius, BehindApex, PastApex, AtApex }` for the pin's `fail`, `not_developable`, `finite2` (inline checks); `finite3` not needed (scx-surface kinds are validated when built). Differences of form, not of result:
+  - scx-surface's cylinder and cone `u` is their arcs' parameter, not the angle: the chart converts by `Arcs::angle` / `Arcs::parameter`.
+  - scx-surface kinds carry a `Sense`: the neutral radius moves by `sense depth` (cylinder) or `sense cos(a) depth` (cone), the pin's surfaces being always outward. The cone's flat turn is `-sin(a) phi`, derived for the chart to keep the natural normal on the flat's `+z` (module doc), as the pin's.
+  - A plane's frame is orthonormal, so its chart is the identity (the pin's skew `Plane { u_axis, v_axis }` and `PlaneThrough` have no scx form).
+  - At a cone's apex `normal` is the limit along the ruling (scx-surface's `Cone::normal` is `None` there).
+- Mapping: pin `develop/tangent.rs` (6 rows) -> `scx_sheetmetal::laid` (public): `Laid { surface, depth, placement, mirrored }` (data), `AxisSide`, `tangent_plane`, `tangent_cylinder` with typed `TangentRefusal { NotFinite, NotRuling { off, allowed }, AtApex, EdgeNoLength, Radius, Chart(ChartRefusal) }`; private `ruling`, `place` (scx-num `Rigid2::onto`), `mirror`. The same rounding bounds (`gamma(6)`, `gamma(7)`) on the ruling test.
+- Cost: closed forms per call as the pin's, plus one `Arcs::angle` (an atan) per cylinder/cone `point` and one `Arcs::parameter` per `param`; no probe run, no corpus caller yet (fold and face development, not ported).
+- Tests: `face_chart::tests` (new: the chart is an isometry of the neutral surface and `param` undoes `point`, both senses and depths; the chart keeps the normal on the flat's `+z`; a sphere, a cylinder whose neutral radius reaches the axis and cone points past or behind the apex refused) and `laid::tests`, the pin's 11 tangent.rs tests on scx surfaces (a cone's ruling taken by angle through `Cone::arcs().parameter`). None removed.
+- sampled: none. retries: none. slow-downs: none measured (see cost). solidcore bugs: none. pin-shape: none (`Laid` kept as data, per the ruling).
+- Remaining sheetmetal rows: face.rs 32, fold.rs 5.

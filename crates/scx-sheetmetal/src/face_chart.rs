@@ -1,0 +1,437 @@
+// Written for solidcorex. Apache-2.0.
+//! The chart of a B-rep face's surface in space laid flat at a depth: a plane, a cylinder or a
+//! cone of scx-surface, at `depth` along its natural normal (ported from the pin's
+//! `develop/chart.rs`, its `Chart::of` over the evaluator's surfaces with `surface`, `depth`,
+//! `point`, `param`, `normal` and `lift`).
+//!
+//! The neutral surface at `depth` is the offset along the unit normal `S_u x S_v`: a plane's
+//! own, a cylinder's radius moved by `sense depth`, a cone's radius by `sense cos(half angle)
+//! depth` (its half angle kept, its apex moved along the axis). Each lies flat by an isometry
+//! (do Carmo §4-2) with the natural normal on the flat's `+z`:
+//!
+//! - a plane: `(u, v)`, its frame's coordinates;
+//! - a cylinder: `(rho_n phi(u), v)`, `phi` the angle of its arcs' parameter `u` and `rho_n`
+//!   the neutral radius;
+//! - a cone: polar `(rho_n / |sin a|, -sin(a) phi(u))` about the neutral apex, `rho_n` the
+//!   neutral radius at height `v` (the turn's sign makes the chart keep the normal's side:
+//!   the ruling away from the apex crossed with the way round is `-sign(a)` times the normal).
+//!
+//! | pin (`develop/chart.rs`) | here |
+//! |---|---|
+//! | `Chart::of(&eval::Surface, depth)` over `Plane`, `PlaneThrough`, `Cylinder`, `Cone` | [`FaceChart::of`] over `scx_surface::Surface::{Plane, Cylinder, Cone}` (a plane's frame is orthonormal, so its chart is the identity; the pin's skew plane axes have no scx form) |
+//! | `fail`, `not_developable`, `finite3`, `finite2` | [`ChartRefusal`], typed |
+//! | `Chart::surface`, `depth` | [`FaceChart::surface`], [`FaceChart::depth`] |
+//! | `Chart::normal`, `lift` | [`FaceChart::normal`], [`FaceChart::lift`]; at a cone's apex the normal's limit along the ruling |
+//! | the pin's angle `u` (radians) of a cylinder or a cone | scx-surface's arcs parameter: [`Arcs::angle`] and [`Arcs::parameter`] convert |
+//!
+//! References: M. P. do Carmo, *Differential Geometry of Curves and Surfaces* (1976), §4-2
+//! (isometries), §3-3 (Gauss's curvature of a sphere and a torus).
+
+use core::f64::consts::TAU;
+use core::fmt;
+
+use scx_curve::arcs::Arcs;
+use scx_num::fmath;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::Surface;
+
+/// Why a surface or a point has no chart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChartRefusal {
+    /// A depth, a parameter or a flat point is not finite.
+    NotFinite,
+    /// A sphere or a torus: Gauss's curvature (at a torus's outer equator) is not 0.
+    NotDevelopable {
+        /// The curvature.
+        curvature: f64,
+    },
+    /// Neither a plane, a cylinder nor a cone: no closed-form chart (a B-spline surface's is
+    /// the certified [`SplineFlat`](crate::SplineFlat)).
+    NotExactClass,
+    /// The depth takes a cylinder's neutral surface onto or past its axis.
+    NeutralRadius {
+        /// The neutral radius.
+        radius: f64,
+    },
+    /// A cone point behind the apex: its radius is below 0.
+    BehindApex {
+        /// The radius.
+        radius: f64,
+    },
+    /// A cone point whose neutral radius (or lifted point's) is below 0.
+    PastApex {
+        /// The neutral radius.
+        radius: f64,
+    },
+    /// A cone's flat apex, which has no angle.
+    AtApex,
+}
+
+impl fmt::Display for ChartRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFinite => f.write_str("a depth, parameter or flat point is not finite"),
+            Self::NotDevelopable { curvature } => {
+                write!(f, "the surface does not lie flat (curvature {curvature})")
+            }
+            Self::NotExactClass => f.write_str("the surface has no closed-form chart"),
+            Self::NeutralRadius { radius } => {
+                write!(
+                    f,
+                    "the depth takes the cylinder's neutral radius to {radius}"
+                )
+            }
+            Self::BehindApex { radius } => {
+                write!(f, "a cone point lies behind the apex ({radius})")
+            }
+            Self::PastApex { radius } => {
+                write!(
+                    f,
+                    "a cone point's neutral radius is {radius}, past the apex"
+                )
+            }
+            Self::AtApex => f.write_str("the cone's apex has no angle"),
+        }
+    }
+}
+
+impl core::error::Error for ChartRefusal {}
+
+/// The flat of a closed form.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Form {
+    Plane,
+    Cylinder {
+        arcs: Arcs,
+        neutral: f64,
+    },
+    Cone {
+        r0: f64,
+        slope: f64,
+        sin: f64,
+        cos: f64,
+        /// The sense's sign.
+        sense: f64,
+    },
+}
+
+/// A plane, a cylinder or a cone of space laid flat at a depth along its natural normal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceChart {
+    surface: Surface,
+    depth: f64,
+    form: Form,
+}
+
+/// `(cos, sin)` of a cone's or cylinder's frame angle at `u`.
+fn cos_sin(arcs: Arcs, u: f64) -> (f64, f64) {
+    arcs.cos_sin(u, arcs.piece(u, Approach::Above))
+}
+
+impl FaceChart {
+    /// The chart of `surface` at `depth` along its natural normal.
+    ///
+    /// # Errors
+    /// [`ChartRefusal::NotFinite`] for a depth not finite; [`ChartRefusal::NotDevelopable`]
+    /// for a sphere or a torus; [`ChartRefusal::NotExactClass`] for a NURBS or procedural
+    /// surface; [`ChartRefusal::NeutralRadius`] for a cylinder whose neutral radius is not
+    /// above 0.
+    pub fn of(surface: &Surface, depth: f64) -> Result<Self, ChartRefusal> {
+        if !depth.is_finite() {
+            return Err(ChartRefusal::NotFinite);
+        }
+        let form = match surface {
+            Surface::Plane(_) => Form::Plane,
+            Surface::Cylinder(c) => {
+                let neutral = c.radius().mm() + c.sense().sign() * depth;
+                if neutral.is_nan() || neutral <= 0.0 {
+                    return Err(ChartRefusal::NeutralRadius { radius: neutral });
+                }
+                Form::Cylinder {
+                    arcs: c.arcs(),
+                    neutral,
+                }
+            }
+            Surface::Cone(c) => {
+                let (sin, cos) = fmath::sin_cos(c.half_angle());
+                Form::Cone {
+                    r0: c.radius().mm(),
+                    slope: c.slope(),
+                    sin,
+                    cos,
+                    sense: c.sense().sign(),
+                }
+            }
+            Surface::Sphere(s) => {
+                let r = s.radius().mm();
+                return Err(ChartRefusal::NotDevelopable {
+                    curvature: 1.0 / (r * r),
+                });
+            }
+            Surface::Torus(t) => {
+                let (major, minor) = (t.major().mm(), t.minor().mm());
+                return Err(ChartRefusal::NotDevelopable {
+                    curvature: 1.0 / (minor * (major + minor)),
+                });
+            }
+            // A NURBS or procedural surface (and any kind added later).
+            _ => return Err(ChartRefusal::NotExactClass),
+        };
+        Ok(Self {
+            surface: surface.clone(),
+            depth,
+            form,
+        })
+    }
+
+    /// The surface this chart lays flat.
+    #[must_use]
+    pub const fn surface(&self) -> &Surface {
+        &self.surface
+    }
+
+    /// The depth along the natural normal at which it lies flat.
+    #[must_use]
+    pub const fn depth(&self) -> f64 {
+        self.depth
+    }
+
+    /// A cone's radius at `v` and neutral radius, each at least 0.
+    fn cone_radii(
+        r0: f64,
+        slope: f64,
+        cos: f64,
+        sense: f64,
+        depth: f64,
+        v: f64,
+    ) -> Result<(f64, f64), ChartRefusal> {
+        let r = r0 + slope * v;
+        if r.is_nan() || r < 0.0 {
+            return Err(ChartRefusal::BehindApex { radius: r });
+        }
+        let neutral = r + sense * cos * depth;
+        if neutral.is_nan() || neutral < 0.0 {
+            return Err(ChartRefusal::PastApex { radius: neutral });
+        }
+        Ok((r, neutral))
+    }
+
+    /// The flat point of the parameters `uv`.
+    ///
+    /// # Errors
+    /// [`ChartRefusal::NotFinite`]; on a cone [`ChartRefusal::BehindApex`] and
+    /// [`ChartRefusal::PastApex`] (a neutral radius of exactly 0 is the apex, the origin).
+    pub fn point(&self, uv: Point2) -> Result<Point2, ChartRefusal> {
+        if !(uv.x.is_finite() && uv.y.is_finite()) {
+            return Err(ChartRefusal::NotFinite);
+        }
+        match self.form {
+            Form::Plane => Ok(uv),
+            Form::Cylinder { arcs, neutral } => Ok(Point2::new(neutral * arcs.angle(uv.x), uv.y)),
+            Form::Cone {
+                r0,
+                slope,
+                sin,
+                cos,
+                sense,
+            } => {
+                let (_, neutral) = Self::cone_radii(r0, slope, cos, sense, self.depth, uv.y)?;
+                let rho = neutral / sin.abs();
+                let (s, c) = fmath::sin_cos(-sin * Arcs::angle(scx_surface::Cone::arcs(), uv.x));
+                Ok(Point2::new(rho * c, rho * s))
+            }
+        }
+    }
+
+    /// The parameters of the flat point `p`: [`FaceChart::point`] undone. On a cone the angle
+    /// is taken in the turn nearest the parameter `near_u`'s; a plane and a cylinder ignore it.
+    ///
+    /// # Errors
+    /// [`ChartRefusal::NotFinite`]; on a cone [`ChartRefusal::AtApex`] for the flat apex and
+    /// [`ChartRefusal::BehindApex`] for a point whose radius is below 0.
+    pub fn param(&self, p: Point2, near_u: f64) -> Result<Point2, ChartRefusal> {
+        if !(p.x.is_finite() && p.y.is_finite() && near_u.is_finite()) {
+            return Err(ChartRefusal::NotFinite);
+        }
+        match self.form {
+            Form::Plane => Ok(p),
+            Form::Cylinder { arcs, neutral } => Ok(Point2::new(arcs.parameter(p.x / neutral), p.y)),
+            Form::Cone {
+                r0,
+                slope,
+                sin,
+                cos,
+                sense,
+            } => {
+                let rho = fmath::hypot(p.x, p.y);
+                if rho.is_nan() || rho <= 0.0 {
+                    return Err(ChartRefusal::AtApex);
+                }
+                let arcs = scx_surface::Cone::arcs();
+                let theta0 = fmath::atan2(p.y, p.x);
+                let theta_near = -sin * arcs.angle(near_u);
+                let theta = theta0 + ((theta_near - theta0) / TAU).round() * TAU;
+                let r = rho * sin.abs() - sense * cos * self.depth;
+                if r.is_nan() || r < 0.0 {
+                    return Err(ChartRefusal::BehindApex { radius: r });
+                }
+                Ok(Point2::new(arcs.parameter(-theta / sin), (r - r0) / slope))
+            }
+        }
+    }
+
+    /// The unit natural normal `S_u x S_v / |S_u x S_v|` at `uv`; at a cone's apex its limit
+    /// along the ruling of `uv.x`.
+    ///
+    /// # Errors
+    /// [`ChartRefusal::NotFinite`].
+    pub fn normal(&self, uv: Point2) -> Result<Vec3, ChartRefusal> {
+        if !(uv.x.is_finite() && uv.y.is_finite()) {
+            return Err(ChartRefusal::NotFinite);
+        }
+        Ok(match &self.surface {
+            Surface::Plane(p) => *p.normal(uv),
+            Surface::Cylinder(c) => *c.normal(uv),
+            Surface::Cone(c) => {
+                // `(s D - k Z) cos a` (scx-surface `Cone::normal` with the radius above 0).
+                let f = c.frame();
+                let (cs, sn) = cos_sin(scx_surface::Cone::arcs(), uv.x);
+                let radial = *f.x() * cs + *f.y() * sn;
+                let (sense, ca) = (c.sense().sign(), fmath::cos(c.half_angle()));
+                (radial * sense - *f.z() * c.slope()) * ca
+            }
+            _ => return Err(ChartRefusal::NotExactClass),
+        })
+    }
+
+    /// The point of space at `uv`, `at` along the natural normal from the surface (not from
+    /// the neutral surface).
+    ///
+    /// # Errors
+    /// [`ChartRefusal::NotFinite`]; on a cone [`ChartRefusal::BehindApex`] for a radius below
+    /// 0 and [`ChartRefusal::PastApex`] for a lifted point past the axis.
+    pub fn lift(&self, uv: Point2, at: f64) -> Result<Point3, ChartRefusal> {
+        if !at.is_finite() {
+            return Err(ChartRefusal::NotFinite);
+        }
+        let n = self.normal(uv)?;
+        let on = match &self.surface {
+            Surface::Plane(p) => p.point(uv),
+            Surface::Cylinder(c) => c.point(uv),
+            Surface::Cone(c) => {
+                if let Form::Cone {
+                    r0,
+                    slope,
+                    cos,
+                    sense,
+                    ..
+                } = self.form
+                {
+                    Self::cone_radii(r0, slope, cos, sense, at, uv.y)?;
+                }
+                c.point(uv)
+            }
+            _ => return Err(ChartRefusal::NotExactClass),
+        };
+        Ok(on + n * at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+
+    fn cylinder(sense: Sense) -> Surface {
+        Surface::Cylinder(
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(2.0), sense).unwrap(),
+        )
+    }
+
+    fn cone(sense: Sense) -> Surface {
+        Surface::Cone(
+            scx_surface::Cone::new(Frame::WORLD, Length::from_mm(5.0), 0.3, sense).unwrap(),
+        )
+    }
+
+    /// Every chart is an isometry of the neutral surface: a flat step's length is the lifted
+    /// step's, and `param` undoes `point`. Both senses, depth either way.
+    #[test]
+    fn a_chart_is_an_isometry_of_its_neutral_surface() {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for depth in [0.0, 0.4, -0.4] {
+                for s in [cylinder(sense), cone(sense)] {
+                    let chart = FaceChart::of(&s, depth).unwrap();
+                    let (u, v) = match s {
+                        Surface::Cylinder(c) => (c.arcs().parameter(0.7), 1.5),
+                        _ => (scx_surface::Cone::arcs().parameter(0.7), 1.5),
+                    };
+                    let a = Point2::new(u, v);
+                    let p = chart.point(a).unwrap();
+                    let back = chart.param(p, u).unwrap();
+                    assert!((back - a).length() <= 1e-12, "{back:?} {a:?}");
+                    for d in [Point2::new(1e-6, 0.0), Point2::new(0.0, 1e-6)] {
+                        let b = Point2::new(a.x + d.x, a.y + d.y);
+                        let flat = (chart.point(b).unwrap() - p).length();
+                        let space = (chart.lift(b, depth).unwrap() - chart.lift(a, depth).unwrap())
+                            .length();
+                        assert!(
+                            (flat - space).abs() <= 1e-12,
+                            "{sense:?} {depth}: {flat} {space}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The chart keeps the natural normal on the flat's `+z`: the lifted images of the flat's
+    /// `x` and `y` steps cross along the normal.
+    #[test]
+    fn a_chart_keeps_the_normal_on_the_flat_plus_z() {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for s in [cylinder(sense), cone(sense)] {
+                let chart = FaceChart::of(&s, 0.2).unwrap();
+                let (u0, v0) = (0.1, 1.0);
+                let p = chart.point(Point2::new(u0, v0)).unwrap();
+                let lift = |q: Point2| chart.lift(chart.param(q, u0).unwrap(), 0.2).unwrap();
+                let o = lift(p);
+                let x = lift(Point2::new(p.x + 1e-5, p.y)) - o;
+                let y = lift(Point2::new(p.x, p.y + 1e-5)) - o;
+                let n = chart.normal(Point2::new(u0, v0)).unwrap();
+                assert!(x.cross(y).dot(n) > 0.0, "{sense:?}");
+            }
+        }
+    }
+
+    /// A sphere and a torus do not lie flat; a cylinder whose neutral radius reaches its axis
+    /// has no chart; a cone point past the apex is refused.
+    #[test]
+    fn surfaces_and_points_with_no_chart_are_refused() {
+        let ball = Surface::Sphere(
+            scx_surface::Sphere::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).unwrap(),
+        );
+        assert_eq!(
+            FaceChart::of(&ball, 0.0),
+            Err(ChartRefusal::NotDevelopable { curvature: 0.25 })
+        );
+        assert_eq!(
+            FaceChart::of(&cylinder(Sense::Forward), -2.0),
+            Err(ChartRefusal::NeutralRadius { radius: 0.0 })
+        );
+        let chart = FaceChart::of(&cone(Sense::Forward), 0.0).unwrap();
+        let apex_v = -5.0 / fmath::tan(0.3);
+        assert!(matches!(
+            chart.point(Point2::new(0.0, apex_v - 1.0)),
+            Err(ChartRefusal::BehindApex { .. })
+        ));
+        assert!(matches!(
+            chart.lift(Point2::new(0.0, 0.0), -10.0),
+            Err(ChartRefusal::PastApex { .. })
+        ));
+        assert_eq!(chart.param(Point2::ORIGIN, 0.0), Err(ChartRefusal::AtApex));
+    }
+}
