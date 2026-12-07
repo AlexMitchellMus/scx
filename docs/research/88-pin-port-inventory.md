@@ -59360,3 +59360,35 @@ and radial-order checks) and scx-rig `ops::a_pinched_profile_translated_round_a_
 
 sampled: none. retries: none. slow-downs: none (unpinched routes unchanged; pinched was
 refused). solidcore bugs: `pinched-profile-turned-loses-its-holes` gains the L. pin-shape: none.
+
+## ledger-offset-31 port slice 1 as built (12-06)
+
+Area offset (successor of ledger-offset-27). Step walls over a closed ellipse.
+
+- Case: a 40 x 30 x 10 block whose top is imprinted with an r5 cylinder leaning 30 degrees, its
+  axis through (20, 15, 10): the top split by an ellipse (semi-axes 5 and 5 / cos 30). The disk,
+  or the rest of the top, moved up or down 2 (`offset_faces`, `Join::Extend`). Main refused all
+  four `TopologyChanges` (a ring step was read for circles only). The pin builds all four as
+  checked solids (probe on the pin's `local_operation`): 12181.379920348963 / 11818.620079651033
+  (disk), 14218.620079651033 / 9781.379920348963 (rest), 9 faces (its imprint leaves the ellipse
+  as two edges, so two ruled walls). scx now builds them at the closed form `12000 +- 2 A`
+  (A = 25 pi / cos 30 or 1200 less it) to 1e-9, class Solid, 8 faces (one wall, one seam).
+- Mapping:
+  - `offset_geometry_creation::is_step_across_edge -> scx_local::replace::step::Work::ring_step`
+    (partial: a closed ellipse between faces of one plane, planes after, is a ring step as a
+    circle is; open ellipse or NURBS edges and closed NURBS edges are still not steps).
+  - `offset_geometry_creation::create_step_wall -> scx_local::replace::step::build_ring`
+    (partial: the ellipse's wall is the elliptic cylinder between the two moved ellipses, the
+    procedural extrusion of one rail onto the other, exact, `RingWall::Slid`; its rims' and
+    seam's pcurves come from `write_pcurves`' extrusion rims and rulings; ruled walls over open
+    ellipse or NURBS rails not built).
+- Cost (op only, instructions:u, one pinned core, best of 3): scx 605.6M-607.0M (four cases);
+  the pin's `local_operation` 920.8M-1559.0M: 0.39x-0.66x.
+- Tests: `offset_step_walls::a_step_across_a_closed_ellipse_on_a_plane_is_built` (4 cases,
+  closed form, Solid, faces). Removed: none.
+- sampled: none. retries: none. slow-downs: none (closed ellipses between planes refused before;
+  every other edge takes the same route as before). solidcore bugs: none. pin-shape: none (the
+  pin's ruled NURBS wall is here the exact procedural extrusion, the same surface).
+- Left: open ellipse arcs (the pin builds the leaning cylinder's half ellipse at the block's side
+  moved up 2, 12090.689964347159, 9 faces; it refuses it moved down 2, LoopsCross Unmerged),
+  NURBS rails.
