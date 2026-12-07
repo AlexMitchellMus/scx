@@ -78,6 +78,10 @@ use crate::{
     Leave, Overflow, Plan, PlanError, Rib,
 };
 
+/// How far a prismatic support's direction may lean off the far edge's (row `PF1871`): the
+/// pin's `fillet_tangent_rollover::DIR_TOL`, ported as it is.
+const DIR_TOL: f64 = 1.0e-9;
+
 /// The share of each side an end face's box is widened by before its cut.
 const PAD: f64 = 0.25;
 
@@ -385,8 +389,59 @@ pub struct Roll {
     /// re-ended; the insert's cap edge from the rail's end runs along `N`'s curve continued
     /// back to it.
     turned: [bool; 2],
+    /// Per end, where the face rolled off runs on past the end face (row `PF1871`, [`Open`]):
+    /// that end has no side edge, far vertex or trim; the far edge is cut where it crosses
+    /// the end face and only its piece between the ends is consumed.
+    open: [Option<Open>; 2],
     /// The closed form's round and face; `None` for a traced roll.
     closed: Option<(Blend, BlendFace)>,
+}
+
+/// An end of a rolled-off face that is no strip there (row `PF1871`, the pin's
+/// `rolled_cap_split`, `fillet_corner/topology/nx1_end.rs`, #25320): the face rolled off runs
+/// on past the end face, so the end face's edge `side` on it, at the rounded edge's vertex,
+/// leads away from the far edge, and the far edge (straight) crosses the end face's plane
+/// inside its run. The roll consumes the face only between the rounded edge, the far edge
+/// and the end face: the far edge is cut at the crossing `point` (its parameter `t`), `side`
+/// is re-ended there and stays, the face rolled off stays, and the end face takes a new
+/// edge from the crossing to the rail's end on the face rolled onto (the pin's
+/// `split_rolled_cap`: the cap edge in two pieces, one on each support).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Open {
+    side: EdgeId,
+    end_face: FaceId,
+    t: f64,
+    point: Point3,
+}
+
+/// The vertex an [`Open`] end's cut made on the far edge (row `PF1871`), for the insert:
+/// `side` re-ends at it (it is a new vertex made at the rounded edge's vertex `key` on the
+/// face rolled off), and a new edge runs from it to the rail's end on `onto` along `onto`
+/// and the end face.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct OpenCut {
+    pub(crate) key: VertexId,
+    pub(crate) vertex: VertexId,
+    pub(crate) point: Point3,
+    pub(crate) off: FaceId,
+    pub(crate) onto: FaceId,
+    pub(crate) end_face: FaceId,
+    pub(crate) far: EdgeId,
+}
+
+/// What [`OverflowPlan::clear`] cut (row `PF1871`): each open end's cut, and each far edge
+/// cut with the piece of it the roll consumes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Cleared {
+    pub(crate) cuts: Vec<OpenCut>,
+    pub(crate) pieces: Vec<(EdgeId, EdgeId)>,
+}
+
+impl Cleared {
+    /// The piece of far edge `far` a roll consumes: `far` itself unless it was cut.
+    fn consumed(&self, far: EdgeId) -> EdgeId {
+        self.pieces.iter().find(|p| p.0 == far).map_or(far, |p| p.1)
+    }
 }
 
 impl Roll {
@@ -471,11 +526,13 @@ impl OverflowPlan {
 
     /// The edge on `face` a rail of `edge` takes the place of, and whether it runs against
     /// the rail: the far edge on a roll's face across, else `edge` itself.
-    pub(crate) fn replaced(&self, face: FaceId, edge: EdgeId) -> (EdgeId, bool) {
+    /// A far edge cut at an open end (row `PF1871`) is replaced by its piece `cleared`
+    /// names.
+    pub(crate) fn replaced(&self, face: FaceId, edge: EdgeId, cleared: &Cleared) -> (EdgeId, bool) {
         self.rolls
             .iter()
             .find(|r| r.edge == edge && r.onto == face)
-            .map_or((edge, false), |r| (r.far, r.far_reversed))
+            .map_or((edge, false), |r| (cleared.consumed(r.far), r.far_reversed))
     }
 
     /// Whether `edge`'s rail on `face` is a sliver's (row `PF1495`): spliced into the face's
@@ -512,8 +569,14 @@ impl OverflowPlan {
     pub(crate) fn reends(&self) -> Vec<(EdgeId, VertexId, VertexId)> {
         let mut out = Vec::with_capacity(2 * self.rolls.len());
         for r in &self.rolls {
-            let at = r.trims.iter().zip(r.far_ends.iter().copied()).zip(r.at);
-            for (((u, w), v), turned) in at.zip(r.turned) {
+            // the trims and far vertices are the full ends', in end order (an open end has
+            // neither, row PF1871)
+            let mut full = r.trims.iter().zip(r.far_ends.iter().copied());
+            for ((v, turned), open) in r.at.into_iter().zip(r.turned).zip(r.open) {
+                if open.is_some() {
+                    continue;
+                }
+                let Some((u, w)) = full.next() else { break };
                 // two strips joined at `v` share the edge between their faces across
                 if !turned && !out.contains(&(*u, w, v)) {
                     out.push((*u, w, v));
@@ -524,8 +587,12 @@ impl OverflowPlan {
     }
 
     /// Clears the draft for the rolls before their rails are written: each face rolled off
-    /// goes, and each end face lets go of the strip's side edge.
-    pub(crate) fn clear(&self, draft: &mut Draft) -> Result<(), InsertError> {
+    /// goes, and each end face lets go of the strip's side edge. A roll with an open end (row
+    /// `PF1871`) cuts its far edge where it crosses each open end's face and keeps the face
+    /// rolled off, which lets go of the rounded edge, the side edges and the far edge's
+    /// consumed piece; what it cut is returned.
+    pub(crate) fn clear(&self, draft: &mut Draft) -> Result<Cleared, InsertError> {
+        let mut cleared = Cleared::default();
         // a sliver's face rolled off stays, letting go of the rounded edge (row PF1495)
         for s in &self.slivers {
             draft
@@ -537,9 +604,29 @@ impl OverflowPlan {
                 .ok_or(InsertError::Loop { face: s.off })?;
         }
         for r in &self.rolls {
-            draft
-                .remove_face(r.off)
-                .ok_or(InsertError::Loop { face: r.off })?;
+            if r.open.iter().any(Option::is_some) {
+                let consumed = open_cut(draft, r, &mut cleared)?;
+                let gone: Vec<EdgeId> = [r.edge, consumed]
+                    .into_iter()
+                    .chain(r.sides.iter().copied())
+                    .collect();
+                let joined = draft
+                    .edit_face(r.off, |rec| {
+                        let joined = join_loops(&mut rec.loops, r.edge, consumed);
+                        for l in &mut rec.loops {
+                            l.uses.retain(|u| !gone.contains(&u.edge));
+                        }
+                        joined
+                    })
+                    .ok_or(InsertError::Loop { face: r.off })?;
+                if !joined {
+                    return Err(InsertError::Loop { face: r.off });
+                }
+            } else {
+                draft
+                    .remove_face(r.off)
+                    .ok_or(InsertError::Loop { face: r.off })?;
+            }
             for &(g, s) in &r.ends {
                 draft
                     .edit_face(g, |rec| {
@@ -550,22 +637,29 @@ impl OverflowPlan {
                     .ok_or(InsertError::Loop { face: g })?;
             }
         }
-        Ok(())
+        Ok(cleared)
     }
 
     /// Removes what the rolls leave unused: the strips' far and side edges and far vertices.
-    pub(crate) fn sweep(&self, draft: &mut Draft) {
+    pub(crate) fn sweep(&self, draft: &mut Draft, cleared: &Cleared) {
         // two strips joined share a side edge and a far vertex, removed once
         let mut edges = Vec::new();
         let mut vertices = Vec::new();
         for r in &self.rolls {
-            for x in core::iter::once(r.far).chain(r.sides.iter().copied()) {
+            let far = cleared.consumed(r.far);
+            for x in core::iter::once(far).chain(r.sides.iter().copied()) {
                 if !edges.contains(&x) {
                     edges.push(x);
                     draft.remove_edge(x);
                 }
             }
-            for (w, turned) in r.far_ends.iter().copied().zip(r.turned) {
+            let full = r
+                .turned
+                .into_iter()
+                .zip(r.open)
+                .filter(|(_, o)| o.is_none())
+                .map(|(t, _)| t);
+            for (w, turned) in r.far_ends.iter().copied().zip(full) {
                 if !turned && !vertices.contains(&w) {
                     vertices.push(w);
                     draft.remove_vertex(w);
@@ -573,6 +667,82 @@ impl OverflowPlan {
             }
         }
     }
+}
+
+/// Where the rounded edge `e` and the far edge's consumed piece `far` lie on two loops of the
+/// face rolled off (row `PF1871` with both ends open: a slot's rim inside the face, the seam
+/// on its outer loop), the roll joins them: `e`'s loop, run from the use after `e` round to
+/// the one before it, takes the place of `far`'s use, and its own loop goes. Both loops run
+/// with the face on their left, so the run after `e` starts at the end of `e` whose side
+/// edge re-ends at the cut `far`'s use reaches first. `true` where both lie on one loop or
+/// the loops are joined; `false` where either use is missing.
+fn join_loops(loops: &mut Vec<scx_brep::LoopRecord>, e: EdgeId, far: EdgeId) -> bool {
+    let find = |loops: &[scx_brep::LoopRecord], x: EdgeId| {
+        loops
+            .iter()
+            .enumerate()
+            .find_map(|(li, l)| l.uses.iter().position(|u| u.edge == x).map(|k| (li, k)))
+    };
+    let (Some((le, ke)), Some((lf, _))) = (find(loops, e), find(loops, far)) else {
+        return false;
+    };
+    if le == lf {
+        return true;
+    }
+    let mut run = loops.remove(le).uses;
+    run.rotate_left(ke + 1);
+    let Some((lf, kf)) = find(loops, far) else {
+        return false;
+    };
+    if let Some(l) = loops.get_mut(lf) {
+        l.uses.splice(kf..=kf, run);
+    }
+    true
+}
+
+/// Cuts roll `r`'s far edge where it crosses each open end's face (row `PF1871`), each cut
+/// recorded in `cleared` with the vertex made there; returns the piece the roll consumes,
+/// the one between the ends (a full end's far vertex, an open end's cut), recorded too
+/// where it is not the far edge itself. The higher cut is made first, so the far edge keeps
+/// its start throughout ([`Draft::split_edge`]).
+fn open_cut(draft: &mut Draft, r: &Roll, cleared: &mut Cleared) -> Result<EdgeId, InsertError> {
+    let mut cuts: Vec<(usize, Open)> = r
+        .open
+        .iter()
+        .enumerate()
+        .filter_map(|(k, o)| o.map(|o| (k, o)))
+        .collect();
+    cuts.sort_by(|a, b| b.1.t.total_cmp(&a.1.t));
+    let mut consumed = r.far;
+    for (k, o) in cuts {
+        let key = r.at.get(k).copied().ok_or(InsertError::Full)?;
+        let (vertex, new) = draft
+            .split_edge(r.far, o.t)
+            .map_err(|_| InsertError::Trim {
+                edge: r.far,
+                vertex: key,
+            })?;
+        // the end whose far parameter is the lower bounds the consumed piece from below
+        if (k == 0) != r.far_reversed {
+            consumed = new;
+        }
+        let point = draft
+            .vertex(vertex)
+            .map_or(o.point, scx_brep::Vertex::point);
+        cleared.cuts.push(OpenCut {
+            key,
+            vertex,
+            point,
+            off: r.off,
+            onto: r.onto,
+            end_face: o.end_face,
+            far: r.far,
+        });
+    }
+    if consumed != r.far {
+        cleared.pieces.push((r.far, consumed));
+    }
+    Ok(consumed)
 }
 
 /// Whether `leave` of the chain's run `run` is at a smooth vertex's cap ([`EndKind::AtSmooth`],
@@ -783,6 +953,7 @@ pub fn plan_overflow(
                 ends: Vec::new(),
                 at: [b.v0, b.v0],
                 turned: [false; 2],
+                open: [None; 2],
                 closed: None,
             });
             continue;
@@ -806,10 +977,20 @@ pub fn plan_overflow(
             });
             continue;
         }
-        let strip = match at.strip()? {
+        let strip = match at.strip(Some(r.far))? {
             Ok(x) if x.far == r.far && x.onto == r.onto => x,
             Ok(_) => return Err(refuse(RollWhy::NotStrip { face: r.off })),
             Err(why) => return Err(refuse(why)),
+        };
+        // an open end (row PF1871) has no side edge, far vertex or trim: the end face keeps
+        // its edge on the face rolled off
+        let full = |k: usize| strip.open.get(k).is_some_and(Option::is_none);
+        let fulls = |xs: [EdgeId; 2]| -> Vec<EdgeId> {
+            xs.into_iter()
+                .enumerate()
+                .filter(|(k, _)| full(*k))
+                .map(|(_, x)| x)
+                .collect()
         };
         rolls.push(Roll {
             chain,
@@ -818,17 +999,26 @@ pub fn plan_overflow(
             onto: r.onto,
             far: r.far,
             far_reversed: strip.far_reversed,
-            sides: strip.s.to_vec(),
-            far_ends: strip.w.to_vec(),
-            trims: strip.u.to_vec(),
+            sides: fulls(strip.s),
+            far_ends: strip
+                .w
+                .into_iter()
+                .enumerate()
+                .filter(|(k, _)| full(*k))
+                .map(|(_, w)| w)
+                .collect(),
+            trims: fulls(strip.u),
             ends: strip
                 .g
                 .iter()
                 .zip(strip.s)
-                .filter_map(|(g, s)| g.map(|g| (g, s)))
+                .enumerate()
+                .filter(|(k, _)| full(*k))
+                .filter_map(|(_, (g, s))| g.map(|g| (g, s)))
                 .collect(),
             at: strip.v,
             turned: strip.turned,
+            open: strip.open,
             closed: None,
         });
     }
@@ -862,6 +1052,9 @@ struct StripAt {
     onto: FaceId,
     /// Per end, whether the rail rolled onto `onto` turns back there ([`Roll::turned`]).
     turned: [bool; 2],
+    /// Per end, an open end (row `PF1871`, [`Open`]): its `w` is `v` and its `u` the edge,
+    /// standing for nothing; its `s` is the end face's edge on the face rolled off, kept.
+    open: [Option<Open>; 2],
 }
 
 /// A closed rim's band ([`At::band`]): the rim's circle and span and its vertex `v0`, the
@@ -999,18 +1192,26 @@ impl At<'_> {
     /// edges, the far edge and its vertices, the corners' edges on the kept face and the face
     /// across, the end faces and the face across (the strip's topology, which a closed-form
     /// roll and a traced one change alike).
-    fn strip(&self) -> Result<Result<StripAt, RollWhy>, InsertError> {
+    fn strip(&self, far_hint: Option<EdgeId>) -> Result<Result<StripAt, RollWhy>, InsertError> {
         let (body, e, off) = (self.body, self.edge, self.off);
         let [v0, v1] = why!(self.ends(e));
         // the strip: E, s0 at v0, E2, s1 at v1
         let strip = self.face_edges(off);
         let one_loop = body.face(off).is_some_and(|f| f.loops().len() == 1);
-        if !(one_loop && strip.len() == 4 && strip.contains(&e)) {
+        let whole = one_loop && strip.len() == 4 && strip.contains(&e);
+        // a face that is no strip may be rolled off part of the way (row PF1871): the far
+        // edge is the plan's, and the face's other loops (a slot's rim) stay as they are
+        let partial = !whole && strip.contains(&e) && far_hint.is_some();
+        if !(whole || partial) {
             return Ok(Err(RollWhy::NotStrip { face: off }));
         }
         let s0 = why!(self.at(&strip, &[e], v0));
         let s1 = why!(self.at(&strip, &[e], v1));
-        let far = strip.iter().copied().find(|x| ![e, s0, s1].contains(x));
+        let far = if whole {
+            strip.iter().copied().find(|x| ![e, s0, s1].contains(x))
+        } else {
+            far_hint.filter(|x| strip.contains(x) && ![e, s0, s1].contains(x))
+        };
         let Some(far) = far else {
             return Ok(Err(RollWhy::NotStrip { face: off }));
         };
@@ -1021,23 +1222,51 @@ impl At<'_> {
                 _ => Err(RollWhy::NotStrip { face: off }),
             }
         };
-        let w0 = why!(other_end(s0, v0));
-        let w1 = why!(other_end(s1, v1));
         let far_ends = why!(self.ends(far));
-        let far_reversed = if far_ends == [w0, w1] {
-            false
-        } else if far_ends == [w1, w0] {
-            true
-        } else {
-            return Ok(Err(RollWhy::NotStrip { face: off }));
-        };
-        for v in [v0, v1] {
-            why!(self.three(v));
-        }
         let onto = self.faces_of(far).into_iter().find(|f| *f != off);
         let Some(onto) = onto else {
             return Ok(Err(RollWhy::NotStrip { face: off }));
         };
+        // per end, the far vertex at the side edge's other end, or (row PF1871) an open end
+        let mut ws = [v0, v1];
+        let mut open = [None; 2];
+        let mut at_far = [0.0; 2];
+        let far_span = match body.edge(far).map(scx_brep::Edge::shape) {
+            Some(EdgeShape::Curve { interval, .. }) => *interval,
+            _ => return Ok(Err(RollWhy::NotLine { edge: far })),
+        };
+        for (k, (v, s)) in [(v0, s0), (v1, s1)].into_iter().enumerate() {
+            let w = why!(other_end(s, v));
+            let (wk, ok, pk) = if far_ends.first() == Some(&w) {
+                (w, None, far_span.min())
+            } else if far_ends.get(1) == Some(&w) {
+                (w, None, far_span.max())
+            } else if partial {
+                let o = why!(self.open_end(v, s, far, onto));
+                (v, Some(o), o.t)
+            } else {
+                return Ok(Err(RollWhy::NotStrip { face: off }));
+            };
+            if let (Some(a), Some(b), Some(c)) = (ws.get_mut(k), open.get_mut(k), at_far.get_mut(k))
+            {
+                *a = wk;
+                *b = ok;
+                *c = pk;
+            }
+        }
+        // a part-way roll has an open end; one closed at both ends is a strip or nothing
+        if partial && open.iter().all(Option::is_none) {
+            return Ok(Err(RollWhy::NotStrip { face: off }));
+        }
+        let [w0, w1] = ws;
+        let far_reversed = match at_far {
+            [a, b] if a < b => false,
+            [a, b] if a > b => true,
+            _ => return Ok(Err(RollWhy::NotStrip { face: off })),
+        };
+        for v in [v0, v1] {
+            why!(self.three(v));
+        }
         // each end: an end face at v, with t on the kept face and u on the face across, or
         // (row `PF80`) a join of the chain onto the next strip rolled off, whose side edge
         // both strips share and whose far edge meets this one's at w beside u, the edge
@@ -1052,6 +1281,19 @@ impl At<'_> {
             let Some(next) = next else {
                 return Ok(Err(RollWhy::NotStrip { face: off }));
             };
+            // an open end (row PF1871): its end face's other edge at `v`, the end face being
+            // the open cut's ([`At::open_end`] checked the corner)
+            if open.get(k).copied().flatten().is_some() {
+                let tk = c.and_then(|c| c.others().iter().copied().find(|x| *x != s));
+                let Some(tk) = tk.filter(|x| self.faces_of(*x).contains(&next)) else {
+                    return Ok(Err(RollWhy::Crowded { vertex: v }));
+                };
+                if let (Some(ts), Some(gs)) = (t.get_mut(k), g.get_mut(k)) {
+                    *ts = Some(tk);
+                    *gs = Some(next);
+                }
+                continue;
+            }
             let joined = c.is_some_and(|c| matches!(c.kind(), CornerKind::Join(_)))
                 && self.plan.rolled_over().iter().any(|r| r.off == next);
             let (uk, tk, gk) = if joined {
@@ -1155,7 +1397,101 @@ impl At<'_> {
             g,
             onto,
             turned,
+            open,
         }))
+    }
+
+    /// The open end at the rounded edge's vertex `v` (row `PF1871`, [`Open`]; the pin's
+    /// `rolled_cap_split`): `v` an end on one end face `g` (or run out to it; two other
+    /// edges, `s` on the face rolled off and one more on `g`), `g` a plane, the far edge straight and crossing
+    /// `g`'s plane strictly inside its run (one at its end vertex is a strip's far vertex,
+    /// the pin's `cap_boundary_vertex_exists`), the crossing at the far edge's parameter
+    /// `t`. Decided from the topology and closed forms, before anything is written.
+    fn open_end(&self, v: VertexId, s: EdgeId, far: EdgeId, onto: FaceId) -> Result<Open, RollWhy> {
+        let off = self.off;
+        let not = RollWhy::NotStrip { face: off };
+        let g = self
+            .faces_of(s)
+            .into_iter()
+            .find(|f| *f != off)
+            .ok_or(not)?;
+        // an end on its end face, or a run-out end cut by that one face (row PF1186), as a
+        // strip's end
+        let c = self.plan.corner(v).ok_or(RollWhy::Crowded { vertex: v })?;
+        let on_end = match c.kind() {
+            CornerKind::End(EndKind::OnEndFace) => true,
+            CornerKind::End(EndKind::RunsOut) => {
+                crate::runout::plain_end_face(self.body, self.plan, v, self.edge) == Some(g)
+            }
+            _ => false,
+        };
+        if !(on_end && c.others().len() == 2 && c.others().contains(&s)) {
+            return Err(RollWhy::Crowded { vertex: v });
+        }
+        if g == onto {
+            return Err(not);
+        }
+        let plane = self.plane(g)?;
+        let (curve, span) = match self.body.edge(far).map(scx_brep::Edge::shape) {
+            Some(EdgeShape::Curve { curve, interval }) => (curve, *interval),
+            _ => return Err(RollWhy::NotLine { edge: far }),
+        };
+        let (o, d) =
+            crate::flat::line_of(curve, span, self.tol).ok_or(RollWhy::NotLine { edge: far })?;
+        let fr = plane.frame();
+        let n: Vec3 = fr.z().into();
+        let den = n.dot(d);
+        // a far edge along the end face's plane never crosses it
+        if !(den.abs() > 0.0) {
+            return Err(not);
+        }
+        let point = o + d * (n.dot(fr.origin() - o) / den);
+        // the face rolled onto is prismatic along the far edge and its section leaves out the
+        // rounded edge's vertex (the pin's `prismatic_support_contains_point` `Some(false)`):
+        // two pieces of one cylinder, or a support outside the plane and cylinder classes,
+        // are not split there by the pin, nor here
+        let at = self.point(v)?;
+        if !self.prismatic_off(onto, d, at) {
+            return Err(not);
+        }
+        let foot = *curve.invert(point, None).map_err(|_| not)?.foot();
+        let (a, b) = (curve.point(span.min()), curve.point(span.max()));
+        let tol = self.tol;
+        if !(foot.distance <= tol
+            && span.min() < foot.at
+            && foot.at < span.max()
+            && (point - a).length() > tol
+            && (point - b).length() > tol)
+        {
+            return Err(not);
+        }
+        Ok(Open {
+            side: s,
+            end_face: g,
+            t: foot.at,
+            point,
+        })
+    }
+
+    /// Whether face `f`'s surface is a plane or a circular cylinder prismatic along the unit
+    /// `d` (a plane holding `d`, a cylinder whose axis runs along it) whose section square to
+    /// `d` leaves out `at` by more than the tolerance (row `PF1871`, the pin's
+    /// `fillet_tangent_rollover::prismatic_support_contains_point`, here in closed form).
+    fn prismatic_off(&self, f: FaceId, d: Vec3, at: Point3) -> bool {
+        let tol = self.tol;
+        match self.body.face(f).map(scx_brep::Face::surface) {
+            Some(Surface::Plane(p)) => {
+                let n: Vec3 = p.frame().z().into();
+                n.dot(d).abs() <= DIR_TOL && n.dot(at - p.frame().origin()).abs() > tol
+            }
+            Some(Surface::Cylinder(c)) => {
+                let z: Vec3 = c.frame().z().into();
+                let r = at - c.frame().origin();
+                let off_axis = (r - z * z.dot(r)).length();
+                z.cross(d).length() <= DIR_TOL && (off_axis - c.radius().mm()).abs() > tol
+            }
+            _ => false,
+        }
     }
 
     /// `v`'s edges, each once.
@@ -1204,7 +1540,12 @@ impl At<'_> {
             g,
             onto,
             turned,
-        } = why!(self.strip()?);
+            open,
+        } = why!(self.strip(None)?);
+        // a closed form takes a whole strip only (an open end is a traced roll's, row PF1871)
+        if open.iter().any(Option::is_some) {
+            return Ok(Err(RollWhy::NotStrip { face: off }));
+        }
         let ([Some(t0), Some(t1)], [Some(g0), Some(g1)]) = (t, g) else {
             return Ok(Err(RollWhy::Chain));
         };
@@ -1390,6 +1731,7 @@ impl At<'_> {
             ends: vec![(g0, s0), (g1, s1)],
             at: [v0, v1],
             turned: [false; 2],
+            open: [None; 2],
             closed: Some((
                 blend,
                 BlendFace {
@@ -1689,6 +2031,7 @@ impl At<'_> {
             ends: Vec::new(),
             at: [v0, v0],
             turned: [false; 2],
+            open: [None; 2],
             closed: Some((
                 blend,
                 BlendFace {

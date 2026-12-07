@@ -57085,3 +57085,33 @@ pin-shape: none. `p1::edgeuse_across_collapsed_face` keeps partial (its earlier 
 - `offset_geometry_creation::OffsetExecutive::strip_rails` and `OffsetGeometryCreation::collapsed_rail` (#25318 / #17130, pin 3a1013522d): replaced by the strip's deletion before the offset (`scx_offset::strip`, `drop`), as `edgeuse::strip_rails` (ledger-offset-11 slice 1). scx has no mating across a collapsed face and no rail lookup.
 - Dropped as duplicates of ledger-offset-10 slice 1 (4d22e5c1): this builder's `edge_level_range` and `holes::cylinder_of` code. Dropped as already decided by ledger-offset-11 slice 1: the `Radical` rows.
 - tests: none (ledger only). sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-17 port slice 1 as built (12-06, area-ledger-blend-17)
+
+- **PF1871, ported (pin #25320 nx1_end).** A traced roll-over whose far edge runs past the
+  blended edge's ends (a notch or slot cut across a cylinder's tangent seam, the seam longer
+  than the round) was refused: `At::strip` read only a 4-edge rolled-off face. Now `At::strip`
+  takes a partial strip on the traced path: an end whose side edge does not reach a far end is
+  an open end (`At::open_end`, the pin's `rolled_cap_split`): the corner is an end on a plain
+  planar end face, the far edge is straight, it crosses the end plane strictly inside its span,
+  and the onto face is prismatic along the far line there (`At::prismatic_off`, the pin's
+  `prismatic_support_contains_point`, plane and cylinder, the pin's `DIR_TOL`). `OverflowPlan::clear`
+  splits the far edge at each crossing (`Draft::split_edge`), drops the consumed piece and keeps
+  the off face (loops joined when both ends are open); `Insert::open_cap` (the pin's
+  `split_rolled_cap`) closes the cap with the end plane's exact circle on a cylinder square to
+  the plane, else the rib continuation. `cap_boundary_vertex_exists` is replaced: the plan's one
+  far edge and the strictly-inside check decide it.
+- Results: S 0.2/0.05 r 0.5, S 0.2 r 0.3 build at the pin's volumes (25663.549470859,
+  25663.554842476, 25663.585996346), faces +1 like the pin. A slot (open at ceiling and floor)
+  builds at 25663.549470859 (beyond the pin's test). Op cost (instructions:u): notch scx 28.9M vs
+  pin 412.6M; slot scx 52.3M vs pin 456.6M. Before: refused.
+- Tests: `notch_boss_seam::a_notch_round_across_a_cylinders_tangent_seam_with_a_boss_builds`
+  un-ignored; `rounds_the_notch` became `rounds_a_notch_to` (also checks the exact circle cut);
+  new `a_slot_round_across_a_cylinders_tangent_seam_cuts_it_at_ceiling_and_floor`.
+- Untested branches: a non-prismatic onto (refused, as the pin), the marched cap (onto not a
+  cylinder square to the end plane).
+
+sampled: none new (the exact circle cap; the traced rib's existing RibTrace stays). retries: none.
+slow-downs: none (work only on the newly built path). solidcore bugs: none. pin-shape: the
+prismatic check is scx Plane/Cylinder only (the pin asks the support's own prismatic test);
+the pin's nearest-seam scan is the plan's one far edge.
