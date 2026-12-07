@@ -1415,9 +1415,9 @@ fn a_side_of_two_edges_crowned_is_refused_as_the_pins() {
 /// The hexagon top with its first side split at its middle (seven edges, six corners)
 /// crowned at G1 (row PF1848): the joint falls where the side's two patches about the
 /// centre meet, so the fill is the plain hexagon's, as the pin's is (3167.8379181598 and
-/// 3167.8379181642 mm^3 at 303f928276). scx's crowned fill about a centre stands
-/// 6.5e-5 of the volume off the pin's (3168.0435907368), on the plain hexagon too: a
-/// gap of the centred layout, not of the split side.
+/// 3167.8379181642 mm^3 at 303f928276). Row PF1909: each half side takes as many stations
+/// as its patch side's space asks, as the pin's; with half as many the fill stood 6.5e-5 of
+/// the volume off the pin's (3168.0435907368).
 #[test]
 fn a_hexagon_top_split_at_a_spoke_crowned_is_the_plain_hexagons() {
     let corners: Vec<Point2> = (0..6)
@@ -1446,7 +1446,7 @@ fn a_hexagon_top_split_at_a_spoke_crowned_is_the_plain_hexagons() {
     assert!((split - plain).abs() <= 1e-9 * plain, "{split} vs {plain}");
     let pin = 3_167.837_918_159_8;
     assert!(
-        (split - pin).abs() <= 1e-4 * pin,
+        (split - pin).abs() <= 1e-9 * pin,
         "{split} vs the pin's {pin}"
     );
 }
@@ -1474,5 +1474,75 @@ fn a_triangle_top_crowned_at_g1_is_the_pins_pole_crowned() {
         let (h, v) = crowned(&b, &at, &spec, 1);
         assert!((v - pin).abs() <= 1e-6 * pin, "{v} vs the pin's {pin}");
         assert_eq!(h.edges.len(), 3);
+    }
+}
+
+/// Tops G1 to their walls with no guide and no crown (row PF1910): the pin's
+/// `patch_edges_report` sends every spec but the plain G0 one to its general fill, so these
+/// loops, no height field tangent to upright walls, take `iso_fill` as the pin's do (they
+/// were the tangent n-sided patch's, which refused each). The pin's volumes (303f928276):
+/// the box top 353.5201040164, the top with a side of two edges 353.3994432702, the
+/// triangle with its pole at `(0, 0)` 138.2264174816 (at the pin's default pole, the first
+/// corner of the last edge picked, 141.9309557588: docs/12 `fill-pole-pick-order`), the
+/// hexagon 1309.3624760128 (split at a spoke 1309.3624760139), the pentagon 2 tall
+/// 1137.9326315693, and the cylinder's end in a ring 7316.6494770939 (its wall read from the
+/// exact cylinder here, from the pin's forms there).
+#[test]
+fn tops_g1_with_no_guide_are_the_pins_general_fill() {
+    let ring = |n: u32| -> Vec<Point2> {
+        (0..n)
+            .map(|k| {
+                let a = f64::from(k) * core::f64::consts::TAU / f64::from(n);
+                Point2::new(10.0 * scx_num::fmath::cos(a), 10.0 * scx_num::fmath::sin(a))
+            })
+            .collect()
+    };
+    let (cylinder, rim, _) = cylinder_end_ring();
+    let cases = [
+        (
+            "box top",
+            open_top(10.0, 10.0, 2.0),
+            1,
+            353.520_104_016_4,
+            1e-9,
+        ),
+        ("split side", split_top(), 1, 353.399_443_270_2, 1e-8),
+        ("triangle", triangle_top(), 1, 138.226_417_481_6, 1e-9),
+        ("hexagon", top_of(&ring(6)), 6, 1_309.362_476_012_8, 1e-9),
+        (
+            "hexagon split",
+            split_hexagon_top(0.5),
+            6,
+            1_309.362_476_013_9,
+            1e-9,
+        ),
+        ("pentagon", top_of(&ring(5)), 5, 1_137.932_631_569_3, 1e-9),
+        (
+            "cylinder end",
+            (cylinder, rim),
+            5,
+            7_316.649_477_093_9,
+            1e-7,
+        ),
+    ];
+    let spec = PatchSpec {
+        continuity: Continuity::G1,
+        ..PatchSpec::default()
+    };
+    for (name, (b, at), faces, pin, rel) in cases {
+        let p = with_cx(|cx| patch_edges(&b, &at, &spec, cx)).unwrap();
+        let s = p.featured.body.body().clone();
+        assert!(open_edges(&s).is_empty(), "{name}");
+        assert_eq!(
+            (p.hole.fill, p.hole.faces.len()),
+            (Fill::Iso, faces),
+            "{name}"
+        );
+        let v = vol(&s);
+        eprintln!("{name}: volume {v}, inner {:e} rad", worst(&p.hole.inner));
+        assert!(
+            (v - pin).abs() <= rel * pin,
+            "{name}: {v} vs the pin's {pin}"
+        );
     }
 }

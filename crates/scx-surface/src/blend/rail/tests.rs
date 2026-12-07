@@ -15,7 +15,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::{Blend, Section, Side, Size, Support};
-use super::{KnotLine, RailError, RailKnot, RailSpan, station};
+use super::{KnotLine, RailError, RailKnot, RailSpan, secant, station};
 use crate::{Cylinder, Plane, Surface};
 
 const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
@@ -292,4 +292,23 @@ fn a_joint_beside_a_spines_knot_is_at_it() {
         let (dev, gap, _) = seen(b, p, &s.unwrap());
         assert!(dev <= 1.0 && gap <= 1.0, "{dev} {gap}");
     }
+}
+
+/// Row `PF1718`: the crossing's secant reaches the line where the distance is continuous,
+/// and gives nothing (the caller's typed `KnotLine`, kind Unsupported) where it is not, in
+/// the pin's 60 rounds, or where a solve fails.
+#[test]
+fn a_crossing_secant_that_does_not_reach_the_line_gives_nothing() {
+    let reach = 1.0e-12;
+    let smooth = |t: f64| Ok::<_, RailError>(((), t * t * t + t - 0.3));
+    let (t, ()) = secant(&smooth, [0.0, 1.0], [-0.3, 1.7], reach).unwrap();
+    assert!((t * t * t + t - 0.3).abs() <= reach);
+    // a jump across the bracket's root: the bracket closes on it, the distance never comes
+    // within the reach
+    let jump = |t: f64| Ok::<_, RailError>(((), if t < 0.4 { -1.0 } else { 1.0 }));
+    assert!(secant(&jump, [0.0, 1.0], [-1.0, 1.0], reach).is_none());
+    let fails = |_: f64| Err::<((), f64), _>(RailError::KnotLine { t: [0.0, 1.0] });
+    assert!(secant(&fails, [0.0, 1.0], [-1.0, 1.0], reach).is_none());
+    let refused = RailError::KnotLine { t: [0.0, 1.0] };
+    assert_eq!(refused.kind(), scx_num::error::ErrorKind::Unsupported);
 }
