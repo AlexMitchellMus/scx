@@ -28,6 +28,7 @@ use scx_make::{Made, MakeError, PatchSide};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
@@ -874,7 +875,7 @@ fn bad_open_sections_are_refused() {
 fn gauss(n: usize) -> Vec<(f64, f64)> {
     (0..n)
         .map(|i| {
-            let mut x = (PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
+            let mut x = fmath::cos(PI * (i as f64 + 0.75) / (n as f64 + 0.5));
             let mut dp = 1.0;
             for _ in 0..100 {
                 let (mut p0, mut p1) = (1.0, x);
@@ -951,10 +952,10 @@ fn ellipse_piece(
     [t0, t1]: [f64; 2],
 ) -> impl Fn(f64) -> ([f64; 3], [f64; 3]) {
     let (h, m) = ((t1 - t0) / 2.0, (t0 + t1) / 2.0);
-    let w = h.cos();
-    let at = |t: f64| [a * t.cos(), b * t.sin()];
+    let w = fmath::cos(h);
+    let at = |t: f64| [a * fmath::cos(t), b * fmath::sin(t)];
     let (p0, p2) = (at(t0), at(t1));
-    let p1 = [a * m.cos() / w, b * m.sin() / w];
+    let p1 = [a * fmath::cos(m) / w, b * fmath::sin(m) / w];
     move |u| {
         let bern = [(1.0 - u) * (1.0 - u), 2.0 * u * (1.0 - u) * w, u * u];
         let dbern = [-2.0 * (1.0 - u), 2.0 * w * (1.0 - 2.0 * u), 2.0 * u];
@@ -971,7 +972,9 @@ fn ellipse_piece(
 /// The parameter of the ellipse `(a cos t, b sin t)` at which half of its arc from `0` to
 /// `end` is behind it, by bisection on the length summed by Gauss-Legendre.
 fn half_length(a: f64, b: f64, end: f64) -> f64 {
-    let speed = |t: f64| (a * a * t.sin().powi(2) + b * b * t.cos().powi(2)).sqrt();
+    let speed = |t: f64| {
+        (a * a * fmath::sin(t) * fmath::sin(t) + b * b * fmath::cos(t) * fmath::cos(t)).sqrt()
+    };
     let long = |to: f64| integral(0.0, to, 4, speed);
     let want = long(end) / 2.0;
     let [mut lo, mut hi] = [0.0, end];
@@ -994,7 +997,7 @@ fn half_length(a: f64, b: f64, end: f64) -> f64 {
 #[test]
 fn an_ellipse_arc_against_two_lines_is_halved_by_length() {
     let (a, b, z) = (6.0, 3.0, 8.0);
-    let at = |t: f64| Point2::new(a * t.cos(), b * t.sin());
+    let at = |t: f64| Point2::new(a * fmath::cos(t), b * fmath::sin(t));
     let arc = Segment::Ellipse {
         centre: Point2::new(0.0, 0.0),
         major: Vec2::new(a, 0.0),

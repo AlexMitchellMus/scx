@@ -152,7 +152,7 @@ fn same(got: f64, want: f64, tol: f64) {
 #[track_caller]
 fn refusal<T: core::fmt::Debug>(r: Result<T, MakeError>) -> LoftRefusal {
     match r {
-        Err(MakeError::Loft(scx_make::loft::LoftError::Refused(why))) => why,
+        Err(MakeError::Loft(LoftError::Refused(why))) => why,
         other => panic!("not refused: {other:?}"),
     }
 }
@@ -955,7 +955,9 @@ fn a_loft_on_spirals_has_the_walls_its_connectors_make_and_is_the_blade() {
     // Volume and area of the blade: the ends and, for each half width, the helicoid strip
     // `W(a) = h (a sqrt(1 + k^2 a^2) + asinh(k a) / k)`, `k = 2 pi / h`.
     let k = TAU / h;
-    let w = |a: f64| h * (a * (1.0 + k * k * a * a).sqrt() + (k * a).asinh() / k);
+    let w = |a: f64| {
+        h * (a * (1.0 + k * k * a * a).sqrt() + fmath::ln(k * a + (1.0 + k * k * a * a).sqrt()) / k)
+    };
     let (want_volume, want_area) = (
         2.0 * a * 2.0 * b * h,
         2.0 * 4.0 * a * b + 2.0 * w(a) + 2.0 * w(b),
