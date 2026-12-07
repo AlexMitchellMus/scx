@@ -6012,13 +6012,10 @@ impl<'a> Tracer<'a> {
         };
         if joint.t == cur.t() {
             // A valley: the far piece's foot is past the line at `cur` already, so the contact
-            // passes to the far piece at `cur` itself, with no span on the near piece. That is
-            // right where one ball touches both pieces there: the two stations' centres, and
-            // their feet on the other support, agree. The foot on the line's support then
-            // jumps across the valley, as the true contact does, and the envelope between the
-            // two arcs is a strip of that ball, within `jump^2 / (8 r)` of their chord. The
-            // join stands only where all three are within the tolerance traced to; past it,
-            // the pin's Defect, typed.
+            // passes to the far piece at `cur` itself, with no span on the near piece. The pin
+            // raises a Defect here (its bracket misses); scx joins only where the join is
+            // within the tolerance traced to ([`valley_gap`], PF1718), else the pin's Defect,
+            // typed.
             let (a, b) = (cur.station(), joint.far_knot.station());
             let (s, [fa, fb]) = (line.support, [a.feet(), b.feet()]);
             let (Some(pa), Some(pb), Some(qa), Some(qb)) =
@@ -6028,12 +6025,7 @@ impl<'a> Tracer<'a> {
                     t: [joint.t, joint.t],
                 }));
             };
-            let jump = pa.distance(*pb);
-            let gap = a
-                .centre()
-                .distance(b.centre())
-                .max(qa.distance(*qb))
-                .max(jump * jump / (8.0 * a.radius().abs()));
+            let gap = valley_gap([a.centre(), b.centre()], [*pa, *pb], [*qa, *qb], a.radius());
             if !(gap <= self.tol) {
                 return Err(rail(RailError::KnotLine {
                     t: [joint.t, joint.t],
@@ -6676,6 +6668,38 @@ fn same_turn(at: Point2, to: Point2, domain: UvDomain) -> Point2 {
     Point2::new(near(at.x, to.x, domain.u), near(at.y, to.y, domain.v))
 }
 
+/// How far a sampled trace joined at one station in a valley ([`Tracer::joint_sampled`],
+/// PF1718) may stand from the rolling ball's true envelope: the larger of the two stations'
+/// centres' distance, their feet's on the other support, and the sag `jump^2 / (8 r)` of
+/// the ball's strip between the two arcs over their chord, where `jump` is the feet's
+/// distance on the line's support.
+///
+/// Why that bounds the join: at the station the true ball touches the kinked support on one
+/// of its two pieces, so it is one of the two stations' balls (the near piece's or the far
+/// piece's). Between the station and the true change-over, the trace keeps the other ball,
+/// which stands into the piece it does not touch by at most its centre's distance from the
+/// true ball's (the distance to a piece is 1-Lipschitz). In a valley the two centres draw
+/// together towards the change-over, where one ball touches both pieces (for two planes at
+/// a turn `theta` they stand `tan(theta) |t - t*|` apart, `t*` the change-over), so the
+/// distance at the station is the largest over that stretch. There the contact on the kinked
+/// support jumps across the valley, as the true contact does, and the true envelope is the
+/// ball's strip between the two arcs, within the sag of their chord. The same holds on the
+/// other support through its feet. The far foot past the line while the near foot is short
+/// of it happens only in a valley: at a ridge the far piece's foot reaches the line only after
+/// the near one has (for two planes, at `t > r |sin(theta)|` against `t < 0`).
+fn valley_gap(
+    centres: [Point3; 2],
+    line_feet: [Point3; 2],
+    other_feet: [Point3; 2],
+    radius: f64,
+) -> f64 {
+    let jump = line_feet[0].distance(line_feet[1]);
+    centres[0]
+        .distance(centres[1])
+        .max(other_feet[0].distance(other_feet[1]))
+        .max(jump * jump / (8.0 * radius.abs()))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -6688,6 +6712,70 @@ mod tests {
         let p = c.point(t);
         let out = p - Point3::ORIGIN;
         p - out * (d / out.length())
+    }
+
+    /// Row `PF1718`: a sampled trace joined at one station in a valley stands from the true
+    /// rolling ball by at most [`valley_gap`]. Truth: a ball of radius 2 under the plane
+    /// `z = 0` against a wall kinked at `x = 0` into a valley by `theta` (`y = 0`, then the
+    /// plane through the `z` axis with normal `(sin theta, cos theta, 0)`), stations on the
+    /// planes `x = t`. The true ball at each `t` is the candidate that does not stand into
+    /// the other piece. A station where the far foot is past the line and the near foot short
+    /// of it lies in `(-r sin theta, 0)`; joined there, the trace's centres stand from the
+    /// true ones by at most the gap, and by the gap's centre term at the station itself, so
+    /// the bound is tight. A turn of 3.4e-6 (the drafted ellipse's knot line,
+    /// pt-641ebe9be4ffa493) joins within the 5e-6 traced to; a turn of one degree refuses.
+    #[test]
+    fn a_valley_join_stands_from_the_true_ball_by_at_most_its_gap() {
+        let r = 2.0;
+        let tol = 5.0e-6;
+        for (theta, joins) in [(3.4e-6_f64, true), (1.0_f64.to_radians(), false)] {
+            let (sn, cs) = fmath::sin_cos(theta);
+            let nf = Vec3::new(sn, cs, 0.0);
+            let near = |t: f64| Point3::new(t, -r, -r);
+            let far = |t: f64| Point3::new(t, (-r - t * sn) / cs, -r);
+            let truth = |t: f64| {
+                // the near ball is true while it stands clear of the far piece
+                let c = near(t);
+                if -(nf.dot(c - Point3::ORIGIN)) >= r {
+                    c
+                } else {
+                    far(t)
+                }
+            };
+            let change = -r * (1.0 - cs) / sn;
+            // (not 0.5: there the station is the change-over itself, a turn's tan(theta / 2))
+            for f in [0.1, 0.25, 0.75, 0.9] {
+                let t0 = -f * r * sn;
+                // the far foot is past the line, the near foot short of it
+                let far_foot = far(t0) + nf * r;
+                assert!(far_foot.x * cs - far_foot.y * sn > 0.0 && t0 < 0.0);
+                let (cn, cf) = (near(t0), far(t0));
+                let gap = valley_gap(
+                    [cn, cf],
+                    [Point3::new(t0, 0.0, -r), far_foot],
+                    [Point3::new(t0, -r, 0.0), Point3::new(t0, cf.y, 0.0)],
+                    r,
+                );
+                let (lo, hi) = (t0.min(change), t0.max(change));
+                // the join station carries both arcs
+                let mut worst = cn.distance(truth(t0)).max(cf.distance(truth(t0)));
+                for i in 0..=1000 {
+                    let t = lo - 0.5 * (hi - lo) + 2.0 * (hi - lo) * f64::from(i) / 1000.0;
+                    let used = if t <= t0 { near(t) } else { far(t) };
+                    worst = worst.max(used.distance(truth(t)));
+                }
+                assert!(
+                    worst <= gap * (1.0 + 1.0e-9),
+                    "{theta} {f}: {worst} > {gap}"
+                );
+                let centres = cn.distance(cf);
+                assert!(
+                    (worst - centres).abs() <= 1.0e-9 * centres + 1.0e-15,
+                    "{theta} {f}: {worst} {centres}"
+                );
+                assert_eq!(gap <= tol, joins, "{theta} {f}: {gap}");
+            }
+        }
     }
 
     /// Row `PF1724`: the edge's planes may fold only where its curvature times the centre's
