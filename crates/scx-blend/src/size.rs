@@ -969,6 +969,21 @@ pub enum SizeError {
         /// The range's bottom, millimetres.
         low: f64,
     },
+    /// A radius law on an edge closed on itself ends at another radius than it starts at:
+    /// the edge's one vertex would need two balls at once, which no round has (the pin's
+    /// `BlendRefusal::LawEndsApart`, `blend_refusal::law_ends_apart`). Refused where the
+    /// two ends' radii stand apart by at least the body's intersection tolerance
+    /// ([`scx_num::units::Resolution::xsect`]) after their rounding.
+    LawEndsApart {
+        /// The closed edge.
+        edge: EdgeId,
+        /// The law's radius at the edge's start, millimetres.
+        start: f64,
+        /// The law's radius at the edge's end, millimetres.
+        end: f64,
+        /// The body's intersection tolerance they were compared with, millimetres.
+        tolerance: f64,
+    },
     /// A B-spline law is zero strictly inside its edge, at its `break`th interior break (the
     /// pin's `law_pinches`: a zero is allowed at an end only).
     LawPinched {
@@ -1060,6 +1075,7 @@ impl SizeError {
             Self::LawNotOnEdge { .. } => "size_law_not_on_edge",
             Self::LawNotMapped { .. } => "size_law_not_mapped",
             Self::LawNotPositive { .. } => "size_law_not_positive",
+            Self::LawEndsApart { .. } => "size_law_ends_apart",
             Self::LawPinched { .. } => "size_law_pinched",
             Self::LawKnots { .. } => "size_law_knots",
             Self::LawValues { .. } => "size_law_values",
@@ -1134,6 +1150,16 @@ impl fmt::Display for SizeError {
             Self::LawNotPositive { low, .. } => write!(
                 f,
                 "the size law at the edge falls to {low} mm, not above zero, on the edge"
+            ),
+            Self::LawEndsApart {
+                start,
+                end,
+                tolerance,
+                ..
+            } => write!(
+                f,
+                "the size law on the closed edge starts at {start} mm and ends at {end} mm, \
+                 more than {tolerance} mm apart, at the edge's one vertex"
             ),
             Self::LawKnots {
                 degree,

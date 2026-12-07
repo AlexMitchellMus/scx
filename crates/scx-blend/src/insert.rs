@@ -1202,6 +1202,9 @@ fn blend_asked(
     let straight = crate::still_line::straightened(body, asks, *cx.doc)?;
     let body = straight.as_ref().unwrap_or(body);
     crate::law_split::zero_ends(body, asks)?;
+    // a radius law on a closed edge that ends at another radius than it starts at, refused
+    // before the edges are prepared (the pin's `refuse_law_ends_apart`)
+    crate::law_split::ends_apart(body, asks)?;
     // the pin's refusal of a round too small to change the part or to build, before the
     // edges are prepared (`refuse_rounds_too_small`)
     if let Some(refused) =
