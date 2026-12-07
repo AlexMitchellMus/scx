@@ -55861,3 +55861,35 @@ sampled: none. retries: none. slow-downs: no code changed; measured existing cos
 - Cost (instructions:u, best of 3, one pinned core, per call by repetition): the triangle crowned at G1, pin patch_edges_report 163.5M, scx patch_edges 367.4M (2.2x; refused before).
 - Tests: scx-make `iso_fill::a_triangle_takes_one_patch_about_a_pole` (one face, three borders, the point within the tolerance, one collapsed edge); scx-surfacing `fill::a_triangle_top_crowned_at_g1_is_the_pins_pole_crowned` (the pin's volume with its pole at `(0, 0)`, every rotation of the picks). Removed: scx-make `iso_fill::a_triangle_has_no_layout_here` (three corners have the pole layout now; on purpose).
 - sampled: none new. retries: none. slow-downs: the triangle's crowned fill 2.2x the pin's (new work where refused). solidcore bugs: `fill-pole-pick-order` (new). pin-shape: none.
+
+## ledger-weld-2 port slice 3 as built (12-07, area-ledger-weld2-3): PF1858 corner squares
+
+- Case: the blended wrap of beads of different legs round an outside corner (the pin's Q06).
+  Its NURBS crown holds two rims in the bead's cap plane, the section's at angle 0 and the
+  axis's, which meet at a corner of the crown's net. The pin marches the plane-crown curve and
+  ends it there.
+- scx before: the field trace's corner square had `g` zero along both rim edges, so neither
+  edge's quotient was strictly signed (`rim_span`), and it split to the floor: Unresolved at
+  the corner, size 8.5e-6.
+- scx now: `general::zeros::off_corner` takes the double quotient `H = g / (d e)` off the two
+  edges (`quotient` twice). Where `g` and the first quotient are zero along the edges to their
+  rounding and `H` is strictly signed, `g = g0 + d h0 + d e H` bounds every zero of the exact
+  field within `sqrt(eps)` of one edge or the other; `Cell::corner_spans` answers the square
+  as both edges' rim spans with that depth in space as their strip, held to `rim_span`'s bar
+  (an eighth of the tolerance). The spans join the abutting rim runs as before. The cell-level
+  square path only: no piece-level path beside `off_rim`.
+- Open (PF1858, still ignored): `beads::beads_of_different_legs_round_an_outside_corner_blend_their_sections`.
+  There the other cap plane is tangent to the crown at the bead's top corner: `g0 = h0 = 0`
+  exactly, `H` signed but small, and the exact zero set is blurred to `sqrt(E / |H|)`, about
+  4.7e-6 mm in space at every level (5.6e-6 at the floor). That is within half the
+  tolerance but over the eighth bar, so the square stalls and the two runs end loose just
+  short of the corner. The zeros on the square's other edges lie within `eps` times its width
+  (2.2e-6, inside the quarter-tolerance root window); only the corner point carries the wider
+  blur. Kept ignored (coordinator 12-07); a per-vertex strip in `rim_runs` would loosen the
+  certified bar and is with Brett for review.
+- Tests: `scx-weld corners::different_beads_round_an_outside_corner_blend_their_sections`
+  un-ignored (closed-form volume); new `zeros::tests::a_field_zero_along_two_edges_is_their_corner`
+  (closed-form Bernstein fields: both corners, one edge only, a third curve).
+- sampled: none. retries: none. slow-downs: one double quotient per rim square at a cell
+  corner where both edges run along the rim and the single-edge span failed (not measured).
+  solidcore bugs: none. pin-shape: none.
