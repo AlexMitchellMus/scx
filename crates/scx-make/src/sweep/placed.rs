@@ -213,11 +213,13 @@ pub(super) fn moved_region(region: &Region, by: Option<Vec2>) -> Result<Region, 
     };
     let moved = |l: &[Segment]| l.iter().map(|s| s.translated(by)).collect::<Vec<_>>();
     let holes = region.holes().iter().map(|h| moved(h.segments())).collect();
-    Ok(Region::new(
-        moved(region.outer().segments()),
-        holes,
-        region.resolution(),
-    )?)
+    let outer = moved(region.outer().segments());
+    // a pinch moves with its loops: each loop's point there is moved alike, to the bit
+    Ok(if region.pinches().is_empty() {
+        Region::new(outer, holes, region.resolution())?
+    } else {
+        Region::with_pinches(outer, holes, region.resolution())?
+    })
 }
 
 /// The chain `chain` translated in its plane by `by` (`None`: as it is).

@@ -423,3 +423,91 @@ fn a_record_takes_in_how_far_its_face_moved() {
         assert_eq!(moved(basis), basis);
     }
 }
+
+/// The pin keys the vertices whose splits stay by the picks they hold (`splits_out_at`'s
+/// `only`, a set of pick places); scx keys them by the vertex, as the pin's doc states its rule
+/// (a vertex with another edge of the body is a corner and keeps its splits). Here the two
+/// agree: a cylinder r 10, h 10, its seam at A = (0, -10, 10), every face split through its
+/// axis by x = 0, with a triangular prism on its top whose corner is at B = (0, 10, 10). The
+/// two halves of the top's rim both run from A to B. B has the prism's edges, so its splits
+/// stay. A has only splits beside the picks, but the wall's two halves also meet at B's split,
+/// which stays, so the merge leaves A's wall split, A holds, and nothing comes out: the body
+/// is blended as it is, as the pin blends it (its pair {both halves} is held at B, so at A).
+/// The keys differ only where the faces beside the picks do not meet again at the other
+/// vertex; no case has that.
+#[test]
+fn a_split_kept_at_one_end_of_two_picks_holds_the_other_end_too() {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let doc = Document::default();
+    let cyl = with_cx(|cx| {
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]);
+        scx_make::cylinder(&f, Length::from_mm(10.0), Length::from_mm(10.0), cx)
+    })
+    .unwrap()
+    .body;
+    let all: Vec<FaceId> = cyl.faces().map(scx_brep::Face::id).collect();
+    let tool = Surface::Plane(Plane::new(frame(
+        [0.0; 3],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+    )));
+    let halves = with_cx(|cx| split_faces(&cyl, &all, &[Tool::Surface(&tool)], cx))
+        .unwrap()
+        .body;
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let corners = [p(0.0, 10.0), p(-2.0, 7.0), p(2.0, 7.0)];
+    let outline: Vec<Segment> = (0..3)
+        .map(|i| Segment::Line {
+            start: corners[i],
+            end: corners[(i + 1) % 3],
+        })
+        .collect();
+    let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+    let on_top = Frame::new(Point3::new(0.0, 0.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+    let prism = scx_testkit::bodies::made::extrude(
+        &region,
+        &on_top,
+        scx_testkit::bodies::made::Span::new(Length::from_mm(0.0), Length::from_mm(2.0)),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let b = with_cx(|cx| boolean(&halves, &prism, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let picks = [near(&b, [-10.0, 0.0, 10.0]), near(&b, [10.0, 0.0, 10.0])];
+    let at = |q: [f64; 3]| Point3::new(q[0], q[1], q[2]);
+    let (a, bv) = (at([0.0, -10.0, 10.0]), at([0.0, 10.0, 10.0]));
+    // both halves run from A to B
+    for e in picks {
+        let mut ends: Vec<Point3> = b
+            .edge(e)
+            .unwrap()
+            .ends()
+            .iter()
+            .map(|v| b.vertex(*v).unwrap().point())
+            .collect();
+        ends.sort_by(|p, q| p.y.total_cmp(&q.y));
+        assert!((ends[0] - a).length() < 1e-9, "{ends:?}");
+        assert!((ends[1] - bv).length() < 1e-9, "{ends:?}");
+    }
+    // A has only splits beside the picks (the wall's and the top's, each between two faces on
+    // one surface); B has the prism's edges too
+    let others = |q: Point3| {
+        let v = b
+            .vertices()
+            .find(|v| (v.point() - q).length() < 1e-9)
+            .unwrap();
+        v.edges()
+            .filter(|e| !picks.contains(&e.id()))
+            .map(|e| {
+                let mut s = e.fins().map(|f| b.face(f.face).unwrap().surface().clone());
+                s.next() == s.next()
+            })
+            .collect::<Vec<bool>>()
+    };
+    assert_eq!(others(a), vec![true, true]);
+    assert!(others(bv).contains(&false));
+    assert!(plain(&b, &picks).is_none());
+}

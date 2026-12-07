@@ -382,3 +382,50 @@ fn an_overhanging_body_of_revolution_turned_is_built_face_by_face() {
         "{e:?}"
     );
 }
+
+/// A rod of radius 1/2 about the line through the origin leaning 30 degrees from `z` towards
+/// `x`, cut by the planes `z = 6` and `z = 9`: its caps are ellipses in planes square to the
+/// axis, which turn in their own planes (the pin's `flat_wall`).
+fn leaning_rod() -> Brep {
+    let (s, c) = (sin(30f64.to_radians()), cos(30f64.to_radians()));
+    let mm = Length::from_mm;
+    let w = Vec3::new(s, 0.0, c);
+    let at = Frame::new(Point3::ORIGIN + w * -20.0, w, Vec3::new(c, 0.0, -s)).unwrap();
+    let rod = scx_make::cylinder(&at, mm(0.5), mm(40.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let at = Frame::new(Point3::new(-20.0, -20.0, 6.0), Vec3::Z, Vec3::X).unwrap();
+    let slab = scx_make::block(
+        &at,
+        [mm(40.0), mm(40.0), mm(3.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    scx_boolean::boolean(
+        &rod,
+        &slab,
+        scx_boolean::BooleanOp::Intersect,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+#[test]
+fn a_leaning_rod_cut_square_to_the_axis_turns_its_caps_in_their_planes() {
+    // The section at height `z` is an ellipse, semi-axes `a = 1/2 / cos 30` along `x` and
+    // `b = 1/2`, centred at `x_c = z tan 30`, nearest the axis and farthest from it at its
+    // vertices `x_c -+ a`. Each circle about the axis meets it in one arc, which the turn
+    // stretches by `theta`, so the section sweeps its area plus `theta / 2 ((x_c + a)^2 -
+    // (x_c - a)^2) = 2 theta a x_c`. Over `z` in `[6, 9]`, with `a tan 30 = 1/3`: the rod's
+    // volume `3 pi a b` plus `15 theta`. The pin builds 18.428662314301 and 34.136625582250.
+    let body = leaning_rod();
+    let a = 0.5 / cos(30f64.to_radians());
+    for deg in [60.0f64, 120.0] {
+        let theta = deg.to_radians();
+        let s = turn_z(&body, theta).unwrap();
+        is_solid(&s.body);
+        close(volume(&s.body), 3.0 * PI * a * 0.5 + 15.0 * theta);
+    }
+}

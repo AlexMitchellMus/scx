@@ -11,8 +11,10 @@
 //! At `R = r` both legs' offsets collapse onto their axes, which meet: the ball stands still
 //! and the seam's round is the lune of its sphere between the two great circles it touches
 //! the legs along (scx-blend `closed::still::lune`). Below `r` the round's spine is the
-//! ellipse its ball's centre runs on (`trace::centre::mitre`); within `0.01 r` of `r` it is not
-//! built yet (PF1862: the march toward the seam's vanishing end stalls).
+//! ellipse its ball's centre runs on (`trace::centre::mitre`), and each rail is an exact
+//! ellipse, the spine's image moved out radially from its leg's axis (`closed::mitre`, row
+//! PF1862): the run is closed form, its net certified up to a knot short of the seam's
+//! vanishing top and closed there by the pin's tangent piece.
 //!
 //! The counts are the pin's `[10, 21, 13]` and the collapsed rib where the seam's round
 //! vanishes at the top (research 80 `BL52d`), as scx writes a vanishing end: `[10, 22, 13]`.
@@ -232,13 +234,15 @@ const PIN: [(f64, f64, f64); 5] = [
 ];
 
 /// Each of `PIN`'s cases of wedge angle `wedge` and a radius in `radii` that built: its volume
-/// against the pin's, to `1e-9` relative.
+/// against the pin's, to `1e-10` relative: ten times the volume's own accuracy (the march
+/// the closed-form run replaced left 45 degrees `R = 1.95` `3.4e-10` off; row PF1862's run
+/// keeps every row within `1e-14`).
 fn against_pin(wedge: f64, radii: &[f64]) -> Vec<String> {
     PIN.iter()
         .filter(|(w, r, _)| *w == wedge && radii.contains(r))
         .filter_map(|&(w, r, want)| {
             let v = vol(&sequential(w, r).ok()?);
-            ((v - want).abs() > 1e-9 * want)
+            ((v - want).abs() > 1e-10 * want)
                 .then(|| format!("{w} deg R {r}: volume {v}, pin {want}"))
         })
         .collect()
@@ -271,12 +275,11 @@ fn mitre_seams_of_other_wedge_angles_round_up_to_the_legs_radius() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// #26424's band just below `r` (`R` within `0.01 r` of it), which the pin builds: the march
-/// toward the seam's vanishing top end shrinks its steps with the square of the distance to
-/// it, and faster the smaller `r - R` is, so it reaches 65,536 spans before the closing piece
-/// is certified (`Stalled`, PF1862).
+/// #26424's band just below `r` (`R` within `0.01 r` of it), which the pin builds. A march
+/// toward the seam's vanishing top end stalled there (its steps shrink with the square of the
+/// distance to it, faster the smaller `r - R` is); the closed-form run (row PF1862) places its
+/// closing knot from the rails' closed form instead, and builds the pin's volumes.
 #[test]
-#[ignore = "PF1862"]
 fn mitre_seams_round_just_below_the_legs_radius() {
     let mut failed = Vec::new();
     for (wedge, radii) in [(45.0, &[1.995][..]), (30.0, &[1.99][..])] {
