@@ -137,7 +137,7 @@ pub(crate) struct Grid {
     ask: Ask,
     /// The turning bound, radians.
     angle: Option<f64>,
-    /// The face's poles, read under an angle bound on a NURBS face only.
+    /// The face's poles, read under an angle bound on a face that is its net ([`is_own_net`]).
     poles: Vec<Pole>,
     /// The net's C0 knot lines inside the box, which the triangulation keeps as edges.
     pub(crate) creases: Vec<Crease>,
@@ -171,6 +171,18 @@ fn net_of(surface: &Surface, lo: Point2, hi: Point2) -> Option<(&NurbsSurface<3>
             p.net_over(&b).filter(|(_, d)| d.is_finite())
         }
         _ => None,
+    }
+}
+
+/// Whether `surface`'s points are exactly its net's: a NURBS surface, or a procedural one
+/// whose definition evaluates as its net (a blend's placed net,
+/// [`scx_surface::Procedural::exact_net`]). A pole of such a net is a pole of the face, so
+/// its poles are read under an angle bound; a fitted net's are not the surface's.
+fn is_own_net(surface: &Surface) -> bool {
+    match surface {
+        Surface::Nurbs(_) => true,
+        Surface::Procedural(p) => p.exact_net().is_some(),
+        _ => false,
     }
 }
 
@@ -904,10 +916,16 @@ impl Grid {
         apart: Option<Apart>,
     ) -> Option<Self> {
         let zone = spec.resolution().zone().mm();
-        // Under an angle bound, a NURBS side that is a pole to within the zone is made one.
-        let snapped = match (spec.angle(), surface) {
-            (Some(_), Surface::Nurbs(_)) => snap_poles(net, lo, hi, zone),
-            _ => None,
+        // Under an angle bound, a side of a net that is the face's own points (a NURBS face's,
+        // a blend's placed net) that is a pole to within the zone is made one.
+        // perf: a blend face closed to a point is meshed under the angle where it was left out
+        // (PF1806): 491M to 817M instructions and 8.3k to 10.2k triangles per round face at the
+        // display angle, against the pin's 0.7M to 1.4M and 252 (the lattice's spacing, PF1805).
+        let own = spec.angle().is_some() && is_own_net(surface);
+        let snapped = if own {
+            snap_poles(net, lo, hi, zone)
+        } else {
+            None
         };
         if snapped.is_some() {
             delta += zone;
@@ -932,9 +950,10 @@ impl Grid {
             edge: spec.edge_length().map(scx_num::units::Length::mm),
             ask: spec.ask(),
             angle: spec.angle(),
-            poles: match (spec.angle(), surface) {
-                (Some(_), Surface::Nurbs(_)) => poles_of(net, lo, hi),
-                _ => Vec::new(),
+            poles: if own {
+                poles_of(net, lo, hi)
+            } else {
+                Vec::new()
             },
             creases: creases_of(net, lo, hi),
             scale,
