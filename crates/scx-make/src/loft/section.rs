@@ -10,7 +10,8 @@
 // loft of circles only starts each circle at the carried frame's x axis (the pin followed the
 // last circle's seam). Errors are typed. Ellipse arcs and cubics are taken as the pin's
 // curved segments of #16943 are (task PF19-a3, [`free`](super::free)). The runs of drawn curves
-// (`joins`, `spread_soft`, `started_nearest`) are after commit 08ddd4cd09.
+// (`joins`, `spread_soft`, `started_nearest`) are after commit 08ddd4cd09; the soft vertices
+// paired among themselves (`soft_paired`, `spread_partner`) after 303f928276.
 
 //! The sections of a loft matched one to one (research 75 §4.1; task MK10): every section in
 //! the carried frame, wound alike, cut where the other's lone vertices land, and circles split
@@ -36,7 +37,10 @@
 //!   section's. A loft of circles only keeps each circle whole, started at the carried x axis.
 //! - **Runs.** Where a section knows which segments are one drawn curve
 //!   ([`Section::with_joins`]), a vertex that only divides a smooth run is not the loft's to keep:
-//!   it pairs with nothing, lands alone and is spread evenly between the kept ones. The pairing
+//!   it pairs with nothing, lands alone and is spread evenly between the kept ones. Between two
+//!   pairs, such vertices of both loops pair among themselves, spread evenly (the pin's
+//!   `soft_paired`, #25995), so a section keeps as many as the section with more, not those of
+//!   every section paired before it. The pairing
 //!   then starts at the first section with a vertex to keep and goes on and back from there, so
 //!   that a smooth section starts by its neighbour, not where it was drawn from. A wall's run
 //!   ends where any section keeps a vertex.
@@ -1144,7 +1148,10 @@ impl Loops {
             )
             .map_err(|cause| LoftError::Pair { section: k, cause })?;
             let m = correspond(&a, &ma, &b, &mb, &alignment.events)?;
-            for &q in &paired {
+            // A pairing that cuts nothing of the section before leaves every earlier one as it
+            // is (the pin's match_runs, #26109).
+            let cuts_before = m.a_cuts.iter().any(|v| !v.is_empty());
+            for &q in paired.iter().filter(|_| cuts_before) {
                 if let (Some(p), Some(h)) = (self.placed.get_mut(q), self.marks.get_mut(q)) {
                     p.pieces = cut(&p.pieces, &m.a_cuts)?;
                     *h = cut_marks(h, &m.a_cuts);
@@ -1651,6 +1658,47 @@ fn correspond(
         }
         let (ra, rb) = (a1 - a0, b1 - b0);
         let share = |s: f64, s0: f64, l: f64, run: f64| (s - s0).rem_euclid(l) / run;
+        // Lone vertices that only divide smooth runs on both loops pair among themselves (the
+        // pin's #25995): each loop keeps as many as the loop with more, not both loops' together.
+        let in_run = |lone: &[usize], s: &[f64], s0: f64, l: f64, run: f64| {
+            let mut out: Vec<(usize, f64)> = lone
+                .iter()
+                .filter_map(|&v| Some((v, share(*s.get(v)?, s0, l, run))))
+                .filter(|&(_, f)| f > 0.0 && f < 1.0)
+                .collect();
+            out.sort_by(|x, y| x.1.total_cmp(&y.1));
+            out
+        };
+        let soft = |m: &[Mark], run: &[(usize, f64)]| {
+            !run.is_empty() && run.iter().all(|&(v, _)| m.get(v) == Some(&Mark::Soft))
+        };
+        let (run_a, run_b) = (
+            in_run(&lone_a, &sa, a0, la, ra),
+            in_run(&lone_b, &sb, b0, lb, rb),
+        );
+        if soft(marks_a, &run_a) && soft(marks_b, &run_b) {
+            twins.extend(soft_paired(
+                (
+                    &run_a,
+                    Strip {
+                        s: &sa,
+                        l: la,
+                        s0: a0,
+                        run: ra,
+                    },
+                ),
+                (
+                    &run_b,
+                    Strip {
+                        s: &sb,
+                        l: lb,
+                        s0: b0,
+                        run: rb,
+                    },
+                ),
+            )?);
+            continue;
+        }
         let mut ins: Vec<(f64, bool, Mark)> =
             lone_a
                 .iter()
@@ -1746,6 +1794,122 @@ fn correspond(
         b_cuts,
         b_start,
     })
+}
+
+/// One loop's stretch between two pairs: the loop's stations (`s`, by length from its vertex 0),
+/// its length `l`, and where the stretch starts (`s0`) and how long it is (`run`).
+#[derive(Clone, Copy)]
+struct Strip<'a> {
+    s: &'a [f64],
+    l: f64,
+    s0: f64,
+    run: f64,
+}
+
+impl Strip<'_> {
+    /// The place along the loop at share `f` of the stretch.
+    fn at(&self, f: f64) -> f64 {
+        (self.s0 + f * self.run).rem_euclid(self.l)
+    }
+
+    /// The share of the stretch where the segment after vertex `v` ends, or with no vertex the
+    /// segment holding the stretch's start (1 at the stretch's end), and the share it starts at.
+    fn segment_after(&self, v: Option<usize>) -> (f64, f64) {
+        let (from, e) = match v {
+            Some(v) => (self.share(self.s.get(v).copied().unwrap_or(self.s0)), v + 1),
+            None => (0.0, self.s.partition_point(|&x| x <= self.at(0.0))),
+        };
+        let next = self.s.get(e).copied().unwrap_or(self.l);
+        let g = self.share(next);
+        (from, if g > from && g < 1.0 { g } else { 1.0 })
+    }
+
+    /// The share of the stretch place `p` is at.
+    fn share(&self, p: f64) -> f64 {
+        (p - self.s0).rem_euclid(self.l) / self.run
+    }
+}
+
+/// The soft lone vertices `a` and `b` of one stretch between two pairs (each vertex with its
+/// share of the stretch, in order) as twins (the pin's `soft_paired`, #25995): each vertex of
+/// the loop with fewer pairs with one of the other's, spread evenly among them
+/// ([`spread_partner`]), and each vertex left lands on the other loop's segment after the vertex
+/// it last paired with (the stretch's start before any), the landings of one segment evenly
+/// apart.
+fn soft_paired(
+    (a, strip_a): (&[(usize, f64)], Strip<'_>),
+    (b, strip_b): (&[(usize, f64)], Strip<'_>),
+) -> Result<Vec<Twin>, LoftError> {
+    let bad = || LoftError::Defect(LoftDefect::Matching);
+    let a_long = a.len() >= b.len();
+    let (long, short, strip_long, strip_short) = if a_long {
+        (a, b, strip_a, strip_b)
+    } else {
+        (b, a, strip_b, strip_a)
+    };
+    let (l, sh) = (long.len(), short.len());
+    let mut partner = Vec::with_capacity(sh);
+    for y in 1..=sh {
+        partner.push(spread_partner(y, l, sh).ok_or_else(bad)?);
+    }
+    let twin = |on_long: f64, long_vertex: bool, on_short: f64, short_vertex: bool| {
+        if a_long {
+            Twin {
+                a: on_long,
+                a_vertex: long_vertex,
+                b: on_short,
+                b_vertex: short_vertex,
+                mark: Mark::Soft,
+            }
+        } else {
+            Twin {
+                a: on_short,
+                a_vertex: short_vertex,
+                b: on_long,
+                b_vertex: long_vertex,
+                mark: Mark::Soft,
+            }
+        }
+    };
+    let mut out = Vec::with_capacity(l);
+    // The landings waiting for the short loop's segment after its vertex `after`.
+    let flush = |out: &mut Vec<Twin>, lone: &mut Vec<f64>, after: Option<usize>| {
+        let (from, to) = strip_short.segment_after(after);
+        let count = lone.len() as f64 + 1.0;
+        for (r, x) in core::mem::take(lone).into_iter().enumerate() {
+            let f = from + (to - from) * (r as f64 + 1.0) / count;
+            out.push(twin(x, true, strip_short.at(f), false));
+        }
+    };
+    let mut after = None;
+    let mut lone: Vec<f64> = Vec::new();
+    let mut next = partner.iter().zip(short).peekable();
+    for (x, &(vl, _)) in long.iter().enumerate() {
+        let on_long = *strip_long.s.get(vl).ok_or_else(bad)?;
+        match next.next_if(|&(&px, _)| px == x) {
+            Some((_, &(v, _))) => {
+                flush(&mut out, &mut lone, after);
+                let on_short = *strip_short.s.get(v).ok_or_else(bad)?;
+                out.push(twin(on_long, true, on_short, true));
+                after = Some(v);
+            }
+            None => lone.push(on_long),
+        }
+    }
+    flush(&mut out, &mut lone, after);
+    Ok(out)
+}
+
+/// The long vertex (from 0) that short vertex `y` (counted from 1) pairs with, of `l` long and
+/// `s` short: `y (l + 1) / (s + 1) - 1`, increasing by at least one with `y` (`l >= s`) and
+/// below `l`; the product in 128 bits, so no count overflows it. `None` only when `s` is 0 or
+/// `y` past it.
+fn spread_partner(y: usize, l: usize, s: usize) -> Option<usize> {
+    let wide = |v: usize| u128::try_from(v).ok();
+    let x = wide(y)?
+        .checked_mul(wide(l)?.checked_add(1)?)?
+        .checked_div(wide(s)?.checked_add(1)?)?;
+    usize::try_from(x).ok()?.checked_sub(1)
 }
 
 /// `pieces` with segment `e` cut where `cuts[e]` says (increasing).
