@@ -401,6 +401,20 @@ pub enum LoftRefusal {
         /// The parameters of the skin at the wall's low corner.
         at: [f64; 2],
     },
+    /// A G1 sheet's crown ([`loft_sheet_planar_g1`](super::loft_sheet_planar_g1)) is not a
+    /// number from -0.9 to 3 (the pin's range).
+    Crown {
+        /// The crown given.
+        value: f64,
+    },
+    /// The chords between a G1 sheet's two sections at one parameter
+    /// ([`loft_sheet_planar_g1`](super::loft_sheet_planar_g1)) are not shown apart from zero
+    /// within ten halvings of a span along the sections: the sections meet, or nearly, near
+    /// the parameter `at` of the matched sections (piece `j` over `[j, j + 1]`).
+    ChordsMeet {
+        /// Where along the matched sections.
+        at: f64,
+    },
     /// A rail's parameters at the sections of a loft with a section in space do not run one
     /// way: it turns back between sections.
     RailTurnsBack {
@@ -620,6 +634,8 @@ impl LoftError {
             Self::Refused(LoftRefusal::Seam { .. }) => "loft_section_seam",
             Self::Refused(LoftRefusal::SectionsMeet { .. }) => "loft_sections_meet",
             Self::Refused(LoftRefusal::Folded { .. }) => "loft_wall_folded",
+            Self::Refused(LoftRefusal::Crown { .. }) => "loft_crown",
+            Self::Refused(LoftRefusal::ChordsMeet { .. }) => "loft_chords_meet",
             Self::Refused(LoftRefusal::RailTurnsBack { .. }) => "loft_rail_turns_back",
             Self::Refused(LoftRefusal::RailsRoundLoop) => "loft_rails_round_loop",
             Self::Refused(LoftRefusal::NoCap { .. }) => "loft_space_no_cap",
@@ -909,6 +925,13 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::SectionsMeet { at: [u, v] }) => write!(
                 f,
                 "the sections meet at one point inside the sheet, or some of them at an end, at ({u}, {v})"
+            ),
+            Self::Refused(LoftRefusal::Crown { value }) => {
+                write!(f, "the crown {value} is not a number from -0.9 to 3")
+            }
+            Self::Refused(LoftRefusal::ChordsMeet { at }) => write!(
+                f,
+                "the chords between the two sections are not shown apart from zero near {at}"
             ),
             Self::Refused(LoftRefusal::Folded { at: [u, v] }) => write!(
                 f,

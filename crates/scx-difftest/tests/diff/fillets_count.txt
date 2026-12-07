@@ -58,8 +58,8 @@
 16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125#3 built truth pin=built -
 16019-fillet-1-on-the-top-rim-of-a-cylinder-r50#3 built truth pin=built -
 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 built sampled pin=built owed=RibTrace
-16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 built sampled pin=built owed=RibTrace
-16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 built sampled pin=built owed=RibTrace
+16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 built - pin=built -
+16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 built - pin=built -
 16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 built - pin=built -
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#4 built - pin=built -
 16654-fillet-tube-joint-across-a-chamfer-crease-r1#16 built sampled pin=built owed=RibTrace
@@ -135,7 +135,7 @@
 2893-chamfer-two-distances-across-the-whole-top-is-a-cone#3 built truth pin=built -
 2893-chamfer-two-distances-elliptical-rim#3 built - pin=built -
 2893-chamfer-two-distances-past-the-bottom#3 built truth pin=built -
-2893-chamfer-two-distances-past-the-top-refused#3 refused truth pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 12 off it at the edge: an offset below 9.999999999999998 fits)
+2893-chamfer-two-distances-past-the-top-refused#3 refused truth pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 12 off it at the edge: an offset below 10 fits)
 2903-edited-rim-chamfer#0 built truth pin=built -
 2903-edited-rim-round#0 built truth pin=built -
 2903-original-rim-chamfer#0 built truth pin=built -
