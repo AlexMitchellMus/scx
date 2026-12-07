@@ -59,6 +59,7 @@ mod loft_walls;
 mod mixed_split;
 mod near_tangent_cubic_wall;
 mod nurbs_sheet_stitch;
+mod outline_cuts_rims;
 mod pair;
 mod paraboloid_cup;
 mod patch;
