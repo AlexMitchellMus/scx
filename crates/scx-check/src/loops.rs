@@ -53,7 +53,10 @@
 //! past a resolution over its start has such a wall), though neither is proved clear of
 //! the other. It must be longer than [`LONG`]` same`. A run that starts or stops because the edges part is none: a tangent
 //! contact, and two edges that leave a vertex at a small angle, are within any allowance
-//! of each other over some length.
+//! of each other over some length. A vertex splitting an edge does not change that: a run
+//! from a vertex both edges have to an end of one that the other passes is none where the
+//! crossing rules read the two clear over it (`Pair::parts`, row `PF1693`: a seam vertex a
+//! little off a touch).
 //!
 //! **The rule for a contact line.** A solid may touch itself along a line (two round holes
 //! that meet along a ruling). The face may then have two edges that lie along each other
@@ -916,10 +919,16 @@ impl Pair<'_, '_> {
         let (Some((p, q)), Some((u, v))) = (far(|m| m.0), far(|m| m.1)) else {
             return Ok(None);
         };
-        for (on, other, lo, hi, joints) in
-            [(a, b, p.0, q.0, p.2 && q.2), (b, a, u.1, v.1, u.2 && v.2)]
-        {
+        for (on, other, (lo, hi), (from, to), shared) in [
+            (a, b, (p.0, q.0), (p.1, q.1), [p.2, q.2]),
+            (b, a, (u.1, v.1), (u.0, v.0), [u.2, v.2]),
+        ] {
             if let Some((length, gap)) = self.run_along(on, other, lo, hi, budget, stop)? {
+                // From a vertex both edges have, the edges part however slowly: a contact.
+                let joints = shared == [true; 2];
+                if !joints && self.parts(on, other, [lo, hi], [from, to], shared) {
+                    continue;
+                }
                 return Ok(Some(Run {
                     ends: [on.curve.point(lo), on.curve.point(hi)],
                     length,
@@ -929,6 +938,37 @@ impl Pair<'_, '_> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether a run of `on` over `run` along `other` (from `over` on it), from a vertex both
+    /// have at one end to an end of one that the other passes at the other, is a contact:
+    /// over one window in the frame at the shared vertex, the crossing rules read the two
+    /// clear (module doc, **Clear**: `D` leaves the vertex one way, or bends one way and
+    /// stays within the allowance), so the edges part from the vertex and do not lie along
+    /// each other, as they would were the edge not split there (module doc, the run; row
+    /// `PF1693`: a seam vertex a little off a touch). Edges that lie along each other give
+    /// `D` no sign, slope or bend to read, and stay an overlap.
+    fn parts(
+        &self,
+        on: &Bound<'_>,
+        other: &Bound<'_>,
+        run: [f64; 2],
+        over: [f64; 2],
+        shared: [bool; 2],
+    ) -> bool {
+        let (s, t) = match shared {
+            [true, false] => (run[0], over[0]),
+            [false, true] => (run[1], over[1]),
+            _ => return false,
+        };
+        let Some(f) = Frame::new(self.surface, on, s, other, t) else {
+            return false;
+        };
+        let (Some(ga), Some(gb)) = (piece(on, run, f), piece(other, over, f)) else {
+            return false;
+        };
+        Window::new(&ga, &gb)
+            .is_some_and(|w| matches!(look(&w, self.allowed, self.end), Look::Clear))
     }
 
     /// Whether the face goes round its surface from one edge to the other: in uv, where a
@@ -1020,6 +1060,13 @@ impl Pair<'_, '_> {
             _ => Ok(None),
         }
     }
+}
+
+/// The graph of an edge between two parameters in either order.
+fn piece<'c>(e: &Bound<'c>, [x, y]: [f64; 2], f: Frame) -> Option<Graph<'c>> {
+    let (lo, hi) = (x.min(y), x.max(y));
+    let ends = [lo <= e.lo, hi >= e.hi];
+    (lo < hi).then(|| Graph::new(e, lo, hi, ends, f)).flatten()
 }
 
 /// An edge along another.

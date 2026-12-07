@@ -1101,10 +1101,18 @@ fn replace_core(
             rec.surface = own;
         }
     }
+    // The body's own splits stay too (`PF1686`): two faces on one surface before the move are
+    // two faces after it, as the pin keeps every edge but the joins it made
+    // (`offset_faces`' `keep_edges`). Faces the move brings onto one surface still merge.
     let protected: BTreeSet<EdgeId> = body
         .edges()
         .map(scx_brep::Edge::id)
         .filter(|e| !plan.edges.contains_key(e) && !plan.dropped.contains(e))
+        .chain(
+            body.splits()
+                .into_iter()
+                .filter(|e| draft.edge(*e).is_some()),
+        )
         .collect();
     draft
         .heal(&protected, cx.doc)

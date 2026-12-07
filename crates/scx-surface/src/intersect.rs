@@ -91,6 +91,7 @@ use scx_curve::arcs::Arcs;
 mod meridian;
 mod nurbs_curve;
 mod ruling;
+mod screw_wall;
 
 /// How the curve meets the surface at a point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -192,6 +193,14 @@ pub fn intersect_curve(
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
         return r.hits(ce, se, res);
     }
+    if let Surface::Procedural(q) = s
+        && let Some(r) = screw_wall::ScrewWall::of(c, ce, q)
+    {
+        // A line against a screwed line square to or along the axis, in closed form (PF1577).
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        return r.hits(ce, se, res);
+    }
     let Some(target) = Target::of(s) else {
         return Err(SurfaceError::NurbsIntersection);
     };
@@ -225,13 +234,16 @@ pub fn reads_exactly(s: &Surface) -> bool {
 /// not a net: [`reads_exactly`], or a circle centred on the axis of a NURBS generator's
 /// revolution in a plane through it, read as the generator against the circle's sphere (the
 /// meridian reduction, PF1551), or a line on an end ruling of a screw sweep of a line square
-/// to or along its axis (a body edge on its screw prism's wall, PF1577). A caller that would
-/// read a procedural face through its net reads such a face as itself for that curve.
+/// to or along its axis (a body edge on its screw prism's wall, PF1577), or a line along or
+/// square to a screw's axis against the sweep of a line square to it, or a line not along the
+/// axis against the sweep of a line along it (PF1577). A caller that would read a procedural
+/// face through its net reads such a face as itself for that curve.
 #[must_use]
 pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface) -> bool {
     reads_exactly(s)
         || matches!(s, Surface::Procedural(q) if meridian::Meridian::of(c, ce, q).is_some()
-            || ruling::Ruling::of(c, ce, q).is_some())
+            || ruling::Ruling::of(c, ce, q).is_some()
+            || screw_wall::ScrewWall::of(c, ce, q).is_some())
 }
 
 /// [`intersect_curve`] on a NURBS surface, answering a curve the pin's coincidence check
@@ -357,6 +369,13 @@ pub fn curve_on_surface(
             [CurveSurfaceHit::Overlap { t }] => OnSurface::Proved(vec![*t]),
             _ => OnSurface::Leaves(hits),
         });
+    }
+    if let Surface::Procedural(q) = s
+        && let Some(r) = screw_wall::ScrewWall::of(c, ce, q)
+    {
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        return Ok(OnSurface::Leaves(r.hits(ce, se, res)?));
     }
     let Some(target) = Target::of(s) else {
         return Err(SurfaceError::NurbsIntersection);

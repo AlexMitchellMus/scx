@@ -33,6 +33,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_brep::op::MergeFaces;
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide,
@@ -272,11 +273,15 @@ pub(crate) fn build(
     rule: &Rule<'_>,
     labels: Labels<'_>,
     cells: bool,
+    across: MergeFaces,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Built, BooleanError> {
-    selected(ops, m, ff, cls, rule, labels, cells, doc, budget, stop).map_err(|e| ff.after_feet(e))
+    selected(
+        ops, m, ff, cls, rule, labels, cells, across, doc, budget, stop,
+    )
+    .map_err(|e| ff.after_feet(e))
 }
 
 /// The partner of `side`'s lone piece `f` (a piece of its face `of`) found on the other
@@ -342,6 +347,7 @@ fn selected(
     rule: &Rule<'_>,
     labels: Labels<'_>,
     cells: bool,
+    across: MergeFaces,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -537,8 +543,22 @@ fn selected(
     // A wall or a lamina: the result is not one manifold solid, and its shells are found
     // over cells.
     let cellular = kept.values().any(|k| k.both.is_some());
-    let absorbed = merge(ops, &mut m, &mut kept, doc, budget, stop)?;
+    // The ends of the edges between two faces before the merge: those the merge takes out
+    // are where a vertex may have been left between two edges of one curve (`PF1686`).
+    let between: Vec<(EdgeId, [VertexId; 2])> = m
+        .draft
+        .edges()
+        .filter(|e| e.fins().count() == 2)
+        .map(|e| (e.id(), e.ends()))
+        .collect();
+    let absorbed = merge(ops, &mut m, &mut kept, across, doc, budget, stop)?;
     edges(&mut m, cellular, ops.a.resolution().zone().mm())?;
+    let mut joinable: BTreeSet<VertexId> = m.points.iter().copied().collect();
+    for (e, ends) in between {
+        if m.draft.edge(e).is_none() {
+            joinable.extend(ends);
+        }
+    }
     // A touch inside a face (stage 4 records no other) where both faces keep a piece: the
     // result meets itself at that point, a lone vertex in the face. Written before edges
     // are joined, so a vertex an edge was cut at for the touch stays.
@@ -550,7 +570,7 @@ fn selected(
             .collect();
         cells::touches(&mut m, &ff.touches, &live, budget, stop)?;
     }
-    join_edges(ops, &mut m, doc, budget, stop)?;
+    join_edges(ops, &mut m, &joinable, doc, budget, stop)?;
     vertices(&mut m);
     stop.check()?;
     // Before the shells, whose nesting reads a finished copy of the draft: a face's loops
@@ -641,10 +661,21 @@ const fn defect() -> BooleanError {
 type Absorbed = BTreeMap<FaceId, (FaceId, Side, FaceId)>;
 
 /// Merges the kept faces that are one face, returning the faces absorbed.
+///
+/// With [`MergeFaces::KeepOperandEdges`] two pieces of different faces of one operand stay
+/// apart across the edge between them (`PF1686`): two faces of one operand meet only along
+/// that operand's own edges, so the edge is one the operand had (a split drawn on purpose, an
+/// imported edge). The pin likewise tests only edges with a mate in the other operand
+/// (`boolean_post_process`, `check_all_edges` false). Such an edge inside a group the
+/// operation's own merges join (both its faces merged with one flush face of the other
+/// operand) is a slit of the merged face and goes with the group's other inner edges, as the
+/// pin's slit pass (WR-304) takes it.
+#[allow(clippy::too_many_arguments)]
 fn merge(
     ops: Operands<'_>,
     m: &mut Imprint,
     kept: &mut BTreeMap<FaceId, Kept>,
+    across: MergeFaces,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -699,6 +730,12 @@ fn merge(
             if !seam() {
                 set.join(f0.face, f1.face);
             }
+            continue;
+        }
+        // Two faces of one operand stay apart across its own edge unless asked (`PF1686`).
+        // One side of a fold's step may hold several operands' walls: faces of different
+        // operands there bound different cells, and merge as two operands' faces do.
+        if k0.side == k1.side && k0.cells == k1.cells && across == MergeFaces::KeepOperandEdges {
             continue;
         }
         // On one surface, the material lies on one side where the natural normals agree and
@@ -1812,11 +1849,16 @@ fn vertices(m: &mut Imprint) {
 /// quadratic in the turns), and a joined top, with edges up to a zone off it and so without
 /// an exact pcurve, still loses the vertices on its straight runs (PF605).
 ///
+/// Only the vertices in `joinable` go (`PF1686`, the pin's `boolean_post_process` vertex
+/// list): where the operands meet (the merged points) and the ends of the edges the merge
+/// took out. An operand's own vertex between two of its edges stays, as the operand had it.
+///
 /// Each join scans every edge's ends: a unit of `budget` and a poll of `stop` a join (row
 /// `PF1443`).
 fn join_edges(
     ops: Operands<'_>,
     m: &mut Imprint,
+    joinable: &BTreeSet<VertexId>,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -1837,7 +1879,7 @@ fn join_edges(
             let (Some(&e0), Some(&e1), 2) = (es.first(), es.get(1), es.len()) else {
                 continue;
             };
-            if e0 == e1 || kept.contains(&v) {
+            if e0 == e1 || kept.contains(&v) || !joinable.contains(&v) {
                 continue;
             }
             if let Some(plan) = join_plan(ops, m, v, e0, e1) {

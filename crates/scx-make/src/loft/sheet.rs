@@ -56,8 +56,11 @@ use super::two_rails::unit;
 use super::warp::points_of;
 use crate::assembly::Assembly;
 use crate::error::MakeError;
-use crate::nurbs_form::{FormFault, skin_form};
+use crate::nurbs_form::{FormFault, circle_form, skin_form};
 use crate::{Made, PatchSide};
+use core::f64::consts::TAU;
+use scx_curve::{Circle, Closest, Curve};
+use scx_num::extent1d::Extent1d;
 
 /// The most curves the sections of a lofted sheet may have in all.
 pub const MAX_SECTION_CURVES: usize = 16_384;
@@ -589,6 +592,9 @@ pub(super) struct Chain {
     /// The middle of the area it encloses and the normal it goes round counter-clockwise, for
     /// a closed section in a plane.
     plane: Option<(Point3, Vec3)>,
+    /// The full circle a section of one curve is, and whether it has been turned round since:
+    /// it can be started anywhere exactly ([`Chain::restarted`]).
+    circle: Option<(Circle, bool)>,
 }
 
 impl Chain {
@@ -627,11 +633,56 @@ impl Chain {
                 segment: at.curve,
             }));
         }
+        let circle = match sides {
+            [
+                PatchSide {
+                    curve: Curve::Circle(c),
+                    interval,
+                },
+            ] if interval.max() - interval.min() >= TAU => Some((*c, false)),
+            _ => None,
+        };
         Ok(Self {
             pieces,
             point,
             plane: None,
+            circle,
         })
+    }
+
+    /// The section that is one full circle started at its point nearest `at`, as exactly as
+    /// it was given (its form begun there, PF1720); `None` for another section, or for `at`
+    /// on the circle's axis (every point as near).
+    fn restarted(
+        &self,
+        at: Point3,
+    ) -> Result<Option<Vec<(NurbsCurve<3>, SectionCurve)>>, LoftError> {
+        let (Some((c, turned)), [(_, source)]) = (self.circle, self.pieces.as_slice()) else {
+            return Ok(None);
+        };
+        let from = match c.closest(at) {
+            Closest::One(f) | Closest::Two([f, _]) => f.at,
+            Closest::Every { .. } => return Ok(None),
+        };
+        let Some(turn) = Extent1d::new(from, from + TAU) else {
+            return Ok(None);
+        };
+        let section = source.section;
+        let form = circle_form(&c, turn).map_err(|f| match f {
+            FormFault::Nurbs(e) => LoftError::from(e),
+            FormFault::Unsupported | FormFault::Interval => LoftError::Refused(LoftRefusal::Form {
+                section,
+                curve: source.curve,
+            }),
+        })?;
+        // its knots fall at exact quarters, as every other full circle's (a form re-knotted
+        // from the turned interval would miss them by a rounding, leaving sliver walls)
+        let form = if turned {
+            unit(&form.reversed())?
+        } else {
+            form
+        };
+        Ok(Some(vec![(form, *source)]))
     }
 
     /// The section's start or end.
@@ -678,6 +729,9 @@ impl Chain {
     }
 
     fn reverse(&mut self) {
+        if let Some((_, turned)) = &mut self.circle {
+            *turned = !*turned;
+        }
         self.pieces.reverse();
         for (c, _) in &mut self.pieces {
             *c = c.reversed();
@@ -774,6 +828,12 @@ fn turn(chains: &mut [Chain], starts: Starts, zone: f64) -> Result<(), LoftError
         // before on parallel sections too (PF1705; the pin keeps it, twisting the walls).
         let seam_only = now.pieces.len() == 1;
         if starts == Starts::Nearest && (back || seam_only || n0.cross(n).length() > PARALLEL) {
+            // a full circle starts at its point nearest the one before's start, exactly
+            // (PF1720); other sections at their joint or knot lying nearest
+            if let Some(pieces) = now.restarted(before.ends(End::Start))? {
+                now.pieces = pieces;
+                continue;
+            }
             let mut best = now.apart(before)?;
             for other in now.starts(zone)? {
                 let d = other.apart(before)?;

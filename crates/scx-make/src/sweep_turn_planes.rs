@@ -522,7 +522,7 @@ fn once_met<'a>(
 }
 
 /// A frame in the face's plane whose `z` is the outward normal `n`.
-fn face_frame(face: Face<'_>, n: Vec3) -> Result<Frame, SweepSolidError> {
+pub(crate) fn face_frame(face: Face<'_>, n: Vec3) -> Result<Frame, SweepSolidError> {
     let Surface::Plane(plane) = face.surface() else {
         return Err(SweepSolidError::Defect {
             why: "a front piece's face is not planar",
@@ -537,7 +537,7 @@ fn face_frame(face: Face<'_>, n: Vec3) -> Result<Frame, SweepSolidError> {
 /// The pieces of `face` where `(x - origin) . m > 0` (its front, `m = n x k`), as regions in
 /// [`face_frame`]: the face's region intersected with that half-plane, closed by a rectangle
 /// past the face's extent.
-fn front_pieces(
+pub(crate) fn front_pieces(
     face: Face<'_>,
     n: Vec3,
     origin: Point3,

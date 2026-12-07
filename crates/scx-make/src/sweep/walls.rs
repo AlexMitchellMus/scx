@@ -115,10 +115,33 @@ pub struct SweepFaces {
     /// along every piece: [`Wall::Split`] (a circle's `before` part from the touch, a third
     /// of a turn on in its sense).
     pub walls: Vec<Vec<Vec<Wall>>>,
+    /// The faces made at corners that are no piece's wall and no cap, by corner (PF1706): what
+    /// is left of a cornered sweep's leads past a corner next to an arc piece and its faces on
+    /// the corner's mitre plane ([`CornerFaces`]). Empty where every face is a wall or a cap
+    /// (no corner next to an arc piece, or the runs meeting there leave nothing).
+    pub corners: Vec<CornerFaces>,
     /// `Some(Basis::Sampled { owed: Owed::PathSkin })` for the skinned walls of a sweep by
     /// rails or along a helix (module `skin`): nothing bounds the skin between the stations.
     /// `None` where the walls carry the law exactly.
     pub basis: Option<Basis>,
+}
+
+/// The faces a sweep makes at one corner that are no piece's wall and no cap
+/// ([`SweepFaces::corners`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CornerFaces {
+    /// The corner, by the path piece leaving it: the corner at that piece's start (0 for a
+    /// closed path's closing corner).
+    pub piece: usize,
+    /// What the runs' leads past the corner leave of each segment's walls, `[loop][segment]`
+    /// as [`SweepFaces::walls`] (shorter where the last segments leave nothing): the faces it
+    /// sweeps over the leads that are no piece's wall, empty where the cuts and the union take
+    /// them or they run on into the piece's own wall.
+    pub leads: Vec<Vec<Vec<FaceId>>>,
+    /// The faces on the corner's mitre plane: what the runs' cuts leave of a solid's sections
+    /// there (where the runs' sections differ), or the faces filling the gap where an open
+    /// chain's runs part.
+    pub mitre: Vec<FaceId>,
 }
 
 /// The plain sweep ([`sweep`](crate::sweep) with [`Shape::PLAIN`](crate::Shape::PLAIN)):
@@ -249,6 +272,7 @@ pub(super) fn built(
             start,
             end,
             walls,
+            corners: Vec::new(),
             basis: None,
         },
     })

@@ -17,7 +17,11 @@
 //! point of `A`'s rail on `T` on `A`'s section through `fa` (the pin's `Mate` vertex), `tb`
 //! the same for `B` through `fb`, the other contact of the ball's section (the pin's
 //! `calc_mate_geom`): on a cylinder round the plane square to its axis, on a torus round
-//! its meridian (row `PF1664`); other rounds are refused ([`ConcaveNxNStep::Mate`]).
+//! its meridian (row `PF1664`), on a net round (row `PF1717`: a round of a cone, a torus or
+//! a sphere cut along a curve the round is not analytic about, its rails NURBS curves) its
+//! section at the same spine parameter, its rails being by that parameter ([`net_mate`]).
+//! Where a rail is NURBS the crossing is found by [`Curve::meetings`] over both runs.
+//! Other rounds are refused ([`ConcaveNxNStep::Mate`]).
 //!
 //! **A curved `T` (row `PF1664`).** Where `T` is curved the pin builds the side in the
 //! face's parameters and lifts it by a fit. Here `T` is a surface of revolution (a cylinder,
@@ -36,7 +40,9 @@
 //! u over linear v, leaving each end in the one direction where its twist agrees with the
 //! neighbour's (`slope`: the two rounds' second fundamental forms must agree on the two
 //! sides' directions, which for rounds of opposite bend meeting at an angle is not `K`'s
-//! section). The pin cuts its B-spline round by a plane through the ends there
+//! section). A net round's patch is its own net over the knot spans holding the side
+//! ([`net_patch`]), its side the `u` line of the section and the side's pcurve that line
+//! (row `PF1717`). The pin cuts its B-spline round by a plane through the ends there
 //! (`create_uv_curve`); both are curves on the round between the same two points. On `T`
 //! the side is the pin's (`calc_rail_rail_interpolation`, on a plane
 //! `interpolate_endpts_and_tangents` in 3D; [`crate::open_end::interpolant`], one
@@ -78,20 +84,23 @@
 //! there (`box_diff_cyl` r1.0, `6.6e-4`); this one is within `2.4e-5`.
 //!
 //! A shape outside this (other than three rounds, a `T` neither a plane nor a surface of
-//! revolution (cylinder, cone, sphere, torus), `A` or `B` neither a cylinder nor a torus, a
-//! rail that is not a line or a circle, the pin's fill on a curved `T`) is refused by name.
+//! revolution (cylinder, cone, sphere, torus), `A` or `B` neither a cylinder, a torus nor a
+//! net round, the pin's fill on a curved `T`) is refused by name.
 
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, Meeting};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Surface, TangentField, pcurve_of};
 
 use super::algebra::{self, Crv, MixedStep, Side, Srf, TwistTerm};
@@ -101,7 +110,7 @@ use super::three_two::on_line;
 use super::{MixedError, Solved, inside, run_faces, surface, trim_to};
 use crate::corner::{At, Contact, CornerError, CornerFace, SidesFrom, ends_at, face_at};
 use crate::open_end::Interpolant;
-use crate::{BlendAsk, BlendFace, FaceEnd, Plan, Rib};
+use crate::{BlendAsk, BlendFace, FaceEnd, FaceRail, Plan, Rib};
 use scx_surface::blend::Section;
 
 /// The step of the concave N x N corner that refuses ([`MixedError::ConcaveNxN`]).
@@ -124,9 +133,9 @@ pub enum ConcaveNxNStep {
         /// The neighbour's edge.
         edge: EdgeId,
     },
-    /// A round beside `T` is neither a cylinder with its rail on `T` a line along its axis
-    /// nor a torus with that rail a circle about its axis, or its section misses that rail's
-    /// run.
+    /// A round beside `T` is neither a cylinder with its rail on `T` a line along its axis,
+    /// a torus with that rail a circle about its axis nor a net round, or its section misses
+    /// that rail's run.
     Mate {
         /// The round's edge.
         edge: EdgeId,
@@ -183,7 +192,8 @@ const fn patch(step: MixedStep) -> CornerError {
 
 /// Solves the concave N x N corner at `v` (module docs).
 ///
-/// Work: two crossings of a line with a line or a circle, two closed-form mates; three
+/// Work: two crossings of a line with a line or a circle (a curve meeting search where a
+/// rail is NURBS), two closed-form mates (a rail inversion each on a net round); three
 /// round patches, two slopes from four local frames, three compositions with a curve; one
 /// Coons patch with eight first-order solves and one twist solve; six rail trims; three ribs' and one contact's
 /// pcurves.
@@ -311,23 +321,28 @@ pub(crate) fn corner(
     };
 
     // the mates on T: each of A's and B's rail on T at its section through fa or fb
-    let mate = |all: &mut [Vec<BlendFace>], i: usize, from: Point3| {
+    let mate = |all: &mut [Vec<BlendFace>], i: usize, from: (FaceId, Point3)| {
         let edge = edge_of(i)?;
         let bad = refuse(ConcaveNxNStep::Mate { edge });
         let x = *xs.get(i).ok_or(CornerError::Faces)?;
-        let round = face_at(all, x)?.surface.clone();
         let r = rail(all, i, top)?;
-        let (p, d) = section_mate(&round, &r.0, from, tol).ok_or(bad)?;
-        if !inside(&r, p, tol) {
-            return Err(bad);
-        }
+        let f = face_at(all, x)?;
+        let (p, d) = if f.exact.is_some() {
+            let (p, d) = section_mate(&f.surface, &r.0, from.1, tol).ok_or(bad)?;
+            if !inside(&r, p, tol) {
+                return Err(bad);
+            }
+            (p, d)
+        } else {
+            net_mate(f, from, top, tol).ok_or(bad)?
+        };
         // the rail leaves its run at `p` the way the run goes into its corner end (the pin's
         // incoming rail tangent, `calc_rail_rail_interpolation`'s `same_orient`), whichever
         // side of `V` the mate lies on: a wall leaning out puts it past `V`
         Ok((p, if x.2 == 0 { -d } else { d }))
     };
-    let (ta, da) = mate(all, a, fa)?;
-    let (tb, db) = mate(all, b, fb)?;
+    let (ta, da) = mate(all, a, (fa_face, fa))?;
+    let (tb, db) = mate(all, b, (fb_face, fb))?;
     let points = [fa, fb, ta, tb];
     for (i, p) in points.iter().enumerate() {
         if points.iter().skip(i + 1).any(|q| p.distance(*q) <= tol) {
@@ -367,16 +382,30 @@ pub(crate) fn corner(
     }
 
     // the sides: K fb to fa (v = 0), T tb to ta (v = 1), B fb to tb (u = 0), A fa to ta (u = 1)
-    let patch_of = |e: EdgeId, from: Point3, to: Point3| -> Result<(Srf, f64, f64), CornerError> {
-        let srf = round_patch(plan, e, from, to).map_err(CornerError::Mixed)?;
-        let u0 = u_of(plan, e, &srf, from).map_err(CornerError::Mixed)?;
-        let u1 = u_of(plan, e, &srf, to).map_err(CornerError::Mixed)?;
-        Ok((srf, u0, u1))
+    // each round's patch and the sides' ends in its parameters: an analytic round's one
+    // rational Bezier patch (`v` 0 at `from`, 1 at `to`), a net round's own net about the
+    // ends (row `PF1717`)
+    let patch_of = |all: &mut [Vec<BlendFace>],
+                    i: usize,
+                    from: (FaceId, Point3),
+                    to: (FaceId, Point3)|
+     -> Result<(Srf, [f64; 2], [f64; 2]), CornerError> {
+        let e = edge_of(i)?;
+        let f = face_at(all, x_of(&xs, i)?)?;
+        if f.exact.is_some() {
+            let srf = round_patch(plan, e, from.1, to.1).map_err(CornerError::Mixed)?;
+            let u0 = u_of(plan, e, &srf, from.1).map_err(CornerError::Mixed)?;
+            let u1 = u_of(plan, e, &srf, to.1).map_err(CornerError::Mixed)?;
+            Ok((srf, [u0, 0.0], [u1, 1.0]))
+        } else {
+            net_patch(f, from, to, tol)
+                .ok_or(CornerError::Mixed(MixedError::NotClosedForm { edge: e }))
+        }
     };
-    let (ea, eb) = (edge_of(a)?, edge_of(b)?);
-    let (srf_k, uk0, uk1) = patch_of(ek, fb, fa)?;
-    let (srf_a, ua, _) = patch_of(ea, fa, ta)?;
-    let (srf_b, ub, _) = patch_of(eb, fb, tb)?;
+    let (srf_k, k0, k1) = patch_of(all, k, (fb_face, fb), (fa_face, fa))?;
+    let (srf_a, a0, a1) = patch_of(all, a, (fa_face, fa), (top, ta))?;
+    let (srf_b, b0, b1) = patch_of(all, b, (fb_face, fb), (top, tb))?;
+    let (uk0, uk1) = (k0[0], k1[0]);
     // K's side leaves each end in the direction whose twist agrees with the neighbour's
     // where a round's rail leaves past `V` (row `PT67h`) the corner is the pin's fill, whose K
     // side is the line between its ends in K's parameters
@@ -389,13 +418,14 @@ pub(crate) fn corner(
         (uk1 - uk0, uk1 - uk0)
     } else {
         (
-            slope(&srf_k, [uk0, 0.0], &srf_b, [ub, 0.0]).map_err(patch)?,
-            slope(&srf_k, [uk1, 1.0], &srf_a, [ua, 0.0]).map_err(patch)?,
+            slope(&srf_k, k0, &srf_b, b0).map_err(patch)?,
+            slope(&srf_k, k1, &srf_a, a0).map_err(patch)?,
         )
     };
-    let side_k = image(&srf_k, [uk0, 0.0], [uk1, 1.0], [s0, s1]).map_err(patch)?;
-    let side_a = image(&srf_a, [ua, 0.0], [ua, 1.0], [0.0, 0.0]).map_err(patch)?;
-    let side_b = image(&srf_b, [ub, 0.0], [ub, 1.0], [0.0, 0.0]).map_err(patch)?;
+    let pc_k = in_params(k0, k1, [s0, s1]);
+    let side_k = image(&srf_k, k0, k1, [s0, s1]).map_err(patch)?;
+    let side_a = image(&srf_a, a0, a1, [0.0, 0.0]).map_err(patch)?;
+    let side_b = image(&srf_b, b0, b1, [0.0, 0.0]).map_err(patch)?;
     let (conic, across) = match &top_chart {
         TChart::Plane(p) => {
             let lift = |q: Point2| {
@@ -427,7 +457,7 @@ pub(crate) fn corner(
         let on = [
             Some((
                 round(&srf_k).map_err(patch)?,
-                uv_curve(&[[uk0, 0.0], [uk1, 1.0]]).ok_or(table)?,
+                uv_curve(&[k0, k1]).ok_or(table)?,
             )),
             Some((
                 Arc::new(Surface::Plane(
@@ -437,11 +467,11 @@ pub(crate) fn corner(
             )),
             Some((
                 round(&srf_b).map_err(patch)?,
-                uv_curve(&[[ub, 0.0], [ub, 1.0]]).ok_or(table)?,
+                uv_curve(&[b0, b1]).ok_or(table)?,
             )),
             Some((
                 round(&srf_a).map_err(patch)?,
-                uv_curve(&[[ua, 0.0], [ua, 1.0]]).ok_or(table)?,
+                uv_curve(&[a0, a1]).ok_or(table)?,
             )),
         ];
         let srf = pin_fill([&side_k.0, &conic, &side_b.0, &side_a.0], on.clone()).map_err(patch)?;
@@ -483,13 +513,19 @@ pub(crate) fn corner(
         None
     };
     let mut ribs = Vec::with_capacity(3);
-    for (slot, (i, side)) in [(k, &side_k), (a, &side_a), (b, &side_b)]
-        .into_iter()
-        .enumerate()
+    let pc_a = in_params(a0, a1, [0.0, 0.0]);
+    let pc_b = in_params(b0, b1, [0.0, 0.0]);
+    for (slot, (i, side, pc)) in [
+        (k, &side_k, &pc_k),
+        (a, &side_a, &pc_a),
+        (b, &side_b, &pc_b),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let x = *xs.get(i).ok_or(CornerError::Faces)?;
         let f = face_at(all, x)?;
-        let (s, edge) = (f.surface.clone(), f.edge);
+        let (s, edge, net) = (f.surface.clone(), f.edge, f.exact.is_none());
         for r in &mut f.rails {
             let p = ends(i)
                 .into_iter()
@@ -499,7 +535,13 @@ pub(crate) fn corner(
             trim_to(body, &s, r, x.2, p, res, tol, edge)?;
         }
         let curve = Curve::Nurbs(Arc::new(to_curve(&side.0).map_err(CornerError::Mixed)?));
-        let on_blend = pcurve_of(&curve, &s, unit, res).map_err(CornerError::Pcurve)?;
+        // on a net round the side's pcurve is the curve in the net's parameters it is the
+        // image of (row `PF1717`)
+        let on_blend = if net {
+            uv_curve(pc).ok_or(patch(MixedStep::Table))?
+        } else {
+            pcurve_of(&curve, &s, unit, res).map_err(CornerError::Pcurve)?
+        };
         let on_corner = pcurve_of(&curve, &face, unit, res).map_err(CornerError::Pcurve)?;
         if let Some(end) = f.ends.get_mut(x.2) {
             *end = FaceEnd::Rounded {
@@ -749,17 +791,35 @@ fn uv_curve(pts: &[[f64; 2]]) -> Option<Curve2> {
         .map(|c| Curve2::Nurbs(Arc::new(c)))
 }
 
-/// The crossing of two rails on their shared face nearest `vp`, inside both runs, where one
-/// is a line and the other a line or a circle; `None` where they do not cross there.
+/// The crossing of two rails on their shared face nearest `vp`, inside both runs (the pin's
+/// `CalcRailIntRail`, the `RailXRail` vertex): a line with a line or a circle in closed form;
+/// a NURBS rail (a net round's, row `PF1717`) with the other by [`Curve::meetings`] over both
+/// runs within `tol`. `None` where they do not cross there.
 fn crossing(a: &(Curve, Extent1d), b: &(Curve, Extent1d), vp: Point3, tol: f64) -> Option<Point3> {
+    let near = |p: &Point3, q: &Point3| p.distance(vp).total_cmp(&q.distance(vp));
     let hits = match (&a.0, &b.0) {
-        (_, Curve::Line(l)) => on_line(&a.0, l.origin(), unit(l.direction())?, tol),
-        (Curve::Line(l), _) => on_line(&b.0, l.origin(), unit(l.direction())?, tol),
-        _ => Vec::new(),
+        (Curve::Line(_) | Curve::Circle(_), Curve::Line(l)) => {
+            on_line(&a.0, l.origin(), unit(l.direction())?, tol)
+        }
+        (Curve::Line(l), Curve::Circle(_)) => on_line(&b.0, l.origin(), unit(l.direction())?, tol),
+        // the meetings are asked over both runs: each is inside them
+        _ => {
+            let met =
+                a.0.meetings(a.1, &b.0, b.1, tol, &mut Budget::unlimited(), &Stop::new())
+                    .ok()?;
+            return met
+                .meets
+                .iter()
+                .filter_map(|m| match m {
+                    Meeting::Point { t, .. } => Some(a.0.point(t[0])),
+                    Meeting::Overlap { .. } => None,
+                })
+                .min_by(near);
+        }
     };
     hits.into_iter()
         .filter(|&p| inside(a, p, tol) && inside(b, p, tol))
-        .min_by(|p, q| p.distance(vp).total_cmp(&q.distance(vp)))
+        .min_by(near)
 }
 
 /// The pin's rail-rail interpolation on a plane ([`crate::open_end::interpolant`]) from
@@ -827,6 +887,88 @@ fn section_mate(round: &Surface, rail: &Curve, from: Point3, tol: f64) -> Option
         }
         _ => None,
     }
+}
+
+/// The mate on `T` of `from` on a net round `f` (row `PF1717`), the pin's `calc_mate_geom`
+/// (the other contact of the ball's section through `from`, `tsect_pnt().uv_pos`): the
+/// round's rails are by the spine parameter, so the section through `from` (on the rail on
+/// face `from.0`) meets the rail on `top` at the same parameter; the rail's direction there.
+/// `None` where `from` is not within `tol` of its rail's run, or the parameter is outside
+/// the rail on `top`'s run by more than `tol` at its end.
+fn net_mate(
+    f: &BlendFace,
+    from: (FaceId, Point3),
+    top: FaceId,
+    tol: f64,
+) -> Option<(Point3, Vec3)> {
+    let on = f.rails.iter().find(|r| r.face == from.0)?;
+    let t = rail_param(on, from.1, tol)?;
+    let r = f.rails.iter().find(|r| r.face == top)?;
+    let p = r.curve.point(t);
+    let ends = [r.over.min(), r.over.max()];
+    if !(r.over.contains_value(t, 0.0) || ends.iter().any(|&e| r.curve.point(e).distance(p) <= tol))
+    {
+        return None;
+    }
+    let d = r.curve.jet::<1>(t, Approach::Above).d[0];
+    Some((p, d))
+}
+
+/// The spine parameter of `p` on the rail `r` (its curve inverted over its run, which may be
+/// a NURBS curve: [`Curve::invert_within`]); `None` where `p` is farther than `tol` from it.
+fn rail_param(r: &FaceRail, p: Point3, tol: f64) -> Option<f64> {
+    let foot = r
+        .curve
+        .invert_within(p, Some(&r.over), &mut Budget::unlimited(), &Stop::new())
+        .ok()?;
+    let foot = foot.foot();
+    (foot.distance <= tol).then_some(foot.at)
+}
+
+/// A net round's patch for the corner's sides (row `PF1717`): its net (a blend face's
+/// placed net, or a NURBS face) over the knot spans that hold the ends `from` and `to` in `u`
+/// (the spine parameter), whole in `v` (the section), with each end's `uv` (its rail's
+/// parameter, by inversion, on the rail's pcurve, the line `v = const`). `None` where an end
+/// is on no rail of `f`, or the net is not a clamped one.
+fn net_patch(
+    f: &BlendFace,
+    from: (FaceId, Point3),
+    to: (FaceId, Point3),
+    tol: f64,
+) -> Option<(Srf, [f64; 2], [f64; 2])> {
+    let net: &NurbsSurface<3> = match &f.surface {
+        Surface::Procedural(p) => p.net(),
+        Surface::Nurbs(n) => n,
+        _ => return None,
+    };
+    let uv = |(face, p): (FaceId, Point3)| -> Option<[f64; 2]> {
+        let r = f.rails.iter().find(|r| r.face == face)?;
+        let t = rail_param(r, p, tol)?;
+        let q = r.on_blend.point(t);
+        Some([q.x, q.y])
+    };
+    let (p0, p1) = (uv(from)?, uv(to)?);
+    let (lo, hi) = (p0[0].min(p1[0]), p0[0].max(p1[0]));
+    let knots: Vec<f64> = net
+        .knot_vector(ParamAxis::U)
+        .breakpoints()
+        .map(|(k, _)| k)
+        .collect();
+    let a = knots
+        .iter()
+        .copied()
+        .filter(|&k| k <= lo)
+        .fold(f64::NAN, f64::max);
+    let b = knots
+        .iter()
+        .copied()
+        .filter(|&k| k >= hi && k > a)
+        .fold(f64::NAN, f64::min);
+    let d = net.domain();
+    let window = Extent2d::from_intervals(Extent1d::new(a, b)?, d.y_interval());
+    let piece = net.restrict(&window).ok()?;
+    let srf = algebra::srf_from_nurbs(&piece).ok()?;
+    Some((srf, p0, p1))
 }
 
 /// `T`'s chart, where the side on `T` is built: a plane's frame, or a surface of revolution's
@@ -1445,29 +1587,40 @@ fn unit(d: Vec3) -> Option<Vec3> {
 /// and the patch's `S_u` along it, the transversal field. A side of constant u and no
 /// slopes is the line's image.
 fn image(srf: &Srf, p0: [f64; 2], p1: [f64; 2], slopes: [f64; 2]) -> Result<(Crv, Crv), MixedStep> {
-    let (u0, u1) = (p0[0], p1[0]);
-    let dv = p1[1] - p0[1];
-    let pc = if u0.to_bits() == u1.to_bits() && slopes == [0.0, 0.0] {
-        Crv {
-            brk: vec![0.0, 1.0],
-            seg: vec![vec![[u0, p0[1], 0.0, 1.0], [u1, p1[1], 0.0, 1.0]]],
-        }
-    } else {
-        let v = |t: f64| p0[1] + dv * t;
-        Crv {
-            brk: vec![0.0, 1.0],
-            seg: vec![vec![
-                [u0, v(0.0), 0.0, 1.0],
-                [u0 + slopes[0] * dv / 3.0, v(1.0 / 3.0), 0.0, 1.0],
-                [u1 - slopes[1] * dv / 3.0, v(2.0 / 3.0), 0.0, 1.0],
-                [u1, v(1.0), 0.0, 1.0],
-            ]],
-        }
+    let pc = Crv {
+        brk: vec![0.0, 1.0],
+        seg: vec![
+            in_params(p0, p1, slopes)
+                .into_iter()
+                .map(|[u, v]| [u, v, 0.0, 1.0])
+                .collect(),
+        ],
     };
     let c = algebra::unit_weights(&algebra::compose(srf, &pc)?)?;
     let su = algebra::srf_transpose(&algebra::srf_deriv_v(&algebra::srf_transpose(srf)?)?)?;
     let d = algebra::compose(&su, &pc)?;
     Ok((c, d))
+}
+
+/// The Bezier control points of [`image`]'s curve in the patch's parameters: the line from
+/// `p0` to `p1` where `u` is constant and there are no slopes, else `v` linear and `u` the
+/// cubic leaving its ends at `slopes`. It is the side's pcurve on a net round (row `PF1717`):
+/// the side is the patch composed with it, and [`algebra::unit_weights`] only scales its
+/// homogeneous points.
+fn in_params(p0: [f64; 2], p1: [f64; 2], slopes: [f64; 2]) -> Vec<[f64; 2]> {
+    let (u0, u1) = (p0[0], p1[0]);
+    let dv = p1[1] - p0[1];
+    if u0.to_bits() == u1.to_bits() && slopes == [0.0, 0.0] {
+        vec![p0, p1]
+    } else {
+        let v = |t: f64| p0[1] + dv * t;
+        vec![
+            [u0, v(0.0)],
+            [u0 + slopes[0] * dv / 3.0, v(1.0 / 3.0)],
+            [u1 - slopes[1] * dv / 3.0, v(2.0 / 3.0)],
+            [u1, v(1.0)],
+        ]
+    }
 }
 
 #[cfg(test)]

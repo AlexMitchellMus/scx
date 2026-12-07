@@ -14,7 +14,7 @@
 use core::f64::consts::FRAC_PI_2;
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
-use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
+use scx_boolean::{BooleanOp, Tool, boolean_with, split_faces};
 use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, Face, FaceId};
 use scx_check::{Class, Contacts, Scope};
@@ -80,10 +80,11 @@ fn part(splits: &[f64]) -> Brep {
     let round = [(top, on(-FRAC_PI_2)), (on(-FRAC_PI_2), top)]
         .map(|(a, b)| Segment::arc(o, a, b, Sense::Forward));
     let whole = with_cx(|cx| {
-        boolean(
+        boolean_with(
             &plate(H),
             &extruded(round.to_vec(), H),
             BooleanOp::Union,
+            scx_brep::op::MergeFaces::AcrossOperandEdges,
             cx,
         )
     });
@@ -365,7 +366,15 @@ fn a_contact_past_the_cylinders_own_seam_is_built_with_the_seam_turned() {
         );
         let (r, h) = (Length::from_mm(R), Length::from_mm(H));
         let round = made::cylinder(&frame.unwrap(), r, h, &doc).unwrap().body;
-        let whole = with_cx(|cx| boolean(&plate(8.0), &round, BooleanOp::Union, cx));
+        let whole = with_cx(|cx| {
+            boolean_with(
+                &plate(8.0),
+                &round,
+                BooleanOp::Union,
+                scx_brep::op::MergeFaces::AcrossOperandEdges,
+                cx,
+            )
+        });
         let base = whole.unwrap().body;
         let made = blended(&base, line_at(&base, on(corner())), radius(2.5));
         let out = made.unwrap_or_else(|e| panic!("{seam}: {e:?}")).done.body;

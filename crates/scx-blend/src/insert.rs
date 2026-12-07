@@ -701,12 +701,14 @@ impl InsertError {
             | Self::AtSeam { .. }
             | Self::PastFace { .. }
             // the pin's section mitre refused where the rails graze: the pin's Join over the
-            // gap, a route not built yet (row `PF1613`)
+            // gap, a route not built yet (row `PF1613`); a side-face turn's cut off the side
+            // face, on its surface continued (row `PF1631`)
             | Self::CornerSolve {
                 cause:
                     CornerError::SectionMitre {
                         reason: crate::turn::SectionMiss::Grazes,
-                    },
+                    }
+                    | CornerError::SideCutOffFace { .. },
                 ..
             }
             // the mixed corner's unblended edge neither a line nor a conic between analytic
@@ -835,6 +837,10 @@ impl InsertError {
                     },
                 ..
             } => Some("PF1613"),
+            Self::CornerSolve {
+                cause: CornerError::SideCutOffFace { .. },
+                ..
+            } => Some("PF1631"),
             Self::TurnRefused { .. } => Some("PT8b"),
             Self::Geom {
                 cause: GeomError::NeedsFitter { .. },
