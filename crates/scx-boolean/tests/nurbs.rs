@@ -990,6 +990,91 @@ fn a_quarter_rounds_wall_ends_at_its_rim() {
     }
 }
 
+/// solidcraft#1490 (`sweeps/1490-loft-joined-into-a-window-of-a-wall-that-it-overhangs`, PF907):
+/// a wall 2.5 thick with a 30 x 20 window and a loft of 34 x 24 growing to 38 x 28 over 3.5 (the
+/// frustum, its flanks written as NURBS, which are read as the planes they are) joined into the
+/// window so that it overhangs the wall's faces. A flank's plane runs on past its rim, so where
+/// the wall's faces cut it the curves leave the flank at its rim: a point past that is no
+/// part of the face. (This body passes without the rule too: the flanks are the planes' exact
+/// images, whose rims the planes' own faces hold; only the corpus rows hold the rule, TG74.)
+///
+/// The volume is the wall, 2.5 x 60 x 40, and the loft outside it: its section is larger than the
+/// window at every depth, so the window is filled and the overhang is the two strips of the loft,
+/// `x` from -0.5 to 0 and from 2.5 to 3, each section `w h` growing at `k` a unit.
+#[test]
+fn a_loft_overhanging_the_window_it_is_joined_into_is_built() {
+    let doc = Document::default();
+    let walled = |thick: f64| {
+        let slab = cuboid([0.0, -30.0, -20.0], [thick, 30.0, 20.0], doc);
+        let window = cuboid([-1.0, -15.0, -10.0], [thick + 1.0, 15.0, 10.0], doc);
+        run(&slab, &window, BooleanOp::Subtract, doc).unwrap()
+    };
+    // The loft: the slab from x = -0.5 to 3, cut by the four flanks, each a block with a face on
+    // its plane (each growing 2 over 3.5 a side, from 17 and 12 from the axis).
+    let s: f64 = 2.0 / 3.5;
+    let n = (1.0 + s * s).sqrt();
+    let along = |a: f64, b: f64| [1.0 / n, a / n, b / n];
+    // each flank a block with a face on the plane through `p` along `x`, `z` along its length
+    // across the slab: a long, deep and wide one, so that the slab lies in it
+    let flank = |p: [f64; 3], z: [f64; 3], x: [f64; 3]| {
+        let o = [0, 1, 2].map(|i| p[i] - 1000.0 * x[i]);
+        made::block(&frame(o, z, x), [2000.0, 200.0, 200.0].map(mm), &doc)
+            .unwrap()
+            .body
+    };
+    let flanks = [
+        flank([-0.5, 17.0, 100.0], [0.0, 0.0, -1.0], along(s, 0.0)),
+        flank([-0.5, -17.0, -100.0], Z, along(-s, 0.0)),
+        flank([-0.5, -100.0, 12.0], [0.0, 1.0, 0.0], along(0.0, s)),
+        flank([-0.5, 100.0, -12.0], [0.0, -1.0, 0.0], along(0.0, -s)),
+    ];
+    let mut frustum = cuboid([-0.5, -60.0, -60.0], [3.0, 60.0, 60.0], doc);
+    for f in &flanks {
+        frustum = run(&frustum, f, BooleanOp::Intersect, doc).unwrap();
+    }
+    // 34 x 24 at the first face, 38 x 28 at the last
+    let k = 4.0 / 3.5;
+    let strips = |t0: f64, t1: f64| {
+        let f = |t: f64| 816.0 * t + 29.0 * k * t * t + k * k * t * t * t / 3.0;
+        f(t1) - f(t0)
+    };
+    let loft = strips(0.0, 3.5);
+    // the wall `thick` thick, with the loft's window-filling inside it
+    let want = |thick: f64| 2400.0 * thick + strips(0.0, 0.5) + strips(0.5 + thick, 3.5);
+    assert!(
+        (want(2.5) - 6_938.965_986_394_556).abs() < 1e-9,
+        "{}",
+        want(2.5)
+    );
+    let v = volume(&frustum).unwrap();
+    assert!((v - loft).abs() <= 1e-9 * loft, "{v} {loft}");
+    let mut failed = Vec::new();
+    for thick in [1.0, 2.5, 3.0] {
+        for netted in [false, true] {
+            let wall = walled(thick);
+            let wall = if netted { all(&wall) } else { wall };
+            for (what, a, b) in [
+                ("loft first", all(&frustum), wall.clone()),
+                ("wall first", wall.clone(), all(&frustum)),
+            ] {
+                let what = format!("{what}, wall {thick} thick, written as a net {netted}");
+                let want = want(thick);
+                match run(&a, &b, BooleanOp::Union, doc) {
+                    Err(e) => failed.push(format!("{what}: {e:?}")),
+                    Ok(joined) => {
+                        checked(&joined);
+                        let v = volume(&joined).unwrap();
+                        if (v - want).abs() > 1e-9 * want {
+                            failed.push(format!("{what}: {v} want {want}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 /// A quarter of the cylinder of radius `r` about the axis `z` through the origin, from `lo`
 /// to `hi` along it and from `x` round.
 fn quarter(r: f64, [lo, hi]: [f64; 2], z: [f64; 3], x: [f64; 3], doc: Document) -> Brep {
