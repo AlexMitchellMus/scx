@@ -33,7 +33,8 @@
 //!   [`nurbs_invert`]'s certified nearest: its foot is within `eps = GAP_REL (diagonal +
 //!   first incumbent)` of the true nearest, and the first incumbent is a patch corner, inside
 //!   the net's box, so `eps <= GAP_REL (1.5 diagonal + |q - centre|)` with `diagonal` and
-//!   `centre` the net box's. The bracket at `t` is `|C(t) - S(foot)|` enclosed above; below,
+//!   `centre` the net box's, or the gap the search reports where that is larger (a piece
+//!   closed at its coefficients' rounding, far from the origin). The bracket at `t` is `|C(t) - S(foot)|` enclosed above; below,
 //!   that less `2 eps`, twice the query's distance from the enclosed `C(t)`, and how far the
 //!   search's own distance (in doubles, at its rounded point) can sit below the true one. A
 //!   piece is bounded through a correspondence `uv(t)`, since `min_uv |C - S| <=
@@ -932,7 +933,8 @@ impl Field for CurveToNurbs<'_> {
         let c = ivl3(self.curve.point_over(Ivl::from(t)));
         let q = self.curve.point(t);
         let qi = [Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z)];
-        let inv = nurbs_invert::invert(self.n, q, None, None, budget, stop).map_err(short)?;
+        let (inv, gap) =
+            nurbs_invert::invert_gapped(self.n, q, None, None, budget, stop).map_err(short)?;
         let foot = inv.foot();
         let uv = foot.at;
         let s = point_over(self.n, [Ivl::from(uv.x), Ivl::from(uv.y)]).unwrap_or([Ivl::whole(); 3]);
@@ -942,7 +944,7 @@ impl Field for CurveToNurbs<'_> {
         // the true one at its foot.
         let cq = norm(sub3(c, qi)).mag();
         let off = norm(sub3(qi, self.centre.map(Ivl::from))).mag();
-        let eps = round_up(GAP_REL * round_up(round_up(1.5 * self.diagonal) + off));
+        let eps = round_up(GAP_REL * round_up(round_up(1.5 * self.diagonal) + off)).max(gap);
         let fp = foot.point;
         let rounded = norm(sub3(s, [Ivl::from(fp.x), Ivl::from(fp.y), Ivl::from(fp.z)])).mag();
         let rounded = round_up(rounded + round_up(8.0 * f64::EPSILON * foot.distance));
