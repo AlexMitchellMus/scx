@@ -248,7 +248,8 @@ impl Walk<'_> {
 /// `v` (spine parameter `tv`) of blended edge `e` without crossing end face `f`'s surface:
 /// the largest round whose rail still ends on `f`, less the fit margin (`margin_tol` the
 /// blended edge's tolerance), where `f` falls away under the round (module docs). `None`
-/// where nothing is judged: `f` a support, a chamfer, a round whose radii differ, the walk not seeing
+/// where nothing is judged: `f` a support, a section other than a round's or an equal
+/// chamfer's, radii that differ, the walk not seeing
 /// all of `C`, or the round's rail reaching `C`.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one judgement: the lookups, the walk, the two refinements
 pub(crate) fn fit(
@@ -280,9 +281,10 @@ pub(crate) fn fit(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(None);
     };
-    // a round (the pin's constant offsets: not a chamfer's distances): one radius on both
-    // sides
-    if run.blend().section() != Section::Circle {
+    // the pin's constant offsets, one on both sides (below): a round, or an equal chamfer,
+    // the chord of the same ball (row PF1990: the pin judges its chamfer solver's offsets as
+    // a round's, and the ball's rail is the same whatever the section)
+    if !matches!(run.blend().section(), Section::Circle | Section::Chord) {
         return Ok(None);
     }
     let Ok(st) = run

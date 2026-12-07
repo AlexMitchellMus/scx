@@ -446,7 +446,9 @@ impl Run<'_, '_> {
             Surface::Plane(_) => Vec::new(),
             Surface::Torus(t) => {
                 let mut crossed = contour::Crossed::new();
-                for rim in rims.iter().filter(|r| matches!(r.curve, Curve::Nurbs(_))) {
+                for rim in rims.iter().filter(|r| {
+                    matches!(r.curve, Curve::Nurbs(_)) && !contour::nurbs_on_circle(r, t)
+                }) {
                     let c = contour::nurbs_edge::crossings(rim, t, view, self.budget, self.stop)?;
                     crossed.insert(rim.edge, c);
                 }

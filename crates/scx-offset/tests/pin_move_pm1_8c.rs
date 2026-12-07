@@ -1285,3 +1285,104 @@ fn a_boss_wall_moved_off_a_notch_corner_it_shares_parts_the_kept_face() {
         assert!(rel(vol(&made), 648.0) < 1e-9, "{n:?}: {}", vol(&made));
     }
 }
+
+/// A 20 x 20 x 10 block and a boss r 5 at (15, 10), z 0..15, tangent inside the block's side
+/// x = 20 along the line x = 20, y = 10: the block's top passes the touch at (20, 10, 10) twice.
+fn block_with_tangent_boss() -> Brep {
+    op(
+        &block([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]),
+        &cylinder(&up([15.0, 10.0, 0.0]), 5.0, 15.0),
+        BooleanOp::Union,
+    )
+    .unwrap()
+}
+
+/// `b`'s top face given the plane through (0, 0, 10) turned `deg` degrees about x.
+fn top_turned(b: &Brep, deg: f64) -> Result<Brep, LocalError> {
+    let top = plane_face(b, [0.0, 0.0, 10.0], [0.0, 0.0, 1.0]).unwrap();
+    let Surface::Plane(old) = b.face(top).unwrap().surface().clone() else {
+        panic!("the top is a plane")
+    };
+    let s = old.frame().z().as_vec().z.signum();
+    let (sn, cs) = sin_cos(deg.to_radians());
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 10.0),
+        Vec3::new(0.0, -sn * s, cs * s),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let with = [(top, Surface::Plane(scx_surface::Plane::new(frame)))];
+    with_cx(|cx| scx_local::replace_faces(b, &with, cx)).map(|d| d.body)
+}
+
+/// The pin's `sides_offset_apart` (`vertex_fans.rs`, PF1978): at the touch the block's side and
+/// the boss's wall have the same outward normal (+x), so their offsets by the move do not part
+/// and the vertex is placed as any other: on the tangent line, where the turned top meets
+/// both walls. The pin keeps the vertex too but refuses at every turn (`SplitAtEdgeEnd` at
+/// plus or minus 5 degrees, `EdgeVanishes` at 1); main refused 5 (`LoopsUnchecked`) and gave
+/// a Defect at 1 degree. Truth: the block under the plane z = 10 + y tan t, 4000 + 4000 tan t, and the boss above
+/// it, 25 pi (5 - 10 tan t) (the plane stays below the boss's top over its disk).
+#[test]
+fn a_top_turned_over_a_boss_tangent_inside_its_side_keeps_their_vertex() {
+    let b = block_with_tangent_boss();
+    for deg in [5.0_f64, -5.0, 1.0, 0.0] {
+        let t = tan(deg.to_radians());
+        let want = 4000.0 + 4000.0 * t + 25.0 * PI * (5.0 - 10.0 * t);
+        let made = top_turned(&b, deg).unwrap_or_else(|e| panic!("{deg}: {e:?}"));
+        assert_eq!(class(&made), Class::Solid, "{deg}");
+        assert_eq!(made.faces().count(), 8, "{deg}");
+        assert_eq!(made.vertices().count(), 10, "{deg}");
+        assert!(
+            rel(vol(&made), want) < 1e-9,
+            "{deg}: {} want {want}",
+            vol(&made)
+        );
+    }
+}
+
+/// PF1978 at 20 degrees (PF1981): the turned top rises past the boss top for
+/// y > 5 / tan t = 13.74, so the boss's wall's foot crosses its top rim. The truth (the block
+/// under the plane, the boss above it up to where the plane meets its top, by quadrature
+/// across the disk) is a valid solid that needs the wall cut and the boss top trimmed, a
+/// change of topology the replacement does not make: it is refused with the wall named, as
+/// the pin's local operation refuses it (`LoopsCross`). Main built a Solid off the truth.
+#[test]
+fn a_top_turned_past_a_tangent_boss_top_is_refused_naming_the_wall() {
+    let b = block_with_tangent_boss();
+    let t = tan(20.0_f64.to_radians());
+    // Simpson across the disk, s = y - 10: the boss's height above the plane, clipped at 0.
+    let n = 20_000;
+    let h = 10.0 / f64::from(n);
+    let boss = (0..=n)
+        .map(|i| {
+            let s = -5.0 + h * f64::from(i);
+            let w = if i == 0 || i == n {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            w * 2.0 * (25.0 - s * s).max(0.0).sqrt() * (5.0 - (10.0 + s) * t).max(0.0)
+        })
+        .sum::<f64>()
+        * h
+        / 3.0;
+    let truth = 4000.0 + 4000.0 * t + boss;
+    assert!((truth - 5563.788).abs() < 2e-3, "{truth}");
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    match top_turned(&b, 20.0) {
+        Err(LocalError::Refused(LocalRefusal::Replace(
+            ReplaceRefusal::LoopsCross { face } | ReplaceRefusal::LoopCrossesItself { face },
+        ))) => assert_eq!(face, wall),
+        Ok(made) => {
+            assert_eq!(class(&made), Class::Solid);
+            assert!(rel(vol(&made), truth) < 1e-6, "{} want {truth}", vol(&made));
+        }
+        Err(e) => panic!("{e:?}"),
+    }
+}
