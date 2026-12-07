@@ -21,7 +21,7 @@ use std::fmt::Write as _;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Document, EdgeShape, PcurveWriteError, UseGeom};
 use scx_check::Class;
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, Owed};
@@ -30,11 +30,12 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::NurbsError;
 use scx_nurbs_surface::ParamAxis;
 use scx_p21::{Exchange, parse};
 use scx_step::{
-    BuildError, Built, GapKind, Note, ReadOptions, SolidOrSheet, Waits, build, build_closing_gaps,
-    import, read,
+    BuildError, Built, GapKind, GeomCause, Note, ReadOptions, SolidOrSheet, Waits, build,
+    build_closing_gaps, import, read,
 };
 use scx_surface::{Cylinder, Sphere, Surface};
 
@@ -1237,6 +1238,71 @@ fn a_two_point_degree_one_spline_edge_is_its_segment_whatever_the_weights() {
             assert!(off <= 1e-15, "{weights:?}: {off} off at {t}");
         }
     }
+}
+
+/// The unit square of [`square_with_a_spline_edge`] with that edge the rational quadratic
+/// through (1, 0), (1, 0.5), (1, 1) over `[0, 20]` with `weights`; the square and the edge.
+fn square_with_a_quadratic_edge(weights: [f64; 3]) -> (Exchange, u64) {
+    let mut w = W::default();
+    let p = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let vs: Vec<(u64, V)> = p.iter().map(|&q| (w.vertex(q), q)).collect();
+    let (c0, c1, c2) = (w.pt(p[1]), w.pt([1.0, 0.5, 0.0]), w.pt(p[2]));
+    let spline = w.add(format!(
+        "(BOUNDED_CURVE()B_SPLINE_CURVE(2,(#{c0},#{c1},#{c2}),.UNSPECIFIED.,.F.,.F.)\
+         B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,20.),.UNSPECIFIED.)CURVE()\
+         GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({},{},{}))\
+         REPRESENTATION_ITEM(''))",
+        real(weights[0]),
+        real(weights[1]),
+        real(weights[2])
+    ));
+    let (v1, v2) = (vs[1].0, vs[2].0);
+    let edges = [
+        w.line_edge(vs[0], vs[1], true),
+        w.add(format!("EDGE_CURVE('',#{v1},#{v2},#{spline},.T.)")),
+        w.line_edge(vs[2], vs[3], true),
+        w.line_edge(vs[3], vs[0], true),
+    ];
+    let oes: Vec<u64> = edges.iter().map(|&e| w.oe(e, true)).collect();
+    let bound = w.bound(&oes, true, true);
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let face = w.face(&[bound], plane, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    (w.file(&[model]), edges[1])
+}
+
+/// A rational edge whose weight function has a zero within a double's step of its domain is
+/// refused at once, typed (PF1803): weights `[1e-8, 1e8, 1e-8]` (ratio 1e16, the numbers
+/// within the reader's range) put a zero `1e-15` past `u = 20`, where doubles are `3.6e-15`
+/// apart, so no enclosure of the edge can settle. At ratio `1e15` (`[1e-7, 1e8, 1e-7]`) the
+/// zero is `1e-14` away and the square builds, its area 1.
+#[test]
+fn a_rational_edge_with_a_weight_zero_by_its_domain_is_refused() {
+    let (ex, _) = square_with_a_quadratic_edge([1e-8, 1e8, 1e-8]);
+    let e = try_built(&ex).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Geometry {
+                cause: GeomCause::Curve(CurveError::Nurbs(NurbsError::WeightZeroNearDomain {
+                    at: 20.0,
+                    ..
+                })),
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    let (ex, _) = square_with_a_quadratic_edge([1e-7, 1e8, 1e-7]);
+    let b = built(&ex);
+    assert_eq!(counts(&b)[2..], [1, 4, 4]);
+    near(sheet_area(&b), 1.0);
 }
 
 /// The same square with a 1e-3 mm peak in its spline edge, off the plane over 0.26 to 0.34

@@ -967,3 +967,56 @@ fn a_two_point_degree_one_edge_is_its_segment_whatever_the_weights() {
         );
     }
 }
+
+/// The box of [`box_with_a_weighted_edge`] with that edge the rational quadratic through
+/// (0, 0, 0), (0, 10, 0), (0, 20, 0) over `[0, 20]` with `weights`.
+fn box_with_a_quadratic_edge(weights: [f64; 3]) -> Model {
+    let mut m = box_with_a_weighted_edge(None);
+    m.curves.last_mut().unwrap().carrier = CurveCarrier::Nurbs(scx_cadir::NurbsCurve {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 20.0, 20.0, 20.0],
+        points: vec![[0.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 20.0, 0.0]],
+        weights: Some(weights.to_vec()),
+        periodic: false,
+    });
+    m
+}
+
+/// A rational edge whose weight function has a zero within a double's step of its domain is
+/// refused at once with a typed cause (PF1803): weights `[1, 1e16, 1]` put a zero `1e-15`
+/// past `u = 20`, where doubles are `3.6e-15` apart. On main the region took 2-3 s to refuse
+/// its volume sign (no enclosure of the edge can settle). With `1e15` the zero is `1e-14`
+/// away and the box reads, volume 6000; so do end-heavy and light weights at `1e20`, whose
+/// zeros are far.
+#[test]
+fn a_rational_edge_with_a_weight_zero_by_its_domain_is_refused_early() {
+    let r = read_model(&box_with_a_quadratic_edge([1.0, 1e16, 1.0]), Gaps::Closing);
+    let (out, refused) = only(&r);
+    // The two faces on the edge are refused with the typed cause; the region is the sheet of
+    // the other four (the pin opens it the same way, its record limits refusing the weights).
+    assert_eq!(refused.len(), 2, "{refused:?}");
+    for f in refused {
+        assert!(
+            matches!(
+                f.cause,
+                Cause::Build(scx_step::BuildError::Geometry {
+                    cause: scx_step::GeomCause::Curve(scx_curve::CurveError::Nurbs(
+                        scx_nurbs::NurbsError::WeightZeroNearDomain { at: 20.0, .. }
+                    )),
+                    ..
+                })
+            ),
+            "{f:?}"
+        );
+    }
+    let l = out.as_ref().unwrap();
+    assert_eq!((l.kind, l.body.faces().count()), (SolidOrSheet::Sheet, 4));
+    for w in [[1.0, 1e15, 1.0], [1e20, 1.0, 1.0], [1.0, 1e-20, 1.0]] {
+        let r = read_model(&box_with_a_quadratic_edge(w), Gaps::Closing);
+        let (out, refused) = only(&r);
+        assert!(refused.is_empty(), "{w:?}: {refused:?}");
+        let l = out.as_ref().unwrap();
+        assert_eq!(l.kind, SolidOrSheet::Solid, "{w:?}");
+        assert!((volume(&l.body) - 6000.0).abs() < 1e-9 * 6000.0, "{w:?}");
+    }
+}
