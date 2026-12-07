@@ -53217,3 +53217,73 @@ sweep-solid6 left the 3-turn `fine-thread-with-sharp-crests` refused at the impr
 - Tests (`scx-make` tests/sweep.rs): `a_scaled_profile_swept_round_a_bend_is_clear_of_its_axis_by_its_reach_towards_it` (scale 1.5 builds, volume to the closed form, no violations; scale 3 reaches 6 towards the axis, `TightArc { piece 1, radius 5, reach 6 }`; twisted `pi / 3` at scale 1.5 keeps the all-direction reach, `TightArc` with reach `sqrt(20) x 1.5`). None removed.
 - Cost: op-only instructions:u, one core, best of 3 (scx: the test program's probe running the sweep once minus running it zero times; the pin: a probe on `sweep_controlled` minus its `noop` run). The scaled case: scx 1432.0M (refused `TightArc` on main), the pin 651.2M, 2.2x; nearly all of scx's in its walls' certified enclosures (`scx_nurbs_surface::enclose`, `scx_surface::approximate` box jets), not in this check. The twisted case, refused at the check either way: 0.48M. The check itself: one `walls::reach` over the outer loop per station on an arc piece, where it read one farthest point before.
 - sampled: none. retries: none. slow-downs: none added by the check; the newly built case is 2.2x the pin (cost above; suggested SD row). solidcore bugs: none. pin-shape: none.
+## sweep-solid7 slice 2 as built (12-06, area-sweep-solid7-2): BB2, a lying edge's pcurve on a twin wall
+
+Slice 1 left the 3-turn fine thread at 2.79e12 instructions:u (29x the pin), and one pcurve fit took 149 s of about 175 s. That fit came from one edge: a quartic section of an earlier union (a's edge), lying inside b's face, which is a twin of a's wall: the two prisms' walls of one split edge, so one line swept by one screw. `Build::lying` cut the face with the piece but gave it no pcurve, so stage 5 fitted it against the twin wall's net.
+
+- Fix (scx-boolean imprint, narrow): `Build::lying` now calls `twin_lying`. Where the lying piece's edge has a pcurve on a procedural wall and the face it lies in is that wall's twin, it gives that pcurve to the writer for both senses. The pcurve is written by `scx_surface::twin_pcurve` (new): `v` is mapped affinely along the shared carrier, `u` is kept, and the result is exact (a line stays a line; a NURBS curve's control points move, its knots and weights stay). The given pcurve's gap is the use's own (at least the zone) plus the carriers' distance. A twin is decided up front from the two walls' records (equal screw, both generators lines, carriers within the zone). Any other face goes on to the fit as before; this is not a fallback after a failure.
+- Cost (instructions:u, one core, release, the whole case): 2.79e12 -> 428.5e9 (29 s), against the pin's 96.4e9: 4.4x, down from 29x. What is left is spread across about 18 pcurve fits of 2-4 s each (NURBS evaluation, inversion and fit bands; no one hotspot).
+- Tests: scx-surface `phased_row::a_pcurve_on_a_twin_wall_is_the_same_place` (a line and a rational NURBS pcurve map to the same points of the definition to 1e-12; another screw gives none; another carrier is reported apart). The 3-turn volume test is unchanged (still at the pin's volume to 1e-6) and stays ignored at about 30 s in release. None removed.
+- sampled: none. retries: none. slow-downs: the case is still 4.4x the pin. Added work: one `twin_pcurve` check per lying piece in a procedural face (two record comparisons). solidcore bugs: none. pin-shape: none.
+
+## PF1779 as built (12-06, mass-defect1 slice 1): a trim's break crossings are searched span by span
+
+- **Case.** The pin's coil spring wires (`a_coil_spring_wire_with_its_surface_a_little_off_its_edges_imports_in_bounded_work`, `a_coil_spring_wire_with_a_surface_off_its_edges_measures_the_wire_below_its_end_plane`, #20575/#20686), as scx's importer reads them, gave up with `Defect(StepControl)` on the tube face at 1e-5 (control) and 1e-7 (below the end plane); the pin measures both at 1e-8.
+- **Cause.** The tube is a net closed in `u` (C0 at the period line, its last row its first), and the fitted seam pcurves wander about `u = ±pi` by about 1e-4. Past the line the surface is read from the net's other end, whose `u` derivative differs, so the integrand jumps at each crossing. The crossings were searched at 16 samples over the whole seam (27 spans), most were missed, and a piece holding a jump halved to the depth bound.
+- **Fix (pin route).** `scx_mass::breaks::crossing_samples`: a spline trim (NURBS, or an exact pcurve with knots) is searched at `4 (p + 1)` samples per knot span, as the pin's `trim_curve_breaks`; any other path keeps 16 over the piece. The piece's extent, length and share keep their samples. The enclosure (`enclose::piece_ends`) still samples 16 over the piece: a missed crossing there costs cells, not correctness.
+- **Results.** Both wires build at 1e-4..1e-9 with no retry (owed none): control 81.17506357884 (within 2 % of the tube, the pin test's bar), below the end plane 67.71855161762 (within 1 % of 67.7). The stated volume error, about 1e-3 relative, is the edges' recorded 2.5e-3 mm (the closure tube), not the integration.
+- **Cost (instructions:u, op only, best of 3).** At 1e-4, where main builds too: control 175.0M -> 207.4M (1.19x), below 193.1M -> 225.7M (1.17x): more pieces, split at the crossings the pin splits at. At 1e-8: control refused at 252.4M on main, built at 759.9M; below refused at 4399M, built at 4090M. The pin's op at its 1e-8 (`measure` after its own `step_import` of the same STEP files): control 4045.8M, below 2442.2M; scx/pin 0.19x and 1.67x. The below case is over 1.5x the pin: its cost is the inner integrals at 1e-8 (main spent 4399M on the same face before giving up), not the search added here; an SD row. Volumes against the pin's: 81.17506357884 vs 81.17506373503, 67.71855161762 vs 67.71855119426.
+- retries: none (the ScxRetry chain in `face::integrate` is untouched and not taken here). slow-downs: the per-span search, and more pieces where crossings were missed before (above). sampled: none. solidcore bugs: none. pin-shape: none.
+- Tests: `coil_wire.rs` (both wires, from scx-record fixtures in `tests/data/pf1779`). No tests removed.
+## PF1786 as built (12-06, sc-fix3 slice 1): a node rounded across a chord lies on it
+
+- Case: SolidCraft's `hole_tangent_inside_a_stepped_boss_cuts_exactly`, turned 30 degrees (repro `stepped_boss_hole_turned_30`): a base disc r 20 united with a boss r 10 touching its rim from inside at one point (the pinch vertex, on the step plane z 5), and the same cut by a hole r 5. At the body's coarse chord (0.585, a hundredth of its size) the base cylinder f0 and the step plane f1 were left out, `Defect(Duplicate)`; at the display chord every face meshed.
+- Cause: turned 30 degrees, the rim and the boss's bottom circle both start at the pinch, and each is sampled at the same turn from it (15 degrees). Two circles touching from inside, sampled at the same turn from the touch, leave the inner one's node exactly on the outer one's chord (the chords leave the touch along one line). Rounded, the node fell a hair across, and `boundary::crossing` (exact `orient2d`) read a crossing: the mend cut both chords at the node, the outer twice within rounding and the inner a rounding from its own node, two points at one on f1 and in f0's `uv` (they share the rim).
+- Fix: `scx_tess::boundary::crossing` is the pin's `tangle::cross`: an end within `STRADDLE` of the product of the chords' lengths of the other's line lies on it (exact `orient2d` past that). The node then goes to `nodes_on` (the pin's `end` events, through the other pair of chords, which share no node), and the outer chord alone is cut at its projection. Mapping: pin `solidcore_tess::mesher::tangle::cross` -> `scx_tess::boundary::crossing` (whole; ledger row from `replaced` to `ported`).
+- Reach: `crossing` runs only inside the mend (`boundary::faults`), after a face was refused; a body meshed whole on main never reaches it.
+- Tests: scx-tess `tests/unmeshed.rs` `faces_meeting_at_a_tangent_pinch_are_drawn_whole` (the stepped input and the cut, at chords 0.585, 0.666, 1, 2, 0.0585 and 0.01: every face drawn); `boundary::tests::a_node_rounded_across_a_chord_lies_on_it` (1e-13 across: no crossing, cut by `nodes_on` at the node; 1e-6 across: a crossing). Bodies `tests/data/stepped_boss_turned_30.txt`, `stepped_boss_hole_turned_30.txt` (SolidCraft's repro records).
+- Counts and cost (display plan, no angle, instructions:u on one P-core, best of 3, op alone): stepped at 0.585: main 41 triangles, 2 faces left out, 3.11M -> 92 triangles, whole, 3.30M; cut at 0.585: main 71, 2 left out, 4.24M -> 122, whole, 4.40M; cut at 0.0585: 798 triangles, 13.28M both; R21 arc chamfer 1 at 0.585: 34 triangles, 0.68M both.
+- sampled: none. retries: none. slow-downs: none (one length product and two comparisons per chord pair the mend looks at; mend only). solidcore bugs: none. pin-shape: none.
+## PF1787 as built (12-07, area-sc-fix2-2): a hole wall names its hole's curves
+- pin `solidcore::primitive::primitive_creation::p2::skin::PrimitiveCreation::create_skin_primitive_traced` -> `scx_make::loft::sheet::loft_capped_loops` (whole; this slice fixes the traced sources of hole walls). Ledger note added.
+- Cause: `loft_capped_loops` turns each hole's chains (`l > 0`) so the hole runs against the outer loop; a turned chain's curves run on the negated domain, so the joined row starts at `-n`, not `0`. `sheet::sources` read piece `j` of a section over `[j, j + 1]`, which a hole's wall columns (u in `[-n, 0]`) never meet: every `holes[k].faces[j].sources` came back empty. The bore and the volume were right.
+- Fix: `sources` reads the window from the skin domain's start (`domain.x_min()`, as `met_inside` already reads the joints). The pieces turn with their sources (`Chain::reverse`), so piece `j` is still curve `j` of the section's sources. A section turned to face the travel (the same `reverse`) is covered too. One subtraction per column; no new constant.
+- Tests (`scx-make` tests/loft_capped.rs): `a_hole_s_walls_name_the_hole_s_curves`: SolidCraft's ring (r20 and r12 at z 0 and 20, degree 1; volume `256 pi 20`), outer and hole walls each naming curve 0 of both sections; the two-hole square of `holes_pair_by_order`; a square hole of four lines through three sections at degree 2, each wall naming one curve on each section and the four covering curves 0 to 3. It fails on main (empty sources) and passes on the branch. None removed.
+- sampled: none. retries: none. slow-downs: none (one subtraction per wall column). solidcore bugs: none. pin-shape: none.
+## area blend-sidecut2 port slice 1 as built (12-06): a procedural revolution of a line stands in for its cone (PF1766, PF1726 procedural half)
+
+- Case: b7's cone-rib case (pt-98ed21e0) with the rib's cone face written as the procedural revolution of its
+  generator line, in the cone's own uv (`t_fillets::a_cone_rib_s_end_round_meets_its_root_round_on_a_revolved_line_continued`).
+  The pin builds it (BSC1-1's probe: the rib revolved from a NURBS profile line, which the pin holds as a placed
+  revolution): volume 137619.8187003367, counts [12, 25, 16]. Main refused it (setback route, NotPlanar). scx now
+  builds it: the pin's volume to 1e-7 rel, contract clean, 10 faces, as the analytic and NURBS cones.
+- `scx_surface::recognize_revolution` (new): the cone or cylinder a procedural revolution of a straight generator
+  stands for, read from the definition with no fit. The axis is the revolution's own; the meridian is the chord
+  through the generator's end controls (`generator_nurbs`); the bound adds the controls' distance from that line,
+  the line's skew distance from the axis (a hyperboloid's meridian lies within it of the chord) and 16 eps of the
+  frame. A near-cylinder cone is that cylinder (`recognize`'s closed form). The normal agrees with the given
+  surface's. `scx_blend::stand_in` takes it for a procedural revolution (cone and cylinder only), so the root round
+  is coaxial with the cone and is a torus. The pin reads the revolution's B-spline part with its cone recogniser
+  (`quadric_of_surface`'s `bspline_part`); scx's reading is exact where the pin's is a fit.
+- `scx_surface::intersect_curve`: a revolved line meeting its axis (or parallel to it) is read as `Shape::Cone` in
+  the revolution's own uv (`u` the turn from the generator, `v` its parameter: the cone's `dz`, the height per unit
+  of `v`; slope 0 for a cylinder), where the generator's range stays on one nappe; it was refused
+  `NurbsIntersection`. `reads_exactly` is true for these now, so `read_as` callers read such a face as itself, not
+  its net (as the hyperboloid, BB2).
+- `scx_surface::gap::pcurve_edge_gap`: on a revolution of a line, any pcurve is bounded by the definition's formula
+  cut at the turn's quarter arcs (as a cone's), not through the net: the net covers one period, so a pcurve across
+  the seam (the face here runs u -0.0012 to 0.036) left it and was undecided (the exact round's rail was refused
+  `RailOff`).
+- `scx_surface::grown_by_sides`: a revolved line is grown in `v` to its apex at most (`Revolution::line_apex`), as a
+  pole is not grown past: the side-end gap's ten-times growth (PF1726) ran this rib's cone 57 units back, past its
+  apex at -51, onto the far nappe.
+- Mapping: pin `fillet_exact::class::quadric_of_surface` (procedural revolution via its B-spline part) ->
+  `scx_blend::stand_in::revolved` + `scx_surface::recognize_revolution` (partial: line generators; a conic
+  generator's sphere or torus is not read). Pin `FilletCorner::add_extended_original_surface_with_map` ->
+  `scx_blend::turn::net_side_turn` (whole for nets and revolved lines; other procedural kinds as `extend` and
+  `intersect_curve` read them).
+- Tests: scx-difftest `t_fillets::a_cone_rib_s_end_round_meets_its_root_round_on_a_revolved_line_continued`;
+  scx-surface `recognize::a_revolved_line_is_its_cone_on_the_revolution_s_own_axis`,
+  `recognize::a_revolved_skew_line_or_circle_is_no_cone`. No test removed. No pin test to port (the pin case is
+  BSC1-1's probe).
+- sampled: none. retries: none. slow-downs: none added against the NURBS form of the same case: instructions:u of the whole test process, one core, best of 3, 24.16G for the revolved-line rib vs 24.51G for the NURBS-cone rib (blend-sidecut1 measured the blend alone: 25.0G NURBS, pin 2.89G; neither re-measured here). The ~8x gap to the pin is the b7 route's existing cost, not added here. Main refused this case (setback NotPlanar). solidcore bugs: none. pin-shape: none.
