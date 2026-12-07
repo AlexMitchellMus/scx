@@ -186,3 +186,38 @@ fn a_pcurve_on_a_twin_wall_is_the_same_place() {
     let off = wall(Point3::new(0.0, -11.0, 0.2), Vec3::new(-8.0, 0.0, 0.0), 1.0);
     assert!(twin_pcurve(&a, &pc, &off).is_some_and(|t| t.apart > 0.9));
 }
+
+/// BB2 (the fine thread's corner paths): a row of one screw wall lying inside another wall
+/// of the same screw, with no pcurve of that wall's to read its height from
+/// ([`scx_surface::row_on_wall`]): on a crest (a generator along the axis) and on a flank (one
+/// square to it, met a quarter turn on), the pcurve lifts to the helix point at the row's own
+/// angle, to the rounding. A wall the helix misses, or one tall enough to hold two of its
+/// rows, has none.
+#[test]
+fn a_row_lying_inside_another_wall_has_its_exact_pcurve() {
+    use scx_surface::row_on_wall;
+    let a = wall(Point3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 6.0);
+    let ma = the_screw(&a);
+    let q = Point3::new(2.0, 0.0, 0.0);
+    let row = Curve2::Line(Line2::new(Point2::new(0.0, 1.0), Vec2::new(1.0, 0.0)).unwrap());
+    let crest = wall(Point3::new(2.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 2.0), 6.0);
+    let flank = wall(Point3::new(0.0, 1.0, 1.5), Vec3::new(0.0, 2.0, 0.0), 6.0);
+    for (b, phi, v) in [(crest, 0.0, 0.5), (flank, 0.5 * PI, 0.5)] {
+        let over = Extent1d::new(ma.param_at(phi), TAU).unwrap();
+        let got = row_on_wall(&a, &row, &b, over, 0.0, 1e-5).expect("the helix's row");
+        assert!(got.apart < 1e-14, "{phi}: {}", got.apart);
+        let sb = Surface::Procedural(b.clone());
+        for i in 0..=400 {
+            let t = over.min() + (over.max() - over.min()) * f64::from(i) / 400.0;
+            let uv = got.pcurve.point(t);
+            assert!((uv.y - v).abs() < 1e-15, "{phi} t {t}: v {}", uv.y);
+            let miss = (sb.point(uv) - screwed(q, ma.turn_at(t))).length();
+            assert!(miss < 1e-13, "{phi} t {t}: {miss}");
+        }
+    }
+    let over = Extent1d::new(0.0, TAU).unwrap();
+    let wide = wall(Point3::new(3.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 2.0), 6.0);
+    assert!(row_on_wall(&a, &row, &wide, over, 0.0, 1e-5).is_none());
+    let tall = wall(Point3::new(2.0, 0.0, -7.0), Vec3::new(0.0, 0.0, 14.0), 6.0);
+    assert!(row_on_wall(&a, &row, &tall, over, 0.0, 1e-5).is_none());
+}

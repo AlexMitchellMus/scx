@@ -21,6 +21,7 @@
 //! | such a curve whose certified axis or band check (interval subdivision) can neither pass nor fail | [`PcurveError::Undecided`] |
 //! | such a curve meeting the axis at an end, or whose angle spans a band half a period wide or more about the straight line between its ends' | [`PcurveError::NoClosedForm`] |
 //! | a curve within the tolerance of a NURBS surface's iso curve at every parameter (certified: a side row, or an iso inside the domain) on that surface | [`Line2`]: `t -> (f, t)` or `(t, f)`, at the surface's own parameter |
+//! | a line within the tolerance of a NURBS surface's straight iso curve, at a parameter affine in the surface's (certified the same way, PF1794) | [`Line2`]: `t -> (f, a + s t)` or `(a + s t, f)` |
 //! | any other curve on a NURBS surface | [`PcurveError::NoClosedForm`] |
 //! | a NURBS curve within the tolerance of a procedural surface's net iso curve (a screw wall's row), as it runs or reversed, lifting onto it through the definition | [`Line2`] on the net's uv, which is the surface's: `t -> (t, f)`, or `(-t, f)` reversed |
 //! | circle about a procedural revolution's axis at a generator parameter that turns to it (a rim: the range's ends, or a line generator's exact root) | [`AngleLine2`] in `u`, the turn parameter's arc map, `v` fixed (row PF1135) |
@@ -378,6 +379,30 @@ pub struct PhasedRow {
     pub apart: f64,
 }
 
+/// A sweep of a line by a screw: its screw, the line's point and direction, and its range.
+fn line_sweep(p: &Procedural) -> Option<(&crate::Screw, Point3, Vec3, Extent1d)> {
+    let Definition::Sweep(w) = p.definition() else {
+        return None;
+    };
+    let crate::Motion::Screw(m) = w.motion() else {
+        return None;
+    };
+    let Generator::Line { origin, direction } = w.generator() else {
+        return None;
+    };
+    Some((m, origin, direction, w.range()))
+}
+
+/// An iso line of a net at fixed `v` (a screw wall's row): its origin and its `u` speed.
+fn iso_row(c: &Curve2) -> Option<(Point2, f64)> {
+    match c {
+        Curve2::Line(l) if l.direction().y == 0.0 && l.direction().x != 0.0 => {
+            Some((l.origin(), l.direction().x))
+        }
+        _ => None,
+    }
+}
+
 /// The exact pcurve on the screw wall `onto` of an edge that is a row of the screw wall
 /// `from` (PF1684, the screw wall's own writer for a helix it shares with another sweep of
 /// the same screw up to a phase): `row` is the edge's pcurve on `from` (an iso line of the
@@ -404,31 +429,91 @@ pub fn phased_row(
     over: Extent1d,
     reach: f64,
 ) -> Option<PhasedRow> {
-    let line_screw = |p: &Procedural| {
-        let Definition::Sweep(w) = p.definition() else {
-            return None;
-        };
-        let crate::Motion::Screw(m) = w.motion() else {
-            return None;
-        };
-        let Generator::Line { origin, direction } = w.generator() else {
-            return None;
-        };
-        if m.law().is_some_and(|l| !l.is_nought()) {
-            return None;
-        }
-        Some((m.clone(), origin, direction))
-    };
-    let iso = |c: &Curve2| match c {
-        Curve2::Line(l) if l.direction().y == 0.0 && l.direction().x != 0.0 => {
-            Some((l.origin(), l.direction().x))
-        }
-        _ => None,
-    };
-    let ((ma, ao, ad), (mb, bo, bd)) = (line_screw(from)?, line_screw(onto)?);
-    let ((ra, sa), (rb, _)) = (iso(row)?, iso(at)?);
+    // A screw with a law is refused by `phased_helix`.
+    let ((ma, ao, ad, _), (mb, bo, bd, _)) = (line_sweep(from)?, line_sweep(onto)?);
+    let ((ra, sa), (rb, _)) = (iso_row(row)?, iso_row(at)?);
     let (qa, qb) = (ao + ad * ra.y, bo + bd * rb.y);
-    phased_helix(&ma, qa, &mb, (qb, rb.y), (ra.x, sa), over, reach)
+    phased_helix(ma, qa, mb, (qb, rb.y), (ra.x, sa), over, reach)
+}
+
+/// The exact pcurve on the screw wall `onto` of an edge that is a row of the screw wall
+/// `from` and lies on `onto` where no pcurve of `onto`'s names its row ([`phased_row`]
+/// reads the `v` from one): BB2's fine thread, a corner path of one prism lying inside a
+/// wall of the next, the Boolean's lying piece. Both walls sweep a line by one screw, and
+/// the screw is an isometry, so the helix of `from`'s profile point `qa` lies on `onto` only
+/// along a row: where it passes through `onto`'s generator (module docs of the helix-wall
+/// intersector). The `v` is read in closed form from the generator's lay: one square to the
+/// axis is met at the one relative angle that brings `qa` to its height; one along the axis
+/// at `qa`'s angle onto it, a whole number of turns on, each at its own height. The pcurve is
+/// then [`phased_helix`]'s through that point. `None` where the walls or `row` are not of
+/// that kind, or not exactly one such `v` in `onto`'s range (stretched to the clamp) has the
+/// carried point within `zone` (mm) of the generator; [`PhasedRow::apart`] states how far.
+#[must_use]
+pub fn row_on_wall(
+    from: &Procedural,
+    row: &Curve2,
+    onto: &Procedural,
+    over: Extent1d,
+    reach: f64,
+    zone: f64,
+) -> Option<PhasedRow> {
+    let ((ma, ao, ad, _), (mb, bo, bd, br)) = (line_sweep(from)?, line_sweep(onto)?);
+    let (ra, sa) = iso_row(row)?;
+    let qa = ao + ad * ra.y;
+    let (o, k) = (mb.origin(), mb.axis().as_vec());
+    let lambda = mb.pitch() / TAU;
+    if !(lambda != 0.0 && lambda.is_finite()) {
+        return None;
+    }
+    let (p, g) = (qa - o, bo - o);
+    let (hp, hg) = (p.dot(k), g.dot(k));
+    let (pf, gf) = (p - k * hp, g - k * hg);
+    let rise = bd.dot(k);
+    let flat = bd - k * rise;
+    let turned = |w: Vec3, psi: f64| {
+        let (s, c) = fmath::sin_cos(psi);
+        w * c + k.cross(w) * s
+    };
+    // How far `qa`, screwed by the relative angle that brings it to `G(v)`'s height, stands
+    // from `G(v)`: `phased_helix`'s `apart`, read here to choose the row.
+    let off = |v: f64| {
+        let q = g + bd * v;
+        let psi = (q.dot(k) - hp) / lambda;
+        (turned(pf, psi) + k * (hp + lambda * psi) - q).length()
+    };
+    let (lo, hi) = (br.min(), br.max());
+    let mut rows: Vec<f64> = Vec::new();
+    if rise.abs() > flat.length() {
+        // Along the axis: `qa`'s angle onto the generator's, `psi0 + 2 pi n`, at the height
+        // `hp + lambda psi = hg + rise v`.
+        let psi0 = fmath::atan2(pf.cross(gf).dot(k), pf.dot(gf));
+        let n_at = |v: f64| ((hg + rise * v - hp) / lambda - psi0) / TAU;
+        let (a, b) = (n_at(lo), n_at(hi));
+        let (first, last) = (a.min(b).floor(), a.max(b).ceil());
+        // Four or more whole turns between the bounds hold two exact rows inside the range,
+        // which no single row answers.
+        if !(first.is_finite() && last.is_finite() && last - first <= 3.0) {
+            return None;
+        }
+        let mut n = first;
+        while n <= last {
+            let v = (hp + lambda * (psi0 + TAU * n) - hg) / rise;
+            rows.push(v.clamp(lo, hi));
+            n += 1.0;
+        }
+    } else {
+        // Square to it: the one relative angle that brings `qa` to the generator's height.
+        let dd = flat.dot(flat);
+        let psi = (hg - hp) / lambda;
+        let v = (turned(pf, psi) - gf).dot(flat) / dd;
+        rows.push(v.clamp(lo, hi));
+    }
+    rows.retain(|&v| off(v) <= zone);
+    rows.dedup_by(|x, y| (*x - *y).abs() * bd.length() <= zone);
+    let &[vb] = rows.as_slice() else {
+        return None;
+    };
+    phased_helix(ma, qa, mb, (bo + bd * vb, vb), (ra.x, sa), over, reach)
 }
 
 /// The exact pcurve on a wall swept by the screw `mb` of the helix that the screw `ma` gives
@@ -526,19 +611,7 @@ pub fn phased_helix(
 /// is neither a line nor a NURBS curve.
 #[must_use]
 pub fn twin_pcurve(from: &Procedural, pc: &Curve2, onto: &Procedural) -> Option<PhasedRow> {
-    let line_screw = |p: &Procedural| {
-        let Definition::Sweep(w) = p.definition() else {
-            return None;
-        };
-        let crate::Motion::Screw(m) = w.motion() else {
-            return None;
-        };
-        let Generator::Line { origin, direction } = w.generator() else {
-            return None;
-        };
-        Some((m.clone(), origin, direction, w.range()))
-    };
-    let ((ma, ao, ad, _), (mb, bo, bd, br)) = (line_screw(from)?, line_screw(onto)?);
+    let ((ma, ao, ad, _), (mb, bo, bd, br)) = (line_sweep(from)?, line_sweep(onto)?);
     if ma != mb {
         return None;
     }
@@ -674,6 +747,14 @@ pub fn pcurve_standing(
             over,
             tol,
         )
+        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+    {
+        return Ok((pc, fit));
+    }
+    // The same row run at another pace: the line's parameter affine in the row's but not
+    // equal to it (PF1794: a sheet's side line over `t in [0, 1]` on a row of `v in [0, 10]`).
+    if let (Curve::Line(l), Surface::Nurbs(s)) = (curve, surface)
+        && let Some(pc) = affine_iso(l, s, over, tol)
         && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
     {
         return Ok((pc, fit));
@@ -1173,6 +1254,94 @@ fn nurbs_iso(
         };
         on(axis, f)
     })
+}
+
+/// A line on a straight iso curve of a NURBS surface whose parameter is affine in the
+/// iso's (PF1794): the pcurve `t -> (f, a + (b - a) (t - t0) / (t1 - t0))`, or with `u` and
+/// `v` swapped, over `over = [t0, t1]`. The row `f` is a side of the domain where the side's
+/// iso holds the line, else the line's start's foot; each end `a`, `b` is an end of the
+/// iso's domain where the iso's point there is the line's end within `tol`, else the end's
+/// foot. Certified as [`nurbs_iso`] is: the iso stands within `tol` of the line read on the
+/// iso's parameter (the degree-1 form between the line's ends over `[a, b]`, which is the
+/// line under the affine map exactly to the rounding of its ends), by
+/// [`scx_nurbs::deviation::distance_within`]. A row on both sides of an open surface is left
+/// to the fit, as [`nurbs_iso`] leaves it. `None` where no row holds the line.
+fn affine_iso(
+    line: &scx_curve::Line,
+    surface: &NurbsSurface<3>,
+    over: Extent1d,
+    tol: f64,
+) -> Option<Curve2> {
+    let (t0, t1) = (over.min(), over.max());
+    let ends = [line.point(t0), line.point(t1)];
+    let foot = |p: Point3| {
+        crate::nurbs_invert::invert(
+            surface,
+            p,
+            None,
+            None,
+            &mut Budget::new(ISO_BUDGET),
+            &Stop::new(),
+        )
+        .ok()
+        .map(|i| i.into_foot().at)
+    };
+    let feet = [foot(ends[0])?, foot(ends[1])?];
+    let fixed = |axis: ParamAxis, at: Point2| match axis {
+        ParamAxis::U => at.x,
+        ParamAxis::V => at.y,
+    };
+    // The pcurve on the row `f` of `axis`, when that row holds the line.
+    let on = |axis: ParamAxis, f: f64| -> Option<Curve2> {
+        let iso = surface.iso(axis, f).ok()?;
+        let d = surface.knot_vector(other(axis)).domain();
+        let at = |p: Point3, foot: Point2| {
+            [d.min(), d.max()]
+                .into_iter()
+                .find(|&e| {
+                    let side = if e == d.max() {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    };
+                    iso.point(e, side)
+                        .is_ok_and(|q| Point3::new(q[0], q[1], q[2]).distance(p) <= tol)
+                })
+                .unwrap_or_else(|| fixed(other(axis), foot))
+        };
+        let (a, b) = (at(ends[0], feet[0]), at(ends[1], feet[1]));
+        let (lo, hi, pts) = if a < b {
+            (a, b, [ends[0], ends[1]])
+        } else if b < a {
+            (b, a, [ends[1], ends[0]])
+        } else {
+            return None;
+        };
+        let k = KnotVector::new(1, vec![lo, lo, hi, hi]).ok()?;
+        let form = NurbsCurve::new(k, pts.map(Point3::to_array).to_vec(), None).ok()?;
+        let dist = scx_nurbs::deviation::distance_within(&iso, &form, [lo, hi]).ok()?;
+        if dist > tol {
+            return None;
+        }
+        let pace = (b - a) / (t1 - t0);
+        let (origin, dir) = match axis {
+            ParamAxis::U => (Point2::new(f, a - pace * t0), Vec2::new(0.0, pace)),
+            ParamAxis::V => (Point2::new(a - pace * t0, f), Vec2::new(pace, 0.0)),
+        };
+        Line2::new(origin, dir).ok().map(Curve2::Line)
+    };
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let sides = surface.knot_vector(axis).domain();
+        match (on(axis, sides.min()), on(axis, sides.max())) {
+            (Some(pc), Some(_)) if surface.period(axis).is_some() => return Some(pc),
+            (Some(_), Some(_)) => return None,
+            (Some(pc), None) | (None, Some(pc)) => return Some(pc),
+            (None, None) => {}
+        }
+    }
+    [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .find_map(|axis| on(axis, fixed(axis, feet[0])))
 }
 
 /// A circle on a NURBS surface's iso curve that is one standard-form rational quadratic arc
