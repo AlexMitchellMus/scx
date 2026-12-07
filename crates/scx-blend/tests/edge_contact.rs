@@ -548,3 +548,197 @@ fn a_round_past_a_rib_with_slanted_ends_ends_on_them() {
         assert_eq!(got.made.len(), 1);
     }
 }
+
+/// `int_0^x sqrt(R^2 - u^2) du`.
+fn under_circle(x: f64, rr: f64) -> f64 {
+    0.5 * (x * (rr * rr - x * x).sqrt() + rr * rr * fmath::asin(x / rr))
+}
+
+/// What the ball of radius `r` adds rolling from a floor onto the top edge, height 1, of a
+/// wall square to it ([`ring_tab_added`]'s section), where a line along the edge at `t` off
+/// the wall and height `z` crosses the body for a length whose integral over `t` from 0 to
+/// `a` is `across(a, z)`: integrated over the arc's angle by Simpson's rule (a smooth
+/// integrand; 20000 steps).
+fn rolled_section_across(r: f64, across: impl Fn(f64, f64) -> f64) -> f64 {
+    let tc = (r * r - (r - 1.0) * (r - 1.0)).sqrt();
+    let end = fmath::acos((r - 1.0) / r);
+    let f = |p: f64| {
+        let z = r * (1.0 - fmath::cos(p));
+        across(tc - r * fmath::sin(p), z) * r * fmath::sin(p)
+    };
+    let n = 20_000;
+    let h = end / f64::from(n);
+    let mut s = f(0.0) + f(end);
+    for i in 1..n {
+        s += if i % 2 == 1 { 4.0 } else { 2.0 } * f(h * f64::from(i));
+    }
+    s * h / 3.0
+}
+
+/// The ring between the walls `rho = outer(z)` and `rho = inner(z)` (each a cone or a
+/// cylinder about z, `outer(z) = o - k z`, `inner(z) = i + k z`), z from -2 to 0, and the
+/// tab `tab` (a solid cutting the ring's continuation from z 0 to 1) on its top.
+fn ring_with_tab(o: f64, i: f64, k: f64, tab: &Brep) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let at = |z: f64| {
+        Frame::new(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    };
+    let mut op = |a: &Brep, b: &Brep, x: scx_boolean::BooleanOp| {
+        scx_boolean::boolean(a, b, x, &mut cx).unwrap().body
+    };
+    let cone = |z0: f64, r0: f64, r1: f64, h: f64| {
+        made::cone(&at(z0), [mm(r0), mm(r1)], mm(h), &doc)
+            .unwrap()
+            .body
+    };
+    let sub = scx_boolean::BooleanOp::Subtract;
+    let ring = op(
+        &cone(-2.0, o + 2.0 * k, o, 2.0),
+        &cone(-2.0, i - 2.0 * k, i, 2.0),
+        sub,
+    );
+    let top = op(&cone(0.0, o, o - k, 1.0), &cone(0.0, i, i + k, 1.0), sub);
+    let tab = op(tab, &top, scx_boolean::BooleanOp::Intersect);
+    op(&ring, &tab, scx_boolean::BooleanOp::Union)
+}
+
+/// The ring tab of [`ring_tab`] with drafted walls: the ring's outer wall the cone
+/// `rho = 14 - z / 5`, its inner `rho = 13 + z / 5` (the tab's walls the same cones). The
+/// strip ends on two cones whose axis is square to the edge and meets its line; the tab's end
+/// face holds the axis, so its side edges are the cones' rulings. Each line along the edge at
+/// `t` off the end face and height `z` crosses the ring for `sqrt(o(z)^2 - t^2) -
+/// sqrt(i(z)^2 - t^2)`: the round adds [`rolled_section_across`] of that (the pin's
+/// `end_rail_on_rolled_edge_end` ends the rail on the end face whatever its surface).
+#[test]
+fn a_round_past_a_drafted_ring_tab_ends_on_the_ring_s_cones() {
+    let k = 0.2;
+    let (c4, s4) = (fmath::cos(0.4), fmath::sin(0.4));
+    let doc = Document::default();
+    let o = Point2::new(0.0, 0.0);
+    let (a, b) = (
+        Point2::new(15.0 * c4, -15.0 * s4),
+        Point2::new(15.0 * c4, 15.0 * s4),
+    );
+    let region = Region::new(
+        vec![
+            Segment::line(o, a),
+            Segment::arc(o, a, b, Sense::Forward),
+            Segment::line(b, o),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let wedge = made::extrude(&region, &frame, Span::new(mm(0.0), mm(1.0)), &doc)
+        .unwrap()
+        .body;
+    let body = ring_with_tab(14.0, 13.0, k, &wedge);
+    let e = edge_at(&body, Point3::new(13.5 * c4, 13.5 * s4, 0.0));
+    for r in [1.02, 1.25, 2.0] {
+        let want = rolled_section_across(r, |a, z| {
+            under_circle(a, 14.0 - k * z) - under_circle(a, 13.0 + k * z)
+        });
+        let got = rounded(&body, &[(vec![e], r)]).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(vol(out) - vol(&body), want, 1e-9);
+        assert_eq!(got.made.len(), 1);
+        assert!(matches!(
+            out.face(got.made[0].face()).unwrap().surface(),
+            Surface::Cylinder(_)
+        ));
+    }
+}
+
+/// A tab on the ring `13 <= rho <= 14` (z from -2 to 0) cut by the plane `y = 3`, off the
+/// axis: the tab is the ring's continuation to z 1 with `0 <= x`, `y <= 3`, and its end face
+/// at `y = 3` does not hold the axis, so the strip of its foot edge ends on two cylinders
+/// whose axis is square to the edge but misses its line. A line along the edge at `t` off the
+/// end face crosses the ring for `sqrt(14^2 - (3 + t)^2) - sqrt(13^2 - (3 + t)^2)`.
+#[test]
+fn a_round_past_an_off_axis_ring_tab_ends_on_the_ring_s_cylinders() {
+    let d = 3.0;
+    let doc = Document::default();
+    let frame = Frame::new(
+        Point3::new(0.0, -5.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let block = made::block(&frame, [mm(15.0), mm(5.0 + d), mm(1.0)], &doc)
+        .unwrap()
+        .body;
+    let body = ring_with_tab(14.0, 13.0, 0.0, &block);
+    let x = 0.5 * ((169.0 - d * d).sqrt() + (196.0 - d * d).sqrt());
+    let e = edge_at(&body, Point3::new(x, d, 0.0));
+    for r in [1.25, 1.5] {
+        let want = rolled_section_across(r, |a, _| {
+            under_circle(d + a, 14.0)
+                - under_circle(d, 14.0)
+                - (under_circle(d + a, 13.0) - under_circle(d, 13.0))
+        });
+        let got = rounded(&body, &[(vec![e], r)]).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(vol(out) - vol(&body), want, 1e-9);
+        assert_eq!(got.made.len(), 1);
+    }
+}
+
+/// The rib of [`rib`] (2 wide, 1 high on a plate 2 thick) with plate and rib cut to the ball
+/// of radius 10 about the origin: the strip of the rib's foot edge ends at both ends on the
+/// sphere, its side edges arcs. A line along the edge at `x = 1 + t`, height `z`, crosses the
+/// ball for `2 sqrt(10^2 - z^2 - x^2)`.
+#[test]
+fn a_round_past_a_rib_cut_to_a_ball_ends_on_the_sphere() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let at = |x: f64, y: f64, z: f64| {
+        Frame::new(
+            Point3::new(x, y, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    };
+    let plate = made::block(&at(-12.0, -12.0, -2.0), [mm(24.0), mm(24.0), mm(2.0)], &doc)
+        .unwrap()
+        .body;
+    let rib = made::block(&at(-1.0, -12.0, 0.0), [mm(2.0), mm(24.0), mm(1.0)], &doc)
+        .unwrap()
+        .body;
+    let ball = made::sphere(&at(0.0, 0.0, 0.0), mm(10.0), &doc)
+        .unwrap()
+        .body;
+    let mut op = |a: &Brep, b: &Brep, x: scx_boolean::BooleanOp| {
+        scx_boolean::boolean(a, b, x, &mut cx).unwrap().body
+    };
+    let solid = op(&plate, &rib, scx_boolean::BooleanOp::Union);
+    let body = op(&solid, &ball, scx_boolean::BooleanOp::Intersect);
+    let e = edge_at(&body, Point3::new(1.0, 0.0, 0.0));
+    for r in [1.25, 2.0] {
+        let want = rolled_section_across(r, |a, z| {
+            let rho = (100.0 - z * z).sqrt();
+            2.0 * (under_circle(1.0 + a, rho) - under_circle(1.0, rho))
+        });
+        let got = rounded(&body, &[(vec![e], r)]).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(vol(out) - vol(&body), want, 1e-9);
+        assert_eq!(got.made.len(), 1);
+    }
+}
