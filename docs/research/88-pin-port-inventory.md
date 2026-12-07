@@ -54952,3 +54952,40 @@ Not portable: the pin's unit tests of the classifier's internals (`a_box_edge_ch
 - `take_off` stays partial (annular joint closures, crossing base patches, the separated feature body, rebuild 2_2/3_3 owed under PF1184); not started in this slice.
 
 - sampled: none. retries: none (no code changed). slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+
+## step-hang1 slice 1 as built (12-06, area-step-hang1-1): PF1836, a STEP build that never ends, one budget for the build
+
+- The case: a 150-face imported solid (B-spline walls and edges, 356 mm from the origin, uncertainty 0.01 mm) never finished `build_closing_gaps` on main. Memory grew about 30 MB/s, the `1 << 30` budget did not run out, and a stop was slow to take. The pin builds it closed in 2.8 s.
+- Cause: `scx_surface::nurbs_invert`'s certified nearest point, reached from the assembler's gap pass (`Assembler::finish` -> `edge_gap` -> `OnSurface::prove` -> `curve_surface_gap` -> `CurveToNurbs::at` -> `nurbs_invert::invert`).
+  - The search certifies the foot to `eps = GAP_REL (diagonal + distance)`, floored at 32 ulps of the largest coordinate.
+  - But every bound carries the blossoming's and the shift's rounding of its patch's net, up to about `2 eps (3 (p + q) + 4) m` (44+ ulps for a bicubic). Halving never takes that off.
+  - On a bicubic net 356 mm out, a query 1.5e-5 mm off it had a gap of 3.13e-12 under a bound error of 3.4e-12. So every piece around the foot stayed open down to single-ulp points, and the refine heap held millions of pieces. That heap is the memory growth.
+- Fix:
+  - A piece still open whose bound lies within `eps` plus twice its own rounding of the incumbent is closed, not halved (`Piece::rounding`: the largest `(|e_x| + |e_y| + |e_z| + 4 eps |D_k|) / (w_k - e_w)` over its coefficients, the coefficient errors the piece already carries). How far its bound lies below the incumbent widens the gap the search certifies, so the certificate stays exact whatever closes a piece. The twice is for the spread of the coefficients, which halves with each halving.
+  - `nurbs_invert::invert_gapped` returns that certified gap; `gap/nurbs.rs`'s lower bracket takes it where it is larger than its own `GAP_REL` bound. Before, it assumed the bare `GAP_REL` gap, below what the search could certify.
+  - The old floor of 32 ulps of the largest coordinate (`NOISE`, a tuned number) is gone. An a-priori floor from the root box's weight ratio was tried first and refused: on rational nets with near-zero weights it came to millimetres (two inversion tests caught a 4.5e-3 mm worse foot). The piece's own rounding is local, so such nets keep their sharp gap.
+  - On the case: about 16 s, 20 MB peak (main: unbounded). It is then refused `step_edge_past_patch`, which is slice 2's subject.
+- One budget: `build`, `build_closing_gaps` and `build_as_surfaces` each draw every step on one `Budget` of `cx`'s limit (`on_one_budget`):
+  - the joins;
+  - the recognition;
+  - the assembly (`Assembler::finish_on`; `finish` keeps its own fresh budget for direct callers);
+  - the stitch (`sew_on`, metered and charged its report's work; `sew` keeps its own fresh budget for direct callers such as scx-cadir);
+  - the check (metered and charged `findings.spent`).
+  - Before, each step took a fresh `cx.budget()`, and closing gaps ran the whole build twice. The build notes its work on `cx.scratch` (`note_charged`).
+- Stop: on the case, a stop set anywhere in the 16 s build ended it within 0.01 s (28 stop times sampled). The 60-130 s latency SolidCraft saw was not reproduced here: main took 0.5 s after a stop set at 40 s. It fits dropping or swapping a heap of several GB, which the floor removes. No stretch without a poll was found.
+- Memory: the refine heap grows by at most four pieces per charged unit (each pop charges one), so it is linear in the budget's units. With the floor, the heap closes in a few hundred units per query.
+- Tests:
+  - scx-surface `nurbs_invert::tests::a_query_just_off_a_net_far_from_the_origin_closes_its_pieces_at_their_rounding`. Under the old floor it ran out of a 2^20 budget; now it takes under 20,000 units, reports a gap under 1e-10, and no point is nearer than the foot less that gap (brute force).
+  - scx-step `nurbs::one_budget_bounds_the_whole_build`: the build notes its work, and limits of 3/4, 1/2 and 1/10 of it, and 100, refuse typed as Exhausted.
+  - scx-step `nurbs::a_stop_set_during_a_build_ends_it_promptly`.
+  - None removed.
+- sampled: none. retries: none. slow-downs: none added (closing a piece only ends searches sooner; the rounding is read only for a piece about to be halved); case-cost left to the batch. solidcore bugs: none. pin-shape: none (the pin's inversion is not certified).
+
+## step-hang1 slice 2 as built (12-06, area-step-hang1-2): PF1836, an edge past a spline patch's end within the stated uncertainty
+
+- The case of slice 1, once its searches end, was refused `step_edge_past_patch`. The pin builds it closed. The face is a three-sided bicubic patch; one of its edges is an ellipse whose feet run about 1.6e-3 of the parameter past the patch's end (within the pin's `MAX_EXTENSION` of the end span), and which lies up to about 2e-3 mm off the patch even continued. The file states 0.01 mm.
+- The pin (`assembly/extend.rs`, `extended`) continues the patch to the box of the face's pcurves and lets the edge's tolerance take the gap. scx (`Assembler::continued_patch`) kept a continuation only where every off edge was then within the zone, so this edge, brought nearer but not within the zone, was refused.
+- Now an edge counts as on the continued patch within the allowance (the stated uncertainty, never below the zone), as everywhere else in the gap pass. `continued_patch` returns each off edge's gap on the continued patch, and the gap pass keeps it as that edge's gap (recorded as its accuracy) instead of clearing it. Dropping an end keeps the smaller patch only where no edge's gap grows past its bracket (half the zone). `PastPatch` is refused only where the whole continuation still leaves an edge past the allowance.
+- On the case: built closed, 150 faces, in about 21 s and 20 MB peak (the pin: 2.8 s, 61 MB). The time is the gap pass's and pcurve fit's nearest-point searches and Bernstein products, a slow-down against the pin to row separately.
+- Tests: scx-step `analytic::an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continued_patch` (arcs 2e-3 mm off the tube running past the patch's start: built and continued at 0.01 mm stated, refused `PastPatch` at 1e-7 mm; it fails on slice 1). None removed.
+- sampled: none. retries: none. slow-downs: none added by this slice (the continuation's gaps were already proved; they are kept, not recomputed); the case's 7x against the pin is the existing search cost, for an SD row. solidcore bugs: none. pin-shape: none.
