@@ -54165,6 +54165,45 @@ sampled: none. retries: none (the leg ends with the stall the cap gives; nothing
 - Tests: the one above un-ignored; the refused test takes 4.999986 and 4.99999; `meridian::tests` resolution assertion 2e-4 -> 2e-5 (the part's zones, not the test's trace tolerance). None removed.
 - sampled: none. retries: none. slow-downs: none (the refusals come earlier). solidcore bugs: none. pin-shape: none.
 
+## PF1819 as built (12-06, area-blend-join1-1): a join of two edges that run against each other
+
+On scx's tube-across-crease part (`tube_across_crease.rs`), the r=1 round of the joint left a
+corner at `(24.27, 5.99, 50)` between two NURBS edges of the same two faces that run on through
+it. The blend's finish asks `Draft::join_curves_at` for it (the pin's `remove_topo_edges` ->
+`DeleteTopologicalVertex`), but both edges ran out of the corner, and the splice's pair wanted
+one running in and one out, so the corner stayed (`NotACandidate`). The pin's
+`prepare_vertex_join` takes either way round: `join_copied_curves` joins the copies by the end at
+the vertex of each (`survivor_end`, `deleted_end`).
+
+- `p5::prepare_vertex_join` / `join_copied_curves` end flags -> `Draft::join_curves_at` turns the
+  higher id first (`Draft::turn_edge`, whole): its curve and each face's pcurve run back over the
+  negated interval (exact), its ends swapped, its fins in the other radial order with flipped
+  senses (written after the faces' edits, which re-fin each use). A refusal after a turn puts
+  the draft back as it was. The kept edge is still the lower id, as before.
+- Pin on this part: not run. The part is built by scx's makers and Boolean; the pin's copy of the
+  case (`16654-fillet-tube-joint-across-a-chamfer-crease-r1`, fillets corpus `#16`) already
+  deletes such corners and is unchanged here.
+- Tests: `the_round_leaves_no_vertex_between_edges_that_continue_each_other` un-ignored; added
+  `heal::a_line_and_a_spline_that_run_against_each_other_join_into_one_edge` (either edge run
+  backward, the joined curve the forward join's points) and
+  `heal::a_join_refused_after_a_turn_leaves_the_draft_as_it_was`. None removed. t_rig passes
+  locally (gate mode, 1019 cases).
+- Cost, instructions:u, one core, best of 3 (whole test, part included):
+  `the_round_leaves_no_vertex...` 8,701,006,508 -> 8,955,578,309 (+2.9%, the turn, the join and
+  the two faces' pcurves written again at the one corner); `the_joint_s_round...sound_solid`
+  39,912,194,803 -> 38,493,380,877 (-3.6%: the check and volumes of a body with one edge and
+  vertex fewer); `a_joint_cut_in_two...` unchanged (4,117,878,378 -> 4,117,879,058).
+  The pin's op was not measured on this part (it is not a pin case).
+- retries: none. slow-downs: +2.9% on the round's test above (one more join where the pin joins
+  too); corpora not measured (batch case-cost). sampled: none new (the joined edge keeps the
+  join's existing accuracy rule). pin-shape: none. solidcore bugs: none.
+- r=0.5 on this part (not fixed): refuses `RibTrace` on the chamfer cone (face 3) at the other
+  end of the joint, `SsiError::Unresolved` at `(24.65, -6.00, 49.63)` with size 0: the general
+  intersector's cut of the round by the cone (`cut_through`) is undecided at one point, and the
+  rail end there is inside the cone's domain, so the marched fallback is not taken past the face
+  (`past` none) and its own march returns nothing. No pin answer exists for r=0.5 on this part
+  or on the corpus copy, so whether it is a defect is open; proposed as a row (pin first on the
+  corpus copy at r=0.5).
 
 ## tess-aniso2 slice 2 as built (12-07, area-tess-aniso2-2): a cell's quarters read when first asked (SD145, SD146)
 

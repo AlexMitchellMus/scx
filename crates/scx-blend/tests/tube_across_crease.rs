@@ -250,11 +250,11 @@ fn near_end(e: &scx_brep::Edge<'_>, at_end: bool) -> Option<(Point3, Point3)> {
 
 /// Row `PF994`, the no-corner check: the pin deletes each corner between a side edge and its
 /// continuation (its `DeleteTopologicalVertex`), so no vertex is left with two edges of the
-/// same two faces that run on tangent through it. Here the round leaves one, at the crease
-/// into the chamfer: both edges are NURBS curves between the same two faces, meeting at
-/// `(24.27, 5.99, 50)` with opposite tangents (not joined by `Draft::join_curves_at`).
+/// same two faces that run on tangent through it. At the crease into the chamfer, at
+/// `(24.27, 5.99, 50)`, the two NURBS edges between the same two faces both run out of the
+/// corner (row PF1819): `Draft::join_curves_at` turns one, as the pin joins by the ends at
+/// the vertex whichever way each edge runs, and the corner goes.
 #[test]
-#[ignore = "PF1819"]
 fn the_round_leaves_no_vertex_between_edges_that_continue_each_other() {
     let (_, out) = rounded();
     let mut corners = Vec::new();
