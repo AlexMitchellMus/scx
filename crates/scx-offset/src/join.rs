@@ -117,7 +117,9 @@ pub fn offset_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let mark = cx.scratch.owed_mark();
-    let made = match offset_faces_by(body, asks, join, cx) {
+    // A solid with cavities asked whole at one distance is offset shell by shell (PF1901,
+    // `crate::by_shell`); any other body face by face.
+    let made = match crate::by_shell::offset_faces_by_shell(body, asks, join, cx) {
         // A change of topology the join cannot follow is named, where the pin names it, by the
         // face the move closes or the side a plane passes (row `PT16`, `crate::closes`).
         Err(

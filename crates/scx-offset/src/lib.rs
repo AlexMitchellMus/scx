@@ -18,6 +18,7 @@
 
 mod apex;
 mod blends;
+mod by_shell;
 mod closes;
 mod consumed;
 mod draft;
