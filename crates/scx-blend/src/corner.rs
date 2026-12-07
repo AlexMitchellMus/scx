@@ -1049,6 +1049,22 @@ pub(crate) fn tangent_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<bool>, TraceError> {
+    tangent_within(body, e, v, PIN_TANGENCY_SIN, budget, stop)
+}
+
+/// [`tangent_at`] to the angle whose sine is `sin`: the faces' normals at `v` within it.
+///
+/// # Errors
+///
+/// As [`tangent_at`].
+pub(crate) fn tangent_within(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    sin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<bool>, TraceError> {
     let Some(edge) = body.edge(e) else {
         return Ok(Retried::clean(false));
     };
@@ -1063,7 +1079,7 @@ pub(crate) fn tangent_at(
     match crate::chain::read(body, e, t, budget, stop) {
         Ok(r) => {
             let [n0, n1] = r.n;
-            Ok(Retried::clean(n0.cross(n1).length() <= PIN_TANGENCY_SIN))
+            Ok(Retried::clean(n0.cross(n1).length() <= sin))
         }
         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
         Err(TraceError::NoFoot { .. }) => Ok(Retried {
