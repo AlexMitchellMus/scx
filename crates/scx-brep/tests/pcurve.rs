@@ -1572,6 +1572,23 @@ fn a_pcurve_on_a_net_with_a_bound_is_held_to_the_reach() {
 /// uv ([`Draft::end_at_one_uv`], as the Boolean ends its result's faces): the use ends at
 /// that corner, in uv, and their bounds.
 fn off_corner(acc: Option<f64>, end: bool) -> ([Point2; 2], [Option<f64>; 2]) {
+    off_corner_with(acc, end, Side::Line)
+}
+
+/// The second side of [`off_corner_with`]'s loop, from the corner to the top.
+#[derive(Clone, Copy)]
+enum Side {
+    /// A line.
+    Line,
+    /// A cubic Bezier curve over `[0, 1]`, clamped at the corner.
+    Clamped,
+    /// A cubic Bezier curve over `[-1, 1]` used over `[0, 1]`: the corner lies inside its
+    /// domain, so its end there is no control point until the curve is cut there.
+    Inner,
+}
+
+/// [`off_corner`], its second side `side`.
+fn off_corner_with(acc: Option<f64>, end: bool, side: Side) -> ([Point2; 2], [Option<f64>; 2]) {
     let (mut d, sides) = solid();
     let o = Point3::new(0.0, 0.0, 0.0);
     let off = Point3::new(1.0, 1e-7, 0.0);
@@ -1589,7 +1606,33 @@ fn off_corner(acc: Option<f64>, end: bool) -> ([Point2; 2], [Option<f64>; 2]) {
     let c = vertex(&mut d, top);
     let line = |p: Point3, q: Point3| Curve::Line(Line::new(p, q - p).unwrap());
     let e0 = edge(&mut d, line(o, off), span(0.0, 1.0), [a, b]);
-    let e1 = edge(&mut d, line(corner, top), span(0.0, 1.0), [b, c]);
+    let bezier = |lo: f64, pts: Vec<[f64; 3]>| {
+        let knots = KnotVector::new(3, vec![lo, lo, lo, lo, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()))
+    };
+    let side = match side {
+        Side::Line => line(corner, top),
+        Side::Clamped => bezier(
+            0.0,
+            vec![
+                [1.0, 0.0, 0.0],
+                [1.0, 0.3, 0.0],
+                [0.3, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+        ),
+        // At 0 the curve is (P0 + 3 P1 + 3 P2 + P3) / 8 = (1, 0, 0), exactly.
+        Side::Inner => bezier(
+            -1.0,
+            vec![
+                [2.0, -1.75, 0.0],
+                [1.5, -0.5, 0.0],
+                [0.5, 0.75, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+        ),
+    };
+    let e1 = edge(&mut d, side, span(0.0, 1.0), [b, c]);
     let e2 = edge(&mut d, line(top, o), span(0.0, 1.0), [c, a]);
     let plane = Surface::Plane(Plane::new(
         Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
@@ -1639,5 +1682,27 @@ fn uses_meeting_at_a_recorded_vertex_end_at_one_uv() {
         let ([a, b], [ba, bb]) = off_corner(acc, ends);
         assert!((a - b).length() > 9e-8, "{acc:?} {ends}: {a:?} {b:?}");
         assert_eq!([ba, bb], [None, None], "{acc:?} {ends}");
+    }
+}
+
+/// A line meeting a NURBS pcurve at a recorded vertex keeps its place: turning the line about
+/// its other end would move its image along all its length, a strip of the face's area
+/// (brep-bench integration/utah-teapot lost 5.2e-6 of a body face to it, the face's top iso
+/// tilted by a cut 2.4e-6 off it in uv). The NURBS end meets the line's end, and only the
+/// NURBS use records the move (the whole `1e-7` gap).
+#[test]
+fn a_line_meeting_a_nurbs_pcurve_keeps_its_place() {
+    // Clamped at the corner, and with the corner inside its domain (the teapot's: the NURBS
+    // pcurve is cut there first, as the pin trims each pcurve to the vertex's parameter).
+    for side in [Side::Clamped, Side::Inner] {
+        let ([a, b], [ba, bb]) = off_corner_with(Some(1e-6), true, side);
+        assert!((a - b).length() < 1e-15, "one uv: {a:?} {b:?}");
+        assert!(
+            (a - Point2::new(1.0, 1e-7)).length() < 1e-15,
+            "the line's own end: {a:?}"
+        );
+        assert_eq!(ba, None, "the line is not moved");
+        let got = bb.expect("the NURBS use records its move");
+        assert!((1e-7..=1e-7 * (1.0 + 1e-6)).contains(&got), "{got}");
     }
 }
