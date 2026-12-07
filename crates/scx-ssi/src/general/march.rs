@@ -697,6 +697,11 @@ struct March<'a, 'b> {
     sides: [Side<'a>; 2],
     tol: f64,
     res: f64,
+    /// The bound the caller needs of each branch's certificate (`within` of
+    /// [`super::intersect`]): a span proved only to the march's own bar but looser than this
+    /// is split until it is within it, or keeps its bound where the split cannot shorten it.
+    /// `None`: the march's own bar.
+    aim: Option<f64>,
     hmax: f64,
     seeds: Vec<SeedRec>,
     /// Seed indices by x.
@@ -725,6 +730,7 @@ impl<'a, 'b> March<'a, 'b> {
         along: &'b [Along<'b>],
         tol: f64,
         res: f64,
+        aim: Option<Length>,
         budget: &'b mut Budget,
         stop: &'b Stop,
     ) -> Self {
@@ -736,6 +742,7 @@ impl<'a, 'b> March<'a, 'b> {
             sides,
             tol,
             res,
+            aim: aim.map(Length::mm),
             seeds: Vec::new(),
             by_x: Vec::new(),
             nodes: Vec::new(),
@@ -772,7 +779,7 @@ pub(super) fn seam_point(
 ) -> Result<Option<([Point2; 2], Point3, f64)>, SsiError> {
     budget.charge(1)?;
     stop.check()?;
-    let m = March::new(surfaces, extents, &[], tol, res, budget, stop);
+    let m = March::new(surfaces, extents, &[], tol, res, None, budget, stop);
     let Some(fix) = m.on_seam(&uv) else {
         return Ok(None);
     };
@@ -830,7 +837,7 @@ fn through_in(
     stop: &Stop,
 ) -> Result<Option<Branch>, SsiError> {
     let n = pts.len();
-    let mut m = March::new(surfaces, extents, &[], tol, res, budget, stop);
+    let mut m = March::new(surfaces, extents, &[], tol, res, None, budget, stop);
     let Some((first, mut fr)) = m.through_vert(pts, 0, closed)? else {
         return Ok(None);
     };
@@ -939,13 +946,14 @@ pub(crate) fn march(
     touch: &[TouchEnd],
     tol: f64,
     res: f64,
+    aim: Option<Length>,
     swap: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Marched, SsiError> {
     let [sa, sb] = surfaces;
     let [ea, eb] = extents;
-    let mut m = March::new([sa, sb], [ea, eb], along, tol, res, budget, stop);
+    let mut m = March::new([sa, sb], [ea, eb], along, tol, res, aim, budget, stop);
     m.touch = touch;
     for s in seeds {
         // A seed within a touch end's reach is the end itself: the curve has no tangent
@@ -1562,7 +1570,10 @@ impl March<'_, '_> {
 
     /// Newton from `uv` on the system with `fix` (module docs).
     fn correct(&self, uv: [Point2; 2], fix: Fix) -> Corr {
-        self.correct_to(uv, fix, self.tol, self.tol)
+        // perf: the tighter gap costs Newton steps on every march vertex (16654#12 +45%
+        // instructions); the aim bound needs the march vertices this close (row PF1556).
+        let gap = self.aim.map_or(self.tol, |aim| aim.min(self.tol));
+        self.correct_to(uv, fix, self.tol, gap)
     }
 
     /// [`Self::correct`] with the fix met to the coincidence `fix_tol` and the surfaces'
