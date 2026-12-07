@@ -63,7 +63,14 @@
 //! it, and the first's band against the second less its band, and the answers are read as
 //! one. A smooth joint, and a crease that closes to one at an end, is banded too, proved from
 //! the bands' sides (`band`, "Flat ends"); faces sharing several edges get bands along each.
-//! Pairs whose bands are not proved, and every other pair, are asked whole.
+//! Pairs whose bands are not proved, and every other pair, are asked whole. A pair the
+//! general intersector answers in closed form (`general::in_closed_form`: a ring torus and a
+//! cylinder off its axis) is asked whole without bands, decided from the surfaces before
+//! anything is asked: the form holds the whole curves, the crease's strip included, so the
+//! bands would save no sweep, while each of the many boxes their tubes cut asks the pair
+//! again (row `PF1826`: a disc's rim against a round running out through it, 267 asks
+//! where its mirror image, whose band proof the budget's share for the pair cut short, asked
+//! one).
 //!
 //! **Narrow ends** (row `PF1811`, the `narrow` module). A face with a curve edge's pcurve on
 //! each of two opposite sides of its box (a chamfer between its rails) is no wider across,
@@ -599,17 +606,22 @@ fn pair(
         // The bands beside shared edges (module doc): each edge's two bands are proved
         // apart, so the first face less all its bands is asked against the other as the
         // strips cut it, and each band of the first against the second less that edge's band.
-        // Decided before anything is asked.
-        let bands = band::banded(
-            body,
-            [a, b],
-            [&nets[0], &nets[1]],
-            [ea, eb],
-            [&ends[0], &ends[1]],
-            &shared,
-            allowed,
-            budget,
-        );
+        // Decided before anything is asked. A pair answered in closed form is asked whole
+        // (module doc, "The band").
+        let bands = if general::in_closed_form(a.surface(), b.surface(), res, within) {
+            Vec::new()
+        } else {
+            band::banded(
+                body,
+                [a, b],
+                [&nets[0], &nets[1]],
+                [ea, eb],
+                [&ends[0], &ends[1]],
+                &shared,
+                allowed,
+                budget,
+            )
+        };
         let rest = bands.iter().fold(vec![ia_box], |boxes, (_, [band_a, _])| {
             boxes.into_iter().flat_map(|bx| band_a.beyond(bx)).collect()
         });

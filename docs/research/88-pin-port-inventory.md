@@ -54165,6 +54165,54 @@ sampled: none. retries: none (the leg ends with the stall the cap gives; nothing
 - Tests: the one above un-ignored; the refused test takes 4.999986 and 4.99999; `meridian::tests` resolution assertion 2e-4 -> 2e-5 (the part's zones, not the test's trace tolerance). None removed.
 - sampled: none. retries: none. slow-downs: none (the refusals come earlier). solidcore bugs: none. pin-shape: none.
 
+## PF1819 as built (12-06, area-blend-join1-1): a join of two edges that run against each other
+
+On scx's tube-across-crease part (`tube_across_crease.rs`), the r=1 round of the joint left a
+corner at `(24.27, 5.99, 50)` between two NURBS edges of the same two faces that run on through
+it. The blend's finish asks `Draft::join_curves_at` for it (the pin's `remove_topo_edges` ->
+`DeleteTopologicalVertex`), but both edges ran out of the corner, and the splice's pair wanted
+one running in and one out, so the corner stayed (`NotACandidate`). The pin's
+`prepare_vertex_join` takes either way round: `join_copied_curves` joins the copies by the end at
+the vertex of each (`survivor_end`, `deleted_end`).
+
+- `p5::prepare_vertex_join` / `join_copied_curves` end flags -> `Draft::join_curves_at` turns the
+  higher id first (`Draft::turn_edge`, whole): its curve and each face's pcurve run back over the
+  negated interval (exact), its ends swapped, its fins in the other radial order with flipped
+  senses (written after the faces' edits, which re-fin each use). A refusal after a turn puts
+  the draft back as it was. The kept edge is still the lower id, as before.
+- Pin on this part: not run. The part is built by scx's makers and Boolean; the pin's copy of the
+  case (`16654-fillet-tube-joint-across-a-chamfer-crease-r1`, fillets corpus `#16`) already
+  deletes such corners and is unchanged here.
+- Tests: `the_round_leaves_no_vertex_between_edges_that_continue_each_other` un-ignored; added
+  `heal::a_line_and_a_spline_that_run_against_each_other_join_into_one_edge` (either edge run
+  backward, the joined curve the forward join's points) and
+  `heal::a_join_refused_after_a_turn_leaves_the_draft_as_it_was`. None removed. t_rig passes
+  locally (gate mode, 1019 cases).
+- Cost, instructions:u, one core, best of 3 (whole test, part included):
+  `the_round_leaves_no_vertex...` 8,701,006,508 -> 8,955,578,309 (+2.9%, the turn, the join and
+  the two faces' pcurves written again at the one corner); `the_joint_s_round...sound_solid`
+  39,912,194,803 -> 38,493,380,877 (-3.6%: the check and volumes of a body with one edge and
+  vertex fewer); `a_joint_cut_in_two...` unchanged (4,117,878,378 -> 4,117,879,058).
+  The pin's op was not measured on this part (it is not a pin case).
+- retries: none. slow-downs: +2.9% on the round's test above (one more join where the pin joins
+  too); corpora not measured (batch case-cost). sampled: none new (the joined edge keeps the
+  join's existing accuracy rule). pin-shape: none. solidcore bugs: none.
+- r=0.5 on this part (not fixed): refuses `RibTrace` on the chamfer cone (face 3) at the other
+  end of the joint, `SsiError::Unresolved` at `(24.65, -6.00, 49.63)` with size 0: the general
+  intersector's cut of the round by the cone (`cut_through`) is undecided at one point, and the
+  rail end there is inside the cone's domain, so the marched fallback is not taken past the face
+  (`past` none) and its own march returns nothing. No pin answer exists for r=0.5 on this part
+  or on the corpus copy, so whether it is a defect is open; proposed as a row (pin first on the
+  corpus copy at r=0.5).
+
+## tess-aniso2 slice 2 as built (12-07, area-tess-aniso2-2): a cell's quarters read when first asked (SD145, SD146)
+
+- Cause: PF1812 met every lattice cell's bound with its four quarters' (four more enclosures a cell). Most cells hold one lattice point at their own bound (G2 corner box 16,121 of 16,128 cells, twisted sweep 5,816 of 6,336, G1 window 3,099 of 3,158), so for them the quarters never changed the lattice. They changed only the edge, crease and pole steps (which read the cells beside a step) and the triangles whose cells' bound failed.
+- Fix: `Grid::on` quarters a cell when the lattice gives it more than one point at its own bound, as before. Any other cell keeps its own bound, and `Grid::fine` reads its quarters (a `OnceCell` per cell) when a step, or a triangle its own bound fails, first asks. A triangle tries the cells' own bounds first, then those met with their quarters, then its own box as before. Every step reads the bound it read before, so the counts are unchanged. A triangle that passes on the cells' own bound reports that bound's sag, which is no tighter. Both are proved bounds, so the proof keeps its strength.
+- Cost (instructions:u, op only, test profile, best of 3; slice 1 -> slice 2, triangles): G2 corner box 13,834M -> 5,116M (22,696 both; 3,739M with no quarters at all); twisted sweep 10,223M -> 8,530M (13,036 both); G1 window 5,638M -> 3,133M (8,524 both); tube record 1,828M -> 1,656M (6,836 both). The other cases are unchanged within 1M, with the same triangles. Wall time on the loaded main box: G2 box 1.13 s -> 0.37 s.
+- SD146 bodies (display_of, 20 deg; slice 1 and slice 2 alike): corner 70M, 372 triangles; last row 34M, 152; both ends 289M, 880. Main had 564M / 490M / 838M and 9.3k-11.2k triangles before the lattice per direction (PF1805) and PF1809. The pin has 1.42M / 0.73M and 624 / 308 triangles. The op is still 47-50x the pin's, from the blend net's interval enclosures per cell.
+- Tests: scx-tess `grid::tests::a_cells_quarters_are_read_when_first_asked_as_they_were_read_before` (new). On a round band at the display spec, some cells are left unread and some are quartered at build. Every 16th cell's `fine` read is the bound it held before (its own met with its quarters'), and is no looser than its own. No tests removed.
+- sampled: none. retries: none. slow-downs: none (the PF1812 `// perf:` comment now names the smaller cost).
 ## PF1839 as built (12-06)
 
 - `scx_step::build_body(ex, body, opts, cx) -> Result<Built>`: the per-body step of `import`, public for callers that run each body on their own thread and `Cx`. It builds by `opts.close_gaps` (`build_closing_gaps` or `build`), builds as surfaces on a refusal when `opts.surfaces_of_refused`, and heals when `opts.heal`.
@@ -54201,3 +54249,20 @@ sampled: none. retries: none (the leg ends with the stall the cap gives; nothing
 - Tests: scx-weld `bead::a_throat_gives_equal_legs_at_the_corner_s_angle` (the pin's `one_weld_s_beads_are_one_body_sized_by_legs_or_throat_along_spans` throat row, at 60, 90 and 120 degrees: legs `a / cos(α/2)`, the built bead's volume the triangle along the edge, the section's throat the one asked) and `bead::the_throat_round_trips_through_every_crown_and_bad_sizes_are_named` (round trip for flat, convex and concave crowns; 3-4 right triangle 12/5; a concave crown over unequal legs against the circle through both toes; refusals). The pin's `weld_among` throat row (`a_weld_between_two_parts_turned_and_read_back_is_the_weld_in_place`) is the same formula at `between_angle`, ported as scx-weld `among::a_weld_between_two_parts_sized_by_its_throat_takes_the_legs_of_their_angle` (between_angle and meet_angle at 90 degrees, the throat L / sqrt 2 giving legs L, the bead the triangle along the gusset's foot); none removed.
 - Left (weld area, not ops): the kernel `weld_bead` corner rows new at 303f928276 (OutsideCorner::Mitre, wrap_end, wrap_piece, corner_wedge, WallCut, Rod, beads_among_with_notices; 21 rows, about 1400 loc).
 - sampled: none. retries: none. slow-downs: none (two closed forms; no op changed). solidcore bugs: none. pin-shape: none.
+
+## blend-mirror1 slice 1 as built (12-06, area-blend-mirror1-1): PF1826, a closed-form pair is asked whole by the check
+
+- Case: the pin's round_ending_at_a_slight_bend disc with a handle at bend -6 degrees (scx-blend tests/bend_ends.rs, TG72). Mirrored, the round's room check (`room::breaks` -> `scx_check::cross::pair`) asked the disc's rim (cylinder) against the round (torus) 267 times; unmirrored, once. On main (bc003dd7a) the op was 58.16G mirrored against 1.13G unmirrored (the 351 s on the tg-batch12 base predates the `boxes_apart` filter).
+- Cause (the branch a mirror changes): the pair's band proof (`band::banded`) runs on the pair's share of the check budget, which `run_pairs` splits by the pairs' order. The mirror renumbers the faces, so unmirrored the pair came early, ran out at 128 pieces (2039 units) and was asked whole; mirrored it came later (8167 units), the band proved, and its tubes cut the pair into 12939 asks (267 not apart by their boxes), each running the general intersector (traced, then the torus/cylinder closed form).
+- Change (scx's own check, no pin counterpart): `scx_ssi::general::in_closed_form(a, b, res, within)` says, from the surfaces alone, whether `intersect` answers the pair by the `tube` closed form (ring torus and cylinder off its axis, parallel or square axes). `cross::pair` asks such a pair whole, without bands: the closed form holds the whole curves, the crease's strip included, so the bands save no sweep. Decided before anything is asked; both orientations now take the same route.
+- Cost (instructions:u, one pinned core, best of 3, op = `blend_all` less building the part): unmirrored 1.131G -> 0.752G, mirrored 58.164G -> 0.664G. Pin 303f928276 `blend`: 1.640G unmirrored, 1.288G mirrored (scx 0.46x, 0.52x).
+- Left (not this slice): the boolean's rim x round crossing is proved one way round and not the other. `field::proved` -> `march::through` thins the traced points from the run's start; unmirrored (run starting at the wall end) a span at (35.353, 42.132, 13.997), where the curve passes the torus's level near V, proves only to 5.17e-6, over the 5e-6 bar, so the dense cubic is written (ScxRetry, 2.5 MB edge); mirrored the same run proves to 1.21e-6 (9-span certified edge). The result is the same volume (109.8454039580) but the unmirrored body costs about 10x to check, contract and integrate (test 9.50G vs 0.90G). Suggested as its own row.
+- Tests: scx-blend bend_ends `a_round_runs_out_through_the_wall_where_the_rim_turns_towards_it_mirrored` un-ignored (0.05 s); scx-ssi tube_top `a_tube_and_a_cylinder_beside_it_are_in_closed_form` (new). Pin test ported earlier (TG72); no pin test removed.
+- sampled: none. retries: none (a route chosen from the surfaces up front; the band proof is skipped, not retried). slow-downs: none measured (op cheaper both ways); a closed-form pair that a band used to cut into few asks is now asked whole once: not measured, batch case-cost. solidcore bugs: none. pin-shape: none.
+## ledger-surface-1 port slice 1 as built (12-06, area-ledger-surface-1): repin1 surface point solve, moved cone and record-label rows decided
+- #24614 (#22991, #24997) surface point solve: the pin's seeded local solve can land on the next turn of a surface wound tighter than its net (a thread), so it restarts from each other local minimum of the net's distance (`nearer_net_minimum`, `net_start`, `net_minimum_guesses`, `local_minimum_cells`, `cells_within`, `cell_guess`), and keeps a foot on the face over a nearer extension past a closed outline's seam. scx's `nurbs_invert` is a certified branch and bound with no seed to lose, over the surface's own domain (no extension). Mapping: those six and the repin parts of `find_polygon_triangle_guess` and `solve_body` -> `scx_surface::nurbs_invert::invert` (replaced). The pin's three truths hold unchanged (tests below).
+- #26122 (solidcore#3472) moved cone past its apex: the pin proves its moved cone, a full turn reparameterised onto the face's NURB domain, against the face's NURB at the same parameters (`Cone::moved_parameter_gap`, its `split`; `truncated_at_apex` now reports whether the SMLib edits succeeded; `implicit::cone_radius_floor`, `radius_at_height_ends` bound the new cone's radius over the cut net). scx's cone has no NURB: `Cone::offset` is the closed form on the identity `UvMap`, `scx_offset::surface::cone` decides the face's apex, and the caller `moved_cone_past_its_apex` is already replaced by `scx_local::replace::replace_faces`. Mapping: `moved_parameter_gap`, `split`, `cone_radius_floor`, `radius_at_height_ends` -> not needed; `truncated_at_apex`, `create_offset_surface` -> replaced (closed form). The pin's two local-operation tests (a cone turned 1e-4 off the moved cone, a part cone's parameters) test the NURB route only: not portable.
+- #25692 (solidcore#3512) record labels: the pin turns the generator back by the quarters a label's form starts at (`on_axis_from`) and reads a cone form's turn on the end row farther from the axis (`cone_conventions_on`). scx stores the exact surface and `recognize` fits a form with no meridian or row convention. Mapping: both -> replaced by `scx_surface::recognize::recognize` (+ `scx_repair::rebuild::rebuild_analytic`). The pin's test's cylinder and cone labels over its five angle ranges are recognised with their sizes. Its fourth label, a drill point's cone (form's first row on the axis), is refused over some turns: the certificate's apex ball and radial bound both fail where the fitted apex lies a rounding past the apex row (u from 0, or 0.75 exactly; 0.7500000000000001 passes): PF1842, tier P, next slice.
+- Tests: scx-surface `nurbs_invert::a_point_on_a_helical_band_drops_onto_its_own_turn` (the pin's two helical band tests, both orientations), `nurbs_invert::a_point_near_a_closed_outline_seam_inverts_onto_the_face_not_past_it` (#24997's part: foot 0.740083445 on the face), `recognize::a_cylinder_or_cone_starting_past_its_frames_x_axis_is_recognised_with_its_sizes` (#3512, three of its four labels). Not portable: `a_nearer_net_minimum_off_a_lazy_cylinder_keeps_it_lazy` (scx's cylinder is analytic, no lazy NURB), `the_moved_cone_keeps_its_parameters_only_on_the_full_turn_it_is_built_as` and the two `moved_cone_past_its_apex` tests (NURB route). None removed.
+- Ledger: 16 rows moved (8 replaced to nurbs_invert, 4 cone rows not-needed/replaced, 2 implicit not-needed, 2 implicit replaced), about 1,850 pin loc.
+- sampled: none. retries: none. slow-downs: none (tests only, no kernel code). solidcore bugs: none. pin-shape: none.

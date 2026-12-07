@@ -1448,6 +1448,5 @@ bends! {
     a_round_runs_out_through_the_wall_at_a_bend_within_the_zone: runs_out_through_the_wall(1e-4, false);
     a_round_runs_out_through_the_wall_at_a_bend_within_the_zone_mirrored: runs_out_through_the_wall(1e-4, true);
     a_round_runs_out_through_the_wall_where_the_rim_turns_towards_it: runs_out_through_the_wall(-6.0, false);
-    #[ignore = "PF1826"]
     a_round_runs_out_through_the_wall_where_the_rim_turns_towards_it_mirrored: runs_out_through_the_wall(-6.0, true);
 }

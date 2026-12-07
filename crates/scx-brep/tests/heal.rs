@@ -909,6 +909,15 @@ fn a_split_edge_on_another_line_record_joins_back_as_a_line() {
 /// (1, 1) it runs on into, as `arc` (a circle, or its NURBS form), and two more lines; its
 /// vertex ids in loop order and its edge ids.
 fn line_and_arc_plate(as_nurbs: bool) -> (Draft, Vec<VertexId>, Vec<EdgeId>) {
+    plate_with_one_backward(as_nurbs, None)
+}
+
+/// [`line_and_arc_plate`] with edge `backward` (by its place in the loop) running the other
+/// way: its curve run back over the negated interval, its ends swapped, used reversed.
+fn plate_with_one_backward(
+    as_nurbs: bool,
+    backward: Option<usize>,
+) -> (Draft, Vec<VertexId>, Vec<EdgeId>) {
     let mut d = Draft::new();
     let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
     let plate = Surface::Plane(Plane::new(Frame::WORLD));
@@ -952,17 +961,28 @@ fn line_and_arc_plate(as_nurbs: bool) -> (Draft, Vec<VertexId>, Vec<EdgeId>) {
     let mut uses = Vec::new();
     let mut ids = Vec::new();
     for (i, (c, iv)) in curves.iter().enumerate() {
+        let (c, iv, ends, sense) = if backward == Some(i) {
+            (
+                c.reversed(),
+                iv.negated(),
+                [vs[(i + 1) % 4], vs[i]],
+                Sense::Reversed,
+            )
+        } else {
+            (c.clone(), *iv, [vs[i], vs[(i + 1) % 4]], Sense::Forward)
+        };
+        let geom = pcurve(&c, iv, &plate);
         let e = d
             .add_edge(EdgeGeom::new(
                 EdgeShape::Curve {
-                    curve: c.clone(),
-                    interval: *iv,
+                    curve: c,
+                    interval: iv,
                 },
-                [vs[i], vs[(i + 1) % 4]],
+                ends,
             ))
             .unwrap();
         ids.push(e);
-        uses.push(EdgeUse::new(e, Sense::Forward, pcurve(c, *iv, &plate)));
+        uses.push(EdgeUse::new(e, sense, geom));
     }
     d.add_face(FaceRecord::new(
         plate,
@@ -1003,6 +1023,65 @@ fn a_line_running_on_into_a_longer_spline_joins_into_one_edge() {
         };
         assert!(off.abs() <= 1e-14 && p.z.abs() <= 1e-15, "{t}: {p:?}");
     }
+    checked(&d);
+}
+
+#[test]
+fn a_line_and_a_spline_that_run_against_each_other_join_into_one_edge() {
+    // As the line and the arc above, with one of the two run the other way, so both run out
+    // of the vertex or both into it (row PF1819; the pin joins its copies by the ends at the
+    // vertex whichever way each runs, `join_copied_curves`): the arc (the higher id) is
+    // turned and the two join as before. The line keeps its direction, so the joined edge
+    // is the forward join's points, run back where the line was.
+    let (mut fwd, _, ids) = line_and_arc_plate(true);
+    fwd.join_curves_at(fwd.edge(ids[0]).unwrap().ends()[1], &doc())
+        .unwrap();
+    let EdgeShape::Curve {
+        curve: want,
+        interval: want_iv,
+    } = fwd.edge(ids[0]).unwrap().shape().unwrap().clone()
+    else {
+        panic!("a curve");
+    };
+    for backward in [0, 1] {
+        let (mut d, vs, ids) = plate_with_one_backward(true, Some(backward));
+        assert!(d.join_edges_at(vs[1], &none()).is_err());
+        let j = d.join_curves_at(vs[1], &doc()).unwrap();
+        assert_eq!((j.survivor, j.absorbed, j.vertex), (ids[0], ids[1], vs[1]));
+        assert_eq!(counts(&d), (1, 3, 3));
+        let g = d.edge(ids[0]).unwrap();
+        let EdgeShape::Curve { curve, interval } = g.shape().unwrap().clone() else {
+            panic!("a curve");
+        };
+        assert!(matches!(curve, Curve::Nurbs(_)), "{curve:?}");
+        let ends = if backward == 0 {
+            [vs[2], vs[0]]
+        } else {
+            [vs[0], vs[2]]
+        };
+        assert_eq!(g.ends(), ends);
+        for i in 0..=64 {
+            let s = f64::from(i) / 64.0;
+            let p = curve.point(interval.min() + interval.length() * s);
+            let s = if backward == 0 { 1.0 - s } else { s };
+            let q = want.point(want_iv.min() + want_iv.length() * s);
+            assert!((p - q).length() <= 1e-14, "{backward} {s}: {p:?} {q:?}");
+        }
+        checked(&d);
+    }
+}
+
+#[test]
+fn a_join_refused_after_a_turn_leaves_the_draft_as_it_was() {
+    // The plate's corner at (0, 0) with its left side run the other way: both edges run
+    // out of the corner, so the higher id is turned, and the two lines are not collinear, so
+    // the join is refused. The turn is put back with the refusal (row PF1819): the draft is
+    // as it was.
+    let (mut d, vs, _) = plate_with_one_backward(true, Some(3));
+    let before = dump(&d);
+    let got = d.join_curves_at(vs[0], &doc());
+    assert!(got.is_err(), "{got:?}");
+    assert_eq!(dump(&d), before);
     checked(&d);
 }
 
