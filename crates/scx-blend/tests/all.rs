@@ -200,6 +200,7 @@ mod sphere_rim_seam;
 mod spindle_round;
 mod spline_peak_prism;
 mod spline_prism_rim;
+mod spline_three_face_corner;
 mod split_disc_edge;
 mod spring_on_face;
 mod stepped_chamfers;
