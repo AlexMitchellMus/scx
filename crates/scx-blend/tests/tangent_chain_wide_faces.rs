@@ -11,10 +11,14 @@
 //! where its faces meet at the angle `a`, which is within 3.3 degrees of a right angle here:
 //! 0.749 to 0.982 mm^2 per mm at r 2. The lower bound is less 10 % for the chain's bends.
 //!
-//! scx refuses it today (row PF1929): the chain's last edge, on the front's bottom plane,
-//! has its rail cross the smooth seam onto the front's r 12 round beside the chain's two
-//! 0.3 mm edges on that round, and the roll-on piece there is not built
-//! (`GeomError::RollOn`).
+//! In scx (row PF1929) both faces of the chain's link below the r 12 rounds end at smooth
+//! seams at the vertex where the next link, on both r 12 rounds, starts: the front's plane
+//! runs on into its r 12 round, the side's plane into its own. Each rail crosses its seam
+//! before that join, the front's first: the roll-on is chained, one piece on the front's
+//! round and the side's plane to the side's crossing, then one on both rounds to the join
+//! (`trace::roll_on::chained` across both seams). The pin instead traces the link on its
+//! faces' surfaces past the seams (#26028); its result has one face per link (pin probe at
+//! 303f928276: 26 faces, removed 114.0452454863 along 139.4146606376).
 
 #![allow(
     clippy::unwrap_used,
@@ -145,7 +149,6 @@ fn edge_near(b: &Brep, p: [f64; 3]) -> EdgeId {
 }
 
 #[test]
-#[ignore = "PF1929: refused Geom RollOn { edge, boundary, face }: the roll-on past the r 12 round's seam beside the 0.3 mm chain edges is not built"]
 fn a_tangent_chain_round_beside_wide_faces_builds() {
     // the front plane: (x, -z), normal +y; the side plane: (y, z), normal +x
     let front = extruded(
@@ -226,4 +229,10 @@ fn a_tangent_chain_round_beside_wide_faces_builds() {
         "removed {removed} along {length} ({} edges)",
         chain.edges.len()
     );
+    // the pin's removed volume (probe at 303f928276); scx's pieces are the exact ball across
+    // both seams, the pin's the link's own faces' surfaces past them
+    assert!((removed - PIN_REMOVED).abs() < 1e-6, "removed {removed}");
 }
+
+/// The pin's removed volume, 114.0452454863 (its volumes to 1e-9 relative).
+const PIN_REMOVED: f64 = 114.045_245_486_3;
