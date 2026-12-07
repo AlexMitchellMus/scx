@@ -55828,3 +55828,26 @@ Ledger and tests only. Each decision is checked on the pin's own case, ported to
 
 Tests added: `shell_pin_cases::{a_block_rounded_by_a_ball_shells_to_its_inset, a_block_rounded_by_a_ball_shells_past_its_band (ignored, PF1888), a_box_with_a_lofted_tunnel_shells, a_box_with_a_lofted_tunnel_shells_at_every_wall (ignored, slow), a_revolved_spline_adapter_offsets_its_walls}`. Removed: none.
 sampled: none. retries: none. slow-downs: no code changed; measured existing cost: each lofted-tunnel shell takes 28-41 s on the test profile (opt 2, debug assertions) against the pin's 2.6-6.9 s (release) for the same seven shells, not yet measured as instructions:u (reported to the coordinator for an SD row). solidcore bugs: none. pin-shape: none.
+
+## ledger-ssi-1 port slice 3 as built (12-06, area-ledger-ssi-3): PF1859
+
+- Pin: `singular_splits::end_curves_at_singular_points` (#25935): the plane `y = 12.5` holds the
+  loft wall's straight top side and the ruling where the arc passes `y = 12.5`, and is tangent
+  to the wall where they meet on the side. The pin ends its marched curve on that point.
+- scx before: the field trace of the piece met a saddle of `g` at zero value on the rim; the
+  squares there reached the level floor (6e-6 at a 100 mm ruling) before they were within
+  half the tolerance, and the pair was unresolved.
+- scx now: `general::zeros::off_rim` takes a piece side on the rim (not a pole) along which
+  `g` is zero to its rounding and whose quotient `h = g / d` off it is strictly monotone along
+  it with its ends signed apart (certified: `strict_sign` of the edge derivative and of the
+  end values, past the quotient's rounding). The piece traces `h`, whose zero set is the
+  ruling crossing the side once, simply; the side is answered as a rim run over the whole
+  piece side (`field::traced`), joined with any abutting rim spans. Same shape as `off_pole`.
+- Open: the run's strip is 0, as `off_pole` reads the quotient's zeros as the curve; a
+  certified bound of the side's distance from the zero set near the crossing (where `h` is
+  0) is not derived.
+- Tests: `pf87_shells::a_block_joined_across_a_shelled_circle_to_rectangle_loft_builds`
+  un-ignored (inclusion-exclusion volumes); new `saddles::a_wall_whose_side_and_ruling_lie_in_a_plane_meets_it_along_both`
+  (bilinear wall, closed-form side and ruling; a guard, it passes before the change too);
+  `scx-weld corners::a_wall_leaning_out_past_the_fit_wraps_with_the_corner_cut` un-ignored
+  (PF1858 part).

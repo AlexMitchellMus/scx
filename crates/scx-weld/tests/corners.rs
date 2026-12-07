@@ -857,7 +857,8 @@ fn two_walls_leaning_alike_within_the_fit_wrap_round_an_outside_corner() {
 /// A wall leaning out over its bead past the fit tolerance, at 0.003 (its foot 0.015 mm
 /// out), wraps round the outside corner with the part's corner cut from the wrap behind
 /// both walls' planes (the pin's `corner_wedge`) and the lean told (`Leaning`): the volume
-/// is the square corner's to the lean.
+/// is the square corner's to the lean. The Boolean joins the blended wrap to the beads
+/// since PF1856 and PF1859 (row PF1858).
 #[test]
 fn a_wall_leaning_out_past_the_fit_wraps_with_the_corner_cut() {
     let square = 2.0 * FLAT * 25.0 + FLAT * (L / 3.0) * (PI / 2.0);
