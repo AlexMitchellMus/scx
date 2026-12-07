@@ -3025,7 +3025,9 @@ fn planes_may_fold(
     stop: &Stop,
 ) -> Result<bool, TraceError> {
     use scx_curve::Measure;
-    if matches!(curve, Curve::Line(_)) || !(d > tol) {
+    // a line's planes are parallel, a circle's curvature is the same all round (kd passes
+    // one nowhere): by their definition neither folds, no search asked
+    if matches!(curve, Curve::Line(_) | Curve::Circle(_)) || !(d > tol) {
         return Ok(false);
     }
     let Some(over) = Extent1d::new(a, b).filter(|o| o.length() > 0.0) else {
