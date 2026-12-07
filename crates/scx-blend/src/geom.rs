@@ -1495,6 +1495,18 @@ struct Crossed {
 /// ([`Ctx::clear_of_rails`]), however flat the rail.
 const STEEP: f64 = 1e-3;
 
+/// Where the edge two end faces share meets a round ([`Ctx::met`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Met {
+    /// Strictly between its rails.
+    Between,
+    /// At rail `k`'s end, within [`Ctx::rib_reach`]: the cut by either face from there
+    /// starts on the other's surface.
+    AtRail(usize),
+    /// Neither, or not settled.
+    Off,
+}
+
 /// A rail ended before its own face by the other end face's cut ([`Ctx::short`]).
 struct ShortRail {
     /// The rail cut back.
@@ -2998,6 +3010,13 @@ impl Ctx<'_> {
     /// end, or `C` is on another side of it (a cylinder's far one). The rail's crossings and
     /// the cut's are certified ([`scx_surface::intersect_curve`]). `None` where neither rail,
     /// or both, end so, or a crossing is not settled.
+    ///
+    /// `shared`: the rail whose end the shared edge meets the round at ([`Met::AtRail`]). The
+    /// cut from that end starts on `G`, so it is never clear of `G`, and it is not made: a
+    /// cut to a crossing beside a tangency can be a general trace that refuses only after
+    /// costing many times the whole blend (the fillets corpus' round between cone and plane
+    /// chamfers, 65 times).
+    #[allow(clippy::too_many_arguments)]
     fn short(
         &self,
         surface: &Surface,
@@ -3005,11 +3024,15 @@ impl Ctx<'_> {
         rails: &[FaceRail; 2],
         end: usize,
         chain: &Chain,
+        shared: Option<usize>,
         budget: &mut Budget,
     ) -> Result<Option<ShortRail>, GeomError> {
         let reach = self.rib_reach();
         let mut found = None;
         for (j, rail) in rails.iter().enumerate() {
+            if shared == Some(1 - j) {
+                continue;
+            }
             let (Some(&g), Some(&f), Some(other)) = (
                 chain.faces().get(j),
                 chain.faces().get(1 - j),
@@ -3078,10 +3101,10 @@ impl Ctx<'_> {
         Ok(found)
     }
 
-    /// Whether the edge two end faces share meets the round strictly between its rails: the
-    /// two cuts then meet there, and no rail is short ([`Ctx::short`], which costs more).
-    /// `false` where that is not settled.
-    fn met_between(
+    /// Where the edge two end faces share meets the round, read before [`Ctx::short`] (which
+    /// costs more): strictly between its rails (the two cuts then meet there, and no rail is
+    /// short), at a rail's end, or neither ([`Met::Off`] too where that is not settled).
+    fn met(
         &self,
         surface: &Surface,
         re: &Extent2d,
@@ -3089,12 +3112,12 @@ impl Ctx<'_> {
         end: usize,
         chain: &Chain,
         budget: &mut Budget,
-    ) -> Result<bool, GeomError> {
+    ) -> Result<Met, GeomError> {
         let [r0, r1] = rails;
         let q = [rail_end(r0, end), rail_end(r1, end)];
         let mid = q[0] + (q[1] - q[0]) * 0.5;
         let [x] = chain.edges() else {
-            return Ok(false);
+            return Ok(Met::Off);
         };
         let met = self
             .crossed(*x, q)
@@ -3102,9 +3125,15 @@ impl Ctx<'_> {
         let p = match met {
             Ok(Some((_, p))) => p,
             Err(e @ (GeomError::Exhausted(_) | GeomError::Stopped)) => return Err(e),
-            Ok(None) | Err(_) => return Ok(false),
+            Ok(None) | Err(_) => return Ok(Met::Off),
         };
-        self.between(p, rails, budget)
+        if self.between(p, rails, budget)? {
+            return Ok(Met::Between);
+        }
+        let reach = self.rib_reach();
+        Ok(q.iter()
+            .position(|e| (p - *e).length() <= reach)
+            .map_or(Met::Off, Met::AtRail))
     }
 
     /// Whether `p`, on the round or its continuation, lies strictly between the rails. `false`
@@ -3219,9 +3248,13 @@ impl Ctx<'_> {
             if let EndAt::Cuts(_, chain) = at
                 && chain.faces.len() == 2
                 && let Some(re) = round_box(&surface, &rails)
-                && !self.met_between(&surface, &re, &rails, end, chain, budget)?
             {
-                *slot = self.short(&surface, &re, &rails, end, chain, budget)?;
+                let shared = match self.met(&surface, &re, &rails, end, chain, budget)? {
+                    Met::Between => continue,
+                    Met::AtRail(k) => Some(k),
+                    Met::Off => None,
+                };
+                *slot = self.short(&surface, &re, &rails, end, chain, shared, budget)?;
             }
         }
         if shorts.iter().any(Option::is_some) {
@@ -5348,9 +5381,13 @@ impl Ctx<'_> {
         for (end, (at, slot)) in ends.iter().zip(&mut shorts).enumerate() {
             if let EndAt::Cuts(_, chain) = at
                 && chain.faces.len() == 2
-                && !self.met_between(&net, &re, rails, end, chain, budget)?
             {
-                *slot = self.short(&net, &re, rails, end, chain, budget)?;
+                let shared = match self.met(&net, &re, rails, end, chain, budget)? {
+                    Met::Between => continue,
+                    Met::AtRail(k) => Some(k),
+                    Met::Off => None,
+                };
+                *slot = self.short(&net, &re, rails, end, chain, shared, budget)?;
             }
         }
         for (end, s) in shorts.iter().enumerate() {
