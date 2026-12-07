@@ -81,6 +81,7 @@ mod onto_seam;
 mod passes;
 mod seam;
 mod touching;
+mod walls;
 
 type Result<T> = core::result::Result<T, BuildError>;
 
@@ -853,6 +854,9 @@ impl<'a> Assembler<'a> {
     ///
     /// As [`Assembler::finish`].
     pub fn finish_on(mut self, cx: &mut Cx<'_>, budget: &mut Budget) -> Result<(Brep, Assembled)> {
+        // A shallow step's floor bounded straight by the edges of the face above it (its walls
+        // left out) gets those walls back, before anything is measured on its edges.
+        self.walls(budget, cx.stop)?;
         self.split_at_poles()?;
         self.seams(budget, cx.stop)?;
         self.gaps(budget, cx.stop)?;

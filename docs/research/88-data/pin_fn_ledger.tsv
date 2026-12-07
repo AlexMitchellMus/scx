@@ -601,12 +601,12 @@ solidcore::eval::collapse::finite_nondecreasing_knots	solidcore-kernel	eval/coll
 solidcore::eval::collapse::iso_reach	solidcore-kernel	eval/collapse.rs	704	144	surface	replaced	scx_step::assemble::seam::pole_of_side (NurbsSurface::iso_within)	JUDGED	PI-ledger	PF1851 step-pole1 (12-06): its one caller's pole test is pole_of_side: iso_within along the side about its start point at the pin's reach 1e-9 (1+|p|), certified; the excursion answer is not asked, and the 8-sample fallback where the enclosure is open is not ported (no proof)
 solidcore::eval::collapse::clamped_end	solidcore-kernel	eval/collapse.rs	851	16	surface	replaced	scx_step::assemble::seam::pole_of_side (NurbsSurface::iso_within)	JUDGED	PI-ledger	PF1851 step-pole1 (12-06): iso_within's per-span Bezier hull encloses a clamped row as tightly (the row is the side's control points), so no separate clamped-end path
 solidcore::eval::collapse::clamped_row_reach	solidcore-kernel	eval/collapse.rs	870	44	surface	replaced	scx_step::assemble::seam::pole_of_side (NurbsSurface::iso_within)	JUDGED	PI-ledger	PF1851 step-pole1 (12-06): the row's ball enclosure is iso_within's; the degree-one excursion proof feeds only the 8-sample fallback, not ported
-solidcore::eval::projected_wall::project	solidcore-kernel	eval/projected_wall.rs	11	4	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::eval::projected_wall::height_extrema	solidcore-kernel	eval/projected_wall.rs	17	9	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::eval::projected_wall::extrema	solidcore-kernel	eval/projected_wall.rs	27	26	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::eval::projected_wall::turns	solidcore-kernel	eval/projected_wall.rs	56	25	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::eval::projected_wall::ProjectedWall::stands_across	solidcore-kernel	eval/projected_wall.rs	97	6	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::eval::projected_wall::wall	solidcore-kernel	eval/projected_wall.rs	107	80	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::eval::projected_wall::project	solidcore-kernel	eval/projected_wall.rs	11	4	surface	ported	scx_step::assemble::walls::project	JUDGED	PI-io	area-ledger-io2-2: projected_wall/walls port in scx-step (only the walls repair uses it)
+solidcore::eval::projected_wall::height_extrema	solidcore-kernel	eval/projected_wall.rs	17	9	surface	ported	scx_step::assemble::walls::height_extrema	JUDGED	PI-io	area-ledger-io2-2: projected_wall/walls port in scx-step (only the walls repair uses it)
+solidcore::eval::projected_wall::extrema	solidcore-kernel	eval/projected_wall.rs	27	26	surface	ported	scx_step::assemble::walls::height_extrema	JUDGED	PI-io	area-ledger-io2-2: projected_wall/walls port in scx-step (only the walls repair uses it)
+solidcore::eval::projected_wall::turns	solidcore-kernel	eval/projected_wall.rs	56	25	surface	ported	scx_step::assemble::walls::turns	JUDGED	PI-io	area-ledger-io2-2: projected_wall/walls port in scx-step (only the walls repair uses it)
+solidcore::eval::projected_wall::ProjectedWall::stands_across	solidcore-kernel	eval/projected_wall.rs	97	6	surface	ported	scx_step::assemble::walls::Wall::stands_across	JUDGED	PI-io	area-ledger-io2-2: projected_wall/walls port in scx-step (only the walls repair uses it)
+solidcore::eval::projected_wall::wall	solidcore-kernel	eval/projected_wall.rs	107	80	surface	ported	scx_step::assemble::walls::wall	JUDGED	PI-io	area-ledger-io2-2: projected_wall/walls port in scx-step (only the walls repair uses it)
 solidcore::eval::sphere::curve_coefficients	solidcore-kernel	eval/sphere.rs	435	60	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::eval::sphere::refine_circle	solidcore-kernel	eval/sphere.rs	504	68	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::eval::sphere::circle_gap_bound	solidcore-kernel	eval/sphere.rs	577	56	surface	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -1591,21 +1591,21 @@ solidcore_step::assembly::slivers::Assembly::collapse_coincident_pairs	solidcore
 solidcore_step::assembly::slivers::Assembly::coincident_pair	solidcore-step	assembly/slivers.rs	221	28	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::assembly::slivers::Assembly::read_takes	solidcore-step	assembly/slivers.rs	254	14	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::assembly::slivers::Assembly::edges_alongside	solidcore-step	assembly/slivers.rs	281	58	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::assembly::walls::Assembly::rebuild_missing_walls	solidcore-step	assembly/walls.rs	55	40	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::assembly::walls::Assembly::plan_walls	solidcore-step	assembly/walls.rs	99	63	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::assembly::walls::Assembly::moves	solidcore-step	assembly/walls.rs	164	5	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::assembly::walls::Assembly::build_walls	solidcore-step	assembly/walls.rs	173	98	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_step::assembly::walls::Assembly::rebuild_missing_walls	solidcore-step	assembly/walls.rs	55	40	io	ported	scx_step::assemble::walls::Assembler::walls	JUDGED	PI-io	area-ledger-io2-2: projected_wall/walls port in scx-step (only the walls repair uses it)
+solidcore_step::assembly::walls::Assembly::plan_walls	solidcore-step	assembly/walls.rs	99	63	io	ported	scx_step::assemble::walls::Assembler::plan_walls	JUDGED	PI-io	area-ledger-io2-2: too far = the gaps step's GapPastBody bound (size/1000), not the pin's MAX_TOLERANCE/SURFACE_GAP_MARGIN cap; a 0.1 mm pocket gets walls where the pin raises
+solidcore_step::assembly::walls::Assembly::moves	solidcore-step	assembly/walls.rs	164	5	io	ported	scx_step::assemble::walls::Assembler::moves	JUDGED	PI-io	area-ledger-io2-2: projected_wall/walls port in scx-step (only the walls repair uses it)
+solidcore_step::assembly::walls::Assembly::build_walls	solidcore-step	assembly/walls.rs	173	98	io	ported	scx_step::assemble::walls::Assembler::build_walls	JUDGED	PI-io	area-ledger-io2-2: projected_wall/walls port in scx-step (only the walls repair uses it)
 solidcore_step::assembly::cover_use_ends	solidcore-step	assembly.rs	106	46	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::assembly::EdgeB::circle_seam_on_grid	solidcore-step	assembly.rs	254	36	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::assembly::Assembly::drop_flat_voids	solidcore-step	assembly.rs	1656	15	io	ported	scx_step::build::without_flat_voids		PI-ledger	Note::FlatVoidLeftOut per void; also applied before close_gaps
 solidcore_step::assembly::Assembly::is_flat_shell	solidcore-step	assembly.rs	1675	35	io	ported	scx_step::build::voids::Voids::flat		PI-ledger	certified: every bound within the allowance of the first face's plane by hull points (a Line side by its ends), replacing the pin's 9-sample check
-solidcore_step::assembly::plane_frame	solidcore-step	assembly.rs	2723	11	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_step::assembly::plane_frame	solidcore-step	assembly.rs	2723	11	io	replaced	scx_surface::Plane::frame	JUDGED	PI-io	area-ledger-io2-2: a plane's origin and unit normal are its frame's (scx planes are frames; no record form to read)
 solidcore_step::assembly::start_patches_off_faces	solidcore-step	assembly.rs	3137	65	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::assembly::face_with_trim_past_range	solidcore-step	assembly.rs	3207	17	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::assembly::shift_pcurve	solidcore-step	assembly.rs	3226	19	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::assembly::loop_area_pieces	solidcore-step	assembly.rs	3288	56	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::assembly::widen_linear_height_form	solidcore-step	assembly.rs	3475	101	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::kernel::curve_axis_range	solidcore-step	kernel.rs	65	21	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_step::kernel::curve_axis_range	solidcore-step	kernel.rs	65	21	io	ported	scx_step::assemble::walls::height_range	JUDGED	PI-io	area-ledger-io2-2: only walls calls it; NURBS control hull (positive weights, interval in domain), else the certified box
 solidcore_step::kernel::CurveNearest::new	solidcore-step	kernel.rs	99	6	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::kernel::CurveNearest::nearest	solidcore-step	kernel.rs	112	11	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::kernel::SurfaceEval::iso_reach	solidcore-step	kernel.rs	230	3	io	replaced	scx_step::assemble::seam::pole_of_side (NurbsSurface::iso_within)	JUDGED	PI-ledger	PF1851 step-pole1 (12-06): the STEP evaluator's forwarder of iso_reach, for spline_axis_in's pole
