@@ -782,7 +782,6 @@ fn a_sheet_meeting_a_plane_to_the_third_order_along_its_rim_is_one_tangent_curve
 /// accepts a refusal; this one is the closed form: a tangent branch and a crossing branch, with
 /// no node between them, or a typed refusal that names no wrong curve.)
 #[test]
-#[ignore = "PF1829"]
 fn a_tangent_line_beside_a_crossing_line_is_traced_as_both() {
     let c = cylinder(
         common::world(),
