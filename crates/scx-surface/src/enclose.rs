@@ -1103,7 +1103,7 @@ fn procedural_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
         );
     }
     let range = if let Some((n, bound)) = p.net_over(&uv) {
-        let r = nurbs_along(n, d, uv)?.range;
+        let r = net_range_along(n, d, uv)?;
         let m = |x: Ivl| Ivl::from(x.mag());
         let pad = (m(d[0]) + m(d[1]) + m(d[2])) * Ivl::from(bound);
         r + Ivl::new(-pad.hi, pad.hi)
@@ -1287,6 +1287,34 @@ fn over_periods<T>(
 fn nurbs_domain(n: &NurbsSurface<3>) -> Option<UvDomain> {
     (n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some())
         .then(|| UvDomain::new(n.param_domain(ParamAxis::U), n.param_domain(ParamAxis::V)))
+}
+
+/// The range of `d . S` over `uv` on a procedural surface's net, as [`nurbs`] boxes it: past
+/// [`MAX_PATCHES`] patches the control hull's range alone (its points dotted with `d`, a
+/// min and max of exact products rounded outward), else [`nurbs_along`]'s range met with it.
+/// Only the range is read, so a wide cell (a whole coil wall, hundreds of patches) does not
+/// enclose every patch's partials (PF1689: a millisecond per cell).
+fn net_range_along(n: &NurbsSurface<3>, d: [Ivl; 3], uv: Extent2d) -> Option<Ivl> {
+    let hull = control_hull(n, uv).map(|h| {
+        let (lo, hi) = (h.min(), h.max());
+        d[0] * Ivl::new(lo.x, hi.x) + d[1] * Ivl::new(lo.y, hi.y) + d[2] * Ivl::new(lo.z, hi.z)
+    });
+    let patches = || -> Option<usize> {
+        let us = knot_parts(n.knot_vector(ParamAxis::U), uv.min().x, uv.max().x)?;
+        let vs = knot_parts(n.knot_vector(ParamAxis::V), uv.min().y, uv.max().y)?;
+        Some(us.len().saturating_mul(vs.len()))
+    };
+    if let Some(h) = hull
+        && h.is_finite()
+        && patches().is_some_and(|k| k > MAX_PATCHES)
+    {
+        return Some(h);
+    }
+    let r = nurbs_along(n, d, uv)?.range;
+    Some(match hull {
+        Some(h) if h.is_finite() => meet(r, h),
+        _ => r,
+    })
 }
 
 /// A NURBS surface's box: each knot-span patch of the box enclosed on its piece, met with
@@ -2163,6 +2191,64 @@ mod tests {
         assert_eq!(hull(0.25, 0.25), (0.0, 2.0));
         assert_eq!(hull(0.0, 0.25), (0.0, 2.0));
         assert_eq!(hull(0.25, 0.75), (0.0, 4.0));
+    }
+
+    /// A net of 10 x 10 patches (z = sin u sin v sampled into a bicubic's control points):
+    /// over all of it (past `MAX_PATCHES`) `net_range_along` is the control hull's range (to an
+    /// ulp),
+    /// read without a patch's partials; over a few patches it is the patches' range met
+    /// with the hull. Both hold every sampled value (PF1689).
+    #[test]
+    fn a_nets_range_past_the_patch_cap_is_its_control_hull() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let n_pts = 13usize;
+        let mut k = vec![0.0; 4];
+        k.extend((1..10).map(f64::from));
+        k.extend([10.0; 4]);
+        let kv = KnotVector::new(3, k).unwrap_or_else(|e| panic!("{e}"));
+        let pts = (0..n_pts)
+            .flat_map(|i| {
+                (0..n_pts).map(move |j| {
+                    let (x, y) = (f64::from(i as u32), f64::from(j as u32));
+                    [
+                        x,
+                        y,
+                        scx_num::fmath::sin(0.5 * x) * scx_num::fmath::sin(0.5 * y),
+                    ]
+                })
+            })
+            .collect();
+        let net = Net::new(n_pts, n_pts, pts).unwrap_or_else(|e| panic!("{e}"));
+        let n = NurbsSurface::new(kv.clone(), kv, net, None).unwrap_or_else(|e| panic!("{e}"));
+        let sf: Surface = Arc::new(n.clone()).into();
+        let d = [Ivl::from(0.0), Ivl::from(0.0), Ivl::from(1.0)];
+        let all = uv(0.0, 0.0, 10.0, 10.0);
+        let r = net_range_along(&n, d, all).unwrap_or_else(|| panic!("range"));
+        let h = control_hull(&n, all).unwrap_or_else(|| panic!("hull"));
+        // The hull's range, rounded outward by the products with `d`.
+        let (zl, zh) = (h.min().z, h.max().z);
+        assert!(
+            r.lo <= zl && zl - r.lo < 1e-15 && zh <= r.hi && r.hi - zh < 1e-15,
+            "{r:?} against {zl} {zh}"
+        );
+        for b in [all, uv(2.0, 3.0, 4.5, 5.0)] {
+            let r = net_range_along(&n, d, b).unwrap_or_else(|| panic!("range"));
+            let (lo, hi) = (b.min(), b.max());
+            for i in 0..=20 {
+                for j in 0..=20 {
+                    let (s, t) = (f64::from(i) / 20.0, f64::from(j) / 20.0);
+                    let p = sf.point(Point2::new(
+                        lo.x + s * (hi.x - lo.x),
+                        lo.y + t * (hi.y - lo.y),
+                    ));
+                    assert!(
+                        r.lo <= p.z + 1e-12 && p.z <= r.hi + 1e-12,
+                        "{p:?} outside {r:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
