@@ -1121,6 +1121,8 @@ fn framed_open(
 ///
 /// # Errors
 ///
+/// - [`Unsupported::Profile`] ([`scx_planar::PlanarError::Pinched`]) for a region with a pinch
+///   (`Region::with_pinches`), not held here yet.
 /// - [`Refusal::Resolution`] when the profile was built at a resolution other than `doc`'s.
 /// - The plain sweep's: [`Refusal::Placement`] when `plane` is not at the path's start along
 ///   its tangent and its plane neither crosses the path (a plane that does carries the profile
@@ -1155,6 +1157,8 @@ pub fn sweep(
     frame: &PathFrame,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
+    // a pinch (`Region::with_pinches`) is not held here yet: refused by name
+    profile.unpinched()?;
     let doc = cx.doc;
     cx.stop.check()?;
     check(frame, doc.resolution().zone().mm())?;

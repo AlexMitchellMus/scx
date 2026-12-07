@@ -1,0 +1,353 @@
+// Written for solidcorex. Apache-2.0.
+//! Extrusions of profiles whose loops touch at one point (PF1656): `region_of_curves` keeps
+//! the loops apart, the region records the point as a pinch (`Region::with_pinches`), and
+//! `extrude_joined` shares the pinch's vertex at each cap between the loops through it, so
+//! their uprights there are one edge carrying every wall through the pinch, its fins in
+//! radial order. The pin joins such loops into one (`p2::join_touching_loops`, WR-405) and
+//! stands an upright for each loop there, coincident.
+//!
+//! Ported from the pin's `solidcore-ops/tests/sweep.rs`:
+//! `a_loop_round_circles_touching_its_sides_from_inside_cuts_them_out` (#24569) and
+//! `holes_touching_at_a_tangent_point_extrude_to_a_valid_solid` (#9216). Truths: the volume
+//! `A h`, the area by Green's theorem over the input curves in closed form (the pin's
+//! `area_bounded`); `scx_check`'s full check (a solid, no finding, nothing undecided); and
+//! the face, edge and vertex counts, which differ from the pin's on purpose: one upright at
+//! a pinch where the pin has one per loop.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::{Brep, Document};
+use scx_check::{Class, Scope};
+use scx_curve::{Circle, Curve, Line};
+use scx_make::{MakeError, Span, Turn, Unsupported, extrude_joined, revolve};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{PlanarError, region_of_curves};
+
+/// A piece as given, with its closed-form share of Green's area.
+#[derive(Clone)]
+struct Drawn {
+    piece: (Curve, Extent1d),
+    green: f64,
+}
+
+fn pt(a: [f64; 3]) -> Point3 {
+    Point3::new(a[0], a[1], a[2])
+}
+
+fn line(a: [f64; 3], b: [f64; 3]) -> Drawn {
+    Drawn {
+        piece: (
+            Curve::Line(Line::through(pt(a), pt(b)).unwrap()),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        ),
+        green: 0.5 * (a[0] * b[1] - a[1] * b[0]),
+    }
+}
+
+/// The pin's `arc_about`: the arc of `radius` about `center` in the plane z = 0, turning
+/// counter-clockwise about `(0, 0, turn)` from angle `start` to `end`, angle 0 along x.
+fn arc_about(center: [f64; 2], turn: f64, radius: f64, start: f64, end: f64) -> Drawn {
+    let frame = Frame::new(
+        Point3::new(center[0], center[1], 0.0),
+        Vec3::new(0.0, 0.0, turn),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let at = |t: f64| {
+        [
+            center[0] + radius * fmath::cos(t),
+            center[1] + radius * turn * fmath::sin(t),
+        ]
+    };
+    let (p, q) = (at(start), at(end));
+    // half the integral of x dy - y dx: the chord's share about the origin plus the sector
+    let chord = [q[0] - p[0], q[1] - p[1]];
+    let green = 0.5
+        * (center[0] * chord[1] - center[1] * chord[0] + radius * radius * turn * (end - start));
+    Drawn {
+        piece: (
+            Curve::Circle(Circle::new(frame, Length::from_mm(radius), Sense::Forward).unwrap()),
+            Extent1d::new(start, end).unwrap(),
+        ),
+        green,
+    }
+}
+
+/// The area the drawn profile bounds, its holes running clockwise (the pin's
+/// `area_bounded`).
+fn green(drawn: &[Drawn]) -> f64 {
+    drawn.iter().map(|d| d.green).sum()
+}
+
+fn doc() -> Document {
+    Document::default()
+}
+
+fn rel(a: f64, b: f64) -> f64 {
+    (a - b).abs() / b.abs()
+}
+
+/// What an extrusion `h` of a drawn profile made: its counts `[faces, edges, vertices]`,
+/// its pinches and its volume; or why it failed, as text. The body must pass the full check
+/// as one solid.
+fn extruded(drawn: &[Drawn], h: f64) -> Result<([usize; 3], usize, f64), String> {
+    let doc = doc();
+    let pieces: Vec<_> = drawn.iter().map(|d| d.piece.clone()).collect();
+    let found = region_of_curves(
+        &pieces,
+        doc.resolution(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let [one] = found.regions.as_slice() else {
+        return Err(format!("{} regions", found.regions.len()));
+    };
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(h));
+    let m = extrude_joined(
+        &one.region,
+        &one.joins,
+        &found.frame,
+        span,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let body: Brep = m.body;
+    let check = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full)
+        .map_err(|e| format!("{e:?}"))?;
+    if !check.list.is_empty() || !check.undecided.is_empty() || check.class != Class::Solid {
+        return Err(format!("{check:?}"));
+    }
+    let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap());
+    let v = mass(
+        &body,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map_err(|e| format!("{e:?}"))?
+    .volume;
+    let counts = [
+        body.faces().len(),
+        body.edges().len(),
+        body.vertices().len(),
+    ];
+    Ok((counts, one.region.pinches().len(), v.abs()))
+}
+
+/// The #24569 profile: the inside of a 58.3 x 67.3 frame less an L-shaped strip, a slot,
+/// and r 5 circles touching the frame's sides from inside at y 45.3, turning `turn` from
+/// the point they touch; with the index of its first circle.
+fn frame_profile(left: bool, right: bool, turn: f64) -> (Vec<Drawn>, usize) {
+    let (y, r) = (45.3, 5.0);
+    let mut p = vec![
+        line([0.0, 0.0, 0.0], [24.0, 0.0, 0.0]),
+        line([24.0, 0.0, 0.0], [24.0, 8.0, 0.0]),
+        line([24.0, 8.0, 0.0], [53.3, 8.0, 0.0]),
+        line([53.3, 8.0, 0.0], [53.3, 37.3, 0.0]),
+        line([53.3, 37.3, 0.0], [58.29999999999493, 37.3, 0.0]),
+    ];
+    if right {
+        p.push(line([58.29999999999493, 37.3, 0.0], [58.3, y, 0.0]));
+        p.push(arc_about([58.3 - r, y], turn, r, 0.0, TAU));
+        p.push(line([58.3, y, 0.0], [58.3, 67.3, 0.0]));
+    } else {
+        p.push(line([58.29999999999493, 37.3, 0.0], [58.3, 67.3, 0.0]));
+    }
+    p.push(line([58.3, 67.3, 0.0], [0.0, 67.3, 0.0]));
+    if left {
+        p.push(line([0.0, 67.3, 0.0], [0.0, y, 0.0]));
+        p.push(arc_about([r, y], turn, r, PI, 3.0 * PI));
+        p.push(line([0.0, y, 0.0], [0.0, 0.0, 0.0]));
+    } else {
+        p.push(line([0.0, 67.3, 0.0], [0.0, 0.0, 0.0]));
+    }
+    p.extend([
+        arc_about([29.15, 45.3], -1.0, 6.0, PI, TAU),
+        line([35.15, 45.3, 0.0], [35.15, 20.3, 0.0]),
+        arc_about([29.15, 20.3], -1.0, 6.0, 0.0, PI),
+        line([23.15, 20.3, 0.0], [23.15, 45.3, 0.0]),
+    ]);
+    let first = if right { 6 } else { 8 };
+    (p, first)
+}
+
+/// The pin's `a_loop_round_circles_touching_its_sides_from_inside_cuts_them_out`: each
+/// variant (both circles, the right, the left; each turn; the list from the frame or from a
+/// circle) extruded 20 is one solid of 20 times the area with the circles cut out. Counts: a
+/// wall per curve and two caps; round each cap an edge per curve; an upright at each of the
+/// profile's points (the outer loop's 8, a point per circle, the slot's 4), the frame's
+/// sides and the circle sharing the one at a pinch (the pin has a second there, the
+/// circle's own seam); each point on both caps. Every case is run before any fails.
+#[test]
+fn a_loop_round_circles_touching_its_sides_from_inside_cuts_them_out() {
+    let mut failed = Vec::new();
+    for (left, right) in [(true, true), (false, true), (true, false)] {
+        let want = 20.0 * green(&frame_profile(left, right, -1.0).0);
+        let circles = usize::from(left) + usize::from(right);
+        for turn in [-1.0, 1.0] {
+            for from_circle in [false, true] {
+                let (mut p, first) = frame_profile(left, right, turn);
+                if from_circle {
+                    p.rotate_left(first);
+                }
+                let case =
+                    format!("left {left}, right {right}, turn {turn}, from circle {from_circle}");
+                let (counts, pinches, v) = match extruded(&p, 20.0) {
+                    Ok(x) => x,
+                    Err(e) => {
+                        failed.push(format!("{case}: {e}"));
+                        continue;
+                    }
+                };
+                let (curves, points) = (p.len(), 12 + circles);
+                let want_counts = [curves + 2, 2 * curves + points, 2 * points];
+                if counts != want_counts || pinches != circles {
+                    failed.push(format!("{case}: counts {counts:?}, pinches {pinches}"));
+                    continue;
+                }
+                if rel(v, want) >= 1e-9 || v.is_nan() {
+                    failed.push(format!("{case}: volume {v}, want {want}"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The #9216 profile: an r 60 disc with a dip at the bottom, an r 59.2 hole, two slits and
+/// an r 3.5 hole that touch at one point (0, -60), where the r 3.5 circle, given in three
+/// arcs, stands 2.6e-8 off the slits' ends (the sketch solver's), as the pin's case gives
+/// it piece by piece.
+fn tangent_point_profile() -> Vec<Drawn> {
+    let c35 = [2.589620916414858e-08, -63.50000000057623];
+    vec![
+        arc_about(
+            [0.0, 0.0],
+            1.0,
+            60.0,
+            -4.440892098500626e-16,
+            0.8410686705679303,
+        ),
+        line([40.0, 44.721359549995796, 0.0], [40.0, 60.0, 0.0]),
+        line([40.0, 60.0, 0.0], [39.2, 60.0, 0.0]),
+        line([39.2, 60.0, 0.0], [39.2, 45.424222613050844, 0.0]),
+        arc_about([0.0, 0.0], 1.0, 60.0, 0.8588172718823294, FRAC_PI_2),
+        arc_about([0.0, 0.0], 1.0, 60.0, FRAC_PI_2, 2.282775381707464),
+        line([-39.2, 45.424222613050844, 0.0], [-39.2, 60.0, 0.0]),
+        line([-39.2, 60.0, 0.0], [-40.0, 60.0, 0.0]),
+        line([-40.0, 60.0, 0.0], [-40.0, 44.721359549995796, 0.0]),
+        arc_about([0.0, 0.0], 1.0, 60.0, 2.300523983021863, PI),
+        arc_about([0.0, 0.0], 1.0, 60.0, PI, 4.211519448788037),
+        line(
+            [-28.81130658186081, -52.629921271516494, 0.0],
+            [-2.0648102791373195, -67.27181102503482, 0.0],
+        ),
+        arc_about(c35, 1.0, 4.3, 4.211519448787992, 5.213258512796999),
+        line(
+            [2.0648103340060695, -67.27181102335074, 0.0],
+            [28.81130662478856, -52.629921248016466, 0.0],
+        ),
+        arc_about([0.0, 0.0], 1.0, 60.0, 5.213258512796996, TAU),
+        arc_about(
+            [0.0, 0.0],
+            -1.0,
+            59.2,
+            -10.494704755967625,
+            -5.213258512796996,
+        ),
+        arc_about(
+            [0.0, 0.0],
+            -1.0,
+            59.2,
+            -5.213258512796996,
+            -4.712388980792504,
+        ),
+        arc_about(
+            [0.0, 0.0],
+            -1.0,
+            59.2,
+            -4.712388980792504,
+            -4.211519448788038,
+        ),
+        arc_about([0.0, 0.0], 1.0, 60.0, 4.375000755112054, 4.671916535172597),
+        arc_about([0.0, 0.0], 1.0, 60.0, 4.671916535172597, 4.71238898038469),
+        line(
+            [-1.1021821192326178e-14, -60.0, 0.0],
+            [-2.4979991726557813, -60.0, 0.0],
+        ),
+        arc_about(c35, 1.0, 4.3, 2.1906671803402036, 3.591648595026369),
+        line(
+            [-3.8718178779954653, -65.37056839523703, 0.0],
+            [-19.861421682738087, -56.6173465356728, 0.0],
+        ),
+        arc_about([0.0, 0.0], 1.0, 60.0, 4.7528614264124105, 5.04977720647299),
+        line(
+            [19.861421728918845, -56.61734651947255, 0.0],
+            [3.871817931313502, -65.3705683920792, 0.0],
+        ),
+        arc_about(c35, 1.0, 4.3, 5.833129366558602, 7.234110780429176),
+        line(
+            [2.4979992244482014, -60.0, 0.0],
+            [2.589620712709006e-08, -60.00000000057623, 0.0],
+        ),
+        arc_about(c35, -1.0, 3.5, -7.853981633974484, -5.2132585127969975),
+        arc_about(c35, -1.0, 3.5, -5.2132585127969975, -4.211519448787993),
+        arc_about(c35, -1.0, 3.5, -4.211519448787993, -1.5707963267948974),
+        arc_about([0.0, 0.0], 1.0, 60.0, 4.712388980816293, 4.7528614264124105),
+    ]
+}
+
+/// The pin's `holes_touching_at_a_tangent_point_extrude_to_a_valid_solid`, extruded 3: one
+/// solid of 3 times the area the curves bound, three of its holes (the two slits and the
+/// r 3.5 hole) meeting at one pinch, their walls tangent there. Its pieces are given one by
+/// one (the pin's case joins the arcs of one circle into one curve first, `join_arcs`), so
+/// each is a wall. Counts: a wall per piece and two caps;
+/// round each cap an edge per piece; an upright at each point the pieces meet, one at the
+/// pinch where the pin has one per loop; each point on both caps.
+#[test]
+fn holes_touching_at_a_tangent_point_extrude_to_a_valid_solid() {
+    let p = tangent_point_profile();
+    let (counts, pinches, v) = extruded(&p, 3.0).unwrap();
+    assert_eq!(pinches, 1);
+    let want = 3.0 * green(&p);
+    assert!(rel(v, want) < 1e-9, "{v} {want}");
+    // 31 pieces in five loops: a point where each piece ends, but the three loops through
+    // the pinch share one there
+    let (n, points) = (p.len(), p.len() - 2);
+    assert_eq!(counts, [n + 2, 2 * n + points, 2 * points], "{counts:?}");
+}
+
+/// A revolve does not hold a pinch yet: the #24569 profile with both circles is refused by
+/// name, at the pinch.
+#[test]
+fn a_revolve_refuses_a_pinched_region() {
+    let doc = doc();
+    let (p, _) = frame_profile(true, true, -1.0);
+    let pieces: Vec<_> = p.iter().map(|d| d.piece.clone()).collect();
+    let found = region_of_curves(
+        &pieces,
+        doc.resolution(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let r = &found.regions[0].region;
+    let at = r.pinches()[0];
+    // the guard comes first: where the axis is does not matter
+    let e = revolve(r, &found.frame, Turn::Full, &mut PlainCx::new().cx(&doc)).unwrap_err();
+    assert!(
+        matches!(e, MakeError::Unsupported(Unsupported::Profile(PlanarError::Pinched { at: q })) if q == at),
+        "{e:?}"
+    );
+}

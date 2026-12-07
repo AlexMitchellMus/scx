@@ -363,6 +363,8 @@ impl ScrewAxis {
 ///
 /// # Errors
 ///
+/// - [`Unsupported::Profile`] ([`scx_planar::PlanarError::Pinched`]) for a region with a pinch
+///   (`Region::with_pinches`), not held here yet.
 /// - [`Refusal::Screw`] with [`ScrewFault::AxisLine`] for an axis with no direction or one
 ///   that is not finite, and with [`ScrewFault::Axis`] at the first segment reaching past the
 ///   axis, by more than the resolution, on the side away from the region's farthest point:
@@ -373,6 +375,8 @@ pub fn screw_holds_axis(
     plane: &Frame,
     axis: ScrewAxis,
 ) -> Result<bool, MakeError> {
+    // a pinch (`Region::with_pinches`) is not held here yet: refused by name
+    region.unpinched()?;
     let zone = region.resolution().zone().mm();
     let k = axis.unit()?;
     if !axis.in_plane(plane, k, zone) {
@@ -442,6 +446,8 @@ fn given_ref(region: &Region, l: usize, i: usize) -> SegmentRef {
 ///
 /// # Errors
 ///
+/// - [`Unsupported::Profile`] ([`scx_planar::PlanarError::Pinched`]) for a region with a pinch
+///   (`Region::with_pinches`), not held here yet.
 /// - [`Refusal::Resolution`] when the region was built at a resolution other than `doc`'s.
 /// - [`Refusal::Screw`] for a motion that is refused ([`ScrewFault`]).
 /// - [`Unsupported::Segment`] for a segment kind it does not take (every kind is taken: a
@@ -455,6 +461,8 @@ pub fn screw(
     motion: &Screw,
     cx: &mut Cx<'_>,
 ) -> Result<Made<ScrewFaces>, MakeError> {
+    // a pinch (`Region::with_pinches`) is not held here yet: refused by name
+    region.unpinched()?;
     let doc = cx.doc;
     cx.stop.check()?;
     let zone = doc.resolution().zone().mm();

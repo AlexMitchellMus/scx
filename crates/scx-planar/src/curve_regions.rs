@@ -19,11 +19,19 @@
 //!    a hyperbola, a NURBS curve, a circle seen aslant) as its exact NURBS form moved into the
 //!    plane and cut into its Bézier spans ([`nurbs_segments`]). The square projection is
 //!    affine, so the image is exact.
-//! 3. **Chain.** Ends within the zone are joined ([`join`]); every chain must close.
+//! 3. **Chain.** Ends within the zone are joined ([`join`]); every chain must close. Where
+//!    more than two ends (a circle's seam counting two) lie within the zone of one point, a
+//!    pinch (PF1656), they are first made one exact vertex: a circle's seam where one is
+//!    there (its point is computed, so it is the one that cannot move), else the end of the
+//!    least piece; every end must lie within the zone of it. A chain that passes a pinch
+//!    more than once is cut there into the loops it is made of, each passing it once: which
+//!    of the ends at a pinch [`join`] paired does not matter, since from each end leaving
+//!    the pinch the chain runs to the next arrival there.
 //! 4. **Nest.** Each closed chain is a loop ([`Region::new`] checks it alone: no crossing, no
 //!    touch). Each pair of loops is checked by [`Region::new`] with the larger as outer and
 //!    the smaller as hole: a crossing or touch between them refuses, and an answer that
-//!    holds says the smaller lies inside the larger. A loop inside an even number of loops
+//!    holds says the smaller lies inside the larger. Where the curves have a pinch, the pair
+//!    and region checks are [`Region::with_pinches`]', so loops may meet at it. A loop inside an even number of loops
 //!    is an outer loop; its holes are the loops directly inside it, as the pin keeps the faces
 //!    at even depth.
 //!
@@ -32,7 +40,7 @@
 //! | `create_plane_with_3d_curves` plane (on-plane test at 1000 times the B-rep tolerance) | [`plane_of`](scx_curve::plane_of::plane_of) at the zone, proved from the hulls |
 //! | `order_curves_into_loops` (ends met at the B-rep tolerance; `SM_ERR` for an open loop) | [`join`] at the zone; [`CurveRegionsError::Open`] |
 //! | `find_outer_loops` (largest loop outer, loops inside it holes, by tessellated areas and point tests) | the pairwise [`Region::new`] nesting, certified |
-//! | `join_touching_loops` (WR-405: a hole touching another loop at a vertex joins it) | not held: a [`Region`] has no touching loops, so a touch refuses ([`CurveRegionsError::Touching`]) |
+//! | `join_touching_loops` (WR-405: a hole touching another loop at a vertex joins it into that loop) | the loops kept apart, the vertex a pinch ([`Region::with_pinches`]): proved their only contact, the loops' wedges there proved not to interleave |
 //! | `create_faces_with_curves` faces at odd depth deleted | regions at even depth kept |
 //! | the curves as edges, one per curve | [`CurveRegion::joins`]: the spans of one curve marked as one wall for `scx_make::extrude_joined` / `revolve_joined` |
 //!
@@ -332,10 +340,12 @@ pub fn regions_in_frame(
     nest(&read, res)
 }
 
-/// The pieces read into a plane: the input piece of each segment, and the chains.
+/// The pieces read into a plane: the input piece of each segment, the chains, and whether
+/// there is a pinch.
 struct Read {
     piece_of: Vec<usize>,
     chains: Vec<Chain>,
+    pinched: bool,
 }
 
 fn read_all(
@@ -366,6 +376,7 @@ fn read_all(
             segments.extend(segs);
         }
     }
+    let pinches = pinch_vertices(&mut segments, zone);
     let joined = join(&segments, res).map_err(|e| match e {
         JoinError::NotFinite { piece } => CurveRegionsError::NotFinite {
             piece: piece_of.get(piece).copied().unwrap_or(piece),
@@ -380,10 +391,174 @@ fn read_all(
             });
         }
     }
+    let chains = if pinches.is_empty() {
+        joined.chains
+    } else {
+        joined
+            .chains
+            .into_iter()
+            .flat_map(|c| cut_at(c, &pinches))
+            .collect()
+    };
     Ok(Read {
         piece_of,
-        chains: joined.chains,
+        chains,
+        pinched: !pinches.is_empty(),
     })
+}
+
+/// One end of a segment for [`pinch_vertices`]: the segment, which end (`tail` true for
+/// its end, false for its start, `None` for a circle's seam, which counts as two), and
+/// where.
+#[derive(Clone, Copy)]
+struct End {
+    segment: usize,
+    tail: Option<bool>,
+    p: scx_num::vector2d::Point2,
+}
+
+/// Makes each pinch one exact vertex: where more than two ends (a circle's seam counting
+/// two) lie within `zone` of one another, linked by gaps within it as [`join`] links two,
+/// they become one point: a circle's seam where the group has one (its point is computed),
+/// else the end of the least segment. A group with two seams, or with an end farther than
+/// `zone` from that point, is left as it is (its loops then touch, and refuse). Returns the
+/// vertices made, in `(x, y)` order.
+fn pinch_vertices(segments: &mut [Segment], zone: f64) -> Vec<scx_num::vector2d::Point2> {
+    fn root(parent: &mut [usize], mut k: usize) -> usize {
+        while let Some(&p) = parent.get(k) {
+            if p == k {
+                break;
+            }
+            let up = parent.get(p).copied().unwrap_or(p);
+            if let Some(slot) = parent.get_mut(k) {
+                *slot = up;
+            }
+            k = p;
+        }
+        k
+    }
+    let mut ends: Vec<End> = Vec::with_capacity(2 * segments.len());
+    for (i, s) in segments.iter().enumerate() {
+        if matches!(s, Segment::Circle { .. }) {
+            ends.push(End {
+                segment: i,
+                tail: None,
+                p: s.start(),
+            });
+        } else {
+            for tail in [false, true] {
+                ends.push(End {
+                    segment: i,
+                    tail: Some(tail),
+                    p: if tail { s.end() } else { s.start() },
+                });
+            }
+        }
+    }
+    // groups by gaps within the zone: the ends sorted by x, each linked to those within
+    // the zone after it
+    // perf: one sort of the ends and a sweep over x; most ends meet one other
+    let mut order: Vec<usize> = (0..ends.len()).collect();
+    let x = |k: usize| ends.get(k).map_or(0.0, |e| e.p.x);
+    order.sort_by(|&a, &b| x(a).total_cmp(&x(b)).then(a.cmp(&b)));
+    let mut parent: Vec<usize> = (0..ends.len()).collect();
+    let near = |a: &End, b: &End| scx_num::fmath::hypot(b.p.x - a.p.x, b.p.y - a.p.y) <= zone;
+    for (n, &a) in order.iter().enumerate() {
+        for &b in order.iter().skip(n + 1) {
+            if x(b) - x(a) > zone {
+                break;
+            }
+            let (Some(ea), Some(eb)) = (ends.get(a), ends.get(b)) else {
+                continue;
+            };
+            if near(ea, eb) {
+                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                if let Some(slot) = parent.get_mut(ra.max(rb)) {
+                    *slot = ra.min(rb);
+                }
+            }
+        }
+    }
+    let mut groups: std::collections::BTreeMap<usize, Vec<End>> =
+        std::collections::BTreeMap::default();
+    for (k, e) in ends.iter().enumerate() {
+        groups.entry(root(&mut parent, k)).or_default().push(*e);
+    }
+    let mut made = Vec::new();
+    for group in groups.values() {
+        let degree: usize = group
+            .iter()
+            .map(|e| if e.tail.is_none() { 2 } else { 1 })
+            .sum();
+        if degree <= 2 {
+            continue;
+        }
+        let seams: Vec<&End> = group.iter().filter(|e| e.tail.is_none()).collect();
+        let vertex = match seams.as_slice() {
+            [one] => one.p,
+            [] => match group.iter().min_by_key(|e| (e.segment, e.tail)) {
+                Some(e) => e.p,
+                None => continue,
+            },
+            _ => continue,
+        };
+        let at = End {
+            segment: 0,
+            tail: None,
+            p: vertex,
+        };
+        if !group.iter().all(|e| near(e, &at)) {
+            continue;
+        }
+        for e in group {
+            let Some(s) = segments.get_mut(e.segment) else {
+                continue;
+            };
+            match e.tail {
+                Some(true) => *s = s.with_end(vertex),
+                Some(false) => *s = s.reversed().with_end(vertex).reversed(),
+                None => {}
+            }
+        }
+        made.push(vertex);
+    }
+    made.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    made
+}
+
+/// Chain `c` cut at each of `pinches` it passes more than once: from each pass to the next
+/// is a loop of its own.
+fn cut_at(c: Chain, pinches: &[scx_num::vector2d::Point2]) -> Vec<Chain> {
+    let starts: Vec<_> = c.segments.iter().map(Segment::start).collect();
+    let twice = |p: &scx_num::vector2d::Point2| starts.iter().filter(|q| *q == p).count() > 1;
+    let cuts: Vec<usize> = starts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| pinches.contains(p) && twice(p))
+        .map(|(i, _)| i)
+        .collect();
+    let n = c.segments.len();
+    if cuts.len() < 2 || n == 0 {
+        return vec![c];
+    }
+    let mut out = Vec::with_capacity(cuts.len());
+    for (k, &from) in cuts.iter().enumerate() {
+        let to = cuts
+            .get(k + 1)
+            .copied()
+            .unwrap_or_else(|| n + cuts.first().copied().unwrap_or(0));
+        let take = |i: usize| i % n;
+        out.push(Chain {
+            segments: (from..to)
+                .filter_map(|i| c.segments.get(take(i)).copied())
+                .collect(),
+            members: (from..to)
+                .filter_map(|i| c.members.get(take(i)).copied())
+                .collect(),
+            closed: true,
+        });
+    }
+    out
 }
 
 impl Read {
@@ -439,6 +614,14 @@ struct Lone {
 
 /// The loops of `read` nested into regions at even depth.
 fn nest(read: &Read, res: Resolution) -> Result<Vec<CurveRegion>, CurveRegionsError> {
+    // pinched curves let loops meet at their pinches; others are checked as before
+    let region = |outer: Vec<Segment>, holes: Vec<Vec<Segment>>| {
+        if read.pinched {
+            Region::with_pinches(outer, holes, res)
+        } else {
+            Region::new(outer, holes, res)
+        }
+    };
     let mut lone = Vec::with_capacity(read.chains.len());
     for c in &read.chains {
         let least = read.least(c);
@@ -476,7 +659,7 @@ fn nest(read: &Read, res: Resolution) -> Result<Vec<CurveRegion>, CurveRegionsEr
                 (b, a, j, i)
             };
             let hole = small.region.outer().segments().to_vec();
-            match Region::new(big.region.outer().segments().to_vec(), vec![hole], res) {
+            match region(big.region.outer().segments().to_vec(), vec![hole]) {
                 Ok(_) => {
                     if let Some(v) = inside.get_mut(si) {
                         v.push(bi);
@@ -525,13 +708,12 @@ fn nest(read: &Read, res: Resolution) -> Result<Vec<CurveRegion>, CurveRegionsEr
             .filter(|&h| parent.get(h).copied().flatten() == Some(o))
             .filter_map(|h| lone.get(h))
             .collect();
-        let region = Region::new(
+        let region = region(
             outer.region.outer().segments().to_vec(),
             holes
                 .iter()
                 .map(|h| h.region.outer().segments().to_vec())
                 .collect(),
-            res,
         )
         .map_err(|cause| CurveRegionsError::Nesting {
             piece: outer.least,

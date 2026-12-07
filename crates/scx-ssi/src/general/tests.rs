@@ -610,6 +610,7 @@ mod rims;
 mod saddles;
 mod shared;
 mod tangent;
+mod tube_top;
 
 /// A procedural operand is refused at once by name, either side, with nothing spent.
 #[test]

@@ -173,6 +173,30 @@ fn box2(b: &[Point2; 4]) -> [Ivl; 2] {
     [f(|p| p.x), f(|p| p.y)]
 }
 
+/// Vertex `v`'s velocity on surface `k` across `axis`.
+fn comp(v: &Vert, k: usize, axis: usize) -> f64 {
+    let [va, vb] = v.vel;
+    let w = if k == 0 { va } else { vb };
+    if axis == 0 { w.x } else { w.y }
+}
+
+/// A span whose Bézier points leave the cell on one surface's axis
+/// ([`March::leaves`]): its ends' velocities times the span's length, and its rise.
+#[derive(Clone, Copy)]
+struct Leaves {
+    m0: f64,
+    m1: f64,
+    dx: f64,
+}
+
+impl Leaves {
+    /// The pcurve's velocity changes sign over the span: its extreme is inside it, where
+    /// the Fritsch-Carlson limit would cut an end's velocity to none.
+    fn turns(self) -> bool {
+        self.m0 * self.m1 < 0.0
+    }
+}
+
 /// A span's proved bounds.
 #[derive(Clone, Copy, Debug)]
 struct Proved {
@@ -189,6 +213,12 @@ enum Verdict {
         axis: usize,
         at: f64,
     },
+    /// Cut at the extreme of surface `k`'s pcurve across `axis` inside the span, where its
+    /// Bézier points leave the cell ([`March::turn`]).
+    Turn {
+        k: usize,
+        axis: usize,
+    },
     /// Split at the middle; `conceded`, the looser bound to keep should the split fail;
     /// `stuck`, the span lies no nearer a node than its length and the test ran but did not
     /// close: split once more, its halves then keep the bound by the node.
@@ -204,6 +234,9 @@ struct Span {
     depth: u32,
     /// Knot lines are cut at (cleared when a cut failed: the span is split instead).
     knots: bool,
+    /// Extremes leaving the cell are cut at (cleared when a cut found no vertex: the
+    /// velocity there is limited instead, [`March::limit`]).
+    turns: bool,
     /// Its parent was stuck beside a node (`Verdict::Split::stuck`): split once already.
     stuck: bool,
     proved: Option<Proved>,
@@ -223,6 +256,7 @@ impl March<'_, '_> {
             Span {
                 depth: 0,
                 knots: true,
+                turns: true,
                 stuck: false,
                 proved: None,
             };
@@ -230,7 +264,7 @@ impl March<'_, '_> {
         ];
         loop {
             let moved = self.sided(&mut vs, closed);
-            for i in moved.into_iter().chain(self.limit(&mut vs, closed)) {
+            for i in moved.into_iter().chain(self.limit(&mut vs, &spans, closed)) {
                 for j in [i.wrapping_sub(1), i] {
                     if let Some(s) = spans.get_mut(j) {
                         s.proved = None;
@@ -322,6 +356,23 @@ impl March<'_, '_> {
                                 out_s.extend([Span { proved: None, ..*s }; 2]);
                             }
                             None => out_s.push(Span { knots: false, ..*s }),
+                        }
+                    }
+                    Verdict::Turn { k, axis } => {
+                        cut = true;
+                        if let Some(m) = self.turn_vert(&a, &b_in, k, axis)? {
+                            out_v.push(m);
+                            out_s.extend([Span { proved: None, ..*s }; 2]);
+                        } else {
+                            // No vertex at the extreme apart from the ends (it lies within
+                            // the resolution of one, whose velocity there is then near none),
+                            // or the corrector found none: `limit` cuts the velocity, as it
+                            // does an extreme a knot cut found no vertex for (`knots`).
+                            out_s.push(Span {
+                                turns: false,
+                                proved: None,
+                                ..*s
+                            });
                         }
                     }
                     Verdict::Split { conceded, stuck } => {
@@ -520,9 +571,12 @@ impl March<'_, '_> {
     /// Fritsch-Carlson's limit on the pcurves' tangents (73 §24): on each surface and axis,
     /// where a span's Bézier points leave the extent, each end's velocity component is cut
     /// so the span is monotone between its ends (`alpha, beta >= 0`, `alpha^2 + beta^2 <=
-    /// 9`, `alpha = m0 delta / dx`), the least cut of a vertex's spans kept. The vertices
-    /// changed, by index.
-    fn limit(&self, vs: &mut [Vert], closed: bool) -> Vec<usize> {
+    /// 9`, `alpha = m0 delta / dx`), the least cut of a vertex's spans kept. A span whose
+    /// pcurve has its extreme inside it (`spans`' `turns`, [`Self::turn`]) is cut there
+    /// instead (`Verdict::Turn`): cutting an end's velocity to none leaves a tangent defect
+    /// at that vertex of the velocity's size, which the residual's end terms carry into
+    /// every span it ends, however short. The vertices changed, by index.
+    fn limit(&self, vs: &mut [Vert], spans: &[Span], closed: bool) -> Vec<usize> {
         let mut changed = Vec::new();
         for k in 0..2 {
             for axis in 0..2 {
@@ -530,21 +584,16 @@ impl March<'_, '_> {
                 for (i, w) in vs.windows(2).enumerate() {
                     let [a, b] = w else { continue };
                     let b = &b.arriving();
-                    let delta = span_length(a.p, a.t, b.p, b.t);
-                    let x0 = coord(&a.uv, k, axis);
-                    let x1 = coord(&b.uv, k, axis);
-                    let (lo, hi) = self.cell(k, axis, x0, x1);
-                    let comp = |v: &Vert| {
-                        let [va, vb] = v.vel;
-                        let w = if k == 0 { va } else { vb };
-                        if axis == 0 { w.x } else { w.y }
+                    let Some(sp) = self.leaves(a, b, k, axis) else {
+                        continue;
                     };
-                    let (m0, m1) = (comp(a) * delta, comp(b) * delta);
-                    let (b1, b2) = (x0 + m0 / 3.0, x1 - m1 / 3.0);
-                    if [b1, b2].iter().all(|&x| x >= lo && x <= hi) {
+                    // A span across a knot line is cut there first (`Verdict::Knot`), and is
+                    // limited as before: its halves may no longer turn.
+                    let cut = spans.get(i).is_none_or(|s| s.knots) && self.straddle(a, b).is_some();
+                    if sp.turns() && !cut && spans.get(i).is_some_and(|s| s.turns) {
                         continue;
                     }
-                    let dx = x1 - x0;
+                    let Leaves { m0, m1, dx } = sp;
                     let (fa, fb) = if dx == 0.0 {
                         (0.0, 0.0)
                     } else {
@@ -596,6 +645,90 @@ impl March<'_, '_> {
         changed
     }
 
+    /// The span from `a` to `b` (`b` with the velocities it arrives with) on surface `k`'s
+    /// `axis`, where its Bézier points leave the cell ([`Self::cell`]); `None` where they
+    /// stay in it.
+    fn leaves(&self, a: &Vert, b: &Vert, k: usize, axis: usize) -> Option<Leaves> {
+        let delta = span_length(a.p, a.t, b.p, b.t);
+        let x0 = coord(&a.uv, k, axis);
+        let x1 = coord(&b.uv, k, axis);
+        let (lo, hi) = self.cell(k, axis, x0, x1);
+        let (m0, m1) = (comp(a, k, axis) * delta, comp(b, k, axis) * delta);
+        let (b1, b2) = (x0 + m0 / 3.0, x1 - m1 / 3.0);
+        if [b1, b2].iter().all(|&x| x >= lo && x <= hi) {
+            return None;
+        }
+        Some(Leaves {
+            m0,
+            m1,
+            dx: x1 - x0,
+        })
+    }
+
+    /// The first surface and axis on which the span from `a` to `b` has its pcurve's extreme
+    /// inside it and leaves the cell ([`Leaves::turns`]).
+    fn turn(&self, a: &Vert, b: &Vert) -> Option<(usize, usize)> {
+        (0..2)
+            .flat_map(|k| (0..2).map(move |axis| (k, axis)))
+            .find(|&(k, axis)| self.leaves(a, b, k, axis).is_some_and(Leaves::turns))
+    }
+
+    /// The vertex at the extreme of surface `k`'s pcurve across `axis` between `a` and `b`
+    /// (its velocity there changes sign): on the plane across the span at the parameter
+    /// where that velocity is none, found by regula falsi (Illinois) on the vertices the
+    /// corrector solves on the planes, each step keeping the velocity's sign change between
+    /// its ends, until those ends lie within the resolution of each other (points within it
+    /// are one point). `None` when the corrector finds no vertex at a step, or the extreme
+    /// lies within the resolution of an end (the vertex is that end).
+    fn turn_vert(
+        &mut self,
+        a: &Vert,
+        b: &Vert,
+        k: usize,
+        axis: usize,
+    ) -> Result<Option<Vert>, SsiError> {
+        let (mut s0, mut f0, mut p0) = (0.0_f64, comp(a, k, axis), a.p);
+        let (mut s1, mut f1, mut p1) = (1.0_f64, comp(b, k, axis), b.p);
+        let changes = f0 * f1 < 0.0;
+        if !changes {
+            return Ok(None);
+        }
+        // The side that was kept last, whose value is halved should it be kept again
+        // (Illinois).
+        let mut kept = 0_i8;
+        let mut best: Option<Vert> = None;
+        // Each step at least halves the weight of a stale end, so the bracket shrinks
+        // geometrically; the resolution ends it long before this many.
+        for _ in 0..MAX_DEPTH {
+            if (p1 - p0).length() <= self.res {
+                break;
+            }
+            let s = (s0 * f1 - s1 * f0) / (f1 - f0);
+            let Some(m) = self.plane_vert(a, b, s)? else {
+                return Ok(None);
+            };
+            let f = comp(&m, k, axis);
+            best = Some(m);
+            if f == 0.0 {
+                break;
+            }
+            if (f < 0.0) == (f0 < 0.0) {
+                (s0, f0, p0) = (s, f, m.p);
+                if kept == 1 {
+                    f1 *= 0.5;
+                }
+                kept = 1;
+            } else {
+                (s1, f1, p1) = (s, f, m.p);
+                if kept == -1 {
+                    f0 *= 0.5;
+                }
+                kept = -1;
+            }
+        }
+        Ok(best.filter(|m| (m.p - a.p).length() > self.res && (b.p - m.p).length() > self.res))
+    }
+
     /// The range a span from `x0` to `x1` on surface `k`'s `axis` may cover: the extent, cut
     /// at the nearest knot line on each side where the surface is less than three times
     /// differentiable (one between the ends is cut at by [`Self::straddle`] instead).
@@ -629,6 +762,11 @@ impl March<'_, '_> {
             && let Some((k, axis, at)) = self.straddle(a, b)
         {
             return Verdict::Knot { k, axis, at };
+        }
+        if s.turns
+            && let Some((k, axis)) = self.turn(a, b)
+        {
+            return Verdict::Turn { k, axis };
         }
         let c = Hermite::new(a.p, a.t, b.p, b.t);
         let delta = span_length(a.p, a.t, b.p, b.t);
@@ -786,12 +924,18 @@ impl March<'_, '_> {
     /// The vertex the corrector finds on the plane across the span's middle; `None` when
     /// it finds none between `a` and `b`.
     fn mid_vert(&mut self, a: &Vert, b: &Vert) -> Result<Option<Vert>, SsiError> {
+        self.plane_vert(a, b, 0.5)
+    }
+
+    /// The vertex the corrector finds on the plane across the span at its parameter `s`;
+    /// `None` when it finds none between `a` and `b`.
+    fn plane_vert(&mut self, a: &Vert, b: &Vert, s: f64) -> Result<Option<Vert>, SsiError> {
         let c = Hermite::new(a.p, a.t, b.p, b.t);
-        let x0 = c.point(0.5);
-        let Some(n) = c.derivs(0.5).0.normalized().map(Vec3::from) else {
+        let x0 = c.point(s);
+        let Some(n) = c.derivs(s).0.normalized().map(Vec3::from) else {
             return Ok(None);
         };
-        let uv = Self::guess(a, b, 0.5);
+        let uv = Self::guess(a, b, s);
         self.solved(a, b, uv, Fix::Plane { x0, n })
     }
 

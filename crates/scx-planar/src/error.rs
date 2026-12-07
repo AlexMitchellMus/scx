@@ -144,6 +144,12 @@ pub enum PlanarError {
         /// The loop.
         in_loop: LoopId,
     },
+    /// The region's loops meet at a pinch ([`Region::with_pinches`](crate::Region::with_pinches)),
+    /// which the operation does not hold: a valid region past the operation's reach.
+    Pinched {
+        /// The pinch (the region's first).
+        at: scx_num::vector2d::Point2,
+    },
 }
 
 impl PlanarError {
@@ -151,7 +157,7 @@ impl PlanarError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Undecided { .. } => ErrorKind::Unsupported,
+            Self::Undecided { .. } | Self::Pinched { .. } => ErrorKind::Unsupported,
             Self::NotFinite { .. }
             | Self::OutOfRange { .. }
             | Self::Empty { .. }
@@ -187,6 +193,7 @@ impl PlanarError {
             Self::HoleOutside { .. } => "HoleOutside",
             Self::HoleInHole { .. } => "HoleInHole",
             Self::Undecided { .. } => "Undecided",
+            Self::Pinched { .. } => "Pinched",
         }
     }
 }
@@ -241,6 +248,11 @@ impl fmt::Display for PlanarError {
             Self::Undecided { in_loop } => {
                 write!(f, "the orientation or winding of {in_loop} is not decided")
             }
+            Self::Pinched { at } => write!(
+                f,
+                "the loops meet at a pinch at ({}, {}), which this operation does not hold",
+                at.x, at.y
+            ),
         }
     }
 }
