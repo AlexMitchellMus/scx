@@ -56362,6 +56362,41 @@ Ledger and one test: the procedural blend definition rows the repin left partial
 Tests: scx-record `a_chamfer_of_signed_offsets_keeps_its_signs` (the pin's `a_chamfer_with_a_zero_normal_offset_round_trips` and `a_stored_chamfer_distinguishes_centres_on_opposite_sides_of_a_support`: signed, zero and negative-zero offsets read back to the bit). Not portable: the pin's half that edits the stored distances and expects a refusal (scx stores no distances beside the signed offsets), and `a_chamfer_record_retains_which_side_of_each_foot_its_centre_lies_on` (the same check on the exact round's record). The #17875 body tests are on main (pole_rim, delete_chamfer). None removed.
 
 sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+
+## ledger-hlr-2 port slice 1 as built (12-07, area-ledger-hlr2-s1): thread top views near the pin's time, drawings unchanged (PF1870)
+
+- Pin `hlr.rs` `crossings_past`'s outermost-crossings collapse is now ported as `Work::outermost`. A pair of curves with more than 8 crossings that stays together between each two crossings keeps only its first and last. ledger-hlr-1 slice 2 said overlaps in `scx_planar::crossings` stood in for it. That was wrong: chords of two different turns' helices seen along the axis lie within the zone of each other without being overlaps, and they met millions of times.
+  - The pin decides "together" by sampling midpoints within `4 (sag_a + sag_b) + tol` of b's chords. scx decides it over the whole run, exactly, with `visibility::together` and `covered`:
+    - Distance to a segment is convex, so the points of a segment within a band of another segment form one interval, found in closed form; the intervals must cover the segment.
+    - Conic arcs are taken as sub-chords, each with its deviation bound `w/(1+w)` times the apex height (`sub_chords`, `conic_part` for the blossom restriction).
+  - `together` walks a's pieces in either direction, since a curve's pieces may run against the order its crossings are taken in.
+- Pin `shared_point` ported as `visibility::shared_point`: a meet at a chord end both curves share, with the curves lying on each other on both sides, is not a crossing.
+- New beside the pin's `coincide`: `visibility::chord_on_conic`. A chord with a sag that lies wholly within the zone of an exact conic arc is not crossed with it. It has two quick tests: the arc's control triangle (`near_triangle`), then each end on the arc's nearby sub-chords.
+- New, no pin counterpart, results unchanged:
+  - The occluder search goes farthest first. It skips a face whose box lies wholly beyond the span's nearest hit; ties go to the first face in scene order, as before.
+  - `piece_at` halves the piece list instead of scanning it, and runs only when a pair crossed.
+- Drawings checked against main span for span, merged visible/hidden/pending measure per line: identical on every line of threads 1250 b12, 3311 b50, 1395 b12, 2526 b81, 4191 b21 and 4726 b12, top/front/iso. main does not finish 4191 and 4726 top in 15 min; those were checked against the first exact build of this slice. Only the hiding face named on a merged run can change.
+- Tests (scx-hlr visibility unit tests), against closed forms:
+  - `a_segment_is_covered_only_by_bands_that_hold_every_point`
+  - `a_shared_chord_end_is_a_crossing_only_where_the_curves_part`
+  - `curves_on_each_other_are_together_and_weaving_ones_are_not`, including the crossings taken down a's piece order
+  - `a_chord_lies_on_a_conic_only_within_the_zone_and_the_arc`, including the control-triangle test
+  - `a_parameter_s_piece_is_the_first_that_holds_it_either_way_round`
+  - None removed. t_hlr adds `hlr_times`, an ignored timing probe (phases, pending spans, refused silhouette faces, `SCX_HLR_DUMP` span dump for comparing builds).
+- Times, one thread pinned to one core (view only, s; whole-process instructions:u, G), main -> branch, with the pin's exact path beside:
+
+| body | view | main | branch | pin |
+|---|---|---|---|---|
+| threads/1250 b12 | top / front / iso | 2.7 s 61.6G / 0.51 s 10.9G / 1.46 s 31.0G | 0.43 s 7.5G / 0.55 s 10.6G / 1.48 s 29.1G | 2.11 / 1.63 / 4.99 |
+| threads/3311 b50 | top / front / iso | 43.5 s 1148G / 1.33 s 28.2G / 1.89 s 40.8G | 1.48 s 24.6G / 0.76 s 12.7G / 2.04 s 38.9G | 2.86 / 2.82 / 6.17 |
+| threads/1395 b12 | top / front / iso | 13.5 s 358G / 1.11 s 29.0G / 3.01 s 81.6G | 1.09 s 20.5G / 1.56 s 28.9G / 3.87 s 76.7G | 8.07 / 3.48 / 12.4 |
+| threads/2526 b81 | top / front / iso | 485 s / 8.4 s 194G / 8.8 s 178G | 6.6 s 110G / 5.5 s 105G / 9.2 s 174G | top did not finish |
+| threads/4191 b21 | top / front / iso | >900 s / 3.2 s 70.2G / 7.0 s 171G | 15.3 s 289G / 3.2 s 69.7G / 7.4 s 163G | top did not finish |
+| threads/4726 b12 | top / front / iso | >900 s / 1.74 s 35.8G / 57 s 1148G | 6.3 s 117G / 1.64 s 35.6G / 51 s 1162G | 59.6 / 12.1 / 353 |
+
+- Wall times vary by about 30% with the host's load, so compare the instructions. The one rise is 4726 iso, +1.2% (1148G -> 1162G).
+- sampled: none. retries: none. slow-downs: 4726 iso +1.2% instructions:u (not profiled; within the case, 14G of 1.15T); every other view is level or faster. solidcore bugs: none. pin-shape: the outermost collapse is the pin's heuristic, kept for parity but decided exactly. The scx idiom would be to find coincident runs as overlaps in `scx_planar`; that is a later row.
+- Left for this area: 4191's pending Outline spans (front 34, iso 97, top 13) and 2526's one, all silhouettes of faces `Refused(EdgeOn)` (4191 faces 57, 60, 161, 162; 2526 face 145). 4191 top's 15 s is cut search and visibility over 206k spans.
 ## ledger-blend-6 slice 2 as built (12-06, area-ledger-blend-6-2): full cliff roll-overs, PF1890
 
 The ledger's two cliff roll-over rows (`process_full_roll_over`, `create_cliff_roll_over_side_fg`, audit LA1: "a side face of any surface", "a rail face of any shape") were probed against the pin with matching scx bodies, rounds and equal chamfers of sizes 0.5 to 3:
