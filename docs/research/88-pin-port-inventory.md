@@ -55363,3 +55363,18 @@ to 303f928276). The pin's offset tests from those commits were ported to scx-off
 - retries: none. slow-downs: one extra planar Boolean (a union and an intersect) per opened
   arc, only on the cases that used to give the wrong closed void; not measured. sampled: none.
   solidcore bugs: none.
+
+## ledger-offset-5 port slice 2 as built (12-06)
+
+PF1869: four plane chamfers round a block's top, shelled closed thicker than they close
+(0.5 chamfers at wall 2), went `TopologyChanges`. The pin's `offset_executive::eliminated_strip`
+(rail_from, ridge_outside, neighbour, rails) is ported whole as `scx_offset::strip`: a plane
+face of one four-edge loop whose opposite edges are convex rails on two non-parallel moving
+planes, all three parallel to one direction, with the neighbours' inset ridge on or inside the
+strip's inset (h(d) at most the body's tolerance). The strips found join the faces
+`drop::collapsing` drops, so `drop::hollow_dropped` deletes them before the offset (N1 and N2
+extended to meet); the pin instead mates the rails' offsets in its executive
+(`is_collapsed_rail`, marked replaced). The pin's three unit tests are ported in `strip`'s test
+module; `repin_shells::a_closed_shell_thicker_than_the_chamfers_round_a_top_has_a_plain_cavity`
+is no longer ignored and builds to its closed form. The tangent-sector check on the rails is the
+strip-to-neighbour normal angle within `scx_local::TANGENT_ANGLE` (planes only).

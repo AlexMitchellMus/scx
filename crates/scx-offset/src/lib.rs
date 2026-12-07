@@ -51,6 +51,7 @@ mod smooth;
 mod spline_rim;
 mod standing;
 mod stations;
+mod strip;
 mod surface;
 mod sweep;
 mod terms;
