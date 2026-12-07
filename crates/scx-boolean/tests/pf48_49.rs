@@ -807,15 +807,42 @@ fn a_small_block_lowered_past_the_coincidence_crosses_for_real() {
     }
 }
 
-/// TG45, the band between: from 0.0045 to 0.01 the union is a `Defect` (`Seeds` at 0.0045 and
-/// 0.005, `LooseSpan` from 0.0055 to 0.01), a bug of the stage, not a refusal; the writer finds
-/// the edge off the face by `h` within a coincidence of 0.012 at 0.0045 and 0.005, and not at
-/// all above that. Truth: built to the shared volume, or a typed `Unsupported`
-/// where the coincidence cannot be settled, but never a defect.
+/// PF1745: the same pair lowered from 0.0055 to 0.01, past the unit block's edges' 0.005 and
+/// inside its corner's 0.01. The small block's edge runs `h` off the faces `y = 0` and
+/// `z = 0` but 0.011 or more from the corner, so it is apart from them: a corner's accuracy
+/// holds a face only within the corner's own coincidence, and the face is held by its edges'
+/// 0.005 elsewhere (the pin reads a vertex's tolerance at that vertex only). The union is
+/// the exact shared volume with 12 faces, 30 edges and 20 vertices, either operand first,
+/// as the pin builds it (its volumes 1.0078505612, 1.0078753923 and 1.0079023530 to
+/// 1e-10). Read at the face's whole accuracy (0.01) the edge lay on both faces and the
+/// union was a `Defect` (`LooseSpan`).
+#[test]
+fn a_small_block_lowered_past_the_edges_inside_the_corner_crosses_for_real() {
+    for h in [0.0055, 0.0075, 0.01] {
+        let (unit, small, common) = lowered_pair(h);
+        let want = 1.0 + 0.2 * 0.2 * 0.2 - common;
+        for (what, a, b) in [
+            ("unit, small", &unit, &small),
+            ("small, unit", &small, &unit),
+        ] {
+            let u = joined_at(a, b, want, 1e-12, &format!("h {h} {what}"));
+            assert_eq!(counts(&u), [12, 30, 20], "h {h} {what}");
+        }
+    }
+}
+
+/// TG45, the rest of the band: at 0.0045 and 0.005 the union is a `Defect` (`Trace`), a bug
+/// of the stage, not a refusal. The small block's edge runs `h` off the unit block's face
+/// `z = 0`, within the face's edges' 0.005, so it lies on that face, while the section of
+/// its turned face with the same face runs 0.0053 from it, just past that coincidence: the
+/// imprint's cut half-edges close no cycle. The pin builds the exact crossing there (its
+/// volumes 1.0078369955 and 1.0078438765, 12 faces, 30 edges and 20 vertices). Truth:
+/// built to the shared volume, or a typed `Unsupported` where the coincidence cannot be
+/// settled, but never a defect.
 #[test]
 #[ignore = "PF1745"]
 fn a_small_block_lowered_into_the_coincidence_band_is_built_or_refused_by_name() {
-    for h in [0.0045, 0.005, 0.0055, 0.0075, 0.01] {
+    for h in [0.0045, 0.005] {
         let (unit, small, common) = lowered_pair(h);
         let want = 1.0 + 0.2 * 0.2 * 0.2 - common;
         for (what, a, b) in [

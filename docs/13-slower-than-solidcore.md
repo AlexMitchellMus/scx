@@ -1116,7 +1116,7 @@ keys and every trace's squares.
 
 ### The cone-wall round's Boolean B \ W (fillet corner p7 slice 1, 2026-12-05)
 
-Found on 2026-12-05 (fillet corner p7 port slice 1, PF1174), **deferred, measured.** The cone-wall round (`scx_blend::cone_wall`) builds at the truth, but its op costs far more than the pin's. Built cases: TURN 0.1 r1 7.27 G against the pin's 1.58 G (4.6x); 0.2 r1 72.4 G against 3.15 G (23x); 0.2 r1.5 58.9 G against 2.71 G (22x); 0.4 r1.5 133.6 G against 3.36 G (40x); 0.4 r1.8 108.6 G against 3.53 G (31x). All of these were refused on main, at 0 to 0.34 G. The cases still refused in the Boolean now take 59 to 190 G to refuse, against 0 to 0.39 G on main: 0.2 r1.2 82.1 G, 0.3 r1.5 95.7 G, 0.4 r2 108.5 G, 0.6 r2 190.3 G, 0.2 r2 59.1 G, 0.3 r2 81.4 G. 0.4 r2.5, refused `Folds` on both sides, went from 0 to 485.6 G in slice 1 (the plan limited short of the fold, then failing); slice 2's exact early gate (the fold's centre still on the edge's side of the end face's plane) brings it back to 0 G. Timed by phase (0.4 r1.5): the plan 36 ms, the net 235 ms, writing W 9 ms, W ∩ slab 71 ms, and `B \ W` 10.0 s. The profile of that Boolean is spread over the general intersector and the NURBS enclosures (`scx_ssi::general`, `scx_nurbs_surface::enclose`, the net's series arithmetic), so the Blend face against the body's faces is the likely cost. No corpus case reaches it (case-cost: 980 cases, ratio 1.000). Post-parity: SD8 / PF1231.
+Found on 2026-12-05 (fillet corner p7 port slice 1, PF1174), **deferred, measured.** The cone-wall round (`scx_blend::cone_wall`) builds at the truth, but its op costs far more than the pin's. Built cases: TURN 0.1 r1 7.27 G against the pin's 1.58 G (4.6x); 0.2 r1 72.4 G against 3.15 G (23x); 0.2 r1.5 58.9 G against 2.71 G (22x); 0.4 r1.5 133.6 G against 3.36 G (40x); 0.4 r1.8 108.6 G against 3.53 G (31x). All of these were refused on main, at 0 to 0.34 G. The cases still refused in the Boolean now take 59 to 190 G to refuse, against 0 to 0.39 G on main: 0.2 r1.2 82.1 G, 0.3 r1.5 95.7 G, 0.4 r2 108.5 G, 0.6 r2 190.3 G, 0.2 r2 59.1 G, 0.3 r2 81.4 G. 0.4 r2.5, refused `Folds` on both sides, went from 0 to 485.6 G in slice 1 (the plan limited short of the fold, then failing); slice 2's exact early gate (the fold's centre still on the edge's side of the end face's plane) brings it back to 0 G. Timed by phase (0.4 r1.5): the plan 36 ms, the net 235 ms, writing W 9 ms, W ∩ slab 71 ms, and `B \ W` 10.0 s. The profile of that Boolean is spread over the general intersector and the NURBS enclosures (`scx_ssi::general`, `scx_nurbs_surface::enclose`, the net's series arithmetic), so the Blend face against the body's faces is the likely cost. No corpus case reaches it (case-cost: 980 cases, ratio 1.000). Post-parity: SD8 / PF1231. The chamfers on the same ruling (blend-trim2 slice 1, PF1290, refused `NotPlane` on main at its cost) take the same region: op only, instructions:u best of 3, TURN 0.4 d 1.5 6.91 G against the pin's 0.95 G (7.2x), 0.6 d 1.5 8.02 G against 0.50 G (16.0x).
 
 Fillet corner p8 slice 1 (2026-12-05, PF1229 and PF1217) builds the six cases that were still refused in that Boolean, at the same order of cost: 0.2 r2 56.7 G against the pin's 1.51 G (37x), 0.3 r2 76.4 G against 3.56 G (21x), 0.4 r2 100.8 G against 3.94 G (26x), 0.6 r2 178.5 G against 4.92 G (36x), 0.2 r1.2 74.9 G against 3.41 G (22x), 0.3 r1.5 87.3 G against 3.26 G (27x). Still SD8 / PF1231.
 
@@ -1347,3 +1347,38 @@ coordinator).
   the gaps of the edges on the wall. The slice's own additions (the stretch node's bisection to the last bit,
   `sweep_rims`) add 0.04% (thread less rod: 20.744G before them, 20.752G after).
 - Tried: nothing beyond the measurement.
+
+Found on 2026-12-06 (offset-pf2 port slice 2, PF716). **Refused cases that now build, slower than solidcore.** A
+sheet on a placed procedural offset (the offset trough of slice 1 turned in space), thickened 1. Op alone, one core,
+instructions:u, best of 3, both kernels on one host (pin probe: the offset sheet transformed, then
+`shell_brep_simple` with `create_offset_solid`). Follow-up: an SD row (asked of the coordinator).
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| placed offset trough thickened 1 | 14.1G | 425.7G | 30 | SD row asked |
+
+- Where the time goes: the layers. `Surface::offset` folds an offset of an offset into one offset of the base only
+  when the first is neither placed nor flipped (`folded`), so each layer of a placed offset is an offset of an offset,
+  fitted through two levels of interval jets (`approximate::box_jet`, `procedural::base::base_eval`: about 90% of
+  samples). The slice's own sweep on the fitted net is a small share. The unplaced case folds and costs 0.236G
+  (0.024x the pin).
+- Tried: nothing beyond the measurement. A fix: fold a rigid placement too (`place(B + d1 N) + d2 N' =
+  place(B + (d1 ± d2) N)`, the sign the map's orientation), the nets mapped as `Offset::transformed` does.
+Found on 2026-12-06 (offset-spheroid1 slice 1, PF1737). **Refused cases that now build, slower than solidcore.** A
+bore of radius 3 through a spheroid (semi-axes 5 and 4), grown with rounded joins (`offset_faces(.., Join::Round)`
+on both faces; the pin's `offset_solid(.., round)`). Op alone, one core, instructions:u, best of 3, both kernels on
+one host (pin probe, the same ring revolved from a rational quadratic ellipse arc). Main refused it
+(`offset_unsupported_kind`, 1.9M). Follow-up: an SD row (asked of the coordinator).
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| grown 1 | 2.31G | 29.91G | 12.9 | SD row asked |
+| grown 2 | 2.35G | 32.16G | 13.7 | SD row asked |
+| grown 2.9 | 4.20G | 39.98G | 9.5 | SD row asked |
+
+- Where the time goes (grown 1, stage timers, one run): the spheroid face's offset, the certified fit of its offset
+  meridian (`scx_surface::offset_revolved`, interval products and `Bernstein2::mul_within`), about 40-70% of the
+  op; the rolling-ball tubes on the offset net about 15%; the executive's gate on the result about 30%. The pin
+  offsets the same face as a revolution of its offset generator (`SurfOfRevolution::create_offset_surface`)
+  without a certificate.
+- Tried: nothing beyond the measurement; the fit is scx-surface's shared revolved offset (CO22), outside this row.

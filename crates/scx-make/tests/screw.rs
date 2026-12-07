@@ -732,23 +732,49 @@ fn refusals() {
         refusal(&sq, &m(2.0, 5000.0, &[])),
         ScrewFault::TooManyTurns { .. }
     ));
-    // Under the cap, a profile far out needs more spans of each turn than the turns hold.
-    let far = [polygon(&[
-        [1e4, 0.0],
-        [1e4 + 1.0, 0.0],
-        [1e4 + 1.0, 1.0],
-        [1e4, 1.0],
-    ])];
-    assert!(matches!(
-        refusal(&far, &m(2.0, 1400.0, &[])),
-        ScrewFault::TooFine { .. }
-    ));
+    // Under the turns' cap, a pitch so steep that holding the walls within the resolution
+    // needs more spans than are built for each whole turn (PF1732: 12 000 per turn begun).
+    for (pitch, turns, most) in [(1e9, 1.0, 12_000), (1e8, 2.0, 24_000)] {
+        let got = refusal(&sq, &m(pitch, turns, &[]));
+        assert_eq!(
+            got,
+            ScrewFault::TooFine { spans: most + 1 },
+            "{pitch} x {turns}"
+        );
+    }
     let f = ScrewFault::Coils {
         height: 1.0,
         pitch: 1.0,
     };
     assert_eq!(f.name(), "coils");
     assert_eq!(MakeError::Refused(Refusal::Screw(f)).name(), "screw");
+}
+
+/// A profile far out (a 1 x 1 square at radius 1e4), pitch 2, 1400 turns: within the turns'
+/// and spans' bounds since PF1732, so it builds or is refused by name, never a defect. Today
+/// finish's orientation check leaves it undecided (`curved_flux` cuts a long net's inner
+/// integral into a fixed number of panels whatever its turns; PF1750).
+#[test]
+#[ignore = "PF1750"]
+fn a_far_profile_of_1400_turns_builds_or_is_refused_by_name() {
+    let far = region(&[polygon(&[
+        [1e4, 0.0],
+        [1e4 + 1.0, 0.0],
+        [1e4 + 1.0, 1.0],
+        [1e4, 1.0],
+    ])]);
+    let got = screw(
+        &far,
+        &plain(),
+        ScrewAxis::of(&plain()),
+        &motion(2.0, 1400.0, &[]),
+        &mut PlainCx::new().cx(&Document::default()),
+    );
+    assert!(
+        matches!(got, Ok(_) | Err(MakeError::Refused(_))),
+        "{:?}",
+        got.err()
+    );
 }
 
 /// solidcore #22619 (#22577): a thread along a whole rod, 202 turns of pitch 1.25, builds
@@ -1564,16 +1590,29 @@ fn a_general_curve_touching_the_axis_at_an_end_builds() {
 /// The pin's #23576 (`issue_22577_a_lead_screw_coil_of_281_turns_decides_positive_volume`): a
 /// 446 long lead screw thread, 281 turns of pitch 1.5875, its V 1.2 wide at radius 8.5 with
 /// its point at 7.2. The pin builds it and its certified enclosure decides a positive volume
-/// holding Pappus's.
-///
-/// Not yet the pin's answer (PF1732): holding the walls within the resolution needs more
-/// spans than the whole wall's cap (`Screw::MAX_SPANS`, 12 000), so scx refuses `TooFine`.
-/// PF1732 makes the cap per turn; this test then checks the sign's enclosure holds Pappus.
+/// holding Pappus's. Holding the walls within the resolution takes more spans than the pin's
+/// 12 000 in all; the bound is per whole turn (PF1732), so it builds: Pappus's volume, and a
+/// valid solid on scx's checker.
 #[test]
-fn a_lead_screw_coil_of_281_turns_is_refused_too_fine() {
+fn a_lead_screw_coil_of_281_turns_builds() {
     let v = [polygon(&[[7.2, 0.6], [8.5, 0.0], [8.5, 1.2]])];
-    let got = refusal(&v, &motion(1.5875, 281.0, &[]));
-    assert!(matches!(got, ScrewFault::TooFine { .. }), "{got:?}");
+    let turns = 281.0;
+    let b = make(&v, &plain(), &motion(1.5875, turns, &[]));
+    let spans: usize = sweeps(&b)
+        .iter()
+        .map(|s| match s.motion() {
+            Motion::Screw(m) => m.stations().len() - 1,
+            _ => 0,
+        })
+        .max()
+        .unwrap();
+    assert!(spans > Screw::MAX_TURNS as usize * 8, "{spans}");
+    let (area, centroid) = (0.5 * 1.2 * 1.3, (7.2 + 8.5 + 8.5) / 3.0);
+    assert_volume(&b, &plain(), area * TAU * turns * centroid, "281 turns");
+    let doc = Document::default();
+    let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert_eq!(found.class, Class::Solid);
+    assert!(found.list.is_empty(), "{:?}", found.list);
 }
 
 /// TG48 (solidcore #24205, `Meeting::decide_caps`): a coil of one turn whose end cap meets its

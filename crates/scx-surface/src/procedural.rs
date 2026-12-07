@@ -1873,6 +1873,17 @@ impl Procedural {
         }
     }
 
+    /// The arcs whose formula [`Procedural::eval`] picks by its `near` in each direction
+    /// `[u, v]` (a revolution's turn, a conic generator's arcs): `None` where the definition
+    /// reads no `near` there. An enclosure over values on two arcs of one direction is read on
+    /// one arc's formula only, so a caller that evaluates over intervals breaks them at
+    /// these arcs' breaks first (row `PF1147`).
+    #[must_use]
+    pub fn near_arcs(&self) -> [Option<Arcs>; 2] {
+        let ((u, _), (v, _)) = self.cuts(1);
+        [u, v]
+    }
+
     /// `S(u, v)` from the definition.
     #[must_use]
     pub fn point(&self, uv: Point2) -> Point3 {

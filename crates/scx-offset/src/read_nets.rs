@@ -95,7 +95,13 @@ pub(crate) fn read(
         if !matches!(p.proof(), NetProof::Certified { .. }) {
             return Ok(None);
         }
-        let Some((net, _)) = face.uv_box().and_then(|uv| p.net_over(&uv)) else {
+        // The face's box is a rounded-out enclosure: a face running to the profile's ends
+        // has one a few ulps past the net's knots, cut back to the domain as every reader
+        // of a procedural face cuts it ([`scx_surface::one_period`], row `PF1737`).
+        let window = face
+            .uv_box()
+            .map(|uv| scx_surface::one_period(face.surface(), uv));
+        let Some((net, _)) = window.and_then(|uv| p.net_over(&uv)) else {
             return Ok(None);
         };
         nets.push((f, Surface::Nurbs(Arc::new(net.clone())), fitted(p)));

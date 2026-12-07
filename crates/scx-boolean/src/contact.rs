@@ -243,30 +243,187 @@ enum Candidate {
 }
 
 /// What the tests read of a face, read once: its vertices and edges, each once in id
-/// order, its accuracy and its box (each derived in time linear in the face's uses).
+/// order, its accuracy, its accuracy away from its vertices, the vertices recorded wider
+/// than that, and its box (each derived in time linear in the face's uses).
+///
+/// PF1745: a vertex's accuracy is a ball about its point (09 §3; the pin's vertex
+/// tolerance, read by `object_zone_tol_3d` at that vertex only), so it holds the face only
+/// within that ball. Away from its vertices the face is held by its edges and uses
+/// (`accuracy`); an entity of the other operand reads the face at a wider vertex's accuracy
+/// only where it comes within that vertex's coincidence ([`Parts::accuracy_by`]). Read at
+/// the face's whole accuracy ([`Parts::accuracy`]), a corner of 0.01 on a face whose edges
+/// are 0.005 made an edge 0.0075 off the face's middle, 0.011 from the corner, coincident
+/// with the whole face, and the span it made met nothing at its ends.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Parts {
     pub(crate) vertices: Vec<VertexId>,
     pub(crate) edges: Vec<EdgeId>,
+    /// The face's accuracy ([`Face::accuracy`]: its uses, edges and their end vertices),
+    /// read where two faces meet.
     pub(crate) accuracy: Option<Accuracy>,
+    /// The largest recorded bound of the face's uses and edges: its accuracy away from its
+    /// vertices.
+    pub(crate) off_vertices: Option<Accuracy>,
+    /// The face's vertices whose accuracy is past [`Parts::off_vertices`], each once, in
+    /// id order, with that accuracy.
+    pub(crate) wide: Vec<(VertexId, Accuracy)>,
     pub(crate) at: Option<Extent3d>,
+}
+
+/// The larger of two optional accuracies.
+fn worse(a: Option<Accuracy>, b: Option<Accuracy>) -> Option<Accuracy> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if b > a { b } else { a }),
+        (a, b) => a.or(b),
+    }
 }
 
 impl Parts {
     pub(crate) fn of(face: Face<'_>) -> Self {
-        let mut vertices: Vec<VertexId> = face.uses().map(|u| u.start().id()).collect();
-        let mut edges: Vec<EdgeId> = face.uses().map(|u| u.edge().id()).collect();
+        let mut vertices: Vec<VertexId> = Vec::new();
+        let mut edges: Vec<EdgeId> = Vec::new();
+        let mut off = None;
+        let mut ends = Vec::new();
+        for u in face.uses() {
+            let ed = u.edge();
+            vertices.push(u.start().id());
+            edges.push(ed.id());
+            off = worse(off, worse(recorded(u.bound()), recorded(ed.accuracy())));
+            for v in [ed.start(), ed.end()] {
+                ends.extend(recorded(v.accuracy()).map(|a| (v.id(), a)));
+            }
+        }
         vertices.sort_unstable();
         vertices.dedup();
         edges.sort_unstable();
         edges.dedup();
+        ends.retain(|&(_, a)| off.is_none_or(|b| a > b));
+        ends.sort_unstable_by_key(|&(v, _)| v);
+        ends.dedup_by_key(|&mut (v, _)| v);
         Self {
             vertices,
             edges,
             accuracy: face.accuracy(),
+            off_vertices: off,
+            wide: ends,
             at: face.bounding_box(),
         }
     }
+
+    /// The face's accuracy for an entity of the other operand: [`Parts::off_vertices`],
+    /// widened to each wider vertex's accuracy where `near` says the entity comes within
+    /// that vertex's coincidence. Equal to [`Parts::accuracy`] for an entity near every
+    /// wide vertex, never past it.
+    ///
+    /// # Errors
+    ///
+    /// `near`'s.
+    pub(crate) fn accuracy_by(
+        &self,
+        mut near: impl FnMut(VertexId, Accuracy) -> Result<bool, BooleanError>,
+    ) -> Result<Option<Accuracy>, BooleanError> {
+        let mut acc = self.off_vertices;
+        for &(v, a) in &self.wide {
+            if acc.is_some_and(|b| b >= a) {
+                continue;
+            }
+            if near(v, a)? {
+                acc = Some(a);
+            }
+        }
+        Ok(acc)
+    }
+}
+
+/// The accuracies of A's face `fa` (its `pa`) and B's face `fb` (its `pb`) read where the
+/// two meet ([`Parts::accuracy_by`]): a wider vertex of one counts where it lies within
+/// coincidence of the other face (its foot not outside it). Read alike by stage 4's face
+/// pairs and the classifier's sides along a section (PF1745).
+///
+/// # Errors
+///
+/// [`face_foot`]'s.
+pub(crate) fn pair_accuracy(
+    ops: Operands<'_>,
+    faces: [(Face<'_>, &Parts); 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Option<Accuracy>; 2], BooleanError> {
+    let mut out = [None; 2];
+    for (i, side) in Side::BOTH.into_iter().enumerate() {
+        let (Some(&(_, mine)), Some(&(other, theirs))) = (faces.get(i), faces.get(1 - i)) else {
+            continue;
+        };
+        let acc = mine.accuracy_by(|v, a| {
+            let Some(w) = ops.of(side).vertex(v) else {
+                return Ok(false);
+            };
+            let (p, reach) = (w.point(), ops.coincidence(Some(a), theirs.off_vertices));
+            let foot = face_foot(other, side.other(), p, budget, stop)?;
+            if foot.distance > reach {
+                return Ok(false);
+            }
+            if foot.side != Some(UvSide::Outside) {
+                return Ok(true);
+            }
+            // The foot is off the face's region: the ball meets the face only at its rim.
+            for u in other.uses() {
+                let ed = u.edge();
+                if [ed.start(), ed.end()]
+                    .iter()
+                    .any(|q| q.point().distance(p) <= reach)
+                {
+                    return Ok(true);
+                }
+                if edge_foot(ed, side.other(), p, reach, budget, stop)?
+                    .is_some_and(|f| f.distance <= reach)
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })?;
+        if let Some(slot) = out.get_mut(i) {
+            *slot = acc;
+        }
+    }
+    Ok(out)
+}
+
+/// The accuracy of `fside`'s face (its `parts`) for the other side's edge `e`
+/// ([`Parts::accuracy_by`]): a wider vertex of the face counts where it lies within
+/// coincidence of the edge, inside it ([`vertex_on_edge`]) or at an end vertex.
+/// Read alike by stage 2's edge-face test and stage 4's lying pieces.
+///
+/// # Errors
+///
+/// [`vertex_on_edge`]'s.
+pub(crate) fn face_accuracy_for_edge(
+    ops: Operands<'_>,
+    parts: &Parts,
+    fside: Side,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Accuracy>, BooleanError> {
+    let Some(ed) = ops.of(fside.other()).edge(e) else {
+        return Ok(parts.accuracy);
+    };
+    let tips = ed.ends().map(|v| {
+        ops.of(fside.other())
+            .vertex(v)
+            .map(|x| (x.point(), recorded(x.accuracy())))
+    });
+    parts.accuracy_by(|v, a| {
+        let Some(w) = ops.of(fside).vertex(v) else {
+            return Ok(false);
+        };
+        let at_end = tips
+            .iter()
+            .flatten()
+            .any(|&(p, pa)| p.distance(w.point()) <= ops.coincidence(pa, Some(a)));
+        Ok(at_end || vertex_on_edge(ops, fside, v, e, budget, stop)?.is_some())
+    })
 }
 
 /// The faces the pairs name on each side, with their parts: built once, read by every
@@ -870,7 +1027,14 @@ fn vf(
     };
     let p = vx.point();
     let acc = recorded(vx.accuracy());
-    let reach = ops.coincidence(acc, parts.accuracy);
+    // PF1745: a wider vertex of the face holds it only within its coincidence of `p`.
+    let face_acc = parts.accuracy_by(|w, a| {
+        Ok(ops
+            .of(side.other())
+            .vertex(w)
+            .is_some_and(|w| w.point().distance(p) <= ops.coincidence(acc, Some(a))))
+    })?;
+    let reach = ops.coincidence(acc, face_acc);
     let slack = reach + rounding_of_copies(size_of(&[p])).mm();
     if !parts.at.is_some_and(|b| b.contains_point(p, slack)) {
         return Ok(None);
@@ -992,7 +1156,8 @@ fn ef(
         return Ok((contacts, spans));
     };
     let acc = recorded(ed.accuracy());
-    let reach = ops.coincidence(acc, parts.accuracy);
+    let face_acc = face_accuracy_for_edge(ops, parts, fside, e, budget, stop)?;
+    let reach = ops.coincidence(acc, face_acc);
     let (Some(eb), Some(fb)) = (ed.bounding_box(), parts.at) else {
         return Ok((contacts, spans));
     };
@@ -1054,9 +1219,9 @@ fn ef(
     // the exact box's, as at a corner where the edge leaves the face a grown run would go
     // on past the corner's point.
     let apart = acc
-        .zip(parts.accuracy)
+        .zip(face_acc)
         .map(|(p, q)| p.sum(q))
-        .or_else(|| acc.or(parts.accuracy).map(Accuracy::length))
+        .or_else(|| acc.or(face_acc).map(Accuracy::length))
         .map_or(0.0, Length::mm);
     let pieces = hits
         .iter()

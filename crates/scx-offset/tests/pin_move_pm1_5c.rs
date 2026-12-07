@@ -353,10 +353,11 @@ fn rings_off_the_origin_and_with_unequal_rims_grow_by_their_meridians_minkowski_
 }
 
 /// TG22, a bore of radius 3 through a spheroid (semi-axes 5 across and 4 along z, so rims at
-/// z = +-3.2): the offset of its rational ellipse-turned face is not supported, so it is
-/// refused where a rolling-ball round of it is the Minkowski sum.
+/// z = +-3.2), grown 1, 2 and 2.9: its ellipse-turned face is read on its net, offset as the
+/// revolution of its offset meridian and continued by its margins (row `PF1737`; the base
+/// continued first carried the ellipse past the axis). The pin builds it too, 4 faces each
+/// (pin probe, 12-07: 615.7408, 1153.1990, 1753.3484).
 #[test]
-#[ignore = "PF1737"]
 fn a_bore_through_a_spheroid_grows_by_its_meridians_minkowski_sum() {
     let t = fmath::asin(0.8);
     for d in [1.0, 2.0, 2.9] {

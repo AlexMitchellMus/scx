@@ -52452,6 +52452,37 @@ Branch `area-blend-pf4-3`, on slice 2. `end_fits` (PF819) meets the end face wit
 - **Test** (`scx-blend` `tests/end_section.rs`): `a_law_or_curvature_round_under_the_lip` (both laws built to the volume; both nets refused with `Section`). No test removed.
 - retries: none. slow-downs: one surface clone per judged end (the net, or the round's own surface) and, for a cone rib, a point box instead of the infinite enclosure; not measured (no built case moves; left to batch case-cost). sampled: none new. pin-shape: none. solidcore bugs: none.
 
+## boolean-pf3 port slice 1 as built (12-06, area-boolean-pf3-1): PF1749, two halves of one traced cut
+
+Row PF1749 (TG51). A tube r 10 x 40 with a NURBS wall, less and inside a crossing tube r 6 with a NURBS wall: each half builds and checks, but their union refused `Unsupported(Nurbs { operand: 1, at: Edge(10), site: Imprint })`.
+
+- Cause. The two halves carry the same traced edges as their nets' boundary, so stage 2 finds B's edges along A's and writes A's edge for both (a shared piece). Imprint gives a NURBS or procedural face its boundary pieces' own pcurves, since neither has a chart for the fitter, but a shared piece got one (`Build::carried`, on A's edge parameter) only on a procedural face (PF661: "NURBS faces go as before"). On the core's NURBS wall the writer then fitted a pcurve for the shared piece, the fit failed (`Defect(Loops)`), and `on_rim` turned that into the NURBS refusal.
+- Fix (`scx-boolean` `imprint.rs`, `Build::face`). A shared piece of a NURBS face of B is carried as on a procedural face: its own pcurve on A's edge parameter, the two curves' distance under the map joined to its recorded gap, refused past the edge's reach plus the zone. Where `carried` has nothing (curves neither lines nor equal, or too far apart) the fitter runs as before. No tolerance or bound changes.
+- Pin mapping: none new. The pin keeps each edge's pcurves on both faces when it merges edges; scx's `carried` is that, now on every face kind B's writer cannot fit. Ledger: no key changes (`carried` is not a port of one pin function).
+- Result. Both orders build, the full contract holds, volume `pi r^2 h` = 12566.370614 within 1e-8 relative. The pin (the same tubes as degree-1 lofts of rational circles, both orders) builds 12566.370614359172, 3 faces.
+- Test. `scx-boolean tests/nurbs.rs` `the_two_halves_of_one_traced_cut_join_into_the_whole`, un-ignored. No test removed.
+- Checks. scx-boolean's whole test program on the branch: 794 passed. t_rig booleans (464 lines) identical to rig_count.
+- Cost (instructions:u, one pinned core, best of 3; the two unions only: the test less a run that stops before them). Branch 95.26G for both orders; main refuses both at 96.85G (the whole test 117.94G on main, 116.35G on the branch). Pin 5.76G + 5.83G = 11.59G: scx is 8.2x the pin. Profile of the scx unions: NURBS enclosures (`scx_nurbs_surface::enclose` homogeneous/taylor/quotient, interval mul) and Bernstein products, i.e. the NURBS x NURBS face pairs of the coincident walls (the SD13 / PF1243 cost), not the carried pcurves. Left to PF1243 (next slice).
+
+retries: none. slow-downs: none added (branch op 1.6% under main's refusal); the built op is 8.2x the pin, an existing NURBS x NURBS face-pair cost (SD13 / PF1243). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## boolean-pf3 slice 2 (12-06, area-boolean-pf3-2): PF803 found fixed on main; PF1243 profiled, not built
+
+**PF803** (block 5..7 united with the half-turn square thread, thread first: 313M against the pin's 103M at the old pin). Measured again: instructions:u, one pinned core, best of 3, op only (the run less a run that makes both bodies and stops). scx at main ef3c03afc plus slice 1 (no change on this path), the pin at 303f928276 (`screw_sweep_with` Pieces walls, tolerance 1e-5, and `make_box` set on the side the thread leaves, so the two share no volume).
+
+| order | pin | scx |
+|---|---:|---:|
+| thread first | 142.7M | 68.4M (0.48x) |
+| block first | 1245.6M | 85.9M (0.07x) |
+
+Both build at `5.5 pi + 2` = 19.278759594743867 (pin and scx alike). The row's excess went with the PF745/PF800 era fixes. Close PF803 with no code.
+
+**PF1243** (NURBS x NURBS face pairs for closed tools). Profiled on slice 1's case (the union of the two halves of a cut NURBS tube, one union 2.1 to 3.5 s, 47.6G against the pin's 5.8G):
+- About half is stage 1's edge-on-face contacts (`contact::ef` -> `scx_surface::intersect_curve_ranged` -> `nurbs_hits` global search with Newton feet), about half stage 4's face pairs, a little `judge`/`runs_along`.
+- Stage 4: six NURBS x NURBS pairs go to the general intersector; none is read (`reading::Readings::intersect` answers `None`). The three costly ones (0.4 to 0.67 s each, 3 branches) are the two halves' pieces of the same r 10 wall: coincident, but `own_uv` reads a coincident pair only when at most one side is a net going half way round or more, and here both do. The other three (r 10 against r 6, 20 to 40 ms) are unequal crossing cylinders, whose closed form is a fitted quartic and so not read either.
+- So the cheap target is a coincident pair of whole-turn nets on one recognised cylinder (walk both polygons into their nets' uv, as `round_pieces` does for one side), then closed-form edge feet on a read cylinder in `contact::ef`. Both are new routes past what PF907 built; per the row they wait for parity unless a real case times out. No code in this slice.
+
+retries: none. slow-downs: none added. sampled: none. pin-shape: none. solidcore bugs: none.
 ## bench4 port slice 2 as built (12-07, area-bench4-4): BB8 the teapot's last area (common_ends)
 
 - Where: scx-brep pcurve.rs `common_ends` / `movable` / `end_moved` (PF801 Option B, `Draft::end_at_one_uv`), new helper `cut_at`.
@@ -52519,3 +52550,207 @@ Branch `area-blend-pf4-4`, on slice 3. PF820's end (`geom.rs` `Ctx::short`; the 
 - sampled: none. retries: none (the clear bisection refines one proof; no second attempt). slow-downs: none to
   built cases (the procedural jets run only where a procedural support was refused before). solidcore bugs: none. pin-shape:
   none.
+## blend-trim2 port slice 1 as built (12-06, area-blend-trim2-1): PF1290 chamfers on a cone wall
+
+Row PF1290 (`trim_sheet_into`, the pin trims any sheet), after blend-port1 slice 1. The pin
+trims a chamfer's sheet on a plane and a cone holding the edge as a ruling exactly as it trims a
+round's; scx took the cone wall (rows `PT17`, `PF1174`, `PF1302`) for rounds only and refused
+the chamfer `NotPlane`.
+
+**Now.** `crease::section` reads a cone along a ruling as a cone wall under a chord too, and
+`crease::cone_wall` (the closed-form check before any march) takes the ball's two offsets from
+`Size::at_wedge`, the plane's and the cone's (`folds` now takes them apart), instead of a
+round's radius. A chamfer's chord joins the feet of the ball at its offsets, as across two
+planes; the cone's tangent plane is one plane along a ruling, so the wedge and the offsets are
+the same all along the edge. With no fold the region is `scx_blend::cone_wall`'s, unchanged:
+the run's face (here the chord's) between the end stations, the strips and caps exact, one
+Boolean. A fold on the edge or at its start refuses `ConeWall` `Folds` as a round's does.
+
+- `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease::crease` (partial: concave chains whose section changes, where the concave foot rolling across creases is PF1545's crease ring; vertices of over three edges; a cone wall over a chain of more than one edge, or whose other support is not a plane)
+
+**Cases.** No corpus or pin-test case reaches it (the parity table has no pin=built case
+refused on a cone wall, `Concave` or `Crowded`). The case is the cone wall's wedge (the
+trapezoid (0, 0) (5, 0) (10, 10) (0, 10) turned about y) with its ruling chamfered, probed on
+the pin (303f928276, `solidcore_ops::blend::blend`, `Blend::Chamfer`, SolidCraft's fixes):
+TURN 0.2, 0.3, 0.4, 0.6, d 0.5 to 2 all build, and scx now builds every one valid, within 1e-9
+of the pin's volume (scx takes off 2e-8 to 6e-8 less). The pin's own check fails ten of the
+sixteen (docs/12 `cone-wall-round-curves-fail-check`, extended). At 0.4 d 2.5 and 3 the pin
+collapses to 4 or 5 faces, invalid; scx refuses `Folds`, as for the round of that offset.
+Also probed, unchanged and agreeing with the pin: the concave edge whose rail leaves partway
+(`overflow.rs` `a_concave_rail_leaving_partway_is_refused_as_concave`: the pin refuses r 1.5 and
+2 `RailLeavesFace`, scx r 2 `Concave`), and the concave corner edge over a pocket (`end_section.rs`: chamfer 3 and
+5, round 5 refused by both; round 3 built by both at 3989.314165294230).
+
+**Tests added.** `cone_wall.rs`: `chamfers_on_the_cone_wall_take_the_pin_s_volume` (nine
+chamfers, valid, at the pin's volume within 1e-9), and
+`a_chamfer_whose_centres_fold_is_refused_where_the_round_of_its_offset_is` (d 2.5 and 3 refused
+`Folds` at the closed-form station). No pin test covers it (the pin's tests of the cone wall
+are rounds); the pin probe's answers are the truth. None removed.
+
+**Cost.** Refused cases: none newly reached, and the closed-form check does the same work for
+a chord as for a round. Built (newly; refused `NotPlane` on main, at its cost): op only,
+instructions:u best of 3 on one core, the pin's `blend` against scx's `blend`: TURN 0.4 d 1.5
+6.91 G against 0.95 G (7.2x), TURN 0.6 d 1.5 8.02 G against 0.50 G (16.0x), over 1.5x; nearly
+all of it the region's Boolean `B \ W`, as for the cone-wall round (22x to 40x there): docs/13,
+SD8 / PF1231, `// perf:` at the Boolean in `cone_wall.rs`. sampled: none new (the run's face is the certified net the insert builds;
+strips and caps exact). retries: none (a route chosen from the supports' kinds before any
+march, as for the round). slow-downs: the built chamfers at 7.2x and 16.0x the pin's op (above,
+SD8); no corpus case reaches it; case-cost not run (per gate batch, by the coordinator). solidcore bugs:
+`cone-wall-round-curves-fail-check` (extended to chamfers). pin-shape: none.
+
+## blend-pf5 port slice 1 as built (12-07): PF1746, the crease trim of a cross-section law
+
+Branch `area-blend-pf5-1`. The crease trim (`crease_net`) took only curved rolling-ball laws, so a cross-section law's round whose end lies under a lip was refused `Unrolled { why: Section }`. It now takes a cross-section law of any degree on a straight edge between planes (`Taper::Net { square: true }`): the net's sections lie square to the edge, so each end of the long region is the square section's plane, and the reach past each cut is decided by the five corners alone (the section is an arc tangent to the supports at its feet, inside the corners' hull; the test is concave over the plane). A linear cross-section law is a net too (it is no rolling ball's cone).
+
+- Pin probe (pin 303f928276, the lipped box's corner edge, world frame): Round r4, Curvature r4, ball 4 to 5 and ball 4, 5, 4 all build valid, each its plain round's volume plus 496 (curvature r4 22504.99111843, the circle's: equal area). The pin has no cross-section law; its truth is the plain round's `30 (61/3) (1 - pi/4)` removed.
+- Cross-section 4 to 5 under the lip, both frames: built, plain + 496 to 1e-11 (was refused `Section`).
+- Curvature r4 stays refused `Section`, up front at main's cost. Taken through the net it reaches the crease Boolean and refuses after about 10 s (`SsiPair { Plane, Procedural }` Unresolved): a G2 section meets each support to the third order along its rail, which the field path's valley proof (order two) does not take. Follow-up PF1753 (rim contact of order k on scx-ssi's field path).
+- **Test** (`scx-blend` `tests/end_section.rs`): `a_law_or_curvature_round_under_the_lip` now asserts the cross-section law built to its volume, the curvature refused. No test removed.
+- retries: none. slow-downs: a cross-section law under a lip now builds its net region (about 1 s of the 3.0 s test with both ball laws), where main refused it at once; no built case changes route; not measured on corpus (no rig or corpus case asks a cross-section law; batch case-cost). sampled: none new. pin-shape: none. solidcore bugs: none.
+## offset-pf2 port slice 1 as built (12-06): PF716 thicken on a procedural offset, PF1147 rails on a procedural's arcs
+
+Branch `area-offset-pf2-1`. Rows PF716 and PF1147 (tier P, scx-offset). PF87's three named parts
+(#25032 capsule opened at its dome, #25120 notch on a torus seam, #24728 notched cone at every angle)
+are built on main d4620c821: `shell_open_smooth` (all 17), `pf87_shells::a_half_torus_notched_at_its_seam_shells`
+and `pin_fix_pf756` (all six, the every-angle test included) pass there. What is left of PF87 is
+#24797 (PF770/PF1677) and #24407's tight corners (PF971), staffed elsewhere.
+
+**PF716.** `thicken` of a sheet on a procedural offset (`Definition::Offset`, a fitted net and no exact
+one) was refused `SheetWhy::Net` in `Read::sweep`, which proves the swept sheet one to one on the
+surface's exact net (`Surface::to_nurbs`). The pin builds it from the offset's net (#23084 route,
+probe: the trough offset 0.5 towards its focus, then thickened 1: 6 faces, volume 76.1155239, the
+closed form 76.1155227, 1.6e-8). scx now sweeps the offset's base instead (`thicken.rs`
+`swept_net`): `S + s N_S = B + (d + s) N_B` exactly, so the sweep of `S` over heights `[lo, hi]` is the
+base's over `[d + lo, d + hi]`. That holds where `N_S = N_B`, both factors `1 - k d` positive, which
+the offset's fold check proved over its box (`Fold::Clear`), with the face's box inside it, the
+offset neither placed nor flipped; an offset of an offset recurses. Everything else with no exact
+net (sweeps, in-volume, drafted walls, a placed or flipped offset) stays `SheetWhy::Net`. The pin
+reads the fitted net; this is its exact form, so no Owed tag. The layers were already built by
+`offset_over` + `spline_rim::net_of` (certified within the approximation tolerance).
+Case: `thicken_spline::a_sheet_on_a_procedural_offset_thickens_to_its_closed_form`, the trough
+(`z = x^2/8`, 10 long) offset 0.5 by `offset_sheets`, thickened 1 towards the focus: volume
+76.1155203 against the closed form 76.1155227 (-3.2e-8), Solid. Cost of the op alone
+(`instructions:u`, one pinned core, best of 3, the run with check and volume skipped minus the run
+that also skips `thicken`): scx 0.236G, the pin's `shell_brep_simple` (create_offset_solid) 9.858G:
+0.024x.
+
+**PF1147.** `sheets/rail.rs` read the procedural surface at one fixed `near` (the uv of the pcurve's
+middle) for every parameter, so a rail across a revolution's quarter turn (or a conic generator's
+arc) was read on another arc's formula and its certified fit could be off the surface. Each reading
+now takes the arcs of its own middle, and the fit's breaks hold every place the uv passes from one
+arc to the next (`cut_breaks`: the mapped pcurve halved by interval enclosures down to a few ulps
+at each break, the pieces found at one break merged, none kept at an end). The arcs come from the
+new `Procedural::near_arcs` (scx-surface, public: the `cuts` the definition's `eval` picks by
+`near`). Live rails reach only offsets, whose `near_arcs` is `[None, None]`: no added work there
+(an early return). Test `sheets::rail::tests::a_rail_once_round_a_revolution_is_on_it_at_every_quarter`
+(once round a procedural cylinder: on the surface within its bound at 65 parameters, breaks at
+exactly 1/4, 1/2, 3/4); it fails with the fixed `near` (checked by reverting the reading).
+No pin case: an scx-internal fault.
+
+Tests added: the two above. None removed. sampled: none. retries: none. slow-downs: none (PF716
+0.024x the pin; PF1147 adds nothing on live rails). solidcore bugs: none. pin-shape: none. Ledger: no
+pin function maps to either row (both are scx's own reading of procedurals).
+
+## offset-pf2 port slice 2 as built (12-06): PF716, the procedurals with no exact route
+
+Branch `area-offset-pf2-2`, after slice 1. Ruled by the coordinator 12-07: port the remaining kinds from the
+pin's fitted net, Owed code 162.
+
+- `thicken.rs` `swept_net`: where the exact route of slice 1 (`exact_swept`) has no net, a procedural whose own
+  fitted net covers the face's box within the resolution's approximation tolerance (`Procedural::net_over`) is
+  swept on that net at height 0, and the thickened body owes `Owed::FittedSweep` (162, "fitted_sweep", pin method
+  `OffsetExecutive::shell_brep`): the net's points are within its bound of the surface, its normals unbounded, so
+  the one-to-one proof is the net's, not the surface's. The pin reads the same net and checks the built faces in
+  pairs. The kinds: path and screw sweeps, in-volume surfaces, drafted walls, placed or flipped offsets. A net
+  that does not cover the box or is not within the tolerance stays `SheetWhy::Net`.
+- `exact_swept` now reads `Surface::unmoved_offset` (new, public, scx-surface): `Surface::offset`'s own fold test,
+  so the two readings of "moving this offset is moving its base" are one.
+- Cases: no pin test and no corpus or rig case thickens a sheet on any of these kinds (the pin's thicken tests
+  sweep lines and arcs, which scx makes analytic or exact-net surfaces; the 11 rig thicken cases all built
+  before, unchanged). Test `thicken_spline::a_sheet_on_a_placed_procedural_offset_thickens_on_its_fitted_net`
+  (slice 1's trough turned in space: Solid, the closed form within 1.4e-6 relative, owes FittedSweep); main
+  refused it `SheetWhy::Net` (by reading). Sweeps, in-volume surfaces and drafted walls: no case, not built here.
+- Cost: the turned trough, op alone, scx 425.7G against the pin's 14.1G (30x), nearly all in the layers' nested
+  offset fit (`Surface::offset` folds no placed offset); docs/13 entry, SD row asked, `// perf:` at the site.
+- sampled: thicken.rs `swept_net` fitted branch, `Owed::FittedSweep`; cases: the test above; proof tried: none
+  (an interval jet of the definition's sweep over cells, as `crate::sweep` does on a net, is the owed proof).
+  retries: none. solidcore bugs: none. pin-shape: none.
+### PF1737 as built (12-06, offset-spheroid1 slice 1)
+
+- Case: scx-offset `pin_move_pm1_5c::a_bore_through_a_spheroid_grows_by_its_meridians_minkowski_sum` (tg-batch5,
+  ignored as PF1737): a ring revolved from an ellipse arc (semi-axes 5 and 4) and a straight bore of radius 3, grown
+  1, 2 and 2.9 with `Join::Round`. Main refused `Unsupported(Kind { face 0 })`.
+- Pin probe (303f928276, `offset_solid(.., round)` on the same ring revolved from a rational quadratic arc): builds
+  4 faces at 615.740760, 1153.199026, 1753.348412; the closed-form Minkowski moments of the meridian section give
+  615.740767, 1153.199034, 1753.348418. scx now builds 4 faces matching the same truth to 1e-7 (the test's bar).
+- Cause 1 (`read_nets::read`): the face's `uv_box` is a rounded-out enclosure a few ulps past the procedural net's
+  knots (u -3.5e-16 and 1 + 1.6e-15), so `net_over` answered None and the executive refused the face by kind. The
+  box is now cut back to the domain by `scx_surface::one_period`, the rule every other reader of a procedural face
+  uses (BO23, PF1032).
+- Cause 2 (`meets::meet_surface`): the net (a NURBS revolution) was continued by its margins first and then
+  offset. The continued ellipse arc ran past the axis (its generator left its half-plane), so it was no longer read
+  as a revolution, and the generic offset definition's fold check stayed undecided after 156 s (`Net { Uncertified
+  }`). A net read as a revolution is now offset as one on its own domain (`surface::revolved`, the existing CO22
+  route) and the offset then continued by the face's margins: the pin's order (`faceuse_offset` makes the offset
+  of the face's own surface, `SurfOfRevolution::create_offset_surface`, and `reach::extended_by_margin` extends
+  the new surface). Nets that are no revolution keep the continue-then-fit route.
+- Mapping: pin `OffsetGeometryCreation::faceuse_offset_with_backend` + `SurfOfRevolution::create_offset_surface` +
+  `reach::extended_by_margin` -> `scx_offset::meets::meet_surface` (whole for a revolution net: offset, then
+  continue). No ledger key changes state (all three already ported/replaced).
+- Checks: scx-offset 581 tests pass; t_rig passes (no line moves).
+- Cost: see docs/13 (PF1737): 29.9G / 32.2G / 40.0G vs the pin's 2.31G / 2.35G / 4.20G (12.9x, 13.7x, 9.5x); main
+  refused at 1.9M. The new test takes 11 s alone in the test profile (48 s in a loaded full scx-offset run).
+- Tests: the PF1737 test un-ignored. No test removed.
+- sampled: none new. retries: none new; the call reuses `surface::revolved`, which reads a revolution offset that
+  fails other than by a fold, collapse or stop (`OffPlane`, `NotWithin`, `CrossesAxis`, ...) as no revolution, so
+  such a net goes on to the continue-then-fit route; that mapping predates this slice (`defined`). slow-downs: the
+  three built cases above, over 1.5x the pin (SD row asked). solidcore bugs: none. pin-shape: none.
+
+## PF1732 as built (12-06, screw-spans1 port slice 1): a screw's spans bounded per turn
+- Pin: solidcore-sweep `sweep::screw` bounds a screw sweep's spans at `MAX_STATIONS` (12 000) in all, at its
+  caller's tolerance (SolidCraft asks a ten-thousandth of the pitch, so about 16 spans a turn), and its turns at
+  `MAX_TURNS` (1500, the stations over eight). scx holds the walls within the resolution's `approx`, which takes
+  about 43-59 spans a turn, so the pin's total stopped scx near 220 turns; the pin's #23576 lead screw
+  (`issue_22577_a_lead_screw_coil_of_281_turns_decides_positive_volume`: 281 turns, pitch 1.5875, V 1.2 wide at
+  r 8.5, point at 7.2) was refused `Screw(TooFine { spans: 12001 })`.
+- Ruled (a): the bound is per whole turn begun. `scx_surface::procedural::screw::MAX_SPANS_PER_TURN` (12 000, the
+  pin's number) and `Screw::most_spans(width)` = 12 000 x ceil(turns), at least one turn's; `Screw::new`,
+  `Screw::stationed` (read back) and the station choice use it, and so does the meeting layout
+  (`screw::meeting`, which had refused past 1500 turns at eight spans a turn). A screw of one turn or less keeps
+  the pin's 12 000. `scx_make::Screw::MAX_TURNS` stays the pin's 1500, now its own constant. The net's
+  4 000 000-point cap is unchanged.
+- Also fixed: `scx_surface::pcurve::on_chart`'s walk visits a spline's knots inside the span. Over its 64
+  samples alone, a screw crest helix of 220 turns or more on its cylinder took steps of 7/8 of a turn that read
+  as -1/8, so the lift's band refused it and the exact writer gave `Defect(Pcurve(NeedsFit))`. That is a Defect
+  on main for any screw of more than about 215 turns (TooFine hid it past about 220).
+- Result: the 281-turn lead screw builds. Its volume is Pappus's to 1e-9: scx 11108.998348729 (closed form);
+  the pin's `brep_volume` gives 11108.998348729 (-4.7e-11 off Pappus). scx's checker (Full) finds a solid with no
+  findings.
+- Cost (instructions:u, one core, best of 3, op alone; pin at its test tolerance 1e-4 of the pitch, release;
+  scx dev profile): scx 14.83G, pin 150.44G (0.10x). Main refused early (TooFine).
+- Moved to a Defect: a synthetic far profile (1 x 1 square at r 1e4, pitch 2, 1400 or 281 turns; 200 and 600
+  turns build) was refused TooFine on main. Its walls now build and finish's orientation check leaves it
+  undecided (`check/orient.rs` `curved_flux` cuts a long net's inner integral into about 1248 panels whatever its
+  turns, and the two rules disagree by up to 50%). Row PF1750; test
+  `screw::a_far_profile_of_1400_turns_builds_or_is_refused_by_name` (ignored, PF1750).
+- Tests: `screw::a_lead_screw_coil_of_281_turns_builds` (replaces `a_lead_screw_coil_of_281_turns_is_refused_too_fine`,
+  removed on purpose: it pinned the refusal this row lifts); `screw::refusals`' far case is now a per-turn TooFine
+  (pitch 1e9 x 1 turn refuses at 12 001 spans, 1e8 x 2 at 24 001); `pcurve::tests::a_helix_of_many_turns_lifts_onto_its_cylinder`.
+  Pin tests: #23576's 281-turn test ported (volume and validity; the pin's enclosure sign is not an scx API);
+  `issue_22577_more_turns_than_the_spans_hold_are_refused_by_the_spans` not portable as is (its 1000 turns at the
+  pin's tolerance; scx's per-turn bound refuses by pitch, covered by `refusals`), past-turns refusal already
+  covered (`refusals`, `direct_calls`).
+- sampled: none. retries: none. slow-downs: on_chart walks a spline's knots on a periodic chart (one inversion per
+  knot inside the span): the 202-turn thread (built on main) 83.29G -> 83.30G instructions:u (+0.01%; pin 96.0G);
+  the rest by batch case-cost. solidcore bugs: none. pin-shape: none.
+## boolean-band1 port slice 1 as built (12-06, area-boolean-band1-1): PF1745 part, a face's wider vertex
+
+PF1745 (TG45): the #24029 pair (unit block, edges 0.005, corner 0.01; the 0.2 block turned as there) with the small block's corner lowered by `h`. The pin (303f928276, kernel `boolean_union` and `boolean_union_constrained`, either operand first, every UpstreamFixes flag) builds every `h` from 0.002 to 0.012; from 0.0045 up its volume is the test's clipping oracle to 1e-10 with 12 faces, 30 edges, 20 vertices (a real crossing), at 0.004 and under it merges (within 1.1e-6). scx answered `Defect` from 0.0045 to 0.01.
+
+- Cause (0.0055 to 0.01): scx read a face at `Face::accuracy`, the largest of its uses, edges and their end vertices, so the unit block's faces at the corner were 0.01 everywhere, and the small block's edge `h` off the faces `y = 0`, `z = 0` lay on them though it stays 0.011 or more from the corner. The span met nothing at its ends: `LooseSpan`. The pin reads a vertex's tolerance at that vertex only (`object_zone_tol_3d` of the vertex).
+- Fix (scx-boolean only; `Face::accuracy` unchanged): `contact::Parts` keeps the face's accuracy off its vertices (uses and edges) and its wider vertices; `Parts::accuracy_by` widens to a wider vertex's accuracy only where the other entity comes within that vertex's coincidence. Readers: stage 2 `ef` (via `face_accuracy_for_edge`: the vertex on the edge by `vertex_on_edge`, or within coincidence of an end vertex) and `vf` (point distance); stage 4 `lying` (same helper, so both stages agree) and the face pairs (`pair_accuracy`: a wider vertex counts where its ball meets the other face, foot inside or the face's rim within reach); the classifier's sides along a section reads `pair_accuracy` too. Unchanged (still the whole accuracy): `points::coincident_corners` (coincident plane pairs), `classify` `on_theirs`/`lies_on`/strips, `plane_run`, boxes.
+- Moved: h 0.0055, 0.0075, 0.01, both orders: Defect(LooseSpan) -> built, the oracle volume to 1e-12, 12/30/20, as the pin. Not moved: 0.0045 and 0.005 (`Defect(Trace)`, was `Seeds`): the small block's edge is within the face's edges' 0.005 and lies on `z = 0`, while the section of its turned face with that face runs 0.0053 from it, just past; the cut half-edges close no cycle. The pin builds the exact crossing there. Left on PF1745 (test still ignored).
+- PF1743 (cubic wall at 0.01 rad): not this cause (no recorded accuracies); unchanged, `Defect(Seeds)`; not started.
+- Tests: `pf48_49::a_small_block_lowered_past_the_edges_inside_the_corner_crosses_for_real` (new, 0.0055/0.0075/0.01); `a_small_block_lowered_into_the_coincidence_band_is_built_or_refused_by_name` narrowed to 0.0045 and 0.005, still ignored PF1745. None removed. scx-boolean's test program passes whole (793).
+- retries: none (no fallback; the wider vertex is decided up front per entity). slow-downs: not measured. Added work: `Parts::of` one more pass over the face's uses; where a face has a vertex wider than its edges, one `vertex_on_edge` per such vertex per edge-face test, one point distance per vertex-face test, one face foot (and, off the face, an edge foot per rim edge) per face pair; the classifier builds two `Parts` per section side. Op-only counts against main and the pin are owed.
+- sampled: none. solidcore bugs: none. pin-shape: none.

@@ -48,8 +48,21 @@ use super::{FLAT, ProceduralError};
 /// The largest half angle of a span: a span turns at most `pi / 4`, so `tau <= tan(pi / 16)`.
 pub(crate) const MAX_HALF_ANGLE: f64 = TAU / 16.0;
 
-/// The most spans a screw's turn is cut into.
-pub(crate) const MAX_SPANS: usize = 12_000;
+/// The most spans each whole turn of a screw is cut into: the pin's
+/// `SMLIB_SCREW_MAX_STATIONS` (12 000, solidcore-sweep `screw::MAX_STATIONS`), which bounds a
+/// screw sweep's spans in all at its caller's tolerance. Here the stations hold the
+/// resolution's `approx`, so a long screw needs more spans than the pin's in all; the bound
+/// is per whole turn begun ([`most_spans`], PF1732), the memory it guards growing with the
+/// turns asked for, and a screw of one turn or less keeps the pin's 12 000.
+pub(crate) const MAX_SPANS_PER_TURN: usize = 12_000;
+
+/// The most spans a screw over `width` radians of turn is cut into: [`MAX_SPANS_PER_TURN`]
+/// for each whole turn begun, at least one turn's.
+pub(crate) fn most_spans(width: f64) -> usize {
+    let turns = (width / TAU).ceil();
+    let turns = if turns >= 1.0 { turns as usize } else { 1 };
+    MAX_SPANS_PER_TURN.saturating_mul(turns)
+}
 
 /// The most terms of an alternating series.
 const SERIES_TERMS: u32 = 64;
@@ -476,7 +489,7 @@ impl Unstationed {
         if !ok {
             return Err(bad);
         }
-        if stations.len() > MAX_SPANS + 1 {
+        if stations.len() - 1 > most_spans(hi - lo) {
             return Err(ProceduralError::TooFine {
                 spans: stations.len() - 1,
             });
@@ -498,12 +511,13 @@ impl Unstationed {
         })
     }
 
-    /// How many equal spans the piece `[b0, b1]` (one stretch of the law) needs.
-    fn piece(&self, b0: f64, b1: f64, goal: f64) -> Result<usize, ProceduralError> {
+    /// How many equal spans the piece `[b0, b1]` (one stretch of the law) needs, at most
+    /// `most`.
+    fn piece(&self, b0: f64, b1: f64, goal: f64, most: usize) -> Result<usize, ProceduralError> {
         let w = b1 - b0;
         let mut n = ((w / FRAC_PI_4) * (1.0 + 1e-12)).ceil().max(1.0) as usize;
         for _ in 0..CHOICE_ROUNDS {
-            if n > MAX_SPANS {
+            if n > most {
                 break;
             }
             let st: Vec<f64> = split(b0, b1, n).collect();
@@ -519,10 +533,10 @@ impl Unstationed {
                 r.sqrt()
             };
             let next = (n as f64 * grow * 1.01).ceil();
-            n = if next.is_finite() && next < (MAX_SPANS + 1) as f64 {
+            n = if next.is_finite() && next <= most as f64 {
                 (next as usize).max(n + 1)
             } else {
-                MAX_SPANS + 1
+                most.saturating_add(1)
             };
         }
         Err(ProceduralError::TooFine { spans: n })
@@ -586,9 +600,17 @@ impl Unstationed {
 }
 
 impl Screw {
-    /// The most spans a screw's turn is cut into: one that needs more is
+    /// The most spans each whole turn of a screw is cut into (the pin's 12 000 per screw,
+    /// per whole turn here): one that needs more than [`Screw::most_spans`] is
     /// [`ProceduralError::TooFine`].
-    pub const MAX_SPANS: usize = MAX_SPANS;
+    pub const MAX_SPANS_PER_TURN: usize = MAX_SPANS_PER_TURN;
+
+    /// The most spans a screw over `width` radians of turn is cut into:
+    /// [`Screw::MAX_SPANS_PER_TURN`] for each whole turn begun, at least one turn's.
+    #[must_use]
+    pub fn most_spans(width: f64) -> usize {
+        most_spans(width)
+    }
 
     /// The screw about the line through `origin` along `axis`, rising `pitch` per whole turn
     /// (`theta` right handed about `axis`), over `turn` (radians), with the radial law
@@ -602,7 +624,7 @@ impl Screw {
     /// zero axis, [`ProceduralError::ZeroPitch`] for no pitch and no law (that is a
     /// [`super::Revolution`]), [`ProceduralError::Range`] for a turn that is a single value
     /// or not finite, [`ProceduralError::Law`] for a law direction not square to the axis;
-    /// [`ProceduralError::TooFine`] (`Exhausted`) past [`Screw::MAX_SPANS`] spans.
+    /// [`ProceduralError::TooFine`] (`Exhausted`) past [`Screw::most_spans`] spans.
     pub fn new(
         origin: Point3,
         axis: Vec3,
@@ -617,6 +639,7 @@ impl Screw {
         }
         let s = Unstationed::new(origin, axis, pitch, law)?;
         let goal = res.approx().mm();
+        let most = most_spans(hi - lo);
         let mut breaks = vec![lo];
         if let Some(l) = &s.law {
             breaks.extend(l.angles.iter().copied().filter(|&a| lo < a && a < hi));
@@ -625,9 +648,9 @@ impl Screw {
         let mut stations = vec![lo];
         for w in breaks.windows(2) {
             let &[b0, b1] = w else { continue };
-            let n = s.piece(b0, b1, goal)?;
+            let n = s.piece(b0, b1, goal, most)?;
             stations.extend(split(b0, b1, n).skip(1));
-            if stations.len() > MAX_SPANS + 1 {
+            if stations.len() - 1 > most {
                 return Err(ProceduralError::TooFine {
                     spans: stations.len() - 1,
                 });

@@ -342,6 +342,15 @@ impl Torus {
 }
 
 impl Surface {
+    /// The procedural offset this surface is, where moving it again by `h` is moving its
+    /// base by its distance plus `h` over `over` ([`Surface::offset`]'s fold; a sheet's
+    /// sweep along its normal reads its base the same way): not transformed or reversed,
+    /// its box holding `over`, and that box proved free of folds. `None` otherwise.
+    #[must_use]
+    pub fn unmoved_offset(&self, over: Extent2d) -> Option<&Offset> {
+        folded(self, over)
+    }
+
     /// The surface of the points `p + d n(p)`, `n` the unit normal along `S_u x S_v`, and the
     /// [`UvMap`] from the source's parameters to its own (module docs).
     ///
