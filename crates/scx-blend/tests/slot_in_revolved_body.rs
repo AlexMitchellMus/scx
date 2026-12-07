@@ -1,0 +1,158 @@
+// Written for solidcorex. Apache-2.0.
+//! Rounds on the walls of a slot cut through the foot of a revolved body (row PF1906, the
+//! pin's #18506 `rounds_on_a_slots_walls_in_a_revolved_body_stop_at_its_ceiling` in
+//! `solidcore-ops/tests/blend_room.rs`).
+//!
+//! The body is the region under the arc through (0, 0) and (0, 25) with centre (m, 12.5),
+//! turned about z (a spindle whose radius at z = 12.5 is `T`), less the block -7 <= x <= 7,
+//! -20 <= y <= 20, -1 <= z <= 4.5: a slot through its foot with walls x = -+7 and a ceiling
+//! z = 4.5. Each wall meets the spindle in one U-shaped edge, x = -7's in one piece and
+//! x = 7's in two, split at the spindle's seam. Each round ends where the ceiling cuts it,
+//! past the rails' own span on the spindle side, so the net is built over the trace's spans
+//! there (the pin's surface extension).
+//!
+//! The pin's answers are its volumes on the app's body (the same closed form), recorded with
+//! the pin probe: the round takes off the same volume on each wall, the three edges twice
+//! the one's.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use scx_blend::{BlendAsk, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_make::{Turn, block, revolve};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::blend::Section;
+
+/// The spindle's radius at its middle (the app's body).
+const T: f64 = 13.312_991_699_359_163;
+
+/// The pin's volume of the body before any round.
+const PIN_BEFORE: f64 = 8726.163347355694;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn body() -> Brep {
+    let doc = Document::default();
+    let m = (T * T - 12.5 * 12.5) / (2.0 * T);
+    let p = Point2::new;
+    let segs = vec![
+        Segment::arc(p(m, 12.5), p(0.0, 0.0), p(0.0, 25.0), Sense::Forward),
+        Segment::line(p(0.0, 25.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    // the region in xz, turned about z
+    let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let solid = revolve(&region, &frame, Turn::Full, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let slot_frame = Frame::new(Point3::new(-7.0, -20.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let slot = block(
+        &slot_frame,
+        [mm(14.0), mm(40.0), mm(5.5)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| {
+        boolean(&solid, &slot, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// The edges of the wall x = `x` below the ceiling.
+fn wall_edges(b: &Brep, x: f64) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let at = |i: u32| {
+                    curve.point(
+                        interval.min() + (interval.max() - interval.min()) * f64::from(i) / 64.0,
+                    )
+                };
+                (0..=64).all(|i| (at(i).x - x).abs() < 1e-6)
+                    && (0..=64).any(|i| at(i).z < 4.5 - 1e-3)
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The round `r` on `edges` builds one sound solid of the pin's volume `want`.
+fn builds_as_the_pin(b: &Brep, edges: Vec<EdgeId>, r: f64, want: f64) {
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let got = with_cx(|cx| blend(b, &[ask], cx))
+        .unwrap_or_else(|e| panic!("r {r}: {e:?}"))
+        .done
+        .body;
+    let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid, "r {r}");
+    let after = vol(&got);
+    assert!(
+        (after - want).abs() < 1e-9 * want,
+        "r {r}: the volume {after}, not the pin's {want}"
+    );
+}
+
+#[test]
+fn the_body_is_the_apps() {
+    let b = body();
+    assert!((vol(&b) - PIN_BEFORE).abs() < 1e-9 * PIN_BEFORE);
+    assert_eq!(wall_edges(&b, -7.0).len(), 1);
+    assert_eq!(wall_edges(&b, 7.0).len(), 2);
+}
+
+/// The one-piece wall's round, cut by the ceiling past its rails' span, builds as the pin's
+/// up to the largest size the pin builds (1.44; the limit is 1.4486).
+#[test]
+fn a_round_on_the_one_piece_wall_ends_on_the_ceiling() {
+    let b = body();
+    let wall = wall_edges(&b, -7.0);
+    builds_as_the_pin(&b, wall.clone(), 0.5, 8723.172548958346);
+    builds_as_the_pin(&b, wall, 1.44, 8701.324318598499);
+}
+
+/// Both walls' rounds end on the one ceiling apart: the insert builds them (not the crease
+/// trim, which takes rounds of lines and circles only), twice the one wall's.
+#[test]
+fn rounds_on_both_walls_end_on_the_ceiling_apart() {
+    let b = body();
+    let mut walls = wall_edges(&b, -7.0);
+    walls.extend(wall_edges(&b, 7.0));
+    builds_as_the_pin(&b, walls, 1.0, 8701.951784833760);
+}
