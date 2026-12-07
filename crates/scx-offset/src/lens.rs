@@ -53,6 +53,9 @@
 //! vertical through `(-30, 0)`, from `d ≈ 1.309`. A cylinder's axis may also cross the
 //! circle's square ([`Ring::near_across`], ledger-offset-34): for the same cylinder less the
 //! cylinder of radius 4 along `y` through `(-12, 0, 22)`, from `d = (4 - 2√2)/(√2 - 1) ≈ 2.828`.
+//! A cone's axis not along the circle's, or a cylinder's at a slant to it, has no closed form;
+//! its least level is bounded by a certified search over the circle's angle ([`keeps_level`],
+//! ledger-offset-34 slices 2 and 3).
 //!
 //! **A lens on a NURBS face** (research 88 "offset-exec5 slice 1 as built"), its neighbours'
 //! meet a circle: there is no closed form, so the moved meet is shown to keep the lens's own
@@ -92,8 +95,7 @@
 //! edges' hull is a line within the tolerance; here such a face is a strip or a lens that the
 //! up-front test takes. Not built: a lens on a torus, or on a NURBS face whose neighbours do
 //! not meet in a circle; a round lens whose meet
-//! is not a circle, or (material outside) whose axis is neither along the circle's nor (a
-//! cylinder's) square to it; a strip on a
+//! is not a circle; a strip on a
 //! curved face; a concave lens (a notch's
 //! ceiling: the shell builds the pin's slotted frustum by its own route); other neighbour
 //! pairs; and a collapsed face of other shapes.
@@ -478,7 +480,7 @@ pub(crate) fn empty(
         let side = match (outward_plane(f), f.surface()) {
             (Some((o, n)), _) => plane_lens(body, f, asks, (o, n), tol),
             (None, Surface::Nurbs(net)) => spline_lens(body, f, net, asks, tol, cx)?,
-            (None, _) => round_lens(body, f, asks, tol),
+            (None, _) => round_lens(body, f, asks, tol, cx)?,
         };
         if let Some(side) = side
             && convex(body, f, cx)?
@@ -538,7 +540,38 @@ fn plane_lens(
 /// growth along it: the radius at the frame's origin on the cone), and its offset by `δ` is
 /// the level `r + δ √(1 + tan² α)`. `None` for other faces, and where the circle's reach is
 /// only bounded.
-fn round_lens(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)], tol: f64) -> Option<Side> {
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`]; [`OffsetError::Exhausted`] (a lens read by [`keeps_level`]).
+fn round_lens(
+    body: &Brep,
+    f: Face<'_>,
+    asks: &[(FaceId, Length)],
+    tol: f64,
+    cx: &Cx<'_>,
+) -> Result<Option<Side>, OffsetError> {
+    let Some((about, radius, away)) = round_of(f) else {
+        return Ok(None);
+    };
+    // A cone's level moves by the offset over the cosine of its half-angle.
+    let stretch = match about {
+        About::Cone(_, _, k) => (1.0 + k * k).sqrt(),
+        About::Point(_) | About::Line(..) => 1.0,
+    };
+    if away < 0.0 {
+        return hollow_lens(body, f, asks, (about, radius, stretch), tol, cx);
+    }
+    if away <= 0.0 {
+        return Ok(None);
+    }
+    Ok(full_lens(body, f, asks, (about, radius, stretch), tol))
+}
+
+/// `f`'s centre or axis, radius, and the sign of its outward normal's part away from them
+/// (positive where the material is inside) for a sphere, a cylinder or a cone; `None` for
+/// other faces.
+fn round_of(f: Face<'_>) -> Option<(About, f64, f64)> {
     let (about, radius) = match f.surface() {
         Surface::Sphere(s) => (About::Point(s.frame().origin()), s.radius().mm()),
         Surface::Cylinder(c) => (
@@ -558,16 +591,20 @@ fn round_lens(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)], tol: f64) -> 
         Surface::Cone(c) => c.sense().sign(),
         _ => return None,
     } * out_sign(f);
-    // A cone's level moves by the offset over the cosine of its half-angle.
-    let stretch = match about {
-        About::Cone(_, _, k) => (1.0 + k * k).sqrt(),
-        About::Point(_) | About::Line(..) => 1.0,
-    };
-    if away < 0.0 {
-        return hollow_lens(body, f, asks, (about, radius, stretch), tol);
-    }
+    Some((about, radius, away))
+}
+
+/// [`round_lens`] with its material inside (`about`, `radius` and `stretch` as for
+/// [`hollow_lens`]).
+fn full_lens(
+    body: &Brep,
+    f: Face<'_>,
+    asks: &[(FaceId, Length)],
+    (about, radius, stretch): (About, f64, f64),
+    tol: f64,
+) -> Option<Side> {
     let moved = radius + asked(asks, f.id()) * stretch;
-    if away <= 0.0 || moved <= tol {
+    if moved <= tol {
         return None;
     }
     let pair = lens_of(f)?;
@@ -590,27 +627,144 @@ fn round_lens(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)], tol: f64) -> 
 /// meet moves away from it: the lens goes once the moved meet lies wholly outside the grown
 /// solid. So: the meet before the move dips into the round solid (its least distance from the
 /// centre or axis, or a cone's least level, less than the face's radius) and once moved keeps
-/// out of the grown one, each read in closed form ([`Ring::near`]). `about`, `radius` and
+/// out of the grown one, each read in closed form ([`Ring::near`]), or for a cone whose axis
+/// is not along the circle's, or a cylinder's at a slant to it, by a certified search ([`keeps_level`]: the meet's least level
+/// before the move at a point of it, once moved by a lower bound). `about`, `radius` and
 /// `stretch` are the face's centre or axis, radius and level per unit of offset. `None` for
-/// other faces, and where the least distance is not closed form.
+/// other faces, and where the least distance is neither closed form nor searched.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`]; [`OffsetError::Exhausted`] (the search's budget).
 fn hollow_lens(
     body: &Brep,
     f: Face<'_>,
     asks: &[(FaceId, Length)],
     (about, radius, stretch): (About, f64, f64),
     tol: f64,
-) -> Option<Side> {
+    cx: &Cx<'_>,
+) -> Result<Option<Side>, OffsetError> {
     // The outward normal points to the centre or axis: an offset out (positive) shrinks it.
     let moved = radius - asked(asks, f.id()) * stretch;
     if moved <= tol {
-        return None;
+        return Ok(None);
     }
-    let pair = lens_of(f)?;
-    let (before, _) = meet_circle(body, pair, &[])?.near(about)?;
-    let (after, u) = meet_circle(body, pair, asks)?.near(about)?;
-    (before < radius - tol && after >= moved - tol).then(|| {
-        let (n, level) = about.tangent(u, moved);
-        Side::Clear { n, level }
+    let Some(pair) = lens_of(f) else {
+        return Ok(None);
+    };
+    let (Some(first), Some(last)) = (meet_circle(body, pair, &[]), meet_circle(body, pair, asks))
+    else {
+        return Ok(None);
+    };
+    // Whether the circle keeps at or above `floor` from `about`: in closed form, or searched.
+    let read = |ring: Ring, floor: f64| -> Result<Kept, OffsetError> {
+        match about {
+            About::Cone(q, w, k) if !w.is_parallel_to(ring.m, EFF_ZERO_RAD) => {
+                keeps_level(ring, (q, w, k), floor, tol, cx)
+            }
+            About::Line(q, w)
+                if !w.is_parallel_to(ring.m, EFF_ZERO_RAD)
+                    && !w.is_perpendicular_to(ring.m, EFF_ZERO_RAD) =>
+            {
+                keeps_level(ring, (q, w, 0.0), floor, tol, cx)
+            }
+            _ => Ok(match ring.near(about) {
+                Some((d, u)) if d >= floor => Kept::Clear(u),
+                Some(_) => Kept::Below,
+                None => Kept::Unknown,
+            }),
+        }
+    };
+    if read(first, radius - tol)? != Kept::Below {
+        return Ok(None);
+    }
+    let Kept::Clear(u) = read(last, moved - tol)? else {
+        return Ok(None);
+    };
+    let (n, level) = about.tangent(u, moved);
+    Ok(Some(Side::Clear { n, level }))
+}
+
+/// What [`keeps_level`] (or a closed form) shows of a circle against a level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kept {
+    /// A point of the circle lies below the level.
+    Below,
+    /// Every point lies at or above it; the unit direction square to the axis from it towards
+    /// the circle's lowest point met.
+    Clear(Vec3),
+    /// Neither shown within the resolution.
+    Unknown,
+}
+
+/// Whether the level `ρ - k t` round the circle `ring` keeps at or above `floor` (`ρ` the
+/// distance from the axis through `q` along the unit `w`, not along the circle's normal, `t`
+/// the height along it; `k = 0` for a cylinder), for a cone lens whose axis is not along its
+/// rim's, or a cylinder lens whose axis is at a slant to it (ledger-offset-34 slices 2 and 3):
+/// [`Kept::Below`] at the first point found below, [`Kept::Clear`] where a certified lower
+/// bound shows every point at or above, else [`Kept::Unknown`].
+///
+/// There is no closed form: the level's turning points round the circle are the roots of a
+/// quartic in `cos θ` (for a cone square to the circle, `(a sin θ)² = k² (a² + b²) cos² θ`
+/// with `a = v·e + r cos θ`, `b = v·m`; at a slant, a trigonometric polynomial of higher degree),
+/// and a root missed or misplaced would decide the lens wrongly. So the circle's angle is halved,
+/// branch and bound: the level is Lipschitz in space with constant `√(1 + k²)` (its gradient is
+/// the unit direction away from the axis plus `-k w`, square to it), and an arc of angle `Δ`
+/// lies within `r Δ / 2` of its middle point along the circle, so over the arc the level is at
+/// least its value there less `√(1 + k²) r Δ / 2`. An arc whose bound reaches `floor` is
+/// done; one whose bound would fall within `tol / 2` of its middle's value without reaching
+/// it is not shown. This refines by a stated error bound (not a retry), one unit of budget per
+/// arc, and stops as soon as the answer is known.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`]; [`OffsetError::Exhausted`] where the budget runs out.
+fn keeps_level(
+    ring: Ring,
+    (q, w, k): (Point3, Vec3, f64),
+    floor: f64,
+    tol: f64,
+    cx: &Cx<'_>,
+) -> Result<Kept, OffsetError> {
+    let Ring { c, m, r } = ring;
+    let Some(e) = m.cross(w).normalized().map(scx_num::math::UnitVec3::as_vec) else {
+        return Ok(Kept::Unknown);
+    };
+    let f = m.cross(e);
+    let at = |theta: f64| {
+        let (s, co) = scx_num::fmath::sin_cos(theta);
+        c + (e * co + f * s) * r
+    };
+    let cone = About::Cone(q, w, k);
+    let lip = (1.0 + k * k).sqrt() * r;
+    let mut budget = cx.budget();
+    let (mut best, mut best_at) = (f64::INFINITY, 0.0);
+    let mut arcs = vec![(0.0, core::f64::consts::TAU)];
+    while let Some((a, b)) = arcs.pop() {
+        cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+        let mid = 0.5 * (a + b);
+        let level = cone.from(at(mid));
+        if level < floor {
+            return Ok(Kept::Below);
+        }
+        if level < best {
+            (best, best_at) = (level, mid);
+        }
+        let reach = lip * 0.5 * (b - a);
+        if level - reach >= floor {
+            continue;
+        }
+        if reach <= 0.5 * tol || !(a < mid && mid < b) {
+            return Ok(Kept::Unknown);
+        }
+        arcs.push((a, mid));
+        arcs.push((mid, b));
+    }
+    let v = at(best_at) - q;
+    Ok(match (v - w * w.dot(v)).normalized() {
+        Some(u) => Kept::Clear(u.as_vec()),
+        None => Kept::Unknown,
     })
 }
 
@@ -1217,6 +1371,55 @@ mod tests {
             .fold(f64::INFINITY, f64::min);
         let (gap, _) = ring.near(About::Line(q, w)).unwrap();
         assert!(gap <= least && least - gap < 1e-6);
+    }
+
+    /// The level of a circle from a cone's axis across it (ledger-offset-34 slices 2 and 3):
+    /// the circle of radius 7 about `(0, 0, 17)` square to `z`, the cone about the line along `y`
+    /// (or at a slant) through `(-12, 0, 22)` with slope 0.05: against a 200 000-point brute
+    /// force's least level `L`, it is shown clear of `L - 1e-4` (the direction square to the
+    /// axis, towards the circle) and below `L + 1e-4` at a resolution of 1e-5; at a resolution of
+    /// 1e-3 the 1e-4 margin is not shown either way; a spent budget is an error.
+    #[test]
+    fn a_circles_level_from_a_cone_across_it_is_bounded() {
+        let ring = Ring {
+            c: Point3::new(0.0, 0.0, 17.0),
+            m: Vec3::Z,
+            r: 7.0,
+        };
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        for w in [
+            Vec3::Y,
+            Vec3::new(0.0, -0.98, 0.2) * (1.0 / 1.0004_f64.sqrt()),
+        ] {
+            let (q, k) = (Point3::new(-12.0, 0.0, 22.0), 0.05);
+            let cone = About::Cone(q, w, k);
+            let least = (0..200_000)
+                .map(|i| {
+                    let t = f64::from(i) * core::f64::consts::TAU / 200_000.0;
+                    let (s, co) = scx_num::fmath::sin_cos(t);
+                    cone.from(Point3::new(7.0 * co, 7.0 * s, 17.0))
+                })
+                .fold(f64::INFINITY, f64::min);
+            let mut keeps = |floor, tol| keeps_level(ring, (q, w, k), floor, tol, &plain.cx(&doc));
+            let Ok(Kept::Clear(u)) = keeps(least - 1e-4, 1e-5) else {
+                panic!("{w:?}: not clear below {least}");
+            };
+            assert!(u.dot(w).abs() < 1e-14 && u.x > 0.0, "{u:?}");
+            assert_eq!(keeps(least + 1e-4, 1e-5), Ok(Kept::Below));
+            assert_eq!(keeps(least - 1e-4, 1e-3), Ok(Kept::Unknown));
+        }
+        let mut spent = PlainCx::with_budget(0);
+        assert_eq!(
+            keeps_level(
+                ring,
+                (Point3::ORIGIN, Vec3::Y, 0.05),
+                0.0,
+                1e-5,
+                &spent.cx(&doc)
+            ),
+            Err(OffsetError::Exhausted)
+        );
     }
 
     /// PF1651: the certified search on a flat patch (`z = 0` over `[0, 10]²`, a bilinear net)
