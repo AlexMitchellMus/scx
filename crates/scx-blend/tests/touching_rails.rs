@@ -192,11 +192,17 @@ fn a_boss_round_touching_the_pocket_floor_round_builds_on_every_side() {
         // pin's third gap, row PF575: the touch is the middle of the run within the reach)
         for d in [0.0, 1e-5, -1e-5] {
             for (dx, dy) in sides {
-                // the boss's seam away from the touch, at it, anywhere, and next to it, inside
-                // the run within the reach (the pin's turns of 1e-5; its 1e-4 and 1e-3 leave
-                // an edge from the touch to the seam vertex the full check finds overlapping
-                // the wall's rail, on main too: coord test-gaps, PF575 hand-back)
-                for seam in [PI, 0.0, 0.6131, 1e-5, -1e-5] {
+                // the boss's seam away from the touch, at it, anywhere, and next to it: inside
+                // the run within the reach (the pin's turns of 1e-5) and, at r 1, d 0 and the
+                // sides along x as in the pin's test, past it (1e-4, 1e-3: a floor edge from the
+                // touch to the seam vertex, 6e-4 and 6e-3 long, lies within reach of the wall's
+                // rail all along and leaves it only past the seam vertex, row PF1693)
+                let far: &[f64] = if r == 1.0 && d == 0.0 && dy == 0.0 {
+                    &[1e-4, -1e-4, 1e-3, -1e-3]
+                } else {
+                    &[]
+                };
+                for &seam in [PI, 0.0, 0.6131, 1e-5, -1e-5].iter().chain(far) {
                     let case = format!("r {r} d {d:e} side ({dx}, {dy}) seam {seam}");
                     let b = pocket_with_boss(dx, dy, 2.0 * r + d, r, seam);
                     let touch = Point3::new(dx * (20.0 - r), dy * (20.0 - r), 3.0);
