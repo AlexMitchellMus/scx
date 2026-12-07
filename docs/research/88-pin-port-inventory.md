@@ -57137,6 +57137,15 @@ pin-shape: none. `p1::edgeuse_across_collapsed_face` keeps partial (its earlier 
 - Dropped as duplicates of ledger-offset-10 slice 1 (4d22e5c1): this builder's `edge_level_range` and `holes::cylinder_of` code. Dropped as already decided by ledger-offset-11 slice 1: the `Radical` rows.
 - tests: none (ledger only). sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
 
+## ledger-ops-7 port slice 1 as built (12-06, area-ledger-ops7-1): PF1886 rest, a turned run-on whose rail leaves onto another face
+
+- #19967's V then the chain at 0.4: after the V's chamfer, the chain's bottom rail (r 4.1), run on past `P` (`crease::run_past`), leaves the bottom face onto the V's bevel (edge 46, face 17) at 28.15 deg, before it meets the end plane `PQ` (32.3 deg). `turned_cap` refused `Cap` because that foot's crossing with the end plane is not on the end face's edge at `P`.
+- Now `turned_cap` accepts such a foot where the region already runs on through the end face (`past`) and the plan has that rail leaving its face past the vertex and before the crossing (`crease::leaves_past`: a Leaves on the chain whose point is on the rail's circle, turned past the end by less than the crossing). This is the turned counterpart of `line_cap`'s run-on: the region is cut by the plane, and the Boolean plus the existing `ran_past` / `strayed` checks guard the faces it changes. A leave across an edge the plan also blends is not accepted, so the one feature at 1.2 stays refused as the pin's (`TooLarge`, bands overlap): the chain's run-on would cut into the V edge it also chamfers.
+- The pin (pin probe, 303f928276): V then chain 0.4 builds at 245.84626833693514 (the one feature's), the chain alone at 1.2 builds at 242.94623865939252; scx now builds both, the first equal to the one feature to 1e-10, the second at the pin's volume to 1e-9.
+- Mapping: `fillet_cliff_overflow::cut_fillet_at_open_end` stays partial (blend area); target gains `scx_blend::crease::leaves_past`, note added. 1 ledger row.
+- Cost (instructions:u, one pinned core, best of 3, op only, release): V then chain 0.4, the chain step: pin 569.2M; main refused 32.2M; branch built 79.9M (0.14x the pin). Chain alone 1.2: pin 509.0M; main refused 45.7M; branch built 94.1M (0.18x). One feature 1.2 (refused both): main 112.972M, branch 112.976M (+4.5k, +0.004%). Work added: one angle test per plan Leave at a turned end cap whose foot's crossing is off the end face.
+- Tests: `chamfers_overlapping_near_free_ends_build_as_two_features_do` un-ignored (the pin's test, 0.25/0.4 both orders). `a_chamfer_too_large_for_its_turns_is_refused` gains the chain alone at 1.2 (Solid, the pin's volume). Removed: none. scx-blend crease/overflow/turned/cap/roll + chamfers_meet_near_free_ends: 267 passed. t_rig fillets/ (SCX_RIG_ONLY, SCCACHE_RECACHE=1): all 919 lines as in rig_count.txt.
+- sampled: none. retries: none. slow-downs: none (refused case +0.004%; built cases were refusals). solidcore bugs: none. pin-shape: none.
 ## ledger-blend-18 port slice 1 as built (12-06): a shoulder round rolls over a flat ring (PF1919, pin #26154)
 
 The pin's #26154 (#26081): a stepped shaft (a cylinder of radius 2.095 standing on one of 4.49475), its inner (concave) shoulder rounded 1.8, then its outer (convex) shoulder rounded `r2`. The inner round leaves a flat ring 0.59975 wide; past that the outer round's ball rolls off the ring onto the inner round's torus. The pin builds r2 0.59, 0.6, 0.61, 0.7 and 1.0 at the Pappus volume; scx built 0.59 and refused the rest `Unrolled { Off, Rollover }` (the crease route, which does not roll over).
@@ -57203,6 +57212,18 @@ Test and ledger only. `fillet_geom::p5::calc_rail_limited_fillet_pair` and `spli
 
 sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none. pin-shape: none.
 
+## ledger-ops-7 port slice 2 as built (12-06, area-ledger-ops7-2): PF1916 part 1, an ellipse's and a cylinder helix's pcurves laid flat
+
+- The pin's `develop::flat_face` rebuilds each use's pcurve in its radians uv (`pcurves_within`), where a helix on a cylinder is a straight pcurve and its chart lays it as a line; other curves get fitted spline pcurves. scx reads the use's own pcurve in the arcs uv; `body_flat` refused every kind other than a line, a circle, a NURBS curve and a flat angle line (`NoExactImage`).
+- Now (ruled 12-07 by the coordinator, route (a), exact per kind):
+  - an `Ellipse2` pcurve has its exact conic form, quarter arcs on the arcs parameter of its angle, as a circle's (`body_flat::conic`, shared by both);
+  - a helix's `AngleLine2` (rate != 0) is kept as itself (`flat_face::UvPiece::Angle`, the use's run) and laid by the chart: on a cylinder whose angle is `u` on the line's own arcs, the line between its ends' flat images, exact because the chart is linear in the angle and the helix's height affine in it (`flat_face::angle_edge`); run past a turn, on a cone (a spiral) or anywhere else it stays `NoExactImage`.
+  - `develop_face` takes `&[Vec<UvPiece>]` (a NURBS pcurve converts with `From`); `UvPiece::along` runs a piece with its loop. A B-spline face never carries an angle line; one would be `NoExactImage`.
+- Left (PF1916 part 2): a helix on a cone, an `AngleWave2` (a plane's oblique section of a cylinder, on the cylinder) and `OnChart` pcurves, as certified spans from their closed-form flat images.
+- Mapping: `develop::flat_face` ported -> partial (target gains `scx_sheetmetal::flat_face::UvPiece`), note says what is left. 1 ledger row.
+- Tests (truth: the cylinder's isometry, the ellipse's equation): `flat_face::tests::a_helix_on_a_cylinder_lies_flat_as_a_line` (three radii/depths: the line from (0,0) to (r_n, 2), length hypot(r_n, 2) to 1e-12, and the reversed use the same line reversed), `a_helix_off_a_cylinder_or_past_a_turn_is_refused` (past a turn, on a cone: NoExactImage), `body_flat::tests::an_ellipse_pcurve_has_its_exact_form` (both senses: 65 points on the ellipse to 1e-14, ends the ellipse's), `an_angle_line_is_laid_by_its_chart`. The flat_face unit tests call `develop_face` through a NURBS wrapper. Removed: none. scx-sheetmetal: 248 tests pass; clippy clean.
+- Cost: the cases moved were refusals with no pin-recorded case reaching them (no corpus case flattens such a face); the added work is one match arm per pcurve and, for a helix, two chart points (closed form). Not measured beyond that: no case to measure.
+- sampled: none. retries: none. slow-downs: none known (no case reaches it; work added is closed form). solidcore bugs: none. pin-shape: none.
 ## ledger-blend-19 port slice 1 as built (12-06, area-ledger-blend-19): a fading round named (pin #22694), tied chamfer sides (pin #25844)
 
 - `fillet_standard_solver::p1::sector_fades` -> `scx_blend::chain::fades`, called by `plan` for each asked edge (whole). A constant round (`Size::Radius`) whose faces touch at the edge's middle (`Smooth` or `Osculating` there) and meet at an angle, on one side, at the edge's eighths now refuses `TraceError::RoundFades { edge, at }` (kind Unsupported, name `trace_round_fades`), naming the middle's point. Before, it was refused as a smooth edge. A chamfer keeps the smooth refusal: the pin names the fade only in its constant-radius solver. The eighths are the pin's own reading; they name a refusal and never let a round build. Test: tests/round_fades.rs, the pin's `a_round_of_a_loft_rim_fades_where_the_loft_touches_the_post`. The loft from the r25 circle at z 0 to the r15 circle at z 30, joined with the r15 post, is 16750 pi (Cavalieri) to 1e-9. The round of 1 is refused at (0, 0, 30) to 1e-9. The chamfer of 1 keeps `Smooth`.
@@ -57339,3 +57360,27 @@ The offset-of-revolution arm of `extended_in_turn`, and the mate route's dispatc
   aim 1e-2, net of building the offset): before (u sides through `extend_offset_by_distance`)
   4969M, after 5396M (1.09x with three refits for four, the cause not profiled; the
   result differs, on the offset torus where before it left it). The pin was not measured on it.
+## ledger-boolean-5 slice 1 as built (12-06)
+
+PF1892: the full roll-over fin at r=0.99999 (scx-blend tests/full_roll_over.rs) built no body: the crease
+Boolean gave Defect Trace on face 11. The round's rail line x=0.99999 at z=5 crosses the far rim circle
+(radius 10 about (-9,0)) at y=+-0.0141, 0.028 apart, the circle within the coincidence of the round between
+them. Stage 2 reads each operand's edge against the other's face as one tangent touch, so one section
+curve's open end at y=+0.0141 had no point of its own and `spread_end` spread it onto the touch 0.028 away;
+two cut ends then met at one vertex with geometry apart and the face walk revisited a half-edge.
+
+Fix (scx-boolean faceface.rs, `spread_end` + new `meets_again`): an open end that lies on an edge of each
+side through the merged point is where those two edges meet again, not the dip's crossing with a third
+surface; `spread_end` leaves it, and `edge_end` gives it a point of its own (the PF1124 route). Spreading
+instead to the nearest touch built a body 3.7e-8 relative off the pin and was rejected. No tolerance raised.
+
+- tests: scx-blend full_roll_over a_rail_leaving_twice_beside_a_tangent_touch_builds_as_the_pin un-ignored
+  (matches the pin's volume within 1e-9); scx-boolean tests/rail_twice.rs (fin minus the r=0.99999 round
+  tool, volume taken off against a Gauss-Legendre quadrature of the closed-form corner area, 1e-9 relative).
+  None removed.
+- cost: finfar round r=0.99999, op plus one volume: pin ~3,604M instructions, scx ~376.5M (~0.10x); main
+  refused the case.
+- ledger: process_full_roll_over (blend) note updated; stays partial for PF1891.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: `meets_again` runs up to one `edge_foot` per edge the merged point is on, only when a
+  `spread_end` candidate passes its mid test (rare path); not measured beyond this case.

@@ -4274,6 +4274,16 @@ fn spread_end(
                 if face_foot(other.face, other.side, mid, budget, stop)?.distance > within {
                     continue;
                 }
+                // An end on an edge of each side through the point is where the two edges
+                // meet again, not the dip's crossing with a third surface: a point of its own
+                // (`edge_end`), as the meet at the point is (PF1892: a round's rail line
+                // crossing the far rim circle of its body's top twice, 0.028 apart, the
+                // circle within the coincidence of the round between them; stage 2 reads
+                // each operand's edge against the other's face as one touch, and spread to
+                // either, the section's end there stood 0.014 or 0.028 off its vertex).
+                if meets_again(ops, q, p, reach, budget, stop)? {
+                    return Ok(None);
+                }
                 let proved = match Extent1d::new(tq.min(tp), tq.max(tp)) {
                     Some(over) => match curve_surface_gap(
                         e,
@@ -4301,6 +4311,37 @@ fn spread_end(
         }
     }
     Ok(None)
+}
+
+/// Whether `p` lies within `reach` of an edge of each side that the merged point `q` is on:
+/// those two edges, which meet at `q`, meet again at `p` ([`spread_end`]).
+fn meets_again(
+    ops: Operands<'_>,
+    q: &Point,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for (side, on) in Side::BOTH.into_iter().zip(&q.on) {
+        let mut found = false;
+        for o in on {
+            let On::Edge { edge, .. } = *o else {
+                continue;
+            };
+            let Some(ed) = ops.of(side).edge(edge) else {
+                continue;
+            };
+            if edge_foot(ed, side, p, reach, budget, stop)?.is_some_and(|f| f.distance <= reach) {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The edges of `mine`'s side a merged point's members `on` put it on, each with the edge's
