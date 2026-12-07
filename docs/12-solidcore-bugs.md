@@ -2094,6 +2094,15 @@ Evidence: scx-blend tests/corner.rs `three_unequal_rounds_at_a_corner_set_back_a
 
 Evidence: scx-blend tests/two_distance_conic.rs `two_distance_fillet_refuses_faces_not_straight_in_section`; research 88 "ledger-blend-21 slice 2 as built".
 
+### `spline-prism-top-rim-volume`
+
+**The pin's round of a spline-walled prism's top rim takes off about half the volume it should.** The prism 10 high on the profile `(0, 0)`, `(20, 0)`, `(20, 10)`, a cubic over `(15, 16)` and `(5, 16)` to `(0, 10)`, back to `(0, 0)` (2630 mm^3, its spline wall a NURBS face); its four top-rim edges rounded 1 in one ask, `Corners::Filled`.
+- The truth: the profile is convex and the vertical edges stay sharp, so the rounds mitre and the body's section at height `9 + h` is the profile eroded by `1 - sqrt(1 - h^2)`. Integrating the eroded area (Simpson along the cubic's parallel curve, Gauss-Legendre over the height) takes off 13.0991897529, so the body is 2616.9008102471 (converged to 1e-10). A first estimate by Steiner's polynomial gives 2616.90073: it leaves out the curvature terms at the line-cubic corners.
+- The pin (303f928276, probe): 10 faces, 24 edges and 16 vertices, 2622.6633666444864. That takes off 7.34 of the 13.10.
+- scx: 2616.9008102518, Class::Solid, 4.7e-9 from the truth.
+
+Evidence: scx-blend tests/spline_prism_rim.rs `a_spline_prism_s_top_rim_round_takes_off_the_eroded_profile` (row PF1934).
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

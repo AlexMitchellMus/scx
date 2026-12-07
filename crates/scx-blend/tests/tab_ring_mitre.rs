@@ -177,9 +177,15 @@ fn rounds_overlapping_past_a_tab_corner_are_refused() {
         let both = [ask(chain.to_vec(), 1.4), ask(vec![rim_edge], rim)];
         let got = blend_with(&holed, &both, &options, &mut cx);
         let err = got.expect_err(&format!("hole at {centre:?} is built"));
-        // the pin names it `NoRoom`; scx names the round that would break through, and where
+        // the pin names it `NoRoom`; scx names the round that would break through, and where,
+        // or, for the lens's rim, whose rail lies wholly inside the chain's band on the top,
+        // the two bands (`touch::rail_in_band`, before the build)
         assert!(
-            matches!(err, scx_blend::InsertError::BreaksThrough(_)),
+            matches!(
+                err,
+                scx_blend::InsertError::BreaksThrough(_)
+                    | scx_blend::InsertError::BandsCross { .. }
+            ),
             "hole at {centre:?}: {err:?}"
         );
         let alone = blend_with(&holed, &[ask(vec![rim_edge], rim)], &options, &mut cx)

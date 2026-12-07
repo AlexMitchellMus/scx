@@ -29,7 +29,8 @@
 //! - every coefficient of `g` past its bound and of one sign: no silhouette there (the
 //!   normal cone misses the plane normal to the sight), dropped;
 //! - every coefficient within its bound: the square is seen edge-on, refused
-//!   ([`Refusal::EdgeOn`]);
+//!   ([`Refusal::EdgeOn`]), unless the whole surface was first proved an extrusion along the
+//!   sight (below);
 //! - an edge of the square on the face's parameter rim within the bound: the silhouette may
 //!   run along the rim, refused ([`Refusal::AlongEdge`]);
 //! - `g_t` (or `g_s`) of one sign: at most one root on each column (row), a graph square;
@@ -50,6 +51,13 @@
 //! arcs, linked through their crossings within a cell and by place across cells; its
 //! `deviation` is the largest vertex distance plus the sag, both ways (the silhouette
 //! between two vertices is a graph over the chord).
+//!
+//! **Extrusions along the sight.** Before any square, the net is checked for an extrusion
+//! along `d` (PF1928): every ruling of a degree direction (the control points of a fixed
+//! index of the other) parallel to `d`, its weights equal. Such a surface is seen edge-on
+//! everywhere (`n · d ≡ 0`), its image is a curve, and every point of that image is the image
+//! of a boundary point of the face, so it has no silhouette beyond its own edges
+//! ([`along_sight`]); as the analytic path's cylinder seen along its axis, none is returned.
 //!
 //! **Completeness.** Every square is dropped by its sign or traced, so no piece of the
 //! silhouette is missed, however small; there is no sampling grid.
@@ -247,11 +255,15 @@ pub fn trace_silhouettes(
     let Ok(whole) = surface.to_nurbs(over) else {
         return refused(Refusal::NoForm, surface.point(over.mid()));
     };
+    let floor = accuracy.length().mm() / 64.0;
+    // An extrusion along the sight has no silhouette beyond its edges (module docs).
+    if along_sight(&whole, *sight, floor) {
+        return Ok(Ok(Vec::new()));
+    }
     let mut us = breaks(&whole, ParamAxis::U, over.x_min(), over.x_max());
     let mut vs = breaks(&whole, ParamAxis::V, over.y_min(), over.y_max());
     // A rim strip thinner than the trace's floor (`over` ending a rounding past a knot) is
     // left out, and `over` ends at the knot: its field is below its rounding everywhere.
-    let floor = accuracy.length().mm() / 64.0;
     thin_ends(surface, &mut us, &vs, ParamAxis::U, floor);
     thin_ends(surface, &mut vs, &us, ParamAxis::V, floor);
     let (Some(&u_lo), Some(&u_hi), Some(&v_lo), Some(&v_hi)) =
@@ -296,6 +308,77 @@ pub fn trace_silhouettes(
         .into_iter()
         .filter_map(|chain| output(surface, chain))
         .collect()))
+}
+
+/// Whether `n` is proved an extrusion along the sight `d` (unit) within `floor`: its rulings
+/// along `u` or along `v` are parallel to `d` and their weights equal, so closely that every
+/// point of the image of the surface over any region of its domain lies within `floor` of
+/// the image of a boundary point of that region ([`sight_ruled`]). Such a face has no
+/// silhouette apart from its edges' images; the pin's grid of `n · d` reads noise there.
+fn along_sight(n: &NurbsSurface<3>, d: Vec3, floor: f64) -> bool {
+    [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .any(|axis| sight_ruled(n, d, axis).is_some_and(|e| 2.0 * e <= floor))
+}
+
+/// For rulings running along `axis` (the control points sharing the other index), a bound
+/// `e` such that the image of `S(u, v)` under the projection `π(x) = x - (x · d) d` lies
+/// within `e` of `γ(o) = Σ_k R_k(o) π(P_k0)`, the rational combination of the rulings' first
+/// points over the other parameter `o` alone. `None` when a weight is not positive and
+/// finite or a weight along a ruling is twice its first or more.
+///
+/// Write `P_km` for the `m`-th point of ruling `k` and `w_km = w_k0 (1 + δ_km)`, `|δ| <= δ`.
+/// `π(S) = Σ R_km π(P_km)`, with `R_km` the rational basis; the part `Σ R_km π(P_km - P_k0)`
+/// is at most `ε`, the largest `|π(P_km - P_k0)|`. The rest is `Σ_k (Σ_m R_km) π(P_k0)`, and
+/// `Σ_m R_km` is within a factor `(1 ± δ) / (1 ∓ δ)` of `R_k(o)`, so it differs from `γ(o)`
+/// by at most `2δ / (1 - δ)` times the largest `|π(P_k0) - π(P_00)|` (the differences sum
+/// to zero). The control data's own rounding (`gamma(32 + 8 (p + q))` of their size, module
+/// docs) and the projection's are added, for two points each at most `√3` times the largest
+/// coordinate.
+///
+/// A region of the domain meets every line of fixed `o` across it at boundary points of
+/// the region, which lie within `e` of the same `γ(o)`: so the region's image is within `2e`
+/// of its boundary's image.
+fn sight_ruled(n: &NurbsSurface<3>, d: Vec3, axis: ParamAxis) -> Option<f64> {
+    let net = n.points();
+    let (rows, cols) = (net.nrows(), net.ncols());
+    // ruling `k`'s `m`-th point, as (row, column); rows run along `u`
+    let (lines, len) = match axis {
+        ParamAxis::U => (cols, rows),
+        ParamAxis::V => (rows, cols),
+    };
+    let at = |k: usize, m: usize| match axis {
+        ParamAxis::U => (m, k),
+        ParamAxis::V => (k, m),
+    };
+    let point = |(i, j): (usize, usize)| -> Option<(Vec3, f64)> {
+        let [x, y, z] = *net.get(i, j)?;
+        let w = match n.weights() {
+            Some(ws) => *ws.get(i, j)?,
+            None => 1.0,
+        };
+        (w > 0.0 && w.is_finite()).then_some((Vec3::new(x, y, z), w))
+    };
+    let flat = |x: Vec3| x - d * x.dot(d);
+    let (origin, _) = point(at(0, 0))?;
+    let origin = flat(origin);
+    let (mut rule, mut skew, mut spread, mut reach) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    for k in 0..lines {
+        let (base, wb) = point(at(k, 0))?;
+        spread = spread.max((flat(base) - origin).length());
+        for m in 0..len {
+            let (q, w) = point(at(k, m))?;
+            rule = rule.max(flat(q - base).length());
+            skew = skew.max((w / wb - 1.0).abs());
+            reach = reach.max(q.x.abs().max(q.y.abs()).max(q.z.abs()));
+        }
+    }
+    if skew >= 1.0 {
+        return None;
+    }
+    let (p, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+    let e = up(rule + 2.0 * skew / (1.0 - skew) * spread + gamma(40 + 8 * (p + q)) * 4.0 * reach);
+    e.is_finite().then_some(e)
 }
 
 /// A NURBS surface restricted to `[u0, u1]` in `u` over its whole `v` domain, to cut a

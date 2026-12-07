@@ -346,14 +346,14 @@ fn twisted_patch() -> Surface {
     ])
 }
 
-/// A plane seen edge-on is all silhouette: refused by name (the pin: every point lies on
-/// the curve).
+/// A plane seen edge-on across its net's rulings is all silhouette: refused by name (the
+/// pin: every point lies on the curve).
 #[test]
 fn a_plane_seen_edge_on_is_refused() {
     let r = trace_silhouettes(
         &flat(),
         &unit_square(),
-        unit(v(1.0, 0.0, 0.0)),
+        unit(v(1.0, 1.0, 0.0)),
         acc(1e-6),
         &mut Budget::unlimited(),
         &Stop::new(),
@@ -362,6 +362,29 @@ fn a_plane_seen_edge_on_is_refused() {
     .unwrap_err();
     assert_eq!(r.why, Refusal::EdgeOn);
     assert!(r.at.z.abs() < 1e-12);
+}
+
+/// PF1928: a plane seen along one of its net's rulings is an extrusion along the sight: its
+/// image is a segment, the image of its edges, so it has no silhouette (as an analytic
+/// plane), along either parameter.
+#[test]
+fn a_plane_seen_along_its_rulings_has_none() {
+    for d in [v(1.0, 0.0, 0.0), v(0.0, -1.0, 0.0)] {
+        let mut budget = Budget::unlimited();
+        let got = trace_silhouettes(
+            &flat(),
+            &unit_square(),
+            unit(d),
+            acc(1e-6),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(got.is_empty());
+        // Decided on the net, before any square.
+        assert_eq!(budget.used(), 0);
+    }
 }
 
 /// A plane seen from above or obliquely has no silhouette (the pin: no point on the curve,
@@ -727,6 +750,38 @@ fn a_silhouette_along_a_knot_line_is_one_curve() {
                 let q = map.apply(p(0.0, 2.0, z));
                 assert!(to_polyline(&got[0], q) <= 1e-12, "{rows}");
             }
+        }
+    }
+}
+
+/// PF1928: the half cylinder seen along its axis (a rational arc extruded along the sight,
+/// as a thread's flank seen from the top) is edge-on everywhere and has no silhouette
+/// beyond its edges, with its frame's rounding in the net; a sight a thousandth off the axis
+/// still traces the middle generator.
+#[test]
+fn a_rational_extrusion_seen_along_its_rulings_has_none() {
+    for f in [
+        Frame::new(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap(),
+        tilted(p(0.0, 0.0, 0.0)),
+        tilted(p(1.0, -2.0, 3.0)),
+        Frame::new(p(0.1, 0.7, -0.3), v(1.0, 2.0, 3.0), v(1.0, -0.4, 0.9)).unwrap(),
+    ] {
+        for rows in [1, 2, 5] {
+            let (s, over) = half_cylinder(&f, rows);
+            for d in [*f.z(), -*f.z()] {
+                let mut budget = Budget::unlimited();
+                let got =
+                    trace_silhouettes(&s, &over, unit(d), acc(1e-5), &mut budget, &Stop::new())
+                        .unwrap()
+                        .unwrap();
+                assert!(got.is_empty(), "{rows}: {got:?}");
+                assert_eq!(budget.used(), 0);
+            }
+            let off = *f.z() + *f.x() * 1e-3;
+            let got = trace(&s, &over, off, 1e-5);
+            assert_eq!(got.len(), 1, "{rows}: {got:?}");
+            let q = f.to_affine().apply(p(0.0, 2.0, 0.0));
+            assert!(to_polyline(&got[0], q) <= 1e-9, "{rows}");
         }
     }
 }

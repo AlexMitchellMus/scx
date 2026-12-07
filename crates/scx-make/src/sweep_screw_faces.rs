@@ -114,12 +114,14 @@ pub(crate) fn screw(body: &Brep, h: &Helical, cx: &mut Cx<'_>) -> Result<Swept, 
 }
 
 /// Whether the union reads the screw wall of every edge of the front piece `face`: a line
-/// (the closed forms of a line on a screwed line, PF1577) or a circle about the screw's axis
-/// square to it (whose screw wall is its cylinder); a seam stands no wall. The wall of any other curve (an arc
-/// beside the axis, a helical mill's rim) is a procedural net the union reads only by its
-/// patches, which leave the piece's own edge on it undecided (`NurbsIntersection`): refused
-/// up front, before anything is built, until the union reads it (PF1917; the pin builds
-/// these).
+/// (the closed forms of a line on a screwed line, PF1577), a circle about the screw's axis
+/// square to it (whose screw wall is its cylinder), or, on a plane piece, a circle beside the
+/// axis square to it (a level arc: `scx_surface`'s closed forms of a level or upright curve
+/// against a level circle's screw wall, and of a circle against an upright line's, PF1917);
+/// a seam stands no wall. The wall of any other curve, or of an arc beside the axis on a
+/// curved piece (the front half of a rod beside the axis: its two pieces' walls on the shared
+/// rim meet in a procedural pair the union does not resolve, `SsiPair`), is refused up front,
+/// before anything is built (PF1917's remainder; the pin builds these).
 ///
 /// # Errors
 ///
@@ -132,6 +134,8 @@ fn read(face: Face<'_>, h: &Helical) -> Result<(), SweepSolidError> {
             .count()
             > 1
     };
+    // a plane piece: its arcs square to the axis are level (their walls' closed forms, PF1917)
+    let flat = matches!(face.surface(), Surface::Plane(_));
     let ok = face.uses().all(|u| {
         seam(&u)
             || match u.edge().shape() {
@@ -143,7 +147,7 @@ fn read(face: Face<'_>, h: &Helical) -> Result<(), SweepSolidError> {
                 EdgeShape::Curve {
                     curve: Curve::Circle(c),
                     ..
-                } => about(c.frame(), h) == Some(true),
+                } => about(c.frame(), h) == Some(true) || (flat && about(c.frame(), h).is_some()),
                 EdgeShape::Curve { .. } => false,
             }
     });
