@@ -453,42 +453,42 @@ solidcore::develop::edge::develop_edge	solidcore-kernel	develop/edge.rs	1004	11	
 solidcore::develop::edge::holds_unit_vector	solidcore-kernel	develop/edge.rs	1028	4	sheetmetal	ported	scx_sheetmetal::spline_edge::holds_unit_vector		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
 solidcore::develop::edge::FlatSpan::point	solidcore-kernel	develop/edge.rs	1061	12	sheetmetal	ported	scx_sheetmetal::spline_edge::FlatSpan::point		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): returns a Point2
 solidcore::develop::edge::FlatSpan::seg	solidcore-kernel	develop/edge.rs	1076	12	sheetmetal	replaced	scx_sheetmetal::spline_edge::FlatSpan::bezier		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): an scx_planar::Segment::Cubic
-solidcore::develop::face::along	solidcore-kernel	develop/face.rs	97	15	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::flip	solidcore-kernel	develop/face.rs	114	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::flip_vec	solidcore-kernel	develop/face.rs	119	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::grow	solidcore-kernel	develop/face.rs	124	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::control_growth	solidcore-kernel	develop/face.rs	131	15	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::grow_vector	solidcore-kernel	develop/face.rs	148	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::FlatEdge::ends	solidcore-kernel	develop/face.rs	158	4	sheetmetal	replaced	scx_sheetmetal::Followed	JUDGED	newcalls2-3	newcalls2 slice 3 (12-06): SolidCraft's sheet flat chart (plane, roll, cone in the sheet's own parameters) is scx_sheetmetal::Chart; follow keeps a line/arc/conic/Bezier kind where the chart does, else Hermite cubics within the Aim (Followed.deviation)
-solidcore::develop::face::FlatEdge::bound	solidcore-kernel	develop/face.rs	165	8	sheetmetal	replaced	scx_sheetmetal::Followed::deviation	JUDGED	newcalls2-3	newcalls2 slice 3 (12-06): SolidCraft's sheet flat chart (plane, roll, cone in the sheet's own parameters) is scx_sheetmetal::Chart; follow keeps a line/arc/conic/Bezier kind where the chart does, else Hermite cubics within the Aim (Followed.deviation)
-solidcore::develop::face::FlatEdge::moved	solidcore-kernel	develop/face.rs	179	58	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::FlatEdge::mirrored	solidcore-kernel	develop/face.rs	240	37	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::mirror_seg	solidcore-kernel	develop/face.rs	280	38	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::mirror_curve	solidcore-kernel	develop/face.rs	320	15	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::FlatFace::moved	solidcore-kernel	develop/face.rs	342	9	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::FlatFace::mirrored	solidcore-kernel	develop/face.rs	354	9	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::FlatFace::bound	solidcore-kernel	develop/face.rs	366	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::develop_face	solidcore-kernel	develop/face.rs	384	22	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::develop_certified_face	solidcore-kernel	develop/face.rs	415	28	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::no_image	solidcore-kernel	develop/face.rs	447	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::apart	solidcore-kernel	develop/face.rs	451	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::reversed_edge	solidcore-kernel	develop/face.rs	456	44	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::end_samples	solidcore-kernel	develop/face.rs	502	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::over_disc	solidcore-kernel	develop/face.rs	508	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::arcs_agree	solidcore-kernel	develop/face.rs	518	47	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::arc_against_line	solidcore-kernel	develop/face.rs	570	29	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::control_samples	solidcore-kernel	develop/face.rs	601	43	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::compare	solidcore-kernel	develop/face.rs	647	13	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::dist_to_segment	solidcore-kernel	develop/face.rs	662	10	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::clamped	solidcore-kernel	develop/face.rs	675	17	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::same_knots	solidcore-kernel	develop/face.rs	694	38	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::against_line	solidcore-kernel	develop/face.rs	735	15	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::is_line	solidcore-kernel	develop/face.rs	752	9	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::same_image	solidcore-kernel	develop/face.rs	780	71	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::closed	solidcore-kernel	develop/face.rs	856	17	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::flat_ends	solidcore-kernel	develop/face.rs	883	67	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::face::flat_edge	solidcore-kernel	develop/face.rs	958	21	sheetmetal	replaced	scx_sheetmetal::Chart::follow	JUDGED	newcalls2-3	newcalls2 slice 3 (12-06): SolidCraft's sheet flat chart (plane, roll, cone in the sheet's own parameters) is scx_sheetmetal::Chart; follow keeps a line/arc/conic/Bezier kind where the chart does, else Hermite cubics within the Aim (Followed.deviation)
-solidcore::develop::face::straight	solidcore-kernel	develop/face.rs	982	9	sheetmetal	replaced	scx_sheetmetal::Chart::follow	JUDGED	newcalls2-3	newcalls2 slice 3 (12-06): SolidCraft's sheet flat chart (plane, roll, cone in the sheet's own parameters) is scx_sheetmetal::Chart; follow keeps a line/arc/conic/Bezier kind where the chart does, else Hermite cubics within the Aim (Followed.deviation)
+solidcore::develop::face::along	solidcore-kernel	develop/face.rs	97	15	sheetmetal	ported	scx_sheetmetal::flat_face::along		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); through NurbsCurve::reversed
+solidcore::develop::face::flip	solidcore-kernel	develop/face.rs	114	3	sheetmetal	ported	scx_sheetmetal::flat_face::flip		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::flip_vec	solidcore-kernel	develop/face.rs	119	3	sheetmetal	ported	scx_sheetmetal::flat_face::flip_vec		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::grow	solidcore-kernel	develop/face.rs	124	4	sheetmetal	ported	scx_sheetmetal::flat_face::grow		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::control_growth	solidcore-kernel	develop/face.rs	131	15	sheetmetal	ported	scx_sheetmetal::flat_face::control_growth		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::grow_vector	solidcore-kernel	develop/face.rs	148	3	sheetmetal	ported	scx_sheetmetal::flat_face::grow_vector		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::FlatEdge::ends	solidcore-kernel	develop/face.rs	158	4	sheetmetal	ported	scx_sheetmetal::flat_face::FlatEdge::ends		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); also the sheet chart's scx_sheetmetal::Followed (newcalls2-3)
+solidcore::develop::face::FlatEdge::bound	solidcore-kernel	develop/face.rs	165	8	sheetmetal	ported	scx_sheetmetal::flat_face::FlatEdge::bound		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); also scx_sheetmetal::Followed::deviation (newcalls2-3)
+solidcore::develop::face::FlatEdge::moved	solidcore-kernel	develop/face.rs	179	58	sheetmetal	ported	scx_sheetmetal::flat_face::FlatEdge::moved		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); an arc is centre/ends/sense, so its growth is its three points'
+solidcore::develop::face::FlatEdge::mirrored	solidcore-kernel	develop/face.rs	240	37	sheetmetal	ported	scx_sheetmetal::flat_face::FlatEdge::mirrored		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::mirror_seg	solidcore-kernel	develop/face.rs	280	38	sheetmetal	replaced	scx_sheetmetal::flat_face::FlatEdge::mirrored		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); only lines and arcs are the exact class (FlatEdge::Line/Arc), the other Seg2 kinds are unrepresentable
+solidcore::develop::face::mirror_curve	solidcore-kernel	develop/face.rs	320	15	sheetmetal	ported	scx_sheetmetal::flat_face::mirror_curve		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::FlatFace::moved	solidcore-kernel	develop/face.rs	342	9	sheetmetal	ported	scx_sheetmetal::flat_face::FlatFace::moved		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::FlatFace::mirrored	solidcore-kernel	develop/face.rs	354	9	sheetmetal	ported	scx_sheetmetal::flat_face::FlatFace::mirrored		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::FlatFace::bound	solidcore-kernel	develop/face.rs	366	7	sheetmetal	ported	scx_sheetmetal::flat_face::FlatFace::bound		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::develop_face	solidcore-kernel	develop/face.rs	384	22	sheetmetal	ported	scx_sheetmetal::flat_face::develop_face		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); cylinder non-iso pcurves are certified spans (arcs uv), within target of the exact image
+solidcore::develop::face::develop_certified_face	solidcore-kernel	develop/face.rs	415	28	sheetmetal	ported	scx_sheetmetal::flat_face::develop_certified_face		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::no_image	solidcore-kernel	develop/face.rs	447	3	sheetmetal	replaced	scx_sheetmetal::flat_face::FaceRefusal::NoExactImage		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); typed refusal
+solidcore::develop::face::apart	solidcore-kernel	develop/face.rs	451	3	sheetmetal	ported	scx_sheetmetal::flat_face::apart		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); FaceRefusal::ImagesApart
+solidcore::develop::face::reversed_edge	solidcore-kernel	develop/face.rs	456	44	sheetmetal	ported	scx_sheetmetal::flat_face::reversed_edge		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::end_samples	solidcore-kernel	develop/face.rs	502	4	sheetmetal	ported	scx_sheetmetal::flat_face::end_samples		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::over_disc	solidcore-kernel	develop/face.rs	508	4	sheetmetal	ported	scx_sheetmetal::flat_face::over_disc		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::arcs_agree	solidcore-kernel	develop/face.rs	518	47	sheetmetal	ported	scx_sheetmetal::flat_face::arcs_agree		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); radius/start/sweep read from the arc's points (arc_data), data error (3+pi) bound
+solidcore::develop::face::arc_against_line	solidcore-kernel	develop/face.rs	570	29	sheetmetal	ported	scx_sheetmetal::flat_face::arc_against_line		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::control_samples	solidcore-kernel	develop/face.rs	601	43	sheetmetal	ported	scx_sheetmetal::flat_face::control_samples		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); Bezier points via FlatSpan::bezier
+solidcore::develop::face::compare	solidcore-kernel	develop/face.rs	647	13	sheetmetal	ported	scx_sheetmetal::flat_face::compare		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::dist_to_segment	solidcore-kernel	develop/face.rs	662	10	sheetmetal	ported	scx_sheetmetal::flat_face::dist_to_segment		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::clamped	solidcore-kernel	develop/face.rs	675	17	sheetmetal	replaced	scx_nurbs::KnotVector::is_clamped		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::same_knots	solidcore-kernel	develop/face.rs	694	38	sheetmetal	ported	scx_sheetmetal::flat_face::same_knots		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::against_line	solidcore-kernel	develop/face.rs	735	15	sheetmetal	ported	scx_sheetmetal::flat_face::against_line		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::is_line	solidcore-kernel	develop/face.rs	752	9	sheetmetal	replaced	scx_sheetmetal::flat_face::same_image		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); a match on FlatEdge::Line
+solidcore::develop::face::same_image	solidcore-kernel	develop/face.rs	780	71	sheetmetal	ported	scx_sheetmetal::flat_face::same_image		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::closed	solidcore-kernel	develop/face.rs	856	17	sheetmetal	ported	scx_sheetmetal::flat_face::closed		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07)
+solidcore::develop::face::flat_ends	solidcore-kernel	develop/face.rs	883	67	sheetmetal	replaced	scx_sheetmetal::flat_face::FlatEdge::ends		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); FlatEnds folded into ends()
+solidcore::develop::face::flat_edge	solidcore-kernel	develop/face.rs	958	21	sheetmetal	ported	scx_sheetmetal::flat_face::flat_edge		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); also the sheet chart's scx_sheetmetal::Chart::follow (newcalls2-3)
+solidcore::develop::face::straight	solidcore-kernel	develop/face.rs	982	9	sheetmetal	ported	scx_sheetmetal::flat_face::straight		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 8 (12-07); also scx_sheetmetal::Chart::follow (newcalls2-3)
 solidcore::develop::flat::Flat::cells	solidcore-kernel	develop/flat.rs	67	3	sheetmetal	ported	scx_sheetmetal::SplineFlat::cells		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
 solidcore::develop::flat::Flat::nurbs	solidcore-kernel	develop/flat.rs	73	3	sheetmetal	replaced	scx_sheetmetal::SplineFlat::surface		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): borrows the certified NurbsSurface instead of copying its net
 solidcore::develop::flat::Flat::covers	solidcore-kernel	develop/flat.rs	79	3	sheetmetal	ported	scx_sheetmetal::SplineFlat::covers		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
