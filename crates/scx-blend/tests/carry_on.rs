@@ -390,3 +390,30 @@ fn faces_written_as_nurbs_planes_carry_on_as_their_planes() {
         assert!(rel(v, want) < 1e-9, "L {n:?}: {v} against {want}");
     }
 }
+
+/// Row `PF1926`, its rest: with the groove's top written as the NURBS image of its plane, the
+/// top front edges are refused, as the pin refuses them (`TooLarge` at the edges' middle, a
+/// probe on pin 303f928276 with the top, or the front, as a degree-1 spline; the plane top
+/// builds there). Carrying them on would flatten the top, whose edge on the groove's chamfer is
+/// an arc, beyond the pin (filed for later); the refusal is typed (`Unrolled`) and nothing is made.
+#[test]
+fn a_groove_top_written_as_a_nurbs_plane_keeps_its_refusal_as_the_pins() {
+    let grooved = groove(Kind::Chamfer, 0.5);
+    let ends = [p(-20.0, 0.0, 40.0), p(20.0, 0.0, 40.0)];
+    let top = as_nurbs(&grooved, p(0.0, 0.0, 40.0), Vec3::new(0.0, 0.0, 1.0));
+    for (size, section) in [
+        (Size::Chamfer(Chamfer::Equal(mm(0.5))), Section::Chord),
+        (Size::Radius(mm(1.0)), Section::Circle),
+    ] {
+        let ask = BlendAsk {
+            edges: ends.map(|q| edge_near(&top, q)).to_vec(),
+            size,
+            section,
+        };
+        let refused = with_cx(|cx| blend(&top, &[ask], cx).map(|_| ()));
+        assert!(
+            matches!(refused, Err(scx_blend::InsertError::Unrolled { .. })),
+            "{refused:?}"
+        );
+    }
+}
