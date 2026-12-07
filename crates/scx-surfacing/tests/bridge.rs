@@ -1992,3 +1992,35 @@ fn a_fillet_with_a_joint_anywhere_lofts_to_its_ruled_surface() {
         }
     }
 }
+
+/// A face held at a strength just under the largest that fits (2.99 of 3, 1.92 of 25/13) passes
+/// the import check. The row's premise (the sampled check calls such a face a Fold) is stale at
+/// these strengths: the check accepts all three. The sections least
+
+/// A face held at a strength just under the largest that fits (2.99 of 3, 1.92 of 25/13) passes
+/// the import check. The row's premise (the sampled check calls such a face a Fold) is stale at
+/// these strengths: the check accepts all three. The section's least
+/// slope across the step is positive (closed forms: 0.25 for the loft at 1.9, 0.5 for the
+/// three lines at 2.9, above 0 for the 2.9 pair), so the surface is regular and the proved
+/// fold check accepts it; the sampled import check must not call it a Fold.
+#[test]
+fn a_face_held_near_its_fold_passes_the_import_check() {
+    let a = flat(0.0, 10.0, 0.0);
+    let b = flat(20.0, 30.0, 0.0);
+    let far = strong(held(&b, p(20.0, 3.0, 0.0), EndOrder::G1), 2.99);
+    let cases: [Vec<BoundaryCurve>; 3] = [
+        vec![plane_edge(&a, 3.0), far],
+        vec![plane_edge(&a, 2.99), y_line(15.0, 0.0), y_line(20.0, 0.0)],
+        vec![plane_edge(&a, 1.92), y_line(12.5, 0.0), y_line(20.0, 0.0)],
+    ];
+    for (i, u) in cases.iter().enumerate() {
+        let m = boundary_surface(u, &[], &mut PlainCx::new().cx(&doc())).unwrap();
+        let made = Made {
+            body: m.body.clone(),
+            faces: m.faces.face,
+        };
+        assert!(least_along_x(&made) > 0.0, "case {i} is regular");
+        let found = with_cx(|cx| scx_check::check(&m.body, cx, scx_check::Scope::Import)).unwrap();
+        assert!(found.list.is_empty(), "case {i}: {found:?}");
+    }
+}
