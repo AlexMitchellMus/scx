@@ -2085,6 +2085,24 @@ Evidence: scx-surfacing tests/fill.rs `a_triangle_top_crowned_at_g1_is_the_pins_
 
 Evidence: scx-blend tests/corner.rs `three_unequal_rounds_at_a_corner_set_back_alike_in_any_order`; research 88 "ledger-blend-20 slice 1 as built".
 
+### `fit-empty-ball-where-faces-meet-again`
+
+**The pin's ball fit (`fit_size.rs` `ball_touching`) takes the empty ball at a boundary point where the edge's two faces meet again, and whether it does is left to rounding.** The fit sizes a blend by the balls touching one face at each point of its boundary and the other face's surface; a point lying on both surfaces is touched only by the ball of radius 0. The pin keeps such a point when `h(0) = (q - f) . n' > 0` exactly, so a rounding error of either sign decides it, and a kept point bounds the blend at about 0.
+- The truth: on a cylinder of radius `R` sliced by a plane `d` from its axis (the axis on the body's side, `d < R`), a ball on the flat face at its far long edge has its centre at `|c|^2 = R^2 - 2 d rho + rho^2 > (R - rho)^2` for every `rho > 0`: no ball but the empty one touches both there, so that edge bounds no setback. A two-distance fillet `[1, 2]` on the near long edge has room; the faces are not straight in section, which is why it is refused.
+- The pin (303f928276, probe by ledger-blend-16): the half cylinder (`d = 0`, radius 5) is refused `NoRoom(RailLeavesFace)` at `check_conic_room`; the cylinder of radius 10 sliced 5 off its axis passes the room check and is refused at its fillet surface. Same geometry, the answer chosen by the sign of a rounding error.
+- scx (PF1922, ledger-blend-21 slice 2): `fit::ball_through` reads a point within the body's zone of the other surface as on it (no bound), so all four probe bodies (half cylinders radius 5 and 10, slices at 5 and -5) are refused `ConicNotStraight`; before, scx refused all of them `ConicNoRoom` with a fit of 1e-20 to 4e-15.
+
+Evidence: scx-blend tests/two_distance_conic.rs `two_distance_fillet_refuses_faces_not_straight_in_section`; research 88 "ledger-blend-21 slice 2 as built".
+
+### `spline-prism-top-rim-volume`
+
+**The pin's round of a spline-walled prism's top rim takes off about half the volume it should.** The prism 10 high on the profile `(0, 0)`, `(20, 0)`, `(20, 10)`, a cubic over `(15, 16)` and `(5, 16)` to `(0, 10)`, back to `(0, 0)` (2630 mm^3, its spline wall a NURBS face); its four top-rim edges rounded 1 in one ask, `Corners::Filled`.
+- The truth: the profile is convex and the vertical edges stay sharp, so the rounds mitre and the body's section at height `9 + h` is the profile eroded by `1 - sqrt(1 - h^2)`. Integrating the eroded area (Simpson along the cubic's parallel curve, Gauss-Legendre over the height) takes off 13.0991897529, so the body is 2616.9008102471 (converged to 1e-10). A first estimate by Steiner's polynomial gives 2616.90073: it leaves out the curvature terms at the line-cubic corners.
+- The pin (303f928276, probe): 10 faces, 24 edges and 16 vertices, 2622.6633666444864. That takes off 7.34 of the 13.10.
+- scx: 2616.9008102518, Class::Solid, 4.7e-9 from the truth.
+
+Evidence: scx-blend tests/spline_prism_rim.rs `a_spline_prism_s_top_rim_round_takes_off_the_eroded_profile` (row PF1934).
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

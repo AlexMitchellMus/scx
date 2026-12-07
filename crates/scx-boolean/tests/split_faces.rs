@@ -1008,3 +1008,114 @@ fn crossings_through_a_pole() {
     close(parts.iter().sum(), cap(d));
     close(*rest, 100.0 * PI - cap(d));
 }
+
+/// Two tools whose circles on a ball are one circle, or touch, off any plane (the pin's
+/// `merge_curves_on_surface` classifies each curve against the face's others in 3D: a shared
+/// stretch is one edge, a touch a vertex). Their pcurves' meet in uv stays singular; on main
+/// both were `SplitUnsupported::Crossing`. A ball of radius 5:
+/// - a sphere tool about (5, 0, 0) of radius sqrt 20 meets it in the circle x = 3, and a
+///   cylinder of radius 4 about the x axis in x = +-3: the shared circle is one edge of both
+///   tools, the caps past x = +-3 each 2 pi 5 (5 - 3) = 20 pi, the band between 60 pi;
+/// - the same sphere tool and one about 5 (-7/25, 24/25, 0) of radius sqrt 20 (the circle
+///   (-7 x + 24 y) / 25 = 3): the two planes meet in a line tangent to the ball at (3, 4, 0),
+///   where the circles touch: two caps of 20 pi and the rest, 60 pi, each cap's edge its own
+///   tool's, with a vertex at the touch.
+#[test]
+fn circles_on_a_ball_shared_or_touching_off_a_plane() {
+    let doc = Document::default();
+    let (body, face) = solid_ball(doc);
+    let east = ball([5.0, 0.0, 0.0], 20.0_f64.sqrt());
+    let over = ball([-1.4, 4.8, 0.0], 20.0_f64.sqrt());
+    let along = Surface::Cylinder(
+        scx_surface::Cylinder::new(
+            frame([0.0; 3], [1.0, 0.0, 0.0]),
+            Length::from_mm(4.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let cap = 20.0 * PI;
+    // Each region's area: a cap across the seam comes in two faces (75 §13.70b).
+    let regions = |done: &Done<scx_boolean::NoItems>| {
+        let got = piece_areas(done, face);
+        let total: f64 = got.iter().sum();
+        close(total, 100.0 * PI);
+        got
+    };
+    // Shared: the circle x = 3 one edge, made by both tools.
+    let done = cut(
+        &body,
+        &[face],
+        &[Tool::Surface(&east), Tool::Surface(&along)],
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    covers(&body, &[face], &done);
+    let got = regions(&done);
+    assert_eq!(got.len(), 4, "{got:?}");
+    close(got[0] + got[1], cap);
+    close(got[2], cap);
+    close(got[3], 60.0 * PI);
+    let cuts = made(&done);
+    let both: Vec<_> = cuts.iter().filter(|(_, t)| t == &[1, 2]).collect();
+    assert!(!both.is_empty(), "{cuts:?}");
+    for (e, _) in &both {
+        close(mid_of(&done, *e).x, 3.0);
+    }
+    assert!(
+        cuts.iter()
+            .all(|(e, t)| t == &[1, 2] || (t == &[2] && (mid_of(&done, *e).x + 3.0).abs() < 1e-9)),
+        "{cuts:?}"
+    );
+    // Touching at (3, 4, 0): a vertex of both cuts there.
+    let tools = [Tool::Surface(&east), Tool::Surface(&over)];
+    let done = cut(&body, &[face], &tools).unwrap_or_else(|e| panic!("{e:?}"));
+    covers(&body, &[face], &done);
+    let got = regions(&done);
+    assert_eq!(got.len(), 4, "{got:?}");
+    close(got[0] + got[1], cap);
+    close(got[2], cap);
+    close(got[3], 60.0 * PI);
+    let touch = Point3::new(3.0, 4.0, 0.0);
+    assert!(
+        done.body
+            .vertices()
+            .any(|v| v.point().distance(touch) <= 1e-9),
+        "a vertex at the touch"
+    );
+    // As one tool at a time gives it.
+    let (seq, groups, _) = in_turn(&body, &[face], &tools);
+    let mut each: Vec<f64> = groups[0].iter().map(|&p| area(&seq, p)).collect();
+    each.sort_by(f64::total_cmp);
+    same(&got, &each);
+}
+
+/// Two upright cylinder tools through the same two rulings of a rod's side (radius 5): one
+/// about (5, 0) of radius 5 and one about (10, 0) of radius sqrt 75, both through
+/// (2.5, +-sqrt 18.75). Neither is a plane, so the lines are decided in space as one stretch
+/// each, made by both tools; on main the pair's meet in uv stayed singular
+/// (`SplitUnsupported::Crossing`). The side's pieces are the one tool's.
+#[test]
+fn line_cuts_of_two_curved_tools_on_one_ruling_are_one_edge() {
+    let doc = Document::default();
+    let body = rod(doc);
+    let side = body
+        .faces()
+        .find(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    let (near, far) = (upright(5.0, 0.0, 5.0), upright(10.0, 0.0, 75.0_f64.sqrt()));
+    let done = cut(&body, &[side], &[Tool::Surface(&near), Tool::Surface(&far)])
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    covers(&body, &[side], &done);
+    let alone = cut(&body, &[side], &[Tool::Surface(&near)]).unwrap();
+    same(&piece_areas(&done, side), &piece_areas(&alone, side));
+    // The arc between the rulings, a third of a turn (cos = 0.5), and the rest: 10 r angle.
+    let total: f64 = piece_areas(&done, side).iter().sum();
+    close(total, 100.0 * PI);
+    let cuts = made(&done);
+    assert_eq!(cuts.len(), 2, "{cuts:?}");
+    assert!(cuts.iter().all(|(_, t)| t == &[1, 2]), "{cuts:?}");
+    for (e, _) in &cuts {
+        close(mid_of(&done, *e).x, 2.5);
+    }
+}

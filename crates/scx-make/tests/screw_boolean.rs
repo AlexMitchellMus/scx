@@ -702,7 +702,8 @@ fn a_knurled_cap_unites_with_its_inner_thread() {
 /// -140 degrees over 280): `80 pi / 3 - 20 pi / 3`. It is cut by the screw sweep of a disc of
 /// radius 1 lying square to the axis on the groove's top or bottom wall, which touches both
 /// its side walls and takes `pi / 24`. The pin refuses both; scx refuses the sweep's NURBS
-/// (`Unsupported(Nurbs)`, today). Once NURBS operands reach the imprint (N1) the cut
+/// (`Unsupported(Nurbs)`), or since PF1917 (the rim's level wall read in closed form) the
+/// walls' meeting (`Unsupported(SsiPair)`). Once NURBS operands reach the imprint (N1) the cut
 /// must build at `479 pi / 24` or refuse by name; a `Defect` there is a bug to file, so this
 /// test fails on it (TG38).
 #[test]
@@ -768,10 +769,14 @@ fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
                 let (got, want) = (volume(&d.body), 479.0 * PI / 24.0);
                 assert!((got - want).abs() <= 1e-6 * want, "{wall}: {got}, {want}");
             }
+            // The disc's rim sweeps a level circle's wall the union reads by its closed forms
+            // since PF1917; the walls' meeting with the groove's is the named SSI refusal.
             Err(e) => assert!(
                 matches!(
                     e,
-                    BooleanError::Unsupported(BooleanUnsupported::Nurbs { .. })
+                    BooleanError::Unsupported(
+                        BooleanUnsupported::Nurbs { .. } | BooleanUnsupported::SsiPair { .. }
+                    )
                 ),
                 "{wall}: {e:?}"
             ),
