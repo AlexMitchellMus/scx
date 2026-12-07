@@ -725,3 +725,65 @@ fn a_chamfer_on_a_shaft_flat_deleted_gives_the_flatted_shaft() {
         assert_eq!(done.body.faces().count(), 4, "r {r}");
     }
 }
+
+/// `b` with its face on the cylinder of radius `r` round the whole turn given as the
+/// cylinder's exact NURBS form over the turn and `0 <= v <= h`, closed in `u` (its ends one
+/// circle), its pcurves fitted.
+fn with_nurbs_side(b: &Brep, h: f64) -> Brep {
+    use scx_num::extent2d::Extent2d;
+    use scx_surface::Surface;
+    let f = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let Surface::Cylinder(c) = f.surface() else {
+        unreachable!()
+    };
+    let period = 2.0 * PI * c.radius().mm();
+    let over = Extent2d::from_bounds(0.0, 0.0, period, h).unwrap();
+    let n = std::sync::Arc::new(c.to_nurbs(&over).unwrap()).with_smooth_periods();
+    let id = f.id();
+    let doc = doc();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut d = b.edit();
+    d.face_mut(id).unwrap().surface = Surface::Nurbs(n);
+    d.write_pcurves_fitting(id, &doc, &mut budget, &stop)
+        .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// PF1239: the shaft's open keyway (`an_open_keyway_deleted_gives_the_shaft`) with the shaft's
+/// side the cylinder's exact NURBS form, closed round the turn. Its four faces deleted, the
+/// two neighbours are no lens's (the side is NURBS) and the pin's extended-surface rebuild
+/// takes them: the side extended past its open sides, its closed turn left, the band beyond
+/// the top's chain kept. The shaft, `pi 5^2 20`, three faces, as the pin builds it (pin
+/// probe: volume 1570.796326795, three faces, valid).
+#[test]
+fn an_open_keyway_in_a_nurbs_shaft_deleted_gives_the_shaft() {
+    let shaft = cylinder_at([0.0; 3], 5.0, 20.0);
+    let b = minus(&shaft, &block_at([-1.0, -10.0, 8.0], [2.0, 7.0, 20.0]));
+    let b = with_nurbs_side(&b, 20.0);
+    assert_eq!(class(&b), Class::Solid);
+    let g = faces_in(&b, [-1.0, -5.0, 8.0], [1.0, -3.0, 20.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, PI * 25.0 * 20.0);
+    assert_eq!(done.body.faces().count(), 3);
+    assert!(
+        done.body
+            .faces()
+            .any(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+    );
+}
+
+/// The same NURBS shaft's keyway open through the bottom (`z <= 12`): the band grows down,
+/// past the side's lower end. The shaft again, as the pin builds it.
+#[test]
+fn a_keyway_open_below_in_a_nurbs_shaft_deleted_gives_the_shaft() {
+    let shaft = cylinder_at([0.0; 3], 5.0, 20.0);
+    let b = minus(&shaft, &block_at([-1.0, -10.0, -1.0], [2.0, 7.0, 13.0]));
+    let b = with_nurbs_side(&b, 20.0);
+    let g = faces_in(&b, [-1.0, -5.0, 0.0], [1.0, -3.0, 12.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, PI * 25.0 * 20.0);
+    assert_eq!(done.body.faces().count(), 3);
+}
