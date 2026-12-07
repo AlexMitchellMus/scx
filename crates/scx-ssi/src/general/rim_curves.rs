@@ -286,18 +286,31 @@ impl Pair<'_> {
         if lines.len() != traced.branches.len() {
             return Err(Cut::Undecided);
         }
-        let met = |pair: &PiecePair, flat: bool, budget: &mut Budget, stop: &Stop| {
+        let curves: Vec<(&Curve, Extent1d)> = stretches
+            .iter()
+            .map(|s| (&s.curve, s.over))
+            .chain(lines.iter().map(|(c, over)| (c, *over)))
+            .collect();
+        // The stretch of a curve that last met a pair, by the curve's index: the pairs are cut
+        // depth first, so the next pair is most often a part of that one, near the same
+        // stretch (row PF1763). It is looked at first; a miss there goes on to every curve
+        // whole, in order, as without it. An order of the search, not a second try.
+        let mut last: Option<(usize, (f64, f64))> = None;
+        let mut met = |pair: &PiecePair, flat: bool, budget: &mut Budget, stop: &Stop| {
             let at = pair.region();
             if touches.iter().any(|t| at.contains_point(t.point, tol)) {
                 return Ok(true);
             }
-            for s in stretches {
-                if runs_through(&s.curve, s.over, &at, tol, budget, stop)? {
-                    return Ok(true);
-                }
+            if let Some((k, (lo, hi))) = last
+                && let Some(&(c, _)) = curves.get(k)
+                && let Some(over) = Extent1d::new(lo, hi)
+                && runs_near(c, over, &at, tol, budget, stop)?.is_some()
+            {
+                return Ok(true);
             }
-            for (c, over) in &lines {
-                if runs_through(c, *over, &at, tol, budget, stop)? {
+            for (k, &(c, over)) in curves.iter().enumerate() {
+                if let Some(near) = runs_near(c, over, &at, tol, budget, stop)? {
+                    last = Some((k, near));
                     return Ok(true);
                 }
             }
@@ -305,7 +318,7 @@ impl Pair<'_> {
         };
         survey
             .candidates_mut()
-            .leave_found(&met, budget, stop)
+            .leave_found(&mut met, budget, stop)
             .map_err(Cut::End)?;
         let (mut out, searched) = settled(
             [a, b],
@@ -623,6 +636,23 @@ pub(super) fn runs_through(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, SsiError> {
+    Ok(runs_near(curve, over, region, tol, budget, stop)?.is_some())
+}
+
+/// [`runs_through`], with the ends of the stretch of `over` whose box came within `tol` of
+/// `region` (`None`: the curve does not).
+///
+/// # Errors
+///
+/// As [`runs_through`].
+pub(super) fn runs_near(
+    curve: &Curve,
+    over: Extent1d,
+    region: &Extent3d,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, f64)>, SsiError> {
     let size = region.max_length().max(tol);
     let mut stack = vec![(over.min(), over.max())];
     while let Some((a, b)) = stack.pop() {
@@ -633,16 +663,16 @@ pub(super) fn runs_through(
             Point3::new(p.x.lo, p.y.lo, p.z.lo),
             Point3::new(p.x.hi, p.y.hi, p.z.hi),
         ]) else {
-            return Ok(true);
+            return Ok(Some((a, b)));
         };
         if bbox.are_disjoint(region, tol) {
             continue;
         }
         let m = 0.5 * (a + b);
         if bbox.max_length() <= size || !(a < m && m < b) {
-            return Ok(true);
+            return Ok(Some((a, b)));
         }
         stack.extend([(m, b), (a, m)]);
     }
-    Ok(false)
+    Ok(None)
 }

@@ -101,7 +101,7 @@ mod path;
 mod revolved;
 mod same_revolution;
 mod screw;
-pub(crate) mod series;
+mod series;
 
 use base::{Depth, Top};
 pub use blend::BlendSurface;

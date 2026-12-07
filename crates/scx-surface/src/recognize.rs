@@ -20,7 +20,10 @@
 //!    normal lines meet, the cylinder's axis square to every normal, the cone's axis square
 //!    to the normals' spread and its apex where the tangent planes meet, the torus's tube
 //!    from the principal curvature every sample shares and its core circle through the
-//!    centres of curvature. A candidate further than `64` accuracies (or a millionth of the
+//!    centres of curvature. An exact surface of revolution (one direction rational of
+//!    degree 2 in Bezier form, its control triples circular arcs about one line) gives the
+//!    cylinder and the cone their axis in closed form from the arcs instead, so a narrow
+//!    patch keeps its axis to rounding (row `PF1738`). A candidate further than `64` accuracies (or a millionth of the
 //!    surface's size) from a sample is refuted. This is the whole cost of a reject.
 //! 2. **Refinement.** Where a point of a 9 x 9 grid over the extent, edges included, is
 //!    beyond the accuracy, Levenberg-Marquardt on the closed-form distances there; a point
@@ -288,8 +291,12 @@ pub fn candidates(
     let pts = dense_points(&restricted, over, norm);
     let acc_n = accuracy.length().mm() / norm.size;
     let mut out = Vec::new();
+    // the axis of an exact surface of revolution, read from its arcs' control points (row
+    // `PF1738`), chosen up front from the control net: the cylinder's and the cone's
+    // candidates take it, and only their sizes are fitted
+    let axis = revolution_axis(n, norm, acc_n);
     for kind in KINDS {
-        let Some(mut theta) = candidate(kind, &samples) else {
+        let Some(mut theta) = first_candidate(kind, axis, &samples) else {
             continue;
         };
         if !(max_residual(kind, &theta, pts.iter().copied()) <= acc_n) {
@@ -443,8 +450,10 @@ fn nurbs(
     let acc_n = acc / size;
     let loose = (LOOSE * acc_n).max(LOOSE_REL);
     let mut dense: Option<Vec<Vec3>> = None;
+    // the axis of an exact surface of revolution, closed form (row `PF1738`)
+    let axis = revolution_axis(n, norm, acc_n);
     for kind in KINDS {
-        let Some(mut theta) = candidate(kind, &samples) else {
+        let Some(mut theta) = first_candidate(kind, axis, &samples) else {
             continue;
         };
         if max_residual(kind, &theta, samples.iter().map(|s| s.q)) > loose {
@@ -480,6 +489,174 @@ fn nurbs(
         }
     }
     Ok(None)
+}
+
+/// Kind `kind`'s first candidate: about the closed-form `axis` for a cylinder or a cone of
+/// an exact surface of revolution ([`about_axis`]), else from the samples ([`candidate`]).
+/// Chosen up front from the control net, not after either is refuted.
+fn first_candidate(kind: Kind, axis: Option<RevolutionAxis>, samples: &[Sample]) -> Option<Theta> {
+    match (kind, axis) {
+        (Kind::Cylinder | Kind::Cone, Some(axis)) => about_axis(kind, axis, samples),
+        _ => candidate(kind, samples),
+    }
+}
+
+/// An axis read in closed form: a point on it and its unit direction, normalised.
+#[derive(Debug, Clone, Copy)]
+struct RevolutionAxis {
+    point: Vec3,
+    along: Vec3,
+}
+
+/// The axis `n` turns about where it is an exact surface of revolution (row `PF1738`, the
+/// pin's arc reading in `recognise_analytic`, `SmCircle::IsArc` on the rows): one direction
+/// rational of degree 2 in Bezier form (every inner knot doubled), each of its control
+/// triples a circular arc, whose centre and plane are closed forms of the triple: the centre
+/// `C = P1 + (M - P1) / (1 - w^2)` with `M` the chord's middle and `w = w1 / sqrt(w0 w2)`
+/// the arc's half-angle cosine, the plane's normal `(P0 - P1) x (P2 - P1)`. The arcs' normals
+/// agree within `acc` (normalised; the recognition's accuracy, as an angle at the net's size)
+/// and their centres lie within `acc` of the line through their mean along it. `None`
+/// otherwise: the fit's candidate stands. Read in the normalised coordinates of `norm`.
+fn revolution_axis(n: &NurbsSurface<3>, norm: Norm, acc: f64) -> Option<RevolutionAxis> {
+    [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .find_map(|axis| arcs_axis(n, norm, acc, axis))
+}
+
+/// The rounding an arc's control points are read to, in the normed frame (a few hundred
+/// units in the last place of the unit box).
+const ARC_ROUNDING: f64 = 256.0 * f64::EPSILON;
+
+fn arcs_axis(n: &NurbsSurface<3>, norm: Norm, acc: f64, axis: ParamAxis) -> Option<RevolutionAxis> {
+    let weights = n.weights()?;
+    if n.degree(axis) != 2 {
+        return None;
+    }
+    // Bezier form along `axis`: the inner knots each doubled
+    let knots = n.knots(axis);
+    let inner = knots.get(3..knots.len().checked_sub(3)?)?;
+    if inner.len() % 2 != 0 || inner.chunks(2).any(|k| k.first() != k.last()) {
+        return None;
+    }
+    let net = n.points();
+    let (rows, cols) = (net.nrows(), net.ncols());
+    // the lines along `axis`: for u, each column of the net; for v, each row
+    let (lines, len) = match axis {
+        ParamAxis::U => (cols, rows),
+        ParamAxis::V => (rows, cols),
+    };
+    let at = |line: usize, k: usize| -> Option<(Vec3, f64)> {
+        let (i, j) = match axis {
+            ParamAxis::U => (k, line),
+            ParamAxis::V => (line, k),
+        };
+        let p = net.get(i, j)?;
+        Some((norm.to(Point3::new(p[0], p[1], p[2])), *weights.get(i, j)?))
+    };
+    // (centre, normal, theta, line)
+    let mut arcs: Vec<(Vec3, Vec3, f64, usize)> = Vec::new();
+    for line in 0..lines {
+        for k in (0..len.checked_sub(2)?).step_by(2) {
+            let ((p0, w0), (p1, w1), (p2, w2)) = (at(line, k)?, at(line, k + 1)?, at(line, k + 2)?);
+            let normal = (p0 - p1).cross(p2 - p1);
+            let nl = normal.length();
+            // the half-angle from the leg and the chord (well conditioned for a narrow arc,
+            // where the weight's `1 - w^2` is not), the radius from it, and the centre square
+            // to the leg on the chord's side
+            let (leg, chord) = (p1 - p0, p2 - p0);
+            let theta = fmath::atan2(leg.cross(chord).length(), leg.dot(chord));
+            let square = chord - leg * (chord.dot(leg) / leg.dot(leg));
+            let sl = square.length();
+            if !(w0 > 0.0 && w1 > 0.0 && w2 > 0.0 && nl > 0.0 && sl > 0.0 && theta > 0.0) {
+                return None;
+            }
+            let r = leg.length() / fmath::tan(theta);
+            let centre = p0 + square * (r / sl);
+            // a circular arc: both ends and the conic's middle point as far from the centre
+            // (the weight is the half-angle's cosine)
+            let middle = (p0 * w0 + p1 * (2.0 * w1) + p2 * w2) * (1.0 / (w0 + 2.0 * w1 + w2));
+            if !(((p2 - centre).length() - r).abs() <= acc
+                && ((middle - centre).length() - r).abs() <= acc)
+            {
+                return None;
+            }
+            // a centre is read to about the points' rounding over `theta^2` (its leg and its
+            // turn both shrink with the arc): weighted by `theta^4`, the inverse of that
+            // variance, a sliver arc at a face's edge does not move the axis
+            arcs.push((centre, normal * (1.0 / nl), theta, line));
+        }
+    }
+    let weight = |theta: f64| (theta * theta) * (theta * theta);
+    let (_, first, _, _) = *arcs.first()?;
+    let along = arcs
+        .iter()
+        .map(|&(_, d, t, _)| {
+            if d.dot(first) < 0.0 {
+                -d * weight(t)
+            } else {
+                d * weight(t)
+            }
+        })
+        .fold(Vec3::new(0.0, 0.0, 0.0), |a, d| a + d);
+    let along = along * (1.0 / along.length());
+    let total: f64 = arcs.iter().map(|&(_, _, t, _)| weight(t)).sum();
+    let point = arcs
+        .iter()
+        .fold(Vec3::new(0.0, 0.0, 0.0), |a, &(c, _, t, _)| {
+            a + c * weight(t)
+        })
+        * (1.0 / total);
+    // the axis runs the way the arcs' centres advance from the first line to the last (the
+    // surface's other parameter), as the fit orients it
+    let (&(c0, _, _, l0), &(c1, _, _, l1)) = (arcs.first()?, arcs.last()?);
+    let along = if l1 > l0 && (c1 - c0).dot(along) < 0.0 {
+        -along
+    } else {
+        along
+    };
+    let off = |c: Vec3| {
+        let w = c - point;
+        (w - along * w.dot(along)).length()
+    };
+    // an exact surface of revolution: every arc on the axis to the rounding its centre (over
+    // `theta^2`) and its plane (over `theta`) are read to, and to the accuracy; a net bent off
+    // its revolution past that is fitted instead
+    let agree = arcs.iter().all(|&(c, d, t, _)| {
+        d.cross(along).length() <= acc.min(ARC_ROUNDING / t)
+            && off(c) <= acc.min(ARC_ROUNDING / (t * t))
+    });
+    (agree && along.length().is_finite()).then_some(RevolutionAxis { point, along })
+}
+
+/// The cylinder's or the cone's candidate about the closed-form `axis` (row `PF1738`): the
+/// cylinder's radius the samples' mean distance from it; the cone's radius and slope the
+/// least-squares line of the samples' distance from the axis against their height along it,
+/// placed at their mean height.
+fn about_axis(kind: Kind, axis: RevolutionAxis, samples: &[Sample]) -> Option<Theta> {
+    let RevolutionAxis { point, along: a } = axis;
+    let zr: Vec<(f64, f64)> = samples
+        .iter()
+        .map(|s| {
+            let w = s.q - point;
+            (w.dot(a), w.cross(a).length())
+        })
+        .collect();
+    let zbar = mean(zr.iter().map(|&(z, _)| z));
+    let rbar = mean(zr.iter().map(|&(_, r)| r));
+    match kind {
+        Kind::Cylinder => Some(vec![point.x, point.y, point.z, a.x, a.y, a.z, rbar]),
+        Kind::Cone => {
+            let szz: f64 = zr.iter().map(|&(z, _)| (z - zbar) * (z - zbar)).sum();
+            let szr: f64 = zr.iter().map(|&(z, r)| (z - zbar) * (r - rbar)).sum();
+            if !(szz > 0.0) {
+                return None;
+            }
+            let k = szr / szz;
+            let o = point + a * zbar;
+            Some(vec![o.x, o.y, o.z, a.x, a.y, a.z, rbar, k])
+        }
+        _ => None,
+    }
 }
 
 /// The grid's parameters: `count` values over `[lo, hi]`, inside (`inside`) or with the ends.

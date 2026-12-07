@@ -178,9 +178,28 @@ impl Surface {
     /// `None` when the box cannot be enclosed (as [`Surface::box_over`]).
     #[must_use]
     pub fn along(&self, dir: Vec3, uv: Extent2d) -> Option<Along> {
+        self.along_d([Ivl::from(dir.x), Ivl::from(dir.y), Ivl::from(dir.z)], uv)
+    }
+
+    /// [`Surface::along`] over `uv` with what does not depend on the direction worked out
+    /// once: for a NURBS surface each part's middle point, partials and box, so the range
+    /// along any direction is then a few dot products ([`AlongForm::along`] gives the same
+    /// bits as [`Surface::along`]). Any other kind keeps its own formula per direction. For a
+    /// caller that asks the same box along several directions.
+    ///
+    /// `None` when the box cannot be enclosed (as [`Surface::along`] along every direction).
+    #[must_use]
+    pub fn along_form(&self, uv: Extent2d) -> Option<AlongForm<'_>> {
+        Some(match self {
+            Self::Nurbs(n) => AlongForm::Parts(nurbs_form(n, uv)?),
+            _ => AlongForm::Kind(self, uv),
+        })
+    }
+
+    /// [`Surface::along`] along `d`, its components as intervals.
+    fn along_d(&self, d: [Ivl; 3], uv: Extent2d) -> Option<Along> {
         let u = (uv.min().x, uv.max().x);
         let v = (uv.min().y, uv.max().y);
-        let d = [Ivl::from(dir.x), Ivl::from(dir.y), Ivl::from(dir.z)];
         // The kind's own formula twice, in the ring of values with partials and in intervals.
         macro_rules! along {
             ($s:expr, $cu:expr, $cv:expr) => {{
@@ -772,6 +791,157 @@ fn patch_along(
             let a = patch_along(n, d, span, halves[0], depth - 1)?;
             let b = patch_along(n, d, span, halves[1], depth - 1)?;
             Some(a.hull(b))
+        }
+        _ => None,
+    }
+}
+
+/// A surface's [`Surface::along`] over one box with the direction left out
+/// ([`Surface::along_form`]).
+#[derive(Debug, Clone)]
+pub enum AlongForm<'s> {
+    /// A NURBS surface's parts, each [`patch_along`]'s terms before the dot product.
+    Parts(Vec<AlongPart>),
+    /// Any other kind over the box, worked out per direction.
+    Kind(&'s Surface, Extent2d),
+}
+
+/// One part of a NURBS surface's [`AlongForm`]: the point at its middle, the partials and
+/// the point enclosed over it, and `|x - m|` along each side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AlongPart {
+    mid: [Ivl; 3],
+    su: [Ivl; 3],
+    sv: [Ivl; 3],
+    hu: Ivl,
+    hv: Ivl,
+    boxed: [Ivl; 3],
+}
+
+impl AlongPart {
+    /// [`Surface::along`] along `dir` over the part, the same bits.
+    #[must_use]
+    pub fn along(&self, dir: Vec3) -> Along {
+        self.along_d([Ivl::from(dir.x), Ivl::from(dir.y), Ivl::from(dir.z)])
+    }
+
+    /// [`Surface::range_along`] along `dir` over the part, the same bits.
+    #[must_use]
+    pub fn range_along(&self, dir: Vec3) -> Ivl {
+        self.along(dir).range
+    }
+
+    /// [`patch_along`]'s mean-value range along `d`.
+    fn along_d(&self, d: [Ivl; 3]) -> Along {
+        let dot = |a: [Ivl; 3]| d[0] * a[0] + d[1] * a[1] + d[2] * a[2];
+        let mean = dot(self.mid) + dot(self.su) * self.hu + dot(self.sv) * self.hv;
+        Along {
+            range: meet(mean, dot(self.boxed)),
+            du: dot(self.su),
+            dv: dot(self.sv),
+        }
+    }
+}
+
+impl AlongForm<'_> {
+    /// [`Surface::along`] along `dir` over the form's box, the same bits.
+    #[must_use]
+    pub fn along(&self, dir: Vec3) -> Option<Along> {
+        let d = [Ivl::from(dir.x), Ivl::from(dir.y), Ivl::from(dir.z)];
+        match self {
+            Self::Parts(parts) => parts.iter().map(|p| p.along_d(d)).reduce(Along::hull),
+            Self::Kind(s, uv) => s.along_d(d, *uv),
+        }
+    }
+
+    /// [`Surface::range_along`] along `dir` over the form's box, the same bits.
+    #[must_use]
+    pub fn range_along(&self, dir: Vec3) -> Option<Ivl> {
+        self.along(dir).map(|a| a.range)
+    }
+
+    /// The form when it is one NURBS part (a box within one knot span whose weights the
+    /// form proves positive whole), which a caller may keep by value.
+    #[must_use]
+    pub fn single(&self) -> Option<AlongPart> {
+        match self {
+            Self::Parts(parts) => match parts.as_slice() {
+                [one] => Some(*one),
+                _ => None,
+            },
+            Self::Kind(..) => None,
+        }
+    }
+}
+
+/// [`nurbs_along`]'s parts with the direction left out, in its order.
+fn nurbs_form(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Vec<AlongPart>> {
+    if let Some(dom) = nurbs_domain(n)
+        && let Periods::Over(r) = over_periods(
+            dom,
+            uv,
+            |e| nurbs_form(n, e),
+            |mut a, b| {
+                a.extend(b);
+                a
+            },
+        )
+    {
+        return r;
+    }
+    let ku = n.knot_vector(ParamAxis::U);
+    let kv = n.knot_vector(ParamAxis::V);
+    let us = knot_parts(ku, uv.min().x, uv.max().x)?;
+    let vs = knot_parts(kv, uv.min().y, uv.max().y)?;
+    let mut out = Vec::new();
+    for &(u0, u1, su) in &us {
+        for &(v0, v1, sv) in &vs {
+            patch_form(
+                n,
+                [su, sv],
+                [Ivl::new(u0, u1), Ivl::new(v0, v1)],
+                BISECT,
+                &mut out,
+            )?;
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// [`patch_along`]'s parts with the direction left out, pushed onto `out` in its order.
+fn patch_form(
+    n: &NurbsSurface<3>,
+    span: [usize; 2],
+    uv: [Ivl; 2],
+    depth: u32,
+    out: &mut Vec<AlongPart>,
+) -> Option<()> {
+    let [u, v] = uv;
+    let (mu, mv) = (u.mid(), v.mid());
+    let whole = n.partials_over_piece::<1>(span, uv, About::Middle);
+    let mid = n.partials_over_piece::<0>(span, [Ivl::from(mu), Ivl::from(mv)], About::Middle);
+    match (whole, mid) {
+        (Ok(j), Ok(m)) => {
+            let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+                return None;
+            };
+            out.push(AlongPart {
+                mid: m.point(),
+                su,
+                sv,
+                hu: Ivl::new(-ivl_half(u, mu), ivl_half(u, mu)),
+                hv: Ivl::new(-ivl_half(v, mv), ivl_half(v, mv)),
+                boxed: j.point(),
+            });
+            Some(())
+        }
+        (Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })), _)
+        | (_, Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })))
+            if depth > 0 =>
+        {
+            let halves = halves(n, span, [u, v]);
+            patch_form(n, span, halves[0], depth - 1, out)?;
+            patch_form(n, span, halves[1], depth - 1, out)
         }
         _ => None,
     }
@@ -1896,6 +2066,72 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A box's form gives the bits of [`Surface::along`] along any direction (row PF1763):
+    /// a NURBS surface's over two knot spans and within one (one part, kept by value), and
+    /// an analytic kind's.
+    #[test]
+    fn a_form_along_gives_the_bits_of_along() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let t =
+            Torus::new(frame(), mm(3.0), mm(1.0), Sense::Forward).unwrap_or_else(|e| panic!("{e}"));
+        let rational: Surface = Arc::new(
+            t.to_nurbs(&uv(0.0, 0.0, 1.0, 1.0))
+                .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .into();
+        let knots =
+            |p: usize, k: &[f64]| KnotVector::new(p, k.to_vec()).unwrap_or_else(|e| panic!("{e}"));
+        let pts = (0..5)
+            .flat_map(|i| {
+                let x = f64::from(i);
+                [[x, 0.0, 1.0 + 0.1 * x], [x, x, 1.0 + x * x]]
+            })
+            .collect();
+        let net = Net::new(5, 2, pts).unwrap_or_else(|e| panic!("{e}"));
+        let spans: Surface = Arc::new(
+            NurbsSurface::new(
+                knots(2, &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]),
+                knots(1, &[0.0, 0.0, 1.0, 1.0]),
+                net,
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .into();
+        let dirs = [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.3, -0.5, 0.8),
+            Vec3::new(-2.0, 0.25, 0.1),
+        ];
+        let cases = [
+            (&rational, uv(0.1, 0.2, 0.9, 0.7), None),
+            (&rational, uv(0.11, 0.21, 0.12, 0.22), None),
+            (&spans, uv(0.1, 0.2, 0.9, 0.7), Some(false)),
+            (&spans, uv(0.1, 0.2, 0.4, 0.7), Some(true)),
+        ];
+        for (s, e, one) in cases {
+            let form = s.along_form(e).unwrap_or_else(|| panic!("no form"));
+            if let Some(one) = one {
+                assert_eq!(form.single().is_some(), one, "{e:?}");
+            }
+            for d in dirs {
+                assert_eq!(form.along(d), s.along(d, e));
+                assert_eq!(form.range_along(d), s.range_along(d, e));
+                if let Some(part) = form.single() {
+                    assert_eq!(Some(part.along(d)), s.along(d, e));
+                }
+            }
+        }
+        let e = uv(0.2, 0.1, 5.0, 4.0);
+        let analytic = Surface::from(t);
+        let form = analytic.along_form(e).unwrap_or_else(|| panic!("no form"));
+        assert!(form.single().is_none());
+        for d in dirs {
+            assert_eq!(form.along(d), analytic.along(d, e));
         }
     }
 

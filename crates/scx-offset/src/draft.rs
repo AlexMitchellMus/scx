@@ -18,10 +18,17 @@
 //!
 //! **What stands on the top** beside a round (a boss, over the round or clear of it) comes off
 //! first and goes back last ([`crate::standing`]), the pin's #25136 and #25360.
+//!
+//! **A feature the draft passes whole** (a notch through the rim of a side that leans in past
+//! it, [`crate::passed`], the pin's #18252 `move_onto_past`) comes off first, for good: its
+//! faces deleted ([`scx_local::delete_faces`], its neighbours run on across it) and the draft
+//! made on what is left, which looks for the next such feature. Where it does not come off, or
+//! the draft without it fails, the draft runs as before: the pin's own retry, owed
+//! [`Owed::PinRetry`] on the result (RD69).
 
 use std::collections::BTreeSet;
 
-use scx_brep::op::{Cx, Done, record_owed};
+use scx_brep::op::{Cx, Done, Report, record_owed};
 use scx_brep::{Brep, FaceId};
 use scx_local::{DeleteRefusal, DraftRefusal, Drafted, LocalError, LocalRefusal};
 use scx_num::cert::Owed;
@@ -29,8 +36,10 @@ use scx_num::units::Length;
 use scx_num::vector3d::UnitVec3;
 use scx_surface::Plane;
 
+use crate::blends::turned_blends;
 use crate::blends::turned_with_blends;
 use crate::error::OffsetError;
+use crate::passed::passed_features;
 use crate::standing::{holding, over_round, refused, without};
 
 /// `body` with `faces` drafted by `angle` about their trace on `neutral` so that they pull free
@@ -81,6 +90,9 @@ fn drafted(
     if angle == 0.0 || faces.is_empty() || faces.iter().any(|&f| body.face(f).is_none()) {
         return draft(body, cx);
     }
+    if let Some(done) = past(body, faces, neutral, pull, angle, cx)? {
+        return Ok(done);
+    }
     let follow = |b: &Brep, cx: &mut Cx<'_>| match turned_with_blends(b, faces, cx, draft)? {
         Some(done) => Ok(done),
         None => draft(b, cx),
@@ -121,5 +133,66 @@ fn drafted(
             Ok(None) | Err(_) => Err(e),
         },
         None => Err(e),
+    }
+}
+
+/// [`drafted`] with the first feature the draft passes whole ([`passed_features`]) taken off
+/// first and left off (the pin's `move_onto_past`); `None` where no feature is passed, and
+/// where one is but does not come off or the draft without it fails, owing
+/// [`Owed::PinRetry`] (RD69): the caller drafts as before.
+fn past(
+    body: &Brep,
+    faces: &[FaceId],
+    neutral: &Plane,
+    pull: UnitVec3,
+    angle: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Drafted>>, OffsetError> {
+    // Input the draft refuses is refused by the draft itself.
+    let Ok(surfaces) = scx_local::draft_surfaces(body, faces, neutral, pull, angle) else {
+        return Ok(None);
+    };
+    // With no face passed the blends need not be read: leaving faces out finds no more.
+    if passed_features(body, &surfaces, &[]).is_empty() {
+        return Ok(None);
+    }
+    // The blends that follow are made again, never passed (the pin's #26102); where they are
+    // not read, the pass is skipped and the draft reports why.
+    let excluded = match turned_blends(body, faces, cx) {
+        Ok(b) => b,
+        Err(OffsetError::Stopped) => return Err(OffsetError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let passed = passed_features(body, &surfaces, &excluded);
+    let Some(feature) = passed.first() else {
+        return Ok(None);
+    };
+    let mark = cx.scratch.owed_mark();
+    let tried = scx_local::delete_faces(body, feature, cx)
+        .map_err(OffsetError::Local)
+        .and_then(|removed| {
+            // It came off when it left fewer faces and every drafted face.
+            if removed.body.faces().len() >= body.faces().len()
+                || faces.iter().any(|&f| removed.body.face(f).is_none())
+            {
+                return Ok(None);
+            }
+            let made = drafted(&removed.body, faces, neutral, pull, angle, cx)?;
+            let changes = removed.changes.then(made.changes, &made.body, |o| o);
+            let work = removed.report.work.saturating_add(made.report.work);
+            Ok(Some(Done::new(made.body, changes, Report::empty(work))))
+        });
+    match tried {
+        Ok(Some(done)) => Ok(Some(done)),
+        Err(OffsetError::Stopped | OffsetError::Local(LocalError::Stopped)) => {
+            Err(OffsetError::Stopped)
+        }
+        // Not taken off, or the draft without it failed: the draft as before, the pin's own
+        // retry (RD69).
+        Ok(None) | Err(_) => {
+            drop(cx.scratch.take_owed(mark));
+            cx.scratch.owe(Owed::PinRetry, None);
+            Ok(None)
+        }
     }
 }
