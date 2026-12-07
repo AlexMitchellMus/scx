@@ -39,6 +39,7 @@ mod loft_dome;
 mod loft_ends;
 mod loft_facing;
 mod loft_flat;
+mod loft_flat_walls;
 mod loft_g1;
 mod loft_handles;
 mod loft_holes;
