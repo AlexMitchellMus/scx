@@ -562,3 +562,25 @@ fn a_smooth_crossing_onto_the_next_links_face_meets_at_its_section() {
         assert_eq!(counted(&body, &ask).0, [10, 22, 14], "{lean}");
     }
 }
+
+/// Row PF979's other side: no turn left is refused for runs that do not settle. Before the
+/// pin's 10 degrees (`sm_TestG1Continuity`) took the turn at a lean of 1e-5 as one chain
+/// ([`a_turn_under_the_pins_tolerance_runs_on_as_one_chain`]), the joint's two chains left
+/// both runs unsettled at the shared front face and the turn was refused. The removed test
+/// `a_turn_on_a_shared_face_with_unsettled_runs_is_refused` proved it, and no body reaches
+/// that refusal now: with the wall leaning 1.5 to 5 mm over its width of 10 (up to 26.6
+/// degrees, well past the pin's 10), either way, every run of the three chamfers settles and
+/// the part is built, a solid with no contact left, 10 faces (the lean moves no face's
+/// count). The branch itself, a turn proved to step past its cut taking an unsettled run
+/// (row `PF528`), is not reached by this family.
+#[test]
+fn a_wall_leaning_past_the_pins_ten_degrees_leaves_no_run_unsettled() {
+    for lean in [1.5, 3.0, 5.0, -1.5, -3.0, -5.0] {
+        let body = leaning(lean);
+        let ask = front(&body, &[0, 1, 2]);
+        assert!(unsettled(&planned(&body, &ask)).is_empty(), "{lean}");
+        let out = inserted(&body, &ask).unwrap_or_else(|e| panic!("{lean}: {e:?}"));
+        assert_eq!(out.faces().count(), 10, "{lean}");
+        assert!(vol(&out) < vol(&body), "{lean}");
+    }
+}

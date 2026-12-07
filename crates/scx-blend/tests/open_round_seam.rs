@@ -195,3 +195,173 @@ fn the_round_is_the_same_on_the_part_placed_every_way() {
         assert!(matches!(out, Outcome::Holds), "{}: {out:?}", map.name);
     }
 }
+
+/// The number after `fits: ` (or `fits: Some(`) in a refusal's text.
+fn fits_of(refusal: &str) -> Option<f64> {
+    let at = refusal.find("fits: ")? + "fits: ".len();
+    let rest = refusal[at..].trim_start_matches("Some(");
+    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))?;
+    rest[..end].parse().ok()
+}
+
+/// Pin #24782, row `PF897`: a round the part refuses stays refused with the seam turned. The
+/// pin runs the round on the body as it is, and only where that is refused places the seam
+/// and rounds once in that chart, giving that refusal; scx turns first, so its refusal must be
+/// the same. Radii past what the boss and plate leave (the boss's radius is 6): the pin, run
+/// on the same part with the root rounded at each (its recorder, on the part with the seam at
+/// 125 degrees), refuses all three as too large, naming the largest radius that fits as
+/// 6.507705955322056 at r 8, 8.367404633726965 at r 12 and 19.63589651123333 at r 30. scx
+/// refuses all three, typed, with the same part's seam put anywhere (turned at 125 and -125
+/// degrees, left where it is at 180, in the gap's middle), and at r 8 names the pin's fit to
+/// 1e-9; at r 12 it refuses `Unrolled` where the pin names a fit; at r 30 it names a fit
+/// 0.01 above the pin's.
+#[test]
+fn a_round_too_large_for_the_boss_is_refused_with_the_seam_turned_or_not() {
+    let pin = [(8.0, 6.507_705_955_322_056), (30.0, 19.635_896_511_233_33)];
+    for seam in [125.0, -125.0, 115.0, 180.0] {
+        let body = part(seam);
+        let edge = root(&body);
+        let mut refusals = Vec::new();
+        for r in [8.0, 12.0, 30.0] {
+            let got = rounded(&body, edge, r).expect_err(&format!("{seam}: r {r} built"));
+            assert!(!got.contains("Defect"), "{seam}: r {r}: {got}");
+            refusals.push((r, got));
+        }
+        let [(_, r8), (_, r12), (_, r30)] = &refusals[..] else {
+            unreachable!()
+        };
+        assert!(r8.contains("OverflowsSideEdge"), "{seam}: {r8}");
+        assert!(r12.contains("Unrolled"), "{seam}: {r12}");
+        assert!(r30.contains("BallFolds"), "{seam}: {r30}");
+        let fit8 = fits_of(r8).unwrap();
+        assert!(
+            (fit8 - pin[0].1).abs() <= 1e-9,
+            "{seam}: {fit8} vs {}",
+            pin[0].1
+        );
+        let fit30 = fits_of(r30).unwrap();
+        assert!(
+            (fit30 - pin[1].1).abs() <= 0.011,
+            "{seam}: {fit30} vs the pin's {}",
+            pin[1].1
+        );
+    }
+}
+
+/// Two cylinders of radius 3 and length 10 along -x (ending at x = 0) and +z (from z = 0),
+/// seams at `sa` and `sb` degrees about their axes from +y and +x, their union.
+fn elbow(sa: f64, sb: f64) -> Brep {
+    let doc = Document::default();
+    let (s1, c1) = fmath::sincosd(sa);
+    let (s2, c2) = fmath::sincosd(sb);
+    let fa = Frame::new(
+        Point3::new(-10.0, 0.0, 0.0),
+        Vec3::X,
+        Vec3::new(0.0, c1, s1),
+    )
+    .unwrap();
+    let fb = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(c2, s2, 0.0)).unwrap();
+    let a = made::cylinder(&fa, mm(3.0), mm(10.0), &doc).unwrap().body;
+    let b = made::cylinder(&fb, mm(3.0), mm(10.0), &doc).unwrap().body;
+    with_cx(|cx| boolean(&a, &b, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// The edges whose two sides are different cylinder faces.
+fn cylinder_edges(b: &Brep) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| {
+            let faces: Vec<_> = e.fins().map(|f| f.face).collect();
+            let [f, g] = faces.as_slice() else {
+                return false;
+            };
+            f != g
+                && [f, g].iter().all(|&&f| {
+                    matches!(
+                        b.face(f).unwrap().surface(),
+                        scx_surface::Surface::Cylinder(_)
+                    )
+                })
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// Each seam's foot: the angle of an end of an edge with one face on both sides, about its
+/// own cylinder's axis (`x` for the first, `z` for the second), degrees in `[0, 360)`.
+fn seam_feet(b: &Brep) -> Vec<(char, f64)> {
+    let mut out = Vec::new();
+    for e in b.edges() {
+        let mut fins = e.fins();
+        let (Some(f), Some(g)) = (fins.next(), fins.next()) else {
+            continue;
+        };
+        if f.face != g.face {
+            continue;
+        }
+        let p = b.vertex(e.ends()[0]).unwrap().point();
+        let (axis, angle) = if p.x < -1e-9 || (p.x.abs() < 1e-9 && p.z.abs() < 1e-9) {
+            ('x', fmath::atan2(p.z, p.y).to_degrees())
+        } else {
+            ('z', fmath::atan2(p.y, p.x).to_degrees())
+        };
+        out.push((axis, angle.rem_euclid(360.0)));
+    }
+    out
+}
+
+/// Pin #24782, row `PF897`, the other half: two cylinders of one edge turned together. The
+/// elbow is two cylinders of radius 3, one along -x ending at x = 0 and one along +z from
+/// z = 0, their union. Their wall's one edge is the mitre's arc, from (0, -3, 0) over (-3, 0,
+/// 3) to (0, 3, 0), concave. With both seams clear of the arc and its ends the round of 0.5
+/// on it turns both seams into the gap the arc leaves on each wall, builds, and puts them
+/// back where it can. The part's volume is two cylinders less the Steinmetz quarter,
+/// `180 pi - 36` (the cylinders' common part is `16 r^3 / 3` = 144, a quarter of it lies in
+/// both half-spaces); the round's volume does not depend on where the seams were, which is
+/// the check of the turn: the same part with its seams elsewhere builds the same body to
+/// 1e-9 of its volume. Every placement here keeps one arc (a seam meeting it splits it and
+/// is another case). In the first and fourth both seams end up turned.
+#[test]
+fn two_cylinders_of_one_edge_are_turned_together_and_build_the_same_round() {
+    let before = 180.0 * core::f64::consts::PI - 36.0;
+    let mut volumes = Vec::new();
+    for (sa, sb, turned) in [
+        (200.0, 45.0, true),
+        (250.0, 30.0, false),
+        (270.0, 0.0, false),
+        (300.0, 80.0, true),
+        (230.0, 330.0, true),
+    ] {
+        let u = elbow(sa, sb);
+        let v0 = vol(&u);
+        assert!((v0 - before).abs() <= 1e-9 * before, "{sa},{sb}: {v0}");
+        let [arc] = cylinder_edges(&u)[..] else {
+            panic!("{sa},{sb}: one arc");
+        };
+        let b = rounded(&u, arc, 0.5).unwrap_or_else(|e| panic!("{sa},{sb}: {e}"));
+        let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+        assert!(report.list.is_empty(), "{sa},{sb}: {report:?}");
+        assert_eq!(b.faces().count(), 7, "{sa},{sb}");
+        volumes.push((sa, sb, vol(&b)));
+        let feet = seam_feet(&b);
+        let moved = |axis: char, was: f64| {
+            feet.iter().any(|&(a, f)| {
+                a == axis
+                    && ((f - was).rem_euclid(360.0)).min(360.0 - (f - was).rem_euclid(360.0)) < 1e-6
+            })
+        };
+        assert_eq!(
+            !moved('x', sa) && !moved('z', sb),
+            turned,
+            "{sa},{sb}: seams at {feet:?}"
+        );
+    }
+    let (_, _, first) = volumes[0];
+    for (sa, sb, v) in volumes {
+        assert!(
+            (v - first).abs() <= 1e-9 * first,
+            "{sa},{sb}: {v} vs {first}"
+        );
+    }
+}
