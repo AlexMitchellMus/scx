@@ -124,6 +124,7 @@ mod pole_rim;
 mod quadric_ball;
 mod quadric_stand_in;
 mod query;
+mod rail_lineage;
 mod rail_reach;
 mod rails_along;
 mod rails_cross;

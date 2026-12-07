@@ -50782,3 +50782,27 @@ sampled: none. retries: none. slow-downs: the sphere bodies are 1.08x to 1.46x t
 - Still open: chamfer 0.01 and 0.1 on the same edge at the coarse display chord (band
   narrower than its chord: rim sag past the band, centroids sliver along the rim; 0.1 a
   Duplicate on another face). They are now named in `unmeshed`, not dropped silently.
+
+## PF1702 as built (12-07, blend-sc1 slice 2)
+
+`Origin::Edge`'s doc (scx-brep changes.rs) says that a new edge named `Edge(e)` is a piece of
+`e`, and that an edge made along `e` but not lying on it names the faces it lies on. That is
+the lineage model's intent: splits follow from same-kind origins, and the pin forbids a
+blend's rails taking the blended edge's attributes (`issue_1462_fillet_attributes.rs`,
+ported as scx-brep's `a_blend_keeps_the_faces_and_drops_the_blended_edge`). scx-blend's
+insert named rails `Edge(f.edge())`, so `split_of(e)` listed the rails as pieces of the
+blended edge and `carry` gave them its data. The doc is right and the code was wrong:
+
+- insert.rs rail pieces and the pole's collapsed rail: `Origin::Face(r.face())`, the support;
+- the vertex where two rails meet: `Origin::Face(support)`;
+- the collapsed rib at a vanishing end: `Origin::Vertex(at)`, as every other rib at a vertex.
+
+The blend face stays `Origin::Edge(e)` (cross-kind, carries nothing). No reader in scx used
+a rail's `Edge` origin (the readers of `Origin::Edge` in scx-blend read faces, or pieces of
+edges the blend did not take). The change for SolidCraft is in the swap-time doc.
+
+- Test: `tests/rail_lineage.rs` `rails_name_the_faces_they_lie_on` (a round and a chamfer on
+  a block's edge: no created edge names the edge, no split of it, the two rails name the
+  two faces each lies on, the blend face names the edge). No test re-expected or removed.
+- sampled: none. retries: none. slow-downs: none (one origin value changed per site).
+  solidcore bugs: none. pin-shape: none.
