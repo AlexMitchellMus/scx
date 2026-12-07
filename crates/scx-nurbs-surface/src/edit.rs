@@ -92,8 +92,28 @@ impl<const D: usize> NurbsSurface<D> {
     /// Each piece keeps the period of the other direction, whose parameters it keeps; along
     /// `axis` it ends at `t` and has none (PF827).
     pub fn split(&self, axis: ParamAxis, t: f64) -> Result<(Self, Self)> {
+        self.split_with(axis, t, CompatibleCurves::split)
+    }
+
+    /// [`NurbsSurface::split`] inserting with the direct factors
+    /// ([`CompatibleCurves::split_direct`]), for [`NurbsSurface::restrict_direct`].
+    pub(crate) fn split_direct(&self, axis: ParamAxis, t: f64) -> Result<(Self, Self)> {
+        self.split_with(axis, t, CompatibleCurves::split_direct)
+    }
+
+    /// [`NurbsSurface::split`] with each line split by `split`.
+    fn split_with(
+        &self,
+        axis: ParamAxis,
+        t: f64,
+        split: impl Fn(
+            &CompatibleCurves<D>,
+            f64,
+        )
+            -> core::result::Result<(CompatibleCurves<D>, CompatibleCurves<D>), NurbsError>,
+    ) -> Result<(Self, Self)> {
         let [below, above] = self.edit_lines(axis, |c| {
-            let (l, r) = c.split(t)?;
+            let (l, r) = split(c, t)?;
             Ok([l, r])
         })?;
         let mut kept = self.periods();

@@ -38,7 +38,6 @@ use scx_brep::{
 use scx_curve::Curve;
 use scx_hlr::{HlrError, Lean, sweep_rim};
 use scx_num::error::ErrorKind;
-use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
@@ -1153,7 +1152,7 @@ impl Quadric {
                 radius: c.radius().mm(),
             }),
             Surface::Cone(c) => {
-                let slope = fmath::tan(c.half_angle());
+                let slope = crate::sweep_envelope::slope_up(c);
                 let axis = c.frame().z().as_vec();
                 Some(Self::Cone {
                     apex: c.frame().origin() + axis * (-c.radius().mm() / slope),

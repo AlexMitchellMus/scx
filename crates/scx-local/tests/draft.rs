@@ -1500,3 +1500,18 @@ fn a_contracted_walls_new_rims_take_the_old_rims_place() {
         }
     }
 }
+
+/// The pin's `hostile_drafts_are_refused` drafts a side of the 30 x 20 x 10 block about the
+/// floor by just under a right angle, and its `split_edges_at_step_corners_in` splits an
+/// edge at a gap end before the draft is refused (ledger-offset-29 handoff). The drafted
+/// side lies nearly on the floor, turned to face up across the top: scx refuses it as well,
+/// the new side's orientation unsettled.
+#[test]
+fn a_side_drafted_just_under_a_right_angle_is_refused() {
+    let b = block_at([0.0; 3], [30.0, 20.0, 10.0]);
+    let side = b.faces.sides[0];
+    assert!(matches!(
+        draft(&b.body, &[side], &floor(), up(), 1.569_796_326_794_896),
+        Err(LocalError::Unsupported(_))
+    ));
+}

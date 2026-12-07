@@ -169,6 +169,56 @@ fn binomials(n: usize) -> &'static [f64] {
     }
 }
 
+/// [`Bernstein2::mul_within`]'s sums for `other`'s rows `N` long: `a`'s rows `wa` long into
+/// `out`'s `w` long, each coefficient's terms in `a`'s order (`a`'s row, then its column).
+fn accumulate<const N: usize>(a: &[f64], b: &[f64], (wa, w): (usize, usize), out: &mut [f64]) {
+    if wa == 0 {
+        return;
+    }
+    for (ia, ra) in a.chunks_exact(wa).enumerate() {
+        for (ib, rb) in b.as_chunks::<N>().0.iter().enumerate() {
+            let row = (ia + ib) * w;
+            let Some(dst) = out.get_mut(row..row + w) else {
+                continue;
+            };
+            for (ja, &x) in ra.iter().enumerate() {
+                let Some(slots) = dst
+                    .get_mut(ja..ja + N)
+                    .and_then(|s| <&mut [f64; N]>::try_from(s).ok())
+                else {
+                    continue;
+                };
+                for (slot, &y) in slots.iter_mut().zip(rb) {
+                    *slot += x * y;
+                }
+            }
+        }
+    }
+}
+
+/// [`accumulate`] for `other`'s rows of any length `wb`.
+fn accumulate_any(a: &[f64], b: &[f64], (wa, wb, w): (usize, usize, usize), out: &mut [f64]) {
+    if wa == 0 || wb == 0 {
+        return;
+    }
+    for (ia, ra) in a.chunks_exact(wa).enumerate() {
+        for (ib, rb) in b.chunks_exact(wb).enumerate() {
+            let row = (ia + ib) * w;
+            let Some(dst) = out.get_mut(row..row + w) else {
+                continue;
+            };
+            for (ja, &x) in ra.iter().enumerate() {
+                let Some(slots) = dst.get_mut(ja..ja + wb) else {
+                    continue;
+                };
+                for (slot, &y) in slots.iter_mut().zip(rb) {
+                    *slot += x * y;
+                }
+            }
+        }
+    }
+}
+
 /// The operations a polynomial and a bounded polynomial share, so [`Poly3`] serves both.
 pub trait Algebra: Sized {
     /// The product.
@@ -368,6 +418,13 @@ impl Bernstein2 {
     }
 
     /// The product, refused past `bound` in either direction.
+    ///
+    /// Each coefficient of the product sums its terms in the same order as
+    /// [`Self::mul_coefficient`]: `self`'s coefficients row by row. The loops run `self`'s
+    /// row, then `other`'s, then `self`'s column, so a row of `other` adds into a run of the
+    /// product's row at once; a coefficient's terms still come in that order, the same bits
+    /// (row SD157: the loop it replaces sliced the product once per pair of rows and
+    /// coefficient, and scaled a square's factor twice).
     fn mul_within(&self, other: &Self, bound: usize) -> Result<Self> {
         let (du, dv) = (self.du + other.du, self.dv + other.dv);
         if du > bound || dv > bound {
@@ -386,23 +443,26 @@ impl Bernstein2 {
             }
             out
         };
-        let (a, b) = (scaled(self), scaled(other));
-        let mut out = vec![0.0; (du + 1) * (dv + 1)];
-        for (ia, ra) in a.chunks(self.dv + 1).enumerate() {
-            for (ja, &x) in ra.iter().enumerate() {
-                for (ib, rb) in b.chunks(other.dv + 1).enumerate() {
-                    let row = (ia + ib) * (dv + 1) + ja;
-                    let Some(slots) = out.get_mut(row..row + rb.len()) else {
-                        continue;
-                    };
-                    for (slot, &y) in slots.iter_mut().zip(rb) {
-                        *slot += x * y;
-                    }
-                }
-            }
+        let a = scaled(self);
+        // a square's factors are one: scaled once
+        let b_own;
+        let b = if core::ptr::eq(self, other) {
+            &a
+        } else {
+            b_own = scaled(other);
+            &b_own
+        };
+        let (wa, wb, w) = (self.dv + 1, other.dv + 1, dv + 1);
+        let mut out = vec![0.0; (du + 1) * w];
+        match wb {
+            2 => accumulate::<2>(&a, b, (wa, w), &mut out),
+            3 => accumulate::<3>(&a, b, (wa, w), &mut out),
+            4 => accumulate::<4>(&a, b, (wa, w), &mut out),
+            5 => accumulate::<5>(&a, b, (wa, w), &mut out),
+            _ => accumulate_any(&a, b, (wa, wb, w), &mut out),
         }
         let (bu, bv) = (binomials(du), binomials(dv));
-        for (row, &bi) in out.chunks_mut(dv + 1).zip(bu) {
+        for (row, &bi) in out.chunks_mut(w).zip(bu) {
             for (slot, &bj) in row.iter_mut().zip(bv) {
                 *slot /= bi * bj;
             }

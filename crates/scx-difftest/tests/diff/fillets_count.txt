@@ -115,9 +115,9 @@
 23831-round-boss-meets-vertical-pocket-wall#7 built truth pin=built -
 23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#5 built - pin=built -
 23831-round-fold-and-cove-chain-meet-where-the-cove-is-split#8 built sampled pin=built owed=RailBand
-23835-boss-round-touches-floor-round-at-its-rail-middle#7 built truth pin=built -
-23835-cylinder-boss-round-touches-floor-round#7 built truth pin=built -
-23835-two-boss-rounds-touch-at-a-seam#9 built truth pin=built -
+23835-boss-round-touches-floor-round-at-its-rail-middle#7 built sampled pin=built owed=RailBand
+23835-cylinder-boss-round-touches-floor-round#7 built sampled pin=built owed=RailBand
+23835-two-boss-rounds-touch-at-a-seam#9 built sampled pin=built owed=RailBand
 24060-chamfer-slot-rim-running-into-post-foot#5 built truth pin=built -
 24294-round-corners-of-closed-over-pocket#5 built truth pin=built -
 24691-chamfer-distance-angle-slot-rim-running-into-post-foot#5 built truth pin=built -

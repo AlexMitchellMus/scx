@@ -963,13 +963,13 @@ pub fn has_walls(path: &Path, frame: &PathFrame, res: Resolution) -> bool {
     }
 }
 
-/// Whether [`sweep`] builds the walls of `region` carried along `path` by `frame`:
-/// [`has_walls`]'s, and a pinched region translated round corners (PF1961), which the skin
-/// cannot hold (it lofts each loop's tube alone, so a pinch's path would be an inner edge of
-/// two sheets).
+/// Whether [`sweep`] builds the walls of a region carried along `path` by `frame`:
+/// [`has_walls`]'s, and a region translated round corners, run by run on the exact walls
+/// (`along::build_runs`: PF1961 for a pinched region, which the skin cannot hold, since it
+/// lofts each loop's tube alone; PF1973 for any other, the pin's translate `sweep_placed`).
 #[must_use]
-pub fn has_region_walls(region: &Region, path: &Path, frame: &PathFrame, res: Resolution) -> bool {
-    has_walls(path, frame, res) || (!region.pinches().is_empty() && translated(frame, path, res))
+pub fn has_region_walls(path: &Path, frame: &PathFrame, res: Resolution) -> bool {
+    has_walls(path, frame, res) || translated(frame, path, res)
 }
 
 /// Whether `frame` carries the profile by shape laws, square to the path (PF1804).
@@ -1425,10 +1425,10 @@ pub fn sweep(
             *doc,
         );
     }
-    // A pinched region translated round corners: run by run on the procedural walls, each
-    // run sharing its start with the run before's end (`along::build_runs`, PF1961).
+    // A region translated round corners: run by run on the procedural walls, each run
+    // sharing its start with the run before's end (`along::build_runs`; PF1961 pinched,
+    // PF1973 any region).
     if let PathFrame::Shaped(shape) = frame
-        && !profile.pinches().is_empty()
         && translated(frame, path, doc.resolution())
     {
         return along::build_runs(profile, plane, path, shape, *doc);

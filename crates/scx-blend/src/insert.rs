@@ -116,6 +116,11 @@ use crate::{
 /// The most work [`Insert::piece_of_next`] may take to find a spoke's ends on a curved edge.
 const PIECE_WORK: u64 = 100_000;
 
+/// The pin's `TOL_FACTOR` (`fillet_executive/p2.rs:525`): its solvers approximate a blend this
+/// many times as finely as the blend's edge is known, and its band test (`band_rails`) takes
+/// the largest such tolerance as its own. Used only by the band test (`bands_clear`).
+const TOL_FACTOR: f64 = 4.0;
+
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// The blend operation has no items to skip: it finishes whole or fails.
@@ -7823,16 +7828,19 @@ impl Insert<'_> {
 
     /// The pin's band test (`geometry_bands_clear_other_rails`, #18823, #20532, #16654,
     /// #19967, #24996, [`crate::touch::rail_in_band`]) on every pair of rails of two chains'
-    /// blends on one support whose edges share no vertex and that [`crate::touch::meetings`]
-    /// found to meet nowhere: a sample of one rail inside the other's band, on its face (the
+    /// blends on one support whose edges share no vertex: a sample of one rail inside the
+    /// other's band, on its face (the
     /// pin's `sample_off_face`), is refused
     /// [`InsertError::BandsCross`] there, which the caller sizes by the bands' fit
     /// (`bands_fit`, the pin's `refuse_overlapping_bands`), as it sizes rails that cross.
     /// Pairs whose edges share a vertex (a chain's neighbours, a corner's) are the corner's
     /// and the meetings'. Each band is judged against its run: its edge and the edges of its
-    /// chain that meet it (#18823). Rails that meet are not read: the pin reads touching
-    /// rails too, with the middles of the pieces the meetings cut them into (#18178), not
-    /// ported (`PF` row asked in the report).
+    /// chain that meet it (#18823). Rails that meet ([`crate::touch::meetings`]: they touch,
+    /// or run together, without crossing) are read too, at the pin's samples and at the
+    /// middle of each piece the meetings cut the rail into (#18178, row `PF1970`, the pin's
+    /// pieces between `curve_crossings`): a piece that dips into the band between samples
+    /// refuses; a tangent touch or a shared run lies on the band's rail, not past it into the
+    /// band by more than `tol`, so it does not.
     ///
     /// (#19967) A sample inside the band near a free end of the run (one no other blended
     /// edge meets), within the band's width of it and farther than that from the run's other
@@ -7847,18 +7855,18 @@ impl Insert<'_> {
     /// passes owes [`Owed::RailBand`] (row `PF1940`): recorded at its first vertex, as
     /// [`Owed::RailMeetings`] is.
     ///
-    /// perf: per pair of rails on one support that the boxes leave, 15 samples with up to
-    /// four drops each on the run's edges and the band's rail, closed form for lines and
-    /// circles.
+    /// `tol` is the pin's (`band_rails`): its largest solver tolerance, [`TOL_FACTOR`] times
+    /// each blended edge's accuracy; `apart` is ten of it.
+    ///
+    /// perf: per pair of rails on one support that the boxes leave, 15 samples (and one per
+    /// piece of a met rail) with up to four drops each on the run's edges and the band's rail,
+    /// closed form for lines and circles.
     fn bands_clear(
         &mut self,
         all: &[Vec<BlendFace>],
         meetings: &crate::touch::Met,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        let tol = self.body.resolution().approx().mm();
-        let apart = 10.0 * tol;
-        let margin = 100.0 * tol + apart;
         let body = self.body;
         let faces: Vec<(usize, usize, &BlendFace)> = all
             .iter()
@@ -7866,6 +7874,16 @@ impl Insert<'_> {
             .flat_map(|(c, got)| got.iter().enumerate().map(move |(i, f)| (c, i, f)))
             .collect();
         let blended: Vec<EdgeId> = faces.iter().map(|x| x.2.edge()).collect();
+        // the pin's `band_rails` (session.rs ~5860): the largest solver tolerance, its
+        // `approx_tol_3d`, `TOL_FACTOR` times the recorded accuracy of each blend's edge
+        // (p2.rs:831), at least the zone
+        let tol = blended
+            .iter()
+            .filter_map(|&e| body.edge(e))
+            .map(|e| TOL_FACTOR * crate::chain::accuracy(body, e))
+            .fold(TOL_FACTOR * body.resolution().zone().mm(), f64::max);
+        let apart = 10.0 * tol;
+        let margin = 100.0 * tol + apart;
         let edge_of = |e: EdgeId| {
             let edge = body.edge(e)?;
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -7873,11 +7891,25 @@ impl Insert<'_> {
             };
             Some(((curve, *interval), [edge.start().id(), edge.end().id()]))
         };
-        let met = |a: [usize; 2], b: [usize; 2]| {
-            meetings.at.iter().any(|m| {
-                let (x, y) = ([m.a.chain, m.a.face], [m.b.chain, m.b.face]);
-                (x == a && y == b) || (x == b && y == a)
-            })
+        // (#18178) the parameters on rail `a` where it meets rail `b`
+        let met_at = |a: [usize; 3], b: [usize; 3]| -> Vec<f64> {
+            meetings
+                .at
+                .iter()
+                .filter_map(|m| {
+                    let (x, y) = (
+                        [m.a.chain, m.a.face, m.a.rail],
+                        [m.b.chain, m.b.face, m.b.rail],
+                    );
+                    if x == a && y == b {
+                        Some(m.a.t)
+                    } else if x == b && y == a {
+                        Some(m.b.t)
+                    } else {
+                        None
+                    }
+                })
+                .collect()
         };
         // an end where two blended edges meet (the pin's `corner_ends`, #21749)
         let corner = |q: Point3| {
@@ -7905,11 +7937,7 @@ impl Insert<'_> {
                     continue;
                 };
                 // one chain's faces are one blend's (a law's spans, a chain's edges)
-                if ca == cb
-                    || a.edge() == b.edge()
-                    || ends_a.iter().any(|v| ends_b.contains(v))
-                    || met([ca, fa], [cb, fb])
-                {
+                if ca == cb || a.edge() == b.edge() || ends_a.iter().any(|v| ends_b.contains(v)) {
                     continue;
                 }
                 if !a
@@ -7955,7 +7983,7 @@ impl Insert<'_> {
                     ((ends[0] - ends[1]).length() > tol).then_some(ends)
                 });
                 for (ia, ra) in a.rails().iter().enumerate() {
-                    for rb in b.rails() {
+                    for (ib, rb) in b.rails().iter().enumerate() {
                         if ra.face() != rb.face() || ra.is_pole() || rb.is_pole() {
                             continue;
                         }
@@ -7965,12 +7993,20 @@ impl Insert<'_> {
                         {
                             continue;
                         }
-                        let inside =
-                            crate::touch::rail_in_band(ra, rb, &run, own, tol, budget, self.stop)
-                                .map_err(|e| match e {
-                                TouchError::Exhausted(x) => InsertError::Exhausted(x),
-                                _ => InsertError::Stopped,
-                            })?;
+                        let inside = crate::touch::rail_in_band(
+                            ra,
+                            rb,
+                            &run,
+                            own,
+                            &met_at([ca, fa, ia], [cb, fb, ib]),
+                            tol,
+                            budget,
+                            self.stop,
+                        )
+                        .map_err(|e| match e {
+                            TouchError::Exhausted(x) => InsertError::Exhausted(x),
+                            _ => InsertError::Stopped,
+                        })?;
                         let edges = [a.edge(), b.edge()];
                         // whether a sample inside the band lies on rail `a`'s face
                         let mut counted = false;
