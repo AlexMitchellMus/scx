@@ -50682,3 +50682,17 @@ none. pin-shape: none.
 **Census.** pin_tests: 72731fcb and 7985d500 move rail_off -> blend_corner_solve (both unsupported). The fillets corpus count file was re-blessed on 2 lines that main already gives (neither case reaches the unroll, as a debug run showed): 15858-round-circle-loft-larger-end-rim#4 sampled TraceAtSeam -> built certified; 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 owed RibTrace -> RailEnd (both still sampled). t_rig fillets/ passes.
 
 retries: none (the `ok()` on the end line's copy reads a failure as "reached", which picks the unroll route up front; no second attempt). slow-downs: one end-row copy and its box per periodic NURBS support with an open end, per trace run. Not measured: it only narrows slice 2's unroll, which measured +0.014% over all fillets calls. sampled: none new. solidcore bugs: none. pin-shape: none.
+## PF1707 as built (12-06)
+
+`scx_planar::general::legs_turn_less_than_half` (cubics and Béziers): the bisector is now taken
+between the hull's extreme control legs (most clockwise and most counter-clockwise, picked by
+exact cross products), not the end legs. An S-cubic's end legs are parallel, so the old bisector
+put the middle leg behind it and the region was refused `Degenerate::Turns`. The tangent is a
+convex combination of the legs, so it stays in their cone; the final exact dot test proves every
+leg on the bisector's positive side, so the result is still a proof (certified), and a wrong
+pick can only refuse. Legs spanning a half turn or more are still refused (bisector zero or a
+leg behind it). Tests: `general_segments::an_s_cubic_whose_legs_span_less_than_a_half_turn_is_a_region_edge`
+(both gist S-cubics, areas against Simpson quadrature),
+`a_cubic_whose_legs_span_past_a_half_turn_is_still_refused`. None removed. sampled: none.
+retries: none. slow-downs: none (a linear pass over at most a few legs, exact arithmetic as before).
+solidcore bugs: not checked against the pin's run. pin-shape: none.

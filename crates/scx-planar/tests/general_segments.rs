@@ -883,3 +883,81 @@ fn a_short_bent_piece_stays_a_cubic() {
     let chain = Polycurve::new(pieces.clone(), res).unwrap();
     assert_eq!(chain.segments(), pieces.as_slice());
 }
+
+/// `int (x dy - y dx) / 2` along a cubic, by composite Simpson on its exact derivative.
+fn cubic_green(q: [Point2; 4]) -> f64 {
+    let at = |t: f64| {
+        let s = 1.0 - t;
+        let w = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+        let dw = [
+            -3.0 * s * s,
+            3.0 * s * s - 6.0 * s * t,
+            6.0 * s * t - 3.0 * t * t,
+            3.0 * t * t,
+        ];
+        let sum = |w: [f64; 4], f: fn(&Point2) -> f64| {
+            w.iter().zip(&q).map(|(w, c)| w * f(c)).sum::<f64>()
+        };
+        let (x, y) = (sum(w, |c| c.x), sum(w, |c| c.y));
+        let (dx, dy) = (sum(dw, |c| c.x), sum(dw, |c| c.y));
+        0.5 * (x * dy - y * dx)
+    };
+    let n = 2000;
+    let h = 1.0 / f64::from(n);
+    let mut acc = at(0.0) + at(1.0);
+    for i in 1..n {
+        acc += if i % 2 == 1 { 4.0 } else { 2.0 } * at(f64::from(i) * h);
+    }
+    acc * h / 3.0
+}
+
+/// PF1707: an S-cubic's end legs are parallel, yet its tangent stays within the cone of its
+/// legs, which is under a half turn. The bisector of the hull's extreme legs proves it.
+#[test]
+fn an_s_cubic_whose_legs_span_less_than_a_half_turn_is_a_region_edge() {
+    // each S-cubic closed by a box around it (the chord would cross the curve)
+    for (q, far) in [
+        (
+            [p(40.0, 20.0), p(30.0, 35.0), p(10.0, 5.0), p(0.0, 20.0)],
+            [p(0.0, -10.0), p(40.0, -10.0)],
+        ),
+        (
+            [p(0.0, 0.0), p(10.0, 15.0), p(30.0, -10.0), p(40.0, 5.0)],
+            [p(40.0, 30.0), p(0.0, 30.0)],
+        ),
+    ] {
+        let ring = [q[3], far[0], far[1], q[0]];
+        let mut outer = vec![Segment::cubic(q[0], q[1], q[2], q[3])];
+        let mut want = cubic_green(q);
+        for w in ring.windows(2) {
+            outer.push(Segment::line(w[0], w[1]));
+            want += 0.5 * (w[0].x * w[1].y - w[0].y * w[1].x);
+        }
+        let r = Region::new(outer, vec![], res(1e-9)).unwrap();
+        assert!(
+            (r.area().abs() - want.abs()).abs() < 1e-9,
+            "{} vs {want}",
+            r.area()
+        );
+    }
+}
+
+/// Legs spanning more than a half turn stay refused, whichever legs are the extreme ones.
+#[test]
+fn a_cubic_whose_legs_span_past_a_half_turn_is_still_refused() {
+    let outer = vec![
+        Segment::cubic(p(0.0, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(-1.0, 1.0)),
+        Segment::line(p(-1.0, 1.0), p(0.0, 0.0)),
+    ];
+    let e = Region::new(outer, vec![], res(1e-9)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PlanarError::Degenerate {
+                why: Degenerate::Turns,
+                ..
+            }
+        ),
+        "{e}"
+    );
+}
