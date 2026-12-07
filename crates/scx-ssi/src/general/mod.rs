@@ -54,6 +54,7 @@ mod march;
 mod net;
 mod patch;
 mod pieces;
+mod plane;
 mod region;
 mod rim_curves;
 mod rim_point;
@@ -82,7 +83,7 @@ use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
-use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
@@ -297,6 +298,13 @@ fn traced_here(
     } else {
         (a, ae, b, be, acc)
     };
+    // Two NURBS patches on opposite sides of the plane of a rim each has in it meet only along
+    // those rims, when the proof of the pin's boundary plane test closes (row PF693): the
+    // route is taken from the nets, before the survey, as the pin asks it first.
+    let tol = coincident(res, acc[0], acc[1]).mm();
+    if let Some(t) = plane::boundary_plane([a, b], [ae, be], tol, swap, budget, stop)? {
+        return Ok(t);
+    }
     let survey = Survey::new(a, ae, b, be, acc, res, budget, stop)?;
     let found = survey.candidates();
     match field::trace(

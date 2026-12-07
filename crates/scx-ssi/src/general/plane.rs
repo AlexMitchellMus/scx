@@ -1,0 +1,537 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's boundary plane test, proved (row PF693): two NURBS patches on opposite sides of
+//! the plane of a rim each has in it meet only along those rims.
+//!
+//! The pin's `do_boundary_plane_test` (`intersect/surface_intersector/p2.rs`) asks, for every
+//! pair of planar sides of two B-spline patches whose planes face each other, whether five
+//! samples of each side lie on the far side of the other's plane. If they lie within the
+//! planes' tolerance it intersects the two side curves (`global_curve_intersect`) and answers
+//! with what they share: a point is a touch, a stretch a curve along the side. Two bands of a
+//! loft joined at a section are such a pair (`sweeps/1140`, `booleans/1140`): the survey
+//! cannot settle them, as the two surfaces agree to first order all along the rim.
+//!
+//! Here the same answer is proved, not sampled.
+//!
+//! # The proof
+//!
+//! A candidate plane `Π` (unit normal `n`, through `p0`) is that of a side of either patch
+//! whose control row lies in a plane, the row's points within `e` of it ([`Side`]). Write
+//! `h(x) = n . (x - p0)`. The other patch qualifies when one of its sides has its row within
+//! `e'` of `Π` too. Of each patch only the control points whose B-splines reach its clip are
+//! read: the clip's points are convex combinations of those.
+//!
+//! - Every such point of the first patch off its rim row has `h >= m > 0`, and every one of
+//!   the second off its rim row `h <= -m' < 0` (or the other way about). So the first patch
+//!   lies in `h >= -e`, the second in `h <= e'`, and a point within the coincidence `c` of both
+//!   has `h` in `[-e - c, e' + c]`: the slab.
+//! - At a point of the first patch over `(u, v)`, with `v` across its rim, `h = Σ R_ij h_ij >=
+//!   -e + m W`, where `W` is the sum of the rational B-splines off the rim row. With the
+//!   weights' least ratio `r`, `W >= r (1 - N(v))`, `N` the rim row's B-spline across, which
+//!   on the clamped end span of length `s` is `(1 - x)^p` at `x` of the span from the rim, and
+//!   `0` past it. `1 - (1 - x)^p >= x`, so inside the slab `x <= w / r` with `w = (e + e' + 2c)
+//!   / m`: the point is within `ρ = s w / r` of the rim in the parameter, within
+//!   `δ = ρ max |S_v|` in space. The second patch alike.
+//! - Each `δ` at most a quarter of the coincidence (as [`shared_rims`](super::shared) asks),
+//!   every place where the patches come within `c` of each other lies within `c + δ` of each
+//!   rim curve, so where the two rim curves meet within `c` ([`Curve::meetings`], proved): a
+//!   point is a touch, a stretch along both rims a curve.
+//!
+//! Where any step does not close the pair goes on to the survey, as before. Nothing is
+//! sampled: a meeting the curve search does not prove gives no answer here.
+
+use std::sync::Arc;
+
+use scx_curve::{Curve, Curve2, Meeting};
+use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
+use scx_surface::Surface;
+
+use super::net::up;
+use super::shared::{line_on, slope};
+use super::traced::{Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim, Touch, Traced};
+use crate::error::SsiError;
+
+/// A side of a patch's domain: where parameter `axis` is at its least (`high` false) or its
+/// greatest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Side {
+    axis: ParamAxis,
+    high: bool,
+}
+
+const SIDES: [Side; 4] = [
+    Side {
+        axis: ParamAxis::U,
+        high: false,
+    },
+    Side {
+        axis: ParamAxis::V,
+        high: false,
+    },
+    Side {
+        axis: ParamAxis::U,
+        high: true,
+    },
+    Side {
+        axis: ParamAxis::V,
+        high: true,
+    },
+];
+
+const fn other(axis: ParamAxis) -> ParamAxis {
+    match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    }
+}
+
+/// `x`'s range along `axis`.
+fn range(x: &Extent2d, axis: ParamAxis) -> (f64, f64) {
+    match axis {
+        ParamAxis::U => (x.x_min(), x.x_max()),
+        ParamAxis::V => (x.y_min(), x.y_max()),
+    }
+}
+
+/// One patch over its clip, with a side whose rim the clip reaches.
+struct Patch<'s> {
+    n: &'s NurbsSurface<3>,
+    clip: Extent2d,
+    side: Side,
+    /// The fixed parameter of the side.
+    at: f64,
+    /// The indices along the side whose B-splines reach the clip.
+    along: Vec<usize>,
+    /// The indices across the side whose B-splines reach the clip; the rim row's is one of
+    /// them.
+    across: Vec<usize>,
+    /// The rim row's index across.
+    rim: usize,
+}
+
+/// The indices of `kv`'s B-splines whose supports reach `[lo, hi]`.
+fn reach(kv: &KnotVector, lo: f64, hi: f64) -> Vec<usize> {
+    let (deg, k) = (kv.degree(), kv.knots());
+    (0..kv.point_count())
+        .filter(|&i| {
+            let (Some(&s0), Some(&s1)) = (k.get(i), k.get(i + deg + 1)) else {
+                return false;
+            };
+            s0 <= hi && s1 >= lo
+        })
+        .collect()
+}
+
+impl<'s> Patch<'s> {
+    /// `n` over `clip` at `side`, when the clip reaches that side of the domain and the knots
+    /// across it are clamped.
+    fn of(n: &'s NurbsSurface<3>, clip: &Extent2d, side: Side) -> Option<Self> {
+        let d = n.domain();
+        let (lo, hi) = range(&d, side.axis);
+        let (clo, chi) = range(clip, side.axis);
+        let at = if side.high { hi } else { lo };
+        if (side.high && chi != hi) || (!side.high && clo != lo) {
+            return None;
+        }
+        let kx = n.knot_vector(side.axis);
+        if !kx.is_clamped() || kx.degree() == 0 {
+            return None;
+        }
+        let ka = n.knot_vector(other(side.axis));
+        let (alo, ahi) = range(clip, other(side.axis));
+        let along = reach(ka, alo, ahi);
+        let across = reach(kx, clo, chi);
+        let rim = if side.high { kx.point_count() - 1 } else { 0 };
+        if along.len() < 2 || across.len() < 2 || !across.contains(&rim) {
+            return None;
+        }
+        Some(Self {
+            n,
+            clip: *clip,
+            side,
+            at,
+            along,
+            across,
+            rim,
+        })
+    }
+
+    /// The control point at index `a` along the side and `c` across.
+    fn point(&self, a: usize, c: usize) -> Option<[f64; 3]> {
+        let nv = self.n.knot_vector(ParamAxis::V).point_count();
+        let (i, j) = match self.side.axis {
+            ParamAxis::U => (c, a),
+            ParamAxis::V => (a, c),
+        };
+        self.n.points().points().get(i * nv + j).copied()
+    }
+
+    /// The weight at index `a` along and `c` across.
+    fn weight(&self, a: usize, c: usize) -> Option<f64> {
+        let nv = self.n.knot_vector(ParamAxis::V).point_count();
+        let (i, j) = match self.side.axis {
+            ParamAxis::U => (c, a),
+            ParamAxis::V => (a, c),
+        };
+        match self.n.weights() {
+            None => Some(1.0),
+            Some(w) => w.points().get(i * nv + j).copied(),
+        }
+    }
+
+    /// The plane of the rim row read over the clip, by Newell's normal through its first
+    /// point: `None` where the row has no area to give one a normal (a straight or point
+    /// rim).
+    fn plane(&self) -> Option<Plane> {
+        let pts: Vec<[f64; 3]> = self
+            .along
+            .iter()
+            .map(|&a| self.point(a, self.rim))
+            .collect::<Option<_>>()?;
+        let mut nrm = [0.0_f64; 3];
+        for (k, p) in pts.iter().enumerate() {
+            let q = pts.get((k + 1) % pts.len())?;
+            nrm[0] += (p[1] - q[1]) * (p[2] + q[2]);
+            nrm[1] += (p[2] - q[2]) * (p[0] + q[0]);
+            nrm[2] += (p[0] - q[0]) * (p[1] + q[1]);
+        }
+        let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
+        if !(len.is_finite() && len > 0.0) {
+            return None;
+        }
+        Some(Plane {
+            n: [nrm[0] / len, nrm[1] / len, nrm[2] / len],
+            p0: *pts.first()?,
+        })
+    }
+
+    /// How the patch stands on `plane`: its rim row's distance from it and the least distance
+    /// of the rest, with the side they lie on; `None` where the rest is not strictly on one
+    /// side.
+    fn stand(&self, plane: &Plane) -> Option<Stand> {
+        let mut e = 0.0_f64;
+        let mut sign = 0.0_f64;
+        let mut m = f64::INFINITY;
+        let (mut wlo, mut whi) = (f64::INFINITY, 0.0_f64);
+        for &c in &self.across {
+            for &a in &self.along {
+                let h = plane.h(self.point(a, c)?);
+                let w = self.weight(a, c)?;
+                wlo = wlo.min(w);
+                whi = whi.max(w);
+                if c == self.rim {
+                    e = e.max(h.mag());
+                    continue;
+                }
+                let (s, mag) = if h.lo > 0.0 {
+                    (1.0, h.lo)
+                } else if h.hi < 0.0 {
+                    (-1.0, -h.hi)
+                } else {
+                    return None;
+                };
+                if sign != 0.0 && s != sign {
+                    return None;
+                }
+                sign = s;
+                m = m.min(mag);
+            }
+        }
+        if sign == 0.0 || !(m > 0.0 && m.is_finite() && e.is_finite() && wlo > 0.0) {
+            return None;
+        }
+        Some(Stand {
+            e,
+            m,
+            sign,
+            ratio: (Ivl::from(wlo) / Ivl::from(whi)).lo,
+        })
+    }
+
+    /// The bound `δ` in space on how far a point of the clip with `W <= w` lies from the rim
+    /// (module docs), or `None` where it gives none.
+    fn reach_in_space(&self, w: f64, ratio: f64) -> Option<f64> {
+        let kx = self.n.knot_vector(self.side.axis);
+        let k = kx.knots();
+        let p = kx.degree();
+        let s = if self.side.high {
+            k.get(k.len().checked_sub(p + 1)?)? - k.get(k.len().checked_sub(p + 2)?)?
+        } else {
+            k.get(p + 1)? - k.get(p)?
+        };
+        let x = (Ivl::from(w) / Ivl::from(ratio)).hi;
+        if !(s > 0.0 && x.is_finite() && x < 1.0) {
+            return None;
+        }
+        let rho = (Ivl::from(x) * Ivl::from(s)).hi;
+        let (clo, chi) = range(&self.clip, self.side.axis);
+        let strip = if self.side.high {
+            Ivl::new((chi - rho).max(clo), chi)
+        } else {
+            Ivl::new(clo, (clo + rho).min(chi))
+        };
+        let (alo, ahi) = range(&self.clip, other(self.side.axis));
+        let along = Ivl::new(alo, ahi);
+        let b = match self.side.axis {
+            ParamAxis::U => [strip, along],
+            ParamAxis::V => [along, strip],
+        };
+        let jet = self.n.partials_over::<1>(b, 0, About::Middle).ok()?;
+        let d = match self.side.axis {
+            ParamAxis::U => jet.get(1, 0)?,
+            ParamAxis::V => jet.get(0, 1)?,
+        };
+        let speed = Vec3::new(d[0], d[1], d[2]).norm().hi;
+        let delta = (Ivl::from(rho) * Ivl::from(speed)).hi;
+        delta.is_finite().then_some(delta)
+    }
+
+    /// The rim curve over the clip, and its parameter range.
+    fn rim_curve(&self) -> Option<(NurbsCurve<3>, Extent1d)> {
+        let c = self.n.iso(self.side.axis, self.at).ok()?;
+        let (lo, hi) = range(&self.clip, other(self.side.axis));
+        Some((c, Extent1d::new(lo, hi)?))
+    }
+
+    /// The uv of the rim at parameter `t` along it.
+    fn uv(&self, t: f64) -> Point2 {
+        match self.side.axis {
+            ParamAxis::U => Point2::new(self.at, t),
+            ParamAxis::V => Point2::new(t, self.at),
+        }
+    }
+}
+
+/// A plane, `h(x) = n . (x - p0)`.
+struct Plane {
+    n: [f64; 3],
+    p0: [f64; 3],
+}
+
+impl Plane {
+    /// `h` of `x`, enclosed.
+    fn h(&self, x: [f64; 3]) -> Ivl {
+        self.n
+            .iter()
+            .zip(x)
+            .zip(self.p0)
+            .fold(Ivl::from(0.0), |acc, ((&n, x), p)| {
+                acc + Ivl::from(n) * (Ivl::from(x) - Ivl::from(p))
+            })
+    }
+}
+
+/// How a patch stands on a plane ([`Patch::stand`]).
+#[derive(Clone, Copy, Debug)]
+struct Stand {
+    /// The rim row's greatest distance from the plane.
+    e: f64,
+    /// The rest's least distance from it.
+    m: f64,
+    /// The side the rest lies on.
+    sign: f64,
+    /// The least weight over the greatest, a lower bound.
+    ratio: f64,
+}
+
+/// The two patches' meetings when they lie on opposite sides of the plane of a rim each has
+/// in it (module docs), in the caller's order when `swap`; `None` where no such plane is
+/// found or the proof does not close.
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] when `budget` runs out, [`SsiError::Stopped`] when `stop` is set.
+pub(super) fn boundary_plane(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    tol: f64,
+    swap: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, SsiError> {
+    let [Surface::Nurbs(a), Surface::Nurbs(b)] = s else {
+        return Ok(None);
+    };
+    let (pa, pb) = (sides(a, e[0]), sides(b, e[1]));
+    if pa.is_empty() || pb.is_empty() {
+        return Ok(None);
+    }
+    // The candidate planes: the first patch's sides, then the second's (the pin's order).
+    let planes: Vec<(bool, &Patch<'_>)> = pa
+        .iter()
+        .map(|p| (false, p))
+        .chain(pb.iter().map(|p| (true, p)))
+        .collect();
+    for (of_b, by) in planes {
+        budget.charge(1)?;
+        stop.check()?;
+        let Some(plane) = by.plane() else {
+            continue;
+        };
+        let Some(sa) = by.stand(&plane) else {
+            continue;
+        };
+        let others = if of_b { &pa } else { &pb };
+        for other in others {
+            let Some(sb) = other.stand(&plane) else {
+                continue;
+            };
+            if sb.sign == sa.sign {
+                continue;
+            }
+            let (x, y) = if of_b { (other, by) } else { (by, other) };
+            let (ax, ay) = if of_b { (sb, sa) } else { (sa, sb) };
+            if let Some(t) = answer([x, y], [ax, ay], s, tol, swap, budget, stop)? {
+                return Ok(Some(t));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The sides of `n` its clip reaches.
+fn sides<'s>(n: &'s NurbsSurface<3>, clip: &Extent2d) -> Vec<Patch<'s>> {
+    SIDES
+        .iter()
+        .filter_map(|&side| Patch::of(n, clip, side))
+        .collect()
+}
+
+/// The answer for the first patch's side `p[0]` and the second's `p[1]` standing on opposite
+/// sides of one plane, or `None` where the strips are wider than a quarter of `tol` or the
+/// rims' meetings are not proved.
+fn answer(
+    p: [&Patch<'_>; 2],
+    st: [Stand; 2],
+    s: [&Surface; 2],
+    tol: f64,
+    swap: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, SsiError> {
+    let slab = Ivl::from(st[0].e) + Ivl::from(st[1].e);
+    // Each patch within a quarter of the coincidence of its rim wherever the two meet.
+    for (pk, sk) in p.iter().zip(st) {
+        let w = (slab / Ivl::from(sk.m)).hi;
+        let Some(d) = pk.reach_in_space(w, sk.ratio) else {
+            return Ok(None);
+        };
+        if d.is_nan() || d > 0.25 * tol {
+            return Ok(None);
+        }
+    }
+    let (Some((ca, ra)), Some((cb, rb))) = (p[0].rim_curve(), p[1].rim_curve()) else {
+        return Ok(None);
+    };
+    let (ka, kb) = (
+        Curve::Nurbs(Arc::new(ca.clone())),
+        Curve::Nurbs(Arc::new(cb.clone())),
+    );
+    let met = match ka.meetings(ra, &kb, rb, tol, budget, stop) {
+        Ok(m) => m,
+        Err(scx_curve::CurveError::Exhausted(x)) => return Err(x.into()),
+        Err(scx_curve::CurveError::Stopped) => return Err(SsiError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    // Every meeting is proved, or the stretches cover both rims whole: nothing is left
+    // where another could be.
+    let whole = met.meets.iter().all(|m| {
+        matches!(m, Meeting::Overlap { over, reversed: false, .. } if over[0] == ra && over[1] == rb)
+    });
+    if met.owed.is_some() || !(met.proved || whole) {
+        return Ok(None);
+    }
+    let mut out = Traced::default();
+    for m in &met.meets {
+        match *m {
+            Meeting::Point { t, .. } => {
+                let uv = [p[0].uv(t[0]), p[1].uv(t[1])];
+                out.touches.push(Touch {
+                    point: s[0].point(uv[0]),
+                    uv: if swap { [uv[1], uv[0]] } else { uv },
+                });
+            }
+            Meeting::Overlap { over, reversed, .. } => {
+                if reversed || over[0] != over[1] {
+                    return Ok(None);
+                }
+                let Some(b) = branch(p, [&ca, &cb], over[0], swap) else {
+                    return Ok(None);
+                };
+                out.branches.push(b);
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The stretch `over` that the rims `c` of `p` share as a branch along the first, in the
+/// caller's order when `swap`; `None` where the rims are not one curve on one parameter (the
+/// same knots and weights), so that the second's pcurve is not that parameter.
+fn branch(
+    p: [&Patch<'_>; 2],
+    c: [&NurbsCurve<3>; 2],
+    over: Extent1d,
+    swap: bool,
+) -> Option<Branch> {
+    let [ca, cb] = c;
+    if ca.knot_vector() != cb.knot_vector() || ca.weights() != cb.weights() {
+        return None;
+    }
+    // The rims' distance, by the partition of unity of their common basis.
+    let diff = ca
+        .points()
+        .iter()
+        .zip(cb.points())
+        .fold(Ivl::from(0.0), |d, (x, y)| {
+            let v = Vec3::new(
+                Ivl::from(x[0]) - Ivl::from(y[0]),
+                Ivl::from(x[1]) - Ivl::from(y[1]),
+                Ivl::from(x[2]) - Ivl::from(y[2]),
+            );
+            Ivl::from(d.hi.max(v.norm().hi))
+        })
+        .hi;
+    let round = |q: &Patch<'_>| {
+        let size =
+            q.n.points()
+                .points()
+                .iter()
+                .flatten()
+                .fold(0.0_f64, |m, x| m.max(x.abs()));
+        Some(up(
+            gamma(64) * (size + slope(q.n, &q.clip)? * q.clip.max_dimension())
+        ))
+    };
+    let (ra, rb) = (round(p[0])?, round(p[1])?);
+    let curve = ca.trimmed(over).ok()?;
+    let kv = curve.knot_vector().clone();
+    let pa = line_on(&kv, |t| p[0].uv(t))?;
+    let pb = line_on(&kv, |t| p[1].uv(t))?;
+    let on = [up(ra), up(diff + ra + rb)];
+    let far = Length::from_mm(on[0].max(on[1]));
+    let on = on.map(|d| OnSurface::Within(Length::from_mm(d)));
+    let pcurves = [Curve2::Nurbs(Arc::new(pa)), Curve2::Nurbs(Arc::new(pb))];
+    let [pc0, pc1] = pcurves;
+    let [on0, on1] = on;
+    Some(Branch {
+        curve: Arc::new(curve),
+        pcurves: if swap { [pc1, pc0] } else { [pc0, pc1] },
+        ends: Ends::Open {
+            start: End::Rim(Rim::Both),
+            end: End::Rim(Rim::Both),
+        },
+        certificate: Certificate {
+            curve: CurveBound::ToSurfaces(far),
+            on_surface: if swap { [on1, on0] } else { [on0, on1] },
+        },
+    })
+}

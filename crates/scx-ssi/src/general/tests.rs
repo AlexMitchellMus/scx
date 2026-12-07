@@ -603,6 +603,7 @@ mod apart;
 mod field;
 mod interior;
 mod leave_found;
+mod plane;
 mod pole_limit;
 mod region;
 mod rim_curves;
