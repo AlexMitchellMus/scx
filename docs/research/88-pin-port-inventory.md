@@ -50446,3 +50446,48 @@ Branch `area-boolean54-1`, test only. PF746 said `imprint::Build::carried` moves
 **Helix kind: blocked earlier.** A shared helix edge needs two threads overlapping along one helix. Thread A is the MK6 square thread, one turn. Thread B is A turned by pi or pi/2 about the axis and raised to match. scx refuses before imprint: at a half turn, stage 2's edge-on-wall test gives `Nurbs { EdgeSurface }`; at a quarter turn, the coincident screw walls give `SsiPair { Procedural, Procedural, Untraced }`. The pin builds all 24 runs (pieces and joined, union, intersection and subtraction, both orders; union `51.836` = 1.5 x 11 pi and `43.197`). Filed as PF1684, the next slice of this area. On the way: a rod entering the round thread's first part is `SsiPair { Cylinder, Procedural, Uncertified }` in scx, and the pin builds it (union `8.71816`). That is PF1685, for an SSI builder.
 
 **Test** (`scx-make/tests/screw_boolean.rs`): `a_rod_on_a_round_threads_start_face_shares_its_rim` has four seam pairs x four runs and takes 35 s locally. It passes on main as it stands. No test is removed. No ledger keys change: the pin has no `carried`, because SMLib keeps each operand's pcurves.
+### PF1674 as built (2026-12-06)
+
+The rest of PF1666's lenient driver readings (pin-driver2-1), each now read as the pin reads it:
+
+- **(a) booleans call reader** (`t_booleans.rs` `calls_in`): a `boolean` whose `params.op` is
+  missing or not union/subtract/intersect, or that has other than two inputs, is bad replay
+  data (`input op` / `input two inputs`) on both sides, as the pin's driver
+  (`kernel_cases.rs` `call_with_copy`) stops it; it was read as an intersect of its first two
+  inputs. Its outputs are not threaded on. The bad reason is hashed into the pin inputs only
+  when present, so no recorded row's hash changes. `union_all` takes any operands, as the pin's.
+- **(b) `blend_setback_open`** (ruled 12-07, route A): the pin's driver has no such op (not in
+  PORTED: it lands unported), but the pin's API runs the app's call as `blend_ordered` with
+  `Corners::Open` (the sheet with each set-back corner's hole). Both sides now run it open:
+  the pin driver with `Corners::Open`, scx with `scx_blend::blend_open`, in t_fillets and in
+  scx-rig's blend arm (was `blend_with`, filled corners, on both sides). t_fillets lands such a
+  call `opened` (the sheet's area and its hole count; record word `opened`), compared by area
+  (`differs`, 1e-7 of the pin's and 1e-3 mm²) and by exact hole count (a different count fails
+  the progress test). An open sheet has no volume truth. scx-rig names a fill that is no disc
+  `blend_open_corner_not_a_disc`.
+- **(c) scx-rig blend sizes**: sizes neither one nor one per pick are a refusal,
+  `<op>_sizes_not_one_per_edge`, as the pin's `blend` refuses them (`Error::Argument`, its test
+  `arguments_are_checked_before_the_kernel`); they were bad data (`input`).
+
+- (c, found here) a size or setback not finite and above zero (a captured `null` is a
+  non-finite size) is refused before a repeated pick drops it, by scx's name for it,
+  `size_not_positive` (`SizeError::NotPositive`), as the pin's `blend` refuses every bad value
+  given; a `null` was bad data (`input`). The pin's `MAX_SIZE` cap is not taken (an SMLib cap).
+
+**Re-recorded** fillets, fillets_pin_tests, booleans (driver hashes changed; every other pin row
+byte-equal): cov-fillet-g2-oblique-three-edge-corner#3 pin built filled (volume) -> opened, one
+hole, area 1841.3181288. The beside-a-cylinder call stays pin unsupported (the blend refuses
+before any corner opens).
+
+**Rows moved:** fillets_count: cov-fillet-g2-oblique-three-edge-corner#3 built sampled
+owed=ConvexFill pin=built -> opened, pin=opened (areas agree within 1e-7, holes 1 = 1).
+fillets_pin_tests_count: pt-629f6e9d#0 input -> refused `blend_dropping_sizes_not_one_per_edge`
+(pin refused); pt-cfb80c78#0 input -> refused `size_not_positive` (pin refused);
+pt-3df9bd5c#0 refused `plan_trace trace_size` -> refused `size_not_positive` (both refuse a
+zero size; now named at the call). booleans_count and rig_count (fillets/ run): none moved.
+
+Tests: added `t_booleans::a_boolean_without_its_op_or_two_inputs_is_bad_data`,
+`t_fillets::the_pin_opens_a_set_back_corner` (reads the recorded opened pin answer). None
+removed. sampled: none. retries: none. slow-downs: none (test drivers and the rig's mapping;
+`blend_setback_open` now also removes the fills, work the app's call asks). solidcore bugs:
+none. pin-shape: none.

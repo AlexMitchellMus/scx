@@ -197,6 +197,9 @@ struct Call {
     kind: BooleanOp,
     /// The operands' records and trust, or the constructor that made the first one that has none.
     operands: Result<Vec<Src>, String>,
+    /// Why the call is bad replay data (`params.op` missing or unknown, or not two inputs to a
+    /// `boolean`), as the pin's driver reads it: the call lands `input` on both sides.
+    bad: Option<String>,
     /// The hand-derived volume and its tolerance, where the call makes the case's one result.
     truth: Option<(f64, Json)>,
     /// The case expects a refusal (or one or a solid).
@@ -510,6 +513,18 @@ fn calls_in(paths: Vec<PathBuf>, wanted: impl Fn(&str) -> bool) -> Vec<Call> {
                 }
                 continue;
             }
+            // The pin's driver (kernel_cases) takes a `boolean` only with its op named
+            // (union, subtract or intersect) and exactly two inputs; anything else is bad replay
+            // data, never a default op or the first two inputs (row PF1674).
+            let bad = match (op.as_str(), s["params"]["op"].as_str()) {
+                ("boolean", Some("union" | "subtract" | "intersect")) if ins.len() == 2 => None,
+                ("boolean", Some("union" | "subtract" | "intersect")) => {
+                    Some("two inputs".to_owned())
+                }
+                ("boolean", _) => Some("op".to_owned()),
+                _ => None,
+            };
+            // a bad call's kind is never read: it lands `input` on both sides
             let kind = match (op.as_str(), s["params"]["op"].as_str()) {
                 ("union_all", _) | (_, Some("union")) => BooleanOp::Union,
                 (_, Some("subtract")) => BooleanOp::Subtract,
@@ -528,11 +543,11 @@ fn calls_in(paths: Vec<PathBuf>, wanted: impl Fn(&str) -> bool) -> Vec<Call> {
             let key = format!("{area}/{name}#{i}");
             for o in &outs {
                 match &operands {
-                    Ok(ops) => {
+                    Ok(ops) if bad.is_none() => {
                         let src = Src::Op(key.clone(), op.clone(), kind, ops.clone());
                         source.insert(o.clone(), src);
                     }
-                    Err(_) => {
+                    _ => {
                         made.insert(o.clone(), op.clone());
                     }
                 }
@@ -548,6 +563,7 @@ fn calls_in(paths: Vec<PathBuf>, wanted: impl Fn(&str) -> bool) -> Vec<Call> {
                 op,
                 kind,
                 operands,
+                bad,
                 truth,
                 refusal_expected: refusal_expected && last_boolean == Some(i),
             });
@@ -584,7 +600,7 @@ pub(super) fn scx_volume(b: &Brep) -> Result<f64, String> {
     }
 }
 
-fn scx_area(b: &Brep) -> Result<f64, String> {
+pub(super) fn scx_area(b: &Brep) -> Result<f64, String> {
     let acc = scx_mass::RelAccuracy::new(ACCURACY).map_err(|e| e.to_string())?;
     scx_mass::area(
         b,
@@ -660,6 +676,9 @@ fn scx_build(src: &Src, doc: &Document) -> Result<Brep, Land> {
 }
 
 fn scx_run(c: &Call) -> Land {
+    if let Some(w) = &c.bad {
+        return Land::Input(w.clone());
+    }
     let srcs = match &c.operands {
         Ok(r) => r,
         Err(w) => return Land::Unsupported(w.clone()),
@@ -701,6 +720,9 @@ fn scx_run(c: &Call) -> Land {
 
 #[cfg(scx_pin_recorder)]
 fn pin_run(c: &Call) -> Land {
+    if let Some(w) = &c.bad {
+        return Land::Input(w.clone());
+    }
     let recs = match &c.operands {
         Ok(r) => r,
         Err(w) => return Land::Unsupported(w.clone()),
@@ -790,6 +812,9 @@ fn pin_inputs(c: &Call) -> u64 {
     match &c.operands {
         Ok(v) => v.iter().for_each(|x| src(x, &mut out)),
         Err(w) => out.push_str(w),
+    }
+    if let Some(w) = &c.bad {
+        let _ = write!(out, "bad {w};");
     }
     pin_cache::hash(&out)
 }
@@ -1432,5 +1457,44 @@ fn a_grooved_target_with_a_wedge_unions_and_intersects_either_way_round() {
             "{import:?} against {twin:?}"
         );
         assert!(found(&union, scx_check::Scope::Full).list.is_empty());
+    }
+}
+
+/// A `boolean` whose `params.op` is missing or unknown, or that has other than two inputs, is
+/// bad replay data on both sides, as the pin's driver reads it (row PF1674): never an
+/// intersect, never the first two inputs.
+#[test]
+fn a_boolean_without_its_op_or_two_inputs_is_bad_data() {
+    let dir = std::env::temp_dir().join(format!("pf1674-booleans-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let case = serde_json::json!({
+        "case": "pf1674-bad-booleans",
+        "area": "booleans",
+        "calls": [
+            {"op": "boolean", "inputs": ["a", "b"], "outputs": ["c"], "params": {}},
+            {"op": "boolean", "inputs": ["a", "b"], "outputs": ["d"], "params": {"op": "xor"}},
+            {"op": "boolean", "inputs": ["a", "b", "c"], "outputs": ["e"],
+             "params": {"op": "union"}},
+            {"op": "boolean", "inputs": ["a"], "outputs": ["f"], "params": {"op": "subtract"}},
+            {"op": "union_all", "inputs": ["a", "b", "d"], "outputs": ["g"], "params": {}},
+        ],
+    });
+    let path = dir.join("pf1674-bad-booleans.json");
+    std::fs::write(&path, case.to_string()).unwrap();
+    let cs = calls_in(vec![path], |_| true);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let bad: Vec<Option<&str>> = cs.iter().map(|c| c.bad.as_deref()).collect();
+    assert_eq!(
+        bad,
+        [
+            Some("op"),
+            Some("op"),
+            Some("two inputs"),
+            Some("two inputs"),
+            None
+        ]
+    );
+    for c in &cs[..4] {
+        assert_eq!(scx_run(c), Land::Input(c.bad.clone().unwrap()), "{}", c.key);
     }
 }
