@@ -2110,11 +2110,10 @@ fn a_section_that_overhangs_its_neighbour_builds() {
 /// placement stands still at the middle as before, so there the lines' derivative is that move
 /// alone, `S_v = 0.008 x` (lines, a cubic placement and a linear move are exact), square to
 /// `S_u`: the surface is regular and builds, `|S_u x S_v| / |S_u|` least at that midline,
-/// 0.008. With exact crossings it stands still and is refused (the test above). scx refuses
-/// this one too, as `StrengthFolds` (largest 2.99896): its cross lines are kept as given, not
-/// moved onto their crossings.
+/// 0.008. With exact crossings it stands still and is refused (the test above). Until PF1823
+/// scx refused this one too, as `StrengthFolds` (largest 2.99896): its cross lines were kept as
+/// given, not moved onto their crossings.
 #[test]
-#[ignore = "PF1823"]
 fn crossing_curves_moved_onto_their_crossings_keep_moving_at_three() {
     let (a, b) = (flat(0.0, 10.0, 0.0), flat(20.0, 30.0, 0.0));
     let sides = || {
@@ -2193,11 +2192,10 @@ fn g2_with_a_tangent_strength_keeps_the_face_curvature() {
 
 /// The Coons half of the pin's `g2_with_a_tangent_strength_keeps_the_face_curvature`: the held
 /// edge, a line at the end angle and two cross arcs of the cylinder, at strengths 0.5, 1.3 and
-/// 2; each keeps the face's curvature across the edge to 1e-6 of `1/r`. scx refuses the
-/// network at every strength but 1 as `PastTolerance` (the fit of the cross arcs at their new
-/// end speed, bound 6.6e-5 at 0.9 up to 1.3e-3 at 3, past the zone), where the pin builds it.
+/// 2; each keeps the face's curvature across the edge to 1e-6 of `1/r`. Until PF1822 scx
+/// refused the network at every strength but 1 as `PastTolerance`: the certificate's knot-line
+/// cuts of the cross arcs' bend placement stood as the bound (6.6e-5 at 0.9 up to 1.3e-3 at 3).
 #[test]
-#[ignore = "PF1822"]
 fn g2_with_a_tangent_strength_keeps_the_face_curvature_on_a_coons_patch() {
     let r = 10.0;
     let c = quarter(r);
@@ -2321,13 +2319,17 @@ fn known_corner_stays_tangent(
         let made = held_near_fold_network(&us, &vs);
         let f = made.body.face(made.faces).unwrap();
         let s = f.surface();
+        // A point of the face's boundary is on a held edge where it is within the zone of it:
+        // each curve is certified within the zone, and at a strength other than 1 the curves
+        // are refitted (the pin's route), so the held edges are within the zone, not exact.
+        let on = doc().resolution().zone().mm();
         let (mut worst, mut seen) = (0.0_f64, 0);
         for k in 0..=40 {
             let t = f64::from(k) / 40.0;
             for uv in [(t, 0.0), (t, 1.0), (0.0, t), (1.0, t)] {
                 let uv = scx_num::vector2d::Point2::new(uv.0, uv.1);
                 let q = s.point(uv);
-                if gap_to_edge(&below, first_u, q) > 1e-6 && gap_to_edge(&left, first_w, q) > 1e-6 {
+                if gap_to_edge(&below, first_u, q) > on && gap_to_edge(&left, first_w, q) > on {
                     continue;
                 }
                 let n = s.normal(uv, [Approach::Above; 2]).unwrap().as_vec();
@@ -2397,11 +2399,10 @@ fn known_corners_are_tangent_at_strength_one() {
     sphere_and_torus(&[[1.0, 1.0]]);
 }
 
-/// `known_corner_stays_tangent` at the strengths 0.5 and 2. scx refuses the network of
-/// circular arcs as `PastTolerance` at every strength but 1 (the fit of the cross curves at
-/// their new end speed, bound 3.6e-4 at the sphere's 0.5), where the pin builds it.
+/// `known_corner_stays_tangent` at the strengths 0.5 and 2. Until PF1822 scx refused the
+/// network of circular arcs as `PastTolerance` at every strength but 1 (bound 3.6e-4 at the
+/// sphere's 0.5, the certificate's knot-line cuts), where the pin builds it.
 #[test]
-#[ignore = "PF1822"]
 fn tangent_strength_at_known_corners_stays_tangent() {
     sphere_and_torus(&STRENGTHS);
 }
