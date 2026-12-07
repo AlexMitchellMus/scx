@@ -50847,3 +50847,17 @@ sampled: none. retries: none. slow-downs: the sphere bodies are 1.08x to 1.46x t
 - Still open: chamfer 0.01 and 0.1 on the same edge at the coarse display chord (band
   narrower than its chord: rim sag past the band, centroids sliver along the rim; 0.1 a
   Duplicate on another face). They are now named in `unmeshed`, not dropped silently.
+
+## tess-drop1 slice 2 as built (12-07, area-tess-drop1-2): PF1698, a sheet turned over on one face
+
+- face.rs `cracks`: each held use says which way its face's triangles run the edge (its fin
+  sense, turned back where the face's triangles are turned over, `flipped`). Where the two
+  say the same way (a sheet with one face turned over, the pin's `turn_over_listed`), two
+  sides one way and none the other is that edge whole, not a crack. Otherwise the old rule
+  (one each way) holds, so a triangle turned over is still a crack. Fin senses alone are not
+  enough: a solid's plane and cylinder can both use an edge forward. The pin has no crack
+  check; it meshes these sheets.
+- Cost: one more read of an edge's uses (two), per edge with two held uses, not per segment.
+- Tests: `tests/unmeshed.rs` `a_sheet_turned_over_on_one_face_is_drawn_whole`, the three
+  sheets of the SolidCraft report (L, flat, line then arc) at chords 0.05 and 1e-3; it fails
+  on main with `Crack { edge 5 }`.
