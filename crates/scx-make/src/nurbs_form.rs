@@ -3,7 +3,7 @@
 //! NURBS surfaces from given curves (`ruled`, `coons`, `n_sided`), and the skin's form of a
 //! circle's arc for the loft ([`skin_form`]).
 
-use scx_curve::{Curve, CurveError};
+use scx_curve::{Circle, Curve, CurveError};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_nurbs::conic::DEFAULT_ANGLE_TOL;
@@ -46,21 +46,7 @@ pub(crate) fn skin_form(curve: &Curve, interval: Extent1d) -> Result<NurbsCurve<
     let Curve::Circle(c) = curve else {
         return exact_form(curve, interval);
     };
-    let frame = c.frame();
-    let y = match c.sense() {
-        Sense::Forward => frame.y().as_vec(),
-        Sense::Reversed => -frame.y().as_vec(),
-    };
-    let arc = CircularArc {
-        center: frame.origin().to_array(),
-        x: frame.x().as_vec().to_array(),
-        y: y.to_array(),
-        radius: c.radius().mm(),
-        start: interval.min().to_degrees(),
-        end: interval.max().to_degrees(),
-    };
-    let form = NurbsCurve::circular_arc(&arc, DEFAULT_ANGLE_TOL, ConicDegree::Quadratic)
-        .map_err(|_| FormFault::Interval)?;
+    let form = circle_form(c, interval)?;
     let (t0, t1) = (interval.min(), interval.max());
     // the form's knots run over [0, 1]: its ends exactly the interval's
     let knots = form
@@ -75,6 +61,30 @@ pub(crate) fn skin_form(curve: &Curve, interval: Extent1d) -> Result<NurbsCurve<
     let knots = KnotVector::new(form.degree(), knots).map_err(FormFault::Nurbs)?;
     let weights = form.weights().map(<[f64]>::to_vec);
     NurbsCurve::new(knots, form.points().to_vec(), weights).map_err(FormFault::Nurbs)
+}
+
+/// The rational quadratic form of circle `c` over `interval` with its knots over `[0, 1]`
+/// (its spans' joints at exact fractions there, whatever the interval).
+///
+/// # Errors
+///
+/// [`FormFault::Interval`] when the arc has no form.
+pub(crate) fn circle_form(c: &Circle, interval: Extent1d) -> Result<NurbsCurve<3>, FormFault> {
+    let frame = c.frame();
+    let y = match c.sense() {
+        Sense::Forward => frame.y().as_vec(),
+        Sense::Reversed => -frame.y().as_vec(),
+    };
+    let arc = CircularArc {
+        center: frame.origin().to_array(),
+        x: frame.x().as_vec().to_array(),
+        y: y.to_array(),
+        radius: c.radius().mm(),
+        start: interval.min().to_degrees(),
+        end: interval.max().to_degrees(),
+    };
+    NurbsCurve::circular_arc(&arc, DEFAULT_ANGLE_TOL, ConicDegree::Quadratic)
+        .map_err(|_| FormFault::Interval)
 }
 
 #[cfg(test)]

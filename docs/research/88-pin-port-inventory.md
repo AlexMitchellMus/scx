@@ -51073,6 +51073,28 @@ sampled: none. retries: none. slow-downs: the sphere bodies are 1.08x to 1.46x t
 - Still open: chamfer 0.01 and 0.1 on the same edge at the coarse display chord (band
   narrower than its chord: rim sag past the band, centroids sliver along the rim; 0.1 a
   Duplicate on another face). They are now named in `unmeshed`, not dropped silently.
+## PF1689 mass-perf1 slice 1 as built (12-06)
+
+SolidCraft's slow `scx_mass::mass` on a tapered extrude of cubics (a smooth loop of 4 cubics, r10, 5 degrees, height 10: four `DraftWall` faces) had two causes, neither in the integrator's step control:
+
+- **The memo key rebuilt each wall.** `memo::integrate` keys a face by its bits, written by the record format's writers. A `DraftWall`'s record writer proves the face reads back by building the wall again (`scx_record::draft::reads_back`: `DraftWall::from_generator` and `Procedural::new`, the certified net fit), about 0.6 s per wall. A key needs the bits, not that proof: `memo::wall` writes the wall's own fields as it holds them (generator kind and data, range, direction, slope, heights, aim, placement), then its net and the net's bound, behind a leading byte that tells the two forms apart. Other kinds still key by their record.
+- **Every sample read the generator.** `Procedural::jet` read a `DraftWall` through `DraftWall::eval` over truncated series, about 90% of it the generator's NURBS evaluation in a dual of series, once per sample. The wall is `S(u, v) = g(u) + v w(u)`, so `DraftWall::eval` is now `DraftWall::column` (the generator point `g` and the rise `w` at `u`) composed with `DraftWall::at` (`g + w v`, placed); `SurfaceJets::iso_u` reads the column once per iso-`u` line (`WallLine`), as it already builds a turned kind's axes once. `Procedural::jet` reads its wall through the same `WallLine`, so the line's jets are the surface's to the bit (test `an_iso_u_line_reads_the_jet_bit_for_bit`).
+
+Results are unchanged to the bit (the volume 2875.5955384182266 at 1e-6, 1e-8 and 1e-12, before and after). The pin integrates its fitted B-spline net (`sm_DraftWall` walls), 2875.5955925077083; the two differ by 1.9e-8 relative, within both accuracies asked.
+
+Costs (instructions:u, one pinned core, one host, the mass call alone):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| taper of 4 cubics, mass at 1e-6 | 78.7e9 (4.36 s) | 1.70e9 (0.12 s) | 0.095e9 (0.004 s) |
+| same, mass at 1e-12 (pin clamps to 1e-8: 0.098e9) | 255e9 (17.7 s) | 12.8e9 (0.95 s) | n/a |
+
+The branch is still about 18x the pin at 1e-6; the rest is the integration on the definition (the pin integrates its net), left for the next slice.
+
+- tests: added `an_iso_u_line_reads_the_jet_bit_for_bit` (scx-surface draft tests), `a_drafted_wall_is_keyed_by_its_fields` (scx-mass memo); none removed. No pin test covers mass cost.
+- sampled: none. retries: none. solidcore bugs: none.
+- slow-downs: none added; measured above (mass 46x fewer instructions at 1e-6, 20x at 1e-12).
+- pin-shape: none.
 
 ## ssi47 slice 1 as built (12-06): PF1577 rest, screw bars and the screwed box
 
@@ -51253,6 +51275,121 @@ GapPastBody (certified) instead of PcurveFit (a wait); both refuse. None removed
 sampled: none. retries: none. slow-downs: none (work removed on refusal). solidcore bugs: not
 checked against the pin's run. pin-shape: none.
 
+
+## ssi48 port slice 1 as built (12-06): PF1685, a rod run into a round thread (WIP)
+
+Branch `area-ssi48-1`. boolean54's round thread (a circle of radius 0.4 about `(5.5, 0.5)` swept half a turn, pitch 2) with a rod whose end circle is the thread's start rim, the rod running into the thread. The pin builds union `8.718155909254792`, rod less thread `0.03290403629614607`, thread less rod `8.215501084680806` (pieces and joined, both seams). A Monte Carlo of the overlap (4e6 samples) gives `0.46971 +- 6e-5`, the pin's `0.46975`.
+
+**Cause.** The pair is the rod's cylinder against the screw wall's net, answered by `rim_curves` (`Owed::BoundaryCurve`): both walls hold the rim circle (a stretch), and touch at its two points on `y = 0.5`, where the curve the rod leaves the thread along meets it. Two curves of an intersection meet only where the surfaces touch. The march ended that curve at the rim by solving its exit on the rim, which is all intersection there, so the exit fixed no point: the Stretch node landed `1.3e-3` along the circle from the touch, the branch's certificate was `6.7e-3`, and the refit could not join the guide's turn at the touch (`SsiPair { Cylinder, Procedural, Uncertified }`).
+
+**Fix.** `scx-ssi` `March::along_node` places a Stretch node at the stretch's point where the walls touch, `March::stretch_touch`: the root of `(n_A x n_B) . C'(s)` nearest the exit within the step, bracketed on 16 parts of the step either side and halved to the resolution; no root in the window leaves the exit as solved (a route by the geometry, not a retry). The nodes now land within `4e-6` of the touches, and the trace passes. `scx-boolean` `edge_end` (PF1124) then reads the section's open end on the thread's rim: a foot on that curved NURBS edge is recorded owing `NurbsEdgeFoot` (as stage 4's other feet are) instead of refused `Nurbs { EdgeFoot }`, and the other face's rim edges through the end are read for every end, not only a band's, so the rod's coincident rim is cut at the same point (else imprint's `shared` found no matching piece, `Piece`).
+
+**Moved.** Thread less rod builds, contract-clean, `8.21550198227899` (pin `8.215501084680806`, `1.1e-7` relative). **Still refused:** union and rod less thread, `Nurbs { Imprint }` over `Loops`: the pcurve fit of draft edge 4 on the screw wall is `OffSurface` by up to `1.8e-5` (next step). The other seam pairs (rod seam aslant, thread seam at `(5.5, 0.9)` or `(5.1, 0.5)`) refuse `Unresolved` in the survey before this route; not yet looked at.
+
+**Test** (`scx-make/tests/rod_into_thread.rs`): `the_thread_less_a_rod_run_into_its_first_part_builds`. No test removed. No pin functions mapped (no ledger keys move): the pin's march ends where it steps out of the domain, clamped; this places scx's exit where the pin's lands within its tolerance.
+- sampled: `edge_end` feet on curved NURBS edges, `Owed::NurbsEdgeFoot` (existing tag, same proof owed); the pair stays `Owed::BoundaryCurve`. retries: none (the no-root case keeps the exit as solved, chosen by geometry). slow-downs: added work per Stretch node (up to 32 state evaluations plus a bisection to the resolution); not measured. solidcore bugs: none. pin-shape: none.
+
+## ssi49 port slice 1 as built (12-06): PF1685, a rod run into a round thread
+
+Branch `area-ssi49-1`, on ssi48's slice 1 (rebased onto main). All three of boolean54's rod-into-thread answers now build contract-clean: union `8.718156806853354` (pin `8.718155909254792`), rod less thread `0.03290493389720225` (pin `0.03290403629614607`), thread less rod `8.21550198227899` (pin `8.215501084680806`).
+
+**Truth.** The overlap by quadrature apart from the kernel (`rod_into_thread::overlap`: for each `(x, z)` the two `y` intervals of rod and thread, the thread's point turned back by its angle about the y axis; adaptive Gauss-Kronrod, converged to `1e-15`) is `0.469749890795438`, so rod less thread is `0.032904933778929`. scx's is within `1.2e-10` of it; the pin's stands `9.0e-7` under, and its union and thread less rod are off by the same `9.0e-7` (the thread's own volume agrees between the two to `1e-9`, as Pappus): the pin's overlap, read from its `1e-5` wall nets, is short by that much. A difference within the pin's wall tolerance, not a wrong answer: no docs/12 entry.
+
+**(1) The UvGap on thread less rod.** Sized per joint (oracle at `uv = 1e-9`): two kinds.
+- At the rod's and the thread's shared rim vertex `(5.9, 0.5, 0)` (exact, no accuracy recorded) the uses stood `4.7e-6` mm apart (u on the rod's wall, `1.9e-6` in v on the screw wall). Cause: `March::stretch_touch` halved its bracket only until it was within the resolution, so the Stretch node landed up to half a resolution along the rim from the touch (`4.3e-6` at `5.9`, `2.0e-6` at `5.1`). Fixed: the bisection runs until no parameter lies between the bracket's ends (about 30 more evaluations of one state per Stretch node); both nodes now land within `5e-14` of `(5.1, 0.5, 0)` and `(5.9, 0.5, 0)`, and these gaps are gone.
+- At the two vertices where the rod's end disc, its wall and the screw wall meet (`z = -1`, measured accuracy `6.4e-7` and `7.0e-7`): gaps of `9e-9 / 1.5e-7` (u / v) on the screw wall and `2.6e-7 / 3.1e-7` on the disc. PF801's `end_at_one_uv` leaves them as written by design: the screw wall is procedural (no enclosure of its partials), and on the disc a circle meets a fitted curve trimmed inside its knots (neither end movable). Lifted, the largest is `4.1e-7` mm (screw wall: a unit of v is the profile's `2.51` mm, a unit of u a radian of the turn, at most `5.9` mm), under each vertex's accuracy. The test reads the oracle at `uv = 7e-7` (`JOINT_UV`, the derivation in its doc).
+
+**(2) Union and rod less thread (`Nurbs { Imprint }`).** On main the union refused too; after rebasing it built, and the rod less thread still refused: the thread's start-rim pieces (the rod's end circle, `Circle`) were fitted onto the procedural screw wall, the fit's gap from the wall (read on its net) undecided past `1.8e-5`, then `Loops` -> `Nurbs { Imprint }`. The rim is the wall's own rim: `scx_surface::pcurve::sweep_rims` gives a circle or ellipse on a sweep's end rim (its conic generator carried to `u` = either end of the motion) its exact pcurve, `u` fixed and `v` the generator's turn parameter of the curve's angle (an `AngleLine2`, as `meridians` does for a revolution's conic generator). The rim's conic is read back from the surface's own points at angles `0, pi/2, pi` (exact for a screw's rigid motion); the caller's lifting check decides, so a law that bends the rim off a conic falls through to the fit as before. Rod less thread builds.
+
+**(3) The seam variants** (rod seam aslant; thread seam at `(5.5, 0.9)` or `(5.1, 0.5)`), which refused `Unresolved` in the survey before ssi48 slice 1: all nine answers now build contract-clean, within `5e-12` of the base seams and `1.2e-10` of the quadrature (`the_seams_anywhere_give_the_same_answers`). Nothing more was needed.
+
+**(4) edge_end widening.** scx-make's screw and screw-boolean tests pass (66). The full scx-boolean suite and the boolean corpus run in the branch's CI; what moves is in the slice report.
+
+**Cost** (one core, instructions:u, best of 3, op alone; pin probe `ssi49-pinprobe`, rod along `+y`): pin union 2.63G, rod less 2.34G, thread less 2.66G; scx 20.76G, 19.41G, 20.75G (7.9x, 8.3x, 7.8x). All three refuse on main. The time is in interval enclosures of NURBS nets (`NurbsSurface::homogeneous`, `taylor`, `ders_basis`, interval products) from the SSI's certification on the screw wall; this slice's own additions (the longer bisection, `sweep_rims`) add 0.04% (thread less rod, ssi48 slice 1 20.744G -> 20.752G). Recorded in docs/13; an SD row asked of the coordinator.
+
+**Tests** (`scx-make/tests/rod_into_thread.rs`): `the_thread_less_a_rod_run_into_its_first_part_builds` (now contract-clean), `a_rod_run_into_a_threads_first_part_unites`, `the_rod_less_a_thread_run_into_it_builds` (against the quadrature), `the_seams_anywhere_give_the_same_answers` (8.5 s). No test removed. No pin functions mapped (no ledger keys move): the pin keeps its operand's rim trim curve; `sweep_rims` is scx's closed form for the same rim.
+- sampled: none new (ssi48's `edge_end` NurbsEdgeFoot feet and the pair's BoundaryCurve stand). retries: none (`sweep_rims` is one more closed-form candidate tried in order before the fit, decided by the lifting check, as the revolution forms). slow-downs: 7.8-8.3x the pin on the three cases (docs/13). solidcore bugs: none (pin within its wall tolerance). pin-shape: none.
+## blend-rails6 port slice 1 as built (12-06, PF1717): a concave N x N corner beside a net round
+
+Branch `area-blend-rails6-1`. blend-rails5 charted any turned `T`, but on a cone or torus `T` the pin's bodies stopped at `ConcaveNxNStep::Crossing`: a round beside `T` there is a net round (a `Procedural` blend face whose rails are NURBS curves: plane `y = 1` x cone, a hyperbola; plane x torus about `z`, a spiric curve; on the torus about `y`, the plane `z = 0` through its axis, a meridian). This slice takes net rounds through the corner on the pin's route:
+- **Crossing** (the pin's `calc_rail_int_rail`, the `RailXRail` vertex): a NURBS rail and `K`'s by `Curve::meetings` over both runs within the corner's tolerance, the meeting nearest `V`. Line with line or circle stays closed form.
+- **Mate** (the pin's `calc_mate_geom_with`, `tsect_pnt().uv_pos` of the other rail): a round's rails are by the spine parameter, so the ball's section through `fa` meets the rail on `T` at the same parameter: `concave_nxn::net_mate` inverts `fa` on its rail (`Curve::invert_within`, the certified NURBS search) and reads the rail on `T` there, with its direction.
+- **The side on the round** (the pin's `create_uv_curve`, an iso line where both ends lie on one): `concave_nxn::net_patch` takes the face's own net over the knot spans holding the side (`NurbsSurface::restrict`, then `algebra::srf_from_nurbs`); the side is the image of the `u` line through the two ends' `uv` (their rails' pcurves, the lines `v = const`), its field the net's `S_u`, and its pcurve on the round that line (`in_params`, shared with `image`). `slope` reads a net neighbour's section the same way.
+- **Trim** (`mixed::trim_to`, shared): a NURBS rail is inverted by `invert_within` (it refused `Trim` before), and keeps the pcurves that are not closed forms (the net's `v = const` line, a traced rail on the support), by the same parameter; its run may then only shorten. Line and circle rails are unchanged.
+
+Pin cases (the br5 probe at 303f928276; scx / pin, relative; each Solid and clean):
+- cone about `z`, K 0.3: 890.710999606 / 890.709315362, 1.9e-6
+- torus about `z` (centre `z = -1`), K 0.3: 834.925720484 / 834.924045816, 2.0e-6
+- torus about `y`, K 0.3: 835.909260006 / 835.907853177, 1.7e-6
+- K 1.0: cone 891.704171146 / 891.694916310 (1.04e-5), torus about `z` 835.913421825 / 835.901203587 (1.46e-5), about `y` 836.904862926 / 836.893554950 (1.35e-5): over the 1e-5 bar, left out of the test with the sphere r 12 K 1.0 (row PF1716; every K 1.0 curved-`T` body sits above the pin by about this much).
+
+Cost, op only (instructions:u, best of 3, one core; the build minus the build that skips the blend): pin 125.37 / 117.21 / 104.72 G, scx 229.34 / 198.23 / 183.42 G (1.83x, 1.69x, 1.75x) for cone, torus about `z`, torus about `y` at K 0.3. All three were refused on main. A profile of the cone body puts about 40% in `planar_fill::sector`'s QP (`QpRows::violated`, `row`: the body's other corners, SD104) and about 13% in `scx_algo::bernstein` products; the corner's own work is not visible.
+
+Mapping:
+- `fillet_geom::p2::FilletBrep::calc_rail_int_rail_with_solvers` -> `mixed::concave_nxn::crossing` (partial for the concave N x N corner: a NURBS rail by `Curve::meetings`)
+- `fillet_geom::p3::FilletBrep::calc_mate_geom_with` -> `mixed::concave_nxn::net_mate` (for a net round at the concave N x N corner)
+- `fillet_geom::p2::FilletBrep::calc_rail_rail_interpolation_with_solvers` -> `mixed::concave_nxn::corner` (partial: NURBS `T` refuses `concave_nxn_faces`; the pin's fill on a curved `T` refused `CurvedFill`, no case)
+
+Tests: added difftest `a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route` (3 bodies: Solid, clean, within 1e-5 of the pin, the side on `T` within 1e-9 and tangent to its rails) with `turned_step`. `on_curved_t` now finds the rail at each end of the side as the other edge on `T` there within 1e-6 (a net round's rail is NURBS), not the one analytic edge. Removed: none.
+
+sampled: none (the meeting has a gap within the tolerance; the mate is on the rail by construction). retries: none (meetings, inversion and restrict errors are typed refusals, `Crossing`, `Mate`, `NotClosedForm`, `Trim`; no second route). slow-downs: the three bodies are 1.69x to 1.83x the pin's op (above, refused on main; SD104's cause, outside this corner); one rail inversion per net-round end and one `meetings` per NURBS crossing added; cylinder, sphere and plane bodies unchanged (no NURBS rail). solidcore bugs: none. pin-shape: none (the side on a net round is the pin's iso line; the crossing and mate are the pin's points by scx's searches).
+## blend-rails7 slice 1 as built (12-06, PF1716): K 1.0 curved-T corners, a fill-shape difference
+
+Branch `area-blend-rails7-1` (on `area-blend-rails6-1`). Test-only: no kernel change. The coordinator's 12-07 plan for PF1716: (1) check scx's own volume of each K 1.0 curved-`T` body against a fine tessellation, (2) measure the side on `T` against the pin's, (3) if both show only a fill-shape difference, assert scx's own volumes and record the pin's (as PF1712 / BL29c).
+
+Check 1, scx's volume (`scx_mass::volume` at 1e-10; its certified `enclose_volume` at width 1e-4; `scx_tess` at chord 1e-3 and 5e-4, signed mesh volume, extrapolated linearly in the chord):
+
+| body (K 1.0) | scx mass | enclosure | tess extrapolated | pin | scx - pin |
+|---|---|---|---|---|---|
+| cylinder r 8 | 853.702430065 | [853.702392611, 853.702467775] | 853.702570 | 853.694903447 | 7.5e-3 (8.8e-6) |
+| sphere r 12 | 839.789036674 | [839.788995646, 839.789077874] | 839.789485 | 839.779235854 | 9.8e-3 (1.17e-5) |
+| cone | 891.704171146 | [891.704079963, 891.704262738] | 891.704557 | 891.694916310 | 9.3e-3 (1.04e-5) |
+| torus about z | 835.913421825 | [835.913335756, 835.913508265] | 835.913772 | 835.901203587 | 1.22e-2 (1.46e-5) |
+| torus about y | 836.904862926 | [836.904775337, 836.904950727] | 836.905209 | 836.893554950 | 1.13e-2 (1.35e-5) |
+
+The enclosure holds scx's value in every body, and the tessellation lands within 1.4e-4 to 4.5e-4 of it (the extrapolation's own scatter between chord pairs is about 3e-3), against gaps of 7.5e-3 to 1.2e-2. scx's volume integration is right for scx's body: no bug.
+
+Check 2, the side on `T` (the B-spline edge from the round of `T`'s edge on `z = 0` to the round of its edge on `y = 1`; the pin's from a probe of the same body at 303f928276, sampled at 4001 points; distance point to polyline both ways):
+
+| body | length | scx off `T` | pin off `T` | max distance scx / pin |
+|---|---|---|---|---|
+| cylinder r 8 | 2.538 | 4e-15 | 2.7e-6 | 1.10e-2 |
+| sphere r 12 | 2.552 | 5e-15 | 3.9e-6 | 6.0e-3 |
+| cone | 2.499 | 7e-15 | 9.7e-7 | 1.46e-3 |
+| torus about z | 2.569 | 7e-15 | 4.8e-6 | 9.9e-3 |
+| torus about y | 2.569 | 7e-15 | 4.8e-6 | 7.2e-3 |
+
+Both sides meet the same two ends (to 1e-12) and both are tangent to the rails there (scx's checked by `on_curved_t`); they differ inside by up to 1.1e-2. scx's side is composed with `T` exactly; the pin's is an interpolated curve within its fit tolerance of `T`. The corner interior is not unique: a fill-shape difference, as PF1712 / BL29c. Neither is wrong; no docs/12 entry.
+
+Tests: `on_curved_t` takes `CornerVolume::{Pin, Own { scx, pin }}`: `Pin` keeps the 1e-5 bar against the pin, `Own` asserts scx's own volume within 1e-6 and carries the pin's for the record (no bar raised). Added K 1.0 bodies: sphere r 12 (`a_concave_nxn_corner_on_a_sphere_takes_the_pins_route`), cone, torus about z and about y (`a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route`). Cylinder r 8 K 1.0 moved from the pin bar (it passed at 8.8e-6) to `Own` (`a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route`), on purpose: same class. Removed: none.
+
+sampled: none. retries: none. slow-downs: none (test-only; four more bodies built in the difftest). solidcore bugs: none. pin-shape: none.
+
+## make-sc1 slice 3 as built (12-07, area-make-sc1-3): PF1720, a loft circle begun where the pairing wants it
+
+Slice 1 started a one-curve section at its knot nearest the section before. A circle's knots
+fall at its frame's quarter turns, so a top circle on a frame turned 30 degrees still gave a
+bore twisted by up to an eighth of a turn (a SolidCraft user drawing the circle from any point
+hits it). `turn` now asks `Chain::restarted` first: a section that is one full circle
+(`Curve::Circle` over a whole turn, remembered by `Chain::new`, its sense flipped by `reverse`)
+is formed again from the circle's point nearest the section before's start
+(`Circle::closest`), over one turn from there, turned round when the chain was. Other
+one-curve sections keep the knot search.
+
+The new form comes from `nurbs_form::circle_form` (split out of `skin_form`): the same
+`NurbsCurve::circular_arc` the pin uses, with its knots left on [0, 1] at exact quarters.
+Re-knotting the turned interval onto [0, 1] (as `skin_form` + `unit` would) put a joint at
+0.5000000000000001 against the bottom's 0.5, and the grid refused the sliver wall
+(`SectionsMeet`); 137 and 311.5 degrees showed it.
+
+The pin keeps the twist (docs/12 `loft-circle-seam-twists`, updated).
+
+Tests: added `scx-make loft_capped::a_hole_on_a_frame_turned_any_way_stays_straight` (top
+frame at 30, 45, 137, 200 and 311.5 degrees, each on either normal and either sense, at the
+prism's volume within 1e-9, `scx_check` clean). None removed. Pin tests: none; the test-gaps
+line for PF1705 is now covered. sampled: none. retries: none. slow-downs: none (one closest
+point and one four-span form per full-circle section, in place of the knot search's scoring).
+pin-shape: none.
 ## area blend-split-b6 port slice 1 as built (12-06): the side-face turn on a curved shared support (PF1631 a, b)
 Case pt-98ed21e0 (`a_round_meeting_a_short_rib_s_end_reads_back`): the end rounds of a 12-degree cone rib meet the
 root torus on the frustum. The pin's turn there is `adjust_concave_corner_topology_with` (FilletXSideFace) on a curved
@@ -51354,3 +51491,76 @@ core, op run minus the run without it), size 1: one edge chamfer 4861.4M against
 against 24336.6M (0.24x). These cases refused on main; nothing else is reached unless an edge
 ends at such a joint. Corpus case-cost: not run (per gate batch, coordinator).
 solidcore bugs: none. pin-shape: none.
+## blend-8d02-1 slice 1 as built (12-06): PF1712, the pin's concave N x N corner in one call
+
+Case: `pt-8d024e2f5657e09f`, the pin's
+`a_round_along_a_whole_circle_builds_alike_on_both_ends_of_a_mirrored_ring` (solidcraft#12175),
+its first call: the ring and tab of blend-pt4 slice 1, the tab's six edges on the ring and
+its four long edges rounded at 2 in one call. At each of the tab's four corners on the ring
+three edges meet, every one rounded: the long edge (convex) and the two edges on the ring
+(concave). The pin's `SmFilletCorner::Create` makes that vertex a `ConcaveNByN` corner
+(fillet_corner p3.rs, `find_concave_edgeuses` non-empty) and fills it, in its one call, with
+the concave N x N patch bounded by the convex round, the two concave rounds and the ring wall
+(the pin's F4). scx already ports that corner ([`CornerRoute::ConcaveNxN`],
+`mixed::concave_nxn`, rows PT67g'b1/b2, PF1664 for the cylinder `T` here), but took it only
+where a wrap seam forced one pass (PT67g'a). Otherwise BL11's two passes (concave first)
+ran, and the second pass ended the convex round at a smooth vertex with no cap that fits
+(BL10 `End(AtSmooth)`, blend-pt6's finding).
+
+Change (`insert.rs`, `passes`): the blend is one pass, chosen up front from the plan's
+topology as the pin's one call, where every Mixed corner of the plan is the pin's concave
+N x N corner (`one_pass`) with at most one convex round there (`concave_pair_corners`: the
+corner's two alike rounds are the concave ones). A corner with two convex rounds keeps
+BL11's two passes, where BL32 wraps the convex round around the concave one. That wrap is
+the accepted closed-form truth (04, 11-30; `mixed_wrap`, the L-block tests in `corner` and
+`offset_drop`). The pin fills that corner with its patch too, but it is not taken here: the
+first CI run, with no convex-count test, moved those 7 tests off their truth (e.g. 2036.1475
+vs 2036.1540). PT67g'a's off-section one pass is unchanged. No `concave_nxn.rs` change.
+
+Mapping:
+- solidcore::blend::fillet_corner::p3::FilletCorner::create -> scx_blend::corner::classify; scx_blend::insert::one_pass (replaced: its ConcaveNByN arm now routes the one call where the alike pair is concave; with a convex pair BL32's wrap stays)
+- solidcore::blend::fillet_corner::p2::find_concave_edgeuses -> scx_blend::corner::concave_nxn; scx_blend::mixed::concave_nxn::corner (replaced)
+
+Rows (blessed fillets corpus, fillets_pin_tests, blend_replay, rig): pt-8d024e2f
+unsupported BL10 -> built (differs=1e-4). No other row moves.
+
+Result: Solid, contract-clean, 23 faces (the pin's 23). V = 24290.522029854 against the pin's
+24291.623298279 (-1.101, rel 4.5e-5). Ruled (coordinator, 12-07): a fill-shape difference,
+as BL29c, not a wrong result. Face areas put it in the corner fill. At each corner the
+convex round is 0.68 mm^2 longer (137.098 vs 136.418): scx's side on it is concave_nxn's
+twist-compatible cubic in the round's parameters (G1 by construction), while the pin cuts
+the round by a plane through the side's ends (an ellipse). The corner face is 12.596 vs the
+pin's 13.117/13.238 (the pin's four are not alike), and the ring wall is 1885.507 vs
+1885.742. The pin's plane-cut side is PF1719 (tier L).
+
+Cost (instructions:u, one pinned core, best of 3, op alone = run minus run without the op):
+scx 1,326,517,492; the pin 65,376,641,396 (scx 0.020x).
+
+Tests (scx-difftest `t_mirrored_ring`):
+- `the_mirrored_ring_rounds_its_tab_in_one_call`: the pin test's first call. Solid, contract-clean, 23 faces, scx's volume as a regression value (the pin's and the 4.5e-5 gap in a comment).
+- `a_round_along_a_whole_circle_builds_alike_on_both_ends_of_a_mirrored_ring`: the pin test's second part, ported. On that body the ring's outer circle at z = +-10 is rounded at r 0.14 and 2 (Pappus, rel 1e-9, one face more) and chamfered at d 2 (pi d^2 (R - d/3), rel 1e-9).
+- The pin's face-kind checks (a 360-degree revolution, within 1e-9 of the torus) are not ported: scx keeps a round's own surface. Removed: none.
+
+retries: none (one pass is chosen up front from the plan's topology; no fallback between the routes).
+slow-downs: no measured op got slower. Not measured: refused corpus cases whose every Mixed corner is a concave N x N corner with a concave pair now run one pass instead of two (no count row moved; batch case-cost).
+sampled: none new. solidcore bugs: none.
+pin-shape: none.
+
+## tess-drop1 slice 3 as built (12-07, area-tess-drop1-3): PF1714, narrow chamfers at the display tolerance
+
+- curved.rs `side_fails`, ruled arm: a rim side (both ends at one `v`, to within the zone along
+  the surface: a rim met a hair off by an edge running on along it) whose chord dips inside
+  the rim by more than the band to the third corner allows (`rim_folds`, argument in its doc:
+  in the meridian plane the triangle agrees with the surface just when
+  `dv² + dr² + dr s(phi) > 0`, and every point refining puts inside scales it no better) fails
+  alone, so it is cut rather than refined. The 0.01 chamfer's cone (a band 0.014 wide under
+  rims that dip 0.06 at the display chord) was refused Refinement after 32 rounds of centroids
+  that could never unfold it.
+- edge.rs `open_conic`: a cut of a parabola or hyperbola (at 0, `±2^k`, `±k`) within the zone
+  of an end, along the curve, is dropped; its piece merges into the next, whose bounds read the
+  whole span. The 0.1 chamfer's cone meets the side plane in a hyperbola starting 3e-16 before
+  its apex: the cut at 0 put a sample on the start vertex, and the plane was refused Duplicate.
+- Cost: `rim_folds` runs only on a failing triangle's boundary sides; the cut filter is one
+  closed-form speed bound per open conic edge.
+- Tests: `tests/unmeshed.rs` `narrow_chamfers_at_the_display_tolerance_are_drawn_whole`, both
+  at SolidCraft's display tolerance: whole, every face accounted, the cone within the chord.

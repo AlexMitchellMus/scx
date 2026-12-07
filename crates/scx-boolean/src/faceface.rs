@@ -4246,10 +4246,11 @@ fn edge_end(
             let EdgeShape::Curve { curve, interval } = ed.shape() else {
                 continue;
             };
-            let Some(foot) = edge_foot(ed, side, p, reach, budget, stop)?
-                .map(|f| f.certified(e, side))
-                .transpose()?
-                .filter(|f| f.distance <= reach)
+            // A foot on a curved NURBS edge owes `NurbsEdgeFoot` (the pin drops the end on the
+            // curve and builds on it), recorded with the stage's other feet once the end is
+            // made (PF1685: a rod's section ending on a round thread's start rim).
+            let Some(foot) =
+                edge_foot(ed, side, p, reach, budget, stop)?.filter(|f| f.distance <= reach)
             else {
                 continue;
             };
@@ -4374,24 +4375,28 @@ fn edge_end(
                     slot.push(On::Edge { edge: e, t: foot.t });
                 }
                 if let Some(slot) = on.get_mut(1 - k) {
-                    // A band's ruling ends where the other wall's boundary edges may pass
-                    // too (a screw's shank meeting its head flush on the plate, beside the
-                    // plate's rim): the point is on each within its coincidence, a certified
-                    // foot, as stage 3 merges an edge-edge contact.
+                    // The other face's boundary edges may pass there too: a band's ruling
+                    // end (a screw's shank meeting its head flush on the plate, beside the
+                    // plate's rim), or an end on a rim the two faces share (PF1685: a rod's
+                    // end circle on a round thread's start rim, where the rod's wall touches
+                    // the screw wall). The point is on each within its coincidence, a
+                    // certified foot, as stage 3 merges an edge-edge contact; one on a curved
+                    // NURBS edge owes `NurbsEdgeFoot`, as `E`'s does.
                     let rim = ix.rims.get(1 - k).and_then(|r| r.get(&other.face.id()));
-                    let near = match rim {
-                        Some(r) if band.is_some() => r.near(ops, p, acc),
-                        _ => Vec::new(),
-                    };
+                    let near = rim.map_or_else(Vec::new, |r| r.near(ops, p, acc));
                     for (oe, oreach) in near {
                         let Some(oed) = ops.of(other.side).edge(oe) else {
                             continue;
                         };
                         let foot = edge_foot(oed, other.side, p, oreach, budget, stop)?
-                            .map(|f| f.certified(oe, other.side))
-                            .transpose()?
                             .filter(|f| f.distance <= oreach);
                         if let Some(f) = foot {
+                            if f.owed.is_some() {
+                                ix.feet
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .insert((other.side, oe));
+                            }
                             gap = gap.max(f.distance);
                             slot.push(On::Edge { edge: oe, t: f.t });
                         }
@@ -4406,6 +4411,12 @@ fn edge_end(
                 } else {
                     [other.face.id(), mine.face.id()]
                 };
+                if foot.owed.is_some() {
+                    ix.feet
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert((side, e));
+                }
                 return Ok(Some(EdgeEnd {
                     faces,
                     point: Point {

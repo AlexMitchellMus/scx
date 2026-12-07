@@ -36,3 +36,8 @@ cone runs out to the knife edge's tip. Made with scx's own extrude and blend.
 (`tests/unmeshed.rs`) are two-face sheets (two lines at a right angle, two in line, a line then
 a quarter arc of radius 5) extruded 10 mm with scx's `extrude_sheet`, their first face turned
 over with `Draft::turn_over`: the edge between the faces has its two fins running the same way.
+
+`chamfer_0_01_on_an_arc_top_edge.txt` and `chamfer_0_1_on_an_arc_top_edge.txt`
+(`tests/unmeshed.rs`) are the same plate's arc top edge chamfered 0.01 and 0.1.
+`chamfer_0_01_on_an_arc_top_edge_joined.txt` is the same part built as a plate joined to its
+arc corner (a union of extrusions, the arc cut by a disc), its edge chamfered 0.01.

@@ -1,0 +1,280 @@
+// Written for solidcorex. Apache-2.0.
+//! PF1685: a rod running into a round thread's first part. The thread is a circle of radius
+//! `0.4` about `(5.5, 0.5)` swept half a turn about the y axis at pitch 2; the rod's end
+//! circle is the thread's start rim and the rod runs into the thread (`-z`). The rod's wall
+//! and the screw wall hold the rim circle and touch at its two points on `y = 0.5`, where
+//! the curve the rod's wall leaves the thread along meets the rim.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::{FRAC_1_SQRT_2, PI};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_make::{Screw, ScrewAxis, Walls, cylinder, screw};
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_testkit::bodies::check::{Tolerance, violations};
+
+fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(z[0], z[1], z[2]),
+        Vec3::new(x[0], x[1], x[2]),
+    )
+    .unwrap()
+}
+
+fn volume(body: &Brep) -> f64 {
+    scx_mass::volume(
+        body,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+    .value
+}
+
+/// The thread (a circle of radius `0.4` about `(5.5, 0.5)`, half a turn at pitch 2) and the
+/// rod (radius `0.4`, length 1) whose end circle is the thread's start rim: the thread's
+/// profile seamed at `seam`, the rod's wall at its frame's `rod_x`.
+fn bodies(doc: Document, seam: [f64; 2], rod_x: [f64; 3]) -> (Brep, Brep) {
+    let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let seg = Segment::circle_seamed_at(
+        Point2::new(5.5, 0.5),
+        0.4,
+        Point2::new(seam[0], seam[1]),
+        Sense::Forward,
+    )
+    .unwrap();
+    let region = Region::new(vec![seg], vec![], doc.resolution()).unwrap();
+    let motion = Screw {
+        pitch: 2.0,
+        turns: 0.5,
+        law: vec![],
+        walls: Walls::Pieces,
+    };
+    let wound = screw(
+        &region,
+        &plain,
+        ScrewAxis::of(&plain),
+        &motion,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let rod = cylinder(
+        &frame([5.5, 0.5, 0.0], [0.0, 0.0, -1.0], rod_x),
+        Length::from_mm(0.4),
+        Length::from_mm(1.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    (wound, rod)
+}
+
+fn run(op: BooleanOp, a_is_thread: bool) -> Brep {
+    run_seamed(op, a_is_thread, SEAMS[0])
+}
+
+/// The seams: the thread's at the rim's touch on `x = 5.9`, the rod's at `(5.5, 0.1)`; then
+/// the rod's aslant, and the thread's at the rim's top or at its other touch.
+const SEAMS: [([f64; 2], [f64; 3]); 4] = [
+    ([5.9, 0.5], [0.0, -1.0, 0.0]),
+    ([5.9, 0.5], [FRAC_1_SQRT_2, -FRAC_1_SQRT_2, 0.0]),
+    ([5.5, 0.9], [0.0, -1.0, 0.0]),
+    ([5.1, 0.5], [0.0, -1.0, 0.0]),
+];
+
+fn run_seamed(op: BooleanOp, a_is_thread: bool, (seam, rod_x): ([f64; 2], [f64; 3])) -> Brep {
+    let doc = Document::default();
+    let (wound, rod) = bodies(doc, seam, rod_x);
+    let (a, b) = if a_is_thread {
+        (&wound, &rod)
+    } else {
+        (&rod, &wound)
+    };
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let settings = Settings::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, op, &mut cx)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .body
+}
+
+/// The joints a body may leave apart in uv: none, but where three faces meet at a vertex
+/// recording a measured accuracy (the rod's end disc, its wall and the screw wall, `<= 7e-7`
+/// mm here), on a face whose uses there cannot move an end (PF801: a procedural wall, or a
+/// circle meeting a fitted curve trimmed inside its knots) and so stay as written, within
+/// the vertex's ball. The plane's uv is in mm; on the screw wall a unit of `v` is the
+/// profile's `2.51` mm and a unit of `u` (a radian of the turn) at most `5.9` mm, so the
+/// largest such gap, `4.1e-7` in uv (`3.8e-7` mm on the screw wall), lifts to under the
+/// vertex's accuracy.
+const JOINT_UV: f64 = 7e-7;
+
+fn clean(got: &Brep) {
+    let bad = violations(
+        &got.edit(),
+        Tolerance {
+            space: 1e-5,
+            uv: JOINT_UV,
+        },
+    );
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// The thread less the rod builds, contract-clean, at the pin's volume (`8.215501084680806`;
+/// a Monte Carlo of the overlap, 4e6 samples, gives `0.46971 +- 6e-5` of the rod's `0.16 pi`,
+/// so `8.21554 +- 6e-5`). The march's exit on the shared rim, which is all intersection
+/// there, is placed where the walls touch (`March::stretch_touch`), not where the exit solve
+/// happened to land 1.3e-3 along the rim (once `SsiPair { Cylinder, Procedural,
+/// Uncertified }`). The node is the root of `(n_A x n_B) . C'` halved to the last bit:
+/// halved only to the resolution it stood `4.3e-6` along the rim from the rod's and the
+/// thread's shared vertex, and the uses there ended that far apart in uv (ssi49).
+#[test]
+fn the_thread_less_a_rod_run_into_its_first_part_builds() {
+    let got = run(BooleanOp::Subtract, true);
+    clean(&got);
+    let (v, pin) = (volume(&got), 8.215_501_084_680_806);
+    assert!((v - pin).abs() <= 1e-6 * pin, "{v} vs the pin's {pin}");
+    // The thread's own volume, by Pappus, less the most the rod can take.
+    assert!(v < 0.5 * 2.0 * PI * 5.5 * PI * 0.16);
+}
+
+/// The union builds, contract-clean, at the pin's volume (`8.718155909254792`): the thread's
+/// less the overlap plus the rod's `0.16 pi`.
+#[test]
+fn a_rod_run_into_a_threads_first_part_unites() {
+    let got = run(BooleanOp::Union, true);
+    clean(&got);
+    let (v, pin) = (volume(&got), 8.718_155_909_254_792);
+    assert!((v - pin).abs() <= 1e-6 * pin, "{v} vs the pin's {pin}");
+}
+
+/// The rod less the thread builds, contract-clean, at the overlap's quadrature
+/// ([`overlap`]): `0.032904933779` of the rod's `0.16 pi`; scx's is within `1.2e-10` of it.
+/// The pin's `0.03290403629614607` stands `9.0e-7` under it, as do its union's and thread
+/// less rod's by the same `9.0e-7` (the thread's own volume agrees to `1e-9`): the pin's
+/// overlap, read from its wall nets, is short by that much. The thread's start rim on the
+/// screw wall is the wall's own rim, an exact pcurve (`sweep_rims`), where a fit refused it
+/// (`Nurbs { Imprint }`: the fit's gap from the wall, read on its net, was undecided past
+/// `1.8e-5`).
+#[test]
+fn the_rod_less_a_thread_run_into_it_builds() {
+    let got = run(BooleanOp::Subtract, false);
+    clean(&got);
+    let v = volume(&got);
+    let truth = PI * 0.16 - overlap();
+    assert!((v - truth).abs() <= 1e-9, "{v} vs {truth}");
+}
+
+/// Wherever the seams lie (the rod's aslant, the thread's at its rim's top or at the other
+/// touch, where the march's exit node lands on the thread's rim vertex), all three answers
+/// build contract-clean at the quadrature's: the thread's Pappus volume `0.16 pi^2 5.5`,
+/// with or less the overlap. Each once refused `Unresolved` in the survey (docs/88 ssi48
+/// slice 1).
+#[test]
+fn the_seams_anywhere_give_the_same_answers() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    let common = overlap();
+    for (k, &seams) in SEAMS.iter().enumerate().skip(1) {
+        for (op, a_is_thread, truth) in [
+            (BooleanOp::Union, true, thread + rod - common),
+            (BooleanOp::Subtract, false, rod - common),
+            (BooleanOp::Subtract, true, thread - common),
+        ] {
+            let got = run_seamed(op, a_is_thread, seams);
+            clean(&got);
+            let v = volume(&got);
+            assert!(
+                (v - truth).abs() <= 1e-8,
+                "seams {k} {op:?}: {v} vs {truth}"
+            );
+        }
+    }
+}
+
+/// The rod's and the thread's common volume by quadrature, apart from the kernel: for each
+/// `(x, z)` the rod holds `y` within `sqrt(0.16 - (x - 5.5)^2)` of `0.5`, the thread (the
+/// point turned back by its angle `t = atan2(-z, x)` about the y axis, risen `t / pi` at
+/// pitch 2) within `sqrt(0.16 - (r - 5.5)^2)` of `0.5 + t / pi`, `r = hypot(x, z)`: the
+/// overlap of the two intervals, integrated over `x = 5.5 + 0.4 sin p` (smooth at the
+/// rod's sides) and `z` by adaptive Gauss-Kronrod. Converged to `1e-15` between a
+/// `1e-11` and a `1e-12` inner tolerance.
+fn overlap() -> f64 {
+    let (r0, c) = (0.4_f64, 5.5_f64);
+    let length = |x: f64, z: f64| -> f64 {
+        let hr = r0 * r0 - (x - c) * (x - c);
+        let r = fmath::hypot(x, z);
+        let ht = r0 * r0 - (r - c) * (r - c);
+        if hr <= 0.0 || ht <= 0.0 {
+            return 0.0;
+        }
+        let (hr, ht) = (hr.sqrt(), ht.sqrt());
+        let rise = fmath::atan2(-z, x) / PI;
+        (hr.min(rise + ht) - (-hr).max(rise - ht)).max(0.0)
+    };
+    let inner = |z: f64| {
+        adapt(
+            &|p: f64| length(c + r0 * fmath::sin(p), z) * r0 * fmath::cos(p),
+            -PI / 2.0,
+            PI / 2.0,
+            1e-12,
+            0,
+        )
+    };
+    adapt(&inner, -1.0, 0.0, 1e-10, 0)
+}
+
+/// Adaptive 7-15 Gauss-Kronrod over `[a, b]` to `tol`, halved at most 40 times.
+fn adapt(f: &dyn Fn(f64) -> f64, a: f64, b: f64, tol: f64, depth: u32) -> f64 {
+    const XK: [f64; 8] = [
+        0.991_455_371_120_812_6,
+        0.949_107_912_342_758_5,
+        0.864_864_423_359_769_1,
+        0.741_531_185_599_394_4,
+        0.586_087_235_467_691_1,
+        0.405_845_151_377_397_2,
+        0.207_784_955_007_898_5,
+        0.0,
+    ];
+    const WK: [f64; 8] = [
+        0.022_935_322_010_529_22,
+        0.063_092_092_629_978_55,
+        0.104_790_010_322_250_18,
+        0.140_653_259_715_525_92,
+        0.169_004_726_639_267_9,
+        0.190_350_578_064_785_4,
+        0.204_432_940_075_298_9,
+        0.209_482_141_084_727_8,
+    ];
+    const WG: [f64; 4] = [
+        0.129_484_966_168_869_7,
+        0.279_705_391_489_276_7,
+        0.381_830_050_505_118_9,
+        0.417_959_183_673_469_4,
+    ];
+    let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+    let fm = f(m);
+    let (mut k, mut g) = (fm * WK[7], fm * WG[3]);
+    for i in 0..7 {
+        let s = f(m - h * XK[i]) + f(m + h * XK[i]);
+        k += WK[i] * s;
+        if i % 2 == 1 {
+            g += WG[i / 2] * s;
+        }
+    }
+    if ((k - g) * h).abs() <= tol || depth >= 40 {
+        return k * h;
+    }
+    adapt(f, a, m, tol / 2.0, depth + 1) + adapt(f, m, b, tol / 2.0, depth + 1)
+}
