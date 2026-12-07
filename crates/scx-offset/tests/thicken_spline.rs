@@ -917,3 +917,39 @@ fn a_dome_cut_along_its_sections_joints_thickens_as_the_uncut_one() {
     close("the dome", vol(&whole), truth, 1e-6 * truth);
     close("the cut dome", vol(&pieces), vol(&whole), 2e-8 * truth);
 }
+
+/// The trough moved `d` towards its focus ([`scx_offset::offset_sheets`]), a sheet on the
+/// procedural offset of its net (`Definition::Offset`, which has no exact net of its own).
+fn offset_trough(d: f64) -> Brep {
+    let sheet = trough();
+    let face = sheet.faces().next().unwrap().id();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = scx_offset::offset_sheets(&sheet, &[(face, mm(d))], 1e-7, &mut cx)
+        .unwrap()
+        .done
+        .body;
+    let on = made.faces().next().unwrap();
+    assert!(matches!(
+        on.surface(),
+        Surface::Procedural(p) if matches!(p.definition(), scx_surface::Definition::Offset(_))
+    ));
+    made
+}
+
+/// PF716: a sheet on a procedural offset (no exact net of its own) thickens as the sheet it
+/// was moved from would between the two heights: the trough moved 0.5 towards its focus and
+/// thickened 1 further is the trough's layer from 0.5 to 1.5.
+#[test]
+fn a_sheet_on_a_procedural_offset_thickens_to_its_closed_form() {
+    let sheet = offset_trough(0.5);
+    let toward = Thicken::Toward {
+        point: Point3::new(0.0, 5.0, 1.5),
+        thickness: mm(1.0),
+    };
+    let made = thick(&sheet, toward).unwrap();
+    sound(&made);
+    let want = trough_volume(1.5, 0.0) - trough_volume(0.5, 0.0);
+    close("offset trough", vol(&made), want, 1e-6 * 110.0);
+}

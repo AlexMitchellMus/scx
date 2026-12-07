@@ -672,7 +672,7 @@ impl Read {
         let over = over
             .and_then(|b| clamped(b, &surface.domain()))
             .ok_or_else(no_net)?;
-        let net = surface.to_nurbs(&over).map_err(|_| no_net())?;
+        let (net, moved) = swept_net(surface, &over).ok_or_else(no_net)?;
         // An edge closes the surface where both its uses are on the group's faces.
         let mut closed = [false; 2];
         for e in body.edges() {
@@ -689,7 +689,8 @@ impl Read {
             [lo, hi]
         } else {
             [-hi, -lo]
-        };
+        }
+        .map(|h| h + moved);
         if sweep::one_to_one(net, closed, heights, budget, stop)? {
             return Ok(());
         }
@@ -1588,6 +1589,45 @@ fn extended_offset(
     .ok()?;
     let net = spline_rim::net_of(&made.surface, aim, budget, stop)?;
     Some((net, made.surface))
+}
+
+/// The exact net whose sweep along its normal is `surface`'s, over `over`, and the height
+/// `surface` stands at on it (row `PF716`): the surface's own exact net at height 0, or, for
+/// a procedural offset `B + d N_B` (no exact net of its own: its net is a fit), its base's
+/// net at height `d`, the base read so again where it is an offset too. Then
+/// `S + s N_S = B + (d + s) N_B` exactly, so the sweep of `S` over heights `[lo, hi]` is the
+/// base's over `[d + lo, d + hi]`: `N_S` is `N_B` where both factors `1 - k d` are positive,
+/// which the offset's fold check proved over its box ([`Fold::Clear`]), and `over` lies in
+/// that box. An offset placed or flipped, or unproved free of folds over `over`, and every
+/// other procedural with no exact net, have none (`SheetWhy::Net`). The pin reads the
+/// offset's fitted net instead; this is its exact form.
+///
+/// [`Fold::Clear`]: scx_surface::Fold::Clear
+fn swept_net(
+    surface: &Surface,
+    over: &scx_num::extent2d::Extent2d,
+) -> Option<(scx_nurbs_surface::NurbsSurface<3>, f64)> {
+    use scx_surface::{Definition, Fold, OffsetProof};
+    let Surface::Procedural(p) = surface else {
+        return surface.to_nurbs(over).ok().map(|n| (n, 0.0));
+    };
+    let Definition::Offset(o) = p.definition() else {
+        return surface.to_nurbs(over).ok().map(|n| (n, 0.0));
+    };
+    let clear = matches!(
+        o.proof(),
+        OffsetProof::Certified
+            | OffsetProof::Unproven {
+                fold: Fold::Clear,
+                ..
+            }
+    );
+    let unmoved = *o.place() == scx_num::math::Affine::IDENTITY && o.flip() == [false, false];
+    if !(clear && unmoved && over.is_contained_by(&o.over(), 0.0)) {
+        return None;
+    }
+    let (net, at) = swept_net(o.base(), over)?;
+    Some((net, at + o.distance().mm()))
 }
 
 /// A NURBS `surface` extended ruled past each side by `reach` in length, keeping its
