@@ -55466,6 +55466,22 @@ Tests added, in scx-blend tests/notch_boss_seam.rs, the pin's `notch_round_cross
 None removed.
 
 sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-weld-2 port slice 1 as built (12-06, area-ledger-weld2-1): spans and shaped ends at corners (Q286)
+
+- `weld_bead::ends_reached` -> `scx_weld::run::BeadRun::reaching` and `scx_weld::beads::corners` (whole). A closed joint whose two ends meet others at a corner is refused (`CornerWhy::BothEnds`) only where spans reach both ends. An end that no span reaches is a free end.
+- `FootBlend::with_square_ends` -> `BeadRun::squared_at` (crate-internal flags on the run), and `FootBlend::span_shapes` -> `foot::Joint::shapes` (whole). A span that reaches a joint end joined at a corner ends square there. The build, the toe laws and the ends' fit all read the same shapes. A whole run squared at both corner ends still takes the planar closed form (`BeadRun::is_whole`).
+- `weld_bead::corner_beads` Q286 (partial: flat B-spline walls left) -> `scx_weld::beads::built`. Named spans and shaped ends at a corner are no longer refused, which follows the pin. A corner joins only the ends whose span reaches it, each square there, and the corner's lengths are those spans' (share times the joint's length). With fewer than two such beads there is no corner: the ends there are free and keep their own shape, and the corner group is still united as it is, as in the pin's one body. A cut below 90 degrees whose run is no longer than its part behind the wall, and whose span stops short of its other end, is refused as `CornerWhy::Spans` (the pin's `!whole`). `CornerWhy::ShapedEnd` is removed. `CornerWhy::Spans` now has this meaning.
+- Toe on face (the pin's `face_holds`, which includes the boundary at the zone): `foot::Joint::toe_outside`. A toe that the uv test puts outside the face is checked against the face's edges (`scx_bodyq::face_contains`, within coincidence). At an inside corner, the toe at the end station lies on the next wall's foot, which the uv test read 3e-16 outside. The room search keeps the strict uv test, so the room it names stays at or below the true reach (bead.rs `a_leg_past_its_face_on_spans_names_the_whole_runs_room`).
+- Tests (pin `blend_bead_section.rs` Q286):
+  - corners.rs: `spans_that_reach_a_corner_join_it_square` (inside and outside, closed forms).
+  - corners.rs: `spans_that_reach_a_corner_shape_only_the_free_ends` (ignored, PF1876: scx-boolean returns `Unsupported(Nurbs)` when it unites beads that have tapered zones).
+  - corners.rs: `a_free_tapered_end_takes_two_thirds_of_its_zone` (closed form `2/3 A L/sqrt 2`).
+  - corners.rs: `spans_short_of_a_corner_leave_free_ends_and_unite_the_beads` (square closed form; the tapered half goes to PF1876).
+  - corners.rs: `spans_at_a_corner_below_ninety_degrees_are_cut_or_refused_when_too_short` (60 degrees closed form, plus a `Spans` refusal).
+  - among.rs: `spans_that_reach_the_gusset_s_corner_join_it_square_across_three_parts` (square closed form, taper = square less 3 losses, round smaller) and `a_span_short_of_the_corner_leaves_that_bead_out_of_it`.
+- Removed on purpose: corners.rs `a_shaped_end_at_a_corner_is_refused` and beads.rs `spans_or_shaped_ends_at_a_corner_are_refused`. They asserted the refusals (`ShapedEnd`, `Spans`) that the pin no longer makes. The new tests build those cases.
+- sampled: none new. retries: none. slow-downs: one `scx_bodyq::face_contains` per toe that the uv test puts outside, on the refusal path and for boundary toes only. Not measured: no weld case in the rig or difftest, and the newly built cases were refused on main. solidcore bugs: none. pin-shape: none.
 ## ledger-boolean-2 slice 1 as built (12-06, area-ledger-boolean-2-1): PF1860, the strip between a section and a seam (#19680)
 
 - `coincident_strip::seam_strip_contacts` -> `scx_boolean::seam_strip::seam_strips` (whole); `seam_strip_ends` -> `scx_boolean::seam_strip::strip` (whole). The pin's `normal_cone::seam_strip_width`, `point_strip_width`, `sweep_intersection_reach`, `reach_of` and `least_crossing_sine` are read for this proof by `seam_strip::width`, `least_sine` and `crossing` (surface-area ledger rows, left to that area's owner: suggested `replaced by scx_boolean::seam_strip::width`). `tube_within_band` of the seam piece is stage 2's span (the seam a `Lying` piece on the other face).
