@@ -197,6 +197,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-land-on-conic-misses-foot`](#loft-land-on-conic-misses-foot): the loft's pairing lands a point on a high-weight conic a quarter of a unit off the conic, though the point lies on it.
 - [`sub-resolution-wall-pinched-to-four-fins`](#sub-resolution-wall-pinched-to-four-fins): a cut leaving a wall thinner than the resolution between two voids along a line: solidcore closes the wall into an edge of four fins, a body touching itself; scx refuses it.
 - [`wall-round-just-past-face-end-carried`](#wall-round-just-past-face-end-carried): a round whose ball would touch a face just past its end: the pin carries the face on (within its 0.5 degree angle tolerance) and cuts the round off at the end, scx rolls the ball on the end.
+- [`mitre-rails-cross-behind-refused`](#mitre-rails-cross-behind-refused): two rounds of unequal radii mitred at an obtuse corner, whose rails cross behind the vertex along one of them, are refused, though the turn is valid.
 
 **Suspected**
 
@@ -1748,6 +1749,17 @@ Evidence: a probe of the current pin on the input above (12-06); `crates/scx-mak
 - scx: rolls the ball on the end at every `e > 0` (90 degrees, `c` 10.01: 430.06151 added; 120 degrees: 323.15372), and matches the pin's `wall_round_on_the_tops_end` closed form to 1e-12 at `c` 12. The carry-on is SolidCraft policy and stays in SolidCraft (12-06 SWAP-ADAPTER ruling, PF1520); row `PF1798` closed by design (12-07).
 
 Evidence: the pin test above and its two closed forms (current pin, `303f928276`, `crates/kernel/src/blend.rs`); scx runs on the same bodies, and both closed forms re-derived independently (12-07).
+
+### `mitre-rails-cross-behind-refused`
+
+**Two rounds of unequal radii, mitred where their edges meet at an obtuse corner, are refused when their rails cross behind the vertex along one of them, though the turn is valid.**
+
+- Input: a block whose top T has a 135 degree corner. The vertex is (0, 0, 2). Its wall W is x = 0, its wall C runs from the vertex along (1, -1)/sqrt 2, and a face F cuts the corner below it (`end_face_mitre::obtuse_block`). The top's edge along y is rounded r, the edge along C is rounded q = 0.25, and the turn is mitred.
+- Truth: on T, the first round's rail is the line x = r and the second's is (x + y)/sqrt 2 = q. They cross behind the vertex along the first rail when r > sqrt 2 q (0.354), and along the second when r < q / sqrt 2 (0.177). That crossing still lies on T, and the crease between the two rounds runs from it. Each round is a cylinder whose axis is the ball's centre line, at its radius from T and from its wall. At r = q the crease lies on the walls' bisector plane and the volume has a closed form (`taken_obtuse`).
+- Pin: by its source, refuses r 0.1 and 0.5 with `EndFaceMitreRailsDoNotCrossAhead` (`fillet_geom::p2::crossings_ahead`). This is a check on where the second-order rails cross, not a limit of the geometry.
+- scx: builds every r in 0.1, 0.25, 0.3, 0.33 and 0.5. Each result is a solid under the full check and the contract, and the volume taken grows with r. Each round is a cylinder of its radius with its axis on the ball's centre line, to 1e-9. Every edge lies on both its faces' surfaces at 17 points: to 1e-9, or for the marched crease within its recorded accuracy (largest miss 9.6e-8). At r = q = 0.25 and 0.5, the volume matches the closed form to 1e-9 of the body. Ruling 12-07: valid input never becomes a refusal, so the refusal is not ported.
+
+Evidence: `crates/scx-blend/tests/end_face_mitre.rs` (`unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`, `equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector`). The pin's refusal is read from the current pin source (`303f928276`), not run.
 
 ## Suspected
 

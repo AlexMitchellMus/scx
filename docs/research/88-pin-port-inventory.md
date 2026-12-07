@@ -58996,3 +58996,15 @@ The FootBlend group's re-pin deltas (repin1 put 14 `foot_blend` rows back to `pa
 - Removed on purpose: `bend_ends::a_rim_runs_on_at_most_its_own_length`. It proved that a rim edge of 4.35 or 3 on the bar, which a size-1 round must run on 4.3589 past to reach the half round's rim, was refused (`PassesOverEndFace`) or ran out, as the pin refuses 4.3 (the pin runs a rail on at most its spine curve's own domain, here the edge's length). Its replacement `a_rim_runs_on_past_its_own_length_to_the_rim` builds 20 down to 1, round and chamfer, each a sound solid at the closed form the other lengths are judged against (`length * area + past`): the round there is valid and the run-on reaches it by the top face's length (the edge plus the half round's 10). A pin difference, scx the more correct (valid input built, not refused).
 - Cost (instructions:u, best of 3, main vs branch binaries): bend_ends slots 46383.87M both; a_rim_runs_on_past_a_tangent_side 8058.40M both; an_upright_round_runs_on_into_the_top_round 21346.32M both; run_on wall round 3504.36M both; run_on earlier round 718.66M both (all within 1.5e-6). t_rig fillets: 919 lines, identical to rig_count.
 - sampled: none. retries: none. slow-downs: none (one face box read per run-out rail checked for running on). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-43 port slice 4 as built (12-06, area-ledger-blend43-4): the p2 rails crossing behind the vertex
+
+Mapping: `fillet_geom::p2::RailAtVertex::at_vertex`, `crossings_ahead`, `rails_at_vertex` and `rails_cross_beside_vertex` are moved from partial to ported, by replacement. The pin's second-order rails are already replaced by the exact rails' crossing nearest the vertex (`scx_blend::turn::crossing`, used by `scx_blend::end_face::mitre`). What remained was the pin's refusal when that crossing lies behind the vertex along one rail (`EndFaceMitreRailsDoNotCrossAhead`). At an obtuse corner the crossing still lies on the top face and the turn is valid, so by ruling (12-07) the refusal is not ported, and scx builds the turn.
+
+Truth: the 135 degree cut corner (`obtuse_block`), with the edge on C rounded q = 0.25 and the edge along y rounded r in 0.1, 0.25, 0.3, 0.33 and 0.5. The crossing is behind the vertex at 0.1 and 0.5.
+- Each result is a solid under the full check and the contract, and the volume taken grows with r.
+- Each round face is a cylinder of its radius on its ball's centre line.
+- Every edge of a round lies on both its faces' surfaces: to 1e-9, or for the marched crease within its recorded accuracy.
+- At equal radii, r = q = 0.25 and 0.5, the volume matches the closed form (`taken_obtuse`: the bisector crease, F, and the far faces, one of them slanted) to 1e-9 of the body.
+
+No code change. Tests added: `end_face_mitre::equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector` and `unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`. Bug entry: `mitre-rails-cross-behind-refused` (docs/12).
