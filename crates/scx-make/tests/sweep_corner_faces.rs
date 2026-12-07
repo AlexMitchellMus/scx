@@ -1,0 +1,163 @@
+// Written for solidcorex. Apache-2.0.
+//! Every face a cornered sweep makes is named (PF1706, SolidCraft 12-07): a corner next to an
+//! arc piece leaves what its runs' leads keep past the mitre and the faces its cuts leave on
+//! the mitre plane, which are no piece's wall. They are named by corner in
+//! [`SweepFaces::corners`], so walls, caps and corners together name each face of the body.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::FRAC_PI_2;
+use std::collections::BTreeSet;
+
+use scx_brep::op::PlainCx;
+use scx_brep::{Brep, Document, FaceId};
+use scx_make::{Path, PathFrame, Piece, Shape, SweepFaces, Wall, sweep, sweep_open};
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_planar::{Polycurve, Region, Segment};
+
+fn doc() -> Document {
+    Document::default()
+}
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn square(h: f64) -> Vec<Segment> {
+    let q = Point2::new;
+    let c = [q(-h, -h), q(h, -h), q(h, h), q(-h, h)];
+    (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect()
+}
+
+/// 20 along `+x`, then a quarter turn of radius 10 leaving along `+y`: about `+x` (out of the
+/// corner's plane, rising into `+z`) or about `+z` (in it).
+fn path(out_of_plane: bool) -> Path {
+    let arc = if out_of_plane {
+        Piece::Arc {
+            centre: p(20.0, 0.0, 10.0),
+            axis: UnitVec3::X,
+            start: p(20.0, 0.0, 0.0),
+            angle: FRAC_PI_2,
+        }
+    } else {
+        Piece::Arc {
+            centre: p(10.0, 0.0, 0.0),
+            axis: UnitVec3::Z,
+            start: p(20.0, 0.0, 0.0),
+            angle: FRAC_PI_2,
+        }
+    };
+    let line = Piece::Line {
+        from: Point3::ORIGIN,
+        to: p(20.0, 0.0, 0.0),
+    };
+    Path::new(&[line, arc], doc().resolution()).unwrap()
+}
+
+fn plane() -> Frame {
+    Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap()
+}
+
+/// Each face the roles name, and the corner faces alone.
+fn named(f: &SweepFaces) -> (BTreeSet<FaceId>, Vec<FaceId>) {
+    let mut all: BTreeSet<FaceId> = f.start.iter().chain(f.end.iter()).copied().collect();
+    for w in f.walls.iter().flatten().flatten() {
+        match *w {
+            Wall::Face(x) => {
+                all.insert(x);
+            }
+            Wall::Split { before, after } => {
+                all.extend([before, after]);
+            }
+            Wall::OnAxis | Wall::Buried => {}
+        }
+    }
+    let mut corner = Vec::new();
+    for c in &f.corners {
+        corner.extend(c.leads.iter().flatten().flatten().copied());
+        corner.extend(c.mitre.iter().copied());
+    }
+    (all, corner)
+}
+
+/// The roles name every face of `body` and no other, a corner face never also a wall or a
+/// cap; returns how many faces the corners name.
+#[track_caller]
+fn every_face_named(body: &Brep, f: &SweepFaces) -> usize {
+    let (mut all, corner) = named(f);
+    for c in &corner {
+        assert!(all.insert(*c), "{c:?} named twice: {f:?}");
+    }
+    let faces: BTreeSet<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(all, faces, "{f:?}");
+    assert!(f.corners.iter().all(|c| c.piece == 1), "{:?}", f.corners);
+    corner.len()
+}
+
+/// The gist's square of half-width 2 round a corner into an arc out of the corner's plane:
+/// 12 faces, two of them on the mitre plane (the runs' sections there differ); and in the
+/// corner's plane, the arc run's lead keeps a face too.
+#[test]
+fn a_square_round_a_corner_into_an_arc_names_its_corner_faces() {
+    for (out, corners) in [(true, 2), (false, 2)] {
+        let r = Region::new(square(2.0), Vec::new(), doc().resolution()).unwrap();
+        let m = sweep(
+            &r,
+            &plane(),
+            &path(out),
+            &PathFrame::Shaped(Shape::PLAIN),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        assert_eq!(every_face_named(&m.body, &m.faces), corners, "out {out}");
+    }
+}
+
+/// The gist's circle of radius 2 out of the corner's plane: 7 faces, the arc run's lead keeping
+/// a piece of cylinder and the mitre plane two faces.
+#[test]
+fn a_circle_round_a_corner_into_an_arc_names_its_corner_faces() {
+    let circle = Segment::circle(Point2::new(0.0, 0.0), 2.0, Sense::Forward);
+    let r = Region::new(vec![circle], Vec::new(), doc().resolution()).unwrap();
+    let m = sweep(
+        &r,
+        &plane(),
+        &path(true),
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_eq!(every_face_named(&m.body, &m.faces), 3);
+    let c = &m.faces.corners[0];
+    assert_eq!(c.leads.iter().flatten().flatten().count(), 1);
+    assert_eq!(c.mitre.len(), 2);
+}
+
+/// An open chain round the same corners: the sheet's faces are each named too.
+#[test]
+fn an_open_chain_round_a_corner_into_an_arc_names_every_face() {
+    let q = Point2::new;
+    let chain = Polycurve::new(
+        vec![
+            Segment::line(q(-2.0, -2.0), q(2.0, -2.0)),
+            Segment::line(q(2.0, -2.0), q(2.0, 2.0)),
+        ],
+        doc().resolution(),
+    )
+    .unwrap();
+    for out in [true, false] {
+        let m = sweep_open(
+            &chain,
+            &plane(),
+            &path(out),
+            &PathFrame::Shaped(Shape::PLAIN),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        every_face_named(&m.body, &m.faces);
+    }
+}

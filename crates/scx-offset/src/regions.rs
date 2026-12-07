@@ -254,6 +254,12 @@ pub(crate) fn by_regions(
         ) {
             return Ok(None);
         }
+        // With no face open there is no wall left but the cavity's: the body would come back
+        // unhollowed, so the shell is refused, as the pin's room test refuses it (`NoRoom`,
+        // `shell_wall_room` shows no cavity; PF1699). The room is not measured on this route.
+        if opened.is_empty() {
+            return Err(OffsetError::NoSolid);
+        }
         return Ok(Some(Done::new(
             body.clone(),
             Changes::default(),

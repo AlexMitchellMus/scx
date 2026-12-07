@@ -70,7 +70,7 @@ mod walls;
 
 pub use bridges::{sweep_path, sweep_path_reaching};
 pub use rail::{Rail, RailFault};
-pub use walls::SweepFaces;
+pub use walls::{CornerFaces, SweepFaces};
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::fmt;
