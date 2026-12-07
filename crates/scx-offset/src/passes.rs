@@ -35,8 +35,9 @@
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, FaceId};
-use scx_curve::Curve;
+use scx_curve::{Curve, PointQuery, Zero};
 use scx_local::{LocalError, delete_faces};
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::units::Length;
@@ -94,7 +95,7 @@ pub(crate) fn squeezed(
     for _ in 0..body.faces().len() {
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
         let cur = done.as_ref().map_or(body, |x| &x.body);
-        let closing = first_closing(cur, &moved, distance, tol);
+        let closing = first_closing(cur, &moved, distance, tol, cx.stop);
         if closing.is_empty() {
             break;
         }
@@ -117,7 +118,7 @@ pub(crate) fn squeezed(
 /// Whether `c` is a face that the move of `asks` closes on the way, as [`squeezed`] reads
 /// the events: every asked face a plane moved by one distance, `c` not asked and closing
 /// ([`closes_at`]) beside one of them on the move's side.
-pub(crate) fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId) -> bool {
+pub(crate) fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId, stop: &Stop) -> bool {
     let Some(&(_, d)) = asks.first() else {
         return false;
     };
@@ -139,7 +140,7 @@ pub(crate) fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId) -> bool 
     };
     levels.iter().any(|&(f, l)| {
         face.uses().any(|u| u.edge().fins().any(|x| x.face == f))
-            && closes_at_any(body, c, l, &moved, tol)
+            && closes_at_any(body, c, l, &moved, tol, stop)
                 .is_some_and(|k| !k.meets_staying && k.height * distance > 0.0)
     })
 }
@@ -248,7 +249,13 @@ struct Landing {
 /// closes on the way, when a moved face is neither a plane nor a cylinder, or when a moved plane meets a face
 /// that stays before it, within the same tolerances: moved there, the moved face would merge
 /// with the face that stays and the pin's next pass would carry both on.
-fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Vec<FaceId> {
+fn first_closing(
+    body: &Brep,
+    moved: &[FaceId],
+    distance: f64,
+    tol: f64,
+    stop: &Stop,
+) -> Vec<FaceId> {
     let mut planes = Vec::with_capacity(moved.len());
     for &f in moved {
         let Some(l) = outward_level(body, f) else {
@@ -273,7 +280,7 @@ fn first_closing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Vec<
                     tolerance,
                     meets_staying,
                     ..
-                }) = closes_at_any(body, c, p, moved, tol)
+                }) = closes_at_any(body, c, p, moved, tol, stop)
                 else {
                     continue;
                 };
@@ -509,27 +516,57 @@ fn level_height(l: Level, x: Point3, acc: f64) -> (f64, f64) {
 }
 
 /// [`closes_at`] on the levels `l` of the moved face it is beside.
-fn closes_at_any(body: &Brep, c: FaceId, l: Level, moved: &[FaceId], tol: f64) -> Option<Closing> {
+fn closes_at_any(
+    body: &Brep,
+    c: FaceId,
+    l: Level,
+    moved: &[FaceId],
+    tol: f64,
+    stop: &Stop,
+) -> Option<Closing> {
     match l {
         Level::Plane(p) => closes_at(body, c, p, moved, tol),
-        Level::Cylinder { .. } => closes_at_level(body, c, l, moved, tol),
+        Level::Cylinder { .. } => closes_at_level(body, c, l, moved, tol, stop),
     }
 }
 
 /// The lowest and the highest level ([`level_height`]) along edge `e`'s curve over its
-/// interval, each with its slack, for a cylinder's levels: a level is the distance from the
-/// axis less the radius, so its extremes along the edge are the distance's, solved in closed
-/// form: a line's at its ends and its nearest approach to the axis; a circle about a line
-/// along the axis at its ends and the two points in line with the axis and its centre. `None`
-/// for any other curve or a collapsed edge (the pin solves every curve; scx declines the
-/// event, as the pin does where its solve fails).
-fn edge_level_range(e: scx_brep::Edge<'_>, l: Level, acc: f64) -> Option<[(f64, f64); 2]> {
-    let Level::Cylinder { origin, axis, .. } = l else {
-        return None;
-    };
+/// interval, each with its slack, for a cylinder's levels ([`curve_level_range`]). `None` for
+/// a collapsed edge or another level.
+fn edge_level_range(
+    e: scx_brep::Edge<'_>,
+    l: Level,
+    acc: f64,
+    stop: &Stop,
+) -> Option<[(f64, f64); 2]> {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return None;
     };
+    curve_level_range(curve, *interval, l, acc, stop)
+}
+
+/// The lowest and the highest level ([`level_height`]) along `curve` over `interval`, each
+/// with its slack, for a cylinder's levels (the pin's `edge_level_range`): a level is the
+/// distance from the axis less the radius, so its extremes along the curve are the
+/// distance's, at the ends or where the distance seen along the axis is stationary. In closed
+/// form for a line (its nearest approach to the axis) and a circle about a line along the
+/// axis (the two points in line with the axis and its centre); for any other curve by the
+/// certified search for the nearest and farthest points seen along the axis
+/// ([`Curve::point_solve`], [`PointQuery::Projected`], the pin's `ProjectedMinimize` and
+/// `ProjectedMaximize`). `None` for another level, or where the search fails or is stopped
+/// (the event declined, as the pin declines it where its solve fails; a stop is then caught
+/// by the pass's own check).
+fn curve_level_range(
+    curve: &Curve,
+    interval: scx_num::extent1d::Extent1d,
+    l: Level,
+    acc: f64,
+    stop: &Stop,
+) -> Option<[(f64, f64); 2]> {
+    let Level::Cylinder { origin, axis, .. } = l else {
+        return None;
+    };
+    let interval = &interval;
     let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
     let mut at: Vec<Point3> = vec![a, b];
     match curve {
@@ -550,7 +587,8 @@ fn edge_level_range(e: scx_brep::Edge<'_>, l: Level, acc: f64) -> Option<[(f64, 
             // its plane square to the axis, within rounding: two unit vectors (each within a
             // rounding or two of length one) and their dot product's own three roundings
             if (z.dot(axis).abs() - 1.0).abs() > gamma(6) {
-                return None;
+                solved(curve, *interval, origin, axis, acc, stop, &mut at)?;
+                return Some(extremes(at, l, origin, acc));
             }
             let o = k.frame().origin();
             let cp = (o - origin) - axis * axis.dot(o - origin);
@@ -572,8 +610,13 @@ fn edge_level_range(e: scx_brep::Edge<'_>, l: Level, acc: f64) -> Option<[(f64, 
                 }
             }
         }
-        _ => return None,
+        _ => solved(curve, *interval, origin, axis, acc, stop, &mut at)?,
     }
+    Some(extremes(at, l, origin, acc))
+}
+
+/// The least and greatest level ([`level_height`]) over the points `at`, each with its slack.
+fn extremes(at: Vec<Point3>, l: Level, origin: Point3, acc: f64) -> [(f64, f64); 2] {
     let mut lo = (f64::INFINITY, 0.0);
     let mut hi = (f64::NEG_INFINITY, 0.0);
     for x in at {
@@ -587,7 +630,40 @@ fn edge_level_range(e: scx_brep::Edge<'_>, l: Level, acc: f64) -> Option<[(f64, 
             hi = (h, slack);
         }
     }
-    Some([lo, hi])
+    [lo, hi]
+}
+
+/// The points of `curve` over `interval` nearest to and farthest from the axis through
+/// `origin` along `axis`, seen along it, pushed to `at` ([`curve_level_range`]); `None` where
+/// the search fails or is stopped.
+fn solved(
+    curve: &Curve,
+    interval: scx_num::extent1d::Extent1d,
+    origin: Point3,
+    axis: Vec3,
+    acc: f64,
+    stop: &Stop,
+    at: &mut Vec<Point3>,
+) -> Option<()> {
+    let view = axis.normalized()?;
+    for farthest in [false, true] {
+        let query = PointQuery::Projected {
+            at: origin,
+            view,
+            farthest,
+        };
+        // O(the curve's pieces): one certified zero search, as the pin's solve.
+        let found = curve
+            .point_solve(interval, query, acc, &mut Budget::unlimited(), stop)
+            .ok()?;
+        for a in found {
+            match a.at {
+                Zero::At(t) | Zero::Near(t) => at.push(curve.point(t)),
+                Zero::Along(run) => at.extend([run.min(), run.max()].map(|t| curve.point(t))),
+            }
+        }
+    }
+    Some(())
 }
 
 /// [`closes_at`] for a moved face on a cylinder ([`Level`], the pin's `closes_at_level`,
@@ -612,6 +688,7 @@ fn closes_at_level(
     l: Level,
     moved: &[FaceId],
     tol: f64,
+    stop: &Stop,
 ) -> Option<Closing> {
     let face = body.face(c)?;
     let acc = |v: scx_brep::Vertex<'_>| tol.max(v.accuracy().map_or(0.0, |r| r.acc.length().mm()));
@@ -651,7 +728,7 @@ fn closes_at_level(
         if e.fins().any(|x| moved.contains(&x.face)) {
             continue;
         }
-        let [lo, hi] = edge_level_range(e, l, e_acc)?;
+        let [lo, hi] = edge_level_range(e, l, e_acc, stop)?;
         if lo.0 < band_lo - lo.1 - top_slack || hi.0 > band_hi + hi.1 + top_slack {
             return None;
         }
@@ -688,4 +765,53 @@ fn closes_at_level(
         meets_staying,
         merges,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_curve::Circle;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+
+    /// A circle leaning off a cylinder's axis (no closed form here): its lowest and highest
+    /// levels are found by the search (the pin's `ProjectedMinimize` and `ProjectedMaximize`),
+    /// within their slack of the levels sampled along it and holding every one of them.
+    #[test]
+    fn a_leaning_circles_level_range_is_searched() {
+        let f = Frame::new(
+            Point3::new(14.0, 3.0, 5.0),
+            Vec3::new(0.2, 0.7, 1.0),
+            Vec3::new(1.0, 0.0, -0.2),
+        )
+        .unwrap();
+        let curve = Curve::Circle(Circle::new(f, Length::from_mm(4.0), Sense::Forward).unwrap());
+        let l = Level::Cylinder {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            axis: Vec3::Z,
+            radius: 10.0,
+            sign: 1.0,
+        };
+        for (a, b) in [(0.0, core::f64::consts::TAU), (0.4, 2.9), (3.5, 5.0)] {
+            let ivl = Extent1d::new(a, b).unwrap();
+            let [lo, hi] = curve_level_range(&curve, ivl, l, 1e-9, &Stop::new()).unwrap();
+            let (mut slo, mut shi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for i in 0..=20_000 {
+                let t = a + (b - a) * f64::from(i) / 20_000.0;
+                let (h, _) = level_height(l, curve.point(t), 0.0);
+                slo = slo.min(h);
+                shi = shi.max(h);
+            }
+            assert!(
+                lo.0 <= slo + lo.1 && slo - lo.0 <= 1e-6,
+                "{a}..{b}: {lo:?} vs {slo}"
+            );
+            assert!(
+                hi.0 >= shi - hi.1 && hi.0 - shi <= 1e-6,
+                "{a}..{b}: {hi:?} vs {shi}"
+            );
+        }
+    }
 }
