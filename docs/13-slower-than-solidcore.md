@@ -1180,6 +1180,13 @@ largest that fits (the pin's sampled trace takes tens of steps). Not tried: seed
 trace's proved spans, and a box test over the run tight enough for the rails' own step; both are general certified
 march and net work, not this case's route.
 
+blend-seam-perf2 slice 1 (2026-12-06) ends a leg run on past a net's open end once the step there, taken for every
+span the cap still allows, falls short of the leg's limit: the cap's same stall, at once (about 400 spans per leg
+instead of 3,300). Chamfer fit 58.43 G -> 38.49 G (61x the pin), round fit 91.16 G -> 68.02 G (73x), round of 3
+14.89 G unchanged (19x). Left: the certified net (1,433 spans per piece, 1,661 cut as over the allowance), the main
+march (box-test steps of 1e-3 to 2e-3, whose certified bound is already half the tolerance), the ~400 spans still
+crept per leg, and the result's checks.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

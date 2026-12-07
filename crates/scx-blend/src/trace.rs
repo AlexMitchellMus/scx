@@ -5701,6 +5701,17 @@ impl<'a> Tracer<'a> {
             // a net's open end, [`past_end`]) is off its face as one whose exit was found: the
             // open shaft flat's chamfer fit (#21938) crept 65,536 spans per end toward such a
             // point, 2 x 65,536 spans before its stall (SD46).
+            //
+            // On a leg run on past a net's open end, that reading rests on every later span
+            // being shorter (SD46, slice 2): then the spans the cap still allows, each no
+            // longer than the step rule gives at the new knot (before the growth and
+            // knot-line caps, which only shorten it), cover at most that step times their
+            // count. Where that falls short of the leg's limit the cap ends the leg with the
+            // same stall, and `past_end` builds the net over the run as traced either way, so
+            // the leg ends here. A knot whose rate probe met a knot line gives no step and is
+            // not read. The chamfer fit's legs crept about 3,300 spans each before their feet
+            // moved less than the tolerance; this ends them after about 400. A leg of the
+            // trace itself is not read so: its stall is a refusal, not a run as traced.
             let reached = (knot.t() - cur.t()).abs();
             let scale = if cut_short && reached > 0.0 {
                 asked / reached
@@ -5716,6 +5727,14 @@ impl<'a> Tracer<'a> {
                     .iter()
                     .zip(knot.station().feet())
                     .all(|(a, b)| (b - *a).length() * scale < here.tol)
+            {
+                creeps = true;
+            }
+            if !here.inside_edge(knot.t())
+                && here.past.contains(&true)
+                && knot.rate_knot_line().is_none()
+                && here.step(&knot) * (MAX_SPANS.saturating_sub(leg.spans.len() + 1) as f64)
+                    < (limit - knot.t()).abs()
             {
                 creeps = true;
             }
