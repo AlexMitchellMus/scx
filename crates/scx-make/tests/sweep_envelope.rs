@@ -80,6 +80,11 @@ fn close(got: f64, want: f64) {
 
 /// The plate of height `h` over the rectangle `a x b` about the origin grown by `r`.
 fn rounded_plate(a: f64, b: f64, r: f64, h: f64) -> Brep {
+    holed_plate(a, b, r, h, None)
+}
+
+/// [`rounded_plate`] with a round hole of radius `hole` through it about the origin.
+fn holed_plate(a: f64, b: f64, r: f64, h: f64, hole: Option<f64>) -> Brep {
     let (x, y) = (a / 2.0, b / 2.0);
     let f = Sense::Forward;
     let segs = vec![
@@ -92,7 +97,9 @@ fn rounded_plate(a: f64, b: f64, r: f64, h: f64) -> Brep {
         Segment::line(p2(-x - r, y), p2(-x - r, -y)),
         Segment::arc(p2(-x, -y), p2(-x - r, -y), p2(-x, -y - r), f),
     ];
-    let region = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    let holes =
+        hole.map_or_default(|rho| vec![vec![Segment::circle(p2(0.0, 0.0), rho, Sense::Reversed)]]);
+    let region = Region::new(segs, holes, doc().resolution()).unwrap();
     extrude(
         &region,
         &Frame::WORLD,
@@ -174,5 +181,36 @@ fn a_capsule_slid_aslant_is_its_envelope() {
         assert_eq!(s.route, Route::Envelope, "{v:?}");
         is_solid(&s.body);
         close(volume(&s.body), capsule_swept(len, r, v));
+    }
+}
+
+/// The closed form of [`holed_plate`] slid by `v` square to its axis: the plate's without the
+/// hole (module docs) less the part of the hole no copy covers, times the height. A point of
+/// the hole `D` is left open only if every copy's hole holds it, `D ∩ (D + v)` for a convex
+/// `D` (a path from inside the hole to outside the plate crosses the material): the lens of
+/// two discs of radius `rho` with centres `|v|` apart, empty past `2 rho`.
+fn holed_swept(a: f64, b: f64, r: f64, h: f64, rho: f64, v: Vec3) -> f64 {
+    let d = v.length();
+    let lens = if d < 2.0 * rho {
+        2.0 * rho * rho * scx_num::fmath::acos(d / (2.0 * rho))
+            - 0.5 * d * (4.0 * rho * rho - d * d).sqrt()
+    } else {
+        0.0
+    };
+    plate_swept(a, b, r, h, v) - lens * h
+}
+
+/// A plate with a hole is not convex: slid square to its axis, its five cylinders' leading
+/// pieces' prisms are united with it (the pin's prism route). A short slide leaves the lens
+/// of the hole open; a long one fills it.
+#[test]
+fn a_holed_plate_slid_across_its_axis_is_its_prisms_union() {
+    let (a, b, r, h, rho) = (6.0, 4.0, 1.0, 2.0, 0.8);
+    let body = holed_plate(a, b, r, h, Some(rho));
+    for v in [Vec3::new(0.6, 0.3, 0.0), Vec3::new(5.0, -2.0, 0.0)] {
+        let s = sweep(&body, v).unwrap();
+        assert_eq!(s.route, Route::SlideFaces, "{v:?}");
+        is_solid(&s.body);
+        close(volume(&s.body), holed_swept(a, b, r, h, rho, v));
     }
 }
