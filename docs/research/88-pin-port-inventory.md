@@ -56166,3 +56166,20 @@ Cost (instructions:u, one core, best of 3, op only = the run less the body-only 
 - fintop round r = 2 (refused before, now built): scx 766M per op, the pin 632M (1.21x).
 
 sampled: none. retries: none. slow-downs: none added (+26 instructions on five ops). Found, not added: the fintop r = 1 round at 5.4x the pin. solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-13 slice 1 as built (12-06, area-ledger-blend-13): ledger-blend-6 slice 2 on main, one run-on routine
+
+ledger-blend-6 slice 2 (PF1890, `turn_on`) and ledger-ops-4 slice 2 (PF1886, `run_past`) ported the same pin behaviour in crease.rs: a turned round's region is run on past its vertex until its section has crossed the end plane, then cut back by it. PF1886 took a section straddling a slanted end face; PF1890 a section not yet reaching an end plane along the axis. They are now one routine, `crease::run_past`, and `turn_on` is gone:
+
+- The section lies in a plane through the axis, and every end plane reaching `run_past` is along the axis (`turned_cap` refuses Corner otherwise). A point at signed distance `x` from the axis, turned by `a`, is at `x (x0(a) . n) + k` from the plane: linear in `x`. So the whole section is past the plane exactly when its least and greatest `x` are.
+- `section_reach` gives those two: over the corners (the edge's point, the feet) and the points of each arc (a circular round's, a sphere or torus wall's) nearest and farthest from the axis where they lie within the arc. `run_past` runs the region on until both have crossed, as the first crossing of each in closed form; `None` where one never does before the region would close.
+- This is exact for both cases. PF1886's corner-only reading missed a wall arc bulging past the corners; PF1890's nearest-point reading missed an arc's farthest point.
+- `turned_cap` marks the cut `past` whenever the run is positive, so PF1890's cases now also pass the run-on checks (every edge at the vertex convex; `ran_past` stray faces). All PF1890 rows still build to the pin's volume.
+
+Tests: no new tests; both sets pass: `full_roll_over` (PF1890's rows, 4 tests; PF1891/PF1892 still ignored) and `chamfers_meet_near_free_ends::chamfers_past_p_build_chain_first` (PF1886). The scx-blend filters crease, overflow, turned, cap and roll: 254 passed. t_rig `fillets/` (SCX_RIG_ONLY, SCCACHE_RECACHE=1): all 957 lines as in rig_count.txt.
+
+Ledger rows: as ledger-blend-6 slice 2 (`create_cliff_roll_over_side_fg` replaced, `process_full_roll_over` partial for PF1891/PF1892).
+
+Cost: `section_reach` reads at most five more points than PF1886's three corners, per turned end cap and per turned region; no trace or Boolean added. Not measured (a closed form of a few dozen flops).
+
+sampled: none. retries: none. slow-downs: not measured (closed form above). solidcore bugs: none. pin-shape: none.
