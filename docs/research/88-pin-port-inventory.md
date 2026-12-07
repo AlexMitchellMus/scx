@@ -54364,6 +54364,39 @@ the vertex of each (`survivor_end`, `deleted_end`).
 - Cost (instructions:u, best of 3, same host, per call; `walk_face` of the rectangle (0.2, 1.8) x (0.2, 0.8) on the pin's half cone across its knot line, target 1e-6, then `preimage` of (0.5, 0.8) from (0.5, 0.4); 386 spans in both, the preimage's parameters 3.4e-15 apart, both within the proved reach): pin 6.366G, scx 6.808G (1.07x), the edge development's interval products (slice 3) the bulk.
 - Tests: in `spline_patch::tests`, `spline_walk::tests` and `spline_inverse::tests` on a crate-private `test_surfaces` (the pin's right cone, half cone and double cone cover): the pin's 7 patch.rs tests, 14 walk.rs tests and 7 inverse.rs tests, with one new (a rational pcurve's ends read homogeneous, `same` exact). The pin's tests that read the cone's `Chart` (a hole placed from the anchor; the inverse's flat points) use the sector's closed form instead (distance from the apex and angle theta sin AL), since the chart's port is a later slice. None removed.
 - sampled: none (the inverse's Newton steps are in doubles as in the pin, but only the interval verification certifies). retries: none. slow-downs: `walk_face` + `preimage` 1.07x the pin (the shared interval product of slice 3; SD155). solidcore bugs: `bug:sin-cos-reduction-by-point-tau` filed in docs/12 (found in slice 3). pin-shape: none.
+
+## sheetmetal port slice 5 as built (12-07, area-ledger-sheetmetal-2): a laid face's uncertainty, a pcurve moved
+
+- Mapping: pin `develop/spiral.rs` `fail` (the SolidError builder; typed refusals here) replaced and `not_spline` not needed (a NurbsCurve is valid by construction).
+- Mapping: pin `develop/rigid.rs` extras (8 rows) -> `scx_sheetmetal::uncertainty` (public): `Uncertainty { anchor, offset, lever }` with `NONE`, `at(q)` (`(offset + lever |q - anchor|)(1 + gamma(6))`) and `laid(from, from_bounds, to, to_bounds) -> Result<Uncertainty, LaidRefusal>` (typed `NotFinite`, `EdgeNoLength` for the pin's DevelopFailure), the same bound and rounding terms as the pin; crate-private `l1`; `moved_pcurve(&Rigid2, &NurbsCurve<2>) -> Option<NurbsCurve<2>>` for the pin's `Rigid2::curve2` (knots and weights kept, a rational pcurve's weighted controls turned and shifted by `shift * w`; `None` where a moved control overflows, which the pin does not check). The pin's `Rigid2::shifted(by)` (pure shift) is scx-num's `Rigid2::IDENTITY.shifted(by)`, `shift` the scx-num getter; the `cos`/`sin` getters are not needed (`Rigid2::vector`, `angle`). Rigid2 stays scx-num's, so no wrapper type.
+- Cost: the same arithmetic as the pin per call (a few flops and one hypot; no loop); no probe run, no corpus caller yet (face development, not ported).
+- Tests: `uncertainty::tests`, the pin's 3 rigid.rs Uncertainty/curve2 tests (a rational pcurve moves by its weighted controls, here with a polynomial one too; a laid face is within its uncertainty where its lengths differ; an uncertainty grows with its lever, with the zero-length and negative-bound refusals). None removed.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+- Remaining sheetmetal rows: face.rs 32, chart.rs 8 (the tangent's helpers), tangent.rs 6, fold.rs 5.
+
+## sheetmetal port slice 6 as built (12-07, area-ledger-sheetmetal-2): a face's surface laid flat in space, and the surfaces laid tangent to it
+
+Ruling (coordinator, 12-07, option A): the pin's world-frame chart is a new `FaceChart` in scx-sheetmetal over scx-surface's `Surface::{Plane, Cylinder, Cone}`, scx-sheetmetal now depending on scx-surface (below it in layers.txt). It reads the same surface the B-rep face holds, with no second surface-frame type. This is compatible with PF1850 (scx-sheetmetal below scx-brep): scx-surface is below scx-brep too.
+
+- Mapping: pin `develop/chart.rs` world-chart rows (8) -> `scx_sheetmetal::face_chart` (public): `FaceChart::of(&scx_surface::Surface, depth) -> Result<FaceChart, ChartRefusal>`, `surface`, `depth`, `point`, `param`, `normal`, `lift`. Typed `ChartRefusal { NotFinite, NotDevelopable { curvature }, NotExactClass, NeutralRadius, BehindApex, PastApex, AtApex }` for the pin's `fail`, `not_developable`, `finite2` (inline checks); `finite3` not needed (scx-surface kinds are validated when built). Differences of form, not of result:
+  - scx-surface's cylinder and cone `u` is their arcs' parameter, not the angle: the chart converts by `Arcs::angle` / `Arcs::parameter`.
+  - scx-surface kinds carry a `Sense`: the neutral radius moves by `sense depth` (cylinder) or `sense cos(a) depth` (cone), the pin's surfaces being always outward. The cone's flat turn is `-sin(a) phi`, derived for the chart to keep the natural normal on the flat's `+z` (module doc), as the pin's.
+  - A plane's frame is orthonormal, so its chart is the identity (the pin's skew `Plane { u_axis, v_axis }` and `PlaneThrough` have no scx form).
+  - At a cone's apex `normal` is the limit along the ruling (scx-surface's `Cone::normal` is `None` there).
+- Mapping: pin `develop/tangent.rs` (6 rows) -> `scx_sheetmetal::laid` (public): `Laid { surface, depth, placement, mirrored }` (data), `AxisSide`, `tangent_plane`, `tangent_cylinder` with typed `TangentRefusal { NotFinite, NotRuling { off, allowed }, AtApex, EdgeNoLength, Radius, Chart(ChartRefusal) }`; private `ruling`, `place` (scx-num `Rigid2::onto`), `mirror`. The same rounding bounds (`gamma(6)`, `gamma(7)`) on the ruling test.
+- Cost: closed forms per call as the pin's, plus one `Arcs::angle` (an atan) per cylinder/cone `point` and one `Arcs::parameter` per `param`; no probe run, no corpus caller yet (fold and face development, not ported).
+- Tests: `face_chart::tests` (new: the chart is an isometry of the neutral surface and `param` undoes `point`, both senses and depths; the chart keeps the normal on the flat's `+z`; a sphere, a cylinder whose neutral radius reaches the axis and cone points past or behind the apex refused) and `laid::tests`, the pin's 11 tangent.rs tests on scx surfaces (a cone's ruling taken by angle through `Cone::arcs().parameter`). None removed.
+- sampled: none. retries: none. slow-downs: none measured (see cost). solidcore bugs: none. pin-shape: none (`Laid` kept as data, per the ruling).
+- Remaining sheetmetal rows after this slice: face.rs 32, fold.rs 5 (slice 7).
+
+## sheetmetal port slice 7 as built (12-07, area-ledger-sheetmetal-2): a flat region folded back onto its surface
+
+- Mapping: pin `develop/fold.rs` folding rows (5) -> `scx_sheetmetal::folded` (public): `fold_point(&FaceChart, &Rigid2, mirrored, Point2, at)`, `flat_frame` (a plane's flat as an scx `Frame`, built by `Frame::new` from the folded unit steps, so orthonormalised where the pin keeps the raw differences), `fold_face(&FaceChart, &Rigid2, mirrored, &[Vec<Segment>], at, tolerance) -> Result<FoldedFace, FoldRefusal>`. `FoldedEdge { curve: scx_curve::Curve (Line over [0, 1] by `Line::through`, Circle over angles from the frame's x), interval, vertices: [usize; 2], forward, bound }`; `FoldedFace { surface: scx_surface::Surface, domain, vertices: Vec<Point3>, edges, loops: Vec<Vec<usize>>, forward }`, its `domain` in the folded cylinder's own parameters (arcs `u`, height `v`; the pin's is angles). Typed `FoldRefusal { NotFinite, NoLoops, NotExactClass, NoExactImage, NeutralRadius, VertexGap, EdgeNoLength, Chart }` for the pin's `fail`; `mirror` private. Indices are `usize`, so the pin's u32 overflow refusal is gone.
+- The angles and heights are the chart's (`x / neutral`, `y`), as the pin's `param`, so the rounding bounds (`gamma(4)`, `gamma(5)`) are the pin's; the vertices are lifted at those angles in closed form. An scx-surface cylinder's `Sense` moves the folded radius by `sense at` (the pin's are outward).
+- Cost: closed forms per segment as the pin's (one sin_cos per vertex, two divisions), plus two `Arcs::parameter` for the domain; no probe run, no corpus caller yet.
+- Tests: `folded::tests`, the pin's 8 fold.rs tests on scx types (plus, in the quarter-cylinder test, each circle edge's interval ends checked at its vertices). None removed.
+- sampled: none. retries: none. slow-downs: none measured. solidcore bugs: none. pin-shape: none.
+- Remaining sheetmetal rows: face.rs 32.
 - sampled: none (interval and Taylor-model proofs). retries: none. slow-downs: `develop_edge` 1.13x the pin (scx_num interval product, shared with every certified-series user; not edge code): an SD row owed, number from the coordinator. solidcore bugs: none filed (candidate for the catalogue, the coordinator's call: the pin's blend `sin_cos_certified` reduces by the f64 TAU as a point, so its enclosure misses the reduction's error, about 2.4e-16 per quadrant). pin-shape: none.
 ## ssi-twist-perf2 slice 1 as built (12-06, area-ssi-twist-perf2-1): SD48, the twisted strip's boolean under 1.5x the pin, kept hulls typed
 
@@ -55278,3 +55311,33 @@ A ledger and test slice: the swept-volume rows new at pin 303f928276 that scx al
 - Tests: `scx-surface` `nurbs_hits::a_line_along_a_straight_side_of_degree_two_and_past_it_overlaps_it_there`, `a_line_beside_a_straight_side_of_degree_two_is_no_overlap`. `scx-offset` `pf87_shells::a_block_joined_across_a_shelled_circle_to_rectangle_loft_builds` (#25935) now passes the edge-face test and stops at a second cause, PF1859 (the block's side plane holds the long wall's straight top side and a ruling of the wall; the two branches cross on the patch's side and the plane-NURBS intersection is unresolved there). It stays ignored under PF1859, its volume check now inclusion and exclusion against the shell, the block (exact) and their intersection; the cavity's inner offsets have no closed form.
 - Ledger: `singular_splits::end_curves_at_singular_points` back to partial, pointing at PF1859.
 - sampled: none. retries: none. slow-downs: +0.008 % on the line-NURBS tests (declared `perf:` in `intersect_core`). solidcore bugs: none. pin-shape: none.
+
+## ledger-surface-3 port slice 1 as built (12-06)
+
+PF1866. Natural `extend_by_distance` at the net's end now takes the pin's route (`Surface::extended_by_distance_at`: the same `solve` as Tangent, Curvature and Ruled, on `Local::extended(Natural)`): `scx_surface::extend::mirror::by_distance` on `SideRows::grown(Natural)`, the joint reported `Continuity::SamePiece`, `extension` the rows' rounding bound. Off the net's end (a face box inside the net, which the pin refuses as not the form's end) the iso-row path (`parameter_at_length`) stays. The three-quarter unit circle wall (rational quadratic, three spans) that the iso-row path refused at every distance with `Across(BelowFloor)` now builds on its circle at both ends.
+
+The pin's `extended_in_turn` Natural arm is ported into `scx_surface::extend_sides`: the turn read on the source at the face (`mirror::natural_turn`); `Turn::Closed` leaves the side `SideGrown::Closed`; `Turn::Across(lower, _)` asks `min(d, lower / 4)` and reports the new `SideGrown::UpToLimit` where that is shorter than `d`.
+
+Mapping:
+- `surface::extend::Surface::extended_by_distance_at` (Natural arm) -> `scx_surface::extend::extend_by_distance_at` + `mirror::at_form_end` + `mirror::by_distance` (partial as before: the blend across its section is PF1203's).
+- `surface::extend::Surface::natural_turn_across` -> `mirror::natural_turn` + `extend_sides` (whole).
+- `surface::extend::sides::Surface::extended_in_turn` Natural turn arm -> `extend_sides` (row stays partial: revolution/offset/analytic arms).
+
+Tests (scx-surface `tests/extend.rs`): `natural_at_the_net_end_continues_a_three_quarter_circle_on_itself` (closed form: end angle = old end + d on the unit circle, joint SamePiece, source kept bit for bit); `natural_off_the_net_end_continues_the_iso_row` (parabola half box, closed-form arc length); `natural_sides_round_an_edge_rows_circle_stop_at_a_quarter_of_the_turn_left` (the pin's UpToLimit arm, closed form π/8; a full circle Closed); `natural_past_a_full_turn_of_an_edge_rows_circle_is_refused` now asserts the within-turn ask builds. None removed.
+
+Cost (instructions:u, one pinned core, best of 3, whole test binary filtered to one test, main vs branch): `natural_by_a_distance_continues_the_parabola_on_itself_at_both_ends` 18.10G -> 1.37G; `natural_by_a_distance_continues_a_rational_circle_on_itself` 9.54G -> 0.79G; `by_a_distance_at_a_piece_meets_the_distance_at_the_piece` 2.31M -> 1.40M. The pin's op was not measured (the route is the pin's own solve).
+
+sampled: none. retries: none. slow-downs: none (faster). solidcore bugs: none. pin-shape: none.
+## ledger-blend-2 port slice 3 as built (12-07, area-ledger-blend-2-3): #25320 rolled cap rows measured (PF1871), two corner rows decided
+
+- nx1_end `rolled_cap_split`, `cap_boundary_vertex_exists` and `split_rolled_cap` (#25320, a36baff44f) are not-ported, PF1871 (tier P). A notch's sharp edge beside a cylinder's G1 seam with a boss arc is rounded. Where the round's rail on the cylinder stays short of the seam (S = 1), scx builds it at the issue's volume (25663.545616668223 against 25663.545616668). Where the rail crosses the seam (S 0.2 and 0.05 with r 0.5, and S 0.2 with r 0.3), scx refuses with `Unrolled` (`NotStrip` on the cylinder's face): its roll-over (`overflow::At::strip`) takes only a whole 4-edge strip face. The pin instead splits the end cap's boundary at the seam crossing, so each piece takes its own support.
+- p3 `cap_needs_its_end_patch` is not-needed. It is the pin's refusal of a seam or wide cap whose end face failed the extension check, in place of a three-sided default patch: the renamed `seam_cap_needs_its_end_patch`, already not-needed. scx has neither the fallback nor the flag. Every End is built from its geometry (`geom::EndAt`) or refused typed, under the ruling that the old fillet corner classes are not ported (04 row 112).
+- p2 `update_split_face_with_breps_apart_from` is not-needed. It is #2811's saving, the corner's pass over the two FilletBrep `*_apart_from` rows that ledger-blend-3 slice 1 decided not-needed. scx has no post-split reclassification pass.
+
+Tests added, in scx-blend tests/notch_boss_seam.rs, the pin's `notch_round_crosses_tangent_boss_seam`, checked against the issue's Green's-theorem volumes:
+- `a_notch_round_short_of_a_cylinders_tangent_seam_with_a_boss_builds` (S 1) passes.
+- `a_notch_round_across_a_cylinders_tangent_seam_with_a_boss_builds` (the three crossing cases) is ignored as PF1871.
+
+None removed.
+
+sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
