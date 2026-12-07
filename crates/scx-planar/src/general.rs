@@ -67,6 +67,15 @@ pub(crate) enum Param {
         p: [Point2; MAX_BEZIER_CTRL],
         mid: f64,
     },
+    /// `n` equal rational quadratic pieces ([`Segment::conic_pieces`], a closing-cut arc's
+    /// rows, PF1722): piece `k` over `s` in `[k/n, (k + 1)/n]` is the conic of controls
+    /// `p[2k..=2k + 2]`, weights `1, mid, 1`, at `n s - k`. The pieces are equal, so the
+    /// curve is `C1` in `s`; an enclosure over several pieces is the hull of theirs.
+    Pieces {
+        n: usize,
+        p: [Point2; MAX_BEZIER_CTRL],
+        mid: f64,
+    },
 }
 
 /// The weighted control points `(p_i, w_i)` of a [`Param::Bernstein`] as exact enclosures,
@@ -340,9 +349,84 @@ impl Param {
         }
     }
 
+    /// A closing-cut arc's (or ellipse arc's) parameter as its taper rows run (PF1722):
+    /// [`Self::Pieces`] of [`Segment::conic_pieces`]; `None` for any other kind, or more
+    /// pieces than the controls hold.
+    pub(crate) fn pieces_of(seg: &Segment) -> Option<Self> {
+        let c = seg.conic_pieces()?;
+        let mut p = [seg.start(); MAX_BEZIER_CTRL];
+        if c.controls.len() > MAX_BEZIER_CTRL {
+            return None;
+        }
+        for (slot, &q) in p.iter_mut().zip(&c.controls) {
+            *slot = q;
+        }
+        Some(Self::Pieces {
+            n: c.pieces(),
+            p,
+            mid: c.weight,
+        })
+    }
+
+    /// For [`Self::Pieces`], each piece `s` meets, as a [`Self::Bernstein`], with the
+    /// enclosure of its own parameter `n s - k` there (met with `[0, 1]`); empty otherwise.
+    fn pieces_over(&self, s: Iv) -> Vec<(Self, Iv)> {
+        let Self::Pieces { n, p, mid } = *self else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(n);
+        #[allow(clippy::cast_precision_loss, reason = "n is at most 4")]
+        let scaled = s * Iv::exact(n as f64);
+        for k in 0..n {
+            #[allow(clippy::cast_precision_loss, reason = "k is at most 3")]
+            let local = scaled - Iv::exact(k as f64);
+            let (lo, hi) = (local.0.lo.max(0.0), local.0.hi.min(1.0));
+            if lo > hi {
+                continue;
+            }
+            let mut q = [p[0]; MAX_BEZIER_CTRL];
+            for (slot, &c) in q.iter_mut().zip(p.iter().skip(2 * k)).take(3) {
+                *slot = c;
+            }
+            out.push((Self::Bernstein { n: 2, p: q, mid }, Iv(Ivl::new(lo, hi))));
+        }
+        out
+    }
+
+    /// The hull over [`Self::pieces_over`] of `f` at each piece, scaled by `n^order` (the
+    /// chain rule of `n s - k`).
+    fn pieces_hull(&self, s: Iv, order: i32, f: impl Fn(&Self, Iv) -> IP) -> IP {
+        let Self::Pieces { n, .. } = *self else {
+            return f(self, s);
+        };
+        let mut scale = 1.0_f64;
+        for _ in 0..order {
+            // exact: at most 4^4
+            #[allow(clippy::cast_precision_loss, reason = "n is at most 4")]
+            {
+                scale *= n as f64;
+            }
+        }
+        let k = Iv::exact(scale);
+        let mut acc: Option<IP> = None;
+        for (piece, local) in self.pieces_over(s) {
+            let v = f(&piece, local).scale(k);
+            acc = Some(acc.map_or(v, |a| IP {
+                x: a.x.hull(v.x),
+                y: a.y.hull(v.y),
+            }));
+        }
+        // `s` outside `[0, 1]`: its nearer end
+        acc.unwrap_or_else(|| {
+            let end = if s.0.hi < 0.0 { 0.0 } else { 1.0 };
+            self.pieces_hull(Iv::exact(end), order, f)
+        })
+    }
+
     /// The natural enclosure of the point at `s`.
     pub(crate) fn point(&self, s: Iv) -> IP {
         match *self {
+            Self::Pieces { .. } => self.pieces_hull(s, 0, Self::point),
             Self::Line { a, d } => a.add(d.scale(s)),
             Self::Conic {
                 c,
@@ -374,6 +458,7 @@ impl Param {
     /// The natural enclosure of `dP/ds` at `s`.
     pub(crate) fn deriv(&self, s: Iv) -> IP {
         match *self {
+            Self::Pieces { .. } => self.pieces_hull(s, 1, Self::deriv),
             Self::Line { d, .. } => d,
             Self::Conic {
                 ax,
@@ -438,6 +523,16 @@ impl Param {
         let none = IP { x: zero, y: zero };
         let mut out = [none; MAX_DERIVATIVE_ORDER];
         match *self {
+            Self::Pieces { .. } => {
+                // each order's hull over the pieces, times `n^j` (not smooth past the first
+                // order across a joint: an enclosure of the values, no more)
+                for (j, o) in out.iter_mut().enumerate() {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+                    let order = (j + 1) as i32;
+                    *o = self
+                        .pieces_hull(s, order, |q, t| q.derivs(t).get(j).copied().unwrap_or(none));
+                }
+            }
             Self::Line { d, .. } => out[0] = d,
             Self::Conic {
                 ax,
@@ -1351,6 +1446,17 @@ pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerC
             CornerCut::Closing { end, start, .. } => {
                 for (k, set_end) in [(a, true), (c, false)] {
                     if let Some(sl) = slots.get_mut(k) {
+                        if matches!(sl.seg, Segment::Arc { .. }) {
+                            // an arc's wall is ruled from its rows (PF1722): its section over
+                            // `[s0, s1]` joins the rows' points there, so the slot reads the
+                            // rows' parameter, not the angle's
+                            let Some(param) = Param::pieces_of(&sl.seg) else {
+                                return Clearance::Undecided {
+                                    between: [at, next],
+                                };
+                            };
+                            sl.param = param;
+                        }
                         if set_end {
                             sl.top.1 = end;
                         } else {
@@ -1690,6 +1796,13 @@ fn tangent_cone(par: &Param, s0: f64, s1: f64, out: &mut Vec<(f64, f64)>) {
             out.push(blossom(s0, s0));
             out.push(blossom(s0, s1));
             out.push(blossom(s1, s1));
+        }
+        Param::Pieces { .. } => {
+            // each piece a conic arc of at most a quarter turn: the cone of its part's end
+            // tangents, piece after piece along it
+            for (piece, local) in par.pieces_over(Iv(Ivl::new(s0, s1))) {
+                tangent_cone(&piece, local.0.lo, local.0.hi, out);
+            }
         }
         Param::Bernstein { n: 2, .. } => {
             // a conic arc in its triangle turns one way, less than a half turn: the cone of

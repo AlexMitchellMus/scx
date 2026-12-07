@@ -961,3 +961,50 @@ fn a_cubic_whose_legs_span_past_a_half_turn_is_still_refused() {
         "{e}"
     );
 }
+
+/// PF1722: an arc's rational quadratic pieces (the rows a taper rules a closing-cut arc's
+/// wall between, and the parameter its certificate reads): one piece a quarter turn of
+/// sweep or less, then one more each further quarter (a half circle two, so no piece
+/// reaches a half turn and every middle weight is at least `cos(pi/4)`); every piece on
+/// the circle between the arc's ends, a reversed arc's pieces the same run backward.
+#[test]
+fn an_arcs_conic_pieces_lie_on_it_a_quarter_turn_each_at_most() {
+    let c = p(1.0, -2.0);
+    let r = 3.0;
+    let on = |a: f64| p(c.x + r * fmath::cos(a), c.y + r * fmath::sin(a));
+    for (a0, sweep, pieces) in [
+        (0.3, 0.4 * PI, 1),
+        (-0.5 * PI, PI, 2),
+        (0.1, 1.2 * PI, 3),
+        (2.0, -1.9 * PI, 4),
+    ] {
+        let sense = if sweep > 0.0 {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        let arc = Segment::arc(c, on(a0), on(a0 + sweep), sense);
+        let k = arc.conic_pieces().unwrap();
+        assert_eq!(k.pieces(), pieces, "{sweep}");
+        assert!(k.weight >= fmath::cos(0.25 * PI) - 1e-15);
+        let q = &k.controls;
+        assert!((q[0] - arc.start()).length() < 1e-12);
+        assert!((q[q.len() - 1] - arc.end()).length() < 1e-12);
+        for piece in q.windows(3).step_by(2) {
+            for i in 0..=8 {
+                let t = f64::from(i) / 8.0;
+                let b = [(1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t) * k.weight, t * t];
+                let den = b[0] + b[1] + b[2];
+                let x = (b[0] * piece[0].x + b[1] * piece[1].x + b[2] * piece[2].x) / den;
+                let y = (b[0] * piece[0].y + b[1] * piece[1].y + b[2] * piece[2].y) / den;
+                let off = (fmath::hypot(x - c.x, y - c.y) - r).abs();
+                assert!(off < 1e-12, "{sweep} {t}: {off}");
+            }
+        }
+        let back = arc.reversed().conic_pieces().unwrap();
+        assert_eq!(back.pieces(), pieces);
+        for (a, b) in q.iter().zip(back.controls.iter().rev()) {
+            assert!((*a - *b).length() < 1e-12, "{sweep}");
+        }
+    }
+}
