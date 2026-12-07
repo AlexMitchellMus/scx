@@ -141,7 +141,7 @@ fn round_sheet(
     let vertices = vec![*ends.first()?, *ends.get(1)?];
     let mut edges: Vec<RegionEdge> = Vec::with_capacity(3);
     for (j, r) in rails.iter().enumerate() {
-        let bound = crate::insert::use_bound(r.bound, tol).ok()?;
+        let bound = crate::insert::use_bound(r.bound).ok()?;
         edges.push(RegionEdge {
             curve: r.curve.clone(),
             over: r.over,
@@ -290,7 +290,6 @@ pub(crate) fn ring(
         [rib0, rib1],
         &creases,
         &notched,
-        tol,
         crate::insert::vertex_reach(tol, run.bound()),
         budget,
         cx.stop,
@@ -338,7 +337,6 @@ fn write(
     ribs: [&Rib; 2],
     creases: &[Crease],
     notched: &[Notch],
-    tol: f64,
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -375,8 +373,7 @@ fn write(
     knots.extend(cuts.iter().map(|c| (c.0, c.1)));
     knots.push((o0.max(), rib_at));
     let rail_bound = |r: &FaceRail| {
-        crate::insert::use_bound(r.bound, tol)
-            .map_err(|_| InsertError::Unbounded { edge, face: r.face })
+        crate::insert::use_bound(r.bound).map_err(|_| InsertError::Unbounded { edge, face: r.face })
     };
     let bound0 = rail_bound(r0)?;
     // the kept pieces: every other span, from the rib's vertex
@@ -648,9 +645,18 @@ fn ring_wall(
     let over = r1.over;
     budget.charge(1)?;
     let at_seam = InsertError::AtSeam { seam, face: wall };
-    let (t, _) = crate::insert::crossing(&curve, &interval, r1, &rec.surface, reach, budget, stop)?
-        .filter(|(t, _)| over.min() < *t && *t < over.max())
-        .ok_or_else(|| at_seam.clone())?;
+    let (t, _) = crate::insert::crossing(
+        &curve,
+        &interval,
+        r1,
+        &rec.surface,
+        reach,
+        None,
+        budget,
+        stop,
+    )?
+    .filter(|(t, _)| over.min() < *t && *t < over.max())
+    .ok_or_else(|| at_seam.clone())?;
     // the crossing proved as the insert proves a closed rail's cuts: the one place the rail
     // and the seam meet within the reach; otherwise its vertex owes the proof, as there
     let places = r1
