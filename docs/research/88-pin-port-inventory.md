@@ -53207,3 +53207,41 @@ sweep-solid6 left the 3-turn `fine-thread-with-sharp-crests` refused at the impr
 - Tests: `grid::tests::a_coil_of_many_turns_is_scaled_for_its_length_round` (new: a NURBS coil of 1, 2, 8 and 16 turns is scaled within 10% of its length round; at 8 turns main's scale is the pitch, 1.5). The PF1713 tests are scx-make's and do not mesh; unchanged. None removed.
 - Count against chord: under the 20 degree angle bound the M10 ridge is 78,720 triangles at chord 1.6, 0.16 and 0.016 alike (31,244 per flank). With no angle bound it follows the chord (5,560 / 11,120 / 26,684). So the angle bound, the grid's normal-turn enclosure, sets it. A flank turns about 0.22 rad/mm along the turn and hardly across, which allows sides of about 1.6 mm, so 31k per flank is well over what the bound needs: part of PF1784.
 - sampled: none. retries: none. slow-downs: railed skin +0.77% of its whole probe (scale points; see cost), none elsewhere. solidcore bugs: none. pin-shape: none.
+
+## area blend-sidecut2 port slice 1 as built (12-06): a procedural revolution of a line stands in for its cone (PF1766, PF1726 procedural half)
+
+- Case: b7's cone-rib case (pt-98ed21e0) with the rib's cone face written as the procedural revolution of its
+  generator line, in the cone's own uv (`t_fillets::a_cone_rib_s_end_round_meets_its_root_round_on_a_revolved_line_continued`).
+  The pin builds it (BSC1-1's probe: the rib revolved from a NURBS profile line, which the pin holds as a placed
+  revolution): volume 137619.8187003367, counts [12, 25, 16]. Main refused it (setback route, NotPlanar). scx now
+  builds it: the pin's volume to 1e-7 rel, contract clean, 10 faces, as the analytic and NURBS cones.
+- `scx_surface::recognize_revolution` (new): the cone or cylinder a procedural revolution of a straight generator
+  stands for, read from the definition with no fit. The axis is the revolution's own; the meridian is the chord
+  through the generator's end controls (`generator_nurbs`); the bound adds the controls' distance from that line,
+  the line's skew distance from the axis (a hyperboloid's meridian lies within it of the chord) and 16 eps of the
+  frame. A near-cylinder cone is that cylinder (`recognize`'s closed form). The normal agrees with the given
+  surface's. `scx_blend::stand_in` takes it for a procedural revolution (cone and cylinder only), so the root round
+  is coaxial with the cone and is a torus. The pin reads the revolution's B-spline part with its cone recogniser
+  (`quadric_of_surface`'s `bspline_part`); scx's reading is exact where the pin's is a fit.
+- `scx_surface::intersect_curve`: a revolved line meeting its axis (or parallel to it) is read as `Shape::Cone` in
+  the revolution's own uv (`u` the turn from the generator, `v` its parameter: the cone's `dz`, the height per unit
+  of `v`; slope 0 for a cylinder), where the generator's range stays on one nappe; it was refused
+  `NurbsIntersection`. `reads_exactly` is true for these now, so `read_as` callers read such a face as itself, not
+  its net (as the hyperboloid, BB2).
+- `scx_surface::gap::pcurve_edge_gap`: on a revolution of a line, any pcurve is bounded by the definition's formula
+  cut at the turn's quarter arcs (as a cone's), not through the net: the net covers one period, so a pcurve across
+  the seam (the face here runs u -0.0012 to 0.036) left it and was undecided (the exact round's rail was refused
+  `RailOff`).
+- `scx_surface::grown_by_sides`: a revolved line is grown in `v` to its apex at most (`Revolution::line_apex`), as a
+  pole is not grown past: the side-end gap's ten-times growth (PF1726) ran this rib's cone 57 units back, past its
+  apex at -51, onto the far nappe.
+- Mapping: pin `fillet_exact::class::quadric_of_surface` (procedural revolution via its B-spline part) ->
+  `scx_blend::stand_in::revolved` + `scx_surface::recognize_revolution` (partial: line generators; a conic
+  generator's sphere or torus is not read). Pin `FilletCorner::add_extended_original_surface_with_map` ->
+  `scx_blend::turn::net_side_turn` (whole for nets and revolved lines; other procedural kinds as `extend` and
+  `intersect_curve` read them).
+- Tests: scx-difftest `t_fillets::a_cone_rib_s_end_round_meets_its_root_round_on_a_revolved_line_continued`;
+  scx-surface `recognize::a_revolved_line_is_its_cone_on_the_revolution_s_own_axis`,
+  `recognize::a_revolved_skew_line_or_circle_is_no_cone`. No test removed. No pin test to port (the pin case is
+  BSC1-1's probe).
+- sampled: none. retries: none. slow-downs: none added against the NURBS form of the same case: instructions:u of the whole test process, one core, best of 3, 24.16G for the revolved-line rib vs 24.51G for the NURBS-cone rib (blend-sidecut1 measured the blend alone: 25.0G NURBS, pin 2.89G; neither re-measured here). The ~8x gap to the pin is the b7 route's existing cost, not added here. Main refused this case (setback NotPlanar). solidcore bugs: none. pin-shape: none.

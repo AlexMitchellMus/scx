@@ -1456,3 +1456,30 @@ fn sides_extended_in_turn_refuse_an_analytic_kind() {
         Err(SurfaceError::NotExtendable { .. })
     ));
 }
+
+/// Row PF1766: a procedural revolution of a line is grown in `v` to its apex at most (past it
+/// the surface turns over itself, as past a pole); a skew line (a hyperboloid) has no apex
+/// and grows the whole margin.
+#[test]
+fn a_revolved_line_grows_to_its_apex_at_most() {
+    let rev = |origin: Point3| {
+        let r = scx_surface::Revolution::from_generator(
+            &scx_surface::Generator::Line {
+                origin,
+                direction: Vec3::new(0.5, 0.0, 1.0),
+            },
+            scx_num::extent1d::Extent1d::new(0.0, 2.0).unwrap(),
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0).normalized().unwrap(),
+        )
+        .unwrap();
+        Surface::Procedural(Arc::new(scx_surface::Procedural::new(r).unwrap()))
+    };
+    let fb = Extent2d::from_bounds(0.0, 0.0, 0.25, 2.0).unwrap();
+    // radius 2 at v = 0, the apex at v = -4
+    let g = scx_surface::grown_by(&rev(Point3::new(2.0, 0.0, 0.0)), fb, 100.0);
+    assert_eq!(g.y_min(), -4.0);
+    assert!(g.y_max() > 50.0, "{g:?}");
+    let skew = scx_surface::grown_by(&rev(Point3::new(2.0, 0.5, 0.0)), fb, 100.0);
+    assert!(skew.y_min() < -50.0, "{skew:?}");
+}

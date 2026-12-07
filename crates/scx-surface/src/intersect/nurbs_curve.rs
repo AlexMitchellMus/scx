@@ -456,7 +456,7 @@ fn equation(
     match shape {
         Shape::Plane => Ok(z.clone()),
         Shape::Cylinder { r, .. } => defect(rad2.add_scaled(&h2, -(r * r))),
-        Shape::Cone { r, k } => {
+        Shape::Cone { r, k, .. } => {
             let w = defect(h.scale(r).add(&z.scale(k)))?;
             defect(rad2.sub(&sq(&w)?))
         }
