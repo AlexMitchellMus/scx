@@ -51781,3 +51781,69 @@ Each of the five pin PRs was read with its tests and run in scx. Each fix patche
 | #23576 | merge driver (coincident tubes, mirrored curved walls), enclosure (multi-turn coil), sweep bridges | bridges: nurbs slice 26; `tighten_monotone`: as built above; joins already present; the coil is PF1732 | `scx-boolean` `flush_joins` (new file: tubes end to end, coaxial and tilted 1 degree; mirrored tabs on a hollow cylinder's inner wall; one at a time and `boolean_all`); `scx-make` `screw::a_lead_screw_coil_of_281_turns_is_refused_too_fine`. **PF1732:** scx refuses the 281-turn coil `TooFine { spans: 12001 }` because `procedural/screw.rs` `MAX_SPANS` (12 000) caps the whole wall; ruled (a), a per-turn bound. The test holds the refusal; the pin builds it. Not portable: `crates/engine` and `crates/kernel` tests (SolidCraft app and SMLib adapter, not kernel) |
 
 sampled: none added (PF1731's 2 findings are scx-check's existing `Owed::TrimShape` readings on the cut). retries: none. slow-downs: none (no kernel change). solidcore bugs: none.
+
+## blend-ellipse1 port slice 1 as built (12-06): PF115, a round on a drafted ellipse's top rim
+
+- Re-check on main 8f4b516c5: the pin's own case (a 7.5 x 2.5 ellipse, taper 40, height 6, r 0.2) already built
+  at the pin's answer. The plan's stand-in (15 x 10, taper 25, height 10, r 2; pt-641ebe9be4ffa493#0) was refused:
+  the drafted wall's B-spline fit has a C0 knot line, and the sampled trace halved its step toward the line forever
+  until a zero-length span refused (`trace_rail` Order).
+- Mapping: `fillet_section::station::knot_line_turns` -> `scx_nurbs_surface::NurbsSurface::turns_across` (whole:
+  the interval determinant `det[R_{i-1}, R_i, R_{i+1}, R_i']` at `4 q` samples on the line's span).
+  `knot_line_turns_memo` -> not needed (asked only when a step crosses a line). `may_kink` and the crossing block
+  of `GnSectionFsg::build` -> `scx_surface::Blend::rail_joint_sampled` plus `Tracer::joint_sampled` in
+  scx-blend's march (partial: the sampled trace only; certified traces keep their own joints). The crossing
+  station is put on the far piece by a secant held in its bracket (60 rounds, to `1e-12 (1 + |k|)`), as the pin's.
+- Difference from the pin: where the far foot is already past the line at the station the march stands on (a
+  valley, g = 2.4e-7 on the stand-in), the pin's bracket misses and it raises a Defect. scx joins the two pieces
+  at that station only where one ball touches both pieces there: the two stations' centres and their feet on the
+  other support agree to the tolerance traced to, and the strip of that ball between the two arcs (the foot on the
+  kinked support jumps across the valley, as the true contact does) lies within `jump^2 / (8 r)` of their chord.
+  Past that it refuses typed (`RailError::KnotLine`), as the pin's Defect. On the stand-in: centres 7.2e-12 apart,
+  other feet 7.2e-12, jump 6.7e-6 (sag 2.8e-12), tolerance 5e-6. A secant that runs out of rounds refuses typed
+  (`KnotLine`), never joins.
+- Rows moved: pt-641ebe9be4ffa493#0 unsupported -> built sampled owed=TraceContraction (pin built). Taken volume
+  21.88704939504 against the closed form 21.88704921088 and the pin's 21.887049212.
+- Cost (instructions:u, stand-in case, best of 3): pin op about 19.3G; scx op about 20.8G (1.08x). Main refused.
+- Tests: new unit test `turns::tests::a_knot_line_turns_only_where_the_face_does` (the pin's). `t_ellipse_rim`
+  rewritten over both pin cases against the closed form and the pin's taken volume; its test renamed
+  `..._builds_at_the_pins_volume` -> `a_round_on_the_top_rim_of_a_drafted_ellipse_takes_what_the_pins_does`,
+  plus `..._of_the_plans_drafted_ellipse_...`. No test removed. `..._of_the_plans_drafted_ellipse_...` reaches the
+  valley join (checked locally); the valley refusal and the secant's refusal are untested (coord test-gaps, PF115).
+- sampled: no new site; the crossing lives inside the existing Owed::TraceContraction trace. retries: none.
+  slow-downs: none known (the check runs only on steps that cross a full knot line). solidcore bugs: none.
+  pin-shape: none.
+
+## blend-ellipse4 port slice 1 as built (12-07): PF115 after PF1613 a8, the Join's shared section
+
+- After PF1613 a8 (Join across a sharp side edge) the plan's stand-in (pt-641ebe9be4ffa493#0) refused
+  `InsertError::Unbounded { edge 20, face 9 }`: `join_gap::joins_across` answers `Behind` at the four rim vertices
+  (they were `Turns` before a8), and the second round's face ends on its own rib's iso, 1.6225e-5 off the shared
+  section (the first round's rib), past the zone (1e-5).
+- Pin probe (pin 303f928276, all fixes; `blend_corner::classify` called at each rim vertex with the ring's edge
+  uses): `Join` at all four, both at `join_within_xsect_tolerance_deg` (5.7e-4 degrees) and at the solvers' 10
+  degrees. Each side edge is `is_tangent_edge` within 10 degrees and its faces meet at 0 degrees at the top
+  vertex. So the ruling's option (a) applies: scx keeps the Join.
+- Cause: the walls are tangent at the top vertex but kinked below it (the fit is G0 across its knots): at the
+  round's wall foot, 1.15 below the top, the two walls' normals differ by about 14 micro-radians, so the two
+  rounds' end sections stand the radius times that apart (sampled: 1.62e-5 at the wall foot, 0 at the top foot,
+  mirror images about the side edge's plane). Not the run-on past the vertex: forcing `Over` or the plain
+  smooth link gives the same gap (the plain link refuses earlier, `Join(Cliff)`).
+- Fix (scx-blend `insert.rs`, `Insert::joined`, `owe_between`): a plain Join's shared section is searched on
+  the second face's use to the B-rep's intersection tolerance (`Resolution::xsect`, twice the zone: the pin's
+  `XSectTol3d`, the bound `join_within_xsect_tolerance_deg` holds a Join's one section to, as `join_gap` reads
+  it), and the proved gap is recorded on that use (`stands_off`, a certified `PcurveOnSurface` record). A gap
+  proved past the intersection tolerance still refuses `Unbounded`; one not decided still owes
+  `Owed::CurveOnSurface`. Other edges keep the zone.
+- Mapping: pin `blend_corner::classify` Join + `SmVertex::IsWithinXSectTol3dOfFaces` (the Join's gap allowance)
+  -> `scx_blend::insert::Insert::owe_between` on `Insert::joined` (partial: the recorded bound on the joined
+  use; the classification was ported by PF1613). No ledger key changes.
+- Rows moved: pt-641ebe9be4ffa493#0 unsupported -> built sampled (owed=TraceContraction) against the rebased
+  ellipse3 count; no other line of fillets, fillets_pin_tests, blend_replay or rig changed (the 8 PF1613 cases
+  stay built). Taken volume within 1e-5 of the pin's 21.887049212 and of the closed form.
+- Cost (instructions:u, one core, best of 3, op alone: run with the blend less the run without it): scx
+  19.53G, pin 33.69G (0.58x). Main refused.
+- Tests: `t_ellipse_rim` both cases now also assert the widest recorded use bound; the stand-in's lies in
+  (zone, 2 zone] (the joined use's recorded gap). No test removed.
+- sampled: none new. retries: none. slow-downs: none (one gap search per joined use, as before, to a wider
+  reach). solidcore bugs: none. pin-shape: none.

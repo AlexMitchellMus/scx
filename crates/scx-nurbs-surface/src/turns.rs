@@ -1,0 +1,236 @@
+// Written for solidcorex. Apache-2.0.
+//! Whether a surface turns across one of its full knot lines: the pin's
+//! `fillet_section::station::knot_line_turns` (#25322, #21547).
+//!
+//! A knot of multiplicity the degree puts the line on a control row `i` (the row before the
+//! knot's first place in the knot vector). The surface is G1 across it exactly where
+//! `det[R_{i-1}, R_i, R_{i+1}, R_i']` vanishes along the line, `R` the rows as homogeneous
+//! curves in the other parameter and `'` along it (rational nets too): on each of the line's
+//! spans a polynomial of degree under `4 q`, which `4 q` points decide. The line turns on a
+//! span where the determinant, enclosed in interval arithmetic from the stored net, holds no
+//! zero at one of them. A knot past the degree's multiplicity parts the surface, and a row
+//! the net lacks is taken as turning. A knot under the degree's multiplicity does not turn.
+
+use scx_num::interval::Ivl;
+use scx_nurbs::Approach;
+
+use crate::enclose::ders_basis;
+use crate::{NurbsSurface, ParamAxis};
+
+impl NurbsSurface<3> {
+    /// Whether the surface turns across its knot line at `knot` of `axis` (a line of constant
+    /// `axis` parameter), on the span of the line holding `at`, the other parameter (module
+    /// docs). A turn is certified: `true` only where the determinant's enclosure holds no
+    /// zero at a sample, or the line parts the net (a knot past the degree, or a row the net
+    /// lacks). The pin's `knot_line_turns`.
+    #[must_use]
+    pub fn turns_across(&self, axis: ParamAxis, knot: f64, at: f64) -> bool {
+        let other = match axis {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        let (kv, p) = (self.knots(axis), self.degree(axis));
+        let m = kv.iter().filter(|&&x| x == knot).count();
+        if m < p {
+            return false;
+        }
+        if m > p {
+            return true;
+        }
+        let count = kv.len().saturating_sub(p + 1);
+        let Some(i) = kv
+            .iter()
+            .position(|&x| x == knot)
+            .and_then(|f| f.checked_sub(1))
+        else {
+            return true;
+        };
+        if i == 0 || i + 1 >= count {
+            return true;
+        }
+        let (ov, q) = (self.knots(other), self.degree(other));
+        let Ok(kk) = self.knot_vector(other).span(at, Approach::Above) else {
+            return true;
+        };
+        let (Some(&a), Some(&b)) = (ov.get(kk), ov.get(kk + 1)) else {
+            return true;
+        };
+        if a >= b {
+            return false;
+        }
+        let rational = self.weighted_points().zip(self.weights());
+        // the homogeneous control point of row `row` along `axis`, `j` along the other
+        let cp = |row: usize, j: usize| -> Option<[Ivl; 4]> {
+            let (r, c) = match axis {
+                ParamAxis::U => (row, j),
+                ParamAxis::V => (j, row),
+            };
+            let (pt, w) = match rational {
+                Some((wp, wn)) => (*wp.get(r, c)?, *wn.get(r, c)?),
+                None => (*self.points().get(r, c)?, 1.0),
+            };
+            Some([pt[0], pt[1], pt[2], w].map(Ivl::from))
+        };
+        let w = q + 1;
+        let mut ders = vec![Ivl::from(0.0); w * w];
+        let mut work = vec![Ivl::from(0.0); w * w + 4 * w];
+        let samples = 4 * q.max(1);
+        let add = |acc: [Ivl; 4], n: Ivl, p: [Ivl; 4]| -> [Ivl; 4] {
+            let ([a0, a1, a2, a3], [p0, p1, p2, p3]) = (acc, p);
+            [a0 + n * p0, a1 + n * p1, a2 + n * p2, a3 + n * p3]
+        };
+        for l in 0..samples {
+            #[allow(clippy::cast_precision_loss, reason = "a few samples")]
+            let t = a + (b - a) * (l as f64 + 0.5) / samples as f64;
+            ders_basis(ov, kk, q, Ivl::from(t), &mut ders, &mut work);
+            let zero = [Ivl::from(0.0); 4];
+            let [mut before, mut on, mut after, mut along] = [zero; 4];
+            for jj in 0..w {
+                let (Some(&nb), Some(&nd)) = (ders.get(jj), ders.get(w + jj)) else {
+                    return true;
+                };
+                let j = kk + jj - q;
+                let (Some(pb), Some(po), Some(pa)) = (cp(i - 1, j), cp(i, j), cp(i + 1, j)) else {
+                    return true;
+                };
+                before = add(before, nb, pb);
+                on = add(on, nb, po);
+                after = add(after, nb, pa);
+                along = add(along, nd, po);
+            }
+            // det[R_{i-1}, R_i, R_{i+1}, R_i'] = det[R_i, R_i - R_{i-1}, R_{i+1} - R_i, R_i']
+            let det = det4(&[on, sub4(on, before), sub4(after, on), along]);
+            if !det.is_finite() || det.mig() > 0.0 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// `a - b`, by components.
+fn sub4(a: [Ivl; 4], b: [Ivl; 4]) -> [Ivl; 4] {
+    let ([a0, a1, a2, a3], [b0, b1, b2, b3]) = (a, b);
+    [a0 - b0, a1 - b1, a2 - b2, a3 - b3]
+}
+
+/// The determinant of the 4 x 4 matrix of columns `m`, by cofactors along the first.
+fn det4(m: &[[Ivl; 4]; 4]) -> Ivl {
+    let [[a0, a1, a2, a3], b, c, d] = *m;
+    // the 3 x 3 minor of columns b, c, d without row r
+    let minor = |r: usize| -> Ivl {
+        let keep = |v: [Ivl; 4]| -> [Ivl; 3] {
+            let [v0, v1, v2, v3] = v;
+            match r {
+                0 => [v1, v2, v3],
+                1 => [v0, v2, v3],
+                2 => [v0, v1, v3],
+                _ => [v0, v1, v2],
+            }
+        };
+        let ([b0, b1, b2], [c0, c1, c2], [d0, d1, d2]) = (keep(b), keep(c), keep(d));
+        b0 * (c1 * d2 - c2 * d1) - b1 * (c0 * d2 - c2 * d0) + b2 * (c0 * d1 - c1 * d0)
+    };
+    a0 * minor(0) - a1 * minor(1) + a2 * minor(2) - a3 * minor(3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Net;
+    use scx_nurbs::KnotVector;
+
+    fn surface(rows: Vec<Vec<[f64; 4]>>, degree: usize, knots: Vec<f64>) -> NurbsSurface<3> {
+        let (nr, nc) = (rows.len(), rows.first().map_or(0, Vec::len));
+        let flat: Vec<[f64; 4]> = rows.into_iter().flatten().collect();
+        let rational = flat.iter().any(|p| p[3] != 1.0);
+        let u = KnotVector::new(degree, knots).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        if rational {
+            let wp = flat.iter().map(|p| [p[0], p[1], p[2]]).collect();
+            let wn = flat.iter().map(|p| p[3]).collect();
+            NurbsSurface::from_homogeneous(
+                u,
+                v,
+                Net::new(nr, nc, wp).unwrap(),
+                Net::new(nr, nc, wn).unwrap(),
+            )
+            .unwrap()
+        } else {
+            let pts = flat.iter().map(|p| [p[0], p[1], p[2]]).collect();
+            NurbsSurface::new(u, v, Net::new(nr, nc, pts).unwrap(), None).unwrap()
+        }
+    }
+
+    /// The pin's `a_knot_line_turns_only_where_the_face_does`: a rational cylinder's quarter
+    /// knot (multiplicity 2 on degree 2, G1) does not turn, at any v; a roof whose two planes
+    /// meet at the knot turns, down to a ridge 1e-9 high (a turn of 4e-9, the order of a
+    /// drafted wall fit's, #21547); a flat roof does not; a knot under the degree's
+    /// multiplicity never does.
+    #[test]
+    fn a_knot_line_turns_only_where_the_face_does() {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        // homogeneous (w P, w) columns along v
+        let col =
+            |x: f64, y: f64, wt: f64| vec![[x * wt, y * wt, 0.0, wt], [x * wt, y * wt, wt, wt]];
+        let cylinder = surface(
+            vec![
+                col(1.0, 0.0, 1.0),
+                col(1.0, 1.0, w),
+                col(0.0, 1.0, 1.0),
+                col(-1.0, 1.0, w),
+                col(-1.0, 0.0, 1.0),
+            ],
+            2,
+            vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+        );
+        for v in [0.0, 0.3, 1.0] {
+            assert!(!cylinder.turns_across(ParamAxis::U, 0.5, v), "{v}");
+        }
+        let roof = |h: f64, degree: usize| {
+            let row = |x: f64, z: f64| vec![[x, 0.0, z, 1.0], [x, 1.0, z, 1.0]];
+            let (rows, knots) = if degree == 1 {
+                (
+                    vec![row(0.0, 0.0), row(0.5, h), row(1.0, 0.0)],
+                    vec![0.0, 0.0, 0.5, 1.0, 1.0],
+                )
+            } else {
+                (
+                    vec![
+                        row(0.0, 0.0),
+                        row(0.25, 0.5 * h),
+                        row(0.5, h),
+                        row(0.75, 0.5 * h),
+                        row(1.0, 0.0),
+                    ],
+                    vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+                )
+            };
+            surface(rows, degree, knots)
+        };
+        for degree in [1, 2] {
+            assert!(
+                roof(0.5, degree).turns_across(ParamAxis::U, 0.5, 0.5),
+                "{degree}"
+            );
+            assert!(
+                roof(1.0e-9, degree).turns_across(ParamAxis::U, 0.5, 0.5),
+                "{degree}"
+            );
+            assert!(
+                !roof(0.0, degree).turns_across(ParamAxis::U, 0.5, 0.5),
+                "{degree}"
+            );
+        }
+        // a simple knot of a degree-2 net is C1 there
+        let smooth = surface(
+            [0.0, 0.3, 0.7, 1.0]
+                .iter()
+                .map(|&x| vec![[x, 0.0, x * x, 1.0], [x, 1.0, x * x, 1.0]])
+                .collect(),
+            2,
+            vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0],
+        );
+        assert!(!smooth.turns_across(ParamAxis::U, 0.5, 0.5));
+    }
+}
