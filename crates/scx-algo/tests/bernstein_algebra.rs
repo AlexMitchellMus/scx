@@ -138,6 +138,35 @@ fn sums_are_the_raised_terms_summed_bit_for_bit() {
     }
 }
 
+/// A bounded sum taking its first term (`plus_scaled`) is the sum by reference
+/// (`add_scaled`), coefficients and error bit for bit, in equal degrees (written in place,
+/// row SD157) or not.
+#[test]
+fn bounded_sums_taking_a_term_are_the_sums_by_reference_bit_for_bit() {
+    use scx_algo::bernstein::Bounded;
+    let mut rng = Lcg(0x5d157);
+    for ((p, q), (r, s)) in [
+        ((3, 3), (3, 3)),
+        ((6, 6), (6, 6)),
+        ((2, 5), (4, 1)),
+        ((0, 0), (3, 2)),
+    ] {
+        let a = Bounded {
+            f: rng.poly(p, q),
+            err: rng.next().abs() * 1e-15,
+        };
+        let b = Bounded {
+            f: rng.poly(r, s),
+            err: rng.next().abs() * 1e-15,
+        };
+        let x = rng.next();
+        let want = a.add_scaled(&b, x).unwrap();
+        let got = a.clone().plus_scaled(&b, x).unwrap();
+        same_bits(&got.f, &want.f);
+        assert_eq!(got.err.to_bits(), want.err.to_bits());
+    }
+}
+
 /// A 3 x 3 determinant at a point is the determinant of the values there.
 /// Wide products (the setback fill's normal-field certificate) are the same arithmetic past
 /// the common guard: refused by `mul`, the per-coefficient product by `mul_wide`, bit for bit,

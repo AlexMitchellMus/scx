@@ -775,29 +775,39 @@ fn lower_bound_sq(
 ) -> Result<(f64, (bool, bool)), ()> {
     let mut n = d[0].mul(&d[0]).map_err(|_| ())?;
     for c in d.iter().skip(1) {
-        n = n.add(&c.mul(c).map_err(|_| ())?).map_err(|_| ())?;
+        n = n
+            .plus_scaled(&c.mul(c).map_err(|_| ())?, 1.0)
+            .map_err(|_| ())?;
     }
     let ww = w.mul(w).map_err(|_| ())?;
     if !(n.is_finite() && ww.is_finite()) {
         return Ok((0.0, (false, false)));
     }
-    let quotients: Vec<f64> =
-        n.f.coefficients()
-            .iter()
-            .zip(ww.f.coefficients())
-            .map(|(&nk, &wk)| (nk - n.err).max(0.0) / (wk + ww.err))
-            .collect();
-    let lb = quotients.iter().copied().fold(f64::INFINITY, f64::min);
+    // Each quotient computed where it is read, the same bits each time (row SD157: no
+    // vector of them).
+    let (nc, wc) = (n.f.coefficients(), ww.f.coefficients());
+    let quotient = |k: usize| match (nc.get(k), wc.get(k)) {
+        (Some(&nk), Some(&wk)) => (nk - n.err).max(0.0) / (wk + ww.err),
+        _ => f64::NAN,
+    };
+    let count = nc.len().min(wc.len());
+    let (lb, top) = (0..count)
+        .map(quotient)
+        .fold((f64::INFINITY, 0.0), |(lb, top), x| {
+            (f64::min(lb, x), f64::max(top, x))
+        });
     // The coefficients are `(2 du + 1) x (2 dv + 1)`, row `i` along `u`.
     let (nu, nv) = (2 * du + 1, 2 * dv + 1);
-    let top = quotients.iter().copied().fold(0.0, f64::max);
     let least_w =
         ww.f.coefficients()
             .iter()
             .copied()
             .fold(f64::INFINITY, f64::min);
     let tol = FLAT * top + 2.0 * n.err / (least_w + ww.err).max(f64::MIN_POSITIVE);
-    let at = |i: usize, j: usize| quotients.get(i * nv + j).copied().unwrap_or(f64::NAN);
+    let at = |i: usize, j: usize| {
+        let k = i * nv + j;
+        if k < count { quotient(k) } else { f64::NAN }
+    };
     let flat_u = (0..nv).all(|j| (1..nu).all(|i| (at(i, j) - at(0, j)).abs() <= tol));
     let flat_v = (0..nu).all(|i| (1..nv).all(|j| (at(i, j) - at(i, 0)).abs() <= tol));
     Ok(((lb * (1.0 - 4.0 * f64::EPSILON)).max(0.0), (flat_u, flat_v)))

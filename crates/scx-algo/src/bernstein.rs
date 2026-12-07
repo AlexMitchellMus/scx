@@ -1334,6 +1334,28 @@ impl Bounded {
         Ok(Self { f, err })
     }
 
+    /// [`Self::add_scaled`] taking `self`: the same coefficients and error bit for bit, written
+    /// over `self`'s where the degrees agree (row SD157: a sum of products, such as a NURBS
+    /// inversion's squared distance, made a new form per term).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Bernstein2::add_scaled`].
+    pub fn plus_scaled(mut self, other: &Self, x: f64) -> Result<Self> {
+        if self.f.degrees() != other.f.degrees() {
+            return self.add_scaled(other, x);
+        }
+        let (du, dv) = self.f.degrees();
+        let size = self.f.max_abs_coefficient() + x.abs() * other.f.max_abs_coefficient();
+        let ops = product_rounding(du, dv).saturating_add(2);
+        let err = rounded_up(self.err + x.abs() * other.err + gamma(ops) * size);
+        for (p, q) in self.f.c.iter_mut().zip(&other.f.c) {
+            *p += x * q;
+        }
+        self.err = err;
+        Ok(self)
+    }
+
     /// `self - other`.
     ///
     /// # Errors
