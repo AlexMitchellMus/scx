@@ -228,6 +228,18 @@ fn strip(
     };
     // 2: the width the crossing's angle proves
     let band = ops.coincidence(recorded(seam.accuracy()), None);
+    // 3 before 2's balls: a width is proved only within its radius, so no width exceeds the
+    // last radius [`width`] tries; an end farther than that from its seam end is never within
+    // the width, and no ball is read (SD162: most strips tried are the seam's far end, mm off).
+    // perf: SD162 stays where the ends lie within the last radius and the proof fails
+    // (strip_plane_cylinder, +116%).
+    let gap = |f: &Point, t: &Point| {
+        f.at.distance(t.at) + gamma(8) * (f.at.to_vec().length() + t.at.to_vec().length())
+    };
+    let widest = widest(band);
+    if !pairs.iter().all(|(_, f, _, t)| gap(f, t) <= widest) {
+        return Ok(None);
+    }
     let walls = [
         Wall {
             surface: fo.surface(),
@@ -244,12 +256,7 @@ fn strip(
         return Ok(None);
     };
     // 3: each end within the width of its seam end
-    let within = |f: &Point, t: &Point| {
-        let gap =
-            f.at.distance(t.at) + gamma(8) * (f.at.to_vec().length() + t.at.to_vec().length());
-        gap <= width
-    };
-    if !pairs.iter().all(|(_, f, _, t)| within(f, t)) {
+    if !pairs.iter().all(|(_, f, _, t)| gap(f, t) <= width) {
         return Ok(None);
     }
     // 4: the section and the seam piece within the width of each other
@@ -298,6 +305,16 @@ fn covered(ops: Operands<'_>, from: &Point, into: &Point) -> bool {
 
 /// How many radii, each four times the last, [`width`] tries (the pin's `REACH_WINDOWS`).
 const REACH_WINDOWS: usize = 8;
+
+/// The last radius [`width`] tries for `band`, by the same products: no width it proves is
+/// wider.
+fn widest(band: f64) -> f64 {
+    let mut rho = 4.0 * band;
+    for _ in 1..REACH_WINDOWS {
+        rho *= 4.0;
+    }
+    rho
+}
 
 /// The most curve pieces [`least_sine`] reads for one radius (the pin's `MAX_PIECES`).
 const MAX_PIECES: usize = 4096;

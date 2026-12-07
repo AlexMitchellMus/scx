@@ -132,6 +132,12 @@ fn axis_of(body: &Brep, hint: Vec3, zone: f64) -> Result<Option<Axis>, FaceId> {
     Ok(Some(a))
 }
 
+/// Whether `body` is a body of revolution about one line ([`axis_of`] finds its axis), so a
+/// turn takes this module's route rather than the face-by-face one (`sweep_turn_faces`).
+pub(crate) fn of_revolution(body: &Brep, hint: Vec3, zone: f64) -> bool {
+    matches!(axis_of(body, hint, zone), Ok(Some(_)))
+}
+
 /// Every face bounds material on exactly one side.
 fn solid(body: &Brep) -> Result<(), SweepSolidError> {
     for face in body.faces() {

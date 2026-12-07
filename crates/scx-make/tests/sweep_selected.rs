@@ -1583,7 +1583,9 @@ fn an_arc_the_axis_crosses_inside_is_refused() {
 /// `t` in `[asin 0.25, pi - asin 0.25]`, turned half a radian about the line through
 /// `(0, 0, 20)` along `a = (1, 0, 1) / sqrt 2`. Its height along `a`, `sqrt 2 cos t` plus a
 /// constant, falls strictly, so the surface passes each parallel once and is built (the
-/// arc's exact NURBS form turned, as [`a_curve_off_every_meridian_plane_turns_where_its_height_is_monotone`]).
+/// arc's exact form turned). The circle's own axis, the z axis, meets the turn's at
+/// `(0, 0, 20)`, so its wall is the sphere about that point (ledger-sweep-3), not a general
+/// Revolution.
 /// Pappus does not hold off a meridian plane: the area element of `rot(u) r(t)` is
 /// `|(a x r) x r'| du dt`, `r` from the axis's origin (by quadrature). Before,
 /// `TurnedEdge`.
@@ -1608,8 +1610,8 @@ fn an_arc_off_every_meridian_plane_turns_where_its_height_is_monotone() {
     };
     let out = run(&b, &edges(&e), &turn).unwrap();
     assert_eq!(out.faces().len(), b.faces().len() + 1);
-    let others = |x: &Brep| kinds(x).iter().filter(|k| **k == "other").count();
-    assert_eq!(others(&out), others(&b) + 1);
+    let spheres = |x: &Brep| kinds(x).iter().filter(|k| **k == "sphere").count();
+    assert_eq!(spheres(&out), spheres(&b) + 1);
     close(face_areas(&out), before + swept);
     close(volume(&out), volume(&b));
     let bad = scx_testkit::bodies::check::violations(

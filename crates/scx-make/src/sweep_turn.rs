@@ -116,6 +116,12 @@ pub(crate) fn sweep_turn(
             if crate::sweep_turn_planes::takes(body) {
                 return crate::sweep_turn_planes::turn(body, origin, k, angle, id, cx);
             }
+            // Curved faces on planes, quadrics and tori that are not one body of revolution:
+            // face by face, the pin's prism route with its curved characteristics.
+            let of_revolution = crate::sweep_revolved::of_revolution(body, k, zone);
+            if crate::sweep_turn_faces::takes(body, of_revolution) {
+                return crate::sweep_turn_faces::turn(body, origin, k, angle, id, cx);
+            }
             return crate::sweep_revolved::turn(body, origin, k, angle, id, cx);
         }
     }
