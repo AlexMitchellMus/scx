@@ -237,18 +237,19 @@ fn answer(
     if lines.len() != out.branches.len() {
         return Err(Cut::Undecided);
     }
-    let met = |pair: &super::pieces::PiecePair, _flat: bool, budget: &mut Budget, stop: &Stop| {
-        let at = pair.region();
-        for (c, over) in &lines {
-            if runs_through(c, *over, &at, tol, budget, stop)? {
-                return Ok(true);
+    let mut met =
+        |pair: &super::pieces::PiecePair, _flat: bool, budget: &mut Budget, stop: &Stop| {
+            let at = pair.region();
+            for (c, over) in &lines {
+                if runs_through(c, *over, &at, tol, budget, stop)? {
+                    return Ok(true);
+                }
             }
-        }
-        Ok(false)
-    };
+            Ok(false)
+        };
     survey
         .candidates_mut()
-        .leave_found(&met, budget, stop)
+        .leave_found(&mut met, budget, stop)
         .map_err(cut)?;
     let rest = surveyed(a, ae, b, be, &survey, swap, &[], None, budget, stop).map_err(cut)?;
     for r in &rest.branches {
