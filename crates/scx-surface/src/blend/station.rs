@@ -528,13 +528,14 @@ type Tried = Result<Option<Value<Ivl>>, Miss>;
 
 /// The spine's point and first `N` derivatives over `ts`: over an interval, those of every
 /// piece it meets; at a point, the piece's on `side` (a NURBS spine's derivatives may jump at
-/// a knot). The trace reads the spine past its ends where the round runs out past a vertex.
-/// Where a support is a screw sweep ([`crate::Procedural::is_screw_sweep`]: the surface
-/// runs on past its ends unchanged), an interval wholly past an end takes the end piece
-/// continued ([`scx_curve::Curve::enclose_derivs_continued`], row `PF1756`: a twisted
-/// sweep's rational helical rim, read up to 0.031 past an end of its 0.524 range, whose
-/// interval evaluator there is the whole line); every other spine is read as everywhere
-/// else, nothing past its ends.
+/// a knot). The trace reads the spine past its ends where the round runs out past a vertex,
+/// and its stations there are on the end piece continued, so an interval wholly past an end
+/// takes the end piece continued too ([`scx_curve::Curve::enclose_derivs_continued`]). The
+/// interval evaluator there is many times the continued piece's variation: row `PF1756`, a
+/// twisted sweep's rational helical rim read up to 0.031 past an end of its 0.524 range,
+/// where it is the whole line; row `PF1906`, a slot wall's fitted cubic edge on a spindle
+/// read 0.02 past its end, where the second derivative's box was 34 wide (the third's 0.007)
+/// and the rail's series there was unenclosed at every step size.
 pub(super) fn spine_over<const N: usize>(
     blend: &Blend,
     ts: Ivl,
@@ -543,14 +544,8 @@ pub(super) fn spine_over<const N: usize>(
     let spine = blend.spine();
     if ts.lo == ts.hi {
         spine.jet_over::<Ivl, N>(ts, side)
-    } else if blend
-        .supports()
-        .iter()
-        .any(|s| matches!(s.surface(), Surface::Procedural(p) if p.is_screw_sweep()))
-    {
-        spine.enclose_derivs_continued::<N>(ts)
     } else {
-        spine.enclose_derivs_over::<N>(ts)
+        spine.enclose_derivs_continued::<N>(ts)
     }
 }
 

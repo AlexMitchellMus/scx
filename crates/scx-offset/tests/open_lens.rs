@@ -24,18 +24,22 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, Given, UseGeom};
 use scx_check::{Class, Scope};
+use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{acos, cos, sin, tan};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_offset::{Join, shell};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -401,6 +405,189 @@ fn a_leaning_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_f
                 }
             }
             Err(e) => fails.push(format!("R {big} r {r} {degrees}: {e:?}")),
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// [`part`] with the boss's wall given as its exact NURBS image before the boss is joined
+/// on: a column the closed forms do not decide, its edges with the top the boolean's
+/// sections of a NURBS surface.
+fn nurbs_part(big: f64, r: f64) -> Brep {
+    let b = part_without_boss(big);
+    let x = Vec3::new(cos(SEAM), sin(SEAM), 0.0);
+    let f = Frame::new(Point3::new(16.5, 0.0, 10.5), Vec3::Z, x).unwrap();
+    let boss = with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(9.3), cx))
+        .unwrap()
+        .body;
+    let wall = boss
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let id = wall.id();
+    // Closed across its seam, as a NURBS cylinder from a file is read.
+    let image = wall
+        .surface()
+        .to_nurbs(&wall.uv_box().unwrap())
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+    // The image keeps the cylinder's parameters, so its pcurves stand.
+    let mut d = boss.clone().into_draft();
+    d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    let boss = d
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    with_cx(|cx| boolean(&b, &boss, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// [`nurbs_part`] with its column's edges on the top one closed NURBS curve, the circle's
+/// exact NURBS form round one turn, each edge an interval of it (the pin's `whole_of` reads
+/// an offset edge's whole closed curve): a column section no circle or ellipse states.
+fn nurbs_rim_part(big: f64, r: f64) -> Brep {
+    let b = nurbs_part(big, r);
+    let o = top(&b);
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap()
+        .id();
+    let rims: Vec<_> = b
+        .edges()
+        .filter(|e| {
+            let fs: Vec<FaceId> = e.uses().map(|u| u.face().id()).collect();
+            fs.contains(&o) && fs.contains(&wall)
+        })
+        .map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => (e.id(), curve.clone(), *interval),
+            EdgeShape::Collapsed => panic!("collapsed rim"),
+        })
+        .collect();
+    assert!(rims.len() >= 2, "{}", rims.len());
+    let circle = rims[0].1.clone();
+    assert!(matches!(circle, Curve::Circle(_)) && rims.iter().all(|(_, c, _)| *c == circle));
+    let from = rims
+        .iter()
+        .map(|(_, _, i)| i.min())
+        .fold(f64::INFINITY, f64::min);
+    let over = Extent1d::new(from, from + 2.0 * PI).unwrap();
+    let form = circle.nurbs_form(over).unwrap();
+    let whole = Curve::Nurbs(Arc::clone(&form.curve));
+    let mut d = b.clone().into_draft();
+    for (e, _, i) in &rims {
+        assert!(i.max() <= over.max() + 1e-12);
+        let g = d.edge_mut(*e).unwrap();
+        g.shape = EdgeShape::Curve {
+            curve: whole.clone(),
+            interval: Extent1d::new(form.map.to_form(i.min()), form.map.to_form(i.max())).unwrap(),
+        };
+    }
+    let doc = Document::default();
+    d.write_pcurves(o, &doc).unwrap();
+    let rim_edges: Vec<_> = rims.iter().map(|(e, _, _)| *e).collect();
+    let view = d.face(wall).unwrap();
+    let surface = view.surface().clone();
+    let loops: Vec<Vec<_>> = view
+        .record()
+        .loops
+        .iter()
+        .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+        .collect();
+    let given: Vec<Given> = view
+        .record()
+        .loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .filter(|u| !rim_edges.contains(&u.edge))
+        .filter_map(|u| match &u.geom {
+            UseGeom::Pcurve { curve, interval } => Some(Given {
+                edge: u.edge,
+                sense: u.sense,
+                pcurve: curve.clone(),
+                interval: *interval,
+                bound: u.bound.clone(),
+            }),
+            UseGeom::Point(_) => None,
+        })
+        .collect();
+    let (records, fitted) = d
+        .fitted_loops(
+            &surface,
+            &loops,
+            &given,
+            &doc,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    assert!(fitted.iter().all(|u| u.proved && u.raise.is_none()));
+    d.edit_face(wall, |rec| rec.loops = records).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The pin's column decided by mating (`note_open_lenses`) for a column whose offset is no
+/// closed form: [`a_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_form`]'s
+/// boss with its wall a NURBS cylinder. The part and the truth are the cylinder's.
+#[test]
+fn a_nurbs_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_form() {
+    let mut fails = Vec::new();
+    for (big, r, rim) in [
+        (3.3_f64, 4.3_f64, false),
+        (3.0, 4.5, false),
+        (3.3, 4.3, true),
+        (3.0, 4.5, true),
+    ] {
+        let segment = |c: f64| {
+            if c >= r {
+                0.0
+            } else {
+                r * r * acos(c / r) - c * (r * r - c * c).sqrt()
+            }
+        };
+        let inside = integral(10.5, 11.0, |z| {
+            let dz = z - (11.0 - big);
+            let y_max = if dz <= 0.0 {
+                7.15
+            } else {
+                (7.15 - big) + (big * big - dz * dz).max(0.0).sqrt()
+            };
+            PI * r * r - segment(y_max)
+        });
+        let whole =
+            23.9 * 14.3 * 11.0 - 23.9 * (1.0 - PI / 4.0) * big * big + PI * r * r * 9.3 - inside;
+        let b = if rim {
+            nurbs_rim_part(big, r)
+        } else {
+            nurbs_part(big, r)
+        };
+        let got = vol(&b);
+        if rel(got, whole) >= 1e-9 {
+            fails.push(format!("R {big} r {r} rim {rim}: part {got} vs {whole}"));
+            continue;
+        }
+        let w = big - 1.1;
+        let main = 21.7 * (12.1 * 9.9 - (w * big - PI / 4.0 * w * w));
+        let column = PI * (r - 1.1) * (r - 1.1) * (18.7 - 11.0);
+        let want = whole - main - column;
+        let open = [top(&b)];
+        match with_cx(|cx| shell(&b, &open, mm(-1.1), Join::Extend, cx)) {
+            Ok(done) => {
+                let s = done.body;
+                let class = with_cx(|cx| scx_check::check(&s, cx, Scope::Import))
+                    .unwrap()
+                    .class;
+                let got = vol(&s);
+                if class != Class::Solid || rel(got, want) >= 1e-9 {
+                    fails.push(format!(
+                        "R {big} r {r} rim {rim}: {class:?} {got} vs {want}"
+                    ));
+                }
+            }
+            Err(e) => fails.push(format!("R {big} r {r} rim {rim}: {e:?}")),
         }
     }
     assert!(fails.is_empty(), "{fails:#?}");

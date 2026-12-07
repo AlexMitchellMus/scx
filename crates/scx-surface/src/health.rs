@@ -211,7 +211,7 @@ fn base_health(s: &NurbsSurface<3>, net: &[Vec<Point3>], flaws: &mut Vec<Flaw>) 
         return false;
     }
     flaws.extend(base::flat_corner(s));
-    flaws.extend(base::crease(s));
+    flaws.extend(crease(s));
     flaws.extend(base::nearly_singular(s));
     flaws.extend(base::sides_overlap(s));
     true
@@ -599,5 +599,5 @@ mod procedural;
 #[path = "health/tests.rs"]
 mod tests;
 
-pub use base::{creased_at, flat_corners};
+pub use base::{crease, creased_at, flat_corners};
 pub use procedural::procedural_health;
