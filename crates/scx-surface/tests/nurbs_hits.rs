@@ -987,3 +987,72 @@ fn a_line_to_a_corner_beside_a_sliver_past_a_knot_meets_it_once() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Degree 1 across u, degree 2 along v over two spans (knot 1, doubled): the side `u = 0` is
+/// straight over the first span, `(0, 0, 0) (1, 0, 0) (2, 0, 0)` weights 1, 3, 1, and turns
+/// a corner there, on to `(2, 2, 0)`; the side `u = 1` is bent, at `z = 1` (`PF1856`: a loft
+/// wall from an arc to a straight edge, its straight side of degree 2).
+fn cornered_wall() -> NurbsSurface<3> {
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [0.0, -1.0, 1.0],
+        [1.0, -0.5, 1.0],
+        [2.0, -1.0, 1.0],
+        [3.0, 1.0, 1.0],
+        [3.0, 2.0, 1.0],
+    ];
+    let w = vec![1.0, 3.0, 1.0, 3.0, 1.0, 1.0, 3.0, 1.0, 3.0, 1.0];
+    NurbsSurface::new(
+        u,
+        v,
+        Net::new(2, 5, points).unwrap(),
+        Some(Net::new(2, 5, w).unwrap()),
+    )
+    .unwrap()
+}
+
+/// A line along the straight span of a side of degree 2 and on past both its ends overlaps
+/// the side between them, the rest searched: past the corner it leaves the wall (`PF1856`,
+/// the pin's #25935). With the extent cut to `v` in `[0.5, 1.5]` the overlap starts at the
+/// side's point at `v = 0.5`, `(1, 0, 0)` (weights 1, 3, 1 at a half: `(3 + 1) / 4`).
+#[test]
+fn a_line_along_a_straight_side_of_degree_two_and_past_it_overlaps_it_there() {
+    let s = Surface::from(cornered_wall());
+    let c = line([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let ce = Extent1d::new(0.0, 4.0).unwrap();
+    for (v0, v1, from) in [(0.0, 2.0, 1.0), (0.5, 1.5, 2.0)] {
+        let se = Extent2d::from_bounds(0.0, v0, 1.0, v1).unwrap();
+        let got = hits(&c, &ce, &s, &se).unwrap();
+        let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+            panic!("{got:?} over v {v0}..{v1}");
+        };
+        // The side's ends, to the tolerance: the search beside them finds the line within
+        // `tol` of the side's corner points (to its rounding), and that stretch joins the
+        // overlap.
+        assert!((t.min() - from).abs() <= 2.0 * TOL, "{t:?}");
+        assert!((t.max() - 3.0).abs() <= 2.0 * TOL, "{t:?}");
+    }
+}
+
+/// A line a hundred tolerances off the straight side, or across it at a slant, is not read
+/// as lying on it.
+#[test]
+fn a_line_beside_a_straight_side_of_degree_two_is_no_overlap() {
+    let s = Surface::from(cornered_wall());
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 2.0).unwrap();
+    let ce = Extent1d::new(0.0, 4.0).unwrap();
+    let overlaps = |c: &Curve| {
+        hits(c, &ce, &s, &se).is_ok_and(|h| {
+            h.iter()
+                .any(|h| matches!(h, CurveSurfaceHit::Overlap { .. }))
+        })
+    };
+    assert!(!overlaps(&line([-1.0, 0.0, -100.0 * TOL], [1.0, 0.0, 0.0])));
+    assert!(!overlaps(&line([-1.0, -1e-3, 0.0], [1.0, 1e-3, 0.0])));
+}
