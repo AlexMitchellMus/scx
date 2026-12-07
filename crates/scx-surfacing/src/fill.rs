@@ -22,7 +22,8 @@
 //!
 //! What the pin's general fill does beyond that is refused by name as unsupported, the work
 //! Open in 88 PT32 as built: a crown, points to pass through on a loop that bounds no height
-//! field (row PF1799), G3 and G4, and orders that differ edge to edge.
+//! field unless it has four sides meeting at corners (row PF1799 ports that one-patch
+//! layout), G3 and G4, and orders that differ edge to edge.
 
 use core::fmt;
 
@@ -150,8 +151,9 @@ pub enum FillCause {
     /// The edges' orders differ; one order for the loop has a fill here.
     MixedOrders,
     /// Points to pass through on a loop that bounds no height field over its plane, or beside
-    /// a face standing along that plane's normal: the pin's general fill there has no port
-    /// yet (row PF1799).
+    /// a face standing along that plane's normal, other than four sides meeting at corners:
+    /// the pin's general fill's other layouts there have no port yet (row PF1799 ports the
+    /// four-sided one).
     ThroughPoints {
         /// How many.
         count: usize,
