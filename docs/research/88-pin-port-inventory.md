@@ -54754,3 +54754,32 @@ Tests:
 - `api_cases::tanh_sinh` is now pub(crate) so crown_touch can share it. None removed.
 
 sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-local-1 port slice 1 as built (12-06, area-ledger-local1-1): Delete Face on chamfers, touching ends, separate rounds and shrinking neighbours (tests only)
+
+The pin's 303f928276 re-pin added 35 local rows (solidcore-blend `fillet_removal`, `fillet_removal/ring.rs`, `chain.rs`, `chain_edit.rs`, `feature_executive/trim_neighbours.rs`; pin PRs #17292, #26486, #26487, #26171). Each teaches the pin's fillet removal or defeature a case it refused. scx's `delete_faces` already builds every one of them with no new code, because it closes a gap where the neighbours meet and decides no chamfer, side or group first. The slice ports the pin's tests to `crates/scx-blend/tests/delete_chamfer.rs` (11 tests, each held to a closed form and the check's solid class), and the rows move:
+
+- `fillet_removal::{chamfer_sides, pair_meets, past_and_narrower, decide_sides, is_straight}` and `ring::{profile_line, curved_axis, coaxial_apex, profile_apex, apex_point, profile_point, profile_rails, apex_past_rails, shorter_than_neighbours, chamfer_about, chamfer_like, bevel_beside_wall}`, `RingFilletRemoval::{for_rails, bounded_as_ring, plan, ring_chamfer, planned_chamfer, chamfer_apex, lies_on_apex}`, `PlannedChamferRing::remove` -> replaced by `scx_local::delete::delete_faces`. These are the pin's chamfer classifier and its typed refusals. scx needs no classifier: the four-sided chamfer closes where its two planes meet, and the ring chamfer where its coaxial profiles meet, in closed form.
+- `chain_edit::support_domain` -> not needed. scx analytic surfaces carry no domain.
+- `FilletRemoval::{touching_side, corner_on_touching_side, set_new_corner}` -> replaced by `scx_local::delete::meet_point`. This is a round whose end face touches the cylinder it runs along, where the pin's three-surface solve is singular.
+- `chain::{joined_groups, delete_group}` -> replaced by `delete_faces`, which takes any set of faces in one closure. `blend::identify` already gives each separate round its own chain.
+- `trim_neighbours::{remove, has_shrinking_neighbour, extension_sides}` -> replaced by `delete_faces`. There is no separate route: the closure trims growing and shrinking neighbours alike (the #26102 bracket). `copy_copyable_attributes` -> replaced by scx-brep changes, since scx faces carry no attribute objects.
+- `FeatureExecutive::take_off` stays partial, with a note: its new dispatch to `trim_neighbours` needs no scx route. Its older owed items stand.
+
+Tests (pin -> scx, `delete_chamfer.rs`):
+- `delete_fillet_chain_takes_a_box_edge_chamfer_off` -> `a_box_edge_chamfer_deleted_gives_the_sharp_cube`.
+- `..._takes_a_hole_chamfer_off`, kernel `deleting_a_hole_chamfer_gives_the_plain_hole` and `deleting_a_wide_hole_chamfer_gives_the_plain_hole` -> `a_hole_chamfer_deleted_gives_the_plain_hole`.
+- `deleting_a_post_chamfer_...` -> `a_post_chamfer_deleted_gives_the_plain_post`.
+- `deleting_a_ridge_chamfer_that_is_a_cylinder_...` -> `a_ridge_bevel_that_is_a_cylinder_deleted_gives_the_sharp_ridge`.
+- ring.rs `a_plane_bevel_on_a_ridge_is_a_ring_chamfer` -> `a_plane_bevel_on_a_ridge_deleted_gives_the_sharp_ridge`.
+- ring.rs `a_cylinder_bevel_on_a_dovetail_edge_...` -> `a_cylinder_bevel_on_a_dovetail_edge_deleted_gives_the_sharp_frustum`.
+- `..._takes_a_round_off_where_its_end_is_tangent_to_the_cylinder` -> `a_round_whose_end_touches_its_cylinder_deleted_gives_the_sharp_corner`. This test also runs identify + remove, with the pin's TangentBox Gauss-Legendre volume ported.
+- `..._takes_separate_rounds_off_together` -> `separate_rounds_picked_together_are_deleted_together`.
+- #26102 `trim_neighbours` -> `gusset_root_rounds_deleted_give_the_sharp_bracket`.
+- `trim_neighbours_batch_defeature_translates_pending_feature_ids` -> `a_gusset_root_round_and_a_pocket_deleted_together_give_the_sharp_bracket`.
+
+Refusals: the pin refuses 9 faces by its chamfer heuristics, in `delete_fillet_chain_refuses_the_faces_under_a_box_edge_chamfer` and the kernel tests `..._is_still_refused` / `..._is_refused`. scx closes each of them to its neighbours' meeting, and every result is checked against a closed form in `faces_the_pin_refuses_beside_a_chamfer_are_closed_by_their_neighbours`. This goes beyond the pin, and it is the truth for Delete Face. SolidCraft's kernel tests that expect these refusals change at the swap.
+
+Not portable: the pin's unit tests of the classifier's internals (`a_box_edge_chamfer_has_its_first_and_third_edges_as_sides`, `a_frustum_top_is_ambiguous`, `a_groove_flank_is_no_chamfer`, `profile_lines_of_the_coaxial_surfaces` and the like). scx has no classifier for them to test. The draft half of #26102 (`gusset_bracket_with_root_rounds_drafts_all_configurations`, scx-offset) goes to test-gaps.
+
+- sampled: none. retries: none (no code changed). slow-downs: none (no code changed). solidcore bugs: none (the pin's refusals are its heuristics, not wrong answers). pin-shape: none.
