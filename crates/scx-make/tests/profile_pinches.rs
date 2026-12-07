@@ -24,7 +24,10 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, Fin};
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve, Line};
-use scx_make::{MakeError, Span, Turn, Unsupported, extrude_joined, revolve};
+use scx_make::{
+    MakeError, Orientation, Path, PathFrame, Piece, Shape, Span, Turn, Unsupported, extrude_joined,
+    revolve, sweep,
+};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -509,7 +512,9 @@ fn holes_touching_at_a_tangent_point_extrude_to_a_valid_solid() {
 }
 
 /// A revolve does not hold a pinch yet: the #24569 profile with both circles is refused by
-/// name, at the pinch.
+/// name, at the pinch. The pin builds a whole turn of a pinched profile but loses its holes
+/// (docs/12 `pinched-profile-turned-loses-its-holes`) and refuses a part turn (status 1001), so
+/// the refusal is no case made worse.
 #[test]
 fn a_revolve_refuses_a_pinched_region() {
     let doc = doc();
@@ -530,4 +535,131 @@ fn a_revolve_refuses_a_pinched_region() {
         matches!(e, MakeError::Unsupported(Unsupported::Profile(PlanarError::Pinched { at: q })) if q == at),
         "{e:?}"
     );
+}
+
+/// The one region of a drawn profile and the plane it lies in.
+fn region_of(drawn: &[Drawn], doc: Document) -> (scx_planar::Region, Frame) {
+    let pieces: Vec<_> = drawn.iter().map(|d| d.piece.clone()).collect();
+    let found = region_of_curves(
+        &pieces,
+        doc.resolution(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let [one] = found.regions.as_slice() else {
+        panic!("{} regions", found.regions.len());
+    };
+    (one.region.clone(), found.frame)
+}
+
+/// The path of line pieces from `plane`'s origin through each of `along` (offsets in the
+/// plane's own axes, `[x, y, z]`).
+fn path_from(plane: &Frame, along: &[[f64; 3]]) -> Path {
+    let o = plane.origin();
+    let at = |q: [f64; 3]| {
+        o + plane.x().as_vec() * q[0] + plane.y().as_vec() * q[1] + plane.z().as_vec() * q[2]
+    };
+    let mut from = o;
+    let pieces: Vec<Piece> = along
+        .iter()
+        .map(|&q| {
+            let to = at(q);
+            let p = Piece::Line { from, to };
+            from = to;
+            p
+        })
+        .collect();
+    Path::new(&pieces, doc().resolution()).unwrap()
+}
+
+/// The pin's linear sweep of a pinched profile (`sweep_placed` sends a path `path_as_line`
+/// reads as a line to `create_linear_sweep`; a pin probe of the WR-591 plate and of two
+/// holes touching builds `A l`, follow and translate alike): `scx_make::sweep` along one
+/// straight line square to the profile is the region's extrusion, whatever the frame keeps
+/// it perpendicular or parallel and however many collinear pieces the line is drawn in. Each
+/// is one solid passing the full check, of volume `A l` (Green's area in closed form), with
+/// the extrusion's counts and its radial order at each pinch upright.
+#[test]
+fn a_pinched_profile_sweeps_along_a_straight_line_as_its_extrusion() {
+    let doc = doc();
+    let parallel = PathFrame::Shaped(Shape {
+        orientation: Orientation::Parallel {
+            least_crossing: 0.0,
+        },
+        ..Shape::PLAIN
+    });
+    let mut failed = Vec::new();
+    for (name, drawn) in [
+        ("frame", frame_profile(true, true, -1.0).0),
+        ("tangent point", tangent_point_profile()),
+    ] {
+        let (region, plane) = region_of(&drawn, doc);
+        assert!(!region.pinches().is_empty(), "{name}");
+        let want = 20.0 * green(&drawn).abs();
+        let extruded = extruded(&drawn, 20.0).unwrap();
+        for (how, frame, along) in [
+            (
+                "one line",
+                PathFrame::Shaped(Shape::PLAIN),
+                vec![[0.0, 0.0, 20.0]],
+            ),
+            ("parallel", parallel.clone(), vec![[0.0, 0.0, 20.0]]),
+            (
+                "two pieces",
+                PathFrame::Shaped(Shape::PLAIN),
+                vec![[0.0, 0.0, 8.0], [0.0, 0.0, 20.0]],
+            ),
+        ] {
+            let case = format!("{name}, {how}");
+            let path = path_from(&plane, &along);
+            let m = match sweep(&region, &plane, &path, &frame, &mut PlainCx::new().cx(&doc)) {
+                Ok(m) => m,
+                Err(e) => {
+                    failed.push(format!("{case}: {e:?}"));
+                    continue;
+                }
+            };
+            match checked_solid(&m.body, doc) {
+                Ok((counts, v)) => {
+                    if counts != extruded.0 || rel(v, want) > 1e-9 {
+                        failed.push(format!("{case}: counts {counts:?} volume {v} want {want}"));
+                    }
+                }
+                Err(e) => failed.push(format!("{case}: {e}")),
+            }
+            if m.faces.walls.len() != along.len() || m.faces.start.is_none() {
+                failed.push(format!("{case}: faces {:?}", m.faces));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Along any other path a pinched profile is still refused by name, at the pinch: the pin
+/// builds neither its follow sweep round a corner nor along an arc (status 1001), and its
+/// translate sweeps there take the curve sweep, which a pin probe found to fill the WR-591
+/// plate's hole along an arc (docs/12 `pinched-profile-turned-loses-its-holes`).
+#[test]
+fn a_pinched_profile_off_a_straight_line_is_refused_at_the_pinch() {
+    let doc = doc();
+    let (drawn, _) = frame_profile(true, true, -1.0);
+    let (region, plane) = region_of(&drawn, doc);
+    let at = region.pinches()[0];
+    let corner = path_from(&plane, &[[0.0, 0.0, 10.0], [10.0, 0.0, 10.0]]);
+    let twisted = PathFrame::Shaped(Shape {
+        twist: FRAC_PI_2,
+        ..Shape::PLAIN
+    });
+    let straight = path_from(&plane, &[[0.0, 0.0, 10.0]]);
+    for (path, frame) in [
+        (&corner, PathFrame::Shaped(Shape::PLAIN)),
+        (&straight, twisted),
+    ] {
+        let e = sweep(&region, &plane, path, &frame, &mut PlainCx::new().cx(&doc)).unwrap_err();
+        assert!(
+            matches!(e, MakeError::Unsupported(Unsupported::Profile(PlanarError::Pinched { at: q })) if q == at),
+            "{e:?}"
+        );
+    }
 }
