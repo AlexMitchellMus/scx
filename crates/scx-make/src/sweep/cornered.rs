@@ -1107,7 +1107,7 @@ fn swept(
         .filter_map(|r| Some((r.entry?.corner, *r.pieces.first()?)))
         .collect();
     let caps = [whole.start, whole.end];
-    let corners = corner_faces(&whole.body, &whole.at_corners, caps, &walls, &leaving_piece);
+    let corners = corner_faces(&whole.body, &whole.at_corners, caps, &walls, &leaving_piece)?;
     Ok(Made {
         body: whole.body,
         faces: SweepFaces {
@@ -1156,14 +1156,16 @@ fn on_mitre(body: &Brep, face: FaceId, cuts: &[Mitre]) -> Result<usize, MakeErro
 }
 
 /// [`SweepFaces::corners`] from the faces at the corners of the united or sewn `body`: each
-/// face of it no piece's wall and no cap, by the piece leaving its corner.
+/// face of it no piece's wall and no cap, by the piece leaving its corner; a face at a corner
+/// no run leaves is [`Defect::CornerUnrun`] (every cut corner is some run's entry, so that is
+/// our bug).
 fn corner_faces(
     body: &Brep,
     at: &[AtCorner],
     caps: [Option<FaceId>; 2],
     walls: &[Vec<Vec<Wall>>],
     leaving_piece: &BTreeMap<usize, usize>,
-) -> Vec<CornerFaces> {
+) -> Result<Vec<CornerFaces>, MakeError> {
     let named: Vec<FaceId> = walls
         .iter()
         .flatten()
@@ -1178,7 +1180,9 @@ fn corner_faces(
             continue;
         }
         seen.push(a.face);
-        let piece = leaving_piece.get(&a.corner).copied().unwrap_or(0);
+        let piece = *leaving_piece
+            .get(&a.corner)
+            .ok_or(MakeError::Defect(Defect::CornerUnrun { corner: a.corner }))?;
         let c = by.entry(piece).or_insert_with(|| CornerFaces {
             piece,
             leads: Vec::new(),
@@ -1201,7 +1205,7 @@ fn corner_faces(
             None => c.mitre.push(a.face),
         }
     }
-    by.into_values().collect()
+    Ok(by.into_values().collect())
 }
 
 /// A point of a run's own walls, clear of its mitres: the chain's first segment's middle

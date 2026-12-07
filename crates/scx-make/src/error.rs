@@ -391,6 +391,12 @@ pub enum Defect {
     /// The planar union of a prism's regions did not close its kept pieces into loops
     /// ([`RegionBooleanError::Defect`]).
     RegionUnion,
+    /// A cornered sweep named a face at a cut corner that no run leaves: the corner's runs
+    /// were found without it.
+    CornerUnrun {
+        /// The corner's index along the path.
+        corner: usize,
+    },
 }
 
 /// Why no body was made.
@@ -476,6 +482,7 @@ impl MakeError {
             Self::Unsupported(Unsupported::RegionsTouch { .. }) => "regions_touch",
             Self::Unsupported(Unsupported::RegionUnion(_)) => "region_union",
             Self::Defect(Defect::RegionUnion) => "region_union_defect",
+            Self::Defect(Defect::CornerUnrun { .. }) => "corner_unrun_defect",
             Self::Refused(Refusal::SelfIntersecting { .. }) => "self_intersecting",
             Self::Refused(Refusal::UvBox { .. }) => "uv_box",
             Self::Unsupported(Unsupported::NurbsFace) => "nurbs_face",
@@ -589,6 +596,12 @@ impl fmt::Display for MakeError {
             }
             Self::Defect(Defect::RegionUnion) => {
                 write!(f, "the union of the regions did not close into loops")
+            }
+            Self::Defect(Defect::CornerUnrun { corner }) => {
+                write!(
+                    f,
+                    "a face was named at corner {corner}, which no run leaves"
+                )
             }
             Self::Refused(Refusal::SelfIntersecting { major, minor }) => write!(
                 f,
@@ -763,7 +776,11 @@ impl core::error::Error for MakeError {
             Self::Refused(_)
             | Self::Unsupported(_)
             | Self::Defect(
-                Defect::PlaneFrame | Defect::Interval | Defect::NoSolid | Defect::RegionUnion,
+                Defect::PlaneFrame
+                | Defect::Interval
+                | Defect::NoSolid
+                | Defect::RegionUnion
+                | Defect::CornerUnrun { .. },
             ) => None,
         }
     }
