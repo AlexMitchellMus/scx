@@ -55852,6 +55852,18 @@ Ledger and tests only. Each decision is checked on the pin's own case, ported to
 Tests added: `shell_pin_cases::{a_block_rounded_by_a_ball_shells_to_its_inset, a_block_rounded_by_a_ball_shells_past_its_band (ignored, PF1888), a_box_with_a_lofted_tunnel_shells, a_box_with_a_lofted_tunnel_shells_at_every_wall (ignored, slow), a_revolved_spline_adapter_offsets_its_walls}`. Removed: none.
 sampled: none. retries: none. slow-downs: no code changed; measured existing cost: each lofted-tunnel shell takes 28-41 s on the test profile (opt 2, debug assertions) against the pin's 2.6-6.9 s (release) for the same seven shells, not yet measured as instructions:u (reported to the coordinator for an SD row). solidcore bugs: none. pin-shape: none.
 
+## ledger-blend-7 port slice 2 as built (12-06, area-ledger-blend-7): #25421, a round beside a sphere's seam split
+
+- Pin: `seam_turn::sphere_seam_split` and `edges_arc_off_axis` (75 + 15 loc), and the blend's `seam_pieces::split_of` and `on_cones_or_spheres` (19 + 9). solidcraft#20980: a capped tube across a block's crease, its far cap two faces of one sphere split along the seam meridian from the slope's rim to the pole. The split cuts a 0.56 piece off the slope's rim. The pin joins the two faces across the split, the sphere turned about its axis into the widest gap the rim's arcs leave, before it blends.
+- scx: no join. The blend runs across the split as it is. The rail is handed across the split edge to the face beyond (`handoff`, row BL9o), which already gave the slope's round. The front's round was refused `Plan(Read, Collapsed)`. The cause was the split's pole: a collapsed edge between the two cap faces, read by `tangent_roll::decide` as a roll-over candidate. A collapsed edge is a point, and no ball rolls over it, so `decide` now skips it, as `plan::others_at` already does (PF1369). scx's own union leaves each cap one face, so the test splits the far cap on the plane y = 0.5. That is the pin's split.
+- Ledger: these 4 rows go from unmapped to replaced (MEASURED). `sphere_seam_turns_off_chain` (#25576, a pass for a round that failed) is not covered by this slice.
+- Tests: `capped_tube_crease.rs`, which ports the pin's closed forms (`TubeFoot`, `CapRound`, the quadratures):
+  - `a_capped_tube_s_foot_rounds_on_either_face_beside_its_cap_s_seam_split`: front alone 6.754238 and slope alone 8.450961, on the part whole and split, within 2e-6 (got 6.754238007, 8.450961142).
+  - `a_capped_tube_s_feet_rounded_together_mitre_at_the_crease`: ignored as PF1887. Both feet together are refused `ViaSetback { Turn(Mitre), NotPlanar }` at the crease, whole or split. The closed form is 15.275349 (the pin states 15.275350).
+  - Removed: none.
+- Also: geom.rs's `// perf:` comment now names SD159 and gives the pin's op for #23834's rib top round at r 2.5: 197.7M instructions:u (a pin probe on the same host, one pinned core, best of 3, op = run less the setup-only run, matching scx's slice 1 measure). scx's 787.1M is 4.0x the pin's.
+- Cost: no work added. `decide` skips an edge it read before.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none (the pin's join is not ported; blending across the split is the scx route).
 ## ledger-ssi-1 port slice 3 as built (12-06, area-ledger-ssi-3): PF1859
 
 - Pin: `singular_splits::end_curves_at_singular_points` (#25935): the plane `y = 12.5` holds the
