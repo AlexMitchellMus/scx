@@ -60098,3 +60098,46 @@ shelled closed by 1 or more refuses NoRoom.
 - Left: a cone's axis across the circle, or any axis at a slant to it (material outside); tori
   (parity); round lenses whose neighbours' meet is not a circle; NURBS lenses whose meet is not a
   circle.
+
+## ledger-offset-34 port slice 2 as built (12-06, area-ledger-offset34-2): a rim notched across by a cone, shelled past its lens
+
+- Case: the cylinder of radius 10 and height 20 less the cone about the line along `y` through
+  `(-12, 0, 22)` of radius `4 - y/20` (slope 0.05; the pin's probe uses its mirror image in `y`,
+  the same volumes), shelled closed by `d`. Main built 1 to 2.5 and refused `TopologyChanges`
+  from 3: a cone's axis across the circle had no read. The pin builds every case: 1697.6542139108499
+  (1), 3058.8502329341536 (2), 3624.7860596490686 (2.5), 4120.328583134172 (3, 7 faces),
+  4549.941378512575 (3.5), 4918.293117145979 (4), 5490.062980099321 (5). scx now builds all
+  seven to the closed form (past the event the moved cylinder `pi (10 - d)^2 (20 - 2d)`; short
+  of it the moved cylinder less the cone grown by `d sqrt 1.0025`) and the pin's to 1e-9, Solid.
+- Mapping:
+  - `empty_lens::lens -> scx_offset::lens::lens_of` (partial: a cone lens whose axis crosses the
+    circle square, material outside, now read).
+  - `empty_lens::OffsetExecutive::eliminate_empty_lenses -> scx_offset::lens::empty` (partial:
+    `least_level`, the rim's least level `rho - k t` from the cone's axis, has no closed form (a
+    quartic's roots), so it is bounded by branch and bound over the circle's angle: the level is
+    Lipschitz with constant `sqrt(1 + k^2)` in space and an arc of angle `D` lies within `r D / 2`
+    of its middle along the circle, so an arc is at least its middle's level less
+    `sqrt(1 + k^2) r D / 2`; arcs are halved until that bound is within half the resolution of
+    the best point met; one budget unit per arc (`Exhausted` past it). The lens goes where the
+    moved rim's bound is at least the grown cone's level less the resolution and the rim before
+    the move has a point inside the cone; the result is checked by the grown cone's tangent
+    plane at the best point, as before. A refinement by a stated error bound, not a retry.)
+  - `round_lens` and `hollow_lens` now take the context and return errors (the search's stop and
+    budget); `full_lens` and `round_of` split out of `round_lens` unchanged.
+- Cost (op only, instructions:u, one pinned core, best of 3, one host): built past the event
+  scx 82M at 3, 80M at 5; the pin 9675M and 6721M (0.008x, 0.012x). Short of the event, at
+  2.5, main 1426M, branch 1437M (+0.8%, the search read twice per cone lens face per offset);
+  the pin 12649M.
+- Tests: `offset_topology::a_rim_notched_by_a_cone_square_to_its_axis_shelled_past_its_offset_goes`
+  (seven depths, closed form, pin, Solid, faces), `lens::tests::a_circles_least_level_from_a_cone_across_it_is_bounded`
+  (bound within half the tolerance, a 200 000-point brute force, direction, a spent budget).
+  Removed: none.
+- sampled: none (the bound is certified by the Lipschitz constant). retries: none (the halving is a
+  refinement by a stated bound). slow-downs: +0.8% (1426M -> 1437M) on a cone lens short of its
+  event, the search above; other faces unchanged. solidcore bugs: none. pin-shape: none.
+- Probed, parity (no change): `offset_faces` of each face of a 30 x 20 x 10 block with a closed
+  20 x 10 x 4 box cavity, by 1, keeps the cavity as the pin does (5240-5800); a 30 x 20 x 2 slab
+  shelled closed by 0.9 builds 1097.352 in both, by 1 and 1.1 refuses in both (pin NoRoom, scx
+  WallTooThin).
+- Left: an axis at a slant to the circle (neither along nor square), material outside; tori;
+  round or NURBS lenses whose meet is not a circle.
