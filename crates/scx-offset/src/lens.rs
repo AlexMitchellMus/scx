@@ -50,7 +50,9 @@
 //! 1 as built"): moved in, the round solid grows and the meet moves away from it, so the lens
 //! goes once the moved meet keeps out of the grown solid ([`hollow_lens`], [`Ring::near`]);
 //! for a cylinder of radius 10 and height 20 less the cone of radius `10.5 + z/2` about the
-//! vertical through `(-30, 0)`, from `d ≈ 1.309`.
+//! vertical through `(-30, 0)`, from `d ≈ 1.309`. A cylinder's axis may also cross the
+//! circle's square ([`Ring::near_across`], ledger-offset-34): for the same cylinder less the
+//! cylinder of radius 4 along `y` through `(-12, 0, 22)`, from `d = (4 - 2√2)/(√2 - 1) ≈ 2.828`.
 //!
 //! **A lens on a NURBS face** (research 88 "offset-exec5 slice 1 as built"), its neighbours'
 //! meet a circle: there is no closed form, so the moved meet is shown to keep the lens's own
@@ -90,7 +92,8 @@
 //! edges' hull is a line within the tolerance; here such a face is a strip or a lens that the
 //! up-front test takes. Not built: a lens on a torus, or on a NURBS face whose neighbours do
 //! not meet in a circle; a round lens whose meet
-//! is not a circle, or (material outside) whose axis is not along the circle's; a strip on a
+//! is not a circle, or (material outside) whose axis is neither along the circle's nor (a
+//! cylinder's) square to it; a strip on a
 //! curved face; a concave lens (a notch's
 //! ceiling: the shell builds the pin's slotted frustum by its own route); other neighbour
 //! pairs; and a collapsed face of other shapes.
@@ -939,10 +942,18 @@ impl Ring {
     /// that nearest point: for a centre `o`, `√(h² + (ρ - r)²)` with `h` and `ρ` the parts of
     /// `c - o` along and across `m`, towards the point of the circle nearest `o`'s foot on its
     /// plane; for an axis along `m` lying outside the circle, `|(c - q)⊥| - r` (less `k t` at
-    /// the centre for a cone), towards `(c - q)⊥`. `None` for any other axis, an axis through
-    /// or within the circle, or a centre on the circle's own axis (no one nearest point).
+    /// the centre for a cone), towards `(c - q)⊥`; for a line axis `w` square to `m`
+    /// ([`Ring::near_across`]), `√(max(|v·e| - r, 0)² + (v·m)²)` for `v = c - q` and
+    /// `e = m × w`. `None` for any other axis, a cone's axis not along `m`, an axis along `m`
+    /// through or within the circle, an axis across it that meets it, or a centre on the
+    /// circle's own axis (no one nearest point).
     fn near(self, about: About) -> Option<(f64, Vec3)> {
         let Ring { c, m, r } = self;
+        if let About::Line(q, w) = about
+            && w.is_perpendicular_to(m, EFF_ZERO_RAD)
+        {
+            return self.near_across(q, w);
+        }
         match about {
             About::Point(o) => {
                 let v = c - o;
@@ -971,6 +982,30 @@ impl Ring {
                 Some((rho - r - k * w.dot(v), u))
             }
         }
+    }
+
+    /// The least distance of the whole circle from the line through `q` along the unit `w`
+    /// square to the circle's normal `m`, exact, with the unit direction square to `w` from the
+    /// line towards that nearest point (a lens notched by a cylinder whose axis crosses the
+    /// rim's axis square: ledger-offset-34).
+    ///
+    /// With `e = m × w` the circle's points are `c + r (cos θ e + sin θ w)`, and their distance
+    /// from the line has the parts `v·e + r cos θ` along `e` and `v·m` along `m` (`v = c - q`;
+    /// the part along `w` is along the line), so its square `(v·e + r cos θ)² + (v·m)²` is
+    /// least where `|v·e + r cos θ|` is: `max(|v·e| - r, 0)`. Outside (`|v·e| > r`) the nearest
+    /// point is `c - sign(v·e) r e`, one point, towards `(|v·e| - r) sign(v·e) e + (v·m) m`;
+    /// within, the two points where `cos θ = -v·e / r` both lie `(v·m) m` from the line, so the
+    /// direction is `sign(v·m) m`. `None` where the line meets the circle (the distance is 0,
+    /// no direction).
+    fn near_across(self, q: Point3, w: Vec3) -> Option<(f64, Vec3)> {
+        let Ring { c, m, r } = self;
+        let e = m.cross(w).normalized()?.as_vec();
+        let v = c - q;
+        let (ve, vm) = (v.dot(e), v.dot(m));
+        let gap = (ve.abs() - r).max(0.0);
+        let toward = e * (gap * ve.signum()) + m * vm;
+        let u = toward.normalized()?.as_vec();
+        Some(((gap * gap + vm * vm).sqrt(), u))
     }
 }
 
@@ -1134,10 +1169,54 @@ mod tests {
             let across = Point3::new(-30.0, 12.0 + 0.5 * t, t - 1.0);
             assert!(n.dot(across.to_vec()) < top);
         }
-        // An axis within the circle, or across it, has no one nearest point.
+        // An axis along the circle's, within it, has no one nearest point; one across it under
+        // the circle's inside is 18 below its two nearest points, the direction straight up
+        // (ledger-offset-34, [`Ring::near_across`]); a cone's axis across it is not read.
         let inside = About::Line(Point3::new(1.0, 0.0, 0.0), Vec3::Z);
         assert!(ring.near(inside).is_none());
-        assert!(ring.near(About::Line(Point3::ORIGIN, Vec3::X)).is_none());
+        let (gap, u) = ring.near(About::Line(Point3::ORIGIN, Vec3::X)).unwrap();
+        assert!((gap - 18.0).abs() < 1e-14 && (u - Vec3::Z).length() < 1e-15);
+        assert!(
+            ring.near(About::Cone(Point3::ORIGIN, Vec3::X, 0.5))
+                .is_none()
+        );
+    }
+
+    /// The least distance of a circle from a line square to its normal (ledger-offset-34): the
+    /// circle of radius 10 about `(0, 0, 20)` square to `z`, from the line along `y` through
+    /// `(-12, 0, 22)`, is `2√2` towards `(1, 0, -1)/√2` (its point `(-10, 0, 20)`); through
+    /// `(-5, 0, 22)`, over the circle's inside, `2` straight down from it (the two points
+    /// `(-5, ±√75, 20)`); through `(-5, 0, 20)` the line meets the circle: no direction.
+    #[test]
+    fn a_circles_least_distance_from_a_line_across_it() {
+        let ring = Ring {
+            c: Point3::new(0.0, 0.0, 20.0),
+            m: Vec3::Z,
+            r: 10.0,
+        };
+        let line = |x: f64, z: f64| About::Line(Point3::new(x, 0.0, z), Vec3::Y);
+        let (gap, u) = ring.near(line(-12.0, 22.0)).unwrap();
+        assert!((gap - 8.0_f64.sqrt()).abs() < 1e-14);
+        assert!((u - Vec3::new(1.0, 0.0, -1.0) * (0.5_f64.sqrt())).length() < 1e-15);
+        let (gap, u) = ring.near(line(-5.0, 22.0)).unwrap();
+        assert!((gap - 2.0).abs() < 1e-14);
+        assert!((u + Vec3::Z).length() < 1e-15);
+        assert!(ring.near(line(-5.0, 20.0)).is_none());
+        // Brute force round the circle agrees.
+        let (q, w) = (Point3::new(-12.0, 3.0, 22.0), Vec3::Y);
+        let least = (0..100_000)
+            .map(|i| {
+                let t = f64::from(i) * core::f64::consts::TAU / 100_000.0;
+                let p = Point3::new(
+                    10.0 * scx_num::fmath::cos(t),
+                    10.0 * scx_num::fmath::sin(t),
+                    20.0,
+                );
+                About::Line(q, w).from(p)
+            })
+            .fold(f64::INFINITY, f64::min);
+        let (gap, _) = ring.near(About::Line(q, w)).unwrap();
+        assert!(gap <= least && least - gap < 1e-6);
     }
 
     /// PF1651: the certified search on a flat patch (`z = 0` over `[0, 10]²`, a bilinear net)
