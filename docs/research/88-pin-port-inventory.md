@@ -56120,6 +56120,15 @@ Left in this group, not moved:
 - tests: none added (ledger only); pin tests listed above.
 - sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none new (PS23 for the ring rows).
 
+### ledger-ops-5 port slice 2 as built (12-06): cone keyways (tests only)
+
+- Two scx-local tests, closed-form truth `pi h / 3 (R^2 + R r + r^2)`:
+  - `delete_gaps::an_open_keyway_in_a_frustum_deleted_gives_the_frustum`: a frustum, radius 5 to 3 over 20, less a keyway open through the top. Its 4 faces are deleted.
+  - `delete_gaps::an_open_keyway_below_in_a_frustum_deleted_gives_the_frustum`: radius 3 to 5, the keyway open through the bottom toward the apex.
+  - Both build on main, Solid with 3 faces.
+- A cone band for `extended::turned` was written and then dropped. It ran on along the rulings, `v` per `sqrt(1 + k^2)` of ruling, never past the apex (the pin's `analytic_extended_sides` / `extend_side` Ruling cap). A probe showed these cases close before `extended::close`, so nothing reached the band.
+- PF1239 and remove_extending_neighbours are left partial: cone, torus and NURBS rings, and spheres short of the turn. Each needs a case first that the pin sends to `ext_surface_rebuild` and scx refuses `NeighbourCount`.
+- tests: 2 added, none removed. sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: none. pin-shape: none.
 ## ledger-surface-6 port slice 1 as built (12-06)
 
 Ledger and one test: the fillet station's repin rows and the seam-strip normal-cone rows, decided against code already on main.
