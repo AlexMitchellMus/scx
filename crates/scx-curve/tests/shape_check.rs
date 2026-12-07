@@ -1,0 +1,333 @@
+// Written for solidcorex. Apache-2.0.
+//! The curve check on a NURBS curve in space (`scx_curve::ShapeCheck`), the pin's
+//! `BSplineCurve::assert_valid` tests on a 3D curve: each test on a curve built to fail it
+//! (closed forms below), a smooth two-span curve that passes, and one cubic span read the same
+//! as [`check_cubic`] on the cases of `cubic_standing.rs`.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use std::sync::Arc;
+
+use scx_curve::{CubicCheck, CubicTest, ShapeCheck, ShapeTest, ShapeVerdict, check_cubic};
+use scx_num::Resolution;
+use scx_num::budget::{Budget, Stop};
+use scx_num::vector3d::Point3;
+use scx_nurbs::{KnotVector, NurbsCurve};
+
+fn curve(degree: usize, knots: &[f64], points: &[[f64; 3]]) -> Arc<NurbsCurve<3>> {
+    let knots = KnotVector::new(degree, knots.to_vec()).unwrap();
+    Arc::new(NurbsCurve::new(knots, points.to_vec(), None).unwrap())
+}
+
+fn run_ends(c: Arc<NurbsCurve<3>>, tangent_ends: [bool; 2]) -> ShapeVerdict {
+    ShapeCheck {
+        curve: c,
+        tangent_ends,
+        res: Resolution::DEFAULT,
+    }
+    .run(&mut Budget::new(1 << 22), &Stop::new())
+    .unwrap()
+}
+
+fn run(c: Arc<NurbsCurve<3>>) -> ShapeVerdict {
+    run_ends(c, [false; 2])
+}
+
+fn fails(v: ShapeVerdict) -> Option<ShapeTest> {
+    match v {
+        ShapeVerdict::Fails { test, .. } => Some(test),
+        _ => None,
+    }
+}
+
+const TWO_CUBIC_SPANS: [f64; 9] = [0., 0., 0., 0., 1., 2., 2., 2., 2.];
+
+/// A gentle `C²` curve of two cubic spans passes every test.
+#[test]
+fn a_smooth_two_span_curve_passes() {
+    let c = curve(
+        3,
+        &TWO_CUBIC_SPANS,
+        &[
+            [0., 0., 0.],
+            [1., 0.5, 0.],
+            [2., 1., 0.3],
+            [3., 1., 0.6],
+            [4., 0.5, 0.5],
+        ],
+    );
+    assert_eq!(run(c), ShapeVerdict::Passes);
+}
+
+/// Test 1: a knot vector that is not clamped (end knots held once).
+#[test]
+fn an_unclamped_curve_fails_test_1() {
+    let c = curve(
+        3,
+        &[0., 1., 2., 3., 4., 5., 6., 7.],
+        &[[0., 0., 0.], [1., 1., 0.], [2., 1., 0.], [3., 0., 0.]],
+    );
+    let v = run(c);
+    assert_eq!(fails(v), Some(ShapeTest::EndKnots), "{v:?}");
+    assert_eq!(ShapeTest::EndKnots.pin_test(), 1);
+}
+
+/// Tests 6 and 8 at a knot held `degree` times (degree 2, the knot 1 twice: the curve is
+/// `C⁰` there, through `P2`). `C'(1⁻) = 2 (P2 - P1)` and `C'(1⁺) = 2 (P3 - P2)`: along x then
+/// along y is a right-angle corner (test 8); along x on both sides is smooth; `P1 = P2` has no
+/// tangent from below (test 6).
+#[test]
+fn a_corner_at_a_double_knot_fails_tests_6_or_8() {
+    let knots = [0., 0., 0., 1., 1., 2., 2., 2.];
+    let corner = curve(
+        2,
+        &knots,
+        &[
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [2., 0., 0.],
+            [2., 1., 0.],
+            [2., 2., 0.],
+        ],
+    );
+    let v = run(corner);
+    assert_eq!(
+        v,
+        ShapeVerdict::Fails {
+            test: ShapeTest::Kink,
+            at: 1.0
+        }
+    );
+    let smooth = curve(
+        2,
+        &knots,
+        &[
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [2., 0., 0.],
+            [3., 0., 0.],
+            [4., 1., 0.],
+        ],
+    );
+    assert_eq!(run(smooth), ShapeVerdict::Passes);
+    let stopped = curve(
+        2,
+        &knots,
+        &[
+            [0., 0., 0.],
+            [2., 0., 0.],
+            [2., 0., 0.],
+            [2., 2., 0.],
+            [4., 2., 0.],
+        ],
+    );
+    let v = run(stopped);
+    assert_eq!(
+        v,
+        ShapeVerdict::Fails {
+            test: ShapeTest::NoTangent,
+            at: 1.0
+        }
+    );
+    assert_eq!(ShapeTest::NoTangent.pin_test(), 6);
+    assert_eq!(ShapeTest::Kink.pin_test(), 8);
+}
+
+/// Tests 3 and 4: coincident end control points, the end pair read at each end (the pin's
+/// test 4 reads the start pair: module docs).
+#[test]
+fn coincident_end_points_fail_tests_3_and_4() {
+    let start = curve(
+        3,
+        &TWO_CUBIC_SPANS,
+        &[
+            [0., 0., 0.],
+            [0., 0., 0.],
+            [2., 1., 0.3],
+            [3., 1., 0.6],
+            [4., 0.5, 0.5],
+        ],
+    );
+    let v = run(start);
+    assert_eq!(
+        v,
+        ShapeVerdict::Fails {
+            test: ShapeTest::StartPoles,
+            at: 0.0
+        }
+    );
+    let end = curve(
+        3,
+        &TWO_CUBIC_SPANS,
+        &[
+            [0., 0., 0.],
+            [1., 0.5, 0.],
+            [2., 1., 0.3],
+            [4., 0.5, 0.5],
+            [4., 0.5, 0.5],
+        ],
+    );
+    let v = run(end);
+    assert_eq!(
+        v,
+        ShapeVerdict::Fails {
+            test: ShapeTest::EndPoles,
+            at: 2.0
+        }
+    );
+}
+
+/// WR-668: at an end where the caller says the edge's faces are tangent, coincident end
+/// control points stop the curve by construction. Near it `C(t) ≈ P0 + C''(0) t² / 2`, so the
+/// radius grows from 0 as `rate t`; tests 3 (4) and the radius below the tolerance over that
+/// growth are passed over, and the curve passes. At the other end the pair still fails.
+#[test]
+fn a_zero_speed_tangent_end_passes_tests_3_and_14() {
+    let pts = [
+        [0., 0., 0.],
+        [0., 0., 0.],
+        [2., 1., 0.3],
+        [3., 1., 0.6],
+        [4., 0.5, 0.5],
+    ];
+    let c = curve(3, &TWO_CUBIC_SPANS, &pts);
+    assert_eq!(
+        run_ends(Arc::clone(&c), [true, false]),
+        ShapeVerdict::Passes
+    );
+    let v = run_ends(c, [false, true]);
+    assert_eq!(fails(v), Some(ShapeTest::StartPoles), "{v:?}");
+    // the mirror image, stopped at its end
+    let mut rev = pts;
+    rev.reverse();
+    let c = curve(3, &TWO_CUBIC_SPANS, &rev);
+    assert_eq!(run_ends(c, [false, true]), ShapeVerdict::Passes);
+}
+
+/// Test 12 inside a run: the cubic `(0,0) (1,1) (0,1) (1,0)` has `C'(1/2) ∝ P3 + P2 - P1 - P0 =
+/// 0`, a cusp, here the second span after a straight one that meets it along its first leg
+/// (the knot 1 held three times, no kink there): the speed's least 0 at 1.5 fails test 12.
+#[test]
+fn a_cusp_inside_the_curve_fails_test_12() {
+    let cusp = curve(
+        3,
+        &[0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.],
+        &[
+            [-3., -3., 0.],
+            [-2., -2., 0.],
+            [-1., -1., 0.],
+            [0., 0., 0.],
+            [1., 1., 0.],
+            [0., 1., 0.],
+            [1., 0., 0.],
+        ],
+    );
+    let v = run(cusp);
+    let ShapeVerdict::Fails { test, at } = v else {
+        panic!("{v:?}");
+    };
+    assert_eq!(test, ShapeTest::Speed, "{v:?}");
+    assert!((at - 1.5).abs() < 1e-6, "{v:?}");
+}
+
+/// One cubic span reads as [`check_cubic`] does (the cases of `cubic_standing.rs`: the tight
+/// and the open parabola, the slow ends, the cusp, a line).
+#[test]
+fn one_cubic_span_reads_as_check_cubic() {
+    let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+    let parabola = |w: f64| {
+        let (a, b, c) = (
+            p(-w / 2.0, 0.25, 0.),
+            p(0., -0.25, 0.),
+            p(w / 2.0, 0.25, 0.),
+        );
+        let third = |x: Point3, y: Point3| p((x.x + 2.0 * y.x) / 3.0, (x.y + 2.0 * y.y) / 3.0, 0.);
+        [a, third(a, b), third(c, b), c]
+    };
+    let cases = [
+        parabola(0.001),
+        parabola(0.02),
+        [
+            p(0., 0., 0.),
+            p(1e-4, 0., 0.),
+            p(5., 3., 0.),
+            p(10., 0., 0.),
+        ],
+        [
+            p(0., 0., 0.),
+            p(1e-4, 0., 0.),
+            p(5., 0., 0.),
+            p(10., 0.5, 0.),
+        ],
+        [p(0., 0., 0.), p(1., 1., 0.), p(0., 1., 0.), p(1., 0., 0.)],
+        [
+            p(0., 0., 0.),
+            p(1. / 3., 0., 0.),
+            p(2. / 3., 0., 0.),
+            p(1., 0., 0.),
+        ],
+        [p(0., 0., 0.), p(0., 0., 0.), p(1., 1., 0.), p(2., 0., 1.)],
+    ];
+    for c in cases {
+        let cubic = check_cubic(
+            c,
+            Resolution::DEFAULT,
+            &mut Budget::new(1 << 22),
+            &Stop::new(),
+        )
+        .unwrap();
+        let pts: Vec<[f64; 3]> = c.iter().map(|q| [q.x, q.y, q.z]).collect();
+        let shape = run(curve(3, &[0., 0., 0., 0., 1., 1., 1., 1.], &pts));
+        let want = match cubic {
+            CubicCheck::Passes => None,
+            CubicCheck::Fails(t) => Some(match t {
+                CubicTest::StartPoles => ShapeTest::StartPoles,
+                CubicTest::EndPoles => ShapeTest::EndPoles,
+                CubicTest::Speed => ShapeTest::Speed,
+                CubicTest::Radius => ShapeTest::Radius,
+                CubicTest::InnerPoles => ShapeTest::InnerPoles,
+                _ => panic!("{t:?}"),
+            }),
+            CubicCheck::Undecided { .. } => panic!("{c:?}: {cubic:?}"),
+        };
+        match (want, shape) {
+            // the cubic check reads the radius at its ends and middle before the speed
+            // search; this one runs the pin's order (12 before 14)
+            (None, ShapeVerdict::Passes)
+            | (
+                Some(ShapeTest::Radius),
+                ShapeVerdict::Fails {
+                    test: ShapeTest::Speed,
+                    ..
+                },
+            ) => {}
+            (Some(w), ShapeVerdict::Fails { test, .. }) if w == test => {}
+            _ => panic!("{c:?}: check_cubic {cubic:?}, shape check {shape:?}"),
+        }
+    }
+}
+
+/// The budget and the stop reach the searches.
+#[test]
+fn the_budget_and_the_stop_end_the_check() {
+    let c = curve(
+        3,
+        &TWO_CUBIC_SPANS,
+        &[
+            [0., 0., 0.],
+            [1., 0.5, 0.],
+            [2., 1., 0.3],
+            [3., 1., 0.6],
+            [4., 0.5, 0.5],
+        ],
+    );
+    let check = ShapeCheck {
+        curve: c,
+        tangent_ends: [false; 2],
+        res: Resolution::DEFAULT,
+    };
+    assert!(check.run(&mut Budget::new(1), &Stop::new()).is_err());
+    let stop = Stop::new();
+    stop.set();
+    assert!(check.run(&mut Budget::unlimited(), &stop).is_err());
+}

@@ -705,5 +705,5 @@ fn a_crown_that_misses_its_point_or_has_no_room_is_refused() {
     );
     let mut st = flat_stations(c);
     let e = crowned(&sides, &mut st, &[], 0.1).unwrap_err();
-    assert_eq!(e, PatchError::Unsupported(PatchUnsupported::IsoCrownRoom));
+    assert_eq!(e, PatchError::Unsupported(PatchUnsupported::CrownRoom));
 }

@@ -131,7 +131,9 @@ pub use develop::{
     PIECE_GAP, REACH_TOL, Trim, Zone, develop,
 };
 pub use face_chart::{ChartRefusal, FaceChart};
-pub use flat_face::{FaceRefusal, FlatEdge, FlatFace, along, develop_certified_face};
+pub use flat_face::{
+    FaceRefusal, FlatEdge, FlatFace, along, develop_certified_face, develop_face, same_image,
+};
 pub use fold::{ACROSS_TOL, Bent, Fold, FoldedPanel, Unwrapped, fold};
 pub use folded::{FoldRefusal, FoldedEdge, FoldedFace, flat_frame, fold_face, fold_point};
 pub use holes::{Circle, same_circle};

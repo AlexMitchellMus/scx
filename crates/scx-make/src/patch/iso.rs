@@ -2030,7 +2030,7 @@ fn crowned(
         }
     }
     if !any {
-        return Err(PatchError::Unsupported(PatchUnsupported::IsoCrownRoom));
+        return Err(PatchError::Unsupported(PatchUnsupported::CrownRoom));
     }
     for (patch, slots) in quilt.patches.iter_mut().zip(&quilt.slots) {
         for (p, s) in patch.net.iter_mut().zip(slots) {

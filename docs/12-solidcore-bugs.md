@@ -2013,6 +2013,14 @@ Evidence: pin probe (step-reweight1, 303f928276), research 88 "step-reweight1 sl
 
 Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_crowned_is_the_pins_ring_crowned`; research 88 "sc-fix14 port slice 1 as built".
 
+### `torus-slide-refused-with-closed-form`
+
+**The pin refuses two slides of a torus whose swept volumes have closed forms.** `swept_volume` (`slide_characteristic`) on a ring R 3, r 1 slid square to its axis fails with status 1001 after 60.2G instructions; the same ring beside a 2 mm block slid (0, 7, 0) is refused `NotOneFoot` after 18.9G.
+- The truth: both swept volumes are unions of the ring's two end positions with the solids its characteristic curves sweep (meridian planes and the major-radius cylinder for the square slide), so the volumes have closed forms; the ring plus block gives 232.33741975.
+- scx (ledger-sweep-2 slice 3): the square slide builds on the revolved route (`square_axis`), the ring plus block on the prism route with the pin's torus characteristics, at the closed form; a lean stays refused (`TorusSlide`) as in the pin.
+
+Evidence: scx-make tests/sweep_revolved.rs `a_ring_beside_a_block_slid_square_to_its_axis_is_cut_on_its_meridians_and_rims`; research 88 "ledger-sweep-2 slice 3".
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

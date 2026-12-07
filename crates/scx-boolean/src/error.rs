@@ -207,6 +207,9 @@ pub enum NurbsSite {
     /// that is no iso line of the cylinder: its image in the net's uv is curved, so it has
     /// no polygon there.
     RoundOverlap,
+    /// The strip between a section and a seam beside it (`seam_strip`): a surface's foot,
+    /// box or normals over a ball about the section.
+    SeamStrip,
 }
 
 impl NurbsSite {
@@ -227,6 +230,7 @@ impl NurbsSite {
             Self::AfterFoot => "after a foot",
             Self::Ranged => "past a sampled range",
             Self::RoundOverlap => "round overlap",
+            Self::SeamStrip => "seam strip",
         }
     }
 }

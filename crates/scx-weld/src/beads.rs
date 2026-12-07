@@ -39,7 +39,7 @@ use std::borrow::Cow;
 use crate::bead::{Bead, Joint, NoItems, bead_cut};
 use crate::corner::{self, CornerEnd, CornerWhy, OutsideCorner, WallCut};
 use crate::error::{BeadError, JointFailure};
-use crate::run::{BeadEnd, BeadRun};
+use crate::run::BeadRun;
 use crate::section::{Crown, Legs};
 
 /// Where one bead of [`beads`] lies.
@@ -449,12 +449,19 @@ impl core::error::Error for BeadsError {}
 /// for every joint; as [`bead`](crate::bead()) takes them). The welds come in order of each one's first joint; a joint's bead does not
 /// depend on the order of the joints, only on the corners its ends meet.
 ///
+/// With spans, a corner joins only the ends whose span reaches it (the first span starting
+/// there, the last ending there), each square there whatever `run`'s ends say, the corner's
+/// lengths those spans' (the pin's Q286: the shaped ends go on the chain's free ends). With
+/// fewer than two such beads there is no corner: each end there is free, its own shape, and
+/// the beads are joined as they are. Below 90° inside, a cut bead whose span stops short of
+/// its other end before it passes its part behind the wall is refused
+/// ([`CornerWhy::Spans`]).
+///
 /// # Errors
 ///
 /// - [`BeadsError::NoJoints`], [`BeadsError::NoPart`], [`BeadsError::TwiceListed`].
 /// - [`BeadsError::Corner`] for a corner not built, with its cause, read from the joints'
-///   ends before any bead is built: among them named spans ([`CornerWhy::Spans`]) and a
-///   tapered or rounded end there ([`CornerWhy::ShapedEnd`]).
+///   ends before any bead is built.
 /// - [`BeadsError::Joints`] with every joint whose bead (or end at a corner) is refused,
 ///   sorted by joint.
 /// - [`BeadsError::CornerBuild`] where a corner's cut, wrap or join fails.
@@ -533,7 +540,7 @@ fn built(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Weld>, BeadsError> {
     let approx = cx.doc.resolution().approx().mm();
-    let corners = corners(parts, units)?;
+    let corners = corners(parts, units, run)?;
     let sagitta = match crown {
         Crown::Flat => 0.0,
         Crown::Convex(h) => h.mm(),
@@ -552,38 +559,53 @@ fn built(
     // its length, the bound on its part behind the wall, the cut, and the corner
     let mut smooth: Vec<[((usize, bool), f64); 2]> = Vec::new();
     let mut walls: Vec<WallRun> = Vec::new();
+    // per unit, whether its start, its end, is joined at a corner: square there, whatever
+    // shape the run asks for its ends (the pin's Q286: the shaped ends go on the chain's
+    // free ends)
+    let mut square: Vec<[bool; 2]> = vec![[false; 2]; units.len()];
     for c in &corners {
-        let mut ends = Vec::with_capacity(c.ends.len());
-        // the corner pieces join whole runs, square where they meet (the pin's `beads_among`
-        // and `corner_beads`)
-        let [first, last] = run.ends();
-        let shaped = |at_start| (if at_start { first } else { last }) != BeadEnd::Square;
-        let mut why = if run.named_spans() {
-            Some(CornerWhy::Spans)
-        } else if c.ends.iter().any(|&(_, at_start)| shaped(at_start)) {
-            Some(CornerWhy::ShapedEnd)
-        } else {
-            None
-        };
-        for &(j, at_start) in &c.ends {
-            if why.is_some() {
-                break;
-            }
+        // the ends whose span reaches the corner (the pin's `corner_beads`); fewer than two
+        // beads there: no corner, each end there is free, its own shape, and the beads are
+        // joined as they are ([`weld_groups`] still unites the corner's group)
+        let joined: Vec<(usize, bool)> = c
+            .ends
+            .iter()
+            .copied()
+            .filter(|&(_, at_start)| run.reaching(at_start).is_some())
+            .collect();
+        let mut meeting: Vec<usize> = joined.iter().map(|e| e.0).collect();
+        meeting.sort_unstable();
+        meeting.dedup();
+        if meeting.len() < 2 {
+            continue;
+        }
+        let mut ends = Vec::with_capacity(joined.len());
+        let mut why = None;
+        for &(j, at_start) in &joined {
             let Some(unit) = units.get(j) else { continue };
             let joint = &unit.joint;
             let Some(legs) = joint.distances() else {
                 why = Some(CornerWhy::Legs);
                 break;
             };
+            if let Some([start, end]) = square.get_mut(j) {
+                *if at_start { start } else { end } = true;
+            }
             match joint.end(parts, &unit.edges, crown, at_start, cx) {
-                Ok(end) => ends.push(CornerEnd {
-                    joint: j,
-                    at_start,
-                    parts: joint.parts(),
-                    legs,
-                    straight: end.planar == [true; 2] && joint.straight(parts, &unit.edges, approx),
-                    end,
-                }),
+                Ok(mut end) => {
+                    // the bead's length at the corner: its span there
+                    let share = run.reaching(at_start).map_or(1.0, |s| s.to() - s.from());
+                    end.length *= share;
+                    ends.push(CornerEnd {
+                        joint: j,
+                        at_start,
+                        parts: joint.parts(),
+                        legs,
+                        straight: end.planar == [true; 2]
+                            && joint.straight(parts, &unit.edges, approx),
+                        end,
+                    });
+                }
                 Err(BeadError::Stopped) => return Err(BeadsError::Stopped),
                 Err(error) => {
                     if !failed.iter().any(|f| f.joint == j) {
@@ -594,7 +616,7 @@ fn built(
         }
         let why = match why {
             Some(w) => Some(w),
-            None if ends.len() != c.ends.len() => continue,
+            None if ends.len() != joined.len() => continue,
             None => match corner::plan(c.at, &ends, sagitta, outside) {
                 Ok(plan) => {
                     let of = |e: &CornerEnd| ((e.joint, e.at_start), e.end.length);
@@ -642,9 +664,11 @@ fn built(
     // each cut at an inside corner below 90° on its bead, and on the beads that bead runs
     // on into smoothly from its other end until their lengths together pass its part
     // behind the wall (the pin's T29: a tube's foot split by its seam near the corner); a
-    // run no longer than that is refused. Corners refuse named spans, so the runs are whole.
-    // The bound is a plane's, so it can refuse a bead against a cylinder whose cut would
-    // leave some of it, as the pin does.
+    // run no longer than that is refused. The run is along material that runs on: a bead
+    // whose span stops short of its other end (named spans) has a gap there, past which
+    // nothing of this part is ([`CornerWhy::Spans`]). The bound is a plane's, so it can
+    // refuse a bead against a cylinder whose cut would leave some of it, as the pin does.
+    let whole = !run.named_spans();
     for (me, length, need, cut, at, joints) in walls {
         let mut run = length;
         let mut seen = vec![me.0];
@@ -653,6 +677,12 @@ fn built(
             c.push(cut);
         }
         while run <= need {
+            if !whole {
+                if refused.as_ref().is_none_or(|(l, _, _)| less(at, *l)) {
+                    refused = Some((at, joints, CornerWhy::Spans));
+                }
+                break;
+            }
             // the run leaves the bead at its other end
             let out = (on.0, !on.1);
             let next = smooth.iter().find_map(|&[(i, _), (j, lj)]| {
@@ -688,10 +718,21 @@ fn built(
         }
         let mine = cuts.get(i).map_or(&[][..], Vec::as_slice);
         let carry = carried.get(i).copied().unwrap_or_default();
-        match unit
-            .joint
-            .bead(parts, &unit.edges, crown, run, mine, carry, cx)
-        {
+        let squared = square.get(i).copied().unwrap_or_default();
+        let own = if squared == [false; 2] {
+            None
+        } else {
+            Some(run.squared_at(squared))
+        };
+        match unit.joint.bead(
+            parts,
+            &unit.edges,
+            crown,
+            own.as_ref().unwrap_or(run),
+            mine,
+            carry,
+            cx,
+        ) {
             Ok(b) => made.push(Some(b)),
             Err(BeadError::Stopped) => return Err(BeadsError::Stopped),
             Err(error) => {
@@ -881,8 +922,9 @@ struct End {
 /// (linked through others, so the groups do not depend on the order), each with two or
 /// more joints. Refused, the least corner by its point first: ends linked but not all within
 /// [`MEET`] of each other ([`CornerWhy::Spread`]), and a closed joint whose two ends both
-/// meet others there ([`CornerWhy::BothEnds`]).
-fn corners(parts: &[&Brep], units: &[Unit]) -> Result<Vec<Found>, BeadsError> {
+/// meet others there where `run`'s spans reach both ([`CornerWhy::BothEnds`]; an end no
+/// span reaches is a free end, not in the corner: the pin's `ends_reached`).
+fn corners(parts: &[&Brep], units: &[Unit], run: &BeadRun) -> Result<Vec<Found>, BeadsError> {
     let mut ends: Vec<End> = Vec::with_capacity(2 * units.len());
     for (i, u) in units.iter().enumerate() {
         let Some(both) = u.joint.ends(parts, &u.edges) else {
@@ -944,12 +986,21 @@ fn corners(parts: &[&Brep], units: &[Unit]) -> Result<Vec<Found>, BeadsError> {
         let spread = members
             .iter()
             .any(|a| members.iter().any(|b| a.at.distance(b.at) > MEET));
+        // the ends a span reaches; a joint with two of them here is a ring meeting others
+        let mut active: Vec<usize> = members
+            .iter()
+            .filter(|e| run.reaching(e.at_start).is_some())
+            .map(|e| e.joint)
+            .collect();
+        let reached = active.len();
+        active.sort_unstable();
+        active.dedup();
         // a free end, or a ring's two ends meeting only each other: no corner
         let why = if spread {
             Some(CornerWhy::Spread)
         } else if meeting.len() < 2 {
             continue;
-        } else if meeting.len() != members.len() {
+        } else if active.len() != reached {
             Some(CornerWhy::BothEnds)
         } else {
             None
