@@ -29,8 +29,11 @@
 //!   cylinder at a slant, the pin's #22985) would offset to a procedural offset whose
 //!   certification costs minutes and is no blend. Any other round (a chord's width or a
 //!   conic section) is moved in place, its points along its normals, on a fitted net
-//!   ([`crate::moved_round`]). A stored chamfer and a smooth round are not:
-//!   [`BlendWhy::NotExact`].
+//!   ([`crate::moved_round`]). A stored chamfer asked itself at `d` is offset as an ordinary
+//!   face on its net, as the pin offsets a `ProceduralBlend` as its net (its
+//!   `get_create_extended_surface` and `replace_implicit_offsets`; row `PF770`, #24797): the
+//!   offset of a chord section is no chord of the moved supports. One not asked, and a smooth
+//!   round, are not: [`BlendWhy::NotExact`].
 //! - Otherwise (one support moves, or neither and an end face does): the blend is removed
 //!   ([`scx_local::delete_faces`], `LO5`), the other faces are offset as without blends, and
 //!   the blend is made again on the supports' new edge at its recorded size and section
@@ -225,6 +228,13 @@ fn found(
                 (Section::Circle, AskSize::Radius(_)) => {
                     Route::Exact(exact_radius(body, f, d, cx)?)
                 }
+                // asked itself (at `d`, the distance check above): offset on its net, as
+                // the pin's (module docs)
+                // perf: #24797 at y 45 now reaches the replacement and its later checks and is
+                // refused Exhausted after about 450 s, where it was refused NotExact here at
+                // once (row PF1677, SD106); at y 40 it builds at 3.1x the pin's op, mostly the
+                // offset nets' enclosures (docs/13, shell-tan2)
+                (Section::Chord, _) if asked.contains_key(&f) => continue,
                 (Section::Chord | Section::Smooth { .. }, _) => {
                     return Err(unsupported(f, BlendWhy::NotExact));
                 }

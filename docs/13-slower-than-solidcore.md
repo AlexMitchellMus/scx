@@ -1133,6 +1133,16 @@ a gap (the chain wholly behind the plane, main) takes about 0.3 s, its fit withi
 lead's extrusion on the mitre plane (an affine image of the profile segment), or a relative width for `tightened`
 when the lower bound is far above `GAP_WIDTH`. SD60.
 
+### A chamfered hole through a round, shelled: the offset nets' enclosures (shell-tan2 slice 1, 2026-12-06)
+
+Found on 2026-12-06 (shell-tan2 slice 1, PF770), **deferred, measured.** #24797 at y 40 (a hole through a rounded
+edge, its rim chamfered, shelled 2 inward closed and open) was refused at once on main; it now builds. The op (both
+shells) costs 464.4 G instructions against the pin's 149.2 G (3.11x; one pinned core, best of 3, the run less the
+run stopped before the shells, the pin's `shell` with its own proof). About 60% of the samples are the certified
+offset nets' interval enclosures (`scx_nurbs_surface::enclose`, `ders_basis`, interval products) for the chamfer
+parts' and the round's nets. Not tried: it is the net certification's general cost (as PF927), not this slice's
+route. At y 45 the shell is refused after about 450 s (SD106, PF1677).
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
