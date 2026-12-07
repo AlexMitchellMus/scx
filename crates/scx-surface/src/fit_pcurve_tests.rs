@@ -934,3 +934,71 @@ fn a_curve_leaving_the_corner_of_a_nurbs_torus_starts_on_each_coordinates_own_co
         );
     }
 }
+
+/// The pin's nearly collapsed side (#26401, `surface_drop_lib` p3's
+/// `a_near_pole_span_is_kept_only_where_its_whole_polygon_is_proved`): the sheet
+/// `S(u, v) = (u, (eps + u) v, 0)` over `[0, 1]^2`, whose side `u = 0` is within `eps`
+/// (2e-12) of one point but is not one, and the curve `S(t, v(t))` with `v` the cubic of
+/// Bézier controls `[0.5, -0.05, 0.4, 0.5]` (inside: `B0 + B3 >= 1/4`, `B1 <= 4/9`), its
+/// exact image a quartic. The pin's Hermite drop sends a control of the span starting on
+/// that side out of the domain, and its straightened pole polygon is not proved there. Here
+/// the uv is the certified nearest point and every span's gap is certified in 3-D, so no
+/// pole polygon is made: the fit is within each aim, and its image within it of the
+/// quartic's closed form.
+#[test]
+fn a_curve_leaving_a_nearly_collapsed_side_fits_within_each_aim() {
+    let eps = 2e-12;
+    let k2 = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    for u in [0.0, 0.5, 1.0] {
+        for v in [0.0, 0.5, 1.0] {
+            pts.push([u, (eps + u) * v, 0.0]);
+        }
+    }
+    let sheet = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(k2(), k2(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
+    ));
+    // (eps + t) v(t) in Bernstein form: the product of [eps, 1 + eps] and v's controls.
+    let v = [0.5, -0.05, 0.4, 0.5];
+    let points: Vec<[f64; 3]> = [0.0, 0.25, 0.5, 0.75, 1.0]
+        .iter()
+        .enumerate()
+        .map(|(i, &t)| {
+            let left = v.get(i).map_or(0.0, |&c| c * (1.0 - t) * eps);
+            let right = i
+                .checked_sub(1)
+                .and_then(|j| v.get(j))
+                .map_or(0.0, |&c| c * t * (1.0 + eps));
+            [t, left + right, 0.0]
+        })
+        .collect();
+    let k4 = KnotVector::new(4, vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(k4, points, None).unwrap()));
+    let cubic = |t: f64| {
+        let s = 1.0 - t;
+        v[0] * s * s * s + 3.0 * v[1] * s * s * t + 3.0 * v[2] * s * t * t + v[3] * t * t * t
+    };
+    let truth = |t: f64| Point3::new(t, (eps + t) * cubic(t), 0.0);
+    let stop = Stop::new();
+    let over = span(0.0, 1.0);
+    for within in [1e-6, 1e-8] {
+        let mut budget = Budget::unlimited();
+        let fit = spline_pcurve(
+            &curve,
+            &sheet,
+            over,
+            PcurveAim::within(within),
+            res(1e-9),
+            &mut budget,
+            &stop,
+        )
+        .unwrap_or_else(|e| panic!("{within}: {e:?}"));
+        assert!(fit.bound <= within, "{within}: {}", fit.bound);
+        let pc = fit.curve();
+        let (to_edge, to_truth) = sampled(&sheet, &pc, &curve, truth, over, 2000);
+        assert!(
+            to_edge <= within && to_truth <= within + 1e-12,
+            "{within}: {to_edge} {to_truth}"
+        );
+    }
+}
