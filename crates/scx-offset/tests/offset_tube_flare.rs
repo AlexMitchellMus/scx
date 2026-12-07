@@ -335,12 +335,16 @@ fn a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends() {
 /// end of the offset gate (about a minute) and is refused `Exhausted`. The four pairs of a
 /// plane face and the flare round's offset net that share a smooth line edge, whose traced
 /// branches run beside the edge at 3.5e-5 outside the plane face, are now decided by the
-/// crossing search's plane-face sign bound (PF1931 part 2). Left: a plane/net pair sharing a
-/// line edge settles only at the allowance (possible depth 3.7e-5 against 1e-5), and two net
-/// pairs' intersections are refused `Unresolved` by SSI (PF1931 part 3).
+/// crossing search's plane-face sign bound (PF1931 part 2). The flare shelled alone (the
+/// oracle's term) then left its side plane against its round's offset net, which meet
+/// tangentially along a line edge, at the allowance (possible depth 3.7e-5 against 1e-5),
+/// and the round's net against its other side and top refused `Unresolved` by SSI: the
+/// band's tube along the plane dropped end runs of one piece in eight (9.4 mm) at the open
+/// ends, where no corner ball reaches past 0.26 mm, so the asks met the faces along the
+/// joint. The tube is now cut finer until its runs lie within the ball, and the search reads
+/// the same ball (PF1983, PF1931 part 3).
 /// The pin's whole test takes 116G instructions.
 #[test]
-#[ignore = "PF1931: the offset gate leaves a plane/net pair at the allowance and two SSI refusals (Exhausted)"]
 fn a_tube_joined_to_a_flared_loft_shells_six_thick_open_at_both_ends() {
     let th = 6.0;
     let (b, ends) = joined();

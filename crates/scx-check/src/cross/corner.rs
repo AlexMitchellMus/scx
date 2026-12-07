@@ -612,36 +612,20 @@ pub(super) fn local(
     claim: f64,
     least: f64,
 ) -> Local {
-    let Some(vx) = body.vertex(vertex) else {
-        return Local::Open;
-    };
-    let v = vx.point();
     // The room the inner disc's bound has (module doc, "The inner disc").
     let room = allowed - gap;
     if room.is_nan() || room <= 0.0 {
         return Local::Open;
     }
-    let (Some(fa), Some(fb)) = (foot(a, vertex), foot(b, vertex)) else {
-        return Local::Open;
-    };
-    let feet = [fa, fb];
-    let own = [a.uv_box(), b.uv_box()];
-    // The plane: the first face's tangent plane at the vertex's foot.
-    let Some(n) = sa
-        .normal(feet[0], [Approach::Above; 2])
-        .map(scx_num::vector3d::UnitVec3::as_vec)
+    let Some(At {
+        v,
+        feet,
+        own,
+        frame: [e1, e2, n],
+    }) = at_vertex(body, [a, b], [sa, sb], vertex)
     else {
         return Local::Open;
     };
-    let seed = if n.x.abs() < 0.6 {
-        Vec3::new(1.0, 0.0, 0.0)
-    } else {
-        Vec3::new(0.0, 1.0, 0.0)
-    };
-    let Some(e1) = (seed - n * seed.dot(n)).normalized().map(Vec3::from) else {
-        return Local::Open;
-    };
-    let e2 = n.cross(e1);
     // The ball (module doc, "The ball"): past the rim angle's radius and four times the
     // reach out to which the faces may stay within the claim and allowance of each other,
     // cut to the nearest boundary edge that does not end at the vertex.
@@ -651,16 +635,7 @@ pub(super) fn local(
     };
     #[allow(clippy::cast_precision_loss)]
     let rim = fmath::sin((RIM_DEGREES as f64).to_radians());
-    let ends_here = |bd: &Bound<'_>| {
-        body.edge(bd.edge)
-            .is_some_and(|e| e.start().id() == vertex || e.end().id() == vertex)
-    };
-    let cap = bounds
-        .iter()
-        .flat_map(|x| x.iter())
-        .filter(|bd| !ends_here(bd))
-        .map(|bd| box_lower(v, &bd.bx))
-        .fold(f64::INFINITY, f64::min);
+    let cap = cap(bounds, body, vertex, v);
     // The reach's term stops half way to the cap: an edge from the vertex ends on another
     // edge at least the cap away, so it leaves a ball of half that before it ends (an
     // osculating pair, whose reach has no bound, would otherwise lie whole in the ball). It
@@ -887,6 +862,83 @@ pub(super) fn local(
     } else {
         Local::Open
     }
+}
+
+/// The vertex, the two faces' feet at it and uv boxes, and the plane a ball there is read
+/// over (module doc, "The plane"): the first face's tangent plane at its foot, `e1, e2, n`.
+struct At {
+    v: Point3,
+    feet: [Point2; 2],
+    own: [Option<Extent2d>; 2],
+    frame: [Vec3; 3],
+}
+
+/// [`At`] for faces `a` and `b` (read as `sa` and `sb`) at `vertex`; `None` where a face has
+/// no foot there or the first has no normal at its foot.
+fn at_vertex(
+    body: &Brep,
+    [a, b]: [Face<'_>; 2],
+    [sa, _]: [&Surface; 2],
+    vertex: VertexId,
+) -> Option<At> {
+    let v = body.vertex(vertex)?.point();
+    let feet = [foot(a, vertex)?, foot(b, vertex)?];
+    let n = sa
+        .normal(feet[0], [Approach::Above; 2])
+        .map(scx_num::vector3d::UnitVec3::as_vec)?;
+    let seed = if n.x.abs() < 0.6 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
+    let e1 = Vec3::from((seed - n * seed.dot(n)).normalized()?);
+    Some(At {
+        v,
+        feet,
+        own: [a.uv_box(), b.uv_box()],
+        frame: [e1, n.cross(e1), n],
+    })
+}
+
+/// The farthest a ball about `vertex` can reach and still be read (module doc, "The ball"),
+/// for the band module to keep a tube's dropped end run there within (row `PF1983`): the
+/// [`cap`] to the nearest other edge, and `1 / (4 kappa)`, past which a face may not stay a
+/// graph over the plane (`kappa` the larger of the heights' Hessians at the feet, as
+/// [`local`] reads it against the allowance alone). A run reaching further leaves part of
+/// itself outside every ball the geometry can prove, where the asks meet the faces along
+/// their joint. `None` where the plane or the Hessians cannot be read there: sizing only.
+pub(super) fn widest(
+    body: &Brep,
+    faces: [Face<'_>; 2],
+    surfaces: [&Surface; 2],
+    bounds: [&[Bound<'_>]; 2],
+    vertex: VertexId,
+    allowed: f64,
+) -> Option<f64> {
+    let At {
+        v,
+        feet,
+        own,
+        frame,
+    } = at_vertex(body, faces, surfaces, vertex)?;
+    let (_, kappa) = meet_reach(surfaces, own, feet, frame, allowed)?;
+    Some((0.25 / kappa).min(cap(bounds, body, vertex, v)))
+}
+
+/// The farthest a ball about `vertex` (at `v`) may reach (module doc, "The ball"): a lower
+/// bound on the distance from `v` to every boundary edge in `bounds` (both faces') that does
+/// not end at `vertex`, from the edges' certified boxes.
+fn cap(bounds: [&[Bound<'_>]; 2], body: &Brep, vertex: VertexId, v: Point3) -> f64 {
+    let ends_here = |bd: &Bound<'_>| {
+        body.edge(bd.edge)
+            .is_some_and(|e| e.start().id() == vertex || e.end().id() == vertex)
+    };
+    bounds
+        .iter()
+        .flat_map(|x| x.iter())
+        .filter(|bd| !ends_here(bd))
+        .map(|bd| box_lower(v, &bd.bx))
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// A uv box of face `f` (of uv box `uv`) about `vertex`'s foot whose image lies within `r`

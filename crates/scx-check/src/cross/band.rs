@@ -111,6 +111,14 @@
 //! up to [`MAX_FINER`] are tried for one that drops less; the first proved band is taken
 //! where none does. Sizing chosen from the geometry, not after a refusal.
 //!
+//! **Runs within the ball** (row `PF1983`). The same is done where a dropped run reaches past
+//! the farthest a corner ball at that end can be read (`corner::widest`: the nearest other
+//! edge, and the radius past which a face may stop being a graph over the ball's plane). The
+//! run is left to the asks, and the ball's hole takes it out only where the ball reaches past
+//! it; beyond it the asks meet the faces along the joint, where they touch (a flared loft's
+//! offset side plane against its round's offset net, dropping 9.4 mm at eight pieces where a
+//! ball reads to 0.26 mm). Where the ball cannot be read at all, nothing changes.
+//!
 //! **Closed edges.** On a ring the pieces either side of where it starts meet in space at
 //! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
@@ -125,6 +133,8 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
+
+use super::Bound;
 
 mod tube;
 
@@ -408,6 +418,7 @@ pub(super) fn banded(
     surfaces: [&Surface; 2],
     boxes: [Extent2d; 2],
     ends: [&[Extent2d]; 2],
+    bounds: [&[Bound<'_>]; 2],
     shared: &[EdgeId],
     allowed: f64,
     budget: &mut Budget,
@@ -415,7 +426,10 @@ pub(super) fn banded(
     shared
         .iter()
         .filter_map(|&e| {
-            band_of(body, faces, surfaces, boxes, ends, e, allowed, budget).map(|b| (e, b))
+            band_of(
+                body, faces, surfaces, boxes, ends, bounds, e, allowed, budget,
+            )
+            .map(|b| (e, b))
         })
         .collect()
 }
@@ -432,6 +446,7 @@ fn band_of(
     surfaces: [&Surface; 2],
     boxes: [Extent2d; 2],
     ends: [&[Extent2d]; 2],
+    bounds: [&[Bound<'_>]; 2],
     e: EdgeId,
     allowed: f64,
     budget: &mut Budget,
@@ -605,6 +620,19 @@ fn band_of(
     let ends_reach = sides.each_ref().map(|s| {
         [t0, t1].map(|t| super::narrow::reach(s.surface(), s.pcurve(), t, curve.point(t), s.ends))
     });
+    // How far the corner ball at each end of the edge can reach (`corner::widest`): a tube
+    // dropping a longer end run there leaves part of the run outside every ball the
+    // geometry proves, so the asks meet the faces along the joint, where they touch
+    // (row `PF1983`: a flared loft's offset side plane against its round's offset net,
+    // whose runs of one piece in eight reached 9.4 mm, where a ball at the vertex is read to
+    // 0.26 mm, the round's offset bending away from the plane past it). A finer count is
+    // taken where it drops less, as for a narrow end. Sizing only, decided from the
+    // geometry before anything is asked.
+    // perf: row PF1983 (SD row to come): finer counts up to `MAX_FINER` where a run passes
+    // the ball, cut back by `within` where none could; the two-thick tube/flare shell went
+    // 512G -> 1267G instructions:u (its gate's bands, four edges to 2048 pieces).
+    let widest = [edge.start(), edge.end()]
+        .map(|v| super::corner::widest(body, faces, surfaces, bounds, v.id(), allowed));
     let mut first = None;
     let mut n = FIRST_PIECES;
     while n <= MAX_PIECES || (first.is_some() && n <= MAX_FINER) {
@@ -622,10 +650,9 @@ fn band_of(
                 .iter()
                 .zip(ends_reach.iter().rev())
                 .any(|((_, dropped), reach)| {
-                    dropped
-                        .iter()
-                        .zip(reach)
-                        .any(|(&d, r)| r.is_some_and(|r| d > r))
+                    dropped.iter().zip(reach).zip(&widest).any(|((&d, r), w)| {
+                        r.is_some_and(|r| d > r) || w.is_some_and(|w| d > w && within(d, n, w))
+                    })
                 });
             let [ta, tb] = tubes;
             let [sa, sb] = stretches;
@@ -647,6 +674,15 @@ fn band_of(
         n *= 2;
     }
     first
+}
+
+/// Whether a dropped run reaching `d` at `n` pieces could come within `w` by [`MAX_FINER`]
+/// pieces, as a runs reach goes with its pieces length (row `PF1983`): where it could not
+/// (a ball that reads nowhere, `w` zero), no finer count is tried for it. Sizing only.
+fn within(d: f64, n: usize, w: f64) -> bool {
+    #[allow(clippy::cast_precision_loss)]
+    let shrink = n as f64 / MAX_FINER as f64;
+    d * shrink <= w
 }
 
 /// A certified bound, in mm, on how far the image `S(p(t))` of the pcurve `p` on `surface`
@@ -1252,6 +1288,19 @@ mod tests {
     /// tube along it, the sphere's proved on its periodic cover (row PF1541; before, a crease
     /// and a closed surface had no tube, and the pair was asked whole).
     #[test]
+    fn a_run_is_cut_finer_only_where_the_finest_count_could_bring_it_within_the_ball() {
+        // Halving the pieces halves the run: 9.4 mm at eight pieces is 9.4 / 256 = 0.037 mm
+        // at MAX_FINER, within a 0.26 mm ball (the six-thick shell's flare), and 0.15 mm at
+        // 1024 is 0.078 at 2048, within 0.14; a ball reading nowhere is never reached.
+        assert_eq!(MAX_FINER, 2048);
+        assert!(within(9.4, 8, 0.26));
+        assert!(within(0.156, 1024, 0.143));
+        assert!(!within(0.156, 1024, 0.07));
+        assert!(!within(0.018, 1024, 0.0));
+        assert!(within(0.0, 8, 0.0));
+    }
+
+    #[test]
     fn a_crease_on_a_closed_surface_is_banded_by_tubes() {
         use scx_testkit::bodies::made;
         let doc = scx_brep::Document::default();
@@ -1286,6 +1335,7 @@ mod tests {
             })
             .collect();
         let [e] = shared[..] else { unreachable!() };
+        let bounds = faces.map(|f| super::super::bounds(f).unwrap_or_else(|| unreachable!()));
         let mut budget = Budget::unlimited();
         let strips = band_of(
             body,
@@ -1293,6 +1343,7 @@ mod tests {
             surfaces,
             boxes,
             [&[], &[]],
+            [&bounds[0], &bounds[1]],
             e,
             1e-5,
             &mut budget,
