@@ -121,8 +121,10 @@ pub enum Route {
     /// halves of its filled body behind and ahead of the motion's start plane and the band
     /// its meridian section sweeps (`sweep_revolved`; one revolve for a whole turn).
     Revolved,
-    /// A turn of a body bounded by planes at any angle to the axis: the body and the solid
-    /// each front piece of its faces sweeps (`sweep_turn_planes`, the pin's prism route).
+    /// A turn of a body bounded by planes at any angle to the axis, or with curved faces
+    /// on quadrics and tori that is not one body of revolution: the body and the solid each
+    /// front piece of its faces sweeps (`sweep_turn_planes`, `sweep_turn_faces`, the pin's
+    /// prism route).
     TurnFaces,
     /// A drum (a cylinder closed by caps square to its axis) slid at an angle to its axis:
     /// the boundary of the body summed with the motion, written face by face with no union
@@ -346,6 +348,20 @@ pub enum SweepSolidUnsupported {
         /// The torus face.
         face: FaceId,
     },
+    /// Under a turn, a cylinder, cone or torus face about an axis that neither meets nor
+    /// parallels the turn's: its characteristic is no line or circle (the pin's
+    /// `SkewAxes`).
+    SkewAxes {
+        /// The face.
+        face: FaceId,
+    },
+    /// Under a turn, a front face whose solid may be met more than twice by one circle
+    /// about the axis, so it may cross itself: a torus about an axis that meets the turn's
+    /// (the pin's `prism_embeds` refusal).
+    TurnCrosses {
+        /// The face.
+        face: FaceId,
+    },
     /// Under a screw, a face is not a plane bounded by straight edges.
     ScrewFace {
         /// The face.
@@ -524,6 +540,10 @@ impl SweepSolidError {
             }
             Self::Unsupported(SweepSolidUnsupported::Wrap) => "sweep_solid_wrap",
             Self::Unsupported(SweepSolidUnsupported::Segment { .. }) => "sweep_solid_segment_kind",
+            Self::Unsupported(SweepSolidUnsupported::SkewAxes { .. }) => "sweep_solid_skew_axes",
+            Self::Unsupported(SweepSolidUnsupported::TurnCrosses { .. }) => {
+                "sweep_solid_turn_crosses"
+            }
             Self::Unsupported(SweepSolidUnsupported::ScrewFace { .. }) => "sweep_solid_screw_face",
             Self::Unsupported(SweepSolidUnsupported::ScrewCrosses { .. }) => {
                 "sweep_solid_screw_crosses"
@@ -692,6 +712,14 @@ impl fmt::Display for SweepSolidError {
             Self::Unsupported(SweepSolidUnsupported::TorusSlide { .. }) => write!(
                 f,
                 "sweep_solid: a face on a torus is slid other than square to a body of revolution's axis, not swept yet"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::SkewAxes { .. }) => write!(
+                f,
+                "sweep_solid: a curved face is turned about an axis skew to its own, which has no exact characteristic yet"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::TurnCrosses { .. }) => write!(
+                f,
+                "sweep_solid: a torus face turned about an axis meeting its own may be carried across itself, not swept"
             ),
             Self::Unsupported(SweepSolidUnsupported::ScrewFace { .. }) => write!(
                 f,
