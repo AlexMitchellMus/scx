@@ -22,10 +22,12 @@
 //!
 //! A crown at G1 or G2 takes the pin's general fill whatever the loop ([`scx_make::iso_fill`],
 //! PF1848), crowned along its own normals clear of the rows its sides hold; at G0 through
-//! points it is refused as the pin refuses it.
+//! points it is refused as the pin refuses it; at G0 with none (the pin's
+//! `patch_edges_crowned`) a planar loop is its plane, any other the height field crowned
+//! ([`scx_repair::patch_loop`]).
 //!
 //! What the pin's general fill does beyond that is refused by name as unsupported, the work
-//! Open in 88 PT32 as built: the plain crowned patch, points to pass through on a loop that
+//! Open in 88 PT32 as built: points to pass through on a loop that
 //! bounds no height field and that the general fill's layouts do not take, G3 and G4, and
 //! orders that differ edge to edge.
 
@@ -162,13 +164,6 @@ pub enum FillCause {
         /// How many.
         count: usize,
     },
-    /// A crown other than zero on the plain patch (G0 everywhere, no points: the pin's
-    /// crowned height field, `patch_edges_crowned`) has no fill here yet. A crown beside a
-    /// G1 or G2 side takes the general fill ([`scx_repair::patch_loop`], PF1848).
-    Crowned {
-        /// The crown.
-        crown: f64,
-    },
     /// The hole was not patched.
     Patch(RepairError),
 }
@@ -182,10 +177,9 @@ impl Caused for FillCause {
             | Self::Points { .. }
             | Self::NoEdgeAt { .. }
             | Self::NotOnLoop { .. } => ErrorKind::Refused,
-            Self::Order { .. }
-            | Self::MixedOrders
-            | Self::ThroughPoints { .. }
-            | Self::Crowned { .. } => ErrorKind::Unsupported,
+            Self::Order { .. } | Self::MixedOrders | Self::ThroughPoints { .. } => {
+                ErrorKind::Unsupported
+            }
             Self::Nearest { cause, .. } => cause.kind(),
             Self::Patch(cause) => cause.kind(),
         }
@@ -203,7 +197,6 @@ impl Caused for FillCause {
             Self::Order { .. } => "fill_order",
             Self::MixedOrders => "fill_mixed_orders",
             Self::ThroughPoints { .. } => "fill_through_points",
-            Self::Crowned { .. } => "fill_crowned",
             Self::Patch(cause) => cause.name(),
         }
     }
@@ -246,7 +239,6 @@ impl fmt::Display for FillCause {
             Self::ThroughPoints { count } => {
                 write!(f, "not supported yet: a patch through {count} points")
             }
-            Self::Crowned { crown } => write!(f, "not supported yet: a patch crowned {crown}"),
             Self::Patch(cause) => write!(f, "the hole was not patched: {cause}"),
         }
     }
@@ -290,8 +282,7 @@ fn fail(stage: Stage, cause: FillCause) -> Error {
 /// At [`Stage::Params`], [`FillCause::Picks`], [`FillCause::Crown`],
 /// [`FillCause::EdgePicks`] and [`FillCause::Points`] for a spec out of range,
 /// [`FillCause::NoEdgeAt`] and [`FillCause::NotOnLoop`] for picks off the edges, and the
-/// unsupported [`FillCause::Order`], [`FillCause::MixedOrders`] and
-/// [`FillCause::Crowned`]; at [`Stage::Select`], [`FillCause::Nearest`]; at [`Stage::Make`],
+/// unsupported [`FillCause::Order`] and [`FillCause::MixedOrders`]; at [`Stage::Select`], [`FillCause::Nearest`]; at [`Stage::Make`],
 /// [`FillCause::Patch`] with [`scx_repair::patch_loop`]'s causes, and the unsupported
 /// [`FillCause::ThroughPoints`] for points on a loop the matched fill cannot take; the
 /// contract at the exit.
@@ -341,11 +332,6 @@ pub fn patch_edges(
     let order = orders.first().copied().unwrap_or(spec.continuity);
     if orders.iter().any(|&g| g != order) {
         return Err(params(FillCause::MixedOrders));
-    }
-    // The plain crowned patch (G0, no points: the pin's `patch_edges_crowned`) is not built
-    // yet; a crown beside a G1 or higher side takes the general fill (PF1848).
-    if spec.crown != 0.0 && order == Continuity::G0 && spec.points.is_empty() {
-        return Err(params(FillCause::Crowned { crown: spec.crown }));
     }
     let continuity = match order {
         Continuity::G0 => scx_repair::Continuity::G0,

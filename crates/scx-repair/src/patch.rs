@@ -86,9 +86,14 @@
 //! pin sends every spec but the plain one there), crowned by the pin's `crowned`: its
 //! control points clear of the rows the sides hold move out along its normals by `crown`
 //! times the loop's size. A loop its layouts do not take is refused
-//! (`scx_make::PatchUnsupported::IsoLayout`); at G0 a crown is refused
-//! ([`PatchCause::CrownAtG0`]), through points as the pin refuses it, with none until the
-//! pin's crowned height field is ported.
+//! (`scx_make::PatchUnsupported::IsoLayout`). At G0 with no points (the plain crown, the
+//! pin's `patch_edges_crowned`) a loop certified on a plane is that plane whatever the
+//! crown; any other takes the matched fill at G0 (the pin's plain height field,
+//! `fill::fill_loop`) crowned by the pin's `crown_fill`: control points whose support keeps
+//! clear of the loop move along the plane's normal by `crown` times the domain's diagonal
+//! times the bubble, so the loop does not move ([`Fill::Matched`]); a loop that is no height
+//! field is refused. At G0 through points a crown is refused as the pin refuses it
+//! ([`PatchCause::CrownAtG0`]).
 //!
 //! **A cap on a support** ([`patch_on_face`], the pin's `patch_edges_on_face` and
 //! `supported_cap_chain`, SolidCraft's matched Forms cap, row KC-19). The one loop picked is
@@ -317,7 +322,8 @@ pub fn patch_holes(
 /// with any, at any continuity, by the matched fill through them ([`Fill::Matched`], row
 /// PF1797).
 /// A `crown` other than 0, at G1 or G2, fills it by the pin's general fill crowned
-/// ([`Fill::Iso`], row PF1848).
+/// ([`Fill::Iso`], row PF1848); at G0 with no points by a plane, or else the height field
+/// crowned ([`Fill::Matched`]).
 ///
 /// # Errors
 ///
@@ -345,9 +351,9 @@ pub fn patch_loop(
     if !(scx_make::MIN_CROWN..=scx_make::MAX_CROWN).contains(&crown) {
         return refuse(PatchCause::Crown { crown });
     }
-    // The pin's general fill crowns only beside a G1 or higher side; its plain crowned
-    // height field (`patch_edges_crowned`) is not built here yet (PF1848).
-    if crown != 0.0 && continuity == Continuity::G0 {
+    // The pin's general fill crowns only beside a G1 or higher side; at G0 with no points
+    // the crown is its plain crowned height field (`patch_edges_crowned`).
+    if crown != 0.0 && continuity == Continuity::G0 && !points.is_empty() {
         return refuse(PatchCause::CrownAtG0 {
             crown,
             points: points.len(),
@@ -816,7 +822,9 @@ fn place(
         Route::Support(on) => return place_on(body, t, runs, on, doc, budget, stop),
     };
     let Asked {
-        continuity, points, ..
+        continuity,
+        points,
+        crown,
     } = asked;
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
     let mut sides = Vec::with_capacity(runs.len());
@@ -881,6 +889,19 @@ fn place(
             raised: Vec::new(),
             matched: None,
         });
+    }
+    // The plain crown (G0, no points): the pin's crowned height field (`fill::fill_loop`'s
+    // crown, `patch_edges_crowned`), the matched fill at G0 crowned; a loop that is no height
+    // field over its plane is refused, as the pin refuses it (a plane is taken above,
+    // whatever the crown).
+    if crown != 0.0 {
+        return match place_matched(body, t, runs, face_sides, asked, doc, budget, stop)? {
+            Some(placed) => Ok(placed),
+            None => Err(Fail::Item(PatchCause::Patch {
+                edges,
+                cause: PatchError::Unsupported(scx_make::PatchUnsupported::NotHeightField),
+            })),
+        };
     }
     let patch: Vec<PatchSide> = sides
         .iter()
@@ -1125,7 +1146,8 @@ fn place_matched(
         crown,
     } = asked;
     let g2 = continuity == Continuity::G2;
-    let crowned = crown != 0.0;
+    // A crown beside a G1 or G2 side is the general fill's; at G0 the height field's.
+    let crowned = crown != 0.0 && continuity != Continuity::G0;
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
     let zone = doc.resolution().zone();
     let mut sides = Vec::with_capacity(runs.len());
@@ -1355,6 +1377,7 @@ fn place_matched(
             f64::INFINITY
         },
         points,
+        crown,
     };
     let fill = fill_matched(n, &mut stations, &spec, budget, stop)
         .map_err(|e| failed(e, edges.clone()))?;
