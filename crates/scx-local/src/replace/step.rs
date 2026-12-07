@@ -123,22 +123,26 @@ pub(super) struct Ring {
     wall: RingWall,
 }
 
-/// An open arc step's rails: the old circle carried along its axis onto the first face's new
-/// plane and onto the second's, both run as the edge ran, and the second rail's interval
-/// between the new vertices. The wall between them is the cylinder of the circle's radius.
-#[derive(Clone, Copy)]
+/// An open arc step's rails: the old circle or ellipse carried along its axis onto the first
+/// face's new plane and onto the second's, both run as the edge ran, the first rail's
+/// interval (the edge's) and the second's between the new vertices. The wall between them is
+/// the cylinder of the circle's radius, or the ellipse's elliptic cylinder.
+#[derive(Clone)]
 pub(super) struct Rails {
-    rails: [Circle; 2],
+    curves: [Curve; 2],
+    high: Extent1d,
     low: Extent1d,
 }
 
 /// The wall a step's ends are read against: the plane through a straight edge along the
-/// first face's normal (a point and its normal), or the cylinder over an arc (its axis and
-/// radius).
+/// first face's normal (a point and its normal), the cylinder over a circle's arc (its axis
+/// and radius), or the elliptic cylinder over an ellipse's arc (its axis direction: its
+/// rulings run along it).
 #[derive(Clone, Copy)]
 enum Wall {
     Plane((Point3, Vec3)),
     Band((Point3, Vec3), f64),
+    Slid(Vec3),
 }
 
 /// The closed-form wall of a ring.
@@ -257,7 +261,7 @@ impl Step {
     /// ring's first rail.
     pub(super) fn curve(&self) -> Result<Curve, LocalError> {
         match &self.kind {
-            Kind::Open(_, Some(arc)) => Ok(Curve::Circle(arc.rails[0])),
+            Kind::Open(_, Some(arc)) => Ok(arc.curves[0].clone()),
             Kind::Open([a, b], None) => Ok(Curve::Line(
                 Line::new(a.high, b.high - a.high).map_err(LocalDefect::Curve)?,
             )),
@@ -267,18 +271,19 @@ impl Step {
 }
 
 /// A straight edge, or an open arc, a step may cross: its two faces as its fins run, its old
-/// ends, each face's support plane after the change, and an arc's circle and interval.
-#[derive(Clone, Copy)]
+/// ends, each face's support plane after the change, and an arc's circle or ellipse and
+/// interval.
+#[derive(Clone)]
 struct Straight {
     faces: [FaceId; 2],
     at: [Point3; 2],
     planes: [(Point3, Vec3); 2],
-    arc: Option<(Circle, Extent1d)>,
+    arc: Option<(Curve, Extent1d)>,
 }
 
 impl Straight {
     /// The faces, and their planes, the other way round.
-    const fn swapped(self) -> Self {
+    fn swapped(self) -> Self {
         Self {
             faces: [self.faces[1], self.faces[0]],
             at: self.at,
@@ -288,13 +293,18 @@ impl Straight {
     }
 
     /// The wall: the plane through the old edge along the first face's normal, or an arc's
-    /// cylinder (its circle's axis and radius).
+    /// cylinder (its circle's axis and radius, or an ellipse's axis).
     fn wall(&self) -> Option<Wall> {
-        if let Some((c, _)) = self.arc {
-            return Some(Wall::Band(
-                (c.frame().origin(), *c.frame().z()),
-                c.radius().mm(),
-            ));
+        match &self.arc {
+            Some((Curve::Circle(c), _)) => {
+                return Some(Wall::Band(
+                    (c.frame().origin(), *c.frame().z()),
+                    c.radius().mm(),
+                ));
+            }
+            Some((Curve::Ellipse(c), _)) => return Some(Wall::Slid(*c.frame().z())),
+            Some(_) => return None,
+            None => {}
         }
         let run = self.at[1] - self.at[0];
         let normal = self.planes[0].1.cross(run).normalized()?;
@@ -302,20 +312,15 @@ impl Straight {
     }
 }
 
-/// An arc's rails: its circle `c` (over `interval`) carried along the axis onto each face's
-/// new plane `planes` (module docs), and the second rail's interval between the corners
-/// `low`; `None` where a rail cannot be made.
+/// An arc's rails: its circle or ellipse `c` (over `interval`) carried along the axis onto
+/// each face's new plane `planes` (module docs), and the second rail's interval between the
+/// corners `low`; `None` where a rail cannot be made.
 fn rails(
-    (c, interval): (Circle, Extent1d),
+    (c, interval): (&Curve, Extent1d),
     planes: [(Point3, Vec3); 2],
     low: [Point3; 2],
 ) -> Option<Rails> {
-    let (o, z) = (c.frame().origin(), *c.frame().z());
-    let rail = |(q, _): (Point3, Vec3)| {
-        let moved = Frame::new(o + z * (q - o).dot(z), z, *c.frame().x())?;
-        Circle::new(moved, c.radius(), c.sense()).ok()
-    };
-    let (Some(r0), Some(r1)) = (rail(planes[0]), rail(planes[1])) else {
+    let (Some(r0), Some(r1)) = (carried(c, planes[0].0), carried(c, planes[1].0)) else {
         return None;
     };
     // The corners' angles on the second rail, the first nearest the old start and the
@@ -325,16 +330,73 @@ fn rails(
     let t0 = t0 + turn * ((interval.min() - t0) / turn).round();
     let t1 = t0 + (angle(&r1, low[1]) - t0).rem_euclid(turn);
     Extent1d::new(t0, t1).map(|low| Rails {
-        rails: [r0, r1],
+        curves: [r0, r1],
+        high: interval,
         low,
     })
 }
 
-/// The angle of `p` about circle `c`'s axis, as `c` runs.
-fn angle(c: &Circle, p: Point3) -> f64 {
-    let d = p - c.frame().origin();
-    let y = c.frame().y().as_vec() * c.sense().sign();
-    scx_num::fmath::atan2(d.dot(y), d.dot(c.frame().x().as_vec()))
+/// The frame of a circle or an ellipse, and its reach from its centre (its larger semi-axis);
+/// `None` for another curve.
+fn conic_frame(c: &Curve) -> Option<(Frame, f64)> {
+    match c {
+        Curve::Circle(k) => Some((*k.frame(), k.radius().mm())),
+        Curve::Ellipse(k) => Some((*k.frame(), k.semi_x().mm().max(k.semi_y().mm()))),
+        _ => None,
+    }
+}
+
+/// The circle or ellipse `c` carried along its axis onto the plane through `q` square to it,
+/// its axes and sense kept; `None` for another curve.
+fn carried(c: &Curve, q: Point3) -> Option<Curve> {
+    let (frame, _) = conic_frame(c)?;
+    let (o, z) = (frame.origin(), *frame.z());
+    let moved = Frame::new(o + z * (q - o).dot(z), z, *frame.x())?;
+    match c {
+        Curve::Circle(k) => Circle::new(moved, k.radius(), k.sense())
+            .ok()
+            .map(Curve::Circle),
+        Curve::Ellipse(k) => Ellipse::new(moved, k.semi_x(), k.semi_y(), k.sense())
+            .ok()
+            .map(Curve::Ellipse),
+        _ => None,
+    }
+}
+
+/// The angle of `p` about the circle's or ellipse's `c` axis, as `c` runs (an ellipse's own
+/// parameter: the angle of `p` scaled onto the unit circle along its axes).
+fn angle(c: &Curve, p: Point3) -> f64 {
+    let (frame, (a, b), sense) = match c {
+        Curve::Circle(k) => (*k.frame(), (1.0, 1.0), k.sense()),
+        Curve::Ellipse(k) => (*k.frame(), (k.semi_x().mm(), k.semi_y().mm()), k.sense()),
+        _ => return f64::NAN,
+    };
+    let d = p - frame.origin();
+    let y = frame.y().as_vec() * sense.sign();
+    scx_num::fmath::atan2(d.dot(y) / b, d.dot(frame.x().as_vec()) / a)
+}
+
+/// The wall slid from the rail `rail` over `range` by `down` (onto the other rail), as the
+/// procedural extrusion of the rail itself, facing `S_u x S_v` where `flip` is false (`v` in
+/// `[0, 1]`) and against it where `flip` is true (slid back by `-down` over `v` in `[-1, 0]`):
+/// the pin's ruled wall between two rails one carried along a direction onto the other.
+fn slid_wall(
+    rail: &Curve,
+    range: Extent1d,
+    down: Vec3,
+    flip: bool,
+    edge: EdgeId,
+) -> Result<Surface, LocalError> {
+    let (along, v) = if flip {
+        (-down, Extent1d::new(-1.0, 0.0))
+    } else {
+        (down, Extent1d::new(0.0, 1.0))
+    };
+    let v = v.ok_or_else(|| absent(edge.into()))?;
+    let wall = Extrusion::new(rail, range, along, v)
+        .and_then(Procedural::new)
+        .map_err(|e| LocalDefect::Surface(scx_surface::SurfaceError::Procedural(e)))?;
+    Ok(Surface::Procedural(std::sync::Arc::new(wall)))
 }
 
 /// The plane a ring step reads for surface `x` (the face's old surface `old`, or its new one)
@@ -422,8 +484,8 @@ impl Work<'_, '_> {
             if let [a, b] = found[..]
                 && (a.side != b.side || st.arc.is_some())
             {
-                let rails = if let Some(arc) = st.arc {
-                    let Some(r) = rails(arc, st.planes, [a.low, b.low]) else {
+                let rails = if let Some((c, interval)) = &st.arc {
+                    let Some(r) = rails((c, *interval), st.planes, [a.low, b.low]) else {
                         continue;
                     };
                     Some(r)
@@ -479,7 +541,7 @@ impl Work<'_, '_> {
         };
         let arc = match curve {
             Curve::Line(_) => None,
-            Curve::Circle(c) => Some((*c, *interval)),
+            Curve::Circle(_) | Curve::Ellipse(_) => Some((curve.clone(), *interval)),
             _ => return Ok(None),
         };
         if ends[0] == ends[1] {
@@ -512,18 +574,20 @@ impl Work<'_, '_> {
         }
         // An arc: both faces planes before and after (no round read by its tangent plane),
         // the circle in the old plane.
-        if let Some((c, _)) = arc {
+        if let Some((c, _)) = &arc {
             let flat = |s: Option<&Surface>| matches!(s, Some(Surface::Plane(_)));
-            let r = c.radius().mm();
+            let Some((frame, r)) = conic_frame(c) else {
+                return Ok(None);
+            };
             let square =
                 o0.1.normalized()
-                    .is_some_and(|n| c.frame().z().cross(*n).length() * r <= self.tol);
+                    .is_some_and(|n| frame.z().cross(*n).length() * r <= self.tol);
             if !flat(body.face(f0).map(scx_brep::Face::surface))
                 || !flat(body.face(f1).map(scx_brep::Face::surface))
                 || !flat(Some(self.surface_of(f0)?))
                 || !flat(Some(self.surface_of(f1)?))
                 || !square
-                || (c.frame().origin() - o0.0).dot(o0.1).abs() > self.tol
+                || (frame.origin() - o0.0).dot(o0.1).abs() > self.tol
             {
                 return Ok(None);
             }
@@ -703,11 +767,7 @@ impl Work<'_, '_> {
         new: [(Point3, Vec3); 2],
     ) -> Option<([Curve; 2], RingWall)> {
         // The conic's frame, and its reach from its centre (the larger semi-axis).
-        let (frame, reach) = match conic {
-            Curve::Circle(c) => (*c.frame(), c.radius().mm()),
-            Curve::Ellipse(el) => (*el.frame(), el.semi_x().mm().max(el.semi_y().mm())),
-            _ => return None,
-        };
+        let (frame, reach) = conic_frame(conic)?;
         let at = [
             conic.point(interval.min()),
             conic.point(interval.min() + core::f64::consts::PI),
@@ -723,21 +783,7 @@ impl Work<'_, '_> {
         {
             return None;
         }
-        let c = frame.origin();
-        let z = *frame.z();
-        let rail = |(q, _): (Point3, Vec3)| {
-            let moved = Frame::new(c + z * (q - c).dot(z), z, *frame.x())?;
-            match conic {
-                Curve::Circle(k) => Circle::new(moved, k.radius(), k.sense())
-                    .ok()
-                    .map(Curve::Circle),
-                Curve::Ellipse(el) => Ellipse::new(moved, el.semi_x(), el.semi_y(), el.sense())
-                    .ok()
-                    .map(Curve::Ellipse),
-                _ => None,
-            }
-        };
-        let rails = [rail(new[0])?, rail(new[1])?];
+        let rails = [carried(conic, new[0].0)?, carried(conic, new[1].0)?];
         let wall = match (conic, &rails[0]) {
             (Curve::Circle(k), Curve::Circle(r0)) => RingWall::Band(*r0.frame(), k.radius()),
             _ => RingWall::Slid,
@@ -999,7 +1045,30 @@ impl Work<'_, '_> {
             ),
             (_, Wall::Plane(w)) => self.planes_line(plane(side)?, w, at),
             (_, Wall::Band(axis, r)) => self.wall_ruling(axis, r, plane(side)?, planes, old),
+            (_, Wall::Slid(axis)) => self.slid_ruling(axis, plane(side)?, planes, old),
         }
+    }
+
+    /// The ruling through the old vertex `old` of a wall slid along `axis` (an ellipse's
+    /// elliptic cylinder, whose rails are the old curve carried along its axis), where it lies
+    /// in the plane `cut` over the step's height (between the new planes `planes`): the line
+    /// through `old` along `axis`. Exact: the wall's ruling through a point of its curve is
+    /// that line. `None` where `cut` does not hold it.
+    fn slid_ruling(
+        &self,
+        axis: Vec3,
+        cut: (Point3, Vec3),
+        planes: [(Point3, Vec3); 2],
+        old: Point3,
+    ) -> Option<(Point3, Vec3)> {
+        let n = cut.1.normalized()?;
+        let z = axis.normalized()?;
+        let height = (planes[1].0 - planes[0].0).dot(*z).abs()
+            + (planes[0].0 - old).dot(*z).abs()
+            + (planes[1].0 - old).dot(*z).abs();
+        let along = n.dot(*z).abs() * height <= self.tol;
+        let on = (old - cut.0).dot(*n).abs() <= self.tol;
+        (along && on).then_some((old, *z))
     }
 
     /// The ruling of the cylinder of radius `r` about `axis` (a point and its direction) in
@@ -1040,6 +1109,100 @@ impl Work<'_, '_> {
 
     /// The end `v` of a step where four edges meet (module docs): `others` the three besides
     /// the step edge; `None` where the end is not one this step closes.
+    /// How edge `x` leaves its end `v`: its first and second derivatives there as a curve
+    /// run out of `v`; `None` for a closed edge, one not at `v` or with no curve.
+    fn leaving(&self, x: EdgeId, v: VertexId) -> Option<[Vec3; 2]> {
+        let edge = self.body.edge(x)?;
+        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            return None;
+        };
+        match edge.geometry().ends {
+            [a, b] if a == b => None,
+            [a, _] if a == v => Some(curve.jet::<2>(interval.min(), Approach::Above).d),
+            [_, b] if b == v => {
+                let [d1, d2] = curve.jet::<2>(interval.max(), Approach::Below).d;
+                Some([-d1, d2])
+            }
+            _ => None,
+        }
+    }
+
+    /// A four-edge end whose fourth edge `mid` (between the side pieces `s0` and `s1`) leaves
+    /// the end vertex `v` (at `old`) off the wall's line (an imprint's edge slanting down the
+    /// side: a leaning cylinder's ruling, or its section by the side, imprinted across a
+    /// block's edge). `leaves` are the first face's edge's, the second's and the fourth's
+    /// first and second derivatives out of `v`. One face stays (its corner, `high` or `low`, is `old`); the end
+    /// runs from there to the moved face's corner, and the side piece of the face that moves
+    /// grows or shrinks over the strip between the old plane and the moved one, beside the
+    /// moved face. The fourth edge must leave the end out of that strip: away from it across
+    /// the old plane, or towards the face that stays; where it leaves along the end's line
+    /// (its tangent's departure from the line over the strip's height within the tolerance,
+    /// a section of a leaning cylinder tangent to its ruling there), it must turn towards the
+    /// face that stays. It then stays where it ends, with the
+    /// face that stays, and the edge up the end runs against the moved face's side piece (the
+    /// pin builds these steps; a fourth edge leaving into the strip would cross the end, and
+    /// the pin refuses those loops crossing). `None` where neither face stays or the fourth
+    /// edge leaves into the strip.
+    fn leaving_end(
+        &self,
+        v: VertexId,
+        old: Point3,
+        [first, second, mid]: [EdgeId; 3],
+        [s0, s1]: [FaceId; 2],
+        [high, low]: [Point3; 2],
+        [[t0, _], [t1, _], [tm, bend]]: [[Vec3; 2]; 3],
+    ) -> Option<End> {
+        let stays_high = high.distance(old) <= self.tol;
+        let stays_low = low.distance(old) <= self.tol;
+        if stays_high == stays_low {
+            return None;
+        }
+        // The run up the end, and the moved face's own edge's direction along the old plane.
+        let (run, beside) = if stays_high {
+            (low - old, t1)
+        } else {
+            (high - old, t0)
+        };
+        let height = run.length();
+        let (Some(run), Some(beside), Some(leaves)) =
+            (run.normalized(), beside.normalized(), tm.normalized())
+        else {
+            return None;
+        };
+        let lateral = leaves.dot(*beside);
+        let away = if lateral.abs() * height <= self.tol {
+            bend.dot(*beside) < 0.0
+        } else {
+            lateral < 0.0
+        };
+        if leaves.dot(*run) >= 0.0 && !away {
+            return None;
+        }
+        Some(if stays_high {
+            End {
+                v,
+                side: s1,
+                second,
+                between: [second, mid],
+                lowered: None,
+                mitre: None,
+                high,
+                low,
+            }
+        } else {
+            End {
+                v,
+                side: s0,
+                second,
+                between: [first, mid],
+                lowered: Some(mid),
+                mitre: None,
+                high,
+                low,
+            }
+        })
+    }
+
     fn four_edge_end(
         &self,
         v: VertexId,
@@ -1096,9 +1259,6 @@ impl Work<'_, '_> {
         let EdgeShape::Curve { curve, interval } = &mid_edge.geometry().shape else {
             return Ok(None);
         };
-        if !matches!(curve, Curve::Line(_)) {
-            return Ok(None);
-        }
         let ends = mid_edge.geometry().ends;
         let far = if ends[0] == v { ends[1] } else { ends[0] };
         if far == v {
@@ -1117,17 +1277,30 @@ impl Work<'_, '_> {
         let line = match wall {
             Wall::Plane(w) => self.planes_line(a, w, at),
             Wall::Band(axis, r) => self.wall_ruling(axis, r, a, planes, old),
+            Wall::Slid(axis) => self.slid_ruling(axis, a, planes, old),
         };
         let Some(line) = line else {
             return Ok(None);
         };
-        let on_line = |p: Point3| (p - line.0).cross(line.1).length() <= self.tol * line.1.length();
-        if !run.iter().all(|&p| on_line(p)) {
-            return Ok(None);
-        }
         let (Some(high), Some(low)) = (meet(line, p0, self.tol), meet(line, p1, self.tol)) else {
             return Ok(None);
         };
+        let on_line = |p: Point3| (p - line.0).cross(line.1).length() <= self.tol * line.1.length();
+        if !matches!(curve, Curve::Line(_)) || !run.iter().all(|&p| on_line(p)) {
+            // The fourth edge leaves the end off the wall's line.
+            let leaves = [first, second, mid].map(|x| self.leaving(x, v));
+            let [Some(t0), Some(t1), Some(tm)] = leaves else {
+                return Ok(None);
+            };
+            return Ok(self.leaving_end(
+                v,
+                old,
+                [first, second, mid],
+                [s0, s1],
+                [high, low],
+                [t0, t1, tm],
+            ));
+        }
         let q = body.vertex(far).ok_or_else(|| absent(far.into()))?.point();
         // The far end lies beyond both corners, not between them nor on one.
         let (th, tl) = ((high - q).dot(line.1), (low - q).dot(line.1));
@@ -1332,32 +1505,20 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
         }
         RingWall::Slid => {
             // The seam: a ruling from the vertex to the new one, at the period's start, as a
-            // band's. The wall is a rail slid onto the other, `S(u, v) = G(u) + v (to - from)`
-            // over `v` in `[0, 1]`, its normal `G' x (to - from)`: the first rail slid down
-            // where that is the loop's normal, else the second slid up.
+            // band's. The wall is the first rail slid onto the second ([`slid_wall`]), facing
+            // the loop's normal.
             let seam = draft.add_edge(EdgeGeom::new(segment(high, low, s.edge)?, [r.v, w]))?;
             draft.derive(seam, Origin::Vertex(r.v)).map_err(lineage)?;
             let g0 = r.rails[0].jet::<1>(r.interval.min(), Approach::Above).d[0];
-            let (generator, along) = if g0.cross(low - high).dot(normal) > 0.0 {
-                (&r.rails[0], low - high)
-            } else {
-                (&r.rails[1], high - low)
-            };
-            let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| absent(s.edge.into()))?;
-            let wall = Extrusion::new(generator, r.interval, along, unit)
-                .and_then(Procedural::new)
-                .map_err(|e| LocalDefect::Surface(scx_surface::SurfaceError::Procedural(e)))?;
+            let flip = g0.cross(low - high).dot(normal) < 0.0;
+            let wall = slid_wall(&r.rails[0], r.interval, low - high, flip, s.edge)?;
             let uses = vec![
                 use_of(s.edge, s0.reversed()),
                 use_of(seam, Sense::Forward),
                 use_of(rail, s1.reversed()),
                 use_of(seam, Sense::Reversed),
             ];
-            draft.add_face(FaceRecord::new(
-                Surface::Procedural(std::sync::Arc::new(wall)),
-                sides_of,
-                vec![LoopRecord::new(uses)],
-            ))?
+            draft.add_face(FaceRecord::new(wall, sides_of, vec![LoopRecord::new(uses)]))?
         }
     };
     draft.derive(face, Origin::Edge(s.edge)).map_err(lineage)?;
@@ -1393,7 +1554,7 @@ fn build_open(
     // arc's second rail.
     let shape = if let Some(r) = arc {
         EdgeShape::Curve {
-            curve: Curve::Circle(r.rails[1]),
+            curve: r.curves[1].clone(),
             interval: r.low,
         }
     } else {
@@ -1452,7 +1613,7 @@ fn build_open(
         .record()
         .sides;
     let surface = if let Some(r) = arc {
-        Surface::Cylinder(arc_wall(r, a, s0, s.edge)?)
+        arc_wall(r, a, s0, s.edge)?
     } else {
         // The wall's normal, from its loop (the corners in loop order, about the front).
         let [c0, c1, c2, _] = corners;
@@ -1481,11 +1642,17 @@ fn build_open(
 /// loop runs along the step edge (against it where the first face runs it forward, sense
 /// `s0`) and then up the end, so its normal there is that direction crossed with the way up,
 /// as a ring's ([`build_ring`]).
-fn arc_wall(r: &Rails, a: End, s0: Sense, edge: EdgeId) -> Result<Cylinder, LocalError> {
-    let [high, _] = r.rails;
-    let t = high.jet::<1>(angle(&high, a.high), Approach::Above).d[0];
-    let t = if s0 == Sense::Forward { -t } else { t };
+fn arc_wall(r: &Rails, a: End, s0: Sense, edge: EdgeId) -> Result<Surface, LocalError> {
+    let [rail, _] = &r.curves;
+    let g = rail.jet::<1>(angle(rail, a.high), Approach::Above).d[0];
+    let t = if s0 == Sense::Forward { -g } else { g };
     let normal = t.cross(a.low - a.high);
+    // An ellipse's wall: the first rail slid onto the second, over both rails' intervals,
+    // facing the loop's normal ([`slid_wall`]).
+    let Curve::Circle(high) = rail else {
+        let flip = g.cross(a.low - a.high).dot(normal) < 0.0;
+        return slid_wall(rail, r.high.union(r.low), a.low - a.high, flip, edge);
+    };
     let o = high.frame().origin();
     let z = *high.frame().z();
     let foot = |p: Point3| o + z * (p - o).dot(z);
@@ -1499,5 +1666,7 @@ fn arc_wall(r: &Rails, a: End, s0: Sense, edge: EdgeId) -> Result<Cylinder, Loca
     } else {
         Sense::Reversed
     };
-    Cylinder::new(frame, high.radius(), sense).map_err(|e| LocalDefect::Surface(e).into())
+    Cylinder::new(frame, high.radius(), sense)
+        .map(Surface::Cylinder)
+        .map_err(|e| LocalDefect::Surface(e).into())
 }

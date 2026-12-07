@@ -189,3 +189,142 @@ fn blends_join_only_below_the_intersection_tolerance() {
     // small blends: capped at the tangency tolerance
     assert!(close(behind_deg(1e-9, 2e-5, 2.0), 2.0));
 }
+
+/// An equal chamfer's offset `d tan(a / 2)` over a wedge span: the middle of the two ends'
+/// offsets, bounded by half their spread and the rounding, so both ends lie within it; one
+/// wedge gives the offset there. A chamfer of two distances takes no span (it keeps the
+/// first-order bound).
+#[test]
+fn an_equal_chamfer_s_offset_covers_its_wedge_span() {
+    use crate::size::Chamfer;
+    use scx_num::units::Length;
+    use scx_surface::blend::Section;
+    let faces = [FaceId::from_raw(0), FaceId::from_raw(1)];
+    let e = EdgeId::from_raw(0);
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))),
+        section: Section::Chord,
+    };
+    let (lo, hi) = (80f64.to_radians(), 100f64.to_radians());
+    let r = chamfer_offsets(&ask, e, faces, [lo, hi]).unwrap();
+    for w in [lo, hi] {
+        let want = fmath::tan(0.5 * w);
+        assert!(
+            (r.value - want).abs() <= r.bound,
+            "{w}: {r:?} against {want}"
+        );
+    }
+    assert!(r.bound < 0.5 * (fmath::tan(0.5 * hi) - fmath::tan(0.5 * lo)) * (1.0 + 1e-12));
+    let one = chamfer_offsets(&ask, e, faces, [lo, lo]).unwrap();
+    assert!(close(one.value, fmath::tan(0.5 * lo)) && one.bound <= 1e-14);
+    assert_eq!(
+        offsets(&ask, e, faces, lo, Some([lo, hi])),
+        Some(([r.value; 2], r.bound))
+    );
+    assert_eq!(offsets(&ask, e, faces, lo, None), None);
+    let distances = BlendAsk {
+        size: Size::Chamfer(Chamfer::Distances {
+            first: Length::from_mm(1.0),
+            second: Length::from_mm(1.0),
+            along: faces[0],
+        }),
+        ..ask
+    };
+    assert_eq!(offsets(&distances, e, faces, lo, Some([lo, hi])), None);
+}
+
+/// #13911's corners: a plate 2 thick whose top outline is an arc of radius 50 into the
+/// corner, then one of radius 40 turning 3.4e-3 degrees further towards the plate, and two
+/// equal chamfers 1 on the arcs whose walls are cylinders, turning past #16627's first-order
+/// angle (1.15e-3 degrees at the size) but with the shared section over the other chamfer.
+/// Their wedges are all square, so the span is a right angle to its rounding, and the
+/// over-side bound joins them (the pin's `join_tolerance_deg` with the chamfers' prepared
+/// offsets); a chamfer of two distances still turns there.
+#[test]
+fn equal_chamfers_join_over_past_the_first_order_angle() {
+    use crate::size::Chamfer;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_make::Span;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_planar::{Region, Segment};
+    use scx_surface::blend::Section;
+    use std::f64::consts::PI;
+
+    let k = 3.4e-3_f64.to_radians();
+    let p = Point2::new;
+    let v = p(0.0, 0.0);
+    let (c1, c2) = (p(0.0, 50.0), p(-40.0 * fmath::sin(k), 40.0 * fmath::cos(k)));
+    let a = c1 + (v - c1).rotate(-PI / 3.0);
+    let e = c2 + (v - c2).rotate(PI / 3.0);
+    let doc = Document::default();
+    let segs = vec![
+        Segment::arc(c1, a, v, Sense::Forward),
+        Segment::arc(c2, v, e, Sense::Forward),
+        Segment::line(e, p(0.0, 60.0)),
+        Segment::line(p(0.0, 60.0), a),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let body = scx_make::extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::from_mm(0.0), Length::from_mm(2.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let near = |q: Point3| {
+        body.edges()
+            .find(|x| match x.shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - q).length() < 1e-6
+                }
+                scx_brep::EdgeShape::Collapsed => false,
+            })
+            .unwrap()
+            .id()
+    };
+    let top = |c: Point2, turn: f64| {
+        let m = c + (v - c).rotate(turn);
+        near(Point3::new(m.x, m.y, 2.0))
+    };
+    let edges = [top(c1, -PI / 6.0), top(c2, PI / 6.0)];
+    let side = near(Point3::new(0.0, 0.0, 1.0));
+    let corner = body
+        .vertices()
+        .find(|x| (x.point() - Point3::new(0.0, 0.0, 2.0)).length() < 1e-9)
+        .unwrap()
+        .id();
+    let join = |size: Size| {
+        let asks = [BlendAsk {
+            edges: edges.to_vec(),
+            size,
+            section: Section::Chord,
+        }];
+        let ask_of: BTreeMap<EdgeId, usize> = edges.iter().map(|&x| (x, 0)).collect();
+        let mut spans = Spans::new(&asks, &ask_of);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let blended = [(edges[0], &asks[0]), (edges[1], &asks[0])];
+        let got = joins_across(&body, corner, blended, side, &mut spans, &mut budget, &stop);
+        (got.unwrap(), spans.found)
+    };
+    let (got, found) = join(Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))));
+    assert_eq!(got, Some(Across::Over));
+    let [(_, Some([lo, hi]))] = found.as_slice() else {
+        panic!("{found:?}")
+    };
+    assert!(
+        (lo - 0.5 * PI).abs() < 1e-12 && (hi - 0.5 * PI).abs() < 1e-12,
+        "{lo} {hi}"
+    );
+    let (got, _) = join(Size::Chamfer(Chamfer::Distances {
+        first: Length::from_mm(1.0),
+        second: Length::from_mm(1.0),
+        along: body.edge(edges[0]).unwrap().fins().next().unwrap().face,
+    }));
+    assert_eq!(got, None);
+}

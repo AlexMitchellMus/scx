@@ -1573,3 +1573,76 @@ fn a_profile_by_laws_drawn_part_way_along_its_path_is_its_start_section() {
         );
     }
 }
+
+/// A region translated round corners along lines and arcs is the exact sweep (PF1973,
+/// `scx_make`'s `along::build_runs`, the pin's translate `sweep_placed`), not the skin: run by
+/// run on the procedural walls, each run starting on the run before's end. Every section is the
+/// profile, so the volume is its area times the rise along the profile's normal (Cavalieri):
+/// a square along an L, a square with a square hole along a path of two corners, and a square
+/// along a line then onto a quarter arc at a corner. Each is one valid solid, exact (no
+/// stations, no Sampled basis), within 1e-9. The skin took them before, Sampled.
+#[test]
+fn a_region_translated_round_corners_is_the_exact_sweep() {
+    use core::f64::consts::FRAC_PI_2;
+    let parallel = Shape {
+        orientation: Orientation::Parallel {
+            least_crossing: 0.0,
+        },
+        ..Shape::PLAIN
+    };
+    let square_hole: Vec<Segment> = square(0.5)
+        .into_iter()
+        .rev()
+        .map(|s| s.reversed())
+        .collect();
+    let holed = Region::new(square(1.5), vec![square_hole], doc().resolution()).unwrap();
+    let plain = Region::new(square(1.0), Vec::new(), doc().resolution()).unwrap();
+    let line_arc = PointPath {
+        pieces: vec![PathPiece::Exact(vec![
+            scx_make::Piece::Line {
+                from: p3(0.0, 0.0, 0.0),
+                to: p3(0.0, 0.0, 6.0),
+            },
+            scx_make::Piece::Arc {
+                centre: p3(3.0, 0.0, 9.0),
+                axis: Vec3::Y.normalized().unwrap(),
+                start: p3(0.0, 0.0, 6.0),
+                angle: FRAC_PI_2,
+            },
+        ])],
+    };
+    for (what, region, path, want) in [
+        (
+            "square along an L",
+            &plain,
+            PointPath::polyline(vec![
+                p3(0.0, 0.0, 0.0),
+                p3(0.0, 0.0, 6.0),
+                p3(3.0, 0.0, 12.0),
+            ]),
+            4.0 * 12.0,
+        ),
+        (
+            "square with a hole, two corners",
+            &holed,
+            PointPath::polyline(vec![
+                p3(0.0, 0.0, 0.0),
+                p3(2.0, 0.0, 5.0),
+                p3(2.0, 3.0, 9.0),
+                p3(0.0, 3.0, 10.0),
+            ]),
+            (9.0 - 1.0) * 10.0,
+        ),
+        (
+            "square along a line onto an arc",
+            &plain,
+            line_arc,
+            4.0 * 12.0,
+        ),
+    ] {
+        let (body, basis, stations) = sweep(region, &Frame::WORLD, &path, parallel).unwrap();
+        assert_eq!((basis, stations), (None, 0), "{what}: the exact sweep");
+        near(volume(&body), want, 1e-9, what);
+        solid(&body);
+    }
+}
