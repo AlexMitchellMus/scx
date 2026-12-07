@@ -78,9 +78,34 @@ fn products_are_the_per_coefficient_products_bit_for_bit() {
         (9, 9, 9, 9),
         (2, 5, 0, 7),
         (33, 35, 35, 33),
+        (3, 3, 3, 3),
+        (1, 1, 2, 1),
+        (2, 4, 3, 2),
+        (4, 3, 1, 4),
     ] {
         let (a, b) = (rng.poly(p, q), rng.poly(r, s));
         same_bits(&a.mul(&b).unwrap(), &reference_mul(&a, &b));
+    }
+}
+
+/// A square (a form times itself, as a distance bound squares each coordinate) is the
+/// per-coefficient product too, whatever the row length of the factor (row SD157: the
+/// products sums take a factors rows of two to five coefficients at fixed length).
+#[test]
+fn squares_are_the_per_coefficient_products_bit_for_bit() {
+    let mut rng = Lcg(2026);
+    for (p, q) in [
+        (0, 0),
+        (3, 3),
+        (1, 2),
+        (2, 3),
+        (4, 4),
+        (5, 1),
+        (3, 6),
+        (7, 7),
+    ] {
+        let a = rng.poly(p, q);
+        same_bits(&a.mul(&a).unwrap(), &reference_mul(&a, &a));
     }
 }
 
