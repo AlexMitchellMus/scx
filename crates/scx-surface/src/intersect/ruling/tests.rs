@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! A line on an end ruling of a screwed line against the closed form: a generator square to
-//! the axis over two turns, one along it over a quarter turn, and lines the route leaves to
-//! the net (row PF1577).
+//! A line on a ruling of a screwed line against the closed form: a generator square to the
+//! axis over two turns, one along it over a quarter turn, and lines the route leaves to the
+//! net (row PF1577); rulings between the ends (PF1684).
 
 #![allow(
     clippy::unwrap_used,
@@ -93,9 +93,14 @@ fn other_lines_and_walls_take_the_net() {
     let turn = Extent1d::new(0.0, 4.0 * PI).unwrap();
     let (s, _) = wall(Point3::new(1.0, 0.0, 0.0), Vec3::X, turn);
     let ce = Extent1d::new(0.0, 1.0).unwrap();
-    // A ruling between the ends, and a line a little off the start ruling.
-    let mid = line(Point3::new(-1.0, 0.0, 3.0), -Vec3::X);
-    assert!(!crate::reads_exactly_along(&mid, &ce, &s));
+    // A line a little off the start ruling, and one at a ruling's height between the ends
+    // turned off it.
+    // (The aslant line is no ruling; the screw-wall form reads it, PF1577.)
+    let aslant = line(Point3::new(0.0, 1.0, 3.0), Vec3::new(1.0, 1.0, 0.0));
+    let Surface::Procedural(q) = &s else {
+        unreachable!()
+    };
+    assert!(Ruling::of(&aslant, &ce, q).is_none());
     let off = line(Point3::new(1.0, 1e-9, 0.0), Vec3::X);
     assert!(!crate::reads_exactly_along(&off, &ce, &s));
     // A generator along the axis over more than a whole turn, and a slanted one.
@@ -128,4 +133,71 @@ fn an_edge_longer_than_the_generator_lies_on_the_wall_over_the_generator() {
     let ce = Extent1d::new(0.0, 1.0).unwrap();
     assert!(crate::reads_exactly_along(&c, &ce, &s));
     assert_eq!(hits(&c, &ce, &s, &se), overlap(0.5, 1.0));
+}
+
+/// PF1684: a line on a ruling between the turn's ends lies on the wall along that ruling
+/// only: square to the axis, the ruling at the line's height (half a turn up, run the other
+/// way); along it, the ruling at the line's angle, a quarter of the way into three quarter
+/// turns (so the far end is past a half turn).
+#[test]
+fn a_line_on_a_ruling_between_the_ends_lies_on_the_wall_there_only() {
+    let turn = Extent1d::new(0.0, 4.0 * PI).unwrap();
+    let (s, se) = wall(Point3::new(1.0, 0.0, 0.0), Vec3::X, turn);
+    let ce = Extent1d::new(0.0, 1.0).unwrap();
+    let mid = line(Point3::new(-1.0, 0.0, 3.0), -Vec3::X);
+    assert!(crate::reads_exactly_along(&mid, &ce, &s));
+    near_overlap(&hits(&mid, &ce, &s, &se), 0.0, 1.0);
+    // A face cut short of that ruling: no contact.
+    let short = Extent2d::from_intervals(
+        Extent1d::new(0.0, 0.5 * PI).unwrap(),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    );
+    assert!(hits(&mid, &ce, &s, &short).is_empty());
+
+    // At one radian, inside a span of the net (no station): the ruling turned by the
+    // definition's angle, the face's `u` the net's parameter there.
+    let (sn, cs) = (fmath::sin(1.0), fmath::cos(1.0));
+    let at = line(Point3::new(cs, sn, 3.0 / PI), Vec3::new(cs, sn, 0.0));
+    assert!(crate::reads_exactly_along(&at, &ce, &s));
+    near_overlap(&hits(&at, &ce, &s, &se), 0.0, 1.0);
+
+    let turn = Extent1d::new(0.0, 1.5 * PI).unwrap();
+    let (s, se) = wall(Point3::new(2.0, 0.0, 0.0), Vec3::Z, turn);
+    let r = core::f64::consts::SQRT_2;
+    let c = line(Point3::new(r, r, 0.75 - 1.0), Vec3::Z);
+    let ce = Extent1d::new(0.0, 3.0).unwrap();
+    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    near_overlap(&hits(&c, &ce, &s, &se), 1.0, 2.0);
+}
+
+/// One overlap from `lo` to `hi` to the rounding: a ruling between the ends is turned by an
+/// angle whose sine and cosine are rounded.
+fn near_overlap(h: &[CurveSurfaceHit], lo: f64, hi: f64) {
+    let [CurveSurfaceHit::Overlap { t }] = h else {
+        panic!("{h:?}");
+    };
+    let close = |x: f64, y: f64| (x - y).abs() <= 1e-15;
+    assert!(close(t.min(), lo) && close(t.max(), hi), "{h:?}");
+}
+
+/// The net's parameter at an angle inverts the angle at a parameter, stations to the bit.
+#[test]
+fn the_param_at_an_angle_inverts_the_turn_at_a_param() {
+    let m = Screw::new(
+        Point3::ORIGIN,
+        Vec3::Z,
+        6.0,
+        Extent1d::new(0.0, 4.0 * PI).unwrap(),
+        None,
+        res(),
+    )
+    .unwrap();
+    for &t in m.stations() {
+        assert_eq!(m.param_at(t), t);
+    }
+    for k in 0..=40 {
+        let t = 4.0 * PI * f64::from(k) / 40.0;
+        let back = m.param_at(m.turn_at(t));
+        assert!((back - t).abs() <= 1e-14, "{t}: {back}");
+    }
 }

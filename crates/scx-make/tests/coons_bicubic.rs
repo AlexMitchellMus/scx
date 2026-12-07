@@ -627,3 +627,112 @@ fn rational_and_zero_derivatives_across_are_refused() {
         Err(PatchError::Refused(PatchRefusal::ZeroAcross { end: 0 }))
     );
 }
+
+/// An across curve on `[0, 1]` with a short first span `[0, 0.01]`, start point `p0` and
+/// end point `pend` (the derivative across at the ends).
+fn short_first_span(p0: [f64; 3], pend: [f64; 3]) -> NurbsCurve<3> {
+    let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.01, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        p0,
+        [0.1, 10.0, 0.0],
+        [1.0, 10.0, 0.0],
+        [2.0, 10.0, 0.0],
+        pend,
+    ];
+    NurbsCurve::new(k, pts, None).unwrap()
+}
+
+#[test]
+fn a_new_end_knot_keeps_inside_a_short_end_span_and_a_zero_end_point_refuses() {
+    // The pin's distance `sin(angle) p |P| / (|d - D| + sin(angle) |D|)` is below the end
+    // span whenever the moved point turns more than `angle` (the moved point is
+    // `P_1 + (ds - d) dt / p`), so a short first span takes the new knot inside it.
+    let c = short_first_span([0.0, 10.0, 0.0], [3.0, 10.0, 0.0]);
+    let d1 = v3(c.derivs::<2>(1.0, Approach::Below).unwrap()[1]);
+    let tw = [Vec3::new(-30000.0, 0.0, 0.0), d1];
+    let f = fit_cross_ends(&c, tw, 0.5).unwrap();
+    assert_eq!(f.knots().len(), c.knots().len() + 1);
+    let added = f
+        .knots()
+        .iter()
+        .find(|k| !c.knots().contains(k))
+        .copied()
+        .unwrap();
+    assert!(added > 0.0 && added < 0.01, "{added}");
+    let e0 = v3(f.derivs::<2>(0.0, Approach::Above).unwrap()[1]);
+    assert!((e0 - tw[0]).length() < 1e-9 * tw[0].length(), "{e0:?}");
+
+    // A zero end point (no length to scale the step by) gives a zero knot step: refused
+    // at the end it is on.
+    let zero_start = short_first_span([0.0, 0.0, 0.0], [3.0, 10.0, 0.0]);
+    let d1 = v3(zero_start.derivs::<2>(1.0, Approach::Below).unwrap()[1]);
+    assert_eq!(
+        fit_cross_ends(&zero_start, [Vec3::new(-30000.0, 0.0, 0.0), d1], 0.5),
+        Err(PatchError::Refused(PatchRefusal::EndKnot { end: 0 }))
+    );
+    let zero_end = short_first_span([0.0, 10.0, 0.0], [0.0, 0.0, 0.0]);
+    let d0 = v3(zero_end.derivs::<2>(0.0, Approach::Above).unwrap()[1]);
+    assert_eq!(
+        fit_cross_ends(&zero_end, [d0, Vec3::new(30000.0, 0.0, 0.0)], 0.5),
+        Err(PatchError::Refused(PatchRefusal::EndKnot { end: 1 }))
+    );
+}
+
+#[test]
+fn a_twisted_side_with_skew_normals_gets_the_closed_form_across() {
+    // A cubic through space on [0, 2], with the surface normals at its ends not
+    // perpendicular to the side's tangent: the transverse direction there is the unit
+    // `n x C'`, which is in the tangent plane (perpendicular to `n`) and to `C'` whatever
+    // the skew, and `B = p C' + q T` with `p`, `q` and `T` linear in the parameter.
+    let c = bezier(
+        0.0,
+        2.0,
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 0.5],
+            [2.5, 1.0, 2.0],
+            [3.0, -1.0, 3.0],
+        ],
+    );
+    let (ns, ne) = (Vec3::new(0.4, 0.3, 1.0), Vec3::new(-0.5, 0.2, 0.9));
+    let d = |t: f64, side: Approach| v3(c.derivs::<2>(t, side).unwrap()[1]);
+    let (ds, de) = (d(0.0, Approach::Above), d(2.0, Approach::Below));
+    // The skew is real: neither normal is perpendicular to its tangent.
+    assert!(ns.dot(ds).abs() > 0.1 * ns.length() * ds.length());
+    assert!(ne.dot(de).abs() > 0.1 * ne.length() * de.length());
+    let (ts, te) = (
+        ns.cross(ds) * (1.0 / ns.cross(ds).length()),
+        ne.cross(de) * (1.0 / ne.cross(de).length()),
+    );
+    // The ends of the transverse direction: in the tangent plane, across the side.
+    assert!(ts.dot(ns).abs() < 1e-15 && ts.dot(ds).abs() < 1e-12 * ds.length());
+    assert!(te.dot(ne).abs() < 1e-15 && te.dot(de).abs() < 1e-12 * de.length());
+    // The end vectors: the start's has a part out of its (C', T) plane, the end's has none.
+    let bs = ds * 0.6 + ts * 1.3 + ds.cross(ts) * 0.5;
+    let be = de * 0.3 - te * 0.8;
+    let b = cross_derivative(&c, [ns, ne], [bs, be]).unwrap();
+    assert_eq!(b.domain(), c.domain());
+    let (p0, q0) = (bs.dot(ds) / ds.length_squared(), bs.dot(ts));
+    let (p1, q1) = (be.dot(de) / de.length_squared(), be.dot(te));
+    // `p`, `q` and `T` are linear in the parameter. The start's control point is `bs`
+    // itself, so its part out of the (C', T) plane stays on the first basis function,
+    // `(1 - l)^3` on this single span.
+    let out = bs - ds * p0 - ts * q0;
+    assert!(out.length() > 0.1);
+    for i in 0..=40 {
+        let t = 2.0 * f64::from(i) / 40.0;
+        let l = t / 2.0;
+        let want = d(t, Approach::Above) * (p0 + (p1 - p0) * l)
+            + (ts + (te - ts) * l) * (q0 + (q1 - q0) * l);
+        let got = v3(b.point(t, Approach::Above).unwrap());
+        let want = want + out * ((1.0 - l) * (1.0 - l) * (1.0 - l));
+        assert!((got - want).length() < 1e-12, "{t}: {got:?} {want:?}");
+    }
+    assert_eq!(v3(b.points()[0]), bs);
+    assert_eq!(v3(*b.points().last().unwrap()), be);
+    // A normal along the side's tangent has no transverse direction.
+    assert_eq!(
+        cross_derivative(&c, [ds, ne], [bs, be]),
+        Err(PatchError::Refused(PatchRefusal::NoTangent { end: 0 }))
+    );
+}

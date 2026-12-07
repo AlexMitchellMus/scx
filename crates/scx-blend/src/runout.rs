@@ -1158,9 +1158,17 @@ pub(crate) fn run_on(
                 // run toward an edge that turns back short of the rail: row NG4's crest,
                 // #23675), falling all the way over the run (its middle between its ends), is
                 // traced on twice the secant's step, to the reach; `crossing` proves the end.
-                // Not past an edge that continues the run's within the pin's tangency: that is
-                // the smooth vertex's End (the pin's cap of a missed rail is not taken there)
-                if (at - t_v).abs() > reach || crate::plan::continues_at(body, run.edge(), next, v)
+                // Not past an edge that continues the run's within the pin's tangency where
+                // the round run on past the vertex stays in the part: that is the smooth
+                // vertex's End (the pin's cap of a missed rail is not taken there). Where it
+                // runs out of the part ([`crate::plan::run_on_leaves`], the pin's
+                // `run_on_leaves_the_part`: a rim a hair off tangent, its bend no deeper than
+                // the tolerance), the End is the run-out's, and the rail is traced on to its
+                // crossing as the pin's run-out rail is (row PF1661)
+                if (at - t_v).abs() > reach
+                    || (crate::plan::continues_at(body, run.edge(), next, v)
+                        && !crate::plan::run_on_leaves(body, v, run.edge(), next, budget, stop)
+                            .map_err(missed_of)?)
                 {
                     continue;
                 }
@@ -1202,6 +1210,16 @@ pub(crate) fn run_on(
         }
     }
     Ok(further)
+}
+
+/// [`Missed`] for a refusal of [`crate::plan::run_on_leaves`]: an edge whose curve or
+/// reading at the vertex fails is [`Missed::Unread`], never read as no run-on.
+fn missed_of(e: crate::PlanError) -> Missed {
+    match e {
+        crate::PlanError::Exhausted(x) => Missed::Exhausted(x),
+        crate::PlanError::Stopped => Missed::Stopped,
+        _ => Missed::Unread,
+    }
 }
 
 /// Where the parabola through the sides `g` at 0, 1/2 and 1 next reaches zero past 1.
