@@ -104,6 +104,13 @@ pub enum EndFaceStep {
     /// The rounds' rails on the face they share do not cross beside the vertex
     /// (`EndFaceMitreRailsDoNotCrossAhead`): there is no mitre's start.
     RailsDoNotCross,
+    /// As [`Self::RailsDoNotCross`], where the blended edges run on into each other at the
+    /// vertex (`EndFaceMitreRailsRunOn`): their rounds would meet in a step on the end face,
+    /// which is not built.
+    RailsRunOn,
+    /// As [`Self::RailsDoNotCross`], where the blended edges leave the vertex along one
+    /// tangent (`EndFaceMitreEdgesTurnBack`): the face they share closes to a cusp there.
+    EdgesTurnBack,
     /// A side edge is not of the rounds' convexity (`EndFaceMitreSideEdgeOtherConvexity`).
     SideEdgeOtherConvexity,
     /// A round's rail on its other face does not end on its side edge
@@ -125,6 +132,8 @@ impl core::fmt::Display for EndFaceStep {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::RailsDoNotCross => "the rounds' rails on their shared face do not cross",
+            Self::RailsRunOn => "the blended edges run on into each other at the vertex",
+            Self::EdgesTurnBack => "the blended edges leave the vertex along one tangent",
             Self::SideEdgeOtherConvexity => "a side edge is of the other convexity",
             Self::RailMissesSideEdge => "a round's rail does not end on its side edge",
             Self::CreaseLeavesRound => "the rounds' crease leaves a round before the end face",
@@ -136,6 +145,36 @@ impl core::fmt::Display for EndFaceStep {
 
 fn refused(step: EndFaceStep) -> CornerError {
     CornerError::EndFace(step)
+}
+
+/// Why rails on T that do not cross are refused, named from the blended edges `a` and `b` at
+/// `v` as the pin's `classify` names it: edges whose tangents there are parallel
+/// ([`crate::chain::touch`], the chain's joint test) run on into each other where they leave
+/// `v` in opposite senses ([`EndFaceStep::RailsRunOn`]) and turn back where they leave it in
+/// one ([`EndFaceStep::EdgesTurnBack`]); any other pair is [`EndFaceStep::RailsDoNotCross`].
+/// Read only on that refusal.
+fn not_crossing(body: &Brep, [a, b]: [EdgeId; 2], v: VertexId) -> EndFaceStep {
+    if !crate::chain::touch(body, a, b, v).unwrap_or(false) {
+        return EndFaceStep::RailsDoNotCross;
+    }
+    match (
+        crate::runout::leaving(body, a, v),
+        crate::runout::leaving(body, b, v),
+    ) {
+        (Some(ta), Some(tb)) if ta.dot(tb) < 0.0 => EndFaceStep::RailsRunOn,
+        (Some(_), Some(_)) => EndFaceStep::EdgesTurnBack,
+        _ => EndFaceStep::RailsDoNotCross,
+    }
+}
+
+/// How far a rail end may lie from the side edge `e` and the end face and still be on that
+/// edge (the pin's `rail_end_on_side_edge`): `reach`, or the edge's own recorded accuracy
+/// where that is larger (the end is on the rail's face, which a tolerant edge's curve stands
+/// that far off; the pin's `tol.max(zone_tol3d(edge tolerance))`).
+fn side_reach(body: &Brep, e: EdgeId, reach: f64) -> f64 {
+    body.edge(e)
+        .and_then(scx_brep::Edge::accuracy)
+        .map_or(reach, |a| reach.max(a.acc.length().mm()))
 }
 
 /// The distance from `p` to the edge `e` within its span.
@@ -437,14 +476,15 @@ pub(crate) fn mitre(
     // P: the rails on T cross beside the vertex (the pin's `rails_cross_beside_vertex`)
     let (p, gap) = crossing(&ta, &tb, vertex, budget, stop)?;
     if gap.is_nan() || gap > reach {
-        return Err(refused(EndFaceStep::RailsDoNotCross));
+        return Err(refused(not_crossing(body, [fa.edge, fb.edge], v)));
     }
     // A and B: each rail on its wall ends on its side edge, on F (the pin's
     // `rail_end_on_side_edge`)
     let ends = [rail_end(&wa, a.2), rail_end(&wb, b.2)];
     for (x, side) in ends.into_iter().zip(sides) {
-        if !(off_edge(body, side, x, budget, stop)? <= reach
-            && off_surface(&end, x, budget, stop)? <= reach)
+        let within = side_reach(body, side, reach);
+        if !(off_edge(body, side, x, budget, stop)? <= within
+            && off_surface(&end, x, budget, stop)? <= within)
         {
             return Err(refused(EndFaceStep::RailMissesSideEdge));
         }
@@ -611,3 +651,6 @@ fn exact_crease(
     ];
     Ok(Some((cut.curve, over, on)))
 }
+
+#[cfg(test)]
+mod tests;
