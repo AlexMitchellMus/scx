@@ -216,15 +216,27 @@ fn rounded_and_asymmetric_corner_lobes_shell() {
     }
 }
 
-/// The pin's last case, the asymmetric box with its lobes' tops rounded 2.5, shelled 0.8: the
-/// pin builds it; scx refuses a section it does not resolve (near-tangent, at the -X lobe's
-/// inner wall corner), PF1938.
+/// The pin's last case, the asymmetric box with its lobes' tops rounded 2.5, shelled 0.8, and
+/// the symmetric box the same. A round 2.5 on a lobe r 5 is a torus of major radius 2.5 about
+/// the lobe's axis; shelled by `t` its offset (minor radius `2.5 - t`) has its inner equator
+/// at `t` from the axis, where the box walls' offsets (also `t` from the axis, the lobe being
+/// about the box's corner) touch it: their sections cross themselves there, at the corner of
+/// four of the torus's pieces (PF1938). Both build, to the pin's volumes (probed on the pin,
+/// `solidcore_ops::offset::shell`), within the pin's bounds.
 #[test]
-#[ignore = "PF1938"]
-fn asymmetric_corner_lobes_rounded_2_5_shell_0_8() {
-    let b = lobed_box(&ASYM, Some(2.5));
-    let before = vol(&b);
-    let got = shelled("asym round 2.5 t 0.8", &b, 0.8);
-    let least = (12.0 - 0.8) * powi(30.0 - 1.6, 2);
-    assert!(got > 0.0 && got < before - least, "{got}");
+fn corner_lobes_rounded_2_5_shell_0_8_through_the_crossing_sections() {
+    for (what, centres, pin) in [
+        ("asym round 2.5 t 0.8", &ASYM, 2301.808814091451),
+        ("sym round 2.5 t 0.8", &SYM, 2278.8098861790327),
+    ] {
+        let b = lobed_box(centres, Some(2.5));
+        let before = vol(&b);
+        let got = shelled(what, &b, 0.8);
+        let least = (12.0 - 0.8) * powi(30.0 - 1.6, 2);
+        assert!(got > 0.0 && got < before - least, "{what}: {got}");
+        assert!(
+            (got - pin).abs() <= 1e-9 * pin,
+            "{what}: {got:.12} the pin {pin:.12}"
+        );
+    }
 }
