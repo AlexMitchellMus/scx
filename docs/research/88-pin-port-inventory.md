@@ -57203,6 +57203,27 @@ Test and ledger only. `fillet_geom::p5::calc_rail_limited_fillet_pair` and `spli
 
 sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none. pin-shape: none.
 
+## ledger-blend-19 port slice 1 as built (12-06, area-ledger-blend-19): a fading round named (pin #22694), tied chamfer sides (pin #25844)
+
+- `fillet_standard_solver::p1::sector_fades` -> `scx_blend::chain::fades`, called by `plan` for each asked edge (whole). A constant round (`Size::Radius`) whose faces touch at the edge's middle (`Smooth` or `Osculating` there) and meet at an angle, on one side, at the edge's eighths now refuses `TraceError::RoundFades { edge, at }` (kind Unsupported, name `trace_round_fades`), naming the middle's point. Before, it was refused as a smooth edge. A chamfer keeps the smooth refusal: the pin names the fade only in its constant-radius solver. The eighths are the pin's own reading; they name a refusal and never let a round build. Test: tests/round_fades.rs, the pin's `a_round_of_a_loft_rim_fades_where_the_loft_touches_the_post`. The loft from the r25 circle at z 0 to the r15 circle at z 30, joined with the r15 post, is 16750 pi (Cavalieri) to 1e-9. The round of 1 is refused at (0, 0, 30) to 1e-9. The chamfer of 1 keeps `Smooth`.
+- `sides_at` -> duplicate of `chain::decide_sides` at a `chain::read`.
+- `create_radius_checked_skin` -> replaced by `scx_surface::blend::Blend::to_nurbs`. The BL3 net is certified span by span, and a span over the tolerance is bisected, so there is no unchecked fit to refine.
+- `chamfer_side::sides_kept_along_chains` -> ported. It now has #25844's second pass: tied-lean edges that no leaning chain placed keep one side across every face they share. Test: tests/query.rs `tied_edges_sharing_a_face_keep_that_face_on_one_side`, the pin's test on a 20 x 10 x 10 block. It also checks that the fins alone put the shared face first on one upright only.
+- `separate_end_selection` -> ported. #25510 is per corner in scx (`corner::classify`'s `asked_turn` routes a swept rule before `free_cap::two_caps`).
+- `band_cuts::section_points` -> replaced by `room::room`. #26424's wrapped-uv rail read does not arise there, and its cases are tests/acute_mitre_seam.rs.
+- `fillet_solver::p2::torus_fillet_geom_parts_of` -> ported. The #26150 tangent conic is `two_distance` (PF1391).
+- `run_out::plan` -> ported, checked branch by branch.
+- `straight_wedge` stays partial. The pin takes a NURBS face that is flat within tol (`Surface::is_planar`). `carry_on` reads `Surface::Plane` only, so such an edge keeps the blend's refusal. There is no case yet.
+
+- Rows new at the re-pin, judged: `fillet_intersector::inward_rail_tangent` and both `rail_base_surface` rows -> replaced by `scx_surface::blend::rail`. They clamp a free Hermite handle; scx's rails use the station's certified derivative. `fillet_custom_solver::unique_surface_foot` -> replaced by `Surface::invert`, which gives one foot in the domain, so there are no seam twins. `convexity::SectorPatch::free_run` -> replaced by `planar_fill::sector::SectorRows`, as an index into the pin's table.
+- Not taken here:
+  - `fillet_tangent_rollover::prismatic_support_contains_point` ports with its only caller, `nx1_end::rolled_cap_split` (fillet_corner, ledger-blend-13).
+  - `session::tangent_rollover::contact_at` and `foot_blend::middle_angle` are in other builders' files.
+  - `fillet_law::bspline_elliptical` ports with fillet_corner p2's corner patch (PT200).
+
+Costs: `fades` runs only where an asked round's edge already refuses as smooth or osculating at its middle. There it reads the edge at up to six more points (one surface inversion per face each). Instructions:u for the fade test's refused blend call (best of 3, one pinned core): 0.88M on main, 1.60M here (+0.72M, +82%), op only. The pin's cost was not measured. Nothing else changes: built cases do not reach the call.
+
+sampled: none (the eighths only name a refusal). retries: none. slow-downs: a refused smooth round reads up to six more points of its edge (declared). solidcore bugs: none. pin-shape: none.
 ## ledger-blend-22 port slice 1 as built (12-06)
 
 Unmapped blend rows new at the re-pin, not held by another builder (4 rows, 43 loc), all mapped:

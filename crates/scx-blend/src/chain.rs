@@ -826,6 +826,79 @@ pub(crate) fn tangent(
     }
 }
 
+/// Where [`fades`] reads the sides away from the edge's middle: the eighths of the edge's
+/// interval, its ends left out (the pin's `FADE_SAMPLES`).
+const FADE_SAMPLES: [f64; 6] = [0.125, 0.25, 0.375, 0.625, 0.75, 0.875];
+
+/// [`decide_sides`] at one point of an edge, for [`fades`] (the pin's `SectorAt`).
+enum Sector {
+    /// Each face's side.
+    Sides([Side; 2]),
+    /// No sides: the faces continue each other or osculate at the point.
+    Touch(Point3),
+    /// The reading fails (no foot or normal).
+    Failed,
+}
+
+/// The [`Sector`] of `edge` at its parameter `t`.
+fn sector_at(
+    body: &Brep,
+    edge: EdgeId,
+    t: f64,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Sector, TraceError> {
+    let r = match read(body, edge, t, budget, stop) {
+        Ok(r) => r,
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+        Err(_) => return Ok(Sector::Failed),
+    };
+    Ok(match decide_sides(body, edge, &r, size) {
+        Ok((sides, _)) => Sector::Sides(sides),
+        Err(TraceError::Smooth { .. } | TraceError::Osculating { .. }) => Sector::Touch(r.p),
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+        Err(_) => Sector::Failed,
+    })
+}
+
+/// Whether a round of `size` along `edge` fades to nothing at the edge's middle: the middle
+/// shows no sides (the faces continue each other or osculate there, [`TraceError::Smooth`]
+/// or [`TraceError::Osculating`]), and the faces meet at an angle at the edge's eighths
+/// ([`FADE_SAMPLES`]), on one side wherever they do (the pin's `sector_fades`, #22694,
+/// #12047). The middle's point where it fades; `None` where the middle shows sides, the
+/// faces touch at every eighth, the sides change, or a reading fails, as the middle's cause
+/// refuses it. The eighths are the pin's sampled reading: they name the refusal, and never
+/// let a round build.
+///
+/// # Errors
+///
+/// [`TraceError::NoEdge`], [`TraceError::Collapsed`], a spent budget or a stop.
+pub(crate) fn fades(
+    body: &Brep,
+    edge: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, TraceError> {
+    let (_, [a, b]) = curve_of(body, edge)?;
+    let Sector::Touch(middle) = sector_at(body, edge, 0.5 * (a + b), size, budget, stop)? else {
+        return Ok(None);
+    };
+    let mut found: Option<[Side; 2]> = None;
+    for s in FADE_SAMPLES {
+        match sector_at(body, edge, a + s * (b - a), size, budget, stop)? {
+            Sector::Sides(sides) => match found {
+                Some(seen) if seen != sides => return Ok(None),
+                _ => found = Some(sides),
+            },
+            Sector::Failed => return Ok(None),
+            Sector::Touch(_) => {}
+        }
+    }
+    Ok(found.map(|_| middle))
+}
+
 /// Each link's middle reading and, where it reads, the wedge a chamfer along the chain is
 /// measured at (research 80 `BL54a`, the pin's chain wedge). The sizes are turned into
 /// fixed offsets once, at that wedge; on curved faces they then hold only where it was
