@@ -850,3 +850,113 @@ fn a_holed_block_rounded_all_round_shelled_past_its_rounds() {
         assert_eq!(class(&made.body), Class::Solid, "{case:?}");
     }
 }
+
+/// A 30 x 20 x 10 block, its front top edge (y = 0, z = 10) rounded by a G2 smooth section
+/// of size `s` (the pin's `Blend::Curvature`), its other top edges by 1: `mode` 0 the G2
+/// round first (the pin builds it: 5883.1321266225759), 1 the rounds first, 2 in one call.
+/// Shelled -2, the r1 rounds collapse beside the G2 round, a procedural neighbour of theirs
+/// (`edgeuse_across_collapsed_face`); the pin's cavity is 2473.3334963843085 (row PF2002).
+fn g2_front_block(s: f64, mode: u8) -> Result<Brep, String> {
+    let block = with_cx(|cx| scx_make::block(&at([0.0; 3]), [30.0, 20.0, 10.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let top = |b: &Brep, e: &scx_brep::Edge| {
+        e.geometry()
+            .ends
+            .iter()
+            .all(|&v| (b.vertex(v).unwrap().point().z - 10.0).abs() < 1e-9)
+    };
+    let front = |b: &Brep, e: &scx_brep::Edge| {
+        e.geometry()
+            .ends
+            .iter()
+            .all(|&v| b.vertex(v).unwrap().point().y.abs() < 1e-9)
+    };
+    let near_front = |b: &Brep, e: &scx_brep::Edge| {
+        e.geometry().ends.iter().all(|&v| {
+            let p = b.vertex(v).unwrap().point();
+            p.y < s + 1e-6 && p.z > 10.0 - s - 1e-6
+        })
+    };
+    let g2 = |b: &Brep| BlendAsk {
+        edges: b
+            .edges()
+            .filter(|e| top(b, e) && front(b, e))
+            .map(scx_brep::Edge::id)
+            .collect(),
+        size: Size::Radius(mm(s)),
+        section: Section::Smooth {
+            order: scx_surface::blend::SmoothOrder::G2,
+            fullness: scx_surface::blend::Fullness::EqualArea,
+        },
+    };
+    let r1 = |b: &Brep| BlendAsk {
+        edges: b
+            .edges()
+            .filter(|e| top(b, e) && !near_front(b, e) && !front(b, e))
+            .map(scx_brep::Edge::id)
+            .collect(),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    let run = |b: &Brep, asks: Vec<BlendAsk>| {
+        with_cx(|cx| blend(b, &asks, cx))
+            .map(|d| d.done.body)
+            .map_err(|e| format!("{e:?}"))
+    };
+    match mode {
+        0 => {
+            let one = run(&block, vec![g2(&block)])?;
+            run(&one, vec![r1(&one)])
+        }
+        1 => {
+            let one = run(&block, vec![r1(&block)])?;
+            run(&one, vec![g2(&one)])
+        }
+        _ => run(&block, vec![g2(&block), r1(&block)]),
+    }
+}
+
+#[test]
+#[ignore = "PF2002: scx-blend refuses the r1 rounds beside the G2 round"]
+fn explore_lo36_g2_front_block() {
+    for mode in [0, 1, 2] {
+        let b = match g2_front_block(4.0, mode) {
+            Ok(b) => b,
+            Err(e) => {
+                println!("mode {mode} blend refused {e}");
+                continue;
+            }
+        };
+        let body = vol(&b);
+        let kinds: Vec<String> = b
+            .faces()
+            .map(|f| {
+                format!(
+                    "{:?}:{}",
+                    f.id(),
+                    match f.surface() {
+                        Surface::Plane(_) => "plane",
+                        Surface::Cylinder(_) => "cyl",
+                        Surface::Torus(_) => "torus",
+                        Surface::Sphere(_) => "sphere",
+                        Surface::Nurbs(_) => "nurbs",
+                        Surface::Procedural(_) => "proc",
+                        _ => "other",
+                    }
+                )
+            })
+            .collect();
+        println!("mode {mode} body {body:.13} faces {kinds:?}");
+        for t in [1.5, 2.0, 3.0] {
+            match with_cx(|cx| shell(&b, &[], mm(-t), Join::Extend, cx)) {
+                Ok(m) => println!(
+                    "  t {t} built cavity {:.13} class {:?}",
+                    body - vol(&m.body),
+                    class(&m.body)
+                ),
+                Err(e) => println!("  t {t} refused {e:?}"),
+            }
+        }
+    }
+}

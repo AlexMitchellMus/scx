@@ -60107,6 +60107,90 @@ shelled closed by 1 or more refuses NoRoom.
 - Left: a cone's axis across the circle, or any axis at a slant to it (material outside); tori
   (parity); round lenses whose neighbours' meet is not a circle; NURBS lenses whose meet is not a
   circle.
+
+## ledger-offset-34 port slice 2 as built (12-06, area-ledger-offset34-2): a rim notched across by a cone, shelled past its lens
+
+- Case: the cylinder of radius 10 and height 20 less the cone about the line along `y` through
+  `(-12, 0, 22)` of radius `4 - y/20` (slope 0.05; the pin's probe uses its mirror image in `y`,
+  the same volumes), shelled closed by `d`. Main built 1 to 2.5 and refused `TopologyChanges`
+  from 3: a cone's axis across the circle had no read. The pin builds every case: 1697.6542139108499
+  (1), 3058.8502329341536 (2), 3624.7860596490686 (2.5), 4120.328583134172 (3, 7 faces),
+  4549.941378512575 (3.5), 4918.293117145979 (4), 5490.062980099321 (5). scx now builds all
+  seven to the closed form (past the event the moved cylinder `pi (10 - d)^2 (20 - 2d)`; short
+  of it the moved cylinder less the cone grown by `d sqrt 1.0025`) and the pin's to 1e-9, Solid.
+- Mapping:
+  - `empty_lens::lens -> scx_offset::lens::lens_of` (partial: a cone lens whose axis crosses the
+    circle square, material outside, now read).
+  - `empty_lens::OffsetExecutive::eliminate_empty_lenses -> scx_offset::lens::empty` (partial:
+    `least_level`, the rim's least level `rho - k t` from the cone's axis, has no closed form (a
+    quartic's roots), so it is bounded by branch and bound over the circle's angle: the level is
+    Lipschitz with constant `sqrt(1 + k^2)` in space and an arc of angle `D` lies within `r D / 2`
+    of its middle along the circle, so an arc is at least its middle's level less
+    `sqrt(1 + k^2) r D / 2`; arcs are halved until that bound is within half the resolution of
+    the best point met; one budget unit per arc (`Exhausted` past it). The lens goes where the
+    moved rim's bound is at least the grown cone's level less the resolution and the rim before
+    the move has a point inside the cone; the result is checked by the grown cone's tangent
+    plane at the best point, as before. A refinement by a stated error bound, not a retry.)
+  - `round_lens` and `hollow_lens` now take the context and return errors (the search's stop and
+    budget); `full_lens` and `round_of` split out of `round_lens` unchanged.
+- Cost (op only, instructions:u, one pinned core, best of 3, one host): built past the event
+  scx 82M at 3, 80M at 5; the pin 9675M and 6721M (0.008x, 0.012x). Short of the event, at
+  2.5, main 1426M, branch 1437M (+0.8%, the search read twice per cone lens face per offset);
+  the pin 12649M.
+- Tests: `offset_topology::a_rim_notched_by_a_cone_square_to_its_axis_shelled_past_its_offset_goes`
+  (seven depths, closed form, pin, Solid, faces), `lens::tests::a_circles_least_level_from_a_cone_across_it_is_bounded`
+  (bound within half the tolerance, a 200 000-point brute force, direction, a spent budget).
+  Removed: none.
+- sampled: none (the bound is certified by the Lipschitz constant). retries: none (the halving is a
+  refinement by a stated bound). slow-downs: +0.8% (1426M -> 1437M) on a cone lens short of its
+  event, the search above; other faces unchanged. solidcore bugs: none. pin-shape: none.
+- Probed, parity (no change): `offset_faces` of each face of a 30 x 20 x 10 block with a closed
+  20 x 10 x 4 box cavity, by 1, keeps the cavity as the pin does (5240-5800); a 30 x 20 x 2 slab
+  shelled closed by 0.9 builds 1097.352 in both, by 1 and 1.1 refuses in both (pin NoRoom, scx
+  WallTooThin).
+- Left: an axis at a slant to the circle (neither along nor square), material outside; tori;
+  round or NURBS lenses whose meet is not a circle.
+
+## ledger-offset-34 port slice 3 as built (12-06, area-ledger-offset34-3): a rim notched at a slant, shelled past its lens
+
+- Case: the cylinder of radius 10 and height 20 less the cylinder of radius 4 whose axis runs
+  through `(-12, 0, 22)` along `(0, -sin 80°, cos 80°)`, at a slant to the rim's, shelled closed
+  by `d`. Main built 1 to 3 and refused `TopologyChanges` from 3.5. The pin builds every case
+  (1697.363505566107 at 1, 3623.8886096315878 at 2.5, 4119.3238566897535 at 3, eight faces;
+  4548.933926372229 at 3.5, 4917.285665005632 at 4, 5489.055527958974 at 5, 5872.3298316969285
+  at 6, seven faces). scx now builds all seven to the closed form (short of the event the moved
+  cylinder less the grown notch, built independently; past it the moved cylinder) and the pin's
+  to 1e-9, Solid. At 60° and 70° the pin itself refuses past the event (`EdgeVanishes`,
+  `LoopGapUncertified`); scx at those angles is not checked here.
+- Mapping: `empty_lens::lens -> scx_offset::lens::lens_of` and
+  `eliminate_empty_lenses -> scx_offset::lens::empty`, both still partial (tori and lenses whose
+  meet is not a circle left). The search is now `keeps_level(ring, cone, floor, tol, cx) ->
+  Kept::{Below, Clear(u), Unknown}`: it answers only whether the circle keeps above the level
+  it is asked about, so it stops at the first point found below, or once every arc's bound
+  clears, instead of bounding the least level to the resolution (slice 2's `least_level`,
+  replaced). The same Lipschitz bound (`√(1 + k²) r Δ / 2`, `k = 0` for a cylinder); an arc
+  whose bound is within `tol / 2` of its middle's level without deciding is `Unknown` (the lens
+  is then not decided up front, as before). One budget unit per arc.
+- Why no closed form: the level's turning points round the circle solve a quartic in `cos θ`
+  for a cone square to the circle and a higher-degree trigonometric polynomial at a slant; a
+  root missed or misplaced near a double root would decide the lens wrongly, where the bound
+  cannot.
+- Cost (op only, instructions:u, one pinned core, best of 3, one host): past the event scx 76M
+  at 4 and 6, the pin 9680M and 6495M (slice 2's code refused at 4 after 1029M). Short of it, at
+  3, slice 2's code 13284M, this branch 12975M, the pin 10974M (the ordinary offset of the
+  slanted notch, not the lens read). The cone case of slice 2 drops too: 2.5 1437M -> 1382M
+  (main 1426M), 3 82M -> 69M, 5 80M -> 69M.
+- Tests: `offset_topology::a_rim_notched_at_a_slant_shelled_past_its_offset_goes` (seven depths,
+  closed form, pin, Solid, faces). `lens::tests::a_circles_least_level_from_a_cone_across_it_is_bounded`
+  replaced on purpose by `a_circles_level_from_a_cone_across_it_is_bounded` (same circle and
+  cone, now also at a slant: clear 1e-4 below a 200 000-point brute force's least level, below
+  1e-4 above it, undecided at a resolution of 1e-3, a spent budget an error), since the search it
+  checked is replaced.
+- sampled: none. retries: none (the halving is a refinement by a stated bound). slow-downs: none
+  (the measured cases above all drop). solidcore bugs: none recorded (the pin's refusals at 60°
+  and 70° past the event are refusals of valid input; no catalogue entry made, for the
+  coordinator to judge). pin-shape: none.
+- Left: tori (parity); round or NURBS lenses whose meet is not a circle.
 ## ledger-blend-51 slice 3 as built (12-07, area-ledger-blend51-3): G2 rounds at a turn (PF1969)
 
 PF1969: the 40 block's two top edges that meet at a corner, rounded r 2 with the order-2 section under `TurnChoice::Auto` (the default), took the n-sided setback fill, which removed 72.610346321 with 4 fill faces and was G1 at a seam (a curvature jump of 3.35/mm, 1.53/mm on the rails). `n_sided_curvature` makes the patch tangent only and measures the jumps: no route of `setback_fill_g2` ever gave G2, and every `SmoothOrder` is G2 or more.
@@ -60266,3 +60350,9 @@ Cost: 1653 G instructions for scx's four cases (extrude, boolean and blend), aga
 Left: a procedural `T` is still refused `Faces`. CurvedFill has no case. Eased G2 is not needed, and 4x2 non-Mate is not ported, by ruling.
 
 sampled: none. retries: none. slow-downs: none past 2x (1.44x the pin's op). solidcore bugs: none. pin-shape: none (the exact composition in place of the pin's lift-fit-drop was ruled scx idiom with PF1987).
+## ledger-offset-36 port slice 1 as built (12-06, area-ledger-offset36-1): BB5 procedural neighbours probed (ledger only)
+- Keys: offset_geometry_creation::edgeuse_across_collapsed_face and p1::edgeuse_across_collapsed_face, both still partial; note appended.
+- Case: a 30 x 20 x 10 block. Its front top edge is rounded G2 (the pin's Blend::Curvature, size 4) first, then its other top edges r1, then it is shelled -2. Pin 303f928276: blend 5883.1321266225759; shell cavity 2473.3334963843085; t 1.5 refuses Collapses; t 3 refuses WallFolds. With the G2 round last, the pin refuses the shell (NotCertified).
+- scx refuses the blend first: an r1 rail runs onto the G2 face, a Procedural face, and leave.rs certifies no crossing there (Trace Procedural). This is row PF2002, to be fixed in slice 2. Once the blend builds, delete::rebuild::shape takes a procedural neighbour with an exact net.
+- Test: offset_drop::explore_lo36_g2_front_block (#[ignore], PF2002). It prints the three blend orders and the shells.
+- sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
