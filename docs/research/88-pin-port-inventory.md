@@ -56153,3 +56153,49 @@ Dispatch: the pin reads the strip only where both surfaces have a closed-form or
 Tests: `scx-surface blend::tests::a_round_far_from_the_origin_is_solved_and_proved` (#25627: the plane-cylinder round, closed form and net, moved 0, 1000, 5000 and 10000 along all three axes: solved and proved at the closed-form centre; the proved bound grows about 4e-14 of the distance, under `1e-13 (|o| + 10)`). The pin's #25627 test is a SolidCraft record (`issue_25627_notched_rim_chamfer`) measured moved; its station behaviour is what this test checks. The pin's #19680 normal-cone unit tests: the extrusion cone is `normal_angle_tests::an_extruded_parabola_s_interval_holds_its_closed_form_swapped_or_not`; the band test is stage 2's lying proof (scx-make `seam_strip_19680`). None removed.
 
 sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+
+## ledger-nurbs-3 port slice 2 as built (12-06, area-ledger-nurbs3-2): fit_shared_knots, a family refitted on one knot vector
+
+The pin's `nurbs::crv_fit::shared` (#26743) as `scx_nurbs::fit::shared`: `fit_shared_knots`,
+`SharedFit` (`within`), `HeldKnot`. A family of clamped curves on one knot vector is refitted on
+one coarser knot vector whose knots are among the source's, each curve through its end points
+(and with its end derivatives when asked), each certified span by span against its source
+(`deviation::distance_by_span`). The search is the pin's: held knots first, the source knot
+nearest the middle of each span past its budget, else the multiplicity of a run's least smooth
+knots raised (roughness: the jump of the highest derivative of order at most 2 over the budget,
+the roughest and those at least half as rough) up to `p - 1`, then to the source's; a fit with
+as many control points as the source, or one the samples do not fix (`FitError::Singular`, the
+pin's pivot at rounding), gives the sources back, bound 0. Nothing at the pin calls it yet.
+
+- `crv_fit::shared::{fit_shared_knots, SharedFit::within, roughness, as_is, add_middle,
+  fit_knot_vector, breaks_of, mark_bad_weights, certify, Source::new, Source::fit}` -> ported, same
+  names.
+- `end_directions::free_normal_matrix` -> replaced by `fit::least_squares` (and
+  `least_squares_along` for its other caller): the banded rotation solver per curve, no normal
+  equations. The end derivatives the pin holds with `toward` / `first_len` are `End::Tangent`
+  with the source's end derivative (the same second control point); `defect_span` is
+  `FitError::Defect`.
+- `Kind`, `kind` -> replaced by the dimension `D` (2 or 3, `FitError::Dimension`): a family is
+  one dimension, each curve rational or not, fitted in homogeneous coordinates padded to four.
+  Differences, on purpose: a 2D rational curve is fitted (the pin refuses it); a family of plane
+  and space curves is two calls; the NaN and weight refusals are `NurbsCurve::new`'s; the input
+  refusals are typed (`FitError::{NoCurves, Budgets, Members, Dimension, Multiplicity, HeldKnot}`,
+  plus the existing `Degree`, `Unclamped`).
+
+Tests: scx-nurbs tests/fit_shared.rs (5, the pin's shared_tests): one cubic written as 20 Hermite
+pieces comes back as its Bézier (and its plane copy, in its own call, on the same knots), the
+quarter circle's fit within its certified bound of the source and the circle; a Hermite sine on
+64 spans fitted on fewer knots within 1e-6, within bound + h^4/384 of the sine, its end
+derivatives kept; a held knot kept twice; a budget of 1e-300 gives the source back; hostile input
+refused with its typed cause. Not ported: the pin's mixed-dimension member, its knot held past
+the degree (no `NurbsCurve` has one) and its `certified_rational_distance_by_span` test (the
+deviation module's own tests cover `distance_by_span`). None removed.
+
+Cost: the five tests run in 0.01 s together; nothing calls the op, at the pin or here.
+
+sampled: none (the samples and the solve are floating, the bounds certified). retries: none (the
+knot search is the pin's adaptive refinement on the certified bound, each round adds a knot).
+slow-downs: none. solidcore bugs: none. pin-shape: none (one dimension per call, no `Kind`).
+
+Correction to slice 1's cost (same side-channel timing, the run finished): over 1035 Full-scope
+checks the curve pass took 10.1 s of 636 s of check time (1.6%), at most 1.48 s in one check.

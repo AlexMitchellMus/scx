@@ -34,6 +34,7 @@ mod interp;
 mod knots;
 mod lsq;
 mod param;
+mod shared;
 mod spline_bounds;
 mod within;
 
@@ -48,6 +49,7 @@ pub use interp::{hermite_knots, interpolate, interpolate_on, interpolate_tangent
 pub use knots::{approximation, averaging};
 pub use lsq::{least_squares, weighted_least_squares};
 pub use param::{Param, parameters};
+pub use shared::{HeldKnot, SharedFit, fit_shared_knots};
 pub use spline_bounds::{FitSplineBounds, FitSplineError, fit_spline_bounds};
 pub use within::{
     CLOSE, Certified, CurveFn, Ended, FLOOR_UNITS, FitAim, Fitted, Held, MAX_CONTROL_POINTS,
