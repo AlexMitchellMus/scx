@@ -693,7 +693,9 @@ fn judge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Verdict, BooleanError> {
-    if let Some((i, side, e)) = line_on_line(ops, faces, curve, ends) {
+    if let Some((i, side, e)) =
+        line_on_line(ops, faces, curve, ends).or_else(|| sliver_on_edge(ops, faces, curve, t, ends))
+    {
         // Along `e` against its own face; the others judge the piece as before (inside or
         // along one of theirs: along `e`; outside one: dropped).
         let others: Vec<Of<'_>> = faces
@@ -844,6 +846,41 @@ fn judge(
             .first()
             .map_or(Ok(Verdict::Drop), |of| Err(undecided(*of))),
     }
+}
+
+/// A short curved sliver (length at most `10 * zone`) whose two ends are both held by the
+/// merge on one boundary edge `e` of one of its faces, and whose midpoint stays within the
+/// chord length of the ends, runs along `e` (preventing a degenerate zero-area digon when a
+/// tangent rail crossing is snapped to a nearby boundary vertex).
+fn sliver_on_edge(
+    ops: Operands<'_>,
+    faces: &[Of<'_>],
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<&Point>; 2],
+) -> Option<(usize, Side, EdgeId)> {
+    let [Some(p), Some(q)] = ends else {
+        return None;
+    };
+    let len = (q.at - p.at).length();
+    let zone = ops.a.resolution().zone().mm();
+    if len > 10.0 * zone {
+        return None;
+    }
+    let mid = curve.point(t.mid());
+    let chord_mid = p.at + (q.at - p.at) * 0.5;
+    if (mid - chord_mid).length() > len.max(zone) {
+        return None;
+    }
+    for (i, of) in faces.iter().enumerate() {
+        for u in of.face.uses() {
+            let e = u.record().edge;
+            if held_on(ops, p, of.side, e) && held_on(ops, q, of.side, e) {
+                return Some((i, of.side, e));
+            }
+        }
+    }
+    None
 }
 
 /// A straight piece with both ends at points the merge holds on one straight boundary edge `e`
