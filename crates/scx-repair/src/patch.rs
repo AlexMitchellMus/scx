@@ -1227,6 +1227,7 @@ fn place_matched(
             angle_tol: PATCH_ANGLE_TOL_DEG.to_radians(),
             corner_turn: CORNER_TURN_DEG.to_radians(),
             points,
+            crown: 0.0,
         };
         let made = PlainCx::metered(budget, &doc, stop, |cx| {
             iso_fill(&patch_sides, &mut piece_stations, &spec, cx)
