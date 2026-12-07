@@ -57334,6 +57334,32 @@ Ledger slice. No code changed.
   - If a case shows the budget spent where the pin refused fast, it gets an SD row.
 - sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
 
+## ledger-surface-7 port slice 2 as built (12-07)
+
+The offset-of-revolution arm of `extended_in_turn`, and the mate route's dispatch check.
+
+- `solidcore::surface::extend::sides::Surface::extended_in_turn` -> `scx_surface::extend::sides`
+  (`extend_sides_over`) + new `scx_surface::extend::offset_over` (whole). An offset (one level)
+  of a revolution whose generator is one circle arc in a plane through the axis has its sides
+  round the axis turned on as its base's (`turned_side` on the base's box, measured on the base
+  as the pin measures under its offsets, the same quarter-of-the-open-turn cap) and offset again
+  over the turned box once both are turned (`offset_over`, the refit `extend_offset_by_distance`
+  already makes for a grown base; one refit for the two sides); any other offset of a revolution keeps `AroundAxis`, as the pin. Before, such
+  sides grew through `extend_offset_by_distance` (the base's NURBS form continued, off the torus
+  where Ruled). `v` sides grow as before.
+- `solidcore::topology::brep::p2::mate_lamina_edge_to_surface` (replaced): the branch left
+  (non-whole-box or multi-face sheets) is not needed. The pin reaches it only from the offset
+  executive's inset at a shell face (`offset_geometry_creation` ~8439/8460); scx re-meets kept
+  neighbours by certified section in `replace_faces` (PF1904, LO9-2), and no other scx offset or
+  shell path mates a sheet edge.
+- Circle gate recorded as PS55 in docs/research/93 (scx idiom: turn any revolution exactly).
+- Tests: scx-surface `extend::an_offset_of_a_revolved_circle_arc_turns_on_round_its_axis_as_its_base`
+  (offset torus closed form, arc length on the base's parallel, quarter cap),
+  `extend::an_offset_of_a_revolution_of_no_torus_keeps_its_sides_round_the_axis`.
+- Cost (instructions:u, one core, offset by 0.5 of the quarter torus, all four sides by 2 Ruled,
+  aim 1e-2, net of building the offset): before (u sides through `extend_offset_by_distance`)
+  4969M, after 5396M (1.09x with three refits for four, the cause not profiled; the
+  result differs, on the offset torus where before it left it). The pin was not measured on it.
 ## ledger-boolean-5 slice 1 as built (12-06)
 
 PF1892: the full roll-over fin at r=0.99999 (scx-blend tests/full_roll_over.rs) built no body: the crease
