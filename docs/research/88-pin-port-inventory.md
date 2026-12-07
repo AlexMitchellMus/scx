@@ -53207,3 +53207,46 @@ sweep-solid6 left the 3-turn `fine-thread-with-sharp-crests` refused at the impr
 - Tests: `grid::tests::a_coil_of_many_turns_is_scaled_for_its_length_round` (new: a NURBS coil of 1, 2, 8 and 16 turns is scaled within 10% of its length round; at 8 turns main's scale is the pitch, 1.5). The PF1713 tests are scx-make's and do not mesh; unchanged. None removed.
 - Count against chord: under the 20 degree angle bound the M10 ridge is 78,720 triangles at chord 1.6, 0.16 and 0.016 alike (31,244 per flank). With no angle bound it follows the chord (5,560 / 11,120 / 26,684). So the angle bound, the grid's normal-turn enclosure, sets it. A flank turns about 0.22 rad/mm along the turn and hardly across, which allows sides of about 1.6 mm, so 31k per flank is well over what the bound needs: part of PF1784.
 - sampled: none. retries: none. slow-downs: railed skin +0.77% of its whole probe (scale points; see cost), none elsewhere. solidcore bugs: none. pin-shape: none.
+
+## local-pf2 port slice 1 as built (12-06, area-local-pf2-1): PF1764, a side drafted out past a notch in its rim closes it into a pocket
+
+- Case: a cylinder r10 h50 with a level top, a notch r1.2 about (0, 10) from z 40 up through the rim, the side
+  drafted -3 degrees (leaning out). The pin builds a blind pocket, 20138.347563289 (block 25653.301548989,
+  frustum 58045.321477400, the pin's #18252 test); scx refused `MissesWall`.
+- Pin route: `offset_executive/covered_recess.rs` (#18252) decides the event up front from the topology and the
+  move (wall W on a whole cylinder square to the kept top G, floor P parallel, W meeting only F, G, P and its own
+  seam, P only W and F, one loop each, the band's box proved on the material side of every moved face's new
+  surface by `reach::beyond_surface`), then rebuilds F, G, W and P inside its executive.
+- scx (ruled 12-07, route B): the decision ported whole into `scx_local::draft::covered` (`choose`, `covered`,
+  `edges_across`, `edges_with`, `band_box`; the pin's `1e-9` square-to-axis test kept and named). The rebuild is
+  `covered::build`: W and P deleted (`delete_faces`, F and G run on over the gap), F's pieces along G joined at
+  the recess corners (the pin's `join_pieces`), the draft made on that body, and the closed-form band (W's
+  cylinder between P's and G's heights) subtracted with `MergeFaces::AcrossOperandEdges`. Counts are the pin's:
+  [5, 6, 4] for the round parts, [8, 15, 10] for the block. Lineage: F and G kept (touched geometry/boundary),
+  the pocket's wall and floor new faces from W and P (each band its own operand, read back through
+  `wedge::operand_faces_as`, `tool_faces_as` now its operand-1 case).
+- Shared: `beyond_surface`, `outward_normal` and `BEYOND_PIECES` moved from scx-offset `passed.rs` to
+  `scx_local::beyond` (one implementation; `passed.rs` imports them).
+- Delete (lens, `delete/lens.rs`): a vertex inside a run whose every edge borders a deleted face (W's own seam
+  ending on the F-W curve, the frustum's case) goes with the gap; before, it counted as a neighbour's seam and
+  the lens refused `NeighbourCount` 2.
+- Mapping: covered_recess `edges_across`, `edges_with`, `loop_count`, `band_box`, `find_covered_recesses`
+  (-> `choose`), `covered_recess` (-> `covered`) whole; `outward_normal` duplicate of `scx_local::outward_normal`;
+  `orient_along`, `grown_on_plane`, `ends_2d`, `whole_period`, `join_pieces`, `rebuild_covered_recesses`,
+  `rebuild_covered_recess` replaced by `covered::build`; `missing`, `unsupported`, `offset_b`, `in_covered_recess`
+  not needed (status plumbing and executive state scx's route has no use for). `reach::beyond_surface` and
+  `offset_faces::outward_normal` targets now `scx_local::`.
+- Cost (instructions:u, one pinned core, best of 3, op alone = test minus the same test stopping before the
+  draft; scx test profile opt-level 2, the pin's probe release): cylinder 6.42M (pin 22.44G), block 14.12M,
+  frustum 6.62M. Drafts with no covered recess: `choose` alone, within noise (cylinder and frustum notch at
+  (0, 5), in and out: under 2k instructions apart either way).
+- Tests: scx-offset `draft_notch::parts_drafted_past_a_notch_in_their_rims_build_to_their_closed_forms` replaces
+  `parts_drafted_past_a_notch_in_their_rims_are_refused_naming_its_wall` (removed on purpose: it proved the
+  lean-out refusal `MissesWall`, which this slice ends; lean-in closed forms kept), now asserting lean-out volume,
+  Solid, the pin's counts and the pocket faces' lineage. scx-local
+  `draft::a_side_drafted_past_a_notch_in_its_rim_is_refused_naming_the_wall` renamed
+  `..._closes_it_or_is_refused_naming_the_wall` (lean-out builds the pin's three volumes and counts; the block's
+  lean-in refusal kept).
+- sampled: none. retries: none (decided up front, nothing falls back). slow-downs: none (the op is far below
+  the pin; `choose` on every draft within noise). solidcore bugs: none. pin-shape: none (the pin's in-executive
+  rebuild is replaced by delete, draft and Boolean, scx's own operations).
