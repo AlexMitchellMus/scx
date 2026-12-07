@@ -1583,9 +1583,9 @@ solidcore_step::assembly::exterior_voids::Assembly::finish_exterior_facets	solid
 solidcore_step::assembly::exterior_voids::connected_exterior_shells	solidcore-step	assembly/exterior_voids.rs	136	27	io	ported	scx_step::build::voids::connected		PI-ledger	
 solidcore_step::assembly::exterior_voids::triangle_key	solidcore-step	assembly/exterior_voids.rs	165	5	io	ported	scx_step::build::voids::triangle_key		PI-ledger	
 solidcore_step::assembly::frames::Assembly::seam_room	solidcore-step	assembly/frames.rs	71	33	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::assembly::seams::Assembly::cone_band_rims	solidcore-step	assembly/seams.rs	632	28	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::assembly::seams::Assembly::split_multi_band	solidcore-step	assembly/seams.rs	669	195	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore_step::assembly::seams::Assembly::loop_across_range	solidcore-step	assembly/seams.rs	870	103	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore_step::assembly::seams::Assembly::cone_band_rims	solidcore-step	assembly/seams.rs	632	28	io	ported	scx_step::assemble::seam::bands::Assembler::turn_cone_rim	JUDGED	PI-io	area-ledger-io2-3: heights by walls::heights (closed form, else hull) widened by the allowance (scx has no per-edge tolerance); the turn and the re-seam in one step, noted RimTurned
+solidcore_step::assembly::seams::Assembly::split_multi_band	solidcore-step	assembly/seams.rs	669	195	io	ported	scx_step::assemble::seam::bands::Assembler::split_bands	JUDGED	PI-io	area-ledger-io2-3: bands + split_bands; reached from seam_face for more than two winding loops on any closed surface; noted BandsSplit
+solidcore_step::assembly::seams::Assembly::loop_across_range	solidcore-step	assembly/seams.rs	870	103	io	ported	scx_step::assemble::seam::bands::Assembler::across_range	JUDGED	PI-io	area-ledger-io2-3: exact pcurve extent (Curve2::extent_over) where the pin projects 16 samples per use
 solidcore_step::assembly::slivers::Assembly::drop_faces	solidcore-step	assembly/slivers.rs	134	30	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::assembly::slivers::Assembly::collapse_coincident_pairs	solidcore-step	assembly/slivers.rs	204	14	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore_step::assembly::slivers::Assembly::coincident_pair	solidcore-step	assembly/slivers.rs	221	28	io	unmapped			PI-ledger	new at pin 303f928276 (repin1)

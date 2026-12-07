@@ -7340,3 +7340,82 @@ fn a_flat_on_a_rod_whose_end_walls_the_file_leaves_out_gets_them_back() {
         near(vol(&b), PI * r * r * 30.0 - 10.0 * segment);
     }
 }
+
+/// A full-turn circle edge of radius `r` at height `z` about the z axis, its one vertex at the
+/// end of `x` (a unit vector in the plane).
+fn ring_about_z(w: &mut W, r: f64, z: f64, x: V) -> u64 {
+    let v = w.vertex([r * x[0], r * x[1], z]);
+    let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], x, r);
+    w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+}
+
+/// A grooved shaft (r 10, z 0..20, its groove r 6 over z 8..12) whose two lands are written as
+/// one cylinder face of four full-turn circle loops, out of order, the top rim's vertex a half
+/// turn round from the others (the pin's
+/// `a_grooved_shaft_with_two_lands_in_one_cylinder_face_splits_and_closes`, #25900).
+fn grooved_shaft_lands_in_one_face() -> Exchange {
+    let mut w = W::default();
+    let (r, rg) = (10.0, 6.0);
+    let x = [1.0, 0.0, 0.0];
+    let e0 = ring_about_z(&mut w, r, 0.0, x);
+    let e1 = ring_about_z(&mut w, r, 8.0, x);
+    let e2 = ring_about_z(&mut w, r, 12.0, x);
+    let e3 = ring_about_z(&mut w, r, 20.0, [-1.0, 0.0, 0.0]);
+    let g0 = ring_about_z(&mut w, rg, 8.0, x);
+    let g1 = ring_about_z(&mut w, rg, 12.0, x);
+    let up = [0.0, 0.0, 1.0];
+    let plane = |w: &mut W, z: f64| w.plane([0.0, 0.0, z], up, x);
+    let cylinder = |w: &mut W, r: f64| {
+        let a = w.axis([0.0; 3], up, x);
+        w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)))
+    };
+    let mut faces = Vec::new();
+    // Each bound runs counter-clockwise about the face's outward normal.
+    let disc = |w: &mut W, z: f64, e: u64, top: bool| {
+        let s = plane(w, z);
+        let oe = w.oe(e, top);
+        let bound = w.bound(&[oe], true, true);
+        w.face(&[bound], s, top)
+    };
+    faces.push(disc(&mut w, 0.0, e0, false));
+    faces.push(disc(&mut w, 20.0, e3, true));
+    // The groove's shoulders: z 8 facing up, z 12 facing down.
+    for (z, rim, inner, upward) in [(8.0, e1, g0, true), (12.0, e2, g1, false)] {
+        let s = plane(&mut w, z);
+        let (o, i) = (w.oe(rim, upward), w.oe(inner, !upward));
+        let (bo, bi) = (w.bound(&[o], true, true), w.bound(&[i], false, true));
+        faces.push(w.face(&[bo, bi], s, upward));
+    }
+    let floor = cylinder(&mut w, rg);
+    let (lo, hi) = (w.oe(g0, true), w.oe(g1, false));
+    let (blo, bhi) = (w.bound(&[lo], false, true), w.bound(&[hi], false, true));
+    faces.push(w.face(&[blo, bhi], floor, true));
+    let lands = cylinder(&mut w, r);
+    let mut bounds = Vec::new();
+    for (e, o) in [(e2, true), (e0, true), (e3, false), (e1, false)] {
+        let oe = w.oe(e, o);
+        bounds.push(w.bound(&[oe], false, true));
+    }
+    faces.push(w.face(&bounds, lands, true));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('grooved shaft',#{shell})"));
+    w.file_in(&[solid], 1e-6, false)
+}
+
+/// The two lands written as one face are one face each: seven faces, the face's key on both,
+/// noted, and the shaft's volume pi (r^2 (h - g) + rg^2 g) = 1744 pi.
+#[test]
+fn a_grooved_shaft_with_two_lands_in_one_cylinder_face_splits_and_closes() {
+    let b = built(&grooved_shaft_lands_in_one_face());
+    let split: Vec<usize> = b
+        .notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::BandsSplit { bands, .. } => Some(*bands),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(split, [2], "{:?}", b.notes);
+    assert_eq!(counts(&b)[..3], [2, 2, 7]);
+    near(vol(&b), 1744.0 * PI);
+}
