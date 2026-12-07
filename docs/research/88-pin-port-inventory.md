@@ -51252,3 +51252,55 @@ unchanged. Cause change: a case whose fit would have failed on such an edge now 
 GapPastBody (certified) instead of PcurveFit (a wait); both refuse. None removed.
 sampled: none. retries: none. slow-downs: none (work removed on refusal). solidcore bugs: not
 checked against the pin's run. pin-shape: none.
+
+## area blend-split-b6 port slice 1 as built (12-06): the side-face turn on a curved shared support (PF1631 a, b)
+Case pt-98ed21e0 (`a_round_meeting_a_short_rib_s_end_reads_back`): the end rounds of a 12-degree cone rib meet the
+root torus on the frustum. The pin's turn there is `adjust_concave_corner_topology_with` (FilletXSideFace) on a curved
+shared support. This slice solves that turn; the insert of the cut on the extended side surface is still missing.
+- (a) plan.rs `off_plane` no longer asks `closes_to_a_cusp` (removed): a concave round of one link off a plane face
+  beside a curved support is traced past the face whether or not the face closes to a cusp, as the pin traces it.
+- (b) `turn::mixed_round_turn` and corner.rs `mitre` take any shared support (`shares_support`; `plane_shared` stays for
+  the two-tori case). `net_side_turn`:
+  - widens the large net along u past its run end at the corner only (`toward_end`, `beyond`'s share), never past its
+    far end or its rails' rows (the rational net's continued weights turn negative there);
+  - runs the small round's NURBS side rail on past its knots by ten times the side-end gap (`run_on_side`; the pin's
+    `extended_sides(.., 10.0 * gap_dist)` of the side surface), so it meets the large round at the pin's x;
+  - reads the mitre's end on the shared rail at the net box's edge (`row_crossing`) when the row is that edge;
+  - ends the large side rail and the cut where the large side rail crosses the side face's surface nearest its turn
+    end (the pin's low point on the hypotenuse); on a plane side face that is its end on the sharp edge, as before.
+  - `rail_foot` reads a NURBS rail continued over its run where the run passes its knots (`run_curve`): the torus's
+    shared rail runs on past its knots to the mitre's end, and its inversion kept to the knots before.
+- Measured on pt-98ed21e0: x = (18.2302, 28.2942, -4.3578) and low = (24.5524, 31.9614, -3.3593) at V2 (mirror at V3),
+  the pin's points. The cut then starts off the side face (on rib cone 1 continued), which the insert cannot make yet:
+  the turn refuses `CornerError::SideCutOffFace` (kind Unsupported, row PF1631) before the cut is marched.
+- WIP, not landed: on main the case is built through the setback route (count row "setback ... NotPlanar"); with this
+  slice the turn is routed to the mitre and refuses, so the case lands "unsupported PF1631", ranked worse. The slice
+  lands with (c), or the turn route must stay off curved supports until (c) builds.
+- Left (PF1631 c): the pin's `add_extended_original_surface_with_map` face pieces (its faces 5 and 9: the torus side
+  rail run on, the cut, the hypotenuse from the torus rail to low), the end plane split where the end round's plane rail
+  crosses the hypotenuse, and the far-end N x 1 corner (`calc_nx1_corner_vert_geom_rolling`).
+
+## area blend-split-b7 port slice 1 as built (12-06): the side-face turn's run-on over a curved support (PF1631 c)
+On top of blend-split-b6's (a)+(b) (same branch). Case pt-98ed21e0 (`a_round_meeting_a_short_rib_s_end_reads_back`)
+now builds at the pin's volume, 137619.818700 (pin 137619.8187003368), contract clean, the pin's x and low at both ends.
+On main it was built by the setback route (count row "setback ... NotPlanar"); now "built".
+- `net_side_turn`: where the small round's side rail meets the large round past its run (x on the side surface
+  continued), that rail runs on to x along its own curve continued (`run_on_side`'s homogeneous continuation, which
+  keeps a rational conic on its conic; here the torus's circle on the rib cone) and is trimmed there, its pcurves on the
+  side surface and on the round rebuilt over the longer run: the pin's `RailExtension` edge from the small rail's
+  old end to the FilletXFillet vertex. The mitre, the cut x -> low and the large rail's end at low are b6's.
+- The pin's face pieces on the extended side surface (`add_extended_original_surface_with_map`; its faces 5 and 9,
+  each the triangle of the run-on, the cut and the cone's old edge from low back to the small rail's old end) are
+  taken into the side face: the cone is analytic, its own continuation, so the triangle is the same surface as the
+  face beside it, and the edge the pin keeps between them is a smooth edge of one surface. scx: 10 faces, the pin 12
+  (its two pieces). The cone's old edge (end plane / cone) now re-ends at low, the end plane's rail end, which is the
+  pin's end-plane split at low; no vertex is left at the small rail's old end.
+- The far ends (the end rounds' outer N x 1 corners, the pin's `calc_nx1_corner_vert_geom_rolling`) build through scx's
+  existing end handling; the volume agrees with the pin's to 1e-10 relative.
+- `CornerError::SideCutOffFace` narrowed: it no longer refuses a cut off an analytic side face; it refuses (decided from
+  the surface's kind once x is found) only where x lies past the small rail's run and the side surface is a net or a
+  procedural one, which the insert does not continue for a side cut (no traced case reaches it).
+- Tests: scx-difftest `t_fillets::a_cone_rib_s_end_round_meets_its_root_round_on_the_cone_continued` (the pin test's
+  build, ported: contract, the pin's volume at 1e-7 relative, x and low at both ends, no vertex at the old rail end,
+  10 faces). The pin test's read-back and later rim fillet are record checks of the pin's cone label (not portable:
+  scx stores the cone as a cone). None removed.
