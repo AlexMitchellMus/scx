@@ -15,13 +15,24 @@
 //! (two fins, within [`TANGENT_ANGLE`]), or, where it is not tangent, concave all along (an
 //! end of the round where it runs into a face it meets inside the material: a lobe's top round
 //! ending on the wall the lobe stands against, the pin's #25686 lobes, which the pin's
-//! executive mates across as it mates every edge of a collapsed face); an edge between two
+//! executive mates across as it mates every edge of a collapsed face), or, at an end of a
+//! cylinder or torus round with a tangent rail (not along a ruling), convex all along (a
+//! round running out onto a face it meets at an angle, such as a block's top round ending on
+//! a slanted or curved wall, row `PF1960`); an edge between two
 //! dropped faces (the mitre of two rounds meeting at a corner) goes with both (row `PF1404`).
 //! The face is then a rolling-ball round of radius at most the wall, whose balls at a concave
 //! end lie in the material past the face it ends on, so the body is the opening of the body
 //! without it, `delete(body, C)`, and both erode alike: a ball of the wall's radius `t >= r`
 //! inside the body is a union of balls of radius `r` inside it.
 //! The cavity is the offset of that body, and the shell the body less it (the Boolean).
+//! At a convex end the body is no longer that opening (the opening would round the end's
+//! edges too), but it still holds the opening of the body without it, `open_r(B') ⊆ B ⊆ B'`:
+//! the round's own material lies in its supports' corner beyond its ball's centre line,
+//! which no ball of radius `r` inside `B'` reaches. Eroding by `t >= r` gives one cavity for
+//! all three, since the erosion of `open_r(B')` by `t` is that of `B'`. This needs the supports to
+//! meet in a corner: a face with fewer than two rails (a thin boss's wall, whose rulings meet
+//! no neighbour tangent) or with rails of opposite normals (a flange's half-round end) is not
+//! dropped.
 //! A set with an edge not proved tangent drops nothing, and a face with no neighbour (a
 //! whole ball) is no round and is not dropped.
 
@@ -35,7 +46,7 @@ use scx_num::units::Length;
 use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface, collapses_everywhere};
 
-use crate::blends::round_radius;
+use crate::blends::{PIN_TANGENCY_DEG, rail_normal, round_radius, rules};
 use crate::error::{OffsetError, OffsetSurfaceError, Part};
 use crate::faces::offsets_by;
 use crate::join::{Join, offset_body_by};
@@ -86,12 +97,33 @@ pub(crate) fn collapsing(
             .filter(|e| !e.fins().all(|n| dropped.contains(&n.face)))
             .map(|e| (e.id(), e.fins().len()))
             .collect();
+        // The faces a rail (a ruling to a face that stays) is proved tangent to, and whether
+        // an end runs out convex onto a face (row PF1960): such an end is taken only on a
+        // round of a corner, with two rails whose normals are not opposite, so a small boss's
+        // wall (no rulings to its neighbours) and a flange's half-round end (its supports
+        // parallel, meeting in no corner) are never dropped.
+        let mut rails: Vec<FaceId> = Vec::new();
+        let mut convex_end = false;
         for (e, fins) in edges {
             if fins != 2 {
                 return Ok(BTreeSet::new());
             }
+            let ruling = body
+                .edge(e)
+                .is_some_and(|x| rules(face.surface(), x.shape()));
             match tangent_all_along(body, e, TANGENT_ANGLE, &mut budget, stop) {
-                Ok(Tangency::Tangent { .. }) => continue,
+                Ok(Tangency::Tangent { .. }) => {
+                    let to = body
+                        .edge(e)
+                        .into_iter()
+                        .flat_map(|x| x.fins().map(|n| n.face));
+                    for n in to.filter(|&n| ruling && n != f) {
+                        if !rails.contains(&n) {
+                            rails.push(n);
+                        }
+                    }
+                    continue;
+                }
                 Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
                 Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
                 Ok(Tangency::NotTangent { .. }) => {}
@@ -100,16 +132,36 @@ pub(crate) fn collapsing(
             // An end where the round runs into a face it meets concave all along (a lobe's
             // top round ending on the wall the lobe stands against): the rolling balls there
             // lie in the material past that face too, so the round is still the opening of
-            // the body without it (module docs).
+            // the body without it (module docs). An end where it runs out convex onto a face
+            // (row PF1960; the pin's executive drops it alike): the round's own material lies
+            // in its supports' corner, outside every ball of its radius inside the body
+            // without it, so the cavity is that body's offset too (module docs).
             match convex_along(body, e, TANGENT_ANGLE, &mut budget, stop) {
                 Ok(ConvexAlong::Concave) => {}
+                Ok(ConvexAlong::Convex) if !ruling => convex_end = true,
                 Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
                 Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
                 Ok(_) | Err(_) => return Ok(BTreeSet::new()),
             }
         }
+        if convex_end && !in_a_corner(body, f, &rails, cx) {
+            return Ok(BTreeSet::new());
+        }
     }
     Ok(dropped)
+}
+
+/// Whether the round `f`'s first two rails (to `rails`) have normals within the pin's rail
+/// tangency of opposite: a round of a corner, whose supports meet (a half round's are
+/// parallel). A rail whose normal cannot be read counts as not.
+fn in_a_corner(body: &Brep, f: FaceId, rails: &[FaceId], cx: &Cx<'_>) -> bool {
+    let [s1, s2, ..] = rails else {
+        return false;
+    };
+    let (Ok(n1), Ok(n2)) = (rail_normal(body, f, *s1, cx), rail_normal(body, f, *s2, cx)) else {
+        return false;
+    };
+    n1.dot(n2) > -scx_num::fmath::cos(PIN_TANGENCY_DEG.to_radians())
 }
 
 /// Whether `surface` offset by `along` (along its natural normal) collapses whole.
@@ -191,4 +243,53 @@ pub(crate) fn hollow_dropped(
         .map_err(|e| wall(e, thickness))?;
     let work = other.report.work.saturating_add(deleted);
     by_boolean(body, &other, opened, thickness.mm(), work, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+
+    fn at(o: [f64; 3]) -> Frame {
+        Frame::new(
+            Point3::new(o[0], o[1], o[2]),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    }
+
+    /// A cylinder boss of radius 1 on a plate, every face asked 2 inward: the boss wall's
+    /// offset collapses whole, and its top rim is convex, but no ruling of it meets a
+    /// neighbour (it is no round), so that rim is no end a round runs out at and nothing is
+    /// dropped (row PF1960's guard).
+    #[test]
+    fn a_thin_boss_wall_is_not_dropped_as_a_round() {
+        let mm = Length::from_mm;
+        let plate = with_cx(|cx| scx_make::block(&at([0.0; 3]), [20.0, 20.0, 10.0].map(mm), cx))
+            .unwrap()
+            .body;
+        let boss = with_cx(|cx| scx_make::cylinder(&at([10.0, 10.0, 10.0]), mm(1.0), mm(5.0), cx))
+            .unwrap()
+            .body;
+        let b = with_cx(|cx| boolean(&plate, &boss, BooleanOp::Union, cx))
+            .unwrap()
+            .body;
+        let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(-2.0))).collect();
+        let dropped = with_cx(|cx| super::collapsing(&b, &asks, cx)).unwrap();
+        assert!(dropped.is_empty(), "{dropped:?}");
+    }
 }
