@@ -18,7 +18,8 @@
 //!   itself, the paths of its ends and the moved copy. Under a slide it is a plane for a line
 //!   and a cylinder for a circle slid along its axis, and the exact extrusion of another curve
 //!   proved, seen along the slide, regular and meeting itself nowhere (one way across its
-//!   chord, or a convex chain of conic arcs turning once, a whole circle among them); under a turn, for a line or a circular
+//!   chord, a convex chain of conic arcs turning once, a whole circle among them, or a chain
+//!   of spans each regular and parted from the others); under a turn, for a line or a circular
 //!   arc in a plane through the axis, the analytic surface of revolution (a plane, cylinder
 //!   or cone, a sphere or torus). A whole turn's copy is the edge itself, its seam; an end
 //!   on the axis is a pole.
@@ -677,7 +678,7 @@ fn slid_surface(
 /// The exact NURBS surface `C(u) + t v`, `t` in `[0, 1]`, swept by a curve slid other than
 /// as a line or a circle along its axis (the pin's `edge_sweep_higher` extrusion, here of
 /// the curve's exact NURBS form over the edge, [`NurbsSurface::translational`]). Built where
-/// one of two proofs holds that, seen along `v`, the curve is regular and does not meet
+/// one of three proofs holds that, seen along `v`, the curve is regular and does not meet
 /// itself, so that no tangent lies along `v` (the surface is regular) and no line along `v`
 /// meets the curve twice (the surface does not cross itself):
 ///
@@ -685,12 +686,15 @@ fn slid_surface(
 ///   ([`monotone_along`]): `d . C'` never vanishes;
 /// - or the curve is a chain of conic arcs (its form's quadratic spans) that, seen along
 ///   `v`, turns one way round once ([`convex_across`]): a half ellipse slid out of its plane,
-///   an arc past a half turn, a whole circle or ellipse slid aslant.
+///   an arc past a half turn, a whole circle or ellipse slid aslant;
+/// - or, span by span, each Bezier span's hodograph seen along `v` keeps to one open half
+///   plane, neighbouring spans meet only at their joint and the rest lie apart by a line
+///   ([`simple_across`]): an S-bend, a cubic with an inflection seen along the slide, a hook.
 ///
-/// The pin builds every curve with no tangent along `v` (`check_curve_sweep`), unchecked for
-/// crossing itself. `None` here where neither proof holds: a curve that turns back across
-/// `d` and is not such a convex chain (an S-bend, a cubic spline that is not one way), or one
-/// with a tangent along the slide.
+/// The three are one predicate, decided before anything is built. The pin builds every curve
+/// with no tangent along `v` (`check_curve_sweep`), unchecked for crossing itself. `None` here
+/// where no proof holds: a curve with a tangent along the slide, one seen crossing or touching
+/// itself, or one whose spans the up-front tests cannot part (no refinement is tried).
 fn slid_form(
     curve: &Curve,
     interval: Extent1d,
@@ -713,7 +717,7 @@ fn slid_form(
     let len = across.length();
     let one_way = scx_num::certified::above(len, zone)
         && monotone_along(&form, across * (1.0 / len), Point3::ORIGIN);
-    if !(one_way || convex_across(&form, v, p == q)) {
+    if !(one_way || convex_across(&form, v, p == q) || simple_across(&form, v, p == q)) {
         return None;
     }
     let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?;
@@ -1692,6 +1696,191 @@ fn convex_across(form: &scx_nurbs::NurbsCurve<3>, v: Vec3, closed: bool) -> bool
     total.abs() < 1.5 * TAU
 }
 
+/// Whether the curve `form` (positive weights), seen along `v` (projected on a plane square
+/// to `v`), is proved regular and meeting itself nowhere, span by span (the third proof of
+/// [`slid_form`]: an S-bend, a cubic with an inflection, any curve that turns back across
+/// its chord and is not a convex chain of conics).
+///
+/// The form is cut into its Bezier spans ([`scx_nurbs::bezier::bezier_spans`]); a rational
+/// Bezier span with positive weights lies in the hull of its control points. Then:
+///
+/// - **each span is regular and simple**: the numerator `W X' - W' X` of its derivative is a
+///   Bezier of degree `2p - 1` whose coefficients `p w_i (w_(k+1) (x_(k+1) - x_i) - w_k (x_k -
+///   x_i))`, at index `i + k` weighted by `C(p, i) C(p - 1, k) / C(2p - 1, i + k)`, enclose it.
+///   All of them, seen along `v`, past their rounding on one side of a line through the
+///   origin (the direction `d` of their summed unit vectors) prove the span's tangent never
+///   lies along `v` and the span runs strictly one way along `d`, so it meets itself nowhere;
+/// - **two spans that follow each other meet only at their join** `J`: a line through `J`
+///   square to `n = b - a`, `a` and `b` the unit directions from `J` to the control points
+///   beside it on either side, has the one span's other control points strictly on one side
+///   and the other's strictly on the other (a smooth join's `n` is its tangent). A closed
+///   edge's last and first spans follow each other too;
+/// - **any other two spans are apart**: their hulls, seen along `v`, have a separating line,
+///   one square to the segment between two control points of one span (a convex polygon's
+///   edges are among those segments, so the separating axis test is complete).
+///
+/// Every dot is cleared by `gamma(16 p + 16)` of its terms' magnitudes, the form's own size
+/// added to each point's for the rounding of the knot insertions. The route is one test,
+/// decided up front, with no refinement: spans whose hulls overlap (a tight bend whose
+/// spans lie close) are not proved, and the edge stays [`SweepSolidUnsupported::SlidEdge`].
+/// The pin builds every curve with no tangent along `v` (`check_curve_sweep`), unchecked for
+/// the sheet crossing itself; a curve that does cross itself seen along `v` is refused here.
+fn simple_across(form: &scx_nurbs::NurbsCurve<3>, v: Vec3, closed: bool) -> bool {
+    let p = form.degree();
+    let Some(spans) = scx_nurbs::bezier::bezier_spans(form) else {
+        return false;
+    };
+    let l1 = |a: Vec3| a.x.abs() + a.y.abs() + a.z.abs();
+    let size = form
+        .points()
+        .iter()
+        .map(|c| c[0].abs() + c[1].abs() + c[2].abs())
+        .fold(0.0_f64, f64::max);
+    let vv = v.dot(v);
+    if !(vv.is_finite() && vv > 0.0 && size.is_finite()) {
+        return false;
+    }
+    let flat = |a: Vec3| a - v * (a.dot(v) / vv);
+    let e = scx_num::certified::gamma(16 * p + 16);
+    // Each span's control points (Cartesian) and weights.
+    let mut pieces: Vec<(Vec<Vec3>, Vec<f64>)> = Vec::with_capacity(spans.len());
+    for span in &spans {
+        let mut xs = Vec::with_capacity(span.len());
+        let mut ws = Vec::with_capacity(span.len());
+        for &(h, w) in span {
+            if !(w > 0.0 && w.is_finite()) {
+                return false;
+            }
+            xs.push(Vec3::new(h[0] / w, h[1] / w, h[2] / w));
+            ws.push(w);
+        }
+        pieces.push((xs, ws));
+    }
+    // A point's magnitude, with the form's size for the knot insertions' rounding.
+    let mag = |x: Vec3| l1(x) + size;
+    // Each span regular and one way along its own `d`.
+    for (xs, ws) in &pieces {
+        let mut coef: Vec<(Vec3, f64)> = vec![(Vec3::new(0.0, 0.0, 0.0), 0.0); 2 * p];
+        for i in 0..=p {
+            for k in 0..p {
+                let (Some(&xi), Some(&wi), Some(&xk), Some(&wk), Some(&xk1), Some(&wk1)) = (
+                    xs.get(i),
+                    ws.get(i),
+                    xs.get(k),
+                    ws.get(k),
+                    xs.get(k + 1),
+                    ws.get(k + 1),
+                ) else {
+                    return false;
+                };
+                let (Some(a), Some(b), Some(c)) = (
+                    scx_nurbs::bezier::binomial(p, i),
+                    scx_nurbs::bezier::binomial(p - 1, k),
+                    scx_nurbs::bezier::binomial(2 * p - 1, i + k),
+                ) else {
+                    return false;
+                };
+                let s = a * b / c * wi;
+                let term = (xk1 - xi) * wk1 - (xk - xi) * wk;
+                let size = wk1 * (mag(xk1) + mag(xi)) + wk * (mag(xk) + mag(xi));
+                let Some(slot) = coef.get_mut(i + k) else {
+                    return false;
+                };
+                slot.0 += term * s;
+                slot.1 += s * size;
+            }
+        }
+        let d = flat(coef.iter().fold(Vec3::new(0.0, 0.0, 0.0), |sum, (h, _)| {
+            let f = flat(*h);
+            let n = f.length();
+            if n > 0.0 { sum + f * (1.0 / n) } else { sum }
+        }));
+        let ld = l1(d);
+        if !(ld.is_finite() && ld > 0.0)
+            || coef
+                .iter()
+                .any(|(h, m)| h.dot(d) <= e * m * ld || h.dot(d).is_nan())
+        {
+            return false;
+        }
+    }
+    // Two spans apart seen along `v`: points `a` all strictly before, `b` all strictly past,
+    // a line square to `n` through `o` (`skip` the shared join, which lies on it).
+    let apart = |a: &[Vec3], b: &[Vec3], o: Vec3, n: Vec3, skip: bool| {
+        let ln = l1(n);
+        let side = |x: Vec3| {
+            let t = (x - o).dot(n);
+            let err = e * (mag(x) + mag(o)) * ln;
+            if t > err {
+                1
+            } else if t < -err {
+                -1
+            } else {
+                0
+            }
+        };
+        let gone = |x: &Vec3| skip && *x == o;
+        a.iter().filter(|x| !gone(x)).all(|&x| side(x) == -1)
+            && b.iter().filter(|x| !gone(x)).all(|&x| side(x) == 1)
+    };
+    let count = pieces.len();
+    for i in 0..count {
+        for j in i + 1..count {
+            let (Some((a, _)), Some((b, _))) = (pieces.get(i), pieces.get(j)) else {
+                return false;
+            };
+            let next = j == i + 1;
+            let wraps = closed && count > 2 && i == 0 && j == count - 1;
+            if next || wraps {
+                // `first` ends at the join, `then` starts there.
+                let (first, then) = if next { (a, b) } else { (b, a) };
+                let (Some(&o), Some(&before), Some(&after)) = (
+                    first.last(),
+                    first.get(first.len().wrapping_sub(2)),
+                    then.get(1),
+                ) else {
+                    return false;
+                };
+                let (Some(back), Some(on)) =
+                    (flat(before - o).normalized(), flat(after - o).normalized())
+                else {
+                    return false;
+                };
+                let n = flat(on.as_vec() - back.as_vec());
+                if !apart(first, then, o, n, true) {
+                    return false;
+                }
+            } else {
+                // `lo` past `hi` along `n`, each dot cleared by its rounding.
+                let below = |lo: &[Vec3], hi: &[Vec3], n: Vec3| {
+                    let ln = l1(n);
+                    let top = lo
+                        .iter()
+                        .map(|&x| x.dot(n) + e * mag(x) * ln)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let bottom = hi
+                        .iter()
+                        .map(|&x| x.dot(n) - e * mag(x) * ln)
+                        .fold(f64::INFINITY, f64::min);
+                    top < bottom
+                };
+                let separated = [a, b].iter().any(|hull| {
+                    hull.iter().enumerate().any(|(s, &x)| {
+                        hull.iter().skip(s + 1).any(|&y| {
+                            let n = v.cross(y - x);
+                            below(a, b, n) || below(b, a, n)
+                        })
+                    })
+                });
+                if !separated {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Whether the angle `t`, taken modulo a turn, lies in `interval` more than `margin` from
 /// both its ends.
 fn inside(t: f64, interval: Extent1d, margin: f64) -> bool {
@@ -2564,5 +2753,112 @@ mod tests {
         )
         .unwrap();
         assert!(!convex_across(&cubic, Vec3::Z, false));
+    }
+
+    /// An S with hooks: three quarters of the unit circle about `(0, 1)` from `(-1, 1)`
+    /// down and round to `(0, 2)`, then three quarters of the unit circle about `(0, 3)` the
+    /// other way round to `(1, 3)`, six quarter spans. Seen along `z` it turns back across
+    /// its chord and turns both ways, so neither of the first two proofs holds; it meets
+    /// itself nowhere, which the span-by-span proof shows. Seen along a slide in its plane
+    /// it folds, and is not proved.
+    #[test]
+    fn a_hooked_s_is_proved_simple_span_by_span() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let knots = KnotVector::new(
+            2,
+            vec![
+                0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 5.0, 5.0, 6.0, 6.0, 6.0,
+            ],
+        )
+        .unwrap();
+        let pts = [
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [1.0, 2.0],
+            [0.0, 2.0],
+            [-1.0, 2.0],
+            [-1.0, 3.0],
+            [-1.0, 4.0],
+            [0.0, 4.0],
+            [1.0, 4.0],
+            [1.0, 3.0],
+        ];
+        let weights = (0..pts.len())
+            .map(|i| if i % 2 == 1 { s } else { 1.0 })
+            .collect();
+        let hook = NurbsCurve::new(
+            knots,
+            pts.iter().map(|&[x, y]| [x, y, 0.0]).collect(),
+            Some(weights),
+        )
+        .unwrap();
+        let v = Vec3::new(0.5, -0.25, 2.0);
+        assert!(!convex_across(&hook, v, false));
+        let chord = Vec3::new(2.0, 2.0, 0.0);
+        let across = chord - v * (chord.dot(v) / v.dot(v));
+        let len = across.length();
+        assert!(!monotone_along(&hook, across * (1.0 / len), Point3::ORIGIN));
+        assert!(simple_across(&hook, v, false));
+        assert!(simple_across(&hook, Vec3::Z, false));
+        assert!(!simple_across(&hook, Vec3::new(1.0, 0.0, 0.0), false));
+    }
+
+    /// The hook cubic of the scx-make test `a_cubic_that_turns_back_across_its_chord_sweeps_
+    /// its_extrusion`, slid `(0.5, -0.25, 2)`: not one way across its chord, not a conic
+    /// chain, proved simple span by span.
+    #[test]
+    fn a_hook_cubic_is_proved_by_the_third_proof_only() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let hook = NurbsCurve::new(
+            knots,
+            vec![
+                [0.0, 0.0, 4.0],
+                [6.0, 0.0, 4.0],
+                [6.0, 1.5, 4.0],
+                [5.0, 2.1, 4.0],
+            ],
+            None,
+        )
+        .unwrap();
+        let v = Vec3::new(0.5, -0.25, 2.0);
+        let chord = Vec3::new(5.0, 2.1, 0.0);
+        let across = chord - v * (chord.dot(v) / v.dot(v));
+        let len = across.length();
+        assert!(!monotone_along(&hook, across * (1.0 / len), Point3::ORIGIN));
+        assert!(!convex_across(&hook, v, false));
+        assert!(simple_across(&hook, v, false));
+    }
+
+    /// Seen along `z`, a polyline whose first and third legs cross, and a cubic with a loop
+    /// (its tangent turning past a half turn), are not proved simple.
+    #[test]
+    fn a_crossing_or_looping_curve_is_not_proved_simple() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+        let z = NurbsCurve::new(
+            knots,
+            vec![
+                [0.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [2.0, -1.0, 0.0],
+            ],
+            None,
+        )
+        .unwrap();
+        assert!(!simple_across(&z, Vec3::Z, false));
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let looped = NurbsCurve::new(
+            knots,
+            vec![[0.0; 3], [3.0, 3.0, 0.0], [-1.0, 3.0, 0.0], [2.0, 0.0, 0.0]],
+            None,
+        )
+        .unwrap();
+        assert!(!simple_across(&looped, Vec3::Z, false));
     }
 }

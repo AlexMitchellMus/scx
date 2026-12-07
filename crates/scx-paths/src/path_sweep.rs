@@ -390,13 +390,13 @@ fn swept(
     };
     // Along lines and arcs, the exact sweep where it builds the walls (the plain sweep
     // anywhere, shape laws along a smooth open path); shape laws through corners or round a
-    // closed path take the skin below (PF1275), decided up front; but a pinched region
-    // translated round corners, run by run on the exact walls (PF1961).
+    // closed path take the skin below (PF1275), decided up front; but a region translated
+    // round corners, run by run on the exact walls (PF1961 pinched, PF1973 any region).
     // A chain likewise takes `sweep_open`'s walls (KC-18 items 1, 2 and 4).
     let exact = match (free, profile) {
         (false, Carried::Region(region)) => {
             let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
-            scx_make::has_region_walls(region, &p, frame, res).then_some(p)
+            scx_make::has_region_walls(&p, frame, res).then_some(p)
         }
         (false, Carried::Chain(_)) => {
             let p = scx_make::sweep_path_reaching(&path.pieces()?, profile.reach(), res)

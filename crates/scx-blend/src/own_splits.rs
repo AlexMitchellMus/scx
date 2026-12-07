@@ -39,6 +39,15 @@
 //! two asked edges would be joined while the asks are not all of one size and section, since
 //! the joined edge takes one. The body is then blended as given. The splits are not put back.
 //!
+//! **Equal chamfers on a split ruling** (ruling 12-07, PF1290's chamfer leaving the face):
+//! taken out as a round's, decided up front from the chain, where every vertex asked edges
+//! meet at holds two of them, collinear pieces of one line (to the records' rounding) on one
+//! plane face, the faces on their other side cones, and every split there lies between two
+//! cones that [`scx_surface::same_surface`] reads as one. The chamfer then meets one cone face
+//! and one edge, as the round does (the cone wall's region, [`crate::cone_wall`], takes one
+//! edge). The pin keeps the split for chamfers (two cone faces, the same volume): docs/12
+//! `split-ruling-chamfer-one-cone-face`. Any other chamfer keeps the body as given.
+//!
 //! **Beside the seam steps** ([`crate::seam_pieces`]). This one takes out edges between two
 //! faces on one surface, and runs first. The other two turn the own seam of a closed face,
 //! which no merge can take out: one off a chain it splits, before the blend, the other off an
@@ -48,7 +57,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, Draft, EdgeId, Face, FaceId, VertexId};
+use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Cert, Claim, Recorded};
 use scx_num::interval::round_up;
@@ -58,9 +67,9 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 
-use crate::Size;
 use crate::corner::{BlendOptions, EdgeTurn};
 use crate::plan::BlendAsk;
+use crate::{Chamfer, Size};
 
 /// The pieces and points one spline face's proof and its pcurves may take.
 const BUDGET: u64 = 1 << 20;
@@ -93,7 +102,12 @@ pub(crate) fn out(
     cx: &Cx<'_>,
 ) -> Option<Clean> {
     let constant = |a: &BlendAsk| matches!(a.size, Size::Radius(_) | Size::ChordWidth(_));
-    if !opts.setbacks.is_empty() || !asks.iter().all(constant) {
+    let chamfer = |a: &BlendAsk| matches!(a.size, Size::Chamfer(Chamfer::Equal(_)));
+    if !opts.setbacks.is_empty() {
+        return None;
+    }
+    let rounds = asks.iter().all(constant);
+    if !rounds && !asks.iter().all(chamfer) {
         return None;
     }
     let picks: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
@@ -104,11 +118,16 @@ pub(crate) fn out(
         }
     }
     ends.retain(|_, n| *n >= 2);
+    // equal chamfers only on a ruling split in two (module docs), decided before any merge
+    let cones = !rounds;
+    if cones && !ends.keys().all(|&v| ruling_split(body, v, &picks)) {
+        return None;
+    }
     // the edges not asked at each, `None` where one of them is an edge of the solid
     let mut splits: BTreeMap<VertexId, Option<Vec<EdgeId>>> = BTreeMap::new();
     let mut covers = Covers::default();
     for &v in ends.keys() {
-        splits.insert(v, splits_at(body, v, &picks, &mut covers, cx));
+        splits.insert(v, splits_at(body, v, &picks, cones, &mut covers, cx));
     }
     let mut at: BTreeSet<VertexId> = splits
         .iter()
@@ -154,12 +173,65 @@ pub(crate) fn out(
     None
 }
 
-/// The edges at `v` that are not asked and lie between two faces on one surface; `None` where
-/// another edge not asked ends there that is not a closed face's own seam.
+/// Whether the asked edges at `v` are two collinear pieces of one line, to the records'
+/// rounding ([`ROUND_OFF`]), with one plane face beside both and a cone on the other side of
+/// each (the module docs, equal chamfers on a split ruling).
+fn ruling_split(body: &Brep, v: VertexId, picks: &BTreeSet<EdgeId>) -> bool {
+    let Some(vertex) = body.vertex(v) else {
+        return false;
+    };
+    let asked: Vec<_> = vertex.edges().filter(|e| picks.contains(&e.id())).collect();
+    let [a, b] = asked.as_slice() else {
+        return false;
+    };
+    let line = |e: &scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve { curve, interval } => {
+            let ends = [curve.point(interval.min()), curve.point(interval.max())];
+            let far = ends
+                .iter()
+                .map(|p| p.to_vec().length())
+                .fold(1.0_f64, f64::max);
+            let tol = ROUND_OFF * far;
+            crate::flat::line_of(curve, *interval, tol).map(|l| (l, ends, tol))
+        }
+        EdgeShape::Collapsed => None,
+    };
+    let (Some(((p, d), _, ta)), Some((_, [q0, q1], tb))) = (line(a), line(b)) else {
+        return false;
+    };
+    let off = |q: Point3| {
+        let w = q - p;
+        (w - d * w.dot(d)).length()
+    };
+    if off(q0) > ta.max(tb) || off(q1) > ta.max(tb) {
+        return false;
+    }
+    let faces = |e: &scx_brep::Edge<'_>| e.fins().map(|f| f.face).collect::<Vec<_>>();
+    let (fa, fb) = (faces(a), faces(b));
+    let kind = |f: FaceId| body.face(f).map(|x| x.surface().clone());
+    let plane = fa
+        .iter()
+        .find(|f| fb.contains(f) && matches!(kind(**f), Some(Surface::Plane(_))));
+    let Some(&plane) = plane else {
+        return false;
+    };
+    fa.len() == 2
+        && fb.len() == 2
+        && fa
+            .iter()
+            .chain(&fb)
+            .filter(|&&f| f != plane)
+            .all(|&f| matches!(kind(f), Some(Surface::Cone(_))))
+}
+
+/// The edges at `v` that are not asked and lie between two faces on one surface (between two
+/// cones only, where `cones`); `None` where another edge not asked ends there that is not a
+/// closed face's own seam.
 fn splits_at(
     body: &Brep,
     v: VertexId,
     picks: &BTreeSet<EdgeId>,
+    cones: bool,
     covers: &mut Covers,
     cx: &Cx<'_>,
 ) -> Option<Vec<EdgeId>> {
@@ -173,6 +245,10 @@ fn splits_at(
         else {
             return None;
         };
+        let cone = |f: &Face<'_>| matches!(f.surface(), Surface::Cone(_));
+        if cones && !(cone(&a) && cone(&b)) {
+            return None;
+        }
         if !covers.one(body, a, b, cx) {
             return None;
         }

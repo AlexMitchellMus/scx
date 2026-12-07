@@ -135,9 +135,11 @@ fn vol_within(b: &Brep, rel: f64) -> f64 {
         .value
 }
 
-/// `b` has `want`, nothing wrong with it and nothing sampled.
+/// `b` has `want` and nothing wrong with it. The two blends' rails meet (they run together),
+/// so the band test reads them at samples (row PF1970): the build may owe `RailBand`, and
+/// nothing else.
 fn sound(case: &str, b: &Brep, want: f64) {
-    sound_owing(case, b, want, None);
+    sound_owing(case, b, want, Some(Owed::RailBand));
 }
 
 /// [`sound`], but where `owed` is named the build may owe it and nothing else.
@@ -288,9 +290,9 @@ fn rails_that_run_together_in_the_middle_of_a_face() {
             for order in ["upper first", "lower first"] {
                 let case = format!("bent, {section:?}, r {r}, {order}");
                 let b = blended(&bent, &[ask(&edges, r, section)]).unwrap();
-                // at r 0.25 the two rails lie apart on the front, near enough to be read at
-                // the band test's samples (row PF1940): sampled, not certified
-                sound_owing(&case, &b, want, (r < 0.5).then_some(Owed::RailBand));
+                // the two rails lie apart on the front at r 0.25 and run together at r 0.5:
+                // either way the band test reads them at samples (rows PF1940, PF1970)
+                sound_owing(&case, &b, want, Some(Owed::RailBand));
                 if r == 0.5 {
                     assert_eq!(fronts(&b), 2, "{case}");
                     let got = along(&b);
