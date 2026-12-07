@@ -51911,6 +51911,27 @@ pin-shape: none.
     thread_union 16 turns (ignored, slow tier): 13.15e9 vs 13.36e9 (-1.5%; slice 1 left 2 orders undecided, slice 2 decides all)
 
 retries: none. sampled: none. solidcore bugs: none.
+
+### PF1725 as built (12-07): screw wall options removed (screw-faces1 slice 3)
+
+**Row.** PF1725 (tier S, follows PF1713): since PF1713, `scx_make::Walls::{Pieces, Joined}`
+and `scx_paths::Helix.continuous_flanks` built the same body. They are removed: `Walls`,
+`Screw.walls` and `Helix.continuous_flanks` go, and scx_make::screw has one layout, one face
+per surface piece.
+
+**SolidCraft.** The pin's `ScrewWalls` and the app's continuous-flanks option have no
+counterpart: the adapter drops the argument (coord swap-time note, DC-274 and DC-459).
+
+**Tests.** Call sites updated across scx-make, scx-paths, scx-cadir, scx-offset,
+scx-difftest, scx-rig and scx-bench. Loops that ran a test once per layout now run it once.
+The cases they built are the same, so no case is lost. None removed, none added.
+
+**Pin.** The pin keeps both layouts: `Pieces` is its default, and `Joined` is the app's
+continuous flanks. scx builds the union-equivalent body with fewer faces (PF1713). pin-shape:
+none (an option that changes nothing is gone).
+
+**Costs.** None: no code path changed (the options were already ignored).
+retries: none. sampled: none. solidcore bugs: none.
 ## PF1704 as built (12-06): the G2 corner fill matches curvature (area nsided1)
 
 **Before.** `patch_loop` asked G2 filled the loop with `n_sided_tangent` (G1 by construction) and only measured the curvature jumps (`n_sided_curvature`). On SolidCraft's three-R5 corner (a 60x40x20 box, R5 on the three edges at (60, 40, 20), `blend_open` with setback 7) 6 of 9 jumps were Unbounded (1.9e6 to 7.8e6), the joins kinked 0.46 degrees and three were Unproven: a result claiming G2 that kinks.
@@ -52160,3 +52181,24 @@ slow-downs: d097 and b64f at about 3x the pin (above); the added work is the run
 **Tests.** Added `screw_wall::tests::a_turned_box_s_upright_edge_still_touches_its_top_edge_s_wall_at_the_corner` and the sweep_screw test above. Removed: none. No pin test to port (the pin reads these pairs through SMLib's curve-surface intersector on fitted walls).
 
 sampled: none. retries: none. slow-downs: none added (a closed form now answers what went to the net and refused). solidcore bugs: none. pin-shape: none.
+## parity-pf2 port slice 1 as built (12-06, area-parity-pf2-1): PF1030 and PF1035 found fixed on main
+
+Test-only slice: both rows were run on main d4620c821 and already have the pin's answer; the tests now hold it.
+
+- **PF1030** (#19092, four 2 mm rounds meeting the chord round at a chamfered notch). The row: scx built `B_Y`'s far corner (the x = 0 wall's round and the chord round) as two faces where the pin builds one, 18 faces against 17. On main scx builds 17 faces, 39 edges and 24 vertices at 1, 2 and 2.5 mm, the pin's (303f928276, a probe of its `rounds_meet_a_chord_round_at_a_chamfered_notch` with the SolidCraft fixes), with `B_Y` one procedural round face on the floor and the chord round's cylinder. Face kinds match one for one: 10 planes, 4 cylinders (the pin's revolved cones), 1 torus, 1 sphere (the pin's ball patch) and 1 free-form round. Volumes: scx 6530.842537042, 6518.431583697, 6509.169657478; pin 6530.842537041, 6518.431583696, 6509.169657478 (within 2e-9). The commit that closed it was not traced; later corner work on main reaches it.
+- **PF1035** (union of two weld beads sharing their square end face, the #23874 tube tee). The tee's joint runs on along one curve and is one bead with no union (blend-feet slice 13); at the pin's legs it builds: 12.2166 along the main tube (`beads::a_leg_too_large_on_a_tee_names_a_leg_whose_feet_are_proved`); at 22 along the branch it is refused `ToeFolds` (PF1580; the pin refuses `NotCertified`). Beads of two different curves that share a square end face still meet in a union: the tangent line and arc's beads now unite flat, convex (sagitta 1) and concave (0.5), each one Solid.
+- Tests: scx-blend `pin_move_pm1_3a::rounds_meet_a_chord_round_at_a_chamfered_notch` and `the_notch_rounds_meet_the_chord_round_at_other_radii` now assert the pin's counts and its volume within 1e-7 (new helper `pin_notch_rounds`). scx-weld `corners::a_tangent_line_and_arc_join_without_a_corner_piece` also runs the convex and concave crowns. Removed: none.
+- Pin -> scx: none (no code). Ledger: no rows. Costs: no code changed.
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF1735 as built (12-06, section-nurbs1 slice 1): a plane across a whole NURBS wall
+
+The fault was not in the section path but in the closed form it asks. `scx_ssi::analytic::extruded::carried` (the pin's `IsNurbSurfaceSurfOfExtrusion` route) answers a plane across a NURBS extrusion with the generator carried onto the plane. For a net round a whole turn whose seam columns are a few ulps apart (no period recorded), that curve's ends were 1.75e-14 apart, so stage 4 (`faceface::closed_curves`, closed only to the bit) read it as an open curve. Both its ends then fell on the same one cut at the seam, and `pieces` dropped the whole loop as a stub. The section sheet came back empty (`plane_section_regions` gave `Ok(vec![])`). Worse, `boolean` gave silent wrong bodies: a slab cut at z = 1.5 intersected with the NURBS cylinder kept the whole cylinder.
+
+Fix (pin parity: the pin's `plane_section_regions` joins loop ends within `tol` and gives the disc, 12.566325 against pi r^2 = 12.566371; the ellipse; and the 2 r h rectangle): `carried` now tests the generator with `closes`. When the span is the generator's whole domain, its knots are clamped, its first and last control points lie within the `slack` the answer already carries, and their weights agree to rounding, the section's last control point (and weight) is set to its first. The section then closes to the bit and is read as closed, as the closed forms' whole conics are. No tolerance is raised: the move is inside the rounding `slack + off <= tol` the answer already declares.
+
+- pin `solidcore::prism::section::plane_section_regions` -> `scx_boolean::section::plane_section_regions` (whole, unchanged; ledger note).
+- pin `SurfOfExtrusion::is_nurb_surface_surf_of_extrusion` -> `scx_ssi::analytic::extruded::{ruled, carried, closes}` (replaced; the closing step added).
+- Other routes checked by probe: NURBS twins of a cone, sphere and torus cut square and slanted give one region each (torus square: one hole), all within 3e-8 of truth. No other silent empty answer was found. The general risk stays: an open curve from any closed form whose two ends meet at one cut is dropped as a stub. Only `carried` is known to make one; this is not refused generically.
+- Tests: `scx-boolean` tests/nurbs.rs `a_plane_section_of_a_nurbs_wall_is_read_by_its_closed_form` un-ignored (TG16). Added `a_cut_across_a_whole_nurbs_wall_keeps_the_part_below`: a square and a slanted slab across the NURBS cylinder, volume pi r^2 z within 1e-8 and full contract. It fails on main, which keeps the whole cylinder. No tests removed.
+- Cost: op-only instructions:u (flat z = 1.5 section; best of 5; the run minus the run without the op). scx 8.31M against the pin's 20.75M (0.40x). Main gave an empty answer. Added work elsewhere: one `closes` test (O(degree)) per `carried` answer; not measured beyond that.
+- sampled: none. retries: none. slow-downs: none measured; the O(degree) closing test per carried answer is declared. solidcore bugs: none (the pin is right). pin-shape: none.

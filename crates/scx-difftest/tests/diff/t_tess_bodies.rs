@@ -6,7 +6,7 @@
 use scx_boolean::{BooleanOp, boolean, boolean_all};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::{Screw, ScrewAxis, Span, Turn, Walls, cylinder, extrude, revolve, screw};
+use scx_make::{Screw, ScrewAxis, Span, Turn, cylinder, extrude, revolve, screw};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -82,7 +82,6 @@ fn knurled_cap() -> Brep {
         pitch: 2.7,
         turns: 5.0,
         law: vec![],
-        walls: Walls::Pieces,
     };
     let ridge = screw(
         &trapezoid,

@@ -47,8 +47,8 @@
 //! - **Turns that meet** (research 88 `PF656`; the pin's #24205). Where a profile with no law
 //!   is as tall along the axis as the pitch, its copies a pitch apart in a half-plane may
 //!   touch or overlap. The coil is then the union of its turns: the walls are the stretches
-//!   of the profile no other turn covers, broken at the coil's two ends' half-planes (and half
-//!   way round where there is a cylinder) for either [`Walls`], and the caps are the ends less
+//!   of the profile no other turn covers, broken at the coil's two ends' half-planes, and the
+//!   caps are the ends less
 //!   the turns beside them. Turns that only touch are refused ([`MeetingFault::Touch`]).
 //!
 //! **Any axis** ([`ScrewAxis`], research 88 `PT41b`; the pin's `helix::sweep_helix`, whose
@@ -104,18 +104,6 @@ mod meeting;
 use meeting::Meeting;
 pub use meeting::MeetingFault;
 
-/// How the caller asked a screw's walls to be cut into faces along the turn (the pin's
-/// `Walls`). Since `PF1713` both lay the walls out the same way, one face per surface piece
-/// (a wall breaks only at the law's angles): the pin's half-turn pieces were construction
-/// splits its cylinder's bounded domain needed and its Boolean merged away.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Walls {
-    /// The pin's face per piece (its default layout).
-    Pieces,
-    /// The pin's joined spline walls (the app's continuous flanks).
-    Joined,
-}
-
 /// A point of a screw's radial law.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LawPoint {
@@ -136,8 +124,6 @@ pub struct Screw {
     /// The radial law: the offset is linear in the turn between its points and held beyond
     /// its ends. With no points there is no offset.
     pub law: Vec<LawPoint>,
-    /// How the walls are cut into faces: both kinds lay them out alike ([`Walls`]).
-    pub walls: Walls,
 }
 
 impl Screw {
@@ -1269,7 +1255,6 @@ impl Plan {
             pitch,
             turns,
             ref law,
-            walls: _,
         } = *motion;
         if !pitch.is_finite() {
             return Err(refused(ScrewFault::Pitch { pitch }));
