@@ -49732,6 +49732,16 @@ the true order agree: at +x the r 3.5 piece, the plane, the r 60 piece, counter-
 - sampled: none. retries: none. slow-downs: none (one multiply-add per neighbouring pair in
   a sort already done; no extra pass). pin-shape: none. solidcore bugs: none.
 
+## ssi46 slice 2 as built (12-07)
+
+PF1577 (tier S, BB2): twin walls of screw prisms. Branch area-ssi46-2, on slice 1.
+
+- ssi39's e05c255f2 carried over (`twin::one_screwed_line`): two sweeps by one screw whose generators are lines on one carrier, either way round, are one surface. At one net `u` both rows are the same rigid map, so `u` matches and `v` maps affinely. It is answered as `Coincident` over the rectangle they share.
+- Fix: e05c255f2 also answered a rectangle of no width (the walls of two pieces of one split edge meeting end to end, which share only the helix row their common end sweeps). That curve-as-overlap hung `screw::meeting_turns_end_near_a_whole_turn_half_on_the_axis` (over 300 s; 4.2 s now). Only a rectangle with width is answered now, and the rest goes to the general method as on main. This choice is made up front from the geometry, not as a retry.
+- Moved (with sweep-solid4's screw prism route stacked): `sweep_screw::the_bar_screwed_partway_up_the_rod_has_the_pins_volume` builds at the pin's volume (1e-6). The through-rod bar goes on to `Defect UndecidedSpan { operand 0, face 7 }` (shown as `Nurbs AfterFoot` at edge 15), the same class as the box case.
+- Tests: carried from e05c255f2: `twin_tests::screws_of_one_line_run_either_way_are_one_surface`, `screws_of_another_line_or_screw_are_not_twins`. Added: `screws_of_pieces_meeting_end_to_end_are_not_twins`. None removed.
+- Pin mapping: none (beyond the pin; the pin's SMLib general intersector reads the pair). No ledger keys.
+- sampled: none. retries: none. slow-downs: not measured; the twin check is O(1) per procedural pair. pin-shape: none. solidcore bugs: none.
 ## PF1541 check18 slice 1 as built (12-06, area-check18-1): bands proved through the faces' images
 
 **Re-measure (main 434e78816).** check2's rig dump (`scx_check::check`, `Scope::Full`, budget 2^24, every operand and made body of the PF1541 cases' `shell`/`offset_faces`/`thicken` calls), with a per-pair trace (local only). 25115 and 1525 are now clean; 12 bodies stay undecided, 30 pairs:

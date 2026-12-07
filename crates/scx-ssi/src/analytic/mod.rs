@@ -434,10 +434,11 @@ pub fn intersect(
                 Closed::Solved(Intersection::Coincident(o))
             })
         }
-        // Twin walls (row PF1560): two patches of one procedural record, or revolutions of
-        // one line about one axis, are one surface with one `u` ([`twin`]).
+        // Twin walls (rows PF1560, PF1577): two patches of one procedural record, or revolutions
+        // or screws (one screw) of one line, are one surface with one `u` ([`twin`]).
         (Surface::Procedural(x), Surface::Procedural(y)) => twin::equal(x, ae, y, be)
             .or_else(|| twin::one_line(x, ae, y, be, tol.mm()))
+            .or_else(|| twin::one_screwed_line(x, ae, y, be, tol.mm()))
             .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved),
         (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, res, Order::PlaneSecond),
         (Surface::Plane(p), _) => {
