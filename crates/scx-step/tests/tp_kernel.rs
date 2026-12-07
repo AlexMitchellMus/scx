@@ -1052,7 +1052,7 @@ fn a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read() {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let rim = scx_stitch::open_edges(&can.body);
     let back =
-        scx_repair::patch_loop(&can.body, &rim, scx_repair::Continuity::G0, &mut cx).unwrap();
+        scx_repair::patch_loop(&can.body, &rim, scx_repair::Continuity::G0, &[], &mut cx).unwrap();
     let v = volume(
         &back.done.body,
         RelAccuracy::new(1e-10).unwrap(),
@@ -1213,4 +1213,43 @@ fn the_face_a_solids_refusal_names_is_left_out_though_it_builds_alone() {
         .entity;
     assert_eq!(s.left_out[0].entity, face);
     assert_eq!(imp.built[0].faces.len(), 3);
+}
+
+/// The file's one body built from `text`, with no findings ([`built`]).
+fn built_text(text: &str) -> Built {
+    built(&parse(text).unwrap().exchange)
+}
+
+/// The pin's `pin_end`: the volume and area of a spindle torus's pin end (major `R`, minor
+/// `r`) over z >= 0 (the tube meets the axis at z = c = sqrt(r^2 - R^2)). With
+/// s = sqrt(r^2 - z^2) and S(a) = (a sqrt(r^2 - a^2) + r^2 asin(a / r)) / 2:
+/// V = pi (R^2 c + r^2 c - c^3 / 3 + 2 R S(c)) + 4 pi R (S(r) - S(c));
+/// area 2 pi r (R acos(-R / r) + c).
+fn pin_end(major: f64, r: f64) -> (f64, f64) {
+    let c = (r * r - major * major).sqrt();
+    let s = |a: f64| 0.5 * (a * (r * r - a * a).max(0.0).sqrt() + r * r * fmath::asin(a / r));
+    let volume = PI * (major * major * c + r * r * c - c * c * c / 3.0 + 2.0 * major * s(c))
+        + 4.0 * PI * major * (s(r) - s(c));
+    (volume, 2.0 * PI * r * (major * fmath::acos(-major / r) + c))
+}
+
+/// Row `PF1776`, the pin's `nearly_round_spindle_torus_pin_end_in_halves_imports_whole`
+/// (SolidCraft's `step_spindle_torus_pin_end`): a spindle torus pin end (major 0.005, minor
+/// 0.345) on a cylinder of radius 0.35 from z = -2, its apple's part in two halves between the
+/// meridians at u = 0 and pi, which meet at an apex vertex written at the tube's top,
+/// z = 0.345: 3.6e-5 mm above the pole, in a file of uncertainty 1e-5 mm. One closed body;
+/// volume and area as [`pin_end`] with the cylinder and its disc.
+#[test]
+fn a_nearly_round_spindle_pin_end_in_halves_imports_whole() {
+    let b = built_text(include_str!("data/spindle_pin_end_in_halves.step"));
+    let (major, minor) = (0.005, 0.345);
+    let outer = major + minor;
+    let (v, a) = pin_end(major, minor);
+    let (v, a) = (
+        v + 2.0 * PI * outer * outer,
+        a + 4.0 * PI * outer + PI * outer * outer,
+    );
+    assert_eq!(b.body.regions().len(), 2);
+    near(vol(&b), v);
+    near(sheet_area(&b), a);
 }

@@ -1,0 +1,193 @@
+// Written for solidcorex. Apache-2.0.
+//! [`fill_matched`] through points (row PF1797), the pin's general fill tests
+//! (`fill_general_tests.rs`) carried to the height field:
+//!
+//! - an L-shaped hexagon in `z = 0`, G1 to neighbours whose normal is `z`, fills with its
+//!   plane; at G0 through a point 3 above the inside of the L, the surface passes through it
+//!   (the fill's own measure, and the surface evaluated at the point's plane coordinates);
+//! - a tube's end (a circle, one side) at G0 through a point raised over its middle;
+//! - hostile specs refused by name: tolerances not positive (the curvature tolerance may be
+//!   tolerance, points not finite or more than [`MAX_FILL_POINTS`], a point outside the loop.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_make::{
+    MAX_FILL_POINTS, MatchedAcross, MatchedFill, MatchedSpec, MatchedStation, PatchError,
+    PatchRefusal, fill_matched,
+};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+
+const TOL: f64 = 1e-5;
+const ANGLE: f64 = 0.05 * core::f64::consts::PI / 180.0;
+
+fn spec(points: &[Point3]) -> MatchedSpec<'_> {
+    MatchedSpec {
+        tol: TOL,
+        angle_tol: ANGLE,
+        curvature_tol: f64::INFINITY,
+        points,
+    }
+}
+
+/// The L's corners, counter-clockwise about `z`.
+const L: [[f64; 2]; 6] = [
+    [0.0, 0.0],
+    [20.0, 0.0],
+    [20.0, 10.0],
+    [10.0, 10.0],
+    [10.0, 20.0],
+    [0.0, 20.0],
+];
+
+/// The L's stations: G1 (`g1`) to a neighbour whose normal is `z`, leaving inwards, or G0.
+fn l_stations(g1: bool) -> impl FnMut(usize, &[f64]) -> Result<Vec<MatchedStation>, PatchError> {
+    move |k, ts| {
+        let (a, b) = (L[k], L[(k + 1) % 6]);
+        let t = Vec3::new(b[0] - a[0], b[1] - a[1], 0.0)
+            .normalized()
+            .unwrap()
+            .as_vec();
+        let inward = Vec3::new(0.0, 0.0, 1.0).cross(t);
+        Ok(ts
+            .iter()
+            .map(|&s| MatchedStation {
+                point: Point3::new(a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s, 0.0),
+                across: g1.then_some(MatchedAcross {
+                    leave: inward,
+                    normal: Vec3::new(0.0, 0.0, 1.0),
+                    bend: None,
+                }),
+                corner: s == 0.0,
+                clash: false,
+            })
+            .collect())
+    }
+}
+
+/// A loop's stations, side by side.
+type Stations<'a> = dyn FnMut(usize, &[f64]) -> Result<Vec<MatchedStation>, PatchError> + 'a;
+
+fn run(
+    sides: usize,
+    stations: &mut Stations<'_>,
+    spec: &MatchedSpec<'_>,
+) -> Result<MatchedFill, PatchError> {
+    fill_matched(
+        sides,
+        stations,
+        spec,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+}
+
+/// The fill's point over `p`: its surface at `p`'s plane coordinates.
+fn over(f: &MatchedFill, p: Point3) -> Point3 {
+    let d = p - f.origin;
+    let [x, y, z] = f
+        .surface
+        .point([d.dot(f.axes[0]), d.dot(f.axes[1])], [Approach::Above; 2])
+        .unwrap();
+    Point3::new(x, y, z)
+}
+
+#[test]
+fn a_planar_polygon_is_its_plane_and_a_point_lifts_it() {
+    let f = run(6, &mut l_stations(true), &spec(&[])).unwrap();
+    let mut off = 0.0f64;
+    for i in 1..20 {
+        for j in 1..20 {
+            let (x, y) = (f64::from(i), f64::from(j));
+            if x > 10.0 && y > 10.0 {
+                continue;
+            }
+            off = off.max(over(&f, Point3::new(x, y, 0.0)).z.abs());
+        }
+    }
+    eprintln!("L: {:?} spans, the plane within {off:e}", f.spans);
+    assert!(off < 1e-8, "{off}");
+    assert!(f.point_deviation <= 0.0, "{}", f.point_deviation);
+    // G0 with a point 3 above the inside of the L: the surface passes through it.
+    let point = Point3::new(5.0, 5.0, 3.0);
+    let f = run(6, &mut l_stations(false), &spec(&[point])).unwrap();
+    let at = over(&f, point);
+    eprintln!(
+        "L through a point: {:?} spans, off the loop {:e}, off the point {:e} ({at:?})",
+        f.spans, f.deviation, f.point_deviation
+    );
+    assert!(f.deviation <= TOL && f.point_deviation <= TOL);
+    assert!((at - point).length() <= TOL, "{at:?}");
+}
+
+/// A circle of radius 10 in `z = 0`, one side, G0.
+#[allow(clippy::unnecessary_wraps)]
+fn tube_end(_: usize, ts: &[f64]) -> Result<Vec<MatchedStation>, PatchError> {
+    Ok(ts
+        .iter()
+        .map(|t| {
+            let a = t * core::f64::consts::TAU;
+            MatchedStation {
+                point: Point3::new(10.0 * fmath::cos(a), 10.0 * fmath::sin(a), 0.0),
+                across: None,
+                corner: false,
+                clash: false,
+            }
+        })
+        .collect())
+}
+
+#[test]
+fn a_tube_end_rises_through_a_point_over_its_middle() {
+    let point = Point3::new(1.0, -2.0, 4.0);
+    let f = run(1, &mut tube_end, &spec(&[point])).unwrap();
+    assert!(f.deviation <= TOL && f.point_deviation <= TOL, "{f:?}");
+    assert!((over(&f, point) - point).length() <= TOL);
+}
+
+#[test]
+fn hostile_specs_and_points_are_refused() {
+    let refused = |s: &MatchedSpec<'_>| run(1, &mut tube_end, s).unwrap_err();
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        for s in [
+            MatchedSpec {
+                tol: bad,
+                ..spec(&[])
+            },
+            MatchedSpec {
+                angle_tol: bad,
+                ..spec(&[])
+            },
+        ] {
+            assert_eq!(refused(&s), PatchError::Refused(PatchRefusal::MatchSpec));
+        }
+    }
+    // The curvature tolerance may be infinite (no G2 asked), not otherwise unbounded.
+    for bad in [0.0, -1.0, f64::NAN] {
+        let s = MatchedSpec {
+            curvature_tol: bad,
+            ..spec(&[])
+        };
+        assert_eq!(refused(&s), PatchError::Refused(PatchRefusal::MatchSpec));
+    }
+    let nan = [Point3::new(f64::NAN, 0.0, 0.0)];
+    assert_eq!(
+        refused(&spec(&nan)),
+        PatchError::Refused(PatchRefusal::MatchPoints { given: 1 })
+    );
+    let many = vec![Point3::new(0.0, 0.0, 1.0); MAX_FILL_POINTS + 1];
+    assert_eq!(
+        refused(&spec(&many)),
+        PatchError::Refused(PatchRefusal::MatchPoints {
+            given: MAX_FILL_POINTS + 1
+        })
+    );
+    // A point not over the inside of the loop (the pin's "a point off the far side").
+    let out = [Point3::new(0.0, 0.0, 1.0), Point3::new(30.0, 0.0, 0.0)];
+    assert_eq!(
+        refused(&spec(&out)),
+        PatchError::Refused(PatchRefusal::PointOutside(1))
+    );
+}

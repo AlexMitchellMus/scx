@@ -359,6 +359,14 @@ pub(crate) fn pair_accuracy(
                 return Ok(false);
             };
             let (p, reach) = (w.point(), ops.coincidence(Some(a), theirs.off_vertices));
+            // The face's box holds the face and its rim, grown by its accuracy: a vertex
+            // further than `reach` (and the rounding of copies, as `vf`) from it is near
+            // neither, so the surface foot is not sought (SD136). A face with no box is
+            // read in full.
+            let slack = reach + rounding_of_copies(size_of(&[p])).mm();
+            if theirs.at.is_some_and(|b| !b.contains_point(p, slack)) {
+                return Ok(false);
+            }
             near_face(other, side.other(), p, reach, budget, stop)
         })?;
         if let Some(slot) = out.get_mut(i) {

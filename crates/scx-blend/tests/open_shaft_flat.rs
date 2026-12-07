@@ -46,11 +46,23 @@ fn q(x: f64, y: f64) -> Point2 {
     Point2::new(x, y)
 }
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    within(Settings::new(), f)
+}
+
+fn within<T>(settings: Settings, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
+
+/// The work a built size may spend (row `SD46`): past the flat's bottom end the run on past
+/// the net's open end creeps toward a limit point of the rails' system, where the step's box
+/// test shrinks the step without end. The leg stops at the first span whose feet each move
+/// less than the tolerance there, as it does where a rail has left its face (row `PF1087`),
+/// so each fit builds in about 50,000 to 60,000 units; marched to the 65,536-span cap at both
+/// ends it spent about 550,000.
+const FIT_BUDGET: u64 = 100_000;
 fn vol(b: &Brep) -> f64 {
     volume(
         b,
@@ -158,8 +170,8 @@ fn runs_on(size: &Size, pin: f64) {
     built(size, pin, false);
 }
 
-/// `size` on the side piece, or on `both` pieces asked together, to the pin's volume and
-/// counts.
+/// `size` on the side piece, or on `both` pieces asked together, within [`FIT_BUDGET`], to
+/// the pin's volume and counts.
 fn built(size: &Size, pin: f64, both: bool) {
     let body = shaft();
     let mut asked = ask(side_piece(&body), size.clone());
@@ -173,10 +185,12 @@ fn built(size: &Size, pin: f64, both: bool) {
         (before - 2_291.305_695_872).abs() <= 1e-8 * before,
         "{before}"
     );
-    let out = with_cx(|cx| blend(&body, &[asked], cx))
-        .unwrap_or_else(|err| panic!("{size:?}: {err:?}"))
-        .done
-        .body;
+    let out = within(Settings::new().with_budget(FIT_BUDGET), |cx| {
+        blend(&body, &[asked], cx)
+    })
+    .unwrap_or_else(|err| panic!("{size:?}: {err:?}"))
+    .done
+    .body;
     sound(&out);
     let v = vol(&out);
     assert!((v - pin).abs() <= 1e-8 * pin, "{size:?}: {v} (pin {pin})");
