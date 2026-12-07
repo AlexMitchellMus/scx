@@ -84,8 +84,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, StationCache, Support};
 use scx_surface::{
-    Aim, Contact, CurveSurfaceHit, GapError, Short, Sphere, Surface, SurfaceError, intersect_curve,
-    pcurve_edge_gap, pcurve_of, pcurve_through,
+    Aim, Contact, CurveSurfaceHit, GapError, Short, Sphere, Surface, SurfaceError, curve_curve_gap,
+    intersect_curve, pcurve_edge_gap, pcurve_of, pcurve_through,
 };
 
 use crate::leave::{self, Candidate};
@@ -590,6 +590,7 @@ pub(crate) fn run(
         bound,
         round,
         pole,
+        rim: ridden,
     }) = shape
     else {
         return Ok(None);
@@ -683,7 +684,8 @@ pub(crate) fn run(
             own = cs;
             own.iter().collect()
         };
-        let Some(hits) = crossings(ask, face, rail, &reach, &cands, bound, budget, stop)? else {
+        let Some(hits) = crossings(ask, face, rail, &reach, &cands, bound, ridden, budget, stop)?
+        else {
             return Ok(None);
         };
         if ask.from.is_some() && hits.iter().any(|h| (h.t - ask.tm).abs() <= 2.0 * h.delta) {
@@ -923,6 +925,8 @@ struct Shape {
     bound: f64,
     round: Option<ExactRound>,
     pole: Option<Pole>,
+    /// The closed edge a rail whose foot is not inside its face runs on ([`onto_rim`]).
+    rim: Option<EdgeId>,
 }
 
 /// The rolling ball's rails (steps 1 to 3): about a line or a circle's axis, or, a ball
@@ -995,6 +999,7 @@ fn ball(
         bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
         round: None,
         pole: None,
+        rim: None,
     }))
 }
 
@@ -1070,6 +1075,10 @@ fn dome(
         _ => return Ok(None),
     };
     let both = [Approach::Above, Approach::Above];
+    // a foot just off its face, on its boundary (the rim rounded by the cylinder's radius and
+    // height: the rail on the side is the base's rim, PF1937), is closed form only where the
+    // rail runs on a whole closed edge of the face ([`onto_rim`])
+    let mut rim = None;
     for (j, (s, f)) in supports.iter().zip(&feet).enumerate() {
         let d = f.1 - c;
         if !((d.length() - r).abs() <= ON_RADIUS * (1.0 + r)) {
@@ -1081,8 +1090,10 @@ fn dome(
         if !(n.as_vec().cross(d).length() <= ON_RADIUS * (1.0 + r)) {
             return Ok(None);
         }
-        if side(j, f.0)? != UvSide::Inside {
-            return Ok(None);
+        match side(j, f.0)? {
+            UvSide::Inside => {}
+            UvSide::Near | UvSide::Outside if j != pk => rim = Some(j),
+            UvSide::Near | UvSide::Outside => return Ok(None),
         }
     }
     let Some(&tip) = feet.get(pk) else {
@@ -1115,15 +1126,25 @@ fn dome(
         }
         rails3.push(Rail3::Curve(rail));
     }
+    let mut bound = up(2.0 * bound + ROUNDING * (1.0 + scale));
+    let mut ridden = None;
+    if let Some(j) = rim {
+        let Some((on, edge)) = onto_rim(ask, j, &mut rails3, bound, budget, stop)? else {
+            return Ok(None);
+        };
+        bound = on;
+        ridden = Some(edge);
+    }
     Ok(Some(Shape {
         rails: rails3,
-        bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
+        bound,
         round: Some(round),
         pole: Some(Pole {
             rail: pk,
             point: tip.1,
             uv: tip.0,
         }),
+        rim: ridden,
     }))
 }
 
@@ -1165,9 +1186,15 @@ fn apex(
     if !((cone.pole().point - tip.1).length() <= ON_RADIUS * (1.0 + scale)) {
         return Ok(None);
     }
+    // a foot just off its face, on its boundary (a cylinder's rim chamfered by its height: the
+    // rail on the side is the base's rim, PF1937), is closed form only where the rail runs on
+    // a whole closed edge of the face ([`onto_rim`])
+    let mut rim = None;
     for (j, f) in feet.iter().enumerate() {
-        if side(j, f.0)? != UvSide::Inside {
-            return Ok(None);
+        match side(j, f.0)? {
+            UvSide::Inside => {}
+            UvSide::Near | UvSide::Outside if j != k => rim = Some(j),
+            UvSide::Near | UvSide::Outside => return Ok(None),
         }
     }
     let round = Surface::Cone(cone);
@@ -1195,15 +1222,25 @@ fn apex(
         }
         rails3.push(Rail3::Curve(rail));
     }
+    let mut bound = up(2.0 * bound + ROUNDING * (1.0 + scale));
+    let mut ridden = None;
+    if let Some(j) = rim {
+        let Some((on, edge)) = onto_rim(ask, j, &mut rails3, bound, budget, stop)? else {
+            return Ok(None);
+        };
+        bound = on;
+        ridden = Some(edge);
+    }
     Ok(Some(Shape {
         rails: rails3,
-        bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
+        bound,
         round: Some(ExactRound::Cone(cone)),
         pole: Some(Pole {
             rail: k,
             point: tip.1,
             uv: tip.0,
         }),
+        rim: ridden,
     }))
 }
 
@@ -1350,6 +1387,7 @@ fn chord(
         bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
         round: None,
         pole: None,
+        rim: None,
     }))
 }
 
@@ -1564,9 +1602,6 @@ const FEW_EDGES: usize = 16;
 /// over uncut: its hits lie within the zone of it, so the rest is margin.
 const FAR_ZONES: f64 = 16.0;
 
-/// The rail's crossings of its face's boundary edges over `reach` (step 4); `None` where a
-/// contact is tangent, an overlap or not decided.
-#[allow(clippy::too_many_arguments)]
 /// `hits` of a conic `rail` over `reach`, each point hit on every turn of the reach.
 /// [`intersect_curve`] answers a reach of a turn or more on the one turn from its start, but
 /// a small arc's rails run on past each of its ends by the trace's reach, which can be more
@@ -1607,6 +1642,10 @@ fn every_lap(rail: &Curve, reach: &Extent1d, hits: Vec<CurveSurfaceHit>) -> Vec<
     out
 }
 
+/// The rail's crossings of its face's boundary edges over `reach` (step 4), passing over
+/// `ridden`, the whole closed edge the rail runs on ([`onto_rim`]); `None` where a contact
+/// is tangent, another overlap or not decided.
+#[allow(clippy::too_many_arguments)]
 fn crossings(
     ask: &Ask<'_, '_>,
     face: FaceId,
@@ -1614,6 +1653,7 @@ fn crossings(
     reach: &Extent1d,
     cands: &[&Candidate<'_>],
     bound: f64,
+    ridden: Option<EdgeId>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Vec<Crossing>>, TraceError> {
@@ -1639,6 +1679,12 @@ fn crossings(
             }
             if matches!(h, CurveSurfaceHit::Overlap { .. }) && seam_at_end(ask, face, rail, c) {
                 // a seam out of the edge's own corner, splitting the face (row `BL14e`)
+                continue;
+            }
+            if matches!(h, CurveSurfaceHit::Overlap { .. }) && ridden == Some(c.edge) {
+                // the rail runs on a whole closed edge of its face ([`rides_rim`], PF1937): it
+                // crosses nothing there, and the face between it and that edge is a ring of
+                // no width (row `BL57`)
                 continue;
             }
             let CurveSurfaceHit::Point {
@@ -1862,6 +1908,138 @@ fn seam_at_end(ask: &Ask<'_, '_>, face: FaceId, rail: &Curve, c: &Candidate<'_>)
     gap <= ask.tol && (-reach..=1.0 + reach).contains(&s) && l0.min(l1) <= tt && tt <= l0.max(l1)
 }
 
+/// Where rail `j` (a [`Rail3::Curve`]) runs on a whole closed edge of its face other than
+/// the asked one ([`on_closed_edge`]) over the run's limits, the rail moved onto that edge:
+/// the spine's rigid copy through the edge's point nearest the rail's at the middle, and the
+/// run's bound grown by twice that move (both rails are copies of the spine, so they are that
+/// far apart all along), with the edge. `None` where it runs on none. A rail whose foot is not inside its
+/// face is closed form only so (PF1937, the pin's #17875 rim chamfered, or rounded, by its
+/// cylinder's radius and height: the rail on the side is the base's rim). The face between
+/// the rail and that edge is then a ring of no width, which the insert takes out (row
+/// `BL57`).
+fn onto_rim(
+    ask: &Ask<'_, '_>,
+    j: usize,
+    rails: &mut [Rail3],
+    bound: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, EdgeId)>, TraceError> {
+    let (Some(Rail3::Curve(rail)), Some(&face)) = (rails.get(j), ask.faces.get(j)) else {
+        return Ok(None);
+    };
+    let Some(reach) = Extent1d::new(ask.lims[0], ask.lims[1]) else {
+        return Ok(None);
+    };
+    let rim = ask.rims.rim(face);
+    let Some(cands) = &rim.cands else {
+        return Ok(None);
+    };
+    let mut on = None;
+    for c in cands.iter().filter(|c| c.edge != ask.edge) {
+        if on_closed_edge(rail, &reach, c, bound, budget, stop)? {
+            on = Some(c);
+            break;
+        }
+    }
+    let Some(c) = on else {
+        return Ok(None);
+    };
+    let Some(domain) = Extent1d::new(c.interval[0], c.interval[1]) else {
+        return Ok(None);
+    };
+    let p = rail.point(ask.tm);
+    budget.charge(1)?;
+    let inv = crate::foot::on_curve(c.curve.invert_within(p, Some(&domain), budget, stop))?;
+    let q = inv.foot().point;
+    let Some(moved) = rigid(ask.blend.spine(), q, ask.tm) else {
+        return Ok(None);
+    };
+    if let Some(r) = rails.get_mut(j) {
+        *r = Rail3::Curve(moved);
+    }
+    Ok(Some((up(bound + 2.0 * (p - q).length()), c.edge)))
+}
+
+/// Whether `rail` over `reach` lies on the candidate's edge, a closed edge (one vertex at
+/// both ends), within the run's `bound` and the edge's accuracy: the one-sided distance of
+/// each from the other, both ways, so the rail runs along the whole edge and no farther. Two
+/// circles take [`circle_gap`]'s closed form at the rounding level (as the run's own bound,
+/// module docs step 3); other curves the certified [`curve_curve_gap`]. Not decided is not
+/// on it.
+fn on_closed_edge(
+    rail: &Curve,
+    reach: &Extent1d,
+    c: &Candidate<'_>,
+    bound: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let [(a, _), (b, _)] = c.ends;
+    if a != b {
+        return Ok(false);
+    }
+    let Some(over) = Extent1d::new(c.interval[0], c.interval[1]) else {
+        return Ok(false);
+    };
+    let within = up(bound + c.accuracy);
+    if let (Curve::Circle(r), Curve::Circle(e)) = (rail, c.curve) {
+        budget.charge(1)?;
+        let scale =
+            1.0 + r.radius().mm().max(e.radius().mm()) + r.frame().origin().to_vec().length();
+        let gaps = [
+            circle_gap(r, e) + e.radius().mm() * short_of_turn(&over),
+            circle_gap(e, r) + r.radius().mm() * short_of_turn(reach),
+        ];
+        return Ok(gaps.iter().all(|g| up(g + ROUNDING * scale) <= within));
+    }
+    for (x, xo, y, yo) in [(rail, reach, c.curve, &over), (c.curve, &over, rail, reach)] {
+        budget.charge(1)?;
+        match curve_curve_gap(x, xo, y, yo, Aim::near(within), budget, stop) {
+            Ok(g) => {
+                if g.exceeds(within) != Some(false) {
+                    return Ok(false);
+                }
+            }
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => return Err(TraceError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(TraceError::Stopped),
+            Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// How far every point of circle `a` is from circle `b` at most, in closed form: with `d` the
+/// centres' offset, `n` the normals and `c = |n_a . n_b|`, a point of `a` is
+/// `|d . n_b| + r_a sqrt(1 - c^2)` at most off `b`'s plane, and its distance from `b`'s axis
+/// is between `r_a c - |d_perp|` and `r_a + |d_perp|` (`d_perp` the offset square to `n_b`),
+/// so it is off `b` by at most the hypotenuse of the first and the larger of those two's
+/// differences from `r_b`. Exact for coaxial circles; to rounding, not an interval bound.
+fn circle_gap(a: &Circle, b: &Circle) -> f64 {
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let (na, nb) = (a.frame().z().as_vec(), b.frame().z().as_vec());
+    let d = a.frame().origin() - b.frame().origin();
+    let along = d.dot(nb);
+    let square = (d - nb * along).length();
+    let c = na.dot(nb).abs().min(1.0);
+    let off_plane = along.abs() + ra * (1.0 - c * c).max(0.0).sqrt();
+    let near = (ra * c - square).max(0.0);
+    let off_axis = (ra + square - rb).abs().max((rb - near).abs());
+    fmath::hypot(off_plane, off_axis)
+}
+
+/// How much of a turn `over` falls short of: a circle over it reaches every point of the
+/// whole circle within its radius times this.
+fn short_of_turn(over: &Extent1d) -> f64 {
+    (core::f64::consts::TAU - over.length()).max(0.0)
+}
+
 /// `b` widened by a quarter of each side (and a little where a side has no width).
 fn padded(b: &Extent2d) -> Option<Extent2d> {
     let (x, y) = (b.x_interval(), b.y_interval());
@@ -1985,5 +2163,50 @@ mod tests {
         assert!(on(Some(v.id()), 0.0));
         assert!(!on(None, 0.0), "a free end, or a start inside the edge");
         assert!(!on(Some(far.id()), 0.0), "the edge's other end");
+    }
+
+    /// The distance of `p` from circle `b`, exactly: the hypotenuse of its height over
+    /// `b`'s plane and its distance from `b`'s axis less the radius.
+    fn off_circle(p: Point3, b: &Circle) -> f64 {
+        let n = b.frame().z().as_vec();
+        let w = p - b.frame().origin();
+        let h = w.dot(n);
+        fmath::hypot(h, (w - n * h).length() - b.radius().mm())
+    }
+
+    fn circle(o: Point3, z: Vec3, r: f64) -> Circle {
+        let frame = Frame::new(
+            o,
+            z,
+            z.cross(Vec3::Z)
+                .normalized()
+                .map_or(Vec3::X, scx_num::vector3d::UnitVec3::as_vec),
+        )
+        .or_else(|| Frame::new(o, z, Vec3::X))
+        .unwrap();
+        Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+    }
+
+    /// PF1937: two coaxial circles are `hypot(dz, dr)` apart both ways, exactly as
+    /// [`circle_gap`] gives; for a circle tilted and moved off another, every one of 720
+    /// points around it is no farther from the other than the bound, and the bound is within
+    /// a few times the largest of them.
+    #[test]
+    fn a_circle_gap_bounds_every_point() {
+        let a = circle(Point3::ORIGIN, Vec3::Z, 10.0);
+        let b = circle(Point3::new(0.0, 0.0, 2.0), Vec3::Z, 10.5);
+        let want = fmath::hypot(2.0, 0.5);
+        assert!((circle_gap(&a, &b) - want).abs() < 1e-12);
+        assert!((circle_gap(&b, &a) - want).abs() < 1e-12);
+        let tilted = Vec3::new(0.01, 0.0, 1.0).normalized().unwrap().as_vec();
+        let c = circle(Point3::new(0.03, -0.02, 0.05), tilted, 10.02);
+        for (x, y) in [(&c, &a), (&a, &c)] {
+            let bound = circle_gap(x, y);
+            let worst = (0..720)
+                .map(|k| off_circle(x.point(f64::from(k) * core::f64::consts::TAU / 720.0), y))
+                .fold(0.0_f64, f64::max);
+            assert!(worst <= bound, "{worst} past {bound}");
+            assert!(bound <= 4.0 * worst, "{bound} far past {worst}");
+        }
     }
 }
