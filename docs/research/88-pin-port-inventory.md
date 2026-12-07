@@ -55678,6 +55678,15 @@ pin's own comments; no new entry). pin-shape: none. Two implementations of the W
   - The pin's check that rounds at 0.4 stay refused (TooLarge, BandsOverlap) does not hold in scx, which builds them: a Solid, 246.26001196909294, the same as the chain rounded and then the V. The crossing is past both free ends, as with #22798's rounds in turns. Kept as `rounds_overlapping_near_free_ends_build_as_the_chain_then_the_v`; this is beyond the pin, not a refusal ported.
 - sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
 
+## step-perf1 slice 1 as built (12-06, area step-perf1): NURBS inversion drops hull-closed parts before their products (SD157)
+
+The STEP body of SD157 (150 faces, closed) spent most of its instructions in `nurbs_invert`'s `Piece::new`, taking the quotient bound's Bernstein products for every half of every split. Of 3.81M halves, 2.13M were closed by the hull bound alone, so their products were never needed.
+- `Piece::below` computes the hull bound first and drops a part whose hull bound already reaches the search's target; only kept parts take the quotient's products. `Index::search`'s leaves and `refine` use it. `farther_than` keeps `split`. The pieces kept, their bounds and the result are the same bits as before: the dropped parts are the ones the search closed on their bound anyway.
+- `split_net` does de Casteljau in place in one buffer instead of building every level.
+- scx-algo `Bernstein2::mul_within` reads each Pascal row once (`binomials`), and `add_scaled` borrows a term already in the target degrees (`raised`). Same bits.
+- On the case (instructions:u, best of 3, pinned core): 220.7G before, 102.8G after (-53%); digest of the built body unchanged. The pin: 21.0G. Now about 4.9x.
+- Tests: scx-surface `a_net_split_in_place_is_de_casteljaus_levels_made_whole`, `a_split_below_a_target_keeps_the_parts_whose_bound_is_below_it`; scx-algo `sums_are_the_raised_terms_summed_bit_for_bit`. None removed.
+- sampled: none. retries: none. slow-downs: none (speed-up only). solidcore bugs: none. pin-shape: none.
 ## ledger-weld-2 port slice 2 as built (12-07, area-ledger-weld2-2): flat B-spline walls at an outside corner (CornerEnd::flat)
 
 - `weld_bead::CornerEnd::flat` (its surface's `is_planar` within the weld's tolerance, in `wrap_piece`) -> `scx_weld::foot::flat_within_fit`, read into `EndReading::flat`, and asked by `corner::pair` (whole). Where a wall leans out past the fit, the part's corner is cut from the wrap behind both walls' planes. Each wall must then be flat: a plane, or a NURBS face that `scx_surface::recognize`'s certificate proves within the fit of a plane over the face's uv box. Any other surface is refused as `CornerWhy::WallNotPlane`, as before. The pin reads the pseudo box of the B-spline's whole net. scx proves the face alone, which is what the cut stands on, and no sampled answer is taken.
