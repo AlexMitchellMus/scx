@@ -56141,3 +56141,24 @@ Left in this group, not moved:
   - scx-local extend: `a_one_face_blend_grows_along_its_spine`, which covers the test-gaps item for a one-face blend
     sheet through extend_sheet.
   - scx-surface extend: `procedural_surfaces_extend_on_every_side_in_turn`.
+
+## ledger-surface-5 port slice 3 as built (12-06)
+
+This slice changes the ledger only: 16 unmapped surface rows, all new at pin 303f928276, are decided.
+
+- `surface/normal_cone.rs`, the #19680 seam-strip proof:
+  - Replaced by `scx_boolean::seam_strip`, following that module's table:
+    - `seam_strip_width`, `point_strip_width`, `sweep_intersection_reach` and `reach_of` -> `width`;
+    - `ConeSource::of`/`cone` and `Sweep::of_extrusion`/`of_net`/`cone` -> `ball_uv` with
+      `Surface::normal_angle_over`. scx reads one cone for every kind from certified normals; the pin uses a
+      closed form per kind;
+    - `tube_within_band` -> the seam's stage-2 `Lying` piece.
+  - Not needed:
+    - `may_have_normal_cones`: every kind has a cone in scx;
+    - `to_segment`: it was only a helper of `tube_within_band`.
+- `blend/fillet_section/station.rs`:
+  - `ders_basis_with_scratch`, `ders_basis_into` and `ders_basis_into_deg3` are the pin's speed split of `ders_basis`.
+    They are replaced by `scx_nurbs_surface::enclose::ders_basis`, which takes its work tables from the caller, and by
+    `NurbsSurface::basis_derivatives`.
+  - `foot_move` is the station Newton's stop by the feet's move (#25627). It is replaced by `scx_algo::krawczyk::newton`,
+    which stops when the step no longer shrinks and has no test relative to the point.
