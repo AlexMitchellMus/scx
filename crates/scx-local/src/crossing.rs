@@ -67,8 +67,11 @@ use scx_brep::{
     Brep, Draft, Drafting, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face, FaceId, FaceRecord,
     LoopRecord, Origin, UseGeom, VertexId,
 };
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError, Meeting};
+use scx_num::budget::{Budget, Stop};
+use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::invert::Inversion;
@@ -149,6 +152,81 @@ pub(crate) fn loops_cross(body: &Brep, f: FaceId) -> bool {
 /// [`loops_cross`] for a face of a draft.
 pub(crate) fn draft_loops_cross(face: Face<'_, Drafting<'_>>, res: Resolution) -> bool {
     face.loops().len() >= 2 && draft_plane_loops(face).is_some_and(|l| segments_cross(l, res))
+}
+
+/// Whether two edges of curved face `face`'s first loop cross, in a draft (the pin's
+/// `crossing_loops::loop_crosses_itself`, #25013): where the moved faces on two sides of a
+/// band meet again across it, the band's two edges with them cross, and the face no longer
+/// bounds one region of its surface. Two edges cross where their curves, over their
+/// intervals, meet at a point ([`Curve::meetings`] within the approximation tolerance) more
+/// than ten times the larger of that tolerance and both edges' recorded accuracies from
+/// every end of both, their tangents there more than [`PARALLEL_ANGLE_RAD`] apart. Only the
+/// edges' own curves are read, each edge once. `false` for a plane face (the offset's gate
+/// reads its loops) and for one with an edge whose curve is not yet written.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`], and the budget's exhaustion as the curves' defect. A meeting
+/// search refused otherwise finds no crossing, as the pin's does.
+pub(crate) fn draft_loop_crosses_itself(
+    face: Face<'_, Drafting<'_>>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    if matches!(face.surface(), Surface::Plane(_)) {
+        return Ok(false);
+    }
+    let Some(lp) = face.loops().next() else {
+        return Ok(false);
+    };
+    let tol = res.approx().mm();
+    let mut edges: Vec<(EdgeId, &Curve, Extent1d, [Point3; 2], f64)> = Vec::new();
+    for u in lp.uses() {
+        let Some(e) = u.edge() else {
+            return Ok(false);
+        };
+        if edges.iter().any(|(seen, ..)| *seen == e.id()) {
+            continue;
+        }
+        let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
+            continue;
+        };
+        let ends = [curve.point(interval.min()), curve.point(interval.max())];
+        let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        edges.push((e.id(), curve, *interval, ends, acc));
+    }
+    let sine = fmath::sin(PARALLEL_ANGLE_RAD);
+    for (i, (_, ca, ia, ends_a, acc_a)) in edges.iter().enumerate() {
+        for (_, cb, ib, ends_b, acc_b) in edges.iter().skip(i + 1) {
+            let found = match ca.meetings(*ia, cb, *ib, tol, budget, stop) {
+                Ok(m) => m,
+                Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => return Err(e.into()),
+                Err(_) => continue,
+            };
+            let near = 10.0 * tol.max(*acc_a).max(*acc_b);
+            for m in &found.meets {
+                let Meeting::Point { t: [ta, tb], .. } = *m else {
+                    continue;
+                };
+                let p = ca.point(ta);
+                if ends_a
+                    .iter()
+                    .chain(ends_b)
+                    .any(|end| p.distance(*end) <= near)
+                {
+                    continue;
+                }
+                let [da] = ca.jet::<1>(ta, Approach::Above).d;
+                let [db] = cb.jet::<1>(tb, Approach::Above).d;
+                let lengths = da.length() * db.length();
+                if lengths > 0.0 && da.cross(db).length() > sine * lengths {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a face's loops, as plane segments outer first, are proved to cross one another.
@@ -771,8 +849,8 @@ fn on_edge(
     e: EdgeId,
     p: Point3,
     zone: f64,
-    budget: &mut scx_num::budget::Budget,
-    stop: &scx_num::budget::Stop,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<On, LocalError> {
     let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -921,8 +999,8 @@ fn lens_kind(
     lp: &[Stretch],
     outward: scx_num::vector3d::Vec3,
     moved: &BTreeSet<FaceId>,
-    budget: &mut scx_num::budget::Budget,
-    stop: &scx_num::budget::Stop,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<Lens>, LocalError> {
     // The lens's two stretches, each a run of uses from one loop: turned to start where the
     // loop changes.
