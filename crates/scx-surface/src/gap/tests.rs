@@ -663,6 +663,102 @@ fn an_interior_row_of_its_net_is_bounded_by_the_row_there() {
     assert!(nurbs::iso_row_gap(n, &p, &finer, span, None).is_none());
 }
 
+/// The pin's `row_parameter_shift` and `spline_speed` (#26763): a straight pcurve that
+/// stands `δ` off its row's own parameter (a loft's rail under a boolean's trim) is bounded
+/// from the row with its speed times `δ`, no search. On the net `P_ij = (i, j, i j / 10)`,
+/// cubic both ways, the row at `v` is `R(u) = (3u, 3v, 0.9 u v)` and its control polygon's
+/// speed bound `sqrt(9 + 0.81 v²)` is its true speed, so the bound is the true gap
+/// `δ sqrt(9 + 0.81 v²)` to rounding. A shift that takes the pcurve off the row, or a
+/// rational net, is not taken.
+#[test]
+fn a_trim_a_little_off_its_rows_own_parameter_is_bounded_by_the_rows_speed() {
+    use scx_curve::Line2;
+    use scx_num::vector2d::Vec2;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    let cubic = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = (0..4)
+        .flat_map(|i| (0..4).map(move |j| [f64::from(i), f64::from(j), f64::from(i * j) / 10.0]))
+        .collect();
+    let n = NurbsSurface::new(cubic(), cubic(), Net::new(4, 4, pts).unwrap(), None).unwrap();
+    let at = 0.37;
+    let row = Curve::Nurbs(Arc::new(n.iso(ParamAxis::V, at).unwrap()));
+    let span = (0.1, 0.9);
+    let truth = |d: f64| d * (9.0 + 0.81 * at * at).sqrt();
+    // The row's points by the basis against the iso-line's, and the shift's ends, enclosed:
+    // a few ulps of coordinates of size 3, summed outward.
+    let rounding = 1e-13;
+    for d in [1e-10, -3e-9, 1e-6] {
+        let p = Curve2::Line(Line2::new(Point2::new(d, at), Vec2::new(1.0, 0.0)).unwrap());
+        let g = nurbs::iso_row_gap(&n, &p, &row, span, None).unwrap();
+        let t = truth(d.abs());
+        assert!(t <= g && g <= t + rounding, "{d}: {g} against {t}");
+    }
+    // Reached from the gap itself: no search.
+    let s = Surface::Nurbs(Arc::new(n.clone()));
+    let p = Curve2::Line(Line2::new(Point2::new(1e-10, at), Vec2::new(1.0, 0.0)).unwrap());
+    let mut budget = Budget::new(1_000_000);
+    let b = pcurve_edge_gap(
+        &s,
+        &p,
+        &row,
+        &over(0.1, 0.9),
+        Aim::Against(1e-6),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!((b.exceeds(1e-6), budget.used()), (Some(false), 0));
+    // Past the row's end, the surface there is not the row: not taken.
+    let past = Curve2::Line(Line2::new(Point2::new(0.2, at), Vec2::new(1.0, 0.0)).unwrap());
+    assert!(nurbs::iso_row_gap(&n, &past, &row, span, None).is_none());
+    // A rational net only on its own parameter.
+    let f = tilted();
+    let sphere_net = nurbs_of(&sphere(f, 2.0), (0.0, 0.0, 1.0, 1.0));
+    let Surface::Nurbs(rn) = &sphere_net else {
+        unreachable!()
+    };
+    let (u, v) = (rn.domain().x_interval(), rn.domain().y_interval());
+    let rat = v.min() + 0.37 * v.length();
+    let rrow = Curve::Nurbs(Arc::new(rn.iso(ParamAxis::V, rat).unwrap()));
+    let off = Curve2::Line(Line2::new(Point2::new(1e-10, rat), Vec2::new(1.0, 0.0)).unwrap());
+    let inner = (u.min() + 0.1 * u.length(), u.max() - 0.1 * u.length());
+    assert!(nurbs::iso_row_gap(rn, &off, &rrow, inner, None).is_none());
+}
+
+/// The pin's two-row drift (#26763): a trim whose `v` drifts by `ε` per unit along a net of
+/// degree one and two lines across, `S(u, v) = (3u, v, 1.5 u v)`, against the row at its
+/// start. The gap at `t` is `ε t sqrt(1 + 2.25 t²)`; the bound is the lines' spread
+/// `sqrt(3.25)` times the largest `Δv`, `ε hi`, which holds it.
+#[test]
+fn a_trim_drifting_across_a_two_line_net_is_bounded_by_the_lines_spread() {
+    use scx_curve::Line2;
+    use scx_num::vector2d::Vec2;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    let cubic = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let linear = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = (0..4)
+        .flat_map(|i| {
+            let x = f64::from(i);
+            [[x, 0.0, 0.0], [x, 1.0, 0.5 * x]]
+        })
+        .collect();
+    let n = NurbsSurface::new(cubic, linear, Net::new(4, 2, pts).unwrap(), None).unwrap();
+    let (at, eps, hi) = (0.25, 1e-9, 0.75);
+    let row = Curve::Nurbs(Arc::new(n.iso(ParamAxis::V, at).unwrap()));
+    let p = Curve2::Line(Line2::new(Point2::new(0.0, at), Vec2::new(1.0, eps)).unwrap());
+    let g = nurbs::iso_row_gap(&n, &p, &row, (0.0, hi), None).unwrap();
+    let truth = eps * hi * (1.0 + 2.25 * hi * hi).sqrt();
+    let bound = 3.25_f64.sqrt() * eps * hi;
+    // As the test above: the row's points and the drift's ends enclosed.
+    let rounding = 1e-13;
+    assert!(
+        truth <= g && g <= bound + rounding,
+        "{g}: truth {truth}, bound {bound}"
+    );
+}
+
 /// A procedural revolution's curve gap reads its net, built by rule and certified over its
 /// whole turn, widened by the bound: the generator is on it (the bracket within the bound),
 /// and the generator moved 1e-3 off along the radius is off it (the bracket excludes 0 and
