@@ -549,6 +549,12 @@ pub(super) fn off_pole(g: &Bounded, k: usize) -> Option<(Bounded, bool)> {
         return None;
     }
     let runs = strict_sign(&edge).is_none();
+    Some((in_square(h, k)?, runs))
+}
+
+/// The quotient `h` off edge `k` ([`quotient`]: its rows from the edge inward) in the
+/// square's own parameters.
+fn in_square(h: Bounded, k: usize) -> Option<Bounded> {
     let (n, m) = h.f.degrees();
     let inward = if k == 1 || k == 3 {
         let rows = (0..=n).rev().flat_map(|i| row(&h.f, i)).collect();
@@ -559,8 +565,40 @@ pub(super) fn off_pole(g: &Bounded, k: usize) -> Option<(Bounded, bool)> {
     } else {
         h
     };
-    let quotient = if k < 2 { inward } else { transpose(&inward)? };
-    Some((quotient, runs))
+    if k < 2 {
+        Some(inward)
+    } else {
+        transpose(&inward)
+    }
+}
+
+/// `g` divided by the distance from its edge `k`, where `g` is zero along that edge to its
+/// rounding and the quotient's restriction to the edge is strictly monotone with its ends
+/// signed apart, past its rounding (row PF1859): the edge lies on both surfaces, and exactly
+/// one curve leaves it, crossing it once at a simple zero of the quotient (a ruling of a wall
+/// through its straight rim on a plane). The quotient's zeros are that curve; the edge itself
+/// is the other branch, answered as a rim run. `None` otherwise: `g` is read as it is.
+pub(super) fn off_rim(g: &Bounded, k: usize) -> Option<Bounded> {
+    let (first, h) = quotient(g, k)?;
+    if first.iter().any(|x| x.abs() > g.err) {
+        return None;
+    }
+    let edge = Bounded {
+        f: Bernstein2::new(0, h.f.degrees().1, row(&h.f, 0)).ok()?,
+        err: h.err,
+    };
+    let c = edge.f.coefficients();
+    let ends = [c.first()?, c.last()?].map(|&x| {
+        strict_sign(&Bounded {
+            f: Bernstein2::new(0, 0, vec![x]).ok()?,
+            err: h.err,
+        })
+    });
+    let apart = matches!(ends, [Some(a), Some(b)] if a != b);
+    if !apart || strict_sign(&edge.deriv_v()).is_none() {
+        return None;
+    }
+    in_square(h, k)
 }
 
 /// The row `i` (fixed first parameter index) of a 2D coefficient array.

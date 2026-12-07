@@ -1265,3 +1265,58 @@ fn a_crown_through_guides_is_refused_as_the_pins() {
     );
     assert_eq!(scx_surfacing::Caused::kind(&c), ErrorKind::Unsupported);
 }
+
+/// The right triangle (0, 0), (10, 0), (0, 10) extruded 0 to 2, less its top: the rim and
+/// its picks.
+fn triangle_top() -> (Brep, Vec<Point3>) {
+    let d = Document::default();
+    let c = [
+        Point2::new(0.0, 0.0),
+        Point2::new(10.0, 0.0),
+        Point2::new(0.0, 10.0),
+    ];
+    let segs = (0..3)
+        .map(|k| Segment::line(c[k], c[(k + 1) % 3]))
+        .collect();
+    let region = Region::new(segs, Vec::new(), d.resolution()).unwrap();
+    let prism = extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(2.0)), &d)
+        .unwrap()
+        .body;
+    let top = prism
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                (p.frame().origin().z - 2.0).abs() < 1e-9 && p.frame().z().as_vec().z.abs() > 0.5
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    opened(&prism, &[top])
+}
+
+/// The triangle's top crowned at G1 (row PF1848): three corners take the pin's general fill
+/// on one patch about a pole (its side `u = 0` collapsed to the first corner), crowned, one
+/// face meeting each wall G1. A crowned pole is not symmetric, so the volume turns on which
+/// corner is the pole: here the loop's first, `(0, 0)`, whatever the picks' order; the pin
+/// takes the first corner of the last edge picked (docs/12 `fill-pole-pick-order`). The pin's
+/// general fill on this case (303f928276) with its pole at `(0, 0)` (the open edges picked in
+/// record order rotated by two): crown 0.25 279.3433288116 mm^3, its normals within 0.0231
+/// degrees of the walls' clear of the corners; at its default `(10, 0)`, 297.5676665111.
+#[test]
+fn a_triangle_top_crowned_at_g1_is_the_pins_pole_crowned() {
+    let (b, at) = triangle_top();
+    let spec = PatchSpec {
+        continuity: Continuity::G1,
+        crown: 0.25,
+        ..PatchSpec::default()
+    };
+    let pin = 279.343_328_811_6;
+    for turn in 0..3 {
+        let mut at = at.clone();
+        at.rotate_left(turn);
+        let (h, v) = crowned(&b, &at, &spec, 1);
+        assert!((v - pin).abs() <= 1e-6 * pin, "{v} vs the pin's {pin}");
+        assert_eq!(h.edges.len(), 3);
+    }
+}

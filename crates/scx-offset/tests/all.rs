@@ -76,6 +76,7 @@ mod shell_keeps_splits;
 mod shell_open_features;
 mod shell_open_smooth;
 mod shell_periodic_seam;
+mod shell_pin_cases;
 mod shell_round_to_hole;
 mod shell_seam;
 mod shell_smooth_vertex;
