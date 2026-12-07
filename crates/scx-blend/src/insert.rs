@@ -708,6 +708,15 @@ impl InsertError {
                         reason: crate::turn::SectionMiss::Grazes,
                     },
                 ..
+            }
+            // the mixed corner's closed form reads a straight unblended edge; the pin's
+            // corner over a curved one is a route not built yet (row PF1602)
+            | Self::CornerSolve {
+                cause:
+                    CornerError::Mixed(crate::mixed::MixedError::ThreeTwo {
+                        step: crate::mixed::ThreeTwoStep::UnblendedNotLine { .. },
+                    }),
+                ..
             } => ErrorKind::Unsupported,
             Self::Plan(cause) => cause.kind(),
             Self::TurnRefused { why, .. } => why.kind(),

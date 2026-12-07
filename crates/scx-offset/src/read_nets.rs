@@ -12,7 +12,9 @@
 //!
 //! **Which nets.** Only a net whose certificate came within its aim
 //! ([`NetProof::Certified`]); an unproven one stays the executive's refusal. A blend is not
-//! read: the blend route carries it by its definition (`crate::blends`).
+//! read: the blend route carries it by its definition (`crate::blends`), but for a chamfer
+//! (a chord section) asked itself, whose offset is no chamfer: it is read on its net, as the
+//! pin's `ProceduralBlend` is (row `PF770`).
 //!
 //! **After.** A face not asked whose net is the definition's closed form (a revolution or an
 //! extrusion of a line or conic, a screw with no approximation: the net is the definition to
@@ -81,7 +83,13 @@ pub(crate) fn read(
         let Surface::Procedural(p) = face.surface() else {
             continue;
         };
-        if matches!(p.definition(), Definition::Blend(_)) {
+        // a chamfer is read only where it is asked itself (`crate::blends`)
+        if let Definition::Blend(b) = p.definition()
+            && !(matches!(
+                b.base().blend().section(),
+                scx_surface::blend::Section::Chord
+            ) && asks.iter().any(|&(a, _)| a == f))
+        {
             continue;
         }
         if !matches!(p.proof(), NetProof::Certified { .. }) {

@@ -376,14 +376,19 @@ fn a_holes_rim_40_from_a_rounded_edges_side_is_chamfered() {
 
 /// #24797, the pin's `cube_with_fillet_punctured_by_chamfered_hole_shells_closed_and_open`: a
 /// hole through a rounded edge, its rim chamfered, the hole's axis `y` from the edge's side.
-fn punctured(y: f64) {
+/// Both shells are solids, and the open one lacks the slab under the bottom (the pin's test).
+/// The pin's counts are (22, 56, 36) closed and open, on its 11 faces; scx parts the chamfer
+/// where its rails leave the flat top for the round (13 faces, [`rim_chamfered`]), so its
+/// shells have `counts`: each part's offset is a face, the cone parts met with the blend
+/// parts' nets at stations and the blend parts' tangent rulings carried (row `PF770`).
+fn punctured(y: f64, counts: [(usize, usize, usize); 2]) {
     let b = fillet_hole(y);
     let closed = shelled(&b, &[], -2.0);
     let open = shelled(&b, &[top(&b, 0.0)], -2.0);
-    for s in [&closed, &open] {
+    for (s, want) in [&closed, &open].into_iter().zip(counts) {
         assert_eq!(
             (s.faces().count(), s.edges().count(), s.vertices().count()),
-            (22, 56, 36)
+            want
         );
     }
     let slab = (96.0 * 96.0 - PI * 27.0 * 27.0) * 2.0;
@@ -391,15 +396,15 @@ fn punctured(y: f64) {
 }
 
 #[test]
-#[ignore = "PF770: the shell asks whether the chamfer's net is tangent to its neighbours"]
+#[ignore = "PF1677: refused Exhausted after the replacement, about 450 s"]
 fn a_chamfered_hole_45_from_a_rounded_edges_side_shells() {
-    punctured(45.0);
+    punctured(45.0, [(25, 67, 44), (24, 64, 42)]);
 }
 
 #[test]
-#[ignore = "PF770: the shell asks whether the chamfer's net is tangent to its neighbours"]
+#[ignore = "slow tier: about 60 s; cargo test -p scx-offset -- --ignored"]
 fn a_chamfered_hole_40_from_a_rounded_edges_side_shells() {
-    punctured(40.0);
+    punctured(40.0, [(25, 67, 44), (24, 64, 42)]);
 }
 
 /// #24407. An eighth of a ball whose cap is a NURBS image, one side of it a pole: its offsets

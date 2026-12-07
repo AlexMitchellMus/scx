@@ -617,7 +617,10 @@ fn round_then_cross(
 /// every one, is now asked about a blend face as its exact net, except on pairs that share
 /// an edge they part from slowly with no proved bands along it (PF1579: the strips and bands
 /// read the net too; decided up front from the pair). Five pairs were refused, three after
-/// PF1501; the two left are blend pairs beside such a joint, still refused as procedural.
+/// PF1501; the two left are blend pairs beside such a joint, refused as procedural.
+/// PF1541 (check20): a crease whose pcurve runs through a face's box is banded by a tube
+/// now, so one of the two has its bands proved and is asked as nets: still refused, by the
+/// intersector (`Unresolved`), the other still as procedural.
 #[test]
 fn rig_021_blend_faces_are_asked_as_their_nets() {
     let (found, refused) = round_then_cross(
@@ -633,12 +636,15 @@ fn rig_021_blend_faces_are_asked_as_their_nets() {
         found.undecided
     );
     assert_eq!(refused.len(), 2, "{refused:?}");
-    assert!(
-        refused
-            .iter()
-            .all(|c| matches!(c, scx_ssi::SsiError::Procedural { .. })),
-        "{refused:?}"
-    );
+    let procedural = refused
+        .iter()
+        .filter(|c| matches!(c, scx_ssi::SsiError::Procedural { .. }))
+        .count();
+    let unresolved = refused
+        .iter()
+        .filter(|c| matches!(c, scx_ssi::SsiError::Unresolved { .. }))
+        .count();
+    assert_eq!((procedural, unresolved), (1, 1), "{refused:?}");
 }
 
 /// PF1579: 1207's r0.5 round of the bar's top edge after the boss arc round (recorded `b17`,

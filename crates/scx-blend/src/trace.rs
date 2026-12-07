@@ -14,6 +14,7 @@ use scx_num::cert::Owed;
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
@@ -2092,7 +2093,16 @@ fn run<R: Reach>(
     // a closed NURBS face whose own seam the rails must cross is unrolled across it
     // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
     let seam_face = seam_crossed(body, e, reading.faces);
+    // the edge's ends its run goes on past (row PF1602)
+    let open_ends: Vec<Point3> = [(ta, Approach::Above), (tb, Approach::Below)]
+        .into_iter()
+        .zip(joins)
+        .filter(|(_, j)| j.is_none())
+        .map(|((t, side), _)| curve.jet::<0>(t, side).point)
+        .collect();
     let mut unrolled = [None; 2];
+    // unrolled for its period alone, not a seam the rails must cross (row PF1602)
+    let mut by_period = [false; 2];
     let mut swapped = [None; 2];
     let mut on_round = false;
     for (k, face_id) in reading.faces.iter().enumerate() {
@@ -2150,15 +2160,26 @@ fn run<R: Reach>(
                 // rounded up: the sum is widened by its own rounding
                 *g = Some((gap + copy) * (1.0 + f64::EPSILON));
             }
-        } else if seam_face == Some(*face_id)
-            && let Surface::Nurbs(n) = s
+        } else if let Surface::Nurbs(n) = s
             && let Some((axis, l)) = unroll::closed_axis(n)
+            // the face's own seam, or a net with a period there whose rail, run on past an
+            // open end, may reach the domain's end, where each piece's polynomial continued is
+            // not the surface (row PF1602, pt-72731fcb); unrolled, the end is a knot line the
+            // march crosses. A net the plan reads as a quadric keeps its stand-in.
+            && (seam_face == Some(*face_id)
+                || (n.period(axis).is_some()
+                    && rims.analytic(*face_id).is_none()
+                    && (on.iter().any(Option::is_some)
+                        || runs_to_end(n, axis, &open_ends, reach + d_hi))))
             && let Some(u) = unroll::unrolled(n, axis, l)
         {
             surface = Surface::Nurbs(Arc::new(u));
             own = false;
             if let Some(slot) = unrolled.get_mut(k) {
                 *slot = Some((axis, l));
+            }
+            if let Some(p) = by_period.get_mut(k) {
+                *p = seam_face != Some(*face_id);
             }
         }
         // a NURBS or offset face the plan read as a quadric stands for it (the pin's
@@ -2247,7 +2268,10 @@ fn run<R: Reach>(
         sampled: if on_round {
             Some(Owed::TraceOnRound)
         } else {
-            (unrolled.iter().any(Option::is_some)
+            (unrolled
+                .iter()
+                .zip(&by_period)
+                .any(|(u, p)| u.is_some() && !p)
                 || reading.faces.iter().any(|&f| laps_cut(body, e, f)))
             .then_some(Owed::TraceAtSeam)
         },
@@ -4051,6 +4075,28 @@ fn closed_chamfer_support(
     }
     o.closed_chamfer_support(tol, budget, stop)
         .map_err(|cause| TraceError::Support { edge: e, cause })
+}
+
+/// Whether a rail run on past one of its edge's open `ends` may reach the end of `n`'s domain
+/// along its closed `axis` (row PF1602): a run on goes `far` past an end at most (the reach of
+/// WR-609, read at the end's speed, plus the feet's setback), and the domain's end, the net's
+/// end line (its domain is clamped there, [`unroll::closed_axis`]), lies in its control
+/// points' box. An end line that cannot be read is taken as reached: the support is unrolled,
+/// the route for a run that crosses it. A run that is not unrolled and still crosses the end is
+/// refused off its support, as before.
+fn runs_to_end(n: &NurbsSurface<3>, axis: ParamAxis, ends: &[Point3], far: f64) -> bool {
+    if ends.is_empty() {
+        return false;
+    }
+    let line = n.iso(axis, n.knot_vector(axis).domain().min());
+    let Some(hull) = line
+        .ok()
+        .and_then(|c| Extent3d::hull(c.points().iter().map(|&[x, y, z]| Point3::new(x, y, z))))
+    else {
+        return true;
+    };
+    ends.iter()
+        .any(|&p| Extent3d::spanning(p, p).is_none_or(|b| !(hull.min_distance(&b) > far)))
 }
 
 fn seam_crossed(body: &Brep, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
