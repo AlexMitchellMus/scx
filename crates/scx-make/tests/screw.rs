@@ -29,7 +29,7 @@ use scx_check::{Class, Contacts, Scope};
 use scx_brep::{Brep, Document, EdgeShape, UseGeom};
 use scx_make::{
     LawPoint, Made, MakeError, MeetingFault, Refusal, Screw, ScrewAxis, ScrewFaces, ScrewFault,
-    Walls, screw,
+    screw,
 };
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -207,7 +207,7 @@ fn square() -> Vec<Seg> {
     polygon(&[[5.0, 0.0], [6.0, 0.0], [6.0, 1.0], [5.0, 1.0]])
 }
 
-fn motion(pitch: f64, turns: f64, law: &[(f64, f64)], walls: Walls) -> Screw {
+fn motion(pitch: f64, turns: f64, law: &[(f64, f64)]) -> Screw {
     Screw {
         pitch,
         turns,
@@ -215,7 +215,6 @@ fn motion(pitch: f64, turns: f64, law: &[(f64, f64)], walls: Walls) -> Screw {
             .iter()
             .map(|&(turn, offset)| LawPoint { turn, offset })
             .collect(),
-        walls,
     }
 }
 
@@ -444,11 +443,9 @@ fn faces(b: &Brep) -> usize {
 /// and 12 joined, its cylinders broken at every half turn, which its Boolean merged away).
 #[test]
 fn the_ops_example_is_six_faces_in_either_layout() {
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let b = make(&[square()], &plain(), &motion(2.0, 2.0, &[], walls));
-        assert_eq!(faces(&b), 6, "{walls:?}");
-        assert_eq!((b.edges().len(), b.vertices().len()), (12, 8), "{walls:?}");
-    }
+    let b = make(&[square()], &plain(), &motion(2.0, 2.0, &[]));
+    assert_eq!(faces(&b), 6);
+    assert_eq!((b.edges().len(), b.vertices().len()), (12, 8));
 }
 
 /// A thread of many turns is still one face per wall: its crest and root cylinders run on
@@ -456,38 +453,24 @@ fn the_ops_example_is_six_faces_in_either_layout() {
 #[test]
 fn a_ten_turn_thread_is_one_face_per_wall() {
     let v = [polygon(&[[7.2, 0.5], [8.5, 0.0], [8.5, 1.0]])];
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let b = make(&v, &plain(), &motion(1.25, 10.0, &[], walls));
-        assert_eq!(
-            (faces(&b), b.edges().len(), b.vertices().len()),
-            (5, 9, 6),
-            "{walls:?}"
-        );
-        assert_eq!(cylinders(&b), [8.5], "{walls:?}");
-    }
+    let b = make(&v, &plain(), &motion(1.25, 10.0, &[]));
+    assert_eq!((faces(&b), b.edges().len(), b.vertices().len()), (5, 9, 6));
+    assert_eq!(cylinders(&b), [8.5]);
 }
 
 #[test]
 fn a_square_thread_holds_pappus() {
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let b = make(&[square()], &plain(), &motion(2.0, 2.0, &[], walls));
-        assert_volume(&b, &plain(), 4.0 * PI * 5.5, "square thread");
-    }
+    let b = make(&[square()], &plain(), &motion(2.0, 2.0, &[]));
+    assert_volume(&b, &plain(), 4.0 * PI * 5.5, "square thread");
 }
 
 #[test]
 fn the_walls_lie_on_the_screw_surface() {
     let res = approx();
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let b = make(&[square()], &plain(), &motion(2.0, 2.0, &[], walls));
-        assert_on_screw(&b, &plain(), 1.0, 2.0, 2.0, &[], &square(), res);
-    }
+    let b = make(&[square()], &plain(), &motion(2.0, 2.0, &[]));
+    assert_on_screw(&b, &plain(), 1.0, 2.0, 2.0, &[], &square(), res);
     let law = [(0.0, 0.0), (1.0, 0.5), (2.0, 0.0)];
-    let b = make(
-        &[square()],
-        &tilted(),
-        &motion(2.0, 2.0, &law, Walls::Joined),
-    );
+    let b = make(&[square()], &tilted(), &motion(2.0, 2.0, &law));
     assert_on_screw(&b, &tilted(), 1.0, 2.0, 2.0, &law, &square(), res);
 }
 
@@ -499,7 +482,7 @@ fn a_point_sweeps_a_helix() {
     let corners = [[5.0, 0.0], [6.0, 0.0], [6.0, 1.0], [5.0, 1.0]];
     let law = [(0.25, 0.0), (1.0, 0.5), (1.5, -0.25)];
     for (frame, law) in [(plain(), &[][..]), (tilted(), &law[..])] {
-        let b = make(&[square()], &frame, &motion(2.0, 2.0, law, Walls::Pieces));
+        let b = make(&[square()], &frame, &motion(2.0, 2.0, law));
         let mut paths = 0;
         for edge in b.edges() {
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -565,7 +548,7 @@ fn a_line_along_the_axis_sweeps_its_cylinder() {
         &region(&[square()]),
         &plain(),
         ScrewAxis::of(&plain()),
-        &motion(2.0, 2.0, &[], Walls::Joined),
+        &motion(2.0, 2.0, &[]),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -588,11 +571,7 @@ fn a_line_along_the_axis_sweeps_its_cylinder() {
 #[test]
 fn the_law_offsets_the_profile_at_its_turns() {
     let law = [(0.0, 0.0), (0.5, 0.3), (1.5, 0.3), (2.0, -0.5)];
-    let b = make(
-        &[square()],
-        &plain(),
-        &motion(2.0, 2.0, &law, Walls::Joined),
-    );
+    let b = make(&[square()], &plain(), &motion(2.0, 2.0, &law));
     let radii = cylinders(&b);
     // One face per axial line where the law holds its offset (`PF1713`: no half turns).
     assert_eq!(radii.len(), 2, "{radii:?}");
@@ -627,11 +606,9 @@ fn left_hands_far_sides_and_tilts_keep_the_volume() {
         (vec![mirrored.clone()], tilted(), -1.5, -1.0),
         (vec![square()], tilted(), 1.5, 1.0),
     ] {
-        for walls in [Walls::Pieces, Walls::Joined] {
-            let b = make(&loops, &frame, &motion(pitch, 2.5, &[], walls));
-            assert_volume(&b, &frame, want, "hand/side/tilt");
-            assert_on_screw(&b, &frame, side, pitch, 2.5, &[], &loops[0], approx());
-        }
+        let b = make(&loops, &frame, &motion(pitch, 2.5, &[]));
+        assert_volume(&b, &frame, want, "hand/side/tilt");
+        assert_on_screw(&b, &frame, side, pitch, 2.5, &[], &loops[0], approx());
     }
 }
 
@@ -639,15 +616,13 @@ fn left_hands_far_sides_and_tilts_keep_the_volume() {
 fn a_hole_sweeps_an_inner_wall() {
     let outer = polygon(&[[5.0, 0.0], [7.0, 0.0], [7.0, 1.5], [5.0, 1.5]]);
     let hole = polygon(&[[5.5, 0.5], [5.5, 1.0], [6.5, 1.0], [6.5, 0.5]]);
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let b = make(
-            &[outer.clone(), hole.clone()],
-            &plain(),
-            &motion(2.0, 1.5, &[], walls),
-        );
-        let want = 1.5 * TAU * (3.0 - 0.5) * 6.0;
-        assert_volume(&b, &plain(), want, "hole");
-    }
+    let b = make(
+        &[outer.clone(), hole.clone()],
+        &plain(),
+        &motion(2.0, 1.5, &[]),
+    );
+    let want = 1.5 * TAU * (3.0 - 0.5) * 6.0;
+    assert_volume(&b, &plain(), want, "hole");
 }
 
 /// A circle sweeps a coil (one wall, its seam the path of its one vertex); an arc's wall is
@@ -656,21 +631,19 @@ fn a_hole_sweeps_an_inner_wall() {
 fn circles_and_arcs_sweep_coils() {
     let r = 0.4;
     let coil = vec![Seg::Circle([5.5, 0.5], r, true)];
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let b = make(
-            std::slice::from_ref(&coil),
-            &plain(),
-            &motion(2.0, 3.0, &[], walls),
-        );
-        assert_eq!(faces(&b), 3);
-        assert_volume(&b, &plain(), 3.0 * TAU * PI * r * r * 5.5, "coil");
-        assert_on_screw(&b, &plain(), 1.0, 2.0, 3.0, &[], &coil, approx());
-    }
+    let b = make(
+        std::slice::from_ref(&coil),
+        &plain(),
+        &motion(2.0, 3.0, &[]),
+    );
+    assert_eq!(faces(&b), 3);
+    assert_volume(&b, &plain(), 3.0 * TAU * PI * r * r * 5.5, "coil");
+    assert_on_screw(&b, &plain(), 1.0, 2.0, 3.0, &[], &coil, approx());
     let law = [(0.0, 0.0), (2.0, 1.0)];
     let b = make(
         std::slice::from_ref(&coil),
         &tilted(),
-        &motion(-2.0, 2.0, &law, Walls::Joined),
+        &motion(-2.0, 2.0, &law),
     );
     // int d over the turn: 2 turns of a mean offset 0.5.
     let want = PI * r * r * (2.0 * TAU * 5.5 + 2.0 * TAU * 0.5);
@@ -682,31 +655,21 @@ fn circles_and_arcs_sweep_coils() {
     ];
     let area = PI * 0.25 / 2.0;
     let centroid = 5.0 + 2.0 / (3.0 * PI);
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let b = make(
-            std::slice::from_ref(&d),
-            &plain(),
-            &motion(1.5, 1.25, &[], walls),
-        );
-        assert_volume(&b, &plain(), 1.25 * TAU * area * centroid, "D");
-        assert_on_screw(&b, &plain(), 1.0, 1.5, 1.25, &[], &d, approx());
-    }
+    let b = make(std::slice::from_ref(&d), &plain(), &motion(1.5, 1.25, &[]));
+    assert_volume(&b, &plain(), 1.25 * TAU * area * centroid, "D");
+    assert_on_screw(&b, &plain(), 1.0, 1.5, 1.25, &[], &d, approx());
 }
 
 #[test]
 fn a_partial_turn_may_be_taller_than_its_pitch() {
-    let b = make(
-        &[square()],
-        &plain(),
-        &motion(0.5, 0.75, &[], Walls::Pieces),
-    );
+    let b = make(&[square()], &plain(), &motion(0.5, 0.75, &[]));
     assert_volume(&b, &plain(), 0.75 * TAU * 5.5, "partial");
 }
 
 #[test]
 fn refusals() {
     let sq = [square()];
-    let m = |pitch, turns, law: &[(f64, f64)]| motion(pitch, turns, law, Walls::Pieces);
+    let m = |pitch, turns, law: &[(f64, f64)]| motion(pitch, turns, law);
     assert!(matches!(
         refusal(&sq, &m(f64::NAN, 1.0, &[])),
         ScrewFault::Pitch { .. }
@@ -795,7 +758,7 @@ fn refusals() {
 fn a_thread_of_202_turns_builds() {
     let v = [polygon(&[[7.2, 0.5], [8.5, 0.0], [8.5, 1.0]])];
     let turns = 202.0;
-    let b = make(&v, &plain(), &motion(1.25, turns, &[], Walls::Joined));
+    let b = make(&v, &plain(), &motion(1.25, turns, &[]));
     let (area, centroid) = (0.5 * 1.3, (7.2 + 8.5 + 8.5) / 3.0);
     assert_volume(&b, &plain(), area * TAU * turns * centroid, "202 turns");
 }
@@ -820,9 +783,9 @@ fn a_thread_reads_back_with_its_screw_walls() {
     use scx_record::{Limits, decode, encode};
     let law = [(0.0, 0.0), (1.0, 0.5), (2.0, 0.0)];
     for (frame, m) in [
-        (plain(), motion(2.0, 2.0, &[], Walls::Pieces)),
-        (plain(), motion(2.0, 2.0, &[], Walls::Joined)),
-        (tilted(), motion(2.0, 2.0, &law, Walls::Joined)),
+        (plain(), motion(2.0, 2.0, &[])),
+        (plain(), motion(2.0, 2.0, &[])),
+        (tilted(), motion(2.0, 2.0, &law)),
     ] {
         let b = make(&[square()], &frame, &m);
         let bytes = encode(&b).unwrap();
@@ -878,23 +841,21 @@ fn a_section_with_an_edge_on_the_axis_builds_its_coil() {
     cases.push((rectangle.clone(), 1.0, 8.0, held, 3.0, 120.0 * PI));
     cases.push((near, 1.0, 8.0, &[], 3.0, 6.0 * PI * (16.0 - a * a)));
     for (section, side, pitch, law, turns, want) in cases {
-        for walls in [Walls::Pieces, Walls::Joined] {
-            let what = format!("{pitch} x {turns} {law:?} {walls:?}");
-            let b = make(
-                core::slice::from_ref(&section),
-                &plain(),
-                &motion(pitch, turns, law, walls),
-            );
-            assert_volume(&b, &plain(), want, &what);
-            assert_on_screw(&b, &plain(), side, pitch, turns, law, &section, approx());
-        }
+        let what = format!("{pitch} x {turns} {law:?}");
+        let b = make(
+            core::slice::from_ref(&section),
+            &plain(),
+            &motion(pitch, turns, law),
+        );
+        assert_volume(&b, &plain(), want, &what);
+        assert_on_screw(&b, &plain(), side, pitch, turns, law, &section, approx());
     }
     // The line on the axis has no faces; the cylinder at x = 4 and the two helicoids do.
     let m = screw(
         &region(core::slice::from_ref(&rectangle)),
         &plain(),
         ScrewAxis::of(&plain()),
-        &motion(8.0, 3.0, &[], Walls::Joined),
+        &motion(8.0, 3.0, &[]),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -910,7 +871,7 @@ fn a_section_with_an_edge_on_the_axis_builds_its_coil() {
         &region(&[rectangle]),
         &plain(),
         axis,
-        &motion(8.0, 3.0, &[], Walls::Pieces),
+        &motion(8.0, 3.0, &[]),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
@@ -934,45 +895,33 @@ fn a_section_with_an_edge_on_the_axis_builds_its_coil() {
 fn a_law_of_zeros_is_still_like_no_law() {
     let rectangle = polygon(&[[0.0, -1.0], [4.0, -1.0], [4.0, 1.0], [0.0, 1.0]]);
     let zero: &[(f64, f64)] = &[(0.0, 0.0), (3.0, 0.0)];
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let run = |law: &[(f64, f64)]| {
-            screw(
-                &region(core::slice::from_ref(&rectangle)),
-                &plain(),
-                ScrewAxis::of(&plain()),
-                &motion(8.0, 3.0, law, walls),
-                &mut PlainCx::new().cx(&Document::default()),
-            )
-            .unwrap()
-        };
-        let (free, held) = (run(&[]), run(zero));
-        assert_volume(
-            &held.body,
+    let run = |law: &[(f64, f64)]| {
+        screw(
+            &region(core::slice::from_ref(&rectangle)),
             &plain(),
-            96.0 * PI,
-            &format!("zero law {walls:?}"),
-        );
-        assert_eq!(
-            held.body.faces().len(),
-            free.body.faces().len(),
-            "{walls:?}"
-        );
-        let pieces = |m: &Made<ScrewFaces>| -> Vec<usize> {
-            m.faces.walls[0].iter().map(Vec::len).collect()
-        };
-        assert_eq!(pieces(&held), pieces(&free), "{walls:?}");
-        assert_eq!(held.faces.start.len(), free.faces.start.len());
-        assert_eq!(held.faces.end.len(), free.faces.end.len());
-        // The edge on the axis has no wall in either.
-        assert_eq!(pieces(&held)[3], 0, "{walls:?}");
-    }
+            ScrewAxis::of(&plain()),
+            &motion(8.0, 3.0, law),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+    };
+    let (free, held) = (run(&[]), run(zero));
+    assert_volume(&held.body, &plain(), 96.0 * PI, "zero law");
+    assert_eq!(held.body.faces().len(), free.body.faces().len());
+    let pieces =
+        |m: &Made<ScrewFaces>| -> Vec<usize> { m.faces.walls[0].iter().map(Vec::len).collect() };
+    assert_eq!(pieces(&held), pieces(&free));
+    assert_eq!(held.faces.start.len(), free.faces.start.len());
+    assert_eq!(held.faces.end.len(), free.faces.end.len());
+    // The edge on the axis has no wall in either.
+    assert_eq!(pieces(&held)[3], 0);
 }
 
 /// Sections that touch the axis where scx refuses: two runs on the axis and an arc or circle
 /// reaching it inside are [`ScrewFault::Axis`].
 #[test]
 fn a_section_touching_the_axis_twice_or_inside_a_curve_is_refused() {
-    let m = |pitch| motion(pitch, 3.0, &[], Walls::Pieces);
+    let m = |pitch| motion(pitch, 3.0, &[]);
     let twice = [polygon(&[
         [0.0, 0.0],
         [4.0, 0.0],
@@ -997,7 +946,7 @@ fn a_section_touching_the_axis_twice_or_inside_a_curve_is_refused() {
 /// section on a plane through the axis that crosses it sweeps two coils meeting along the axis
 /// alone, which no solid holds. The issue's 4 x 2 rectangle across the axis (pitch 8 and -8, 3
 /// turns), the same at pitch 1.5 and for an eighth of a turn, a triangle and a circle across it
-/// and a rectangle 5e-4 past it are [`ScrewFault::Axis`], with either cut of the walls. The
+/// and a rectangle 5e-4 past it are [`ScrewFault::Axis`]. The
 /// pin's dip and bulge sections: `the_pins_dip_is_refused_and_its_bulge_builds`.
 #[test]
 fn a_section_across_the_axis_is_refused() {
@@ -1017,16 +966,11 @@ fn a_section_across_the_axis_is_refused() {
         ),
     ];
     for (section, pitch, turns) in cases {
-        for walls in [Walls::Pieces, Walls::Joined] {
-            let got = refusal(
-                std::slice::from_ref(&section),
-                &motion(pitch, turns, &[], walls),
-            );
-            assert!(
-                matches!(got, ScrewFault::Axis { .. }),
-                "pitch {pitch}, {turns} turns, {walls:?}: {got:?}"
-            );
-        }
+        let got = refusal(std::slice::from_ref(&section), &motion(pitch, turns, &[]));
+        assert!(
+            matches!(got, ScrewFault::Axis { .. }),
+            "pitch {pitch}, {turns} turns,: {got:?}"
+        );
     }
 }
 
@@ -1040,11 +984,9 @@ fn trapezoid() -> Vec<Seg> {
 fn assert_union(loops: &[Vec<Seg>], side: f64, pitch: f64, turns: f64, want: f64) {
     let all: Vec<Seg> = loops.iter().flatten().cloned().collect();
     for pitch in [pitch, -pitch] {
-        for walls in [Walls::Pieces, Walls::Joined] {
-            let b = make(loops, &plain(), &motion(pitch, turns, &[], walls));
-            assert_volume(&b, &plain(), want, &format!("{pitch} x {turns} {walls:?}"));
-            assert_on_screw(&b, &plain(), side, pitch, turns, &[], &all, approx());
-        }
+        let b = make(loops, &plain(), &motion(pitch, turns, &[]));
+        assert_volume(&b, &plain(), want, &format!("{pitch} x {turns}"));
+        assert_on_screw(&b, &plain(), side, pitch, turns, &[], &all, approx());
     }
 }
 
@@ -1069,11 +1011,7 @@ fn meeting_turns_on_the_axis_build_their_union() {
     assert_union(&far, -1.0, 1.5, 2.6, 16.0 * PI * 4.4);
     assert_union(&rectangle, 1.0, 1.5, 1.5, 16.0 * PI * 2.75);
     for turns in [3.0 + 1e-12, 3.0 - 1e-12] {
-        let b = make(
-            &rectangle,
-            &plain(),
-            &motion(1.5, turns, &[], Walls::Pieces),
-        );
+        let b = make(&rectangle, &plain(), &motion(1.5, turns, &[]));
         assert_volume(&b, &plain(), 80.0 * PI, "near whole");
     }
     // Half of it, cut along a diagonal: `2 - r/2` tall at `r`, over its neighbour to r = 1.
@@ -1083,7 +1021,7 @@ fn meeting_turns_on_the_axis_build_their_union() {
     let corner = [polygon(&[[0.0, 0.0], [4.0, -1.0], [4.0, 1.0]])];
     assert_union(&corner, 1.0, 1.5, 3.0, TAU * 181.0 / 6.0);
     // Far from the origin, its axes along no coordinate direction.
-    let b = make(&rectangle, &tilted(), &motion(1.5, 2.6, &[], Walls::Pieces));
+    let b = make(&rectangle, &tilted(), &motion(1.5, 2.6, &[]));
     assert_volume(&b, &tilted(), 16.0 * PI * 4.4, "tilted");
 }
 
@@ -1111,9 +1049,9 @@ fn assert_near_whole(loops: &[Vec<Seg>], turns: f64, want: f64) {
     let all: Vec<Seg> = loops.iter().flatten().cloned().collect();
     let doc = Document::default();
     let tol = near_whole(turns);
-    for (pitch, walls) in [(1.5, Walls::Pieces), (-1.5, Walls::Joined)] {
-        let what = format!("{pitch} x {turns} {walls:?}");
-        let b = make_to(loops, &plain(), &motion(pitch, turns, &[], walls), tol);
+    for pitch in [1.5, -1.5] {
+        let what = format!("{pitch} x {turns}");
+        let b = make_to(loops, &plain(), &motion(pitch, turns, &[]), tol);
         assert_volume(&b, &plain(), want, &what);
         assert_on_screw(&b, &plain(), 1.0, pitch, turns, &[], &all, tol.space);
         for f in b.faces() {
@@ -1180,7 +1118,7 @@ fn assert_ends_on_the_axis(profile: &[Vec<Seg>], a: f64, d: f64, slow: f64) {
     }
     // Within the resolution at every corner, the turn is whole.
     let count = |turns| {
-        let m = motion(1.5, turns, &[], Walls::Pieces);
+        let m = motion(1.5, turns, &[]);
         faces(&make(profile, &plain(), &m))
     };
     assert_eq!(count(3.0 + past(0.98 * zone, 4.0)), count(3.0));
@@ -1193,7 +1131,7 @@ fn meeting_turns_end_near_a_whole_turn_rectangle_on_the_axis() {
     assert_ends_on_the_axis(&rectangle, 16.0, 12.0, 4.0);
     let zone = Document::default().resolution().zone().mm();
     let turns = 3.0 + past(5.0 * zone, 4.0);
-    let m = motion(1.5, turns, &[], Walls::Pieces);
+    let m = motion(1.5, turns, &[]);
     let b = make_to(&rectangle, &tilted(), &m, near_whole(turns));
     assert_volume(&b, &tilted(), TAU * (16.0 + (turns - 1.0) * 12.0), "tilted");
 }
@@ -1221,7 +1159,7 @@ fn meeting_turns_end_near_a_whole_turn_off_the_axis() {
     for side in [-1.0, 1.0] {
         for e in [past(1.02 * zone, 4.0), past(0.98 * zone, 1.0)] {
             for profile in [&rectangle, &half] {
-                let m = motion(1.5, 3.0 + side * e, &[], Walls::Pieces);
+                let m = motion(1.5, 3.0 + side * e, &[]);
                 let fault = ScrewFault::Meeting(MeetingFault::LastTurn);
                 assert_eq!(refusal(profile, &m), fault);
             }
@@ -1230,7 +1168,7 @@ fn meeting_turns_end_near_a_whole_turn_off_the_axis() {
         // the axis lies only 0.992 of one from the whole turn's (the rise runs along that
         // edge), so the coil is refused as the pin refuses it, not built with the two edges
         // unsplit (`EdgesOverlap`).
-        let m = motion(1.5, 3.0 + side * past(1.02 * zone, 1.0), &[], Walls::Pieces);
+        let m = motion(1.5, 3.0 + side * past(1.02 * zone, 1.0), &[]);
         let fault = ScrewFault::Meeting(MeetingFault::LastTurn);
         assert_eq!(refusal(&rectangle, &m), fault);
         // Past the resolution at the edge along the axis, the turn's end is a plane of its own.
@@ -1277,7 +1215,7 @@ fn meeting_round_wires_build_their_union() {
 fn turns_flank_to_flank_join_and_touching_turns_are_refused() {
     assert_union(&[square()], 1.0, 1.0, 3.0, 33.0 * PI);
     assert_union(&[square()], 1.0, 1.0, 1.5, 16.5 * PI);
-    let m = |pitch, turns| motion(pitch, turns, &[], Walls::Pieces);
+    let m = |pitch, turns| motion(pitch, turns, &[]);
     let touch = ScrewFault::Meeting(MeetingFault::Touch);
     assert_eq!(refusal(&[square()], &m(1.0, 1.0)), touch);
     let wire = [vec![Seg::Circle([10.0, 0.0], 1.0, true)]];
@@ -1313,7 +1251,7 @@ fn meeting_hollow_sections_build_their_union() {
     let lens = 8.0 * fmath::acos(0.375) - 0.75 * 13.75_f64.sqrt();
     assert_union(&pipe, 1.0, 1.5, 3.0, 40.0 * PI * (12.0 * PI - 2.0 * lens));
     assert_eq!(
-        refusal(&pipe, &motion(1.0, 1.5, &[], Walls::Pieces)),
+        refusal(&pipe, &motion(1.0, 1.5, &[])),
         ScrewFault::Meeting(MeetingFault::Hollow)
     );
 }
@@ -1332,7 +1270,7 @@ fn every_trimmed_wall_is_listed_under_its_segment() {
             &region(&[polygon(&corners)]),
             &plain(),
             ScrewAxis::of(&plain()),
-            &motion(PITCH, 8.0, &[], Walls::Pieces),
+            &motion(PITCH, 8.0, &[]),
             &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap();
@@ -1378,8 +1316,8 @@ fn every_trimmed_wall_is_listed_under_its_segment() {
 /// while the arrangement meets only the two turns' copies. Each half-plane holds two copies
 /// a pitch apart, so the union is `pi (R^2 - r^2)(height + pitch)`, the pin's
 /// 82.521678695893. It was refused as undecided: a piece of a side moved three steps ended
-/// inside another copy's piece. (The pin makes 30 faces; scx makes 42 with joined walls, its
-/// walls split in more pieces, and the body passes the checks.)
+/// inside another copy's piece. (The pin makes 30 faces; scx makes its own
+/// layout, and the body passes the checks.)
 #[test]
 fn three_copies_over_the_height_in_two_turns_build_their_union() {
     let (r, h, pitch) = (5.438810721799221, 1.662592294022045, 0.5489166581800072);
@@ -1398,7 +1336,7 @@ fn three_copies_over_the_height_in_two_turns_build_their_union() {
 /// Any curve as a profile segment (PF1045; the pin's screw takes any B-spline): an ellipse
 /// arc, a cubic, a hyperbola arc and a quartic Bézier, each closing a region with a line
 /// along `y = 0` (the ellipse two halves of a whole one), sweep coils of the volume Pappus
-/// gives, either cut of the walls, either hand, every edge on the screw for one of them, and
+/// gives, either hand, every edge on the screw for one of them, and
 /// about a tilted frame.
 #[test]
 fn any_curve_sweeps_its_coil() {
@@ -1462,15 +1400,13 @@ fn any_curve_sweeps_its_coil() {
     for (what, profile) in &profiles {
         let want = pappus(profile, 3.0);
         for pitch in [2.0, -2.0] {
-            for walls in [Walls::Pieces, Walls::Joined] {
-                let loops = std::slice::from_ref(profile);
-                let b = make(loops, &plain(), &motion(pitch, 3.0, &[], walls));
-                assert_volume(&b, &plain(), want, &format!("{what} {pitch} {walls:?}"));
-                if pitch > 0.0 && walls == Walls::Pieces {
-                    assert_on_screw(&b, &plain(), 1.0, pitch, 3.0, &[], profile, approx());
-                    let b = make(loops, &tilted(), &motion(-pitch, 3.0, &[], Walls::Joined));
-                    assert_volume(&b, &tilted(), want, &format!("{what} tilted"));
-                }
+            let loops = std::slice::from_ref(profile);
+            let b = make(loops, &plain(), &motion(pitch, 3.0, &[]));
+            assert_volume(&b, &plain(), want, &format!("{what} {pitch}"));
+            if pitch > 0.0 {
+                assert_on_screw(&b, &plain(), 1.0, pitch, 3.0, &[], profile, approx());
+                let b = make(loops, &tilted(), &motion(-pitch, 3.0, &[]));
+                assert_volume(&b, &tilted(), want, &format!("{what} tilted"));
             }
         }
     }
@@ -1498,10 +1434,8 @@ fn the_pins_dip_is_refused_and_its_bulge_builds() {
         Seg::Line([4000.0, -1.0], [4000.0, 1.0]),
         Seg::Line([4000.0, 1.0], [0.75, 1.0]),
     ];
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let got = refusal(std::slice::from_ref(&dip), &motion(8.0, 3.0, &[], walls));
-        assert!(matches!(got, ScrewFault::Axis { .. }), "{walls:?}: {got:?}");
-    }
+    let got = refusal(std::slice::from_ref(&dip), &motion(8.0, 3.0, &[]));
+    assert!(matches!(got, ScrewFault::Axis { .. }), "{got:?}");
     let e = scx_planar::conic_ellipse(p(1.0, 1.0), p(-2.0, 0.0), p(1.0, -1.0), 0.4).unwrap();
     let sense = if e.end > e.start {
         Sense::Forward
@@ -1521,15 +1455,13 @@ fn the_pins_dip_is_refused_and_its_bulge_builds() {
         )),
     ];
     let want = pappus(&bulge, 3.0);
-    for walls in [Walls::Pieces, Walls::Joined] {
-        let b = make(
-            std::slice::from_ref(&bulge),
-            &plain(),
-            &motion(8.0, 3.0, &[], walls),
-        );
-        assert_volume(&b, &plain(), want, &format!("bulge {walls:?}"));
-        assert_on_screw(&b, &plain(), 1.0, 8.0, 3.0, &[], &bulge, approx());
-    }
+    let b = make(
+        std::slice::from_ref(&bulge),
+        &plain(),
+        &motion(8.0, 3.0, &[]),
+    );
+    assert_volume(&b, &plain(), want, "bulge");
+    assert_on_screw(&b, &plain(), 1.0, 8.0, 3.0, &[], &bulge, approx());
 }
 
 /// PF1045 rest: a general curve touching the axis only at an end builds, as the pin's screw
@@ -1565,15 +1497,13 @@ fn a_general_curve_touching_the_axis_at_an_end_builds() {
     ];
     for (what, profile) in [("dome", &dome), ("point", &point)] {
         let want = pappus(profile, 0.75);
-        for walls in [Walls::Pieces, Walls::Joined] {
-            let b = make(
-                std::slice::from_ref(profile),
-                &plain(),
-                &motion(8.0, 0.75, &[], walls),
-            );
-            assert_volume(&b, &plain(), want, &format!("{what} {walls:?}"));
-            assert_on_screw(&b, &plain(), 1.0, 8.0, 0.75, &[], profile, approx());
-        }
+        let b = make(
+            std::slice::from_ref(profile),
+            &plain(),
+            &motion(8.0, 0.75, &[]),
+        );
+        assert_volume(&b, &plain(), want, what);
+        assert_on_screw(&b, &plain(), 1.0, 8.0, 0.75, &[], profile, approx());
     }
     let tangent = vec![
         Seg::Line([0.0, -1.0], [2.0, -1.0]),
@@ -1585,10 +1515,7 @@ fn a_general_curve_touching_the_axis_at_an_end_builds() {
             p(0.0, -1.0),
         )),
     ];
-    let got = refusal(
-        std::slice::from_ref(&tangent),
-        &motion(8.0, 0.75, &[], Walls::Pieces),
-    );
+    let got = refusal(std::slice::from_ref(&tangent), &motion(8.0, 0.75, &[]));
     assert!(matches!(got, ScrewFault::Axis { .. }), "{got:?}");
 }
 
@@ -1603,6 +1530,6 @@ fn a_general_curve_touching_the_axis_at_an_end_builds() {
 #[test]
 fn a_lead_screw_coil_of_281_turns_is_refused_too_fine() {
     let v = [polygon(&[[7.2, 0.6], [8.5, 0.0], [8.5, 1.2]])];
-    let got = refusal(&v, &motion(1.5875, 281.0, &[], Walls::Joined));
+    let got = refusal(&v, &motion(1.5875, 281.0, &[]));
     assert!(matches!(got, ScrewFault::TooFine { .. }), "{got:?}");
 }

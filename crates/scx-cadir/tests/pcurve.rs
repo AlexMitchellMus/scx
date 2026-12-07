@@ -633,7 +633,6 @@ fn screw_body() -> Brep {
             turn: 0.0,
             offset: 0.0,
         }],
-        walls: scx_make::Walls::Pieces,
     };
     scx_make::screw(
         &region,

@@ -107,8 +107,7 @@ pub use revolve::{
 };
 pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Which, ruled};
 pub use screw::{
-    LawPoint, MeetingFault, Screw, ScrewAxis, ScrewFaces, ScrewFault, Walls, screw,
-    screw_holds_axis,
+    LawPoint, MeetingFault, Screw, ScrewAxis, ScrewFaces, ScrewFault, screw, screw_holds_axis,
 };
 pub use sewn::{
     FACES as SEW_FACES, MAX_CHAIN_DEGREE, MAX_CHAIN_POINTS, MAX_EDGE_USES, SewEdge, SewFace,

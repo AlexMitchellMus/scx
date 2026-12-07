@@ -762,7 +762,7 @@ fn turned_profile_with_a_split_arc_then_rim_round() {
 // ---------------------------------------------------------------------------------------------
 // Sweep, coil, revolve
 
-use scx_make::{Path, PathFrame, Piece, Screw, Shape, Walls, sweep};
+use scx_make::{Path, PathFrame, Piece, Screw, Shape, sweep};
 use scx_num::vector3d::UnitVec3;
 
 fn p3(x: f64, y: f64, z: f64) -> Point3 {
@@ -855,7 +855,6 @@ fn screw_of_a_profile_beside_and_across_the_axis() {
         pitch: 2.0,
         turns: 3.0,
         law: vec![],
-        walls: Walls::Pieces,
     };
     let beside = region(
         polygon(&[[2.0, 0.0], [3.0, 0.0], [3.0, 1.0], [2.0, 1.0]]),
@@ -927,7 +926,6 @@ fn coiled_wire_cut_from_a_shaft_end(yc0: f64) {
             pitch: 1.5,
             turns: 6.0,
             law: vec![],
-            walls: Walls::Pieces,
         };
         let tube = scx_make::screw(
             &reg,

@@ -22,7 +22,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_brep::Document;
 use scx_brep::op::{PlainCx, Scratch};
-use scx_make::{Screw, ScrewAxis, Turn, Walls, cylinder, revolve, screw};
+use scx_make::{Screw, ScrewAxis, Turn, cylinder, revolve, screw};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -83,7 +83,6 @@ fn thread() -> Brep {
         pitch: rise * TAU,
         turns: 59.690_260_418_206_07 / TAU,
         law: vec![],
-        walls: Walls::Joined,
     };
     let doc = Document::default();
     let plane = meridian();
