@@ -54460,6 +54460,34 @@ Ruling (coordinator, 12-06): truth over pin, no order dependence. scx keeps PF92
 - Tests: bridge.rs three un-ignored (one test's on-edge test changed as above). gordon_truth: `a_deck_whose_rails_run_at_different_speeds_is_proved_within_the_zone` new, and `a_deck_the_refit_cannot_hold_within_the_zone_is_refused_with_its_bound` moved to the steeper deck on purpose (the old deck now builds within the zone). monotone `the_inverse_finds_the_parameter_of_a_value` new. None removed.
 - sampled: none new. retries: none (the per-family doubling is the existing refinement loop, refining by the proved bound: adaptive refinement, not a retry). slow-downs: SD150 (above); the knot nodes add certificate segments on every refit network (no halvings on those cuts). solidcore bugs: none. pin-shape: none.
 
+## ssi-trim1 port slice 1 as built (12-06, area-ssi-trim1-1): PF1818, a crossing cut at its NURBS field face's ends
+
+**Case.** scx-ssi `tests/survey.rs` `a_linear_rise_along_a_plane_is_traced_only_along_the_patch_s_side`: a rational degree-4 patch on the plane `z = y / 2` (heights `j / 8`, weights 1 to 1.3) against the plane strip `z = 0` (x, y from -0.5 to 1.5), both NURBS, through `intersect_sampled`. The field path refuses, and the fitted-form route (`algebraic::trace`) fits the patch's plane (degree 1) and traces the crossing along the patch's side `y = 0`. Its space curve ran the strip's whole width (x from -0.5 to 1.5), 0.5 past the patch at each end, while its patch pcurve covered only `u` in [0, 1].
+
+**Pin, 303f928276.** A probe on `solidcore_ssi::patches::intersect_bodies`, both orders, gives one curve, x from 0 to 1, on the line. The quadratic and quartic rises of the same test give the same.
+
+**Cause.** Two pieces of `field.rs`:
+1. A point past a side of a NURBS field side's own domain has its foot on that side, so `Out::place` read it as inside. PF1280 (boolean14 slice 2) made `past_end` read such a point as outside, but for valley floors only (`Out::domain_ends`). That is why the quartic rise (order-4 contact, a valley floor) was cut at the patch's ends and the linear one (a transversal crossing) was not. The quadratic goes by the boundary-curve step (`rim_curves`), which never leaves the patch.
+2. With that reading widened to crossings, the crossing's chain (two vertices, x = -0.5 and 1.5, both outside) was dropped whole. `crossed` adds an inside vertex on a span whose ends lie on sides of the extent with none in common. It read those sides from the clamped feet, and both feet lie on the side `v = 0`, since the crossing runs along it, so the span looked as if it stayed on one side.
+
+**Fix.**
+- The pin's inversion runs on past the domain, and its margin clips every run at the patch's boundary, crossing or floor alike (`trace2d::Emit::point_at`). So `past_end` now applies to every run, and `Out::domain_ends` is removed. `past_end` returns the sides the point lies past, as bits; `Placed::past` keeps them, and `crossed` compares those instead of the sides the feet are on. The rounding bar is PF1280's, unchanged.
+- This exposed a wrong answer behind `general::tests::region::a_crossing_away_from_a_shared_region_is_found`, as PF1280 had noted. A degree-3 NURBS hook lies flat on a planar patch over two of its pieces and crosses it elsewhere. The fitted route fits the planar patch's plane. The hook's flat pieces have no affine map to it, so `overlap` does not answer them; they go on as a `Band`. There the graph test read the signs of `g`'s derivatives, which over such a piece are only the rounding, as a curve. That gave a spurious branch across the shared region (y about 1.95, x 2.4 to 4) and no region. On main this answer was thrown away only because the spurious branch ran past the planar patch's end and its refit failed, so the route refused and `rim_curves` answered (`CoincidentPatches`, the region and the crossing). Now `zeros::classify` refuses a `Band` square whose field is within the exact bound everywhere (`within(g, W^k, exact)`), before the graph tests, since its zeros may lie anywhere. The fitted route then refuses this pair up front, and `rim_curves` answers as before. The pin's `intersect_bodies` refuses this pair too (BOOLEAN_TANGENT, both orders); scx's answer is the boundary step's, as on main.
+
+Mapping: `solidcore_ssi::patches::trace2d::Emit::point_at` (its domain margin) -> `scx_ssi::general::field::{past_end, Out::place, crossed}`, whole for the domain clip (ledger note added). The `Band` refusal is scx's own: the pin has no `Band` squares.
+
+Rows: none moved. t_rig whole is identical to rig_count. The scx-ssi tests pass (432, with the scx-make PF1280 regression test `a_cap_whose_free_form_edge_has_two_spans_slides_to_its_prism`).
+
+Tests: un-ignored `a_linear_rise_along_a_plane_is_traced_only_along_the_patch_s_side`. None added, none removed.
+
+Cost, instructions:u, one pinned core, best of 3, test binaries (main ad893636 -> branch):
+- linear rise (the row's test): 523.77M (main, failing its assertion) -> 571.54M (+9%, the clip's bisection and the crossing vertex);
+- `a_rational_patch_whose_side_lies_along_a_plane_is_refused_proved_and_traced_sampled`: 5836.41M -> 5837.99M (+0.03%);
+- `region::a_crossing_away_from_a_shared_region_is_found`: 18488.35M -> 18417.17M (-0.4%: the fitted route now refuses up front, where before it traced and refit first);
+- `field::uneven_weights_are_in_the_stretch`: 10384.15M -> 10384.15M;
+- `field::a_curve_through_a_nets_pole_is_traced_to_it`: 525790.5M -> 525792.8M (+0.0004%).
+
+sampled: none new (the route's `FittedForm` stays). retries: none (no new fallback; `past_end` and the `Band` test are readings chosen up front; the region case reaches `rim_curves` by the existing step order, now by refusal rather than by a failed refit). slow-downs: the crossing's runs now do one `past_end` jet per vertex whose foot lies on the domain's side (NURBS field sides only); measured above, at most +0.03% on the existing tests; corpus not measured (batch case-cost). solidcore bugs: none. pin-shape: none.
 ## ledger-mass port slice 1 as built (12-06, area-ledger-mass-1): the flux axis, and the mass enclosure ledger
 
 - Worklist: the 47 `mass` ledger rows unmapped at pin 303f928276, all in the pin's `mass/enclosure.rs` (#22577, #24948, #26532 and its follow-ups, the STEP big-net cap).
