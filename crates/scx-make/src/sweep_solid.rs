@@ -394,10 +394,12 @@ pub enum SweepSolidUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// A selected edge under a turn whose surface of revolution is not built yet: a curve
-    /// other than a line that no plane through the axis holds, a curve other than a line or
-    /// a circular arc with an end on the axis (a pole) or whose NURBS form's hull reaches
-    /// the axis, or an arc whose circle turns to a spindle torus.
+    /// A selected edge under a turn whose surface of revolution is not proved sound: a curve
+    /// whose meridian image (distance from the axis and height along it) is not proved
+    /// regular and one-to-one (singular, or coming back to an earlier pair, which the pin
+    /// turns into a folded surface: docs/12 `meridian-crossing-turned-into-a-folded-surface`),
+    /// one not proved clear of the axis between its ends, or an end within the zone of the
+    /// axis that the surface does not read as its pole.
     TurnedEdge {
         /// The edge.
         edge: EdgeId,

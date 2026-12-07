@@ -41,8 +41,9 @@
 //! body's sweep being [`sweep_solid`](crate::sweep_solid). An edge that meets the turn's
 //! axis past its ends is refused, as the pin's `RotOnCurve`
 //! ([`SweepSolidRefusal::MeetsAxis`]). An edge slid other than as a line or a circle along
-//! its axis, an edge turned other than as a line or arc in a plane through the axis (or to a
-//! spindle torus), a face turned about an axis off its plane that the turn does not
+//! its axis, an edge turned whose surface of revolution is not proved sound
+//! ([`SweepSolidUnsupported::TurnedEdge`]), a face turned about an axis off its plane that the
+//! turn does not
 //! carry across it one way, or by a whole turn, a curved face turned, and a curved face slid
 //! that is not proved to cross one way, are not built yet, by name.
 
@@ -121,7 +122,8 @@ enum Move {
 ///   its axis or a curve proved to run one way across the slide,
 ///   [`SweepSolidUnsupported::TurnedEdge`] for one turned other than as a line or arc in a
 ///   plane through the axis, a skew line, or a curve proved to turn into a surface meeting
-///   each parallel once, its face's pcurves' errors
+///   each parallel once (an end on the axis a pole, left at an angle, square to the axis or
+///   along it), its face's pcurves' errors
 ///   ([`SweepSolidError::Make`]), and [`SweepSolidError::Boolean`] where its face cannot be
 ///   ordered among the others at the edge (one that meets them there to second order).
 /// - For a vertex: [`SweepSolidRefusal::OnAxis`].
@@ -1162,15 +1164,19 @@ fn revolution_surface(
 ///
 /// - **Clear of the axis.** The control points less their part along the axis lie more than
 ///   `zone` along one direction (the sum of the unit directions of those off the axis); an
-///   end control point within `zone` of the axis is a pole instead. The curve lies in their
-///   hull, so farther than `zone` from the axis but at a pole, where its tangent, towards the
-///   next control point, leaves the axis. (A tangent touch at a pole needs a curve no plane
-///   holds, since the plane of a planar one holds the axis there; it is not built yet.)
+///   end control point within `zone` of the axis is a pole instead, and the control point
+///   next to a pole may lie within `zone` of the axis too (a tangent touch, the curve leaving
+///   the pole along the axis and turning to a spike, as [`clear_of_axis`] takes it in a
+///   meridian plane; degree two or more, so the curve leaves the axis past it). The curve lies
+///   in their hull, so farther than `zone` from the axis but next to a pole. (A tangent touch
+///   needs a curve no plane holds, since the plane of a planar one holds the axis there.)
 /// - **Its meridian image** `(distance, h)` regular and one-to-one ([`meridian::one_to_one`]):
 ///   the curve split at its knots and at certified turning points of its height or distance,
-///   each piece a graph over one of them, the pieces kept apart. At a pole the distance's
-///   square has no slope, so the height must move there (a curve leaving the pole square to
-///   the axis is not proved).
+///   each piece a graph over one of them, the pieces kept apart. The proof reads the form with
+///   each pole's control point moved onto its foot on the axis (by no more than `zone`, the
+///   resolution's, as the Revolution reads that end as its pole), so the distance's square
+///   has a double root there and a curve leaving the pole square to the axis is a graph over
+///   its distance.
 fn turns_once(
     form: &scx_nurbs::NurbsCurve<3>,
     origin: Point3,
@@ -1190,19 +1196,46 @@ fn turns_once(
     let pole =
         |i: usize| (i == 0 || i == last) && points.get(i).is_some_and(|c| flat(c).length() <= zone);
     let poles = [pole(0), pole(last)];
+    // The control point next to a pole within `zone` of the axis: a tangent touch.
+    let touch = |i: usize| {
+        form.degree() >= 2
+            && last >= 2
+            && ((i == 1 && poles[0]) || (i + 1 == last && poles[1]))
+            && points.get(i).is_some_and(|c| flat(c).length() <= zone)
+    };
     let mut sum = Vec3::ZERO;
     for (i, c) in points.iter().enumerate() {
-        if !pole(i) {
+        if !pole(i) && !touch(i) {
             sum += unit(flat(c))?;
         }
     }
     let d = unit(sum)?;
-    (points
+    if !points
         .iter()
         .enumerate()
-        .all(|(i, c)| pole(i) || flat(c).dot(d) > zone)
-        && meridian::one_to_one(form, origin, axis, zone))
-    .then_some(poles)
+        .all(|(i, c)| pole(i) || touch(i) || flat(c).dot(d) > zone)
+    {
+        return None;
+    }
+    // The pole control points on their feet on the axis, for the meridian proof.
+    let on_axis: Vec<[f64; 3]> = points
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            if pole(i) {
+                (Point3::new(c[0], c[1], c[2]) - flat(c)).to_array()
+            } else {
+                *c
+            }
+        })
+        .collect();
+    let snapped = scx_nurbs::NurbsCurve::new(
+        form.knot_vector().clone(),
+        on_axis,
+        form.weights().map(<[f64]>::to_vec),
+    )
+    .ok()?;
+    meridian::one_to_one(&snapped, origin, axis, zone, poles).then_some(poles)
 }
 
 /// Whether the height `h = d . (C - origin)` of the curve `form` (positive weights) along
