@@ -51680,6 +51680,41 @@ Test added: scx-difftest t_fillets `a_call_lands_the_same_after_other_calls_as_a
 calls alone, then in the same run after the corpus's first calls and each other; Land
 equal bit for bit). None removed. sampled: none. retries: none. slow-downs: none (test and
 count file only). solidcore bugs: none. pin-shape: none.
+## boolean56 port slice 1 as built (12-06): PF1684 threads on one helix a phase apart
+
+Branch `area-boolean56-1` (from boolean54's WIP). Row PF1684 (tier P). **Before**, two screw threads of one axis and
+pitch, the second started a phase on along the helix (their walls coincide over the turn both reach), refused: the SSI
+twin's unit test answered `General` (a guard refused an identical screw), and the imprint could not carry B's helix
+edge onto A's wall (`Unsupported(Nurbs, Imprint)`).
+
+**Fix.** `scx_ssi::analytic::twin::one_screw_by_phase` takes one screw for both walls. The imprint's `Build::carried`
+chooses, up front from the kinds (both pieces nets, unequal, the face a procedural wall), `Build::phased`: B's helix
+is written on A's wall by the screw wall's exact phased writer (`scx_surface::phased_row`, from
+`Screw::phased_map`: the net-to-net map is a piecewise Moebius map in `u`, so the pcurve is an exact degree-1
+rational curve with breaks at both nets' stations), and the gap is bounded by acc(a) + acc(b) from the proven
+`Coincident` plus the measured distance between the helices; no span-by-span bound. A line on a ruling of a screw wall
+(the end face of one thread inside the other's wall) gets its exact pcurve (`u = param_at(theta)`, `v` affine;
+`intersect::ruling::ruling_pcurve`) instead of a fit.
+
+**Mapping.** solidcore's coincident-surface imprint of a shared spline edge (`scx_boolean::imprint::Build::phased`) and
+its spline pcurve of a line on a ruled surface (`scx_surface::pcurve` ruling branch); no pin fn keys moved in the
+ledger.
+
+**Tests.** scx-surface `phased_row` (3 tests: the phased pcurve lifts to the helix to 1e-13 for phases pi, pi/2, 1,
+flank and crest, both senses; other pitch or a slanted row has none; the inner ruling's exact pcurve). scx-make
+`screw_boolean::threads_on_one_helix_a_half_turn_apart_combine` and `..._a_quarter_turn_apart_combine` (Pieces and
+Joined, union/intersect/subtract both orders, volumes = closed form = the pin's; the quarter turn at uv 1e-5: the
+ruling's exact `u` and the helix pcurve's end at the vertex cut on the net differ by the net bound, 3-D within zone).
+None removed.
+
+**Cost** (wall, one host, per op): half turn scx 2.1-3.0 s vs pin 0.15-0.80 s (3-14x); quarter turn 3.0-3.4 s vs pin
+0.64-3.3 s (1-5x). Hot path: `faceface::runs_along` -> `Curve::proved_along` (`nurbs_invert`, 55%) and `contact::ef`
+-> `intersect_curve_ranged` (41%), pre-existing paths proving the two helix nets (half a span apart) run along each
+other; the exact phased map could answer it (SD117, `// perf:` at `runs_along`; PF1730, tier L). The exact ruling pcurve removed a 30 s fit per op.
+
+sampled: none. retries: none (the phased carry is chosen up front by kinds, not after a failure). slow-downs: as in
+Cost (proved_along on helix nets). solidcore bugs: none. pin-shape: none. Open: round threads, laws, unequal pitch, a
+crest's ruling over a whole turn.
 ## area pf19b1 port slice 1 as built (12-06): PF19-b, the pin's boolean fixes #18494, #23099, #23419, #23481, #23576
 
 Each of the five pin PRs was read with its tests and run in scx. Each fix patches a pin route that scx built differently: proto-topology edge sameness, the drop lib's clamped UV tangents, SMLib's Face->Vertex chart, the drop's foot at a turned profile's axis, and the merge driver and the enclosure's coil cells. No kernel code changes; the slice ports the PRs' tests. Two tests found gaps, and each test holds scx's answer of today and names its row: PF1731 (the #23204 cut) and PF1732 (the 281-turn coil).
