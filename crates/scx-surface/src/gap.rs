@@ -191,6 +191,22 @@ impl Aim {
         }
     }
 
+    /// The aim for a bracket that can never be narrower than `by` more than the aim's width:
+    /// a distance read through a net within `bound` of the surface is bracketed at least
+    /// `2 bound` wide (the net's gap less and plus the bound), so a width the net's own gap
+    /// would have to meet is asked of it, and the search ends there (`PF1648`), never
+    /// refining pieces that cannot narrow the bracket. The allowance is not moved.
+    fn widened(self, by: f64) -> Self {
+        match self {
+            Self::Width(w) => Self::Width(round_up(w + by)),
+            Self::Against(_) => self,
+            Self::Decide { allowance, width } => Self::Decide {
+                allowance,
+                width: round_up(width + by),
+            },
+        }
+    }
+
     /// Whether a bracket under the allowance is wider than the width asked of a straddling one.
     fn loose(self, b: Bracket) -> bool {
         matches!(self, Self::Decide { allowance, width } if b.upper <= allowance && b.width() > width)
@@ -1821,7 +1837,9 @@ impl PcurveField<'_> {
 /// approximate or offset net), the gap is its net's widened by
 /// [`Procedural::bound`](crate::Procedural::bound) on both sides, which holds where the
 /// pcurve's enclosure stays inside the net's box: a piece leaving it is unbounded, so such
-/// a pcurve is [`GapError::Undecided`], never a pass.
+/// a pcurve is [`GapError::Undecided`], never a pass. Such a bracket is never narrower than
+/// twice the bound, so an aim's width is asked of the net's own gap: a straddling bracket
+/// ends at most the width plus twice the bound wide (`PF1648`).
 ///
 /// # Errors
 ///
@@ -1884,6 +1902,12 @@ pub fn pcurve_edge_gap(
         return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
     }
     if let Some(n) = net {
+        // Through a net within its bound, a bracket is never narrower than twice the bound:
+        // the width asked is the net's own gap's ([`Aim::widened`], `PF1648`).
+        let aim = match pad {
+            Some(p) => aim.widened(round_up(2.0 * p.bound)),
+            None => aim,
+        };
         // A polynomial edge is cut only where it is not C1: across its other knots a piece
         // takes the second hodograph's hull ([`nurbs::second_over_run`]).
         let mut breaks = nurbs::breaks_c1(curve).unwrap_or_else(|| knots3(curve));

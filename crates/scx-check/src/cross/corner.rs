@@ -22,6 +22,9 @@
 //!   This term stops half way to the cut, so that every edge from `V` leaves the ball
 //!   before it ends on another edge, and at `1 / (4 k_max)`, `k_max` the larger of the two
 //!   heights' Hessians at `V`, so that each face stays a graph over the plane across it.
+//!   Where a shared edge's tube drops an end run at `V` (row `PF1653`), the ball reaches at
+//!   least the run's reach from `V` (`least`, before the cut to the nearest edge): the run is
+//!   left to the asks, where the faces touch along the joint, and the hole takes it out.
 //!
 //! The ball has an inner disc of radius `inner`, the widest whose bound (below) is within
 //! the allowance, `gap` the least distance from
@@ -115,6 +118,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::general;
+use scx_surface::Surface;
 
 use super::{Bound, box_lower};
 
@@ -386,12 +390,7 @@ fn foot(f: Face<'_>, vertex: VertexId) -> Option<Point2> {
 /// the ball needs, and the cut keeps the box off a patch's parameters past its domain
 /// (2903's corner patches, whose vertex foot is a domain corner).
 /// `own` is the face's uv box ([`Face::uv_box`]); without one the ball's box is read whole.
-fn chart_box(
-    s: &scx_surface::Surface,
-    own: Option<Extent2d>,
-    foot: Point2,
-    reach: f64,
-) -> Option<Extent2d> {
+fn chart_box(s: &Surface, own: Option<Extent2d>, foot: Point2, reach: f64) -> Option<Extent2d> {
     let bx = general::ball_box(s, foot, reach)?;
     match own {
         Some(own) => bx.intersect(own),
@@ -402,7 +401,7 @@ fn chart_box(
 /// A face's height Hessian over the plane `frame` ([`general::height_hessian_over`]),
 /// enclosed over its [`chart_box`] about `foot` for `reach`.
 fn hessian(
-    s: &scx_surface::Surface,
+    s: &Surface,
     own: Option<Extent2d>,
     foot: Point2,
     reach: f64,
@@ -423,7 +422,7 @@ fn hessian(
 /// what the ball proves is proved by [`local`] over whatever radius it gets. Infinite where
 /// both vanish (the faces osculate); `None` where a height is not a graph at its foot.
 fn meet_reach(
-    [sa, sb]: [&scx_surface::Surface; 2],
+    [sa, sb]: [&Surface; 2],
     [oa, ob]: [Option<Extent2d>; 2],
     [fa, fb]: [Point2; 2],
     frame: [Vec3; 3],
@@ -597,16 +596,21 @@ fn sector(p: &Passage, ccw: bool, [e1, e2]: [Vec3<Ivl>; 2]) -> Option<Dirs> {
 
 /// What the geometry at `vertex` (at `v`, of edge-end gap `gap`, [`super::corners`]) proves
 /// for faces `a` and `b` at allowance `allowed`, against branches of largest claim `claim`
-/// (module doc). `bounds` are the two faces' boundary edges.
-#[allow(clippy::too_many_lines)]
+/// (module doc), reaching at least `least` (a dropped tube end run's reach from the vertex,
+/// 0 where none). `bounds` are the two faces' boundary edges; `surfaces` the faces' surfaces
+/// as read here: each face's own, or a surface with exactly its points at the same
+/// parameters (a blend's placed net, row `PF1653`).
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 pub(super) fn local(
     body: &Brep,
     [a, b]: [Face<'_>; 2],
+    [sa, sb]: [&Surface; 2],
     bounds: [&[Bound<'_>]; 2],
     vertex: VertexId,
     gap: f64,
     allowed: f64,
     claim: f64,
+    least: f64,
 ) -> Local {
     let Some(vx) = body.vertex(vertex) else {
         return Local::Open;
@@ -617,7 +621,6 @@ pub(super) fn local(
     if room.is_nan() || room <= 0.0 {
         return Local::Open;
     }
-    let (sa, sb) = (a.surface(), b.surface());
     let (Some(fa), Some(fb)) = (foot(a, vertex), foot(b, vertex)) else {
         return Local::Open;
     };
@@ -667,6 +670,7 @@ pub(super) fn local(
     let chart = 0.25 / kappa;
     let r = (beat / rim)
         .max((4.0 * reach).min(0.5 * cap).min(chart))
+        .max(least)
         .min(cap);
     // The inner disc is at most the room wide: a ball no wider proves nothing past it.
     if r.is_nan() || r <= room {
@@ -899,17 +903,18 @@ pub(super) fn local(
 /// is the ball's own test: a point of the face whose parameters lie in the box lies in the
 /// box's image, so in the ball. Each box is proved by its own bound, so this sizes the hole
 /// by a stated bound; it re-asks nothing.
+/// `s` is the face's surface as [`local`] read it.
 /// `None` where the face does not pass the vertex plainly, a speed is not finite or the
 /// foot lies too far.
 pub(super) fn hole(
     f: Face<'_>,
+    s: &Surface,
     uv: Extent2d,
     vertex: VertexId,
     at: Point3,
     r: f64,
 ) -> Option<Extent2d> {
     let p = passage(f, vertex, at, r)?;
-    let s = f.surface();
     let off = (s.point(p.foot) - at).length();
     if off.is_nan() || off > 0.5 * r {
         return None;
@@ -1053,7 +1058,7 @@ mod tests {
             panic!("a block is made")
         };
         let normal = |f: Face<'_>| match f.surface() {
-            scx_surface::Surface::Plane(p) => Some(p.normal(Point2::new(0.0, 0.0)).as_vec()),
+            Surface::Plane(p) => Some(p.normal(Point2::new(0.0, 0.0)).as_vec()),
             _ => None,
         };
         // A face's middle vertex: four faces use it, all of one plane's normal.
@@ -1094,7 +1099,17 @@ mod tests {
             let (Some(ba), Some(bb)) = (crate::cross::bounds(a), crate::cross::bounds(b)) else {
                 panic!("both quads have edges")
             };
-            local(&body, [a, b], [&ba, &bb], middle, 0.0, 1e-5, 1e-4)
+            local(
+                &body,
+                [a, b],
+                [a.surface(), b.surface()],
+                [&ba, &bb],
+                middle,
+                0.0,
+                1e-5,
+                1e-4,
+                0.0,
+            )
         };
         let Some(&q0) = quads.first() else {
             panic!("four quads")
@@ -1117,6 +1132,54 @@ mod tests {
             }
         }
         assert_eq!((balls, by_edge), (1, 2));
+    }
+
+    /// Row `PF1653`: a ball asked to reach a dropped tube end run (`least`) is at least that
+    /// wide where nothing nearer cuts it, and still proved: what it proves holds at any
+    /// radius, so `least` only sizes it.
+    #[test]
+    fn a_ball_reaches_at_least_a_dropped_end_run() {
+        use std::collections::BTreeSet;
+        let (body, middle) = middle_quads();
+        let quads: Vec<Face<'_>> = body
+            .faces()
+            .filter(|f| f.uses().any(|u| u.edge().ends().contains(&middle)))
+            .collect();
+        let edges = |f: Face<'_>| -> BTreeSet<EdgeId> { f.uses().map(|u| u.edge().id()).collect() };
+        let Some(&q0) = quads.first() else {
+            panic!("four quads")
+        };
+        let Some(&q) = quads
+            .iter()
+            .skip(1)
+            .find(|q| !edges(q0).is_disjoint(&edges(**q)))
+        else {
+            panic!("a quad shares an edge with the first")
+        };
+        let (Some(ba), Some(bb)) = (crate::cross::bounds(q0), crate::cross::bounds(q)) else {
+            panic!("both quads have edges")
+        };
+        let ask = |least: f64| {
+            let l = local(
+                &body,
+                [q0, q],
+                [q0.surface(), q.surface()],
+                [&ba, &bb],
+                middle,
+                0.0,
+                1e-5,
+                1e-4,
+                least,
+            );
+            let Local::Ball { r, inner, .. } = l else {
+                panic!("no ball at least {least:e}: {l:?}")
+            };
+            assert!(inner <= 1e-5, "{inner:e}");
+            r
+        };
+        let r0 = ask(0.0);
+        let r1 = ask(1.2 * r0);
+        assert!((r1 - 1.2 * r0).abs() <= 1e-12 * r1, "{r0:e} -> {r1:e}");
     }
 
     /// A corner hole reaches as far as its image's own enclosure keeps it inside the ball
@@ -1145,14 +1208,23 @@ mod tests {
         let (Some(ba), Some(bb)) = (crate::cross::bounds(q0), crate::cross::bounds(q)) else {
             panic!("both quads have edges")
         };
-        let Local::Ball { at, r, .. } = local(&body, [q0, q], [&ba, &bb], middle, 0.0, 1e-5, 0.0)
-        else {
+        let Local::Ball { at, r, .. } = local(
+            &body,
+            [q0, q],
+            [q0.surface(), q.surface()],
+            [&ba, &bb],
+            middle,
+            0.0,
+            1e-5,
+            0.0,
+            0.0,
+        ) else {
             panic!("the quads across the vertex get a ball")
         };
         let Some(uv) = q0.uv_box() else {
             panic!("a quad has a box")
         };
-        let Some(h) = hole(q0, uv, middle, at, r) else {
+        let Some(h) = hole(q0, q0.surface(), uv, middle, at, r) else {
             panic!("the quad passes the vertex plainly")
         };
         let Some(img) = q0.surface().box_over(h) else {
@@ -1297,7 +1369,7 @@ mod tests {
         let Some((body, _)) = done else {
             panic!("a cylinder is made")
         };
-        let wall = |f: &Face<'_>| matches!(f.surface(), scx_surface::Surface::Cylinder(_));
+        let wall = |f: &Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
         let mut balls = 0;
         for v in body.vertices() {
             let walls: Vec<Face<'_>> = body
@@ -1310,7 +1382,17 @@ mod tests {
             let (Some(ba), Some(bb)) = (crate::cross::bounds(*a), crate::cross::bounds(*b)) else {
                 panic!("walls have edges")
             };
-            match local(&body, [*a, *b], [&ba, &bb], v.id(), 0.0, 1e-5, 1e-4) {
+            match local(
+                &body,
+                [*a, *b],
+                [a.surface(), b.surface()],
+                [&ba, &bb],
+                v.id(),
+                0.0,
+                1e-5,
+                1e-4,
+                0.0,
+            ) {
                 Local::Ball { inner, .. } => {
                     assert!(inner <= 1e-5, "{inner:e}");
                     balls += 1;

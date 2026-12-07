@@ -678,6 +678,61 @@ fn a_pcurve_past_a_procedural_net_is_undecided() {
     assert!(matches!(e, Err(GapError::Undecided { .. })), "{e:?}");
 }
 
+/// Row PF1648: through a procedural surface's net a bracket is never narrower than twice
+/// the net's bound, so a straddling bracket asked narrower than that ends at the net's own
+/// gap's width, never refining on. A screwed line's wall (a thread's flank, its net within a
+/// bound of it) against a pcurve slanting across its net, the edge the line's NURBS form: the
+/// middle of a bracket four bounds wide is within a bound of the net's gap, so it straddles at
+/// every width. Asked a quarter of the bound wide, the search ends at most the width plus
+/// twice the bound wide.
+#[test]
+fn a_straddle_through_a_net_ends_at_its_bound() {
+    use crate::{Procedural, Screw, Sweep};
+    let line =
+        Curve::Line(Line::through(Point3::new(5.0, 0.0, 0.0), Point3::new(6.0, 0.0, 0.0)).unwrap());
+    let screw = Screw::new(
+        Point3::ORIGIN,
+        Vec3::Z,
+        2.0,
+        over(0.0, 0.5),
+        None,
+        Resolution::DEFAULT,
+    )
+    .unwrap();
+    let sweep = Sweep::new(&line, over(0.0, 1.0), screw).unwrap();
+    let s = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
+    let Surface::Procedural(q) = &s else {
+        unreachable!()
+    };
+    let bound = q.bound();
+    assert!(bound > 1e-9, "{bound}");
+    let form = line.nurbs_form(over(0.0, 1.0)).unwrap();
+    let g = Curve::Nurbs(form.curve.clone());
+    let o = form.curve.domain();
+    assert_eq!(o.min(), 0.0);
+    let b = q.net().domain();
+    let (lo, hi) = (b.min(), b.max());
+    let at = |s: f64| lo + (hi - lo) * s;
+    let (a, z) = (at(0.1), at(0.9));
+    let p = Curve2::Line(
+        scx_curve::Line2::new(
+            Point2::new(a.x, a.y),
+            scx_num::vector2d::Vec2::new((z.x - a.x) / o.length(), (z.y - a.y) / o.length()),
+        )
+        .unwrap(),
+    );
+    let gap =
+        |aim: Aim, budget: &mut Budget| pcurve_edge_gap(&s, &p, &g, &o, aim, budget, &Stop::new());
+    let first = gap(Aim::Width(4.0 * bound), &mut Budget::new(1_000_000)).unwrap();
+    let allowance = 0.5 * (first.lower + first.upper);
+    let width = bound / 4.0;
+    let mut budget = Budget::new(50_000_000);
+    let b = gap(Aim::Decide { allowance, width }, &mut budget).unwrap();
+    assert_eq!(b.exceeds(allowance), None, "{b:?} vs {allowance}");
+    assert!(b.width() <= width + 2.0 * bound + 1e-15, "{b:?}");
+    assert!(budget.used() < 100_000, "{}", budget.used());
+}
+
 #[test]
 fn a_budget_run_out_is_undecided_with_the_bracket_reached() {
     let f = tilted();
