@@ -201,7 +201,14 @@ fn the_feet_series_round_a_rod_hold_their_closed_forms() {
         }
         // the first foot is the one up the rod
         let s = j
-            .station(0.5 * (ta + tb), [l; 2], None, None, &mut budget, cx)
+            .station(
+                0.5 * (ta + tb),
+                LegLaw::whole([l; 2]),
+                None,
+                None,
+                &mut budget,
+                cx,
+            )
             .unwrap();
         assert!(
             s.feet[0].z > 11.0 && s.feet[1].z < 10.0 + 1e-9,
@@ -260,7 +267,9 @@ fn the_crown_s_net_is_within_its_proved_bound() {
                 let face = Surface::Nurbs(std::sync::Arc::new(net));
                 for k in 0..=40 {
                     let t = lo + (hi - lo) * f64::from(k) / 40.0;
-                    let s = j.station(t, legs, None, None, &mut budget, cx).unwrap();
+                    let s = j
+                        .station(t, LegLaw::whole(legs), None, None, &mut budget, cx)
+                        .unwrap();
                     let [a, b] = s.feet;
                     let middle = if h == 0.0 {
                         a.midpoint(b)
