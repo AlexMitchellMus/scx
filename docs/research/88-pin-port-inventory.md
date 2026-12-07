@@ -51746,3 +51746,31 @@ undecided (`Why::Enclosure`) on 16-turn edges: scx-check's radial certificate ha
     pin_move_2b flat-root coil cut: 87.21e9 vs 97.76e9 (-10.8%)
 
 retries: none. sampled: none. solidcore bugs: none.
+
+### PF1727 as built (12-07): radial certificate runs follow the edge's turning (screw-faces1 slice 2)
+
+**Row.** PF1727 (tier S, follows PF1713): with a thread's helices one edge round all their
+turns, scx-check's radial certificate (`radial.rs`, `Edgewise::certify`) halved a piece at
+most `MAX_MISSES` (6) times counted from the whole edge, so on a 16-turn edge it stopped at
+a quarter turn per piece and left two orders `Why::Enclosure`.
+
+**What changed.** The certificate's runs (the stretches it starts from, before only cut at
+`C^0` kinks) are also cut by `bends`, a sound bound on the tangent's turning, at most half a
+turn (`RUN_TURN`) per run: a circle every pi of its parameter; a spline with positive weights
+where its control polygon has turned past pi (variation diminishing plus Fary: the curve
+turns no more than its polygon); other curves are not cut. The cuts only seed pieces; every
+piece is still proved, so a loose bound costs pieces, never soundness. No per-knot seeding.
+
+**Tests.** Unit test `bends_cut_a_spline_every_half_turn_of_its_polygon` added (scx-check).
+thread_union's 16-turn test passes again (still ignored, slow tier); its comment updated.
+None removed.
+
+**Pin.** The pin certifies no radial order (scx-check is scx's own); nothing to port.
+pin-shape: none.
+
+**Costs** (instructions:u; slice 2 vs slice 1):
+    t_rig rig_corpus_progress (one run): 8475.0e9 vs 8474.7e9 (+0.003%; count file unchanged)
+    thread_union two turns: 1.009e9 vs 1.055e9 (-4.3%)
+    thread_union 16 turns (ignored, slow tier): 13.15e9 vs 13.36e9 (-1.5%; slice 1 left 2 orders undecided, slice 2 decides all)
+
+retries: none. sampled: none. solidcore bugs: none.

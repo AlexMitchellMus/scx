@@ -80,9 +80,9 @@ fn a_sixteen_turn_thread_is_checked_in_work_linear_in_the_turns() {
     assert_eq!(f.class, Class::Solid);
     assert!(f.list.is_empty(), "{:?}", f.list);
     // PF523: every radial order at the fins' meeting edges is decided (the screw walls'
-    // interval normals); main left 8 undecided at 2 turns. Since the thread's helices run all
-    // 16 turns as one edge each (`PF1713`), two orders are left undecided (`Why::Enclosure`)
-    // until the radial certificate's pieces follow the edge's turning (`PF1727`).
+    // interval normals); main left 8 undecided at 2 turns. The thread's helices run all 16
+    // turns as one edge each (`PF1713`); the radial certificate's runs follow the edge's
+    // turning, half a turn each (`PF1727`), so their orders are decided as at 2 turns.
     assert!(f.undecided.is_empty(), "{:?}", f.undecided);
     // 18296 units here (about 1150 a turn, as at 2 turns); main before PF34 spent 93596.
     assert!(f.spent.work <= 21_000, "{:?}", f.spent);
