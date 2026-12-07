@@ -226,9 +226,14 @@ impl FaceChart {
 
     /// The flat point at the angle `phi` (radians) and height `v` of a cylinder or a cone,
     /// and its rate for the rates `phi1`, `v1` (a curve's `d phi/dt`, `dv/dt`), each with a
-    /// proved bound on its rounding given `phi` within `dphi` and `v` within `dv` of the
-    /// values meant: the chart in the angle itself, which the arcs chart is through
-    /// `Arcs::angle` (PF1916). `None` on a plane.
+    /// proved bound on its rounding given each of `phi`, `v`, `phi1` and `v1` within its
+    /// error (the second of its pair) of the value meant: the chart in the angle itself, which
+    /// the arcs chart is through `Arcs::angle` (PF1916). `None` on a plane.
+    ///
+    /// The rate is `(n phi1, v1)` on a cylinder and `(k v1 + i rho theta1) e^(i theta)` on a
+    /// cone (`k = slope / |sin|`, `theta = -sin phi`): an angle error turns it by up to `|sin|`
+    /// times it, a height error moves `rho` by `k` times it, and the rates' errors carry
+    /// through the chart's Lipschitz constants (`n` and 1; `rho |sin|` and `k`).
     ///
     /// # Errors
     /// [`ChartRefusal::NotFinite`]; on a cone the refusals of its radii.
@@ -236,9 +241,12 @@ impl FaceChart {
         &self,
         (phi, dphi): (f64, f64),
         (v, dv): (f64, f64),
-        (phi1, v1): (f64, f64),
+        ((phi1, dphi1), (v1, dv1)): ((f64, f64), (f64, f64)),
     ) -> Result<Option<AngleJet>, ChartRefusal> {
-        if ![phi, dphi, v, dv, phi1, v1].iter().all(|x| x.is_finite()) {
+        if ![phi, dphi, v, dv, phi1, dphi1, v1, dv1]
+            .iter()
+            .all(|x| x.is_finite())
+        {
             return Err(ChartRefusal::NotFinite);
         }
         Ok(match self.form {
@@ -250,7 +258,8 @@ impl FaceChart {
                     point: Point2::new(x, v),
                     point_bound: neutral.abs() * dphi + gamma(2) * x.abs() + dv,
                     rate: Vec2::new(dx, v1),
-                    rate_bound: gamma(2) * dx.abs(),
+                    rate_bound: gamma(2) * dx.abs()
+                        + (neutral.abs() * dphi1 + dv1) * (1.0 + gamma(4)),
                 })
             }
             Form::Cone {
@@ -265,45 +274,67 @@ impl FaceChart {
                 let rho = neutral / s;
                 let theta = -sin * phi;
                 let (sn, cs) = fmath::sin_cos(theta);
-                let rho1 = slope * v1 / s;
+                let k = slope / s;
+                let rho1 = k * v1;
                 let theta1 = -sin * phi1;
                 let radial = r0.abs() + (slope * v).abs() + (cos * self.depth).abs();
-                let rho_max = radial / s;
+                let rho_max = radial / s + k.abs() * dv;
+                let size = rho1.abs() + rho_max * theta1.abs();
                 Some(AngleJet {
                     point: Point2::new(rho * cs, rho * sn),
                     // as `point_bound`, the angle's error now `dphi` and the height's `dv`
                     point_bound: rho_max * (gamma(8) + gamma(2) * (1.0 + theta.abs()))
                         + rho_max * s * dphi
-                        + slope.abs() / s * dv,
+                        + k.abs() * dv,
                     rate: Vec2::new(rho1 * cs - rho * theta1 * sn, rho1 * sn + rho * theta1 * cs),
-                    rate_bound: gamma(8) * (rho1.abs() + rho_max * theta1.abs()),
+                    // the evaluation's own (`gamma(8)` of the terms' sizes, the unit vector's
+                    // `gamma(2)` per unit of `theta` within it), the turn by the angle's error,
+                    // `rho`'s move by the height's carried by `theta1`, and the rates' errors
+                    rate_bound: (gamma(8) * (1.0 + theta.abs()) * size
+                        + s * dphi * size
+                        + k.abs() * dv * theta1.abs()
+                        + k.abs() * dv1
+                        + rho_max * s * dphi1)
+                        * (1.0 + gamma(8)),
                 })
             }
         })
     }
 
     /// A bound on the fourth derivative of [`FaceChart::angle_jet`]'s point along a curve
-    /// whose angle runs at the constant rate `phi1` and whose height's derivatives one to
-    /// four are at most `v_most` in size, the flat radius at most `rho_most` (a cone's
-    /// neutral radius over its slant; unused on a cylinder). On a cylinder `(n phi, v)`: the
-    /// height's fourth. On a cone `rho e^(i theta)` with `rho` affine in `v` (rate
-    /// `k = slope / |sin|`) and `theta' = -sin phi1` constant: Leibniz's rule,
-    /// `sum C(4, j) |rho^(j)| |theta'|^(4-j)`. `None` on a plane.
-    pub(crate) fn angle_fourth(&self, phi1: f64, v_most: [f64; 4], rho_most: f64) -> Option<f64> {
+    /// whose angle's derivatives one to four are at most `phi_most` in size and whose
+    /// height's are at most `v_most`, the flat radius at most `rho_most` (a cone's neutral
+    /// radius over its slant; unused on a cylinder). On a cylinder `(n phi, v)`:
+    /// `n |phi| + |v|`. On a cone `rho e^(i theta)` with `rho` affine in `v` (rate
+    /// `k = slope / |sin|`) and `theta = -sin phi`: Leibniz's rule,
+    /// `sum C(4, j) |rho^(j)| |E^(4 - j)|`, `E = e^(i theta)`, whose derivatives are bounded
+    /// by the complete Bell polynomials of `|theta^(m)| <= |sin| phi_most[m]` (Faa di Bruno's
+    /// formula with every derivative of `exp` of size 1). `None` on a plane.
+    pub(crate) fn angle_fourth(
+        &self,
+        phi_most: [f64; 4],
+        v_most: [f64; 4],
+        rho_most: f64,
+    ) -> Option<f64> {
         let pad = 1.0 + gamma(16);
         match self.form {
             Form::Plane => None,
-            Form::Cylinder { .. } => Some(v_most[3] * pad),
+            Form::Cylinder { neutral, .. } => Some((neutral.abs() * phi_most[3] + v_most[3]) * pad),
             Form::Cone { slope, sin, .. } => {
                 let s = sin.abs();
-                let w = s * phi1.abs();
+                let [w1, w2, w3, w4] = phi_most.map(|p| s * p);
                 let k = slope.abs() / s;
                 let [v1, v2, v3, v4] = v_most;
+                let e1 = w1;
+                let e2 = w1 * w1 + w2;
+                let e3 = w1 * w1 * w1 + 3.0 * w1 * w2 + w3;
+                let e4 =
+                    w1 * w1 * w1 * w1 + 6.0 * w1 * w1 * w2 + 4.0 * w1 * w3 + 3.0 * w2 * w2 + w4;
                 Some(
-                    (rho_most * w * w * w * w
-                        + 4.0 * k * v1 * w * w * w
-                        + 6.0 * k * v2 * w * w
-                        + 4.0 * k * v3 * w
+                    (rho_most * e4
+                        + 4.0 * k * v1 * e3
+                        + 6.0 * k * v2 * e2
+                        + 4.0 * k * v3 * e1
                         + k * v4)
                         * pad,
                 )

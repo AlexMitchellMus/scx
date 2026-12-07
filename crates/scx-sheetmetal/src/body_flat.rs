@@ -69,10 +69,6 @@ pub enum FlattenRefusal {
     /// A use whose pcurve has no exact image on its surface's development (a spline pcurve
     /// on a B-spline face that is an angle line or wave), or whose interval is empty.
     NoExactImage,
-    /// A use whose pcurve is a curve through a chart (an `OnChart` pcurve): laying it flat
-    /// needs a certified bound on its image's fourth derivative, which has no closed form here
-    /// (PF1923).
-    OnChart,
     /// The surface has no chart at the depth (a sphere or a torus, a depth past an axis).
     Chart(ChartRefusal),
     /// A B-spline surface not certified flat over the face's box.
@@ -122,7 +118,6 @@ impl fmt::Display for FlattenRefusal {
         match self {
             Self::VertexLoop => f.write_str("a loop is a lone vertex"),
             Self::NoExactImage => f.write_str("a pcurve has no exact NURBS form"),
-            Self::OnChart => f.write_str("a pcurve through a chart has no certified flat image"),
             Self::Chart(r) => write!(f, "the surface has no chart: {r}"),
             Self::NotFlat(r) => write!(f, "the surface is not certified flat: {r}"),
             Self::Walk(r) => write!(f, "the certified walk refuses: {r}"),
@@ -477,9 +472,9 @@ fn developed(f: Face<'_, Finished>, depth: f64, target: f64) -> Result<FlatFace,
                     row.into_iter()
                         .map(|c| match c {
                             UvPiece::Nurbs(c) => Ok(c),
-                            UvPiece::Angle { .. } | UvPiece::Wave { .. } => {
-                                Err(FlattenRefusal::NoExactImage)
-                            }
+                            UvPiece::Angle { .. }
+                            | UvPiece::Wave { .. }
+                            | UvPiece::OnChart { .. } => Err(FlattenRefusal::NoExactImage),
                         })
                         .collect::<Result<Vec<_>, _>>()
                 })
@@ -492,13 +487,9 @@ fn developed(f: Face<'_, Finished>, depth: f64, target: f64) -> Result<FlatFace,
     }
 }
 
-/// A use's pcurve as the piece its development reads ([`pcurve_form`]); a pcurve through a
-/// chart is refused by name ([`FlattenRefusal::OnChart`], PF1923), any other with no form
+/// A use's pcurve as the piece its development reads ([`pcurve_form`]), one with no form
 /// [`FlattenRefusal::NoExactImage`].
 fn use_form(c: &Curve2, interval: Extent1d) -> Result<UvPiece, FlattenRefusal> {
-    if matches!(c, Curve2::OnChart(_)) {
-        return Err(FlattenRefusal::OnChart);
-    }
     pcurve_form(c, interval).ok_or(FlattenRefusal::NoExactImage)
 }
 
@@ -523,6 +514,11 @@ fn pcurve_form(c: &Curve2, interval: Extent1d) -> Option<UvPiece> {
         // an oblique section of a cylinder on it: laid by its chart as certified spans
         Curve2::AngleWave(w) => Some(UvPiece::Wave {
             wave: *w,
+            run: [lo, hi],
+        }),
+        // a 3-D curve through its surface's chart: laid through the curve itself (PF1923)
+        Curve2::OnChart(on) => Some(UvPiece::OnChart {
+            on: std::sync::Arc::clone(on),
             run: [lo, hi],
         }),
         _ => nurbs_pcurve(c, lo, hi).map(UvPiece::Nurbs),
@@ -626,11 +622,10 @@ mod tests {
         }
     }
 
-    // PF1923: a pcurve through a chart is refused by name, not as a pcurve with no form
-    // (its flat image needs a certified fourth-derivative bound through the chart's inverse);
+    // PF1923: a pcurve through a chart is kept as itself, to be laid through its 3-D curve;
     // an angle wave is kept as itself for its chart (PF1916).
     #[test]
-    fn a_pcurve_through_a_chart_is_refused_by_name() {
+    fn a_pcurve_through_a_chart_is_kept_for_its_chart() {
         use scx_curve::{Chart, ChartKind, Curve, Line, OnChart};
         use scx_num::frame::Frame;
         use scx_num::vector3d::{Point3, Vec3};
@@ -652,8 +647,15 @@ mod tests {
             [Point2::new(0.0, 0.0), Point2::new(0.3, 0.4)],
         )
         .unwrap();
-        let c = Curve2::OnChart(std::sync::Arc::new(on));
-        assert_eq!(use_form(&c, over), Err(FlattenRefusal::OnChart));
+        let on = std::sync::Arc::new(on);
+        let c = Curve2::OnChart(std::sync::Arc::clone(&on));
+        assert_eq!(
+            use_form(&c, over),
+            Ok(UvPiece::OnChart {
+                on,
+                run: [0.0, 0.5]
+            })
+        );
         let wave =
             scx_curve::AngleWave2::new(Arcs::turn(TAU), 0.3, Sense::Forward, 1.5, -0.25, 0.75)
                 .unwrap();
