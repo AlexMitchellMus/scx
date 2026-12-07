@@ -50,7 +50,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_ssi::general::Implicit;
-use scx_surface::{Cylinder, Plane, Surface, Torus};
+use scx_surface::{Cone, Cylinder, Plane, Surface, Torus};
 
 use super::Candidate;
 use crate::TraceError;
@@ -74,6 +74,9 @@ pub(super) fn fence(
     }
     if let Surface::Torus(t) = support {
         return seams.then(|| parallel_fence(t, c)).flatten();
+    }
+    if let Surface::Cone(k) = support {
+        return seams.then(|| cone_fence(k, c)).flatten();
     }
     if let Surface::Nurbs(_) = support {
         // the plane through the ruling holding the normal, as a plane support's line below
@@ -143,6 +146,67 @@ fn parallel_fence(t: &Torus, c: &Candidate<'_>) -> Option<Implicit> {
         Surface::Cylinder(Cylinder::new(*k.frame(), k.radius(), Sense::Forward).ok()?)
     } else {
         Surface::Plane(Plane::new(*k.frame()))
+    };
+    Implicit::of(&fence)
+}
+
+/// The fence of a cone support's parallel or ruling (row PF1290, a round on a ruling of a
+/// cone whose face is split along a parallel, the pin's chain over two faces of one cone):
+/// a circle about the cone's axis, square to it and centred on it, has the plane square to
+/// the axis through it; the cone meets that plane in the circle alone on its own nappe (the
+/// other nappe's circle, past the apex, is off the edge's span), crossing it transversally as
+/// the half-angle is below a right angle. A line through the apex along the cone has the
+/// plane through the axis and the line, which holds the cone's normal all along it and meets
+/// the cone in that ruling and the one opposite, which step 4 passes over.
+fn cone_fence(k: &Cone, c: &Candidate<'_>) -> Option<Implicit> {
+    let f = k.frame();
+    let (a, o) = (f.z().as_vec(), f.origin());
+    let slope = k.slope();
+    // the cone's radius at height v along the axis
+    let radius_at = |v: f64| k.radius().mm() + slope * v;
+    let fence = match c.curve {
+        Curve::Circle(circle) => {
+            let cf = circle.frame();
+            if cf.z().as_vec().cross(a).length() > ALONG {
+                return None;
+            }
+            let w = cf.origin() - o;
+            let v = w.dot(a);
+            if (w - a * v).length() > c.accuracy
+                || !((circle.radius().mm() - radius_at(v).abs()).abs() <= c.accuracy)
+                || !(circle.radius().mm() > c.accuracy)
+            {
+                return None;
+            }
+            Surface::Plane(Plane::new(*cf))
+        }
+        Curve::Line(_) => {
+            let l = c.curve.as_line()?;
+            let d = l.direction().normalized()?.as_vec();
+            // the line's point square to it from the axis: on the cone, through the apex
+            let w = l.origin() - o;
+            let v = w.dot(a);
+            let radial = w - a * v;
+            let r = radial.length();
+            if !((r - radius_at(v).abs()).abs() <= c.accuracy) || !(r > c.accuracy) {
+                return None;
+            }
+            let out = radial / r;
+            // a ruling's direction lies in the plane of the axis and the radial direction,
+            // rising `slope` out per unit along the axis
+            if d.dot(a.cross(out)).abs() > ALONG {
+                return None;
+            }
+            let along = d.dot(a);
+            if !(along.abs() > ALONG)
+                || ((d.dot(out) / along) - slope * radius_at(v).signum()).abs() > ALONG.sqrt()
+            {
+                return None;
+            }
+            let plane = Frame::new(o, a.cross(out), a)?;
+            Surface::Plane(Plane::new(plane))
+        }
+        _ => return None,
     };
     Implicit::of(&fence)
 }

@@ -13,7 +13,7 @@
 //! | `calc_nx2_vert_fillet_x_fillet`: the two fillet surfaces marched (`srf_srf_intersection`), the `FilletXFillet` edge ending at the curve end nearer the vertex | [`net_mitre`]: [`scx_ssi::general::intersect`] of the two nets (each continued a little past its rims and ends, as its end pieces' polynomials), the branch's arc from the side point to where it crosses the shared support's rails, certified to the resolution's approximation tolerance; where it declines, the march ([`crate::rib_march`]) from the side point to the shared rails' crossing, closing on it as a tangent end (row `BL7s`), sampled; also a cylinder or torus round beside a circle-section net on one plane ([`mixed_round_turn`], blend-corners5 slice 2) |
 //! | `blend_corner::exact_mitre_curve`, then the same march, for two chamfers whose faces are analytic | [`exact_mitre`] with [`section`] (row `PF901`): the closed form the two surfaces meet in, else the march |
 //! | `calc_rail_limited_fillet_pair` (`fillet_geom/p5.rs`): two chamfers that share no support, each ending on the seam they share and on one of the other's supports | [`stepped_mitre`] (row `PF528`), where one is analytic and the other a net |
-//! | a turn whose side rails reach the sharp edge apart: the `FilletXSideFace` edge, one fillet cut by the other's side face | [`exact_side_turn`] for two analytic rounds (row `NP1`), [`stepped_mitre`] for an analytic chamfer and a net, its side face a plane (row `PF962`) or curved (row `PF1192`, `curved_split_end_support`); else refused at the route ([`closes`]): row `BL22b`'s |
+//! | a turn whose side rails reach the sharp edge apart: the `FilletXSideFace` edge, one fillet cut by the other's side face | [`exact_side_turn`] for two analytic rounds (row `NP1`) and for two analytic chamfers on a curved support, the deeper a cone and the other's side face a plane ([`chamfer_side_turn`], row `PF1297`), [`stepped_mitre`] for an analytic chamfer and a net, its side face a plane (row `PF962`) or curved (row `PF1192`, `curved_split_end_support`); else refused at the route ([`closes`]): row `BL22b`'s |
 //!
 //! **Why the nets.** A procedural blend face evaluates as its net (the face *is* the net, the
 //! net's gap to the true blend being the face's own recorded bound), so a curve certified on
@@ -99,6 +99,41 @@ pub(crate) fn chord_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
                 [Some(e), None] | [None, Some(e)] => chamfer(&e),
             }
     })
+}
+
+/// Whether the turn at `corner` of two analytic chamfers on one curved support whose side
+/// rails reach the sharp edge apart is [`exact_mitre`]'s side turn ([`exact_side_turn`],
+/// row `PF1297`; the pin's `calc_nx2_vert_fillet_x_fillet` with its `FilletXSideFace` edge,
+/// which meets the two faces whatever they are): the deeper a cone cut by the other chamfer's
+/// side face, a plane. Where the plane is the deeper the turn stays refused (row `BL22b`;
+/// `chamfer_turn`'s arc and upright set apart). SolidCraft #12316's groove: its top arc's
+/// chamfer, a cone, and an upright edge's, a plane, both on the groove's cylinder, reach the
+/// front top edge 0.012 apart at 0.5 (the plane chamfer's equal distances are chords on the
+/// cylinder); the cone runs on to the front face and is cut by it on a generator
+/// ([`side_cut`]).
+pub(crate) fn chamfer_side_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
+    let Some(s) = sides(body, plan, corner) else {
+        return false;
+    };
+    let [Some(ea), Some(eb)] = s.exact else {
+        return false;
+    };
+    let plane = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+    };
+    let cone = |e: &ExactRound| matches!(e, ExactRound::Cone(_));
+    !s.close
+        && chamfer(&ea)
+        && chamfer(&eb)
+        && s.shared[0] == s.shared[1]
+        && !plane(s.shared[0])
+        // the deeper, the one whose side rail reaches the sharp edge further out, the cone
+        && if s.further > 0.0 {
+            cone(&ea) && plane(s.side[1])
+        } else {
+            cone(&eb) && plane(s.side[0])
+        }
 }
 
 /// Whether one of two analytic faces is a cone or a plane: a chord's or a chamfer's. The one
@@ -297,6 +332,8 @@ struct Sides {
     shared: [FaceId; 2],
     side: [FaceId; 2],
     close: bool,
+    /// How much further from the vertex the first side rail's end is than the second's.
+    further: f64,
 }
 
 fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
@@ -339,6 +376,7 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
         shared: [*sa, *sb],
         side: [*fa, *fb],
         close: (*pa - *pb).length() <= reach,
+        further: (*pa - at).length() - (*pb - at).length(),
     })
 }
 
@@ -2829,13 +2867,26 @@ fn tube_direction(round: &ExactRound, p: Point3) -> Option<Vec2> {
 }
 
 /// Whether `p`, on the surface of the circular round `f`, is on the round itself, the arc
-/// (less than a half turn) between its two rails, not on the surface past a rail. Past a
+/// (less than a half turn) between its two rails, not on the surface past a rail; on a
+/// chamfer's cone, the generator between its two circles. Past a
 /// rail the surface leaves the face the rail is tangent to as `r (1 - cos)` of the angle:
 /// where that is at most `within`, `p` is on that face as well as a vertex can be, and passes.
 pub(crate) fn between_rails(f: &BlendFace, p: Point3, within: f64) -> bool {
     let Some(round) = &f.exact else {
         return false;
     };
+    // a chamfer's cone between two of its circles (row `PF1297`): its section is the
+    // generator from one rail to the other, so `p` is on the face between the rails' heights
+    // along the axis, and past a rail by no more than `within` along it
+    if let ExactRound::Cone(c) = round
+        && f.rails.iter().all(|r| matches!(r.curve, Curve::Circle(_)))
+    {
+        let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+        let h = |q: Point3| (q - o).dot(z);
+        let [h0, h1] = f.rails.each_ref().map(|r| h(r.curve.point(r.over.mid())));
+        let hp = h(p);
+        return h0.min(h1) - within <= hp && hp <= h0.max(h1) + within;
+    }
     let at = |q: Point3| tube_direction(round, q);
     let [r0, r1] = f.rails.each_ref().map(|r| at(r.curve.point(r.over.mid())));
     let (Some(a), Some(b), Some(p)) = (r0, r1, at(p)) else {
@@ -3349,7 +3400,14 @@ fn exact_side_turn(
                     gap: d_fv.max(d_low),
                 });
             }
-            let over = crate::corner::short_arc(u0, u1).ok_or(CornerError::Shape)?;
+            // a conic's short arc; a cone's generator (the plane through its axis) between
+            // the two feet
+            let over = if cut.domain().period().is_some() {
+                crate::corner::short_arc(u0, u1)
+            } else {
+                Extent1d::new(u0.min(u1), u0.max(u1)).filter(|o| o.length() > 0.0)
+            }
+            .ok_or(CornerError::Shape)?;
             Rib {
                 grown: None,
                 on_blend: pcurve_of(&cut, &fd.surface, over, res).map_err(CornerError::Pcurve)?,
@@ -3400,6 +3458,16 @@ fn exact_side_turn(
     // march, sampled
     let (curve, over, [on_s, on_d], sampled) = if tee(body, [fs, fd]) {
         let (curve, over) = tee_section([fs, fd], [fv, c], reach, res, budget, stop)?;
+        let on =
+            |f: &BlendFace| pcurve_of(&curve, &f.surface, over, res).map_err(CornerError::Pcurve);
+        let on = [on(fs)?, on(fd)?];
+        (curve, over, on, None)
+    } else if let (Some(es), Some(ed)) = (&fs.exact, &fd.exact)
+        && chamfered([es, ed])
+        && let Some((curve, over)) = section([fs, fd], [fv, c], reach, res, budget, stop)?
+    {
+        // two chamfers (a cone and a plane, row `PF1297`): the closed form they meet in, as
+        // at their mitre where the side rails leave at one point (row `PF901`)
         let on =
             |f: &BlendFace| pcurve_of(&curve, &f.surface, over, res).map_err(CornerError::Pcurve);
         let on = [on(fs)?, on(fd)?];

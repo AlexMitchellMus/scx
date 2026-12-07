@@ -244,14 +244,16 @@ pub fn thicken(
     // A group proved on a fitted net owes the proof on its surface (`Owed::FittedSweep`).
     let mut swept_owed = BTreeSet::new();
     for group in &read.splines {
-        let extended = ended
-            .values()
-            .any(|pair| pair.iter().any(|f| group.contains(f)));
+        let creases: Vec<EdgeId> = ended
+            .iter()
+            .filter(|(_, pair)| pair.iter().any(|f| group.contains(f)))
+            .map(|(&e, _)| e)
+            .collect();
         swept_owed.extend(read.sweep(
             sheet_body,
             group,
             [lo, hi],
-            extended.then_some(reach),
+            (!creases.is_empty()).then_some((reach, creases.as_slice())),
             &mut budget,
             stop,
         )?);
@@ -644,7 +646,7 @@ impl Read {
         body: &Brep,
         group: &[FaceId],
         [lo, hi]: [f64; 2],
-        extended: Option<f64>,
+        extended: Option<(f64, &[EdgeId])>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Owed>, OffsetError> {
@@ -662,13 +664,26 @@ impl Read {
         }
         // A group with a face met on its extended offset (row `PF1465`) is swept over the
         // base extended as that offset's is ([`extended_base`]), so the proof holds the
-        // offset's part past the source face too.
+        // offset's part past the source face too. That part lies past the tangent-ended
+        // creases only, within the extension's reach of them (row `PF1951`): the box takes
+        // each crease's uv extent on the group's faces grown by the extension's step, not the
+        // whole face's, whose far sides and corners the built faces never reach.
         let wide = match extended {
-            Some(reach) => Some(extended_base(own, reach).ok_or_else(no_net)?),
+            Some((reach, creases)) => {
+                Some((extended_base(own, reach).ok_or_else(no_net)?, creases))
+            }
             None => None,
         };
         let (surface, over) = match &wide {
-            Some((wide, step)) => (wide, over.and_then(|b| b.expanded_vec(*step))),
+            Some(((wide, step), creases)) => {
+                let mut grown = over;
+                for &e in *creases {
+                    let past = crease_extent(body, e, group).ok_or_else(no_net)?;
+                    let past = past.expanded_vec(*step).ok_or_else(no_net)?;
+                    grown = grown.map(|b| b.union(past));
+                }
+                (wide, grown)
+            }
             None => (own, over),
         };
         let over = over
@@ -1661,6 +1676,35 @@ fn exact_swept(
     };
     let (net, at) = exact_swept(o.base(), over)?;
     Some((net, at + o.distance().mm()))
+}
+
+/// The uv extent of the tangent-ended crease `edge` on the faces of `group` that use it, its
+/// pcurves' boxes joined (closed form for lines, conics, a certified search otherwise:
+/// [`scx_curve::Curve2::extent_over`]). `None` where a use has no pcurve or its extent is
+/// not found, which refuses the sweep.
+fn crease_extent(
+    body: &Brep,
+    edge: EdgeId,
+    group: &[FaceId],
+) -> Option<scx_num::extent2d::Extent2d> {
+    let mut out: Option<scx_num::extent2d::Extent2d> = None;
+    for &f in group {
+        for u in body.face(f)?.uses() {
+            if u.edge().id() != edge {
+                continue;
+            }
+            let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                return None;
+            };
+            let scale = [interval.min(), interval.max()]
+                .map(|t| curve.point(t))
+                .iter()
+                .fold(1.0_f64, |m, p| m.max(p.x.abs()).max(p.y.abs()));
+            let e = curve.extent_over(interval.min(), interval.max(), 1e-12 * scale)?;
+            out = Some(out.map_or(e, |o| o.union(e)));
+        }
+    }
+    out
 }
 
 /// A NURBS `surface` extended ruled past each side by `reach` in length, keeping its
