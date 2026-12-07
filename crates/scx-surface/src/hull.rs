@@ -1,121 +1,38 @@
 // Written for solidcorex. Apache-2.0.
-//! Certified convex-hull ranges of a NURBS surface's Bézier pieces (research 73 §20).
+//! Certified convex-hull ranges of a surface's Bézier pieces (research 73 §20): a NURBS
+//! surface's own ([`NurbsSurface::hulls`], built once and kept on the surface, SD48) and a
+//! procedural surface's net's, each control point widened by the net's bound.
 //!
-//! [`Surface::hulls`] extracts the Bézier net of every knot-span rectangle with the error
-//! bounds [`crate::nurbs_invert`] carries (each homogeneous coordinate is the true one to
-//! within its bound), divides each point by its weight in interval arithmetic, and keeps the
-//! points as boxes. A rational Bézier patch with positive weights lies in the convex hull of
-//! its Euclidean control points, so for any direction the least and greatest of the points'
-//! interval dot products (rounded outward) bound the surface over the whole rectangle: a
-//! range as cheap as the control points, and certified. Nothing is sampled.
+//! The hulls themselves ([`Hull`], [`Hulls`]) and the certified Bézier extraction they read
+//! ([`scx_nurbs_surface::bezier`]) live with the NURBS surface, which keeps them.
+
+use std::sync::Arc;
 
 use scx_num::extent2d::Extent2d;
-use scx_num::extent3d::Extent3d;
-use scx_num::interval::Ivl;
-use scx_num::vector3d::{Point3, Vec3};
 
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::bezier::patches_over;
+pub use scx_nurbs_surface::hull::{Hull, Hulls};
 
 use scx_num::vector2d::Point2;
 
-use crate::nurbs_invert::{Hb, Patch, halved, patch_at, patches, split_at};
+use crate::nurbs_invert::{Hb, Patch, halved, patches, split_at};
 
 use crate::surface::Surface;
 
-/// The Euclidean control points of one Bézier patch as boxes, with the rectangle it covers.
-#[derive(Clone, Debug)]
-pub struct Hull {
-    uv: Extent2d,
-    pts: Vec<[Ivl; 3]>,
-    axis: Option<Vec3>,
-}
-
-impl Hull {
-    /// The uv rectangle of the Bézier patch (its knot span).
-    #[must_use]
-    pub const fn uv(&self) -> Extent2d {
-        self.uv
-    }
-
-    /// An interval holding `dir . S(u, v)` over the whole rectangle: the least and greatest
-    /// of the control points' dot products with `dir`, each rounded outward.
-    #[must_use]
-    pub fn range_along(&self, dir: Vec3) -> Ivl {
-        let d = [Ivl::from(dir.x), Ivl::from(dir.y), Ivl::from(dir.z)];
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for p in &self.pts {
-            let x = d[0] * p[0] + d[1] * p[1] + d[2] * p[2];
-            lo = lo.min(x.lo);
-            hi = hi.max(x.hi);
-        }
-        Ivl::new(lo, hi)
-    }
-
-    /// A box holding the surface over the whole rectangle: the control points' box.
-    #[must_use]
-    pub fn bbox(&self) -> Option<Extent3d> {
-        let mut m: Option<[Ivl; 3]> = None;
-        for &[x, y, z] in &self.pts {
-            m = Some(match m {
-                None => [x, y, z],
-                Some([a, b, c]) => [a.hull(x), b.hull(y), c.hull(z)],
-            });
-        }
-        let [x, y, z] = m?;
-        Extent3d::from_bounds(x.lo, y.lo, z.lo, x.hi, y.hi, z.hi)
-    }
-
-    /// A direction for slabs across the piece: the mean of the unit normals of its control
-    /// net's quadrilaterals (an estimate, floating-point: any direction proves, a good one
-    /// proves more). `None` for a net with no usable normal.
-    #[must_use]
-    pub const fn axis(&self) -> Option<Vec3> {
-        self.axis
-    }
-}
-
-/// The hulls of a NURBS surface's knot-span rectangles, found by the rectangle.
-#[derive(Clone, Debug)]
-pub struct Hulls {
-    us: Vec<f64>,
-    vs: Vec<f64>,
-    /// `u` spans outer.
-    cells: Vec<Hull>,
-}
-
-impl Hulls {
-    /// The index and hull of the Bézier patch whose rectangle holds `uv`, if one does.
-    #[must_use]
-    pub fn containing(&self, uv: &Extent2d) -> Option<(usize, &Hull)> {
-        let find = |t: &[f64], lo: f64, hi: f64| {
-            let i = t.partition_point(|&x| x <= lo).checked_sub(1)?;
-            (hi <= *t.get(i + 1)?).then_some(i)
-        };
-        let iu = find(&self.us, uv.min().x, uv.max().x)?;
-        let iv = find(&self.vs, uv.min().y, uv.max().y)?;
-        let k = iu * (self.vs.len() - 1) + iv;
-        Some((k, self.cells.get(k)?))
-    }
-
-    /// The hull at index `k` (as [`Hulls::containing`] gave it).
-    #[must_use]
-    pub fn get(&self, k: usize) -> Option<&Hull> {
-        self.cells.get(k)
-    }
-}
-
 impl Surface {
-    /// The certified hulls of a NURBS surface's Bézier patches ([`Hulls`]), and of a
-    /// procedural surface's net's, each control point widened by the net's bound so they
-    /// hold the definition over the net's box; `None` for the analytic kinds (their rational images round their data, so their ranges come from their
-    /// own formulas), or where a weight of the extraction is not provably positive or a value
-    /// is not finite.
+    /// The certified hulls of a NURBS surface's Bézier patches ([`Hulls`]), kept on the
+    /// surface and shared by every later call ([`NurbsSurface::hulls`]), and of a procedural
+    /// surface's net's, each control point widened by the net's bound so they hold the
+    /// definition over the net's box (built at each call); `None` for the analytic kinds
+    /// (their rational images round their data, so their ranges come from their own
+    /// formulas), or where a weight of the extraction is not provably positive or a value is
+    /// not finite.
     #[must_use]
-    pub fn hulls(&self) -> Option<Hulls> {
+    pub fn hulls(&self) -> Option<Arc<Hulls>> {
         match self {
-            Self::Nurbs(n) => net_hulls(n, 0.0),
-            Self::Procedural(p) => net_hulls(p.net(), p.bound()),
+            Self::Nurbs(n) => n.hulls(),
+            Self::Procedural(p) => Hulls::of_net(p.net(), p.bound()).map(Arc::new),
             _ => None,
         }
     }
@@ -143,21 +60,20 @@ impl Surface {
 impl Surface {
     /// [`Surface::hulls`] of the knot-span rectangles that meet `uv` (closed) only, for a
     /// caller that reads the surface over `uv` alone (the general intersector over one ask's
-    /// boxes, SD47). Each hull is bit for bit the one [`Surface::hulls`] gives for its span:
-    /// a span's window of the net is blossomed alone on the same knots ([`patch_at`]), so
-    /// only the work over the rest of the net is saved. [`Hulls::containing`] finds a
-    /// rectangle inside `uv` as there; one past it is not found. `None` where `hulls` is
-    /// none, where no span meets `uv` (a box on another copy of a closed net, which `hulls`
-    /// finds no rectangle for either), or where a patch meeting `uv` has none.
+    /// boxes, SD47). Each hull is bit for bit the one [`Surface::hulls`] gives for its span: a
+    /// NURBS surface's are copied from its kept hulls ([`NurbsSurface::hulls_over`]), a
+    /// procedural surface's net's are blossomed over those spans alone
+    /// ([`Hulls::of_net_over`]). [`Hulls::containing`] finds a rectangle inside `uv` as there;
+    /// one past it is not found. `None` for the analytic kinds, where no span meets `uv` (a
+    /// box on another copy of a closed net, which `hulls` finds no rectangle for either), or
+    /// where a patch meeting `uv` has none.
     #[must_use]
     pub fn hulls_over(&self, uv: &Extent2d) -> Option<Hulls> {
-        let (n, pad) = net_of(self)?;
-        let (us, vs, patches) = patches_over(n, uv)?;
-        let cells = patches
-            .iter()
-            .map(|p| hull_of(p, pad))
-            .collect::<Option<Vec<_>>>()?;
-        Some(Hulls { us, vs, cells })
+        match self {
+            Self::Nurbs(n) => n.hulls_over(uv),
+            Self::Procedural(p) => Hulls::of_net_over(p.net(), uv, p.bound()),
+            _ => None,
+        }
     }
 
     /// [`Surface::bezier_patches`] of the knot-span rectangles that meet `uv` only, in the
@@ -186,105 +102,6 @@ fn net_of(s: &Surface) -> Option<(&NurbsSurface<3>, f64)> {
     }
 }
 
-/// The spans of `n` along `axis` that [`patches`] lists (each `s` with `t[s] < t[s + 1]`)
-/// whose closed interval meets `[lo, hi]`, in order.
-fn spans_meeting(n: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Vec<usize> {
-    let (t, p) = (n.knots(axis), n.degree(axis));
-    let count = match axis {
-        ParamAxis::U => n.points().nrows(),
-        ParamAxis::V => n.points().ncols(),
-    };
-    (p..count)
-        .filter(|&s| match (t.get(s), t.get(s + 1)) {
-            (Some(&a), Some(&b)) => a < b && a <= hi && b >= lo,
-            _ => false,
-        })
-        .collect()
-}
-
-/// The knot lines bounding the spans `ss` along `axis` (each span's start, then the last
-/// one's end), the grid [`Hulls::containing`] reads.
-fn lines(n: &NurbsSurface<3>, axis: ParamAxis, ss: &[usize]) -> Option<Vec<f64>> {
-    let t = n.knots(axis);
-    let mut out = ss
-        .iter()
-        .map(|&s| t.get(s).copied())
-        .collect::<Option<Vec<f64>>>()?;
-    out.push(*t.get(ss.last()? + 1)?);
-    Some(out)
-}
-
-/// The patches of `n` over the spans that meet `uv`, `u` spans outer, with their grid; `None`
-/// where no span meets it or a patch meeting it is one [`patches`] leaves out.
-fn patches_over(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<(Vec<f64>, Vec<f64>, Vec<Patch>)> {
-    let su = spans_meeting(n, ParamAxis::U, uv.x_min(), uv.x_max());
-    let sv = spans_meeting(n, ParamAxis::V, uv.y_min(), uv.y_max());
-    let (us, vs) = (lines(n, ParamAxis::U, &su)?, lines(n, ParamAxis::V, &sv)?);
-    let patches = su
-        .iter()
-        .flat_map(|&a| sv.iter().map(move |&b| patch_at(n, a, b)))
-        .collect::<Option<Vec<_>>>()?;
-    Some((us, vs, patches))
-}
-
-/// The hulls of `n`'s patches, each control point's box widened by `pad` (a procedural
-/// surface's net bound, so the hulls hold its definition; zero for a NURBS surface).
-fn net_hulls(n: &NurbsSurface<3>, pad: f64) -> Option<Hulls> {
-    let patches = patches(n);
-    let mut us: Vec<f64> = patches.iter().map(|p| p.lo.x).collect();
-    let mut vs: Vec<f64> = patches.iter().map(|p| p.lo.y).collect();
-    us.sort_by(f64::total_cmp);
-    us.dedup();
-    vs.sort_by(f64::total_cmp);
-    vs.dedup();
-    if us.len() * vs.len() != patches.len() {
-        return None;
-    }
-    us.push(
-        patches
-            .iter()
-            .map(|p| p.hi.x)
-            .fold(f64::NEG_INFINITY, f64::max),
-    );
-    vs.push(
-        patches
-            .iter()
-            .map(|p| p.hi.y)
-            .fold(f64::NEG_INFINITY, f64::max),
-    );
-    let cells = patches
-        .iter()
-        .map(|p| hull_of(p, pad))
-        .collect::<Option<Vec<_>>>()?;
-    Some(Hulls { us, vs, cells })
-}
-
-/// The hull of one patch, each control point's box widened by `pad`; `None` where a weight
-/// is not provably positive or a value is not finite.
-fn hull_of(p: &Patch, pad: f64) -> Option<Hull> {
-    let mut pts = Vec::with_capacity(p.net.len());
-    for (h, e) in &p.net {
-        let [hx, hy, hz, hw] = *h;
-        let [ex, ey, ez, ew] = *e;
-        let w = Ivl::from(hw) + Ivl::new(-ew, ew);
-        if !(w.lo > 0.0 && w.hi.is_finite()) {
-            return None;
-        }
-        let mut q =
-            [(hx, ex), (hy, ey), (hz, ez)].map(|(x, ex)| (Ivl::from(x) + Ivl::new(-ex, ex)) / w);
-        if pad > 0.0 {
-            q = q.map(|c| c + Ivl::new(-pad, pad));
-        }
-        if !q.iter().all(|r| r.is_finite()) {
-            return None;
-        }
-        pts.push(q);
-    }
-    let uv = Extent2d::from_bounds(p.lo.x, p.lo.y, p.hi.x, p.hi.y)?;
-    let axis = mean_normal(&pts, p.degrees);
-    Some(Hull { uv, pts, axis })
-}
-
 /// One Bézier patch of a NURBS or procedural surface that can be split further: its hull
 /// stays certified at every split (de Casteljau with the error bounds carried), so a search
 /// can narrow a range over the surface by subdivision.
@@ -306,7 +123,7 @@ impl BezierPatch {
     /// is not finite.
     #[must_use]
     pub fn hull(&self) -> Option<Hull> {
-        hull_of(&self.patch, self.pad)
+        Hull::of(&self.patch, self.pad)
     }
 
     /// The two halves of the patch, split at the middle of its `u` range (`along_u`) or of
@@ -386,29 +203,6 @@ impl BezierPatch {
     }
 }
 
-/// The mean of the unit normals over the quadrilaterals of the net (index `i (q + 1) + j`),
-/// at the points' middles; a unit vector, or `None` when they cancel or none exists.
-fn mean_normal(pts: &[[Ivl; 3]], (p, q): (usize, usize)) -> Option<Vec3> {
-    let at = |i: usize, j: usize| {
-        let c = pts.get(i * (q + 1) + j)?;
-        Some(Point3::new(c[0].mid(), c[1].mid(), c[2].mid()))
-    };
-    let mut sum = Vec3::new(0.0, 0.0, 0.0);
-    for i in 0..p {
-        for j in 0..q {
-            let (a, b, c, d) = (at(i, j)?, at(i + 1, j)?, at(i, j + 1)?, at(i + 1, j + 1)?);
-            // The diagonals' cross is the quadrilateral's area normal.
-            let n = (d - a).cross(c - b);
-            let len = n.length();
-            if len > 0.0 && len.is_finite() {
-                sum += n * (1.0 / len);
-            }
-        }
-    }
-    let len = sum.length();
-    (len > 1e-9 && len.is_finite()).then(|| sum * (1.0 / len))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,6 +210,7 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
     use std::sync::Arc;
@@ -590,7 +385,7 @@ mod tests {
     }
 
     fn hull_bits(h: &Hull) -> Vec<u64> {
-        h.pts
+        h.points()
             .iter()
             .flatten()
             .flat_map(|c| [c.lo.to_bits(), c.hi.to_bits()])
@@ -638,5 +433,84 @@ mod tests {
         let sphere = Sphere::new(frame(), Length::from_mm(2.0), Sense::Forward)
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(Surface::from(sphere).hulls_over(&bx).is_none());
+    }
+
+    /// A NURBS surface's hulls are built once and kept (SD48): every call, and every call on a
+    /// clone, gives the same hulls; a surface equal to it but built apart has its own, with
+    /// the same bits.
+    #[test]
+    fn hulls_are_kept_and_shared_by_clones() {
+        let s = torus_nurbs();
+        let a = s.hulls().unwrap_or_else(|| panic!("a"));
+        assert!(Arc::ptr_eq(
+            &a,
+            &s.hulls().unwrap_or_else(|| panic!("again"))
+        ));
+        let copy = s.clone();
+        assert!(Arc::ptr_eq(
+            &a,
+            &copy.hulls().unwrap_or_else(|| panic!("clone"))
+        ));
+        let apart = torus_nurbs();
+        let b = apart.hulls().unwrap_or_else(|| panic!("apart"));
+        assert!(!Arc::ptr_eq(&a, &b));
+        let mut seen = 0;
+        for k in 0.. {
+            let (Some(x), Some(y)) = (a.get(k), b.get(k)) else {
+                assert!(a.get(k).is_none() && b.get(k).is_none());
+                break;
+            };
+            seen += 1;
+            assert_eq!(x.uv(), y.uv());
+            assert_eq!(hull_bits(x), hull_bits(y));
+        }
+        assert!(seen > 1, "{seen}");
+    }
+
+    /// Over a box, the hulls copied from a NURBS surface's kept hulls are bit for bit the
+    /// ones blossomed over the box's spans alone (SD47's route, which a procedural surface's
+    /// net still takes), on the same grid; and asking over a box first keeps the whole hulls
+    /// for later calls.
+    #[test]
+    fn hulls_over_from_the_kept_hulls_are_the_blossomed_ones() {
+        let s = many_spans();
+        let Surface::Nurbs(n) = &s else {
+            panic!("nurbs")
+        };
+        for (lo, hi) in [
+            ((0.75, 1.2), (2.1, 3.1)),
+            ((0.0, 0.0), (4.0, 4.0)),
+            ((1.25, 1.5), (1.25, 1.5)),
+            ((3.9, 0.1), (5.0, 0.2)),
+        ] {
+            let bx = Extent2d::from_bounds(lo.0, lo.1, hi.0, hi.1).unwrap_or_else(|| panic!("box"));
+            let kept = s.hulls_over(&bx).unwrap_or_else(|| panic!("kept {bx:?}"));
+            let fresh = Hulls::of_net_over(n, &bx, 0.0).unwrap_or_else(|| panic!("fresh"));
+            let mut seen = 0;
+            for k in 0.. {
+                let (Some(x), Some(y)) = (kept.get(k), fresh.get(k)) else {
+                    assert!(kept.get(k).is_none() && fresh.get(k).is_none());
+                    break;
+                };
+                seen += 1;
+                assert_eq!(x.uv(), y.uv());
+                assert_eq!(hull_bits(x), hull_bits(y));
+                assert_eq!(x.axis(), y.axis());
+                let (j, _) = kept.containing(&x.uv()).unwrap_or_else(|| panic!("found"));
+                assert_eq!(j, k);
+            }
+            assert!(seen > 0);
+        }
+        let all = s.hulls().unwrap_or_else(|| panic!("whole"));
+        let whole = Hulls::of_net(n, 0.0).unwrap_or_else(|| panic!("of net"));
+        for k in 0.. {
+            let (Some(x), Some(y)) = (all.get(k), whole.get(k)) else {
+                assert!(all.get(k).is_none() && whole.get(k).is_none());
+                break;
+            };
+            assert_eq!(hull_bits(x), hull_bits(y));
+        }
+        let off = Extent2d::from_bounds(5.0, 5.0, 6.0, 6.0).unwrap_or_else(|| panic!("off"));
+        assert!(s.hulls_over(&off).is_none());
     }
 }

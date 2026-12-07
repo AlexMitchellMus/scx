@@ -19,7 +19,7 @@
 //!   ([`Vec3::make_unit_ortho_vectors`]), with five frame stations between sections (two from
 //!   nine sections up), and skinned with the spine's end tangents from degree 2
 //!   ([`skin_along_spine`]).
-//! - **Otherwise** the sections are skinned with [`skin_strips`]: the strips at the first and
+//! - **Otherwise** the sections are skinned with [`skin_strips_mapped`]: the strips at the first and
 //!   last section are G1 at their `v = v_min` side (the pin's `Bottom`, both), the rails run
 //!   along, knots across are removed within `approx_tol` where it is positive, and with rails
 //!   and a strip the knots across are the rails' where their count fits the skin.
@@ -27,7 +27,8 @@
 //! The sections are the surface's iso-curves at constant [`SkinnedOptions::iso`]; each
 //! section's knots go to the surface's parameter along the sections by the map
 //! [`CompatibleCurves::from_curves`] uses ([`SkinnedSurface::section_maps`], the pin's
-//! `KnotMap`s, given on the spine path too).
+//! `KnotMap`s, given on the spine path too), after the Moebius map of a rational section
+//! the skin reparametrised to meet two rails ([`StripSkinned::moved_knots`]).
 //!
 //! | solidcore at the pin (`nurbs::b_spline_surface_n_lib::p2`) | here |
 //! |---|---|
@@ -50,7 +51,9 @@ use scx_num::error::ErrorKind;
 use scx_num::units::Resolution;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve, NurbsError, mapped_parameter};
-use scx_nurbs_surface::skin::{Continuity, SkinError, Skinned, Strip, StripSkin, skin_strips};
+use scx_nurbs_surface::skin::{
+    Continuity, SkinError, Skinned, Strip, StripSkin, StripSkinned, skin_strips_mapped,
+};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 
 use crate::spine_skin::{Align, SpineDerivs, SpineSkin, SpineSkinError, skin_along_spine};
@@ -239,8 +242,9 @@ fn raised(rail: NurbsCurve<3>, constraints: usize) -> NurbsCurve<3> {
     }
 }
 
-/// Each section's distinct knots and their images on the first section's domain.
-fn section_maps(sections: &[NurbsCurve<3>]) -> Vec<Vec<(f64, f64)>> {
+/// Each section's distinct knots and their images on the first section's domain, through
+/// `moved[i]` first where the skin moved section `i`'s knots (knot for knot).
+fn section_maps(sections: &[NurbsCurve<3>], moved: &[Option<Vec<f64>>]) -> Vec<Vec<(f64, f64)>> {
     let Some(first) = sections.first() else {
         return Vec::new();
     };
@@ -248,13 +252,16 @@ fn section_maps(sections: &[NurbsCurve<3>]) -> Vec<Vec<(f64, f64)>> {
     let onto = [onto.min(), onto.max()];
     sections
         .iter()
-        .map(|c| {
+        .enumerate()
+        .map(|(i, c)| {
             let from = c.domain();
             let from = [from.min(), from.max()];
+            let moved = moved.get(i).and_then(Option::as_deref);
             let mut out: Vec<(f64, f64)> = Vec::new();
-            for &k in c.knots() {
+            for (j, &k) in c.knots().iter().enumerate() {
                 if out.last().is_none_or(|&(l, _)| l.to_bits() != k.to_bits()) {
-                    out.push((k, mapped_parameter(k, from, onto)));
+                    let at = moved.and_then(|m| m.get(j)).copied().unwrap_or(k);
+                    out.push((k, mapped_parameter(at, from, onto)));
                 }
             }
             out
@@ -296,9 +303,7 @@ pub fn skinned_surface(
     } else {
         how.degree
     };
-    let maps = section_maps(sections);
-
-    let (skinned, owed) = match how.guides {
+    let (skinned, moved, owed) = match how.guides {
         Guides::Spine { spine, params } => {
             check_params(params, count)?;
             let start = spine.domain().min();
@@ -329,17 +334,18 @@ pub fn skinned_surface(
             };
             let s = skin_along_spine(&profiles, &spine, params, &spine_skin, how.res)
                 .map_err(SkinnedError::Spine)?;
-            (s.skinned, s.owed)
+            (s.skinned, Vec::new(), s.owed)
         }
         Guides::Free { params } => {
             if let Some(p) = params {
                 check_params(p, count)?;
             }
             let skin = strip_skin(how, degree, params, [None, None], None);
-            (
-                skin_strips(sections, &skin).map_err(SkinnedError::Skin)?,
-                None,
-            )
+            let StripSkinned {
+                skinned,
+                moved_knots,
+            } = skin_strips_mapped(sections, &skin).map_err(SkinnedError::Skin)?;
+            (skinned, moved_knots, None)
         }
         Guides::Rails { rails, params } => {
             check_params(params, count)?;
@@ -368,10 +374,11 @@ pub fn skinned_surface(
                 [first.as_ref(), second.as_ref()],
                 knots.as_ref(),
             );
-            (
-                skin_strips(sections, &skin).map_err(SkinnedError::Skin)?,
-                None,
-            )
+            let StripSkinned {
+                skinned,
+                moved_knots,
+            } = skin_strips_mapped(sections, &skin).map_err(SkinnedError::Skin)?;
+            (skinned, moved_knots, None)
         }
     };
     let skinned = match how.iso {
@@ -383,7 +390,7 @@ pub fn skinned_surface(
     };
     Ok(SkinnedSurface {
         skinned,
-        section_maps: maps,
+        section_maps: section_maps(sections, &moved),
         owed,
     })
 }

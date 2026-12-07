@@ -11,6 +11,10 @@
 //!   every partial to a total order over a box of parameters as intervals, about the point
 //!   [`About`] picks;
 //! - [`iges`]: IGES entity 128 to and from a surface.
+//! - [`bezier`]: the Bézier patches of the knot spans, read off by blossoming with each
+//!   coefficient's certified error bound;
+//! - [`hull`]: the certified convex-hull ranges of those patches ([`hull::Hulls`]), built
+//!   once per surface and kept on it ([`NurbsSurface::hulls`], shared by clones, SD48).
 //!
 //! The knot vectors, their degree cap ([`scx_nurbs::MAX_DEGREE`]), [`scx_nurbs::Approach`]
 //! and the homogeneous storage of rational points are `scx-nurbs`'s; this crate adds the
@@ -58,6 +62,7 @@ pub mod across;
 #[cfg(test)]
 mod across_tests;
 mod bernstein;
+pub mod bezier;
 pub mod closure;
 mod collapse;
 mod compatible;
@@ -80,6 +85,7 @@ pub mod fit;
 #[cfg(test)]
 mod fit_tests;
 mod fold;
+pub mod hull;
 pub mod iges;
 mod iso;
 mod jets;
