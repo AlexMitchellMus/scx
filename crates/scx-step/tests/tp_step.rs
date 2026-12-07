@@ -7893,3 +7893,117 @@ fn the_floor_of_a_hole_narrower_than_the_tolerance_is_kept() {
     assert_eq!(counts(&b)[2], 9, "{:?}", b.notes);
     near(vol(&b), 1000.0 - 0.8 * pi);
 }
+
+/// The pin's T-24 box (solidcore#3292): 10 x 20 x 30, written at an uncertainty of 0.01 mm,
+/// with a wall at its edge from (10, 0, 0) to (10, 0, 30): a cylinder of radius `r` touching
+/// that edge from outside, bounded by the edge written twice (the y = 0 side uses one, the
+/// x = 10 side the other) and its two end circles, each closed on the edge's end vertex and
+/// part of the bottom's and the top's loops (out at the corner and back).
+fn box_with_a_wall_on_its_edge(r: f64) -> Exchange {
+    let mut w = W::default();
+    let corner = |i: usize| -> V {
+        [
+            if i & 1 == 0 { 0.0 } else { 10.0 },
+            if i & 2 == 0 { 0.0 } else { 20.0 },
+            if i & 4 == 0 { 0.0 } else { 30.0 },
+        ]
+    };
+    let vs: Vec<(u64, V)> = (0..8).map(|i| (w.vertex(corner(i)), corner(i))).collect();
+    let (up, out) = ([0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]);
+    let side_y = w.line_edge(vs[1], vs[5], true);
+    let side_x = w.line_edge(vs[1], vs[5], true);
+    let (v1, v5) = (vs[1].0, vs[5].0);
+    let k0 = w.circle([10.0 + r, 0.0, 0.0], up, out, r);
+    let bottom_ring = w.add(format!("EDGE_CURVE('',#{v1},#{v1},#{k0},.T.)"));
+    let k1 = w.circle([10.0 + r, 0.0, 30.0], up, out, r);
+    let top_ring = w.add(format!("EDGE_CURVE('',#{v5},#{v5},#{k1},.T.)"));
+    let mut edges: std::collections::BTreeMap<(usize, usize), u64> = Default::default();
+    let mut faces = Vec::new();
+    for a in 0..3 {
+        for side in [false, true] {
+            let (bx, cx) = ((a + 1) % 3, (a + 2) % 3);
+            let bit = |axis: usize| 1usize << axis;
+            let base = if side { bit(a) } else { 0 };
+            let mut ring = [
+                base,
+                base | bit(bx),
+                base | bit(bx) | bit(cx),
+                base | bit(cx),
+            ];
+            if !side {
+                ring.reverse();
+            }
+            let mut oes = Vec::new();
+            for k in 0..4 {
+                let (p, q) = (ring[k], ring[(k + 1) % 4]);
+                let key = (p.min(q), p.max(q));
+                let e = if key == (1, 5) {
+                    if a == 1 { side_y } else { side_x }
+                } else {
+                    *edges
+                        .entry(key)
+                        .or_insert_with(|| w.line_edge(vs[key.0], vs[key.1], true))
+                };
+                oes.push(w.oe(e, p == key.0));
+                // The rings, out at the edge's ends and back.
+                if q == 1 && a == 2 && !side {
+                    oes.push(w.oe(bottom_ring, true));
+                }
+                if q == 5 && a == 2 && side {
+                    oes.push(w.oe(top_ring, true));
+                }
+            }
+            let mut normal = [0.0; 3];
+            normal[a] = if side { 1.0 } else { -1.0 };
+            let mut x = [0.0; 3];
+            x[bx] = 1.0;
+            let s = w.plane(corner(ring[0]), normal, x);
+            let bd = w.bound(&oes, true, true);
+            faces.push(w.face(&[bd], s, true));
+        }
+    }
+    let ax = w.axis([10.0 + r, 0.0, 0.0], up, out);
+    let s = w.add(format!("CYLINDRICAL_SURFACE('',#{ax},{})", real(r)));
+    let oes = [
+        w.oe(side_y, true),
+        w.oe(top_ring, true),
+        w.oe(side_x, false),
+        w.oe(bottom_ring, false),
+    ];
+    let bd = w.bound(&oes, true, true);
+    faces.push(w.face(&[bd], s, true));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('box',#{shell})"));
+    w.file_in(&[solid], 0.01, false)
+}
+
+fn hairpins_of(b: &Built) -> usize {
+    b.notes
+        .iter()
+        .filter(|n| matches!(n, Note::HairpinDropped { .. }))
+        .count()
+}
+
+/// The pin's `a_wall_no_wider_than_the_tolerance_is_left_out` (solidcore#3292, T-24): a wall
+/// 0.002 mm in radius, its two sides one line written twice and its ends circles within the
+/// file's 0.01 mm of their vertex, is left out, its circles drop out of the top's and the
+/// bottom's loops and its two sides are one edge: the box, 6 faces, 12 edges, 8 vertices,
+/// 6000 mm³ (kept, the wall runs along one line both ways and the shell has no sides).
+#[test]
+fn a_wall_no_wider_than_the_uncertainty_is_left_out() {
+    let b = try_built(&box_with_a_wall_on_its_edge(0.002)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(hairpins_of(&b), 1, "{:?}", b.notes);
+    assert_eq!(counts(&b), [2, 2, 6, 12, 8]);
+    near(vol(&b), 6000.0);
+}
+
+/// A wall whose end circles reach past the file's uncertainty (radius 0.02 mm, so 0.04 mm
+/// from their vertex) is not a hairpin: it is kept as written, and, running along one line
+/// both ways, leaves the shell without sides (the pin keeps it too, and its check fails it).
+#[test]
+fn a_wall_wider_than_the_uncertainty_is_kept() {
+    let e = try_built(&box_with_a_wall_on_its_edge(0.02))
+        .map(|b| b.notes)
+        .unwrap_err();
+    assert_eq!(e.name(), "step_not_orientable", "{e}");
+}
