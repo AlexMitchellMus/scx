@@ -53696,3 +53696,18 @@ No test removed.
 Pin mapping: none (no ledger key: the pin has no face-pair check and no hull search of this shape).
 
 sampled: none. retries: none (both are decided up front: the hulls are read over the extent the call is given; an ask is skipped from its boxes before any ask, never after a refusal). slow-downs: one `box_over` of each face per ask in `faces_cross` (added work; every measured case is cheaper overall, above); corpora by the batch case-cost. solidcore bugs: none. pin-shape: none.
+## sc-fix8 slice 2 as built (12-06): a loop passes a pole where its use's curve starts there (PF1776)
+
+**Case.** SolidCraft's `step_spindle_torus_pin_end` (the pin's `nearly_round_spindle_torus_pin_end_in_halves_imports_whole`): a spindle torus pin end (major 0.005, minor 0.345) on a cylinder of radius 0.35, its apple's part in two halves between the meridians at u = 0 and pi, which meet at an apex vertex written at z = 0.345, 3.6e-5 above the pole, in a file of uncertainty 1e-5. The meridians end at the apex's feet, 5.25e-7 short of the pole. scx refused `EdgeTooShort` (a 5.25e-7 edge).
+
+**Cause.** The seam pass (`assemble::seam`, `lift`) decides whether a loop passes through a pole (its turns read 0 where u jumps) by its vertices alone, within the allowance. The apex is 3.6e-5 off the pole (its gap, recorded later by the gaps step), so each half's loop, jumping pi in u at the apex, was lifted as one whole turn round the axis, and `seam_to_pole` added a seam from the meridian's end to the pole: the 5.25e-7 edge.
+
+**Built.** `lift` also marks the loop as passing a pole where a use's curve starts within the allowance of it (the meridian's own end, 5.25e-7 off), as the pin reads it ("a pole to within the uncertainty, so each half's loop jumps from one meridian to the other there"). No seam is added; the face's loop jumps between the meridians at the apex, and `write_faces` gives the collapsed pole use as before (the vertex within its recorded accuracy of the pole).
+
+**Mapping.** The pin does this inside its SMLib import (no solidcore-side function in the ledger to map); scx_step::assemble::seam::lift (whole for this case). No ledger keys moved.
+
+**Tests.** New `tp_kernel` `a_nearly_round_spindle_pin_end_in_halves_imports_whole` (the pin's own test, on the file SolidCraft dumped from it, tests/data, NOTICE updated): one solid, no findings, volume and area to the pin's closed form (`pin_end` plus the cylinder and its disc) at 1e-7. The pin's further asserts (SMLib gap bounds per meridian and face) are not portable: scx records the gaps as accuracies, which the check reads. All 350 scx-step tests pass. Removed: none.
+
+**Cost.** instructions:u, one core, best of 3, op only (parse subtracted): scx import 1,266.5M; the pin's step import of the same file 597.6M (its load subtracted). About 2.1x the pin, a slow-down newly built (main refused this case, so there is no built main cost). A profile spreads it over certified NURBS surface work (the spindle is held as a rational NURBS surface: tensor evaluation, interval products, nurbs_invert span search and Newton, Bernstein products in the mass pass) and buffer copies (memmove 7.6%); none of it is added by this change, which only skips a seam. Declared as a slow-down; SD row owed (number from the coordinator).
+
+**Sampled/retries.** None added.
