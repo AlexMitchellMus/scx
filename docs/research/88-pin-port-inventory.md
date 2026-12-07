@@ -52098,6 +52098,29 @@ The boxes are the same or tighter (the coil's z: -2.0000148 -> -2.00001, its clo
 - sampled: none. retries: none. solidcore bugs: none.
 - slow-downs: none. Each `along` on a procedural part does one more interval evaluation of the definition; the searches above stop instead of running to depth 60.
 - pin-shape: none.
+## PF1689 mass-perf2 slice 1 as built (12-06)
+
+Two causes of the tight box's gap to the pin (`SmBrep::CalculateTightBoundingBox`):
+
+- **A drafted wall lost both partials** (`enclose::definition_along`). Over a wide part, the enclosure of a NURBS generator's `G'` holds zero, so `S_u` (through `column_over`'s `1/|k x G'|`) is unbounded. `definition_along` then gave up on the whole part, so `du` and `dv` were both `whole`, and `interior_max` could prove no cell monotone. It now keeps the partial it can bound (here `S_v`, the line up the wall) and gives `whole` only for the other. `interior_max` splits along the side whose partial is unbounded, or the longer side when both are bounded or both unbounded. Before, it halved by parameter length, and on these walls that meant `v`. On the drafted loop, the cells fall from about 4000 to 136.
+- **The body pass searched every face side from scratch.** The pin's `calculate_tight_bounding_box` (query/brep.rs) boxes the vertices, then the edges, then the faces. It skips any entity whose loose box the box so far holds, and `face_directed_max` prunes against the best so far. `tight_body_box` (`Run::whole`) now keeps a floor for each side: the lesser of what the box so far reaches and its certified bound less the pad. A face's closed-form peak test, its loose-box cap and `interior_max` start from the larger of the edges' side and the floor. A face side adds to the box only where its search found more than the floor. The face memo key holds the floor. Edges are searched unseeded: seeding them split the memo of an edge shared by two faces, and the screw lost about 5%. A face boxed alone (`tight_box`) is unseeded, as before.
+
+`tight_body_box` alone, release, one pinned core on the main box. Figures are `instructions:u` per call (10 calls less the same run with none). Times are on a loaded host. The pin's times are mass-perf1's:
+
+| case | main | branch | pin |
+|---|---|---|---|
+| coil (2 mm circle, 20 out, pitch 8, 3 turns) | 0.685e9 | 0.663e9, 0.05 s | 0.0044 s |
+| square-section screw (pitch 4, 5 turns) | 2.11e9 | 1.97e9, 0.15 s | 0.013 s |
+| tapered extrude of four cubics (5 deg) | 2.70e9 | 0.60e9, 0.044 s | 0.0004 s |
+
+The boxes are unchanged on all three cases (the closed forms, plus the 1e-5 pad). What remains:
+
+- **Screws:** edges take about 99 of 126 ms. Each helix NURBS edge is searched six times by bisection, while the pin solves for the turning points.
+- **Drafted walls:** with edge seeding (reverted, see above) the taper fell to 0.39e9. So its edges, too, are the next target: the drafted walls' rulings and the top loop.
+
+- tests: added `a_drafted_loop_of_cubics_is_boxed_in_a_few_cells` (scx-taper general): the loop's box is the truth to the pad, under a budget of 256 cells (main ran out). None removed.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: none. The face memo key holds six more words. The floor only removes cells.
 ## PF1661 as built (12-06, blend-runout1 slice 1): the round run out through a wall a hair off tangent
 
 `pt-d09793dc91925ffa` and its mirror `pt-b64f1088c62516f3` are the pin's

@@ -982,3 +982,48 @@ fn an_arc_crossing_a_cubic_at_a_kink_is_ruled_to_the_crossing() {
         }
     }
 }
+
+/// The tight box of a smooth loop of four cubics (a circle of radius 10 to the cubics' fit)
+/// drafted in by 5° over 10 is its bottom loop's box, and it takes a few cells (PF1689; on
+/// main about four thousand): each wall is proved monotone up its height where its turning
+/// normal has no enclosure across the cell (its `S_v` is kept), and a wall whose side the box
+/// so far already holds stops at its first cell (the pin's pass over the faces).
+#[test]
+fn a_drafted_loop_of_cubics_is_boxed_in_a_few_cells() {
+    let k = 10.0 * 0.552_284_749_830_793_6;
+    let loop_of = |r: f64| {
+        vec![
+            Segment::cubic(p(r, 0.0), p(r, k), p(k, r), p(0.0, r)),
+            Segment::cubic(p(0.0, r), p(-k, r), p(-r, k), p(-r, 0.0)),
+            Segment::cubic(p(-r, 0.0), p(-r, -k), p(-k, -r), p(0.0, -r)),
+            Segment::cubic(p(0.0, -r), p(k, -r), p(r, -k), p(r, 0.0)),
+        ]
+    };
+    let r = region(loop_of(10.0), Vec::new());
+    let (b, _) = built(&r, &plain(), [0.0, 10.0], fmath::tan(5f64.to_radians()));
+    let doc = doc();
+    let settings = Settings::new().with_budget(1 << 8);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let e = scx_bodyq::tight_body_box(&b, &mut cx).unwrap();
+    let got = [
+        e.min().x,
+        e.min().y,
+        e.min().z,
+        e.max().x,
+        e.max().y,
+        e.max().z,
+    ];
+    for (i, (g, t)) in got
+        .iter()
+        .zip([-10.0, -10.0, 0.0, 10.0, 10.0, 10.0])
+        .enumerate()
+    {
+        // outside the truth, by no more than the box's pad and the walls' bound
+        let out = if i < 3 { t - g } else { g - t };
+        assert!(
+            (0.0..=2e-5).contains(&out),
+            "{i}: {g} against {t} ({got:?})"
+        );
+    }
+}
