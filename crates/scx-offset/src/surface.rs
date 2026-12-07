@@ -226,7 +226,7 @@ fn from_surface(e: OffsetError, d: f64) -> OffsetSurfaceError {
         }
         OffsetError::Spindle { major, minor } => OffsetSurfaceError::Spindle { major, minor },
         // 77 PK2's fold check: the offset passed the least radius of curvature on its side.
-        OffsetError::Definition(ProceduralError::SelfIntersecting { at, radius }) => {
+        OffsetError::Definition(ProceduralError::SelfIntersecting { at, radius, .. }) => {
             OffsetSurfaceError::Collapses {
                 part: Part::Fold { at },
                 radius: radius - d.abs(),

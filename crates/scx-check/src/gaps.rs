@@ -56,8 +56,8 @@ use crate::error::CheckError;
 use crate::findings::{Finding, Scope, Undecided, Why};
 
 /// A bracket that straddles its allowance ends as undecided ([`Why::AtAllowance`]) once it
-/// is at most this times the allowance wide.
-pub(crate) const NEAR: f64 = 1e-3;
+/// is at most this times the allowance wide: the surface crate's share, one constant.
+pub(crate) use scx_surface::NEAR;
 
 /// Pieces a degenerate edge's diameter is first bounded over; doubled twice at most.
 const DIAMETER_PIECES: usize = 16;

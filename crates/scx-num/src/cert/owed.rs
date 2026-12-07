@@ -89,4 +89,5 @@ owed_kinds! {
     BallNotEnclosed = 160, "ball_not_enclosed", "solidcore::blend::fillet_executive::session::ball_regular::ball_is_regular";
     MatchedFill = 161, "matched", "crates/geom/src/fill_matched.rs::achieved";
     FittedSweep = 162, "fitted_sweep", "solidcore::offset::offset_executive::p2::OffsetExecutive::shell_brep";
+    FoldWall = 163, "fold_wall", "solidcore::offset::construction::sheets::largest_wall_among";
 }

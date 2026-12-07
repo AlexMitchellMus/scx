@@ -3836,3 +3836,202 @@ fn an_edge_on_a_curve_replica_is_the_moved_curve() {
     assert!(!turned(&s), "{:?}", s.notes);
     near(vol(&s), PI * 25.0 * 10.0);
 }
+
+/// A quadratic profile's three (r, z) points, each with its weight.
+type Profile = [([f64; 2], f64); 3];
+
+/// The pin's `rational_bspline_revolution_halves_recognise_cylinder_torus_and_barrel` (#25659):
+/// a closed solid whose wall is a surface of revolution about z written as two 180 degree
+/// rational B-spline halves (each a quadratic in angle by the quadratic profile `profile`,
+/// points (r, z) and weights), between two planar caps. With `meridian` = (rc, zc, radius) the
+/// seam edges are that circle in the xz-plane, else the profile's own B-spline.
+fn revolution_halves(profile: Profile, meridian: Option<[f64; 3]>) -> Exchange {
+    let mut w = W::default();
+    let s2 = std::f64::consts::FRAC_1_SQRT_2;
+    let ([r0, z0], _) = profile[0];
+    let ([r2, z2], _) = profile[2];
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let va = w.vertex([r0, 0.0, z0]);
+    let vb = w.vertex([-r0, 0.0, z0]);
+    let vc = w.vertex([r2, 0.0, z2]);
+    let vd = w.vertex([-r2, 0.0, z2]);
+    let c_bot = w.circle([0.0, 0.0, z0], z, x, r0);
+    let c_top = w.circle([0.0, 0.0, z2], z, x, r2);
+    let e1 = w.add(format!("EDGE_CURVE('',#{va},#{vb},#{c_bot},.T.)"));
+    let e2 = w.add(format!("EDGE_CURVE('',#{vb},#{va},#{c_bot},.T.)"));
+    let e3 = w.add(format!("EDGE_CURVE('',#{vc},#{vd},#{c_top},.T.)"));
+    let e4 = w.add(format!("EDGE_CURVE('',#{vd},#{vc},#{c_top},.T.)"));
+    let meridian_curve = |w: &mut W, sign: f64| {
+        if let Some([rc, zc, rad]) = meridian {
+            // From z0 to z2 about the circle's centre (sign rc, 0, zc).
+            return w.circle(
+                [sign * rc, 0.0, zc],
+                [0.0, -sign, 0.0],
+                [sign, 0.0, 0.0],
+                rad,
+            );
+        }
+        let p: Vec<u64> = profile
+            .iter()
+            .map(|&([r, h], _)| w.pt([sign * r, 0.0, h]))
+            .collect();
+        let weights: Vec<String> = profile.iter().map(|&(_, wt)| real(wt)).collect();
+        w.add(format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.F.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((3,3),(0.,1.),.UNSPECIFIED.)CURVE()\
+             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))REPRESENTATION_ITEM(''))",
+            list(&p),
+            weights.join(",")
+        ))
+    };
+    let sc0 = meridian_curve(&mut w, 1.0);
+    let sc1 = meridian_curve(&mut w, -1.0);
+    let s0 = w.add(format!("EDGE_CURVE('',#{va},#{vc},#{sc0},.T.)"));
+    let s1 = w.add(format!("EDGE_CURVE('',#{vb},#{vd},#{sc1},.T.)"));
+    let half = |w: &mut W, sign: f64| {
+        let turn = [
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, s2),
+            (0.0, 1.0, 1.0),
+            (-1.0, 1.0, s2),
+            (-1.0, 0.0, 1.0),
+        ];
+        let (mut rows, mut wrows) = (Vec::new(), Vec::new());
+        for (ux, uy, wu) in turn {
+            let pts: Vec<u64> = profile
+                .iter()
+                .map(|&([r, h], _)| w.pt([sign * ux * r, sign * uy * r, h]))
+                .collect();
+            let wts: Vec<String> = profile.iter().map(|&(_, wv)| real(wu * wv)).collect();
+            rows.push(format!("({})", list(&pts)));
+            wrows.push(format!("({})", wts.join(",")));
+        }
+        w.add(format!(
+            "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.)\
+             B_SPLINE_SURFACE_WITH_KNOTS((3,2,3),(3,3),(0.,0.5,1.),(0.,1.),.UNSPECIFIED.)\
+             GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))\
+             REPRESENTATION_ITEM('')SURFACE())",
+            rows.join(","),
+            wrows.join(",")
+        ))
+    };
+    let (sf0, sf1) = (half(&mut w, 1.0), half(&mut w, -1.0));
+    let b0 = [
+        w.oe(e1, true),
+        w.oe(s1, true),
+        w.oe(e3, false),
+        w.oe(s0, false),
+    ];
+    let b1 = [
+        w.oe(e2, true),
+        w.oe(s0, true),
+        w.oe(e4, false),
+        w.oe(s1, false),
+    ];
+    let (b0, b1) = (w.bound(&b0, true, true), w.bound(&b1, true, true));
+    let f0 = w.face(&[b0], sf0, true);
+    let f1 = w.face(&[b1], sf1, true);
+    let p_bot = w.plane([0.0, 0.0, z0], z, x);
+    let p_top = w.plane([0.0, 0.0, z2], z, x);
+    let bot = [w.oe(e2, false), w.oe(e1, false)];
+    let top = [w.oe(e3, true), w.oe(e4, true)];
+    let (bot, top) = (w.bound(&bot, true, true), w.bound(&top, true, true));
+    let f_bot = w.face(&[bot], p_bot, false);
+    let f_top = w.face(&[top], p_top, true);
+    let shell = closed_shell(&mut w, &[f0, f1, f_bot, f_top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('part',#{shell})"));
+    w.file(&[solid])
+}
+
+/// The pin's `rational_bspline_revolution_halves_recognise_cylinder_torus_and_barrel`
+/// (#25659): the two halves of each wall are built on their exact surface, the same one for
+/// both, with the solid found clean and of its closed-form volume: a cylinder for a straight
+/// profile, a cone for a tapered one, a sphere and a torus for a circular arc, and for a
+/// parabolic barrel (no quadric) its solid of revolution.
+#[test]
+fn rational_bspline_revolution_halves_are_built_on_their_one_surface() {
+    let (s2, sq2) = (std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::SQRT_2);
+    let (a, t) = (20.0 * s2, 10.0 * s2);
+    let cases: [(&str, Profile, Option<[f64; 3]>, f64); 5] = [
+        (
+            "cylinder",
+            [([20.0, 0.0], 1.0), ([20.0, 15.0], 1.0), ([20.0, 30.0], 1.0)],
+            None,
+            PI * 400.0 * 30.0,
+        ),
+        (
+            "cone",
+            [([20.0, 0.0], 1.0), ([15.0, 15.0], 1.0), ([10.0, 30.0], 1.0)],
+            None,
+            PI * 30.0 / 3.0 * (400.0 + 200.0 + 100.0),
+        ),
+        (
+            "sphere",
+            [
+                ([a, 20.0 - a], 1.0),
+                ([20.0 * sq2, 20.0], s2),
+                ([a, 20.0 + a], 1.0),
+            ],
+            Some([0.0, 20.0, 20.0]),
+            // The belt of the sphere of radius 20 within `a` of its equator.
+            PI * (2.0 * a * 400.0 - 2.0 * a * a * a / 3.0),
+        ),
+        (
+            "torus",
+            [
+                ([20.0 + t, 10.0 - t], 1.0),
+                ([20.0 + 10.0 * sq2, 10.0], s2),
+                ([20.0 + t, 10.0 + t], 1.0),
+            ],
+            Some([20.0, 10.0, 10.0]),
+            // pi (20 + sqrt(100 - h^2))^2 over |h| <= t: the root's integral is t^2 + 25 pi.
+            PI * (500.0 * 2.0 * t - 2.0 * t * t * t / 3.0 + 40.0 * (t * t + 25.0 * PI)),
+        ),
+        (
+            "barrel",
+            [([20.0, 0.0], 1.0), ([24.0, 15.0], 1.0), ([20.0, 30.0], 1.0)],
+            None,
+            // r = 20 + 8 s (1 - s) at z = 30 s: 30 pi (400 + 320 / 6 + 64 / 30).
+            30.0 * PI * (400.0 + 320.0 / 6.0 + 64.0 / 30.0),
+        ),
+    ];
+    for (label, profile, meridian, want) in cases {
+        let b = built(&revolution_halves(profile, meridian));
+        assert_eq!(b.kind, SolidOrSheet::Solid, "{label}");
+        let got = vol(&b);
+        assert!(
+            (got - want).abs() <= 1e-7 * want,
+            "{label}: {got} against {want}"
+        );
+        assert_eq!(counts(&b), [2, 2, 4, 6, 4], "{label}: {:?}", b.notes);
+        let kinds: Vec<&str> = b
+            .recognized
+            .iter()
+            .map(|r| {
+                assert!(r.deviation.mm() < 1e-9, "{label}: {:?}", r.deviation);
+                match &r.built_on {
+                    Surface::Cylinder(c) if (c.radius().mm() - 20.0).abs() < 1e-9 => "cylinder",
+                    Surface::Cone(c) if (c.half_angle() - fmath::atan(1.0 / 3.0)).abs() < 1e-9 => {
+                        "cone"
+                    }
+                    Surface::Sphere(s) if (s.radius().mm() - 20.0).abs() < 1e-9 => "sphere",
+                    Surface::Torus(t)
+                        if (t.major().mm() - 20.0).abs() < 1e-9
+                            && (t.minor().mm() - 10.0).abs() < 1e-9 =>
+                    {
+                        "torus"
+                    }
+                    other => panic!("{label}: {other:?}"),
+                }
+            })
+            .collect();
+        // The barrel is no quadric: both halves stay on the file's own (exact) spline; the
+        // pin builds them on its `PlacedRevolution` instead.
+        let want_kinds = if label == "barrel" {
+            vec![]
+        } else {
+            vec![label; 2]
+        };
+        assert_eq!(kinds, want_kinds, "{label}");
+    }
+}

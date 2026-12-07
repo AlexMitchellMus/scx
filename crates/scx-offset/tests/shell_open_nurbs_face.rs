@@ -1,0 +1,249 @@
+// Written for solidcorex. Apache-2.0.
+//! PF1904: the pin moves an inset wall's offset edge onto an open (shell) face's surface with
+//! `mate_lamina_edge_to_surface` (`offset_geometry_creation.rs`, the inset at a shell face),
+//! extending a NURBS open face where the section lies past it. scx's shell leaves the open
+//! face unmoved in `offset_faces`, whose replacement (`scx_local::replace_faces`) extends the
+//! unmoved face to the moved wall: the same job, done once.
+//!
+//! The case: an L-shaped block (a low leg 20 long and 5 high, a tall leg 10 long and 15 high,
+//! 10 deep), the low leg's top on a bilinear NURBS patch that spans that face exactly, opened
+//! and shelled 1 inward. The tall leg's inner side (x = 10) meets the open top at a concave
+//! edge: moved 1 into its material, to x = 9, it meets the open top's plane past the patch
+//! (x from 10 to 20), so the patch is extended to x = 9, where it carries the cavity's
+//! ceiling under the moved wall.
+//!
+//! **Truth.** The cavity is the union of the boxes `[1, 19] x [1, 9] x [1, 5]` and
+//! `[1, 9] x [1, 9] x [1, 14]`: `576 + 832 - 256 = 1152`; the block is `1000 + 1000`; the
+//! shell is 848.
+//!
+//! Also the fold check of an open-adjacent NURBS face whose patch bends only past the face
+//! ([`dipped_prism`]: the pin's #20961 proves the fold on the face's part of its box).
+#![allow(
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::sync::Arc;
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_offset::{Join, OffsetError, shell};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+
+fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn class(b: &Brep) -> Class {
+    with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class)
+}
+
+/// The L-shaped block: its section in the plane y = 10 (2D (u, v) is (x, z)) extruded to
+/// y = 0.
+fn block() -> Brep {
+    let p = Point2::new;
+    let corners = [
+        p(0.0, 0.0),
+        p(20.0, 0.0),
+        p(20.0, 5.0),
+        p(10.0, 5.0),
+        p(10.0, 15.0),
+        p(0.0, 15.0),
+    ];
+    let segments = (0..corners.len())
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % corners.len()]))
+        .collect();
+    let region = Region::new(segments, vec![], Document::default().resolution()).unwrap();
+    let at = Frame::new(
+        Point3::new(0.0, 10.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    with_cx(|cx| {
+        scx_make::extrude(
+            &region,
+            &at,
+            scx_make::Span {
+                start: Length::from_mm(0.0),
+                end: Length::from_mm(10.0),
+            },
+            cx,
+        )
+    })
+    .unwrap()
+    .body
+}
+
+/// The low leg's top, the plane z = 5 facing up.
+fn low_top(b: &Brep) -> FaceId {
+    let fs: Vec<FaceId> = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => {
+                (p.frame().origin().z - 5.0).abs() < 1e-9 && p.frame().z().as_vec().z.abs() > 0.99
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(fs.len(), 1);
+    fs[0]
+}
+
+#[test]
+fn an_inset_wall_extends_an_open_nurbs_face_past_its_patch() {
+    let b = block();
+    assert!((vol(&b) - 2000.0).abs() <= 1e-9 * 2000.0);
+    let top = low_top(&b);
+    let face = b.face(top).unwrap();
+    let n = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+    let b = with_cx(|cx| scx_local::replace_faces(&b, &[(top, Surface::Nurbs(Arc::new(n)))], cx))
+        .unwrap()
+        .body;
+    let open = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap()
+        .id();
+    assert!((vol(&b) - 2000.0).abs() <= 1e-9 * 2000.0);
+    assert_eq!(class(&b), Class::Solid);
+    let s = with_cx(|cx| shell(&b, &[open], Length::from_mm(-1.0), Join::Extend, cx))
+        .unwrap()
+        .body;
+    assert_eq!(class(&s), Class::Solid);
+    let got = vol(&s);
+    assert!((got - 848.0).abs() <= 1e-9 * 848.0, "{got}");
+    // The cavity's ceiling under the tall leg's moved wall, x from 9 to 10 at z = 5, lies on
+    // the open face's NURBS extended past its patch (x from 10).
+    let at = |p: Point3| {
+        s.faces().any(|f| {
+            matches!(f.surface(), Surface::Nurbs(_))
+                && f.loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .any(|u| u.start().point().distance(p) <= 1e-6)
+        })
+    };
+    assert!(at(Point3::new(9.0, 1.0, 5.0)) && at(Point3::new(9.0, 9.0, 5.0)));
+}
+
+/// A triangular prism, legs 10 along x and y and 5 high, its top on a bicubic patch over
+/// `[0, 10]^2` (knots `0, 5, 10`, control points at the Greville abscissae on z = 5): flat
+/// on the triangle, the corner control point lowered by `dip`, which bends only the span
+/// `[5, 10]^2`, past the triangle's hypotenuse but within its box.
+fn dipped_prism(dip: f64) -> Brep {
+    let p = Point2::new;
+    let corners = [p(0.0, 0.0), p(10.0, 0.0), p(0.0, 10.0)];
+    let segments = (0..3)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 3]))
+        .collect();
+    let region = Region::new(segments, vec![], Document::default().resolution()).unwrap();
+    let b = with_cx(|cx| {
+        scx_make::extrude(
+            &region,
+            &Frame::WORLD,
+            scx_make::Span {
+                start: Length::from_mm(0.0),
+                end: Length::from_mm(5.0),
+            },
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let top = level(&b, 5.0);
+    let g = [0.0, 5.0 / 3.0, 5.0, 25.0 / 3.0, 10.0];
+    let mut pts = Vec::new();
+    for (i, &x) in g.iter().enumerate() {
+        for (j, &y) in g.iter().enumerate() {
+            let z = if i == 4 && j == 4 { 5.0 - dip } else { 5.0 };
+            pts.push([x, y, z]);
+        }
+    }
+    let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 5.0, 10.0, 10.0, 10.0, 10.0]).unwrap();
+    let n = NurbsSurface::new(k(), k(), Net::new(5, 5, pts).unwrap(), None).unwrap();
+    with_cx(|cx| scx_local::replace_faces(&b, &[(top, Surface::Nurbs(Arc::new(n)))], cx))
+        .unwrap()
+        .body
+}
+
+/// The plane face at height `z`, facing up or down.
+fn level(b: &Brep, z: f64) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(s) => {
+                (s.frame().origin().z - z).abs() < 1e-9 && s.frame().z().as_vec().z.abs() > 0.99
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// The dipped prism shelled `t` inward, open at the bottom; with the closed form: the inset
+/// triangle (legs `10 - (2 + sqrt 2) t`) times the cavity's height `5 - t`, from the prism's
+/// 250.
+fn dipped_shell(t: f64) -> (Result<Brep, OffsetError>, f64) {
+    let b = dipped_prism(4.0);
+    assert!((vol(&b) - 250.0).abs() <= 1e-9 * 250.0);
+    let bottom = level(&b, 0.0);
+    let legs = 10.0 - (2.0 + 2f64.sqrt()) * t;
+    let want = 250.0 - legs * legs / 2.0 * (5.0 - t);
+    let made = with_cx(|cx| shell(&b, &[bottom], Length::from_mm(-t), Join::Extend, cx));
+    (made.map(|d| d.body), want)
+}
+
+/// The top's patch is flat on the face, so a wall thinner than the patch's least radius of
+/// curvature over its whole domain (2.42 on the cavity's side, at (10, 7.3)) builds to the
+/// closed form, the patch's bend past the face notwithstanding.
+#[test]
+fn a_shell_under_a_patch_that_bends_off_the_face_builds() {
+    for t in [0.5, 1.0] {
+        let (made, want) = dipped_shell(t);
+        let s = made.unwrap_or_else(|e| panic!("{t}: {e:?}"));
+        assert_eq!(class(&s), Class::Solid);
+        let got = vol(&s);
+        assert!((got - want).abs() <= 1e-9 * want, "{t}: {got} {want}");
+    }
+}
+
+/// As above at a wall of 2, still under the patch's least radius over its domain (2.42): the
+/// pin proves the fold over the face's box (since #20961 over the face's own part of it) and
+/// builds. scx proves it over the box grown by the extension margin, past the patch's
+/// domain, where the patch's continuation bends to 0.46, and refuses `WallTooThin`.
+#[test]
+#[ignore = "PF1908"]
+fn a_shell_under_a_patch_whose_continuation_folds_builds() {
+    let (made, want) = dipped_shell(2.0);
+    let s = made.unwrap();
+    assert_eq!(class(&s), Class::Solid);
+    let got = vol(&s);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} {want}");
+}
