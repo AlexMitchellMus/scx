@@ -1446,6 +1446,15 @@ fn an_edge_of_no_length_is_refused() {
 /// the exact rational B-spline of the cylinder, `bump` added to one control point's x. Its
 /// edges and end caps are the analytic ones of [`cylinder`].
 fn bspline_cylinder_body(bump: f64) -> (Exchange, u64) {
+    bspline_cylinder_body_w(bump, 1.0)
+}
+
+/// [`bspline_cylinder_body`] with the weights of the side's net at `v = 0` scaled by
+/// `sqrt(heavy)` and those at `v = 10` by `1 / sqrt(heavy)` (within the file's number range):
+/// each line along v is the same segment run at another pace, the surface unchanged, but the
+/// weight function `w(u) (sqrt(heavy) (1 - t) + t / sqrt(heavy))` has its zero
+/// `10 / (heavy - 1)` past `v = 10`.
+fn bspline_cylinder_body_w(bump: f64, heavy: f64) -> (Exchange, u64) {
     let mut w = W::default();
     let mut c = cylinder(&mut w, [1.0, 2.0], 5.0, [0.0, 10.0]);
     let f = Frame::new(
@@ -1470,7 +1479,12 @@ fn bspline_cylinder_body(bump: f64) -> (Exchange, u64) {
                 p[0] += bump;
             }
             pts.push(format!("#{}", w.pt(p)));
-            ws.push(real(n.weights().unwrap().points()[i * cols + j]));
+            let pace = if j == 0 {
+                heavy.sqrt()
+            } else {
+                1.0 / heavy.sqrt()
+            };
+            ws.push(real(n.weights().unwrap().points()[i * cols + j] * pace));
         }
         rows_of_points.push(format!("({})", pts.join(",")));
         rows_of_weights.push(format!("({})", ws.join(",")));
@@ -1537,6 +1551,37 @@ fn a_cylinder_written_as_a_bspline_is_built_as_the_cylinder() {
 /// diameter. They are fitted, as the pin fits them; the fit fails (the circle's uv jumps), and
 /// the build waits for the fitter by name. Were the fit to pass, the edges' gap and their run
 /// past the patch would refuse the body, as they refuse it in the pin.
+/// A rational surface whose weight function has a zero within a double's step of its domain is
+/// refused at once with a typed cause (PF1810): the cylinder of [`bspline_cylinder_body_w`]
+/// with `heavy` 1e17 has the zero `1e-16` past `v = 10`, where doubles are `1.8e-15` apart.
+/// On main it was refused as an edge lying 10 mm off its face (the surface's inversion near
+/// the crushed end), after 15 ms; from `heavy` 1e10 to 1e15 it still is, a wrong refusal of
+/// its own (the surface is the cylinder) that the check does not reach.
+#[test]
+fn a_rational_surface_with_a_weight_zero_by_its_domain_is_refused() {
+    let (ex, surface) = bspline_cylinder_body_w(0.0, 1e17);
+    let e = try_built(&ex).unwrap_err();
+    let BuildError::Geometry { entity, cause } = &e else {
+        panic!("{e:?}")
+    };
+    assert_eq!(*entity, surface);
+    assert!(
+        matches!(
+            cause,
+            GeomCause::Surface(scx_surface::SurfaceError::Nurbs(
+                scx_nurbs_surface::NurbsSurfaceError::WeightZero {
+                    axis: ParamAxis::V,
+                    cause: NurbsError::WeightZeroNearDomain { at, .. },
+                }
+            )) if *at == 10.0
+        ),
+        "{e:?}"
+    );
+    // Unscaled it is the cylinder.
+    let (ex, _) = bspline_cylinder_body_w(0.0, 1.0);
+    near(vol(&built(&ex)), PI * 25.0 * 10.0);
+}
+
 #[test]
 fn a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder() {
     // The control point moved 0.05 mm against a stated uncertainty of 1e-7.
