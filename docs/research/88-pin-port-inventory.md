@@ -50436,6 +50436,37 @@ Follows boolean49's handoff: the d 1e-5 union (R1, d <= z) refused `Defect(Build
   match-pin on main.
 - No pin functions mapped (no ledger keys move). sampled: none. retries: none. slow-downs: none (test-only).
   solidcore bugs: none. pin-shape: none.
+## make-rev1 port slice 1 as built (12-06): PF1678, #26596 straight bound
+
+**Pin.** #26596 changed `p3::sweeps::joined_free_form`'s test for "this profile piece is a line"
+to `straight_bound`: 128 ulps of the piece's largest coordinate (at least 1), never more than a
+thousandth of the body tolerance. Before, a bent Hermite piece 1.5e-4 long (2.8e-9 off its
+chord) passed as a line and swept into a sliver wall.
+
+**scx.** scx decides this in one place, `scx_planar::Segment::exact_form`, which `Region::new`
+and `Polycurve::new` run on every general segment. It took a cubic for its chord within the
+zone itself (1e-5 by default), a thousand times looser than the pin's old bound. So every short
+piece of a smooth spline (any piece under about 0.009 long at radius 1) became a line, and a
+joined run turned into a faceted wall. The cubic rule now uses `straight_bound` (the pin's rule,
+the zone standing for the body tolerance). The chord must still be longer than the zone.
+Ellipse arcs keep their zone rule. The taper keeps the pin's looser read: the pin's drafted
+extrusion reads its profile by `prism::read` (`line_span` within the zone, #23378, #23598), so
+`scx_taper::extrude` reads its region by `Region::lines_within` (`Segment::read_line`, a cubic
+within the zone of its chord is that line), which keeps
+`a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners` (its assertion now reads
+the taper's read; the first CI run failed on it). Mapping: `p3::sweeps::straight_bound ->
+scx_planar::segment::straight_bound (whole)`. The cut rule of `joined_free_form` is PF1680
+(slice 2).
+
+**Tests.** `general_segments::a_cubic_on_its_chord_is_read_as_the_line` changed on purpose: a
+cubic 4e-7 off its chord was read as the line and now stays the cubic; a cubic off by rounding
+(4e-13) is still the line. Added: `general_segments::a_short_bent_piece_stays_a_cubic`, the
+pin's `a_profile_with_a_piece_shorter_than_its_bend_shows_sweeps_one_wall` at the segment
+level (scx's joined run already made one wall; the wall count with the cut rule is ported in
+slice 2). t_rig passes locally (no line worse).
+
+sampled: none. retries: none. slow-downs: none measured (the bound is a fold over four points
+in place of none; the line test runs as before). pin-shape: none. solidcore bugs: none.
 
 ## boolean54 port slice 1 as built (12-06): PF746 re-check, arc kind
 

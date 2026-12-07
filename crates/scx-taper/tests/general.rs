@@ -338,7 +338,8 @@ fn stadium(top: [[Point2; 4]; 2]) -> (Vec<Segment>, f64, f64) {
 /// a stadium whose top is two cubics within `3e-7` of the line `y = 108.6` (from an imported
 /// spline), the half circles of radius 24.3 at its ends and a line along the bottom, drafted
 /// 10° outward over 80. Within the resolution of their chords the cubics are those lines, as
-/// the pin's profile read takes them (row PF1126, `Region::new`): their walls are drafted
+/// the pin's profile read takes them (row PF1126; `Region::lines_within`, the read the taper
+/// takes its profile by, since a region keeps a cubic bent past rounding, #26596): their walls are drafted
 /// planes, meeting the arcs' cones on their corners, and the solid is closed at the offset
 /// volume `A h - L t h² / 2 + π t² h³ / 3` of the line stadium. So it is with the cubics' end
 /// tangents along the line too (their inner control points at either end moved onto it, by
@@ -365,7 +366,9 @@ fn a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners() {
     let (outer, area, len) = stadium(top);
     let r = region(outer, vec![]);
     assert!(
-        r.outer().segments()[..2]
+        r.lines_within(doc().resolution().zone().mm())
+            .outer()
+            .segments()[..2]
             .iter()
             .all(|s| matches!(s, Segment::Line { .. })),
         "{:?}",
