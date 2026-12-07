@@ -74,6 +74,35 @@ fn slab() -> Brep {
     op(&cylinder(0.0, 30.0, PI), &cut, BooleanOp::Intersect)
 }
 
+/// The slab with a roof-shaped notch up into its floor along x, its ridge 2 up at y = 8: the
+/// ridge meets the round side on the +x ruling, a vertex of the slab's rim there.
+fn notched() -> Brep {
+    let mm = Length::from_mm;
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let roof = made::block(
+        &Frame::new(
+            Point3::new(30.0, 8.0, 2.0),
+            Vec3::new(0.0, h, -h),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        [mm(30.0), mm(20.0), mm(20.0)],
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    op(&slab(), &roof, BooleanOp::Subtract)
+}
+
+/// The notch's volume: over the floor's width `u` off the ridge's plane, its height `2 - |u|`
+/// times the slab's chord from x = 36 to the round side, `4 + sqrt(64 - u^2)`.
+fn notch() -> f64 {
+    let s = (R * R - 4.0).sqrt();
+    let under = s + R * R / 2.0 * fmath::asin(2.0 / R);
+    let moment = (R * R * R - s * s * s) / 3.0;
+    2.0 * (8.0 + 2.0 * under - moment)
+}
+
 /// The slab's section: the disc less the segment 4 off the axis.
 fn section() -> f64 {
     let segment = R * R * fmath::acos(4.0 / R) - 4.0 * (R * R - 16.0).sqrt();
@@ -113,13 +142,17 @@ fn seams(b: &Brep) -> Vec<EdgeId> {
 /// solid, one cylinder face, the volume `want`; and, where the collar stands past the slab,
 /// the seam run whole along the turned ruling from `lo` to `hi`.
 fn holds(z0: f64, h: f64, turn: f64, want: f64, seam: Option<(f64, f64)>) {
-    let slab = slab();
+    holds_on(&slab(), z0, h, turn, want, seam);
+}
+
+/// [`holds`] on the slab `slab`.
+fn holds_on(slab: &Brep, z0: f64, h: f64, turn: f64, want: f64, seam: Option<(f64, f64)>) {
     for first in [true, false] {
         let collar = cylinder(z0, h, turn);
         let body = if first {
-            op(&slab, &collar, BooleanOp::Union)
+            op(slab, &collar, BooleanOp::Union)
         } else {
-            op(&collar, &slab, BooleanOp::Union)
+            op(&collar, slab, BooleanOp::Union)
         };
         let what = format!("collar {z0}+{h} turned {turn}, first {first}");
         let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Import)).unwrap();
@@ -184,4 +217,28 @@ fn a_collar_within_the_slab_keeps_its_seam_inside() {
     let (d, disc) = (section(), PI * R * R);
     holds(10.0, 10.0, 0.0, d * 30.0 + (disc - d) * 10.0, None);
     holds(10.0, 10.0, PI / 6.0, d * 30.0 + (disc - d) * 10.0, None);
+}
+
+#[test]
+fn a_collar_past_a_notched_slabs_top_runs_its_seam_on_to_the_notchs_ridge() {
+    // The run-on ends at the rim vertex where the notch's ridge meets the ruling (48, 8, 2),
+    // splitting no edge, as the pin's completed seam ends there.
+    let (d, disc) = (section(), PI * R * R);
+    let slab = notched();
+    holds_on(
+        &slab,
+        10.0,
+        30.0,
+        0.0,
+        d * 10.0 - notch() + disc * 30.0,
+        Some((2.0, 40.0)),
+    );
+    holds_on(
+        &slab,
+        10.0,
+        25.0,
+        0.0,
+        d * 10.0 - notch() + disc * 25.0,
+        Some((2.0, 35.0)),
+    );
 }
