@@ -9,7 +9,7 @@
 
 use crate::bezier::elevation_matrix;
 use crate::curve::{
-    Elevation, Insertion, MISSING_POINT, check_finite, check_weights, split_weights,
+    Elevation, Factors, Insertion, MISSING_POINT, check_finite, check_weights, split_weights,
 };
 use crate::point::{Control, Weighted};
 use crate::removal::Removal;
@@ -219,6 +219,7 @@ impl<const D: usize> CompatibleCurves<D> {
         }
         let knots = self.knots.inserted(u, times)?;
         let plan = Insertion {
+            factors: Factors::Complement,
             knots: self.knots.knots(),
             degree: self.degree(),
             span: self.knots.span_of(u, Approach::Above),

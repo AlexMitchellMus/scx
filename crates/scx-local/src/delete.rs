@@ -1341,6 +1341,8 @@ fn patch_meets(
 /// - a cylinder `f`, when `gone` is one cylinder face and planes whose edges all lie on it
 ///   (a hole's wall and floor), so the hull lies in that cylinder's tube over its box's reach
 ///   along the axis, and the tube's axis there keeps more than both radii from `f`'s axis.
+/// - a cone `f`, when `gone` is such a hole whose tube lies strictly inside one nappe of the
+///   cone (a hole drilled in a frustum's top, near its wall: the pin's #24675), [`in_cone`].
 ///
 /// Certificates only: anything else is not cleared.
 fn filled_clear(
@@ -1352,7 +1354,10 @@ fn filled_clear(
     tol: f64,
 ) -> Result<bool, LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-    if !matches!(face.surface(), Surface::Sphere(_) | Surface::Cylinder(_)) {
+    if !matches!(
+        face.surface(),
+        Surface::Sphere(_) | Surface::Cylinder(_) | Surface::Cone(_)
+    ) {
         return Ok(false);
     }
     let is_gone = |g: FaceId| gone.contains(&g);
@@ -1387,6 +1392,7 @@ fn filled_clear(
             ball.radius().mm() - tol,
         )),
         Surface::Cylinder(other) => Ok(off_tube(&faces, other, tol)),
+        Surface::Cone(cone) => Ok(in_cone(&faces, cone, tol)),
         _ => Ok(false),
     }
 }
@@ -1425,31 +1431,16 @@ fn off_tube(
     other: &scx_surface::Cylinder,
     tol: f64,
 ) -> bool {
-    let mut tubes = faces.iter().filter_map(|(gf, _)| match gf.surface() {
-        Surface::Cylinder(c) => Some((gf.id(), c)),
-        _ => None,
-    });
-    let (Some((wall, tube)), None) = (tubes.next(), tubes.next()) else {
+    let Some(Tube {
+        o,
+        a,
+        radius,
+        t0,
+        t1,
+    }) = tube_of(faces)
+    else {
         return false;
     };
-    let on_wall = faces.iter().all(|(gf, _)| {
-        gf.id() == wall
-            || (matches!(gf.surface(), Surface::Plane(_))
-                && gf.uses().all(|u| u.edge().fins().any(|x| x.face == wall)))
-    });
-    if !on_wall {
-        return false;
-    }
-    let (o, a) = (tube.frame().origin(), tube.frame().z().as_vec());
-    let (mut t0, mut t1) = (f64::INFINITY, f64::NEG_INFINITY);
-    for p in faces.iter().flat_map(|(_, c)| c.iter()) {
-        let t = (*p - o).dot(a);
-        t0 = t0.min(t);
-        t1 = t1.max(t);
-    }
-    if t0.is_nan() || t1.is_nan() || t0 > t1 {
-        return false;
-    }
     // The distance from `o + t a` to `other`'s axis is |w + t u| with the parts square to it.
     let b = other.frame().z().as_vec();
     let w = o - other.frame().origin();
@@ -1462,7 +1453,94 @@ fn off_tube(
         t0
     };
     let near = (w + u * t).length();
-    near > tube.radius().mm() + other.radius().mm() + tol
+    near > radius + other.radius().mm() + tol
+}
+
+/// A hole's tube: the points within `radius` of the axis segment `o + t a`, `t` in
+/// `[t0, t1]`, holding its wall and floor ([`tube_of`]).
+struct Tube {
+    o: Point3,
+    a: Vec3,
+    radius: f64,
+    t0: f64,
+    t1: f64,
+}
+
+/// The tube of `faces` when they are one cylinder face and planes whose edges all lie on it
+/// (a hole's wall and floor): the cylinder's tube over the faces' boxes' reach along its
+/// axis, which holds them and their hull.
+fn tube_of(faces: &[(scx_brep::Face<'_>, Vec<Point3>)]) -> Option<Tube> {
+    let mut tubes = faces.iter().filter_map(|(gf, _)| match gf.surface() {
+        Surface::Cylinder(c) => Some((gf.id(), c)),
+        _ => None,
+    });
+    let (Some((wall, tube)), None) = (tubes.next(), tubes.next()) else {
+        return None;
+    };
+    let on_wall = faces.iter().all(|(gf, _)| {
+        gf.id() == wall
+            || (matches!(gf.surface(), Surface::Plane(_))
+                && gf.uses().all(|u| u.edge().fins().any(|x| x.face == wall)))
+    });
+    if !on_wall {
+        return None;
+    }
+    let (o, a) = (tube.frame().origin(), tube.frame().z().as_vec());
+    let (mut t0, mut t1) = (f64::INFINITY, f64::NEG_INFINITY);
+    for p in faces.iter().flat_map(|(_, c)| c.iter()) {
+        let t = (*p - o).dot(a);
+        t0 = t0.min(t);
+        t1 = t1.max(t);
+    }
+    if t0.is_nan() || t1.is_nan() || t0 > t1 {
+        return None;
+    }
+    Some(Tube {
+        o,
+        a,
+        radius: tube.radius().mm(),
+        t0,
+        t1,
+    })
+}
+
+/// Whether `faces` are a hole's tube ([`tube_of`]) lying strictly inside one nappe of `cone`
+/// by more than `tol` ([`filled_clear`]). With `s` the height along the cone's axis and `rho`
+/// the distance from it, a point inside the nappe where the cone's radius `R(s) = r + k s` is
+/// above zero lies at least `(R(s) - rho) cos(half_angle)` from the cone (its distance to the
+/// generator in its own meridian plane; the opposite one is farther). A tube point
+/// `o + t a + v`, `v` square to `a` and `|v| <= r_t`, has `rho <= rho(t) + r_t` and `s` within
+/// `r_t e` of the axis point's `s(t)`, `e = |a x b|` the tilt, so
+/// `R(s) - rho >= g(t) = R(s(t)) - |k| r_t e - rho(t) - r_t`. `R(s(t))` is linear in `t` and
+/// `rho(t)` convex (a distance to a line), so `g` is concave and its least value over
+/// `[t0, t1]` is at an end: both ends with `g cos(half_angle) > tol` clear the tube.
+fn in_cone(
+    faces: &[(scx_brep::Face<'_>, Vec<Point3>)],
+    cone: &scx_surface::Cone,
+    tol: f64,
+) -> bool {
+    let Some(Tube {
+        o,
+        a,
+        radius,
+        t0,
+        t1,
+    }) = tube_of(faces)
+    else {
+        return false;
+    };
+    let (c, b) = (cone.frame().origin(), cone.frame().z().as_vec());
+    let (r0, k) = (cone.radius().mm(), cone.slope());
+    let cos = scx_num::fmath::cos(cone.half_angle());
+    let spread = radius * a.cross(b).length();
+    let clear = |t: f64| {
+        let w = o + a * t - c;
+        let s = w.dot(b);
+        let rho = (w - b * s).length();
+        let big = r0 + k * s - k.abs() * spread;
+        big > 0.0 && (big - rho - radius) * cos > tol
+    };
+    clear(t0) && clear(t1)
 }
 
 /// Whether `surface` keeps strictly out of every box in `boxes`: a plane with each box's

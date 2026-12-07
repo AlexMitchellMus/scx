@@ -617,7 +617,7 @@ fn sampled(
 }
 
 /// The pin's offset rail tangency, degrees (`offset_faces::TANGENCY_TOL_DEG`).
-const PIN_TANGENCY_DEG: f64 = 2.0;
+pub(crate) const PIN_TANGENCY_DEG: f64 = 2.0;
 
 /// The normal of the round `f` at the middle of an edge it shares with `support` (one of its
 /// rails), as the pin reads it at a rail's middle.
@@ -717,10 +717,45 @@ pub(crate) fn with_blends(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let mut carried = found(body, asks, Moves::Offset, cx)?;
+    let carried = found(body, asks, Moves::Offset, cx)?;
     if carried.is_empty() {
         return Ok(None);
     }
+    carried_offset(body, asks, carried, offsetting, None, cx)
+}
+
+/// A step on the body with its blends off and before the move, given the asks left on it:
+/// the body it leaves, its changes and work, or `None` where it declines.
+pub(crate) type Prepare<'p> =
+    &'p mut dyn FnMut(
+        &Brep,
+        &[(FaceId, Length)],
+        &mut Cx<'_>,
+    ) -> Result<Option<(Brep, Changes, u64)>, OffsetError>;
+
+/// The offset of `asks` as [`with_blends`] makes it, with `prepare` run on the body once the
+/// blends are off (or on `body` itself where none follows) and the move made on what it
+/// leaves; `None` where `prepare` declines.
+pub(crate) fn moved_prepared(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    prepare: Prepare<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let carried = found(body, asks, Moves::Offset, cx)?;
+    carried_offset(body, asks, carried, offsetting, Some(prepare), cx)
+}
+
+/// [`with_blends`] on the blends `carried`, `prepare` (if any) run before the move.
+fn carried_offset(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    mut carried: Vec<Carried>,
+    offsetting: Offsetting<'_>,
+    mut prepare: Option<Prepare<'_>>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
     // The rounds moved in place are asked with their supports, not taken off.
     let mut rounds: Vec<(FaceId, Length)> = Vec::new();
     carried.retain(|c| match c.route {
@@ -742,17 +777,44 @@ pub(crate) fn with_blends(
         }
     }
     let rounds: Vec<FaceId> = rounds.into_iter().map(|(f, _)| f).collect();
+    // The move on `from`, after `prepare`; `None` where it declines.
+    let mut step =
+        |from: &Brep, cx: &mut Cx<'_>| -> Result<Option<(Brep, Changes, u64)>, OffsetError> {
+            let Some(prepare) = prepare.as_mut() else {
+                let off = extend_resolved(from, &rest, &rounds, offsetting, cx)?;
+                return Ok(Some((off.body, off.changes, off.report.work)));
+            };
+            let Some((pre, pre_changes, pre_work)) = prepare(from, &rest, cx)? else {
+                return Ok(None);
+            };
+            let off = extend_resolved(&pre, &rest, &rounds, offsetting, cx)?;
+            let changes = pre_changes.then(off.changes, &off.body, |o| o);
+            Ok(Some((
+                off.body,
+                changes,
+                pre_work.saturating_add(off.report.work),
+            )))
+        };
     if carried.is_empty() {
-        return extend_resolved(body, &rest, &rounds, offsetting, cx).map(Some);
+        return Ok(
+            step(body, cx)?.map(|(b, changes, work)| Done::new(b, changes, Report::empty(work)))
+        );
     }
-    follow(body, &carried, cx, |removed, cx| {
+    let mut declined = false;
+    let done = follow(body, &carried, cx, |removed, cx| {
         if rest.is_empty() {
             return Ok(None);
         }
-        let off = extend_resolved(removed, &rest, &rounds, offsetting, cx)?;
-        Ok(Some((off.body, off.changes, off.report.work)))
-    })
-    .map(Some)
+        let moved = step(removed, cx)?;
+        // A declined step ends the route here, before the blends go back (the error is
+        // not passed on).
+        declined = moved.is_none();
+        moved.map(Some).ok_or(OffsetError::NoFaces)
+    });
+    if declined {
+        return Ok(None);
+    }
+    done.map(Some)
 }
 
 /// `body` with the faces `faces` turned by `turn` (a draft onto new surfaces), the blends on

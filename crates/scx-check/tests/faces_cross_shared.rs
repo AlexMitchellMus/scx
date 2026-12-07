@@ -522,8 +522,8 @@ fn found_within(b: &Brep, budget: u64) -> Findings {
 
 /// Walls that leave their shared edge smoothly and then cross, ten times the zone (1e-5) from
 /// it and more, are found to cross: they are not taken as apart for parting beside the edge (row
-/// PF965). Nearer than that the search leaves them undecided, never clean, and walls that turn
-/// back without reaching the flat one are clean.
+/// PF965); nearer than that, `walls_that_cross_within_a_few_zones_of_their_shared_edge_are_found`
+/// (row PF1813). Walls that turn back without reaching the flat one are clean.
 #[test]
 fn walls_that_cross_just_past_the_zone_of_their_shared_edge_are_found() {
     let allowed = 1e-5;
@@ -535,8 +535,6 @@ fn walls_that_cross_just_past_the_zone_of_their_shared_edge_are_found() {
         assert!(depth.lower() > allowed, "{back}: {depth:?}");
         assert!((witness.x + back).abs() < 1e-6 && witness.z.abs() < 1e-6);
     }
-    let f = found_within(&turned_back(1.5 * allowed), 200_000);
-    assert!(f.list.is_empty() && !f.undecided.is_empty(), "{f:?}");
     let f = found_within(&turned_back(-10.0 * allowed), 2_000_000);
     assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
 }
@@ -544,14 +542,16 @@ fn walls_that_cross_just_past_the_zone_of_their_shared_edge_are_found() {
 /// Walls that cross 1.5e-5 and 3e-5 from their shared straight edge (1.5 and 3 zones) are found
 /// to cross, as at 1e-4 and more (`walls_that_cross_just_past_the_zone_of_their_shared_edge_are_
 /// found`), with the depth past the zone and the witness on the line: the row's truth is the
-/// crossing the wall's own turn makes, `back` from the edge. Undecided today (`Exhausted`, as on
-/// main).
+/// crossing the wall's own turn makes, `back` from the edge, which the pin's surface
+/// intersection also finds (row PF1813). They were left undecided (`Exhausted` past 2e6 units)
+/// until the edge solve could exclude along the other surface's normal, the march could start on
+/// a piece's side it runs along, and a branch was cut as following the shared edge only where
+/// it lies on the faces' sheet beside it; now each is found within 2e5 units.
 #[test]
-#[ignore = "PF965 limit: undecided at 1.5e-5 and 3e-5 (new PF number asked 12-07)"]
 fn walls_that_cross_within_a_few_zones_of_their_shared_edge_are_found() {
     let allowed = 1e-5;
     for back in [1.5 * allowed, 3.0 * allowed] {
-        let f = found_within(&turned_back(back), 2_000_000);
+        let f = found_within(&turned_back(back), 200_000);
         let [Finding::FacesCross { witness, depth, .. }] = &f.list[..] else {
             panic!("{back}: {:?} {:?}", f.list, f.undecided);
         };
@@ -562,14 +562,15 @@ fn walls_that_cross_within_a_few_zones_of_their_shared_edge_are_found() {
 
 /// Walls at a crease that cross beside it are still found (row PF945): the bands along the
 /// edge are proved to hold only the edge's own touch, and the rest of each face is asked, so a
-/// crossing a millimetre or a tenth of one from the edge, halfway up the turned wall, is found
-/// within a small budget; turned past the flat face's edge it is clean. (A crossing a
-/// ten-thousandth from the edge, ten allowances, still runs the turned wall's side along the
-/// flat face and spends past this budget, as the whole pair did.)
+/// crossing a millimetre, a tenth or a ten-thousandth of one from the edge, halfway up the
+/// turned wall, is found within a small budget; turned ten allowances past the flat face's
+/// edge it is clean within it too. (The ten-thousandth, ten allowances, ran the turned wall's
+/// side along the flat face and spent past this budget until row PF1813 decided that side's
+/// seed solve along the flat face's normal.)
 #[test]
 fn walls_that_cross_beside_a_crease_are_found() {
     let allowed = 1e-5;
-    for back in [1e-3, 0.1] {
+    for back in [1e-4, 1e-3, 0.1] {
         let f = found_within(&turned_back_at(back, 1.0), 200_000);
         let [Finding::FacesCross { witness, depth, .. }] = &f.list[..] else {
             panic!("{back}: {:?} {:?}", f.list, f.undecided);
@@ -577,8 +578,7 @@ fn walls_that_cross_beside_a_crease_are_found() {
         assert!(depth.lower() > allowed, "{back}: {depth:?}");
         assert!((witness.x + back).abs() < 1e-6 && witness.z.abs() < 1e-6);
     }
-    // A near miss ten allowances past the edge takes the larger budget, as in the test above.
-    let f = found_within(&turned_back_at(-10.0 * allowed, 1.0), 2_000_000);
+    let f = found_within(&turned_back_at(-10.0 * allowed, 1.0), 200_000);
     assert!(f.list.is_empty() && f.undecided.is_empty(), "{f:?}");
 }
 
