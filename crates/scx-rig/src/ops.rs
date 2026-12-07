@@ -931,13 +931,30 @@ fn union_all(inputs: &[&Brep], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     booleaned(scx_boolean::boolean_all(first, rest, BooleanOp::Union, cx))
 }
 
-/// `blend_dropping`, `blend_setback(_open)`, `chamfer_sides`, `fillet_variable` and
+/// `blend_dropping`, `blend_setback`, `chamfer_sides`, `fillet_variable` and
 /// `fillet_two_distances` on one operand: `scx_blend::blend_with` of the asks [`crate::blend::asks`] reads from the call.
+/// `blend_setback_open` is the same blend with its set-back corners left open
+/// (`scx_blend::blend_open`, the pin's `Corners::Open`): the sheet, its holes the app's to fill
+/// (row PF1674).
 fn blend(op: &str, p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let [o] = inputs else {
         return Err(input(op, "one operand"));
     };
     let (asks, opts) = crate::blend::asks(op, p, *o, cx)?;
+    if op == "blend_setback_open" {
+        return scx_blend::blend_open(o.body, &asks, &opts, cx)
+            .map(|b| Ran {
+                body: b.done.body,
+                work: b.done.report.work,
+            })
+            .map_err(|e| match e {
+                scx_blend::OpenError::Blend(e) => landed(e.kind(), e.name()),
+                scx_blend::OpenError::NotADisc { .. } => {
+                    landed(e.kind(), "blend_open_corner_not_a_disc")
+                }
+                e => landed(e.kind(), &format!("blend_open {e:?}")),
+            });
+    }
     scx_blend::blend_with(o.body, &asks, &opts, cx)
         .map(|b| Ran {
             body: b.done.body,
