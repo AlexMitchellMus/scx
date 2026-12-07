@@ -296,3 +296,57 @@ fn the_scaled_contraction_does_not_depend_on_a_parameters_unit() {
     c[2] = [Ivl::from(0.0); 4];
     assert!(super::foot_scales(&c).is_none());
 }
+
+/// Row PF1988: a joint met where the round leaves its edge (the spine a NURBS line ending at
+/// `x = 1/2`, on the plate's knot line) is placed on the spine's end, which the net cuts at
+/// too, not at the middle of its crossing's box a few ulps beside it: the net across it then
+/// has no sliver span between the two, which the intersector cannot link through (the
+/// spline prism's top rim mitre on a support continued past its side, G1R).
+#[test]
+fn a_joint_met_at_the_spine_s_end_is_placed_on_it() {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::NurbsCurve;
+
+    use super::super::NetFit;
+
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 0.5, 0.5]).unwrap();
+    let spine = NurbsCurve::new(kv, vec![[0.0, R, R], [0.5, R, R]], None).unwrap();
+    for bend in [0.0, 1e-6, -1e-6] {
+        let b = Blend::new(
+            [
+                Support::new(Arc::new(plate(bend)), Side::Front, rail()),
+                Support::new(Arc::new(wall()), Side::Front, rail()),
+            ],
+            Curve::Nurbs(Arc::new(spine.clone())),
+            Size::Constant(Length::from_mm(R)),
+            Section::Circle,
+        )
+        .unwrap();
+        let seed = [Point2::new(0.5, (R + 1.0) / 3.0), Point2::new(0.5, -R)];
+        let Ok(j) = b.rail_joint(LINE, 0.5, seed, 1.0) else {
+            // a crease too long for one box is refused by name, never placed off its end
+            continue;
+        };
+        if holds(j.net.over().0, 0.5, 0.5) {
+            assert_eq!(j.t, 0.5, "{bend}: the joint is on the spine's end");
+        }
+        let along = Extent1d::new(0.3, 0.7).unwrap();
+        let net = b
+            .to_nurbs_across(
+                along,
+                &[j.net],
+                1e-7,
+                NetFit::Exact,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+        let shortest = net
+            .spans()
+            .iter()
+            .map(|s| s.along().length())
+            .fold(f64::INFINITY, f64::min);
+        assert!(shortest > 1e-9, "{bend}: a sliver span {shortest}");
+    }
+}

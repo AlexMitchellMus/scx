@@ -60417,3 +60417,43 @@ sampled: none. retries: none. slow-downs: none past 2x (1.44x the pin's op). sol
 - sampled: none. retries: none (the crossing is decided once, from the uv reading, before the one rebuild; `loops_hold` judges after, as before).
 - slow-downs: `replace_faces` reads the uv loops of each curved one-loop face met again once more (`uv_loop_crosses_itself`, then `loops_hold`): 5 and 15 degree cases (both build on main) +0.29M instructions per op (test 71.06M -> 71.64M for two ops; the op alone was 1.68M at LOL1-2, so about 1.17x). The 20 degree case: main refused at 9.0M (op alone), branch builds at 24.4M (op alone, best of 3 on one core, server-side), most of it `uv_boxes_apart` halving to the sharp corners and `one_way`'s passes. The pin refuses it. `// perf:` comments at both sites.
 - solidcore bugs: the pin refuses the turned top past the boss top (`LoopsCross`); truth is a valid solid (docs/12 entry owed under a new slug). pin-shape: none.
+
+## ledger-ssi-12 slice 1 as built (12-06, area-ledger-ssi12-1, PF1988 part 1)
+
+- PF1988 asked whether the trace must split at the C1 join that the pin's ruled (G1R) extension
+  leaves on a NURBS support. It already does: a knot line of the support is a `RailJoint`, and the
+  net is `C0` across it (research 80 `BL45c`). This is the pin's sided station. The mitre's refusal
+  (`spline_prism_rim` top rim, `Mitre{v5, Unresolved 2.8e-6}` with offset-32's WIP G1R default)
+  had a different cause:
+  - `Blend::rail_joint` put the joint at the middle of its proved box `P.t`, unless `P.t` held an
+    interior spine knot.
+  - The net also cuts at the spine's own domain ends inside the run (`net::cuts`: where the round
+    leaves its edge).
+  - The wall contact crosses the support's old side exactly at the edge's end, so the joint sat at
+    `-4.4e-17` beside the cut at `0`. That left a net span 4.4e-17 wide. The field trace's port
+    linking finds two partners across it and refuses (`zeros::link`).
+- Fix: `breaks::net_breaks` is now the one list of the net's first span ends (interior spine knots
+  and the spine's domain ends inside the run). `net::cuts` and the joint's placement both read it,
+  so a joint met in a box that holds the edge's end is placed on that end.
+- With offset-32's G1R commit on top, the top-rim test passes again (truth 2616.9008, 1e-10).
+  `traced_wall::a_round_on_a_traced_wall_takes_the_true_corner` r 2 still refuses (PF1988 part 2,
+  open):
+  - Where it fails: the cone-wall Boolean `B \ W` pairs the body's own cubic wall with W's wall
+    (`cone_wall::continued_net`, the same surface continued). The two are coincident, and the
+    field trace stalls `AlongRim` at the piece corner (u, v) = (0, 0), the wall's bottom corner
+    (10, 0.8, 0).
+  - It passes when the trace's support is the face's own net.
+  - The only difference between the two runs is ulp-level: the G1R knot removal rewrites the
+    join's control points, the rails move by ulps, and W's extent moves by ulps.
+  - So the fragile part is the coincident-wall pair in the field trace (scx-ssi `field`/`zeros`),
+    not the trace.
+  - A G1R variant that keeps the old boundary knot (bit-exact over the old domain) was tried. It
+    fails earlier, in the trace: `KnotLine` over the v = 0 line that the removal deletes on the
+    degree-1 direction. Not kept.
+- tests: scx-surface `blend::station::tests::a_joint_met_at_the_spine_s_end_is_placed_on_it` (a
+  NURBS spine ending on the plate's knot line, bend 0 and +-1e-6: the joint is at the spine's end
+  where its box holds it, and the net has no sliver span). It fails on main. Removed: none.
+- ledger rows moved: none (a PF fix inside scx code; no pin function changes state).
+- sampled: none. retries: none. slow-downs: none added (a list of at most two more cut points
+  read per joint; no new march or solve). Not measured: no corpus case changes route.
+- solidcore bugs: none. pin-shape: none.
