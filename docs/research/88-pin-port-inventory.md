@@ -58429,3 +58429,28 @@ Pin: `intersect/surface_intersector/p2.rs` `do_boundary_plane_test`, asked of th
 - Left: `cut_pinched_loop`'s two-lobe arm (brep row, not reached: no pin route makes a face of two lobes meeting at a point; scx's `part::Ring::write` would take the widest piece as outer and `judge_loops` refuse the face, where the pin leaves the pinch).
 - Tests: none (ledger only; the cases are pin_move_pm1_8c.rs, offset replay issue25285-*, as before). Removed: none.
 - sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
+## ledger-blend-39 port slice 1 as built (12-06)
+
+Builder ledger-blend-39, branch `area-ledger-blend39-1`. Test, ledger and docs only (no kernel code).
+
+- `finish_nx1_end` -> ported (no part left). Its last open arm was `squarest_end_face` on a curved end face: the
+  pick where the picked side edge use runs on the blend's own face (a slanted side's top edge under an upright),
+  both side edges cliffs, neither end face holding the other side edge. Probe: the fillets case
+  `report-chamfer-slanted-side-into-upright-corner` with its upright's square side `x = 10` made the cylinder of
+  radius `R` about the line `x = 10 - R, z = 29` along y (it touches `x = 10` along the chamfer's top edge, so the
+  vertex keeps its four edges and the pin takes this arm). The pin builds `R` 40, 50, 100 (takes off 2.832529801,
+  2.831978171, 2.830861594); scx builds the same volumes within 4e-10 by its end at two end faces neither
+  holding (fcorner10-2), Class::Solid. scx has one face and one edge fewer: the pin writes the cap as its own face on
+  a cone of half-angle 0 with the cylinder's frame and radius; scx's cap is part of the cylinder face, as both
+  merge it on a plane end face (docs/12 `curved-end-cap-own-face`, new, differences by choice).
+- `tangent_end_rib_with` -> ported (no part left). The rib cut short at `stop` (pin 785-818) is reached only from
+  `FilletCorner::seam_cap` (p5.rs: `stop` is Some only for `the_corner.seam_cap`, set by `roll_over_seam_end`,
+  #10876); scx builds that End by the ledge route (`rollover::ledge::ledges`), and
+  `10876-fillet-ledge-convex-and-concave-edges-at-bore-r0-5#3` builds to truth. The zero-speed rib (BP2-1) and the
+  order-1 sigma_lin arm (BP3-1) were ported earlier.
+- `create_noting_roll_overs`: unchanged; its one open branch is the closed Turn (PF1930, staffed elsewhere).
+- Tests: scx-blend tests/curved_upright_end.rs `a_chamfer_into_a_curved_upright_closes_on_its_cylinder_as_the_pin`
+  (pin volumes to 1e-8, the pin's counts less the cap face and its edge, one cylinder face, Class::Solid). The pin
+  has no test of the curved arm (its PR's test is the plane case, already in fillets_count). Removed: none.
+- Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs:
+  `curved-end-cap-own-face` (difference by choice). pin-shape: none.
