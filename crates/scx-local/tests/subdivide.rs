@@ -14,7 +14,9 @@
 //! - a plane face has no knots and is its one region;
 //! - closed iso lines: a cylinder wall cut at a height is two faces of half its area each,
 //!   the circle's vertex on the seam; a torus is cut along both its closed directions (2,
-//!   4 and 9 faces), a meridian at a quarter turn cutting off a quarter of the area.
+//!   4 and 9 faces), a meridian at a quarter turn cutting off a quarter of the area;
+//! - a sphere, whose face reaches both poles, cut along meridians and latitudes into lunes
+//!   and zones of the closed-form areas (row PF1173).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -280,4 +282,41 @@ fn given_knots_on_a_torus_cut_both_closed_directions() {
     let mut areas: Vec<f64> = r.faces.iter().map(|&g| one_area(&r.done.body, g)).collect();
     areas.sort_by(f64::total_cmp);
     assert!(rel(areas[0], whole / 4.0) < 1e-9, "{areas:?}");
+}
+
+#[test]
+fn given_knots_on_a_sphere_cut_through_its_poles() {
+    // A sphere's face reaches both poles, where no distance in uv bounds one on the surface:
+    // its meridians (open, pole to pole, parallel to the seam in uv) and its latitudes
+    // (closed, parallel to the pole lines) were each refused Undecided (row PF1173). Its uv
+    // is turns round the axis and half turns from pole to pole, both over [0, 1].
+    let made = scx_make::sphere(&plain(), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let (b, f) = (made.body, made.faces.face);
+    let whole = total_area(&b);
+    // Lunes of a quarter and three quarters; the equator's halves; both; then two meridians
+    // half a turn apart with the seam make lunes of 1/4, 1/2 and 1/4, halved by the equator.
+    for (u, v, parts) in [
+        (&[0.25][..], &[][..], &[0.25, 0.75][..]),
+        (&[][..], &[0.5][..], &[0.5, 0.5][..]),
+        (&[0.25][..], &[0.5][..], &[0.125, 0.125, 0.375, 0.375][..]),
+        (
+            &[0.25, 0.75][..],
+            &[0.5][..],
+            &[0.125, 0.125, 0.125, 0.125, 0.25, 0.25][..],
+        ),
+    ] {
+        let r = run(&b, f, &KnotLines::At { u, v }).unwrap();
+        assert_eq!(r.faces.len(), parts.len(), "{u:?} {v:?}");
+        assert!(rel(total_area(&r.done.body), whole) < 1e-9, "{u:?} {v:?}");
+        assert_eq!(class(&r.done.body), Class::Solid, "{u:?} {v:?}");
+        let mut areas: Vec<f64> = r.faces.iter().map(|&g| one_area(&r.done.body, g)).collect();
+        areas.sort_by(f64::total_cmp);
+        for (a, w) in areas.iter().zip(parts) {
+            assert!(rel(*a, whole * w) < 1e-9, "{u:?} {v:?}: {areas:?}");
+        }
+    }
+    // A latitude off the equator is one closed cut too.
+    let r = run(&b, f, &KnotLines::At { u: &[], v: &[0.25] }).unwrap();
+    assert_eq!(r.faces.len(), 2);
+    assert_eq!(class(&r.done.body), Class::Solid);
 }

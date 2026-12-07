@@ -37,6 +37,8 @@ use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
@@ -238,10 +240,11 @@ fn rims(view: Face<'_>) -> Vec<Rim> {
 
 /// How far apart in uv two boxes may stand and still hold points within `coin` of each
 /// other on the surface: `coin` over the surface's slowest speed on a 5 by 5 grid of the
-/// face's uv box, four times over; the box's size where the surface stops there (a pole).
-pub(crate) fn uv_slack(view: Face<'_>, coin: f64) -> f64 {
+/// face's uv box, four times over. `None` where the surface stops there (a pole): no
+/// distance in uv bounds one on the surface, and [`meets`] tells boxes apart in space.
+pub(crate) fn uv_slack(view: Face<'_>, coin: f64) -> Option<f64> {
     let Some(b) = view.uv_box() else {
-        return coin;
+        return Some(coin);
     };
     let (u, v) = (b.x_interval(), b.y_interval());
     let mut slow = f64::INFINITY;
@@ -259,21 +262,26 @@ pub(crate) fn uv_slack(view: Face<'_>, coin: f64) -> f64 {
             }
         }
     }
-    if slow > 0.0 && slow.is_finite() {
-        4.0 * coin / slow
-    } else {
-        u.length().max(v.length())
-    }
+    (slow > 0.0 && slow.is_finite()).then(|| 4.0 * coin / slow)
 }
 
 /// Where the pcurves `c[0]` over `t[0]` and `c[1]` over `t[1]` meet: each meet's parameter
 /// on both, by halving (the module's step 2). `None` where a pair of ranges stays singular
 /// to the last halving, or the pairs run past [`PAIRS`].
+///
+/// With no `slack` (a face reaching a pole, [`uv_slack`]) a pair is told apart by the
+/// surface's certified boxes over its ranges ([`Surface::box_over`]) standing more than
+/// `coin` apart in space, and a singular pair whose boxes both lie within `2 coin` of a pole
+/// meets there: in uv the pole is a line, along which two curves to it need not meet,
+/// and two meridians run parallel to it (row PF1173). The reach is a meet's: one curve's
+/// point within `coin` of the pole, the other's within `coin` of it. Each curve's parameter
+/// there is the end of its span or range nearest the pole (a curve to the pole ends on it),
+/// kept where the two points are within `coin`, so every such pair gives the one meet.
 pub(crate) fn meets(
     c: [&Curve2; 2],
     t: [Extent1d; 2],
     surface: &Surface,
-    slack: f64,
+    slack: Option<f64>,
     coin: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -282,6 +290,16 @@ pub(crate) fn meets(
     if let Some(end) = end_to_end(c, t, surface, coin) {
         return Ok(Some(vec![end]));
     }
+    let poles: Vec<Point3> = if slack.is_none() {
+        surface
+            .pole_lines()
+            .into_iter()
+            .flatten()
+            .map(|p| p.point)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut found: Vec<(f64, f64)> = Vec::new();
     let mut stack = vec![([t[0].min(), t[0].max()], [t[1].min(), t[1].max()], 0_u32)];
     let mut looked = 0_usize;
@@ -293,15 +311,47 @@ pub(crate) fn meets(
         budget.charge(1)?;
         stop.check()?;
         let (ba, bb) = (a.enclose_over(sa[0], sa[1]), b.enclose_over(sb[0], sb[1]));
-        if apart(ba, bb, slack) {
-            continue;
-        }
+        let spaced = match slack {
+            Some(slack) => {
+                if apart(ba, bb, slack) {
+                    continue;
+                }
+                None
+            }
+            None => match (space_box(surface, ba), space_box(surface, bb)) {
+                (Some(ka), Some(kb)) => {
+                    if ka.min_distance(&kb) > coin {
+                        continue;
+                    }
+                    Some((ka, kb))
+                }
+                _ => None,
+            },
+        };
         let (ja, jb) = (
             a.enclose_jet_over(sa[0], sa[1]).d[0],
             b.enclose_jet_over(sb[0], sb[1]).d[0],
         );
         let det = ja.x * jb.y - ja.y * jb.x;
-        if det.lo > 0.0 || det.hi < 0.0 {
+        let singular = !(det.lo > 0.0 || det.hi < 0.0);
+        if singular
+            && let Some((ka, kb)) = spaced
+            && let Some(pole) = poles.iter().copied().find(|&p| {
+                ka.max_distance_to_point(p) <= 2.0 * coin
+                    && kb.max_distance_to_point(p) <= 2.0 * coin
+            })
+        {
+            let (s, u) = (
+                nearest(a, sa, t[0], surface, pole),
+                nearest(b, sb, t[1], surface, pole),
+            );
+            let (p, q) = (surface.point(a.point(s)), surface.point(b.point(u)));
+            if p.distance(q) <= coin {
+                found.push((s, u));
+            }
+            continue;
+        }
+        if !singular {
             // At most one meet here: Newton's from the middle, kept on both surfaces' points.
             if let Some((s, u)) = newton(a, b, sa, sb, [t[0], t[1]]) {
                 let (p, q) = (surface.point(a.point(s)), surface.point(b.point(u)));
@@ -363,6 +413,21 @@ fn end_to_end(
             sa * sb * da.dot(db) < 0.0 && p.distance(q) <= coin
         })
         .map(|((s, _), (u, _))| (s, u))
+}
+
+/// The surface's certified box in space over the uv box `b`; `None` where it has none.
+fn space_box(surface: &Surface, b: Point2<Ivl>) -> Option<Extent3d> {
+    surface.box_over(Extent2d::from_bounds(b.x.lo, b.y.lo, b.x.hi, b.y.hi)?)
+}
+
+/// The parameter of `c` nearest `pole` in space among the ends of its range `r` and of
+/// its whole span `whole`.
+fn nearest(c: &Curve2, r: [f64; 2], whole: Extent1d, surface: &Surface, pole: Point3) -> f64 {
+    [whole.min(), whole.max(), r[0], r[1]]
+        .into_iter()
+        .map(|s| (surface.point(c.point(s)).distance(pole), s))
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map_or(r[0], |(_, s)| s)
 }
 
 /// Whether two boxes stand more than `slack` apart in either coordinate.

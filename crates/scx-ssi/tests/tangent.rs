@@ -23,6 +23,7 @@ use scx_num::fmath::hypot;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
 use scx_ssi::analytic::{Contact, Intersection};
 use scx_ssi::general::{Branch, CurveBound, Ends, NodeKind, Traced};
 use scx_ssi::{Answer, SsiError, intersect};
@@ -370,7 +371,7 @@ fn a_contact_line_is_refitted() {
                 let off = (0..=1000)
                     .map(|i| {
                         let t = d.min() + (d.max() - d.min()) * f64::from(i) / 1000.0;
-                        let [x, y, w] = curve.point(t, scx_nurbs::Approach::Above).unwrap();
+                        let [x, y, w] = curve.point(t, Approach::Above).unwrap();
                         hypot(hypot(x, y) - r, w - z)
                     })
                     .fold(0.0_f64, f64::max);
@@ -390,10 +391,10 @@ fn a_contact_line_is_refitted() {
 /// node open (research 73 §38); its relative second fundamental form is certified
 /// indefinite, so it is a crossing, and the march traces the branches through it, the same
 /// way on a second run (row PF1102, 12-05 ruling): every node is a crossing node of the
-/// answer. Before, each refused `Unresolved` where it lies. One form still refuses there,
-/// as before: the analytic torus against the plane's net, whose march stalls where the
-/// circles pass the torus's corner of both seams, (4, 0, 0) (the march's, not the node's;
-/// the torus's net, with its seams elsewhere, traces).
+/// answer. Before, each refused `Unresolved` where it lies. The analytic torus against the
+/// plane's net refused there too until row PF1165: its march started from a seed at the
+/// torus's corner of both seams, (4, 0, 0), off the extent by rounding, and stalled there.
+/// The circles (centres (+-1, 0, 0), radius 3, in the plane) hold every traced point.
 #[test]
 fn crossing_nodes_are_traced_through() {
     let c1 = cylinder(
@@ -443,21 +444,26 @@ fn crossing_nodes_are_traced_through() {
             let (r, _) = ask(&f);
             let (again, _) = ask(&f);
             assert_eq!(format!("{r:?}"), format!("{again:?}"), "{}", f.0);
-            let t = match r {
-                Ok(Answer::Traced(t)) => t,
-                Err(SsiError::Unresolved { at, .. })
-                    if core::ptr::eq(a, &raw const ring) && f.0 == "field" =>
-                {
-                    let d = nodes
-                        .iter()
-                        .map(|q| (at - *q).length())
-                        .fold(f64::MAX, f64::min);
-                    assert!(d <= 1e-3, "refused at {at:?}, {d} from a node");
-                    continue;
-                }
-                r => panic!("{}: {r:?}", f.0),
+            let Ok(Answer::Traced(t)) = r else {
+                panic!("{}: {r:?}", f.0)
             };
             assert!(!t.branches.is_empty(), "{}", f.0);
+            if core::ptr::eq(a, &raw const ring) {
+                for br in &t.branches {
+                    let d = br.curve.domain();
+                    for i in 0..=64 {
+                        let s = d.min() + d.length() * f64::from(i) / 64.0;
+                        let [x, y, z] = br.curve.point(s, Approach::Above).unwrap();
+                        let q = p(x, y, z);
+                        let off = [-1.0, 1.0]
+                            .map(|c| ((q - p(c, 0.0, 0.0)).length() - 3.0).abs())
+                            .into_iter()
+                            .fold(f64::MAX, f64::min)
+                            .max(n.dot(q - p(0.0, 0.0, 0.0)).abs());
+                        assert!(off <= TOL, "{}: {q:?} {off} off the circles", f.0);
+                    }
+                }
+            }
             for q in nodes {
                 let d = t
                     .nodes
