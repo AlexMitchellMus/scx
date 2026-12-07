@@ -580,6 +580,11 @@ fn a_hole_s_rounded_rim_shelled_past_its_round_is_dropped() {
 /// NURBS face beside the rounds, meeting the end walls at sharp vertical edges (the kept
 /// edges run on to the top).
 fn spline_prism() -> Brep {
+    spline_prism_rounded(true)
+}
+
+/// The spline prism rounded by 1 on its top rim (`top_only`) or on every edge.
+fn spline_prism_rounded(top_only: bool) -> Brep {
     use scx_make::Span;
     use scx_num::vector2d::Point2;
     use scx_planar::{Region, Segment};
@@ -605,10 +610,11 @@ fn spline_prism() -> Brep {
         edges: prism
             .edges()
             .filter(|e| {
-                e.geometry()
-                    .ends
-                    .iter()
-                    .all(|&v| (prism.vertex(v).unwrap().point().z - 10.0).abs() < 1e-9)
+                !top_only
+                    || e.geometry()
+                        .ends
+                        .iter()
+                        .all(|&v| (prism.vertex(v).unwrap().point().z - 10.0).abs() < 1e-9)
             })
             .map(scx_brep::Edge::id)
             .collect(),
@@ -686,6 +692,30 @@ fn a_spline_prism_s_rim_rounded_shelled_past_its_rounds() {
     assert!(
         (cavity - 912.6977151810).abs() <= 1e-7 * want,
         "the pin's: {cavity}"
+    );
+    assert_eq!(class(&made.body), Class::Solid);
+}
+
+/// The spline prism rounded 1 on every edge (the pin's 2599.4943393498), shelled 2 inward:
+/// every round is no larger than the wall and drops, so the cavity is the sharp prism's
+/// offset, its profile inset by 2 from z = 2 to 8, as for the top-rim prism. The pin's shell
+/// is 1686.7966241689, a cavity of 912.6977151809.
+#[test]
+fn a_spline_prism_rounded_all_round_shelled_past_its_rounds() {
+    let b = spline_prism_rounded(false);
+    let body = vol(&b);
+    assert!(
+        (body - 2599.4943393498).abs() <= 1e-7 * body,
+        "the body: {body}"
+    );
+    let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx)).unwrap();
+    let cavity = body - vol(&made.body);
+    let want = 6.0 * spline_inset_area(2.0);
+    assert!((cavity - want).abs() <= 1e-7 * want, "{cavity} vs {want}");
+    assert!(
+        (vol(&made.body) - 1686.7966241689).abs() <= 1e-7 * want,
+        "the pin's: {}",
+        vol(&made.body)
     );
     assert_eq!(class(&made.body), Class::Solid);
 }

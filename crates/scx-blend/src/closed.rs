@@ -91,6 +91,7 @@ use scx_surface::{
 use crate::leave::{self, Candidate};
 use crate::{Leave, TraceEnd, TraceError};
 
+pub(crate) mod mitre;
 pub(crate) mod past_end;
 pub(crate) mod still;
 
@@ -402,11 +403,15 @@ pub(crate) struct Made {
     pub(crate) rails: [[f64; 2]; 2],
     pub(crate) ends: [[TraceEnd; 2]; 2],
     pub(crate) blend: Blend,
-    pub(crate) exact: ExactRound,
+    /// The round's analytic surface; `None` on a mitre seam ([`mitre`]), whose round is the
+    /// net over its exact rails.
+    pub(crate) exact: Option<ExactRound>,
     pub(crate) closed: Closed,
     /// The proof owed where the run's ball was read by its face's curvature (a still ball
     /// on a NURBS face, [`still`]).
     pub(crate) sampled: Option<scx_num::cert::Owed>,
+    /// A mitre seam's closing piece at its tip ([`mitre::close`]), with the end it closes.
+    pub(crate) close: Option<(usize, scx_surface::blend::TangentClose)>,
 }
 
 /// The ball's centre along the spine.
@@ -494,10 +499,18 @@ pub(crate) fn run(
         Some(_) => None,
         None => match still::turned(ask, &side, budget, stop)? {
             Some(t) => Some(t),
-            None => still::lune(ask, &side, budget, stop)?.map(|(t, end)| {
-                tip = Some(end);
-                t
-            }),
+            None => match still::lune(ask, &side, budget, stop)? {
+                Some((t, end)) => {
+                    tip = Some(end);
+                    Some(t)
+                }
+                // a mitre seam between two cylinders of one radius: exact ellipse rails on
+                // the centre's ellipse, vanishing at the seam's tip (row `PF1862`)
+                None => mitre::ellipse(ask, &side, budget, stop)?.map(|(t, end)| {
+                    tip = Some(end);
+                    t
+                }),
+            },
         },
     };
     let margin = ask.body.edge(ask.edge).map_or(0.0, |e| {
@@ -553,7 +566,7 @@ pub(crate) fn run(
             sampled: owed,
         }) => {
             shape = Some(turned);
-            centre = Some(c);
+            centre = c;
             sampled = owed;
             own = blend;
             &Ask {
@@ -796,9 +809,27 @@ pub(crate) fn run(
     };
     let out = Blend::new(pair, spine.clone(), blend.size(), blend.section())
         .map_err(|cause| TraceError::Blend { cause })?;
-    let Some(exact) = round.or_else(|| out.exact()) else {
-        return Ok(None);
-    };
+    // a run with no analytic round is closed form only on a mitre seam's exact rails: its
+    // face is the net over them (row `PF1862`)
+    let exact = round.or_else(|| out.exact());
+    let mut bound = bound;
+    let mut close = None;
+    if exact.is_none() {
+        // a mitre seam's net closes on its tip by the pin's tangent piece, from a knot
+        // placed from the closed form (ruled 12-07, option (a))
+        let (Some(end), None) = (tip, centre) else {
+            return Ok(None);
+        };
+        let (Some(&t_tip), Some(&t_far)) = (ask.lims.get(end), ask.lims.get(1 - end)) else {
+            return Ok(None);
+        };
+        let room = ask.tol - bound;
+        let Some((piece, gap)) = mitre::close(ask, &out, &rails3, (t_tip, t_far), room)? else {
+            return Ok(None);
+        };
+        bound = up(bound + gap);
+        close = Some((end, piece));
+    }
     Ok(Some(Made {
         lims: ask.lims,
         rails,
@@ -812,6 +843,7 @@ pub(crate) fn run(
             still: centre,
         },
         sampled,
+        close,
     }))
 }
 

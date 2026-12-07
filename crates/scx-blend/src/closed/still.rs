@@ -62,7 +62,8 @@ mod focal;
 /// The run along the ball's great circle: its blend on that spine, its limits and middle
 /// there, and its shape.
 pub(super) struct Turned {
-    pub(super) centre: Point3,
+    /// The still ball's centre; `None` for a run whose centre moves ([`super::mitre`]).
+    pub(super) centre: Option<Point3>,
     pub(super) blend: Blend,
     pub(super) lims: [f64; 2],
     pub(super) tm: f64,
@@ -171,7 +172,7 @@ pub(super) fn turned(
     let mut rails = vec![Rail3::Curve(spine)];
     rails.insert(pk, Rail3::Point);
     Ok(Some(Turned {
-        centre: c,
+        centre: Some(c),
         blend,
         lims,
         tm: half,
@@ -359,7 +360,7 @@ pub(super) fn lune(
     let [r0, r1] = rails;
     Ok(Some((
         Turned {
-            centre: c,
+            centre: Some(c),
             blend,
             lims,
             tm: half,
@@ -849,7 +850,7 @@ fn recognised(
 
 /// Whether the rail's end `p` is on an edge of the collapsed face out of the vertex `v`,
 /// other than the asked one: the face is then trimmed along that edge to the rail.
-fn on_rim(
+pub(super) fn on_rim(
     ask: &Ask<'_, '_>,
     k: usize,
     v: VertexId,

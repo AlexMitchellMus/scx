@@ -29,8 +29,13 @@
 //!   centre and radius within the zone of the meridian's);
 //! - exactly one end of the seam is inside the group: every other edge there is an edge
 //!   inside ([`super::inside`]);
-//! - on a sphere, a crossing lies before the pole the run-on goes towards (past it the
-//!   meridian leaves the half-plane): one that meets the pole first is not ported yet;
+//! - on a sphere, a crossing or a vertex of the group's boundary lies on the run-on no
+//!   farther than the pole it goes towards (past it the meridian leaves the half-plane). The
+//!   pole itself is such a vertex where the group's boundary meets there (a quarter of a ball
+//!   whose meridian edges meet at its pole, PF1942); its face's loop passes the pole along a
+//!   collapsed edge, the pole's line in uv, and the run-on arrives inside that line, which
+//!   is cut in two where it arrives (the pin's `split_at_seam` cutting the face's degenerate
+//!   trim on the pole's line where the seam's line meets it);
 //! - the crossings of the ruling with the group's boundary edges are certified counts
 //!   ([`scx_brep::seam::crossings`]), the nearest one past the inner vertex lies strictly
 //!   inside its edge and farther than the zone from every other, and the face that edge bounds
@@ -179,11 +184,61 @@ struct Found {
 }
 
 /// The run-on's last piece where it ends at a vertex of the group's boundary `at`, splitting
-/// no edge: it lies in the face `face`, whose loop `lp` it cuts in two.
+/// no edge: it lies in the face `face`, whose loop `lp` it cuts in two. Where `at` is a
+/// sphere's pole the loop passes as a collapsed edge's use, `pole` is that use's place: the
+/// piece arrives inside the pole's line in uv, which is cut in two there (the pin's pole end,
+/// below).
 struct Corner {
     at: VertexId,
     face: FaceId,
     lp: usize,
+    pole: Option<usize>,
+}
+
+/// How a loop arrives at the vertex a piece of the run-on ends at ([`arrival`]).
+#[derive(Clone, Copy)]
+enum Arrival {
+    /// One use arrives at it.
+    Once,
+    /// Two arrive, once along a curve and then along the collapsed edge at this place, the
+    /// pole's line in uv (the pin's `complete_merged_face_seam` meets a sphere's pole so:
+    /// `split_at_seam` cuts the face's degenerate trim on the pole's line where the seam's
+    /// line meets it).
+    AtPole(usize),
+}
+
+impl Arrival {
+    /// The collapsed use to cut, if any.
+    const fn pole(self) -> Option<usize> {
+        match self {
+            Self::Once => None,
+            Self::AtPole(i) => Some(i),
+        }
+    }
+}
+
+/// How the loop `lp` arrives at `w` to be cut there; `None` where it does not arrive at it
+/// in one of those two ways.
+fn arrival(m: &Imprint, lp: &LoopRecord, w: VertexId) -> Option<Arrival> {
+    let mut at = lp.uses.iter().enumerate().filter(|(_, u)| {
+        m.draft
+            .edge(u.edge)
+            .is_some_and(|g| g.geometry().end(u.sense) == w)
+    });
+    let collapsed = |e: EdgeId| {
+        m.draft
+            .edge(e)
+            .is_some_and(|g| matches!(g.shape(), Some(EdgeShape::Collapsed)))
+    };
+    match (at.next(), at.next(), at.next()) {
+        (Some(_), None, None) => Some(Arrival::Once),
+        (Some((i, a)), Some((j, b)), None) => match (collapsed(a.edge), collapsed(b.edge)) {
+            (true, false) => Some(Arrival::AtPole(i)),
+            (false, true) => Some(Arrival::AtPole(j)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// One piece of the run-on: it ends where it crosses `edge` at `t`, and lies in the face
@@ -554,19 +609,25 @@ fn proved(m: &Imprint, faces: &[FaceId], sh: &Shape, zone: f64) -> Result<Found,
                 .filter(|f| members.contains(f) && before.is_none_or(|b| b.face != *f))
                 .collect();
             let mut found = near.into_iter().filter_map(|f| {
-                let lp = m.draft.face(f)?.record().loops.iter().position(|l| {
-                    l.uses.iter().filter(|u| at(u, w)).count() == 1
-                        && l.uses.iter().filter(|u| from(u)).count() == 1
+                let loops = &m.draft.face(f)?.record().loops;
+                let (lp, pole) = loops.iter().enumerate().find_map(|(i, l)| {
+                    let pole = arrival(m, l, w)?.pole();
+                    (l.uses.iter().filter(|u| from(u)).count() == 1).then_some((i, pole))
                 })?;
-                Some((f, lp))
+                Some((f, lp, pole))
             });
-            let (Some((face, lp)), None) = (found.next(), found.next()) else {
+            let (Some((face, lp, pole)), None) = (found.next(), found.next()) else {
                 return Err(false);
             };
             if steps.iter().any(|s| s.face == face) {
                 return Err(false);
             }
-            Some(Corner { at: w, face, lp })
+            Some(Corner {
+                at: w,
+                face,
+                lp,
+                pole,
+            })
         }
     };
     Ok(Found {
@@ -603,16 +664,17 @@ fn write(
         faces: BTreeMap::new(),
         edges: f.along.clone(),
     };
-    let mut pieces: Vec<(FaceId, usize)> = f.steps.iter().map(|s| (s.face, s.lp)).collect();
+    let mut pieces: Vec<(FaceId, usize, Option<usize>)> =
+        f.steps.iter().map(|s| (s.face, s.lp, None)).collect();
     if let Some(corner) = &f.corner {
         stops.push(corner.at);
-        pieces.push((corner.face, corner.lp));
+        pieces.push((corner.face, corner.lp, corner.pole));
     }
-    for (&(face, lp), ends) in pieces.iter().zip(stops.windows(2)) {
+    for (&(face, lp, pole), ends) in pieces.iter().zip(stops.windows(2)) {
         let &[v, c] = ends else {
             return Err(defect());
         };
-        match piece(m, f, (face, lp), p0, [v, c], doc)? {
+        match piece(m, f, (face, lp, pole), p0, [v, c], doc)? {
             Ok((edge, loops)) => {
                 cut.edges.push(edge);
                 cut.faces.insert(face, loops);
@@ -624,11 +686,16 @@ fn write(
 }
 
 /// One piece of the run-on, from `c` back to `v` (`p0` the run's start), and the loops of the
-/// face `on` with its loop `lp` cut in two at the piece's ends.
+/// face `on` with its loop `lp` cut in two at the piece's ends. Where the loop passes `c` as
+/// a sphere's pole along the collapsed edge's use at `pole` ([`arrival`]), that use is cut in
+/// two: a new collapsed edge at the pole follows it, and the piece arrives between them, as
+/// the pin's `split_at_seam` cuts the pole's degenerate trim where the seam's line meets it.
+/// Each new loop then passes the pole once along its own part of the pole's line, which the
+/// exact writer places from its neighbours.
 fn piece(
     m: &mut Imprint,
     f: &Found,
-    (on, lp): (FaceId, usize),
+    (on, lp, pole): (FaceId, usize, Option<usize>),
     p0: Point3,
     [v, c]: [VertexId; 2],
     doc: Document,
@@ -642,11 +709,18 @@ fn piece(
         },
         Ruling::Arc { centre, r, s, .. } => {
             // From `c` back to `v`, against the run: the meridian turned the run's other way
-            // (`y` = `-s` times the half-plane's z), so its angle rises from `c`.
+            // (`-s` times the half-plane's z as its y), so its angle rises from `c`. Its frame
+            // is the half-plane's turned up (normal x cross z, `y` along z) whichever way the
+            // run goes, the sense carrying `-s`: the seam's own circle has that normal, and
+            // the join reads two arcs as one circle only where their frames agree.
             let (x, z) = (f.frame.x().as_vec(), f.frame.z().as_vec());
-            let frame =
-                scx_num::frame::Frame::new(centre, x.cross(z) * -s, x).ok_or_else(defect)?;
-            let circle = Circle::new(frame, scx_num::units::Length::from_mm(r), Sense::Forward)
+            let frame = scx_num::frame::Frame::new(centre, x.cross(z), x).ok_or_else(defect)?;
+            let sense = if s < 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            let circle = Circle::new(frame, scx_num::units::Length::from_mm(r), sense)
                 .map_err(|_| defect())?;
             let from = -s * phi(&f.frame, centre, pc);
             let travel = |p: Point3| f.ruling.travel(&f.frame, p0, p).ok_or_else(defect);
@@ -665,8 +739,8 @@ fn piece(
     let surface = face.surface().clone();
     let mut loops = face.record().loops.clone();
     let at_lp = lp;
-    let lp = loops.get(at_lp).ok_or_else(defect)?;
-    let arrive = |w: VertexId| {
+    let mut lp = loops.get(at_lp).ok_or_else(defect)?.clone();
+    let arrive = |lp: &LoopRecord, w: VertexId| {
         let mut at = lp.uses.iter().enumerate().filter(|(_, u)| {
             m.draft
                 .edge(u.edge)
@@ -677,8 +751,24 @@ fn piece(
             _ => None,
         }
     };
-    let (Some(ic), Some(iv)) = (arrive(c), arrive(v)) else {
-        return Err(defect());
+    let iv = arrive(&lp, v).ok_or_else(defect)?;
+    let ic = match pole {
+        None => arrive(&lp, c).ok_or_else(defect)?,
+        Some(i) => {
+            let mut second = lp.uses.get(i).ok_or_else(defect)?.clone();
+            let half = m
+                .draft
+                .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [c, c]))
+                .map_err(|_| defect())?;
+            second.edge = half;
+            lp.uses.insert(i + 1, second);
+            i
+        }
+    };
+    let iv = if pole.is_some_and(|i| iv > i) {
+        iv + 1
+    } else {
+        iv
     };
     let mut written = match m.draft.exact_loops(
         &surface,
