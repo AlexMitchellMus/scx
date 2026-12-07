@@ -2138,6 +2138,15 @@ Evidence: scx-blend tests/two_distance_conic.rs `two_distance_fillet_refuses_fac
 
 Evidence: scx-blend tests/spline_prism_rim.rs `a_spline_prism_s_top_rim_round_takes_off_the_eroded_profile` (row PF1934).
 
+### `sphere-quarter-union-inside-out`
+
+**The pin's union of a ball's lower quarter with the same ball's upper half, quarter first, gives a body its own mass refuses.** The ball of radius 8 about (40, 8, 10) (`make_sphere` at the origin, not turned, then moved); its lower quarter is its intersection with the box 20 x 20 x 10 turned -45 degrees about z with its corner at (40, 8, 0) (the wedge between the half-planes at -45 and 45 degrees, z below 10); the upper half is the same ball turned by pi about z intersected with the box from (20, -12, 10) of size 40 x 40 x 10. The quarter's sphere face holds its seam.
+- The truth: five quarters of a half ball, 2/3 pi 8^3 x 1.25 = 1340.41286553164 mm^3, one solid.
+- The pin (303f928276, probe): the union quarter first answers a body (4 faces, 8 edges, 6 vertices) whose `mass_properties` refuses it ("nonpositive mass or volume"); the other order builds 1340.4128655316454. With the quarter cut from the turned ball (its seam off the quarter) both orders build the truth.
+- scx: both orders build one solid of 4 faces and the truth's volume.
+
+Evidence: scx-boolean tests/sphere_run_on.rs `a_quarter_holding_its_own_seam_joins_the_upper_half` (row PF1942).
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
