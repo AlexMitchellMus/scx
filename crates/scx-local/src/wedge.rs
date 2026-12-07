@@ -380,14 +380,32 @@ pub(crate) fn operand_faces_as(
     changes: &mut Changes,
     map: impl Fn(scx_brep::Operand, FaceId) -> Option<FaceId>,
 ) {
+    operand_as(changes, |op, x| match x {
+        Entity::Face(g) => map(op, g).map(Origin::Face).into_iter().collect(),
+        _ => Vec::new(),
+    });
+}
+
+/// [`operand_faces_as`] for any kind: an operand entity stands for the body's entities `map`
+/// names (as many as it names), or is new where it names none.
+pub(crate) fn operand_as(
+    changes: &mut Changes,
+    map: impl Fn(scx_brep::Operand, Entity) -> Vec<Origin>,
+) {
     let map = |o: &Origin| match *o {
-        Origin::Operand(op, Entity::Face(g)) => map(op, g).map_or(Origin::Free, Origin::Face),
-        Origin::Operand(..) => Origin::Free,
-        o => o,
+        Origin::Operand(op, x) => {
+            let named = map(op, x);
+            if named.is_empty() {
+                vec![Origin::Free]
+            } else {
+                named
+            }
+        }
+        o => vec![o],
     };
-    let fix = |os: &mut Origins| *os = Origins::new(os.iter().map(map).collect());
+    let fix = |os: &mut Origins| *os = Origins::new(os.iter().flat_map(map).collect());
     let taken = |t: &mut Vec<Origin>| {
-        let mut out: Vec<Origin> = t.iter().map(map).collect();
+        let mut out: Vec<Origin> = t.iter().flat_map(map).collect();
         out.sort_unstable();
         out.dedup();
         *t = out;

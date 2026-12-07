@@ -2003,6 +2003,15 @@ Evidence: scx-step `geom::breaks::tests::lines_without_support_are_dropped_exact
 
 Evidence: pin probe (step-reweight1, 303f928276), research 88 "step-reweight1 slice 1 as built".
 
+### `fill-crown-spoke-kink`
+
+**The pin's crowned general fill kinks across the spokes between its patches.** `geom` `fill_iso::crowned` moves each control point clear of the held rows along its own patch's normal at its Greville abscissae, a shared point once. Across a spoke (between a ring patch and its neighbour or the inner patch, or between two patches about a centre) the rows beside the shared one move along different normals by different bumps, so the patches no longer meet tangent there. The pin measures it again (`measure`) but checks only the points, so the kink is returned at any continuity asked, only reported in `PatchReport::normal_deviation_deg`.
+- The truth: a G1 fill's patches meet tangent across their own joins (the uncrowned fill holds them within the angle tolerance, 0.05 degree).
+- The pin (303f928276, probe on the 20 mm cylinder's end, its rim in the ring layout, no guides): G1 crown 0.25 reports 14.55 degrees, crown -0.25 60.78 degrees; G2 crown 0.25 24.08 degrees, -0.25 94.65 (129.59 at any station). The walls are held. The one-patch box top has no spokes and no kink (0.037 degree).
+- scx (PF1848, sc-fix14 slice 1): the pin's crown as written, for parity; the spoke joins' proved angles (`Hole::inner`) are the pin's within a few hundredths of a radian (0.250, 1.056, 0.421, 2.474 rad), so the kink is reported, not hidden. A crown that moves the rows beside a spoke together (one normal per spoke) is post-parity work.
+
+Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_crowned_is_the_pins_ring_crowned`; research 88 "sc-fix14 port slice 1 as built".
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

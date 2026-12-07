@@ -47,12 +47,12 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, Section, Size, Still, Support};
+use scx_surface::blend::{Blend, ExactRound, Section, Size, Still, Support};
 use scx_surface::{Recognized, Surface, recognize};
 
 use super::{
-    Ask, ON_RADIUS, Pole, ROUNDING, Rail3, SHARE, Shape, constant2, foot_on, held_on, pole_sphere,
-    surface_err, up,
+    Ask, ON_RADIUS, Pole, ROUNDING, Rail3, SHARE, Shape, constant2, foot_on, held_on, mirrored,
+    pole_sphere, surface_err, up,
 };
 use crate::chain::curve_of;
 use crate::{Run, TraceError};
@@ -187,6 +187,191 @@ pub(super) fn turned(
         },
         sampled: focal.then_some(focal::OWED),
     }))
+}
+
+/// The still ball between two cylinders of its radius whose axes meet (pin #26424, the
+/// pin's two collapsed `Line` offsets classified as one fixed point ball by `lines_meet` in
+/// `fillet_exact::fixed_centre`, `ball_zone_state`'s `ClosedPointBall`): the ball touches
+/// each cylinder along its great circle square to that cylinder's axis, and its round is
+/// the lune of the sphere between those two circles. Two cylinders of one radius whose axes
+/// meet are mirror images in a plane bisecting the axes; the edge (their crossing, a mitre's
+/// seam) lies in one such plane, and the lune is symmetric in it.
+///
+/// The run is taken along the great circle on support 0, as [`turned`] takes one collapsed
+/// face's, and the rail on support 1 is that circle's mirror image, on the same parameter.
+/// The two circles meet at the edge's one end that is on both (the lune's tip, where the
+/// round vanishes: [`TraceEnd::Vanishes`](crate::TraceEnd::Vanishes)); the edge's other end
+/// is joined to the next link, whose section there holds the centre. The sphere is framed
+/// with its pole at the tip, so both rails are its meridians.
+///
+/// `None` where the supports are not two such cylinders, the edge does not lie in the
+/// bisecting plane, neither end is the tip, the other end is not joined, or a rail is not on
+/// its face.
+pub(super) fn lune(
+    ask: &Ask<'_, '_>,
+    side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Turned, usize)>, TraceError> {
+    let (Section::Circle, Size::Constant(r)) = (ask.blend.section(), ask.blend.size()) else {
+        return Ok(None);
+    };
+    let r = r.mm();
+    let supports = ask.blend.supports();
+    let axes = supports.each_ref().map(|s| match s.surface() {
+        Surface::Cylinder(cy) => Some((cy.frame().origin(), cy.frame().z().as_vec())),
+        _ => None,
+    });
+    let [Some((o0, d0)), Some((o1, d1))] = axes else {
+        return Ok(None);
+    };
+    // the blend's own decision: a sphere whose centre is on both axes
+    let Some(ExactRound::Sphere(ball)) = ask.blend.exact() else {
+        return Ok(None);
+    };
+    let c = ball.frame().origin();
+    let off_axis = |o: Point3, d: Vec3| {
+        let w = c - o;
+        (w - d * w.dot(d)).length()
+    };
+    if !(off_axis(o0, d0) <= ask.tol && off_axis(o1, d1) <= ask.tol) {
+        return Ok(None);
+    }
+    let Some(edge) = ask.body.edge(ask.edge) else {
+        return Ok(None);
+    };
+    let vs = [edge.start(), edge.end()];
+    let mid_pt = ask.blend.spine().point(ask.tm);
+    // the bisecting plane that holds the edge
+    let on_plane = |m: Vec3| {
+        [vs[0].point(), vs[1].point(), mid_pt]
+            .iter()
+            .all(|p| (*p - c).dot(m).abs() <= ask.tol)
+    };
+    let Some(m) = [d0 - d1, d0 + d1]
+        .into_iter()
+        .filter_map(|m| m.normalized().map(|u| *u))
+        .find(|m| on_plane(*m))
+    else {
+        return Ok(None);
+    };
+    let mirror = |v: Vec3| v - m * (2.0 * v.dot(m));
+    // the tip: the end on both great circles; the other end joined
+    let tip_at = |p: Point3| {
+        let w = p - c;
+        (w.length() - r).abs() <= ask.tol
+            && w.dot(d0).abs() <= ask.tol
+            && w.dot(d1).abs() <= ask.tol
+    };
+    let tip = match (tip_at(vs[0].point()), tip_at(vs[1].point())) {
+        (false, true) => 1,
+        (true, false) => 0,
+        _ => return Ok(None),
+    };
+    let joined = 1 - tip;
+    if ask.joins.get(joined).copied().flatten().is_none()
+        || ask.joins.get(tip).copied().flatten().is_some()
+    {
+        return Ok(None);
+    }
+
+    // the great circle on support 0, from the edge's start to its end (as [`turned`])
+    let towards = |p: Point3| {
+        let w = p - o0;
+        (w - d0 * w.dot(d0)).normalized().map(|u| *u)
+    };
+    let (Some(mid), Some(e0), Some(e1)) = (
+        towards(mid_pt),
+        towards(vs[0].point()),
+        towards(vs[1].point()),
+    ) else {
+        return Ok(None);
+    };
+    let angle = |z: Vec3, d: Vec3| fmath::atan2(z.dot(mid.cross(d)), mid.dot(d));
+    let z = if angle(d0, e1) > 0.0 { d0 } else { -d0 };
+    let [a0, a1] = [angle(z, e0), angle(z, e1)];
+    let half = core::f64::consts::PI;
+    if !(a0 < 0.0 && a1 > 0.0 && a1 - a0 < half) {
+        return Ok(None);
+    }
+    let circle = |z: Vec3, x: Vec3| {
+        Frame::new(c, z, x)
+            .and_then(|f| Circle::new(f, Length::from_mm(r), Sense::Forward).ok())
+            .map(Curve::Circle)
+    };
+    // the rail on support 1: the circle's mirror image, point for point on its parameter
+    let Some(spine) = circle(z, -mid) else {
+        return Ok(None);
+    };
+    let at_half = spine.point(half);
+    let Some(image) = mirrored(&spine, c + mirror(at_half - c), half) else {
+        return Ok(None);
+    };
+    let lims = [half + a0, half + a1];
+
+    // each rail on its cylinder and inside its face at its middle; its joined end on an edge
+    // of its face out of the joined vertex
+    let rails = [spine.clone(), image];
+    let mut bound: f64 = 0.0;
+    let mut scale = c.to_vec().length() + r;
+    for (k, rail) in rails.iter().enumerate() {
+        let Some(s) = supports.get(k) else {
+            return Ok(None);
+        };
+        for (i, t) in [lims[0], half, lims[1]].into_iter().enumerate() {
+            let p = rail.point(t);
+            let near = if i == 1 {
+                ask.seeds.get(k).copied()
+            } else {
+                None
+            };
+            let Some(foot) = foot_on(s.surface(), p, near, budget, stop)? else {
+                return Ok(None);
+            };
+            if i == 1 && side(k, foot.0)? != UvSide::Inside {
+                return Ok(None);
+            }
+            bound = bound.max((p - foot.1).length());
+            scale = scale.max(p.to_vec().length());
+        }
+        let (Some(v), Some(&t)) = (vs.get(joined), lims.get(joined)) else {
+            return Ok(None);
+        };
+        if !on_rim(ask, k, v.id(), rail.point(t), budget, stop)? {
+            return Ok(None);
+        }
+    }
+    let Some(v_tip) = vs.get(tip) else {
+        return Ok(None);
+    };
+    let Some(round) = pole_sphere(c, r, v_tip.point(), ball.sense()) else {
+        return Ok(None);
+    };
+    let Ok(blend) = Blend::new(
+        supports.clone(),
+        spine,
+        ask.blend.size(),
+        ask.blend.section(),
+    ) else {
+        return Ok(None);
+    };
+    let [r0, r1] = rails;
+    Ok(Some((
+        Turned {
+            centre: c,
+            blend,
+            lims,
+            tm: half,
+            shape: Shape {
+                rails: vec![Rail3::Curve(r0), Rail3::Curve(r1)],
+                bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
+                round: Some(round),
+                pole: None,
+            },
+            sampled: None,
+        },
+        tip,
+    )))
 }
 
 /// The spine parameter at which the section of `run` at its `end` holds the centre `c` of the

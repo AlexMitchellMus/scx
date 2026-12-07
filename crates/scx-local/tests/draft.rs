@@ -1446,3 +1446,51 @@ fn a_side_drafted_past_a_cone_wall_or_under_a_tilted_top_is_refused_naming_the_w
     let sides = floor_sides(&body);
     assert!(draft(&body, &sides, &floor(), up(), 3.0 * DEG).is_ok());
 }
+
+/// The pin's `contract_complete_cone` lineage (its pairs from `rims_by_end`): the cylinder r 10,
+/// height 20, drafted 1 in 10 about its bottom (the hinge there, a cap on top) and about
+/// z = -10 (caps at both ends). On a capped end the new rim, the drafted wall meeting the end
+/// plane at the new radius, takes the old rim's place (`Origin::Edge` of it); at the hinge
+/// the old rim stays; the seam is no rim and names nothing.
+#[test]
+fn a_contracted_walls_new_rims_take_the_old_rims_place() {
+    let pin =
+        scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let wall = pin.faces.wall;
+    let rim_at = |z: f64| {
+        pin.body
+            .edges()
+            .find(|e| e.fins().any(|f| f.face != wall) && (e.start().point().z - z).abs() < 1e-9)
+            .unwrap()
+            .id()
+    };
+    let rims = [rim_at(0.0), rim_at(20.0)];
+    for (n, caps) in [(0.0, [false, true]), (-10.0, [true, true])] {
+        let at = neutral([0.0, 0.0, n], [0.0, 0.0, 1.0]);
+        let done = draft(&pin.body, &[wall], &at, up(), fmath::atan(0.1)).unwrap();
+        let named: Vec<_> = done
+            .changes
+            .edges
+            .created
+            .iter()
+            .filter(|(_, os)| os.iter().any(|o| matches!(o, scx_brep::Origin::Edge(_))))
+            .collect();
+        assert_eq!(named.len(), caps.iter().filter(|&&c| c).count(), "{n}");
+        for (end, (&rim, cap)) in rims.iter().zip(caps).enumerate() {
+            let z = 20.0 * end as f64;
+            if !cap {
+                assert!(done.body.edge(rim).is_some(), "the hinge rim stays");
+                continue;
+            }
+            let (new, os) = named
+                .iter()
+                .find(|(_, os)| os.contains(scx_brep::Origin::Edge(rim)))
+                .unwrap();
+            assert_eq!(os.as_slice(), [scx_brep::Origin::Edge(rim)]);
+            let p = done.body.edge(*new).unwrap().start().point();
+            let r = (p.x * p.x + p.y * p.y).sqrt();
+            assert!((p.z - z).abs() < 1e-9, "{n}: {p:?}");
+            assert!((r - (10.0 + 0.1 * n - 0.1 * z)).abs() < 1e-9, "{n}: {r}");
+        }
+    }
+}
