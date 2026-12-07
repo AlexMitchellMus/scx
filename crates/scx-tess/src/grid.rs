@@ -99,6 +99,10 @@ const TIGHT: f64 = 0.85;
 /// The most boxes cut in two for that.
 const SPLITS: usize = 48;
 
+/// How many half octaves either way of an even lattice [`Grid::aspect_of`] tries: an
+/// aspect of 64 at most.
+const ASPECTS: i32 = 12;
+
 /// The most cells one face's grid may hold.
 const MAX_CELLS: usize = 1 << 20;
 
@@ -141,8 +145,15 @@ pub(crate) struct Grid {
     poles: Vec<Pole>,
     /// The net's C0 knot lines inside the box, which the triangulation keeps as edges.
     pub(crate) creases: Vec<Crease>,
-    /// The per-axis scale of `uv` that makes it about isometric at the box's centre.
+    /// The per-axis scale of `uv` that makes it about isometric at the box's centre: every
+    /// bound is read in it.
     pub(crate) scale: (f64, f64),
+    /// The lattice's aspect in the scaled `uv` (PF1805): its side along `u` over its side
+    /// along `v`, 1 for an even lattice ([`Grid::aspect_of`]).
+    aspect: f64,
+    /// The frame the face is triangulated in: the scale with `u` over `sqrt(aspect)` and `v`
+    /// times it, so the lattice is even there. Lattice sides ([`Grid::side`]) are in it.
+    pub(crate) mesh: (f64, f64),
     /// The face's `uv` box.
     lo: Point2,
     hi: Point2,
@@ -307,6 +318,13 @@ struct Bend {
     m: f64,
     turn: f64,
     tilt: f64,
+    /// Each axis apart: `|S_uu|`, `|S_uv|`, `|S_vv|` in the scaled `uv`, so `|D²S[d, d]| <=
+    /// q_0 d_u² + 2 q_1 |d_u d_v| + q_2 d_v²` ([`Grid::sag`]).
+    q: [f64; 3],
+    /// Each axis apart: bounds on `|∂N/∂u|` and `|∂N/∂v|` in the scaled `uv`, so along a side
+    /// `d` the normal turns at most `r_0 |d_u| + r_1 |d_v|` (infinite where no angle bound
+    /// is asked).
+    r: [f64; 2],
     /// About what `m` is somewhere in the box, so no smaller box's bound makes up for it: 0
     /// where that is not known.
     reached: f64,
@@ -318,12 +336,16 @@ impl Bend {
         m: f64::INFINITY,
         turn: f64::INFINITY,
         tilt: f64::INFINITY,
+        q: [f64::INFINITY; 3],
+        r: [f64::INFINITY; 2],
     };
     const ZERO: Self = Self {
         reached: 0.0,
         m: 0.0,
         turn: 0.0,
         tilt: 0.0,
+        q: [0.0; 3],
+        r: [0.0; 2],
     };
 
     fn max(self, o: Self) -> Self {
@@ -332,6 +354,8 @@ impl Bend {
             turn: self.turn.max(o.turn),
             tilt: self.tilt.max(o.tilt),
             reached: self.reached.max(o.reached),
+            q: pair(self.q, o.q, f64::max),
+            r: pair(self.r, o.r, f64::max),
         }
     }
 
@@ -342,6 +366,8 @@ impl Bend {
             turn: self.turn.min(o.turn),
             tilt: self.tilt.min(o.tilt),
             reached: self.reached.min(o.reached),
+            q: pair(self.q, o.q, f64::min),
+            r: pair(self.r, o.r, f64::min),
         }
     }
 }
@@ -510,7 +536,7 @@ fn pole_turn(
     scale: (f64, f64),
     j: &scx_num::jet::SurfaceJet<[Ivl; 3], 2>,
     apart: Apart,
-) -> Option<(f64, f64)> {
+) -> Option<(f64, [f64; 2], f64)> {
     let (glo, ghi) = pole.reach(lo, hi);
     let g = net
         .partials_over::<3>(
@@ -549,6 +575,7 @@ fn pole_turn(
     };
     let det: f64 = n.iter().map(|c| c.mig() * c.mig()).sum();
     let t = hypot(dx, dy) / sqrt(det) * (1.0 + 16.0 * f64::EPSILON);
+    let axes = [dx, dy].map(|d| d / sqrt(det) * (1.0 + 16.0 * f64::EPSILON));
     let [eu, ev] = apart.slopes;
     let tilt = if eu > 0.0 || ev > 0.0 {
         match pole.axis {
@@ -558,7 +585,7 @@ fn pole_turn(
     } else {
         0.0
     };
-    (det > 0.0 && t.is_finite()).then_some((t, tilt))
+    (det > 0.0 && t.is_finite()).then_some((t, axes, tilt))
 }
 
 /// How far the direction of a cross product turns when its factors, at most `a` and `b` long,
@@ -647,12 +674,21 @@ fn bend_over(
     if !m.is_finite() {
         return None;
     }
+    let up = 1.0 + 16.0 * f64::EPSILON;
+    let [suu, suv, svv] = [
+        most[0] / (a * a) * up,
+        most[1] / (a * b) * up,
+        most[2] / (b * b) * up,
+    ];
+    let q = [suu, suv, svv];
     let Some(apart) = turn else {
         return Some(Bend {
             m,
             turn: f64::INFINITY,
             tilt: 0.0,
             reached,
+            q,
+            r: [f64::INFINITY; 2],
         });
     };
     let j = jet()?;
@@ -671,9 +707,26 @@ fn bend_over(
     // on a face bent both ways about evenly (a screw flank) Weingarten's is the less. Both
     // bound the turn, so the smaller is taken. (PF1784: `m tr^(3/2) / det`, read before, is
     // dropped: it is never under `m / sqrt(lambda_min)`, see above.)
-    let [suu, suv, svv] = [most[0] / (a * a), most[1] / (a * b), most[2] / (b * b)];
+    // Each axis: the same, and Weingarten's along it, `|DN e_u| <= |II e_u| / sqrt(lambda_min)
+    // <= hypot(|s_uu|, |s_uv|) / sqrt(lambda_min)` (`v` alike); the less of the two.
+    let mut r = [f64::INFINITY; 2];
+    if det > 0.0 {
+        let root = sqrt(det);
+        r = [
+            (suu * nv + nu * suv) / root * up,
+            (suv * nv + nu * svv) / root * up,
+        ];
+    }
+    if least > 0.0 {
+        let root = sqrt(least);
+        r = [
+            r[0].min(hypot(suu, suv) / root * up),
+            r[1].min(hypot(suv, svv) / root * up),
+        ];
+    }
     let along = if det > 0.0 {
-        hypot(suu * nv + nu * suv, suv * nv + nu * svv) / sqrt(det) * (1.0 + 16.0 * f64::EPSILON)
+        let root = sqrt(det);
+        hypot(suu * nv + nu * suv, suv * nv + nu * svv) / root * up
     } else {
         f64::INFINITY
     };
@@ -690,8 +743,9 @@ fn bend_over(
         0.0
     };
     for &p in poles {
-        if let Some((t, l)) = pole_turn(net, lo, hi, p, scale, &j, apart) {
+        if let Some((t, axes, l)) = pole_turn(net, lo, hi, p, scale, &j, apart) {
             turn = turn.min(t);
+            r = [r[0].min(axes[0]), r[1].min(axes[1])];
             tilt = tilt.min(l);
         }
     }
@@ -699,12 +753,31 @@ fn bend_over(
         m,
         turn,
         tilt,
+        q,
+        r,
         reached,
     })
 }
 
+/// `f` of `a` and `b` element by element.
+fn pair<const N: usize>(a: [f64; N], b: [f64; N], f: fn(f64, f64) -> f64) -> [f64; N] {
+    let mut out = a;
+    for (o, &y) in out.iter_mut().zip(&b) {
+        *o = f(*o, y);
+    }
+    out
+}
+
 /// A box `[lo, hi]` and its bounds.
 type Part = (Point2, Point2, Bend);
+
+/// A triangle in the scaled `uv`: its smallest enclosing circle's squared radius, its sides'
+/// absolute `(du, dv)`, and its box's widths.
+struct Shape {
+    r2: f64,
+    sides: [(f64, f64); 3],
+    widths: (f64, f64),
+}
 
 /// The largest bounds over `parts`.
 fn largest(parts: &[Part]) -> Bend {
@@ -957,6 +1030,8 @@ impl Grid {
             },
             creases: creases_of(net, lo, hi),
             scale,
+            aspect: 1.0,
+            mesh: scale,
             lo,
             hi,
             delta,
@@ -973,9 +1048,10 @@ impl Grid {
         let mut parts_v = vec![1usize; nv];
         // Each span's bounds, `v` fastest.
         let mut spans = Vec::with_capacity(nu * nv);
+        let mut asked = Vec::with_capacity(nu * nv);
         let mut boxes = Vec::new();
-        for (i, wu) in us.windows(2).enumerate() {
-            for (j, wv) in vs.windows(2).enumerate() {
+        for wu in us.windows(2) {
+            for wv in vs.windows(2) {
                 let ([u0, u1], [v0, v1]) = (wu, wv) else {
                     continue;
                 };
@@ -984,14 +1060,40 @@ impl Grid {
                 grid.boxes(net, a, b, DEPTH, &mut boxes)?;
                 let m = grid.tight(net, a, b, &mut boxes);
                 spans.push(m);
-                let mut side = grid.side(m);
                 // The size field at the cell's middle: a cell it asks less of is cut finer.
+                let mut cap = f64::INFINITY;
                 if grid.ask.is_set() {
                     let mid = Point2::new(0.5 * (u0 + u1), 0.5 * (v0 + v1));
                     if let Some(a) = grid.ask.at(surface.point(mid)) {
-                        side = side.min(SIDE * a);
+                        cap = SIDE * a;
                     }
                 }
+                asked.push(cap);
+            }
+        }
+        // The lattice's aspect, from the spans' bounds (PF1805), then the frame it is even in.
+        let widths: Vec<(f64, f64)> = us
+            .windows(2)
+            .flat_map(|wu| {
+                vs.windows(2).map(move |wv| match (wu, wv) {
+                    ([u0, u1], [v0, v1]) => ((u1 - u0) * scale.0, (v1 - v0) * scale.1),
+                    _ => (0.0, 0.0),
+                })
+            })
+            .collect();
+        let aspect = grid.aspect_of(&spans, &asked, &widths);
+        grid.set_aspect(aspect);
+        let mesh = grid.mesh;
+        for (i, wu) in us.windows(2).enumerate() {
+            for (j, wv) in vs.windows(2).enumerate() {
+                let ([u0, u1], [v0, v1]) = (wu, wv) else {
+                    continue;
+                };
+                let k = i * nv + j;
+                let (Some(&m), Some(&cap)) = (spans.get(k), asked.get(k)) else {
+                    continue;
+                };
+                let side = grid.side(m).min(cap);
                 let parts = |w: f64| {
                     let n = (w / (CELL * side)).ceil();
                     if n.is_finite() && n >= 1.0 {
@@ -1001,10 +1103,10 @@ impl Grid {
                     }
                 };
                 if let Some(p) = parts_u.get_mut(i) {
-                    *p = (*p).max(parts((u1 - u0) * scale.0));
+                    *p = (*p).max(parts((u1 - u0) * mesh.0));
                 }
                 if let Some(p) = parts_v.get_mut(j) {
-                    *p = (*p).max(parts((v1 - v0) * scale.1));
+                    *p = (*p).max(parts((v1 - v0) * mesh.1));
                 }
             }
         }
@@ -1220,26 +1322,83 @@ impl Grid {
         out
     }
 
-    /// The lattice side `bend` allows, in the scaled `uv`: [`SIDE`] of the equilateral side
-    /// whose enclosing radius holds the chord, and of the side over which the normal turns
-    /// the angle bound, within the edge-length bound.
+    /// The lattice side `bend` allows, in the mesh frame ([`Grid::mesh`]): [`SIDE`] of the
+    /// side of the lattice's triangle that holds the chord, of the side over which the normal
+    /// turns the angle bound along each of its sides, and of the edge-length bound.
+    ///
+    /// The lattice's triangle, its side 1 in the mesh frame, is in the scaled `uv` the one
+    /// with sides `(sqrt k, 0)` and `(sqrt k / 2, ROW / sqrt k)`, `k` the [`Grid::aspect`]; its
+    /// box is `sqrt k` by `ROW / sqrt k`. Each bound is the less of the two it has, the even
+    /// one (`m`, `turn`) and the axes' (`q`, `r`), as [`Grid::bound`] reads them; with `k = 1`
+    /// and the axes' bounds no less, the even triangle's side as before.
     fn side(&self, bend: Bend) -> f64 {
         let room = self.chord - 2.0 * self.delta;
-        let m = bend.m;
-        let mut s = if m > 0.0 {
-            SIDE * sqrt(3.0) * sqrt(2.0 * room / m)
+        let k = self.aspect;
+        let rk = sqrt(k);
+        let (dx, dy) = (0.5 * rk, ROW / rk);
+        let long = rk.max(hypot(dx, dy));
+        let [q0, q1, q2] = bend.q;
+        let even =
+            0.5 * bend.m * enclosing_squared([k, dx * dx + dy * dy, dx * dx + dy * dy], ROW * ROW);
+        let axes = (q0 * k + 2.0 * q1 * ROW + q2 * dy * dy) / 8.0;
+        let sag = even.min(axes);
+        let mut s = if sag > 0.0 {
+            SIDE * sqrt(room / sag)
         } else {
             f64::INFINITY
         };
-        if let Some(a) = self.angle
-            && bend.turn > 0.0
-        {
-            s = s.min(SIDE * (a - 2.0 * bend.tilt).max(0.5 * a) / bend.turn);
+        if let Some(a) = self.angle {
+            let [r0, r1] = bend.r;
+            let turn = (bend.turn * rk)
+                .min(r0 * rk)
+                .max((bend.turn * hypot(dx, dy)).min(r0 * dx + r1 * dy));
+            if turn > 0.0 {
+                s = s.min(SIDE * (a - 2.0 * bend.tilt).max(0.5 * a) / turn);
+            }
         }
         if let Some(e) = self.edge {
-            s = s.min(SIDE * e);
+            s = s.min(SIDE * e / long);
         }
         s
+    }
+
+    /// Sets the lattice's aspect `k` and the mesh frame it makes ([`Grid::mesh`]).
+    fn set_aspect(&mut self, k: f64) {
+        let rk = sqrt(k);
+        self.aspect = k;
+        self.mesh = (self.scale.0 / rk, self.scale.1 * rk);
+    }
+
+    /// The lattice's aspect (PF1805): of the aspects `2^(i/2)`, `|i| <= ASPECTS`, the one
+    /// whose lattice has the fewest points over the spans (each span's scaled area over its
+    /// triangle's, at its bounds `spans`, its size-field side `asked` and its scaled widths
+    /// `widths`), 1 where none has fewer. The pin divides each direction apart
+    /// (`solidcore-tess` `mesher::uv::divide`); here one aspect per face keeps one even frame
+    /// to triangulate in, and every triangle is still held to the proved bounds.
+    fn aspect_of(&mut self, spans: &[Bend], asked: &[f64], widths: &[(f64, f64)]) -> f64 {
+        let mut count = |k: f64| {
+            self.set_aspect(k);
+            let mut n = 0.0;
+            for ((&b, &cap), &(wx, wy)) in spans.iter().zip(asked).zip(widths) {
+                let side = self.side(b).min(cap);
+                if side.is_finite() && side > 0.0 {
+                    n += wx * wy / (ROW * side * side);
+                }
+            }
+            n
+        };
+        let (mut best, mut fewest) = (1.0, count(1.0));
+        let mut up = 1.0;
+        for _ in 0..ASPECTS {
+            up *= core::f64::consts::SQRT_2;
+            for k in [up, 1.0 / up] {
+                let n = count(k);
+                if n < fewest {
+                    (best, fewest) = (k, n);
+                }
+            }
+        }
+        best
     }
 
     /// [`Grid::side`] at `bend`, or the box's span where that is not finite.
@@ -1249,14 +1408,14 @@ impl Grid {
         if s.is_finite() {
             s
         } else {
-            let (a, b) = self.scale;
+            let (a, b) = self.mesh;
             ((self.hi.x - self.lo.x) * a).max((self.hi.y - self.lo.y) * b)
         }
     }
 
     /// How many steps a pole's line from `a` to `b` is cut into.
     pub(crate) fn pole_steps(&self, a: Point2, b: Point2) -> f64 {
-        let (su, sv) = self.scale;
+        let (su, sv) = self.mesh;
         let d = hypot((b.x - a.x) * su, (b.y - a.y) * sv);
         let lo = Point2::new(a.x.min(b.x), a.y.min(b.y));
         let hi = Point2::new(a.x.max(b.x), a.y.max(b.y));
@@ -1305,11 +1464,10 @@ impl Grid {
             lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
             hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
         }
-        let r2 = self.enclosing(t.uv);
-        let long2 = self.longest_squared(t.uv);
+        let shape = self.shape(t.uv);
         let cells = self.bend_at(lo, hi, 0);
-        if let Some(sag) = self.sag(cells, self.delta, r2)
-            && self.turns(cells, long2)
+        if let Some(sag) = self.sag(cells, self.delta, &shape)
+            && self.turns(cells, &shape)
         {
             return Ok(held(sag));
         }
@@ -1319,44 +1477,64 @@ impl Grid {
             None => net_of(surface, lo, hi).ok_or("net")?,
         };
         let bend = self.over(net, lo, hi).ok_or("bend")?;
-        let sag = self.sag(bend, delta, r2).ok_or("sag")?;
-        if self.turns(bend, long2) {
+        let sag = self.sag(bend, delta, &shape).ok_or("sag")?;
+        if self.turns(bend, &shape) {
             return Ok(held(sag));
         }
         Err("turn")
     }
 
-    /// The sag of a triangle of squared enclosing radius `r2` (scaled `uv`) under `bend`,
-    /// when it holds the chord.
-    fn sag(&self, bend: Bend, delta: f64, r2: f64) -> Option<f64> {
-        let sag = 0.5 * bend.m * r2 + 2.0 * delta;
+    /// The sag of a triangle of shape `t` under `bend`, when it holds the chord: the less of
+    /// `m R² / 2` and, each axis apart, `(q_0 w_u² + 2 q_1 w_u w_v + q_2 w_v²) / 8`, `w` its
+    /// box's widths (PF1805).
+    ///
+    /// **Why the second.** The sag at weights `w_i` about `p` is at most `1/2 sum w_i |D²S[e_i,
+    /// e_i]|`, `e_i = p_i - p` ([module docs](self)), and `|D²S[e, e]| <= q_0 e_u² + 2 q_1 |e_u
+    /// e_v| + q_2 e_v²`. `sum w_i e_iu²` is the variance of the corners' `u` under the weights,
+    /// at most `w_u² / 4` (Popoviciu), and `sum w_i |e_iu e_iv| <= w_u w_v / 4` by Cauchy and
+    /// Schwarz. On a triangle long along a direction the surface hardly bends that far
+    /// under the first, which charges the largest bend to every direction.
+    fn sag(&self, bend: Bend, delta: f64, t: &Shape) -> Option<f64> {
+        let [q0, q1, q2] = bend.q;
+        let (wu, wv) = t.widths;
+        let axes =
+            (q0 * wu * wu + 2.0 * q1 * wu * wv + q2 * wv * wv) / 8.0 * (1.0 + 8.0 * f64::EPSILON);
+        let sag = (0.5 * bend.m * t.r2).min(axes) + 2.0 * delta;
         (sag.is_finite() && sag <= self.chord * (1.0 + SLACK)).then_some(sag)
     }
 
     /// Whether the normal turns at most the angle bound along each side of a triangle of
-    /// squared longest side `long2` (scaled `uv`) under `bend`; true with no angle bound.
-    fn turns(&self, bend: Bend, long2: f64) -> bool {
-        self.angle
-            .is_none_or(|a| bend.turn * sqrt(long2) + 2.0 * bend.tilt <= a * (1.0 + SLACK))
+    /// shape `t` under `bend`; true with no angle bound. Along a side `d` it turns at most
+    /// the less of `turn |d|` and `r_0 |d_u| + r_1 |d_v|`.
+    fn turns(&self, bend: Bend, t: &Shape) -> bool {
+        self.angle.is_none_or(|a| {
+            let [r0, r1] = bend.r;
+            let most = t
+                .sides
+                .iter()
+                .map(|&(du, dv)| {
+                    let even = bend.turn * hypot(du, dv);
+                    let axes = (r0 * du + r1 * dv) * (1.0 + 4.0 * f64::EPSILON);
+                    even.min(axes)
+                })
+                .fold(0.0, f64::max);
+            most + 2.0 * bend.tilt <= a * (1.0 + SLACK)
+        })
     }
 
-    /// The squared longest side of the `uv` triangle, scaled.
-    fn longest_squared(&self, uv: [Point2; 3]) -> f64 {
+    /// The `uv` triangle's shape in the scaled `uv`.
+    fn shape(&self, uv: [Point2; 3]) -> Shape {
         let (su, sv) = self.scale;
         let xy = uv.map(|p| Point2::new(p.x * su, p.y * sv));
-        let d = |p: Point2, q: Point2| (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y);
-        d(xy[0], xy[1]).max(d(xy[1], xy[2])).max(d(xy[2], xy[0]))
-    }
-
-    /// The squared radius of the smallest circle enclosing the `uv` triangle, scaled.
-    fn enclosing(&self, uv: [Point2; 3]) -> f64 {
-        let (su, sv) = self.scale;
-        let xy = uv.map(|p| Point2::new(p.x * su, p.y * sv));
-        let d = |p: Point2, q: Point2| (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y);
-        let sides = [d(xy[0], xy[1]), d(xy[1], xy[2]), d(xy[2], xy[0])];
+        let side = |p: Point2, q: Point2| ((q.x - p.x).abs(), (q.y - p.y).abs());
+        let sides = [side(xy[0], xy[1]), side(xy[1], xy[2]), side(xy[2], xy[0])];
         let (u, v) = (xy[1] - xy[0], xy[2] - xy[0]);
         let cr = u.x * v.y - u.y * v.x;
-        enclosing_squared(sides, cr * cr)
+        let r2 = enclosing_squared(sides.map(|(a, b)| a * a + b * b), cr * cr);
+        let lo = |f: fn(&Point2) -> f64| xy.iter().map(f).fold(f64::INFINITY, f64::min);
+        let hi = |f: fn(&Point2) -> f64| xy.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
+        let widths = (hi(|p| p.x) - lo(|p| p.x), hi(|p| p.y) - lo(|p| p.y));
+        Shape { r2, sides, widths }
     }
 
     /// The parameters in `(lo, hi)` where the pcurve `curve` crosses a crease, ascending, or
@@ -1480,8 +1658,8 @@ impl Grid {
                 }
                 // The stretch cut at the cells' lines across it, then at the lattice side.
                 let (cuts, sc, length) = match c.axis {
-                    ParamAxis::U => (&self.vs, self.scale.1, self.hi.y - self.lo.y),
-                    ParamAxis::V => (&self.us, self.scale.0, self.hi.x - self.lo.x),
+                    ParamAxis::U => (&self.vs, self.mesh.1, self.hi.y - self.lo.y),
+                    ParamAxis::V => (&self.us, self.mesh.0, self.hi.x - self.lo.x),
                 };
                 // A cut within the snap of an end is that end: a second point a rounding
                 // from it makes triangles whose centroids are one point.
@@ -1598,7 +1776,7 @@ impl Grid {
     /// The face's inner points: a staggered lattice in each knot span of its box, at the
     /// side the span's `M` allows, each point clear of the boundary.
     pub(crate) fn lattice(&self, surface: &Surface, s: &mut Points) -> Result<(), f64> {
-        let (su, sv) = self.scale;
+        let (su, sv) = self.mesh;
         let nu = self.us.len().saturating_sub(1);
         let mut count = 0.0;
         let mut near: Vec<[u32; 2]> = Vec::new();
@@ -1719,7 +1897,7 @@ fn scale(
 /// within `side` in the face's scaled `uv`, from enclosures of its first derivative over
 /// sixteen pieces: the least step over them.
 pub(crate) fn step(grid: &Grid, curve: &scx_curve::Curve2, lo: f64, hi: f64) -> f64 {
-    let (su, sv) = grid.scale;
+    let (su, sv) = grid.mesh;
     let n = 16;
     let mut out = f64::INFINITY;
     for k in 0..n {
@@ -2105,6 +2283,44 @@ mod tests {
         }
     }
 
+    /// PF1805: a quarter cylinder of radius 10 and length 100 bends round `u` only. Its
+    /// lattice is drawn at an aspect that stretches it along the straight `v`, and holds
+    /// under a quarter of the points of the even (aspect 1) lattice over the same cells.
+    #[test]
+    fn a_cylinders_lattice_is_stretched_along_its_straight_direction() {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let mut points = Vec::new();
+        for (x, y, _) in [(10.0, 0.0, 1.0), (10.0, 10.0, w), (0.0, 10.0, 1.0)] {
+            for z in [0.0, 100.0] {
+                points.push([x, y, z]);
+            }
+        }
+        let net = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, points).unwrap(),
+            Some(Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap()),
+        )
+        .unwrap();
+        let surface = Surface::Nurbs(Arc::new(net));
+        let spec = TessSpec::new(Length::from_mm(0.01), Resolution::default())
+            .unwrap()
+            .with_angle(20f64.to_radians())
+            .unwrap();
+        let box_ = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let mut grid = Grid::over_box(&surface, box_, &spec).expect("a bound");
+        // `v` reads short in the mesh frame: its lattice sides are long in space.
+        assert!(grid.aspect <= 1.0 / 16.0, "aspect {}", grid.aspect);
+        let ring = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let mut stretched = polygon(&surface, &ring);
+        grid.lattice(&surface, &mut stretched).unwrap();
+        grid.set_aspect(1.0);
+        let mut even = polygon(&surface, &ring);
+        grid.lattice(&surface, &mut even).unwrap();
+        let (a, b) = (stretched.uv.len(), even.uv.len());
+        assert!(4 * a < b, "{a} points stretched, {b} even");
+    }
+
     /// The unit square in space and `uv`, and its grid with the one crease `u = 0.5`.
     fn creased() -> (Surface, Grid) {
         let net = Net::new(
@@ -2133,6 +2349,8 @@ mod tests {
                 at: 0.5,
             }],
             scale: (1.0, 1.0),
+            aspect: 1.0,
+            mesh: (1.0, 1.0),
             lo: Point2::new(0.0, 0.0),
             hi: Point2::new(1.0, 1.0),
             delta: 0.0,

@@ -53922,3 +53922,37 @@ default leave or strength 1.2.
 - Op cost (instructions:u, pinned core, best of 3; pin probe on 303f928276): r2/r2 3.021G against the pin's 1.864G (1.62x, after PF1800), r3/r1.5 16.884G against 3.618G (4.67x).
 - Found (side-channel timers, not committed): `trace_links`' `again` pass (PF896/PF1006/PF1017) re-runs the whole front-round link when only its joint end moves, so the leg toward the vanishing end (closing piece and its on-face proof included) is marched twice: about half the trace. r3/r1.5 also certifies its net up to the closing piece (`closing_net`, 20-30% of the op; the pin samples it) and marches 358 knots toward the vanishing end at about 1.4% of what is left per step. Details and ideas in docs/13 (SD140 entry). No code change: re-running only the moved leg changes how `Run`s are rebuilt, significant work, held for a post-parity row.
 - sampled: none. retries: none. slow-downs: SD140 stands (1.62x, 4.67x). solidcore bugs: none. pin-shape: none.
+
+
+## tess-aniso1 slice 2 as built (12-06): PF1805, a NURBS face's lattice spaced per direction
+
+The pin divides each direction of a face apart by its sag and turn along the iso-lines (`solidcore-tess` `mesher::uv::divide`, `size::face_size`, `ASPECT` 2). Here a face's lattice is given one aspect, chosen from its bounds, and every triangle is still held to the proved chord and angle bounds over its cells.
+
+- **Bounds per direction.** `grid::Bend` also keeps `q`, the enclosures of `|S_uu|`, `|S_uv|` and `|S_vv|` in the scaled frame, and `r`, the turn rate along each axis apart: the PF1782 rates, the Weingarten rate each axis apart (`hypot(|S_uu|, |S_uv|) / sqrt(lambda_min)` along `u`), and a pole's own, whichever is less.
+- **Sag of a side `(du, dv)`.** At most `(q0 du^2 + 2 q1 |du dv| + q2 dv^2) / 8`. The chord's sag at a point is the weighted second difference, whose variance under the weights is at most `W^2 / 4` each way (Popoviciu), and the cross term is bounded by Cauchy-Schwarz. The less of this and the even bound `m |d|^2 / 2` is taken.
+- **Turn along a side.** At most the less of `turn |d|` and `r0 |du| + r1 |dv|`.
+- **The aspect.** Of the aspects `2^(i/2)`, `|i| <= 12`, the one whose lattice has the fewest points over the spans, counted from each span's bounds, size-field side and widths. The lattice, edge steps, pole steps, crease stretches and the CDT work in the mesh frame `(su / sqrt(k), sv sqrt(k))`; the bounds stay in the scaled frame.
+- **Not sc-fix3's stretch.** sc-fix3 stretched the frame by the ratio of the rates and kept the even bounds, so the longer cells' bounds grew looser and the count rose. Here the cells are still cut from the even side, and the stretch only pays where the per-direction bounds allow it.
+- Triangle counts at chord 0.1 under 20 degrees, slice 1 (area-tess-aniso1-1) against this branch:
+
+| body | slice 1 | slice 2 | pin |
+|---|---|---|---|
+| thread run-out band | 31,330 | 28,988 | 4,074 |
+| M10 union | 17,496 | 16,072 | not recorded |
+| G2 rounded boss plate | 35,706 | 1,242 | not recorded |
+| twisted notched sweep, filleted | 54,804 | 15,148 | not recorded |
+| G1 five-sided window | 23,064 | 12,400 | not recorded |
+| loft tube joined to a cylinder | 60,064 | 24,736 | 3,812 |
+| G2 corner box, patched | 23,032 | 22,998 | not recorded |
+| issue 851 arc blend | 606 | 606 | not recorded |
+| screwed disc groove cut | 488 | 432 | not recorded |
+| square-to-circle loft | 4,100 | 3,780 | not recorded |
+| coil wire (one face refused on both) | 536 | 191 | not recorded |
+| stitched sheet (faces refused on both) | 191 | 178 | not recorded |
+
+- Lofted tube record (chord extent x 1e-3): slice 1 33,584, this branch 12,062; the pin 2,420. The rounded corners 2,323 to 3,084 each.
+- **Checked apart from the bounds.** For every triangle of every curved face on all bodies above and the tube record, the distance from 7 points of the triangle (corners, side middles, a centroid and three weighted) to the face's surface (damped Gauss-Newton from the nearest of a seed grid), and the turn between its corner normals and from each side's middle normal to its ends. The worst is 0.98 of the chord (the joined loft tube) and 20.00 degrees (the threads, on slice 1 as well); the G2 rounded plate 0.92 of the chord and 13.7 degrees. The thread faces need a seed grid 600 along their six turns, or the search lands a turn away.
+- **What is left against the pin.** The thread faces (run-out band, M10) are procedural sweeps whose span cells, not the lattice, set the count; the joined loft tube's cylinder side and the tube's rounded corners are within 3 to 7 times the pin's. The pin's per-direction divide over whole iso-lines remains a different shape (pin-shape, below).
+- Tests: `grid::tests::a_cylinders_lattice_is_stretched_along_its_straight_direction` (a quarter cylinder: aspect at most 1/16, under a quarter of the even lattice's points). `nurbs::a_lofted_tubes_rounded_corners_are_not_over_meshed` now holds the tube under 6 times the pin's (was 16). No test was removed.
+- pin-shape: one aspect per face, against the pin's division of each direction along its iso-lines. Per-direction division would follow a face whose stretch changes across it (a run-out band) without the even cells.
+- PF1808 (`m` reading `|N . S_ij|`) is not in this slice: `q` reads `|S_ij|`, which only over-bounds.
