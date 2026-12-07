@@ -69,6 +69,14 @@
 
 mod bead;
 mod bend;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "staged: its caller, the edge development (the pin's develop/edge.rs), is the next slice"
+    )
+)]
+mod cells;
 mod chart;
 mod contour;
 mod corner_tail;
