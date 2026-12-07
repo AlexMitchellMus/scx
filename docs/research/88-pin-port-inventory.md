@@ -59605,6 +59605,14 @@ Truth: the 135 degree cut corner (`obtuse_block`), with the edge on C rounded q 
 
 No code change. Tests added: `end_face_mitre::equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector` and `unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`. Bug entry: `mitre-rails-cross-behind-refused` (docs/12).
 
+## step-perf2 slice 3 as built (12-07, area step-perf2): a refused patch-continuation trial stops at its first worse edge (SD157)
+
+`continued_patch` (scx-step assemble/extend.rs) tries the continued patch without each end in turn, and keeps a trial only where no edge's gap grows past its bracket (half the zone). The trial searched every edge's gap before it checked any of them. It now checks each edge's gap as it is found, and stops at the first edge that is worse: the trial is refused whatever the later edges' gaps, so their searches only cost work. An accepted trial searches every edge as before. The gaps kept, and every recorded value, are the same.
+- Results: the SD157 body's dump is byte-identical; 150 faces; tp_step and the rig pass unchanged.
+- Cost (instructions:u, best of 3, pinned core): the SD157 body 45.9G -> 45.5G.
+- Tests: none added; the change refuses the same trials with fewer searches, and none removed.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
 ## step-perf2 slice 4 as built (12-07, area step-perf2): a Bernstein product sums a row of the other factor at once (SD157)
 
 `Bernstein2::mul_within` (scx-algo bernstein.rs), the product behind every NURBS inversion's piece bound (`lower_bound_sq` squares each of `D_x, D_y, D_z, w`), was a fifth of the SD157 body's work. Its loops ran `self`'s coefficient, then `other`'s row, and sliced the product once per pair.
