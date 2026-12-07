@@ -919,3 +919,119 @@ fn a_far_sphere_form_moved_by_a_millimetre_is_refused() {
         assert!(r.is_none(), "moved form at {far}: {r:?}");
     }
 }
+
+/// The procedural revolution of `g` over `range` about the line through `o` along `z`.
+fn revolution(g: scx_surface::Generator, range: (f64, f64), o: Point3, z: Vec3) -> Surface {
+    let r = scx_surface::Revolution::from_generator(
+        &g,
+        scx_num::extent1d::Extent1d::new(range.0, range.1).unwrap(),
+        o,
+        z.normalized().unwrap(),
+    )
+    .unwrap();
+    Surface::Procedural(std::sync::Arc::new(
+        scx_surface::Procedural::new(r).unwrap(),
+    ))
+}
+
+/// The distance from `p` to the axis through `o` along the unit `z`, and its height.
+fn about(p: Point3, o: Point3, z: Vec3) -> (f64, f64) {
+    let w = p - o;
+    let h = w.dot(z);
+    ((w - z * h).length(), h)
+}
+
+/// Row PF1766: a revolved line coplanar with its axis is its cone, read from the definition:
+/// the axis is the revolution's to the bit, every point of the revolution is on the cone, and
+/// the normals agree. A line parallel to the axis is its cylinder.
+#[test]
+fn a_revolved_line_is_its_cone_on_the_revolution_s_own_axis() {
+    let o = Point3::new(1.5, -2.0, 0.7);
+    let z = Vec3::new(0.3, -0.4, 0.86).normalized().unwrap().as_vec();
+    let x = z
+        .cross(Vec3::new(1.0, 0.0, 0.0))
+        .normalized()
+        .unwrap()
+        .as_vec();
+    // radius 3 at height 0, widening 0.25 per unit of height
+    let g = scx_surface::Generator::Line {
+        origin: o + x * 3.0,
+        direction: x * 0.25 + z,
+    };
+    let s = revolution(g, (-2.0, 5.0), o, z);
+    let over = ext((0.0, 0.25), (-2.0, 5.0));
+    let found = scx_surface::recognize_revolution(&s, &over, acc(1e-9)).unwrap();
+    let Surface::Cone(c) = &found.surface else {
+        panic!("{:?}", found.surface)
+    };
+    assert!(found.deviation.mm() <= 1e-12, "{:?}", found.deviation);
+    // the revolution's axis, to rounding
+    assert!(c.frame().z().as_vec().cross(z).length() <= 1e-15);
+    let (off, _) = about(c.frame().origin(), o, z);
+    assert!(off <= 1e-14, "{off}");
+    assert!((c.slope().abs() - 0.25).abs() <= 1e-15);
+    for (uv, p) in grid(&s, &over, 7) {
+        let (rho, h) = about(p, o, z);
+        assert!((rho - (3.0 + 0.25 * h)).abs() <= 1e-13, "{rho} {h}");
+        let n = s.normal(uv, ABOVE).unwrap().as_vec();
+        let foot = found
+            .surface
+            .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .into_foot()
+            .at;
+        let m = found.surface.normal(foot, ABOVE).unwrap().as_vec();
+        assert!(n.dot(m) > 1.0 - 1e-12, "{n:?} {m:?}");
+    }
+    // parallel: the cylinder of radius 3
+    let g = scx_surface::Generator::Line {
+        origin: o + x * 3.0,
+        direction: z,
+    };
+    let s = revolution(g, (-2.0, 5.0), o, z);
+    let found = scx_surface::recognize_revolution(&s, &over, acc(1e-9)).unwrap();
+    let Surface::Cylinder(k) = &found.surface else {
+        panic!("{:?}", found.surface)
+    };
+    assert!((k.radius().mm() - 3.0).abs() <= 1e-15);
+    assert!(k.frame().z().as_vec().cross(z).length() <= 1e-15);
+}
+
+/// Row PF1766: a line skew to the axis by more than the accuracy turns to a hyperboloid, a
+/// circle to a torus, a line through the axis to a double cone: none is read as a cone.
+#[test]
+fn a_revolved_skew_line_or_circle_is_no_cone() {
+    let (o, z) = (Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+    let skew = scx_surface::Generator::Line {
+        origin: Point3::new(3.0, 1e-3, 0.0),
+        direction: Vec3::new(0.25, 0.0, 1.0),
+    };
+    let over = ext((0.0, 0.25), (0.0, 4.0));
+    let s = revolution(skew, (0.0, 4.0), o, z);
+    assert_eq!(
+        scx_surface::recognize_revolution(&s, &over, acc(1e-6)),
+        None
+    );
+    // within the accuracy, the skew is in the bound
+    let found = scx_surface::recognize_revolution(&s, &over, acc(2e-3)).unwrap();
+    assert!(found.deviation.mm() >= 1e-3, "{:?}", found.deviation);
+    let circle = scx_surface::Generator::Conic {
+        origin: Point3::new(5.0, 0.0, 0.0),
+        a: Vec3::new(1.0, 0.0, 0.0),
+        b: Vec3::new(0.0, 0.0, 1.0),
+    };
+    let s = revolution(circle, (0.0, 0.25), o, z);
+    assert_eq!(
+        scx_surface::recognize_revolution(&s, &over, acc(1e-6)),
+        None
+    );
+    let through = scx_surface::Generator::Line {
+        origin: Point3::new(-1.0, 0.0, -1.0),
+        direction: Vec3::new(1.0, 0.0, 1.0),
+    };
+    let s = revolution(through, (0.0, 2.0), o, z);
+    assert_eq!(
+        scx_surface::recognize_revolution(&s, &over, acc(1e-6)),
+        None
+    );
+}

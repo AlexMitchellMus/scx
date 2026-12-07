@@ -41,3 +41,9 @@ over with `Draft::turn_over`: the edge between the faces has its two fins runnin
 (`tests/unmeshed.rs`) are the same plate's arc top edge chamfered 0.01 and 0.1.
 `chamfer_0_01_on_an_arc_top_edge_joined.txt` is the same part built as a plate joined to its
 arc corner (a union of extrusions, the arc cut by a disc), its edge chamfered 0.01.
+
+`stepped_boss_turned_30.txt` and `stepped_boss_hole_turned_30.txt` (`tests/unmeshed.rs`) are
+SolidCraft's `hole_tangent_inside_a_stepped_boss_cuts_exactly` turned 30 degrees, as scx
+builds it: a disc r 20, z 0 to 5, united with a boss r 10 at (10, 0), z 5 to 15, touching the
+rim from inside at one point, turned about `z`; and the same cut by a hole r 5 at (15, 0), z 6
+to 20 (PF1786).

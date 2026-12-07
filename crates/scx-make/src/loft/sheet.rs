@@ -1077,7 +1077,7 @@ fn written(
             .windows(2)
             .zip(cells.faces.chunks(bands))
             .flat_map(|(u, faces)| {
-                let sources = sources(rows, u);
+                let sources = sources(rows, domain.x_min(), u);
                 faces.iter().map(move |&face| SheetFace {
                     face,
                     sources: sources.clone(),
@@ -1497,9 +1497,13 @@ fn wires(rows: &[Row], zone: f64) -> Result<Vec<NurbsCurve<3>>, LoftError> {
     Ok(out)
 }
 
-/// The curves the column over `u` covers: piece `j` of a section is over `[j, j + 1]`.
-fn sources(rows: &[Row], u: &[f64]) -> Vec<SectionCurve> {
+/// The curves the column over `u` covers: piece `j` of a section is over `[lo + j, lo + j + 1]`,
+/// `lo` the start of the skin's domain across the sections (as [`met_inside`] reads the
+/// joints). A turned loop (a hole of [`loft_capped_loops`], a section facing back) runs on
+/// its negated domain, its pieces from `-1` (PF1787).
+fn sources(rows: &[Row], lo: f64, u: &[f64]) -> Vec<SectionCurve> {
     let &[a, b] = u else { return Vec::new() };
+    let (a, b) = (a - lo, b - lo);
     let mut out: Vec<SectionCurve> = rows
         .iter()
         .flat_map(|r| r.sources.iter().enumerate())

@@ -146,3 +146,37 @@ fn narrow_chamfers_at_the_display_tolerance_are_drawn_whole() {
         assert!(off <= chord, "d {d}: {off} off the cone, chord {chord}");
     }
 }
+
+/// A base disc r 20 with a boss r 10 inside it touching its rim at one point, the pinch, turned
+/// 30 degrees about the axis, and the same with a hole r 5 cut through the boss (PF1786,
+/// SolidCraft's `hole_tangent_inside_a_stepped_boss_cuts_exactly`). At the body's coarse chord
+/// (about a hundredth of its size, and coarser) both circles were sampled at the same turn from
+/// the pinch, so the boss's node fell on the rim's chord, a hair across; read as a crossing, it
+/// was cut on both at the node, two points at one, and the base cylinder and the step plane were
+/// left out. Every face is drawn at every chord.
+#[test]
+fn faces_meeting_at_a_tangent_pinch_are_drawn_whole() {
+    for text in [
+        include_str!("data/stepped_boss_turned_30.txt"),
+        include_str!("data/stepped_boss_hole_turned_30.txt"),
+    ] {
+        let b = body(text);
+        let size = extent(&b);
+        for chord in [
+            0.585_235_320_191_906_4,
+            0.666,
+            1.0,
+            2.0,
+            0.058_523_532_019_190_64,
+            0.01,
+        ] {
+            let p = display(&b, chord);
+            accounted(&b, &p);
+            assert!(
+                p.is_whole(),
+                "size {size:?} chord {chord}: {:?}",
+                p.unmeshed
+            );
+        }
+    }
+}
