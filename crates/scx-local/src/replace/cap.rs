@@ -349,8 +349,7 @@ fn side_on(
         width: CHORD_BOUND_FLOOR * tol,
     };
     match curve_surface_gap(&Curve::Line(line), &whole, s, aim, budget, stop) {
-        Ok(gap) if gap.exceeds(tol) == Some(false) => Ok(Some(gap.upper())),
-        Ok(_) => Ok(None),
+        Ok(gap) => Ok((gap.exceeds(tol) == Some(false)).then_some(gap.upper())),
         Err(GapError::Undecided {
             why: Short::Exhausted(x),
             ..
