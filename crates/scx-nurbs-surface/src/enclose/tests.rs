@@ -1130,3 +1130,33 @@ fn the_bernstein_form_holds_the_truth_and_tightens_the_taylor_form() {
     assert!(bernstein_against_truth::<2>(0x5eed_1554, 60) > 100);
     assert!(bernstein_against_truth::<1>(0x5eed_1555, 40) > 60);
 }
+
+#[test]
+fn basis_derivatives_hold_the_bernstein_values() {
+    // A quadratic Bezier direction at 1/2: the bases (1/4, 1/2, 1/4), their derivatives
+    // (-1, 0, 1) and second derivatives (2, -4, 2) (closed form), each held by an interval a
+    // few ulps wide (outward rounding).
+    let s = build(&bezier(2, false));
+    let rows = s.basis_derivatives(ParamAxis::U, 2, 0.5).unwrap();
+    let want = [[0.25, 0.5, 0.25], [-1.0, 0.0, 1.0], [2.0, -4.0, 2.0]];
+    for (row, w) in rows.iter().zip(want) {
+        for (&i, x) in row.iter().zip(w) {
+            assert!(
+                i.lo <= x && x <= i.hi && i.hi - i.lo <= 1e-13,
+                "{i:?} vs {x}"
+            );
+        }
+    }
+    assert!(matches!(
+        s.basis_derivatives(ParamAxis::U, 1, 0.5),
+        Err(NurbsSurfaceError::Enclosure(
+            EnclosureCause::NotAPiece { .. }
+        ))
+    ));
+    assert!(matches!(
+        s.basis_derivatives(ParamAxis::U, 2, f64::NAN),
+        Err(NurbsSurfaceError::Enclosure(
+            EnclosureCause::BoxNotFinite { .. }
+        ))
+    ));
+}
