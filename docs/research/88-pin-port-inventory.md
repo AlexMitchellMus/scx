@@ -55818,3 +55818,27 @@ Ledger and tests only. Each decision is checked on the pin's own case, ported to
 
 Tests added: `shell_pin_cases::{a_block_rounded_by_a_ball_shells_to_its_inset, a_block_rounded_by_a_ball_shells_past_its_band (ignored, PF1888), a_box_with_a_lofted_tunnel_shells, a_box_with_a_lofted_tunnel_shells_at_every_wall (ignored, slow), a_revolved_spline_adapter_offsets_its_walls}`. Removed: none.
 sampled: none. retries: none. slow-downs: no code changed; measured existing cost: each lofted-tunnel shell takes 28-41 s on the test profile (opt 2, debug assertions) against the pin's 2.6-6.9 s (release) for the same seven shells, not yet measured as instructions:u (reported to the coordinator for an SD row). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-9 port slice 1 as built (12-06, area-ledger-blend-9): pin #26682's wrapped pocket chamfer builds (PF1877, PF1878)
+
+- Case: a round pocket (rho 1, depth 0.2, sketch at height 7) wrapped into a cylinder's wall (R 10 or 22, height 20) by `emboss_cylinder`, its floor edge chamfered or rounded. Before: chamfer and round at d = depth and 0.999 depth refused `Rib` (PF1877); chamfer 0.1 at R 10 did not return (PF1878, over 30 minutes).
+- PF1877 cause: `scx_surface::VolumeMap::image_curve` fitted the wrapped floor circle (no rule names a circle's image under the bend) with free ends. The closed fit turned through its seam by 1.42e-4 rad, so the blend's sections at t = 0 and t = 2 pi stood apart. The closed round's rails then ended 4.47e-5 apart in z at the Join, past the insert's reach.
+- PF1877 fix, at the source: the fit holds both ends (`FitAim::start`/`end`) along the map's push of the source's tangent there. Images of curves that run on smoothly (a closed curve at its seam, two edges at a smooth vertex) now run on smoothly too. The floor circle's ends now agree to within the finite-difference check (1e-6 rad at h 1e-6). No tolerance or reach changed.
+- PF1878 cause: `scx_blend::geom::within` asked `pcurve_edge_gap` `Aim::Against(5e-6)` of the rail against the wrapped wall. That gap is read through a procedural net, so its bracket can never be narrower than twice the net's bound; it stayed at `[0, 6.5e-6]`. An `Against` search then ends only on the budget, and the blend's budget is the caller's (unlimited by default).
+  - The budget and the stop do take: a budget of 1e5 refuses `Exhausted` in 2.8 s, 1e6 in 53 s, and a stop set at 240 s stops it.
+- PF1878 fix: each allowance is asked as `Aim::Decide { allowance, width }`, the width being the step to the next allowance (the last allowance's width is the step from the one before; a lone allowance's width is itself). A straddle within that width goes to the next allowance's ask, as a straddle at the precision floor always did. The search now ends where it used to run to the budget; no ask decides differently. The case builds in 1.1 s.
+- The other blend gap searches with the same unlimited-`Against` shape (geom `on_surfaces`, closed.rs, corner.rs x2, plan.rs, apart.rs, insert.rs `curve_curve_gap`) are row PF1895 (tier P).
+- Mapping: `intersect::curve_class::p9::{touch_gap, collapse_tangent_touch, has_curvature, evaluable_derivs, tangent_and_curvature, fits_a_touch, golden_touch}` -> not needed. They are the pin's collapse of a touch's tolerance range, made for this case. scx's meets are certified crossings with no range to collapse, and the case builds to the pin's flat-ring bound.
+- Tests:
+  - scx-plastic `emboss_wrap::a_wrapped_round_pocket_takes_a_chamfer_as_deep_as_the_pocket`: the pin's #26682 test, R 10 and 22, d = depth and 0.999 depth. It checks class Solid and the added volume against the flat ring `pi (rho d^2 - d^3/3)` within `(rho + d)/R + (rho/R)^2`. It needs both fixes.
+  - `..._half_as_deep_as_the_pocket`: chamfer 0.1 at R 10. It still runs past 5 minutes without the `within` fix.
+  - `..._round_as_deep_as_the_pocket`: round at d 0.2 and 0.1, R 10. Truth: the spandrel `d^2 (1 - pi/4)` turned at `rho - d (10 - 3 pi)/(12 - 3 pi)`.
+  - scx-surface `volume_map::curve::tests::a_whole_circle_is_fitted_smooth_through_its_seam`: a whole circle's fit under a bend leaves and reaches its seam along the pushed tangent, at aims 1e-3 and 1e-6.
+  - scx-blend is a new dev-dependency of scx-plastic, as approved.
+- Checks: scx-deform, scx-plastic and scx-surface volume_map tests pass. t_rig (`SCX_RIG_ONLY` over fillets, ladder, shell, booleans, continuity, history, inspect, tessellation and threads: 2045 lines) is identical to rig_count.txt.
+- Cost, instructions:u on one pinned core, best of 3:
+  - Sleeve, wrap and floor pick: main 4446.3M, branch 4383.7M (-1.4%: the held ends' fit).
+  - Chamfer d 0.2 at R 10, blend alone: main refused `Rib` at 23074.6M; branch builds at 23949.9M (+3.8% over main's refusal).
+  - Chamfer 0.1: main did not return; branch builds at 13246.9M.
+  - The pin's op was not measured: pin #26682's test is not in the pin's solidcore tree (the wrap is SolidCraft's emboss), so no pin op runs this case on its own.
+- sampled: none. retries: none (`within`'s allowance ladder is unchanged and decided up front; each ask now ends at its width instead of at the budget). slow-downs: none measured; the wrap fit is 1.4% cheaper. Batch case-cost: by the coordinator. solidcore bugs: none. pin-shape: none.
