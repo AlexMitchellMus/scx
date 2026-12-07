@@ -359,29 +359,7 @@ pub(crate) fn pair_accuracy(
                 return Ok(false);
             };
             let (p, reach) = (w.point(), ops.coincidence(Some(a), theirs.off_vertices));
-            let foot = face_foot(other, side.other(), p, budget, stop)?;
-            if foot.distance > reach {
-                return Ok(false);
-            }
-            if foot.side != Some(UvSide::Outside) {
-                return Ok(true);
-            }
-            // The foot is off the face's region: the ball meets the face only at its rim.
-            for u in other.uses() {
-                let ed = u.edge();
-                if [ed.start(), ed.end()]
-                    .iter()
-                    .any(|q| q.point().distance(p) <= reach)
-                {
-                    return Ok(true);
-                }
-                if edge_foot(ed, side.other(), p, reach, budget, stop)?
-                    .is_some_and(|f| f.distance <= reach)
-                {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
+            near_face(other, side.other(), p, reach, budget, stop)
         })?;
         if let Some(slot) = out.get_mut(i) {
             *slot = acc;
@@ -1050,6 +1028,22 @@ fn vf(
     {
         return Ok(None);
     }
+    // PF1745: a vertex whose own wall crosses the face's plane beyond the reach is apart.
+    // perf: the walls' feet only where the reach is wider than the resolution.
+    if wider_than_resolution(ops, reach)
+        && apart_by_own_wall(
+            ops,
+            side,
+            walls_at(ops.of(side), v),
+            p,
+            fc,
+            reach,
+            budget,
+            stop,
+        )?
+    {
+        return Ok(None);
+    }
     let fside = side.other();
     match foot.side {
         None => Err(undecided(fc, fside, f)),
@@ -1128,6 +1122,188 @@ fn in_band_of(
                 )
             })
         })
+    })
+}
+
+/// Whether `p` lies within `reach` of `face` of `side`: its foot on the surface within
+/// `reach` and inside the face's region, or, off the region, the face's rim within `reach`
+/// (a rim vertex, or a foot on a rim edge).
+///
+/// # Errors
+///
+/// [`face_foot`]'s and [`edge_foot`]'s.
+fn near_face(
+    face: Face<'_>,
+    side: Side,
+    p: Point3,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let foot = face_foot(face, side, p, budget, stop)?;
+    if foot.distance > reach {
+        return Ok(false);
+    }
+    if foot.side != Some(UvSide::Outside) {
+        return Ok(true);
+    }
+    // The foot is off the face's region: the ball meets the face only at its rim.
+    for u in face.uses() {
+        let ed = u.edge();
+        if [ed.start(), ed.end()]
+            .iter()
+            .any(|q| q.point().distance(p) <= reach)
+        {
+            return Ok(true);
+        }
+        if edge_foot(ed, side, p, reach, budget, stop)?.is_some_and(|f| f.distance <= reach) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The faces at vertex `v` of `body`, each once, in id order.
+fn walls_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
+    let mut faces: Vec<FaceId> = body
+        .vertex(v)
+        .into_iter()
+        .flat_map(scx_brep::Vertex::edges)
+        .flat_map(|e| e.fins().map(|fin| fin.face))
+        .collect();
+    faces.sort_unstable();
+    faces.dedup();
+    faces
+}
+
+/// PF1745: whether `p`, a point of an edge or vertex of `side` within `reach` of the planar
+/// face `other` (of the other side) or of its rim, is apart from it by a planar wall of its
+/// own (one of `walls`): the wall's section with `other`'s plane, at the foot `q` of `p`'s
+/// steepest way along the wall to that plane, lies farther than `reach` from `p`, and `q`
+/// is within `reach` of both faces, so stage 4 reads that section as a crossing of its own.
+/// The entity is then as near `other` as it is only because its wall crosses `other` close
+/// by: it does not lie on `other` or on its rim. The pin builds that crossing, its entities
+/// apart (#24029's pair lowered 0.0043 to 0.005: the small block's edge and corner stay
+/// off the face `z = 0` and its rim, and the section of its turned face, 0.0051 or more
+/// from them, is the crossing; at 0.0042 and under the section is within the faces'
+/// 0.005 and all three are one).
+///
+/// Only a reach wider than the bodies' resolution, from a recorded accuracy of the entity
+/// or of the face's rim, can hold an entity on a face that its exact wall crosses beyond
+/// it. Within the resolution the section is the entity's own: a corner a resolution from a
+/// face that its wall crosses at a small angle is on it (`strip_cubes`' notched box, the
+/// pin's `wr_614`, PF1074), as is a cube's top under a plane a millionth steep
+/// (`thin_lens`).
+///
+/// # Errors
+///
+/// [`near_face`]'s.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn apart_by_own_wall(
+    ops: Operands<'_>,
+    side: Side,
+    walls: impl IntoIterator<Item = FaceId>,
+    p: Point3,
+    other: Face<'_>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    if !wider_than_resolution(ops, reach) {
+        return Ok(false);
+    }
+    let Surface::Plane(pf) = other.surface() else {
+        return Ok(false);
+    };
+    let nf = *pf.frame().z();
+    let height = (p - pf.frame().origin()).dot(nf);
+    for g in walls {
+        let Some(wall) = ops.of(side).face(g) else {
+            continue;
+        };
+        let Surface::Plane(pg) = wall.surface() else {
+            continue;
+        };
+        let ng = *pg.frame().z();
+        // The wall's steepest way towards `other`'s plane: none where the two are parallel.
+        let Some(w) = (nf - ng * nf.dot(ng)).normalized() else {
+            continue;
+        };
+        let t = -height / w.dot(nf);
+        if t.abs() <= reach {
+            continue;
+        }
+        let q = p + *w * t;
+        // The section is the other face's own where `q` is on that face (inside or on its
+        // rim), and the wall's where `q` is within `reach` of the wall.
+        let on_other = face_foot(other, side.other(), q, budget, stop)?
+            .side
+            .is_some_and(|x| x != UvSide::Outside);
+        if on_other && near_face(wall, side, q, reach, budget, stop)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `reach` is wider than the bodies' own coincidence: only then may an entity's own
+/// wall keep it apart from a face or rim within `reach` ([`apart_by_own_wall`]).
+fn wider_than_resolution(ops: Operands<'_>, reach: f64) -> bool {
+    reach > ops.coincidence(None, None)
+}
+
+/// PF1745: whether the other side's straight edge `x`, within `reach` of `p` (a point of an
+/// edge or vertex of `side` whose planar walls are `walls`), crosses one of those walls
+/// inside it, at a point of `x` farther than `reach` from `p`. The edge then meets the
+/// entity's body there, not at `p`: `p` is as near `x` as it is only because its wall
+/// crosses `x` close by (#24029's pair lowered 0.0043 to 0.005: the small block's edge
+/// passes under the unit block's rim within 0.005, and its turned face crosses that rim
+/// 0.0089 or more away, where the pin puts the one vertex). Within the bodies' resolution
+/// never, as in [`apart_by_own_wall`].
+fn pierces_apart(
+    ops: Operands<'_>,
+    side: Side,
+    walls: &[FaceId],
+    p: Point3,
+    x: EdgeId,
+    reach: f64,
+) -> bool {
+    if !wider_than_resolution(ops, reach) {
+        return false;
+    }
+    let Some(xe) = ops.of(side.other()).edge(x) else {
+        return false;
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = xe.shape()
+    else {
+        return false;
+    };
+    walls.iter().any(|&g| {
+        let Some(wall) = ops.of(side).face(g) else {
+            return false;
+        };
+        let Surface::Plane(pg) = wall.surface() else {
+            return false;
+        };
+        let ng = *pg.frame().z();
+        let rate = line.direction().dot(ng);
+        if rate == 0.0 {
+            return false;
+        }
+        let t = (pg.frame().origin() - line.origin()).dot(ng) / rate;
+        if !(interval.min() <= t && t <= interval.max()) {
+            return false;
+        }
+        let at = line.point(t);
+        if at.distance(p) <= reach {
+            return false;
+        }
+        let d = at - pg.frame().origin();
+        let uv = Point2::new(d.dot(*pg.frame().x()), d.dot(*pg.frame().y()));
+        wall.contains_uv(uv).is_some_and(|s| s != UvSide::Outside)
     })
 }
 
@@ -1237,6 +1413,23 @@ fn ef(
         let (wide, _) = read(&grown, budget)?;
         hits = bridged(hits, &wide);
     }
+    if let Curve::Line(line) = curve
+        && hits
+            .iter()
+            .any(|h| matches!(h, CurveSurfaceHit::Overlap { .. }))
+        && apart_by_own_wall(
+            ops,
+            side,
+            ed.fins().map(|fin| fin.face),
+            line.point(interval.mid()),
+            fc,
+            reach,
+            budget,
+            stop,
+        )?
+    {
+        hits.retain(|h| !matches!(h, CurveSurfaceHit::Overlap { .. }));
+    }
     for h in hits {
         match h {
             CurveSurfaceHit::Point {
@@ -1269,7 +1462,36 @@ fn ef(
                 } else {
                     None
                 };
-                let near = boundary_near(ops, touched, fside, f, point, acc, end, budget, stop)?;
+                // PF1745: the point's own walls (the edge's faces, or at an end every face at
+                // its vertex) may keep it apart from the face, as at the vertex itself (`vf`).
+                // perf: only where the reach is wider than the resolution (recorded accuracy).
+                let walls = match end {
+                    _ if !wider_than_resolution(ops, reach) => Vec::new(),
+                    Some(v) => walls_at(ops.of(side), v),
+                    None => ed.fins().map(|g| g.face).collect(),
+                };
+                if apart_by_own_wall(
+                    ops,
+                    side,
+                    walls.iter().copied(),
+                    point,
+                    fc,
+                    reach,
+                    budget,
+                    stop,
+                )? {
+                    continue;
+                }
+                let mut near =
+                    boundary_near(ops, touched, fside, f, point, acc, end, budget, stop)?;
+                // PF1745: a straight rim edge that crosses one of the point's own planar
+                // walls inside it farther than the reach from the point is apart from it there.
+                if let Near::Edges(list) = &mut near {
+                    list.retain(|x| !pierces_apart(ops, side, &walls, point, x.0, reach));
+                }
+                if matches!(&near, Near::Edges(list) if list.is_empty()) {
+                    near = Near::Clear;
+                }
                 if s == UvSide::Outside && matches!(near, Near::Clear) {
                     continue;
                 }

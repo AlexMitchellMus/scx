@@ -831,32 +831,28 @@ fn a_small_block_lowered_past_the_edges_inside_the_corner_crosses_for_real() {
     }
 }
 
-/// TG45, the rest of the band: at 0.0045 and 0.005 the union is a `Defect` (`Trace`), a bug
-/// of the stage, not a refusal. The small block's edge runs `h` off the unit block's face
-/// `z = 0`, within the face's edges' 0.005, so it lies on that face, while the section of
-/// its turned face with the same face runs 0.0053 from it, just past that coincidence: the
-/// imprint's cut half-edges close no cycle. The pin builds the exact crossing there (its
-/// volumes 1.0078369955 and 1.0078438765, 12 faces, 30 edges and 20 vertices). Truth:
-/// built to the shared volume, or a typed `Unsupported` where the coincidence cannot be
-/// settled, but never a defect.
+/// PF1745 (TG45), the rest of the band: the pair lowered from 0.0043 to 0.005. The small
+/// block's edge runs `h` off the unit block's face `z = 0`, within the face's edges' 0.005,
+/// and its corner as near, but the section of its turned face with that face runs `h / 0.845`
+/// from them (0.0051 to 0.0059), past that coincidence: the turned face crosses `z = 0`
+/// there for real, and the edge and corner are apart from the face and its rim, as the pin
+/// builds them (a planar wall's section beyond the reach keeps its edge and vertex apart,
+/// `contact::apart_by_own_wall`). The union is the exact shared volume with 12 faces, 30
+/// edges and 20 vertices, either operand first; the pin's volumes are 1.0078341874,
+/// 1.0078355954, 1.0078369955 and 1.0078438765 to 1e-10. Read at the face's coincidence
+/// alone the edge and corner lay on the face while the section did not, and the union was a
+/// `Defect` (`Seeds` at 0.0043, `Trace` from 0.0044).
 #[test]
-#[ignore = "PF1745"]
-fn a_small_block_lowered_into_the_coincidence_band_is_built_or_refused_by_name() {
-    for h in [0.0045, 0.005] {
+fn a_small_block_lowered_into_the_coincidence_band_crosses_for_real() {
+    for h in [0.0043, 0.0044, 0.0045, 0.005] {
         let (unit, small, common) = lowered_pair(h);
         let want = 1.0 + 0.2 * 0.2 * 0.2 - common;
         for (what, a, b) in [
             ("unit, small", &unit, &small),
             ("small, unit", &small, &unit),
         ] {
-            match run(a, b, BooleanOp::Union) {
-                Ok(u) => {
-                    let v = volume(&u);
-                    assert!((v - want).abs() <= 2e-6, "h {h} {what}: {v} against {want}");
-                }
-                Err(BooleanError::Unsupported(_)) => {}
-                Err(e) => panic!("h {h} {what}: {e:?}"),
-            }
+            let u = joined_at(a, b, want, 1e-12, &format!("h {h} {what}"));
+            assert_eq!(counts(&u), [12, 30, 20], "h {h} {what}");
         }
     }
 }

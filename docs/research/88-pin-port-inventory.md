@@ -52885,6 +52885,34 @@ Fix (pin parity: `solidcore::prism::section::plane_section_regions` joins a run 
 - Cost (op-only instructions:u on one P-core, best of 3; the run minus the run that stops before the op): the whole-wall flat cut (the guard runs and does not fire) went from 10.37M on main to 9.22M, which is noise with no added cost. The flat cut on the wall open by 1e-8 went from 2.47M on main (wrong: it kept the whole cylinder) to 187.4M (built, right volume). The cost there is downstream of the guard, in interval enclosures of the NURBS wall (`Ivl::mul`, `NurbsSurface::homogeneous`/`taylor`/`piece_in`), on the loop that main dropped. Pin on the same body (the seam row of `turn_to_nurbs_plain`'s 9x2 net moved 1e-8; `plane_section_regions`, tol 1e-6): 19.78M for one region of area 12.566325 (the disc). The pin's Boolean op was not measured. scx's `plane_section_regions` on that body spends 186.1M and then refuses `PlanarEdge`: main answered `Ok(vec![])` (silent). That is a parity gap in reading the closed section edge as segments (scx-planar `edge_segment`), outside this row: PF1754.
 - sampled: none. retries: none. slow-downs: two point evaluations per open section (declared, `// perf:` at the site); the hair-open wall's cut costs 187.4M where main's wrong answer cost 2.47M (about 9.5x the pin's 19.78M section op, which is the nearest pin figure; SD128). solidcore bugs: none. pin-shape: none.
 
+## boolean-band2 port slice 2 as built (12-06, area-boolean-band2-2): PF1745 rest, the lowered pair from 0.0043 to 0.005
+
+#24029's pair lowered into the band (the unit block's edges at 0.005, the small block exact): the small block's edge `E` and corner `V` lie `h` under the face `z = 0`, within the 0.005 reach, while the section of its turned face with `z = 0` runs `h / 0.845` from them. From 0.0043 that section is past the reach. scx put `E` and `V` on the face (and `E` on the rim edge along `y = 0`) and the section apart, so the imprint closed no cycle: `Defect(Seeds)` at 0.0043, `Defect(Trace)` from 0.0044. The pin builds the exact crossing, `E` and `V` apart (12/30/20; volumes 1.0078341874, 1.0078355954, 1.0078369955, 1.0078438765), and merges at 0.00423 and under (12/29/19).
+
+- Pin -> scx: the pin reaches this through its tolerant vertex merge; scx decides it up front in stage 2 (`contact.rs`), whole for planar walls and straight edges:
+  - `apart_by_own_wall`: an entity point `p` within reach of a planar face is apart from it when one of its own planar walls crosses that face's plane farther than the reach from `p` (the foot of `p`'s steepest way along the wall, on both faces). Used in `vf` (the vertex's walls), in `ef` at a point hit (the end vertex's walls, else the edge's faces) and for a straight edge's overlap (the edge's faces).
+  - `pierces_apart`: a straight rim edge in `Near::Edges` that crosses one of the point's own planar walls inside it, farther than the reach from the point, is dropped.
+  - Both apply only where the reach is wider than the bodies' own coincidence (a recorded accuracy of the entity or the rim). Within the resolution the section is the entity's own: `strip_cubes`' notched box at d = 1e-5 (the pin's `wr_614`, PF1074) and `thin_lens`' wedge a millionth steep keep their answers.
+  - `near_face` is factored out of `pair_accuracy` (same answer).
+- Threshold: scx moves apart at `h / 0.845 > 0.005`, h > 0.004226. The pin still merges at 0.00423, so 0.004226 to 0.0043 is a hair where scx crosses and the pin merges. Both answers are exact solids there.
+- Tests: `pf48_49::a_small_block_lowered_into_the_coincidence_band_is_built_or_refused_by_name` (ignored, PF1745) is replaced, on purpose, by `a_small_block_lowered_into_the_coincidence_band_crosses_for_real`. The new test covers the same 0.0045 and 0.005 plus 0.0043 and 0.0044, both operand orders, at the closed form to 1e-12 with 12/30/20 counts; the old one accepted `Unsupported`. All 795 scx-boolean tests pass; t_rig passes.
+- Cost, op-only `instructions:u`, best of 3, one pinned core, main (slice 1) against this slice:
+
+| case | pin | main | slice |
+|---|---|---|---|
+| ordinary pair, h 0.02 | not measured | 3,804,171 | 3,807,391 (+0.08%) |
+| ordinary pair, h 0.003 | not measured | 3,804,220 | 3,806,750 (+0.07%) |
+| #24029 pair, h 0.0055 | 8,104,425 | 4,298,819 | 4,331,956 (+0.77%) |
+| #24029 pair, h 0.0075 | 7,938,546 | 4,205,256 | 4,228,616 (+0.56%) |
+| #24029 pair, h 0.01 | 7,935,837 | 4,187,255 | 4,213,813 (+0.63%) |
+| #24029 pair, h 0.02 | not measured | 3,890,141 | 3,891,748 (+0.04%) |
+| #24029 pair, h 0.003 (merges) | not measured | 5,864,625 | 5,969,527 (+1.79%) |
+| #24029 pair, h 0.0043 | 8,482,440 | 4,093,651 (Defect) | 5,105,355 (0.60x pin) |
+| #24029 pair, h 0.0045 | 8,947,138 | 3,512,957 (Defect) | 5,114,683 (0.57x pin) |
+| #24029 pair, h 0.005 | 8,783,129 | 2,678,439 (Defect) | 5,037,390 (0.57x pin) |
+
+- retries: none (a geometric decision up front). slow-downs: up to +1.8% on pairs with a recorded accuracy wider than the resolution (the walls' feet), under +0.1% elsewhere (one comparison per point hit, `// perf:`). sampled: none. solidcore bugs: none.
+- pin-shape: walls and other face planar, rim edges straight; other shapes keep the old reading. The scx-idiom generalization is the section of any wall with any face, via the face-face trace at the entity, which would cover curved walls (more work per contact).
 ## local-pf1 port slice 3 as built (12-06, area-local-pf1-3): PF1748, a feature the draft passes whole
 
 - **Pin -> scx.** The pin's #18252 path in `OffsetFacesExecutive::move_onto` is ported into `scx_offset::draft_faces`:
