@@ -75,10 +75,23 @@ fn plate(h: f64) -> Brep {
 /// The plate and the cylinder about the origin, z from 0 to 11, the cylinder's wall split at
 /// the angles `splits`.
 fn part(splits: &[f64]) -> Brep {
+    part_cut(splits, false)
+}
+
+/// [`part`] mirrored in the plane `x = 0` where `mirror` (the plate is its own mirror image): the
+/// wall's pieces then come the other way round its seam, so that the one past a split may be the
+/// one the split leaves its id to.
+fn part_cut(splits: &[f64], mirror: bool) -> Brep {
+    let side = |p: Point2| if mirror { Point2::new(-p.x, p.y) } else { p };
+    let sense = if mirror {
+        Sense::Reversed
+    } else {
+        Sense::Forward
+    };
     // the wall's own seam is in the plate
     let (top, o) = (on(FRAC_PI_2), Point2::new(0.0, 0.0));
     let round = [(top, on(-FRAC_PI_2)), (on(-FRAC_PI_2), top)]
-        .map(|(a, b)| Segment::arc(o, a, b, Sense::Forward));
+        .map(|(a, b)| Segment::arc(o, side(a), side(b), sense));
     let whole = with_cx(|cx| {
         boolean_with(
             &plate(H),
@@ -96,7 +109,7 @@ fn part(splits: &[f64]) -> Brep {
             .map(Face::id)
             .collect();
         // a plane along the axis through the split's place and the buried seam
-        let (q, d) = (on(a), on(a) - top);
+        let (q, d) = (side(on(a)), side(on(a)) - top);
         let cut = Frame::new(
             Point3::new(q.x, q.y, 0.0),
             Vec3::new(d.y, -d.x, 0.0),
@@ -380,5 +393,104 @@ fn a_contact_past_the_cylinders_own_seam_is_built_with_the_seam_turned() {
         let out = made.unwrap_or_else(|e| panic!("{seam}: {e:?}")).done.body;
         sound(&out);
         assert!((vol(&out) - want).abs() <= 1e-11 * want, "{seam}");
+    }
+}
+
+/// A chamfer of two distances along a face that the split's removal merges away: the setback
+/// `along` names the wall's piece past the split, and the merge, which keeps the piece with the
+/// lower id, may take it into the other. The ask is told the face that is left, whichever it
+/// was, so the same body comes out. Its section is the closed form: the wedge at the corner is
+/// `a = acos(4 / 5)`, a setback `d1` along the plate and `d2` along the wall's tangent there
+/// are the point `r1 = (d2 - d1 cos a) / sin a` off the plate and `r2 = (d1 - d2 cos a) / sin a`
+/// off the wall, whose feet are the rails; the chord between them takes off the triangle of
+/// the corner and the two feet less the wall's segment. The equal setbacks are the pin's body.
+#[test]
+fn a_chamfer_along_the_face_the_merge_takes_is_the_same_chamfer() {
+    let wedge = fmath::acos(Y / R);
+    let section = |plate: f64, wall: f64| {
+        let r1 = (wall - plate * fmath::cos(wedge)) / fmath::sin(wedge);
+        let r2 = (plate - wall * fmath::cos(wedge)) / fmath::sin(wedge);
+        // the point's feet: on the plate under it, and on the wall towards it
+        let c = Point2::new(((R + r2) * (R + r2) - (Y - r1) * (Y - r1)).sqrt(), Y - r1);
+        let at = fmath::atan2(c.y, c.x);
+        assert!(at < SPLIT, "the contact is past the split");
+        let polygon = [Point2::new(3.0, Y), Point2::new(c.x, Y), on(at)];
+        let twice: f64 = (0..3)
+            .map(|i| {
+                let (p, q) = (polygon[i], polygon[(i + 1) % 3]);
+                p.x * q.y - q.x * p.y
+            })
+            .sum();
+        let w = corner() - at;
+        H * (0.5 * twice.abs() - 0.5 * R * R * (w - fmath::sin(w)))
+    };
+    // the equal setbacks are the chamfer of the first test, the pin's
+    assert!(
+        (H * area() + section(2.5, 2.5) - 2_151.397_996_583_935_3).abs() <= 1e-9,
+        "{}",
+        H * area() + section(2.5, 2.5)
+    );
+    let mut how_taken = Vec::new();
+    for mirror in [false, true] {
+        let base = part_cut(&[SPLIT], mirror);
+        assert_eq!(counts(&base), [9, 21, 14]);
+        let sided = |p: Point2| if mirror { Point2::new(-p.x, p.y) } else { p };
+        let edge = line_at(&base, sided(on(corner())));
+        let faces: Vec<(FaceId, bool)> = base
+            .edge(edge)
+            .unwrap()
+            .fins()
+            .map(|f| {
+                let wall = matches!(base.face(f.face).unwrap().surface(), Surface::Cylinder(_));
+                (f.face, wall)
+            })
+            .collect();
+        let [(plate, false), (wall, true)] = [faces[0], faces[1]] else {
+            let [(wall, true), (plate, false)] = [faces[0], faces[1]] else {
+                panic!("{faces:?}");
+            };
+            check(&base, edge, plate, wall, &section, &mut how_taken);
+            continue;
+        };
+        check(&base, edge, plate, wall, &section, &mut how_taken);
+    }
+    // the wall's piece is taken in one of the two bodies and kept in the other
+    assert!(how_taken.contains(&true), "{how_taken:?}");
+    assert!(how_taken.contains(&false), "{how_taken:?}");
+}
+
+/// The chamfers of two distances along the plate and along the wall, each given with either
+/// face named first, built to the closed form `section(plate, wall)`; whether the wall's
+/// piece was merged away goes in `taken`.
+fn check(
+    base: &Brep,
+    edge: EdgeId,
+    plate: FaceId,
+    wall: FaceId,
+    section: &impl Fn(f64, f64) -> f64,
+    taken: &mut Vec<bool>,
+) {
+    let mm = Length::from_mm;
+    for (d_plate, d_wall) in [(2.5, 3.0), (3.0, 2.5)] {
+        let want = H * area() + section(d_plate, d_wall);
+        for (along, first, second) in [(plate, d_plate, d_wall), (wall, d_wall, d_plate)] {
+            let size = Size::Chamfer(Chamfer::Distances {
+                first: mm(first),
+                second: mm(second),
+                along,
+            });
+            let out = blended(base, edge, size).unwrap();
+            sound(&out.done.body);
+            let v = vol(&out.done.body);
+            assert!((v - want).abs() <= 1e-11 * want, "{along:?}: {v} {want}");
+            assert_eq!(counts(&out.done.body), [9, 21, 14], "{along:?}");
+            let [merge] = out.done.changes.faces.merged.as_slice() else {
+                panic!("{:?}", out.done.changes.faces.merged);
+            };
+            assert!(merge.survivor < merge.absorbed[0], "{merge:?}");
+            if along == wall {
+                taken.push(merge.absorbed.contains(&wall));
+            }
+        }
     }
 }
