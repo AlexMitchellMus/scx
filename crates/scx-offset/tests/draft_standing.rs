@@ -575,3 +575,28 @@ fn a_side_that_closes_below_the_boss_is_refused_as_it_was() {
         )))
     ));
 }
+
+/// TG46 (the pin's #25360, rows `PF111`, `PF116`): two bosses on one top, `what` standing on it
+/// at once: all that stand on the plane come off together and go back. The part is the rounded
+/// cylinder r 20 x 60 with a boss r 2.4, 4.8 high over its round (rho 17.6, the drafted top
+/// ends short of it: two pieces, as above) and one the round never reaches (rho 5, or 14 where
+/// the drafted contact circle is 14.96 and the round reaches it only after the draft), in either
+/// order of union and seam. Truth: the drafted cylinder `CYLINDER` and both bosses, which are
+/// above the top's plane while the rest is below it, so the volumes add.
+#[test]
+fn two_bosses_on_one_rounded_top_one_over_the_round_stay_while_the_sides_draft() {
+    let dir = |d: f64, rho: f64| [rho * cos(d), rho * sin(d), 60.0];
+    for (seam, first, second) in [
+        (0.0, dir(0.0, 17.6), dir(PI, 5.0)),
+        (0.0, dir(PI, 5.0), dir(0.0, 17.6)),
+        (APP_SEAM, dir(1.0, 17.0), dir(1.0 + PI, 14.0)),
+        (0.0, dir(0.0, 17.6), dir(PI / 2.0, 17.6)),
+    ] {
+        let what = format!("seam {seam} bosses {first:?} {second:?}");
+        let b = rounded(&post([0.0; 3], 20.0, 60.0, seam), 60.0);
+        let u = join(&b, &post(first, 2.4, 4.8, seam), BooleanOp::Union);
+        let u = join(&u, &post(second, 2.4, 4.8, seam), BooleanOp::Union);
+        let d = drafted(&u, &sides(&u), THREE).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_solid(&what, &d.body, CYLINDER + 2.0 * BOSS);
+    }
+}
