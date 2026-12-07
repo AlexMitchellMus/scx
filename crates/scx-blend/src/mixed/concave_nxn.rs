@@ -15,8 +15,15 @@
 //! `F_A` (the pin's `RailXRail` vertex), `fb` the same for `B` and `K` on `F_B`. On `T`
 //! the rails do not cross, so each of `A` and `B` ends at its own section: `ta` is the
 //! point of `A`'s rail on `T` on `A`'s section through `fa` (the pin's `Mate` vertex), `tb`
-//! the same for `B` through `fb`. A round's section is its plane square to its axis, so
-//! `A` and `B` must be cylinders ([`ConcaveNxNStep::Mate`]).
+//! the same for `B` through `fb`, the other contact of the ball's section (the pin's
+//! `calc_mate_geom`): on a cylinder round the plane square to its axis, on a torus round
+//! its meridian (row `PF1664`); other rounds are refused ([`ConcaveNxNStep::Mate`]).
+//!
+//! **A curved `T` (row `PF1664`).** Where `T` is a cylinder the pin builds the side in the
+//! face's parameters and lifts it by a fit. Here the side is built in a local chart of the
+//! cylinder ([`CylinderChart`]: one exact rational patch, an isometry at the window's middle)
+//! by the same interpolant, and composed with the patch exactly, so it lies on `T`; its field
+//! is the patch's partials along it. Only the corner face's interior differs from the pin's.
 //!
 //! **The sides.** The corner face has four sides: a curve on `K` from `fb` to `fa`, `A`'s
 //! section from `fa` to `ta`, the conic from `ta` to `tb` on `T` (the pin's
@@ -68,8 +75,9 @@
 //! so its ribs are Sampled ([`Owed::MixedCorner`]). The exact face misses the pin's volume
 //! there (`box_diff_cyl` r1.0, `6.6e-4`); this one is within `2.4e-5`.
 //!
-//! A shape outside this (other than three rounds, a non-plane `T`, `A` or `B` not a
-//! cylinder, a rail that is not a line or a circle) is refused by name.
+//! A shape outside this (other than three rounds, a `T` neither a plane nor a cylinder, `A`
+//! or `B` neither a cylinder nor a torus, a rail that is not a line or a circle, the pin's
+//! fill on a curved `T`) is refused by name.
 
 use std::sync::Arc;
 
@@ -77,6 +85,7 @@ use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -103,7 +112,7 @@ pub enum ConcaveNxNStep {
         vertex: VertexId,
     },
     /// A pair of the rounds shares no single face, a round's face ends at the vertex are
-    /// not one each, or `T` is not a plane.
+    /// not one each, or `T` is neither a plane nor a cylinder.
     Faces,
     /// The rounds' bends are not two of one and one of the other (`K` the odd one).
     Roles,
@@ -112,8 +121,9 @@ pub enum ConcaveNxNStep {
         /// The neighbour's edge.
         edge: EdgeId,
     },
-    /// A round beside `T` is not a cylinder, its rail on `T` not a line along its axis, or
-    /// its section misses that rail's run.
+    /// A round beside `T` is neither a cylinder with its rail on `T` a line along its axis
+    /// nor a torus with that rail a circle about its axis, or its section misses that rail's
+    /// run.
     Mate {
         /// The round's edge.
         edge: EdgeId,
@@ -130,6 +140,10 @@ pub enum ConcaveNxNStep {
         /// `K`'s edge.
         edge: EdgeId,
     },
+    /// A round's rail leaves its face past `V` (row `PT67h`), so the corner's face is the
+    /// pin's fill, and `T` is curved: the fill reads its side in `T`'s own parameters, built
+    /// for a plane `T` only (row `PF1664`).
+    CurvedFill,
     /// The patch's algebra refuses (a side's tangent off its neighbour's plane at a
     /// corner, twists that do not agree, a weight not positive).
     Patch {
@@ -150,6 +164,7 @@ impl ConcaveNxNStep {
             Self::Mate { .. } => "concave_nxn_mate",
             Self::NoRoom => "concave_nxn_no_room",
             Self::ChamferK { .. } => "concave_nxn_chamfer_k",
+            Self::CurvedFill => "concave_nxn_curved_fill",
             Self::Patch { .. } => "concave_nxn_patch",
         }
     }
@@ -282,30 +297,22 @@ pub(crate) fn corner(
             .ok_or(refuse(ConcaveNxNStep::Crossing { edge: edge_of(i)? }))
     };
     let ((fa_face, fa), (fb_face, fb)) = (meet(all, a)?, meet(all, b)?);
-    let Some(Surface::Plane(top_plane)) = surface(body, top) else {
-        return Err(refuse(ConcaveNxNStep::Faces));
+    // T: a plane, or a cylinder read through its local chart (row `PF1664`)
+    let top_shape = surface(body, top).cloned();
+    let top_plane = match &top_shape {
+        Some(Surface::Plane(p)) => Some(*p),
+        Some(Surface::Cylinder(_)) => None,
+        _ => return Err(refuse(ConcaveNxNStep::Faces)),
     };
-    let n_top = top_plane.frame().z().as_vec();
 
     // the mates on T: each of A's and B's rail on T at its section through fa or fb
     let mate = |all: &mut [Vec<BlendFace>], i: usize, from: Point3| {
         let edge = edge_of(i)?;
         let bad = refuse(ConcaveNxNStep::Mate { edge });
         let x = *xs.get(i).ok_or(CornerError::Faces)?;
-        let Surface::Cylinder(cyl) = face_at(all, x)?.surface.clone() else {
-            return Err(bad);
-        };
-        let (o, z) = (cyl.frame().origin(), cyl.frame().z().as_vec());
+        let round = face_at(all, x)?.surface.clone();
         let r = rail(all, i, top)?;
-        let Curve::Line(line) = &r.0 else {
-            return Err(bad);
-        };
-        let (q, d) = (line.origin(), line.direction());
-        let dz = d.dot(z);
-        if dz.is_nan() || dz.abs() <= 1e-9 * d.length() {
-            return Err(bad);
-        }
-        let p = q + d * ((from - o).dot(z) - (q - o).dot(z)) / dz;
+        let (p, d) = section_mate(&round, &r.0, from, tol).ok_or(bad)?;
         if !inside(&r, p, tol) {
             return Err(bad);
         }
@@ -325,18 +332,17 @@ pub(crate) fn corner(
     // the side on T from tb to ta: the pin's rail-rail interpolation
     // (`calc_rail_rail_interpolation`, on a plane `interpolate_endpts_and_tangents` in 3D),
     // leaving tb along B's rail and arriving at ta along A's
-    let chart = |p: Point3| {
-        let d = p - top_plane.frame().origin();
-        Point2::new(d.dot(*top_plane.frame().x()), d.dot(*top_plane.frame().y()))
+    let top_chart = match (&top_shape, top_plane) {
+        (_, Some(p)) => TChart::Plane(p),
+        (Some(Surface::Cylinder(c)), None) => TChart::Cylinder(
+            CylinderChart::new(c, &[ta, tb, vp]).ok_or(refuse(ConcaveNxNStep::Faces))?,
+        ),
+        _ => return Err(refuse(ConcaveNxNStep::Faces)),
     };
-    let flat = |d: Vec3| Vec2::new(d.dot(*top_plane.frame().x()), d.dot(*top_plane.frame().y()));
-    let (bez, w) = interpolant(chart(tb), chart(ta), flat(db), flat(-da))
+    let chart = |p: Point3| top_chart.chart(p);
+    let flat = |at: Point3, d: Vec3| top_chart.flat(at, d);
+    let (bez, w) = interpolant(chart(tb), chart(ta), flat(tb, db), flat(ta, -da))
         .ok_or(refuse(ConcaveNxNStep::NoRoom))?;
-    let lift = |q: Point2| {
-        top_plane.frame().origin()
-            + top_plane.frame().x().as_vec() * q.x
-            + top_plane.frame().y().as_vec() * q.y
-    };
     let mut side_t = TSide {
         brk: vec![0.0, 1.0],
         pieces: vec![(bez, w)],
@@ -349,9 +355,9 @@ pub(crate) fn corner(
         .vertex_on_convex_side(chart(vp))
         .ok_or(patch(MixedStep::Table))?
     {
-        let x = meeting(chart(tb), flat(db), chart(ta), flat(da))
+        let x = meeting(chart(tb), flat(tb, db), chart(ta), flat(ta, da))
             .ok_or(refuse(ConcaveNxNStep::NoRoom))?;
-        side_t = wr300_cubic(chart(tb), flat(db), chart(ta), flat(da), x)
+        side_t = wr300_cubic(chart(tb), flat(tb, db), chart(ta), flat(ta, da), x)
             .ok_or(refuse(ConcaveNxNStep::NoRoom))?;
     }
 
@@ -370,6 +376,10 @@ pub(crate) fn corner(
     // where a round's rail leaves past `V` (row `PT67h`) the corner is the pin's fill, whose K
     // side is the line between its ends in K's parameters
     let pin = crate::overflow::leaves_past(body, plan, v);
+    // the pin's fill reads the side in T's own parameters: built on a plane T only
+    if pin && top_plane.is_none() {
+        return Err(refuse(ConcaveNxNStep::CurvedFill));
+    }
     let (s0, s1) = if pin {
         (uk1 - uk0, uk1 - uk0)
     } else {
@@ -381,9 +391,19 @@ pub(crate) fn corner(
     let side_k = image(&srf_k, [uk0, 0.0], [uk1, 1.0], [s0, s1]).map_err(patch)?;
     let side_a = image(&srf_a, [ua, 0.0], [ua, 1.0], [0.0, 0.0]).map_err(patch)?;
     let side_b = image(&srf_b, [ub, 0.0], [ub, 1.0], [0.0, 0.0]).map_err(patch)?;
-    let conic = side_t.crv(&lift);
-    // T's in-plane normal to the side, n x c' (c' by the numerator of its derivative)
-    let across = side_t.across(&lift, n_top).ok_or(patch(MixedStep::Table))?;
+    let (conic, across) = match &top_chart {
+        TChart::Plane(p) => {
+            let lift = |q: Point2| {
+                p.frame().origin() + p.frame().x().as_vec() * q.x + p.frame().y().as_vec() * q.y
+            };
+            // T's in-plane normal to the side, n x c' (c' by the numerator of its derivative)
+            let across = side_t
+                .across(&lift, p.frame().z().as_vec())
+                .ok_or(patch(MixedStep::Table))?;
+            (side_t.crv(&lift), across)
+        }
+        TChart::Cylinder(c) => c.side(&side_t).map_err(patch)?,
+    };
     let size = 1.0
         + points
             .iter()
@@ -405,7 +425,9 @@ pub(crate) fn corner(
                 uv_curve(&[[uk0, 0.0], [uk1, 1.0]]).ok_or(table)?,
             )),
             Some((
-                Arc::new(Surface::Plane(*top_plane)),
+                Arc::new(Surface::Plane(
+                    top_plane.ok_or(refuse(ConcaveNxNStep::CurvedFill))?,
+                )),
                 side_t.chart_curve().ok_or(table)?,
             )),
             Some((
@@ -769,6 +791,233 @@ fn tangent_numerator(p: &[Point3], w: &[f64]) -> Option<Vec<Vec3>> {
     Some(vec![(p1 - p0) * (2.0 * m), p2 - p0, (p2 - p1) * (2.0 * m)])
 }
 
+/// The mate of `from` on the round's other rail `rail`, the pin's `calc_mate_geom` (the
+/// other contact of the ball's section through `from`, `tsect_pnt().uv_pos` of the other
+/// rail), and the rail's direction there: a cylinder round's section is its plane square to
+/// its axis, met by a straight rail along the axis; a torus round's is its meridian through
+/// `from`, met by a rail that is a circle about the torus's axis (row `PF1664`). Closed form.
+/// `None` for another round or rail, or a rail square to the section's normal.
+fn section_mate(round: &Surface, rail: &Curve, from: Point3, tol: f64) -> Option<(Point3, Vec3)> {
+    match (round, rail) {
+        (Surface::Cylinder(cyl), Curve::Line(line)) => {
+            let (o, z) = (cyl.frame().origin(), cyl.frame().z().as_vec());
+            let (q, d) = (line.origin(), line.direction());
+            let dz = d.dot(z);
+            if dz.is_nan() || dz.abs() <= 1e-9 * d.length() {
+                return None;
+            }
+            Some((q + d * ((from - o).dot(z) - (q - o).dot(z)) / dz, d))
+        }
+        (Surface::Torus(tor), Curve::Circle(c)) => {
+            let (o, z) = (tor.frame().origin(), tor.frame().z().as_vec());
+            let (co, cz) = (c.frame().origin(), c.frame().z().as_vec());
+            // the rail about the torus's axis: its normal the axis, its centre on it
+            let off = co - o;
+            if 1.0 - cz.dot(z).abs() > 1e-9 || (off - z * off.dot(z)).length() > tol {
+                return None;
+            }
+            let d = from - o;
+            let radial = unit(d - z * d.dot(z))?;
+            Some((co + radial * c.radius().mm(), z.cross(radial)))
+        }
+        _ => None,
+    }
+}
+
+/// `T`'s chart, where the side on `T` is built: a plane's frame, or a cylinder's local chart
+/// ([`CylinderChart`], row `PF1664`).
+enum TChart {
+    Plane(scx_surface::Plane),
+    Cylinder(CylinderChart),
+}
+
+impl TChart {
+    /// The chart point of `p` on `T`.
+    fn chart(&self, p: Point3) -> Point2 {
+        match self {
+            Self::Plane(pl) => {
+                let d = p - pl.frame().origin();
+                Point2::new(d.dot(*pl.frame().x()), d.dot(*pl.frame().y()))
+            }
+            Self::Cylinder(c) => c.chart(p),
+        }
+    }
+
+    /// The chart direction of the tangent `d` of `T` at `at`.
+    fn flat(&self, at: Point3, d: Vec3) -> Vec2 {
+        match self {
+            Self::Plane(pl) => Vec2::new(d.dot(*pl.frame().x()), d.dot(*pl.frame().y())),
+            Self::Cylinder(c) => c.flat(at, d),
+        }
+    }
+}
+
+/// A cylinder `T`'s local chart (row `PF1664`): one exact rational Bezier patch, `u` the
+/// rational quarter-or-less arc about the axis over an angle window holding the corner's
+/// points, `v` the height along the axis. `u` is scaled to arc length at the window's middle
+/// (the arc over `[-l/2, l/2]` about the middle angle `m`, half sweep `h`, has
+/// `tan((angle - m) / 2) = tan(h / 2) (2 u / l)`, `l = 4 r tan(h / 2)`), so the chart is an
+/// isometry there and the plane's construction is its limit as the radius grows. The pin
+/// builds the side in the cylinder's NURB parameters (its revolve's circle) and lifts it by
+/// a fit; here the side in this chart is composed with the patch exactly, so it lies on `T`
+/// (a different, equally tangent curve: only the corner face's interior differs).
+struct CylinderChart {
+    o: Point3,
+    x: Vec3,
+    y: Vec3,
+    z: Vec3,
+    r: f64,
+    mid: f64,
+    tan_half: f64,
+    len: f64,
+    srf: Srf,
+}
+
+impl CylinderChart {
+    /// The chart over the angles and heights of `pts`, each window padded by half its
+    /// width (the angles also by `0.05`, as [`round_patch`]'s torus). `None` where the
+    /// window reaches a quarter turn.
+    fn new(cyl: &scx_surface::Cylinder, pts: &[Point3]) -> Option<Self> {
+        let f = cyl.frame();
+        let (o, x, y, z) = (f.origin(), f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+        let r = cyl.radius().mm();
+        let turn = 2.0 * core::f64::consts::PI;
+        let first = *pts.first()?;
+        let angle = |p: Point3| {
+            let d = p - o;
+            fmath::atan2(d.dot(y), d.dot(x))
+        };
+        let a_first = angle(first);
+        let (mut a0, mut a1, mut h0, mut h1) = (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for &p in pts {
+            let d = p - o;
+            let mut a = angle(p);
+            a += turn * ((a_first - a) / turn).round();
+            (a0, a1) = (a0.min(a), a1.max(a));
+            let h = d.dot(z);
+            (h0, h1) = (h0.min(h), h1.max(h));
+        }
+        let pad = 0.5 * (a1 - a0) + 0.05;
+        let (p0, p1) = (a0 - pad, a1 + pad);
+        let half = 0.5 * (p1 - p0);
+        if !(half > 0.0 && half < 0.25 * turn) {
+            return None;
+        }
+        let hpad = 0.5 * (h1 - h0) + r;
+        let (h0, h1) = (h0 - hpad, h1 + hpad);
+        let mid = 0.5 * (p0 + p1);
+        let tan_half = fmath::tan(0.5 * half);
+        let len = 4.0 * r * tan_half;
+        let ch = fmath::cos(half);
+        let dir = |ang: f64| x * fmath::cos(ang) + y * fmath::sin(ang);
+        let mut p = Vec::with_capacity(6);
+        for (ang, scale) in [(p0, 1.0), (mid, ch), (p1, 1.0)] {
+            for hh in [h0, h1] {
+                p.push(algebra::point(o + dir(ang) * (r / scale) + z * hh, scale));
+            }
+        }
+        let srf = Srf {
+            du: 2,
+            dv: 1,
+            ub: vec![-0.5 * len, 0.5 * len],
+            vb: vec![h0, h1],
+            p: vec![p],
+        };
+        (len > 0.0 && len.is_finite()).then_some(Self {
+            o,
+            x,
+            y,
+            z,
+            r,
+            mid,
+            tan_half,
+            len,
+            srf,
+        })
+    }
+
+    /// `p`'s angle about the axis, carried to the window, and `tan((angle - m) / 2)`.
+    fn polar(&self, p: Point3) -> (f64, f64) {
+        let d = p - self.o;
+        let turn = 2.0 * core::f64::consts::PI;
+        let mut a = fmath::atan2(d.dot(self.y), d.dot(self.x));
+        a += turn * ((self.mid - a) / turn).round();
+        (a, fmath::tan(0.5 * (a - self.mid)))
+    }
+
+    fn chart(&self, p: Point3) -> Point2 {
+        let (_, w) = self.polar(p);
+        Point2::new(0.5 * self.len * w / self.tan_half, (p - self.o).dot(self.z))
+    }
+
+    /// The chart direction of `d` at `at`: `S_u` is the circle's tangent times
+    /// `r d(angle)/du`, `d(angle)/du = 4 tan(h / 2) / (l (1 + w^2))`, `S_v` the axis; the two
+    /// are square.
+    fn flat(&self, at: Point3, d: Vec3) -> Vec2 {
+        let (a, w) = self.polar(at);
+        let along = self.y * fmath::cos(a) - self.x * fmath::sin(a);
+        let rate = self.r * 4.0 * self.tan_half / (self.len * (1.0 + w * w));
+        Vec2::new(d.dot(along) / rate, d.dot(self.z))
+    }
+
+    /// The side on `T` and its transversal field in `T`: the chart side `side` composed with
+    /// the patch (exact), end weights 1, and the patch's homogeneous partials along it
+    /// combined by the side's chart normal, `S_u (-v') + S_v u'` (`u'`, `v'` the numerator
+    /// of the chart side's derivative): in `T`'s tangent span in R^4 and across the side
+    /// (square to it where the chart is an isometry; the patch's first-order solve takes any
+    /// transversal field).
+    fn side(&self, side: &TSide) -> Result<(Crv, Crv), MixedStep> {
+        let pc = Crv {
+            brk: side.brk.clone(),
+            seg: side
+                .pieces
+                .iter()
+                .map(|(p, w)| {
+                    p.iter()
+                        .zip(w)
+                        .map(|(q, &wi)| [q.x * wi, q.y * wi, 0.0, wi])
+                        .collect()
+                })
+                .collect(),
+        };
+        let c = algebra::unit_weights(&algebra::compose(&self.srf, &pc)?)?;
+        let su =
+            algebra::srf_transpose(&algebra::srf_deriv_v(&algebra::srf_transpose(&self.srf)?)?)?;
+        let sv = algebra::srf_deriv_v(&self.srf)?;
+        let (a, b) = (algebra::compose(&su, &pc)?, algebra::compose(&sv, &pc)?);
+        let (mut nu, mut nv) = (
+            Crv {
+                brk: side.brk.clone(),
+                seg: Vec::new(),
+            },
+            Crv {
+                brk: side.brk.clone(),
+                seg: Vec::new(),
+            },
+        );
+        for (p, w) in &side.pieces {
+            let p: Vec<Point3> = p.iter().map(|q| Point3::new(q.x, q.y, 0.0)).collect();
+            let d = tangent_numerator(&p, w).ok_or(MixedStep::Table)?;
+            nu.seg
+                .push(d.iter().map(|d| [d.x, 0.0, 0.0, 0.0]).collect());
+            nv.seg
+                .push(d.iter().map(|d| [-d.y, 0.0, 0.0, 0.0]).collect());
+        }
+        let across = algebra::sum(
+            &algebra::times(&nv, &a)?,
+            &algebra::times(&nu, &b)?,
+            1.0,
+            1.0,
+        )?;
+        Ok((c, across))
+    }
+}
+
 /// The side on `T` in `T`'s chart: rational Bezier pieces over `brk` (end weights 1).
 #[derive(Debug, Clone, PartialEq)]
 struct TSide {
@@ -1048,6 +1297,113 @@ fn image(srf: &Srf, p0: [f64; 2], p1: [f64; 2], slopes: [f64; 2]) -> Result<(Crv
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn frame_at(o: Point3) -> scx_num::frame::Frame {
+        scx_num::frame::Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap()
+    }
+
+    /// Row `PF1664`: a torus round's mate is the point of its circle rail on the meridian
+    /// through `from` (the ball's section), leaving along the circle.
+    #[test]
+    fn a_torus_rounds_mate_is_on_its_meridian() {
+        let sense = scx_num::frame::Sense::Forward;
+        let tor = scx_surface::Torus::new(
+            frame_at(Point3::new(-15.0, 0.0, 0.0)),
+            Length::from_mm(19.5),
+            Length::from_mm(0.5),
+            sense,
+        )
+        .unwrap();
+        let rail = scx_curve::Circle::new(
+            frame_at(Point3::new(-15.0, 0.0, -0.5)),
+            Length::from_mm(20.0),
+            sense,
+        )
+        .unwrap();
+        // a point on the round's other rail (the circle of radius 19.5 at z = 0)
+        let a = 0.07_f64;
+        let from = Point3::new(-15.0 + 19.5 * a.cos(), 19.5 * a.sin(), 0.0);
+        let (p, d) = section_mate(&Surface::Torus(tor), &Curve::Circle(rail), from, 1e-9).unwrap();
+        let want = Point3::new(-15.0 + 20.0 * a.cos(), 20.0 * a.sin(), -0.5);
+        assert!(p.distance(want) < 1e-12, "{p:?}");
+        assert!(d.dot(Vec3::new(a.cos(), a.sin(), 0.0)).abs() < 1e-12);
+        assert!(d.z.abs() < 1e-12 && (d.length() - 1.0).abs() < 1e-12);
+        // a circle off the torus's axis is not its rail
+        let off = scx_curve::Circle::new(
+            frame_at(Point3::new(-14.0, 0.0, -0.5)),
+            Length::from_mm(20.0),
+            sense,
+        )
+        .unwrap();
+        assert!(section_mate(&Surface::Torus(tor), &Curve::Circle(off), from, 1e-9).is_none());
+    }
+
+    /// Row `PF1664`: a cylinder's chart maps its points back to themselves through the patch,
+    /// is an isometry at the window's middle, and a chart side composed with the patch lies on
+    /// the cylinder with its field in the cylinder's tangent plane, across the side.
+    #[test]
+    fn a_side_in_a_cylinders_chart_lies_on_the_cylinder() {
+        let (o, r) = (Point3::new(-3.0, 0.0, 0.0), 8.0);
+        let cyl = scx_surface::Cylinder::new(
+            frame_at(o),
+            Length::from_mm(r),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap();
+        let on = |a: f64, h: f64| o + Vec3::new(r * a.cos(), r * a.sin(), h);
+        let (ta, tb) = (on(0.06, 1.0), on(0.19, -0.5));
+        let c = CylinderChart::new(&cyl, &[ta, tb]).unwrap();
+        let pc = |q: Point2| Crv {
+            brk: vec![0.0, 1.0],
+            seg: vec![vec![[q.x, q.y, 0.0, 1.0]]],
+        };
+        for p in [ta, tb] {
+            let back = algebra::project(
+                algebra::eval(&algebra::compose(&c.srf, &pc(c.chart(p))).unwrap(), 0.0).unwrap(),
+            );
+            assert!(back.distance(p) < 1e-12, "{back:?} {p:?}");
+        }
+        // at the middle angle, the chart's unit u step is a unit step along the circle
+        let m = on(c.mid, 0.0);
+        let along = Vec3::new(-c.mid.sin(), c.mid.cos(), 0.0);
+        let f = c.flat(m, along);
+        assert!((f.x - 1.0).abs() < 1e-12 && f.y.abs() < 1e-12, "{f:?}");
+        // the parabola from tb along the circle to ta along the axis
+        let (bez, w) = interpolant(
+            c.chart(tb),
+            c.chart(ta),
+            c.flat(tb, Vec3::new(-0.19_f64.sin(), 0.19_f64.cos(), 0.0) * -1.0),
+            c.flat(ta, Vec3::new(0.0, 0.0, 1.0)),
+        )
+        .unwrap();
+        let side = TSide {
+            brk: vec![0.0, 1.0],
+            pieces: vec![(bez, w)],
+        };
+        let (crv, across) = c.side(&side).unwrap();
+        let d = algebra::deriv(&crv).unwrap();
+        for i in 0..=16 {
+            let t = f64::from(i) / 16.0;
+            let h = algebra::eval(&crv, t).unwrap();
+            let p = algebra::project(h);
+            let radial = Vec3::new(p.x - o.x, p.y - o.y, 0.0);
+            assert!((radial.length() - r).abs() < 1e-12, "{t}: {p:?}");
+            let x = |q: [f64; 4]| Vec3::new(q[0], q[1], q[2]);
+            let dh = algebra::eval(&d, t).unwrap();
+            let pv = Vec3::new(p.x, p.y, p.z);
+            let tan = (x(dh) - pv * dh[3]) * (1.0 / h[3]);
+            let a = algebra::eval(&across, t).unwrap();
+            let field = x(a) - pv * a[3];
+            let n = radial * (1.0 / r);
+            assert!(
+                field.dot(n).abs() < 1e-9 * field.length(),
+                "{t}: off the tangent plane"
+            );
+            // transversal: square where the chart is an isometry, near it across the window
+            let sin = field.cross(tan).length() / (field.length() * tan.length());
+            assert!(sin > 0.99, "{t}: {sin}");
+        }
+    }
 
     fn p3(q: Point2) -> Point3 {
         Point3::new(q.x, q.y, 0.0)
