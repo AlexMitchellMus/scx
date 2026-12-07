@@ -52890,3 +52890,12 @@ function (the pin decides a sign by its certified enclosure).
 - Tests: `screw::a_far_profile_of_1400_turns_builds` (was `a_far_profile_of_1400_turns_builds_or_is_refused_by_name`,
   ignored PF1750: renamed on purpose, it now asks for the build and Pappus's volume); a `ruled_volume` helper
   (two points across `v`, exact for straight-edged profiles). The test takes about 22 s (build about 16 s).
+- Cost (instructions:u, one core, test programs filtered to the screw files, dev profile, main vs branch, far
+  case skipped): `screw::` (42 tests) 3458.22G -> 3463.90G (+0.16%); `sweep_screw::` (7) 2448.11G -> 2447.98G
+  (-0.01%); `screw_boolean::` (18) 1270.94G -> 1271.81G (+0.07%). The far square at 20 turns (built on main):
+  about 10 s -> 0.22 s wall, the check deciding at level 0 instead of level 3. No pin figure (the pin refuses
+  past its 12 000 spans). t_rig cases holding screw, coil or thread (151 lines) unchanged from rig_count.txt.
+- CI: PASS 467aba612 (tests job 677 s, in the 663-745 s range of the day's runs; the far test 13 s on CI).
+- sampled: none. retries: none (the level escalation is the check's existing refinement by its stated error;
+  nothing new). slow-downs: the +0.16% above (a pcurve of more knots than the level's pieces now costs a rule pass
+  per knot span); corpora not measured, batch case-cost. solidcore bugs: none. pin-shape: none.
