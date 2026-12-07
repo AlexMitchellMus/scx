@@ -236,9 +236,16 @@ fn two_distance_fillet_of_a_cylinder_rim_revolves_the_conic() {
 /// The pin refuses an edge whose faces are not straight in its section ("the selected edge
 /// does not admit an exact conic blend"), and so does scx, typed and naming the edge: here the
 /// straight edge where a quarter cylinder's flat face meets its curved side, whose section
-/// square to the edge is a circle (the pin, 303f928276, refuses it at the fillet surface). A half cylinder's straight edge is refused earlier, as the pin does
-/// (`RailLeavesFace` at `check_conic_room`): its flat face's far edge lies on the curved side
-/// too, so no setback fits.
+/// square to the edge is a circle (the pin, 303f928276, refuses it at the fillet surface).
+/// So is a half cylinder's straight edge and the edge of a cylinder sliced off its axis
+/// (PF1922): their flat face's far edge lies on the curved side too, where only the empty
+/// ball touches both (truth: a ball on the flat face at that edge, inside the side of radius
+/// `R` whose axis is `d` from the face on the ball's side, negative past it, has its centre
+/// at `|c|^2 = R^2 - 2 d rho + rho^2 > (R - rho)^2` for every `rho > 0` and `d < R`), so it
+/// bounds no setback and the room passes. The pin's room
+/// check decides that edge by its rounding (`h0 > 0` exactly) and refuses the half cylinder
+/// `RailLeavesFace` there, the slice at its fillet surface (docs/12
+/// `fit-empty-ball-where-faces-meet-again`).
 #[test]
 fn two_distance_fillet_refuses_faces_not_straight_in_section() {
     let doc = Document::default();
@@ -266,17 +273,61 @@ fn two_distance_fillet_refuses_faces_not_straight_in_section() {
         .unwrap()
         .body;
     let edge = edge_near(&half, p(0.0, 5.0, 5.0));
-    let got = asks(&half, edge, [1.0, 2.0], false);
-    assert!(
-        matches!(
-            got,
-            Err(TraceError::Size {
-                cause: SizeError::ConicNoRoom { .. },
-                ..
-            })
-        ),
-        "{got:?}"
-    );
+    for d in [[1.0, 2.0], [2.0, 1.0], [1.0, 1.0]] {
+        let got = asks(&half, edge, d, false);
+        assert!(
+            matches!(
+                got,
+                Err(TraceError::Size {
+                    cause: SizeError::ConicNotStraight { .. },
+                    ..
+                })
+            ),
+            "half {d:?}: {got:?}"
+        );
+    }
+    // a cylinder of radius 10 sliced 5 off its axis (x <= 5), and 5 past it (x <= -5): the
+    // flat face's long edges both lie on the side
+    for slice in [5.0, -5.0] {
+        let cyl = scx_make::cylinder(
+            &Frame::WORLD,
+            mm(10.0),
+            mm(10.0),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let cut = made::block(
+            &Frame::new(
+                p(slice, -11.0, -1.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+            [mm(11.0), mm(22.0), mm(12.0)],
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let sliced =
+            with_cx(|cx| scx_boolean::boolean(&cyl, &cut, scx_boolean::BooleanOp::Subtract, cx))
+                .unwrap()
+                .body;
+        let edge = edge_near(&sliced, p(slice, (100.0 - slice * slice).sqrt(), 5.0));
+        for d in [[1.0, 2.0], [2.0, 1.0], [1.0, 1.0]] {
+            let got = asks(&sliced, edge, d, false);
+            assert!(
+                matches!(
+                    got,
+                    Err(TraceError::Size {
+                        cause: SizeError::ConicNotStraight { .. },
+                        ..
+                    })
+                ),
+                "slice {slice} {d:?}: {got:?}"
+            );
+        }
+    }
     let cyl = scx_make::cylinder(
         &Frame::WORLD,
         mm(10.0),
