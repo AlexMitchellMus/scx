@@ -407,6 +407,43 @@ impl OnChart {
         self.shifted_jet(t, side, |at| self.about(curve_jet(at)))
     }
 
+    /// The 3-D curve's point less the chart's origin, in the chart's local axes (the frame's
+    /// x and y, and its z times the sense), and its first `D` derivatives, at the pcurve's
+    /// `t` in the scalar `T` (moved by the shift, the `k`-th derivative scaled by
+    /// `stretch^k`), from `side` at a break; over a box an enclosure. What a quantity of the
+    /// 3-D point other than the uv is taken from: a developed chart's image, which is a
+    /// function of the point (its polar angle's rate `(x y' - y x') / (x^2 + y^2)` needs no
+    /// lift), not of the uv.
+    #[must_use]
+    pub fn local_jet_over<T: Trig, const D: usize>(&self, t: T, side: Approach) -> CurveJet<D, T> {
+        let o = self.chart.frame.origin();
+        let l = T::lift;
+        let mut c = if self.shift == ParamShift::NONE {
+            self.curve.jet_about_over::<T, D>(t, side, o)
+        } else {
+            let k = l(self.shift.stretch());
+            let mut c = self
+                .curve
+                .jet_about_over::<T, D>(t * k - l(self.shift.by()), side, o);
+            let mut scale = k;
+            for d in &mut c.d {
+                *d = *d * scale;
+                scale = scale * k;
+            }
+            c
+        };
+        let f = self.chart.local();
+        let on = |v: Vec3<T>| {
+            let at = |a: Vec3| v.x * l(a.x) + v.y * l(a.y) + v.z * l(a.z);
+            Vec3::new(at(f.x), at(f.y), at(f.z))
+        };
+        c.point = on(c.point.to_vec()).to_point();
+        for d in &mut c.d {
+            *d = on(*d);
+        }
+        c
+    }
+
     /// The 3-D curve's jet `c` with its point taken less the chart's origin: what
     /// [`OnChart::chart_jet`] takes.
     fn about<T: Trig, const D: usize>(&self, mut c: CurveJet<D, T>) -> CurveJet<D, T> {
@@ -1431,6 +1468,42 @@ pub(crate) mod tests {
             ParamShift::affine(-1.9, 1.0),
             ParamShift::affine(0.6, 2.5),
         ]
+    }
+
+    // PF1923: the local jet is the 3-D curve's jet less the origin, in the frame's x, y and
+    // its z times the sense, at the moved parameter with the k-th derivative scaled by
+    // stretch^k; an interval holds the f64 value.
+    #[test]
+    fn the_local_jet_is_the_curve_in_the_charts_axes() {
+        let f = frame();
+        for (oc, _) in pairs() {
+            let sense = oc.chart().sense().sign();
+            let axes = [*f.x(), *f.y(), *f.z() * sense];
+            for sh in [ParamShift::NONE, ParamShift::affine(0.6, 2.5)] {
+                let moved = oc.reparametrized(sh).unwrap();
+                let k = sh.stretch();
+                for i in 0..12 {
+                    let t = 0.1 + 0.5 * f64::from(i);
+                    let s = sh.apply(t);
+                    let c = oc.curve().jet::<2>(t, Approach::Above);
+                    let l = moved.local_jet_over::<f64, 2>(s, Approach::Above);
+                    let li = moved.local_jet_over::<Ivl, 2>(Ivl::from(s), Approach::Above);
+                    let p = c.point - f.origin();
+                    let want = [p, c.d[0] * k, c.d[1] * (k * k)];
+                    let got = [l.point.to_vec(), l.d[0], l.d[1]];
+                    let goti = [li.point.to_vec(), li.d[0], li.d[1]];
+                    for ((w, g), gi) in want.iter().zip(got).zip(goti) {
+                        let size = w.length().max(1.0);
+                        for (a, (x, xi)) in axes.iter().zip([(g.x, gi.x), (g.y, gi.y), (g.z, gi.z)])
+                        {
+                            let v = w.dot(*a);
+                            assert!((v - x).abs() <= 1e-12 * size, "{oc:?} {t}: {v} {x}");
+                            assert!(xi.lo <= x && x <= xi.hi, "{oc:?} {t}: {x} not in {xi:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
