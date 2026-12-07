@@ -2,7 +2,8 @@
 //! A ball corner beside curved faces (row `PF898`; the pin's `blend_corner/ball.rs`,
 //! `classify_ball`, `ball_centre` and `place_ball_contacts`): three rounds of one radius `r`
 //! and one convexity, along every edge of a vertex of three faces, each a plane, a cylinder,
-//! a cone or a sphere, or (row `PF1144`) a torus.
+//! a cone or a sphere, or (row `PF1144`) a torus; one of the three may be any other surface, a
+//! NURBS or a procedural one (row `PF1933`).
 //!
 //! **The ball.** Its centre `C` is the point `r` from all three faces, on the side the rounds
 //! roll on: where the faces' offsets by `r` meet. It touches each face at `C`'s foot on it. The
@@ -15,6 +16,17 @@
 //! taken. With one plane or none it is Newton's root from the vertex, and only one that
 //! Krawczyk's test proves alone in a box about it ([`krawczyk_region`]).
 //!
+//! **Beside a free face** (row `PF1933`): where one face is neither a quadric nor a torus (a
+//! spline wall, which has no implicit form), the unknowns are its foot's parameters `(u, v)`:
+//! the centre is the foot moved `r` along the face's normal there, and it has to lie on the
+//! other two faces' offsets, two equations in two unknowns, Newton's root from the vertex's
+//! parameters proved alone by Krawczyk's test over the surface's enclosed jets
+//! ([`scx_surface::patch::Patch`]), as the round's own station is. The pin reaches the same
+//! sphere another way: its `classify_ball` takes no such face, so the vertex is its 3x3
+//! corner, whose patch between the rounds' three sections is the sphere fitted through them
+//! (`BSplineSurface::create_sphere_from_arcs`); the three arcs lie on the one ball, so the
+//! fit is this sphere. Two or three free faces are not taken.
+//!
 //! **What holds it to the rounds.** Each foot is looked for on the rails of the two rounds that
 //! touch its face, within their runs, and has to be within the corner's reach of both. A rail's
 //! run is the part of its trace on the face's own trimmed region, so a foot off the face, or a
@@ -24,8 +36,9 @@
 //! ball by the approximation tolerance, whichever side the ball is on: at its radius the
 //! offset is the axis or the centre. The three normals at the vertex have to be independent.
 //! The corner of three rounds along lines between planes stays [`super::ball`]'s own, which
-//! meets the rounds' axes. A spline face that is one of these kinds only by its shape, which
-//! the pin recognises, is not taken, nor is a corner of a sheet, which has no material.
+//! meets the rounds' axes. A spline face that is one of these kinds only by its shape (which
+//! the pin recognises) is taken as a free face; a corner of a sheet, which has no material,
+//! is not taken.
 
 use core::convert::Infallible;
 
@@ -35,9 +48,13 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
+use scx_num::trig::Trig;
 use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::Surface;
+use scx_surface::patch::{Jet, Patch};
 
 use super::{
     At, CornerError, CornerFace, FaceEnd, SidesFrom, arc, ends_at, equal_sizes, face_at,
@@ -48,6 +65,12 @@ use crate::{Bend, BlendAsk, Corner, CornerKind, Plan};
 /// The least triple product of the three faces' unit normals at the vertex (the pin's
 /// `EFF_ZERO_SQRT`).
 const INDEPENDENT: f64 = 1e-6;
+
+/// The most work finding the vertex's parameters on a free face may take.
+const FOOT_WORK: u64 = 100_000;
+
+/// Both directions' pieces from above, as the round's station reads a surface's jet.
+const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// Whether the corner is this module's (module docs).
 pub(super) fn takes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
@@ -60,11 +83,76 @@ fn plane_rounds(body: &Brep, corner: &Corner) -> bool {
 }
 
 /// The three faces, their surfaces with the normals out of the material, and the signed
-/// distance along those to the ball's centre.
+/// distance along those to the ball's centre. A free face's kind is its tangent plane at the
+/// vertex, which only the classification's tests read; its ball is solved on the surface.
 struct Faces {
     on: [FaceId; 3],
     kinds: [Support; 3],
     by: f64,
+    free: Option<(usize, Free)>,
+}
+
+/// A face that is neither a quadric nor a torus (module docs, row `PF1933`).
+#[derive(Debug, Clone)]
+struct Free {
+    surface: Surface,
+    /// `1` where the surface's normal `S_u x S_v` points out of the material, else `-1`.
+    sign: f64,
+    /// The vertex's parameters on the surface, where Newton starts.
+    start: Point2,
+    /// The vertex, which the other faces' forms are about.
+    at: Point3,
+}
+
+impl Free {
+    /// The surface's jet at `x` in `f64`, `None` where a partial is missing.
+    fn jet_at(&self, x: [f64; 2]) -> Option<Jet<f64>> {
+        let j = self.surface.jet::<2>(Point2::new(x[0], x[1]), ABOVE);
+        Some(Jet {
+            p: j.get(0, 0)?,
+            su: j.get(1, 0)?,
+            sv: j.get(0, 1)?,
+            suu: j.get(2, 0)?,
+            suv: j.get(1, 1)?,
+            svv: j.get(0, 2)?,
+        })
+    }
+}
+
+/// The ball beside a free face at the jet `j` of its foot (module docs): the two other
+/// faces' offset forms `a` and `b` at the centre, their Jacobian in `(u, v)` by columns, and
+/// the centre about the vertex `at`; `by` the signed distance to the centre along the normal
+/// `sign S_u x S_v`.
+fn beside<T: Trig>(
+    j: &Jet<T>,
+    sign: f64,
+    at: Point3,
+    by: f64,
+    a: &Support,
+    b: &Support,
+) -> ([T; 2], [[T; 2]; 2], Vec3<T>) {
+    let n = j.su.cross(j.sv);
+    let nu = j.suu.cross(j.sv) + j.su.cross(j.suv);
+    let nv = j.suv.cross(j.sv) + j.su.cross(j.svv);
+    let nn = n.dot(n);
+    let k = T::lift(sign) / nn.sqrt();
+    let m = n * k;
+    let mu = (nu - n * (n.dot(nu) / nn)) * k;
+    let mv = (nv - n * (n.dot(nv) / nn)) * k;
+    let by_t = T::lift(by);
+    let at = Vec3::new(T::lift(at.x), T::lift(at.y), T::lift(at.z));
+    let c = j.p - at + m * by_t;
+    let cu = j.su + mu * by_t;
+    let cv = j.sv + mv * by_t;
+    let x = [c.x, c.y, c.z];
+    let (fa, ga) = a.form(x);
+    let (fb, gb) = b.form(x);
+    let dot = |g: [T; 3], d: Vec3<T>| g[0] * d.x + g[1] * d.y + g[2] * d.z;
+    (
+        [fa, fb],
+        [[dot(ga, cu), dot(gb, cu)], [dot(ga, cv), dot(gb, cv)]],
+        c,
+    )
 }
 
 impl Faces {
@@ -99,17 +187,45 @@ impl Faces {
         }
         let on = [a, b, c];
         let at = body.vertex(corner.vertex())?.point();
-        let of = |f: FaceId| {
+        let mut free: Option<(usize, Free)> = None;
+        let mut of = |i: usize, f: FaceId| {
             let f = body.face(f)?;
-            let kind = Support::of(plan.surface_of(f.id(), f.surface()), at)?;
+            let surface = plan.surface_of(f.id(), f.surface());
             let solid = |side: FaceSide| f.shell(side).region().is_solid();
-            match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-                (false, true) => Some(kind),
-                (true, false) => Some(kind.turned()),
-                _ => None,
+            let sign = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+                (false, true) => 1.0,
+                (true, false) => -1.0,
+                _ => return None,
+            };
+            if let Some(kind) = Support::of(surface, at) {
+                return Some(if sign > 0.0 { kind } else { kind.turned() });
             }
+            // one free face (row `PF1933`), seen here by its tangent plane at the vertex
+            if free.is_some() {
+                return None;
+            }
+            let (mut budget, stop) = (Budget::new(FOOT_WORK), Stop::new());
+            let start = surface
+                .invert(at, None, None, &mut budget, &stop)
+                .ok()?
+                .into_foot()
+                .at;
+            let n = surface.normal(start, ABOVE)?.as_vec() * sign;
+            free = Some((
+                i,
+                Free {
+                    surface: surface.clone(),
+                    sign,
+                    start,
+                    at,
+                },
+            ));
+            Some(Support::Quadric(Quadric::Plane {
+                o: Vec3::new(0.0, 0.0, 0.0),
+                n,
+            }))
         };
-        let kinds = [of(a)?, of(b)?, of(c)?];
+        let kinds = [of(0, a)?, of(1, b)?, of(2, c)?];
         let by = match bend {
             Bend::Convex => -r,
             Bend::Concave => r,
@@ -121,11 +237,19 @@ impl Faces {
         if !(n0?.dot(n1?.cross(n2?)).abs() > INDEPENDENT) {
             return None;
         }
-        Some(Self { on, kinds, by })
+        Some(Self {
+            on,
+            kinds,
+            by,
+            free,
+        })
     }
 
     /// The ball's centre and its feet on the three faces, about the vertex.
     fn ball(&self) -> Option<(Vec3, [Vec3; 3])> {
+        if let Some((i, free)) = &self.free {
+            return self.ball_beside(*i, free);
+        }
         let off = self.kinds.map(|k| k.offset(self.by));
         let c = match off {
             [
@@ -139,6 +263,51 @@ impl Faces {
         let [n0, n1, n2] = off.map(|k| k.normal(c));
         let foot = |n: Vec3| c - n * self.by;
         Some((c, [foot(n0?), foot(n1?), foot(n2?)]))
+    }
+}
+
+impl Faces {
+    /// [`Faces::ball`] beside the free face `i` (module docs): Newton's root in its foot's
+    /// parameters from the vertex's, proved alone in a box about it by Krawczyk's test on the
+    /// surface's piece there.
+    fn ball_beside(&self, i: usize, free: &Free) -> Option<(Vec3, [Vec3; 3])> {
+        let mut others = (0..3)
+            .filter(|&j| j != i)
+            .filter_map(|j| self.kinds.get(j).map(|k| k.offset(self.by)));
+        let (a, b) = (others.next()?, others.next()?);
+        let (sign, at, by) = (free.sign, free.at, self.by);
+        let Ok(root) = newton(free.start.to_array(), |x| {
+            Ok::<_, Infallible>(free.jet_at(x).map(|j| {
+                let (f, columns, _) = beside(&j, sign, at, by, &a, &b);
+                (f, columns)
+            }))
+        });
+        let x = root?;
+        let j = free.jet_at(x)?;
+        let (_, columns, c) = beside(&j, sign, at, by, &a, &b);
+        let inverse = columns.inverse_of_columns()?;
+        let patch = Patch::at(&free.surface, Point2::new(x[0], x[1]))?;
+        let over = |y: [Ivl; 2]| {
+            let [u, v] = y;
+            patch.jet(u, v).map(|j| beside(&j, sign, at, by, &a, &b))
+        };
+        let Ok(held) = krawczyk_region(
+            x,
+            inverse,
+            |y| Ok::<_, Infallible>(over(y).map(|v| v.0)),
+            |y| Ok(over(y).map(|v| v.1)),
+        );
+        held?;
+        let mut feet = [Vec3::new(0.0, 0.0, 0.0); 3];
+        for (k, (foot, kind)) in feet.iter_mut().zip(self.kinds).enumerate() {
+            *foot = if k == i {
+                j.p - (at - Point3::ORIGIN)
+            } else {
+                // the offset's normal at the centre is the face's at the foot
+                c - kind.offset(by).normal(c)? * by
+            };
+        }
+        Some((c, feet))
     }
 }
 
