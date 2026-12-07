@@ -867,6 +867,21 @@ fn smooth_open(path: &Path, res: Resolution) -> bool {
     path.corners().next().is_none() && !path.is_closed(res)
 }
 
+/// A profile kept parallel with no twist or scale along an open path with corners and no
+/// helix: the pin's translate sweep round corners (`along::build_runs`, PF1961).
+fn translated(frame: &PathFrame, path: &Path, res: Resolution) -> bool {
+    matches!(
+        frame,
+        PathFrame::Shaped(Shape {
+            orientation: Orientation::Parallel { .. },
+            twist,
+            end_scale,
+        }) if *twist == 0.0 && *end_scale == 1.0
+    ) && path.corners().next().is_some()
+        && !path.is_closed(res)
+        && !helical(path)
+}
+
 /// Whether `path` has a helix piece.
 fn helical(path: &Path) -> bool {
     path.joints()
@@ -946,6 +961,15 @@ pub fn has_walls(path: &Path, frame: &PathFrame, res: Resolution) -> bool {
         PathFrame::Shaped(shape) => shape == Shape::PLAIN || smooth_open(path, res),
         PathFrame::Railed { .. } => smooth_open(path, res),
     }
+}
+
+/// Whether [`sweep`] builds the walls of `region` carried along `path` by `frame`:
+/// [`has_walls`]'s, and a pinched region translated round corners (PF1961), which the skin
+/// cannot hold (it lofts each loop's tube alone, so a pinch's path would be an inner edge of
+/// two sheets).
+#[must_use]
+pub fn has_region_walls(region: &Region, path: &Path, frame: &PathFrame, res: Resolution) -> bool {
+    has_walls(path, frame, res) || (!region.pinches().is_empty() && translated(frame, path, res))
 }
 
 /// Whether `frame` carries the profile by shape laws, square to the path (PF1804).
@@ -1316,9 +1340,10 @@ pub fn sweep(
             linear = PathFrame::Shaped(Shape::PLAIN);
             &linear
         } else {
-            if !(matches!(frame, PathFrame::Shaped(_))
+            if !((matches!(frame, PathFrame::Shaped(_))
                 && smooth_open(path, doc.resolution())
                 && !helical(path))
+                || translated(frame, path, doc.resolution()))
             {
                 profile.unpinched()?;
             }
@@ -1399,6 +1424,14 @@ pub fn sweep(
             (&at, &placed),
             *doc,
         );
+    }
+    // A pinched region translated round corners: run by run on the procedural walls, each
+    // run sharing its start with the run before's end (`along::build_runs`, PF1961).
+    if let PathFrame::Shaped(shape) = frame
+        && !profile.pinches().is_empty()
+        && translated(frame, path, doc.resolution())
+    {
+        return along::build_runs(profile, plane, path, shape, *doc);
     }
     // Any other frame (rails, a corner, a closed path): one wall per
     // profile segment on the procedural sweep surface of that segment carried by `placed`,

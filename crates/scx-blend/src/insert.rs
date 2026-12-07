@@ -554,6 +554,15 @@ pub enum InsertError {
         /// The query's cause.
         cause: scx_bodyq::BodyqError,
     },
+    /// A point of the band checks (a rail's sample inside another blend's band, or where two
+    /// chamfers' bands meet) could not be placed on or off its face: the query's own answer,
+    /// as the pin propagates `sample_off_face`'s error ([`crate::planar_bands::face_holds`]).
+    BandSample {
+        /// The face the point is judged on.
+        face: FaceId,
+        /// The query's cause.
+        cause: scx_bodyq::BodyqError,
+    },
     /// A support the blend consumes (its rails meet the edge across, row `BL33`) whose
     /// strip between two coincident edges has more loops in it, or a face with a loop in the
     /// strip a blend takes off it (a hole's mouth, row `PF677`): the rounds would swallow what
@@ -742,7 +751,7 @@ impl InsertError {
             Self::Fill { cause, .. } => cause.kind(),
             Self::EndFaces { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
-            Self::Joint { cause, .. } => cause.kind(),
+            Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } => cause.kind(),
@@ -791,7 +800,7 @@ impl InsertError {
             Self::CornerSolve { .. } => "blend_corner_solve",
             Self::Mitre { .. } => "blend_mitre",
             Self::Geom { cause, .. } => cause.name(),
-            Self::Joint { cause, .. } => cause.name(),
+            Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "blend_unbounded",
             Self::AtSeam { .. } => "blend_rail_at_seam",
             Self::Trim { .. } => "blend_trim",
@@ -1017,6 +1026,10 @@ impl fmt::Display for InsertError {
                 f,
                 "the joint a round's rail leaves its face across cannot be read: {cause}"
             ),
+            Self::BandSample { cause, .. } => write!(
+                f,
+                "a point of the band check cannot be placed on or off its face: {cause}"
+            ),
             Self::Consumed { loops, .. } => {
                 write!(
                     f,
@@ -1164,6 +1177,30 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    blend_as(body, asks, opts, Entry::Asked, cx)
+}
+
+/// Which pass of a blend [`blend_as`] runs: the steps before the build differ for the
+/// Roll-over's second pass, as the pin's `pass` reads its `roll_over` step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entry {
+    /// The blend asked, or a pass of it other than the one below.
+    Asked,
+    /// The Roll-over's second pass: its concave chain, blended on the first pass's body
+    /// (`crate::rollover::cusp::roll`; the pin's `RollOverStep::Concave`). A single open
+    /// round's seam turn ([`crate::seam_pieces::off_open_round`]) is not taken there, as the
+    /// pin takes it only on a pass with no Roll-over step.
+    ConcaveChain,
+}
+
+/// [`blend_with`] as the pass `pass`.
+pub(crate) fn blend_as(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    pass: Entry,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let mark = cx.scratch.owed_mark();
     // an asked closed edge meeting itself at an angle, split in two first (row `PF1930`, the
     // pin's closed Turn): its two halves turn at its vertex as two rounds at a side edge
@@ -1176,10 +1213,10 @@ pub fn blend_with(
     // again after (row `PF1564`, the pin's `SplitBlendedVertexFans`)
     let split = crate::blended_fans::split(body, asks, cx)?;
     let (body, blended) = match &split {
-        None => (body, blend_asked(body, asks, opts, cx)),
+        None => (body, blend_asked(body, asks, opts, pass, cx)),
         Some(s) => (
             &s.body,
-            blend_asked(&s.body, asks, opts, cx)
+            blend_asked(&s.body, asks, opts, pass, cx)
                 .and_then(|done| crate::blended_fans::join(s.changes.clone(), &s.points, done, cx)),
         ),
     };
@@ -1217,6 +1254,7 @@ fn blend_asked(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    pass: Entry,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // a swept turn is a ball's: every ask a circular round, decided before anything is read
@@ -1291,7 +1329,7 @@ fn blend_asked(
     }
     // the splits of one surface where asked edges meet, taken out first (row `PF898`)
     let Some(clean) = crate::own_splits::out(body, asks, opts, cx) else {
-        return blend_clean(body, asks, opts, cx);
+        return blend_clean(body, asks, opts, pass, cx);
     };
     let Blended {
         done,
@@ -1305,6 +1343,7 @@ fn blend_asked(
             edge_turns: clean.turns,
             ..opts.clone()
         },
+        pass,
         cx,
     )?;
     for m in &mut made {
@@ -1324,6 +1363,7 @@ fn blend_clean(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    pass: Entry,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // a chain that splits a closed face's seam is blended with the seam turned off it and
@@ -1342,8 +1382,11 @@ fn blend_clean(
         return blend_off(off, opts, 0, cx);
     }
     // a single open round beside a cylinder whose seam its End may reach: the seam turned
-    // into the widest gap the round's edge leaves first, and put back after (pin #24782)
-    if let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx) {
+    // into the widest gap the round's edge leaves first, and put back after (pin #24782);
+    // not on the Roll-over's second pass (the pin's `roll_over == RollOverStep::No`)
+    if pass == Entry::Asked
+        && let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx)
+    {
         return blend_turned_back(off, &turned, opts, cx);
     }
     // a contact past its support's split, read before the blend: blended with the split out
@@ -5066,6 +5109,14 @@ fn once(
     {
         let rolls = rolls(body, plan, asks, budget, cx)?;
         if rolls.is_none() {
+            // a closed concave round at a cylinder boss's foot whose rail leaves the other
+            // face across sharp edges (pin #17016): the run's net whole round the edge,
+            // written into the faces it crosses ([`crate::crease_ring`]); decided from the
+            // plan, before the crease trim of lines between planes
+            if let Some(made) = crate::crease_ring::ring(body, plan, asks, budget, cx)? {
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+                return Ok(made);
+            }
             let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
             crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
             return Ok(made);
@@ -7773,12 +7824,15 @@ impl Insert<'_> {
     /// The pin's band test (`geometry_bands_clear_other_rails`, #18823, #20532, #16654,
     /// #19967, #24996, [`crate::touch::rail_in_band`]) on every pair of rails of two chains'
     /// blends on one support whose edges share no vertex and that [`crate::touch::meetings`]
-    /// found to meet nowhere: a sample of one rail inside the other's band is refused
+    /// found to meet nowhere: a sample of one rail inside the other's band, on its face (the
+    /// pin's `sample_off_face`), is refused
     /// [`InsertError::BandsCross`] there, which the caller sizes by the bands' fit
     /// (`bands_fit`, the pin's `refuse_overlapping_bands`), as it sizes rails that cross.
     /// Pairs whose edges share a vertex (a chain's neighbours, a corner's) are the corner's
     /// and the meetings'. Each band is judged against its run: its edge and the edges of its
-    /// chain that meet it (#18823).
+    /// chain that meet it (#18823). Rails that meet are not read: the pin reads touching
+    /// rails too, with the middles of the pieces the meetings cut them into (#18178), not
+    /// ported (`PF` row asked in the report).
     ///
     /// (#19967) A sample inside the band near a free end of the run (one no other blended
     /// edge meets), within the band's width of it and farther than that from the run's other
@@ -7918,7 +7972,21 @@ impl Insert<'_> {
                                 _ => InsertError::Stopped,
                             })?;
                         let edges = [a.edge(), b.edge()];
+                        // whether a sample inside the band lies on rail `a`'s face
+                        let mut counted = false;
                         for x in &inside {
+                            // the pin's `sample_off_face`: a sample off its face is dropped,
+                            // beside the edge (#18823) as past its end (#18563)
+                            if !crate::planar_bands::face_holds(
+                                body,
+                                ra.face(),
+                                x.point,
+                                budget,
+                                self.stop,
+                            )? {
+                                continue;
+                            }
+                            counted = true;
                             if let Some(end) = x.past_end {
                                 match self.past_end_band(
                                     &faces,
@@ -7980,7 +8048,7 @@ impl Insert<'_> {
                                 near_ends.push((edges, ra.face(), x.point));
                             }
                         }
-                        if inside.is_empty() && !sampled.contains(&[ca, fa, ia]) {
+                        if !counted && !sampled.contains(&[ca, fa, ia]) {
                             sampled.push([ca, fa, ia]);
                         }
                     }
@@ -8029,8 +8097,8 @@ impl Insert<'_> {
 
     /// The pin's judgement of a sample of rail `a` found in band `b`'s run-on past an end
     /// `end` of `b`'s edge (#18563; [`crate::touch::rail_in_band`]'s
-    /// [`InBand::past_end`](crate::touch::InBand)). A sample off its `face` is dropped
-    /// ([`PastEndBand::Clear`]; the pin's `sample_off_face`). Where other blended edges meet
+    /// [`InBand::past_end`](crate::touch::InBand)), on its `face` (the caller drops one off
+    /// it, the pin's `sample_off_face`). Where other blended edges meet
     /// `b`'s edge at `end` (a corner, #21749), the sample refuses only inside the corner's
     /// wedge ([`crate::touch::in_corner_wedge`], over those edges' blends' rails on `face`,
     /// closed edges left out). At a free end, the caller tests edge `a` (#22798).
@@ -8046,9 +8114,6 @@ impl Insert<'_> {
         let body = self.body;
         let tol = body.resolution().approx().mm();
         let apart = 10.0 * tol;
-        if !crate::planar_bands::face_holds(body, face, sample, budget, self.stop)? {
-            return Ok(PastEndBand::Clear);
-        }
         // `b`'s vertex at `end`, and the other blended edges there
         let Some(edge_b) = body.edge(b) else {
             return Ok(PastEndBand::FreeEnd);
@@ -8635,19 +8700,7 @@ impl Insert<'_> {
     /// `gap` is what was measured, not a bound. An accuracy already recorded is kept, with
     /// the proof it owes.
     fn owe(&mut self, id: VertexId, gap: f64, owed: Owed) {
-        let basis = Basis::Sampled { owed };
-        let Some(rec) = self.draft.vertex_mut(id) else {
-            return;
-        };
-        let first = rec.accuracy.is_none();
-        let (acc, basis) = match rec.accuracy.as_deref() {
-            Some(r) => (Some(r.acc), r.basis.join(basis)),
-            None => (Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))), basis),
-        };
-        if let Some(acc) = acc {
-            rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
-        }
-        if first && owed == Owed::RailEnd {
+        if owe_vertex(self.draft, id, gap, owed) && owed == Owed::RailEnd {
             self.rail_ends.push(id);
         }
     }
@@ -13403,7 +13456,7 @@ pub(crate) fn use_bound(bound: Option<f64>) -> Result<Option<Arc<Recorded>>, Unc
 }
 
 /// The record of a use proved to be within `b` of its edge.
-fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
+pub(crate) fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
     let length = Length::from_mm(b);
     let acc = Accuracy::new(length).ok_or(Uncertified)?;
     Ok(Arc::new(Recorded {
@@ -13757,7 +13810,7 @@ fn pole_mend(uses: &mut Vec<EdgeUse>, at: usize, domain: &UvDomain) -> Option<Po
 }
 
 /// Fits every use after `anchor` (a loop's first) to the end of the one before it.
-fn fit_loop(uses: &mut [EdgeUse], anchor: usize, domain: &UvDomain) -> bool {
+pub(crate) fn fit_loop(uses: &mut [EdgeUse], anchor: usize, domain: &UvDomain) -> bool {
     uses.rotate_left(anchor);
     let ok = fit_loop_on(uses, domain, |_| true);
     uses.rotate_right(anchor);
@@ -13805,7 +13858,11 @@ fn fit_loop_on(
 /// Runs `uses`, a new face's one loop on `surface`, counter-clockwise in uv (the region
 /// inside it), turning it where its certified signed area is proved negative; refused as
 /// [`InsertError::LoopSense`] (naming `face`) where the sign does not show.
-fn turn_outer(uses: &mut Vec<EdgeUse>, surface: &Surface, face: FaceId) -> Result<(), InsertError> {
+pub(crate) fn turn_outer(
+    uses: &mut Vec<EdgeUse>,
+    surface: &Surface,
+    face: FaceId,
+) -> Result<(), InsertError> {
     let lp = LoopRecord::new(core::mem::take(uses));
     let outer = lp.is_outer(surface);
     *uses = lp.uses;
@@ -13820,6 +13877,24 @@ fn turn_outer(uses: &mut Vec<EdgeUse>, surface: &Surface, face: FaceId) -> Resul
         }
         None => Err(InsertError::LoopSense { face }),
     }
+}
+
+/// Records on vertex `id` that a place there rests on samples (row `PF853`), as
+/// [`Insert::owe`] says; true where the vertex had no accuracy recorded before.
+pub(crate) fn owe_vertex(draft: &mut Draft, id: VertexId, gap: f64, owed: Owed) -> bool {
+    let basis = Basis::Sampled { owed };
+    let Some(rec) = draft.vertex_mut(id) else {
+        return false;
+    };
+    let first = rec.accuracy.is_none();
+    let (acc, basis) = match rec.accuracy.as_deref() {
+        Some(r) => (Some(r.acc), r.basis.join(basis)),
+        None => (Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))), basis),
+    };
+    if let Some(acc) = acc {
+        rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
+    }
+    first
 }
 
 /// The seam edge of `face`: an edge with both of its fins on the face.
@@ -13920,7 +13995,7 @@ const CROSS_STEPS: u32 = 64;
 ///
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 #[allow(clippy::too_many_arguments)]
-fn crossing(
+pub(crate) fn crossing(
     curve: &Curve,
     interval: &Extent1d,
     r: &FaceRail,

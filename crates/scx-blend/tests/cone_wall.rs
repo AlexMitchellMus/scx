@@ -336,3 +336,104 @@ fn a_chamfer_whose_centres_fold_is_refused_where_the_round_of_its_offset_is() {
         );
     }
 }
+
+/// The trapezoid with its slanted side in two collinear pieces, turned 0.4 rad: two faces on
+/// one cone (two cone records of one apex and half-angle, a revolve's own), the arc between
+/// them, and the ruling edge in two pieces on the start plane.
+fn split_wedge(doc: Document) -> (Brep, Vec<EdgeId>) {
+    let c = [
+        (0.0, 0.0),
+        (5.0, 0.0),
+        (7.5, 5.0),
+        (10.0, 10.0),
+        (0.0, 10.0),
+    ];
+    let segs = c
+        .iter()
+        .zip(c.iter().cycle().skip(1))
+        .map(|(&(ax, ay), &(bx, by))| Segment::line(Point2::new(ax, ay), Point2::new(bx, by)))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let turn = Turn::Partial { from: 0.0, to: 0.4 };
+    let body = revolve(&region, &Frame::WORLD, turn, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let pick = |q: Point3| {
+        body.edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - q).length() < 1e-9
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .unwrap()
+            .id()
+    };
+    let edges = vec![
+        pick(Point3::new(6.25, 2.5, 0.0)),
+        pick(Point3::new(8.75, 7.5, 0.0)),
+    ];
+    (body, edges)
+}
+
+/// Row PF1290: the blend on both pieces of the split ruling is the blend on the whole one
+/// (`wedge`), as in the pin (303f928276, every SolidCraft fix), which builds these at the
+/// one-ruling volumes. A round takes the split out first (`own_splits`, the two cone records
+/// read as one surface and the two pieces joined as one line), so it is the whole ruling's
+/// round at every size; its volume is the quadrature's
+/// (`rounds_on_the_cone_wall_take_the_quadrature_s_volume`, and the r 2 one). A chamfer
+/// keeps the split (the pin takes splits out for rounds only): within the face, its rails
+/// cross the arc between the two faces of one cone, read across the plane of that arc
+/// (`leave::fence`), and it builds at the pin's volume.
+#[test]
+fn a_blend_on_a_cone_wall_ruling_split_in_two_is_the_blend_on_the_whole_ruling() {
+    let doc = Document::default();
+    let (body, edges) = split_wedge(doc);
+    for (size, section, truth) in [
+        (
+            Size::Radius(Length::from_mm(1.0)),
+            Section::Circle,
+            113.684_503_545_424,
+        ),
+        (
+            Size::Radius(Length::from_mm(1.5)),
+            Section::Circle,
+            108.993_095_140_019,
+        ),
+        (
+            Size::Radius(Length::from_mm(2.0)),
+            Section::Circle,
+            100.739_468_883_027,
+        ),
+        (
+            Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(1.0))),
+            Section::Chord,
+            109.609_847_832_629,
+        ),
+    ] {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let what = format!("{size:?}");
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size,
+            section,
+        };
+        let done = blend(&body, &[ask], &mut cx)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+        let report = scx_check::check(&done, &mut cx, Scope::Import).unwrap();
+        assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+        let v = scx_mass::volume(
+            &done,
+            scx_mass::RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        assert!((v - truth).abs() < 1e-7, "{what}: {v} against {truth}");
+    }
+}
