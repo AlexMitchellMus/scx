@@ -266,17 +266,13 @@ const EXPECT: &[(&str, &str)] = &[
     ("overlap 1x boolean side union", "TRUTH"),
     ("overlap 2x boolean union", "TRUTH"),
     ("overlap 2x boolean side union", "TRUTH"),
-    // A pocket ending a hair short of the far face leaves a wall no thicker than the
-    // resolution: refused by name (PF506); a finer document builds it.
-    (
-        "end 0.0000001 boolean tool short",
-        "REFUSED ThinnerThanResolution",
-    ),
+    // A pocket ending a hair short of the far face leaves a film no thicker than the
+    // resolution between the pocket's end and the far face, which lie within coincidence of
+    // each other; the film joins the block's wall past the pocket's edges, so the pocket opens
+    // through the face as the pin's does (PF1647; refused by name under PF506 before).
+    ("end 0.0000001 boolean tool short", "TRUTH"),
     ("end 0.0000001 boolean tool past", "TRUTH"),
-    (
-        "end 0.00001 boolean tool short",
-        "REFUSED ThinnerThanResolution",
-    ),
+    ("end 0.00001 boolean tool short", "TRUTH"),
     ("end 0.00001 boolean tool past", "TRUTH"),
     ("end 0.001 boolean tool short", "TRUTH"),
     ("end 0.001 boolean tool past", "TRUTH"),

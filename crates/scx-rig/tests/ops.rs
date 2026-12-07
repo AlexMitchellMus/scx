@@ -1607,14 +1607,14 @@ fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_through_sketch_rounding() {
 
 /// The pin's other noisy seeds and orders ([`cusp_noisy`]).
 ///
-/// Open (PF1647): each refuses `thinner_than_resolution` at an edge of one side lying inside
-/// (not along the edge of) a face stage 4 found coincident with the face beside it. The
-/// sketch noise leaves a real slab there, about 2e-10 thick on seed 7 (faces 2 and 2 at
-/// (0, -54.5, 8.4)), far below the resolution, in a body kept elsewhere; the pin drops it.
-/// Blocks a hair apart refuse at the same kind of ask, where the slabs are the whole result,
-/// so the ask cannot simply be skipped.
+/// In each, an edge of one side lies inside (not along the edge of) a face stage 4 found
+/// coincident with the face beside it, and the sketch noise leaves a real slab there, about
+/// 2e-10 thick on seed 7 (faces 2 and 2 at (0, -54.5, 8.4)). The slab ends at the edge and
+/// opens, past it, into the block's material beside the edge's other face, which lies within
+/// coincidence of no face of the other side: one cell, kept, so nothing is lost and the cut
+/// builds as the pin's does (PF1647; `thinner_than_resolution` before). Blocks a hair apart,
+/// whose cells are all slabs, keep refusing (scx-boolean `boxes_a_hair_apart`).
 #[test]
-#[ignore = "Open (PF1647): noise slabs between coincident faces refuse thinner_than_resolution"]
 fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding() {
     let block = cusp_block();
     for (seed, noise, orders) in [

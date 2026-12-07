@@ -1,0 +1,203 @@
+// Written for solidcorex (PF1637). Apache-2.0.
+//! Knots a file repeats `degree + 1` times strictly inside a spline's domain, *breaks*:
+//! the kernel's splines are continuous inside their domain (a break is a split, not a curve;
+//! 04, 11-27 scx-nurbs ruling 2), but a writer gives a chain of Bézier pieces this way, the
+//! last control point of one piece and the first of the next the same point.
+//!
+//! At a break whose two control lines either side are one line, one knot copy and one line
+//! are dropped: the same spline, now C0 there (its pieces either side keep their knots and
+//! points, the shared point their joint). Where the two lines differ, they are made their
+//! mean in homogeneous form, which moves the spline by a bound the caller weighs against its
+//! accuracy ([`Joined::moved`], the bound `closed_within` uses for a surface's end lines).
+//! Lines farther apart are a real jump, which the caller leaves for the kernel's typed
+//! `NurbsError::Multiplicity` refusal.
+//!
+//! The pin keeps such a spline whole: its STEP reader allows interior multiplicity up to
+//! `degree + 1` (`solidcore-step` `read::knots`) and NLib evaluates it one-sided; its IGES
+//! route (`N_IgesCorrectCrvKnots` / `N_IgesCorrectSrfKnots`, `nurbs::iges::correct_dir`)
+//! makes the two points their mean, as here, with no bound and no accuracy check. scx-iges
+//! restates a file as STEP, so both readers come here.
+
+/// A control line in homogeneous form: each point `[x w, y w, z w, w]`.
+pub(crate) type Line = Vec<[f64; 4]>;
+
+/// A spline's lines along one parameter, with the breaks joined.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Joined {
+    /// The full knot vector, one copy of each break's knot dropped.
+    pub knots: Vec<f64>,
+    /// The control lines, each break's two lines made one.
+    pub lines: Vec<Line>,
+    /// How many breaks were joined.
+    pub count: usize,
+    /// The greatest distance between two points made one.
+    pub gap: f64,
+    /// The greatest difference between two weights made one.
+    pub weights: f64,
+}
+
+impl Joined {
+    /// Whether every joined pair was one line already, weights included: the spline is the
+    /// written one, exactly.
+    pub(crate) fn is_exact(&self) -> bool {
+        self.gap == 0.0 && self.weights == 0.0
+    }
+
+    /// The bound on how far the spline moved: the mean moves each control point by at most
+    /// half the gap, so the spline by no more (its points are convex combinations of them),
+    /// and halving a weight difference moves it by at most half of it times `size` (the
+    /// control net's size) over `least_weight` (its least weight); the bound
+    /// `closed_within` uses for a surface's end lines.
+    pub(crate) fn moved(&self, size: f64, least_weight: f64) -> f64 {
+        0.5 * self.gap + 0.5 * self.weights * size / least_weight
+    }
+}
+
+/// The index in `knots` of the first copy of each break, in increasing order: a run of
+/// exactly `degree + 1` equal knots strictly inside `[knots[degree], knots[len - 1 - degree]]`.
+fn breaks(knots: &[f64], degree: usize) -> Vec<usize> {
+    let Some(last) = knots.len().checked_sub(1 + degree) else {
+        return Vec::new();
+    };
+    let (Some(&low), Some(&high)) = (knots.get(degree), knots.get(last)) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut i = 0;
+    while let Some(&k) = knots.get(i) {
+        let run = knots
+            .get(i..)
+            .map_or(0, |r| r.iter().take_while(|&&x| x == k).count());
+        if run == degree + 1 && low < k && k < high {
+            found.push(i);
+        }
+        i += run.max(1);
+    }
+    found
+}
+
+/// Whether the full knot vector `knots` of `degree` has a break: the cheap test before any
+/// control line is copied.
+pub(crate) fn any(knots: &[f64], degree: usize) -> bool {
+    !breaks(knots, degree).is_empty()
+}
+
+/// `lines` on the full knot vector `knots` of `degree`, each break joined; `None` where there
+/// is no break, or the knots and lines do not fit (the kernel's constructor refuses those).
+///
+/// At a break whose copies start at index `s`, the curve's limit from the left is line
+/// `s - 1` and from the right line `s`; the pieces either side read only those lines and the
+/// knots up to the break's copies, so dropping one copy and putting their mean in both places
+/// leaves every other piece as written.
+pub(crate) fn join(knots: &[f64], degree: usize, lines: &[Line]) -> Option<Joined> {
+    if degree == 0 || knots.len() != lines.len() + degree + 1 {
+        return None;
+    }
+    let found = breaks(knots, degree);
+    if found.is_empty() {
+        return None;
+    }
+    let (mut knots, mut lines) = (knots.to_vec(), lines.to_vec());
+    let (mut gap, mut weights) = (0.0_f64, 0.0_f64);
+    // From the last, so the earlier indices still hold.
+    for &s in found.iter().rev() {
+        let left = s.checked_sub(1)?;
+        let right = lines.get(s)?.clone();
+        let line = lines.get_mut(left)?;
+        if line.len() != right.len() {
+            return None;
+        }
+        for (a, b) in line.iter_mut().zip(&right) {
+            let (pa, pb) = (point(a), point(b));
+            gap = gap.max(distance(pa, pb));
+            weights = weights.max((a[3] - b[3]).abs());
+            *a = [
+                0.5 * (a[0] + b[0]),
+                0.5 * (a[1] + b[1]),
+                0.5 * (a[2] + b[2]),
+                0.5 * (a[3] + b[3]),
+            ];
+        }
+        lines.remove(s);
+        knots.remove(s);
+    }
+    Some(Joined {
+        knots,
+        lines,
+        count: found.len(),
+        gap,
+        weights,
+    })
+}
+
+/// The homogeneous point `h` in Euclidean form.
+fn point(h: &[f64; 4]) -> [f64; 3] {
+    [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+}
+
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// `points` with `weights` (1 where none) in homogeneous form.
+pub(crate) fn homogeneous(points: &[[f64; 3]], weights: Option<&[f64]>) -> Line {
+    points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let w = weights.and_then(|w| w.get(i)).copied().unwrap_or(1.0);
+            [p[0] * w, p[1] * w, p[2] * w, w]
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(p: [f64; 3]) -> Line {
+        vec![[p[0], p[1], p[2], 1.0]]
+    }
+
+    #[test]
+    fn a_break_is_found_only_strictly_inside_at_degree_plus_one() {
+        // Cubic: clamped ends of 4, a break of 4 at 1, a C0 joint of 3 at 2.
+        let k = [0., 0., 0., 0., 1., 1., 1., 1., 2., 2., 2., 3., 3., 3., 3.];
+        assert_eq!(breaks(&k, 3), vec![4]);
+        assert!(breaks(&[0., 0., 1., 1.], 1).is_empty());
+    }
+
+    #[test]
+    fn equal_lines_join_exactly() {
+        // Two linear pieces [0,1] and [1,2], the joint written twice.
+        let lines = [[0., 0., 0.], [1., 0., 0.], [1., 0., 0.], [1., 1., 0.]].map(line);
+        let j = join(&[0., 0., 1., 1., 2., 2.], 1, &lines).unwrap();
+        assert!(j.is_exact());
+        assert_eq!(j.count, 1);
+        assert_eq!(j.knots, vec![0., 0., 1., 2., 2.]);
+        assert_eq!(
+            j.lines,
+            [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.]]
+                .map(line)
+                .to_vec()
+        );
+    }
+
+    #[test]
+    fn apart_lines_join_at_their_mean_with_the_bound() {
+        let lines = [[0., 0., 0.], [1., 0., 0.], [1., 2e-6, 0.], [1., 1., 0.]].map(line);
+        let j = join(&[0., 0., 1., 1., 2., 2.], 1, &lines).unwrap();
+        assert!(!j.is_exact());
+        assert_eq!(j.gap, 2e-6);
+        assert_eq!(j.moved(1.0, 1.0), 1e-6);
+        assert_eq!(j.lines.get(1), Some(&line([1., 1e-6, 0.])));
+    }
+
+    #[test]
+    fn no_break_or_misfit_is_none() {
+        let lines = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.]].map(line);
+        assert_eq!(join(&[0., 0., 1., 2., 2.], 1, &lines), None);
+        assert_eq!(join(&[0., 0., 1., 1., 2., 2.], 1, &lines), None);
+    }
+}

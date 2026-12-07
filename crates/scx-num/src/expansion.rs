@@ -355,4 +355,59 @@ mod tests {
         assert_eq!(big.quotient(&big.mul(&Expansion::of(2.0))), 0.5);
         assert_eq!(n.quotient(&Expansion::default()), 0.0);
     }
+
+    /// The sign of `a1 * b1 - a2 * b2`, exactly.
+    fn diff_sign(a1: f64, b1: f64, a2: f64, b2: f64) -> i32 {
+        Expansion::of(a1)
+            .mul(&Expansion::of(b1))
+            .sub(&Expansion::of(a2).mul(&Expansion::of(b2)))
+            .sign()
+    }
+
+    /// The pin's `product_difference_sign_*` tests of `diff_products_sign` (#22070), which
+    /// scx's exact cross-product sign replaces: products that underflow, have subnormal
+    /// factors or overflow keep their sign; cancellation keeps the low bits; negative and
+    /// mixed products order; signed zeros and factor scaling don't matter. The pin's
+    /// non-finite refusals are `rectangle_frame`'s, before any product (math.rs tests).
+    #[test]
+    fn a_product_difference_keeps_its_sign_across_the_range() {
+        let tiny = f64::from_bits(1);
+        let eps = f64::EPSILON;
+        for (a1, b1, a2, b2, want) in [
+            // Underflow, subnormals and overflow.
+            (1.0, 1.0, 1.0, 1e-300, 1),
+            (tiny, tiny, 0.0, 1.0, 1),
+            (tiny, tiny, tiny, 2.0 * tiny, -1),
+            (f64::MAX, 2.0, f64::MAX, 1.0, 1),
+            (f64::MAX, f64::MAX, 2.0, f64::MAX, 1),
+            (tiny, f64::MAX, tiny, f64::MAX, 0),
+            // (1 + eps)(1 - eps) - 1 = -eps^2 exactly, though each product rounds to 1.
+            (1.0 + eps, 1.0 - eps, 1.0, 1.0, -1),
+            (1.0, 1.0, 1.0 + eps, 1.0 - eps, 1),
+            (-1.0 - eps, 1.0 - eps, -1.0, 1.0, 1),
+            // Negative and mixed products.
+            (2.0, 3.0, -2.0, 3.0, 1),
+            (-2.0, 3.0, 2.0, 3.0, -1),
+            (-2.0, -3.0, 2.0, 3.0, 0),
+            (-2.0, 3.0, -3.0, 3.0, 1),
+            (-3.0, 3.0, -2.0, 3.0, -1),
+            // Factor scaling.
+            (tiny, 2.0, tiny + tiny, 1.0, 0),
+            (f64::MAX, 2.0, f64::MAX * 0.5, 4.0, 0),
+            (1.5, 8.0, 3.0, 4.0, 0),
+        ] {
+            assert_eq!(
+                diff_sign(a1, b1, a2, b2),
+                want,
+                "{a1:e} {b1:e} {a2:e} {b2:e}"
+            );
+        }
+        for zero in [0.0, -0.0] {
+            for other_zero in [0.0, -0.0] {
+                assert_eq!(diff_sign(zero, -3.0, other_zero, 5.0), 0);
+                assert_eq!(diff_sign(zero, -3.0, -1.0, 5.0), 1);
+                assert_eq!(diff_sign(-1.0, 5.0, zero, -3.0), -1);
+            }
+        }
+    }
 }
