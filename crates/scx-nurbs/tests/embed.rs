@@ -57,12 +57,11 @@ fn embedding_preserves_homogeneous_values() {
 /// `(1, 0, 0)` to `(2, 0, 0)` with weights 1e12 and 1, split `k` ulps before its far end: at
 /// `t = 2 - k eps` the line is at `s = 1 - beta`, `beta = k eps / 3`, so its point is
 /// `(beta 1e12 + 2 (1 - beta)) / (beta 1e12 + 1 - beta)`, 1.999926 for one ulp: the weight of the
-/// heavy end still holds `beta 1e12` of the point. `insert_knot` follows the pin's own knot
-/// insertion (`1 - alpha`), which loses that small factor (the inserted weight is 1 where it
-/// is 1.000074, and the point 2 where it is 1.999926), so the embedded curve is off the line
-/// by 7.4e-5 at the split, 7 times the zone, though only on a stretch a few ulps wide.
+/// heavy end still holds `beta 1e12` of the point. With `1 - alpha` for the
+/// second factor the insertion lost that small factor (the inserted weight was 1 where it is
+/// 1.000074, and the point 2 where it is 1.999926), so the embedded curve was off the line by
+/// 7.4e-5 at the split, 7 times the zone, though only on a stretch a few ulps wide (PF1828).
 #[test]
-#[ignore = "PF1828"]
 fn a_split_a_few_ulps_from_a_heavy_line_s_end_stays_on_the_line() {
     let line = NurbsCurve::<3>::new(
         kv(1, &[-1., -1., 2., 2.]),

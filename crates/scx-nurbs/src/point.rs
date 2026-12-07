@@ -16,9 +16,10 @@ pub(crate) trait Control: Copy {
     /// `alpha a + beta b`.
     fn combine(alpha: f64, a: Self, beta: f64, b: Self) -> Self;
 
-    /// `alpha a + (1 - alpha) b`, with every coordinate that is equal in `a` and `b` kept
-    /// exactly.
-    fn affine(alpha: f64, a: Self, b: Self) -> Self;
+    /// `alpha a + beta b` for factors that sum to one (`beta` computed on its own, not as
+    /// `1 - alpha`, where the caller can), with every coordinate that is equal in `a` and `b`
+    /// kept exactly.
+    fn affine(alpha: f64, beta: f64, a: Self, b: Self) -> Self;
 
     /// `self + alpha a`.
     #[must_use]
@@ -28,7 +29,7 @@ pub(crate) trait Control: Copy {
     fn size(&self) -> f64;
 }
 
-/// `alpha a + (1 - alpha) b` for one coordinate, `a` where `a == b`.
+/// `alpha a + beta b` for one coordinate, `a` where `a == b`.
 fn affine1(alpha: f64, beta: f64, a: f64, b: f64) -> f64 {
     let r = alpha * a + beta * b;
     if a == b && alpha.is_finite() { a } else { r }
@@ -45,8 +46,7 @@ impl<const D: usize> Control for [f64; D] {
         r
     }
 
-    fn affine(alpha: f64, a: Self, b: Self) -> Self {
-        let beta = 1.0 - alpha;
+    fn affine(alpha: f64, beta: f64, a: Self, b: Self) -> Self {
         let mut r = a;
         for (r, &b) in r.iter_mut().zip(&b) {
             *r = affine1(alpha, beta, *r, b);
@@ -89,10 +89,10 @@ impl<const D: usize> Control for Weighted<D> {
         }
     }
 
-    fn affine(alpha: f64, a: Self, b: Self) -> Self {
+    fn affine(alpha: f64, beta: f64, a: Self, b: Self) -> Self {
         Self {
-            point: Control::affine(alpha, a.point, b.point),
-            weight: affine1(alpha, 1.0 - alpha, a.weight, b.weight),
+            point: Control::affine(alpha, beta, a.point, b.point),
+            weight: affine1(alpha, beta, a.weight, b.weight),
         }
     }
 
@@ -116,11 +116,12 @@ mod tests {
     fn affine_keeps_equal_coordinates() {
         let a = [0.1, 3.0];
         let b = [0.7, 3.0];
-        let r = <[f64; 2]>::affine(0.3, a, b);
+        let r = <[f64; 2]>::affine(0.3, 1.0 - 0.3, a, b);
         assert_eq!(r[1], 3.0);
         assert_eq!(r[0], 0.3 * 0.1 + (1.0 - 0.3) * 0.7);
         let w = Weighted::affine(
             0.3,
+            0.7,
             Weighted {
                 point: a,
                 weight: 2.0,
