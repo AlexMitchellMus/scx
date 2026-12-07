@@ -896,3 +896,74 @@ fn closing_gaps_sews_a_sheet_and_leaves_a_closed_body_as_written() {
     }
     assert!(l.body.edges().all(|e| !km.key_of(e.id()).is_empty()));
 }
+
+/// A 10 x 20 x 30 box whose edge from (0,0,0) to (0,20,0) is written as the degree-1 NURBS
+/// curve over `[0, 20]` through those two points with `weights` (SolidCraft's USD fuzz case,
+/// PF1781): the straight segment whatever the weights, read as its line.
+fn box_with_a_weighted_edge(weights: Option<Vec<f64>>) -> Model {
+    let points: Vec<[f64; 3]> = (0..8)
+        .map(|i| {
+            [
+                10.0 * (i & 1) as f64,
+                20.0 * ((i >> 1) & 1) as f64,
+                30.0 * ((i >> 2) & 1) as f64,
+            ]
+        })
+        .collect();
+    let mut m = polyhedron(LengthUnit::Millimetre, &points, &CUBE_FACES);
+    assert_eq!(
+        (m.edges[0].start.as_str(), m.edges[0].end.as_str()),
+        ("v0", "v2")
+    );
+    m.curves.push(Curve {
+        id: "n".into(),
+        carrier: CurveCarrier::Nurbs(scx_cadir::NurbsCurve {
+            degree: 1,
+            knots: vec![0.0, 0.0, 20.0, 20.0],
+            points: vec![[0.0, 0.0, 0.0], [0.0, 20.0, 0.0]],
+            weights,
+            periodic: false,
+        }),
+    });
+    m.edges[0].carrier = EdgeCarrier::Bounded {
+        curve: "n".into(),
+        interval: [0.0, 20.0],
+    };
+    m
+}
+
+/// A two-point degree-1 NURBS edge is its straight segment for any positive weights (PF1781):
+/// with weights 1e20 and 1 the box reads as a solid of volume 6000 at once (on main it took
+/// 1.7 s and left the region unbuilt, its volume sign undecided), as with no weights, one
+/// weight, or 3 and 1.
+#[test]
+fn a_two_point_degree_one_edge_is_its_segment_whatever_the_weights() {
+    for weights in [
+        None,
+        Some(vec![1.0, 1.0]),
+        Some(vec![3.0, 1.0]),
+        Some(vec![1e20, 1.0]),
+        Some(vec![1.0, 1e-20]),
+    ] {
+        let m = box_with_a_weighted_edge(weights.clone());
+        let r = read_model(&m, Gaps::Closing);
+        let (out, refused) = only(&r);
+        assert!(refused.is_empty(), "{weights:?}: {refused:?}");
+        let l = out.as_ref().unwrap();
+        assert_eq!(l.kind, SolidOrSheet::Solid, "{weights:?}");
+        assert_eq!(counts(&l.body), (8, 12, 6), "{weights:?}");
+        assert!(l.findings.is_clean(), "{weights:?}: {:?}", l.findings);
+        let v = volume(&l.body);
+        assert!((v - 6000.0).abs() < 1e-9 * 6000.0, "{weights:?}: {v}");
+        assert!(
+            l.body.edges().all(|e| matches!(
+                e.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Line(_),
+                    ..
+                }
+            )),
+            "{weights:?}"
+        );
+    }
+}

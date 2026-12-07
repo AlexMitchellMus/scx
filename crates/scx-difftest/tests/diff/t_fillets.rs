@@ -2156,6 +2156,49 @@ fn a_cone_rib_s_end_round_meets_its_root_round_on_a_nurbs_cone_continued() {
     assert_eq!(b.faces().count(), 10);
 }
 
+/// `body` with face `f`'s cone written as the procedural revolution of its generator line
+/// about its axis, in the cone's own uv (the same quarter arcs from `X`, `v` the height), so
+/// the face's pcurves hold: `O + (r + k v) X + v Z` turned about the frame's z.
+fn revolved_face(body: &Brep, f: scx_brep::FaceId) -> Brep {
+    let face = body.face(f).unwrap();
+    let c = match face.surface() {
+        scx_surface::Surface::Cone(c) => Some(c),
+        _ => None,
+    }
+    .unwrap();
+    let frame = c.frame();
+    let (o, x, z) = (frame.origin(), *frame.x(), *frame.z() * c.sense().sign());
+    let line = scx_surface::Generator::Line {
+        origin: o + x * c.radius().mm(),
+        direction: x * c.slope() + z,
+    };
+    let v = face.uv_box().unwrap().y_interval();
+    let range = scx_num::extent1d::Extent1d::new(v.min(), v.max()).unwrap();
+    let r = scx_surface::Revolution::from_generator(&line, range, o, frame.z()).unwrap();
+    let s = scx_surface::Procedural::new(r).unwrap();
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(f).unwrap().surface = scx_surface::Surface::Procedural(std::sync::Arc::new(s));
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// Row PF1766: the cone-rib case with the rib's cone a procedural revolution of its line.
+/// The revolution stands in for its cone (read from the definition), so the root round is a
+/// torus and the side-face turn runs on over the revolution continued; the body is the pin's.
+#[test]
+fn a_cone_rib_s_end_round_meets_its_root_round_on_a_revolved_line_continued() {
+    const PIN: f64 = 137_619.818_700_336_8;
+    let Some((b, v)) = cone_rib_with_side(revolved_face) else {
+        return;
+    };
+    assert!((v - PIN).abs() <= 1e-7 * PIN, "{v}, the pin's {PIN}");
+    // as the analytic cone's: the pin's 12 less its two pieces on the extended cone
+    assert_eq!(b.faces().count(), 10);
+}
+
 /// Rows PF1594, PF1613, PF1671 (#13911): `pt-63b3a26ffac56e55`, the radius-1 rounds of a
 /// planar loop of B-spline, arc and line walls, whose walls meet at sharp side edges 3.4e-3
 /// degrees apart at eight of its seventeen vertices. The pin joins the rounds across those

@@ -15,11 +15,14 @@
 //!   arms). An offset whose base is no quadric is none; one placed by a map or with a
 //!   direction flipped is not read (its uv is no longer the base's).
 //!
+//! - **Revolution** of a straight generator (row `PF1766`): the cone or cylinder read from its
+//!   definition ([`scx_surface::recognize_revolution`]), its axis the revolution's own.
+//!
 //! A NURBS face proved a plane has no entry either: the flat pass puts it on its plane
 //! (`crate::flat`, rows BL60 and PF835).
 //!
 //! Every other face (an analytic one, which is its own quadric, a procedural one other than
-//! an offset) has no entry.
+//! an offset or a revolved line) has no entry.
 //!
 //! [`Blend::exact`]: scx_surface::blend::Blend::exact
 
@@ -33,7 +36,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
 use scx_num::units::Accuracy;
 use scx_surface::Definition;
-use scx_surface::{Recognized, Surface, SurfaceError, recognize};
+use scx_surface::{Recognized, Surface, SurfaceError, recognize, recognize_revolution};
 
 use crate::PlanError;
 use crate::retried::Retried;
@@ -131,6 +134,9 @@ pub(crate) fn surface_stands_for(
     match s {
         Surface::Nurbs(_) => recognised(s, over, acc, budget, stop),
         Surface::Procedural(p) => {
+            if let Definition::Revolution(_) = p.definition() {
+                return Ok(Retried::clean(revolved(s, over, acc)));
+            }
             let Definition::Offset(o) = p.definition() else {
                 return Ok(Retried::clean(None));
             };
@@ -149,6 +155,20 @@ pub(crate) fn surface_stands_for(
         }
         _ => Ok(Retried::clean(None)),
     }
+}
+
+/// The cone or cylinder the procedural revolution `s` stands for over `over`, read from its
+/// definition where its generator is a straight line ([`recognize_revolution`], row
+/// `PF1766`): its axis is the revolution's own, so a round beside it is coaxial with it as
+/// with the analytic cone. The pin reads the revolution's B-spline image with its cone
+/// recogniser (`quadric_of_surface`'s `bspline_part`, `Cone::is_nurb_surface_cone_on`); the
+/// definition gives the same cone with no fit. `None` for any other generator or where the
+/// bound is beyond `acc`.
+fn revolved(s: &Surface, over: &Extent2d, acc: Accuracy) -> Option<Surface> {
+    recognize_revolution(s, over, acc)
+        .filter(|r| r.deviation <= acc.length())
+        .map(|r| r.surface)
+        .filter(|k| matches!(k, Surface::Cylinder(_) | Surface::Cone(_)))
 }
 
 /// The analytic offset of the analytic `s` by `d`, in closed form; `None` where it is no
