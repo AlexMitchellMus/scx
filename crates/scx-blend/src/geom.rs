@@ -62,7 +62,9 @@
 //!
 //! A NURBS support takes the traced rail as its pcurve, with the trace's certified bound, as
 //! any support `pcurve_of` has no closed form for (row `BL8n`; research 80, `BL8n` as built
-//! decision 4). A procedural support is still refused ([`GeomError::NeedsFitter`]); an end
+//! decision 4). A procedural support takes it likewise, the pcurve's gap read against the
+//! definition where one smooth piece of it holds the face, else against its net (row
+//! `PF1739`: a round on a twisted sweep's walls); an end
 //! face a closed form does not cut is traced by the general intersector
 //! ([`scx_ssi::general::intersect`], row `BL14h`), each branch certified to the resolution's
 //! approximation tolerance on both surfaces; where the tracer refuses, or no branch is so
@@ -553,8 +555,9 @@ pub enum GeomError {
         /// The chain.
         chain: usize,
     },
-    /// A support is a procedural surface: its trace has no certified series yet, so its
-    /// pcurves wait for the fitter (row `BL8n`'s open item; a NURBS support is built).
+    /// A support has no implicit form and is neither NURBS nor procedural, so no certified
+    /// trace gives its pcurves: they wait for the fitter (row `BL8n`'s open item; NURBS and
+    /// procedural supports are built, row `PF1739`).
     NeedsFitter {
         /// The face.
         face: FaceId,
@@ -1041,7 +1044,8 @@ impl From<Stopped> for GeomError {
 /// # Errors
 ///
 /// [`GeomError::NoChain`] and [`GeomError::NoTrace`] for the chain;
-/// [`GeomError::NeedsFitter`] for a procedural support (row `BL8n`);
+/// [`GeomError::NeedsFitter`] for a support with no closed form, NURBS net or procedural
+/// definition (row `BL8n`);
 /// [`GeomError::RibNeedsGeneral`] and [`GeomError::RibTrace`] for an end face neither a
 /// closed form nor the tracer cuts (row `BL7n`); [`GeomError::Crossing`] for two end faces
 /// whose shared edge does not cross the round once;
@@ -1775,7 +1779,9 @@ fn ready(
     let e = run.edge();
     let blend = run.blend();
     for (s, face) in blend.supports().iter().zip(run.faces()) {
-        if Implicit::of(s.surface()).is_none() && !matches!(s.surface(), Surface::Nurbs(_)) {
+        if Implicit::of(s.surface()).is_none()
+            && !matches!(s.surface(), Surface::Nurbs(_) | Surface::Procedural(_))
+        {
             return Err(GeomError::NeedsFitter { face });
         }
     }
