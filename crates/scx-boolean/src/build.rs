@@ -909,9 +909,7 @@ fn on_seam(s: &Surface, p: Point2, q: Point2) -> bool {
         return false;
     }
     let d = s.domain();
-    let apart = |x: &scx_num::domain::ParamDomain, a: f64, b: f64| {
-        x.period().is_none() && (a - b).abs() > SAME_UV
-    };
+    let apart = |x: &ParamDomain, a: f64, b: f64| x.period().is_none() && (a - b).abs() > SAME_UV;
     apart(&d.u, p.x, q.x) || apart(&d.v, p.y, q.y)
 }
 

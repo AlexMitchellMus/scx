@@ -5506,7 +5506,7 @@ mod loop_tests {
         for k in 1..40 {
             let t0 = 0.1 * f64::from(k) + 1e-3;
             let round = Curve::Nurbs(Arc::new(turned(m, t0).unwrap()));
-            let ParamDomain::Bounded(d) = round.domain() else {
+            let scx_num::domain::ParamDomain::Bounded(d) = round.domain() else {
                 panic!("bounded");
             };
             let span = Extent1d::new(d.min(), d.max()).unwrap();
