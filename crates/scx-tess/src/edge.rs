@@ -48,7 +48,7 @@
 use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{asin, cosh, sin, sinh_cosh};
+use scx_num::fmath::{asin, atan2, cosh, sin, sinh_cosh};
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::math::HALF_PI;
 use scx_num::units::Length;
@@ -72,9 +72,14 @@ const MAX_DEPTH: u32 = 12;
 /// segments: past that the enclosure is tight, and further halving costs without gain.
 const GAIN: f64 = 0.95;
 
-/// A piece needing this many segments or fewer is not bisected: its enclosure spans a few
-/// segments, so a tighter one saves little and costs two more.
-const LEAF: f64 = 2.0;
+/// A piece needing this many segments or fewer is not bisected. None is spared (PF1807): with
+/// the control legs' cone a span the angle asks nothing of may need one or two segments by
+/// its loose `|C''|` enclosure alone, where its halves' tighter ones join across the knots
+/// into far fewer (a screw thread's helical edges). [`GAIN`] still stops a bisection that
+/// does not pay.
+// perf: every span is bisected at least once (two more enclosures): SolidCraft's thread
+// run-out band plans in 1.15 s for 0.25 s (test profile), for 9,210 triangles for 27,142.
+const LEAF: f64 = 0.0;
 
 /// The sharpest corner at a knot, in radians, a segment may run across where the spec asks no
 /// angle: a sharper one is the curve's shape, and stays a sample however small its chord.
@@ -890,11 +895,13 @@ fn spans(
     }
     cuts.push(hi);
     let still = Still::of(curve);
+    let fans = Fans::of(curve);
     let mut runs: Vec<Bound> = Vec::new();
     for w in cuts.windows(2) {
         if let &[a, b] = w {
-            let span = enclose(curve, still, a, b, budget)?;
-            runs.extend(merge(grow(curve, still, span, need, 0, budget)?, need));
+            let fan = fans.over(a, b);
+            let span = enclose(curve, still, fan, a, b, budget)?;
+            runs.extend(merge(grow(curve, still, fan, span, need, 0, budget)?, need));
         }
     }
     let mut pieces = across(curve, runs, need, budget)?
@@ -978,8 +985,9 @@ struct Bound {
     /// |C'|²` (PF1784): the least of that from the enclosures and `m2 / least_speed`, which
     /// also counts the change of speed; infinite where `least_speed` is 0.
     rate: f64,
-    /// A bound on the angle between any two of the curve's tangents over the interval, where
-    /// `least_speed` is 0: from a [`Still`] end's cone ([`fan`]), else infinite. Indivisible:
+    /// A bound on the angle between any two of the curve's tangents over the interval: its
+    /// Bezier span's control legs' cone ([`Fans`], PF1807), and where `least_speed` is 0 a
+    /// [`Still`] end's cone ([`fan_of`]); infinite where neither holds. Indivisible:
     /// it bounds a segment's turn only by the whole interval's. Over knots ([`across`]) it is
     /// the sum of the parts' turns and the corners between them.
     turn: f64,
@@ -1021,7 +1029,7 @@ impl Bound {
         // A tangent turns by at most `|C''| / |C'|` per unit of parameter; where the speed
         // may vanish, the whole interval turns by at most `turn`, so any one segment does.
         let turn = |limit: f64| {
-            if m2 == 0.0 {
+            if m2 == 0.0 || self.turn <= limit {
                 0.0
             } else if self.least_speed > 0.0 {
                 h * self.rate / limit
@@ -1050,7 +1058,7 @@ impl Bound {
         } else if self.m2 == 0.0 {
             0.0
         } else if self.least_speed > 0.0 {
-            (self.hi - self.lo) * self.rate
+            ((self.hi - self.lo) * self.rate).min(self.turn)
         } else {
             self.turn
         }
@@ -1113,12 +1121,92 @@ impl Still {
     }
 }
 
+/// Each Bezier span of a NURBS curve and the most two of its tangents turn apart (PF1807).
+/// With positive weights a rational Bezier span's derivative is a combination with
+/// coefficients at least 0 of its control legs `P_j - P_i`, `i < j` (Floater, 1992), so every
+/// tangent of the span, and of any piece of it, lies in their cone. Inside the circular cone
+/// about the sum of the legs' directions whose half-angle `a` reaches the farthest leg,
+/// convex where `a` is under a right angle, two tangents are at most `2 a` apart. A span with
+/// a weight not above 0 or a wider cone has none (infinite).
+struct Fans {
+    /// Each span's `(lo, hi, fan)`.
+    spans: Vec<(f64, f64, f64)>,
+}
+
+impl Fans {
+    fn of(curve: &NurbsCurve<3>) -> Self {
+        let mut breaks: Vec<f64> = Vec::new();
+        let (lo, hi) = (curve.domain().min(), curve.domain().max());
+        for &k in curve.knots() {
+            if k >= lo && k <= hi && breaks.last().is_none_or(|&b| k > b) {
+                breaks.push(k);
+            }
+        }
+        let spans = scx_nurbs::bezier::bezier_spans(curve).unwrap_or_default();
+        if spans.len() + 1 != breaks.len() {
+            return Self { spans: Vec::new() };
+        }
+        let spans = spans
+            .iter()
+            .zip(breaks.windows(2))
+            .filter_map(|(span, w)| match w {
+                &[a, b] => Some((a, b, legs_fan(span))),
+                _ => None,
+            })
+            .collect();
+        Self { spans }
+    }
+
+    /// The fan of the span holding `[lo, hi]`, infinite where none does.
+    fn over(&self, lo: f64, hi: f64) -> f64 {
+        self.spans
+            .iter()
+            .find(|&&(a, b, _)| a <= lo && hi <= b)
+            .map_or(f64::INFINITY, |s| s.2)
+    }
+}
+
+/// [`Fans`] of one span's homogeneous control points.
+fn legs_fan(span: &[([f64; 3], f64)]) -> f64 {
+    let positive = |x: f64| x.partial_cmp(&0.0) == Some(core::cmp::Ordering::Greater);
+    if !span.iter().all(|&(_, w)| positive(w)) {
+        return f64::INFINITY;
+    }
+    let points: Vec<Point3> = span
+        .iter()
+        .map(|&([x, y, z], w)| Point3::new(x / w, y / w, z / w))
+        .collect();
+    let mut legs = Vec::new();
+    for (i, p) in points.iter().enumerate() {
+        for q in points.iter().skip(i + 1) {
+            let d = *q - *p;
+            let l = d.length();
+            if l > 0.0 {
+                legs.push(d * (1.0 / l));
+            }
+        }
+    }
+    let sum = legs
+        .iter()
+        .fold(scx_num::vector3d::Vec3::ZERO, |acc, &d| acc + d);
+    if !positive(sum.length()) {
+        return f64::INFINITY;
+    }
+    let mut most: f64 = 0.0;
+    for d in &legs {
+        most = most.max(atan2(sum.cross(*d).length(), sum.dot(*d)));
+    }
+    // Each leg's direction and the angle to it are rounded within far less than this margin.
+    let a = most * (1.0 + 64.0 * f64::EPSILON) + 1e-12;
+    if a < HALF_PI { 2.0 * a } else { f64::INFINITY }
+}
+
 /// The most two tangents turn apart over an interval with a [`Still`] end `t0`, from the box
 /// `d2` enclosing `C''` over it: `C'(t) = (t − t0) m(t)`, `m(t)` the mean of `C''` over
 /// `[t0, t]` (`C'(t0) = 0`), so in the box; a box clear of the origin puts every tangent's
 /// direction (up to one sign over the interval) within `asin(ρ / |c|)` of its centre `c`,
 /// `ρ` its half-diagonal. Infinite where the box holds the origin.
-fn fan(d2: [Ivl; 3]) -> f64 {
+fn fan_of(d2: [Ivl; 3]) -> f64 {
     let mut c2 = 0.0;
     let mut r2 = 0.0;
     for x in d2 {
@@ -1171,6 +1259,7 @@ fn centred_jet(curve: &NurbsCurve<3>, lo: f64, hi: f64) -> ([Ivl; 3], [Ivl; 3]) 
 fn enclose(
     curve: &NurbsCurve<3>,
     still: Still,
+    span_fan: f64,
     lo: f64,
     hi: f64,
     budget: &mut Budget,
@@ -1198,9 +1287,9 @@ fn enclose(
         f64::INFINITY
     };
     let turn = if least_speed == 0.0 && (still.at(lo) || still.at(hi)) {
-        fan([d2[0], d2[1], d2[2]])
+        fan_of(d2).min(span_fan)
     } else {
-        f64::INFINITY
+        span_fan
     };
     Ok(Bound {
         lo,
@@ -1219,6 +1308,7 @@ fn enclose(
 fn grow(
     curve: &NurbsCurve<3>,
     still: Still,
+    fan: f64,
     own: Bound,
     need: &Need,
     depth: u32,
@@ -1229,16 +1319,16 @@ fn grow(
     if depth == MAX_DEPTH || raw <= LEAF || !(own.lo < mid && mid < own.hi) {
         return Ok(vec![own]);
     }
-    let left = enclose(curve, still, own.lo, mid, budget)?;
-    let right = enclose(curve, still, mid, own.hi, budget)?;
+    let left = enclose(curve, still, fan, own.lo, mid, budget)?;
+    let right = enclose(curve, still, fan, mid, own.hi, budget)?;
     // An infinite own count always splits; a finite one only for a clear gain (an infinite
     // half keeps the parent). `raw` is never NaN: its enclosures are finite or it is
     // infinite.
     if raw.is_finite() && left.raw(need) + right.raw(need) >= GAIN * raw {
         return Ok(vec![own]);
     }
-    let mut leaves = grow(curve, still, left, need, depth + 1, budget)?;
-    leaves.extend(grow(curve, still, right, need, depth + 1, budget)?);
+    let mut leaves = grow(curve, still, fan, left, need, depth + 1, budget)?;
+    leaves.extend(grow(curve, still, fan, right, need, depth + 1, budget)?);
     Ok(leaves)
 }
 
@@ -1349,6 +1439,29 @@ mod tests {
 
     fn id() -> EdgeId {
         EdgeId::from_raw(0)
+    }
+
+    #[test]
+    fn a_spans_control_legs_bound_its_tangents_turn() {
+        // A quarter circle as one rational quadratic span (homogeneous points): its tangent
+        // turns 90 degrees, and its legs' cone gives that and no more.
+        let quarter = [
+            ([1.0, 0.0, 0.0], 1.0),
+            ([R2, R2, 0.0], R2),
+            ([0.0, 1.0, 0.0], 1.0),
+        ];
+        let fan = legs_fan(&quarter);
+        assert!((HALF_PI..=HALF_PI * (1.0 + 1e-9)).contains(&fan), "{fan}");
+        // A straight span turns not at all, a repeated point included.
+        let line = [([0.0; 3], 1.0), ([0.0; 3], 1.0), ([1.0, 2.0, 3.0], 1.0)];
+        assert!(legs_fan(&line) < 1e-9);
+        // A half circle with its middle point at infinity (weight 0): no cone is claimed.
+        let half = [
+            ([1.0, 0.0, 0.0], 1.0),
+            ([0.0, 1.0, 0.0], 0.0),
+            ([-1.0, 0.0, 0.0], 1.0),
+        ];
+        assert!(legs_fan(&half).is_infinite());
     }
 
     fn need(chord: f64, least: u64) -> Need {
@@ -1576,10 +1689,10 @@ mod tests {
         ))
     }
 
-    /// PF1784: under an angle bound a circle of many short rational arcs holds the chord and
-    /// the angle, and its count, read from the tangent's own turning rate on centred
-    /// enclosures, is well under the basis form's: over a short piece of a span that
-    /// enclosure of `|C''|` is many times its most.
+    /// PF1784, PF1807: under an angle bound a circle of many short rational arcs holds the
+    /// chord and the angle, and its count is well under the basis form's: over a short piece
+    /// of a span that enclosure of `|C''|` is many times its most, and each span's tangents
+    /// lie in its control legs' cone.
     #[test]
     fn a_circle_of_short_rational_arcs_under_an_angle_is_counted_near_its_turn() {
         let angle = 20f64.to_radians();
@@ -1595,11 +1708,13 @@ mod tests {
             assert!(gap <= s.chord().mm() * (1.0 + 1e-9), "r {r}: {gap}");
             let turn = sampled_turn(c, 0.0, f64::from(n), &s);
             assert!(turn <= angle, "r {r}: {turn} over {}", s.segments());
-            // Each short arc turns 360/n degrees, far under the angle, yet each span still
-            // takes a few segments: the enclosures of a rational span stay loose. The basis
-            // form alone asked for 14 a span here.
+            // Each short arc turns 360/n degrees, far under the angle: its control legs'
+            // cone holds every tangent of it (PF1807), and the angle asks no cut. The chord
+            // still takes a few a span, as a rational span's `|C''|` enclosure stays loose
+            // (PF1809). The basis form alone asked for 14 a span here, the turning rate on
+            // centred enclosures about 5.4.
             assert!(
-                s.segments() <= 6 * n as usize,
+                s.segments() <= 4 * n as usize,
                 "r {r}: {} segments over {n} arcs",
                 s.segments()
             );
@@ -1857,15 +1972,12 @@ mod tests {
                 edge: edge_index(id())
             })
         );
-        // Still at a start whose `C''` vanishes too (`P0 = P1 = P2`): no cone, refused.
-        let (curve, _) = planar_cubic([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [1.0, 1.0]]);
-        let e = run(&curve, 0.0, 1.0, &nd).unwrap_err();
-        assert_eq!(
-            e,
-            TessError::Unsupported(TessUnsupported::NoBound {
-                edge: edge_index(id())
-            })
-        );
+        // Still at a start whose `C''` vanishes too (`P0 = P1 = P2`): no cone from the still
+        // end, but its control legs all lie one way (PF1807), so it is the straight segment
+        // it is and holds any angle in one piece.
+        let (curve, n) = planar_cubic([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [1.0, 1.0]]);
+        let s = run(&curve, 0.0, 1.0, &nd).unwrap();
+        assert!(sampled_turn(&n, 0.0, 1.0, &s) <= 0.2);
     }
 
     #[test]

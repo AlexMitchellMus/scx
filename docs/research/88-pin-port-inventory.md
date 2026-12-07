@@ -53993,3 +53993,31 @@ As built:
 - **Slow-down, declared** (`// perf:` at the quarters): four more enclosures a cell. The G2 corner box 0.16 s to 0.59 s, the G1 window 0.08 s to 0.25 s, the twisted sweep 0.33 s to 0.56 s.
 - **What is left.** The graded tensor divide (1.24x on the corners' lattice) is not built. The threads stay at 7x the pin, and their span cells set the count. pin-shape: unchanged from slice 2.
 - Tests: `grid::tests::an_uneven_parameter_along_a_cylinder_does_not_turn_its_normal` (PF1808: a cylinder with control heights 0, 5, 90, 100 has a nil turn rate along `v` and `|s_vv|` over 1e-3). `nurbs::a_lofted_tubes_rounded_corners_are_not_over_meshed` now holds the tube under 4 times the pin's (was 6). No test was removed.
+
+## tess-aniso1 slice 4 as built (12-07): PF1807, a rational span's tangents bounded by its control legs
+
+- **The fan.** A rational Bezier span's derivative is a nonnegative combination of its control legs `P_j - P_i` (Floater 1992), and so is any piece of it. When every weight is positive, the circular cone about the sum of the unit legs, with half-angle `a` (the widest leg's angle from it), holds every tangent. Where `a < 90` degrees the span's tangents turn at most `2a`. `edge::Fans` splits a curve into its Bezier spans once (`scx_nurbs::bezier::bezier_spans`), and each window's turn is the least of its spans' fans and the old enclosures. A zero or negative weight, or legs spanning a half turn, claim no cone.
+- **Every span is bisected once.** `grow`'s leaf (pieces needing that many segments or fewer are not split) is now 0. With the cone, a span the angle asks nothing of may still need a segment or two from its loose `|C''|` enclosure, where its halves' tighter ones join across the knots into far fewer (a screw thread's helical edges). `GAIN` still stops a split that does not pay. A leaf of 1 gave the screwed disc groove 408 triangles against 400 on slice 3; the leaf of 0 gives 248.
+- **A still start with `P0 = P1 = P2`** was refused (no cone from the still end). Its legs all lie one way, so it now meshes as the straight segment it is.
+- Triangle counts at chord 0.1 under 20 degrees, slice 3 against this branch, time in the test profile:
+
+| body | slice 3 | slice 4 | pin |
+|---|---|---|---|
+| thread run-out band | 27,142 (0.25 s) | 9,210 (1.15 s) | 4,074 |
+| M10 union | 14,956 (0.11 s) | 5,196 (0.59 s) | not recorded |
+| G2 rounded boss plate | 816 | 684 | not recorded |
+| twisted notched sweep, filleted | 13,292 (0.56 s) | 13,036 (0.48 s) | not recorded |
+| G1 five-sided window | 8,896 (0.25 s) | 8,532 (0.32 s) | not recorded |
+| loft tube joined to a cylinder | 22,108 (0.10 s) | 22,062 (0.19 s) | 3,812 |
+| G2 corner box, patched | 22,798 (0.59 s) | 22,696 (0.60 s) | not recorded |
+| issue 851 arc blend | 606 | 604 | not recorded |
+| screwed disc groove cut | 400 | 248 | not recorded |
+| square-to-circle loft | 2,620 | 2,620 | not recorded |
+| coil wire (one face refused on both) | 164 | 152 | not recorded |
+| stitched sheet (faces refused on both) | 170 | 39 | not recorded |
+
+- Lofted tube record (chord extent x 1e-3): slice 3 6,946, this branch 6,824; the pin 2,420. A circle of short rational arcs at 20 degrees, before the leaf change: 64 arcs 352 to 256 segments, 128 arcs 692 to 384, 256 arcs 1,364 to 512.
+- **Checked apart from the bounds** (the slice 2 check, every curved face, the threads with the dense seed): worst 0.98 of the chord (joined loft tube) and 20.00 degrees (threads); tube record 0.38 of the chord and 12.4 degrees.
+- **Slow-down, declared** (`// perf:` at the leaf): every span is bisected at least once, two more enclosures a span. The run-out band 0.25 s to 1.15 s, the M10 union 0.11 s to 0.59 s, the joined loft tube 0.10 s to 0.19 s, the G1 window 0.25 s to 0.32 s, the tube record 0.07 s to 0.25 s.
+- **What is left.** A rational span's `|C''|` enclosure stays loose (PF1809); it sets the circle's remaining segments and most of the threads' edge steps. The threads are at 2.3x the pin. pin-shape: none.
+- Tests: `edge::tests::a_spans_control_legs_bound_its_tangents_turn` (a quarter circle's fan is 90 degrees, a straight span with a repeated point 0, a zero weight none). `a_circle_of_short_rational_arcs_under_an_angle_is_counted_near_its_turn` now holds 4 segments an arc (was 6). The cusp test's `P0 = P1 = P2` case expected a refusal and now expects a straight segment under 0.2 radians; the refusal it proved is gone on purpose. No test was removed.
