@@ -59497,3 +59497,14 @@ Ledger rows moved: none (scx's own field-path grouping; no pin function maps to 
 - **Cost** (cpu_core instructions:u, one pinned P-core): six-thick shell 2523.87G (175 s) -> 2231.71G (131 s), -11.6%; `the_rounds_section_marches_through_its_tangent_crossing` 499.161G -> 499.167G (+0.001%).
 
 sampled: none. retries: none. slow-downs: none (a box tree is built per grouping; +0.001% on the field-path case measured). solidcore bugs: none. pin-shape: none.
+
+## ledger-ssi-10 port slice 2 as built (12-07, area-ledger-ssi10-2): PF1931 part 2, the plane-face sign bound
+
+Ledger rows moved: none (scx-check's own crossing search; ruled 12-07: an exact sign bound, not an Owed leave-out).
+
+- **Built.** `cross::Pair::outside_plane`: over a piece of an intersection item, `sd_k <= -L` for a plane face `k` when `L` (a certified lower bound on the piece's distance to every boundary edge of the face) passes the piece's own bound plus the face's accuracy, and the certified point-in-face test puts the piece's middle outside (undecided: no bound). Line edges: `line_apart`, the piece's hull points projected across the line toward the middle, the along-line part of the direction bounded, all in outward interval arithmetic. Other edges: `boxes_lower`, the box gap. The argument (connected piece, feet never meeting the boundary) is in the code comment.
+- **Verdicts.** The six-thick shell's four plane/net pairs (0/17, 2/13, 14/15, 15/16) now decide. The gate then stops on a plane/net pair sharing a line edge at the allowance (possible depth 3.7e-5 against 1e-5, `AtAllowance`) and two SSI refusals (`Unresolved` on net pairs): PF1931 part 3. The test stays ignored, its reason updated.
+- **Tests.** `cross::tests::a_branch_beside_a_diagonal_line_edge_is_proved_apart_by_its_hull` (the six-thick geometry: a branch 3.5e-5 beside a diagonal line over 20 mm, proved apart by nearly that, where its axis box reaches over the line), `a_branch_crossing_or_touching_a_line_edge_is_not_proved_apart` (the bound does not fire), `boxes_lower_is_the_gap_diagonal`.
+- **Cost** (cpu_core instructions:u, one pinned P-core): six-thick shell 2231.71G (131 s) -> 1411.15G (66 s), -36.8%; two-thick shell 511.439G -> 511.401G (-0.007%).
+
+sampled: none. retries: none. slow-downs: none (one plane-face hull pass and a foot per piece that would otherwise be cut; the two-thick case measured -0.007%). solidcore bugs: none. pin-shape: none (the pin runs no face-pair check in its shell, ruling 746).

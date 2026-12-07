@@ -332,13 +332,15 @@ fn a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends() {
 /// the oracle of the 2 thick test, as the pin's test runs both. The section of the tube's and
 /// the flare's round offsets (edge 16) now marches through its tangent crossing (PF1894,
 /// [`the_rounds_section_marches_through_its_tangent_crossing`]); the shell then reaches the
-/// end of the offset gate (about 2 minutes) and is refused `Exhausted`: four pairs of a plane
-/// face and the flare round's offset net, each sharing a smooth line edge, are left
-/// undecided. Their traced branches run beside the edge at 3.5e-5, outside the plane face,
-/// which the crossing search cannot prove piece by piece within its pieces (PF1931 part 2).
+/// end of the offset gate (about a minute) and is refused `Exhausted`. The four pairs of a
+/// plane face and the flare round's offset net that share a smooth line edge, whose traced
+/// branches run beside the edge at 3.5e-5 outside the plane face, are now decided by the
+/// crossing search's plane-face sign bound (PF1931 part 2). Left: a plane/net pair sharing a
+/// line edge settles only at the allowance (possible depth 3.7e-5 against 1e-5), and two net
+/// pairs' intersections are refused `Unresolved` by SSI (PF1931 part 3).
 /// The pin's whole test takes 116G instructions.
 #[test]
-#[ignore = "PF1931: the offset gate leaves four plane/net pairs beside smooth line edges undecided (Exhausted)"]
+#[ignore = "PF1931: the offset gate leaves a plane/net pair at the allowance and two SSI refusals (Exhausted)"]
 fn a_tube_joined_to_a_flared_loft_shells_six_thick_open_at_both_ends() {
     let th = 6.0;
     let (b, ends) = joined();
