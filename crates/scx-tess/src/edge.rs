@@ -77,8 +77,10 @@ const GAIN: f64 = 0.95;
 /// its loose `|C''|` enclosure alone, where its halves' tighter ones join across the knots
 /// into far fewer (a screw thread's helical edges). [`GAIN`] still stops a bisection that
 /// does not pay.
-// perf: every span is bisected at least once (two more enclosures): SolidCraft's thread
-// run-out band plans in 1.15 s for 0.25 s (test profile), for 9,210 triangles for 27,142.
+// perf: every span is bisected at least once (two more enclosures). With a rational span's
+// hull bounds (PF1809) the halves seldom pay, so most spans stop there: SolidCraft's thread
+// run-out band plans in 2.37G instructions (test profile), 24.7G with the interval quotient
+// rule's enclosures (PF1807), for 9,200 triangles.
 const LEAF: f64 = 0.0;
 
 /// The sharpest corner at a knot, in radians, a segment may run across where the spec asks no
@@ -1265,6 +1267,35 @@ fn enclose(
     budget: &mut Budget,
 ) -> Result<Bound, TessError> {
     budget.charge(1)?;
+    // A rational piece with no still end: the numerators' Bernstein hulls (PF1809), which
+    // close on the span's own values as the piece shrinks (the interval quotient rule's
+    // enclosures of a short rational piece stay many times wide), where they bound the speed
+    // away from 0. The centred enclosures below are read where they do not (a still end's fan
+    // needs the box of `C''`), and for a polynomial piece, whose centred enclosures are close.
+    let ends_still = still.at(lo) || still.at(hi);
+    let hull = if curve.is_rational() {
+        curve.piece_bounds(lo, hi)
+    } else {
+        None
+    };
+    if !ends_still
+        && let Some(b) = hull
+        && b.speed.lo > 0.0
+    {
+        let least_speed = b.speed.lo;
+        return Ok(Bound {
+            lo,
+            hi,
+            m1: b.speed.hi,
+            least_speed,
+            m2: b.bend,
+            rate: b
+                .turn_rate
+                .min(b.bend / least_speed * (1.0 + 8.0 * f64::EPSILON)),
+            turn: span_fan,
+            kink: 0.0,
+        });
+    }
     let (d1, d2) = centred_jet(curve, lo, hi);
     let speed = scx_num::vector3d::Vec3::new(d1[0], d1[1], d1[2]).norm();
     let bend = scx_num::vector3d::Vec3::new(d2[0], d2[1], d2[2]).norm();
@@ -1286,12 +1317,12 @@ fn enclose(
     } else {
         f64::INFINITY
     };
-    let turn = if least_speed == 0.0 && (still.at(lo) || still.at(hi)) {
+    let turn = if least_speed == 0.0 && ends_still {
         fan_of(d2).min(span_fan)
     } else {
         span_fan
     };
-    Ok(Bound {
+    let mut out = Bound {
         lo,
         hi,
         m1: nan_to_inf(speed.hi),
@@ -1300,7 +1331,20 @@ fn enclose(
         rate,
         turn,
         kink: 0.0,
-    })
+    };
+    // Each bound the less of the two where the hulls hold too.
+    if let Some(b) = hull {
+        out.m1 = out.m1.min(b.speed.hi);
+        out.m2 = out.m2.min(b.bend);
+        out.least_speed = out.least_speed.max(b.speed.lo);
+        out.rate = if out.least_speed > 0.0 {
+            let by_bend = out.m2 / out.least_speed * (1.0 + 8.0 * f64::EPSILON);
+            out.rate.min(b.turn_rate).min(by_bend)
+        } else {
+            f64::INFINITY
+        };
+    }
+    Ok(out)
 }
 
 /// `own` as leaves: bisected while its halves need clearly fewer segments, down to
