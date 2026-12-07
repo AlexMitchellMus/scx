@@ -131,6 +131,15 @@ pub enum Route {
     /// A screw of a body bounded by planes: the body and the screw prism of each front piece
     /// of its faces (`sweep_screw`, the pin's prism route).
     ScrewFaces,
+    /// A convex body slid where the union routes do not build it: its envelope shell, the
+    /// faces that do not lead where they are, the leading ones moved and the walls their
+    /// edges between sweep, written face by face with no union (`sweep_envelope`, the pin's
+    /// envelope route).
+    Envelope,
+    /// A body not certified convex slid where the union routes above do not build it (curved
+    /// faces on several quadrics, or an oblique arc): the body cut on its characteristics and
+    /// the solid each leading face sweeps (`sweep_envelope`, the pin's prism route).
+    SlideFaces,
     /// A path of pieces: the union of what each piece swept from its own start
     /// ([`sweep_solid_pieces`](crate::sweep_solid_pieces)).
     Pieces,
@@ -840,31 +849,27 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
         match &quadric {
             None => quadric = Some((id, q)),
             Some((_, held)) if held.same(&q, floor.mm()) => {}
-            Some((first, _)) => {
+            Some(_) => {
                 // A body of revolution slid square to its axis (cones about a bore) goes
                 // the revolved route, which needs no common quadric.
                 if let Some(s) = crate::sweep_revolved::across(body, v, dir.as_vec(), cx)? {
                     return Ok(s);
                 }
-                return Err(SweepSolidError::Unsupported(
-                    SweepSolidUnsupported::Quadrics {
-                        first: *first,
-                        second: id,
-                    },
-                ));
+                // The pin's swept volume: a convex body's envelope, else the body and the
+                // prisms of its leading faces.
+                return crate::sweep_envelope::slide(body, v, cx);
             }
         }
     }
     // The prisms the route builds: every planar face's on the quadric route, the leading
     // ones' on the planar route.
     let leading = |id: FaceId| planar.iter().any(|(f, leads)| f.id() == id && *leads);
-    if let Some(&(face, edge)) = planar_arcs
+    if planar_arcs
         .iter()
-        .find(|(id, _)| quadric.is_some() || leading(*id))
+        .any(|&(id, _)| quadric.is_some() || leading(id))
     {
-        return Err(SweepSolidError::Unsupported(
-            SweepSolidUnsupported::ObliqueArc { face, edge },
-        ));
+        // The pin's swept volume, whose walls take the oblique arcs.
+        return crate::sweep_envelope::slide(body, v, cx);
     }
     let mut pieces: Vec<Brep> = Vec::new();
     let route = if let Some((_, q)) = quadric {

@@ -209,6 +209,14 @@ pub enum SurfaceError {
         /// A distance that works.
         workable: Option<f64>,
     },
+    /// A Natural extension asked past a full turn of an edge row's ellipse (the pin's
+    /// `ExtendRefusal::OverATurn`, solidcore#3481): the sheet would run over its own start.
+    /// `workable`, where measured, is the length across the side at the turn (`None` where
+    /// the row has turned a full turn already).
+    OverATurn {
+        /// The length across at the turn.
+        workable: Option<f64>,
+    },
     /// A NURBS surface's inversion went wrong inside: a bug, not the input's fault.
     Defect {
         /// What went wrong.
@@ -245,7 +253,8 @@ impl SurfaceError {
             | Self::SideNotAtFormEnd { .. }
             | Self::BelowLeastStep { .. }
             | Self::WeightVanishes { .. }
-            | Self::NotExact { .. } => ErrorKind::Refused,
+            | Self::NotExact { .. }
+            | Self::OverATurn { .. } => ErrorKind::Refused,
             Self::Nurbs(e) => e.kind(),
             Self::Collapse(c) => c.kind(),
             Self::Procedural(e) => e.kind(),
@@ -278,6 +287,7 @@ impl SurfaceError {
             Self::BelowLeastStep { .. } => "extension_below_least_step",
             Self::WeightVanishes { .. } => "extension_weight_vanishes",
             Self::NotExact { .. } => "extension_not_exact",
+            Self::OverATurn { .. } => "extension_over_a_turn",
             Self::Nurbs(_) => "nurbs_failed",
             Self::Collapse(_) => "pole_test_refused",
             Self::Procedural(_) => "procedural_failed",
@@ -369,6 +379,13 @@ impl fmt::Display for SurfaceError {
             Self::NotExact { workable } => {
                 f.write_str("the length across the side is not met to its stop")?;
                 named(f, workable)
+            }
+            Self::OverATurn { workable } => {
+                f.write_str("a Natural extension past a full turn of the side's edge row")?;
+                match workable {
+                    Some(x) => write!(f, "; the turn is {x} across"),
+                    None => Ok(()),
+                }
             }
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "{Stopped}"),

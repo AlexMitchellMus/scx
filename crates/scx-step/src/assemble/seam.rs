@@ -91,7 +91,7 @@ fn poles(surface: &Surface) -> Vec<Pole> {
         Surface::Sphere(s) => s.poles().to_vec(),
         Surface::Cone(c) => vec![c.pole()],
         Surface::Torus(t) => t.pole().into_iter().collect(),
-        Surface::Nurbs(n) => nurbs_poles(surface, n),
+        Surface::Nurbs(n) => nurbs_poles(n),
         Surface::Procedural(_) => revolution(surface).map_or_else(Vec::new, Revolution::poles),
         _ => Vec::new(),
     }
@@ -194,23 +194,46 @@ fn meridian(r: &Revolution, u: f64, v0: f64, v1: f64) -> Option<(Curve, Extent1d
 
 /// The poles of a NURBS surface closed round `u` (the pin's `spline_axis_in` pole: an end of
 /// the other parameter where the surface's points across the closed one are one point): each
-/// end in `v` whose side [`Surface::collapsed_side`] proves one point, to rounding, from its
-/// control points rather than the pin's 8 samples at `1e-9` relative. A surface closed round
-/// `v` only has its poles at ends in `u`, which [`Pole`] (a `v`) cannot name: none.
-fn nurbs_poles(surface: &Surface, n: &NurbsSurface<3>) -> Vec<Pole> {
+/// end in `v` whose side is a pole by [`pole_of_side`]. A surface closed round `v` only has
+/// its poles at ends in `u`, which [`Pole`] (a `v`) cannot name: none here ([`Assembler::seam_face`]
+/// reads it with u and v exchanged).
+fn nurbs_poles(n: &NurbsSurface<3>) -> Vec<Pole> {
     if n.period(ParamAxis::U).is_none() || n.period(ParamAxis::V).is_some() {
         return Vec::new();
     }
     let (lo, hi) = n.knot_vector(ParamAxis::V).ends();
-    let u = n.knot_vector(ParamAxis::U).ends().0;
     [(Boundary::VMin, lo), (Boundary::VMax, hi)]
         .into_iter()
-        .filter(|&(side, _)| surface.collapsed_side(side))
-        .map(|(_, v)| Pole {
-            v,
-            point: surface.point(Point2 { x: u, y: v }),
-        })
+        .filter_map(|(side, v)| pole_of_side(n, side).map(|point| Pole { v, point }))
         .collect()
+}
+
+/// The point the natural boundary `side` of a NURBS surface closes to, when it is a pole as
+/// the pin's `spline_axis_in` reads one: `p`, the side's point at the start of its own
+/// parameter, with the whole side within `1e-9 (1 + |p|)` mm of it (the pin's reach, a
+/// relative rounding allowance of the reader, not a tolerance of the body). Certified
+/// ([`NurbsSurface::iso_within`]: each Bézier piece of the side lies in its control points'
+/// hull, inside the ball by their rounding), so a side one point to rounding is one, and so is
+/// a side an exporter wrote a hair apart. Where the hull leaves the ball the pin samples eight
+/// points along the side instead (`eval::collapse::iso_reach` open); here the side is no pole:
+/// a sample is no proof the side stays within the reach.
+fn pole_of_side(n: &NurbsSurface<3>, side: Boundary) -> Option<Point3> {
+    let (lo, hi) = (n.domain().min(), n.domain().max());
+    let (uv, range) = match side {
+        Boundary::UMin => ([lo.x, lo.y], [lo.y, hi.y]),
+        Boundary::UMax => ([hi.x, lo.y], [lo.y, hi.y]),
+        Boundary::VMin => ([lo.x, lo.y], [lo.x, hi.x]),
+        Boundary::VMax => ([lo.x, hi.y], [lo.x, hi.x]),
+    };
+    let p = n.point(uv, [Approach::Above; 2]).ok()?;
+    let point = Point3::from(p);
+    // The pin's `1e-9 (1 + |p|)` (`assembly::seams::spline_axis_in`).
+    let reach = 1e-9 * (1.0 + point.to_vec().length());
+    // A side whose enclosure is refused (a point whose rounding is unbounded) is no pole, as a
+    // side nothing proves is none ([`Surface::collapsed_side`]).
+    n.iso_within(side.along(), uv, range, p, reach)
+        .is_ok_and(|within| within)
+        .then_some(point)
 }
 
 /// One use of a loop, its pcurve sampled and lifted into the loop's chain.
@@ -1201,7 +1224,9 @@ impl Assembler<'_> {
         // (exactly, its normal turned, so the face's side turned with it), whose poles are at
         // its ends in v as [`nurbs_poles`] names them.
         if let (Surface::Nurbs(n), [None, Some(_)]) = (&surface, pers)
-            && (surface.collapsed_side(Boundary::UMin) || surface.collapsed_side(Boundary::UMax))
+            && [Boundary::UMin, Boundary::UMax]
+                .into_iter()
+                .any(|side| pole_of_side(n, side).is_some())
         {
             let swapped = Surface::Nurbs(Arc::new(n.swapped()));
             if let Some(g) = self.faces.get_mut(fi) {
@@ -2954,6 +2979,56 @@ mod tests {
     use super::*;
     use scx_curve::Circle2;
     use scx_num::frame::Frame2;
+
+    /// The upper half of a sphere of radius 5 about `(1, 2, 0)` as its rational B-spline,
+    /// closed round its axis, its top row of control points (one point, the pole) spread to a
+    /// ring `spread` across round the axis, each point kept in the plane of the row under it.
+    fn dome(spread: f64) -> NurbsSurface<3> {
+        let f = Frame::new(
+            Point3::new(1.0, 2.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let ball = Surface::Sphere(Sphere::new(f, Length::from_mm(5.0), Sense::Forward).unwrap());
+        let half = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.5, 1.0, 1.0).unwrap();
+        let n = ball.to_nurbs(&half).unwrap();
+        let (rows, cols) = (n.points().nrows(), n.points().ncols());
+        let mut points = n.points().clone();
+        for i in 0..rows {
+            let below = n.points().get(i, cols - 2).copied().unwrap();
+            let (dx, dy) = (below[0] - 1.0, below[1] - 2.0);
+            let len = fmath::hypot(dx, dy);
+            let q = points.row_mut(i).and_then(|r| r.get_mut(cols - 1)).unwrap();
+            q[0] += 0.5 * spread * dx / len;
+            q[1] += 0.5 * spread * dy / len;
+        }
+        n.with_points(points).unwrap().with_periods()
+    }
+
+    /// PF1851, the pin's `spline_axis_in` pole: a NURBS side closed round `u` is a pole when it
+    /// lies within `1e-9 (1 + |p|)` of its point `p` (here `|p|` is about 5.5, the reach about
+    /// 6.5e-9), proved on its control points. The exact pole is one; a ring 1e-10 across, an
+    /// exporter's rounding, is one too, at the side's point; a ring 1e-6 across is no pole.
+    /// The equator below is never one. Before, only a side one point to rounding was a pole.
+    #[test]
+    fn a_side_within_the_pins_reach_of_a_point_is_a_pole() {
+        let exact = dome(0.0);
+        assert!(exact.period(ParamAxis::U).is_some());
+        let poles = nurbs_poles(&exact);
+        assert_eq!(poles.len(), 1, "{poles:?}");
+        assert_eq!(poles[0].v, 1.0);
+        assert!(poles[0].point.distance(Point3::new(1.0, 2.0, 5.0)) <= 1e-12);
+        let hair = dome(1e-10);
+        assert!(!hair.boundary_collapsed(Boundary::VMax, 0.0).unwrap());
+        let poles = nurbs_poles(&hair);
+        assert_eq!(poles.len(), 1, "{poles:?}");
+        assert_eq!(poles[0].v, 1.0);
+        let start = hair.point([0.0, 1.0], [Approach::Above; 2]).unwrap();
+        assert_eq!(poles[0].point, Point3::from(start));
+        assert!(nurbs_poles(&dome(1e-6)).is_empty());
+        assert_eq!(pole_of_side(&hair, Boundary::VMin), None);
+    }
 
     /// A unit circle in uv whose three samples (at 0, pi and 2 pi) all lie on `v = 0`: the
     /// samples see no crossing of `v = 1/2`, the closed form both, at `pi/6` and `5 pi/6`.

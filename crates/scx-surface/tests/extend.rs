@@ -1483,3 +1483,67 @@ fn a_revolved_line_grows_to_its_apex_at_most() {
     let skew = scx_surface::grown_by(&rev(Point3::new(2.0, 0.5, 0.0)), fb, 100.0);
     assert!(skew.y_min() < -50.0, "{skew:?}");
 }
+
+/// A wall on `quarters` quarter arcs of the unit circle in `u` (rational quadratic, one span
+/// each, `1/8` wide), straight from `z = 0` to `1` in `v`.
+fn arc_wall(quarters: usize) -> Surface {
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    let corners = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+    let mut knots = vec![0.0; 3];
+    let (mut pts, mut ws) = (Vec::new(), Vec::new());
+    for k in 0..quarters {
+        let [a, b] = [corners[k], corners[k + 1]];
+        let mut row = vec![(a, 1.0), ([a[0] + b[0], a[1] + b[1]], c)];
+        if k + 1 == quarters {
+            row.push((b, 1.0));
+        }
+        for (p, w) in row {
+            for z in [0.0, 1.0] {
+                pts.push([p[0], p[1], z]);
+                ws.push(w);
+            }
+        }
+        let x = (k + 1) as f64 / 8.0;
+        knots.extend(vec![x; if k + 1 == quarters { 3 } else { 2 }]);
+    }
+    let n = pts.len() / 2;
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(2, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(n, 2, pts).unwrap(),
+            Some(Net::new(n, 2, ws).unwrap()),
+        )
+        .unwrap(),
+    ))
+}
+
+/// solidcore#3481: Natural keeps an edge row on its last span's ellipse, so a wall on three
+/// quarters of the unit circle closes after a quarter turn more, an arc of `π/2` across. An
+/// ask past it is refused naming that length (to the measure's stop); one within it goes
+/// on to the continuation.
+#[test]
+fn natural_past_a_full_turn_of_an_edge_rows_circle_is_refused() {
+    let s = arc_wall(3);
+    let dom = boxed(0.0, 0.0, 0.375, 1.0);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    match extend_by_distance(&s, dom, Boundary::UMax, 2.0, ContinueAs::Natural) {
+        Err(SurfaceError::OverATurn {
+            workable: Some(lower),
+        }) => assert!((lower - quarter).abs() <= 1e-6 * quarter, "{lower}"),
+        other => panic!("{other:?}"),
+    }
+    // within the turn the ask goes on to the continuation (whose own length search on this
+    // net stops at its rounding floor, a refusal of its own: not the turn)
+    assert!(!matches!(
+        extend_by_distance(&s, dom, Boundary::UMax, 0.5, ContinueAs::Natural),
+        Err(SurfaceError::OverATurn { .. })
+    ));
+    // the other end turns the same way, back onto (1, 0) from (0, -1)
+    assert!(matches!(
+        extend_by_distance(&s, dom, Boundary::UMin, 2.0, ContinueAs::Natural),
+        Err(SurfaceError::OverATurn { workable: Some(_) })
+    ));
+    // a Tangent mirror is no ellipse continued: not refused
+    assert!(extend_by_distance(&s, dom, Boundary::UMax, 2.0, ContinueAs::Tangent).is_ok());
+}
