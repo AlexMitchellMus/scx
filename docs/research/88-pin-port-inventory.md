@@ -52507,9 +52507,11 @@ are rounds); the pin probe's answers are the truth. None removed.
 
 **Cost.** Refused cases: none newly reached, and the closed-form check does the same work for
 a chord as for a round. Built (newly; refused `NotPlane` on main, at its cost): op only,
-instructions:u best of 3 on one core, the pin's `blend` against scx's `blend`: see the slice
-report table. sampled: none new (the run's face is the certified net the insert builds;
+instructions:u best of 3 on one core, the pin's `blend` against scx's `blend`: TURN 0.4 d 1.5
+6.91 G against 0.95 G (7.2x), TURN 0.6 d 1.5 8.02 G against 0.50 G (16.0x), over 1.5x; nearly
+all of it the region's Boolean `B \ W`, as for the cone-wall round (22x to 40x there): docs/13,
+SD8 / PF1231, `// perf:` at the Boolean in `cone_wall.rs`. sampled: none new (the run's face is the certified net the insert builds;
 strips and caps exact). retries: none (a route chosen from the supports' kinds before any
-march, as for the round). slow-downs: none on built cases (none built before); not measured
-by case-cost (per gate batch, by the coordinator). solidcore bugs:
+march, as for the round). slow-downs: the built chamfers at 7.2x and 16.0x the pin's op (above,
+SD8); no corpus case reaches it; case-cost not run (per gate batch, by the coordinator). solidcore bugs:
 `cone-wall-round-curves-fail-check` (extended to chamfers). pin-shape: none.
