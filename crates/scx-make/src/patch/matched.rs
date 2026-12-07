@@ -60,6 +60,7 @@
 //! `SMOOTHNESS`, as the pin's general fill weighs its position-only fit (`fit_positions`).
 //! The weight is chosen from the stations up front.
 
+use scx_forms::fill::linkage::Jet;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::ordered_solve::Band;
@@ -118,6 +119,11 @@ pub struct Across {
     /// G2: the face's normal curvature along `leave`, about `normal` (positive where it bends
     /// toward `normal`). `None` for G1 only.
     pub bend: Option<f64>,
+    /// G2 and up, for the isoparametric fill ([`super::iso_fill`]): the face as a height over
+    /// its tangent plane to the order asked (`scx_forms::fill::linkage::Jet`, on the frame
+    /// `normal x leave`, `leave`; the pin's `Across::jet`). `None` for G1, and where only the
+    /// matched fill reads the station (it reads `bend`).
+    pub jet: Option<Jet>,
 }
 
 /// One sample of the loop.

@@ -2543,7 +2543,10 @@ const SMOOTH: f64 = 1e-6;
 /// a plain join of `rounded`'s chain (every edge not asked there smooth): the face past it is
 /// the next link's support, cut by that link's own region (row `PF1299`, #10843: a plate's
 /// whole top outline rounded past its thickness, its side walls running on into the corners'
-/// cylinder walls).
+/// cylinder walls). Nor is an edge at an end of `rounded` on its end faces
+/// ([`EndKind::OnEndFace`]): the face past it is the end face, which the end's cut reaches
+/// (row `PF1854`, #10843: the plate's side top edge rounded alone past the thickness, its
+/// side wall running on into the corners' cylinders, its end faces).
 fn smooth_edge(
     body: &Brep,
     plan: &Plan,
@@ -2562,7 +2565,7 @@ fn smooth_edge(
                 matches!(
                     plan.corner(*v).map(crate::Corner::kind),
                     Some(
-                        CornerKind::End(EndKind::AtSmooth { .. })
+                        CornerKind::End(EndKind::AtSmooth { .. } | EndKind::OnEndFace)
                             | CornerKind::Join(crate::JoinKind::Plain)
                     )
                 )
@@ -3442,7 +3445,10 @@ fn ran_past(
         .find(|id| body.face(*id).is_some() && !ok.contains(id))
 }
 
-/// Whether every edge at `v` other than `rounded` is convex.
+/// Whether every edge at `v` other than `rounded` is convex, or smooth with neither face
+/// bending out past the other's tangent plane ([`bulges_not`]): the body lies behind the end
+/// face there either way (row `PF1854`, #10843: a plate's side wall running on smoothly into
+/// its corner's cylinder, the cylinder the end face of a round of the side's top edge).
 fn convex_edges_at(
     body: &Brep,
     v: VertexId,
@@ -3459,12 +3465,69 @@ fn convex_edges_at(
     es.dedup();
     for e in es.into_iter().filter(|e| *e != r.edge) {
         budget.charge(1)?;
-        match crate::plan::convex(body, e, size, budget, cx.stop) {
-            Ok(true) => {}
+        match crate::plan::character(body, e, size, budget, cx.stop) {
+            Ok(crate::plan::Character::Sharp(Bend::Convex)) => {}
+            Ok(crate::plan::Character::Smooth) if bulges_not(body, e, size, budget, cx)? => {}
             Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
             Err(PlanError::Stopped) => return Err(InsertError::Stopped),
-            // a concave edge, or one not read as sharp (smooth, or no bend)
-            Ok(false) | Err(_) => return Ok(false),
+            // a concave edge, a smooth one bending outward, or one with no bend
+            Ok(_) | Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// Whether, at the middle of the smooth edge `e`, neither face bends out of the material
+/// going away from the edge into it: each face's normal curvature across the edge, about its
+/// outward normal, is no more than [`SMOOTH`] over `size` (a plane none, a convex cylinder's
+/// negative). Then the faces lie on the material's side of their shared tangent plane near
+/// the edge, as two faces across a convex edge do. A seam of one face, or an edge not read,
+/// is not one.
+fn bulges_not(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(EdgeShape::Curve { interval, .. }) = body.edge(e).map(scx_brep::Edge::shape) else {
+        return Ok(false);
+    };
+    let rd = match read(body, e, interval.mid(), budget, cx.stop) {
+        Ok(rd) => rd,
+        Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(false),
+    };
+    for k in 0..2 {
+        let (Some(f), Some(uv), Some(n), Some(into)) = (
+            rd.faces.get(k).and_then(|f| body.face(*f)),
+            rd.uv.get(k),
+            rd.n.get(k),
+            rd.into.get(k),
+        ) else {
+            return Ok(false);
+        };
+        let s = f.surface();
+        let (Some(sn), Some(bend)) = (
+            s.normal(*uv, [Approach::Above; 2]),
+            s.normal_curvature(*uv, [Approach::Above; 2], *into),
+        ) else {
+            return Ok(false);
+        };
+        // the read's normal points out of the material where the material is behind it
+        let out = if f.shell(scx_brep::FaceSide::Front).region().is_solid() {
+            -*n
+        } else {
+            *n
+        };
+        let along = if sn.as_vec().dot(out) < 0.0 {
+            -bend.along
+        } else {
+            bend.along
+        };
+        if along * size > SMOOTH {
+            return Ok(false);
         }
     }
     Ok(true)

@@ -59,6 +59,7 @@ fn l_stations(g1: bool) -> impl FnMut(usize, &[f64]) -> Result<Vec<MatchedStatio
                     leave: inward,
                     normal: Vec3::new(0.0, 0.0, 1.0),
                     bend: None,
+                    jet: None,
                 }),
                 corner: s == 0.0,
                 clash: false,
