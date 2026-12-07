@@ -2,8 +2,11 @@
 //! Truth tests for [`geodesic_offset`] (research 86 IN3; the pin's `curve::geodesic_offset`
 //! tests, against closed forms): a line on a plane offsets to the parallel lines either side,
 //! a circle round a cylinder to the circles above and below, the equator of a sphere to the
-//! latitudes `d / r` from it (its geodesics are meridians); an offset leaving the surface and
-//! bad inputs are refused; every result is Sampled, owing `GeodesicOffset`.
+//! latitudes `d / r` from it (its geodesics are meridians); an offset past the curve's radius
+//! folds and is refused, while a helix offset to the far side of a cylinder does not fold
+//! though its direction in space runs against the source's (PF1641); a geodesic leaving the
+//! seam reads the pieces across it; one winding too often round a cylinder, an offset leaving
+//! the surface and bad inputs are refused; every result is Sampled, owing `GeodesicOffset`.
 
 #![allow(
     missing_docs,
@@ -24,6 +27,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::fit::{End, interpolate};
 use scx_surface::{
     Cylinder, GeodesicOffset, GeodesicOffsetError, Plane, Side, Sphere, Surface, geodesic_offset,
 };
@@ -204,5 +208,158 @@ fn an_offset_off_the_surface_and_bad_inputs_are_refused() {
     assert_eq!(
         offset(&s, &dom, &off, over, 1.0, Side::Left, 1e-6).unwrap_err(),
         GeodesicOffsetError::NoFoot
+    );
+}
+
+/// The cubic interpolating `n` points `p(i / (n - 1))` at uniform parameters on [0, 1] (the
+/// pin test's `through`).
+fn through(n: usize, p: impl Fn(f64) -> Point3) -> Curve {
+    let params: Vec<f64> = (0..n).map(|i| i as f64 / (n - 1) as f64).collect();
+    let points: Vec<[f64; 3]> = params.iter().map(|&t| p(t).to_array()).collect();
+    let fit = interpolate(&points, &params, 3, &End::Point, &End::Point)
+        .unwrap()
+        .into_curve()
+        .unwrap();
+    Curve::Nurbs(std::sync::Arc::new(fit))
+}
+
+/// Pin `an_offset_past_the_curves_radius_folds_and_is_refused`: a circle of radius 4 about
+/// (10, 5) offset inward by 3 is the circle of radius 1; by 6 the geodesics cross the centre
+/// and the ends run back (the circle of radius 2, the other way), so the offset is refused.
+#[test]
+fn an_offset_past_the_curves_radius_folds_and_is_refused() {
+    let (s, dom) = sheet();
+    let tau = std::f64::consts::TAU;
+    let circle = through(65, |t| {
+        Point3::new(
+            10.0 + 4.0 * (tau * t).cos(),
+            5.0 + 4.0 * (tau * t).sin(),
+            0.0,
+        )
+    });
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let inward = [Side::Left, Side::Right]
+        .into_iter()
+        .find(|side| {
+            offset(&s, &dom, &circle, over, 3.0, *side, 1e-5).is_ok_and(|o| {
+                along(&o, over)
+                    .iter()
+                    .all(|p| ((p.x - 10.0).hypot(p.y - 5.0) - 1.0).abs() < 1e-4)
+            })
+        })
+        .expect("one side runs inward");
+    assert_eq!(
+        offset(&s, &dom, &circle, over, 6.0, inward, 1e-5).unwrap_err(),
+        GeodesicOffsetError::Folds
+    );
+}
+
+/// Pin `a_helix_round_a_cylinder_offsets_to_the_far_side_without_folding`: on a cylinder of
+/// radius 1 the helix `(cos θ, sin θ, θ/2 - 1)`, θ in [π + 0.2, 3π/2 + 0.2], offset `π√5`
+/// along the wall: unrolled, the helix runs along (1, 1/2) in (θ, z) and the offset moves it
+/// by (-π, 2π) square to that, so the offset is the helix `(-cos θ, -sin θ, θ/2 - 1 + 2π)` on
+/// the far side. It does not fold, though its direction in space there runs against the
+/// source's: the fold test reads the tangent carried along the geodesics.
+#[test]
+fn a_helix_round_a_cylinder_offsets_to_the_far_side_without_folding() {
+    let cyl = Cylinder::new(world(), mm(1.0), Sense::Forward).unwrap();
+    let period = cyl.domain().u.period().unwrap();
+    let s = Surface::Cylinder(cyl);
+    let dom = Extent2d::from_bounds(0.0, 0.0, period, 10.0).unwrap();
+    let (pi, quarter, tau) = (
+        std::f64::consts::PI,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::TAU,
+    );
+    let lo = pi + 0.2;
+    let helix = through(65, |t| {
+        let th = lo + quarter * t;
+        Point3::new(th.cos(), th.sin(), th / 2.0 - 1.0)
+    });
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let d = pi * 5f64.sqrt();
+    // The side going down leaves the wall below z = 0; the side going up is the closed form.
+    let both: Vec<_> = [Side::Left, Side::Right]
+        .into_iter()
+        .map(|side| offset(&s, &dom, &helix, over, d, side, 1e-5))
+        .collect();
+    let up: Vec<&GeodesicOffset> = both.iter().filter_map(|r| r.as_ref().ok()).collect();
+    assert_eq!(up.len(), 1, "{both:?}");
+    assert!(
+        both.iter()
+            .any(|r| r.as_ref().err() == Some(&GeodesicOffsetError::LeavesSurface)),
+        "{both:?}"
+    );
+    for p in along(up[0], over) {
+        assert!((p.x.hypot(p.y) - 1.0).abs() <= 1e-5, "{p:?}");
+        // the offset point's own angle θ' = θ - π, so z = (θ' + π)/2 - 1 + 2π
+        let th = p.y.atan2(p.x);
+        assert!((0.2 - 1e-5..=quarter + 0.2 + 1e-5).contains(&th), "{p:?}");
+        assert!((p.z - ((th + pi) / 2.0 - 1.0 + tau)).abs() <= 1e-5, "{p:?}");
+    }
+}
+
+/// Pin `a_geodesic_from_the_seam_reads_the_spans_across_it`: the helix
+/// `(cos θ, sin θ, θ/2 - 2)`, θ in [2π - 0.5, 2π], offset `0.2√5` toward smaller θ is the same
+/// helix moved by (-0.2, 0.4) in (θ, z); toward larger θ it crosses the seam, moved by
+/// (0.2, -0.4). Its last station lies on the seam and one side's geodesic runs back across it.
+#[test]
+fn a_geodesic_from_the_seam_reads_the_pieces_across_it() {
+    let cyl = Cylinder::new(world(), mm(1.0), Sense::Forward).unwrap();
+    let period = cyl.domain().u.period().unwrap();
+    let s = Surface::Cylinder(cyl);
+    let dom = Extent2d::from_bounds(0.0, 0.0, period, 10.0).unwrap();
+    let tau = std::f64::consts::TAU;
+    let helix = through(65, |t| {
+        let th = tau - 0.5 + 0.5 * t;
+        Point3::new(th.cos(), th.sin(), th / 2.0 - 2.0)
+    });
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    // back: θ' = θ - 0.2 in [2π - 0.7, 2π - 0.2], z = θ'/2 - 1.5; on: θ' = θ + 0.2 in
+    // [2π - 0.3, 2π + 0.2] (across the seam), z = θ'/2 - 2.5
+    let fits = |o: &GeodesicOffset, lo: f64, rise: f64| {
+        along(o, over).iter().all(|p| {
+            // the angle taken within half a turn of the range's middle
+            let mid = lo + 0.25;
+            let th = mid + (p.y.atan2(p.x) - mid + 0.5 * tau).rem_euclid(tau) - 0.5 * tau;
+            (p.x.hypot(p.y) - 1.0).abs() <= 1e-5
+                && (lo - 1e-5..=lo + 0.5 + 1e-5).contains(&th)
+                && (p.z - (th / 2.0 + rise)).abs() <= 1e-5
+        })
+    };
+    let offsets: Vec<GeodesicOffset> = [Side::Left, Side::Right]
+        .into_iter()
+        .map(|side| offset(&s, &dom, &helix, over, 0.2 * 5f64.sqrt(), side, 1e-5).unwrap())
+        .collect();
+    let back = offsets.iter().filter(|o| fits(o, tau - 0.7, -1.5)).count();
+    let on = offsets.iter().filter(|o| fits(o, tau - 0.3, -2.5)).count();
+    assert_eq!((back, on), (1, 1));
+    for o in &offsets {
+        assert!(o.worst.mm() <= 1e-5, "{o:?}");
+    }
+}
+
+/// Pin `an_offset_winding_too_often_round_a_cylinder_is_refused`: a line up a cylinder of
+/// radius 5 offset 2 along it turns 0.4 rad round; offset 1e20 its stages run round far more
+/// often than the breaks are listed for, and it is refused rather than never returning.
+#[test]
+fn an_offset_winding_too_often_round_a_cylinder_is_refused() {
+    let cyl = Cylinder::new(world(), mm(5.0), Sense::Forward).unwrap();
+    let period = cyl.domain().u.period().unwrap();
+    let s = Surface::Cylinder(cyl);
+    let dom = Extent2d::from_bounds(0.0, 0.0, period, 10.0).unwrap();
+    let up = through(5, |t| Point3::new(0.0, 5.0, 2.0 + 6.0 * t));
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let o = offset(&s, &dom, &up, over, 2.0, Side::Left, 1e-5).unwrap();
+    for p in along(&o, over) {
+        let turn = (p.y.atan2(p.x) - std::f64::consts::FRAC_PI_2).abs();
+        assert!(
+            (p.x.hypot(p.y) - 5.0).abs() <= 1e-5 && (turn - 0.4).abs() <= 1e-5,
+            "{p:?}"
+        );
+    }
+    assert_eq!(
+        offset(&s, &dom, &up, over, 1e20, Side::Left, 1e-5).unwrap_err(),
+        GeodesicOffsetError::Winds
     );
 }
