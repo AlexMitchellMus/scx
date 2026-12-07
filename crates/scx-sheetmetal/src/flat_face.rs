@@ -155,7 +155,7 @@ impl fmt::Display for FaceRefusal {
             }
             Self::Chart(c) => write!(f, "the chart refuses: {c}"),
             Self::NoNurbsImage => f.write_str("the surface has no NURBS image over the pcurve"),
-            Self::NotFlat(r) => write!(f, "the surface is not certified flat: {r:?}"),
+            Self::NotFlat(r) => write!(f, "the surface is not certified flat: {r}"),
             Self::Edge(e) => write!(f, "the edge's spans refuse: {e}"),
             Self::ImagesApart { gap, allowed } => {
                 write!(f, "two images of one edge lie {gap} apart, past {allowed}")
