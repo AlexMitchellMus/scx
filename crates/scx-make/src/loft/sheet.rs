@@ -1501,7 +1501,7 @@ fn returns(wires: &CompatibleCurves<3>, zone: f64) -> bool {
 }
 
 /// The sides of the skin that are points: none round it or across it where it closes.
-fn points(s: &NurbsSurface<3>, [round, across]: [bool; 2], zone: f64) -> Points {
+pub(super) fn points(s: &NurbsSurface<3>, [round, across]: [bool; 2], zone: f64) -> Points {
     let net = s.points();
     let at = |side: Vec<Point3>| one_point(&side, zone).then(|| mean(&side));
     let row = |j: usize| {

@@ -49493,6 +49493,22 @@ the family's existing ratio is 1.51x. solidcore bugs: none. pin-shape: none.
   existing `knots` fallback. It is not a pin retry, and no Owed tag is needed: no sampled result. slow-downs: none
   measured (the case got cheaper). sampled: none. solidcore bugs: none. pin-shape: none.
 
+## loft-swap1 slice 2 as built (PF1636, 12-06): the planar G1 sheet between two sections
+
+**Row.** PF1636 (tier P, SolidCraft swap gap): SolidCraft's surface evaluation calls `solidcore_ops::sweep::loft_sheet_planar_g1` (the pin's `skin_planar_g1`) for a sheet through two closed planar sections that leaves one tangent to the step between their centres; scx had no such operation (the ledger mapped it to `loft::flat`, which is a different shape).
+
+**Built.** `scx_make::loft::loft_sheet_planar_g1(first, last, at: End, crown, faced, cx) -> Made<Vec<SheetFace>>` (new module `loft/g1.rs`), the pin's arguments. The sections are matched by the loft's own match (`section::matched`) and written as the loft's section curves (`nurbs::curves`), given one denominator as the pin's `compatible`/`common_basis` do (`shared_weights`: unit, equal, one-sided and cross reweighting, then `CompatibleCurves::from_curves`), then one quadratic-across skin whose middle row is the tangent rim moved by half the end derivative. The speed is the pin's `chord_scale` (a lower bound of the forward chords from each span's hull, halving a span at most ten times while its hull holds zero), with interval sums rounded outward (the pin rounds to nearest; truth over pin). The pin's `refine_control_net` (three rounds of midpoint insertion while the net turns back) is `refined_along`. Differences from the pin: one skin over the whole loops, cut into one face per matched segment by the loft's grid writer (edges shared as made) where the pin made a face per segment and stitched them; the surface is the same, since with shared weights the blend is the Euclidean one. Two new refusals: `LoftRefusal::Crown` (out of `-0.9..=3`, or NaN) and `LoftRefusal::ChordsMeet`; a step in the tangent plane is `StepInPlane`. Faces are `SheetFace`s naming the section curves they run over (section 0 and section 1 as given).
+
+- `pin solidcore_ops::sweep::loft_sheet_planar_g1 -> scx_make::loft::loft_sheet_planar_g1` (whole).
+- `pin solidcore::sweep::skin_planar_g1::{skin_planar_g1, compatible + common_basis, chord_scale, patch, refine_control_net, section_curve} -> scx_make::loft::g1::{loft_sheet_planar_g1, shared_weights, chord_scale, skin, refined_along}`, `loft::nurbs::curves`.
+
+**Rails retry tagged.** `section::matched`'s fallback (a match the rails turn that refuses is matched without them; the pin's own) now carries `Matched::retried = Some(Owed::PinRetry)` at the site (RD67, removal PF1669 tier L), owed on the operation by each caller that can pass rails (`loft_rails`, `loft_rails_to_point`, `loft_connectors`, `matched_sections`).
+
+**Tests.** Ported from the pin: `planar_g1_circle_to_slot_keeps_the_original_caps` and `planar_g1_keeps_caps_when_their_supporting_planes_cross` (`scx-make/tests/loft_g1.rs`; the pin sews the sheet with the section planes and checks the solid, here the sheet is checked clean as a sheet, its two rims counted as the eight free edges the caps would close, faces' sources and sides asserted), and the module tests of `skin_planar_g1.rs` (a polynomial and a semicircle make a smooth wall through both rims; the chord bound subdivides when only the control hull holds zero, and a budget of 1 exhausts; arc products keep distinct span knots; unequal conic weights are kept in the blend). New: unfaced sides follow the first section as given; every crown in range builds; a crown out of range (and NaN) is refused; a step in the tangent plane is refused; half circles in a slot meet the circle smoothly.
+
+**Cost.** New entry point; no recorded pin or rig case calls it (SolidCraft's surface evaluation is its caller). The rails tag adds one `Option` per match. Not measured.
+
+sampled: none. retries: the rails fallback in `section::matched` tagged Owed::PinRetry (RD67, PF1669); none added. slow-downs: none known (not measured). solidcore bugs: none. pin-shape: none.
 ## pcurve-fit1 port slice 1 as built (PF1648, 12-06): a gap through a procedural net ends at the net's width
 
 - Cause: `pcurve_edge_gap` reads a procedural surface that is not exactly its net through the net, each bracket
