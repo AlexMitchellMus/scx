@@ -56733,3 +56733,16 @@ sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore
 ## ledger-blend-12 port slice 4 as built (12-06, area-ledger-blend-12-4): rails whose corners pass each other (pin #25824)
 
 - Ledger only. `refuse_corner_past_its_face` -> ported. Its re-pin delta (`RailEndsCross`, the fit `L r / (L + overlap)` less the fit margin) is `taken_whole::corners_take` where the corners are planes at one ball: the same fit, named before the blend, with tests in tests/taken_whole.rs and pin_move_pm1_8c (#25477). A probe of a 1 x 20 x 20 slab's twelve edges built Steiner's volume (to 1e-15) up to r 0.5 and refused r 0.51 to 1 naming 0.49 (0.5 less 1000 accuracies). The pin's other way in, a round ended on a plane carried on past its edge (#25137), ends on the squarer wall in scx and builds, so no scx rail is cut back past itself.
+
+## ledger-misc-3 port slice 2 as built (12-07)
+
+Ledger only.
+
+- `vertex_fans::cut_pinched_loop` (two-outer-lobe arm), `sides_offset_apart`, `faces_across` and `split_moved_face_pinches` are marked not-reached in their notes; their states are unchanged. A pin probe (303f928276) united two 10 mm boxes that touch along a vertical edge. The pin keeps the two coplanar tops as two faces (counts [12, 23, 14], `has_pinched_loop` false), and `offset_faces` refuses both ways with Argument. The boolean never merges faces that meet only at a point, so no pin route makes one face from two outer lobes. ledger-brep-2's probe (PF1874, dropped) showed the pin also refuses the only shape where `sides_offset_apart` differs from scx's `pinch_at`.
+- The ops rows the coordinator handed over were checked for dispatch, and none is ported here:
+  - plate_contact.rs (25 rows), machinability.rs, frame_trim.rs and cam.rs are app crates (feature-*), so they stay deferred (OP4).
+  - `trim::remove_extending_neighbours` (scx_local::delete) and `split::cut_face` belong to ledger-ops-6.
+  - `offset::thicken`'s left creases belong to the offset/swap-offset builders.
+  - The left part of `face_surface::planar_tensor` is the SolidCraft T-spline import's in-place face rewrite. Its call site in the app's kernel tspline.rs is already listed for the swap (DC-516, coord swap-time doc). The scx counterpart is `PlanarTensor::of`.
+
+sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
