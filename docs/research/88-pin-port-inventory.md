@@ -60457,3 +60457,14 @@ sampled: none. retries: none. slow-downs: none past 2x (1.44x the pin's op). sol
 - sampled: none. retries: none. slow-downs: none added (a list of at most two more cut points
   read per joint; no new march or solve). Not measured: no corpus case changes route.
 - solidcore bugs: none. pin-shape: none.
+## ledger-blend-55 slice 2 (12-07, area-ledger-blend55-2): PF1982 found, tests and the pin's answers
+
+- **Pin answer.** Probed at pin 303f928276 on the row's plate: 2 thick, top outline an arc of radius 50 into `v`, then an arc of radius 40 turning `k` further, with both top arcs blended together, `Turn::Auto`. The pin builds all six (k, size) pairs (k 1e-3 to 0.1 degrees, size 0.1 to 1) as one joined blend, for both chamfers and rounds: 8 faces, valid under its full check. The volumes are in `chamfers_join_across_arcs.rs` (`PIN`).
+- **scx.** Rounds build at the pin's volume to 1e-12. Equal chamfers build only where `d k` is below the resolution (k 1e-3, d 0.1: 3e-11 from the pin). Past that they refuse `Rib`, and `Insert::face`'s `end_uses` turns the inner error into Rib. The inner error is `Side` from `with_rib`: the shared edge is the first chamfer's section, which is a ruling of its cone through the wall feet' common point `v - d z`. Its top foot is `v + d n1`, and the second cone's ruling from the same wall point reaches the top at `v + d n2`, `d k` along its rail. So the section is a chord of the second cone between two rulings, and `pcurve_of` refuses it `Inexact` (it misses by about `d k / 8`: 4.36e-5 at d 1, k 0.02 degrees, against a tolerance of 5e-6). The tori of a round share the section, so rounds are not affected.
+- **Cause, and where the fix goes.** The Join plan (`join_gap`, the pin's `join_tolerance_deg`) bounds the gap at the feet only. For two cones the shared section is not on both surfaces anywhere but at its feet. The exact shared edge is the two cones' intersection, from the wall point to where the top rails cross (on the bisector, `d / cos(k/2)` from `v`): both chamfers end there, not at their own sections. That means `geom`'s Join end giving each face that edge as its rib, with the rails trimmed at their crossing. The pin's built edge is a tolerant one. Fitting the second face's pcurve within the miss would copy that (pin-shape) and leave an edge bound about 10 times the tolerance. Not done here: this slice is the tests and the diagnosis.
+- **Tests.** Added `chamfers_join_across_arcs.rs`:
+  - `joined_rounds_across_the_side_edge_build_as_the_pin` (six cases, Full check, pin volume to 1e-9);
+  - `joined_chamfers_within_the_resolution_build_as_the_pin`;
+  - `joined_chamfers_across_the_side_edge_build_as_the_pin`, ignored as PF1982, with the pin's volumes for when it is built.
+  Removed: none.
+- ledger: no row moves (`join_gap::at_vertex` stays as ledger-blend-52 left it). sampled: none. retries: none. slow-downs: none (tests only; 2 s). solidcore bugs: none. pin-shape: none.
