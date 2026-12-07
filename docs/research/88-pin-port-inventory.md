@@ -57820,3 +57820,11 @@ volume within 1e-9 (the pin's volume to 1e-15). The pin builds both cuts.
 - `mixed_corner_rails_cross` (WR-710): replaced by `runout::rails_cross` (the pin's same-sense tangent test is `chain::touch`), routed `CornerRoute::RailsCross` ahead of the 3x2 and BL11 routes. scx also asks that a rail run out at the vertex unled by a leave; no case is known of a touching pair at a three-edge corner without one.
 - Test (pin answer, probed at 303f928276 through `solidcore_ops::blend`, `Corners::Filled`): `rails_cross_curved_top::rounds_together_on_the_curved_top_peg_are_refused_where_their_rails_cross_as_the_pin`. The tangent peg with a cylindrical top (radius 100 along y) is not the pin's Mixed corner (no plane T), so the pin refuses WR-710 at r 1, 2 and 5; scx routes the corner RailsCross and refuses it there, no Roll-over tried. Same input counts on both (7 faces, 15 edges).
 - sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-28 port slice 1 as built (12-06)
+
+Test, ledger and docs only (no CI; clippy and fmt run locally).
+- PF1934: the spline prism (lines and a cubic, 10 high) with its top rim rounded 1. The truth is the profile eroded by 1 - sqrt(1 - h^2) at each height, integrated: 2616.9008102471. scx is 4.7e-9 from it. The pin, at 2622.6633666, is wrong: docs/12 `spline-prism-top-rim-volume`. Test: scx-blend tests/spline_prism_rim.rs. The every-edge case is PF1933, ignored there.
+- #25389 (#17875), fillet_exact::keep_definition: a cylinder rim chamfered 5 is the exact cone band (tests/rim_chamfer_apex.rs). Chamfered by its radius it is refused (PF1937, ignored).
+- calc_edge_on_tangent_seam: the line and conic arm is Insert::reend (row moved to ported).
+- sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: spline-prism-top-rim-volume. pin-shape: none.
