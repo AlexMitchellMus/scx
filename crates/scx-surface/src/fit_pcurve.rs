@@ -88,7 +88,9 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use crate::common::Axes;
 use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, pcurve_edge_gap};
 use crate::nurbs_invert::{invert, local_foot};
-use crate::pcurve::{DENSE, PcurveError, axis_crossing, coord, in_window, pcurve_of, step};
+use crate::pcurve::{
+    DENSE, PcurveError, axis_crossing, coord, in_window, pcurve_of, step, walk_samples,
+};
 use crate::{NetProof, Surface, SurfaceError};
 
 /// The degree a pcurve is fitted at unless the caller asks for another.
@@ -809,12 +811,15 @@ impl UvSource {
                 *s = in_window(*s, w);
             }
         }
-        let mut walk: Vec<(f64, [f64; 2])> = vec![(lo, start)];
         let last = if on_axis[1] { DENSE - 2 } else { DENSE - 1 };
-        for (&t, &p) in ts.iter().zip(&points).take(last + 1).skip(1) {
-            let (t0, at0) = walk.last().copied().unwrap_or((lo, start));
-            step(&chart, curve, periods, (t0, at0), (t, p), 0, &mut walk);
-        }
+        // The spline's knots are visited as well as the samples (PF1732).
+        let mut walk = walk_samples(
+            &chart,
+            curve,
+            periods,
+            (lo, start),
+            ts.iter().copied().zip(points).take(last + 1).skip(1),
+        );
         if on_axis[1] {
             // Into the end by halvings, then the angle's limit there, the period's copy
             // nearest the last.
