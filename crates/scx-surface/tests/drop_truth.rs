@@ -27,7 +27,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{
     Cone, Cylinder, PcurveAim, PcurveFit, PcurveFitError, Surface, drop_curve, fit_pcurve,
@@ -298,7 +298,7 @@ fn a_curve_slowing_down_at_a_knot_fits_without_folding_back() {
     let net = NurbsSurface::new(u, v, Net::new(2, 2, points).unwrap(), None).unwrap();
     let face = Surface::Nurbs(Arc::new(net));
     let knots = KnotVector::new(1, vec![0.0, 0.0, 0.2, 1.2, 1.2]).unwrap();
-    let edge: Curve = scx_nurbs::NurbsCurve::new(
+    let edge: Curve = NurbsCurve::new(
         knots,
         vec![[0.0, 0.5, 0.0], [1.0, 0.5, 0.0], [2.0, 0.5, 0.0]],
         None,
@@ -442,35 +442,55 @@ fn nurbs_square() -> Surface {
 }
 
 /// Row `PT69` (the pin's `surface_drop_lib::boundary_moves`, which moves a dropped curve's uv
-/// poles back inside the domain): a line along the patch's side `y = 0` fits within the aim
-/// and its uv stays on that side, inside the domain, at every parameter, with no clamping
-/// step: the samples are certified feet, which lie in the domain.
+/// poles back inside the domain): a curve along the patch's side `y = 0` at a pace that is not
+/// affine in the side's (`x = t + t^2`, so it has no exact pcurve) fits within the aim and its
+/// uv stays on that side, inside the domain, at every parameter, with no clamping step: the
+/// samples are certified feet, which lie in the domain. A line along the side has its exact
+/// pcurve, `t -> (2 t, 0)`, since PF1794.
 #[test]
 fn a_line_along_a_side_of_a_nurbs_patch_keeps_its_uv_in_the_domain() {
     let face = nurbs_square();
-    let edge = line(Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0));
     let over = span(0.0, 1.0);
     let aim = PcurveAim::within(1e-6);
-    let fit = fit_pcurve(
-        &edge,
-        &face,
-        over,
-        aim,
-        res(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap();
-    let PcurveFit::Fitted(fit) = &fit else {
-        panic!("a NURBS face has no exact pcurve: {fit:?}");
+    let fit = |edge: &Curve| {
+        fit_pcurve(
+            edge,
+            &face,
+            over,
+            aim,
+            res(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
     };
-    let pc = fit.curve();
+    let straight = line(Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0));
+    let PcurveFit::Exact(pc) = fit(&straight) else {
+        panic!("a line along a straight side has its exact pcurve");
+    };
+    for i in 0..=1000 {
+        let t = f64::from(i) / 1000.0;
+        let p = pc.point(t);
+        assert!((p.x - 2.0 * t).abs() <= 1e-12 && p.y == 0.0, "{t}: {p:?}");
+    }
+    let edge = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            None,
+        )
+        .unwrap(),
+    ));
+    let PcurveFit::Fitted(fitted) = &fit(&edge) else {
+        panic!("a curve off the side's pace has no exact pcurve");
+    };
+    let pc = fitted.curve();
     assert!(edge_gap(&face, &pc, &edge, over, 1000) <= 1e-6);
     for i in 0..=1000 {
         let t = f64::from(i) / 1000.0;
         let p = pc.point(t);
         assert!(
-            (p.x - 2.0 * t).abs() <= 1e-6 && p.y.abs() <= 1e-6,
+            (p.x - (t + t * t)).abs() <= 1e-6 && p.y.abs() <= 1e-6,
             "{t}: {p:?}"
         );
         assert!(

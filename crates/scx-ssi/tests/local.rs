@@ -1121,16 +1121,21 @@ fn spheres_apart_and_one_inside_the_other_meet_nowhere() {
 
 // ---------------------------------------------------------------- pcurves on NURBS surfaces
 
-/// A curve on a NURBS surface has no closed-form pcurve: it is refused by name, not fitted
-/// (the fit is the writer's, 63 section 4.11), even where the curve lies on the surface.
+/// A curve on a NURBS surface off its straight iso rows has no closed-form pcurve: it is
+/// refused by name, not fitted (the fit is the writer's, 63 section 4.11), even where the
+/// curve lies on the surface. A line along a straight row is the affine line (PF1794).
 #[test]
 fn a_curve_on_a_nurbs_surface_is_refused_by_name_not_fitted() {
     let pl = plane_side(world(), [-2.0, 2.0], [-2.0, 2.0]);
     let nurbs = nurbs_of(&pl.surface, &pl.extent);
-    let line =
+    let along =
         scx_curve::Curve::Line(scx_curve::Line::new(p(-1.0, 0.5, 0.0), v(1.0, 0.0, 0.0)).unwrap());
+    let line =
+        scx_curve::Curve::Line(scx_curve::Line::new(p(-1.0, -1.0, 0.0), v(1.0, 1.0, 0.0)).unwrap());
     let span = Extent1d::new(0.0, 2.0).unwrap();
-    // On the analytic plane it is its closed form; on the same plane as a NURBS, refused.
+    assert!(pcurve_of(&along, &nurbs, span, res_of(1e-8)).is_ok());
+    // On the analytic plane it is its closed form; on the same plane as a NURBS, across the
+    // rows, refused.
     assert!(pcurve_of(&line, &pl.surface, span, res_of(1e-8)).is_ok());
     match pcurve_of(&line, &nurbs, span, res_of(1e-8)) {
         Err(PcurveError::NoClosedForm { .. }) => {}
