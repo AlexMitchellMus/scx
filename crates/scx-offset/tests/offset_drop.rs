@@ -574,3 +574,118 @@ fn a_hole_s_rounded_rim_shelled_past_its_round_is_dropped() {
     assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
     assert_eq!(class(&made.body), Class::Solid);
 }
+
+/// A prism 10 high on a profile of three lines and a cubic, (0, 0), (20, 0), (20, 10), the
+/// cubic over (15, 16) and (5, 16) to (0, 10), its top rim rounded by 1: its spline wall a
+/// NURBS face beside the rounds, meeting the end walls at sharp vertical edges (the kept
+/// edges run on to the top).
+fn spline_prism() -> Brep {
+    use scx_make::Span;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let doc = Document::default();
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(20.0, 0.0)),
+        Segment::line(p(20.0, 0.0), p(20.0, 10.0)),
+        Segment::Cubic {
+            start: p(20.0, 10.0),
+            c1: p(15.0, 16.0),
+            c2: p(5.0, 16.0),
+            end: p(0.0, 10.0),
+        },
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let prism =
+        with_cx(|cx| scx_make::extrude(&region, &at([0.0; 3]), Span::new(mm(0.0), mm(10.0)), cx))
+            .unwrap()
+            .body;
+    let ask = BlendAsk {
+        edges: prism
+            .edges()
+            .filter(|e| {
+                e.geometry()
+                    .ends
+                    .iter()
+                    .all(|&v| (prism.vertex(v).unwrap().point().z - 10.0).abs() < 1e-9)
+            })
+            .map(scx_brep::Edge::id)
+            .collect(),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&prism, &[ask], cx)).unwrap().done.body
+}
+
+/// The area of the spline prism's profile inset by `d`: under the cubic's parallel curve at
+/// `d` inside, between the inset end walls `x = d` and `x = 20 - d`, above `y = d` (the
+/// parallel curve a graph over x there), by Simpson's rule over the cubic's parameter.
+fn spline_inset_area(d: f64) -> f64 {
+    let c = [[20.0, 10.0], [15.0, 16.0], [5.0, 16.0], [0.0, 10.0]];
+    let at = |t: f64| -> ([f64; 2], [f64; 2]) {
+        let u = 1.0 - t;
+        let b = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        let db = [
+            -3.0 * u * u,
+            3.0 * u * (u - 2.0 * t),
+            3.0 * t * (2.0 * u - t),
+            3.0 * t * t,
+        ];
+        let mut p = [0.0; 2];
+        let mut v = [0.0; 2];
+        for k in 0..4 {
+            for j in 0..2 {
+                p[j] += b[k] * c[k][j];
+                v[j] += db[k] * c[k][j];
+            }
+        }
+        (p, v)
+    };
+    // The parallel point (left of travel is inside) and its x speed.
+    let q = |t: f64| -> [f64; 2] {
+        let (p, v) = at(t);
+        let s = (v[0] * v[0] + v[1] * v[1]).sqrt();
+        [p[0] - d * v[1] / s, p[1] + d * v[0] / s]
+    };
+    let cross = |x: f64| -> f64 {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if q(mid)[0] > x { lo = mid } else { hi = mid }
+        }
+        0.5 * (lo + hi)
+    };
+    let (t0, t1) = (cross(20.0 - d), cross(d));
+    // y dx along the curve (x falls), by Simpson with a central-difference dx/dt.
+    let n = 20_000_u32;
+    let h = (t1 - t0) / f64::from(n);
+    let f = |t: f64| {
+        let e = 1e-6;
+        q(t)[1] * (q(t + e)[0] - q(t - e)[0]) / (2.0 * e)
+    };
+    let mut sum = f(t0) + f(t1);
+    for i in 1..n {
+        let t = t0 + h * f64::from(i);
+        sum += if i % 2 == 1 { 4.0 } else { 2.0 } * f(t);
+    }
+    -sum * h / 3.0 - d * (20.0 - 2.0 * d)
+}
+
+#[test]
+fn a_spline_prism_s_rim_rounded_shelled_past_its_rounds() {
+    // Inward by 2: the cavity is the sharp prism's offset, its profile inset by 2 (the cubic's
+    // parallel curve) from z = 2 to 8. The pin's cavity is the same to 1e-8 (1709.96565146352
+    // of its rimmed prism 2622.6633666444864: 912.6977151810).
+    let b = spline_prism();
+    let body = vol(&b);
+    let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx)).unwrap();
+    let cavity = body - vol(&made.body);
+    let want = 6.0 * spline_inset_area(2.0);
+    assert!((cavity - want).abs() <= 1e-7 * want, "{cavity} vs {want}");
+    assert!(
+        (cavity - 912.6977151810).abs() <= 1e-7 * want,
+        "the pin's: {cavity}"
+    );
+    assert_eq!(class(&made.body), Class::Solid);
+}

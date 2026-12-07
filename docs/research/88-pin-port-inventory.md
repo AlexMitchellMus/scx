@@ -57367,3 +57367,11 @@ instead to the nearest touch built a body 3.7e-8 relative off the pin and was re
 - Tests (scx-offset `offset_drop`): `every_round_of_a_lens_deleted_gives_the_lens_back`, `a_lens_rounded_all_round_drops_its_rounds`, `a_hole_s_rounded_rim_shelled_past_its_round_is_dropped`. No pin unit test covers this helper (its tests are the shell cases); none removed.
 - Cost: the lens shelled -2 (closed), op alone, instructions:u, best of 3, one core: scx 102.2M (178.0M less 75.8M building the lens), the pin 6359.7M (11277.1M less 4917.4M), 0.016x. Main refused it.
 - sampled: none. retries: none (one route, chosen from the faces' kinds). slow-downs: none (work only on junctions main refused). solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-15 port slice 2 as built (12-06, area-ledger-offset-15-2): a NURBS neighbour beside a dropped round (test and ledger only)
+
+- `edgeuse_across_collapsed_face` (both keys) stays partial. A spline-walled prism (lines (0,0)-(20,0)-(20,10), a cubic over (15,16), (5,16) to (0,10), 10 high), its top rim rounded by 1 and shelled -2, already builds on main: the spline wall is a NURBS neighbour whose sharp vertical edges run on to the top. Its cavity is 6 times the profile inset by 2 (the cubic's parallel curve, integrated) to 1e-7, and the pin's cavity (912.6977151810) to 1e-7.
+- The rebuild's one NURBS refusal left is a junction of three rounded faces beside a NURBS wall, which only a prism rounded all round reaches. scx-blend refuses that body first (`ViaSetback { event: Ball, why: NotPlanar }` at the ball corner beside the spline wall; the pin builds it, 2599.4943393498, and shells it -2 to 1686.7966241689). Left until that blend builds; reported to the coordinator.
+- The rim-rounded prism itself: scx 2616.9008102518, the pin 2622.6633666445 (the same cavity, so the shells differ by the same 5.76). A round of r 1 along a rim of about 62.7 should take off about (1 - pi/4) times the centroid path, about 13.1: scx takes 13.10, the pin 7.34. Reported to the coordinator to check against a closed form; not entered in docs/12 unproved.
+- Tests: `a_spline_prism_s_rim_rounded_shelled_past_its_rounds` (scx-offset `offset_drop`). None removed.
+- sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none proved (the rim volume above is a lead). pin-shape: none.
