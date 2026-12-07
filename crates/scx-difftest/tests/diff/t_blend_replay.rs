@@ -4371,6 +4371,8 @@ fn a_concave_nxn_corner_beside_a_round_of_a_third_of_a_turn_or_more_builds() {
             (v - pin).abs() <= 2e-5 * pin,
             "{th}: {v} against the pin's {pin}"
         );
+    }
+}
 
 /// Row `PF1664`: `box_diff_cyl`'s block `[-5, 5]^3` with its `+x` side the cylinder about `z`
 /// of radius `rr` through `x = 5` at `y = 0`, less the block `x >= 0, 1 <= y, z >= 0` (an
