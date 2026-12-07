@@ -186,14 +186,6 @@ fn tau_in<T: Ring>() -> T {
     T::lift(TAU).join_padded(T::lift(TAU), TAU * f64::EPSILON)
 }
 
-/// `atan` over `x` in `T`: the ends' `fmath::atan` (it rises), padded by its rounding.
-fn atan_in<T: Ranged>(x: T) -> T {
-    let (lo, hi) = x.ends();
-    let (a, b) = (fmath::atan(lo), fmath::atan(hi));
-    let pad = 2.0 * f64::EPSILON * a.abs().max(b.abs()) + f64::MIN_POSITIVE;
-    T::lift(a).join_padded(T::lift(b), pad)
-}
-
 // ---------------------------------------------------------------- the radial law
 
 /// The radial law of a screw: an offset along a direction square to the axis, piecewise
@@ -915,7 +907,7 @@ impl Screw {
             let m = (t0 + t1) * half;
             let (s, c) = ((t1 - t0) * T::lift(0.25)).sin_cos();
             let scale = s / c * T::lift(2.0) / (t1 - t0);
-            let theta = m + T::lift(2.0) * atan_in(scale * (uc - m));
+            let theta = m + T::lift(2.0) * (scale * (uc - m)).atan();
             let q = self.place(
                 p,
                 theta,
@@ -974,7 +966,7 @@ impl Screw {
             let (sq, cq) = ((t1 - t0) * Ivl::from(0.25)).sin_cos();
             let a = sq / cq * Ivl::from(2.0) / (t1 - t0);
             let x = a * (uc - m);
-            let theta = m + Ivl::from(2.0) * atan_in(x);
+            let theta = m + Ivl::from(2.0) * x.atan();
             let dtheta = Ivl::from(2.0) * a / (Ivl::from(1.0) + x * x);
             let (s, c) = theta.sin_cos();
             let mut su = k * lambda - r * s + kr * c;

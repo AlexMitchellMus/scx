@@ -12,8 +12,9 @@
 //! [`MAX_FILL_POINTS`] points, all finite; each continuity pick on an edge of the loop. The
 //! edges then go to [`scx_repair::patch_loop`], which refuses edges that are not one open
 //! loop by name and patches the hole with the faces round it ([`scx_repair`]'s module notes):
-//! a plane, a Coons or n-sided patch, or with G1 or G2 asked the n-sided patch made tangent
-//! to the planes and cylinders round it. The body is proved at the exit
+//! a plane, a Coons or n-sided patch, with G1 asked the n-sided patch made tangent to the
+//! planes and cylinders round it, and with G2 the pin's curvature-matching fill (or a typed
+//! refusal where no grid meets its tolerances). The body is proved at the exit
 //! ([`crate::exit_since`]), so the patch must close the body's last hole.
 //!
 //! What the pin's general fill does beyond that is refused by name as unsupported, the work

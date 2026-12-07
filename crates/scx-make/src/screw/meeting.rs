@@ -8,7 +8,7 @@
 //! ([`scx_planar::Stack`]), and each stretch of it that no other copy covers sweeps a wall.
 //!
 //! - **One turn at a time.** The turn is cut at planes: the profile's own, the last turn's
-//!   end where it is not whole, and half way round where a wall is a cylinder. Between two
+//!   end where it is not whole. Between two
 //!   planes the copies are the same all the way; before the last turn's end there is one more.
 //!   Going round past the last plane is the first again, every copy one higher.
 //! - **Caps** are what the copies on one side of a plane cover and those on the other do not:
@@ -16,7 +16,7 @@
 //! - **Where the union is not a solid** it is refused: turns that only touch along a line
 //!   ([`MeetingFault::Touch`]).
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::TAU;
 use core::fmt;
 use core::ops::RangeInclusive;
 use std::collections::BTreeMap;
@@ -241,21 +241,11 @@ impl Meeting {
                 .zip(turned_loops(region))
                 .collect(),
         };
-        // A cylinder's face stays under a turn.
-        // The exposed strands of every plane's copies (a half turn's plane, added below, takes
-        // copies one of these planes has).
+        // The exposed strands of every plane's copies. A cylinder's face runs on round the
+        // turn as any wall's does (`PF1713`: no half-turn plane).
         let mut exposed = Vec::new();
         for copies in planes.iter().map(|p| p.1) {
             exposed.extend(made.exposed(copies)?);
-        }
-        let axial = exposed.iter().any(|&d| {
-            made.line(d)
-                .is_some_and(|[a, b]| a.x != 0.0 && axial_line(a, b, side, zone).is_some())
-        });
-        if axial && (rest - PI).abs() >= TAU / 16.0 {
-            let half = if rest > PI { &before } else { &after };
-            planes.push((PI, half));
-            planes.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
         // Each corner's path from plane to plane is an edge, so longer than the resolution; on
         // the axis a shorter one closes to a point (`AxisRun::path`). And each cap edge lies

@@ -18,6 +18,11 @@
 //!     profile, scaled by the column's control distances to the neighbouring profiles over
 //!     the spine's (wrapped round on a closed set).
 //!
+//!   Both also scale by the station map's slope `dt/dv` over the same neighbours (spine
+//!   parameter steps over skin parameter steps), so the held derivative is per skin
+//!   parameter and the surface does not depend on how the spine is parametrised. The pin
+//!   holds it per spine parameter (`bug:spine-skin-derivative-per-spine-parameter`, PF1733).
+//!
 //!   Rational profiles hold the homogeneous derivative `(w' P + w D, w')`, `w'` the slope of
 //!   the column's weights interpolated at the parameters (degree `min(k, q)`), as the pin.
 //!
@@ -414,6 +419,22 @@ fn ratio(num: f64, den: f64) -> Result<f64> {
     }
 }
 
+/// The steps of `v` (one value per profile, `k + 1` of them): entry `i` is `v[i] - v[i - 1]`,
+/// padded with zero at `0` and `k + 1`.
+///
+/// Of the spine's parameters and the skin's, they give the station map's slope `dt/dv`, the
+/// chain rule that turns the spine's derivative per spine parameter into one per skin
+/// parameter (PF1733; the pin holds it per spine parameter, `bug:spine-skin-derivative-per-spine-parameter`).
+fn steps(v: &[f64], k: usize) -> Vec<f64> {
+    let mut out = vec![0.0; k + 2];
+    for (i, w) in v.windows(2).enumerate() {
+        if let ([a, b], Some(d)) = (w, out.get_mut(i + 1)) {
+            *d = b - a;
+        }
+    }
+    out
+}
+
 /// The homogeneous derivative of control point `(p, w)` moving at `d` with weight slope
 /// `wd`: `(wd p + w d, wd)` (the pin's `rat_deriv`); `d` itself for polynomial profiles.
 fn held(s: &CompatibleCurves<3>, slopes: Option<&[f64]>, at: usize, d: Vec3) -> ([f64; 3], f64) {
@@ -443,6 +464,9 @@ fn ends(
     let jet = |i: usize| jets.get(i).copied().unwrap_or((Vec3::ZERO, Vec3::ZERO));
     let ((p0, d0), (p1, _), (pm, _), (pk, dk)) = (jet(0), jet(1), jet(k - 1), jet(k));
     let (dist1, distk) = ((p1 - p0).length(), (pk - pm).length());
+    let (dt, dv) = (steps(at, k), steps(params, k));
+    let step = |v: &[f64], i: usize| v.get(i).copied().unwrap_or(0.0);
+    let (dt1, dtk, dv1, dvk) = (step(&dt, 1), step(&dt, k), step(&dv, 1), step(&dv, k));
     let closed = closed(s, res)?;
     let slopes = weight_slopes(s, params, degree)?;
     let mut start = (Vec::with_capacity(n), Vec::with_capacity(n));
@@ -453,10 +477,13 @@ fn ends(
             control_distance(s, n, c, k, k - 1),
         );
         let (f0, fk) = if closed {
-            let f = ratio(pd1 + pdk, dist1 + distk)?;
+            let f = ratio(pd1 + pdk, dist1 + distk)? * ratio(dt1 + dtk, dv1 + dvk)?;
             (f, f)
         } else {
-            (ratio(pd1, dist1)?, ratio(pdk, distk)?)
+            (
+                ratio(pd1, dist1)? * ratio(dt1, dv1)?,
+                ratio(pdk, distk)? * ratio(dtk, dvk)?,
+            )
         };
         for ((points, weights), row, d) in [(&mut start, 0, d0 * f0), (&mut end, k, dk * fk)] {
             let (p, w) = held(s, slopes.as_deref(), row * n + c, d);
@@ -512,6 +539,10 @@ fn all(
         }
     };
     wrap(&mut dists);
+    // The station map's steps, padded and wrapped as `dists`: spine and skin parameter.
+    let (mut dt, mut dv) = (steps(at, k), steps(params, k));
+    wrap(&mut dt);
+    wrap(&mut dv);
     let slopes = weight_slopes(s, params, degree)?;
     let mut tangents = vec![[0.0; 3]; s.points().len()];
     let mut weight_tangents = slopes.as_ref().map(|_| vec![0.0; s.points().len()]);
@@ -526,7 +557,7 @@ fn all(
         for (i, &(_, d)) in jets.iter().enumerate() {
             let pair =
                 |v: &[f64]| v.get(i).copied().unwrap_or(0.0) + v.get(i + 1).copied().unwrap_or(0.0);
-            let factor = ratio(pair(&pd), pair(&dists))?;
+            let factor = ratio(pair(&pd), pair(&dists))? * ratio(pair(&dt), pair(&dv))?;
             let (p, w) = held(s, slopes.as_deref(), i * n + c, d * factor);
             if let Some(t) = tangents.get_mut(i * n + c) {
                 *t = p;

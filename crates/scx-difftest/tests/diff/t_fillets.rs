@@ -2131,23 +2131,61 @@ fn the_pin_opens_a_set_back_corner() {
     );
 }
 
-/// Row PF1613 (12-06 ruling, truth over pin): `pt-d09793dc91925ffa`. The first span of its
-/// round's leg, from the edge's middle at the least step, was proved with a bound of 1.6e-3
-/// against the tolerance of 5e-6 and kept, and main built a body 1e-4 off the pin's volume on
-/// it. The first span of a leg is now cut by the same aim until it is proved within the
-/// tolerance, and the trace runs out (`geom_run_out`): a refusal, not a body resting on a span
-/// 300 times over the tolerance. Building it certified is row PF1661.
+/// Row PF1661: `pt-d09793dc91925ffa` and its mirror `pt-b64f1088c62516f3`, the pin's
+/// `a_round_runs_out_through_the_wall_where_the_rim_turns_towards_it` at a bend of 1e-4
+/// degrees (the disc's rim a hair off tangent to the arc at V, no deeper than the tolerance
+/// under it). The round runs on past V and out through the disc's wall, as at no bend: its
+/// rail on the top is traced on to the rim (the pin's `run_on_leaves_the_part` holds, so the
+/// End is the run-out's, not the smooth vertex's cap), and the End is on the end face. Main
+/// stopped the trace at its reach short of the rim and cut the round there, 7.5 mm^3 short of
+/// what it takes; under PF1613's first-span cut d097 was refused (`geom_run_out`). Both now
+/// build certified at the pin's volume, and the round takes more than its section along its
+/// two edges, by the pin test's own closed-form bound.
 #[test]
-fn the_round_whose_first_span_was_kept_over_the_tolerance_refuses() {
+fn the_round_runs_out_through_the_wall_a_hair_off_tangent() {
+    // the pin's volumes (`fillets_pin_tests_pin.txt`, f64 bits 410618419d7d99a8, ..b1)
+    const PIN: [(&str, f64); 2] = [
+        ("pt-d09793dc91925ffa", 181_000.201_899_719_66),
+        ("pt-b64f1088c62516f3", 181_000.201_899_719_92),
+    ];
+    // the pin test's `along_its_edges`: the round's section, (1 - pi/4) r^2 at r 2, straight
+    // along the handle (84) and by Pappus round the arc (radius 49, 48 degrees) at the
+    // section's centroid outside it
+    let r = 2.0_f64;
+    let area = (1.0 - std::f64::consts::FRAC_PI_4) * r * r;
+    let centroid = r * (10.0 - 3.0 * std::f64::consts::PI) / (3.0 * (4.0 - std::f64::consts::PI));
+    let along = area * (84.0 + 48.0_f64.to_radians() * (49.0 + centroid));
     let dir = pt_corpus();
     if !dir.is_dir() {
         return;
     }
-    let cs = calls_in(&dir, |n| n.contains("pt-d09793dc91925ffa"));
-    let c = cs.first().expect("the case is in the pin tests' corpus");
-    let land = scx_run(c);
-    assert_eq!(land.category(), "unsupported", "{}", land.why());
-    assert!(land.why().starts_with("geom_run_out"), "{}", land.why());
+    for (name, pin) in PIN {
+        let cs = calls_in(&dir, |n| n.contains(name));
+        let c = cs.first().expect("the case is in the pin tests' corpus");
+        let before = scx_volume(&open(&c.record).expect("the input").body).expect("its volume");
+        let land = scx_run(c);
+        let Land::Built {
+            volume,
+            contract,
+            owed,
+            ..
+        } = &land
+        else {
+            panic!("{name}: {} {}", land.category(), land.why());
+        };
+        assert_eq!(contract, &Ok(()), "{name}");
+        assert_eq!(owed, &None, "{name}: certified");
+        let v = volume.clone().expect("the volume");
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "{name}: {v} against the pin's {pin}"
+        );
+        let removed = before - v;
+        assert!(
+            removed > along + 1.0,
+            "{name}: removed {removed}, along its edges {along}"
+        );
+    }
 }
 
 /// Row PF1715: a call lands the same whatever ran before it in the process. Each traced call

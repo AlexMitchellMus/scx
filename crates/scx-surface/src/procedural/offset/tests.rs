@@ -1342,3 +1342,159 @@ fn an_extrusion_s_section_axis_is_read_from_its_rulings() {
     .unwrap();
     assert_eq!(extrusion_axis(&skewed), None);
 }
+
+// ------------------------------------------------- PF1728: the base's partials in D1
+
+/// A screw sweep: the line `(5, 0, 0)..(6, 0, 1)` turned 2.5 times about `z` at pitch 2, so
+/// the turn crosses several of the screw's spans.
+fn screw_sweep() -> Surface {
+    use crate::{Screw, Sweep};
+    use scx_curve::{Curve, Line};
+    use scx_num::units::Resolution;
+    let line =
+        Curve::Line(Line::through(Point3::new(5.0, 0.0, 0.0), Point3::new(6.0, 0.0, 1.0)).unwrap());
+    let turn = Extent1d::new(0.0, 2.5 * core::f64::consts::TAU).unwrap();
+    let screw = Screw::new(
+        Point3::ORIGIN,
+        Vec3::Z,
+        2.0,
+        turn,
+        None,
+        Resolution::DEFAULT,
+    )
+    .unwrap();
+    let sweep = Sweep::new(&line, Extent1d::new(0.0, 1.0).unwrap(), screw).unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()))
+}
+
+/// A revolution about `z` of a polynomial cubic generator of four spans.
+fn spans_revolution() -> Surface {
+    use crate::Revolution;
+    use scx_curve::Curve;
+    use scx_nurbs::NurbsCurve;
+    let k = KnotVector::new(
+        3,
+        vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0],
+    )
+    .unwrap();
+    let pts = vec![
+        [2.0, 0.0, 0.0],
+        [2.6, 0.0, 0.4],
+        [3.1, 0.0, 1.1],
+        [2.4, 0.0, 1.9],
+        [2.9, 0.0, 2.6],
+        [2.2, 0.0, 3.4],
+        [2.5, 0.0, 4.0],
+    ];
+    let g = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+    let r = Revolution::new(
+        &g,
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Point3::ORIGIN,
+        Vec3::Z,
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+}
+
+fn base_point(base: &Surface, u: f64, v: f64) -> Vec3 {
+    base_eval::<f64, Below>(base, u, v, ABOVE).to_vec()
+}
+
+/// `(S_u, S_v)` by central differences of the base's points.
+fn base_partials(base: &Surface, u: f64, v: f64) -> (Vec3, Vec3) {
+    let h = 1e-6;
+    let su = (base_point(base, u + h, v) - base_point(base, u - h, v)) / (2.0 * h);
+    let sv = (base_point(base, u, v + h) - base_point(base, u, v - h)) / (2.0 * h);
+    (su, sv)
+}
+
+/// The base read in `D1<f64>` carries its partials: a screw sweep's `S_u` (the turn read
+/// through the screw's `atan` reparameterisation) and a multi-span revolution's, against
+/// central differences. Before PF1728 the screw's `S_u` was zero.
+#[test]
+fn a_base_read_in_d1_keeps_its_partials() {
+    for (base, over) in [
+        (screw_sweep(), boxed(0.1, 0.05, 15.6, 0.95)),
+        (spans_revolution(), boxed(0.1, 0.05, 6.1, 0.95)),
+    ] {
+        for uv in grid(over, 6) {
+            let b = base_eval::<D1<f64>, Below>(&base, D1::u(uv.x), D1::v(uv.y), ABOVE);
+            let (su, sv) = base_partials(&base, uv.x, uv.y);
+            let du = Vec3::new(b.x.du, b.y.du, b.z.du);
+            let dv = Vec3::new(b.x.dv, b.y.dv, b.z.dv);
+            assert!(
+                (du - su).length() <= 1e-6 * (1.0 + su.length()),
+                "{uv:?}: {du:?} {su:?}"
+            );
+            assert!(
+                (dv - sv).length() <= 1e-6 * (1.0 + sv.length()),
+                "{uv:?}: {dv:?} {sv:?}"
+            );
+        }
+    }
+}
+
+/// The base read in `D1<Ivl>` over a box crossing several spans of the screw and of the
+/// generator encloses the partials at every sampled point of the box. Before PF1728 the
+/// screw's `S_u` and the revolution's `S_v` over such boxes were zero (a hull of control
+/// points, or the turn's ends lifted, carry no partials).
+#[test]
+fn a_base_read_in_d1_over_a_box_encloses_its_partials() {
+    for (base, over) in [
+        (screw_sweep(), boxed(0.5, 0.1, 9.0, 0.9)),
+        (spans_revolution(), boxed(0.4, 0.1, 1.9, 0.9)),
+    ] {
+        let (lo, hi) = (over.min(), over.max());
+        let b = base_eval::<D1<Ivl>, Below>(
+            &base,
+            D1::u(Ivl::new(lo.x, hi.x)),
+            D1::v(Ivl::new(lo.y, hi.y)),
+            ABOVE,
+        );
+        let du = [b.x.du, b.y.du, b.z.du];
+        let dv = [b.x.dv, b.y.dv, b.z.dv];
+        for uv in grid(over, 8) {
+            let (su, sv) = base_partials(&base, uv.x, uv.y);
+            for (i, x) in du
+                .iter()
+                .zip([su.x, su.y, su.z])
+                .chain(dv.iter().zip([sv.x, sv.y, sv.z]))
+            {
+                // the central difference is within 1e-6 of the partial
+                assert!(i.lo - 1e-6 <= x && x <= i.hi + 1e-6, "{uv:?}: {i:?} {x}");
+            }
+        }
+    }
+}
+
+/// The offset's points are the closed form `B + d N`, `N` the unit `S_u x S_v` from central
+/// differences, for a screw sweep and a multi-span revolution; a box's enclosure holds
+/// the points of the box.
+#[test]
+fn offsets_of_a_screw_sweep_and_a_spans_revolution_are_b_plus_d_n() {
+    for (base, over) in [
+        (screw_sweep(), boxed(0.0, 0.0, 7.0, 1.0)),
+        (spans_revolution(), boxed(0.0, 0.0, 3.0, 1.0)),
+    ] {
+        let d = 0.25;
+        // The net's aim is loose: the points read here are the definition's, not the net's.
+        let p = Procedural::new(try_offset(&base, d, over, 1e-2).unwrap()).unwrap();
+        let inner = boxed(0.05, 0.05, over.max().x - 0.05, 0.95);
+        for uv in grid(inner, 9) {
+            let (su, sv) = base_partials(&base, uv.x, uv.y);
+            let n = su.cross(sv).normalized().unwrap();
+            let want = Point3::ORIGIN + (base_point(&base, uv.x, uv.y) + n * d);
+            let got = p.point(uv);
+            assert!(got.distance(want) <= 1e-7, "{uv:?}: {got:?} {want:?}");
+        }
+        let (lo, hi) = (inner.min(), inner.max());
+        let e = p.eval(Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y), lo);
+        for uv in grid(inner, 7) {
+            let q = p.point(uv);
+            for (i, x) in [(e.x, q.x), (e.y, q.y), (e.z, q.z)] {
+                assert!(i.lo <= x && x <= i.hi, "{uv:?}: {i:?} {x}");
+            }
+        }
+    }
+}

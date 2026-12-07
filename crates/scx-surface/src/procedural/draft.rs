@@ -61,7 +61,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::ring::Ring;
-use scx_num::trig::Trig;
+use scx_num::trig::{Ranged, Trig};
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -275,6 +275,42 @@ impl DraftWall {
             (c.z / len).clip(-1.0, 1.0),
         );
         (Point3::new(g.x.v, g.y.v, g.z.v), k + n * l(self.slope))
+    }
+
+    /// The wall's line over a range of `u` in [`D1`] over [`Ivl`], from the generator's
+    /// point and first two derivatives enclosed over that range (`g`, `g1`, `g2`): `g`
+    /// carrying `G'`, and the rise `w = k + t n` carrying `t n'`, with `c = k x G'`,
+    /// `n = c / |c|` and `n' = (k x G'' - n (n . k x G'')) / |c|`. [`DraftWall::at`] then
+    /// encloses `S_u` and `S_v`. ([`DraftWall::column`] read in a dual does not: a NURBS
+    /// generator over several spans is enclosed from its control points, which pass no
+    /// partials.)
+    pub(crate) fn column_over(
+        &self,
+        g: Point3<Ivl>,
+        g1: Vec3<Ivl>,
+        g2: Vec3<Ivl>,
+    ) -> (Point3<D1<Ivl>>, Vec3<D1<Ivl>>) {
+        let k = self.up.as_vec().map(Ivl::from);
+        let c = k.cross(g1);
+        let len = c.dot(c).sqrt();
+        let n = Vec3::new(
+            (c.x / len).clip(-1.0, 1.0),
+            (c.y / len).clip(-1.0, 1.0),
+            (c.z / len).clip(-1.0, 1.0),
+        );
+        let turn = k.cross(g2);
+        let dn = (turn - n * n.dot(turn)) * (Ivl::from(1.0) / len);
+        let t = Ivl::from(self.slope);
+        let (w, dw) = (k + n * t, dn * t);
+        let along_u = |v: Ivl, du: Ivl| D1 {
+            v,
+            du,
+            dv: Ivl::from(0.0),
+        };
+        (
+            Point3::new(along_u(g.x, g1.x), along_u(g.y, g1.y), along_u(g.z, g1.z)),
+            Vec3::new(along_u(w.x, dw.x), along_u(w.y, dw.y), along_u(w.z, dw.z)),
+        )
     }
 
     /// `S(u, v)` from the line at `u` ([`DraftWall::column`]): `g + w v`, placed.
