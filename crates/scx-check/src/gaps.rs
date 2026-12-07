@@ -773,6 +773,9 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
             *fault as u8,
             at.to_bits(),
         ),
+        Finding::CurveShape { edge, test, at } => {
+            (24, Entity::Edge(*edge), None, test.pin_test(), at.to_bits())
+        }
     }
 }
 
@@ -835,6 +838,7 @@ pub(crate) fn undecided_key(u: &Undecided) -> (u8, Entity, Option<Entity>, u8, u
         Undecided::RadialOrder { edge, at, .. } => {
             (14, Entity::Edge(*edge), None, 0, at.lo.to_bits())
         }
+        Undecided::CurveShape { edge, .. } => (24, Entity::Edge(*edge), None, 0, 0),
     }
 }
 
