@@ -32,6 +32,8 @@
 //! with its own cause. All the geometry is exact: planes, the edge's line, the round's circle
 //! and the part's own faces, joined by the Booleans.
 
+use std::collections::BTreeSet;
+
 use scx_bodyq::{PointClass, classify_point, face_contains, face_straying, tight_box};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Report, settle};
@@ -1101,6 +1103,65 @@ fn moved_faces_fill(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
 ///
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`] only.
 pub(crate) fn carry_on(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    if asked(asks, opts).is_none() {
+        return Ok(None);
+    }
+    // row PF1926: the pin reads each face of the edges, and each at their ends, as a plane
+    // where it is planar within the tolerance (`plane_normal`), a NURBS plane too. The
+    // Booleans cannot meet a NURBS face with a plane on it, so such faces are put on their
+    // planes first ([`crate::flat::flatten`]), decided from the faces up front, and the
+    // run-out stands on that body.
+    let edges: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let mut budget = cx.budget();
+    // perf: proves each NURBS face about the edges a plane or not, only after the blend
+    // refused (PF1926)
+    let with = crate::flat::run_on_flats(body, &edges, &mut budget, cx)?;
+    cx.scratch.note_charged(budget.used());
+    if with.is_empty() {
+        return run_on(body, asks, opts, cx);
+    }
+    // the first edge's start names a failed replacement, as an edge's end does at a run-out
+    let Some(vertex) = edges
+        .iter()
+        .find_map(|e| body.edge(*e).map(|e| e.start().id()))
+    else {
+        return Ok(None);
+    };
+    let tol = cx.doc.resolution().approx().mm();
+    let (flat, first) = match crate::flat::flatten(body, &with, tol, cx) {
+        Ok(Some(flat)) => flat,
+        // a vertex would move past the tolerance, or an edge that is no line would be met again
+        // (`flatten` keeps lines only: the groove's top face beside its curved chamfer is
+        // left, PF1926): the blend's refusal stands
+        Ok(None) => return Ok(None),
+        Err(cause) if matches!(cause.kind(), ErrorKind::Unsupported | ErrorKind::Refused) => {
+            return Ok(None);
+        }
+        Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
+    };
+    let Some(made) = run_on(&flat, asks, opts, cx)? else {
+        return Ok(None);
+    };
+    let Blended {
+        done,
+        made,
+        fills,
+        removed,
+    } = made;
+    let changes = first.then(done.changes, &done.body, |o| o);
+    Ok(Some(Blended {
+        removed,
+        ..Blended::new(Done::new(done.body, changes, done.report), made, fills)
+    }))
+}
+
+/// [`carry_on`] on a body whose faces about the edges are read as they are.
+fn run_on(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
