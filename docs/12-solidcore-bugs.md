@@ -200,6 +200,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-round-refuses-past-trace-domain`](#pin-round-refuses-past-trace-domain): a round wider than both its faces is refused in solidcore once the ball's contact leaves the trace's capped domain; scx builds the body it builds below that size.
 
 - [`mitre-rails-cross-behind-refused`](#mitre-rails-cross-behind-refused): two rounds of unequal radii mitred at an obtuse corner, whose rails cross behind the vertex along one of them, are refused, though the turn is valid.
+- [`split-ruling-chamfer-one-cone-face`](#split-ruling-chamfer-one-cone-face): an equal chamfer on a cone's ruling split in two leaves two cone faces in solidcore and one in scx, at the same volume.
 
 **Suspected**
 
@@ -413,6 +414,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore, round: 32610.385777676842 as it is, 32610.485429176617 mirrored in y, 1.0e-1 mm³ more. It ends that one on the wall y = -7.9. With neither side edge lying along the other's wall, its rule (`finish_nx1_end`) takes the first of the two in the order round the vertex, and its test for the squarer wall (`squarest_end_face`) is not asked.
 - A second body, the side leaning the other way: a slab whose back side leans in by 1 in 4 under its top edge, the same 4 x 4 top chamfer and an upright flush with the top edge, volume 35400.533333333. Its edge at the corner (10, 17.9, 29) is chamfered by `d`. Ended on x = 10, the volume is 35399.825902 at 0.5, 35397.703607 at 1 and 35389.214427 at 2. solidcore gives exactly these for the body mirrored in x or in y. As it is, and turned by 180° about z, it gives 35399.904567 at 0.5, 0.079 mm³ more (it ends on y = 17.9), and refuses 1 and 2 (status 1001).
 - A third body, #25137's: `chamfered_notch(4.8)` (crates/scx-blend/tests/pin_fixes_ng11.rs), whose side chamfer's lower edge at x = ∓2.4, z = 23 is rounded alone. At the notch's inner corner the side and back chamfers, the notch side and the back wall meet, and neither side edge lies along the other's end face. Ended on the back wall y = 17.6, the squarer face, the round takes `2.4 A - W` (its section `A` over the edge and one end's give-back `W`): 0.0382528 at 0.5, 0.1513189 at 1 and 0.4815016 at 1.8. It builds valid at 2 (0.5917391) and 2.1 (0.6509000). solidcore gives exactly these on the x = 2.4 side (a run of the pin on both sides). On the x = -2.4 side it ends on the back chamfer, carried on below the edge across the wall, and takes 0.0370909, 0.1420243 and 0.4272955. There its rails cross from r = 2.4 / (√5 - 1) = 1.9416, so R2 and R2.1 are refused `TooLarge` (`CornersTakeWholeEdge`), naming 1.9016408 (pin #25137, `rail_ends_cross_fit`). scx needs neither that refusal nor its fit: on the squarer wall the rails do not cross.
+- The second body's edge rounded by 1 instead, the top cut back to a 4-deep drop (row PF1984): ended on x = 10, the squarer wall, the round takes the prism between x = 10 and x = 14, 0.814222323155. solidcore ends it on y = 17.9, run on past x = 10 to x = 8.83 and cut by that plane carried down below the top: it takes 0.714570823 and keeps the round's part on the near side of y = 17.9, so a square edge stays along the chamfer from the corner to (13.416, 17.9, 25.584), 4.8 of the edge's 5.74 (probe at 303f928276). scx takes the prism (`short_end.rs`, `a_back_leaning_in_ends_its_round_on_the_squarer_wall`).
 - scx: the truth for both bodies in every position. It ends on the squarer wall. That rule is scx's own, not solidcore's. Two walls equally square both cut the blend.
 - Evidence: `crates/scx-blend/tests/cap_on_end_face.rs`, `crates/scx-blend/tests/short_end.rs` (`either_side_of_an_upright_side`), `crates/scx-blend/tests/pin_fixes_ng11.rs` (`a_round_on_a_notch_sides_chamfered_lower_edge_ends_on_the_squarer_wall_either_side`); research 88, "PF922 as built" and "ledger-blend-1 slice 2".
 - Seen: current pin.
@@ -1776,6 +1778,17 @@ Evidence: scx-blend tests/rails_off_faces.rs `a_round_wider_than_both_faces_is_t
 
 Evidence: `crates/scx-blend/tests/end_face_mitre.rs` (`unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`, `equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector`). The pin's refusal is read from the current pin source (`303f928276`), not run.
 
+### `split-ruling-chamfer-one-cone-face`
+
+**An equal chamfer on both pieces of a ruling split in two: solidcore keeps the split and leaves two cone faces; scx takes the split out first, as both do for a round, and leaves one.**
+
+- Input: the profile (0, 0), (5, 0), (7.5, 5), (10, 10), (0, 10) revolved 0.4 about y, so the slanted side is one cone written as two faces split at (7.5, 5); both pieces of the ruling chamfered equally by 1, 1.5 and 2.
+- Truth: the two cone faces are one surface and the two edges one line, so the chamfer is the chamfer of the unsplit ruling: the same body as the profile without (7.5, 5) chamfered on its one edge.
+- Pin (303f928276, probe): builds all three with 8 faces, at 109.609847832632, 98.338571099303 and 79.664758226995, the one-ruling volumes; at 2 its own check fails. It takes splits out for rounds only.
+- scx: takes the split out for equal chamfers too where the chain is collinear pieces on one plane face beside one cone surface, decided before the build (ruling 12-07); the chamfer then meets one cone face. Same volumes to 1e-9, full check Solid at all three. Before, 1.5 and 2 were refused (the cone wall's region takes one edge).
+
+Evidence: `crates/scx-blend/tests/cone_wall.rs` (`chamfers_leaving_a_split_ruling_build_the_whole_ruling_s`); research 88, "ledger-blend-51 slice 2 as built". Current pin.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -2238,6 +2251,15 @@ Evidence: scx-blend tests/cylinder_end_overflow.rs `an_overflow_past_a_toroidal_
 - scx: builds each at the truth to 1e-9, Class::Solid, with no gap-end split. An scx plane is its frame only.
 
 Evidence: scx-local tests/replace.rs `the_pins_step_corner_split_cases_build_at_their_closed_forms` (ledger-nurbs-1 slice 2).
+
+### `equal-chamfer-distance-held-at-one-station`
+
+**An equal chamfer of distance d holds d only at one station of an edge whose wedge varies, in solidcore and in scx alike (row PF1992, tier X).** Both make the chamfer the chord of one constant ball, whose offset is read at the middle of the edge's parameter interval (the pin's `prepare_sized_offsets`; scx's `chain::measure_chain`). The pin's own note says so: "with fixed offsets on a curved face, the sizes hold where the wedge was measured".
+- The case: pt-3f7ae0dd18cfc3ea, an r 3 boss whose top is cut 30 degrees, with a slot at x 2..2.6, chamfered on its rim. The wedge runs from 60 to 120 degrees along the rim, so the setback runs from about 1.73 to 0.59 ball radii and equals d only at the middle.
+- The truth: an equal chamfer keeps the setback d on both faces at every station, with a ball radius that varies along the edge.
+- The pin: constant offsets read at its edge's middle (200.07 degrees round the rim).
+- scx: the same definition, read at its exact ellipse's middle (200.905 degrees). For one ball the two kernels build the same chamfer: the volumes agree to 5e-11 (`scx-difftest t_chamfer_fits`). The distance each names for a fit differs only because the stations differ: 0.8266356 in scx, 0.8324581 in the pin.
+- Accepted for parity (coordinator, 12-07). The keep-d chamfer is post-parity work, PF1992.
 
 ## Fixed in solidcore
 

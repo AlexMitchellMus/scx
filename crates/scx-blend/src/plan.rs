@@ -1786,6 +1786,8 @@ fn plan_body(
             .map(|a| a.size.scale())
     };
     let mut links: BTreeMap<VertexId, [EdgeId; 2]> = BTreeMap::new();
+    // the wedges an equal chamfer's chain may be measured at, found when a join first asks
+    let mut spans = crate::join_gap::Spans::new(asks, &ask_of);
     // The links whose one side edge is sharp, joined across it all the same (row `PF1613`,
     // [`crate::join_gap`]): their corners are plain Joins, not cliffs.
     let mut across: BTreeSet<VertexId> = BTreeSet::new();
@@ -1807,7 +1809,7 @@ fn plan_body(
             let size = size.map_or(0.0, |a| a.size.scale().mm());
             let others = others_at(body, v, &[a, b])?;
             let pair = crate::join_gap::asked([a, b], asks, &ask_of);
-            match side_at(body, v, pair, &others, size, budget, stop)? {
+            match side_at(body, v, pair, &others, size, &mut spans, budget, stop)? {
                 SideAt::Turns => {}
                 SideAt::Smooth => {
                     links.insert(v, [a, b]);
@@ -2422,6 +2424,7 @@ fn plan_body(
                         asks,
                         ask_of: &ask_of,
                     },
+                    &mut spans,
                     budget,
                     stop,
                 )?
@@ -2503,6 +2506,7 @@ fn corner_at(
     v: VertexId,
     blended: Vec<EdgeId>,
     ctx: &Ctx<'_>,
+    spans: &mut crate::join_gap::Spans<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Corner>, PlanError> {
@@ -2543,6 +2547,7 @@ fn corner_at(
                     crate::join_gap::asked([*a, *b], ctx.asks, ctx.ask_of),
                     &others,
                     size,
+                    spans,
                     budget,
                     stop,
                 )? != SideAt::Turns
@@ -2769,6 +2774,7 @@ fn side_at(
     pair: Option<[(EdgeId, &BlendAsk); 2]>,
     others: &[EdgeId],
     size: f64,
+    spans: &mut crate::join_gap::Spans<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SideAt, PlanError> {
@@ -2781,7 +2787,7 @@ fn side_at(
     let Some(pair) = pair else {
         return Ok(SideAt::Turns);
     };
-    match crate::join_gap::joins_across(body, v, pair, o, budget, stop) {
+    match crate::join_gap::joins_across(body, v, pair, o, spans, budget, stop) {
         Ok(Some(by)) => Ok(SideAt::JoinsAcross(by)),
         Ok(None) => Ok(SideAt::Turns),
         Err(TraceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
