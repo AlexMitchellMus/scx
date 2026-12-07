@@ -1206,7 +1206,7 @@ fn a_rational_crown_tapered_to_its_tip_keeps_its_arc_weights_at_the_tip() {
     }
 }
 
-/// TG14a (FB-c, `Joint::plan` / `ends_fit`, mixed ends): a taper at the end alone holds one
+/// TG14, part a (FB-c, `Joint::plan` / `ends_fit`, mixed ends): a taper at the end alone holds one
 /// zone, not two. On the square corner a convex sagitta of 9 (past the bound, 8.54) has the
 /// zone of the section's height `sqrt(50) / 2 + 9`. Over (0, 0.6), 18 long, `[Taper; 2]`
 /// needs two of them, 25.08, and is refused as `SpanShort`; `[Square, Taper]` needs one,
@@ -1242,7 +1242,7 @@ fn a_square_start_and_a_taper_end_need_one_zone_for_the_fit() {
     assert_eq!(b.faces.ends.len(), 1, "capped at the square end only");
 }
 
-/// TG14b (FB-c, `Joint::is_ring`): the whole of a closed joint is a ring, built with no ends:
+/// TG14, part b (FB-c, `Joint::is_ring`): the whole of a closed joint is a ring, built with no ends:
 /// a tapered whole run of the rod's joint (one span of (0, 1), not `BeadRun::whole`) is the
 /// same bead as the square one, the section turned about the axis ([`turned_volume`]) with
 /// no end faces and no zone. (The pin's `FootBlend` reads the same: `ring = closed && whole`,
