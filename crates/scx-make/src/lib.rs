@@ -66,6 +66,7 @@ mod sweep_envelope;
 mod sweep_general;
 mod sweep_revolved;
 mod sweep_screw;
+mod sweep_screw_faces;
 mod sweep_selected;
 mod sweep_solid;
 mod sweep_turn;
