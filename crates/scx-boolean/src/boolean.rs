@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, MergeFaces, Report};
 use std::collections::BTreeSet;
 
 use scx_brep::{
@@ -82,10 +82,71 @@ pub fn boolean(
     op: BooleanOp,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
+    boolean_with(a, b, op, MergeFaces::KeepOperandEdges, cx)
+}
+
+/// [`boolean`], with whether kept faces of one operand on one surface merge across that
+/// operand's own edge between them (`PF1686`). [`boolean`] keeps such edges
+/// ([`MergeFaces::KeepOperandEdges`]), as the pin's Boolean merges only across edges with a
+/// mate in the other operand; [`MergeFaces::AcrossOperandEdges`] merges them too. Faces of
+/// two operands brought onto one surface merge either way.
+///
+/// A block whose +X side is split at z = 5, united with a block on its -X side: the split
+/// stays by default and goes when asked.
+///
+/// ```
+/// use scx_boolean::{BooleanOp, Tool, boolean_with, split_faces};
+/// use scx_brep::op::{Cx, MergeFaces, NoTrace, Scratch, Settings};
+/// use scx_brep::{Brep, Document, Face};
+/// use scx_num::budget::Stop;
+/// use scx_num::frame::Frame;
+/// use scx_num::units::Length;
+/// use scx_num::vector3d::{Point3, Vec3};
+/// use scx_surface::{Plane, Surface};
+/// use scx_testkit::bodies::made::block;
+///
+/// let doc = Document::default();
+/// let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+/// let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+/// let at = |x: f64, z: f64| Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+/// let size = |x: f64| [x, 10.0, 10.0].map(Length::from_mm);
+/// let on_x = |b: &Brep, x: f64| -> Vec<_> {
+///     b.faces()
+///         .filter(|f| match f.surface() {
+///             Surface::Plane(p) => {
+///                 let o = p.frame().origin();
+///                 p.frame().z().as_vec().cross(Vec3::X).length() < 1e-12 && (o.x - x).abs() < 1e-9
+///             }
+///             _ => false,
+///         })
+///         .map(Face::id)
+///         .collect()
+/// };
+/// let a = block(&at(0.0, 0.0), size(10.0), &doc).unwrap().body;
+/// let cut = Surface::Plane(Plane::new(at(0.0, 5.0)));
+/// let a = split_faces(&a, &on_x(&a, 10.0), &[Tool::Surface(&cut)], &mut cx).unwrap().body;
+/// let b = block(&at(-2.0, 0.0), size(2.0), &doc).unwrap().body;
+///
+/// let kept = boolean_with(&a, &b, BooleanOp::Union, MergeFaces::KeepOperandEdges, &mut cx);
+/// assert_eq!(on_x(&kept.unwrap().body, 10.0).len(), 2);
+/// let asked = boolean_with(&a, &b, BooleanOp::Union, MergeFaces::AcrossOperandEdges, &mut cx);
+/// assert_eq!(on_x(&asked.unwrap().body, 10.0).len(), 1);
+/// ```
+///
+/// # Errors
+///
+/// As [`boolean`].
+pub fn boolean_with(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    across: MergeFaces,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
     if core::ptr::eq(a, b) {
         return same_body(a, op, cx);
     }
-    let done = combine(a, b, &Rule::of(op), cx)?;
+    let done = combine_with(a, b, &Rule::of(op), across, cx)?;
     if done.body.faces().next().is_none() {
         refute_empty(a, b, op, &mut cx.budget(), cx.stop)?;
     }
@@ -166,7 +227,23 @@ pub fn combine(
     rule: &Rule<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    crate::merge::merge(&[a, b], cx)?.into_select(rule, cx)
+    combine_with(a, b, rule, MergeFaces::KeepOperandEdges, cx)
+}
+
+/// [`combine`], merging faces across an operand's own edges as `across` says (as
+/// [`boolean_with`]).
+///
+/// # Errors
+///
+/// As [`boolean`].
+pub fn combine_with(
+    a: &Brep,
+    b: &Brep,
+    rule: &Rule<'_>,
+    across: MergeFaces,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
+    crate::merge::merge(&[a, b], cx)?.into_select(rule, across, cx)
 }
 
 /// [`combine`] with `facts` stated ([`crate::boolean_given`]): no facts is [`combine`].
@@ -208,6 +285,7 @@ pub(crate) fn staged(
         rule,
         Labels::PLAIN,
         false,
+        MergeFaces::KeepOperandEdges,
         *cx.doc,
         &mut budget,
         cx.stop,

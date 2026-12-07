@@ -28,7 +28,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use scx_brep::op::{Cx, Done, Outcome, Report};
+use scx_brep::op::{Cx, Done, MergeFaces, Outcome, Report};
 use scx_brep::{Brep, Changes, Draft, Operand, RegionId};
 
 use crate::boolean::{Meet, NoItems, meet, same_document};
@@ -208,6 +208,7 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
             &WALLS,
             labels,
             true,
+            MergeFaces::KeepOperandEdges,
             doc,
             &mut budget,
             cx.stop,
@@ -278,17 +279,35 @@ impl Merged<'_> {
     /// [`BooleanError::Exhausted`] when `cx`'s budget, charged the merge's work first, runs
     /// out; otherwise as [`boolean`](crate::boolean)'s stage 6.
     pub fn select(&self, rule: &Rule<'_>, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError> {
-        let (done, _) = self.fold.built(self.meet.clone(), rule, false, cx)?;
+        self.select_with(rule, MergeFaces::KeepOperandEdges, cx)
+    }
+
+    /// [`select`](Self::select), merging faces across an operand's own edges as `across`
+    /// says ([`boolean_with`](crate::boolean_with)).
+    ///
+    /// # Errors
+    ///
+    /// As [`select`](Self::select).
+    pub fn select_with(
+        &self,
+        rule: &Rule<'_>,
+        across: MergeFaces,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<NoItems>, BooleanError> {
+        let (done, _) = self
+            .fold
+            .built(self.meet.clone(), rule, false, across, cx)?;
         self.with_wires(rule, done, cx)
     }
 
-    /// [`select`](Self::select) taking the merge, so its stages are not copied.
+    /// [`select_with`](Self::select_with) taking the merge, so its stages are not copied.
     pub(crate) fn into_select(
         self,
         rule: &Rule<'_>,
+        across: MergeFaces,
         cx: &mut Cx<'_>,
     ) -> Result<Done<NoItems>, BooleanError> {
-        let (done, _) = self.fold.built(self.meet, rule, false, cx)?;
+        let (done, _) = self.fold.built(self.meet, rule, false, across, cx)?;
         match self.wires {
             Some(w) => w.apply(rule, done, cx),
             None => Ok(done),
@@ -315,7 +334,13 @@ impl Merged<'_> {
     ///
     /// As [`select`](Self::select).
     pub fn cells(&self, cx: &mut Cx<'_>) -> Result<Cells, BooleanError> {
-        let (done, regions) = self.fold.built(self.meet.clone(), &WALLS, true, cx)?;
+        let (done, regions) = self.fold.built(
+            self.meet.clone(),
+            &WALLS,
+            true,
+            MergeFaces::KeepOperandEdges,
+            cx,
+        )?;
         let done = self.with_wires(&WALLS, done, cx)?;
         Ok(Cells {
             done,
@@ -334,6 +359,7 @@ impl Fold<'_> {
         meet: Meet,
         rule: &Rule<'_>,
         cells: bool,
+        across: MergeFaces,
         cx: &mut Cx<'_>,
     ) -> Result<Selected, BooleanError> {
         let mut budget = cx.budget();
@@ -354,6 +380,7 @@ impl Fold<'_> {
             rule,
             labels,
             cells,
+            across,
             *cx.doc,
             &mut budget,
             cx.stop,

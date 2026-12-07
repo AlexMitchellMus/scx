@@ -325,6 +325,7 @@ fn chain_sheet(
             start: None,
             end: None,
             walls: vec![vec![walls]],
+            corners: Vec::new(),
             basis: Some(Basis::Sampled {
                 owed: Owed::PathSkin,
             }),
@@ -432,6 +433,7 @@ fn tubes(
             start,
             end,
             walls: vec![walls],
+            corners: Vec::new(),
             basis: Some(Basis::Sampled {
                 owed: Owed::PathSkin,
             }),

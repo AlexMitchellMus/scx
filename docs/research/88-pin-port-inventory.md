@@ -50763,6 +50763,55 @@ retries: none (the across-seam bracket is a route chosen from where the nearest 
 **Census.** pin_tests: 72731fcb and 7985d500 move rail_off -> blend_corner_solve (both unsupported). The fillets corpus count file was re-blessed on 2 lines that main already gives (neither case reaches the unroll, as a debug run showed): 15858-round-circle-loft-larger-end-rim#4 sampled TraceAtSeam -> built certified; 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 owed RibTrace -> RailEnd (both still sampled). t_rig fillets/ passes.
 
 retries: none (the `ok()` on the end line's copy reads a failure as "reached", which picks the unroll route up front; no second attempt). slow-downs: one end-row copy and its box per periodic NURBS support with an open end, per trace run. Not measured: it only narrows slice 2's unroll, which measured +0.014% over all fillets calls. sampled: none new. solidcore bugs: none. pin-shape: none.
+## offset-sc1 port slice 1 as built (12-06): PF1699, PF1700, PF1701
+
+Three SolidCraft shell reports (12-07 gist), each with its repro as a test in
+`crates/scx-offset/tests/shell_gist_1207.rs`. Pin answers from a pin probe on the current pin.
+
+- **PF1701 (lineage).** `shell` is a one-operand call, but its Boolean route (`by_boolean`,
+  the body less its offset) passed the Boolean's lineage through: the cavity's faces, edges
+  and vertices named `Operand(1, ..)` and the coincidences of the open faces were listed.
+  `shell::own_lineage` now names them as the shell's own. Inward (the Boolean edits the body)
+  an entity taken from the offset is `Origin::Offset` of the body's entity it stands for (a
+  kept id the body's of that id, a new one what the offset made it from), as the direct
+  writer's `copy_in` declares its copies. Outward (the Boolean edits the offset) the changes
+  follow the offset's (`Changes::then`), and an entity taken from the body is a piece of the
+  body's entity of that id. Coincidences are not listed (no operand). Every other route that
+  builds the shell from bodies of its own making (`features`, `terms`, `regions`, the thin and
+  consumed routes) leaves no operand either: `shell::one_operand` makes such an origin `Free`
+  (new to the caller, who has none of those bodies) on every shell `shell` returns. The pin's
+  shell has no lineage of this kind (its provenance hook is the application's).
+- **PF1699 (room).** The closed prism (section with an arc, inradius about 4.45) shelled by -5
+  came back unhollowed: the offset refused a change of topology, and the plane reading's
+  sides route (`regions::by_regions`, `empty_refuses: false`) answered an empty cavity with the
+  body. With no face open that is now `OffsetError::NoSolid`, as the pin's room test refuses
+  it (`NoRoom` at -5 and -4.5; at -4.4 and -4 the pin refuses `EdgeVanishes`, scx builds, as
+  on main). `WallTooThin` is not given: its room is not measured on this route (the largest
+  ball in a section with an arc is not built). With a face open an empty cavity still gives
+  the body (all wall), as before.
+- **PF1700 (bosses).** The 100 x 100 x 50 block with two r 10 bosses 18 apart shelled closed
+  by -2 built two r 8 cavities with a fin between them (V 80352.99), by the terms route
+  (`terms::by_terms`, research 80 `OF15`): its sharp reading joins the moved sides of a
+  concave edge by union, and the two bosses' walls moved to r 8 no longer meet (16 < 18). The
+  true wall there is not that: the fin is 4.36 from the outside, and the eroded cavity joins
+  through an r 2 round about each crease. The pin refuses (`OffsetRefused`, `Unsound
+  NotManifoldSolid`). `terms::parted` now decides, before any Boolean runs, whether the moved
+  surfaces of a concave pair part, in closed form: two cylinders of one direction (circles
+  crossing when the axes are `|r1 - r2|` to `r1 + r2` apart) and a plane along a cylinder's
+  axis (crossing when the axis is at most `r` from it). A parted pair declines the route, and
+  the offset's `TopologyChanges` stands. Other pairs (cones, spheres, tori) are not decided
+  there (as before). Building the joined cavity with r 2 rounds at the creases is beyond the
+  pin (suggested as a post-parity row).
+
+Tests added: `shell_gist_1207::{pf1701_inward_shell_names_no_operand,
+pf1701_outward_shell_names_no_operand, pf1699_closed_prism_past_its_room_refuses,
+pf1700_bosses_whose_walls_part_refuse}`. None removed. sampled: none. retries: none.
+slow-downs: none (PF1700's check is closed form on the concave pairs and runs before the terms'
+Booleans; the refused case now stops earlier). solidcore bugs: none. pin-shape: none.
+
+offset-sc1 slice 1, rig: `shell/18284-closed-shell-two-overlapping-bosses` #7, #10, #13 shell
+built pin=refused -> unsupported `offset_unsupported_topology_change` pin=refused (blessed);
+no other rig line moved.
 
 ## blend-split-a7 port slice 1 as built (PF1613, 12-06): the Join across a sharp side edge, finished
 
@@ -51081,3 +51130,125 @@ split between prisms and union is not yet profiled.
 **Sampled:** none (the three forms are closed; the route reads the walls as themselves).
 **Retries:** none. **Slow-downs:** the bars, about 10x (above). **Solidcore bugs:** the pin's
 `union_all` refuses the run-out's pieces (a refusal, not a wrong result). **Pin-shape:** none.
+## PF1686 keep-edges1 slice 1 as built (12-07)
+
+SolidCraft (12-07): an operation never merges two faces across an edge an operand already had, unless the caller asks. This is parity. The pin's Boolean calls `boolean_post_process` with `check_all_edges` false (merge/p4.rs), so it tests only edges with a mate in the other operand. A pin probe at 303f928276 agrees: a block whose four sides are split at z = 15 (10 faces), united with a boss on its top, gives 12 faces, the splits kept. The pin's shell and `offset_faces` pass keep lists of every edge but their own joins.
+
+- `scx_brep::op::MergeFaces { KeepOperandEdges (default), AcrossOperandEdges }`, and the entries `boolean_with`, `combine_with` and `Merged::select_with` that take it (`Rule` unchanged, so drivers built on it keep their code). `boolean`/`combine`/`select` keep an operand's splits; the `_with` entries with `AcrossOperandEdges` merge them. In `build::merge`, two kept faces of one operand but of different operand faces, bounding the same cells, are not joined (on a fold's step, one side holds several operands' walls; their faces bound different cells and merge as two operands' do): two faces of one operand meet only along that operand's own edges. Faces of two operands brought onto one surface still merge. An operand's split left inside such a merged group (both its faces merged with one flush face of the other operand) goes as a slit, as the pin's WR-304 slit pass takes it.
+- `Brep::splits`: the edges between two faces on equal surfaces. `scx_local::replace` (offset, shell) protects them in its heal, so a shell's lining keeps the split of the face it lines.
+- Not changed, on purpose (ruling 12-07): the blend's split removals where asked edges meet a split (own_splits, rollover cusp/ledge, split_support), which are pin routes. Also not changed: scx-local delete's heal (it already protects every edge the deletion does not open) and scx-offset `one_dome` (scx-only; it merges open dome pieces before the shell, `bug:capsule-shell-bridges-split-dome`), which still has to be checked against the ruling.
+- Tests: `scx-boolean/tests/operand_edges.rs` covers the union repro (split block plus a boss on the far face) and the subtract repro (split shaft less a block across the flat), each with and without `AcrossOperandEdges`, plus flush blocks still merging. `scx-offset/tests/shell_keeps_splits.rs` covers a block split on one side, shelled open at the top: the lining at x = 19 stays two faces. Each repro is built in scx's own terms; SolidCraft's boss sits at z = 7.5 so that it touches only the x = 0 face.
+
+## PF1686 keep-edges1 slice 2 as built (12-07)
+
+The Boolean's edge join (`build::join_edges`) now looks only at the pin's `boolean_post_process` vertex list: where the operands meet (the merged points) and the ends of the edges the face merge took out. Before this slice it joined two edges on one curve at any vertex, so an operand's own vertex between two edges of one line (an imported body's, or the end of a split merged away by hand) went. Now it stays, as the pin keeps it. A split merged by `MergeFaces::AcrossOperandEdges` still loses its end vertices, since they are the ends of an edge the merge took out. Tests in `scx-boolean/tests/operand_edges.rs`: `an_operands_own_vertex_on_an_edge_stays`, which fails before this slice, and `a_merged_splits_ends_go_with_it`.
+
+Fixtures that build a test's input from scx-made pieces whose one surface is split by construction (a circle drawn as two arcs, a prism's line in two segments, a screw's turns) ask for `AcrossOperandEdges` where the test is about something else: scx-blend bend_ends, past_split, turned_over_sides, touching_pipes, stepped_chamfers; scx-weld bead (plate_with); scx-boolean cusp_fold (op), nurbs (the seam ring, its default kept apart asserted too); scx-make thread_on_shank (the thread's own cut only). Re-expected until the screw makes no per-turn splits of one surface (PF1713): scx-paths thread_union (8 to 11 faces), scx-make pin_move_2b flat-root coil ((16, 43, 29) to (56, 159, 105)).
+## blend-pt7 slice 1 as built (12-06): PF1602, a tangent seam written as a NURBS arc runs on as its circle (pt-88a10d77)
+
+**Case.** pt-88a10d773d5febc5 (the pin's `a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds`, #17723), round 0.3 on the cap's arc of the ring and wedge, on the pin's recorded body. scx's own `ring_and_wedge` already built (PF1160, `smooth_end_crease::a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds`), but in the pin's record the tangent seam e10 (torus band F3 / plane x = -5 F5) is a rational quadratic spline, not a circle. PF1160's `past_tangent_seam` took only a line, circle or ellipse, so the band's rail stayed a leave onto F0 (x = -4.98) and the end was refused FaceClosesToPoint (BL10).
+
+**Port.** pin `fillet_solver::p2::run_tangent_seam_on_in_its_surface` (#17723) runs a seam whose uv trim is a straight line on along that parameter line. scx: `runout::seam_continued` reads a line, circle or ellipse as itself and a rational quadratic NURBS seam as the circle `Curve::as_arc` proves it within the approximation tolerance of (both ways, every rounding counted; PT902). `plan::past_tangent_seam` (the leave becomes a run-out) and `runout::crossing` (the run-out rail's end on the seam continued, only where the seam is tangent at the vertex) both read the seam through it. Partial: the pin's route covers a straight uv trim on any surface kind; scx covers seams whose 3D curve is a line, conic or proved arc (pin-shape below).
+
+**Result.** pt-88a1 refused -> built (sampled, owed RailEnd, the existing rail-end tag), V = 11293.237214, the pin's 11293.237214. No other row moved in fillets pin_tests, the fillets corpus, blend_replay or the rig's blend cases.
+
+**Cost.** op-only instructions:u, one core, best of 3, same host: pin 3,812,931,635 (probe with all fixes, blend_ordered, minus the load-only run); scx 4,487,399,732 (difftest case minus empty filter; includes the volume and contract check and the record load, so an upper bound): 1.18x the pin.
+
+**Tests.** Added `runout::tests::a_seam_written_as_a_rational_arc_runs_on_as_its_circle` (a proved quarter arc continues 0.2 rad past its end on its circle; the same points unweighted have no continuation). The pin's test is already ported (PF1160, above); the pin's unit test `a_tangent_seam_s_trim_runs_on_to_the_boundary_at_its_own_rate` covers `trim_runs_on_in`, which scx replaces by the closed-form inversion (not portable: no uv trim run-on). The difftest case is the record-body test. Removed: none.
+
+sampled: none new (the case lands on the existing RailEnd site). retries: none (the arc reading is chosen up front from the seam's curve and the tangent test; `tangent_at`'s existing RD18 PinRetry owing is passed on as before). slow-downs: a NURBS side edge at a run-out end, or a NURBS seam under `past_tangent_seam`, now pays one `as_arc` proof (and in `crossing` one tangent test); before, the first returned at once. No corpus row moved, case-cost not run (per-batch, coordinator). solidcore bugs: none.
+
+pin-shape: the pin runs the seam's straight uv trim on along the support's parameter line to the domain's edge (any surface); scx continues the seam's 3D curve (line/conic/proved arc). The scx-idiom alternative is a support iso line (`scx_surface::IsoCurve`) as the continuation, which would also cover seams on NURBS or procedural supports; no case needs it yet.
+## blend-touch2 port slice 1 as built (12-06): PF1693
+
+Builder blend-touch2, branch `area-blend-touch2-1`. Row PF1693: the pin's #23835 test turns the boss's seam 1e-4 and 1e-3 rad off the touch (r 1, d 0, sides +-x). scx built each at the closed form, but `scx_check` Full reported `EdgesOverlap`: the floor's edge from the touch to the seam vertex (6e-4 and 6e-3 long) lies within the wall rail's reach all along, and is longer than `LONG` reaches.
+
+**Which side was wrong.** The checker. The pin's doc for the test says the touch splits the boss's rail when it is farther than two tolerances from the seam vertex, so the pin's body has the same short edge, and the pin calls it valid. The geometry is a tangent contact: the boss rail (radius 6 on the floor) and the wall rail (a line) share the touch vertex, leave it in one direction and part as `s^2 / 12` (3e-8 at the 1e-4 seam vertex, 3e-6 at the 1e-3 one). Unsplit, the same contact was already no overlap ("a run that starts or stops because the edges part is none"); the split vertex only cut the run short inside the band where the two lie within reach. So the checker was wrong: a vertex splitting an edge must not change the verdict.
+
+**The fix (scx-check `loops.rs`, `Pair::parts`).** A run found by `overlap` from a vertex both edges have to an end of one that the other passes is read once more with the crossing rules: a frame at the shared vertex, the run's two pieces as graphs, one window, `look`. Where it reads `Clear` (`D` leaves the vertex one way, or bends one way and stays within the allowance) the run is a contact and no overlap; the pair goes on to the crossing search as any other. Edges that lie along each other (a boundary that runs back along itself from a vertex, `a_boundary_that_runs_back_along_itself_is_an_overlap`) give `D` no sign, slope or bend, so stay an overlap. A run between two vertices that neither shares (a hole's side on the outline, any gap within one reach) is not touched.
+
+**Tests.** scx-blend `touching_rails::a_boss_round_touching_the_pocket_floor_round_builds_on_every_side` now has the pin's four seam turns 1e-4, -1e-4, 1e-3, -1e-3 at r 1, d 0, sides +-x, as in the pin's test: every pin case of that test is now ported (test-gaps line for PF575's turns closed). scx-check `loops_cross::a_contact_cut_short_by_a_vertex_is_no_overlap`: a plate whose bottom touches a round hole, the hole split 5e-3 and 1e-2 rad either side of the touch, edges recorded 1e-3: clean (fails on main with `EdgesOverlap`). Removed: none.
+
+retries: none. slow-downs: one frame, two graphs and one window per overlap run that starts at a shared vertex and ends at an unshared one (only where such a run is found, which before was a finding); such a pair then runs the crossing search, which the overlap used to skip. Not measured as an op: the change is in the checker only, no op does more work; scx-check's and the touching_rails tests run in the same time. sampled: none. solidcore bugs: none. pin-shape: none.
+## tess-drop1 slice 2 as built (12-07, area-tess-drop1-2): PF1698, a sheet turned over on one face
+
+- face.rs `cracks`: each held use says which way its face's triangles run the edge (its fin
+  sense, turned back where the face's triangles are turned over, `flipped`). Where the two
+  say the same way (a sheet with one face turned over, the pin's `turn_over_listed`), two
+  sides one way and none the other is that edge whole, not a crack. Otherwise the old rule
+  (one each way) holds, so a triangle turned over is still a crack. Fin senses alone are not
+  enough: a solid's plane and cylinder can both use an edge forward. The pin has no crack
+  check; it meshes these sheets.
+- Cost: one more read of an edge's uses (two), per edge with two held uses, not per segment.
+- Tests: `tests/unmeshed.rs` `a_sheet_turned_over_on_one_face_is_drawn_whole`, the three
+  sheets of the SolidCraft report (L, flat, line then arc) at chords 0.05 and 1e-3; it fails
+  on main with `Crack { edge 5 }`.
+## make-sc1 slice 2 as built (12-06, area-make-sc1-2): PF1706, a cornered sweep's corner faces named
+
+SolidCraft (12-07 gist): a sweep round a corner into an arc piece made faces that `SweepFaces`
+named nowhere (square: 12 built, 10 named; circle: 7 built, 4 named). They are the faces
+`sweep::cornered` makes at the corner that are no piece's wall: what the arc run's lead keeps
+past the mitre (a cylinder piece for the circle; a plane piece for the square in the corner's
+plane), and the faces the cutter boxes leave on the mitre plane where the two runs' sections
+there differ (two, facing each way, when the arc leaves the corner's plane). SolidCraft's own
+`cornered` names none of them either; the pin has no cornered sweep (an app route).
+
+`SweepFaces` gains `corners: Vec<CornerFaces>`: per corner (by the piece leaving it) the lead
+faces by `[loop][segment]` and the mitre-plane faces (an open chain's gap fills go there too).
+The lineage follows every piece a cut or a union makes of a face (`kept_all`, `taken_all`),
+where the walls take one. A run cut at both ends has its box faces sorted to a corner by the
+mitre plane nearest the face's plane (a box leaves faces on its mitre plane only). Other sweep
+routes give `corners` empty. Walls, caps and corners now name each face of the body once.
+
+Not in this slice: the circle's body round the out-of-plane corner is not clean for
+`scx_check` (SsiRefused, cylinder x torus at the corner), and the circle round the in-plane
+corner is refused by the runs' union (cylinder lead x torus meeting along the corner's
+tangent ring, "no closed form yet"). Both are scx-ssi cylinder x torus work, left to the next
+slice.
+
+Tests: added `scx-make sweep_corner_faces` (square and circle, both corners; an open chain):
+every face named once. None removed. sampled: none. retries: none. slow-downs: the lineage
+scans the cut's and the union's change lists once per corner face (a few faces per corner);
+not measured beyond the tests. pin-shape: none. Public API change in the swap-time doc.
+## PF1702 as built (12-07, blend-sc1 slice 2)
+
+`Origin::Edge`'s doc (scx-brep changes.rs) says that a new edge named `Edge(e)` is a piece of
+`e`, and that an edge made along `e` but not lying on it names the faces it lies on. That is
+the lineage model's intent: splits follow from same-kind origins, and the pin forbids a
+blend's rails taking the blended edge's attributes (`issue_1462_fillet_attributes.rs`,
+ported as scx-brep's `a_blend_keeps_the_faces_and_drops_the_blended_edge`). scx-blend's
+insert named rails `Edge(f.edge())`, so `split_of(e)` listed the rails as pieces of the
+blended edge and `carry` gave them its data. The doc is right and the code was wrong:
+
+- insert.rs rail pieces and the pole's collapsed rail: `Origin::Face(r.face())`, the support;
+- the vertex where two rails meet: `Origin::Face(support)`;
+- the collapsed rib at a vanishing end: `Origin::Vertex(at)`, as every other rib at a vertex.
+
+The blend face stays `Origin::Edge(e)` (cross-kind, carries nothing). No reader in scx used
+a rail's `Edge` origin (the readers of `Origin::Edge` in scx-blend read faces, or pieces of
+edges the blend did not take). The change for SolidCraft is in the swap-time doc.
+
+- Test: `tests/rail_lineage.rs` `rails_name_the_faces_they_lie_on` (a round and a chamfer on
+  a block's edge: no created edge names the edge, no split of it, the two rails name the
+  two faces each lies on, the blend face names the edge). No test re-expected or removed.
+- sampled: none. retries: none. slow-downs: none (one origin value changed per site).
+  solidcore bugs: none. pin-shape: none.
+## PF1696 as built (12-07)
+
+`scx_step::assemble` `Assembler::write_faces`/`records`: the 46.6 s of the PARABOLA(1.) import
+was the pcurve fit of the parabola edge, which lies 2.83 mm off its cone (its vertices 2.71 mm
+off the curve). The gaps step had already certified that edge past what a body 22 mm across
+carries as accuracy (`BuildError::GapPastBody`, PF1659), but held it until the records
+finished, so the fit ran to its cap first (its aim is the gap plus half the zone, which leaves
+no room) and then refused `Pending{PcurveFit}`. Now, where a face needs the fitter, uses the
+very edge that `GapPastBody` was certified for, and all its loops close, the held refusal is
+returned at once. Narrow on purpose: a loop that does not close (the pin's first refusal),
+a held `PastPatch`, and faces not using the held edge keep the old order and causes, so the
+analytic tests that pin the pin's order of causes are unchanged. The repro now refuses
+GapPastBody in about 7 ms. No tolerance is raised and nothing is sampled; the refusal is the
+existing certified one. Test: `scx-step parabola_off_cone` (hyperbola builds; parabola(1)
+refuses GapPastBody entity 31; focal distance 0 still Malformed). The step_replay count file is
+unchanged. Cause change: a case whose fit would have failed on such an edge now names
+GapPastBody (certified) instead of PcurveFit (a wait); both refuse. None removed.
+sampled: none. retries: none. slow-downs: none (work removed on refusal). solidcore bugs: not
+checked against the pin's run. pin-shape: none.

@@ -262,6 +262,7 @@ fn shared(
         &Rule::of(BooleanOp::Intersect),
         Labels::PLAIN,
         false,
+        scx_brep::op::MergeFaces::KeepOperandEdges,
         doc,
         budget,
         stop,

@@ -678,7 +678,7 @@ pt-881121e785df7fb7#0 built - pin=built -
 pt-881cc27c62e69473#0 built sampled pin=built owed=RibTrace
 pt-88593053d7927aec#0 built sampled pin=built owed=RibTrace
 pt-889bae22f333cd98#0 refused - pin=refused blend_too_large
-pt-88a10d773d5febc5#0 refused - pin=built blend_face_closes_to_point
+pt-88a10d773d5febc5#0 built sampled pin=built owed=RailEnd
 pt-892e7565262982d0#0 built - pin=built -
 pt-893970ef12d60e5d#0 refused - pin=refused blend_via_setback: AtEnd
 pt-89577b2d9fea4f7f#0 built sampled pin=built owed=RibTrace
