@@ -3178,9 +3178,11 @@ fn planes_may_fold(
         .zip(marks.iter().skip(1))
         .map(|(x, y)| 0.5 * (x + y))
         .filter(|&t| kappa(t) * far >= 1.0);
-    // perf: one edge read and station solve per probe, only where `κ far` reaches 1 (the
-    // zero search above is most of this decision's cost: about 4.4G on each of the two
-    // traced peg cases, where the edge route then builds as on main; PF1724 slice report)
+    // perf: the zero searches above and one edge read and station solve per probe, only
+    // where `κ far` reaches 1: the traced case report-peg-front-and-concave-rounds-together-r5
+    // costs 33.04G against main's 20.59G (whole case, its edge route then built as on main),
+    // report-peg-concave-round-then-front-round-r2 26.92G against 26.91G; not yet split
+    // between the searches and the solves (PF1724 slice report, SD row asked)
     let probes: Vec<f64> = at.iter().copied().chain(inside).collect();
     for t in probes {
         match centre(t, budget)? {
