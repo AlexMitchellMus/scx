@@ -53297,6 +53297,15 @@ Slice 1 left the 3-turn fine thread at 2.79e12 instructions:u (29x the pin), and
   `recognize::a_revolved_skew_line_or_circle_is_no_cone`. No test removed. No pin test to port (the pin case is
   BSC1-1's probe).
 - sampled: none. retries: none. slow-downs: none added against the NURBS form of the same case: instructions:u of the whole test process, one core, best of 3, 24.16G for the revolved-line rib vs 24.51G for the NURBS-cone rib (blend-sidecut1 measured the blend alone: 25.0G NURBS, pin 2.89G; neither re-measured here). The ~8x gap to the pin is the b7 route's existing cost, not added here. Main refused this case (setback NotPlanar). solidcore bugs: none. pin-shape: none.
+
+## sc-fix4 port slice 1 as built (12-07, area-sc-fix4-1): PF1791, a mitre holds at any scale
+
+- Case: SolidCraft's arc part at 100x (coordinates about 6000 mm), its tip and arc edges rounded R 200 with `TurnChoice::Mitre`: the mitre's rib march refused (`Declined`), where the same part at 0.2x built. SolidCraft's `corner_blends_hold_at_any_scale` (the SolidCraft kernel's test) asks this at 1x and 100x.
+- Pin -> scx: `rib_march` `Pair::chord` (the pin's two-point march, its midpoint corrector) whole. The pin gives its corrector the plane through the chord's middle square to the chord; scx handed `Pair::correct` the chord vector itself as the plane's normal, unscaled. `solve4`'s singular test (`|d| <= 1e-12 scale^4`) weighs that row against the surfaces' partials, so the determinant carried the chord's length while the scale carried the partials': at 6000 mm a short chord against parameters in the thousands read as singular at the first iteration.
+- Fix: the plane's normal is the chord's unit direction (the step's tangent where the chord is degenerate). The same plane, so the same corrected point; the test no longer depends on the step against the parameters' scale.
+- Tests: `scx-blend` tests/mitre_at_scale.rs `a_mitred_round_holds_at_large_coordinates` (the 100x part at 1x, 0.5x and 0.2x: the volume taken over the scale cubed agrees to 1e-9). No pin test to port (the pin's is in the SolidCraft kernel, not the recorder). Removed: none.
+- Cost: one normalisation per chord; the corrector's iterations are those of the same plane, unchanged. The 100x case was refused and now builds at the 0.2x case's work.
+- sampled: none new (the march is the existing sampled rib trace). retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## PF1775 as built (12-07, area-sc-fix2-3): a rail loft unproved at the wire cap is refused
 - pin `solidcore::sweep::loft_rails::skin_and_certify` (`SweepFailure::RailPastStationCap`) -> `scx_make::loft::guide::rounds` (`LoftRefusal::RailPastStationCap { asked, reached, wires }`; whole). Ledger note added.
 - Case: SolidCraft's `a_hull_side_follows_a_stem_that_turns_tightly` (stem and transom rails, keel and sheer sections, tolerance 0.5). With the sections planar scx returned Ok with the sheet's accuracy raised to 585 mm, the rails 42.8 mm and 581 mm off it; the pin refuses `RailPastStationCap` (after 909 s, 244 wires). With the sections in space both build (scx 0.45 mm proved, the pin in 6.8 s).
