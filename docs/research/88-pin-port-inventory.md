@@ -57293,3 +57293,40 @@ cause the faces give; round sizing on the same edges (r 0.5 to 4) is unchanged (
 - retries: none. slow-downs: none added (one comparison; a point dropped earlier skips its
   search). sampled: the fit stays `FIT_BASIS` (`Owed::FitSize`); no new site. solidcore bugs:
   `fit-empty-ball-where-faces-meet-again`. pin-shape: none.
+
+## ledger-blend-21 slice 3 as built (12-06, area-ledger-blend-21-3): a rail wholly inside another blend's band (#20532)
+
+The pin's `geometry_bands_clear_other_rails` (`session.rs`) refuses where a sample of one
+blend's rail lies inside another's band on a support they share, between that band's rail and
+its edge (#18823, the chord to `r`'s foot), or within `apart` (ten solver tolerances) of that
+edge (#20532 `at_edge_b`). scx judged rails only by where they meet or cross
+(`touch::meetings`); two rails proved apart were left to the room check. On the boss wall
+(`boss_on_disc`: disc r 20 x 10, boss r 10 x 1, bore r 6) both wall rounds at r 0.999 99 have
+parallel rails 1e-5 short of each other's edge, each wholly inside the other's band: main built
+it (no trim failure to send it to the fit) as a body whose volume could not be read (`NoBox`),
+where the pin refuses `TooLarge` 0.5 (`BandsOverlap`).
+
+- Pin -> scx: `geometry_bands_clear_other_rails` band test -> `scx_blend::touch::rail_in_band`
+  with `insert` `bands_clear` (called in `touch_knots` after the meetings), partial: on pairs of
+  rails of two chains on one support whose edges share no vertex and that met nowhere, refused
+  only where every sample of the rail is inside (then `InsertError::BandsCross`, which
+  `blend_turned` sizes by `bands_fit` as for crossing rails: 0.5 here, as the pin). The pin's
+  any-sample refusal and its exceptions near free and corner ends, past ends and along run-ons
+  (#22798, #19967, #24996, #16654) are not ported: a first any-sample version refused three
+  built cases (tab-ring corner rounds, a full round touched by a third, a hundred-span law).
+  `tol` is the resolution's approximation tolerance (the pin's solver `approx_tol_3d`), `apart`
+  the pin's ten of them.
+- Results: boss wall r 0.999 99 refused `TooLarge` 0.5 (was built, unreadable); r 1.0
+  `BandsCross` (was `Trim`); r 0.6, 0.99 unchanged `TooLarge` 0.5; r 1.000 01 unchanged
+  `Unrolled`. `tab_ring_mitre` lens hole (rim rail wholly inside the chain's band) is now refused
+  `BandsCross` before the build (was `BreaksThrough`); both refusals, the pin `NoRoom`.
+- Tests: ported the pin's `rounds_as_high_as_a_boss_wall_on_both_its_edges_are_refused`
+  (`bands_cross.rs`, with `boss_on_disc`). Changed on purpose: `tab_ring_mitre.rs`
+  `rounds_overlapping_past_a_tab_corner_are_refused` also accepts `BandsCross`. None removed.
+- retries: none. sampled: the band test is at 32 samples (the pin's is sampled too); it only
+  refuses, so no result owes it. slow-downs: per pair of rails of two chains on one support, 32
+  samples with three curve drops each (closed form for lines and circles). Measured (instructions:u, one core, best of 3, call
+  toggled): boss wall r 0.4 both rounds plus two hole rims 12 apart r 1, 73.880M -> 73.898M
+  (+17k, +0.02%); `// perf:` at `bands_clear`.
+  solidcore bugs: none. pin-shape: none.
+

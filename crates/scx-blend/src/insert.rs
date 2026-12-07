@@ -7460,6 +7460,90 @@ impl Insert<'_> {
         Ok(rails)
     }
 
+    /// The pin's band test (`geometry_bands_clear_other_rails`, #18823, #20532,
+    /// [`crate::touch::rail_in_band`]) on every pair of rails of two chains' blends on one
+    /// support whose edges share no vertex and that [`crate::touch::meetings`] found to meet nowhere:
+    /// a rail wholly inside the other's band is refused [`InsertError::BandsCross`] there,
+    /// which the caller sizes by the bands' fit (`bands_fit`, the pin's
+    /// `refuse_overlapping_bands`), as it sizes rails that cross. Pairs whose edges share a
+    /// vertex (a chain's neighbours, a corner's) are the corner's and the meetings'.
+    ///
+    /// perf: per pair of rails on one support, 32 samples with three drops each; a pair of
+    /// straight or circular rails drops in closed form (the boss wall's two rounds and two
+    /// hole rims: +17k instructions:u of 73.9M, +0.02%).
+    fn bands_clear(
+        &self,
+        all: &[Vec<BlendFace>],
+        meetings: &crate::touch::Met,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let tol = self.body.resolution().approx().mm();
+        let faces: Vec<(usize, usize, &BlendFace)> = all
+            .iter()
+            .enumerate()
+            .flat_map(|(c, got)| got.iter().enumerate().map(move |(i, f)| (c, i, f)))
+            .collect();
+        let edge_of = |e: EdgeId| {
+            let edge = self.body.edge(e)?;
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return None;
+            };
+            Some(((curve, *interval), [edge.start().id(), edge.end().id()]))
+        };
+        let met = |a: [usize; 2], b: [usize; 2]| {
+            meetings.at.iter().any(|m| {
+                let (x, y) = ([m.a.chain, m.a.face], [m.b.chain, m.b.face]);
+                (x == a && y == b) || (x == b && y == a)
+            })
+        };
+        for (i, &(ca, fa, a)) in faces.iter().enumerate() {
+            for &(cb, fb, b) in faces.iter().skip(i + 1) {
+                let (Some((edge_a, ends_a)), Some((edge_b, ends_b))) =
+                    (edge_of(a.edge()), edge_of(b.edge()))
+                else {
+                    continue;
+                };
+                // one chain's faces are one blend's (a law's spans, a chain's edges)
+                if ca == cb
+                    || a.edge() == b.edge()
+                    || ends_a.iter().any(|v| ends_b.contains(v))
+                    || met([ca, fa], [cb, fb])
+                {
+                    continue;
+                }
+                for ra in a.rails() {
+                    for rb in b.rails() {
+                        if ra.face() != rb.face() || ra.is_pole() || rb.is_pole() {
+                            continue;
+                        }
+                        let inside = match crate::touch::rail_in_band(
+                            rb, ra, edge_a, tol, budget, self.stop,
+                        ) {
+                            Ok(None) => {
+                                crate::touch::rail_in_band(ra, rb, edge_b, tol, budget, self.stop)
+                            }
+                            other => other,
+                        }
+                        .map_err(|e| match e {
+                            TouchError::Exhausted(x) => InsertError::Exhausted(x),
+                            _ => InsertError::Stopped,
+                        })?;
+                        if let Some(at) = inside {
+                            return Err(InsertError::BandsCross {
+                                edges: [a.edge(), b.edge()],
+                                face: ra.face(),
+                                at,
+                                past_ends: Vec::new(),
+                                near_ends: Vec::new(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The vertices where rails of two blends meet on one support ([`crate::touch`], row
     /// `LP1-NG7`), each with the rail it splits: a meeting at one rail's end splits the
     /// other there, at that end's vertex; one inside both splits both at a new vertex.
@@ -7533,6 +7617,7 @@ impl Insert<'_> {
                         }
                     }
                 })?;
+        self.bands_clear(all, &meetings, budget)?;
         // a pair that meets at no vertex has none to record what it owes: each rail's own
         // first one does
         for rail in meetings.open.into_iter().flatten() {
