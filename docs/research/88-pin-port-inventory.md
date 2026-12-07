@@ -49595,6 +49595,23 @@ PF1577 (tier S, BB2), the screwed bar cases. Branch area-ssi46-1.
 - Tests: `screw_plane_tests::a_quartic_crossing_a_side_at_a_shallow_angle_is_cut_back_to_it` (fails on main: the closed form gave `None`). None removed. scx-ssi 398 pass; scx-make screw/thread/sweep/knurl 340 pass; t_rig screw cases unchanged (1 built truth, 4 unsupported #4).
 - Pin mapping: none (beyond the pin, whose SMLib general intersector reads the pair on the net). No ledger keys.
 - sampled: none. retries: none (the new test decides the cut up front; the general way on its failure is the existing route choice, not a retry). slow-downs: not measured; the added sign test runs only on bits that formerly went the general way, and no main case reaches it (screw rig cases unchanged). pin-shape: none. solidcore bugs: none.
+
+## PF670 boolean49 slice 1 as built (12-06, area-boolean49-1): edge-level R2, band rim stretches between ruling ends
+
+Follows boolean48's WIP (the coordinator's 12-07 ruling, PF670 slice 2: inside an R2 band an edge's crossing with the other wall is an Overlap over the band; band.rs is the one source; no new constant).
+
+- scx-ssi: `band.rs` `resolved`, `ends`, `span` and `holds` factored out of `bands` (one decision); `quadric.rs` `Parallel::of` and `crossings_of` shared with `parallel`; new `scx_ssi::analytic::in_band`.
+- scx-boolean `contact.rs` `ef`: a Crossing hit of an edge inside a band of its own wall and the other face makes no contact (the edge lies on that wall over the band).
+- scx-boolean `faceface.rs` `edge_end`, band case: the rim stretch from a ruling end runs to the merged point next to it (as before) or to the foot on the rim of another of the pair's ruling ends (`rulings`, every band ruling's two ends). A stretch that holds a third ruling foot leaves the band and is not taken; on a closed rim (a circle) the way round past the rim's ends is taken where the direct way leaves the band, as two spans (`EdgeEnd::spans`). Both ends of one band read the same stretch whichever comes first, so the seeds pass and operand order agree. Non-band ends are unchanged (one way, same middle and gap tests).
+- Cause of the tp-order Trace found on the way: a ruling end's stretch to the rim's seam vertex at t = 0 was read as [0, 330 deg], the long way round through the other band, whose middle passed the middle test; the third-ruling test refuses it and the closed-rim way takes [330, 360] deg.
+
+Rows (96: d x shank/screw x U/S/I x both orders; main b355a46e6 per boolean48's trace): d 1.1e-5, 1.2e-5, 1.5e-5 and 2e-5: union and both cuts build for the shank and the screw, in both orders (32 rows; main built 5 of them: 2e-5 shank pt-S, tp-S and U both orders, 1.5e-5 shank pt-S), each within the band bound (dv 5.8e-5, 4.8e-5, 3.4e-5, 2.4e-5 against 2.1e-4, 1.8e-4, 1.3e-4, 9.4e-5), contract clean. Common: ThinnerThanResolution at every d < 2.5e-5 (as main). d 1e-5: unchanged (U Defect(Build), S built, I ThinnerThan). d >= 2.5e-5: exact as main. scx-boolean + scx-ssi tests: 1168 pass (boxes_a_hair_apart x2 and ops_cases::a_bore_starting_at_a_clipped_spheres_rim included; slice 1's split_across stays dropped). t_rig passes locally.
+
+Cost (instructions:u, one core, best of 3, same host): d 3e-5 non-band test 1.3472e9 main -> 1.3475e9 (+0.02%); the 2e-5 shank rows main built 2.364e9 -> 2.078e9 (0.88x); the new test (48 Booleans with volumes and contracts) 2.72e10. The pin is no guide on these (PF670's row: not manifold 1.2 to 2.0 zones).
+
+Tests: added `interference::a_screw_off_its_hole_within_its_bands_is_built_in_both_orders` (d 1.1e-5 to 2e-5, shank and screw, U and S both orders within the band bound, common refused ThinnerThanResolution). Outside a band crossings still contact: `a_screw_off_its_hole_by_three_zones_keeps_its_exact_crossings` (d 3e-5) and scx-ssi's above-the-bar test stand. No test removed; boolean48's zz_ probes removed before landing.
+
+sampled: none. retries: none. slow-downs: none measured (above); batch case-cost by the coordinator. solidcore bugs: none new. pin-shape: none (scx design per the ruling; the pin has no band).
 ## PF513 check19 slice 1 as built (12-06, area-check19-1): the seam cost is gone on main, no code
 
 - Re-checked on main 3791b0eb8 with PF508's unfinished `replace.rs` (1084d2d15) carried onto a scratch branch, which is what makes the offset bodies (PF508 itself stays parked, post-parity). Each PF513 body is offset with `Join::Extend` (the grown ones' round join still refuses at convexity, PF514), then given the full check (`Scope::Full`):

@@ -465,3 +465,51 @@ fn a_shank_off_its_hole_by_under_three_zones_is_built_where_main_built_it() {
         }
     }
 }
+
+/// A plain shank and a screw off the hole by 1.1 to 2 zones (1e-5, PF670 edge-level R2, the
+/// coordinator's 12-07 ruling): inside a band the hole's rims cross the shank's wall at no
+/// determined place, and each rim's stretch in the band runs between the band's two ruling
+/// ends (on a rim circle, the way round that stays inside the band, past the rim's seam
+/// vertex). The plate less the tool and their union are built in both orders, each within the
+/// bands' area times the zone of the crescent's closed form and passing its contract; the
+/// common part, nowhere thicker than two zones, is refused as thinner than the resolution.
+#[test]
+fn a_screw_off_its_hole_within_its_bands_is_built_in_both_orders() {
+    for d in [1.1e-5, 1.2e-5, 1.5e-5, 2e-5] {
+        let (plate, tools) = seated(d);
+        let (r, h) = (SHANK, d / 2.0);
+        let lens = 2.0 * r * r * fmath::acos(h / r) - d * (r * r - h * h).sqrt();
+        let want = 3.0 * (PI * r * r - lens);
+        let bound = band_bound(d);
+        for (tool, x) in tools.iter().zip(["shank", "screw"]) {
+            let [vp, vt] = [volume(&plate), volume(tool)];
+            let near = |got: f64, want: f64, what: &str| {
+                assert!(
+                    (got - want).abs() <= bound,
+                    "{d} {x} {what}: {got}, {want}, bound {bound}"
+                );
+            };
+            for (a, b, va) in [(&plate, tool, vp), (tool, &plate, vt)] {
+                near(volume(&built(a, b, BooleanOp::Subtract)), va - want, "rest");
+                near(
+                    volume(&built(a, b, BooleanOp::Union)),
+                    vp + vt - want,
+                    "union",
+                );
+                let doc = Document::default();
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let common = boolean(a, b, BooleanOp::Intersect, &mut cx).map(|_| ());
+                assert!(
+                    matches!(
+                        common,
+                        Err(BooleanError::Refused(
+                            BooleanRefusal::ThinnerThanResolution { .. }
+                        ))
+                    ),
+                    "{d} {x} common: {common:?}"
+                );
+            }
+        }
+    }
+}
