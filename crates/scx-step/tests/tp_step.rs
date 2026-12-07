@@ -8515,3 +8515,58 @@ fn a_straight_spline_edge_whose_vertices_lie_off_it_is_read_on_its_line() {
         Err(BuildError::Degenerate { .. })
     ));
 }
+
+/// The pin's `seat_seam_trims` case: a file seam fitted a sliver inside its surface's base
+/// period (the tube's net turned a little about its axis, so the seam line the file writes at
+/// angle 0 lies just inside the period's start or end). The pin seats such trims on the
+/// period's line because its seam completion deletes and inserts the seam again; the
+/// assembler keeps the file's seam where its feet put it and inserts nothing, so the tube
+/// imports closed with the volume of the tube whose seam is on its line.
+#[test]
+fn a_spline_tube_whose_seam_lies_a_sliver_inside_its_period_imports_closed() {
+    let base = include_str!("data/spline_tube_top_vertex_off_seam.step").replace(
+        "#251=CARTESIAN_POINT('',(10.000000000000,0.000100000000,20.500000000000));",
+        "#251=CARTESIAN_POINT('',(10.000000000000,0.000000000000,20.500000000000));",
+    );
+    // Turned by `a` (radians, a quarter turn one unit of the surface's `u`, the period 4): the
+    // sliver is `a / (pi / 2)` of `u`, both under the pin's 1e-3 of the period.
+    for a in [1e-4, -1e-4, 1e-3, -1e-3] {
+        let (s, c) = (fmath::sin(a), fmath::cos(a));
+        let text: String = base
+            .lines()
+            .map(|line| {
+                let Some(rest) = line.strip_prefix('#') else {
+                    return format!("{line}\n");
+                };
+                let Some((id, coords)) = rest.split_once("=CARTESIAN_POINT('',(") else {
+                    return format!("{line}\n");
+                };
+                let id: u32 = id.parse().unwrap();
+                if !(100..=125).contains(&id) {
+                    return format!("{line}\n");
+                }
+                let xyz: Vec<f64> = coords
+                    .trim_end_matches("));")
+                    .split(',')
+                    .map(|x| x.parse().unwrap())
+                    .collect();
+                let (x, y) = (xyz[0] * c + xyz[1] * s, -xyz[0] * s + xyz[1] * c);
+                format!(
+                    "#{id}=CARTESIAN_POINT('',({x:.15},{y:.15},{:.15}));\n",
+                    xyz[2]
+                )
+            })
+            .collect();
+        let b = built(&parse(&text).unwrap().exchange);
+        assert_eq!(b.kind, SolidOrSheet::Solid, "{a}");
+        assert_eq!(counts(&b)[2], 3, "{a}");
+        // The tube turned is the same tube to within its cubic circle's change under the
+        // turn (under 1e-6 mm here): the volume of the seam-on-line import.
+        assert!((vol(&b) - 6284.944665).abs() <= 1e-4, "{a}: {}", vol(&b));
+        assert!(
+            !b.notes.iter().any(|n| matches!(n, Note::OntoSeam { .. })),
+            "{a}: {:?}",
+            b.notes
+        );
+    }
+}

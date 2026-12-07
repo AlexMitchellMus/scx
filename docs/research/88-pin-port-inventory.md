@@ -57064,3 +57064,23 @@ pin-shape: none. `p1::edgeuse_across_collapsed_face` keeps partial (its earlier 
   - spline ellipsoid slit: 6933.105M -> 6933.110M.
   - Work added: two curve points per open edge. The straightness scan runs only where both vertices are far.
 - sampled: none. retries: none (each branch is decided up front from the feet and the gaps). slow-downs: those above, at most +0.06%. solidcore bugs: none (the one-far-vertex refusal is the pin's 1 mm SMLib cap, recorded as a departure, not a new docs/12 entry). pin-shape: none.
+
+## ledger-io-5 slice 3 as built (12-06, area-ledger-io5-3): the last io partials checked (seat_seam_trims, finish_as_given, face_pcurves)
+
+Test and ledger slice. No kernel code changed.
+
+- **`seat_seam_trims` -> replaced.** The pin puts a file seam's two trims on the base period's lines when they lie a sliver inside it (within 1e-3 of the period, and within the edge's tolerance under an enclosed bound). The pin needs this because its seam completion deletes such a seam and inserts it again, and that insertion can leave a loop a period short. The assembler inserts no file seam again: it keeps the seam's uses where their feet put them. So there is nothing to seat.
+  - Case: `tp_step::a_spline_tube_whose_seam_lies_a_sliver_inside_its_period_imports_closed`. The spline tube's net is turned 1e-4 and 1e-3 rad either way about its axis, which puts the file's seam line a sliver inside the period's start or its end.
+  - Each import is closed with 3 faces. The volume is the seam-on-line import's 6284.944665, within 1e-4. No `OntoSeam` move is made.
+  - The pin's unit test (`a_trim_is_seated_only_under_an_enclosed_bound_within_the_tolerance`) is on its post-record pcurves, which have no scx twin, so it is not ported.
+- **`finish_as_given` -> ported.** Its two open parts are closed:
+  - the #26236 straight-spline read (slice 2);
+  - `seat_seam_trims` (above).
+  - Its other callees are all in the ledger as ported, replaced or not-needed.
+- **`face_pcurves` -> ported.** One difference from the pin is left, and it is by design. A general revolution (the parabolic barrel of #25659) stays on its exact file nets, where the pin builds a `PlacedRevolution`.
+  - Test: `analytic::the_barrel_halves_on_their_nets_are_one_revolution` proves that the barrel's two halves, on their nets, are one `same_revolution` with one outward side, so SolidCraft groups them as it does on the pin.
+  - The same net with its outward side turned is not the same revolution, and neither is a flatter barrel over the same rims.
+- **Surface rows from slice 1.** `collapse::iso_reach`, `clamped_end` and `clamped_row_reach` move from replaced to ported (`NurbsSurface::iso_reach`). Their notes said the excursion answer and the clamped-row read were not ported; slice 1 ported both.
+- Left in io: the five `kernel.rs` big-net volume-sign rows (`sign_cells_estimate`, `over_budget` and the control counters). The pin refuses a shell up front when its estimate passes 16384 cells. scx runs `volume_sign` under the build's `Budget`. Whether an up-front estimate is wanted is a budget-design question for the coordinator.
+- CI time: the two tests add about 3 s to the tests job (`tp_step` 2.5 s, 4 imports; `analytic` 0.5 s).
+- sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
