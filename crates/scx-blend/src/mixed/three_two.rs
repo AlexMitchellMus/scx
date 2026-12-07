@@ -30,10 +30,12 @@
 //! is the pin's rational quadratic, the section arc's control points each carried along
 //! the axis to its share of the line, the middle one to the ends' mean (the pin's stations
 //! on the stair, exactly); on a torus the line's exact image. These meet at `fv1` and
-//! `fv2` at an angle. A round on any other surface keeps its section by the plane `P`
-//! through `Eu`'s line and `fv1`, closed form where the analytic section has one, else
-//! marched between its two end feet ([`Owed::ThreeTwoRib`]); its pieces are their exact
-//! rational Bezier forms.
+//! `fv2` at an angle. A round on any other surface keeps its section by the pin's plane
+//! for a cross-section rib (`create_uv_curve`'s plane branch, `rib_plane`): through the
+//! rib's two ends, square to the round's own section plane at the side end as near as the
+//! chord between the ends lets it (row `PF1683`), closed form where the analytic section
+//! has one, else marched between its two end feet ([`Owed::ThreeTwoRib`]); its pieces are
+//! their exact rational Bezier forms.
 //!
 //! **The face (`PF1104`).** The pin's three-sided patch (`create_corner_patch_3x2`, then
 //! `create_corner_patch_default` with a degenerate vertex: `corner_blend_4`'s Coons patch of
@@ -46,7 +48,7 @@
 //! twists, so the ribs are Sampled ([`Owed::MixedCorner`]; a marched rib keeps
 //! [`Owed::ThreeTwoRib`]): on the stair the bare patch's seams turn by up to 15 degrees
 //! against the convex round, 11 against the concave one and 35 against the wall, where the
-//! plane `P` creased by 90 to 135. As the pin's WR-547 (`make_coons_patch_tangent_to_sides`,
+//! plane through `Eu`'s line and `fv1` creased by 90 to 135. As the pin's WR-547 (`make_coons_patch_tangent_to_sides`,
 //! `PF1119`) the patch is then refined and its side rows projected into the sides' tangent
 //! planes ([`super::tangent_sides`]), to under 0.1 degrees on the stair. No exact fill is
 //! possible here yet: scx-make's `n_sided_tangent` is not
@@ -65,12 +67,15 @@
 //! other side face's surface (the pin's `calc_rail_int_edgeuse` and
 //! `calc_rail_int_extended_edgeuse`, the latter's tangent extension unneeded on an analytic
 //! surface), read along `Eu` by its turn nearest `V`; `fv1` on a curved `T` is the rails'
-//! crossing by their own feet (`calc_rail_int_rail`), and `P` is the plane through `fv2`,
-//! `fv0` and `fv1`. A marched rib keeps its march's pcurve on the round, and a traced rail is
-//! trimmed along itself. The route is chosen up front from `Eu`'s and `T`'s geometry, not
-//! after a failure. Where the pin's fields cross a side's own direction the patch folds
-//! (the normal turns against the side's support along it, [`ThreeTwoStep::Folded`]); that is
-//! refused by name, as a route not built yet. Any other shape (a free-form `Eu`, rails
+//! crossing by their own feet (`calc_rail_int_rail`). A marched rib keeps its march's pcurve
+//! on the round, and a traced rail is trimmed along itself. The route is chosen up front from
+//! `Eu`'s and `T`'s geometry, not after a failure. The rib's plane is the pin's: an earlier
+//! port cut every rib by the one plane through `fv2`, `fv0` and `fv1`, which leans across
+//! the cross round, so the pin's field (the extended rib's end tangent, projected) turned
+//! against the round halfway down that rib and the patch folded; on the pin's plane it
+//! does not (pt-72731fcb, pt-7985d500, the pin's own bodies checked the same way). Where the
+//! patch still folds (the normal turns against a side's support along it,
+//! [`ThreeTwoStep::Folded`]) the corner is refused by name. Any other shape (a free-form `Eu`, rails
 //! that are not lines or circles on a plane `T`, a section with no exact Bezier form) is
 //! refused by name.
 
@@ -157,8 +162,8 @@ pub enum ThreeTwoStep {
     },
     /// Over a curved `Eu` or `T`, the patch's normal turns against a side's support along
     /// the side (`side`: 0 the extended round's rib, 2 the cross round's, 3 the contact):
-    /// the pin's tangent field crosses the side's own direction, so the patch folds. A fill
-    /// that stays regular there is a route not built yet.
+    /// the pin's tangent field crosses the side's own direction, so the patch folds. No
+    /// traced case reaches it since the ribs take the pin's plane (row `PF1683`).
     Folded {
         /// The patch side.
         side: usize,
@@ -424,18 +429,16 @@ pub(crate) fn corner(
     if away.length() <= tol || (fv0 - vp).length() <= tol || (fv2 - vp).length() <= tol {
         return Err(refuse(ThreeTwoStep::NoRoom));
     }
-    let normal = d.cross(away);
-    let plane = Plane::new(Frame::new(o, normal, d).ok_or_else(|| refuse(ThreeTwoStep::NoRoom))?);
-    let ps = Surface::Plane(plane);
 
     // the ribs, each from fv1: the cross round's to fv0, the extended one's to fv2; the pin's
-    // on a cylinder or torus round, else the section by the plane (module docs)
+    // on a cylinder or torus round, else the round's section by the pin's plane through the
+    // rib's ends (module docs)
     let section = |edge: EdgeId| refuse(ThreeTwoStep::Section { edge });
     let side = |r: &Round, end: Point3, budget: &mut Budget| {
         let (c, rec, on) = if let Some(c) = pin_rib(plan, r, [end, fv1])? {
             (Some(c), None, None)
         } else {
-            let m = rib(r, &plane, &ps, [end, fv1], tol, res, budget, stop)?;
+            let m = rib(r, [end, fv1], tol, res, budget, stop)?;
             // a marched section's pcurve, moved onto the side's [0, 1] from fv1
             let on = match m.on_round {
                 Some(pc) => {
@@ -1116,14 +1119,103 @@ fn pin_rib(plan: &Plan, r: &Round, ends: [Point3; 2]) -> Result<Option<Crv>, Cor
     Ok(Some(algebra::unit_weights(&c).map_err(fill)?))
 }
 
-/// The round `r`'s section by `plane` between `ends` (on its side rail, then on `T`): the
-/// closed form where the analytic section has one, else the march between the ends,
-/// Sampled ([`Owed::ThreeTwoRib`]).
-#[allow(clippy::too_many_arguments)]
+/// The plane of a round's cross-section rib between `ends`, the pin's
+/// (`fillet_geom::p4::create_uv_curve`'s plane branch, for a rib whose ends are not on one
+/// parameter line of the round): through the ends, its normal `(z x d) x d` for the chord's
+/// direction `d` and the round's direction `z` at the side end `side` (its uv on the round),
+/// so the plane holds the chord and stands as near square to the round as the chord lets
+/// it. `z` is a cone's axis (the pin's), else the normal of the round's own section through
+/// `side` (the pin's spine tangent there: the plane of the round's `u` parameter line, read
+/// through three of its points). Where the ends lie on one section the plane is that
+/// section's. `None` for ends closer than `tol`, a section with no plane (three points on a
+/// line, as a chamfer's) or a `v` direction not bounded.
+fn rib_plane(round: &Surface, ends: [Point3; 2], side: Point2, tol: f64) -> Option<Plane> {
+    let chord = ends[1] - ends[0];
+    let len = chord.length();
+    if len.is_nan() || len <= tol {
+        return None;
+    }
+    let d = chord * (1.0 / len);
+    let z = if let Surface::Cone(c) = round {
+        c.frame().z().as_vec()
+    } else {
+        let scx_num::domain::ParamDomain::Bounded(v) = round.domain().v else {
+            return None;
+        };
+        let at = |t: f64| round.point(Point2::new(side.x, t));
+        let (a, m, b) = (at(v.min()), at(0.5 * (v.min() + v.max())), at(v.max()));
+        (a - m).cross(b - m)
+    };
+    let normal = z.cross(d).cross(d);
+    Frame::new(ends[1], normal, d).map(Plane::new)
+}
+
+/// Spans a marched rib is refitted with ([`coarse`]), fewest first.
+const RIB_SPANS: [usize; 5] = [8, 16, 32, 64, 128];
+
+/// The marched rib `curve` and its pcurve `pc` on `round`, both over `over`, refitted as the
+/// cubics through `n + 1` evenly spaced points of each, for the fewest `n` of [`RIB_SPANS`]
+/// whose fit stays within `within` of the march at each span's quarter points (the curve, and
+/// the round at the pcurve), with that largest distance; else the march as it is and `0`.
+/// The march places a point wherever its polyline leaves the surfaces by its tolerance, so a
+/// patch with it for a side takes every one of its points for a knot each way (row `PF1683`:
+/// hundreds of spans each way where the pin's patch has tens); the refit keeps the section
+/// to its tolerance on a few even spans, as the pin's fitted section (`calc_cross_section`).
+fn coarse(
+    curve: &Curve,
+    pc: &Curve2,
+    over: Extent1d,
+    round: &Surface,
+    within: f64,
+) -> (Curve, Curve2, f64) {
+    for n in RIB_SPANS {
+        let ts: Vec<f64> = (0..=n)
+            .map(|k| over.min() + over.length() * (k as f64 / n as f64))
+            .collect();
+        let p3: Vec<[f64; 3]> = ts
+            .iter()
+            .map(|&t| {
+                let p = curve.point(t);
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        let p2: Vec<[f64; 2]> = ts
+            .iter()
+            .map(|&t| {
+                let q = pc.point(t);
+                [q.x, q.y]
+            })
+            .collect();
+        let (Some(c3), Some(c2)) = (
+            crate::rib_march::cubic(&p3, &ts),
+            crate::rib_march::cubic(&p2, &ts),
+        ) else {
+            continue;
+        };
+        let (c3, c2) = (Curve::Nurbs(Arc::new(c3)), Curve2::Nurbs(Arc::new(c2)));
+        let mut worst = 0.0_f64;
+        for w in ts.windows(2) {
+            let &[a, b] = w else { continue };
+            for f in [0.25, 0.5, 0.75] {
+                let t = a + f * (b - a);
+                let m = curve.point(t);
+                worst = worst
+                    .max(c3.point(t).distance(m))
+                    .max(round.point(c2.point(t)).distance(m));
+            }
+        }
+        if worst <= within {
+            return (c3, c2, worst);
+        }
+    }
+    (curve.clone(), pc.clone(), 0.0)
+}
+
+/// The round `r`'s section between `ends` (on its side rail, then on `T`) by the pin's plane
+/// ([`rib_plane`]): the closed form where the analytic section has one, else the march
+/// between the ends, Sampled ([`Owed::ThreeTwoRib`]).
 fn rib(
     r: &Round,
-    plane: &Plane,
-    ps: &Surface,
     ends: [Point3; 2],
     tol: f64,
     res: Resolution,
@@ -1155,6 +1247,8 @@ fn rib(
         }
         *slot = pc.point(t);
     }
+    let plane = &rib_plane(&r.surface, ends, uv_b[0], tol).ok_or(bad)?;
+    let ps = &Surface::Plane(*plane);
     let mut uv_p = [Point2::new(0.0, 0.0); 2];
     for (slot, p) in uv_p.iter_mut().zip(ends) {
         let foot = ps
@@ -1234,10 +1328,12 @@ fn rib(
                 Err(Miss::Stopped) => return Err(CornerError::Stopped),
                 Err(Miss::Declined) => return Err(bad),
             };
-            let acc = Accuracy::new(Length::from_mm(m.gap.max(f64::EPSILON))).ok_or(bad)?;
             let [on_round, _] = m.on;
+            let (curve, on_round, fit) =
+                coarse(&m.curve, &on_round, m.over, &r.surface, res.approx().mm());
+            let acc = Accuracy::new(Length::from_mm((m.gap + fit).max(f64::EPSILON))).ok_or(bad)?;
             Ok(Made {
-                curve: m.curve,
+                curve,
                 over: m.over,
                 on_round: Some(on_round),
                 sampled: Some(Arc::new(Recorded {
@@ -1253,6 +1349,35 @@ fn rib(
 
 #[cfg(test)]
 mod tests {
+    /// A marched rib refits on the fewest even spans that keep to the march (row
+    /// `PF1683`): a straight section on a plane takes the first count, its fit within
+    /// rounding of the march and of the plane; a tolerance nothing meets keeps the march.
+    #[test]
+    fn a_marched_rib_refits_on_few_even_spans() {
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .expect("a frame");
+        let plane = Surface::Plane(Plane::new(frame));
+        let a = Point3::new(0.3, -0.2, 0.0);
+        let b = Point3::new(2.0, 1.5, 0.0);
+        let curve = Curve::Line(Line::new(a, b - a).expect("a line"));
+        let (ua, ub) = (Point2::new(a.x, a.y), Point2::new(b.x, b.y));
+        let pc = Curve2::Line(Line2::new(ua, ub - ua).expect("a line"));
+        let over = Extent1d::new(0.0, 1.0).expect("a range");
+        let (c, p, fit) = coarse(&curve, &pc, over, &plane, 1e-9);
+        assert!(matches!(c, Curve::Nurbs(_)) && matches!(p, Curve2::Nurbs(_)));
+        assert!(fit <= 1e-12, "{fit}");
+        if let Curve::Nurbs(n) = &c {
+            // the cubic through 9 even points: 4 + 5 + 4 knots
+            assert_eq!(n.knots().len(), 13);
+        }
+        let (c, _, fit) = coarse(&curve, &pc, over, &plane, -1.0);
+        assert!(matches!(c, Curve::Line(_)) && fit == 0.0);
+    }
+
     use super::*;
     use scx_curve::Circle;
     use scx_num::frame::Sense;

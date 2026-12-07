@@ -1970,8 +1970,8 @@ fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
 /// sheet off the surface (0.37 mm from the net row at the run's start), so the rail was
 /// refused as off its support (`geom_rail_off`). The support is now unrolled across its
 /// period, the end a knot line the march crosses, and the rail lies on the surface. Both now
-/// reach the mixed corner at v8, whose unblended edge is not a line: the pin's corner over a
-/// curved edge is not built yet, so they are unsupported there, not refused at the rail.
+/// reach the mixed corner at v8 and build there (row PF1683: the ribs' plane is the pin's and
+/// a marched rib is refitted on even spans), keeping scx's contract.
 #[test]
 fn a_rail_run_on_across_a_periodic_net_s_end_stays_on_it() {
     let dir = pt_corpus();
@@ -1982,12 +1982,10 @@ fn a_rail_run_on_across_a_periodic_net_s_end_stays_on_it() {
         let cs = calls_in(&dir, |n| n.contains(key));
         let c = cs.first().expect("the case is in the pin tests' corpus");
         let land = scx_run(c);
-        assert_eq!(land.category(), "unsupported", "{key}: {}", land.why());
-        assert!(
-            land.why().contains("blend_corner_solve"),
-            "{key}: {}",
-            land.why()
-        );
+        assert_eq!(land.category(), "built", "{key}: {}", land.why());
+        if let Land::Built { contract, .. } = &land {
+            assert!(contract.is_ok(), "{key}: {contract:?}");
+        }
     }
 }
 

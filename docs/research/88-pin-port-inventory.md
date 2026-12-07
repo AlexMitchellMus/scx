@@ -50994,6 +50994,52 @@ blend-split-a8 (it fails on main).
 **Route.** The pin builds the corner over a curved unblended edge with the same topology (`make_3x2_mixed_corner_topology`): fv0 where the cross round's side rail meets Eu (`calc_rail_int_edgeuse`), fv2 where the extended round's side rail meets the cross-side face extended (`calc_rail_int_extended_edgeuse`), and the side fv2-fv0 along the extended faces' meeting (`calc_edge_on_extended_edge`) joined with Eu (`create_corner_patch_3x2`). In scx, Eu may be a conic between two analytic faces. Their meeting continued past V is the conic itself, so the side is the conic's exact piece through V, and each hit is the side rail's intersection with the other side face's own surface. A curved T takes fv1 from the rails' crossing by their feet. A marched rib keeps its march's pcurve, and a traced rail is trimmed along itself. The insert's re-ending of a side edge now reads a closed curve's foot on the turn of the edge's interval.
 
 **Result.** 72731fcb and 7985d500 (with blend-pt6's unroll) now solve and insert the corner at v8. The pin-shaped patch (its tangent field from the extended rib's end tangent, which here lies almost along the cross round's normal halfway down its rib) folds along the cross rib, so the body's side check failed. Over a curved Eu or T the patch's normal is now read against each side's support, and a fold is refused Unsupported (`mixed_3x2_folded`). The cases stay Unsupported at v8 (blend_corner_solve). A regular fill there is the open part of PF1683.
+## blend-mixed2 port slice 1 as built (12-06): PF1683 rest, the 3x2 corner patch regular
+
+**The pin is regular.** Run on both cases (pin 303f928276, sizes 1.0 and 1.5), the pin's body
+keeps scx's contract and its corner patch's normal keeps its side along every side; its only
+turns are at the degenerate fv0 pole, as scx's patch has. So the fold was scx's, not a pin bug
+(solidcore bugs: none).
+
+**What differed.** blend-mixed1 cut both ribs of a non-cylinder/torus round by one plane through
+fv2, fv0 and fv1. The pin cuts each rib by its own plane (`fillet_geom::p4::create_uv_curve`'s
+plane branch): through the rib's two ends, normal `(z x d) x d`, `d` the chord, `z` a cone's axis
+or the spine tangent (`crv_deriv`) at the rail-end vertexuse. The shared plane leans across the
+cross round, so its rib bent and the field projected from the extended rib's end tangent turned
+against the round. `three_two::rib_plane` is the pin's plane; `z` is read as the normal of the
+round's own section through the side end (three points of the round's `v` line there), the
+spine tangent for a rolling-ball round, and a cone's axis as the pin's. The near-iso branch (ends
+within 1% of the domain on one parameter, the straight uv line) is not separate: the plane is the
+section itself there (partial; ledger row `create_uv_curve`).
+
+**Two more things the built bodies needed.** (1) The marched rib (`rib_march::between`, a point
+wherever its polyline leaves the surfaces by its tolerance) has hundreds of spans, and the patch
+takes each as a knot both ways (up to 440 x 744 spans, now 98 x 153 and 23 x 76; the pin's patches 53 x 149 and 152 x 69 knots).
+`three_two::coarse` refits the rib and its pcurve as the cubics through 9, 17, 33, 65 or 129 even
+points, the fewest within `res.approx()` of the march at each span's quarter points (curve and
+round at the pcurve), the distance added to the rib's Sampled accuracy (`Owed::ThreeTwoRib`);
+none within keeps the march. (2) scx_mass's strip cells read a line the pcurve's range crosses by
+its rounding alone (a cell ending on a join, or a traced net's last span a few ulps wide) as
+crossed, and evaluated that span's formula over the cell: unbounded, so the shell's sign was
+undecided (`SignUndecided`). `enclose::unrounded` takes 8 ulps off each end of the range before
+the crossing test, the same reading `within_domain` gives a bounded end.
+
+**Result.** pt-72731fcb (r1.5) V 367488.16489 vs pin 367488.18448 (5.3e-8 relative);
+pt-7985d500 (r1.0) V 367485.55971 vs pin 367485.56771 (2.2e-8); both built sampled
+(`ThreeTwoRib`), contract kept. Count rows moved unsupported -> built sampled. Test
+`a_rail_run_on_across_a_periodic_net_s_end_stays_on_it` now asserts built with the contract kept
+(it asserted unsupported at `blend_corner_solve`: changed on purpose). Added
+`three_two::tests::a_marched_rib_refits_on_few_even_spans`. None removed.
+
+sampled: the refitted rib (Owed::ThreeTwoRib, existing; proof owed: the fit's distance is sampled at
+quarter points; pin method: create_uv_curve's fitted section). retries: none (the refit's span
+counts are an adaptive ladder, one pass, not a retry). slow-downs: the refit adds at most 5 cubic
+fits of 9-129 points per marched rib; the patch is far smaller than before. The op
+(`blend_with`, instructions:u, best of 3) is 296.4 G (72731fcb) and 197.8 G (7985d500) against
+the pin's whole run (load included) of 65.6 G and 72.4 G: 4.5x and 2.7x, from the rails' traces
+and the march, not this slice's work (both refused on main, so no before); suggested SD row. solidcore bugs: none.
+pin-shape: none.
+
 ## PF1707 as built (12-06)
 
 `scx_planar::general::legs_turn_less_than_half` (cubics and Béziers): the bisector is now taken

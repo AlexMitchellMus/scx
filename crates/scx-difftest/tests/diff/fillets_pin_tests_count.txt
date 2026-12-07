@@ -558,7 +558,7 @@ pt-717743420a23a6fe#0 built - pin=built -
 pt-7185e676043b4b4c#0 built - pin=built -
 pt-71b55bab57ee9eed#0 built - pin=built -
 pt-725989e4c834a599#0 built - pin=built -
-pt-72731fcb88060fbd#0 unsupported - pin=built blend_corner_solve
+pt-72731fcb88060fbd#0 built sampled pin=built owed=ThreeTwoRib
 pt-729875fc087c80fd#0 built - pin=built -
 pt-72ad82d0c39fda02#0 built - pin=built -
 pt-72b30a60ea6f2f8d#0 built - pin=built -
@@ -595,7 +595,7 @@ pt-78b8130d114ce65f#0 built - pin=built -
 pt-7915cad4ed69a82a#0 built - pin=built -
 pt-792b7b473cf7dd58#0 built - pin=built -
 pt-796ef67c8c9e6d3f#0 refused - pin=refused blend_too_large
-pt-7985d5007c939fb5#0 unsupported - pin=built blend_corner_solve
+pt-7985d5007c939fb5#0 built sampled pin=built owed=ThreeTwoRib
 pt-79c0cfdfb72c3780#0 built sampled pin=built owed=MitreNet
 pt-79ebeddae8fe7f97#0 built - pin=built -
 pt-7a7ecfddd19c3981#0 built sampled pin=built owed=RailMeetings
