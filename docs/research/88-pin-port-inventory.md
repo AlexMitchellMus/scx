@@ -58397,3 +58397,23 @@ drawn off the path's start is moved in its plane without losing them.
 - sampled: none. retries: none. slow-downs: a refused pinched sweep now reads the frame, joins the path's
   collinear lines and reads one station before it refuses (a few microseconds; not measured); a built one was
   refused before. solidcore bugs: `pinched-profile-turned-loses-its-holes` (new). pin-shape: none.
+## ledger-blend-34 port slice 1 as built (12-06, area-ledger-blend34-1): edge-roll strip ends on any surface
+
+- `end_rail_on_rolled_edge_end` (pin end.rs:3858) -> `scx_blend::on_edge::{end_cut, cut_strip}`, now whole for end faces of every surface kind the split takes. Before, only oblique planes and cylinders whose axis is square to the edge and meets its line were taken; every other end left the plan to the routed path, which refused (`Unrolled`, `Concave`).
+  - An end is a cut by its face's surface. How far the strip is swept past the end is in closed form for a plane and for a radial cylinder (as before). Otherwise it is the end face's extent along the edge, since the crossing lies on that face.
+  - The swept strip is split by each end's surface (`scx_boolean::split`). The strip's side is read from which side of the face is solid. Where that side has several lumps, the strip's own lump is the one holding a point of the section half way along the edge. A lump that still has a face on a cap of the sweep is not built.
+  - Side edges may be curves (a sphere end); the far edge is the one straight edge along the edge.
+  - Fixed on the way: a strip with one oblique end and one square end was swept past the square end too and never cut back to it. Every end now cuts once any end does.
+- Tests (tests/edge_contact.rs), each against a quadrature truth to 1e-9 and checked solid:
+  - drafted ring tab (cones), r 1.02, 1.25, 2: the pin refuses (docs/12 `edge-roll-curved-end-refused`);
+  - off-axis ring tab (cylinders whose axis misses the edge's line), r 1.25, 1.5: the pin builds r 1.25 at the truth (0.317536694731);
+  - rib cut to a ball (one sphere at both ends, arc side edges), r 1.25, 2: the pin refuses.
+  - Removed: none.
+- Left: the off-axis tab at r 2 still refuses `Concave`. The plan names the ring top (the kept face) as the face rolled off, because the rail leaves it past the outer cylinder. The pin builds it at the truth, 0.5207739171. This is a plan/overflow gap, not this function (PF1949). Procedural end surfaces stay on the routed path.
+- Cost (instructions:u, one pinned core, best of 3, whole test programs, so construction, check and volume are included):
+  - ring tab, the radial cylinder case: main 620.9M -> 779.4M (+158.5M);
+  - slanted ends: 121.0M -> 134.3M (+13.2M).
+  The split builds both sides and parts one, where the old cut was one Boolean with a cylinder or block tool. `// perf:` (SD179) is at the site.
+  - New builds: drafted 2.47G (3 radii), off-axis 1.84G (2), ball 1.42G (2), against main's refusals at 83M, 103M and 53M.
+  - Pin probe, whole run: off-axis 5.75G (2 radii, built); cone 12.7G and ball 1.49G (refused).
+- sampled: none. retries: none new; the existing RD72 `Owed::ScxRetry` fallback (region refused -> routed path) now also covers a refused split of the new end kinds. slow-downs: radial ring tab +158.5M on the whole test, slanted ends +13.2M (SD179). solidcore bugs: edge-roll-curved-end-refused. pin-shape: none.

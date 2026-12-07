@@ -2193,3 +2193,10 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 - `cone-side-broken-by-a-hole-shell-in-2-open-bottom`: the replay's truth was wrong and has been corrected (research 75).
 - `23831-chamfer-chain-folds-onto-a-step-over-a-cove`: solidcore's 33218.773340 is right by its stated definition, offsets held along the edge, which gives 33218.7733397 by a separate integration. The figure recorded with the case, 33218.622695, uses another definition (research 88, "The 23831 chamfer over the cove").
 - `21687-insert-intersect-chamfered-block-corner`: solidcore meets the closed form.
+
+### `edge-roll-curved-end-refused`
+
+**The pin refuses a concave round that rolls on a sharp top edge when its strip ends on a cone or a sphere, though it builds the same round ending on cylinders.** A ring `13 <= rho <= 14` with drafted walls (cones `rho = 14 - z/5`, `rho = 13 + z/5`) and a radial tab 1 high on its top, the tab's foot edge rounded 1.02, 1.25 or 2; and a rib 2 wide, 1 high on a plate, both cut to the ball of radius 10, its foot edge rounded 1.25 or 2. The pin refuses all five (`TooLarge`, `RailLeavesFace`, naming 0.99; probe at 303f928276).
+- The truth: the ball rolls from the floor onto the tab's or rib's top edge, as with cylinder ends. The round adds the section `P F Q` less the ball's segment, and each line along the edge crosses the body between the end surfaces: drafted ring 0.2028187763, 0.2765622427, 0.4475091301; ball 6.1037269359, 9.9610568802 (quadrature over the arc, closed form along the edge).
+- The pin: refused.
+- scx: builds each round at the truth to 1e-9 (edge_contact tests, ledger-blend-34 slice 1). Main refused them too (`Unrolled`, `Concave`).
