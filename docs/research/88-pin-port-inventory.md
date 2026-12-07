@@ -57358,3 +57358,22 @@ instead to the nearest touch built a body 3.7e-8 relative off the pin and was re
 - sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
 - slow-downs: `meets_again` runs up to one `edge_foot` per edge the merged point is on, only when a
   `spread_end` candidate passes its mid test (rare path); not measured beyond this case.
+## ledger-ops-8 slice 2 as built (12-06, area-ledger-ops-8-2): join_circle_runs at the zone
+
+- `solidcore_ops::sweep::join_circle_runs` -> `scx_make::join_circle_runs(segments, res)` (whole, in scx's form). SolidCraft's straight extrusion (`smlib_extrude`) joins a profile's runs of arcs on one circle at the model's zone before it extrudes (#18538, the fork's 7dee48f). The pin's rules:
+  - consecutive arcs join where the first's end meets the second's start, and their centres and radii are within the zone (`curves_meet`, `arcs_on_one_circle`), with the same sense;
+  - a run joins only where every arc is on the first's circle and ends within the zone of it (`join_arcs`), so nothing drifts along it;
+  - each comparison is certified (`scx_num::certified`): an undecided verdict joins nothing, as in the pin;
+  - a closed chain that is all one run is its whole circle; a run that turns a whole time or more is kept as given.
+- Differences, by scx design:
+  - The joined arc keeps the run's own end vertices, so its neighbours still meet it exactly. The pin ends it at the running angle on the first's circle, within the zone of the last arc's end.
+  - A whole loop is seamed at its first arc's start (PF1043). The pin seams it at the pieces' shared frame, or at the middle of the longest piece. A scx arc carries no frame.
+  - One loop per call: scx profiles hand their loops over one by one, where the pin finds a flat curve list's loops by their meetings.
+- `join_circle_arcs` stays the pin's exact `join_profile_arcs` (the revolve's). Both now share one run walk (`arc_runs::runs`).
+- `solidcore_ops::sweep::nurbs` stays partial. Rational pieces past degree 2, and degrees 10 to 25, need a general rational-Bézier Segment kind: PF1925, tier L, a design item reviewed before any port. SolidCraft never sends such pieces.
+- Tests: `arc_runs::the_runs_of_a_chain_join_as_the_pin_joins_them` ports the pin's `the_runs_of_a_profile_join_as_join_arcs_joins_them`. The pin's two-frames case has no scx twin, since arcs carry no frame. The pin's empty-list error is an empty result here.
+- New tests:
+  - `arcs_within_the_zone_join_and_arcs_past_it_do_not`: a centre or a joint 1e-9 off joins; the exact join keeps them apart; a centre 1e-3 off does not join, and neither does the other sense.
+  - `a_run_drifting_off_its_first_circle_is_kept_as_given`: centres 0.8e-5 apart in turn.
+- Cost: new entry point; no existing caller's work changes. The revolve's exact join runs the same walk with one extra closure call per run.
+- sampled: none. retries: none. slow-downs: none measured; no existing route adds work. solidcore bugs: none. pin-shape: none.
