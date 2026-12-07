@@ -227,6 +227,39 @@ fn chamfers_past_p_build_chain_first() {
     assert!(rel(vol(&one), PIN_05) < 1e-9, "{}", vol(&one));
 }
 
+/// The pin's case at 0.45 and 0.48 (pin volumes 245.6549068531694, 245.52977711357792): the
+/// rails cross near both free ends but not past both (the pin's `near_free_end`, #19967),
+/// so the one feature is built in turns as at 0.4, the chain then the V.
+#[test]
+fn chamfers_crossing_near_free_ends_not_past_them_build_in_turns() {
+    for (d, pin) in [
+        (0.45, 245.654_906_853_169_4),
+        (0.48, 245.529_777_113_577_92),
+    ] {
+        let part = notched_arc_block();
+        let (chain, v) = picks(&part);
+        let mut all = chain.clone();
+        all.push(v);
+        let one = chamfer(&part, all, d)
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .done
+            .body;
+        assert_eq!(class(&one), Class::Solid, "{d}");
+        let first = chamfer(&part, chain, d).unwrap().done.body;
+        let two = chamfer(&first, vec![edge_at(&first, V_AT)], d)
+            .unwrap()
+            .done
+            .body;
+        assert!(
+            rel(vol(&two), vol(&one)) < 1e-10,
+            "{d}: {} {}",
+            vol(&two),
+            vol(&one)
+        );
+        assert!(rel(vol(&one), pin) < 1e-9, "{d}: {}", vol(&one));
+    }
+}
+
 /// The pin: a chamfer whose turns would cut into each other's edges (1.2) stays refused.
 #[test]
 fn a_chamfer_too_large_for_its_turns_is_refused() {

@@ -4,6 +4,7 @@
 
 mod clearance;
 mod contract;
+mod curve_shape;
 mod edge_twins;
 mod faces_cross;
 mod faces_cross_nurbs;

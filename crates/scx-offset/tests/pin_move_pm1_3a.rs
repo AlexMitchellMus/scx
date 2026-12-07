@@ -216,6 +216,81 @@ fn a_dome_inset_by_half_its_radius_or_more_keeps_its_ball_as_a_void_of_its_own()
     }
 }
 
+/// #22788's touch beside a hole whose box comes nearer than the dome's radius: the part of
+/// [`a_dome_inset_by_half_its_radius_or_more_keeps_its_ball_as_a_void_of_its_own`] drilled
+/// through by a hole of radius 2 whose axis stands 6.5 from the dome's centre on the diagonal.
+/// The hole's wall is 4.5 from the centre, past the radius 4, but its box's corner is
+/// `sqrt(2) (6.5 / sqrt(2) - 2) = 3.67` from it: the box cannot show the hole clear, the
+/// certified floor of the cylinder's distance can (the pin's `face_distance_lower_bound`). At
+/// half the radius the voids touch at (0, 0, 23), refused by name as without the hole.
+#[test]
+fn a_dome_beside_a_hole_its_box_does_not_clear_is_refused_where_the_voids_touch() {
+    let at = 6.5 / 2.0_f64.sqrt();
+    let hole = scx_make::cylinder(
+        &up([at, at, -1.0]),
+        mm(2.0),
+        mm(27.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let part = op(
+        &op(
+            &block([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]),
+            &ball([0.0, 0.0, 25.0], 4.0),
+            BooleanOp::Union,
+        ),
+        &hole,
+        BooleanOp::Subtract,
+    );
+    close(
+        "part",
+        vol(&part),
+        60_000.0 + dome() - PI * 4.0 * 25.0,
+        1e-9,
+    );
+    match with_cx(|cx| shell(&part, &[], mm(-2.0), Join::Extend, cx)) {
+        Err(OffsetError::VoidsTouch { at, .. }) => {
+            assert!(at.distance(Point3::new(0.0, 0.0, 23.0)) <= 1e-12, "{at:?}");
+        }
+        other => panic!("wall 2: {:?}", other.map(|d| vol(&d.body))),
+    }
+}
+
+/// #22788 with a thin feature beside the dome (the pin's `steps` and `taking_off` take the
+/// dome off with the thin features and cut its ball back in after): the part of
+/// [`a_dome_inset_by_half_its_radius_or_more_keeps_its_ball_as_a_void_of_its_own`] with a pin
+/// of radius 1 and height 5 standing at (15, 0) on the top, shelled closed by 2.4. The pin is
+/// narrower than twice the wall and stays solid; the dome keeps its ball of radius 1.6 as a
+/// void of its own; the cavity is the block's.
+#[test]
+fn a_dome_beside_a_thin_pin_keeps_its_ball_as_a_void_of_its_own() {
+    let pin = scx_make::cylinder(
+        &up([15.0, 0.0, 25.0]),
+        mm(1.0),
+        mm(5.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let part = op(
+        &op(
+            &block([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]),
+            &ball([0.0, 0.0, 25.0], 4.0),
+            BooleanOp::Union,
+        ),
+        &pin,
+        BooleanOp::Union,
+    );
+    let w = 2.4;
+    let got = shelled("pin and dome", &part, &[], -w);
+    assert_eq!(class(&got), Class::Solid);
+    let void = (60.0 - 2.0 * w) * (40.0 - 2.0 * w) * (25.0 - 2.0 * w);
+    let r = 4.0 - w;
+    let want = 60_000.0 + dome() + PI * 5.0 - void - 4.0 / 3.0 * PI * r * r * r;
+    close("pin and dome", vol(&got), want, 1e-9);
+}
+
 /// #23036: a ball of radius 2 on a cylinder of radius 10 and height 20, shelled closed by
 /// 2.5: the dome stays solid, the cavity is the cylinder's, radius 7.5 and height 15.
 #[test]

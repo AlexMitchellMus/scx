@@ -520,11 +520,26 @@ fn stitched(sheets: &[Brep; 3], cx: &mut Cx<'_>) -> Result<Swept, SweepSolidErro
     })
 }
 
+/// What [`turn`] makes of a body: the swept solid, or this route's verdict, reached before
+/// anything is built, that the body's section is not one it sweeps.
+#[derive(Debug)]
+pub(crate) enum Revolved {
+    Swept(Swept),
+    /// About a parallel axis: the meridian section is no rising chain
+    /// ([`SweepSolidUnsupported::Profile`]), its hole is wider than the turn carries it
+    /// ([`SweepSolidUnsupported::Gap`]), or the end's half reaches round to the start's
+    /// ([`SweepSolidUnsupported::Wrap`]). Read from the body's section alone; the caller
+    /// routes the body by it (`sweep_turn`: the pin's face-by-face route where that builds
+    /// it, else this refusal).
+    Declined(SweepSolidUnsupported),
+}
+
 /// [`sweep_turn`](crate::sweep_turn) for a body the slab route does not take (`misfit` is
 /// its first face that is no plane parallel or normal to the axis and no cylinder parallel
 /// to it): built here when the body is one of revolution about a line parallel to the axis,
 /// else refused as [`SweepSolidUnsupported::Turned`] at `misfit`. `k` is the unit axis and
-/// `angle` positive.
+/// `angle` positive. About a parallel axis, a section this route does not sweep is
+/// [`Revolved::Declined`], decided before any piece is built.
 pub(crate) fn turn(
     body: &Brep,
     origin: Point3,
@@ -532,13 +547,17 @@ pub(crate) fn turn(
     angle: f64,
     misfit: FaceId,
     cx: &mut Cx<'_>,
-) -> Result<Swept, SweepSolidError> {
+) -> Result<Revolved, SweepSolidError> {
     let doc = *cx.doc;
     let zone = doc.resolution().zone().mm();
     let turned = SweepSolidError::Unsupported(SweepSolidUnsupported::Turned { face: misfit });
     let b = match axis_of(body, k, zone) {
         Ok(Some(b)) if b.dir.cross(k).length() <= PARALLEL => b,
-        Ok(Some(b)) => return meeting(body, origin, k, b, angle, cx)?.ok_or(turned),
+        Ok(Some(b)) => {
+            return meeting(body, origin, k, b, angle, cx)?
+                .map(Revolved::Swept)
+                .ok_or(turned);
+        }
         Ok(None) => return Err(turned),
         Err(face) => {
             return Err(SweepSolidError::Unsupported(
@@ -559,7 +578,14 @@ pub(crate) fn turn(
     let frame_b = Frame::new(b.at, e.cross(k), e).ok_or(SweepSolidError::Defect {
         why: "the section plane has no frame",
     })?;
-    let hull = hull(body, &frame_b, cx)?;
+    let hull = match hull(body, &frame_b, cx) {
+        Ok(hull) => hull,
+        // The section's shape, read before anything is built (no build has failed).
+        Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Profile)) => {
+            return Ok(Revolved::Declined(SweepSolidUnsupported::Profile));
+        }
+        Err(e) => return Err(e),
+    };
     if hull.reach >= d - zone {
         return Err(SweepSolidError::Unsupported(
             SweepSolidUnsupported::AcrossAxis,
@@ -575,7 +601,7 @@ pub(crate) fn turn(
     let whole = (TAU - angle) * (d + hull.reach) <= zone;
     // A gap of half-width `g` about `B` spans at most `2 asin(g / d)` about the axis.
     if !whole && hull.gap > 0.0 && 2.0 * fmath::asin(hull.gap / d) > angle {
-        return Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Gap));
+        return Ok(Revolved::Declined(SweepSolidUnsupported::Gap));
     }
     let frame_a = Frame::new(foot, e.cross(k), e).ok_or(SweepSolidError::Defect {
         why: "the axis plane has no frame",
@@ -583,16 +609,16 @@ pub(crate) fn turn(
     let band_region = region_mapped(&hull.full, false, d, doc.resolution())?;
     if whole {
         let band = revolve(&band_region, &frame_a, Turn::Full, cx)?;
-        return Ok(Swept {
+        return Ok(Revolved::Swept(Swept {
             body: band.body,
             route: Route::Revolved,
             pieces: 1,
-        });
+        }));
     }
     // The halves reach `asin(reach / d)` about the axis either side of their planes: the
     // end's must keep off the start's.
     if angle + 2.0 * fmath::asin(hull.reach / d) + zone / d >= TAU {
-        return Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Wrap));
+        return Ok(Revolved::Declined(SweepSolidUnsupported::Wrap));
     }
     let band = revolve_sheet(
         &band_region,
@@ -608,7 +634,7 @@ pub(crate) fn turn(
         why: "the turn has no map",
     })?;
     let front = moved(&front, &end, doc)?;
-    stitched(&[back, band.body, front], cx)
+    stitched(&[back, band.body, front], cx).map(Revolved::Swept)
 }
 
 /// `region` with every segment's points mapped by `m` (`mirror` when `m` reverses the turning

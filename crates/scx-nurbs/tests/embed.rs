@@ -85,6 +85,38 @@ fn a_split_a_few_ulps_from_a_heavy_line_s_end_stays_on_the_line() {
     }
 }
 
+/// The same line through the public direct-factor entry points the guide-curve restriction
+/// uses (`trimmed_direct`, `insert_knot_direct`, the pin's `insert_guide_knot`): a trim and an
+/// insertion a few ulps from the light end keep the cut's point on the line at the closed form
+/// above (PF1828).
+#[test]
+fn a_direct_trim_or_insertion_a_few_ulps_from_a_heavy_line_s_end_stays_on_the_line() {
+    let line = NurbsCurve::<3>::new(
+        kv(1, &[-1., -1., 2., 2.]),
+        vec![[1., 0., 0.], [2., 0., 0.]],
+        Some(vec![1e12, 1.]),
+    )
+    .unwrap();
+    for ulps in [1.0, 2.0, 100.0, 1e6] {
+        let tiny = 2.0 - ulps * f64::EPSILON;
+        let beta = ulps * f64::EPSILON / 3.0;
+        let want = (beta * 1e12 + 2.0 * (1.0 - beta)) / (beta * 1e12 + (1.0 - beta));
+        let trimmed = line
+            .trimmed_direct(scx_num::extent1d::Extent1d::new(-1.0, tiny).unwrap())
+            .unwrap();
+        let inserted = line.insert_knot_direct(tiny, 1).unwrap();
+        for (what, got) in [
+            ("trim", trimmed.point(tiny, Approach::Below).unwrap()),
+            ("insertion", inserted.point(tiny, Approach::Above).unwrap()),
+        ] {
+            assert!(
+                (got[0] - want).abs() <= 1e-9 && got[1] == 0.0 && got[2] == 0.0,
+                "{ulps} ulps: the {what} is at {got:?}, the line at {want}"
+            );
+        }
+    }
+}
+
 /// Beyond the pin, which raised one Bezier span only: a cubic of two spans written as a
 /// quintic with another knot is the same curve, rational weights kept; a target lacking the
 /// raised inner knot's multiplicity, of lower degree or another domain is refused.

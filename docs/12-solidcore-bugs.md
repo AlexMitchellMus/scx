@@ -2076,6 +2076,15 @@ Evidence: scx-offset tests/draft_standing.rs `a_boss_over_the_side_itself_stays_
 
 Evidence: scx-surfacing tests/fill.rs `a_triangle_top_crowned_at_g1_is_the_pins_pole_crowned`; research 88 "sc-fix14 port slice 3 as built".
 
+### `setback-corner-depends-on-edge-order`
+
+**The pin's set-back corner of three unequal rounds changes with which edge carries which radius, where a mirror image says it cannot.** The block 10 x 10 x 10 (`make_box` at the origin), its three edges at the corner (10, 10, 10) rounded 1, 2 and 3, one radius each, `Corners::Filled`. Swapping two axes is a mirror image of the block, so every assignment of the three radii to the three edges gives the same solid.
+- The truth: one volume for all six assignments.
+- The pin (303f928276, probed): 15 faces, 36 edges and 23 vertices every time, but 970.199456566 to 970.199456570 mm^3 where the 3 is on the x edge, and 970.071347238 to 970.071347475 where it is on the y or z edge, 0.128 mm^3 less.
+- scx: 970.1994566 to 970.1994569 for every assignment (the fills of the different orders are not one patch, 3.7e-7 apart), the pin's x-edge answer.
+
+Evidence: scx-blend tests/corner.rs `three_unequal_rounds_at_a_corner_set_back_alike_in_any_order`; research 88 "ledger-blend-20 slice 1 as built".
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

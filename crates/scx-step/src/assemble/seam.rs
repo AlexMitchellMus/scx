@@ -199,26 +199,43 @@ fn meridian(r: &Revolution, u: f64, v0: f64, v1: f64) -> Option<(Curve, Extent1d
 /// its poles at ends in `u`, which [`Pole`] (a `v`) cannot name: none here ([`Assembler::seam_face`]
 /// reads it with u and v exchanged).
 fn nurbs_poles(n: &NurbsSurface<3>) -> Vec<Pole> {
-    if n.period(ParamAxis::U).is_none() || n.period(ParamAxis::V).is_some() {
-        return Vec::new();
-    }
-    let (lo, hi) = n.knot_vector(ParamAxis::V).ends();
-    [(Boundary::VMin, lo), (Boundary::VMax, hi)]
-        .into_iter()
-        .filter_map(|(side, v)| pole_of_side(n, side).map(|point| Pole { v, point }))
+    nurbs_sides(n)
+        .filter_map(|(side, v)| pole_of_side(n, side).map(|q| Pole { v, point: q.point }))
         .collect()
 }
 
+/// The sides of a NURBS surface closed round `u` alone that [`nurbs_poles`] asks, with their
+/// `v`; none for any other.
+fn nurbs_sides(n: &NurbsSurface<3>) -> impl Iterator<Item = (Boundary, f64)> {
+    let closed = n.period(ParamAxis::U).is_some() && n.period(ParamAxis::V).is_none();
+    let (lo, hi) = n.knot_vector(ParamAxis::V).ends();
+    [(Boundary::VMin, lo), (Boundary::VMax, hi)]
+        .into_iter()
+        .filter(move |_| closed)
+}
+
+/// A side of a NURBS surface that is a pole ([`pole_of_side`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SidePole {
+    point: Point3,
+    /// [`Owed::SplinePoleSampled`] where the side was taken as a pole from samples.
+    owed: Option<Owed>,
+}
+
 /// The point the natural boundary `side` of a NURBS surface closes to, when it is a pole as
-/// the pin's `spline_axis_in` reads one: `p`, the side's point at the start of its own
-/// parameter, with the whole side within `1e-9 (1 + |p|)` mm of it (the pin's reach, a
-/// relative rounding allowance of the reader, not a tolerance of the body). Certified
-/// ([`NurbsSurface::iso_within`]: each Bézier piece of the side lies in its control points'
-/// hull, inside the ball by their rounding), so a side one point to rounding is one, and so is
-/// a side an exporter wrote a hair apart. Where the hull leaves the ball the pin samples eight
-/// points along the side instead (`eval::collapse::iso_reach` open); here the side is no pole:
-/// a sample is no proof the side stays within the reach.
-fn pole_of_side(n: &NurbsSurface<3>, side: Boundary) -> Option<Point3> {
+/// the pin's `spline_axis_in` reads one (#26121): `p`, the side's point at the start of its
+/// own parameter, with the whole side within `1e-9 (1 + |p|)` mm of it (the pin's reach, a
+/// relative rounding allowance of the reader, not a tolerance of the body).
+///
+/// Certified first ([`NurbsSurface::iso_reach`]: a whole clamped side by its control row as
+/// written, else each Bézier piece of the side in its control points' hull, inside the ball
+/// by their rounding), so a side one point to rounding is one, and so is a side an exporter
+/// wrote a hair apart; a certified excursion (a degree-one side's control point outside) is
+/// none. Where the enclosure is open (a hull reaching past a side that is itself inside),
+/// the pin's one route reads seven points at the side's eighths: within the reach, the side
+/// is a pole owing [`Owed::SplinePoleSampled`] (not a retry: the certified read did not
+/// decide, so it is the read).
+fn pole_of_side(n: &NurbsSurface<3>, side: Boundary) -> Option<SidePole> {
     let (lo, hi) = (n.domain().min(), n.domain().max());
     let (uv, range) = match side {
         Boundary::UMin => ([lo.x, lo.y], [lo.y, hi.y]),
@@ -232,9 +249,43 @@ fn pole_of_side(n: &NurbsSurface<3>, side: Boundary) -> Option<Point3> {
     let reach = 1e-9 * (1.0 + point.to_vec().length());
     // A side whose enclosure is refused (a point whose rounding is unbounded) is no pole, as a
     // side nothing proves is none ([`Surface::collapsed_side`]).
-    n.iso_within(side.along(), uv, range, p, reach)
-        .is_ok_and(|within| within)
-        .then_some(point)
+    let owed = match n.iso_reach(side.along(), uv, range, p, reach).ok()? {
+        Some(true) => None,
+        Some(false) => return None,
+        None => {
+            // The pin's eighths (`spline_axis_in`'s `pole`, where `iso_reach` is open).
+            let at = |t: f64| match side.along() {
+                ParamAxis::U => [t, uv[1]],
+                ParamAxis::V => [uv[0], t],
+            };
+            let (s0, s1) = (range[0], range[1]);
+            let within = (1..8u32)
+                .filter_map(|k| {
+                    n.point(
+                        at(s0 + (s1 - s0) * f64::from(k) / 8.0),
+                        [Approach::Above; 2],
+                    )
+                    .ok()
+                })
+                .map(|q| Point3::from(q).distance(point))
+                .fold(0.0, f64::max)
+                <= reach;
+            if !within {
+                return None;
+            }
+            Some(Owed::SplinePoleSampled)
+        }
+    };
+    Some(SidePole { point, owed })
+}
+
+/// [`Owed::SplinePoleSampled`] where a pole of `surface` that [`poles`] names was read from
+/// samples ([`pole_of_side`]): every edge built to such a pole owes it.
+fn pole_owed(surface: &Surface) -> Option<Owed> {
+    let Surface::Nurbs(n) = surface else {
+        return None;
+    };
+    nurbs_sides(n).find_map(|(side, _)| pole_of_side(n, side).and_then(|q| q.owed))
 }
 
 /// One use of a loop, its pcurve sampled and lifted into the loop's chain.
@@ -2643,7 +2694,9 @@ impl Assembler<'_> {
             interval: seam.interval,
             ends,
             file: false,
-            owed: seam.owed,
+            owed: seam
+                .owed
+                .or_else(|| self.faces.get(fi).and_then(|f| pole_owed(&f.surface))),
         });
         let Some(f) = self.faces.get(fi) else {
             return Ok(());
@@ -3041,6 +3094,7 @@ mod tests {
         assert_eq!(poles[0].point, Point3::from(start));
         assert!(nurbs_poles(&dome(1e-6)).is_empty());
         assert_eq!(pole_of_side(&hair, Boundary::VMin), None);
+        assert_eq!(pole_owed(&Surface::Nurbs(Arc::new(hair))), None);
     }
 
     /// A unit circle in uv whose three samples (at 0, pi and 2 pi) all lie on `v = 0`: the
@@ -3118,5 +3172,107 @@ mod tests {
         );
         let (m, a, b) = harmonic(|t| 3.0 + 2.0 * fmath::cos(t) - 5.0 * fmath::sin(t));
         assert!((m - 3.0).abs() < 1e-12 && (a - 2.0).abs() < 1e-12 && (b + 5.0).abs() < 1e-12);
+    }
+
+    /// A net from the pin's `[u][v]` rows, polynomial or homogeneous `(w x, w y, w z, w)`.
+    fn io5_net(
+        u: (usize, Vec<f64>),
+        v: (usize, Vec<f64>),
+        rows: &[Vec<[f64; 4]>],
+    ) -> NurbsSurface<3> {
+        let (nr, nc) = (rows.len(), rows[0].len());
+        let flat: Vec<[f64; 4]> = rows.iter().flatten().copied().collect();
+        let u = KnotVector::new(u.0, u.1).unwrap();
+        let v = KnotVector::new(v.0, v.1).unwrap();
+        let weighted =
+            scx_nurbs_surface::Net::new(nr, nc, flat.iter().map(|h| [h[0], h[1], h[2]]).collect())
+                .unwrap();
+        let weights =
+            scx_nurbs_surface::Net::new(nr, nc, flat.iter().map(|h| h[3]).collect()).unwrap();
+        if flat.iter().all(|h| h[3] == 1.0) {
+            NurbsSurface::new(u, v, weighted, None).unwrap()
+        } else {
+            NurbsSurface::from_homogeneous(u, v, weighted, weights).unwrap()
+        }
+    }
+
+    /// The pin's `a_spline_rim_with_an_excursion_between_eighths_is_not_a_pole` (#26121).
+    #[test]
+    fn io5_a_spline_rim_with_an_excursion_between_eighths_is_not_a_pole() {
+        let s = |e: f64| {
+            let p = |x: [f64; 3]| [x[0], x[1], x[2], 1.0];
+            io5_net(
+                (
+                    1,
+                    vec![0.0, 0.0, 1.0 / 32.0, 1.0 / 16.0, 3.0 / 32.0, 0.5, 1.0, 1.0],
+                ),
+                (1, vec![0.0, 0.0, 1.0, 1.0]),
+                &[
+                    vec![p([0.0; 3]), p([1.0, 0.0, 1.0])],
+                    vec![p([0.0; 3]), p([0.5, 0.5, 1.0])],
+                    vec![p([e, 0.0, 0.0]), p([0.0, 1.0, 1.0])],
+                    vec![p([0.0; 3]), p([-1.0, 0.0, 1.0])],
+                    vec![p([0.0; 3]), p([0.0, -1.0, 1.0])],
+                    vec![p([0.0; 3]), p([1.0, 0.0, 1.0])],
+                ],
+            )
+        };
+        // Exact: certified from the control row; the excursion: certified outside at its
+        // vertex, which no eighth sees.
+        let pole = SidePole {
+            point: Point3::new(0.0, 0.0, 0.0),
+            owed: None,
+        };
+        assert_eq!(pole_of_side(&s(0.0), Boundary::VMin), Some(pole));
+        assert_eq!(pole_of_side(&s(1e-4), Boundary::VMin), None);
+    }
+
+    /// The pin's `a_rational_spline_rim_inside_pole_tolerance_can_have_controls_outside`.
+    #[test]
+    fn io5_a_rational_spline_rim_inside_pole_tolerance_can_have_controls_outside() {
+        let r = 1e-9;
+        let s = io5_net(
+            (2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            (1, vec![0.0, 0.0, 1.0, 1.0]),
+            &[
+                vec![[0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 1.0, 1.0]],
+                vec![[0.75 * r, 0.0, 0.0, 0.25], [-1.0, 0.0, 1.0, 1.0]],
+                vec![[0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 1.0, 1.0]],
+            ],
+        );
+        // The middle control is outside the reach, so the hull is open: the eighths read it.
+        let pole = SidePole {
+            point: Point3::new(0.0, 0.0, 0.0),
+            owed: Some(Owed::SplinePoleSampled),
+        };
+        assert_eq!(pole_of_side(&s, Boundary::VMin), Some(pole));
+        let middle = s.point([0.5, 0.0], [Approach::Above; 2]).unwrap();
+        assert!((middle[0] - 0.6 * r).abs() <= f64::EPSILON * r);
+    }
+
+    /// The pin's `a_rational_spline_rim_with_unequal_weights_can_be_an_exact_pole`.
+    #[test]
+    fn io5_a_rational_spline_rim_with_unequal_weights_can_be_an_exact_pole() {
+        let w = 1.0 / 1_073_741_824.0; // 2^-30, exact
+        let s = io5_net(
+            (1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]),
+            (1, vec![0.0, 0.0, 1.0, 1.0]),
+            &[
+                vec![[1.0, 0.0, 0.0, 1.0], [2.0, 0.0, 1.0, 1.0]],
+                vec![[w, 0.0, 0.0, w], [1.0, 1.0, 1.0, 1.0]],
+                vec![[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
+                vec![[1.0, 0.0, 0.0, 1.0], [1.0, -1.0, 1.0, 1.0]],
+                vec![[1.0, 0.0, 0.0, 1.0], [2.0, 0.0, 1.0, 1.0]],
+            ],
+        );
+        assert_eq!(
+            s.iso_reach(ParamAxis::U, [0.0, 0.0], [0.0, 1.0], [1.0, 0.0, 0.0], 2e-9),
+            Ok(Some(true))
+        );
+        let pole = SidePole {
+            point: Point3::new(1.0, 0.0, 0.0),
+            owed: None,
+        };
+        assert_eq!(pole_of_side(&s, Boundary::VMin), Some(pole));
     }
 }

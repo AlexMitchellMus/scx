@@ -15,6 +15,8 @@
 //! - `finfar` (rows `PF1891`, `PF1892`): a fin whose far side is the z cylinder of radius 10
 //!   about `(-9, 0)`, 1 thick at `y = 0`: a size of 1 puts the rail on that far edge at one
 //!   point, a tangent touch; just below it the rail leaves its face twice close together.
+//! - `finin`: a fin whose far side is the concave z cylinder of radius 10 about `(11, 0)`, 1
+//!   thick at `y = 0`: at size 1 the rail touches the far edge from inside the face.
 
 #![allow(
     clippy::unwrap_used,
@@ -169,6 +171,13 @@ fn case(name: &str) -> (Brep, Point3) {
             ),
             Point3::new(0.0, 0.0, H),
         ),
+        "finin" => (
+            sub(
+                &cuboid([0.0, 3.0], [-4.0, 4.0], [0.0, H]),
+                &cylinder([11.0, 0.0, -1.0], 10.0, H + 2.0),
+            ),
+            Point3::new(0.0, 0.0, H),
+        ),
         "curvbot" => {
             let doc = Document::default();
             let frame = Frame::new(
@@ -318,7 +327,6 @@ fn a_rail_on_its_far_edge_either_side_of_a_tangent_touch_builds_as_the_pin() {
 }
 
 #[test]
-#[ignore = "PF1891"]
 fn a_rail_touching_its_far_edge_at_one_point_builds_as_the_pin() {
     rows(
         "finfar",
@@ -333,4 +341,21 @@ fn a_rail_touching_its_far_edge_at_one_point_builds_as_the_pin() {
 #[ignore = "PF1892"]
 fn a_rail_leaving_twice_beside_a_tangent_touch_builds_as_the_pin() {
     rows("finfar", &[(false, 0.99999, 1.600_197_745_314_243_7)]);
+}
+
+/// A fin whose far side is a concave cylinder 1 from the edge at its middle: a size of 1
+/// puts the rail on that far edge at one point from inside the face, the edge bending away
+/// from it, so the round stays on its face as an ordinary one (the other side of row
+/// `PF1891`: the touch is not read as off).
+#[test]
+fn a_rail_touching_an_edge_bending_away_from_its_face_stays_on_it_as_the_pin() {
+    rows(
+        "finin",
+        &[
+            (false, 0.999, 1.713_382_780_249_453_7),
+            (false, 1.0, 1.716_814_692_820_413_8),
+            (false, 1.00001, 1.716_849_029_285_938_9),
+            (true, 1.0, 3.999_999_999_999_993),
+        ],
+    );
 }
