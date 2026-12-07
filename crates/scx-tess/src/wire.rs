@@ -8,6 +8,7 @@ use scx_num::budget::{Budget, Stop};
 use crate::edge::{insert_parameters, sample_edge_for};
 use crate::error::{TessDefect, TessError, TessRefusal};
 use crate::grid::Grids;
+use crate::ids::edge_index;
 use crate::mesh::{EdgePolyline, Mesh};
 use crate::spec::TessSpec;
 use crate::stats::RefusedEdge;
@@ -84,7 +85,9 @@ pub(crate) fn wire_for(
                 }
                 let [start, end] = e.ends().map(|v| index.get(v.index()).copied().flatten());
                 let (Some(start), Some(end)) = (start, end) else {
-                    return Err(TessError::Defect(TessDefect::Unindexed { edge: id }));
+                    return Err(TessError::Defect(TessDefect::Unindexed {
+                        edge: edge_index(id),
+                    }));
                 };
                 let after = positions.len() + samples.points().len();
                 if u32::try_from(after).is_err() {
@@ -95,7 +98,10 @@ pub(crate) fn wire_for(
         let (samples, start, end) = match (sampled, refused.as_deref_mut()) {
             (Ok(s), _) => s,
             (Err(reason), Some(list)) if !reason.ends_run() => {
-                list.push(RefusedEdge { edge: id, reason });
+                list.push(RefusedEdge {
+                    edge: edge_index(id),
+                    reason,
+                });
                 continue;
             }
             (Err(e), _) => return Err(e),
@@ -108,7 +114,7 @@ pub(crate) fn wire_for(
         points.push(end);
         positions.extend_from_slice(samples.points());
         edges.push(EdgePolyline {
-            edge: id,
+            edge: edge_index(id),
             points,
             chord: samples.chord(),
         });
@@ -127,7 +133,7 @@ pub(crate) fn wire_for(
 
 fn too_fine(edge: EdgeId, needed: usize) -> TessError {
     TessError::Refused(TessRefusal::TooFine {
-        edge,
+        edge: edge_index(edge),
         needed: needed as f64,
     })
 }

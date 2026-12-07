@@ -61,6 +61,7 @@ pub const KERNEL_CRATES: &[&str] = &[
     "scx-taper",
     "scx-teeth",
     "scx-tess",
+    "scx-tess-model",
     "scx-threads",
     "scx-weld",
 ];
