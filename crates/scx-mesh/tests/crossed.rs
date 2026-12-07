@@ -348,19 +348,53 @@ fn tilted_crossing_bores_stay_crossed_through_f32() {
 }
 
 /// As [`crossing_bores_stay_crossed_through_f32`], the bores apart (the pin's `crossing =
-/// false`: one 8 up and one 22, their axes 14 apart): the form is [`Form::Parts`] (the pin
-/// gets its analytic solid by its own route) and the volume is the block less the two bores
-/// (`pi R^2 (60 + 40)`) within the `f32` bound. The volume is `0.385` off, over the bound,
-/// with or without `f32` (the radii and axes fitted are exact).
+/// false`: one 8 up and one 22, their axes 14 apart): the form is [`Form::Crossed`], the
+/// pin's route for this body, and the volume is the block less the two bores
+/// (`pi R^2 (60 + 40)`) within the `f32` bound.
+///
+/// PF1830: the tessellation lays a chord facet flat along each bore's wall where its chords
+/// fall symmetric about the wall's extreme (`y = 14.0098`, `z = 16.0098`, `0.0098` inside the
+/// circle). Shoulder parts used to cut there and its union filled the circle's segment under
+/// each chord: `0.385` too much volume, within the fit of the mesh, which holds it too. Such a
+/// cut is now a wall facet ([`scx_mesh::NotParts::WallFacet`]), not a shoulder; the pin's own
+/// mesh has no such facet and takes the crossed route. The form asserted was `Parts` before
+/// PF1830 and is `Crossed` on purpose.
 #[test]
-#[ignore = "PF1830"]
 fn apart_bores_keep_their_volume_through_f32() {
     let truth = 60.0 * 40.0 * 30.0 - PI * R * R * (60.0 + 40.0);
     let [frame, _] = frames();
     let (form, v, bound) = through_f32(&frame, 8.0, 'y', 22.0, truth);
-    assert!(matches!(form, Form::Parts { .. }), "{form:?}");
+    assert!(matches!(form, Form::Crossed { axes: 3, .. }), "{form:?}");
     assert!(
         (v - truth).abs() <= bound,
         "volume {v}, truth {truth}, bound {bound}"
+    );
+}
+
+/// PF1830 unrounded: the apart bores' mesh straight from the tessellation, no `f32`. Shoulder
+/// parts declines it (its only flats are the bores' chord facets, wall facets, not shoulders)
+/// and the crossed form's volume is the closed form's to a millionth, as the pin asserts
+/// (`a_block_bored_on_two_axes_gets_exact_cylinders_and_planes`, `crossing = false`).
+#[test]
+fn apart_bores_are_not_cut_at_their_wall_facets() {
+    let truth = 60.0 * 40.0 * 30.0 - PI * R * R * (60.0 + 40.0);
+    let [frame, _] = frames();
+    let made = bored_at(&frame, 8.0, 'y', 22.0);
+    let mesh = tessellated(&made);
+    let why = cx_run(|cx| scx_mesh::parts(&mesh, Fit { deviation: mm(FIT) }, cx).unwrap());
+    assert!(
+        matches!(why, Recognised::NotRecognised { .. }),
+        "parts found"
+    );
+    let r = run(&mesh);
+    assert!(
+        matches!(r.form, Form::Crossed { axes: 3, .. }),
+        "{:?}",
+        r.form
+    );
+    let v = volume_of(&r.body);
+    assert!(
+        (v - truth).abs() <= 1e-6 * truth,
+        "volume {v}, truth {truth}"
     );
 }
