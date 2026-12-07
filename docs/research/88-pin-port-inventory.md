@@ -50589,3 +50589,17 @@ Tests: added `t_booleans::a_boolean_without_its_op_or_two_inputs_is_bad_data`,
 removed. sampled: none. retries: none. slow-downs: none (test drivers and the rig's mapping;
 `blend_setback_open` now also removes the fills, work the app's call asks). solidcore bugs:
 none. pin-shape: none.
+
+## blend-ball3 port slice 2 as built (12-06, area-blend-ball3-2): PF1691, the End's fit past its side edges at a ball refusal
+
+**Pin route.** After `refuse_irregular_balls` judges a ball not enclosed, the pin asks `creation_end_fit_past_side_edges` -> `fit_of_end_past_side_edges` for each End and names the smaller fit. For a chamfer it names the distance that rolls a ball of that radius: fit x distance / ball offset (pt-b1e4915796024ddd: 3.9704 x 2 / 8.1244 = 0.97742).
+
+**Change.** `insert::ends_past_side_fit` runs on a `TooTight` or folding-ball refusal of a round or an equal chamfer. At each end vertex of each asked edge, `runout::past_side::fit_before_trace` checks the pin's End ring (two other edges, all sharp and of the blended edge's convexity) and takes the least `reaching` fit over the side edge on each support at the refused offset. `reaching` is the far-end / `max_ball_over_side_edge` part of the existing corner-End `fit`, split out so both use it (`Pair` now carries the support's surface and side, not a `Support`). If 0 < fit < the ball refusal's fit, the refusal becomes `TooLarge` naming it, scaled for a chamfer as the pin does. An End not read leaves the ball refusal standing.
+
+**Results.** The open shaft's chamfer of 2 is refused `TooLarge` naming the pin's 0.9774168909674312 and the round of 5.05 the pin's 3.9704409638862797, both within 1e-9. The round of 4 and the chamfer of 1 still fail earlier (RunOut, Rail Order), as before. A round names its fit as is; only an equal chamfer scales it.
+
+**Rows moved** (a bless of the fillets corpus, fillets pin tests, blend replay and rig): five pin tests from `refused trace_too_tight` to `refused blend_too_large`, the pin's refusal, each naming the pin's value to the last digit (checked by a throwaway print, not committed): pt-b1e4915796024ddd (Distance 0.9774168909674312), pt-3e00460fe203843f (shaft round 5.05: 3.9704409638862797), pt-42a4906509cbb39c and pt-bf28a349139807e7 (open sloped boss rounds of 3.05: 1.4900000000002949, 0.990000000000659), pt-ab51d64378bb9f2a (open frustum round of 2: 1.7800396663962965). Nothing else moved. The two drift rows of slice 1 (15858#4, 16654#12) are left uncommitted.
+
+**Tests.** Replaced on purpose: slice 1's `open_shaft_flat::a_chamfer_whose_ball_is_wider_than_the_shaft_is_refused_naming_the_shaft`, which proved the chamfer of 2 was refused TooTight naming the shaft; that refusal now names the pin's fit, so `balls_wider_than_the_shaft_name_the_end_s_fit_past_its_side_edge` replaces it (chamfer of 2 and round of 5.05, against the pin's values within 1e-9).
+
+retries: none. sampled: no new site; `reaching` is the existing corner-End search (the pin's 48 samples and golden section of `max_ball_over_side_edge`), now also asked on a ball refusal. slow-downs: refusals only, declared (`// perf:` on `ends_past_side_fit`): the open shaft's two refusals cost 7.9e6 -> 30.5e6 instructions:u (one pinned core, the arm switched off and on in one binary); the pin's same refusals cost about 26e9 each. Built cases do not reach it. solidcore bugs: none. pin-shape: none.
