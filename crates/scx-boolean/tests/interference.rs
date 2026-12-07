@@ -513,3 +513,52 @@ fn a_screw_off_its_hole_within_its_bands_is_built_in_both_orders() {
         }
     }
 }
+
+/// A plain shank and a screw off the hole by half a zone to one zone (1e-5, PF670 R1): the walls
+/// never part by more than the zone, so they are one coincident wall and the plate with either
+/// tool is built flush, the plate less the tool and their union in both orders, each within the
+/// wall's area times the zone of the crescent's closed form and passing its contract; the
+/// common part is refused as thinner than the resolution. The tool's wall below the plate ends
+/// at the hole's rim, whose seam vertex stands up to a zone off the tool's seam: that piece
+/// covers the stretch between them twice, one place on the wall (0.86 to 1 zones were refused
+/// `FaceWraps` when the stretch was read a quarter round, where the wall's `u` steps longer).
+#[test]
+fn a_screw_off_its_hole_within_the_zone_is_built_flush_in_both_orders() {
+    for d in [5e-6, 9e-6, 1e-5] {
+        let (plate, tools) = seated(d);
+        let (r, h) = (SHANK, d / 2.0);
+        let lens = 2.0 * r * r * fmath::acos(h / r) - d * (r * r - h * h).sqrt();
+        let want = 3.0 * (PI * r * r - lens);
+        let bound = band_bound(d);
+        for (tool, x) in tools.iter().zip(["shank", "screw"]) {
+            let [vp, vt] = [volume(&plate), volume(tool)];
+            let near = |got: f64, want: f64, what: &str| {
+                assert!(
+                    (got - want).abs() <= bound,
+                    "{d} {x} {what}: {got}, {want}, bound {bound}"
+                );
+            };
+            for (a, b, va) in [(&plate, tool, vp), (tool, &plate, vt)] {
+                near(volume(&built(a, b, BooleanOp::Subtract)), va - want, "rest");
+                near(
+                    volume(&built(a, b, BooleanOp::Union)),
+                    vp + vt - want,
+                    "union",
+                );
+                let doc = Document::default();
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let common = boolean(a, b, BooleanOp::Intersect, &mut cx).map(|_| ());
+                assert!(
+                    matches!(
+                        common,
+                        Err(BooleanError::Refused(
+                            BooleanRefusal::ThinnerThanResolution { .. }
+                        ))
+                    ),
+                    "{d} {x} common: {common:?}"
+                );
+            }
+        }
+    }
+}

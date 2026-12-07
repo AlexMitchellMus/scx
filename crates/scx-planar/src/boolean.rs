@@ -336,6 +336,7 @@ fn arrange_boolean(
                 exact_loop_on(&segs, &origins, res.zone().mm())
             }
         },
+        &[],
     )
     .map_err(|e| match e {
         RegionBooleanError::Pinched => RegionBooleanError::Undecided,
@@ -2435,6 +2436,13 @@ pub(crate) fn pinched_or_undecided(e: PlanarError) -> RegionBooleanError {
 /// The regions of the traced loops. `exact` puts back the curves a loop's flat pieces stand
 /// for (given its segments and the faces of the first operand on it), before any loop is
 /// made a region: chords at a sampled touch cross what the curve only touches.
+///
+/// `pinched` are the vertices where the caller cut a traced loop passing a vertex twice into
+/// the loops it is made of ([`split_at_repeats`]): a hole there touches the outer loop, or
+/// another hole, at one point. Each such region is built by [`Region::with_pinches`], its
+/// loops' ends at the point made one vertex first (a circle through it seamed there); a hole
+/// is placed by a point of it clear of every pinch. Empty for every caller whose regions may
+/// not pinch: they are built by [`Region::new`] as before.
 pub(crate) fn regions(
     loops: &[Vec<&Kept>],
     through: &BTreeSet<usize>,
@@ -2442,6 +2450,7 @@ pub(crate) fn regions(
     touches: Touches,
     res: Resolution,
     exact: &ExactLoop<'_>,
+    pinched: &[Point2],
 ) -> Result<Vec<Built>, RegionBooleanError> {
     let undecided = || RegionBooleanError::Undecided;
     let zone = res.zone().mm();
@@ -2483,7 +2492,11 @@ pub(crate) fn regions(
         })
         .collect::<Result<Vec<_>, _>>()?;
     for h in holes {
-        let p = probe(h.segs.first().ok_or_else(undecided)?);
+        let p = if pinched.is_empty() {
+            probe(h.segs.first().ok_or_else(undecided)?)
+        } else {
+            clear_probe(&h.segs, pinched, zone).ok_or_else(undecided)?
+        };
         let mut best: Option<(usize, f64)> = None;
         for (i, pl) in placed.iter().enumerate() {
             if pl.alone.classify(p).map_err(|_| undecided())? == Place::Inside
@@ -2520,13 +2533,21 @@ pub(crate) fn regions(
         // With no hole placed, the exact ring alone is the region, already checked.
         let region = if pl.holes.is_empty() && pl.alone_exact {
             pl.alone
-        } else {
+        } else if pinched.is_empty() {
             Region::new(
                 pl.restored.segs,
                 pl.holes.into_iter().map(|(_, r)| r.segs).collect(),
                 res,
             )
             .map_err(pinched_or_undecided)?
+        } else {
+            let (outer, holes) = pinch_ends(
+                pl.restored.segs,
+                pl.holes.into_iter().map(|(_, r)| r.segs).collect(),
+                pinched,
+                zone,
+            );
+            Region::with_pinches(outer, holes, res).map_err(pinched_or_undecided)?
         };
         // Turned with the loops [`Region::new`] turned.
         let turned = core::iter::once(region.outer_reversed())
@@ -2545,6 +2566,103 @@ pub(crate) fn regions(
         });
     }
     Ok(out)
+}
+
+/// A traced loop cut at each vertex it passes twice into the loops it is made of, each
+/// passing the vertex once (PF983: a pinched loop is split by topology), with the points cut
+/// at. From one pass of a vertex to the next is a loop of its own; the trace has already
+/// chosen, at the vertex, which piece follows which, so the loops it leaves do not cross.
+/// A loop passing no vertex twice is kept whole.
+pub(crate) fn split_at_repeats(loops: Vec<Vec<&Kept>>) -> (Vec<Vec<&Kept>>, Vec<Point2>) {
+    let mut out = Vec::with_capacity(loops.len());
+    let mut at: Vec<Point2> = Vec::new();
+    let mut work = loops;
+    while let Some(mut lp) = work.pop() {
+        let mut seen: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut repeat = None;
+        for (j, k) in lp.iter().enumerate() {
+            if let Some(&i) = seen.get(&k.from.id) {
+                repeat = Some((i, j, k.from.at));
+                break;
+            }
+            seen.insert(k.from.id, j);
+        }
+        match repeat {
+            Some((i, j, p)) => {
+                let inner: Vec<_> = lp.drain(i..j).collect();
+                if !at.contains(&p) {
+                    at.push(p);
+                }
+                work.push(inner);
+                work.push(lp);
+            }
+            None => out.push(lp),
+        }
+    }
+    // the loops in the order traced: the work list ran them last first
+    out.reverse();
+    at.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    (out, at)
+}
+
+/// A point of a hole's flat loop `segs` (its segments' [`probe`]s, and a whole circle's
+/// point opposite its usual one) farther than `zone` from every pinch, to place the hole by:
+/// at a pinch the hole meets the loop it touches.
+fn clear_probe(segs: &[Segment], pinched: &[Point2], zone: f64) -> Option<Point2> {
+    let clear = |p: &Point2| pinched.iter().all(|&q| dist(*p, q) > zone);
+    segs.iter()
+        .flat_map(|s| {
+            let opposite = match *s {
+                Segment::Circle { centre, radius, .. } => {
+                    Some(Point2::new(centre.x - radius, centre.y))
+                }
+                _ => None,
+            };
+            core::iter::once(probe(s)).chain(opposite)
+        })
+        .find(clear)
+}
+
+/// A pinched region's loops with their ends at each pinch made one vertex: a whole circle
+/// passing within `zone` of a pinch is seamed there, then the ends near one point are made
+/// that point (`curve_regions::pinch_vertices`: a circle's seam where there is one, else the
+/// least segment's end), so each loop through a pinch starts a segment exactly at it, as
+/// [`Region::with_pinches`] reads a pinch.
+fn pinch_ends(
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    pinched: &[Point2],
+    zone: f64,
+) -> (Vec<Segment>, Vec<Vec<Segment>>) {
+    let lens: Vec<usize> = core::iter::once(outer.len())
+        .chain(holes.iter().map(Vec::len))
+        .collect();
+    let mut flat: Vec<Segment> = outer
+        .into_iter()
+        .chain(holes.into_iter().flatten())
+        .collect();
+    for s in &mut flat {
+        if let Segment::Circle {
+            centre,
+            radius,
+            sense,
+            ..
+        } = *s
+            && let Some(&p) = pinched
+                .iter()
+                .find(|&&p| (dist(centre, p) - radius).abs() <= zone)
+            && let Some(c) = Segment::circle_seamed_at(centre, radius, p, sense)
+        {
+            *s = c;
+        }
+    }
+    crate::curve_regions::pinch_vertices(&mut flat, zone);
+    let mut it = flat.into_iter();
+    let mut loops = lens
+        .into_iter()
+        .map(|n| it.by_ref().take(n).collect::<Vec<_>>());
+    let outer = loops.next().unwrap_or_default();
+    (outer, loops.collect())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2587,6 +2705,7 @@ pub(crate) fn directed_regions(
             segs: segs.to_vec(),
             from: None,
         },
+        &[],
     )?;
     let mids: Vec<(Point2, &[usize])> = kept
         .iter()

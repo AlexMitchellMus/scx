@@ -23,7 +23,7 @@ use scx_num::frame::Frame;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cylinder, sphere};
 
 const ZONE: f64 = 1e-5;
 
@@ -79,6 +79,11 @@ impl Turn {
         block(&self.at(o), size.map(Length::from_mm), &doc)
             .unwrap()
             .body
+    }
+
+    fn ball(&self, o: [f64; 3], r: f64) -> Brep {
+        let doc = scx_brep::Document::default();
+        sphere(&self.at(o), Length::from_mm(r), &doc).unwrap().body
     }
 
     fn cylinder(&self, o: [f64; 3], r: f64, h: f64) -> Brep {
@@ -275,4 +280,89 @@ fn a_shelf_at_the_resolution_joins_upright_and_turned() {
             assert_eq!(got, [16, 36, 24], "{case}");
         }
     }
+}
+
+/// The area two circles of radii `a` and `b`, centres `d` apart, share.
+fn circles_common(a: f64, b: f64, d: f64) -> f64 {
+    if d >= a + b {
+        return 0.0;
+    }
+    if d <= (a - b).abs() {
+        return PI * a.min(b).powi(2);
+    }
+    let ta = ((d * d + a * a - b * b) / (2.0 * d * a)).acos();
+    let tb = ((d * d + b * b - a * a) / (2.0 * d * b)).acos();
+    a * a * ta + b * b * tb - 0.5 * ((-d + a + b) * (d + a - b) * (d - a + b) * (d + a + b)).sqrt()
+}
+
+/// PF605 step 3, PF786: `ops_cases`' drill grazing the seam vertex of a cut ball's rim, its
+/// wall `k` zones past the vertex, swept over the tie at one zone (1 - 1e-9 ... 1 + 1e-9),
+/// upright and turned: the ball first (cut, union, common, as the pin builds them) and the
+/// drill first (cut). Each row is one valid solid of the closed-form volume.
+#[test]
+fn a_drill_a_zone_past_a_cut_balls_seam_vertex_cuts_it() {
+    let (big, r, flat, bottom): (f64, f64, f64, f64) = (2.0, 0.19, 1.2, -0.4);
+    let vertex = [(big * big - flat * flat).sqrt(), 0.0];
+    let (ux, uy): (f64, f64) = (-0.011_280_0, 0.189_655_0);
+    let n = ux.hypot(uy);
+    let (ux, uy) = (ux / n, uy / n);
+    let simpson = |f: &dyn Fn(f64) -> f64, a: f64, b: f64| {
+        let n = 20_000;
+        let h = (b - a) / f64::from(n);
+        let mut s = f(a) + f(b);
+        for i in 1..n {
+            s += f(a + h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 };
+        }
+        s * h / 3.0
+    };
+    let cap = PI * (big - flat).powi(2) * (3.0 * big - (big - flat)) / 3.0;
+    let kept = 4.0 / 3.0 * PI * big.powi(3) - cap;
+    let tall = PI * r * r * (flat - bottom);
+    let mut fails = Vec::new();
+    for (t, turn) in Turn::all().iter().enumerate() {
+        let doc = scx_brep::Document::default();
+        let clipped = boolean(
+            &turn.ball([0.0; 3], big),
+            &turn.block([-3.0, -3.0, flat], [6.0, 6.0, 2.0]),
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        for e in [
+            0.0, 1e-12, -1e-12, 1e-11, -1e-11, 1e-10, -1e-10, 1e-9, -1e-9,
+        ] {
+            let d = ZONE * (1.0 + e);
+            let axis = [vertex[0] + (r - d) * ux, vertex[1] + (r - d) * uy];
+            let rho = axis[0].hypot(axis[1]);
+            let section = |z: f64| circles_common(r, (big * big - z * z).sqrt(), rho);
+            let z0 = (big * big - (rho + r).powi(2)).sqrt();
+            let common = PI * r * r * (z0 - bottom) + simpson(&section, z0, flat);
+            let drill = turn.cylinder([axis[0], axis[1], bottom], r, flat - bottom);
+            for (what, a, b, op, want) in [
+                ("cut", &clipped, &drill, BooleanOp::Subtract, kept - common),
+                (
+                    "union",
+                    &clipped,
+                    &drill,
+                    BooleanOp::Union,
+                    kept + tall - common,
+                ),
+                ("common", &clipped, &drill, BooleanOp::Intersect, common),
+                (
+                    "drill first cut",
+                    &drill,
+                    &clipped,
+                    BooleanOp::Subtract,
+                    tall - common,
+                ),
+            ] {
+                let made = run(a, b, op);
+                if let Some(f) = fault(&made, want, 1e-7 * want) {
+                    fails.push(format!("turn {t}, 1{e:+e} zones, {what}: {f}"));
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{} {fails:#?}", fails.len());
 }

@@ -40,7 +40,8 @@ use core::f64::consts::TAU;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::boolean::{
-    Kept, Pair, SAMPLED_NEAR, Sub, Touches, Unplaced, cut, dist, pieces, regions, trace,
+    Kept, Pair, SAMPLED_NEAR, Sub, Touches, Unplaced, cut, dist, pieces, regions, split_at_repeats,
+    trace,
 };
 use crate::{Atom, Join, JoinError, Region, RegionBooleanError, Segment, Which, join};
 
@@ -105,13 +106,23 @@ impl From<RegionBooleanError> for ProfilesError {
 /// left out. The answer does not depend on the order or direction of the pieces except in
 /// the order of the list. Work is a budget unit per pair of pieces crossed.
 ///
+/// A loop of the drawing that passes a point twice, a hole touching the outer loop or
+/// another hole there (a circle cut out touching the frame's side from inside, #24571), is
+/// the loops it is made of, kept apart and meeting at the point: the region is built by
+/// [`Region::with_pinches`] and [`Region::pinches`] lists the point. A pinch builds only on a
+/// touch proved to rounding (each curve through it within rounding of the point, in closed
+/// form); two regions meeting at a point are two profiles.
+///
 /// # Errors
 ///
 /// - [`ProfilesError::Join`] for a piece that is not finite.
 /// - [`ProfilesError::Arrangement`] where a meet is undecided, the budget or the stop ends
 ///   the work, a clockwise loop does not make a hole (it touches itself), or a loop with
 ///   an ellipse arc or a cubic put back exact is no region ([`RegionBooleanError::Pinched`]
-///   where it touches itself, else [`RegionBooleanError::Undecided`]).
+///   where it touches itself, else [`RegionBooleanError::Undecided`]);
+///   [`RegionBooleanError::Pinched`] also where loops meet at a point the curves miss by
+///   more than rounding, or where [`Region::with_pinches`] refuses a pinch (a ring of
+///   pinches, an order round it not decided).
 pub fn find_profiles(
     pieces_in: &[Segment],
     res: Resolution,
@@ -185,7 +196,29 @@ pub fn find_profiles(
             .find_map(|&f| chord_heading(origins.get(f)?, u, at_end))
     };
     let loops = trace(&kept, Touches::Decided, zone, &exact)?;
+    // A loop passing a vertex twice (a circle cut out touching the frame's side from inside,
+    // #24571) is the loops it is made of, meeting there: a pinch.
+    let (loops, pinched) = split_at_repeats(loops);
+    // A pinch builds only on a touch proved to rounding (PF1155 ruling 4): curves the
+    // arrangement met within the zone but apart by more than rounding stay refused, read at
+    // each pinch the regions were built with.
+    let drawn: Vec<Segment> = if pinched.is_empty() {
+        Vec::new()
+    } else {
+        joined
+            .chains
+            .iter()
+            .flat_map(|c| c.segments.iter().copied())
+            .collect()
+    };
+    let apart = |at: &[Point2]| {
+        at.iter()
+            .any(|&p| !crate::pinch::touches_to_rounding(p, &drawn, zone))
+    };
     let through = two_exits(&kept);
+    // A loop cut where curves miss by more than rounding makes no region (its loops touch
+    // without a shared vertex): its refusal is named for the gap. A cut on the outside of
+    // the drawing, or between two regions, makes none to check.
     let built = regions(
         &loops,
         &through,
@@ -193,7 +226,15 @@ pub fn find_profiles(
         Touches::Decided,
         res,
         &|segs, faces| exact_loop(segs, faces, &origins, zone),
-    )?;
+        &pinched,
+    )
+    .map_err(|e| match e {
+        RegionBooleanError::Undecided if apart(&pinched) => RegionBooleanError::Pinched,
+        other => other,
+    })?;
+    if built.iter().any(|b| apart(b.region.pinches())) {
+        return Err(RegionBooleanError::Pinched.into());
+    }
     let mut profiles: Vec<Profile> = Vec::with_capacity(built.len());
     for b in built {
         let region = b.region;
