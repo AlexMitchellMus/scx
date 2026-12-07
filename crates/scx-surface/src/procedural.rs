@@ -1048,6 +1048,28 @@ impl Revolution {
             .collect()
     }
 
+    /// Where a line generator meets the axis (within `1e3` epsilons of its size, as
+    /// [`crate::intersect_curve`] reads a revolved line as a cone): the cone's apex, its own
+    /// parameter there. Past it the surface turns over itself, on the far nappe. `None` for a
+    /// conic or NURBS generator, a line parallel or square to the axis, or one skew to it (a
+    /// hyperboloid, which has no apex). Row `PF1766`.
+    #[must_use]
+    pub fn line_apex(&self) -> Option<f64> {
+        let Shape::Closed(Closed::Line { o, d }) = self.profile.shape else {
+            return None;
+        };
+        let a = self.axis.as_vec();
+        let (rw, rd) = (self.radial(o - self.origin), self.radial(d));
+        let dl = d.length();
+        let eps = 1e3 * f64::EPSILON;
+        if rd.length() <= eps * dl || d.dot(a).abs() <= eps * dl {
+            return None;
+        }
+        let t = -rw.dot(rd) / rd.dot(rd);
+        let size = (o - self.origin).length() + dl;
+        ((rw + rd * t).length() <= eps * size).then_some(t)
+    }
+
     /// The part of `w` square to the axis.
     fn radial<T: Ring>(&self, w: Vec3<T>) -> Vec3<T> {
         let z = self.axis.as_vec().map(T::lift);

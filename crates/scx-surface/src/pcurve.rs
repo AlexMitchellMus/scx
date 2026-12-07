@@ -427,12 +427,38 @@ pub fn phased_row(
     };
     let ((ma, ao, ad), (mb, bo, bd)) = (line_screw(from)?, line_screw(onto)?);
     let ((ra, sa), (rb, _)) = (iso(row)?, iso(at)?);
+    let (qa, qb) = (ao + ad * ra.y, bo + bd * rb.y);
+    phased_helix(&ma, qa, &mb, (qb, rb.y), (ra.x, sa), over, reach)
+}
+
+/// The exact pcurve on a wall swept by the screw `mb` of the helix that the screw `ma` gives
+/// the profile point `qa`, where that helix passes through `onto`'s profile point `qb` at the
+/// generator's `vb` ([`phased_row`] for any profile, not only lines): the edge's parameter
+/// `t` reads the first's net `u` as `u0 + su t` (`su` not zero). The pcurve is `u' =
+/// param_at'(turn_at(u) - phi)` at `v' = vb`, `phi = (qb - qa).k / lambda`, exact to the
+/// rounding, over `over` (BB2: the corner paths of one screw's walls).
+/// [`PhasedRow::apart`] is how far `qa` so carried stands from `qb`. `None` where a screw has a
+/// law, the axes are not one line to the rounding, the pitches differ or are zero, or the
+/// angles leave the second's turn by more than `reach` (mm) along the helix's circle.
+#[must_use]
+pub fn phased_helix(
+    ma: &crate::Screw,
+    qa: Point3,
+    mb: &crate::Screw,
+    (qb, vb): (Point3, f64),
+    (u0, su): (f64, f64),
+    over: Extent1d,
+    reach: f64,
+) -> Option<PhasedRow> {
+    let lawless = |m: &crate::Screw| m.law().is_none_or(crate::RadialLaw::is_nought);
+    if !(lawless(ma) && lawless(mb)) || su == 0.0 || !su.is_finite() {
+        return None;
+    }
     if ma.axis() != mb.axis() || ma.pitch() != mb.pitch() {
         return None;
     }
     let (k, o) = (ma.axis().as_vec(), ma.origin());
     let lambda = ma.pitch() / TAU;
-    let (qa, qb) = (ao + ad * ra.y, bo + bd * rb.y);
     let size = |p: Point3| (p - Point3::ORIGIN).length();
     let eps = 32.0 * f64::EPSILON * (size(o) + size(mb.origin()) + size(qa) + size(qb));
     if (mb.origin() - o).cross(k).length() > eps || lambda == 0.0 || !lambda.is_finite() {
@@ -447,8 +473,8 @@ pub fn phased_row(
     if !apart.is_finite() {
         return None;
     }
-    // The first's net `u` at the edge's parameter `t`: `ra.x + sa t`.
-    let ua = |t: f64| ra.x + sa * t;
+    // The first's net `u` at the edge's parameter `t`: `u0 + su t`.
+    let ua = |t: f64| u0 + su * t;
     let (lo, hi) = (
         ua(over.min()).min(ua(over.max())),
         ua(over.min()).max(ua(over.max())),
@@ -462,8 +488,8 @@ pub fn phased_row(
     } else {
         f64::NAN
     };
-    let mut map = mb.phased_map(&ma, phi, lo, hi, past)?;
-    if sa < 0.0 {
+    let mut map = mb.phased_map(ma, phi, lo, hi, past)?;
+    if su < 0.0 {
         map.reverse();
     }
     let n = map.len();
@@ -475,16 +501,75 @@ pub fn phased_row(
         } else if i + 1 == n {
             over.max()
         } else {
-            (u - ra.x) / sa
+            (u - u0) / su
         });
     }
     knots.push(over.max());
     let knots = KnotVector::new(1, knots).ok()?;
-    let points = map.iter().map(|&(_, u, _)| [u, rb.y]).collect();
+    let points = map.iter().map(|&(_, u, _)| [u, vb]).collect();
     let weights = map.iter().map(|&(_, _, w)| w).collect();
     let pcurve = Curve2::Nurbs(Arc::new(
         NurbsCurve::new(knots, points, Some(weights)).ok()?,
     ));
+    Some(PhasedRow { pcurve, apart })
+}
+
+/// A pcurve `pc` on the screw sweep `from` of a line written on the sweep `onto` of the same
+/// line by the same screw (equal records, so one net `u`; BB2: the walls two prisms of a fine
+/// thread stand on one split edge, a twin pair): `onto`'s `v` is affine in `from`'s along the
+/// shared carrier, `v_from = shift + s v_onto`, so the pcurve is `pc` with its `v` mapped,
+/// exact (a line stays a line; a NURBS curve's control points move, its weights and knots
+/// stay). Both nets are rows of the screw ([`crate::Screw::path`]), linear in the profile
+/// point, so `onto`'s net at the mapped point is `from`'s at `pc`'s to the rounding, and
+/// [`PhasedRow::apart`] is how far `onto`'s generator's ends stand off `from`'s line (the
+/// caller bounds it). `None` where the walls are not of that kind, the screws differ, or `pc`
+/// is neither a line nor a NURBS curve.
+#[must_use]
+pub fn twin_pcurve(from: &Procedural, pc: &Curve2, onto: &Procedural) -> Option<PhasedRow> {
+    let line_screw = |p: &Procedural| {
+        let Definition::Sweep(w) = p.definition() else {
+            return None;
+        };
+        let crate::Motion::Screw(m) = w.motion() else {
+            return None;
+        };
+        let Generator::Line { origin, direction } = w.generator() else {
+            return None;
+        };
+        Some((m.clone(), origin, direction, w.range()))
+    };
+    let ((ma, ao, ad, _), (mb, bo, bd, br)) = (line_screw(from)?, line_screw(onto)?);
+    if ma != mb {
+        return None;
+    }
+    let dd = ad.dot(ad);
+    if !(dd > 0.0 && dd.is_finite()) {
+        return None;
+    }
+    let off = |p: Point3| {
+        let w = p - ao;
+        (w - ad * (w.dot(ad) / dd)).length()
+    };
+    let apart = off(bo + bd * br.min()).max(off(bo + bd * br.max()));
+    let (shift, scale) = ((bo - ao).dot(ad) / dd, bd.dot(ad) / dd);
+    if !(apart.is_finite() && shift.is_finite() && scale.is_finite() && scale != 0.0) {
+        return None;
+    }
+    let v_of = |v: f64| (v - shift) / scale;
+    let pcurve = match pc {
+        Curve2::Line(l) => {
+            let (o, d) = (l.origin(), l.direction());
+            Curve2::Line(Line2::new(Point2::new(o.x, v_of(o.y)), Vec2::new(d.x, d.y / scale)).ok()?)
+        }
+        Curve2::Nurbs(n) => {
+            let pts = n.points().iter().map(|p| [p[0], v_of(p[1])]).collect();
+            let w = n.weights().map(<[f64]>::to_vec);
+            Curve2::Nurbs(Arc::new(
+                NurbsCurve::new(n.knot_vector().clone(), pts, w).ok()?,
+            ))
+        }
+        _ => return None,
+    };
     Some(PhasedRow { pcurve, apart })
 }
 

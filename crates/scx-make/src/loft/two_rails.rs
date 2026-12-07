@@ -8,8 +8,8 @@
 // Changes: the profile is one curve (a caller joins its pieces first), so its ends are the
 // curve's; a profile whose start is on the second rail is run the other way rather than the
 // rails swapped, so the certificate keeps the rails in the order given; the stations are
-// placed and certified by MK10's loop, which raises the sheet's accuracy where a span is
-// unproved at the cap instead of refusing (`RailPastStationCap`); the skin degree is the
+// placed and certified by MK10's loop, which refuses a span unproved at the cap
+// (`RailPastStationCap`, PF1775); the skin degree is the
 // loft's, `min(3, wires - 1)`, not an option. Errors are typed.
 
 //! [`sweep_two_rails`]: one open profile swept along two rails (research 75 §4.1; task
@@ -27,7 +27,9 @@
 //! The stations are skinned open, of degree `min(3, wires - 1)`, at `v = f`, and MK10's loop
 //! ([`loft_guided`](super::loft_guided)) adds them until each rail is certified within the
 //! tolerance of the skin's edge (`u = 0` for the first rail, `u = 1` for the second), or
-//! raises the sheet's accuracy at the cap. The sheet is the skin's one face.
+//! refuses at the cap
+//! ([`LoftRefusal::RailPastStationCap`](super::LoftRefusal::RailPastStationCap)). The sheet is
+//! the skin's one face.
 //!
 //! Two parallel line rails and a line between them sweep a planar strip exactly; diverging
 //! line rails scale the profile in closed form.
@@ -40,9 +42,8 @@ use scx_brep::op::Cx;
 use scx_num::budget::Budget;
 use std::sync::Arc;
 
-use scx_brep::op::Raise;
-use scx_brep::{Document, Entity, FaceId};
-use scx_num::units::{Accuracy, Length};
+use scx_brep::{Document, FaceId};
+use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::fit::Edge;
@@ -50,9 +51,7 @@ use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 
 use super::build::LoftCertificate;
 use super::error::{LoftError, LoftRefusal};
-use super::guide::{
-    Guides, RailNode, Rounds, Start, Wire, WireAt, check_tolerance, rounds, unproved,
-};
+use super::guide::{Guides, RailNode, Rounds, Start, Wire, WireAt, check_tolerance, rounds};
 use super::warp::{point_at, points_of, with_points};
 use crate::Made;
 use crate::error::MakeError;
@@ -136,16 +135,12 @@ fn sweep_two_rails_within(
         budget,
         stop,
     )?;
-    sheet(done, tolerance, *doc)
+    sheet(done, *doc)
 }
 
-/// The one face of `done`'s skin, its certificate, and a [`Raise`] to the worst bound of a
-/// span still unproved within `tolerance`.
-pub(super) fn sheet(
-    done: Rounds,
-    tolerance: Accuracy,
-    doc: Document,
-) -> Result<Made<RailSheet>, MakeError> {
+/// The one face of `done`'s skin (every span proved within the tolerance), and its
+/// certificate.
+pub(super) fn sheet(done: Rounds, doc: Document) -> Result<Made<RailSheet>, MakeError> {
     let surface = done.skinned.surface;
     let made = nurbs_face(
         &crate::face_nurbs::face_surface(Arc::new(surface.clone())),
@@ -153,19 +148,6 @@ pub(super) fn sheet(
         &Bound::Box(surface.domain()),
         doc,
     )?;
-    let worst = unproved(&done.spans, tolerance.length().mm())?
-        .into_iter()
-        .map(|(_, b)| b)
-        .fold(None, |w: Option<f64>, b| Some(w.map_or(b, |w| w.max(b))));
-    let raised = worst
-        .and_then(|b| Accuracy::new(Length::from_mm(b)))
-        .map(|after| Raise {
-            entity: Entity::Face(made.faces),
-            before: tolerance,
-            after,
-        })
-        .into_iter()
-        .collect();
     Ok(Made {
         body: made.body,
         faces: RailSheet {
@@ -174,7 +156,6 @@ pub(super) fn sheet(
                 through: done.skinned.through,
                 wires: done.wires,
                 spans: done.spans,
-                raised,
             },
         },
     })

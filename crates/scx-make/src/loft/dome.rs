@@ -126,7 +126,6 @@ pub fn loft_to_point_tangent(
                 through: 0.0,
                 wires: 1,
                 spans: Vec::new(),
-                raised: Vec::new(),
             },
         },
     })

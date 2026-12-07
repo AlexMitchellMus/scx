@@ -226,6 +226,9 @@ enum EdgeIs {
     Curve {
         curve: usize,
         made: MadeCurve,
+        /// Whether `made` runs at the model curve's own parameter, so a pcurve over it is one
+        /// over `made` (not where a two-point segment of uneven weights is read as its line).
+        same_parameter: bool,
         start: usize,
         end: usize,
     },
@@ -315,7 +318,8 @@ struct Reader<'m> {
     listed: Listed,
     vertices: Vec<Option<Result<[f64; 3], Cause>>>,
     edges: Vec<Option<Result<EdgeIs, Cause>>>,
-    curves: Vec<Option<Result<MadeCurve, Cause>>>,
+    /// Each curve made, with whether it runs at the model curve's own parameter.
+    curves: Vec<Option<Result<(MadeCurve, bool), Cause>>>,
     /// The union-find of vertices joined across collapsed edges.
     parent: Vec<usize>,
 }
@@ -415,13 +419,17 @@ impl<'m> Reader<'m> {
         r
     }
 
-    fn made_curve(&mut self, i: usize) -> Result<Option<MadeCurve>, Cause> {
+    /// The curve at `i` made, with whether it runs at the model curve's own parameter
+    /// ([`segment`]); `None` for a point.
+    fn made_curve(&mut self, i: usize) -> Result<Option<(MadeCurve, bool)>, Cause> {
         if let Some(Some(r)) = self.curves.get(i) {
             return r.clone().map(Some);
         }
         let r = match self.carriers.curve(&self.ids, i)? {
             Made::Point(_) => return Ok(None),
-            Made::Curve(g) => carriers::curve(key(Kind::Curve, i), &g).map_err(Cause::Build),
+            Made::Curve(g) => carriers::curve(key(Kind::Curve, i), &g)
+                .map(segment)
+                .map_err(Cause::Build),
         };
         if let Some(s) = self.curves.get_mut(i) {
             *s = Some(r.clone());
@@ -457,9 +465,10 @@ impl<'m> Reader<'m> {
             return Ok(EdgeIs::Collapsed { start, end });
         };
         Ok(match self.made_curve(curve)? {
-            Some(made) => EdgeIs::Curve {
+            Some((made, same_parameter)) => EdgeIs::Curve {
                 curve,
                 made,
+                same_parameter,
                 start,
                 end,
             },
@@ -542,8 +551,13 @@ impl<'m> Reader<'m> {
                 }
                 let ei = self.ids.get(Kind::Edge, &c.edge)?;
                 match self.edge(ei)? {
-                    EdgeIs::Curve { .. } => {
-                        if charted && let Some(p) = &c.pcurve {
+                    EdgeIs::Curve { same_parameter, .. } => {
+                        // A pcurve is over the model curve's parameter: not taken where the
+                        // edge is read at another (the writer's closed form or the fit makes it).
+                        if charted
+                            && same_parameter
+                            && let Some(p) = &c.pcurve
+                        {
                             let p = pcurve2(p).ok_or_else(|| Cause::Pcurve { id: cid.clone() })?;
                             pcurves.push((bounds.len(), uses.len(), p));
                         }
@@ -932,6 +946,7 @@ impl<'m> Reader<'m> {
             made,
             start,
             end,
+            ..
         }) = self.edge(e)
         else {
             return Err(BuildError::Degenerate { edge: k });
@@ -952,6 +967,41 @@ impl<'m> Reader<'m> {
             budget,
             stop,
         )
+    }
+}
+
+/// A curve made from the model, and whether it runs at the model curve's own parameter.
+///
+/// A degree-1 NURBS curve of two control points with positive weights (PF1781) is the straight
+/// segment between them whatever the weights: it is `(w0 (1-u) P0 + w1 u P1) / (w0 (1-u) + w1 u)`
+/// at `u` across its domain, a convex combination of the two points that runs from one to the
+/// other once. It is read as its line, which holds the same points exactly. With one weight
+/// the line runs at the curve's own parameter ([`MadeCurve::as_line`]); with two, the line
+/// meets the curve's ends at the curve's end parameters and runs evenly between them, while
+/// the curve runs through `u` at `w1 u / (w0 (1-u) + w1 u)` of the way (not its parameter, so
+/// `false`). A near-singular parametrisation (weights 1e20 and 1) otherwise sends every
+/// enclosure of the curve through ever finer subdivision.
+fn segment(made: MadeCurve) -> (MadeCurve, bool) {
+    if let Some(line) = made.as_line() {
+        let moved = !matches!(made, MadeCurve::Line(_));
+        return (if moved { MadeCurve::Line(line) } else { made }, true);
+    }
+    let MadeCurve::Nurbs(n) = &made else {
+        return (made, true);
+    };
+    let ([p, q], Some(&[w0, w1])) = (n.points(), n.weights()) else {
+        return (made, true);
+    };
+    let positive = |w: f64| w > 0.0 && w.is_finite();
+    if n.degree() != 1 || !positive(w0) || !positive(w1) {
+        return (made, true);
+    }
+    let over = n.domain();
+    let (p, q) = (Point3::new(p[0], p[1], p[2]), Point3::new(q[0], q[1], q[2]));
+    let velocity = (q - p) / over.length();
+    match scx_curve::Line::new(p - velocity * over.min(), velocity) {
+        Ok(line) => (MadeCurve::Line(line), false),
+        Err(_) => (made, true),
     }
 }
 

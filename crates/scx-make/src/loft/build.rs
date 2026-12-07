@@ -60,7 +60,6 @@
 //! is of degree 1 across, so every wall is the exact cone or pyramid face on its segment.
 
 use scx_brep::op::Cx;
-use scx_brep::op::Raise;
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -196,9 +195,6 @@ pub struct LoftCertificate {
     /// Each rail's proved bound on each span between neighbouring wires (a guided loft's);
     /// none for a plain one.
     pub spans: Vec<RailSpan>,
-    /// The walls whose rail span was not proved within the tolerance at the wire cap: the
-    /// tolerance before, the bound reached after (research 75 §4.6, R6).
-    pub raised: Vec<Raise>,
 }
 
 /// A rail's bound on one span of a guided loft's skin.
@@ -354,7 +350,6 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
                 through: plan.plain.through,
                 wires: plan.v.len(),
                 spans: Vec::new(),
-                raised: Vec::new(),
             },
         },
     })
@@ -419,16 +414,6 @@ impl Cuts {
                     .filter_map(|&j| walls.get(j).cloned())
                     .collect()
             })
-            .collect()
-    }
-
-    /// The faces whose `u` bounds meet `[lo, hi]`, increasing.
-    pub(super) fn meeting(&self, lo: f64, hi: f64) -> Vec<usize> {
-        self.us
-            .windows(2)
-            .enumerate()
-            .filter(|(_, w)| matches!(w, &[a, b] if *a <= hi && lo <= *b))
-            .map(|(i, _)| i)
             .collect()
     }
 }
