@@ -59015,3 +59015,53 @@ The FootBlend group's re-pin deltas (repin1 put 14 `foot_blend` rows back to `pa
 - Tests: edge_contact.rs `a_round_past_a_rib_on_a_drum_rolls_on_its_top_edge_keeping_the_drum` (the drum r 10, the rib x 9..11, y -1..1; r 1.5, 2 and 3 against the closed form: the triangle P F Q less the drum's segment over P F and the ball's over F Q, times 20, to 1e-9; one cylinder face). The pin builds the same values: 5.8679025358, 8.0121664767, 10.9790436772. Removed: none.
 - Cost (instructions:u, one pinned core, best of 3, op alone): drum r 2 was refused (Geom OverflowsSideEdge) at 224.0M before; it now builds at 79.7M, against the pin's 524.7M (0.15x). Drum r 1 (built before and now, no roll): 3.98M -> 3.99M (+4K, +0.1%; this chain is not off its face, so not traced to a cause). `an_l_bracket_past_both_faces_is_refused`: 5.482M either way.
 - sampled: none. retries: none (`takes` is decided up front, before the trace; nothing is built). slow-downs: a chain that is off a plane face and goes the PF1160 route now first reads the edge roll's closed-form gates (measured +0.1% on drum r 1; not measured on a PF1160 case). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-41 slice 2 as built (12-06, area-ledger-blend41-2): the rest of the band test
+
+The rest of the pin's `geometry_bands_clear_other_rails` after the past-end band (slice 1,
+the LB37-2 port).
+
+- mapping: `geometry_bands_clear_other_rails` -> `scx_blend::insert::Insert::bands_clear` +
+  `touch::rail_in_band` + `touch::meetings` (stays partial: #18178 left):
+  - `sample_off_face` beside the edge (pin `&& !sample_off_face`, the band test's last
+    condition): every sample found inside the band is classified on rail `a`'s face, not only
+    past-end ones; one off the face is dropped. Pairs whose inside samples are all off the face
+    pass at samples and owe `Owed::RailBand` as before.
+  - the classification's error: the pin propagates it (`?`) at every `sample_off_face` call;
+    `planar_bands::face_holds` read any error but stop/budget as "off the face". It now refuses
+    `InsertError::BandSample { face, cause }` (new variant, the query's kind and name), for the
+    band test and the planar chamfer contact alike.
+  - #18178 crossing-piece middles: NOT ported. The pin also judges rails that touch
+    (`meetings` refuses crossing ones), with the middle of each piece the meetings cut the rail
+    into as an extra sample; scx skips every pair `meetings` found to meet. Tried on this
+    branch (a `cuts` input to `rail_in_band`, the met skip dropped): four scx-blend tests then
+    fail. `rails_along` (3 tests): rails that run together, refused. `touching_rails` boss round
+    on the pocket floor round: `TooLarge`, fits 0.999995. So the pin's inside test must leave a
+    tangent touch on the band's boundary, which scx's does not. Backed out; it needs that
+    boundary rule first (PF row asked).
+  - planar straight-band overlap (`prepare_straight_band`, `overlap_candidate`,
+    `planar_bands_overlap`) -> already covered by `insert::bands_before` (chamfer pairs sharing a
+    face and no vertex, `chamfer_bands_fit`'s `contact`, its point on the face), before the
+    build. Same pairs and test; the pin's `as_scale = true` there changes only the named scale.
+  - the rolled-off face loop -> not needed: scx rolls a round over whole only off a strip
+    (`RollWhy::NotStrip` otherwise), whose edges other than the round's edge and its far smooth
+    edge share a vertex with the round's edge, so no other blend's rail lies on it beside the
+    edge's interior (pairs sharing a vertex are the corner's). A drilled strip: pin
+    `TrimLeaks` (foot alone), `NoRoom` (with the hole's round); scx `Unrolled NotStrip` both.
+    Sliver rolls (`PF1495`, the face rolled off stays) are not read: no case found; test-gap line.
+  - `run_ons_along_rails` noting -> not needed: the pin reads the noted pairs only after
+    `do_filleting` fails (solidcore-ops blend.rs, added to `crossing`, built in turns); scx
+    builds the #24996 pair together (`pin_fixes_ng11`). blend-40's draft said the same.
+  - failed drops: skipped, as before (only a NURBS weight that is not positive fails; no rail
+    has one); the pin classifies such a sample and propagates on the face.
+- tests: `tests/bands_rolled_off.rs` (the drilled strip against the pin probe's answers; the
+  hole's rim alone 1640.786896165431926 to 1e-9). The off-face drop beside the edge is held by
+  the existing band tests (bands_cross, bands_past_end, tab_ring_mitre, full scx-blend run).
+  Removed: none.
+- sampled: no new site.
+- retries: none (the face query error now refuses where it was read as "off": one swallowed
+  refusal removed).
+- slow-downs: one face query per inside sample beside the edge (before: only past-end ones);
+  a pair with an inside sample beside the edge on the face refuses at the first, so the added
+  queries are on samples off the face only.
+- solidcore bugs: none. pin-shape: none.
