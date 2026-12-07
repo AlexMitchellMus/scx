@@ -12,6 +12,12 @@
 //! Lines farther apart are a real jump, which the caller leaves for the kernel's typed
 //! `NurbsError::Multiplicity` refusal.
 //!
+//! A run of `degree + 1 + k` copies (`k > 0`) holds `k` control lines whose basis functions
+//! have no support (all their knots are the one value): they never reach the spline, so they
+//! are dropped with `k` knot copies, exactly, which leaves a break of `degree + 1`, joined as
+//! above. The pin's IGES route averages them into the break's mean instead, which moves the
+//! joint by however far they lie from it; here the spline as written is kept.
+//!
 //! The pin keeps such a spline whole: its STEP reader allows interior multiplicity up to
 //! `degree + 1` (`solidcore-step` `read::knots`) and NLib evaluates it one-sided; its IGES
 //! route (`N_IgesCorrectCrvKnots` / `N_IgesCorrectSrfKnots`, `nurbs::iges::correct_dir`)
@@ -53,9 +59,10 @@ impl Joined {
     }
 }
 
-/// The index in `knots` of the first copy of each break, in increasing order: a run of
-/// exactly `degree + 1` equal knots strictly inside `[knots[degree], knots[len - 1 - degree]]`.
-fn breaks(knots: &[f64], degree: usize) -> Vec<usize> {
+/// The index in `knots` of the first copy of each break and its run's length, in increasing
+/// order: a run of at least `degree + 1` equal knots strictly inside
+/// `[knots[degree], knots[len - 1 - degree]]`.
+fn breaks(knots: &[f64], degree: usize) -> Vec<(usize, usize)> {
     let Some(last) = knots.len().checked_sub(1 + degree) else {
         return Vec::new();
     };
@@ -68,8 +75,8 @@ fn breaks(knots: &[f64], degree: usize) -> Vec<usize> {
         let run = knots
             .get(i..)
             .map_or(0, |r| r.iter().take_while(|&&x| x == k).count());
-        if run == degree + 1 && low < k && k < high {
-            found.push(i);
+        if run > degree && low < k && k < high {
+            found.push((i, run));
         }
         i += run.max(1);
     }
@@ -88,7 +95,8 @@ pub(crate) fn any(knots: &[f64], degree: usize) -> bool {
 /// At a break whose copies start at index `s`, the curve's limit from the left is line
 /// `s - 1` and from the right line `s`; the pieces either side read only those lines and the
 /// knots up to the break's copies, so dropping one copy and putting their mean in both places
-/// leaves every other piece as written.
+/// leaves every other piece as written. A longer run first loses its lines `s..s + k` (no
+/// support) and `k` knot copies (module docs).
 pub(crate) fn join(knots: &[f64], degree: usize, lines: &[Line]) -> Option<Joined> {
     if degree == 0 || knots.len() != lines.len() + degree + 1 {
         return None;
@@ -100,7 +108,13 @@ pub(crate) fn join(knots: &[f64], degree: usize, lines: &[Line]) -> Option<Joine
     let (mut knots, mut lines) = (knots.to_vec(), lines.to_vec());
     let (mut gap, mut weights) = (0.0_f64, 0.0_f64);
     // From the last, so the earlier indices still hold.
-    for &s in found.iter().rev() {
+    for &(s, run) in found.iter().rev() {
+        let unsupported = run - (degree + 1);
+        if unsupported > 0 {
+            lines.get(s..s + unsupported)?;
+            lines.drain(s..s + unsupported);
+            knots.drain(s..s + unsupported);
+        }
         let left = s.checked_sub(1)?;
         let right = lines.get(s)?.clone();
         let line = lines.get_mut(left)?;
@@ -164,7 +178,7 @@ mod tests {
     fn a_break_is_found_only_strictly_inside_at_degree_plus_one() {
         // Cubic: clamped ends of 4, a break of 4 at 1, a C0 joint of 3 at 2.
         let k = [0., 0., 0., 0., 1., 1., 1., 1., 2., 2., 2., 3., 3., 3., 3.];
-        assert_eq!(breaks(&k, 3), vec![4]);
+        assert_eq!(breaks(&k, 3), vec![(4, 4)]);
         assert!(breaks(&[0., 0., 1., 1.], 1).is_empty());
     }
 
@@ -192,6 +206,48 @@ mod tests {
         assert_eq!(j.gap, 2e-6);
         assert_eq!(j.moved(1.0, 1.0), 1e-6);
         assert_eq!(j.lines.get(1), Some(&line([1., 1e-6, 0.])));
+    }
+
+    #[test]
+    fn lines_without_support_are_dropped_exactly() {
+        // Linear, a run of 3 at 1: line 2 has knots [1, 1, 1], no support. The pin's mean of
+        // lines 1..=3 would move the joint to (1, 1/3, 0); the spline never reads line 2.
+        let lines = [
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [5., 1., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+        ]
+        .map(line);
+        let j = join(&[0., 0., 1., 1., 1., 2., 2.], 1, &lines).unwrap();
+        assert!(j.is_exact());
+        assert_eq!(j.count, 1);
+        assert_eq!(j.knots, vec![0., 0., 1., 2., 2.]);
+        assert_eq!(
+            j.lines,
+            [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.]]
+                .map(line)
+                .to_vec()
+        );
+        // Quadratic, a run of 5 at 1 (two lines without support), the lines either side apart.
+        let lines = [
+            [0., 0., 0.],
+            [0.5, 0., 0.],
+            [1., 0., 0.],
+            [7., 7., 7.],
+            [8., 8., 8.],
+            [1., 2e-6, 0.],
+            [1.5, 1., 0.],
+            [2., 1., 0.],
+        ]
+        .map(line);
+        let k = [0., 0., 0., 1., 1., 1., 1., 1., 2., 2., 2.];
+        let j = join(&k, 2, &lines).unwrap();
+        assert_eq!(j.knots, vec![0., 0., 0., 1., 1., 2., 2., 2.]);
+        assert_eq!(j.gap, 2e-6);
+        assert_eq!(j.lines.len(), 5);
+        assert_eq!(j.lines.get(2), Some(&line([1., 1e-6, 0.])));
     }
 
     #[test]

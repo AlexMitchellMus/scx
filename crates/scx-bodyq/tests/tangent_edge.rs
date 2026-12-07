@@ -505,6 +505,32 @@ fn a_rims_tube_folds_past_its_radius_on_the_axis_side_only() {
     );
 }
 
+/// Where the arc between the faces' normals is not read, the tube is decided on the edge's
+/// curvature alone (the pin's #25823): `d |k| < 1` all along proves it regular whichever way
+/// the arc turns, and nothing proves a fold. A sheet has no solid on either side, so none of
+/// its arcs is read. Its rim is an ellipse of semi-axes `2 / cos 30` and `2`, `|k|` from
+/// `cos^2 30 / 2 = 0.375` to `1 / (2 cos 30) = 0.577` (truth: the ellipse's curvature
+/// `a b / (a^2 sin^2 + b^2 cos^2)^(3/2)` at the axes' ends).
+#[test]
+fn a_sheets_tubes_are_decided_on_the_curvature_alone() {
+    let (body, rim) = tilted_sheet(deg(30.0), 2.0);
+    for outward in [true, false] {
+        // 0.577 d < 1: regular, every edge of the sheet (its straight sides have k = 0)
+        for e in body.edges().map(scx_brep::Edge::id) {
+            assert_eq!(
+                tube(&body, e, 1.0, outward),
+                TubeRegularity::Regular,
+                "{e:?}"
+            );
+        }
+        // 0.375 d < 1 < 0.577 d at d = 2, and 0.375 d > 1 at d = 3: no lower bound of the
+        // arc's reach is read, so neither is proved to fold
+        for d in [2.0, 3.0] {
+            assert_eq!(tube(&body, rim, d, outward), TubeRegularity::NotCertified);
+        }
+    }
+}
+
 /// `tangent_between` (two faces read before they are sewn, the defeature's extended
 /// neighbours) gives `tangent_all_along`'s answer on every edge of a closed block: each
 /// face's front is its way out, so no face is turned.

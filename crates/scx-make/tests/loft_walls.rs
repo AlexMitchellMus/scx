@@ -9,9 +9,9 @@
 //! `a_circle_between_two_sections_splits_at_their_corners` /
 //! `a_circle_on_a_plane_facing_back_splits_at_the_corners`.
 //!
-//! Two sections of lines with flat walls are made with plane walls (CO33). The test that three
-//! squares in line have plane walls is still ignored: more sections are the skinned NURBS, and
-//! plane walls for them (R5) are deferred (research 75 section 13.57). Un-ignore it with R5.
+//! Two sections of lines with flat walls are made with plane walls (CO33); any other skin's
+//! flat walls are their planes too (R5, the pin's `flat_walls_as_planes`, WR-782): three
+//! squares in line, and the D shape's lines.
 
 #![allow(
     clippy::disallowed_methods,
@@ -186,7 +186,6 @@ fn three_squares_in_line_are_one_duct() {
 }
 
 #[test]
-#[ignore = "R5: plane walls for coplanar sections are deferred (research 75 section 13.57)"]
 fn three_squares_in_line_have_planar_walls_whichever_way_they_run() {
     for ccw in [true, false] {
         let m = made(&[
@@ -240,7 +239,6 @@ fn two_d_shapes_loft_to_a_frustum() {
 }
 
 #[test]
-#[ignore = "R5: plane walls for coplanar sections are deferred (research 75 section 13.57)"]
 fn two_d_shapes_have_planar_walls_on_their_lines() {
     let m = made(&[
         Section::new(level(0.0), d_shape(1.0)),

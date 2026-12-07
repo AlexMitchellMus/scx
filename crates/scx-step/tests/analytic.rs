@@ -1545,21 +1545,15 @@ fn a_cylinder_written_as_a_bspline_is_built_as_the_cylinder() {
     assert!(b.raised.is_empty());
 }
 
-/// A B-spline moved off the cylinder past the stated uncertainty is built as its own net
-/// (SP5; the net itself is checked in geom.rs's unit tests), never the cylinder. Its edges,
-/// the cylinder's whole circles, then lie off the net (a radian of the cylinder) by up to its
-/// diameter. They are fitted, as the pin fits them; the fit fails (the circle's uv jumps), and
-/// the build waits for the fitter by name. Were the fit to pass, the edges' gap and their run
-/// past the patch would refuse the body, as they refuse it in the pin.
 /// A rational surface whose weight function has a zero within a double's step of its domain is
-/// refused at once with a typed cause (PF1810): the cylinder of [`bspline_cylinder_body_w`]
-/// with `heavy` 1e17 has the zero `1e-16` past `v = 10`, where doubles are `1.8e-15` apart.
-/// On main it was refused as an edge lying 10 mm off its face (the surface's inversion near
-/// the crushed end), after 15 ms; from `heavy` 1e10 to 1e15 it still is, a wrong refusal of
-/// its own (the surface is the cylinder) that the check does not reach.
+/// refused at once with a typed cause (PF1810) where it is kept as the file's net: the
+/// cylinder of [`bspline_cylinder_body_w`] with a control point moved off it (so not the
+/// cylinder) and `heavy` 1e17 has the zero `1e-16` past `v = 10`, where doubles are
+/// `1.8e-15` apart. Unbumped, the same weights are the cylinder, read as it
+/// ([`a_reweighted_cylinder_is_built_as_the_cylinder`]).
 #[test]
 fn a_rational_surface_with_a_weight_zero_by_its_domain_is_refused() {
-    let (ex, surface) = bspline_cylinder_body_w(0.0, 1e17);
+    let (ex, surface) = bspline_cylinder_body_w(0.05, 1e17);
     let e = try_built(&ex).unwrap_err();
     let BuildError::Geometry { entity, cause } = &e else {
         panic!("{e:?}")
@@ -1577,11 +1571,43 @@ fn a_rational_surface_with_a_weight_zero_by_its_domain_is_refused() {
         ),
         "{e:?}"
     );
-    // Unscaled it is the cylinder.
-    let (ex, _) = bspline_cylinder_body_w(0.0, 1.0);
-    near(vol(&built(&ex)), PI * 25.0 * 10.0);
 }
 
+/// The cylinder of [`bspline_cylinder_body_w`] reweighted along its rulings by any scale the
+/// file can write is the cylinder (row PF1835): a reweighting is a Mobius reparametrisation
+/// along v, the same surface, and recognition levels the weights exactly before it samples
+/// and proves. On main it was refused from `heavy` 1e10 to 1e15 as an edge lying 10 mm off
+/// its face (1.1 s at 1e10), and from 1e16 as a weight zero by the domain. The pin refuses
+/// the side from about 1e4 (its weights outside `[1e-3, 100]`).
+#[test]
+fn a_reweighted_cylinder_is_built_as_the_cylinder() {
+    for heavy in [1e2, 1e4, 1e6, 1e8, 1e10, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17] {
+        let (ex, surface) = bspline_cylinder_body_w(0.0, heavy);
+        let b = built(&ex);
+        assert_eq!(counts(&b), [2, 2, 3, 3, 2], "{heavy:e}");
+        near(vol(&b), PI * 25.0 * 10.0);
+        let [r] = b.recognized.as_slice() else {
+            panic!("{heavy:e}: {:?}", b.recognized)
+        };
+        assert_eq!(r.surface, surface);
+        match &r.built_on {
+            Surface::Cylinder(c) => assert!((c.radius().mm() - 5.0).abs() < 1e-9),
+            other => panic!("{heavy:e}: {other:?}"),
+        }
+        assert!(
+            (0.0..1e-12).contains(&r.deviation.mm()),
+            "{heavy:e}: {:?}",
+            r.deviation
+        );
+    }
+}
+
+/// A B-spline moved off the cylinder past the stated uncertainty is built as its own net
+/// (SP5; the net itself is checked in geom.rs's unit tests), never the cylinder. Its edges,
+/// the cylinder's whole circles, then lie off the net (a radian of the cylinder) by up to its
+/// diameter. They are fitted, as the pin fits them; the fit fails (the circle's uv jumps), and
+/// the build waits for the fitter by name. Were the fit to pass, the edges' gap and their run
+/// past the patch would refuse the body, as they refuse it in the pin.
 #[test]
 fn a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder() {
     // The control point moved 0.05 mm against a stated uncertainty of 1e-7.
@@ -1788,15 +1814,9 @@ fn a_cylinder_with_spline_circles_is_built_on_its_charts() {
     );
 }
 
-/// SP5 (74 §67): a sheet on the saddle `z = x y` over the unit square, written as the
-/// bilinear B-spline of its corners (no quadric), bounded by its four sides. The side at
-/// `x = 1` is written as a quadratic B-spline of that line whose parameter runs unevenly
-/// (its middle point a tenth of the way along), so its pcurve is no uv line and the step-5
-/// fitter fits it. Truths: the fitted pcurve's image within the zone of the edge, sampled
-/// apart from the fitter's certificate, noted once and proved; the area of the saddle over
-/// the square, by the closed form's quadrature.
-#[test]
-fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
+/// The saddle sheet of [`an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone`]
+/// and its unevenly written side, whose pcurve the fitter fits.
+fn uneven_saddle() -> (Exchange, u64) {
     let mut w = W::default();
     let p: [V; 4] = [
         [0.0, 0.0, 0.0],
@@ -1828,7 +1848,20 @@ fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
     let face = w.face(&[bound], surface, true);
     let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
     let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-    let b = built(&w.file(&[model]));
+    (w.file(&[model]), uneven)
+}
+
+/// SP5 (74 §67): a sheet on the saddle `z = x y` over the unit square, written as the
+/// bilinear B-spline of its corners (no quadric), bounded by its four sides. The side at
+/// `x = 1` is written as a quadratic B-spline of that line whose parameter runs unevenly
+/// (its middle point a tenth of the way along), so its pcurve is no uv line and the step-5
+/// fitter fits it. Truths: the fitted pcurve's image within the zone of the edge, sampled
+/// apart from the fitter's certificate, noted once and proved; the area of the saddle over
+/// the square, by the closed form's quadrature.
+#[test]
+fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
+    let (ex, uneven) = uneven_saddle();
+    let b = built(&ex);
     assert_eq!(counts(&b)[2..], [1, 4, 4]);
     assert!(b.raised.is_empty(), "{:?}", b.raised);
     let fitted: Vec<_> = b
@@ -1878,6 +1911,47 @@ fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
     };
     let got = sheet_area(&b);
     assert!((got - want).abs() <= 1e-5, "{got} against {want}");
+}
+
+/// A budget that runs out in a pcurve fit is the caller's limit, refused as the fit's
+/// `Exhausted` (kind Exhausted), never as a fit that waits for the fitter (PF1837): at every
+/// budget up to the one the saddle builds under, its refusal is of kind Exhausted, and some
+/// budget runs out in the fit of its uneven side.
+#[test]
+fn a_budget_spent_in_a_pcurve_fit_is_refused_as_exhausted() {
+    let (ex, _) = uneven_saddle();
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    let doc = Document::default();
+    let stop = Stop::new();
+    let mut in_fit = 0;
+    let mut limit = 1_u64;
+    loop {
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let Err(e) = build(&ex, &r.bodies[0], &mut cx) else {
+            break;
+        };
+        assert_eq!(
+            e.kind(),
+            scx_num::error::ErrorKind::Exhausted,
+            "{limit}: {e:?}"
+        );
+        if let BuildError::Pcurve {
+            cause:
+                PcurveWriteError::Fit {
+                    cause: scx_brep::FitCause::Exhausted(_),
+                    ..
+                },
+            ..
+        } = e
+        {
+            in_fit += 1;
+        }
+        limit += 1 + limit / 64;
+        assert!(limit < 1 << 32, "not built under any budget");
+    }
+    assert!(in_fit > 0, "no budget ran out in the fit");
 }
 
 /// SP6 (74 §63): the cylinder of `cylinder`, its side written as `SURFACE_OF_REVOLUTION` of

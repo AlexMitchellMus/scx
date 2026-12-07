@@ -47,6 +47,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 
 use super::build::{LoftCertificate, LoftEnd, LoftFaces, Plan};
 use super::error::{LoftDefect, LoftError};
+use super::grid::Flat;
 use super::section::Section;
 use crate::Made;
 use crate::error::MakeError;
@@ -110,7 +111,7 @@ pub fn loft_to_point_tangent(
     // Several walls are not refused: the module doc proves that they meet
     // only along the shared rulings and at the apex (PF1047).
     let wall = dome(&plan, apex)?;
-    let (body, faces) = plan.body(*cx.doc, &wall)?;
+    let (body, faces) = plan.body(*cx.doc, &wall, Flat::Skin)?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }
