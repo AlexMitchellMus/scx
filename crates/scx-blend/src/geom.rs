@@ -2603,11 +2603,15 @@ fn build_face(
         }
         if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, budget, stop)? {
             (run_ahead, wide) = (r, over);
-        } else if matches!(ends.get(end), Some(EndAt::Square(..))) {
-            // a smooth vertex's cap whose rails cross its plane apart (row `PF973`): its cut
-            // bows past the rails' ends, and the run's spans already run on past them (a run
-            // on the centre curve, row `PF1087`): the net covers them as far as the pin's
-            // extension, half the run's span, as `run_on` would march it
+        } else {
+            // the run's spans already run on past the rails' ends: a smooth vertex's cap
+            // whose rails cross its plane apart (row `PF973`; its cut bows past the rails'
+            // ends, a run on the centre curve, row `PF1087`), or an end whose trace reached
+            // the run's own limit there before `run_on` (row PF1906: a slot wall's round on
+            // a spindle, its end face the slot's ceiling, which cuts the net past the rails'
+            // span). The net covers them as far as the pin's extension, half the run's
+            // span, as `run_on` would march it; spans that end at the rails' ends leave it
+            // as it is
             wide = spans_on(run, wide, along, end);
         }
     }

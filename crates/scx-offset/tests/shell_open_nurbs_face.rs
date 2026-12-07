@@ -207,11 +207,11 @@ fn level(b: &Brep, z: f64) -> FaceId {
         .id()
 }
 
-/// The dipped prism shelled `t` inward, open at the bottom; with the closed form: the inset
-/// triangle (legs `10 - (2 + sqrt 2) t`) times the cavity's height `5 - t`, from the prism's
-/// 250.
-fn dipped_shell(t: f64) -> (Result<Brep, OffsetError>, f64) {
-    let b = dipped_prism(4.0);
+/// The prism dipped by `dip` shelled `t` inward, open at the bottom; with the closed form:
+/// the inset triangle (legs `10 - (2 + sqrt 2) t`) times the cavity's height `5 - t`, from the
+/// prism's 250.
+fn dipped_shell(dip: f64, t: f64) -> (Result<Brep, OffsetError>, f64) {
+    let b = dipped_prism(dip);
     assert!((vol(&b) - 250.0).abs() <= 1e-9 * 250.0);
     let bottom = level(&b, 0.0);
     let legs = 10.0 - (2.0 + 2f64.sqrt()) * t;
@@ -220,30 +220,44 @@ fn dipped_shell(t: f64) -> (Result<Brep, OffsetError>, f64) {
     (made.map(|d| d.body), want)
 }
 
-/// The top's patch is flat on the face, so a wall thinner than the patch's least radius of
-/// curvature over its whole domain (2.42 on the cavity's side, at (10, 7.3)) builds to the
-/// closed form, the patch's bend past the face notwithstanding.
-#[test]
-fn a_shell_under_a_patch_that_bends_off_the_face_builds() {
-    for t in [0.5, 1.0] {
-        let (made, want) = dipped_shell(t);
-        let s = made.unwrap_or_else(|e| panic!("{t}: {e:?}"));
-        assert_eq!(class(&s), Class::Solid);
-        let got = vol(&s);
-        assert!((got - want).abs() <= 1e-9 * want, "{t}: {got} {want}");
-    }
-}
-
-/// As above at a wall of 2, still under the patch's least radius over its domain (2.42): the
-/// pin proves the fold over the face's box (since #20961 over the face's own part of it) and
-/// builds. scx proves it over the box grown by the extension margin, past the patch's
-/// domain, where the patch's continuation bends to 0.46, and refuses `WallTooThin`.
-#[test]
-#[ignore = "PF1908"]
-fn a_shell_under_a_patch_whose_continuation_folds_builds() {
-    let (made, want) = dipped_shell(2.0);
-    let s = made.unwrap();
+fn builds(dip: f64, t: f64) {
+    let (made, want) = dipped_shell(dip, t);
+    let s = made.unwrap_or_else(|e| panic!("{dip} {t}: {e:?}"));
     assert_eq!(class(&s), Class::Solid);
     let got = vol(&s);
-    assert!((got - want).abs() <= 1e-9 * want, "{got} {want}");
+    assert!((got - want).abs() <= 1e-9 * want, "{dip} {t}: {got} {want}");
+}
+
+/// The top's patch is flat on the face, so a wall thinner than the patch's least radius of
+/// curvature on the cavity's side over its whole domain builds to the closed form, the
+/// patch's bend past the face notwithstanding: 2.42 for a dip of 4 (at (10, 7.3)), 2.95 for
+/// a dip of 2.
+///
+/// At a wall of 2 under a dip of 2 the net is fitted over the box grown by the extension
+/// margin, past the patch's domain, where its continuation bends tighter than 2; proving the
+/// fold there refused `WallTooThin` (row `PF1908`). The fold is proved over the face's own
+/// box, as the pin's is.
+#[test]
+fn a_shell_under_a_patch_that_bends_off_the_face_builds() {
+    builds(4.0, 0.5);
+    builds(4.0, 1.0);
+    builds(2.0, 2.0);
+}
+
+/// Under a dip of 4 at a wall of 2 the margin (about 13 a side) takes the fit over so much
+/// of the continuation that it stops at its cap past the aim (`Uncertified`), though the
+/// fold over the face's box is clear: the margin's size is the rest of row `PF1908`.
+#[test]
+#[ignore = "PF1908: the margin's fit"]
+fn a_shell_under_a_deep_dip_off_the_face_builds() {
+    builds(4.0, 2.0);
+}
+
+/// Under a dip of 2 at a wall of 3 the fold lies in the face's box (radius 2.95 at
+/// (10, 7.3)) but off the triangle: the pin's fold test reads the face's own part of its box
+/// (#20961, `TrimmedFace`) and builds; scx refuses `WallTooThin`, room 2.95.
+#[test]
+#[ignore = "PF1908: the face's own region (#20961)"]
+fn a_shell_under_a_dip_in_the_face_box_but_off_the_face_builds() {
+    builds(2.0, 3.0);
 }

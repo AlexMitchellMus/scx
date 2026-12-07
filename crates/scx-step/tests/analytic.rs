@@ -19,7 +19,7 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Document, EdgeShape, PcurveWriteError, UseGeom};
+use scx_brep::{Document, EdgeShape, FaceSide, PcurveWriteError, UseGeom};
 use scx_check::Class;
 use scx_curve::{Curve, CurveError};
 use scx_mass::{RelAccuracy, area, volume};
@@ -28,7 +28,7 @@ use scx_num::cert::{Basis, Claim, Owed};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsError;
 use scx_nurbs_surface::ParamAxis;
@@ -37,7 +37,7 @@ use scx_step::{
     BuildError, Built, GapKind, GeomCause, Note, ReadOptions, SolidOrSheet, Waits, build,
     build_closing_gaps, import, read,
 };
-use scx_surface::{Cylinder, Sphere, Surface};
+use scx_surface::{Cylinder, Sphere, Surface, same_revolution};
 
 type V = [f64; 3];
 
@@ -4034,4 +4034,48 @@ fn rational_bspline_revolution_halves_are_built_on_their_one_surface() {
         };
         assert_eq!(kinds, want_kinds, "{label}");
     }
+}
+
+/// The barrel's two halves, which stay on the file's rational nets (no quadric, so no
+/// recognition), are one surface of revolution with one outward side as SolidCraft groups
+/// faces ([`same_revolution`] read on the nets, PF1392): the pin builds both halves on its
+/// `PlacedRevolution` and groups them there. A barrel half against a cylinder half of the
+/// same rims is not the same revolution.
+#[test]
+fn the_barrel_halves_on_their_nets_are_one_revolution() {
+    let walls = |profile: Profile| -> Vec<(Surface, bool)> {
+        let b = built(&revolution_halves(profile, None));
+        b.body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .map(|f| {
+                (
+                    f.surface().clone(),
+                    f.shell(FaceSide::Front).region().is_outside(),
+                )
+            })
+            .collect()
+    };
+    let same = |(a, ao): &(Surface, bool), (b, bo): &(Surface, bool)| {
+        same_revolution(
+            a,
+            *ao,
+            b,
+            *bo,
+            Resolution::DEFAULT,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let barrel = walls([([20.0, 0.0], 1.0), ([24.0, 15.0], 1.0), ([20.0, 30.0], 1.0)]);
+    assert_eq!(barrel.len(), 2);
+    assert!(same(&barrel[0], &barrel[1]));
+    assert!(same(&barrel[1], &barrel[0]));
+    // The same net with its outward side turned is not the same face side.
+    assert!(!same(&barrel[0], &(barrel[1].0.clone(), !barrel[1].1)));
+    // A straighter barrel (bulge 2) over the same rims is another revolution.
+    let flatter = walls([([20.0, 0.0], 1.0), ([22.0, 15.0], 1.0), ([20.0, 30.0], 1.0)]);
+    assert_eq!(flatter.len(), 2);
+    assert!(!same(&barrel[0], &flatter[0]));
 }
