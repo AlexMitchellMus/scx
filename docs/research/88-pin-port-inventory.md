@@ -55333,3 +55333,33 @@ Tests added, in scx-blend tests/notch_boss_seam.rs, the pin's `notch_round_cross
 None removed.
 
 sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
+## ledger-offset-5 port slice 1 as built (12-06)
+
+Offset area, pin files `offset_executive/p2.rs`, `p1.rs`, `reach.rs` (rows new at the re-pin
+to 303f928276). The pin's offset tests from those commits were ported to scx-offset
+`tests/repin_shells.rs` first. Each failing one became a row.
+
+- **PF1867, wrong result fixed.** This is the pin's `opposing_opening_tubes_refuse_when_their_original_rails_meet`:
+  a cylinder r 5 cut at y = -4, shelled open at the cut. For a wall over 1 the moved circle
+  misses the opening, and `regions` built a closed void inside the body, so the open face was
+  not opened (t = 2: 1036.66 against 996.8). A prism cylinder face of more than a half turn
+  whose two ends lie on one open plane that its moved circle misses or touches now reads as
+  `Side::Opened`. Its cavity is the moved disc and the wedge the face leaves out, less the
+  tube of the wall's radius about each end (the pin's `opening_tube`). Where the two tubes
+  meet (the wall at least half the opening) the shell refuses `FaceCloses`, naming the open
+  face, as the pin's `refuse_closing_opening` does. The closed form is in the test, to 1e-9,
+  at t = 1, 1.5, 2, 2.5 and 2.99. t = 1 (the moved circle touching the plane) was
+  `Boolean(NonManifold)` and now builds; the pin was not run at t = 1. Refused at 3, 3.01
+  and 4.
+- **Already built by scx:** #22792 split sphere x2 (`mate_pending_periodic_edges` replaced),
+  #18252 two pins under a drafted rim (`offset_face_keeps_surface` replaced), #17130 one
+  chamfer and the ridge.
+- **Not needed / replaced:** `offset_brep_mut` (an accessor), `offset_sheet_surface` (the body
+  of `certified_offset_surface`; its sampled branch is Certify Geometry off, by the #25181
+  ruling), `EdgeBounds::cover`/`covers_edge`/`covers_vertex` (scx deletes the covered recess
+  before the draft, PF1764).
+- **Ignored tests:** #17130 with four top chamfers shelled closed refuses TopologyChanges
+  where the pin builds (PF1869). The #3480 dome-out wrong circle is PF1868 (ledger-offset-3).
+- retries: none. slow-downs: one extra planar Boolean (a union and an intersect) per opened
+  arc, only on the cases that used to give the wrong closed void; not measured. sampled: none.
+  solidcore bugs: none.
