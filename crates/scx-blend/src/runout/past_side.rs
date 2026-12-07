@@ -13,13 +13,13 @@
 //! altogether where every ball along it stays below `r`, and the largest of them, less the
 //! fit margin, is the radius whose rail still reaches it.
 
-use scx_brep::{Brep, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
-use scx_surface::blend::Support;
+use scx_surface::blend::Side;
 
 use super::Missed;
 use crate::PlanError;
@@ -55,7 +55,8 @@ pub(super) struct Ball {
 /// The surfaces of the ball search: `F`'s (with the side the ball lies on), `G`'s and
 /// the round's radius.
 pub(super) struct Pair<'a> {
-    pub(super) f: &'a Support,
+    pub(super) f: &'a Surface,
+    pub(super) side: Side,
     pub(super) g: &'a Surface,
     pub(super) radius: f64,
     pub(super) on_g_tol: f64,
@@ -69,11 +70,11 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Ball>, Missed> {
-        let foot = foot_on(self.f.surface(), p, budget, stop)?;
-        let Some(n) = self.f.surface().normal(foot.0, [Approach::Above; 2]) else {
+        let foot = foot_on(self.f, p, budget, stop)?;
+        let Some(n) = self.f.normal(foot.0, [Approach::Above; 2]) else {
             return Ok(None);
         };
-        let m = Vec3::from(n) * self.f.side().sign();
+        let m = Vec3::from(n) * self.side.sign();
         let gap = |rho: f64, budget: &mut Budget| -> Result<Option<f64>, Missed> {
             let c = p + m * rho;
             let (_, q) = foot_on(self.g, c, budget, stop)?;
@@ -164,6 +165,40 @@ pub(crate) fn fit(
     }) else {
         return Ok(None);
     };
+    let radius = || {
+        run.blend()
+            .station_from(tv, supports.each_ref().map(|s| s.rail().point(tv)))
+            .ok()
+            .map(|st| st.radius())
+    };
+    let sides = Sides {
+        f: (sf.surface(), sf.side()),
+        g: (g, sg.surface()),
+    };
+    reaching(body, ek, v, &sides, radius, margin_tol, budget, stop)
+}
+
+/// The two supports of a ball search: `F`'s surface with the side the ball lies on, and
+/// `G`'s face with its surface.
+struct Sides<'a> {
+    f: (&'a Surface, Side),
+    g: (FaceId, &'a Surface),
+}
+
+/// [`fit`]'s search past side edge `ek` of `F` at vertex `v` (the pin's
+/// `radius_reaching_side_edge_end`), the round's radius read only once the far end is known
+/// (`None`: unread).
+#[allow(clippy::too_many_arguments)]
+fn reaching(
+    body: &Brep,
+    ek: Edge<'_>,
+    v: VertexId,
+    sides: &Sides<'_>,
+    radius: impl FnOnce() -> Option<f64>,
+    margin_tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
     let far = if ek.start().id() == v {
         ek.end().id()
     } else {
@@ -179,17 +214,16 @@ pub(crate) fn fit(
     let EdgeShape::Curve { curve, interval } = ek.shape() else {
         return Ok(None);
     };
-    let Ok(st) = run
-        .blend()
-        .station_from(tv, supports.each_ref().map(|s| s.rail().point(tv)))
-    else {
+    let Some(radius) = radius() else {
         return Ok(None);
     };
+    let (g, g_surface) = sides.g;
     let zone = body.resolution().zone().mm();
     let pair = Pair {
-        f: sf,
-        g: sg.surface(),
-        radius: st.radius(),
+        f: sides.f.0,
+        side: sides.f.1,
+        g: g_surface,
+        radius,
         on_g_tol: body
             .face(g)
             .and_then(scx_brep::Face::accuracy)
@@ -218,6 +252,78 @@ pub(crate) fn fit(
             .map(|most| most.map(|m| (m - FIT_MARGIN * margin_tol).max(0.0)));
     }
     Ok(ball.within.then_some(ball.rho))
+}
+
+/// The pin's `fit_of_end_past_side_edges` asked before any run is traced: its
+/// `refuse_irregular_balls` names it beside a ball refusal (its second cause, row `PF1691`).
+/// At open vertex `v` of the blended edge `e`, a vertex of three edges whose two side edges
+/// (one on each of `faces`, the ball's supports, with `surfaces` and the ball's `sides`)
+/// share one end face and bend the same way as `e`, the least radius of a ball of `radius`
+/// whose rail reaches a side edge's far end, over the side edges it runs past ([`fit`] at
+/// that radius). `None` where the vertex is not such an End or no rail runs past.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fit_before_trace(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    faces: [FaceId; 2],
+    surfaces: [&Surface; 2],
+    sides: [Side; 2],
+    radius: f64,
+    margin_tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
+    budget.charge(1).map_err(Missed::Exhausted)?;
+    let Some(vertex) = body.vertex(v) else {
+        return Ok(None);
+    };
+    let others: Vec<Edge<'_>> = vertex.edges().filter(|x| x.id() != e).collect();
+    // the pin's ring at an End: the blended edge and one side edge on each support, both
+    // sharp and of the blended edge's convexity (the pin's `same_convexity_edges`, and not
+    // `check_tangential_edgeuse_at_vertex`)
+    let [a, b] = others.as_slice() else {
+        return Ok(None);
+    };
+    let bend = |x: EdgeId, budget: &mut Budget| match crate::plan::character(
+        body, x, radius, budget, stop,
+    ) {
+        Ok(Character::Sharp(b)) => Ok(Some(b)),
+        Ok(Character::Smooth) => Ok(None),
+        Err(PlanError::Exhausted(x)) => Err(Missed::Exhausted(x)),
+        Err(PlanError::Stopped) => Err(Missed::Stopped),
+        Err(_) => Err(Missed::Unread),
+    };
+    let own = bend(e, budget)?;
+    if own.is_none() || bend(a.id(), budget)? != own || bend(b.id(), budget)? != own {
+        return Ok(None);
+    }
+    let on = |x: &Edge<'_>, face: FaceId| x.fins().any(|u| u.face == face);
+    let mut least: Option<f64> = None;
+    for k in 0..2 {
+        let (Some(&support), Some(&g), Some(&fs), Some(&gs), Some(&side)) = (
+            faces.get(k),
+            faces.get(1 - k),
+            surfaces.get(k),
+            surfaces.get(1 - k),
+            sides.get(k),
+        ) else {
+            return Ok(None);
+        };
+        let Some(ek) = [a, b].into_iter().find(|x| on(x, support) && !on(x, g)) else {
+            return Ok(None);
+        };
+        let s = Sides {
+            f: (fs, side),
+            g: (g, gs),
+        };
+        if let Some(fits) = reaching(body, *ek, v, &s, || Some(radius), margin_tol, budget, stop)?
+            && least.is_none_or(|l| fits < l)
+        {
+            least = Some(fits);
+        }
+    }
+    Ok(least)
 }
 
 /// The pin's `refuse_end_overflowing_side_edge` (with `ball_touching_at`): where the round
@@ -269,7 +375,7 @@ pub(crate) fn overflow(
     let radius = st.radius();
     // a concave round's End whose side edge is convex: the pin's `same_convexity_edges`
     // false for a concave blended edge
-    let bend = |x: scx_brep::EdgeId, budget: &mut Budget| -> Result<Option<Bend>, Missed> {
+    let bend = |x: EdgeId, budget: &mut Budget| -> Result<Option<Bend>, Missed> {
         match crate::plan::character(body, x, radius, budget, stop) {
             Ok(Character::Sharp(b)) => Ok(Some(b)),
             Err(PlanError::Exhausted(x)) => Err(Missed::Exhausted(x)),
@@ -287,7 +393,8 @@ pub(crate) fn overflow(
     }
     let zone = body.resolution().zone().mm();
     let pair = Pair {
-        f: sf,
+        f: sf.surface(),
+        side: sf.side(),
         g: sg.surface(),
         radius,
         on_g_tol: body
@@ -301,8 +408,7 @@ pub(crate) fn overflow(
     let chain = core::iter::once(ek.id()).chain(steps.iter().map(|s| s.next));
     let mut most: f64 = 0.0;
     for x in chain {
-        let Some(EdgeShape::Curve { curve, interval }) = body.edge(x).map(scx_brep::Edge::shape)
-        else {
+        let Some(EdgeShape::Curve { curve, interval }) = body.edge(x).map(Edge::shape) else {
             return Ok(None);
         };
         let rho = |t: f64, budget: &mut Budget| -> Result<Option<f64>, Missed> {

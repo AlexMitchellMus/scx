@@ -502,6 +502,20 @@ fn a_boss_overhanging_the_outer_edge_by_the_contact_tolerance_shells() {
     assert!(fails.is_empty(), "{fails:#?}");
 }
 
+/// PF612: #23690's "any amount from 1e-8 up", between the steps above. Just past the
+/// resolution (1.00001e-5 up to about 1.4e-5) the lens face of the union is narrower than the
+/// coincidence reach of its edges, so every inside point of it lies on an edge of the shell's
+/// cover (`terms`, the union read again of its faces' sides); the Boolean places it on the
+/// cover's coincident lens (`classify`, PF612), where it was a classify defect.
+#[test]
+fn a_boss_overhanging_the_outer_edge_between_the_steps_shells() {
+    let fails = boss_overhang_fails(&[
+        1e-7, 5e-6, 9.99e-6, 1.00001e-5, 1.0001e-5, 1.001e-5, 1.01e-5, 1.1e-5, 1.2e-5, 1.4e-5,
+        2e-5, 5e-5,
+    ]);
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
 /// PF1187: past the resolution (1e-4, 1e-3, 1e-2) the boss's overhanging bottom stays a face
 /// of the union, and the shell keeps the lens of wall beside it. Over by 1e-4 and 1e-3 at a
 /// wall of 0.5, the cavity's lens face under the boss is 1e-3 wide and its plane's frame

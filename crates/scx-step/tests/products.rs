@@ -666,3 +666,36 @@ fn one_shape_in_two_related_representations_is_placed_once() {
     assert_eq!(t.placed[0].representation, 600);
     assert_eq!(placed(&t.placed[0].world), Affine::IDENTITY);
 }
+
+/// PF1708: both transformation items listed in the assembly's representation give no evidence
+/// of a swapped writing, so `transform_item_1 -> transform_item_2` is read as written (ISO):
+/// the child's origin lands on the second item, not on the inverse of it.
+#[test]
+fn items_both_in_the_assemblys_representation_are_read_as_written() {
+    for (rep_1_is_child, items) in [(true, (400, 300)), (false, (300, 400))] {
+        let reps = if rep_1_is_child {
+            (2000, 1000)
+        } else {
+            (1000, 2000)
+        };
+        let t = tree(
+            &[
+                solid(101),
+                at(300, [754.0, 0.0, 0.0]),
+                at(400, [0.0; 3]),
+                part(10, 1000, "#300,#400"),
+                part(20, 2000, "#101"),
+                occurrence(500, (10, 20), reps, items),
+            ]
+            .concat(),
+        );
+        assert_eq!(t.placed.len(), 1);
+        assert_map(
+            body_world(&t, 101),
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [754.0, 0.0, 0.0],
+        );
+    }
+}

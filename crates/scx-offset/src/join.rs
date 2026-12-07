@@ -567,15 +567,32 @@ fn replaced_on_nets(
     // A crease between two faces on nets that turns tangent at an end is met on their exact
     // offsets, station by station, decided up front (row `PF1511`): near that end their nets
     // touch at a vanishing angle, and their section is known only to the nets' gap over it.
+    // A crease between a face on a net and one whose offset is a closed form (a cone chamfer
+    // beside a blend chamfer's net, #24797) is met the same way: the closed form is its own
+    // exact offset.
+    let closed: BTreeMap<FaceId, &Surface> = with
+        .iter()
+        .filter(|(f, s)| !exacts.contains_key(f) && is_closed_form(s))
+        .map(|(f, s)| (*f, s))
+        .collect();
     let margins: BTreeMap<FaceId, f64> = exacts
         .keys()
+        .chain(closed.keys())
         .filter_map(|&f| {
             let face = body.face(f)?;
             Some((f, crate::margin::extension_margin(face, &distances)?))
         })
         .collect();
-    let creases =
-        crate::stations::creases(body, &alongs, &exacts, &margins, &given, aim, budget, stop)?;
+    let creases = crate::stations::creases(
+        body,
+        &alongs,
+        (&exacts, &closed),
+        (&margins, &images),
+        &given,
+        aim,
+        budget,
+        stop,
+    )?;
     let mut records = BTreeMap::new();
     for (e, s) in creases {
         given.insert(e, s.curve);
@@ -1047,6 +1064,19 @@ pub(crate) fn plane_loops(
         loops.push(segs);
     }
     Some(loops)
+}
+
+/// Whether `s` is a closed-form surface, its offset exact: met with a net's exact offset at
+/// stations as one ([`crate::stations::creases`]).
+fn is_closed_form(s: &Surface) -> bool {
+    matches!(
+        s,
+        Surface::Plane(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_)
+    )
 }
 
 #[cfg(test)]

@@ -272,7 +272,7 @@ pt-3daf76f5b8564fa8#0 built - pin=built -
 pt-3de14dd4b6e2927e#0 built - pin=built -
 pt-3df9bd5ccf461c38#0 refused - pin=refused size_not_positive
 pt-3dffc4af34542ca5#0 refused - pin=refused blend_too_large
-pt-3e00460fe203843f#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 5.05 off it at the edge: an offset below 5 fits)
+pt-3e00460fe203843f#0 refused - pin=refused blend_too_large
 pt-3e02f0036037c067#0 built - pin=refused -
 pt-3e28d39f80854192#0 built - pin=built -
 pt-3e4129746ff009b0#0 unsupported - pin=refused BL12: blend_corner Join(Cliff)
@@ -298,7 +298,7 @@ pt-416c88890bc0b66b#0 built - pin=built -
 pt-41be0065b59bd607#0 built sampled pin=built owed=RibTrace
 pt-41d343986f521d02#0 built - pin=built -
 pt-41de3c2bab6a72d4#0 built sampled pin=built owed=ScxRetry
-pt-42a4906509cbb39c#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 3.05 off it at the edge: an offset below 3 fits)
+pt-42a4906509cbb39c#0 refused - pin=refused blend_too_large
 pt-42b86f9120017e8e#0 built - pin=built -
 pt-42d6ef380d7e8781#0 built sampled pin=built owed=RailEnd
 pt-42f8b5eca04fde2b#0 built - pin=built -
@@ -558,7 +558,7 @@ pt-717743420a23a6fe#0 built - pin=built -
 pt-7185e676043b4b4c#0 built - pin=built -
 pt-71b55bab57ee9eed#0 built - pin=built -
 pt-725989e4c834a599#0 built - pin=built -
-pt-72731fcb88060fbd#0 unsupported - pin=built geom_rail_off
+pt-72731fcb88060fbd#0 unsupported - pin=built blend_corner_solve
 pt-729875fc087c80fd#0 built - pin=built -
 pt-72ad82d0c39fda02#0 built - pin=built -
 pt-72b30a60ea6f2f8d#0 built - pin=built -
@@ -595,7 +595,7 @@ pt-78b8130d114ce65f#0 built - pin=built -
 pt-7915cad4ed69a82a#0 built - pin=built -
 pt-792b7b473cf7dd58#0 built - pin=built -
 pt-796ef67c8c9e6d3f#0 refused - pin=refused blend_too_large
-pt-7985d5007c939fb5#0 unsupported - pin=built geom_rail_off
+pt-7985d5007c939fb5#0 unsupported - pin=built blend_corner_solve
 pt-79c0cfdfb72c3780#0 built sampled pin=built owed=MitreNet
 pt-79ebeddae8fe7f97#0 built - pin=built -
 pt-7a7ecfddd19c3981#0 built sampled pin=built owed=RailMeetings
@@ -849,7 +849,7 @@ pt-aa8042faa906f732#0 built - pin=built -
 pt-aa90e47d52ca1a2a#0 built - pin=built -
 pt-aa93a83b26358649#0 built - pin=built -
 pt-ab10f2c187e98a2c#0 built sampled pin=built owed=RibTrace
-pt-ab51d64378bb9f2a#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 2 off it at the edge: an offset below 1.8413961439122082 fits)
+pt-ab51d64378bb9f2a#0 refused - pin=refused blend_too_large
 pt-ab71f1360a99a6cb#0 built - pin=built -
 pt-ab8fa786d4d19d7a#0 built - pin=built -
 pt-aba2dfb55b01aa7d#0 built - pin=built -
@@ -879,7 +879,7 @@ pt-b1679c8c7c052429#0 built - pin=built -
 pt-b19a61f7ccbba92c#0 built - pin=built -
 pt-b1c790c4c59ca778#0 built - pin=built -
 pt-b1dc627f77eb35d1#0 built sampled pin=built owed=RibTrace
-pt-b1e4915796024ddd#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 8.124355125389037 off it at the edge: an offset below 5 fits)
+pt-b1e4915796024ddd#0 refused - pin=refused blend_too_large
 pt-b23959b3007bea29#0 built - pin=refused -
 pt-b23ea562cfef912c#0 built - pin=built -
 pt-b25d1a0c0b835fb2#0 built - pin=built -
@@ -958,7 +958,7 @@ pt-be1747e82e6a8987#0 built - pin=built -
 pt-bedd2f58a3db02e8#0 built - pin=built -
 pt-bee036778dfb5c51#0 built - pin=built -
 pt-bf221de080bcbdd0#0 built sampled pin=built owed=RibTrace
-pt-bf28a349139807e7#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 3.05 off it at the edge: an offset below 3 fits)
+pt-bf28a349139807e7#0 refused - pin=refused blend_too_large
 pt-bf895c10384a6910#0 built - pin=built -
 pt-c002da4272df07ed#0 built - pin=built -
 pt-c059b475c0e49685#0 built - pin=built -
