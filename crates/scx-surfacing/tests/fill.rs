@@ -17,7 +17,7 @@
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId};
-use scx_make::{CurvatureJump, G1_ANGLE, Tangency};
+use scx_make::{G1_ANGLE, Tangency};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -228,17 +228,36 @@ fn the_ball_corner_at_g0_g1_and_g2() {
     again.push(open[0]);
     let q = picked(&again, repair::Continuity::G1).unwrap();
     assert_eq!(q.holes, p.holes);
-    // Asked G2 the same patch, with its curvature jump to each cylinder bounded.
+    // Asked G2, the pin's curvature-matching fill: one face meeting each cylinder within
+    // the angle tolerance and the curvature bound at its stations (it was the G1 patch with
+    // its jumps only measured, which is not G2).
     let g2 = picked(&open, repair::Continuity::G2).unwrap();
     let h2 = &g2.holes[0];
-    assert_eq!((h2.fill, h2.jumps.len()), (Fill::Tangent, 3));
-    assert_eq!(h2.joins, h.joins);
-    for j in &h2.jumps {
-        let CurvatureJump::Within { jump, sampled } = *j else {
-            panic!("{j:?}");
-        };
-        assert!(jump.is_finite() && sampled <= jump, "{j:?}");
+    assert_eq!(
+        (h2.fill, h2.faces.len(), h2.jumps.len()),
+        (Fill::Matched, 1, 0)
+    );
+    let m = h2.matched.unwrap();
+    eprintln!("ball corner matched: {m:?}");
+    assert!(
+        m.angle <= m.angle_tol && m.curvature <= m.curvature_tol,
+        "{m:?}"
+    );
+    for j in &h2.joins {
+        assert!(
+            matches!(j.tangency, Tangency::Within { angle } if angle <= G1_ANGLE),
+            "{j:?}"
+        );
     }
+    let (ang, all, clear) = seams(&g2.done.body, h2.faces[0], scx_make::FADE_SHARE);
+    eprintln!(
+        "ball corner seams: angle {:.4e} deg, jump {all:.4e} all, {clear:.4e} clear",
+        ang.to_degrees()
+    );
+    assert!(
+        ang < 0.05f64.to_radians() && clear <= m.curvature_tol,
+        "{ang} {clear}"
+    );
     assert!(open_edges(&g2.done.body).is_empty());
 }
 
@@ -458,4 +477,200 @@ fn patches_meeting_at_a_t_junction_sew_into_the_whole_saddle() {
         patch_sheet(&[], &mut plain.cx(&doc)).map(|_| ()),
         Err(PatchSheetError::Empty)
     );
+}
+
+/// The worst normal angle (radians) and normal-curvature jump (1/mm) across the edges of
+/// `face` to the faces beside it, read at 65 stations an edge from the two faces' own
+/// surfaces (each use's pcurve), the jump also clear of the hole's corners: at least
+/// `share` of the loop's run between its corners (vertices where the loop turns) from each.
+fn seams(body: &Brep, face: FaceId, share: f64) -> (f64, f64, f64) {
+    use scx_brep::UseGeom;
+    use scx_nurbs::Approach;
+    let f = body.face(face).unwrap();
+    // The loop's edges in order, their 3D points sampled.
+    let mut runs: Vec<Vec<(f64, f64, f64)>> = Vec::new();
+    let mut lengths = Vec::new();
+    let mut tangents = Vec::new();
+    for u in &f.record().loops[0].uses {
+        let e = body.edge(u.edge).unwrap();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!()
+        };
+        let mut uses = e.uses();
+        let (a, b) = (uses.next().unwrap(), uses.next().unwrap());
+        let (mine, other) = if a.face().id() == face {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let pc = |x: scx_brep::Use<'_>, s: f64| match x.geom() {
+            UseGeom::Pcurve { curve, .. } => curve.point(s),
+            UseGeom::Point(p) => *p,
+        };
+        let side = [Approach::Above; 2];
+        let mut rows = Vec::new();
+        let mut len = 0.0;
+        let mut last: Option<Point3> = None;
+        for i in 0..=64 {
+            let s = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 64.0;
+            let p = curve.point(s);
+            if let Some(q) = last {
+                len += (p - q).length();
+            }
+            last = Some(p);
+            let t = curve
+                .jet::<1>(
+                    s,
+                    if i == 64 {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    },
+                )
+                .d[0];
+            let (s1, s2) = (mine.face().surface(), other.face().surface());
+            let (uv1, uv2) = (pc(mine, s), pc(other, s));
+            let n1 = s1.normal(uv1, side).unwrap().as_vec();
+            let n2 = s2.normal(uv2, side).unwrap().as_vec();
+            let flip = if n1.dot(n2) < 0.0 { -1.0 } else { 1.0 };
+            let ang = scx_num::fmath::acos(n1.dot(n2 * flip).clamp(-1.0, 1.0));
+            let across = t.cross(n1);
+            let k1 = s1.normal_curvature(uv1, side, across).unwrap().along;
+            let k2 = s2.normal_curvature(uv2, side, across).unwrap().along * flip;
+            rows.push((len, ang, (k1 - k2).abs()));
+        }
+        let t0 = curve.jet::<1>(interval.min(), Approach::Above).d[0] * u.sense.sign();
+        let t1 = curve.jet::<1>(interval.max(), Approach::Below).d[0] * u.sense.sign();
+        let rows = if u.sense.sign() > 0.0 {
+            rows
+        } else {
+            rows.iter()
+                .rev()
+                .map(|&(l, a, k)| (len - l, a, k))
+                .collect()
+        };
+        runs.push(rows);
+        lengths.push(len);
+        tangents.push((
+            t0.normalized().unwrap().as_vec(),
+            t1.normalized().unwrap().as_vec(),
+        ));
+    }
+    let n = runs.len();
+    // Corners: where the loop turns more than a degree.
+    let corner: Vec<bool> = (0..n)
+        .map(|k| {
+            tangents[(k + n - 1) % n].1.dot(tangents[k].0) < scx_num::fmath::cos(1f64.to_radians())
+        })
+        .collect();
+    let starts: Vec<f64> = (0..n).map(|k| lengths[..k].iter().sum()).collect();
+    let total: f64 = lengths.iter().sum();
+    let marks: Vec<f64> = (0..n).filter(|&k| corner[k]).map(|k| starts[k]).collect();
+    let (mut ang, mut all, mut clear) = (0.0f64, 0.0f64, 0.0f64);
+    for (k, rows) in runs.iter().enumerate() {
+        for &(l, a, j) in rows {
+            let x = starts[k] + l;
+            ang = ang.max(a);
+            all = all.max(j);
+            let back = marks
+                .iter()
+                .map(|c| (x - c).rem_euclid(total))
+                .fold(f64::INFINITY, f64::min);
+            let ahead = marks
+                .iter()
+                .map(|c| (c - x).rem_euclid(total))
+                .filter(|d| *d > 0.0)
+                .fold(total, f64::min);
+            if marks.is_empty() || back.min(ahead) >= share * (back + ahead) {
+                clear = clear.max(j);
+            }
+        }
+    }
+    (ang, all, clear)
+}
+
+/// The SolidCraft G2 fillet corner (PF1704): a 60 x 40 x 20 block rounded at 5 on the three
+/// edges at (60, 40, 20), set back 7 and left open (`blend_open`), its hole patched G2. The
+/// pin (SolidCraft `fillet_g2_corners`, its matched fill) on the same corner: largest
+/// normal angle 2.44e-2 degrees, curvature jump 3.08e-4 per mm clear of the corners (0.184 at
+/// them, the round's 1 / r against the plane's 0). Here the fill is one face, every join
+/// proved or measured within a tenth of a degree, its stations within 0.05 degrees and
+/// within 5e-3 / r = 1e-3 per mm of the faces' curvature clear of the corners' fades, and
+/// the seams read from the result's own surfaces agree.
+#[test]
+fn the_r5_box_corner_is_filled_g2() {
+    let b = scx_make::block(
+        &Frame::WORLD,
+        [60.0, 40.0, 20.0].map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let at = |p: Point3| {
+        b.edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - p).length() < 1e-6
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .unwrap()
+            .id()
+    };
+    let es = vec![
+        at(Point3::new(30.0, 40.0, 20.0)),
+        at(Point3::new(60.0, 20.0, 20.0)),
+        at(Point3::new(60.0, 40.0, 10.0)),
+    ];
+    let ask = scx_blend::BlendAsk {
+        edges: es.clone(),
+        size: scx_blend::Size::Radius(mm(5.0)),
+        section: Section::Circle,
+    };
+    let opts = scx_blend::BlendOptions {
+        setbacks: es
+            .iter()
+            .map(|&edge| scx_blend::SetBack {
+                edge,
+                vertex: None,
+                distance: mm(7.0),
+            })
+            .collect(),
+        ..scx_blend::BlendOptions::default()
+    };
+    let o = with_cx(|cx| scx_blend::blend_open(&b, &[ask], &opts, cx)).unwrap();
+    assert_eq!(o.holes.len(), 1);
+    let edges: Vec<EdgeId> = o.holes[0].edges.iter().map(|x| x.edge).collect();
+    let p = with_cx(|cx| patch_loop(&o.done.body, &edges, repair::Continuity::G2, cx)).unwrap();
+    let s = &p.done.body;
+    assert!(open_edges(s).is_empty());
+    let h = &p.holes[0];
+    assert_eq!((h.fill, h.faces.len()), (Fill::Matched, 1));
+    let m = h.matched.unwrap();
+    eprintln!("matched: {m:?}");
+    assert!(
+        m.angle <= m.angle_tol && m.curvature <= m.curvature_tol,
+        "{m:?}"
+    );
+    assert!((m.curvature_tol - 1e-3).abs() < 1e-12, "{m:?}");
+    let (ang, all, clear) = seams(s, h.faces[0], scx_make::FADE_SHARE);
+    eprintln!(
+        "seams: angle {:.4e} deg, jump {all:.4e} all, {clear:.4e} clear",
+        ang.to_degrees()
+    );
+    // Every join proved G1 (its enclosure stops once under the G1 angle, so its bound is
+    // not the angle: the seams' samples are).
+    assert_eq!(h.joins.len(), 9);
+    for j in &h.joins {
+        assert!(
+            matches!(j.tangency, Tangency::Within { angle } if angle <= G1_ANGLE),
+            "{j:?}"
+        );
+    }
+    assert!(ang < 0.05f64.to_radians(), "{ang}");
+    assert!(clear <= 1e-3, "{clear}");
+    // The corner stays between the planes' rounds: inside the block.
+    let v = vol(s);
+    eprintln!("volume {v}");
+    assert!(v < 48_000.0 && v > 47_000.0, "{v}");
 }

@@ -2424,10 +2424,10 @@ PT80c measured +2.9% here. The extra work is the reach's meetings and the contin
 | `picked_loop` | `fill::patch_edges` (reach, picks) + `scx_repair::patch_loop` (open, one loop) + `loops` | whole; branch and closed-chain checks are `loops`' `NotALoop`/`NotOneLoop` |
 | `nearest_edge` | private `fill::nearest_edge` | replaced: each edge curve's closest point over its interval (certified search on NURBS; an analytic foot outside the interval gives way to the nearer end) instead of 33 samples |
 | `patch_loop` (planar branch) | `place` with G0 (plane) | whole, shared with `patch_holes` |
-| `general_fill`, `fill_iso` G0, G1, G2 | `n_sided`, `n_sided_tangent`, `n_sided_curvature` through `place` | whole for plane and cylinder neighbours |
+| `general_fill`, `fill_iso` G0, G1, G2 | `n_sided`, `n_sided_tangent` through `place` (G2: the matched fill below since PF1704) | whole for plane and cylinder neighbours |
 | `fill_iso` G3, G4; points to pass through; mixed orders | `FillCause::Order`, `ThroughPoints`, `MixedOrders` | refused, Open |
 | `patch_edges_crowned`, the height field | `FillCause::Crowned` | refused, Open |
-| `matched_patch` | none | Open |
+| `matched_patch` (SolidCraft `fill_matched`) | `scx_make::fill_matched` through `place_matched`, for every G2 loop | whole, PF1704 as built (12-06) |
 
 **Decisions.**
 
@@ -51693,3 +51693,27 @@ Each of the five pin PRs was read with its tests and run in scx. Each fix patche
 | #23576 | merge driver (coincident tubes, mirrored curved walls), enclosure (multi-turn coil), sweep bridges | bridges: nurbs slice 26; `tighten_monotone`: as built above; joins already present; the coil is PF1732 | `scx-boolean` `flush_joins` (new file: tubes end to end, coaxial and tilted 1 degree; mirrored tabs on a hollow cylinder's inner wall; one at a time and `boolean_all`); `scx-make` `screw::a_lead_screw_coil_of_281_turns_is_refused_too_fine`. **PF1732:** scx refuses the 281-turn coil `TooFine { spans: 12001 }` because `procedural/screw.rs` `MAX_SPANS` (12 000) caps the whole wall; ruled (a), a per-turn bound. The test holds the refusal; the pin builds it. Not portable: `crates/engine` and `crates/kernel` tests (SolidCraft app and SMLib adapter, not kernel) |
 
 sampled: none added (PF1731's 2 findings are scx-check's existing `Owed::TrimShape` readings on the cut). retries: none. slow-downs: none (no kernel change). solidcore bugs: none.
+
+## PF1704 as built (12-06): the G2 corner fill matches curvature (area nsided1)
+
+**Before.** `patch_loop` asked G2 filled the loop with `n_sided_tangent` (G1 by construction) and only measured the curvature jumps (`n_sided_curvature`). On SolidCraft's three-R5 corner (a 60x40x20 box, R5 on the three edges at (60, 40, 20), `blend_open` with setback 7) 6 of 9 jumps were Unbounded (1.9e6 to 7.8e6), the joins kinked 0.46 degrees and three were Unproven: a result claiming G2 that kinks.
+
+**What the pin does.** SolidCraft's kernel `fillet_g2_corners` calls `corner_g2::corner_patch`, which fills the corner by `fill::matched_patch` = `solidcraft_geom::fill_matched::fill_matched`: one bicubic height field over the loop's plane (`loop_frame`, `check_projectable`), least-squares rows on position, tangent plane and normal curvature at stations along each side, thin-plate fairness, the G1/G2 rows faded off within `FADE_SHARE` 0.15 of each corner, grids from 4 to 128 spans with stations doubled, taken when `achieved` reads within `face_tolerance` (1e-6 of the size, at least 1e-5 mm), 0.05 degrees and `CURVATURE_SHARE` 5e-3 over the radius.
+
+**scx.** `scx_make::fill_matched` (crates/scx-make/src/patch/matched.rs) ports it whole; the station source is a callback, so scx-make reads no B-rep. `scx_repair` `place_matched` feeds it from each side's neighbour face through its pcurve (curvature from `Surface::normal_curvature`, the bound `5e-3` of the largest principal curvature beside the loop) and takes every G2 loop through it (`Fill::Matched`, `Hole::matched`). No grid meeting the tolerances refuses typed (`PatchUnsupported::MatchShort`, with the best deviation, angle and curvature), as do a loop that bounds no height field (`NotHeightField`), a neighbour along the plane's normal (`StandsAlong`), and a bad spec (`PatchRefusal::MatchSpec`). The pcurves are the pin's, the sides' projections onto the plane, exact at the curves' own parameters (`OnChart` on a plane chart of the fill's frame); each gap on the fill is certified and recorded on the use: past the fill's tolerance refuses (`PatchCause::OffFill`), past an edge's reach raises it in `report.raised`. The achieved checks are read at stations (Owed 161 `MatchedFill`, recorded per face). The size is the vertices' box diagonal, not the pin's enclosing-ball diameter (no such helper; the diagonal is no smaller).
+
+**Numbers (the three-R5 corner, setback 7; seams sampled at 65 stations per side, "clear" = away from the corners' 15% share).**
+
+| | max join angle | max curvature jump, all | clear | volume |
+|---|---|---|---|---|
+| pin `fillet_g2_corners` | 2.4409e-2 deg | 1.8433e-1 /mm | 3.0834e-4 /mm (pin's own `seam_diagnostics`) | 47372.662010 |
+| scx before | 0.46 deg (6 joins), 3 Unproven | Unbounded (1.9e6 to 7.8e6) | | |
+| scx after | 2.4447e-2 deg | 1.8433e-1 /mm | 7.5521e-4 /mm (test helper); fill's own 4.19e-4 at its stations, bound 1e-3 | 47000 to 48000 (asserted) |
+
+The fill chose 128 x 128 spans, 4608 stations, deviation 2.6e-5 mm within 7.48e-5, angle 5.95e-4 rad within 8.73e-4. The jumps "all" include the corners, where the fill is faded on purpose (the pin's own all-figure is the same).
+
+**Cost** (wall clock, one host, release test profile): scx `patch_loop` G2 5.1 s (fill 0.32 s, the nine pcurve gaps certified 1.43 s, the joins proved 1.25 s, closing and exit about 2.1 s) plus `blend_open` 0.15 s, against the pin's whole `fillet_g2_corners` 1.65 s: about 3.2x. The fill itself is a fifth of the pin's whole op; the rest is certification the pin does not do.
+
+**Tests.** `scx-surfacing/tests/fill.rs`: new `the_r5_box_corner_is_filled_g2` (Matched, one face, achieved within its bounds, bound 1e-3, nine joins proved G1, seam angle under 0.05 degrees, clear jump at most 1e-3, volume). `the_ball_corner_at_g0_g1_and_g2`'s G2 part re-expected (coordinator approved): was `Fill::Tangent` with three bounded `CurvatureJump`s and the G1 joins, now `Fill::Matched`, one face, no jumps, achieved angle 3.6e-4 rad and curvature 4.8e-4 within 1.67e-3, seam angle 2.39e-2 deg. None removed.
+
+sampled: Owed::MatchedFill (161). retries: none (the grid search is the pin's refinement loop, not a retry). slow-downs: the G2 patch, 3.2x the pin's whole op (certified pcurve gaps and joins). pin-shape: none.
