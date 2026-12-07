@@ -478,6 +478,33 @@ trait Field {
     }
 }
 
+/// A field searched through a borrow ([`search_from`]'s callers keep theirs).
+impl<F: Field> Field for &F {
+    type Mark = F::Mark;
+    fn at(&self, t: f64, budget: &mut Budget, stop: &Stop) -> Result<(Bracket, Self::Mark), Short> {
+        (**self).at(t, budget, stop)
+    }
+    fn over(
+        &self,
+        a: (f64, Self::Mark),
+        b: (f64, Self::Mark),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, Short> {
+        (**self).over(a, b, budget, stop)
+    }
+    fn between(
+        &self,
+        t: f64,
+        a: (f64, Self::Mark),
+        b: (f64, Self::Mark),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Bracket, Self::Mark), Short> {
+        (**self).between(t, a, b, budget, stop)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Piece<M> {
     upper: f64,
@@ -530,86 +557,152 @@ fn search_from<F: Field, C: AsRef<[f64]>>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Bracket, f64), GapError> {
-    let first = runs.first().and_then(|r| r.as_ref().first().copied());
-    let mut lower = (f64::NEG_INFINITY, first.unwrap_or(0.0));
-    let mut upper_pts = f64::NEG_INFINITY;
-    if let Some((t, b)) = given {
-        lower = (b.lower, t);
-        upper_pts = b.upper;
-    }
-    let mut stuck = f64::NEG_INFINITY;
-    let mut heap = BinaryHeap::new();
-    for cuts in runs {
-        let cuts = cuts.as_ref();
-        let mut marks = Vec::with_capacity(cuts.len());
-        for &t in cuts {
-            let (b, m) = field
-                .at(t, budget, stop)
-                .map_err(|why| GapError::Undecided {
-                    reached: Bracket {
-                        lower: lower.0,
-                        upper: f64::INFINITY,
-                    },
-                    why,
-                })?;
-            if b.lower > lower.0 {
-                lower = (b.lower, t);
+    Search::start(field, runs, given, budget, stop)?.run(aim, budget, stop)
+}
+
+/// A search's points and pieces between aims: [`Search::run`] refines them until an aim is
+/// met and leaves them as they are, so a further aim carries on from there, not from the
+/// cuts again (row SD157). A piece is dropped only where its bound is at or under the
+/// largest lower end seen, which no later aim lowers, so what is left holds the gap's
+/// supremum for any aim.
+struct Search<F: Field> {
+    field: F,
+    /// The largest lower end at a point, and its parameter.
+    lower: (f64, f64),
+    /// The largest upper end at a point.
+    upper_pts: f64,
+    /// The largest bound of a piece too narrow to cut.
+    stuck: f64,
+    heap: BinaryHeap<Piece<F::Mark>>,
+    /// A further aim watched for while [`Search::run`] runs to another, and the first
+    /// bracket that met it (with the `t` of its lower end): the bracket a search run to the
+    /// watched aim from the start ends at, as the pieces are cut in the same order whatever
+    /// the aim.
+    watch: Option<(Aim, Option<(Bracket, f64)>)>,
+}
+
+impl<F: Field> Search<F> {
+    /// The points of `runs` (and `given`, see [`search_from`]) evaluated, and the pieces
+    /// between them bounded.
+    fn start<C: AsRef<[f64]>>(
+        field: F,
+        runs: &[C],
+        given: Option<(f64, Bracket)>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, GapError> {
+        let first = runs.first().and_then(|r| r.as_ref().first().copied());
+        let mut lower = (f64::NEG_INFINITY, first.unwrap_or(0.0));
+        let mut upper_pts = f64::NEG_INFINITY;
+        if let Some((t, b)) = given {
+            lower = (b.lower, t);
+            upper_pts = b.upper;
+        }
+        let stuck = f64::NEG_INFINITY;
+        let mut heap = BinaryHeap::new();
+        for cuts in runs {
+            let cuts = cuts.as_ref();
+            let mut marks = Vec::with_capacity(cuts.len());
+            for &t in cuts {
+                let (b, m) = field
+                    .at(t, budget, stop)
+                    .map_err(|why| GapError::Undecided {
+                        reached: Bracket {
+                            lower: lower.0,
+                            upper: f64::INFINITY,
+                        },
+                        why,
+                    })?;
+                if b.lower > lower.0 {
+                    lower = (b.lower, t);
+                }
+                upper_pts = upper_pts.max(b.upper);
+                marks.push((t, m));
             }
-            upper_pts = upper_pts.max(b.upper);
-            marks.push((t, m));
+            for (&a, &b) in marks.iter().zip(marks.iter().skip(1)) {
+                let upper = field
+                    .over(a, b, budget, stop)
+                    .map_err(|why| GapError::Undecided {
+                        reached: Bracket {
+                            lower: lower.0,
+                            upper: f64::INFINITY,
+                        },
+                        why,
+                    })?;
+                heap.push(Piece { upper, a, b });
+            }
         }
-        for (&a, &b) in marks.iter().zip(marks.iter().skip(1)) {
-            let upper = field
-                .over(a, b, budget, stop)
-                .map_err(|why| GapError::Undecided {
-                    reached: Bracket {
-                        lower: lower.0,
-                        upper: f64::INFINITY,
-                    },
-                    why,
-                })?;
-            heap.push(Piece { upper, a, b });
-        }
+        Ok(Self {
+            field,
+            lower,
+            upper_pts,
+            stuck,
+            heap,
+            watch: None,
+        })
     }
-    loop {
-        let top = heap
-            .peek()
-            .map_or(f64::NEG_INFINITY, |p| p.upper)
-            .max(upper_pts)
-            .max(stuck)
-            .max(lower.0);
-        let now = Bracket {
-            lower: lower.0,
-            upper: top,
-        };
-        if aim.met(now) {
-            return Ok((now, lower.1));
-        }
-        let undecided = |why| GapError::Undecided { reached: now, why };
-        let Some(p) = heap.pop() else {
-            return Err(undecided(Short::Precision));
-        };
-        if p.upper <= stuck {
-            return Err(undecided(Short::Precision));
-        }
-        let (a, b) = (p.a.0, p.b.0);
-        let m = a + (b - a) / 2.0;
-        if !(m > a && m < b) {
-            stuck = stuck.max(p.upper);
-            continue;
-        }
-        stop.check().map_err(|_| undecided(Short::Stopped))?;
-        let (bm, mark) = field
-            .between(m, p.a, p.b, budget, stop)
-            .map_err(undecided)?;
-        if bm.lower > lower.0 {
-            lower = (bm.lower, m);
-        }
-        upper_pts = upper_pts.max(bm.upper);
-        for (x, y) in [(p.a, (m, mark)), ((m, mark), p.b)] {
-            let upper = field.over(x, y, budget, stop).map_err(undecided)?;
-            if upper > lower.0 {
-                heap.push(Piece { upper, a: x, b: y });
+
+    /// The bracket once it meets `aim`, from the points and pieces as they are, and the
+    /// `t` of the largest lower end at a point.
+    fn run(
+        &mut self,
+        aim: Aim,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Bracket, f64), GapError> {
+        let Self {
+            field,
+            lower,
+            upper_pts,
+            stuck,
+            heap,
+            watch,
+        } = self;
+        loop {
+            let top = heap
+                .peek()
+                .map_or(f64::NEG_INFINITY, |p| p.upper)
+                .max(*upper_pts)
+                .max(*stuck)
+                .max(lower.0);
+            let now = Bracket {
+                lower: lower.0,
+                upper: top,
+            };
+            if let Some((w, seen @ None)) = watch
+                && w.met(now)
+            {
+                *seen = Some((now, lower.1));
+            }
+            if aim.met(now) {
+                return Ok((now, lower.1));
+            }
+            let undecided = |why| GapError::Undecided { reached: now, why };
+            let Some(p) = heap.pop() else {
+                return Err(undecided(Short::Precision));
+            };
+            if p.upper <= *stuck {
+                return Err(undecided(Short::Precision));
+            }
+            let (a, b) = (p.a.0, p.b.0);
+            let m = a + (b - a) / 2.0;
+            if !(m > a && m < b) {
+                *stuck = stuck.max(p.upper);
+                continue;
+            }
+            stop.check().map_err(|_| undecided(Short::Stopped))?;
+            let (bm, mark) = field
+                .between(m, p.a, p.b, budget, stop)
+                .map_err(undecided)?;
+            if bm.lower > lower.0 {
+                *lower = (bm.lower, m);
+            }
+            *upper_pts = upper_pts.max(bm.upper);
+            for (x, y) in [(p.a, (m, mark)), ((m, mark), p.b)] {
+                let upper = field.over(x, y, budget, stop).map_err(undecided)?;
+                if upper > lower.0 {
+                    heap.push(Piece { upper, a: x, b: y });
+                }
             }
         }
     }
@@ -1288,7 +1381,36 @@ pub fn curve_surface_gap(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Bracket, GapError> {
-    let aim = aim.check()?;
+    curve_surface_gap_then(curve, over, surface, aim, aim, |_| false, budget, stop).map(|(b, _)| b)
+}
+
+/// As [`curve_surface_gap`] to `first`; then, where `carry_on` asks it of that bracket, to
+/// `then`, the bracket [`curve_surface_gap`] to `then` gives. A gap that needs both aims (the
+/// import's question to its zone, then the bracket it records) is searched once: the search
+/// to `first` is carried on to `then`, not started again (row SD157), and its points are
+/// those a search to `then` evaluates (on a NURBS surface, a point's own search to
+/// [`Aim::point_gap`] of `then`), so it cuts the pieces in the order that search does and ends
+/// where it ends, though `first` stopped it on the way. Where those points cannot decide
+/// `first` (a gap within their wider ends of its allowance, [`Short::Precision`]), `first`
+/// is searched as [`curve_surface_gap`] searches it, and `then` afresh. The first bracket,
+/// and the second where asked.
+///
+/// # Errors
+///
+/// As [`curve_surface_gap`], for either aim.
+#[allow(clippy::too_many_arguments)]
+pub fn curve_surface_gap_then(
+    curve: &Curve,
+    over: &Extent1d,
+    surface: &Surface,
+    first: Aim,
+    then: Aim,
+    carry_on: impl Fn(Bracket) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Bracket, Option<Bracket>), GapError> {
+    let first = first.check()?;
+    let then = then.check()?;
     let (lo, hi) = range(over)?;
     let cuts = cuts_of(lo, hi, &knots3(curve));
     let Some((kind, axes)) = kind_of(surface) else {
@@ -1306,14 +1428,59 @@ pub fn curve_surface_gap(
                 why: Short::Defect("a surface kind with no gap arm"),
             });
         };
-        let field = nurbs::CurveToNurbs::new(curve, n, aim.point_gap());
-        return widened(distance(search(&field, &cuts, aim, budget, stop)), pad);
+        let to = |aim: Aim| nurbs::CurveToNurbs::new(curve, n, aim.point_gap());
+        let once = staged(to(then), &cuts, (first, then, &carry_on), pad, budget, stop);
+        let wider = then.point_gap() > first.point_gap();
+        return match once {
+            Err(GapError::Undecided {
+                why: Short::Precision,
+                ..
+            }) if wider => {
+                let alone = |aim: Aim, budget: &mut Budget| {
+                    staged(to(aim), &cuts, (aim, aim, |_| false), pad, budget, stop).map(|(b, _)| b)
+                };
+                let a = alone(first, budget)?;
+                if !carry_on(a) {
+                    return Ok((a, None));
+                }
+                Ok((a, Some(alone(then, budget)?)))
+            }
+            once => once,
+        };
     };
     let field = ToSurface {
         src: Source::new(curve, axes),
         kind,
     };
-    distance(search(&field, &cuts, aim, budget, stop))
+    staged(field, &cuts, (first, then, carry_on), 0.0, budget, stop)
+}
+
+/// [`curve_surface_gap_then`] on `field`: the search to `first`, watching for `then`, and
+/// where `carry_on` asks it, the bracket that met `then` on the way or the search carried on
+/// to it; each bracket a distance's ([`distance`]) widened by `pad` ([`widened`]).
+fn staged<F: Field>(
+    field: F,
+    cuts: &[f64],
+    (first, then, carry_on): (Aim, Aim, impl Fn(Bracket) -> bool),
+    pad: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Bracket, Option<Bracket>), GapError> {
+    let done = |r| widened(distance(r), pad);
+    let mut s = match Search::start(field, &[cuts], None, budget, stop) {
+        Ok(s) => s,
+        Err(e) => return done(Err(e)).map(|b| (b, None)),
+    };
+    s.watch = Some((then, None));
+    let a = done(s.run(first, budget, stop))?;
+    if !carry_on(a) {
+        return Ok((a, None));
+    }
+    let b = match s.watch.and_then(|(_, seen)| seen) {
+        Some(seen) => done(Ok(seen))?,
+        None => done(s.run(then, budget, stop))?,
+    };
+    Ok((a, Some(b)))
 }
 
 /// A procedural surface as its net and the bound of the net's gap from it: a blend's exact

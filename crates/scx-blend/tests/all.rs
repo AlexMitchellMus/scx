@@ -147,6 +147,7 @@ mod rail_lineage;
 mod rail_reach;
 mod rails_along;
 mod rails_cross;
+mod rails_cross_curved_top;
 mod rails_off_faces;
 mod relations;
 mod removal_far_faces;
