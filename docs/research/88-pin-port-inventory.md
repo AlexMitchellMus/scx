@@ -57668,6 +57668,20 @@ pin-shape: none.
 - Test (scx-hlr tests/freeform.rs): `a_sliver_cell_at_the_box_s_end_is_no_region_seen_edge_on`. The twisted patch with a knot at u = 1/2 and the box 2e-14 past it, at either end, traces the line y = -k x exactly as over the box from the knot. Without the change it is refused EdgeOn. None removed.
 - sampled: none. retries: none. slow-downs: none (4191 and 2526 faster). solidcore bugs: none. pin-shape: none.
 
+## ledger-patch-1 slice 1 as built (12-06, area-ledger-patch-1-1): G1 tops to the general fill, centre stations (PF1910, PF1909)
+
+- **PF1910 -> routed.** The pin's `patch_edges_report` sends every spec but the plain G0 one to `general_fill` (`fill_iso::iso_fill`). scx's `place_matched` returned `None` for G1 with no points on a loop that is no height field, so `n_sided_tangent` took it and refused each traced top (`Unsupported(Lead(k))`). Now the loop takes `iso_fill` wherever `IsoLayout::of` lays it out. A G1 loop with no layout (fewer than three corners, not four edges; the pin refuses it in `iso_fill`) is still the tangent n-sided patch's, chosen from the corners before any fill.
+  - Height-field G1 loops keep the matched fill (PF1792); G2 and points are unchanged.
+- **PF1909 -> fixed.** About a centre, each half side is a whole patch side, and the pin takes as many stations on it as that side's space asks (`pieces_between`'s `along` runs 0 to 1 over the half). scx's `side_runs` halved the count. With the pin's count the hexagon and pentagon match the pin to 1e-10.
+- Results against the pin (303f928276), G1, no guide, no crown (main refused all seven):
+  - box top 353.5201040164 (pin the same); top with a side of two edges 353.3994424939 (pin 353.3994432702, 2.2e-9);
+  - triangle 138.2264174816, the pin's value with its pole at (0, 0) (at its default pole 141.9309557588: docs/12 `fill-pole-pick-order`);
+  - hexagon 1309.3624759968 (pin 1309.3624760128), split at a spoke 1309.3624760019 (pin ...0139); pentagon 2 tall 1137.9326314399 (pin ...5693);
+  - cylinder end (ring) 7316.6492718824 (pin 7316.6494770939, 2.8e-8: the exact cylinder against the pin's forms, as at PF1799).
+  - The crowned G1 hexagon is now 3167.8379180954 (pin 3167.8379181598); its test is tightened from 1e-4 to 1e-9.
+- Cost, instructions:u per `patch_edges` (scx: fill, join and the joins' proofs) against the pin's `patch_edges_report`, best of 3 on one core: box top 1.32e8 vs 0.72e8 (1.83x), split side 1.49e8 vs 0.86e8 (1.74x), triangle 2.54e8 vs 1.43e8 (1.77x, poles differ), pentagon 3.71e8 vs 1.64e8 (2.26x), hexagon 4.72e8 vs 2.05e8 (2.31x), cylinder end 4.26e9 vs 1.42e9 (2.99x). On main each refused at 1e5 to 4e5. The centre layout now reads twice main's stations on each half side (the pin's count).
+- Tests: scx-surfacing `fill::tops_g1_with_no_guide_are_the_pins_general_fill` (seven cases against the pin's volumes); `a_hexagon_top_split_at_a_spoke_crowned_is_the_plain_hexagons` tightened to 1e-9. None removed. No ledger rows: the pin's general fill is app code (crates/kernel, crates/geom), outside the solidcore ledger.
+- sampled: none new (the general fill's existing sites). retries: none. slow-downs: the six G1 tops above build at 1.74x to 2.99x the pin's op (new work where main refused); centre fills read the pin's station count, twice main's. solidcore bugs: none new (`fill-pole-pick-order` stands). pin-shape: none.
 ## ledger-ops-7 port slice 3 as built (12-06, area-ledger-ops7-3): PF1916 part 2, a cone's helix and a cylinder's angle wave laid flat
 
 - The pin lays these through fitted spline pcurves in its radians uv (`pcurves_within`, then `spiral::develop_cone_edge`-style spans). scx keeps each as its exact pcurve and lays its closed-form flat image as certified Hermite spans, as `straight_spans` does for a straight pcurve.
