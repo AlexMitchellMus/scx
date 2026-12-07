@@ -1240,6 +1240,135 @@ fn a_curve_off_every_meridian_plane_with_an_end_on_the_axis_turns_to_a_pole() {
     }
 }
 
+/// The pin's `edge_sweep_higher` for a curve no plane through the axis holds that leaves its
+/// pole square to the axis (`check_curve_sweep` refuses only a crossing inside the curve): the
+/// quarter ellipse `(3 cos t, 2 sin t, 4)` turned about the line through its end `(3, 0, 4)`
+/// along `a = (1, 0, 1) / sqrt 2`, square to the arc's tangent `(0, 2, 0)` there. Its height
+/// `(3 cos t - 3) / sqrt 2` has no slope at the pole, but its distance from the axis grows
+/// strictly (`rho^2 = (3 cos t - 3)^2 / 2 + 4 sin^2 t`, whose slope is `sin t (9 - cos t)`), so
+/// the meridian image is a graph over the distance and the surface closes to a smooth cap at
+/// the pole. Before, the pole was read as a singular point and the edge named `TurnedEdge`.
+/// Area by quadrature of `|(a x r) x r'|`, `r` from the pole; checked clean.
+#[test]
+fn a_curve_off_every_meridian_plane_leaving_its_pole_square_to_the_axis_turns_to_a_cap() {
+    let b = quarter_ellipse_prism();
+    let e = [top_arc(&b)];
+    let before = face_areas(&b);
+    let a = Vec3::new(1.0, 0.0, 1.0) * (1.0 / SQRT_2);
+    let element = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        let r = Vec3::new(3.0 * c - 3.0, 2.0 * s, 0.0);
+        let dr = Vec3::new(-3.0 * s, 2.0 * c, 0.0);
+        a.cross(r).cross(dr).length()
+    };
+    for angle in [0.5, -0.5] {
+        let turn = Motion::Turn {
+            origin: Point3::new(3.0, 0.0, 4.0),
+            axis: a,
+            angle,
+        };
+        let out = match run(&b, &edges(&e), &turn) {
+            Ok(out) => out,
+            Err(err) => panic!("{angle}: {err:?}"),
+        };
+        let bad = scx_testkit::bodies::check::violations(
+            &out.edit(),
+            scx_testkit::bodies::check::Tolerance::default(),
+        );
+        assert!(bad.is_empty(), "{angle}: {bad:?}");
+        assert_eq!(out.faces().len(), b.faces().len() + 1);
+        let swept = 0.5 * simpson(element, 0.0, FRAC_PI_2, 20_000);
+        close(face_areas(&out), before + swept);
+        close(volume(&out), volume(&b));
+    }
+}
+
+/// The pin's `edge_sweep_higher` for a curve no plane through the axis holds that touches the
+/// axis tangentially at its end: the cubic Bezier with control points `(0, 0, 0)`,
+/// `(0, 0, 1)`, `(1, 0, 2)`, `(1, 1, 3)` (not planar), the top edge of a NURBS sheet hanging 2
+/// below it, turned about the z axis. It leaves the pole along the axis, so the surface closes
+/// to a spike there; its height `3t` rises strictly, so the meridian image is a graph over it.
+/// Before, the control point next to the pole, on the axis, was read as the curve meeting the
+/// axis and the edge named `TurnedEdge`. Area by quadrature of `|(a x r) x r'|`; checked clean.
+#[test]
+fn a_curve_off_every_meridian_plane_touching_the_axis_at_its_end_turns_to_a_spike() {
+    let cps = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 2.0],
+        [1.0, 1.0, 3.0],
+    ];
+    let u = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net: Vec<[f64; 3]> = cps
+        .iter()
+        .flat_map(|c| [*c, [c[0], c[1], c[2] - 2.0]])
+        .collect();
+    let surface = scx_nurbs_surface::NurbsSurface::new(
+        u,
+        v,
+        scx_nurbs_surface::Net::new(4, 2, net).unwrap(),
+        None,
+    )
+    .unwrap();
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let b = scx_make::nurbs_sheet(surface, None, &mut cx).unwrap().body;
+    let e = [b
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let m = curve.point(0.5 * (interval.min() + interval.max()));
+                (m - Point3::new(0.5, 0.125, 1.5)).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id()];
+    let before = face_areas(&b);
+    // Bernstein form of the cubic and its derivative.
+    let point = |t: f64| {
+        let u = 1.0 - t;
+        let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        let mut p = Vec3::ZERO;
+        for (c, w) in cps.iter().zip(w) {
+            p += Vec3::new(c[0], c[1], c[2]) * w;
+        }
+        p
+    };
+    let tangent = |t: f64| {
+        let u = 1.0 - t;
+        let w = [u * u, 2.0 * u * t, t * t];
+        let mut d = Vec3::ZERO;
+        for (i, w) in w.into_iter().enumerate() {
+            let (c0, c1) = (cps[i], cps[i + 1]);
+            d += Vec3::new(c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]) * (3.0 * w);
+        }
+        d
+    };
+    let element = |t: f64| Vec3::Z.cross(point(t)).cross(tangent(t)).length();
+    for angle in [FRAC_PI_2, -FRAC_PI_3] {
+        let turn = Motion::Turn {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            axis: Vec3::Z,
+            angle,
+        };
+        let out = match run(&b, &edges(&e), &turn) {
+            Ok(out) => out,
+            Err(err) => panic!("{angle}: {err:?}"),
+        };
+        let bad = scx_testkit::bodies::check::violations(
+            &out.edit(),
+            scx_testkit::bodies::check::Tolerance::default(),
+        );
+        assert!(bad.is_empty(), "{angle}: {bad:?}");
+        assert_eq!(out.faces().len(), 2);
+        let swept = angle.abs() * simpson(element, 0.0, 1.0, 20_000);
+        close(face_areas(&out), before + swept);
+    }
+}
+
 /// The pin's `VertexSweepSame` (`SweepTooShort`): a turn that carries a vertex of the
 /// selection, off the axis, no farther than the resolution is refused before any work, for
 /// a selected vertex, an edge's end and a face's corner, either way round, and for a turn
