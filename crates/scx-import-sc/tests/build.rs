@@ -1233,6 +1233,33 @@ fn a_moved_offset_stores_its_readers_proof_of_the_moved_numbers() {
     );
 }
 
+/// The pin's `solidcore_convert::blend::net` refuses a net whose rows differ in length. One
+/// whose points would still fill its first row's shape (one point moved from the second row
+/// to the third) is refused as ragged, not read as another net.
+#[test]
+fn an_offset_bound_on_a_ragged_net_is_refused() {
+    let (o, net) = parabola_offset();
+    let mut ragged = offset_face(&o, &net).nurbs.expect("a net");
+    let rows = match &mut ragged {
+        Surface::Spline { points, .. } => points.len(),
+        Surface::RationalSpline { homogeneous, .. } => {
+            assert!(homogeneous.len() >= 3);
+            let p = homogeneous[1].pop().unwrap();
+            homogeneous[2].push(p);
+            homogeneous.len()
+        }
+        other => panic!("{other:?}"),
+    };
+    if let Surface::Spline { points, .. } = &mut ragged {
+        assert!(points.len() >= 3);
+        let p = points[1].pop().unwrap();
+        points[2].push(p);
+    }
+    assert!(rows >= 3);
+    let e = offset_bound(&o, &ragged).unwrap_err();
+    assert_eq!(e.cause, BuildCause::Structure(StructureCause::RaggedNet));
+}
+
 /// An offset's net must be what its record says: one moved past the stated bound, one past the
 /// base's end, and a distance the offset folds at are refused with the kernel's cause.
 #[test]

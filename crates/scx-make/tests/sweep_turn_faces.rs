@@ -18,10 +18,11 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_make::{
-    Motion, Route, Span, SweepSolidError, SweepSolidUnsupported, Swept, extrude, sweep_solid,
+    Motion, Route, Span, SweepSolidError, SweepSolidUnsupported, Swept, Turn, cone, extrude,
+    revolve, sphere, sweep_solid, torus,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{atan, sin};
+use scx_num::fmath::{acos, atan, cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -226,5 +227,158 @@ fn a_skew_bore_is_refused_by_name() {
             SweepSolidError::Unsupported(SweepSolidUnsupported::SkewAxes { .. })
         ),
         "{err:?}"
+    );
+}
+
+/// The area two discs of radius `a` share with their centres `c` apart.
+fn lens(c: f64, a: f64) -> f64 {
+    if c >= 2.0 * a {
+        return 0.0;
+    }
+    2.0 * a * a * acos(c / (2.0 * a)) - 0.5 * c * (4.0 * a * a - c * c).sqrt()
+}
+
+/// The solid of revolution about the upright line through `(x, 0)` of the section with the
+/// given `(radius, height)` corners.
+fn upright(x: f64, corners: &[[f64; 2]]) -> Brep {
+    let pts: Vec<Point2> = corners.iter().map(|&[r, h]| Point2::new(r, h)).collect();
+    let segs = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let region = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    // the profile's x is the world's x, its y the world's z; revolved about its y
+    let frame = Frame::new(Point3::new(x, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+    revolve(&region, &frame, Turn::Full, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// A ball and a frustum about upright axes at `d = 3`, turned so far (`theta = 330` degrees)
+/// that their ends reach round to their starts: the revolved route declines them (`Wrap`)
+/// and they are built face by face, as the pin builds them. At each height the section is a
+/// disc of radius `a` at distance `d`; with `phi = 2 pi - theta` no less than `asin(a / d)`
+/// each copy of the disc keeps within the gap wedge's own side, so the swept area is the
+/// disc, Pappus's band `2 theta d a`, less the lens the start and end discs share (centres
+/// `2 d sin(phi / 2)` apart), counted twice.
+#[test]
+fn bodies_of_revolution_turned_round_to_their_start_are_built_face_by_face() {
+    let (d, theta) = (3.0, 330f64.to_radians());
+    let c = 2.0 * d * sin(0.5 * (2.0 * PI - theta));
+    let up = |z: f64| Frame::new(Point3::new(d, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    // the ball of radius 1: a = sqrt(1 - z^2); the lens is there while a > c / 2
+    let ball = sphere(
+        &up(0.0),
+        Length::from_mm(1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let s = turn_z(&ball, theta).unwrap();
+    assert_eq!(s.route, Route::TurnFaces);
+    is_solid(&s.body);
+    let zl = (1.0 - 0.25 * c * c).sqrt();
+    // z = zl sin t keeps the lens's root at its ends smooth
+    let shared = integrate(
+        &|t: f64| {
+            let z = zl * sin(t);
+            lens(c, (1.0 - z * z).sqrt()) * zl * cos(t)
+        },
+        -0.5 * PI,
+        0.5 * PI,
+        1e-13,
+        30,
+        2,
+    );
+    close(volume(&s.body), 4.0 / 3.0 * PI + theta * d * PI - shared);
+    // the frustum from radius 1 at z = -1/2 to 1/2 at z = 1/2: a = 3/4 - z / 2
+    let frustum = cone(
+        &up(-0.5),
+        [Length::from_mm(1.0), Length::from_mm(0.5)],
+        Length::from_mm(1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let s = turn_z(&frustum, theta).unwrap();
+    assert_eq!(s.route, Route::TurnFaces);
+    is_solid(&s.body);
+    // the lens is there below z = 3/2 - c
+    let top = 1.5 - c;
+    let shared = integrate(
+        &|t: f64| {
+            let z = top - (top + 0.5) * t * t;
+            lens(c, 0.75 - 0.5 * z) * 2.0 * (top + 0.5) * t
+        },
+        0.0,
+        1.0,
+        1e-13,
+        30,
+        2,
+    );
+    close(
+        volume(&s.body),
+        7.0 / 12.0 * PI + 2.0 * theta * d * 0.75 - shared,
+    );
+    // A torus still keeps the revolved route's refusal (the pin's cut finds no foot on it).
+    let ring = torus(
+        &Frame::new(Point3::new(8.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        Length::from_mm(3.0),
+        Length::from_mm(1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let e = turn_z(&ring, 350f64.to_radians()).unwrap_err();
+    assert_eq!(e, SweepSolidError::Unsupported(SweepSolidUnsupported::Wrap));
+}
+
+/// A v-wheel about a bore of radius 1 (cones from radius 1 at `z = -1/2` out to 2 at `z = 0`
+/// and back) at `d = 8`, turned 5 degrees, less than its bore spans about the axis (`2 asin(1
+/// / 8)`): the revolved route declines it (`Gap`) and it is built face by face. On a circle
+/// about the axis the section's two arcs, turned, leave open what the bore and its turned
+/// copy share, so the swept area at height `z` is the outer disc's (radius `b = 2 - 2|z|`)
+/// Pappus area `pi b^2 + 2 theta d b`, less the lens of two unit discs `2 d sin(theta / 2)`
+/// apart: in all `7 pi / 3 + 3 theta d - lens`.
+#[test]
+fn a_wheel_turned_short_of_its_bore_is_built_face_by_face() {
+    let (d, theta) = (8.0, 5f64.to_radians());
+    let wheel = upright(d, &[[1.0, -0.5], [2.0, 0.0], [1.0, 0.5]]);
+    let s = turn_z(&wheel, theta).unwrap();
+    assert_eq!(s.route, Route::TurnFaces);
+    is_solid(&s.body);
+    let want = 7.0 / 3.0 * PI + 3.0 * theta * d - lens(2.0 * d * sin(0.5 * theta), 1.0);
+    close(volume(&s.body), want);
+}
+
+/// A stem of radius 1/2 under a head of radius 2 whose underside slopes down outwards (from
+/// `(1/2, 1)` to `(2, 0.6)`): its meridian section is no rising chain, so the revolved route
+/// declines it (`Profile`) and it is built face by face. At `d = 5` turned 60 degrees, more
+/// than the groove under the head spans on any circle about the axis (at most `2 asin(2 /
+/// 5)`), so it sweeps what its filled body (radius 1/2 to `z = 0.6`, then 2 to 1.5) does:
+/// `V(T') + theta d A(M)` = `3.75 pi + 7 pi`. The whole turn is the pin's `WholeTurn`.
+#[test]
+fn an_overhanging_body_of_revolution_turned_is_built_face_by_face() {
+    let corners = [
+        [0.0, 0.0],
+        [0.5, 0.0],
+        [0.5, 1.0],
+        [2.0, 0.6],
+        [2.0, 1.5],
+        [0.0, 1.5],
+    ];
+    let body = upright(5.0, &corners);
+    let s = turn_z(&body, PI / 3.0).unwrap();
+    assert_eq!(s.route, Route::TurnFaces);
+    is_solid(&s.body);
+    close(volume(&s.body), 10.75 * PI);
+    let e = turn_z(&body, 2.0 * PI).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            SweepSolidError::Unsupported(SweepSolidUnsupported::Turned { .. })
+        ),
+        "{e:?}"
     );
 }

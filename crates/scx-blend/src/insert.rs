@@ -391,6 +391,12 @@ pub enum InsertError {
         /// built in turns ([`crossing_in_turns`]), so this refusal is seen only where a turn
         /// is refused too.
         past_ends: Vec<[EdgeId; 2]>,
+        /// Where the crossing judged lies near free ends of both edges without lying past
+        /// both ([`near_free_end`], the pin's `near_free_end`, #19967), that pair; empty
+        /// otherwise. With `past_ends`, the pin's `bands_meeting_at_free_ends`: equal
+        /// chamfers meeting there are built in turns ([`crossing_in_turns`]); rounds are not
+        /// (the pin refuses them there).
+        near_ends: Vec<[EdgeId; 2]>,
     },
     /// The pin's Mixed corner of rounds at `vertex` (row `PT15f`, pin #22151): a convex and
     /// a concave blend leave the vertex along one tangent on a common plane face that
@@ -1902,6 +1908,55 @@ fn past_free_end(body: &Brep, edge: EdgeId, blended: &[EdgeId], p: Point3, tol: 
     })
 }
 
+/// Whether `p`'s foot on `edge` of `body` (its closest point on the edge, an end where `p`
+/// lies past it) lies within `|p - foot|` (plus `apart`, ten times `tol`) of an end that no
+/// other edge of `blended` meets, and farther than that from the other end (the pin's band
+/// check, `fillet_executive::session` `near_free_end`, #19967). False for a closed edge and a
+/// curve whose foot is no closed form, as in [`past_free_end`]. Closed form: one inversion
+/// and the ends of the other blended edges.
+fn near_free_end(body: &Brep, edge: EdgeId, blended: &[EdgeId], p: Point3, tol: f64) -> bool {
+    let apart = 10.0 * tol;
+    let Some(x) = body.edge(edge) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, interval } = x.shape() else {
+        return false;
+    };
+    let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+    if (ends[0] - ends[1]).length() <= tol {
+        return false;
+    }
+    let Ok(inv) = curve.invert(p, Some(interval)) else {
+        return false;
+    };
+    let near = |q: Point3, at: Point3| (at - q).length();
+    // the pin's drop is over the edge's interval: past it, the nearer end
+    let foot = match inv {
+        Inversion::Outside(_) => {
+            let f = inv.foot().point;
+            if near(ends[0], f) <= near(ends[1], f) {
+                ends[0]
+            } else {
+                ends[1]
+            }
+        }
+        Inversion::Inside(_) => inv.foot().point,
+    };
+    let reach = (p - foot).length() + apart;
+    let corner = |q: Point3| {
+        blended.iter().filter(|&&e| e != edge).any(|&e| {
+            body.edge(e).is_some_and(|o| {
+                [o.start().point(), o.end().point()]
+                    .iter()
+                    .any(|&c| (c - q).length() <= tol)
+            })
+        })
+    };
+    [(ends[0], ends[1]), (ends[1], ends[0])]
+        .into_iter()
+        .any(|(q, other)| near(q, foot) <= reach && near(other, foot) > reach && !corner(q))
+}
+
 /// (pin #22798, solidcore-ops `crossing_in_turns`) Rounds refused only because their bands
 /// cross past free ends of their edges (`refused` is [`InsertError::BandsCross`] with its
 /// `past_ends` pairs: two edges that end on a face beyond, their rails running on past those
@@ -1943,7 +1998,12 @@ fn crossing_in_turns(
     refused: &InsertError,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    let InsertError::BandsCross { past_ends, .. } = refused else {
+    let InsertError::BandsCross {
+        past_ends,
+        near_ends,
+        ..
+    } = refused
+    else {
         return Ok(None);
     };
     let round = |a: &BlendAsk| {
@@ -1954,6 +2014,14 @@ fn crossing_in_turns(
             && a.section == scx_surface::blend::Section::Chord
     };
     let chamfers = asks.iter().all(chamfer);
+    // (#19967) chamfers also take the pairs that meet near free ends (the pin's
+    // `bands_meeting_at_free_ends`); rounds only those that cross past them
+    let pairs: Vec<[EdgeId; 2]> = if chamfers {
+        past_ends.iter().chain(near_ends).copied().collect()
+    } else {
+        past_ends.clone()
+    };
+    let past_ends = &pairs;
     if past_ends.is_empty() || !opts.setbacks.is_empty() || !(chamfers || asks.iter().all(round)) {
         return Ok(None);
     }
@@ -7385,6 +7453,14 @@ impl Insert<'_> {
             }
             _ => false,
         };
+        // (#19967) a crossing that is not past free ends of both edges but near them: each
+        // edge's foot of it near a free end of the edge, or past one
+        let near_ends = |a: EdgeId, b: EdgeId, p: Point3| {
+            [a, b].into_iter().all(|e| {
+                past_free_end(body, e, &blended, p, reach)
+                    || near_free_end(body, e, &blended, p, reach)
+            })
+        };
         let meetings =
             crate::touch::meetings(all, surface, past_ends, self.reach, budget, self.stop)
                 .map_err(|e| match e {
@@ -7396,6 +7472,11 @@ impl Insert<'_> {
                             face: x.support,
                             at: x.point,
                             past_ends: Vec::new(),
+                            near_ends: if a != b && near_ends(a, b, x.point) {
+                                vec![[a, b]]
+                            } else {
+                                Vec::new()
+                            },
                         },
                         _ => InsertError::Full,
                     },
@@ -7413,6 +7494,7 @@ impl Insert<'_> {
                                 face: x.support,
                                 at: x.point,
                                 past_ends: pairs,
+                                near_ends: Vec::new(),
                             },
                             _ => InsertError::Full,
                         }
@@ -12062,7 +12144,8 @@ impl Insert<'_> {
         else {
             return Ok(Some(false));
         };
-        match curve_curve_gap(cb, ib, ca, ia, Aim::Against(self.reach), budget, self.stop) {
+        // a straddle within [`scx_surface::NEAR`] of the reach is `None` (PF1895)
+        match curve_curve_gap(cb, ib, ca, ia, Aim::near(self.reach), budget, self.stop) {
             Ok(g) => Ok(g.exceeds(self.reach).map(|over| !over)),
             Err(GapError::Undecided {
                 why: Short::Exhausted(e),

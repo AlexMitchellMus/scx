@@ -185,6 +185,110 @@ fn hlr_census() {
     }
 }
 
+/// Phase times of one drawing, printed as each phase ends.
+#[allow(clippy::disallowed_types)] // a timing probe: it prints the wall clock, decides nothing
+struct Clock(std::sync::Mutex<(std::time::Instant, &'static str)>);
+
+#[allow(clippy::disallowed_types)] // as above
+impl scx_brep::op::Trace for Clock {
+    fn event(&self, e: scx_brep::op::Event) {
+        if let scx_brep::op::Event::Phase(p) = e
+            && let Ok(mut g) = self.0.lock()
+        {
+            eprintln!("  phase {} {:.3}s", g.1, g.0.elapsed().as_secs_f64());
+            *g = (std::time::Instant::now(), p);
+        }
+    }
+}
+
+/// What one body's views cost (SD154, PF1870): `SCX_HLR_BODIES=<case>:<body>,...` (the case's
+/// key as `t_rig` names it, e.g. `threads/3311-two-tapped-holes-both-modelled-threaded:b50`),
+/// `SCX_HLR_VIEWS=top,front` (all three when unset). Each view is a fresh scene (prepare
+/// timed apart), one thread, wall time, with the lines and the pending spans by reason.
+/// `SCX_HLR_DUMP=<dir>` writes each view's spans there, one per row, to compare two builds.
+#[test]
+#[ignore = "a timing probe, run by hand"]
+#[allow(clippy::disallowed_types)] // a timing probe: it prints the wall clock, decides nothing
+fn hlr_times() {
+    let bodies = std::env::var("SCX_HLR_BODIES").unwrap_or_default();
+    let only_views = std::env::var("SCX_HLR_VIEWS").ok();
+    let budget = std::env::var("SCX_HLR_BUDGET")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(u64::MAX >> 2);
+    let files: BTreeMap<String, std::path::PathBuf> =
+        super::t_rig::case_files().into_iter().collect();
+    let doc = Document::default();
+    for want in bodies.split(',').filter(|s| !s.is_empty()) {
+        let (case, key) = want.rsplit_once(':').unwrap();
+        let path = files
+            .iter()
+            .find(|(k, _)| k.contains(case))
+            .map(|(_, p)| p.clone())
+            .unwrap();
+        let json: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let recs = records(path.parent().unwrap(), &json);
+        let o = scx_rig::record::open(&tree(&recs[key]).unwrap(), &mut PlainCx::new().cx(&doc))
+            .unwrap();
+        for (name, v) in views() {
+            if only_views
+                .as_deref()
+                .is_some_and(|o| !o.split(',').any(|x| x == name))
+            {
+                continue;
+            }
+            let settings = Settings::new().with_budget(budget);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let clock = Clock(std::sync::Mutex::new((std::time::Instant::now(), "start")));
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &clock);
+            let t0 = std::time::Instant::now();
+            let scene = prepare(&[(&o.body, Frame::WORLD)], &mut cx).unwrap();
+            let t1 = std::time::Instant::now();
+            let d = scene.hidden_lines(&v, &mut cx);
+            let t2 = std::time::Instant::now();
+            scx_brep::op::Trace::event(&clock, scx_brep::op::Event::Phase("end"));
+            let what = match &d {
+                Ok(d) => {
+                    if let Ok(dir) = std::env::var("SCX_HLR_DUMP") {
+                        let mut out = String::new();
+                        for (n, l) in d.lines.iter().enumerate() {
+                            for s in &l.spans {
+                                out.push_str(&format!(
+                                    "{n} {:?} {:.12} {:.12} {:?}\n",
+                                    l.source,
+                                    s.t.min(),
+                                    s.t.max(),
+                                    s.visibility
+                                ));
+                            }
+                        }
+                        let file = format!("{dir}/{}-{name}.txt", want.replace(['/', ':'], "_"));
+                        std::fs::write(file, out).unwrap();
+                    }
+                    let mut why: BTreeMap<String, usize> = BTreeMap::new();
+                    for s in d.lines.iter().flat_map(|l| &l.spans) {
+                        if let Visibility::Pending(p) = &s.visibility {
+                            *why.entry(reason(p)).or_default() += 1;
+                        }
+                    }
+                    format!(
+                        "lines={} exhausted={} pending={why:?} unsupported={:?}",
+                        d.lines.len(),
+                        d.exhausted.is_some(),
+                        d.unsupported
+                    )
+                }
+                Err(e) => format!("err {e}"),
+            };
+            eprintln!(
+                "SCX {want} {name} prepare {:.3}s view {:.3}s {what}",
+                (t1 - t0).as_secs_f64(),
+                (t2 - t1).as_secs_f64()
+            );
+        }
+    }
+}
+
 /// A view along `d`, with an up direction that is not along it.
 fn view(d: Vec3) -> View {
     let z = Vec3::new(0.0, 0.0, 1.0);

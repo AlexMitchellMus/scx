@@ -56,8 +56,8 @@ use crate::error::CheckError;
 use crate::findings::{Finding, Scope, Undecided, Why};
 
 /// A bracket that straddles its allowance ends as undecided ([`Why::AtAllowance`]) once it
-/// is at most this times the allowance wide.
-pub(crate) const NEAR: f64 = 1e-3;
+/// is at most this times the allowance wide: the surface crate's share, one constant.
+pub(crate) use scx_surface::NEAR;
 
 /// Pieces a degenerate edge's diameter is first bounded over; doubled twice at most.
 const DIAMETER_PIECES: usize = 16;
@@ -773,6 +773,9 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
             *fault as u8,
             at.to_bits(),
         ),
+        Finding::CurveShape { edge, test, at } => {
+            (24, Entity::Edge(*edge), None, test.pin_test(), at.to_bits())
+        }
     }
 }
 
@@ -835,6 +838,7 @@ pub(crate) fn undecided_key(u: &Undecided) -> (u8, Entity, Option<Entity>, u8, u
         Undecided::RadialOrder { edge, at, .. } => {
             (14, Entity::Edge(*edge), None, 0, at.lo.to_bits())
         }
+        Undecided::CurveShape { edge, .. } => (24, Entity::Edge(*edge), None, 0, 0),
     }
 }
 

@@ -36,8 +36,9 @@ pub enum StitchError {
 #[non_exhaustive]
 pub enum StitchRefusal {
     /// Two vertices of one sheet lie within coincidence of each other where its own pass
-    /// cannot make them one: an edge joins them that may be shorter than twice their
-    /// distance (the pin squeezes it away; not ported), or, after the own pass, a raised
+    /// cannot make them one: a short edge joins them that is not squeezed away (a manifold
+    /// one, a second one, one in a group of three or more: the own pass's `short`), or,
+    /// after the own pass, a raised
     /// accuracy reaches another of its vertices. The sheet breaks vertex clearance (04's
     /// merged-points row, per operand as its step-4 amendment rules), and the check reports
     /// the same pair. The lower id first.

@@ -101,6 +101,7 @@
 
 mod clearance;
 mod cross;
+mod curves;
 mod error;
 mod findings;
 mod gaps;
@@ -133,8 +134,9 @@ use scx_nurbs::Approach;
 
 pub use error::{Breach, CheckError, ContractError};
 pub use findings::{
-    Finding, Findings, Scope, Spent, TrimFault, Undecided, Why, check, check_proved, faces_cross,
-    faces_cross_except, faces_cross_new, faces_cross_pairs, gaps, loops_cross, tube_clearance,
+    Finding, Findings, Scope, ShapeOpen, Spent, TrimFault, Undecided, Why, check, check_proved,
+    faces_cross, faces_cross_except, faces_cross_new, faces_cross_pairs, gaps, loops_cross,
+    tube_clearance,
 };
 /// What [`contract`] does with an edge of more than two fins (see the crate doc); defined
 /// in scx-brep beside the proof a contract keeps on a body ([`ContractProof`]).

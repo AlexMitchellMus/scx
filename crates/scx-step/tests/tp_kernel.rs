@@ -1235,13 +1235,16 @@ fn refused_fixture_bodies_come_in_as_sheets_of_their_faces() {
 }
 
 /// The pin's first left-out round (PF1642 slice 2, `surface_part`): the face a solid's
-/// refusal names is left out even where it builds alone, with that refusal as its cause.
-/// `closed-spline-cylinder`'s solid is refused for a face whose loop winds round its surface
-/// with no seam edge; alone that face builds, but it is left out and the other three come in
-/// as one sheet, with no retry round.
+/// refusal names is left out with that refusal as its cause, and the rest come in as one sheet,
+/// with no retry round. `ruled-spline-patch-reparametrised`'s solid is refused for a face whose
+/// pcurve does not fit; that face is left out and the other five come in. (This test read
+/// `closed-spline-cylinder`, whose named face built alone; that fixture now builds as its
+/// solid, [`the_closed_spline_cylinder_is_its_cylinder`], so no committed fixture shows a named
+/// face that builds alone: coord test-gaps.)
 #[test]
-fn the_face_a_solids_refusal_names_is_left_out_though_it_builds_alone() {
-    let p = "../scx-difftest/tests/data/pin-cases/step-fixtures/closed-spline-cylinder.step";
+fn the_face_a_solids_refusal_names_is_left_out_with_that_refusal() {
+    let p =
+        "../scx-difftest/tests/data/pin-cases/step-fixtures/ruled-spline-patch-reparametrised.step";
     let ex = parse(&std::fs::read_to_string(p).unwrap())
         .unwrap()
         .exchange;
@@ -1264,7 +1267,40 @@ fn the_face_a_solids_refusal_names_is_left_out_though_it_builds_alone() {
         .unwrap()
         .entity;
     assert_eq!(s.left_out[0].entity, face);
-    assert_eq!(imp.built[0].faces.len(), 3);
+    assert_eq!(imp.built[0].faces.len(), 5);
+}
+
+/// `closed-spline-cylinder`: a cylinder of radius 1 and height 2 whose two walls are the halves
+/// of a closed rational B-spline circle at each end (bounded, not periodic), the second half of
+/// each running from its parameter 3 across the curve's joint to 1. The sliver pass read that
+/// half as the one interval between its feet, [1, 3], the first half, so each disc's two edges
+/// lay on one arc and the disc was taken for a sliver; the walls then wound round with no seam
+/// and the solid was refused. An edge across a closed curve's joint is not read as a sliver's
+/// side: the solid, 2π mm³, as the pin builds it.
+#[test]
+fn the_closed_spline_cylinder_is_its_cylinder() {
+    let p = "../scx-difftest/tests/data/pin-cases/step-fixtures/closed-spline-cylinder.step";
+    let ex = parse(&std::fs::read_to_string(p).unwrap())
+        .unwrap()
+        .exchange;
+    let imp = imported(&ex);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let [b] = imp.built.as_slice() else {
+        panic!("{} bodies", imp.built.len())
+    };
+    assert_eq!(b.kind, scx_step::SolidOrSheet::Solid);
+    assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+    assert_eq!(counts(b), [2, 2, 4, 6, 4]);
+    let v = volume(
+        &b.body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((v - 2.0 * PI).abs() < 1e-9, "{v}");
 }
 
 /// The file's one body built from `text`, with no findings ([`built`]).

@@ -46,7 +46,7 @@
 //!
 //! The node's distance to the intersection is then `r`.
 
-use scx_algo::krawczyk::solve4;
+use scx_algo::krawczyk::{Invert, krawczyk_region, solve4};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -156,7 +156,7 @@ fn contact_at(
         uv: [ua, ub],
         err: reach,
     };
-    Some((end, contact([a, b], [ua, ub], reach)))
+    Some((end, contact([a, b], [ua, ub])))
 }
 
 /// How the two surfaces meet at a common tangency, by their relative second fundamental
@@ -167,20 +167,27 @@ pub(crate) enum Contact {
     Point,
     /// Indefinite: two branches cross there.
     Crossing,
-    /// Neither sign is proved over the reach (a semi-definite form among them).
+    /// Neither sign is proved at the tangency (a semi-definite form among them).
     Undecided,
 }
 
-/// The relative second fundamental form's kind at the feet `uv`, certified over the reach
-/// (module docs). Over a uv box on each surface holding every point within `reach` of its
-/// foot, the height of the surface over the common tangent plane at the feet (frame
-/// `e1, e2, n` there) has its Hessian in the plane's coordinates enclosed from the
+/// The relative second fundamental form's kind at the feet `uv`, certified at the proved
+/// common tangency (module docs). The tangency is first proved in a small box about the
+/// feet ([`proved_tangency`]): the one root there of the tangency system. Over that box on
+/// each surface, the height of the surface over the common tangent plane at the feet
+/// (frame `e1, e2, n` there) has its Hessian in the plane's coordinates enclosed from the
 /// surface's certified partials ([`Surface::jet_over`]); at the true common tangency, which
 /// lies in both boxes, that Hessian is the surface's second fundamental form. The
 /// difference's determinant is then proved positive (definite: [`Contact::Point`]), proved
 /// negative (indefinite: [`Contact::Crossing`]), or neither ([`Contact::Undecided`]). A
-/// semi-definite form has a zero eigenvalue, which no enclosure proves, so it is undecided.
-fn contact([a, b]: [&Surface; 2], uv: [Point2; 2], reach: f64) -> Contact {
+/// semi-definite form has a zero eigenvalue, which no enclosure proves (its tangency
+/// system is singular there too, so no box is proved), so it is undecided.
+///
+/// The box is the tangency's own, not the node's reach (row PF1894): the reach covers the
+/// unresolved square, which may lie far along a quadratic parting from the tangency, and
+/// over a box that wide the enclosure of a surface near its focal distance (an offset
+/// within its radius of curvature, #21215 at 6) is not proved a chart.
+fn contact([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Contact {
     let Some(ta) = turn(a, uv[0]) else {
         return Contact::Undecided;
     };
@@ -188,9 +195,12 @@ fn contact([a, b]: [&Surface; 2], uv: [Point2; 2], reach: f64) -> Contact {
         return Contact::Undecided;
     };
     let (n, e2) = (ta.n, ta.n.cross(e1));
+    let Some([ba, bb]) = proved_tangency([a, b], uv) else {
+        return Contact::Undecided;
+    };
     let (Some(ha), Some(hb)) = (
-        height_hessian(a, uv[0], reach, [e1, e2, n]),
-        height_hessian(b, uv[1], reach, [e1, e2, n]),
+        height_hessian_over(a, ba, [e1, e2, n]),
+        height_hessian_over(b, bb, [e1, e2, n]),
     ) else {
         return Contact::Undecided;
     };
@@ -203,6 +213,81 @@ fn contact([a, b]: [&Surface; 2], uv: [Point2; 2], reach: f64) -> Contact {
     } else {
         Contact::Undecided
     }
+}
+
+/// The uv boxes on `a` and `b` of the one common tangency near the feet `uv`, proved by
+/// Krawczyk's test ([`krawczyk_region`]) on the tangency system in the four parameters:
+/// with `d = A - B` and `N = A_u x A_v`,
+///
+/// `d . A_u = d . A_v = 0` (the feet's difference across `A`'s tangent plane) and
+/// `N . B_u = N . B_v = 0` (`B`'s tangent plane square to `A`'s normal),
+///
+/// polynomial in the surfaces' partials, its Jacobian enclosed from their certified jets
+/// ([`Surface::jet_over`]) over each box. Its root is the pair of feet [`tangency`] finds:
+/// the feet's difference along the common normal (the gap) and the normals parallel. The
+/// system is regular there exactly where the relative second fundamental form is (a crossing
+/// or a point contact); `None` where the test proves no box (a semi-definite contact, or a
+/// jet that cannot be enclosed).
+fn proved_tangency([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Option<[Extent2d; 2]> {
+    let boxes = |y: &[Ivl; 4]| {
+        Some([
+            Extent2d::from_bounds(y[0].lo, y[1].lo, y[0].hi, y[1].hi)?,
+            Extent2d::from_bounds(y[2].lo, y[3].lo, y[2].hi, y[3].hi)?,
+        ])
+    };
+    let jets = |y: [Ivl; 4]| {
+        let [ba, bb] = boxes(&y)?;
+        Some((a.jet_over(ba)?, b.jet_over(bb)?))
+    };
+    let system = |y: [Ivl; 4]| {
+        let (ja, jb) = jets(y)?;
+        let d = ja.p - jb.p;
+        let nrm = ja.su.cross(ja.sv);
+        Some([d.dot(ja.su), d.dot(ja.sv), nrm.dot(jb.su), nrm.dot(jb.sv)])
+    };
+    // Columns: the partials of the four equations in `u_a, v_a, u_b, v_b`.
+    let columns = |y: [Ivl; 4]| {
+        let (ja, jb) = jets(y)?;
+        let d = ja.p - jb.p;
+        let nrm = ja.su.cross(ja.sv);
+        let nu = ja.suu.cross(ja.sv) + ja.su.cross(ja.suv);
+        let nv = ja.suv.cross(ja.sv) + ja.su.cross(ja.svv);
+        let zero = Ivl::from(0.0);
+        Some([
+            [
+                ja.su.dot(ja.su) + d.dot(ja.suu),
+                ja.su.dot(ja.sv) + d.dot(ja.suv),
+                nu.dot(jb.su),
+                nu.dot(jb.sv),
+            ],
+            [
+                ja.sv.dot(ja.su) + d.dot(ja.suv),
+                ja.sv.dot(ja.sv) + d.dot(ja.svv),
+                nv.dot(jb.su),
+                nv.dot(jb.sv),
+            ],
+            [
+                zero - jb.su.dot(ja.su),
+                zero - jb.su.dot(ja.sv),
+                nrm.dot(jb.suu),
+                nrm.dot(jb.suv),
+            ],
+            [
+                zero - jb.sv.dot(ja.su),
+                zero - jb.sv.dot(ja.sv),
+                nrm.dot(jb.suv),
+                nrm.dot(jb.svv),
+            ],
+        ])
+    };
+    let mid = [uv[0].x, uv[0].y, uv[1].x, uv[1].y];
+    let c = columns(mid.map(Ivl::from))?
+        .map(|col| col.map(Ivl::mid))
+        .inverse_of_columns()?;
+    let value = |y: [Ivl; 4]| -> Result<_, ()> { Ok(system(y)) };
+    let jacobian = |y: [Ivl; 4]| -> Result<_, ()> { Ok(columns(y)) };
+    let proved = krawczyk_region(mid, c, value, jacobian).ok()??;
+    boxes(&proved.root)
 }
 
 /// A uv box about `uv` on `s` that holds every point of the surface within `reach` of
@@ -441,6 +526,54 @@ mod tests {
             (t.point - Point3::new(3.0, 2.0, 0.0)).length() < 1e-9,
             "{t:?}"
         );
+        assert_eq!(c, Contact::Crossing);
+    }
+
+    /// The contact is classified at the proved tangency, not over the node's reach (row
+    /// PF1894, #21215 at 6). The patch `(3 + x(u), 2 + v, u v)`, `x(u) = u + 1000 u^2`, is
+    /// the saddle `z = (x - 3)(y - 2)` to first order at its tangency with the ground (the
+    /// origin of `u, v`), and folds at `u = -1/2000`: the square refused 1e-3 off the
+    /// tangency gives a reach whose ball box crosses the fold, over which no chart is
+    /// proved. The tangency's own box is far inside it: the saddle crosses.
+    #[test]
+    fn a_saddle_beside_a_fold_crosses_at_its_proved_tangency() {
+        // u over [-1e-4, 1] as t over [0, 1]; v over [-1, 1] as s over [0, 1].
+        let (u0, h, c) = (-1e-4, 1.0 + 1e-4, 1000.0);
+        let x = |u: f64| u + c * u * u;
+        let dx = |u: f64| 1.0 + 2.0 * c * u;
+        // Quadratic Bézier controls in t of x(u(t)) and of u(t).
+        let xs = [x(u0), x(u0) + 0.5 * h * dx(u0), x(u0 + h)];
+        let us = [u0, u0 + 0.5 * h, u0 + h];
+        let mut pts = Vec::new();
+        for i in 0..3 {
+            for v in [-1.0, 1.0] {
+                pts.push([3.0 + xs[i], 2.0 + v, us[i] * v]);
+            }
+        }
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, 2, pts).unwrap();
+        let patch = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
+        let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let at = Point3::new(3.0, 2.0 + 1e-3, 0.0);
+        let (t, c) = touch_end(
+            [&ground(), &patch],
+            [&plane_extent(), &e],
+            at,
+            1e-5,
+            RES,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            (t.point - Point3::new(3.0, 2.0, 0.0)).length() < 1e-9,
+            "{t:?}"
+        );
+        // The reach's ball box crosses the fold: no chart there.
+        let frame = [Vec3::X, Vec3::Y, Vec3::Z];
+        assert_eq!(height_hessian(&patch, t.uv[1], t.err, frame), None);
         assert_eq!(c, Contact::Crossing);
     }
 
