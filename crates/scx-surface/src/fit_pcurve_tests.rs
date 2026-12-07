@@ -826,3 +826,66 @@ fn a_generator_turned_off_a_procedural_revolution_fits_on_its_edge() {
         assert!(to_edge <= 1e-6, "{turn}: {to_edge}");
     }
 }
+
+/// A curve leaving the corner of a NURBS torus (`u = v = 0`, the point `(R + r, 0, 0)`), where
+/// both seams meet, in each of the four ways round it: the pin's `check_seam_jump` closes one
+/// direction at a time, so a start whose foot is a rounding off both seams at once must pick
+/// each coordinate's own copy. The curve is the torus knot `theta = a t, phi = b t` with `a`
+/// and `b` of either sign over a 1.2 rad run (`through`'s interpolation), the net's uv the
+/// turn's fractions. Its pcurve starts on the copy of the corner the curve leaves toward
+/// (`0` for a rising coordinate, `1` for a falling one), ends about `1.2 / (2 pi)` away on each
+/// coordinate (the net's `u` is its arcs' parameter, not the angle: within 0.01), and its image is within the aim of the curve and of the torus's closed form.
+#[test]
+fn a_curve_leaving_the_corner_of_a_nurbs_torus_starts_on_each_coordinates_own_copy() {
+    let (major, minor) = (3.0, 1.0);
+    let analytic = Torus::new(world(), mm(major), mm(minor), Sense::Forward).unwrap();
+    let net = analytic
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
+        .unwrap();
+    let face = Surface::Nurbs(Arc::new(net));
+    let run = 1.2;
+    let (stop, over) = (Stop::new(), span(0.0, 1.0));
+    for (a, b) in [
+        (1.0, 1.0),
+        (-1.0, -1.0),
+        (-1.0, 1.0),
+        (1.0, -1.0),
+        (2.0, -1.0),
+    ] {
+        let f = move |t: f64| {
+            let (th, ph) = (a * run * t, b * run * t);
+            let rho = major + minor * fmath::cos(ph);
+            [
+                rho * fmath::cos(th),
+                rho * fmath::sin(th),
+                minor * fmath::sin(ph),
+            ]
+        };
+        let edge = through(f, 0.0, 1.0, 240);
+        let mut budget = Budget::unlimited();
+        let aim = PcurveAim::within(1e-5);
+        let fit = spline_pcurve(&edge, &face, over, aim, res(1e-9), &mut budget, &stop)
+            .unwrap_or_else(|e| panic!("{a} {b}: {e}"));
+        assert!(fit.bound <= 1e-5, "{a} {b}: {}", fit.bound);
+        let pc = fit.curve();
+        let (to_edge, to_truth) = sampled(&face, &pc, &edge, |t| point(f(t)), over, 1000);
+        assert!(
+            to_edge <= 1e-5 && to_truth <= 1e-5 + 1e-7,
+            "{a} {b}: {to_edge} {to_truth}"
+        );
+        let (s, e) = (pc.point(0.0), pc.point(1.0));
+        let from = [
+            if a < 0.0 { 1.0 } else { 0.0 },
+            if b < 0.0 { 1.0 } else { 0.0 },
+        ];
+        let moved = [a * run / TAU, b * run / TAU];
+        assert!(
+            (s.x - from[0]).abs() <= 1e-5 && (s.y - from[1]).abs() <= 1e-5,
+            "{a} {b}: starts at {s:?}, not the corner {from:?}"
+        );
+        assert!(
+            (e.x - s.x - moved[0]).abs() <= 0.01 && (e.y - s.y - moved[1]).abs() <= 0.01,
+            "{a} {b}: {s:?} to {e:?}, moved {moved:?}"
+        );
+    }
+}
