@@ -453,11 +453,6 @@ fn a_profile_is_read_at_a_fraction_and_back() {
     assert_eq!(profile_fraction(&[], p2(0.0, 0.0), None), Ok(None));
 }
 
-/// The square of half-side `h` on z = `z`, counter-clockwise from `(h, -h)`.
-fn small_square(z: f64, h: f64) -> Section {
-    polygon(z, &[(h, -h), (h, h), (-h, h), (-h, -h)], true)
-}
-
 /// A connector from the first square's first corner to the other's third pairs those two
 /// points, both ways, where the same squares with no connector pair every point with its like.
 /// The second corner still pairs with the second, the skin's own connector there.

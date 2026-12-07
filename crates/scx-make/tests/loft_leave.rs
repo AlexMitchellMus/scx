@@ -31,6 +31,7 @@ use scx_make::{Made, MakeError, PatchSide, RailFit};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -506,7 +507,10 @@ fn a_sheets_leaves_keep_a_closed_sections_start() {
 /// A section in the plane tilted `degrees` about x through `offset`, the closed polygon of
 /// `corners` (frame coordinates) from the first corner given.
 fn tilted_polygon(degrees: f64, offset: [f64; 3], corners: [[f64; 2]; 4]) -> Section {
-    let (c, s) = (degrees.to_radians().cos(), degrees.to_radians().sin());
+    let (c, s) = (
+        fmath::cos(degrees.to_radians()),
+        fmath::sin(degrees.to_radians()),
+    );
     let frame = Frame::new(
         Point3::from_array(offset),
         Vec3::new(0.0, -s, c),
@@ -546,7 +550,10 @@ fn squares_on_turned_planes_start_where_the_loft_starts_them() {
         assert_valid(&left);
         let was = free(&[first, second]);
         assert_eq!(vol(&left), vol(&was), "tilted {degrees}");
-        let (c, s) = (degrees.to_radians().cos(), degrees.to_radians().sin());
+        let (c, s) = (
+            fmath::cos(degrees.to_radians()),
+            fmath::sin(degrees.to_radians()),
+        );
         let at = |x: f64, y: f64| Point3::new(x + offset[0], y * c + offset[1], y * s + offset[2]);
         let corners = [(10.0, -10.0), (10.0, 10.0), (-10.0, 10.0), (-10.0, -10.0)]
             .map(|(x, y)| Point3::new(x, y, 0.0));
