@@ -376,13 +376,6 @@ fn what_has_no_fill_yet_is_unsupported_by_name() {
         },
         FillCause::MixedOrders,
     );
-    unsupported(
-        PatchSpec {
-            crown: 0.5,
-            ..PatchSpec::default()
-        },
-        FillCause::Crowned { crown: 0.5 },
-    );
 }
 
 #[test]

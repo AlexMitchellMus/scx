@@ -702,8 +702,16 @@ pub enum PatchUnsupported {
     },
     /// A crown asked of an [`iso_fill`] whose patches have no control point clear of the
     /// rows its conditions hold (the pin's "a crown on a fill with no room inside its held
-    /// rows").
-    IsoCrownRoom,
+    /// rows"), or of a [`fill_matched`] height field whose net, refined to its finest, has
+    /// none clear of the loop (the pin's "crowning a patch whose loop leaves no room inside
+    /// it").
+    CrownRoom,
+    /// A crowned [`fill_matched`] height field moved a sample of its loop (the pin's
+    /// "crowning a patch whose loop the fill cannot keep clear").
+    CrownLoop {
+        /// The farthest a loop sample moved.
+        drift: f64,
+    },
 }
 
 /// Why no patch was made.
@@ -815,7 +823,8 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::PointsOff { .. }) => "patch_points_off",
             Self::Unsupported(PatchUnsupported::IsoShort { .. }) => "patch_iso_short",
             Self::Unsupported(PatchUnsupported::IsoLayout { .. }) => "patch_iso_layout",
-            Self::Unsupported(PatchUnsupported::IsoCrownRoom) => "patch_iso_crown_room",
+            Self::Unsupported(PatchUnsupported::CrownRoom) => "patch_crown_room",
+            Self::Unsupported(PatchUnsupported::CrownLoop { .. }) => "patch_crown_loop",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",
