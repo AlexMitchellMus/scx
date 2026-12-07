@@ -57566,3 +57566,30 @@ pin-shape: none.
 - #26159 in `is_ball_at`, `contact_at`, `classify`, `side_of` and `off` is visibility only. Its room refusal is covered by `tests/slot_in_revolved_body.rs`.
 - #26028 (#26014): the pin reads each rail's contact past a non-periodic base's domain only where the side may roll onto an edge (`contact_at`, `sections`/`is_ball_at` `past_domain`), so a chain round beside wide faces builds. Ported test `tests/tangent_chain_wide_faces.rs` `a_tangent_chain_round_beside_wide_faces_builds` (the pin's bound on the removed volume per length). scx refuses it with `Geom { RollOn { edge, boundary, face } }`: the chain's last edge's rail crosses the front's r 12 round's seam beside the chain's two 0.3 mm edges on that round, and `trace::roll_on_piece` builds no piece. The test is ignored on PF1929 (tier P); the fix is in trace.rs and geom.rs.
 - Rows: the five tangent_rollover rows keep their state, with notes added. tests: one added (ignored, PF1929), none removed. sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-boolean-5 slice 2 as built (12-06)
+
+PF1927: a D-shaped slab (a cylinder cut 4 off its axis) united with a coaxial collar of the same
+radius standing past the slab's top was refused `Defect(Loops)` (`Winds`) in either order; the pin
+builds it. The slab's top rim cuts the collar's seam, so the seam's end inside the merged group is on
+that rim, and the run-on down the ruling meets the group's edges inside (the seam's own piece over the
+slab, the collar's lower rim) before the slab's lower rim. `run_on` counted boundary edges only and
+asked the face of the boundary edge to pass the inner vertex, so it was not proved.
+
+Now (scx-boolean `build::run_on`): the run-on first follows edges inside that lie along the ruling
+from the inner vertex (kept as slits), then counts the crossings of every group edge past there; the
+edges inside crossed before the first boundary crossing are split there too, and each face between is
+cut by its own piece of the run-on (each face and edge once, every crossing strictly inside its edge
+and apart from the others). `Cut` holds every face's loops and every run-on edge. The pin deletes the
+edges inside and completes the seam across the whole face (`complete_merged_face_seam`); this is the
+same seam in the faces scx keeps.
+
+- tests: scx-boolean tests/seam_past_top.rs: the collar past the top (seam at 0 and 30 deg), short of the
+  top, below the slab, each in both orders, one solid, one cylinder face, one seam from rim to rim,
+  closed-form volume within 1e-9 (equal to the pin's to 1e-15); a collar within the slab (both seam
+  ends inside), joined by slits as before, matches the pin. None removed.
+- cost: collar z 10..40 union plus one volume: pin 667.4M - 103.3M = 564.1M instructions; scx 29.7M - 6.9M = 22.8M (~0.04x); main refused it.
+- ledger: complete_merged_face_seam stays partial (boundary vertex on the ruling, a sphere's run-on
+  to its pole left).
+- sampled: none. retries: none (the run-on is reached only after the walk's `Winds`, inside the
+  existing Owed::ScxRetry PF1251 chain, as before). solidcore bugs: none. pin-shape: none.
