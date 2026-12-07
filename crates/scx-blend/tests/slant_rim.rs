@@ -243,3 +243,123 @@ fn a_concave_slanted_rim_rounds_to_a_solid() {
         assert_eq!(done.faces().count(), body.faces().count() + 1);
     }
 }
+
+/// The ball-centre curve of a round `r` of the slanted rim: the circle of radius `R - r`
+/// about the axis, on the plane `r sqrt 2` below the cut.
+fn centre(r: f64, theta: f64) -> Point3 {
+    let (s, c) = fmath::sin_cos(theta);
+    let k = R - r;
+    Point3::new(k * c, k * s, H + k * s - r * SQRT_2)
+}
+
+/// The angle (about the axis) of the centre nearest `p`, and its distance.
+fn nearest_centre(r: f64, p: Point3) -> (f64, f64) {
+    let d = |t: f64| (p - centre(r, t)).length();
+    let n = 7200;
+    let mut best = (0.0, f64::INFINITY);
+    for i in 0..n {
+        let t = -PI + 2.0 * PI * f64::from(i) / f64::from(n);
+        if d(t) < best.1 {
+            best = (t, d(t));
+        }
+    }
+    let h = 2.0 * PI / f64::from(n);
+    let (mut lo, mut hi) = (best.0 - h, best.0 + h);
+    for _ in 0..80 {
+        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if d(a) < d(b) {
+            hi = b;
+        } else {
+            lo = a;
+        }
+    }
+    let t = 0.5 * (lo + hi);
+    (t, d(t))
+}
+
+/// The slanted rim's arc, cut short by the vertical plane `x = c` (a block taken from the
+/// cut cylinder), rounded by `r = 1/2`: the end face's cut on the round, its rib, is the
+/// plane's section of the rolling ball's envelope (row `PF1008`). Truth, independent of the
+/// round's net: the ball's centres run on the circle of radius `R - r` about the axis, on the
+/// plane `r sqrt 2` below the cut ([`centre`]), and the round is every point at distance `r`
+/// from it. Each point of the rib is on the end plane and at distance `r` from that circle,
+/// within the kernel's zone (observed below 2e-8). The plane meets the arc obliquely, so the
+/// rib's points reach past the rails' ends along the spine: the angle of the nearest centre
+/// of some point of one rib (the side where the cut leans over the arc) passes both ends'
+/// (by 0.016 at `c = 3`, 0.011 at `c = 4.4`, where the plane is near the circle's extreme),
+/// the cut running past the rails' span as the run-on's does; the other rib stays between
+/// its ends.
+#[test]
+fn the_cut_of_a_slanted_end_face_on_the_round_reaches_past_the_rails() {
+    let r = 0.5;
+    let zone = Document::default().resolution().zone().mm();
+    for c in [3.0, 4.4] {
+        let body = with_cx(|cx| {
+            let frame = Frame::new(
+                Point3::new(c, -20.0, -5.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            )
+            .unwrap();
+            let taken = scx_make::block(&frame, [mm(40.0); 3], &mut PlainCx::new().cx(cx.doc))
+                .unwrap()
+                .body;
+            boolean(&cut(), &taken, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        });
+        assert_eq!(rims(&body, true).len(), 1, "c {c}");
+        let done = rounded(&body, rims(&body, true), r);
+        // the ribs: the edges between the round and the end plane
+        let ribs: Vec<_> = done
+            .edges()
+            .filter(|e| {
+                let kinds: Vec<_> = e.uses().map(|u| u.face().surface().clone()).collect();
+                kinds.iter().any(|k| matches!(k, Surface::Procedural(_)))
+                    && kinds.iter().any(|k| {
+                        matches!(k, Surface::Plane(p)
+                            if (p.frame().z().x.abs() - 1.0).abs() < 1e-12
+                                && (p.frame().origin().x - c).abs() < 1e-9)
+                    })
+            })
+            .collect();
+        assert_eq!(
+            ribs.len(),
+            2,
+            "c {c}: the two ribs, one each side of the plane y = 0"
+        );
+        let mut bulging = 0;
+        for e in ribs {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                panic!("c {c}: a rib that is no curve")
+            };
+            let at: Vec<(f64, f64)> = (0..=40)
+                .map(|k| {
+                    let t = interval.min() + interval.length() * f64::from(k) / 40.0;
+                    let p = curve.point(t);
+                    assert!((p.x - c).abs() <= zone, "c {c}: {p:?} off the end plane");
+                    nearest_centre(r, p)
+                })
+                .collect();
+            let off = at.iter().map(|&(_, d)| (d - r).abs()).fold(0.0, f64::max);
+            assert!(off <= zone, "c {c}: the rib is {off} off the round");
+            // the rib's angles about the axis: its two ends are the rails', the rest runs on
+            let sign = at[0].0.signum();
+            let past = |a: f64| sign * a;
+            let (ends, most) = (
+                past(at[0].0).max(past(at[40].0)),
+                at.iter().map(|&(t, _)| past(t)).fold(f64::MIN, f64::max),
+            );
+            if most > ends + 5e-3 {
+                bulging += 1;
+            } else {
+                // the other rib runs between its rails' ends and no further
+                assert!(
+                    most <= ends + 1e-6,
+                    "c {c}: the rib reaches {most}, the ends {ends}"
+                );
+            }
+        }
+        assert_eq!(bulging, 1, "c {c}: ribs reaching past their rails");
+    }
+}
