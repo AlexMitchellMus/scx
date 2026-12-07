@@ -57418,6 +57418,18 @@ near a block's corner, its chamfer moved out past the side walls.
   crossing itself).
 - sampled: none. retries: none. slow-downs: one meeting search per hanging edge and piece of a
   cut lens's meet (`// perf:`), only where a lens is cut. solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-13 port slice 2 as built (12-07, ledger only)
+
+- `p2::shell_with_rim_clearance` partial -> ported: its Features retry is `scx_offset::shell`'s
+  `clear_features` retry (`Owed::PinRetry`, RD51); its TorusRims half (`placement_with`,
+  `torus_chart_in_use`) is not needed, decided with a test by offset-exec2 slice 2
+  (`shell_seam.rs`: scx's shell builds the pin's case 25115 with no seam turn).
+- `p2::split_moved_face_pinches` and its `nearest_on` stay partial, noted as the executive's
+  wrapper of `vertex_fans::split_moved_face_pinches`, whose left parts ledger-misc-3 slice 2 found
+  reached by no pin-built case.
+- sampled: none. retries: none (the ported retry is RD51's). slow-downs: none (ledger only).
+  solidcore bugs: none. pin-shape: none.
 ## ledger-blend-16 port slice 1 as built (12-06, area-ledger-blend-16): check_conic_room, two_offsets and fit_size rows
 
 The pin's `check_conic_room` (`session/two_offsets.rs`, #15243 via #26150) is ported in
