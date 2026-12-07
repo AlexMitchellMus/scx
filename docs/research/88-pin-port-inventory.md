@@ -50778,3 +50778,7 @@ pf1701_outward_shell_names_no_operand, pf1699_closed_prism_past_its_room_refuses
 pf1700_bosses_whose_walls_part_refuse}`. None removed. sampled: none. retries: none.
 slow-downs: none (PF1700's check is closed form on the concave pairs and runs before the terms'
 Booleans; the refused case now stops earlier). solidcore bugs: none. pin-shape: none.
+
+offset-sc1 slice 1, rig: `shell/18284-closed-shell-two-overlapping-bosses` #7, #10, #13 shell
+built pin=refused -> unsupported `offset_unsupported_topology_change` pin=refused (blessed);
+no other rig line moved.
