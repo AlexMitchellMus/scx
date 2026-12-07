@@ -1057,27 +1057,36 @@ pub(crate) fn net_side_turn(
     let (large_face, large_side) = if a_large { (fa, a1) } else { (fb, b1) };
     let side_face = small_side.face;
     let side_f = body.face(side_face).ok_or(CornerError::Faces)?;
-    let side = side_f.surface().clone();
-    // the small side rail meets the large round past its run, on the side surface continued:
-    // an analytic surface is its own continuation; a bounded one is not continued here
+    let side_box = side_f.uv_box().ok_or(CornerError::Shape)?;
+    // the small side rail meets the large round past its run, on the side surface continued
     let runs_on = !small_side.over.contains_value(tx, 0.0);
-    if runs_on && matches!(side, Surface::Nurbs(_) | Surface::Procedural(_)) {
-        return Err(CornerError::SideCutOffFace { face: side_face });
-    }
+    // the side surface continued as the pin continues it there (`adjust_concave_corner_
+    // topology`'s `extended_sides(.., 10.0 * gap_dist)`, registered by
+    // `add_extended_original_surface_with_map`, row `PF1726`): an analytic surface is its own
+    // continuation; a net or procedural one is continued by its own pieces ([`scx_surface::
+    // extend`], the same surface on its old domain, so the face's pcurves hold) over the
+    // face's box grown by ten times the gap, and the side face takes it on with the cut
+    // ([`Rib::grown`]). Where x lies within the run, the side surface is read as it is.
+    let bounded = matches!(side_f.surface(), Surface::Nurbs(_) | Surface::Procedural(_));
+    let (side, past, grown) = if bounded && runs_on {
+        let to = scx_surface::grown_by(side_f.surface(), side_box, 10.0 * gap);
+        let wide = scx_surface::extend(side_f.surface(), to)
+            .map_err(|_| CornerError::SideCutOffFace { face: side_face })?;
+        (wide.surface, to, Some(to))
+    } else {
+        let (u, w) = (side_box.x_interval(), side_box.y_interval());
+        let (du, dw) = (0.5 * u.length(), 0.5 * w.length());
+        let past = Extent2d::from_intervals(
+            Extent1d::new(u.min() - du, u.max() + du).ok_or(CornerError::Shape)?,
+            Extent1d::new(w.min() - dw, w.max() + dw).ok_or(CornerError::Shape)?,
+        );
+        (side_f.surface().clone(), past, None)
+    };
     // where the large side rail runs past the side face's edge (traced past the plane end
     // face, row `PF1631`), its cut ends where it crosses the side face's surface, nearest its
     // end at the turn (the pin's large rail's `FilletXSideFace` vertex on the extended side
     // surface); else at its end on the sharp edge (row `PF1144`)
     let large_end = end(large_side, large.2);
-    let past = {
-        let b = side_f.uv_box().ok_or(CornerError::Shape)?;
-        let (u, w) = (b.x_interval(), b.y_interval());
-        let (du, dw) = (0.5 * u.length(), 0.5 * w.length());
-        Extent2d::from_intervals(
-            Extent1d::new(u.min() - du, u.max() + du).ok_or(CornerError::Shape)?,
-            Extent1d::new(w.min() - dw, w.max() + dw).ok_or(CornerError::Shape)?,
-        )
-    };
     let Some((low_t, low, _)) = first_meeting(
         &large_side.curve,
         large_side.over,
@@ -1100,7 +1109,7 @@ pub(crate) fn net_side_turn(
     let acc = Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?;
     let [cut_blend, cut_face] = m.on;
     let cut = Rib {
-        grown: None,
+        grown,
         curve: m.curve,
         over: m.over,
         on_blend: cut_blend,

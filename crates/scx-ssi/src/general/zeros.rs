@@ -2382,7 +2382,12 @@ pub(super) fn cell_bounds(s: &Surface, uv: &Extent2d) -> Option<(NurbsSurface<3>
 /// without the last two terms, which it holds as each coordinate's interval holds that
 /// sum's). `None` where the partials have no finite enclosure over `uv` (research 87
 /// "`QK3a` as built").
-fn path_bend(n: &NurbsSurface<3>, uv: [Ivl; 2], d: [Ivl; 2], dd: [Ivl; 2]) -> Option<f64> {
+pub(super) fn path_bend(
+    n: &NurbsSurface<3>,
+    uv: [Ivl; 2],
+    d: [Ivl; 2],
+    dd: [Ivl; 2],
+) -> Option<f64> {
     let jet = n.partials_over::<2>(uv, 0, About::Middle).ok()?;
     let [du, dv] = d;
     let [ddu, ddv] = dd;
