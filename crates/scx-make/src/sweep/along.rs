@@ -276,186 +276,24 @@ pub(super) fn build(
         _ => false,
     });
 
-    let unit = interval(0.0, 1.0)?;
-    let mut loops = Vec::new();
-    // Points whose hull holds the profile as drawn: a line's ends, a curve's control points
-    // (positive weights, so the curve lies in their hull).
-    let mut hull: Vec<Point3> = Vec::new();
-    // an open chain's two ends, which may move along its carried plane ([`one_way`])
-    let mut tips: Vec<Point3> = Vec::new();
-    for (segments, turned, id) in profile.loops() {
-        let n = segments.len();
-        let mut walls = Vec::with_capacity(n);
-        for (i, s) in segments.iter().enumerate() {
-            let wall = match *s {
-                Segment::Line { start, end: e } => {
-                    let (a, b) = if with { (start, e) } else { (e, start) };
-                    Wall {
-                        generator: Curve::Line(Line::new(lift(a), lift(b) - lift(a))?),
-                        range: unit,
-                        end: Curve::Line(Line::new(place(a), place(b) - place(a))?),
-                        round: None,
-                        conic: None,
-                        axial: None,
-                    }
-                }
-                Segment::Arc {
-                    centre,
-                    start,
-                    end: e,
-                    sense,
-                } => {
-                    let (a, b, turn) = if with {
-                        (start, e, sense)
-                    } else {
-                        (e, start, sense.reversed())
-                    };
-                    // The arc in closed form at any extent (PF1758): the conic from `a` round
-                    // `turn` by its angle, `o + u cos t + v sin t` with `u` to `a` and `v` the
-                    // quarter turn on, over `[0, angle]`; its rims the exact NURBS image in the
-                    // sweep's own parameter.
-                    let (d, e) = (a - centre, b - centre);
-                    let ccw = ccw_sweep(d, e);
-                    let (angle, w) = match turn {
-                        Sense::Forward => (ccw, Vec2::new(-d.y, d.x)),
-                        Sense::Reversed if ccw == TAU => (TAU, Vec2::new(d.y, -d.x)),
-                        Sense::Reversed => (TAU - ccw, Vec2::new(d.y, -d.x)),
-                    };
-                    let vec = |q: Vec2| x * q.x + y * q.y;
-                    let (u, v) = (vec(d), vec(w));
-                    let angles = interval(0.0, angle)?;
-                    let (conic, range, start) =
-                        Generator::conic_arc(lift(centre), u, v, angles).map_err(procedural)?;
-                    let (_, _, finish) =
-                        Generator::conic_arc(place(centre), end.apply(u), end.apply(v), angles)
-                            .map_err(procedural)?;
-                    // Centred on a straight path's line, square to it: a band of the turned
-                    // and scaled circle's surface, when it stays short of a whole turn about
-                    // the axis over the length (its uv one sheet of the surface).
-                    let axial = (straight
-                        && pinched.is_none()
-                        && !(parallel || oblique)
-                        && fmath::hypot(centre.x, centre.y) <= zone
-                        && angle + shape.twist.abs() < TAU)
-                        .then_some(Axial {
-                            centres: [lift(centre), place(centre)],
-                            arms: [u, end.apply(u)],
-                            turn,
-                            angle,
-                            sense,
-                        });
-                    Wall {
-                        generator: Curve::Nurbs(Arc::new(start)),
-                        range,
-                        end: Curve::Nurbs(Arc::new(finish)),
-                        round: None,
-                        conic: Some(conic),
-                        axial,
-                    }
-                }
-                Segment::Circle {
-                    centre,
-                    radius,
-                    seam,
-                    sense,
-                } => {
-                    // The four rational quarter arcs over `[0, 1]` from the seam: the
-                    // procedural sweep's own parameter of a circle generator, so the rims
-                    // and the walls' pcurves share it.
-                    let turn = if with { sense } else { sense.reversed() };
-                    let (u, v) = scx_planar::seam_axes(x, y, seam);
-                    let b = v * (radius * turn.sign());
-                    let a = u * radius;
-                    let round = (straight
-                        && pinched.is_none()
-                        && !(parallel || oblique)
-                        && fmath::hypot(centre.x, centre.y) <= zone)
-                        .then_some(Round {
-                            centres: [lift(centre), place(centre)],
-                            radii: [radius, radius * shape.end_scale],
-                            seam: u,
-                            sense,
-                        });
-                    Wall {
-                        generator: Curve::Nurbs(Arc::new(circle_nurbs(lift(centre), a, b)?)),
-                        range: unit,
-                        end: Curve::Nurbs(Arc::new(circle_nurbs(
-                            place(centre),
-                            end.apply(a),
-                            end.apply(b),
-                        )?)),
-                        round,
-                        conic: None,
-                        axial: None,
-                    }
-                }
-                // An ellipse arc, a cubic, a hyperbola arc or a Bézier: its exact NURBS form,
-                // run from its end as the others are (PF1045), or with its loop as they are.
-                _ => {
-                    let at = given(id, turned, n, i);
-                    let back = if with { *s } else { s.reversed() };
-                    let generator = segment_nurbs(&back, &|q| lift(q).to_array(), at)?;
-                    let range = generator.domain();
-                    Wall {
-                        generator: Curve::Nurbs(Arc::new(generator)),
-                        range,
-                        end: Curve::Nurbs(Arc::new(segment_nurbs(
-                            &back,
-                            &|q| place(q).to_array(),
-                            at,
-                        )?)),
-                        round: None,
-                        conic: None,
-                        axial: None,
-                    }
-                }
-            };
-            match &wall.generator {
-                Curve::Nurbs(c) => {
-                    hull.extend(c.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)));
-                }
-                _ => hull.extend([lift(s.start()), lift(s.end())]),
-            }
-            walls.push(wall);
-        }
-        // A band takes its vertices' paths from the walls beside it, which must be of another
-        // kind (an open chain's end vertex has none): else the arc's wall is procedural.
-        let open = profile.open();
-        let candidate: Vec<bool> = walls.iter().map(|w| w.axial.is_some()).collect();
-        let beside = |k: usize| candidate.get(k).is_some_and(|&c| !c);
-        for (i, w) in walls.iter_mut().enumerate() {
-            let kept = if open {
-                i.checked_sub(1).is_some_and(beside) && beside(i + 1)
-            } else {
-                n > 1 && beside((i + n - 1) % n) && beside((i + 1) % n)
-            };
-            if !kept {
-                w.axial = None;
-            }
-        }
-        // an open chain's last vertex: its last segment's end
-        let last = segments.last().filter(|_| open).map(Segment::end);
-        if let (true, Some(first), Some(last)) = (open, segments.first(), last) {
-            tips.extend([lift(first.start()), lift(last)]);
-        }
-        let at: Vec<Point2> = segments.iter().map(Segment::start).chain(last).collect();
-        let starts: Vec<Point3> = at.iter().copied().map(lift).collect();
-        let ends: Vec<Point3> = segments
-            .iter()
-            .map(Segment::start)
-            .chain(last)
-            .map(place)
-            .collect();
-        let given = (0..n).map(|i| given(id, turned, n, i).segment).collect();
-        loops.push(Lp {
-            walls,
-            at,
-            starts,
-            ends,
-            given,
-            open,
-        });
-    }
+    let Drawing {
+        loops,
+        mut hull,
+        tips,
+    } = loops_of(
+        profile,
+        &Drawn {
+            lift: &lift,
+            place: &place,
+            swing: &|v| end.apply(v),
+            x,
+            y,
+            with,
+            on_line: straight && pinched.is_none() && !(parallel || oblique),
+            zone,
+            shape,
+        },
+    )?;
 
     if oblique {
         without_tips(&mut hull, &tips);
@@ -575,6 +413,223 @@ pub(super) fn build(
             basis: None,
         },
     })
+}
+
+/// How a profile's loops are drawn at the path's two ends: its plane's points there, its
+/// directions turned to the end, and what decides a band or a round wall.
+struct Drawn<'a> {
+    lift: &'a dyn Fn(Point2) -> Point3,
+    place: &'a dyn Fn(Point2) -> Point3,
+    swing: &'a dyn Fn(Vec3) -> Vec3,
+    x: Vec3,
+    y: Vec3,
+    with: bool,
+    /// a profile square to a straight path, unpinched: an arc or circle centred on its line
+    /// may be a band or the round wall
+    on_line: bool,
+    zone: f64,
+    shape: &'a Shape,
+}
+
+/// A profile's loops as walls ([`loops_of`]).
+struct Drawing {
+    loops: Vec<Lp>,
+    /// points whose hull holds the profile as drawn
+    hull: Vec<Point3>,
+    /// an open chain's two ends
+    tips: Vec<Point3>,
+}
+
+/// Each loop of `profile` as walls between the path's two ends ([`Lp`]), with the points
+/// whose hull holds the profile as drawn and an open chain's two ends.
+fn loops_of(profile: Profile<'_>, drawn: &Drawn<'_>) -> Result<Drawing, MakeError> {
+    let Drawn {
+        lift,
+        place,
+        swing,
+        x,
+        y,
+        with,
+        on_line,
+        zone,
+        shape,
+    } = *drawn;
+    let unit = interval(0.0, 1.0)?;
+    let mut loops = Vec::new();
+    // Points whose hull holds the profile as drawn: a line's ends, a curve's control points
+    // (positive weights, so the curve lies in their hull).
+    let mut hull: Vec<Point3> = Vec::new();
+    // an open chain's two ends, which may move along its carried plane ([`one_way`])
+    let mut tips: Vec<Point3> = Vec::new();
+    for (segments, turned, id) in profile.loops() {
+        let n = segments.len();
+        let mut walls = Vec::with_capacity(n);
+        for (i, s) in segments.iter().enumerate() {
+            let wall = match *s {
+                Segment::Line { start, end: e } => {
+                    let (a, b) = if with { (start, e) } else { (e, start) };
+                    Wall {
+                        generator: Curve::Line(Line::new(lift(a), lift(b) - lift(a))?),
+                        range: unit,
+                        end: Curve::Line(Line::new(place(a), place(b) - place(a))?),
+                        round: None,
+                        conic: None,
+                        axial: None,
+                    }
+                }
+                Segment::Arc {
+                    centre,
+                    start,
+                    end: e,
+                    sense,
+                } => {
+                    let (a, b, turn) = if with {
+                        (start, e, sense)
+                    } else {
+                        (e, start, sense.reversed())
+                    };
+                    // The arc in closed form at any extent (PF1758): the conic from `a` round
+                    // `turn` by its angle, `o + u cos t + v sin t` with `u` to `a` and `v` the
+                    // quarter turn on, over `[0, angle]`; its rims the exact NURBS image in the
+                    // sweep's own parameter.
+                    let (d, e) = (a - centre, b - centre);
+                    let ccw = ccw_sweep(d, e);
+                    let (angle, w) = match turn {
+                        Sense::Forward => (ccw, Vec2::new(-d.y, d.x)),
+                        Sense::Reversed if ccw == TAU => (TAU, Vec2::new(d.y, -d.x)),
+                        Sense::Reversed => (TAU - ccw, Vec2::new(d.y, -d.x)),
+                    };
+                    let vec = |q: Vec2| x * q.x + y * q.y;
+                    let (u, v) = (vec(d), vec(w));
+                    let angles = interval(0.0, angle)?;
+                    let (conic, range, start) =
+                        Generator::conic_arc(lift(centre), u, v, angles).map_err(procedural)?;
+                    let (_, _, finish) =
+                        Generator::conic_arc(place(centre), swing(u), swing(v), angles)
+                            .map_err(procedural)?;
+                    // Centred on a straight path's line, square to it: a band of the turned
+                    // and scaled circle's surface, when it stays short of a whole turn about
+                    // the axis over the length (its uv one sheet of the surface).
+                    let axial = (on_line
+                        && fmath::hypot(centre.x, centre.y) <= zone
+                        && angle + shape.twist.abs() < TAU)
+                        .then_some(Axial {
+                            centres: [lift(centre), place(centre)],
+                            arms: [u, swing(u)],
+                            turn,
+                            angle,
+                            sense,
+                        });
+                    Wall {
+                        generator: Curve::Nurbs(Arc::new(start)),
+                        range,
+                        end: Curve::Nurbs(Arc::new(finish)),
+                        round: None,
+                        conic: Some(conic),
+                        axial,
+                    }
+                }
+                Segment::Circle {
+                    centre,
+                    radius,
+                    seam,
+                    sense,
+                } => {
+                    // The four rational quarter arcs over `[0, 1]` from the seam: the
+                    // procedural sweep's own parameter of a circle generator, so the rims
+                    // and the walls' pcurves share it.
+                    let turn = if with { sense } else { sense.reversed() };
+                    let (u, v) = scx_planar::seam_axes(x, y, seam);
+                    let b = v * (radius * turn.sign());
+                    let a = u * radius;
+                    let round =
+                        (on_line && fmath::hypot(centre.x, centre.y) <= zone).then_some(Round {
+                            centres: [lift(centre), place(centre)],
+                            radii: [radius, radius * shape.end_scale],
+                            seam: u,
+                            sense,
+                        });
+                    Wall {
+                        generator: Curve::Nurbs(Arc::new(circle_nurbs(lift(centre), a, b)?)),
+                        range: unit,
+                        end: Curve::Nurbs(Arc::new(circle_nurbs(
+                            place(centre),
+                            swing(a),
+                            swing(b),
+                        )?)),
+                        round,
+                        conic: None,
+                        axial: None,
+                    }
+                }
+                // An ellipse arc, a cubic, a hyperbola arc or a Bézier: its exact NURBS form,
+                // run from its end as the others are (PF1045), or with its loop as they are.
+                _ => {
+                    let at = given(id, turned, n, i);
+                    let back = if with { *s } else { s.reversed() };
+                    let generator = segment_nurbs(&back, &|q| lift(q).to_array(), at)?;
+                    let range = generator.domain();
+                    Wall {
+                        generator: Curve::Nurbs(Arc::new(generator)),
+                        range,
+                        end: Curve::Nurbs(Arc::new(segment_nurbs(
+                            &back,
+                            &|q| place(q).to_array(),
+                            at,
+                        )?)),
+                        round: None,
+                        conic: None,
+                        axial: None,
+                    }
+                }
+            };
+            match &wall.generator {
+                Curve::Nurbs(c) => {
+                    hull.extend(c.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)));
+                }
+                _ => hull.extend([lift(s.start()), lift(s.end())]),
+            }
+            walls.push(wall);
+        }
+        // A band takes its vertices' paths from the walls beside it, which must be of another
+        // kind (an open chain's end vertex has none): else the arc's wall is procedural.
+        let open = profile.open();
+        let candidate: Vec<bool> = walls.iter().map(|w| w.axial.is_some()).collect();
+        let beside = |k: usize| candidate.get(k).is_some_and(|&c| !c);
+        for (i, w) in walls.iter_mut().enumerate() {
+            let kept = if open {
+                i.checked_sub(1).is_some_and(beside) && beside(i + 1)
+            } else {
+                n > 1 && beside((i + n - 1) % n) && beside((i + 1) % n)
+            };
+            if !kept {
+                w.axial = None;
+            }
+        }
+        // an open chain's last vertex: its last segment's end
+        let last = segments.last().filter(|_| open).map(Segment::end);
+        if let (true, Some(first), Some(last)) = (open, segments.first(), last) {
+            tips.extend([lift(first.start()), lift(last)]);
+        }
+        let at: Vec<Point2> = segments.iter().map(Segment::start).chain(last).collect();
+        let starts: Vec<Point3> = at.iter().copied().map(lift).collect();
+        let ends: Vec<Point3> = segments
+            .iter()
+            .map(Segment::start)
+            .chain(last)
+            .map(place)
+            .collect();
+        let given = (0..n).map(|i| given(id, turned, n, i).segment).collect();
+        loops.push(Lp {
+            walls,
+            at,
+            starts,
+            ends,
+            given,
+            open,
+        });
+    }
+    Ok(Drawing { loops, hull, tips })
 }
 
 /// What every loop's walls share along one smooth path: its motion, the profile's way
