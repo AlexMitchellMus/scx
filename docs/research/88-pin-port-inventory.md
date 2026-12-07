@@ -58509,3 +58509,13 @@ Builder ledger-blend-39, branch `area-ledger-blend39-1`. Test, ledger and docs o
   has no test of the curved arm (its PR's test is the plane case, already in fillets_count). Removed: none.
 - Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs:
   `curved-end-cap-own-face` (difference by choice). pin-shape: none.
+## ledger-blend-26 slice 1 as built (12-07, area-ledger-blend-26-1): PF1924, brepForFillet2 rounds that run out at tangent supports
+
+- Pin #24894, `brepForFillet2` (7 faces, bicubic Bezier supports) r0.5 on edges 5 and 7. The pin builds both, and scx refused both in the trace. Three changes in `scx_blend::trace`:
+  (a) `Tracer::knot_aimed`: toward a vanishing end, a first span whose certified bound passes its own reach (the farthest a foot moves, `reach`) is cut by the aim as any first span is (PF1613). Before, it was kept for the closing piece: e5's first bound was 6.9e96 over a reach of 0.19, then `Order` at t 0.50654. A bound within the reach is kept as before. The chamfer of the square-to-circle loft keeps 1.9e-2 over 0.81, and `chamfer_loft_seam` full scope stays clean, where an unconditional cut leaves it `SsiRefused`.
+  (b) `past_end`: a run on past an open end keeps the other end's closing piece where that end vanishes (`own_closes` now takes the closes). Before, the rail missed it, and the support's `RailOff` reach was 8.4e-5.
+  (c) `knot_aimed`: on a leg's first span, a `NoSeries` at the least step is halved whether or not it ran past a domain. This is step control (12-07 ruling): e7's first span `0.5..0.5058` has no series where a shorter one has.
+  Ablation: e5 needs (a)+(b), e7 needs (a)+(b)+(c).
+- Tests: scx-difftest `t_blend_inputs::a_round_that_runs_out_at_a_collapsed_end_builds_as_the_pin` and `a_second_round_that_runs_out_at_a_collapsed_end_builds_as_the_pin` are un-ignored. Each checks the volume removed against the pin's within the round faces' skins band (face accuracy + 4e-5 pin skin, times area), counts equal to the pin's [8,17,11] plus one collapsed rib edge (scx writes the vanishing end as a collapsed edge, as in `acute_mitre_seam`), and Class::Solid. Removed on purpose: `both_rounds_are_refused_by_the_trace_today`, which asserted the refusal this slice fixes.
+- Cost: e5 op 7.18G pin / 243.9G scx (34.0x), e7 5.55G / 173.9G (31.3x), slow-down SD177 (docs/13). Built cases on the new paths: (a) the peg rounds, +0.2-0.3%; (c) the branch tube under a flange ledge, the knife-edge round and pt-62d2bfdbe5ba0d1b, +5.3%, +6.5% and +10.7%. Outcomes are unchanged (docs/13 table).
+- sampled: none. retries: none (step control). slow-downs: SD177 (+ the (c) costs above). solidcore bugs: none. pin-shape: none.
