@@ -36,7 +36,9 @@
 //! run inside a convex corner, `r1, r2 <= 0`, and inside one of them at a reflex corner),
 //! and a foot on the face needs no room past it, only the offset (the 12-07 ruling on row
 //! `PF1908`; the pin's one margin counts the distance). The edges' own reaches still count as
-//! they are.
+//! they are. Only a corner between two moving neighbours is read so: at an open edge or an
+//! unmoved neighbour the section runs on past the vertex along that neighbour, and the corner
+//! keeps its distance (#21215 shelled 2 and 6 left a section unresolved without it).
 //!
 //! **A touch end.** Where a met edge ends at a station whose faces move alike (the two offsets
 //! touch there, as the tube's and the flare's rounds do where both are tangent to a side), the
@@ -81,6 +83,10 @@ struct End {
     alike: bool,
     /// The face's unit natural normal there (the loop turns left about it).
     natural: Vec3,
+    /// Whether the neighbour there moves (is offset): only a corner between two moving
+    /// neighbours is read for where its foot lands; an open or unmoved one keeps the
+    /// unsigned corner reach.
+    moves: bool,
 }
 
 /// The signed reach past an edge of a face with outward normal `own_n` offset by `own`,
@@ -134,6 +140,9 @@ fn corner_reach(into: End, out: End, tangent_sine: f64) -> f64 {
 /// and inside the one line where the edges run on within the tangency angle. A cusp (edges
 /// folding back within the angle) is read as off the face.
 fn corner_on_face(into: End, out: End, tangent_sine: f64) -> bool {
+    if !(into.moves && out.moves) {
+        return false;
+    }
     let (r1, r2) = (into.reach, out.reach);
     let g = into.outward.dot(out.outward);
     if 1.0 - g * g <= (tangent_sine * tangent_sine).max(EFF_ZERO) {
@@ -311,6 +320,7 @@ pub(crate) fn extension_margins(
                         outward,
                         alike: false,
                         natural,
+                        moves: false,
                     },
                     Some(o) => {
                         met = true;
@@ -328,6 +338,7 @@ pub(crate) fn extension_margins(
                             outward,
                             alike,
                             natural,
+                            moves: e != 0.0,
                         }
                     }
                 };
@@ -467,12 +478,14 @@ mod tests {
             outward: Vec3::X,
             alike: false,
             natural: Vec3::Z,
+            moves: true,
         };
         let out = End {
             reach: 1.0,
             outward: Vec3::Y,
             alike: false,
             natural: Vec3::Z,
+            moves: true,
         };
         let r = corner_reach(into, out, fmath::sin(TANGENT_ANGLE));
         assert!((r - 2.0_f64.sqrt()).abs() < 1e-12);
@@ -484,6 +497,7 @@ mod tests {
             outward,
             alike: false,
             natural: Vec3::Z,
+            moves: true,
         }
     }
 
@@ -520,12 +534,14 @@ mod tests {
             outward: Vec3::X,
             alike: false,
             natural: Vec3::Z,
+            moves: true,
         };
         let out = End {
             reach: 3.0,
             outward: unit(1.0, 1e-4, 0.0),
             alike: false,
             natural: Vec3::Z,
+            moves: true,
         };
         assert_eq!(corner_reach(into, out, fmath::sin(TANGENT_ANGLE)), 3.0);
     }
