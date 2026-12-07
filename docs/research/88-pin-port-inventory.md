@@ -53122,6 +53122,29 @@ With hull_scan alone, the coil was 0.342e9 and the screw 1.034e9. The edges now 
 - scx: Solid (`scx_check` Import), 50 faces, volume 38289.8597924006 = area x 15 (to 1e-15 relative; the pin's screw sweep the same to 13 digits).
 - Tests (`scx-make` `tests/screw_axis.rs`): `a_notched_disk_round_the_axis_is_a_twisted_extrusion` (the case: Solid, 50 faces, volume to 1e-9 of area x 15), `a_disk_round_the_axis_is_a_twisted_extrusion` (3 turns, `96 pi`), `a_disk_round_a_leaning_axis_sweeps_its_area_times_the_rise_across` (axis at 45 degrees through the centre: `n p pi r^2 cos 45`), `a_strip_round_a_leaning_axis_that_could_turn_back_is_refused` (the one-way bound fails, the sampled reach still refuses `Around`). No test removed. Pin tests: the pin has none for a profile round the axis across the helix.
 - sampled: no new site; the existing `Owed::HelixTilt` checks now run only where the exact one-way bound fails. retries: none. slow-downs: one box pass over the segments per tilted screw (exact reach, four corner distances); see the slice report for counts. solidcore bugs: none. pin-shape: none.
+## PF1689 mass-perf3 slice 2 as built (12-06): a procedural face's cell at the cost of its net's hull
+
+After slice 1, the faces' interior search (`interior_max`) read only a handful of cells per side: 1 to 35, never more than 8 deep. But each cell cost 0.2 to 1 ms. `procedural_along` takes a procedural face's range from its net (`nurbs_along`), which encloses every knot-span patch's partials in intervals and then keeps only the range. A wide cell (a whole coil or screw wall, hundreds of patches) paid for every patch, once per side.
+
+- **`net_range_along`** (scx-surface `enclose.rs`) gives the net's range as `nurbs` already boxes a NURBS surface. Past `MAX_PATCHES` patches, it takes the control hull's range along `d` alone (exact control coordinates, products rounded outward, valid for positive weights inside the domain). Otherwise it takes `nurbs_along`'s range met with the hull. The range is still met with the definition's mean-value range, so narrow cells are as tight as before. A wider range only splits a cell sooner, and every bound stays certified.
+- **A cell within the tolerance of a value reached is taken whole** (`interior_max`), as `hull_scan` caps a span. Such a cell's range top is at most the tolerance above a value the face or the body reaches: the edges' reached side, the body pass's floor (which is at most the body's reached side), or the middle of a cell taken whole inside the face. So the side stays within the tolerance of a reached value, as the narrow-cell rule gives. Repeated equal peaks (each turn of a coil) stop at the first.
+
+The boxes are unchanged to the bit on all three cases.
+
+`tight_body_box` alone, as slice 1 measured it (`instructions:u` per call on one pinned core of one host; pin times mass-perf1's):
+
+| case | main | slice 1 | slice 2 | slice 2 time | pin |
+|---|---|---|---|---|---|
+| coil | 0.664e9 | 0.331e9 | 0.285e9 | 0.019 s | 0.0044 s |
+| square-section screw | 2.283e9 | 0.936e9 | 0.504e9 | 0.030 s | 0.013 s |
+| tapered extrude of four cubics | 0.601e9 | 0.600e9 | 0.152e9 | 0.0075 s | 0.0004 s |
+
+What remains: the coil wall's top cell still costs about 1 ms per side, with one cell each for x and y. Its range does not come from the net's patches. The definition's own range over a whole wall (`definition_along` over every part at `Procedural::cuts`) is the next target, and it is a smaller net or cut count to read. The taper's walls are 4 to 9 cells per side.
+
+- mapping: none (scx's own search; no pin function maps). The pin boxes its fitted B-spline faces (`SmBrep::CalculateTightBoundingBox`).
+- tests: added `enclose::tests::a_nets_range_past_the_patch_cap_is_its_control_hull` (scx-surface): a 10 x 10 patch bicubic. Over all of it the range is the hull's (to an ulp), and both a wide and a few-patch box hold every sampled value. None removed. The existing tight-box tests (`scx-bodyq` all 586, the scx-taper and scx-paths box tests) pass unchanged.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: none. A cell over more than 64 patches reads its control hull in place of the patches, so a search over such a cell may split once more. On the three cases above no cell count grew.
 
 ## boolean-band2 port slice 3 as built (12-06, area-boolean-band2-3): PF1743, a cubic wall crossing a rim under 2 degrees
 
