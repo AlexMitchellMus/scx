@@ -1034,18 +1034,21 @@ const SLACK: f64 = 0.01;
 
 /// `joints` on `parts`, flat, whole: the beads, or the refusal.
 fn run_on(parts: &[&Brep], joints: &[BeadJoint]) -> Result<Vec<Bead>, BeadsError> {
+    run_on_along(parts, joints, &BeadRun::whole())
+}
+
+/// `joints` on `parts`, flat, over `run`: the beads, or the refusal.
+fn run_on_along(
+    parts: &[&Brep],
+    joints: &[BeadJoint],
+    run: &BeadRun,
+) -> Result<Vec<Bead>, BeadsError> {
     let d = doc();
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-    alone(beads(
-        parts,
-        joints,
-        Crown::Flat,
-        &BeadRun::whole(),
-        &mut cx,
-    ))
+    alone(beads(parts, joints, Crown::Flat, run, &mut cx))
 }
 
 fn difference(a: &Brep, b: &Brep) -> Brep {
@@ -1107,6 +1110,31 @@ fn a_hole_under_the_strip_between_the_stations_names_the_leg_that_fits() {
     let hole = slab([40.0, 41.0, -1.0], [4.0, 8.0, 12.0]);
     let (web, base, joint) = tee_parts(Some(hole), [LEG, fit]);
     run_on(&[&web, &base], &[joint]).unwrap();
+}
+
+/// The hole under the strip of [`a_hole_under_the_strip_between_the_stations_names_the_leg_that_fits`]
+/// (y from 41 to 49) between two spans of the bead, y from 0 to 30 and from 60 to 100: the
+/// strip is proved over the spans only, the bead lies nowhere over the hole, and it builds,
+/// a prism of section 18 (legs 6 by 6) and length 70, 1260. A span over the hole is still
+/// refused at its edge. The pin's `toes_on_bodies` over the weld's spans (its #22284
+/// review).
+#[test]
+fn a_hole_between_the_spans_is_not_under_the_bead() {
+    let hole = || slab([40.0, 41.0, -1.0], [4.0, 8.0, 12.0]);
+    let (web, base, joint) = tee_parts(Some(hole()), [LEG, LEG]);
+    let apart = BeadRun::new(&[(0.0, 0.3), (0.6, 1.0)], [BeadEnd::Square; 2]).unwrap();
+    let got = run_on_along(&[&web, &base], &[joint], &apart).unwrap();
+    close_to(solid(&got)[0], 0.5 * LEG * LEG * 70.0, 1e-6);
+    let (web, base, joint) = tee_parts(Some(hole()), [LEG, LEG]);
+    let over = BeadRun::new(&[(0.3, 0.6)], [BeadEnd::Square; 2]).unwrap();
+    let r = leg_room(run_on_along(&[&web, &base], &[joint], &over));
+    let BeadRefusal::ToeOffFace { at, .. } = r else {
+        panic!("{r:?}")
+    };
+    assert!(
+        (40.0..=44.0).contains(&at.x) && (41.0..=49.0).contains(&at.y),
+        "{at:?}"
+    );
 }
 
 /// A notch through the base behind the web (x from 20 to 30, y from 40 to 60): a leg of 20
@@ -1204,6 +1232,22 @@ fn pocket_names_the_leg_that_fits(bottom: f64) {
     );
     let (rod, plate, joint) = rod_parts(10.0, Some(pocket()), [fit, LEG]);
     run_on(&[&rod, &plate], &[joint]).unwrap();
+}
+
+/// The pocket of [`a_pocket_in_a_curved_face_on_the_strip_names_the_leg_that_fits`] (a
+/// quarter turn round the rod, about 0.229 to 0.271 of it) between two spans that meet
+/// across the rod's seam, 0 to 0.2 and 0.3 to 1 of the turn: no margin at the seam, the
+/// strip proved over the spans only, and the bead builds, the ring's section (legs 6 by 6,
+/// its centroid 2 out from the rod's face at radius 17) swept over 0.9 of the turn,
+/// 18 · 2π · 17 · 0.9 by Pappus. The pin's `toes_on_bodies` over the weld's spans.
+#[test]
+fn a_pocket_between_spans_across_the_seam_is_not_under_the_bead() {
+    let pocket = slab([48.0, 62.0, 11.0], [4.0, 6.0, 3.0]);
+    let (rod, plate, joint) = rod_parts(10.0, Some(pocket), [LEG, LEG]);
+    let apart = BeadRun::new(&[(0.0, 0.2), (0.3, 1.0)], [BeadEnd::Square; 2]).unwrap();
+    let got = run_on_along(&[&rod, &plate], &[joint], &apart).unwrap();
+    let want = 0.5 * LEG * LEG * core::f64::consts::TAU * (15.0 + LEG / 3.0) * 0.9;
+    close_to(solid(&got)[0], want, 1e-4);
 }
 
 /// The pocket's lower edge 1 from the root. The pin's

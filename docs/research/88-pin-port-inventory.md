@@ -58520,6 +58520,80 @@ Builder ledger-blend-39, branch `area-ledger-blend39-1`. Test, ledger and docs o
   has no test of the curved arm (its PR's test is the plane case, already in fillets_count). Removed: none.
 - Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs:
   `curved-end-cap-own-face` (difference by choice). pin-shape: none.
+
+## ledger-blend-38 port slice 1 as built (12-06, area-ledger-blend38-1): a seam that touches the chain (solidcore#3474, solidcraft#20980)
+
+- `seam_pieces::seam_touch` -> `scx_blend::seam_pieces::seam_touch` (whole): an asked edge's end vertex of four edges, two of them one cylinder or cone face's own seam and the fourth the chain's next piece between the same two faces, running on (`chain::runs_on`). `split_seam_faces` (the pin's `short_seam_piece_faces` with the touch added) turns that face's seam off when the next piece is asked with the same size and section, or reached by the run-on across seam vertices with an ask alike (the piece is added to that ask); otherwise the face is left apart. `off_split_seams` (`chain_off_short_seam_pieces`) now returns `Result`, its trace refusals typed `PlanError::Trace`.
+- `seam_pieces::seam_faces_at` -> replaced: scx keeps the faces apart in `split_seam_faces` and `mapped` refuses a join across asks, so no per-vertex face list is kept.
+- `seam_pieces::splits_beside` -> replaced by `scx_blend::handoff`: scx does not join seam splits between two faces, it hands the rail across (BL9o). Probed: a capped tube split by a sheet beside its feet rounds at the closed forms with no change.
+- Rows: a radial hole a hair (1e-5) off a cylinder's seam, its mouth's two pieces asked, was refused `Loop { face: FaceId(0) }`; it now builds at its twin's (turn 90, one closed mouth edge) volume and counts: round 0.3 6235.774478164045 `[6, 9, 6]`, chamfer 6235.80031128211. The pin builds both (6235.774478164037, 6235.800311127939).
+- Tests: `seam_band::a_blend_on_a_hole_s_mouth_a_hair_off_the_seam_equals_its_twin`, `seam_band::a_seam_turn_leaves_a_touching_mouth_s_pieces_of_two_sizes_apart`, `capped_tube_crease::a_capped_tube_s_feet_round_beside_its_tube_s_split` (closed forms). None removed.
+- Cost (instructions:u, one pinned core, best of 3, blend less body build): twin round 17.383G -> 17.384G (+0.3M), chamfer 6.815G -> 6.815G (+0.1M); touched round refused at 14.60G -> built at 17.28G (pin 14.47G, 1.19x), chamfer refused at 6.52G -> built at 6.76G (pin 10.94G, 0.62x).
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## ledger-boolean-6 slice 2 as built (12-06): PF1304 Mixed, sheet faces in the plane joined by the stitch
+
+A body of solids and sheets whose sheet face lies in the plane while the plane crosses the solids was
+answered only where that face met the solids' section at shared vertices (`beside_in_plane`, a copy of
+the faces into the solids' sheet); a face whose corner fell inside the section's edge, or whose edge ran
+along one, was `SectionUnsupported::Mixed`. Coordinator ruling 12-07 (rulings-1207.md, option a):
+scx-boolean takes a normal dependency on scx-stitch, and the Mixed path joins the two sheets with
+`scx_stitch::stitch(&[solids' sheet, in-plane faces], Want::Sheets)` (`section::joined_in_plane`,
+replacing `beside_in_plane`, one implementation of the join). The stitch makes a vertex of either within
+coincidence of the other's one vertex, cuts an edge at the other's vertex inside it, and joins edges with
+the same ends within coincidence into one edge of a face of each. Its result is reshelled by
+`keep_faces` (each connected piece, across an edge or at a vertex, one shell), as the copy did, so a
+fin sharing only a corner is still one shell of 7 vertices. Lineage: the section sheet's changes, then
+the stitch's (its operand 1, the in-plane faces, renumbered operand 0: they keep the body's ids), then
+the reshell's. `Mixed` now means only that the stitch cannot answer (an unbuilt join, or an edge left
+open beside an undecided partner, `report.left` non-empty).
+
+Pin probe (303f928276, box (0..1)^3 and a `create_plane` fin x 1..2 merged in, plane z = 1): the pin's
+`create_planar_section_curves` answers the top square and the fin's curves, dropping a curve lying whole
+on one found before it (the fin's edge on the box's edge, corners inside it: 7 curves) and keeping one
+that overlaps past it (fin longer than the edge, or one corner past its end: 8). scx's edges are those
+curves cut at each other's ends inside them, a shared piece one edge (`pin_curves` in the test).
+
+- mapping: pin topology::brep::planar_section::create_planar_section_curves -> scx_boolean::section::
+  joined_in_plane (+ scx_stitch::stitch). Ledger row updated; still partial: TouchBesideSheet (a touch
+  piece beside the sheet meeting it inside an edge or joining two of its shells) is left.
+- dependency: no cycle (scx-stitch's normal dependencies are algo, bodyq, brep, curve, mass, num,
+  nurbs, surface and theirs, all already scx-boolean's; scx-boolean stays a dev-dependency of
+  scx-stitch). clippy --workspace --all-targets (difftest included) clean. Build-time cost: scx-stitch
+  now builds before scx-boolean, adding its own compile (5.3 to 9.4 s wall, dev profile, 8 jobs, no
+  sccache, on a loaded box) to scx-boolean's critical path; no new third-party crates.
+- cost (op only, instructions:u, 50 runs, best of 3): fin with corners inside the box's edge, refused
+  before: scx 4.04M, pin 180.9M. Fin sharing a corner, built before: scx 3.22M -> 3.42M (+6%,
+  declared `// perf:` at joined_in_plane), pin 179.6M.
+- tests: tests/section.rs `a_fin_along_the_solid_s_section_in_the_plane_joins_it` (corners inside the
+  box's edge, longer than it, one corner past its end: one sheet, 2 faces, one joined edge, the pin's
+  curve set; the whole-edge case is not an scx body, the edge would hold three faces of two shells).
+  Removed on purpose: the `along` assertion in `a_body_of_a_solid_and_a_sheet_is_sectioned_as_both`
+  that such a fin is `SectionUnsupported::Mixed` (now built, covered by the new test). The corner case
+  there is unchanged (2 faces, one shell, 7 vertices).
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- layers (ruling 12-07, finished by ledger-boolean-7): scx-stitch now sits below scx-boolean in
+  layers.txt and drops its dev-dependency on scx-boolean. Its Boolean-built truth tests moved to
+  scx-boolean tests/stitched_back.rs with the same assertions: `exploded_boolean_results_are_the_same_solid`
+  whole, and the union body of `permuted_sheets_give_the_same_bits_for_every_recipe` as
+  `permuted_sheets_of_a_boolean_union_give_the_same_bits` (the seven testkit recipes stay in scx-stitch).
+  Moved, not removed.
+## ledger-blend-40 port slice 1 as built (12-07, area-ledger-blend40-1): the weld strip over the spans
+
+- Pin `FootBlend::strip_off_face` (foot_blend.rs:2854, 374 loc) proves the strip from the root
+  to the toe over the weld's spans since #25512; scx proved it over the whole joint. Now
+  `scx_weld::foot::proof::strip::Joint::strip_off_face` takes the plan's spans: one anchor per
+  span (the foot at half the leg at its middle), the joint's pieces per span, each span's
+  ends' margins (`Band::margins`: none on a ring, none at the joint's ends where two spans
+  meet across a closed joint's seam), and the wider Newton piece clamped to its span. Callers
+  `Joint::strips_on_faces` and the leg's fit (`Joint::room`) pass `plan.within`.
+- Rows moved to ported: strip_off_face (374), strip_cover (106; checked against #25512, the
+  pieces cap read after `side_work`, same refusal). Notes of toes_on_bodies and
+  toes_on_bodies_except updated.
+- Behaviour: a bead whose spans skip a hole or pocket under the strip now builds (before:
+  refused ToeOffFace from the whole joint's proof). Tests:
+  `a_hole_between_the_spans_is_not_under_the_bead` and
+  `a_pocket_between_spans_across_the_seam_is_not_under_the_bead` (closed-form volumes), and
+  the unit test `a_span_s_margins_are_at_its_own_ends_less_a_ring_s_and_the_seam_s`.
 ## ledger-blend-36 port slice 1 as built (12-06, area-ledger-blend36-1): PF1929, a roll-on across both seams at a join (#26014/#26028)
 
 On the #26014 tangent chain beside the wide faces, the link below the r 12 rounds runs on two planes.
@@ -58676,3 +58750,8 @@ reviewed again at pin 303f928276, now that `contact_at` is replaced (ledger-blen
   `edge_contact.rs` and `slot_in_revolved_body.rs`.
 - Cost: no code changed. sampled: none new. retries: none new. slow-downs: none. solidcore bugs: none.
   pin-shape: none.
+## ledger-blend-43 port slice 1 as built (12-06, area-ledger-blend43-1): #18506 builds at the size it names (tests + ledger)
+
+- Test: `slot_in_revolved_body::rounds_at_the_pins_named_size_build_as_the_pin`. At the size the pin's #18506 refusal names, 1.438613690711697, the one-piece wall's round builds at the pin's volume 8701.369850788946 and all three wall edges at 8676.5763542222 (pin probe on the app's body), each a sound solid within 1e-9 relative. scx builds both on main. Removed: none.
+- Ledger: `edge_refusals::untraced_round_leaves_its_face` -> ported (`insert::reaching_fit` + `fit::wholly_off_face`) and `largest_round_reaching_its_face` -> ported (`fit::largest_reaching_face`), built by ledger-blend-24 slice 2. Notes only, still partial: `tangent_rollover::sections` / `is_ball_at` (the #18506 use is `fit::section_at`; the past-domain read is PF1929), `chain_seams::chain_seam_turns` / `seam_turns_for_open_round` (the #25928 delta, the sphere branch, is replaced by the one pass of ledger-blend-7/8; the open-round arm's conditions are not yet checked against the pin's overflow and roll-over steps).
+- sampled: none. retries: none. slow-downs: none (a test and the ledger only; the new test takes 36 s, as the file's other built cases). solidcore bugs: none. pin-shape: none.

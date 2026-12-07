@@ -71,6 +71,7 @@ mod sphere_run_on;
 mod split;
 mod split_faces;
 mod split_nurbs;
+mod stitched_back;
 mod strip_cubes;
 mod strip_plane_cylinder;
 mod tangent_block;
