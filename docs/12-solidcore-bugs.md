@@ -197,6 +197,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-land-on-conic-misses-foot`](#loft-land-on-conic-misses-foot): the loft's pairing lands a point on a high-weight conic a quarter of a unit off the conic, though the point lies on it.
 - [`sub-resolution-wall-pinched-to-four-fins`](#sub-resolution-wall-pinched-to-four-fins): a cut leaving a wall thinner than the resolution between two voids along a line: solidcore closes the wall into an edge of four fins, a body touching itself; scx refuses it.
 - [`wall-round-just-past-face-end-carried`](#wall-round-just-past-face-end-carried): a round whose ball would touch a face just past its end: the pin carries the face on (within its 0.5 degree angle tolerance) and cuts the round off at the end, scx rolls the ball on the end.
+- [`pin-round-refuses-past-trace-domain`](#pin-round-refuses-past-trace-domain): a round wider than both its faces is refused in solidcore once the ball's contact leaves the trace's capped domain; scx builds the body it builds below that size.
 
 **Suspected**
 
@@ -1749,6 +1750,18 @@ Evidence: a probe of the current pin on the input above (12-06); `crates/scx-mak
 
 Evidence: the pin test above and its two closed forms (current pin, `303f928276`, `crates/kernel/src/blend.rs`); scx runs on the same bodies, and both closed forms re-derived independently (12-07).
 
+### `pin-round-refuses-past-trace-domain`
+
+**A round wider than both its faces: solidcore builds it while the ball's contacts lie within its trace's grown domain and refuses it from there on, though the geometry does not change; scx builds every size.**
+
+- Input: the bar 1 x 1 x 10 (`create_linear_sweep` of the unit square, 10 along z), one long edge, at (1, 1), rounded `r`. Both faces are 1 wide, so from `r` 1 on each contact lies off its face.
+- Truth: the round's section is the square less what lies outside the ball's circle, centre `(1 - r, 1 - r)`, radius `r`, so the body is 10 times the area of the square inside that circle (the pin's own answer at `r` 1.5 and 1.9). Integrated in closed form along x: 5.4540604019, 3.5787480748, 3.1514674363 and 0.2889860953 at `r` 1.5, 1.9, 2 and 3.
+- Pin (303f928276, probe): builds 5.454060401859 at 1.5 and 3.578748074771 at 1.9. From 2 on (2, 2.1, 2.2, 2.5, 3) it refuses `NoRoom(RailLeavesFace)` (`edge_refusals::untraced_round_leaves_its_face`), caused by `fillet_solver::p4` `NoTracePoints`. The trace runs only on the base surfaces' natural domains, grown by `surface_extension_factor` (0.5) times their size plus the fork's WR-609 reach (`setup_offset_extension`, `trace_reach::reaching_extension`). Once the contact `(1, 1 - r)` leaves that grown domain, no section is found. The cap, not the geometry, makes it refuse.
+- scx: builds a valid solid at the closed form at every size (3.151467436277 at 2 and 0.288986095348 at 3). Row `PF1968` closed as scx-better (12-07).
+- The same on a quarter washer (radii 9 to 10, a quarter turn, 1 thick), its outer top arc rounded `r`. The truth is the washer inside the ball's torus, by Pappus: 10.2317025728, 8.0104230780, 4.5865547223 and 0.4121825522 at `r` 1.2, 1.5, 2 and 3. The pin builds 10.231702572763442 and 8.01042307801801 at 1.2 and 1.5, and refuses at 2 and 3. scx builds all four at the truth (row `PF1967`).
+
+Evidence: scx-blend tests/rails_off_faces.rs `a_round_wider_than_both_faces_is_the_bar_inside_its_ball_past_the_pins_trace_domain` and `a_quarter_washer_s_arc_rounded_wider_than_both_faces_keeps_it_inside_the_torus`; research 88, "ledger-blend-49 port slice 1 as built".
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -2172,7 +2185,7 @@ Evidence: scx-boolean tests/sphere_run_on.rs `a_quarter_holding_its_own_seam_joi
 **The pin's revolve of a profile whose loops touch at a point builds a body that passes its check but leaves the holes out of the volume, and its translate sweep of one along an arc fills the hole.** The WR-591 plate (the 10 x 6 outline and the triangle `(0, 3), (2, 3.5), (2, 2.5)` touching it at `(0, 3)`) and a 10 x 6 plate with two triangles touching each other at `(5, 2)`, revolved a whole turn by `ops::sweep::revolve` (cap on) about a line 5 off the plate, and swept by `sweep_placed`.
 - The truth (Pappus, the holes' areas and centroids in closed form): the plate about `x = -5` along y is `2 pi (600 - 19/3)` = 3730.1176773623 mm^3, about `y = -5` along x `2 pi 472` = 2965.6634649888; the two-triangle plate about `x = -5` is 3510.2061916110 and about `y = -5` 2827.4333882308. Along the arc of radius 20 through 0.5 rad (about y), translated, the plate is `59 * 20 sin 0.5` = 565.7221355530.
 - The pin (303f928276, probe): every revolve passes `check(CheckLevel::All)`, but at 3769.9111843078 (`2 pi 600`, the outline alone), 3015.9289474462 (`2 pi 480`), 3744.7784430790 and 3028.4953180606; a part turn of the same profiles is refused status 1001; the translate sweep along the arc is 584.8991570971 (`61 * 20 sin 0.5`, the hole added). A plate with the triangle clear of the outline revolves right (3723.8344920551). Along a straight line both plates sweep right (`A l`).
-- scx: a pinched region is refused by name, `PlanarError::Pinched` at the pinch, by revolve and by the plain sweep off a straight line; along one straight line the sweep is the extrusion, at `A l`; translated (or by any shape laws) along a smooth open path it is built on the procedural walls with its holes (PF1946): the plate along the arc 565.7221355530 to `1e-6`, the two-triangle plate 536.957.
+- scx: a pinched region is refused by name, `PlanarError::Pinched` at the pinch, by revolve and by the plain sweep off a straight line; along one straight line the sweep is the extrusion, at `A l`; translated (or by any shape laws) along a smooth open path it is built on the procedural walls with its holes (PF1946), and translated round corners run by run (PF1961: along the L up 6 then on to `(3, 0, 12)` the two-triangle plate 672 = `56 12` as the pin's; the WR-591 plate 708 = `59 12`, the pin's 731.9999999999999): the plate along the arc 565.7221355530 to `1e-6`, the two-triangle plate 536.957.
 
 Evidence: scx-make tests/profile_pinches.rs `a_revolve_refuses_a_pinched_region`, `a_pinched_profile_followed_round_a_corner_is_refused_at_the_pinch`, `a_pinched_profile_sweeps_along_a_straight_line_as_its_extrusion`, `a_pinched_profile_by_laws_along_a_smooth_path_keeps_its_holes`; scx-rig tests/ops.rs `a_pinched_profile_translated_along_an_arc_keeps_its_holes`; research 88 "ledger-surface-9 slice 1 as built" and "slice 2".
 
@@ -2184,6 +2197,15 @@ Evidence: scx-make tests/profile_pinches.rs `a_revolve_refuses_a_pinched_region`
 - scx: `offset_faces` (all faces, `Join::Extend`) builds 4, 6 and 12 at the closed form, Class::Solid; past 12.5, `OffsetError::NoSolid`.
 
 Evidence: scx-offset tests/shell_pin_cases.rs `a_block_rounded_by_a_ball_offsets_inward_to_nothing_past_its_inradius` (row PF1947).
+
+### `pin-mitre-drops-a-round`
+
+**The pin's mitred turn of two rounds at a convex corner whose walls are not mirror images can return one round and silently drop the other.** The cube `[-20, 20]^3` intersected with the same cube turned by `Ry(23.72°) Rx(25.13°)` about the origin (12 planes, 30 edges); every two edges meeting at a turn rounded together with `Turn::Mitre`, `r = 2` on both or `r = 2, 1.5`.
+- The truth: the body less both rounds' regions. The two regions overlap at the corner only, so the removed volume lies strictly between the larger of the two rounds alone and their sum, and the body has 14 faces (12 planes, 2 cylinders).
+- The pin (303f928276, probe): 18 of the 60 equal-radius pairs and 16 of the 2/1.5 pairs build a valid body of 13 faces whose removed volume is one edge's rounded alone to the digit: the second round is dropped with no error. For example the planes (0, 2) and (0, 6) edges: the pin removes 0.481272881, the (0, 6) edge alone; the (0, 2) edge alone removes 2.175780853.
+- scx: 14 faces, both rounds, inside the bracket (2.636942484 for the example). The other 42 equal-radius pairs match the pin to 1e-6 mm^3.
+
+Evidence: scx-blend tests/convex_turn_walls.rs (row PF1959, from PR #1 by `@AlexMitchellMus`).
 
 ## Fixed in solidcore
 

@@ -417,3 +417,76 @@ fn a_groove_top_written_as_a_nurbs_plane_keeps_its_refusal_as_the_pins() {
         );
     }
 }
+
+/// The grooved block before its groove is blended: the block less the cylinder.
+fn bare_groove() -> Brep {
+    let doc = Document::default();
+    let at = Frame::new(
+        p(-30.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let b = made::block(&at.unwrap(), [mm(60.0), mm(25.0), mm(40.0)], &doc)
+        .unwrap()
+        .body;
+    let at = Frame::new(
+        p(0.0, 0.0, -1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let c = made::cylinder(&at.unwrap(), mm(10.0), mm(42.0), &doc)
+        .unwrap()
+        .body;
+    boolean_of(&b, &c, BooleanOp::Subtract)
+}
+
+/// The groove's top arc and both upright edges chamfered in one call (SolidCraft #12316, the
+/// pin's `chamfered_groove`, case pt-14c7066313c679aa; row `PF1297`). At each top corner the
+/// arc's chamfer, a cone, and the upright's, a plane, both on the groove's cylinder, turn
+/// across the front top edge, which they reach apart (the plane chamfer's equal distances are
+/// chords on the cylinder): the cone runs on to the front face and is cut by it on a
+/// generator, and the plane chamfer stops on the cone. Each chamfer takes what it takes alone,
+/// so the part is the groove less the three chamfers' cuts together, made by Booleans of the
+/// single chamfers' cuts apart from the corner. The volumes are the pin's for the same part
+/// and call too, and the counts (11 faces, 27 edges, 18 vertices).
+#[test]
+fn the_groove_s_arc_and_upright_edges_chamfered_together_turn_at_the_top_corners() {
+    for (d, pin) in [(0.5, 53_703.675_326_840_144), (2.0, 53_534.934_402_235_565)] {
+        let bare = bare_groove();
+        let edges: Vec<EdgeId> = [p(0.0, 10.0, 40.0), p(-10.0, 0.0, 20.0), p(10.0, 0.0, 20.0)]
+            .into_iter()
+            .map(|q| edge_near(&bare, q))
+            .collect();
+        let both = blended(&bare, edges.clone(), Kind::Chamfer, d);
+        let v = mass(&both);
+        assert!(rel(v, pin) < 1e-9, "d {d}: {v} against the pin's {pin}");
+        assert_eq!(
+            (
+                both.faces().len(),
+                both.edges().len(),
+                both.vertices().len()
+            ),
+            (11, 27, 18),
+            "d {d}"
+        );
+        // the mitre is the cone and the plane's closed-form section, the cut the cone's
+        // generator: nothing sampled
+        let owed = scx_brep::op::sampled_warnings(&both);
+        assert!(owed.is_empty(), "d {d}: {owed:?}");
+        // truth apart from the corner: each chamfer's cut alone (the groove less what the
+        // chamfer leaves), the three together less the arc's cut shared with each upright's
+        let cut = |e: EdgeId| {
+            boolean_of(
+                &bare,
+                &blended(&bare, vec![e], Kind::Chamfer, d),
+                BooleanOp::Subtract,
+            )
+        };
+        let [arc, left, right] = [edges[0], edges[1], edges[2]].map(cut);
+        let shared = |x: &Brep| mass(&boolean_of(&arc, x, BooleanOp::Intersect));
+        let truth = mass(&bare) - (mass(&arc) + mass(&left) + mass(&right))
+            + shared(&left)
+            + shared(&right);
+        assert!(rel(v, truth) < 1e-9, "d {d}: {v} against {truth}");
+    }
+}

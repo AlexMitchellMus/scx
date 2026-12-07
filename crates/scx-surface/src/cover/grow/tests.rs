@@ -81,8 +81,9 @@ fn a_sheet_grows_over_a_smooth_continuation_and_no_further() {
         panic!("not grown");
     };
     assert!(max <= 1e-9, "{max}");
-    // the old domain with the feet's
-    assert!(near(&domain, &uv(0.0, 0.0, 1.4, 1.0)), "{domain:?}");
+    // the old domain with the feet's (u 1.1 to 1.4) widened by 2% of their length each way
+    // (the pin's `expand_relative(0.02)`): 1.4 + 0.02 * 0.3
+    assert!(near(&domain, &uv(0.0, 0.0, 1.406, 1.0)), "{domain:?}");
     assert_eq!(
         basis,
         Basis::Sampled {
@@ -157,7 +158,8 @@ fn an_extrusion_grows_along_its_sweep() {
     else {
         panic!("not grown");
     };
-    assert!(near(&domain, &uv(0.0, 0.0, 1.0, 5.0)), "{domain:?}");
+    // the feet's v (4 to 5) widened by 2% each way: 5 + 0.02
+    assert!(near(&domain, &uv(0.0, 0.0, 1.0, 5.02)), "{domain:?}");
     let top = scx_num::vector2d::Point2::new(0.5, 5.0);
     assert!(surface.point(top).distance(tall.point(top)) < 1e-12);
 }

@@ -1177,6 +1177,30 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    blend_as(body, asks, opts, Entry::Asked, cx)
+}
+
+/// Which pass of a blend [`blend_as`] runs: the steps before the build differ for the
+/// Roll-over's second pass, as the pin's `pass` reads its `roll_over` step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Entry {
+    /// The blend asked, or a pass of it other than the one below.
+    Asked,
+    /// The Roll-over's second pass: its concave chain, blended on the first pass's body
+    /// (`crate::rollover::cusp::roll`; the pin's `RollOverStep::Concave`). A single open
+    /// round's seam turn ([`crate::seam_pieces::off_open_round`]) is not taken there, as the
+    /// pin takes it only on a pass with no Roll-over step.
+    ConcaveChain,
+}
+
+/// [`blend_with`] as the pass `pass`.
+pub(crate) fn blend_as(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    pass: Entry,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let mark = cx.scratch.owed_mark();
     // an asked closed edge meeting itself at an angle, split in two first (row `PF1930`, the
     // pin's closed Turn): its two halves turn at its vertex as two rounds at a side edge
@@ -1189,10 +1213,10 @@ pub fn blend_with(
     // again after (row `PF1564`, the pin's `SplitBlendedVertexFans`)
     let split = crate::blended_fans::split(body, asks, cx)?;
     let (body, blended) = match &split {
-        None => (body, blend_asked(body, asks, opts, cx)),
+        None => (body, blend_asked(body, asks, opts, pass, cx)),
         Some(s) => (
             &s.body,
-            blend_asked(&s.body, asks, opts, cx)
+            blend_asked(&s.body, asks, opts, pass, cx)
                 .and_then(|done| crate::blended_fans::join(s.changes.clone(), &s.points, done, cx)),
         ),
     };
@@ -1230,6 +1254,7 @@ fn blend_asked(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    pass: Entry,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // a swept turn is a ball's: every ask a circular round, decided before anything is read
@@ -1304,7 +1329,7 @@ fn blend_asked(
     }
     // the splits of one surface where asked edges meet, taken out first (row `PF898`)
     let Some(clean) = crate::own_splits::out(body, asks, opts, cx) else {
-        return blend_clean(body, asks, opts, cx);
+        return blend_clean(body, asks, opts, pass, cx);
     };
     let Blended {
         done,
@@ -1318,6 +1343,7 @@ fn blend_asked(
             edge_turns: clean.turns,
             ..opts.clone()
         },
+        pass,
         cx,
     )?;
     for m in &mut made {
@@ -1337,6 +1363,7 @@ fn blend_clean(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    pass: Entry,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // a chain that splits a closed face's seam is blended with the seam turned off it and
@@ -1355,8 +1382,11 @@ fn blend_clean(
         return blend_off(off, opts, 0, cx);
     }
     // a single open round beside a cylinder whose seam its End may reach: the seam turned
-    // into the widest gap the round's edge leaves first, and put back after (pin #24782)
-    if let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx) {
+    // into the widest gap the round's edge leaves first, and put back after (pin #24782);
+    // not on the Roll-over's second pass (the pin's `roll_over == RollOverStep::No`)
+    if pass == Entry::Asked
+        && let Some((off, turned)) = crate::seam_pieces::off_open_round(body, asks, opts, cx)
+    {
         return blend_turned_back(off, &turned, opts, cx);
     }
     // a contact past its support's split, read before the blend: blended with the split out
@@ -5030,6 +5060,14 @@ fn once(
     {
         let rolls = rolls(body, plan, asks, budget, cx)?;
         if rolls.is_none() {
+            // a closed concave round at a cylinder boss's foot whose rail leaves the other
+            // face across sharp edges (pin #17016): the run's net whole round the edge,
+            // written into the faces it crosses ([`crate::crease_ring`]); decided from the
+            // plan, before the crease trim of lines between planes
+            if let Some(made) = crate::crease_ring::ring(body, plan, asks, budget, cx)? {
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+                return Ok(made);
+            }
             let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
             crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
             return Ok(made);
@@ -8613,19 +8651,7 @@ impl Insert<'_> {
     /// `gap` is what was measured, not a bound. An accuracy already recorded is kept, with
     /// the proof it owes.
     fn owe(&mut self, id: VertexId, gap: f64, owed: Owed) {
-        let basis = Basis::Sampled { owed };
-        let Some(rec) = self.draft.vertex_mut(id) else {
-            return;
-        };
-        let first = rec.accuracy.is_none();
-        let (acc, basis) = match rec.accuracy.as_deref() {
-            Some(r) => (Some(r.acc), r.basis.join(basis)),
-            None => (Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))), basis),
-        };
-        if let Some(acc) = acc {
-            rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
-        }
-        if first && owed == Owed::RailEnd {
+        if owe_vertex(self.draft, id, gap, owed) && owed == Owed::RailEnd {
             self.rail_ends.push(id);
         }
     }
@@ -13381,7 +13407,7 @@ pub(crate) fn use_bound(bound: Option<f64>) -> Result<Option<Arc<Recorded>>, Unc
 }
 
 /// The record of a use proved to be within `b` of its edge.
-fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
+pub(crate) fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
     let length = Length::from_mm(b);
     let acc = Accuracy::new(length).ok_or(Uncertified)?;
     Ok(Arc::new(Recorded {
@@ -13735,7 +13761,7 @@ fn pole_mend(uses: &mut Vec<EdgeUse>, at: usize, domain: &UvDomain) -> Option<Po
 }
 
 /// Fits every use after `anchor` (a loop's first) to the end of the one before it.
-fn fit_loop(uses: &mut [EdgeUse], anchor: usize, domain: &UvDomain) -> bool {
+pub(crate) fn fit_loop(uses: &mut [EdgeUse], anchor: usize, domain: &UvDomain) -> bool {
     uses.rotate_left(anchor);
     let ok = fit_loop_on(uses, domain, |_| true);
     uses.rotate_right(anchor);
@@ -13783,7 +13809,11 @@ fn fit_loop_on(
 /// Runs `uses`, a new face's one loop on `surface`, counter-clockwise in uv (the region
 /// inside it), turning it where its certified signed area is proved negative; refused as
 /// [`InsertError::LoopSense`] (naming `face`) where the sign does not show.
-fn turn_outer(uses: &mut Vec<EdgeUse>, surface: &Surface, face: FaceId) -> Result<(), InsertError> {
+pub(crate) fn turn_outer(
+    uses: &mut Vec<EdgeUse>,
+    surface: &Surface,
+    face: FaceId,
+) -> Result<(), InsertError> {
     let lp = LoopRecord::new(core::mem::take(uses));
     let outer = lp.is_outer(surface);
     *uses = lp.uses;
@@ -13798,6 +13828,24 @@ fn turn_outer(uses: &mut Vec<EdgeUse>, surface: &Surface, face: FaceId) -> Resul
         }
         None => Err(InsertError::LoopSense { face }),
     }
+}
+
+/// Records on vertex `id` that a place there rests on samples (row `PF853`), as
+/// [`Insert::owe`] says; true where the vertex had no accuracy recorded before.
+pub(crate) fn owe_vertex(draft: &mut Draft, id: VertexId, gap: f64, owed: Owed) -> bool {
+    let basis = Basis::Sampled { owed };
+    let Some(rec) = draft.vertex_mut(id) else {
+        return false;
+    };
+    let first = rec.accuracy.is_none();
+    let (acc, basis) = match rec.accuracy.as_deref() {
+        Some(r) => (Some(r.acc), r.basis.join(basis)),
+        None => (Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))), basis),
+    };
+    if let Some(acc) = acc {
+        rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
+    }
+    first
 }
 
 /// The seam edge of `face`: an edge with both of its fins on the face.
@@ -13898,7 +13946,7 @@ const CROSS_STEPS: u32 = 64;
 ///
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 #[allow(clippy::too_many_arguments)]
-fn crossing(
+pub(crate) fn crossing(
     curve: &Curve,
     interval: &Extent1d,
     r: &FaceRail,

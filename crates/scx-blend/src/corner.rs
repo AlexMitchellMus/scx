@@ -551,6 +551,24 @@ pub fn classify(
             .any(|&e| ask(e).is_some_and(|a| a.size.radius().is_none()))
         {
             via(event, SetbackWhy::SizeNotRadius)
+        } else if matches!(event, CornerEvent::Turn(TurnKind::Mitre))
+            && opts.turn_at(blended, v) == TurnChoice::Mitre
+            && blended
+                .iter()
+                .all(|&e| ask(e).is_some_and(|a| matches!(a.section, Section::Smooth { .. })))
+            && !blended
+                .iter()
+                .chain(corner.others())
+                .any(|&e| opts.asked(e, v).is_some())
+            && corner.others().len() == sharp
+            && crate::turn::closes(body, plan, corner)
+        {
+            // a mitre asked of two smooth-section rounds whose side rails meet at one point
+            // (row `PF1971`, from PR #1 by `@AlexMitchellMus`): the two nets' rib
+            // ([`crate::turn::net_mitre`]), as asked, not a setback fill. The pin refuses it
+            // (`NotSolid`); the mitre is the body less both rounds' regions cut on the
+            // bisector, at the closed form for a box's turn (`g2_turn_mitre.rs`).
+            CornerRoute::Built(event)
         } else if !blended.iter().all(|&e| ball_round(plan, asks, e)) {
             via(event, SetbackWhy::Section)
         } else if blended.iter().any(|&e| opts.asked(e, v).is_some())
@@ -1213,7 +1231,9 @@ fn chord_corner(
                 && corner.others().len() == 1
                 && !curved()))
         || (if curved() {
-            sharp != 1 || !crate::turn::chord_turn(body, plan, corner)
+            sharp != 1
+                || !(crate::turn::chord_turn(body, plan, corner)
+                    || crate::turn::chamfer_side_turn(body, plan, corner))
         } else {
             sharp == 1 && !chord_turn_reaches(body, plan, asks, corner)
         })

@@ -52,6 +52,11 @@
 //!   circles of two cylinders (two loops, no seam). The vertex stays with the first face's
 //!   circle; the second face's own edges there (its seam) go to the new vertex on its rail.
 //!   Any other edge at the vertex leaves the edge refused.
+//!   A closed ellipse between two faces of one plane, planes after too (an imprinted leaning
+//!   cylinder), steps the same way: the rails are the ellipse carried along the normal onto
+//!   each new plane, and the wall between them, ruled along the normal as the pin rules it,
+//!   is the elliptic cylinder over them, the procedural extrusion of one rail onto the other
+//!   (exact, its rims' and seam's pcurves closed form), its seam a new edge as a band's.
 //!
 //! - Or the edge is an open arc of a circle in the two faces' plane, both faces planes before
 //!   and after (an imprinted circle crossing a block's edge, PF1944). The pin rules its wall
@@ -72,14 +77,14 @@ use scx_brep::{
     Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, Fin, LoopRecord, Origin,
     UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_surface::{Cylinder, Extrusion, Plane, Procedural, Surface};
 
 use super::flip::{meet, place, plane, rewire};
 use super::{Work, absent};
@@ -109,8 +114,8 @@ pub(super) struct Ring {
     /// The vertex; it stays with the first face's rail.
     v: VertexId,
     /// The rails, on the first face's new surface and on the second's, both run as the
-    /// edge ran and over its interval.
-    rails: [Circle; 2],
+    /// edge ran and over its interval: circles, or ellipses (a [`RingWall::Slid`] wall).
+    rails: [Curve; 2],
     interval: Extent1d,
     /// The second face's own edges at the vertex (its seam), which go to the new vertex.
     seconds: Vec<EdgeId>,
@@ -145,6 +150,11 @@ enum RingWall {
     /// The cylinder between two circles of one radius on parallel planes (plane faces):
     /// the first rail's frame and the radius.
     Band(Frame, Length),
+    /// The elliptic cylinder between two ellipses of one shape on parallel planes (plane
+    /// faces): the first rail slid along the planes' normal onto the second, the procedural
+    /// extrusion of the conic itself (the pin's ruled wall between the two trimmed rails,
+    /// which for an ellipse moved along its plane's normal is that cylinder).
+    Slid,
 }
 
 impl Ring {
@@ -251,7 +261,7 @@ impl Step {
             Kind::Open([a, b], None) => Ok(Curve::Line(
                 Line::new(a.high, b.high - a.high).map_err(LocalDefect::Curve)?,
             )),
-            Kind::Ring(r) => Ok(Curve::Circle(r.rails[0])),
+            Kind::Ring(r) => Ok(r.rails[0].clone()),
         }
     }
 }
@@ -380,8 +390,8 @@ impl Work<'_, '_> {
                 continue;
             };
             if ends[0] == ends[1] {
-                if let Curve::Circle(c) = curve
-                    && let Some(step) = self.ring_step(e, c, *interval)?
+                if matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+                    && let Some(step) = self.ring_step(e, curve, *interval)?
                 {
                     out.push(step);
                 }
@@ -578,7 +588,7 @@ impl Work<'_, '_> {
     fn ring_step(
         &self,
         e: EdgeId,
-        circle: &Circle,
+        curve: &Curve,
         interval: Extent1d,
     ) -> Result<Option<Step>, LocalError> {
         let body = self.body;
@@ -596,6 +606,21 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         let (n0, n1) = (self.surface_of(f0)?, self.surface_of(f1)?);
+        // An ellipse: two faces of one plane, planes after too (no round is read by its
+        // tangent plane along an ellipse).
+        let circle = match curve {
+            Curve::Circle(c) => c,
+            Curve::Ellipse(_) => {
+                let made = match (plane(&o0), plane(&o1), plane(n0), plane(n1)) {
+                    (Some(a), Some(b), Some(c), Some(d)) => {
+                        self.ring_on_planes(curve, interval, [a, b], [c, d])
+                    }
+                    _ => None,
+                };
+                return self.ring_of(e, [f0, f1], v, interval, made);
+            }
+            _ => return Ok(None),
+        };
         let made = match (&o0, &o1, n0, n1) {
             (
                 Surface::Plane(_) | Surface::Torus(_),
@@ -607,7 +632,7 @@ impl Work<'_, '_> {
                 let pl = |old: &Surface, x: &Surface| ring_support(old, x, circle, at, self.tol);
                 match (pl(&o0, &o0), pl(&o1, &o1), pl(&o0, n0), pl(&o1, n1)) {
                     (Some(a), Some(b), Some(c), Some(d)) => {
-                        self.ring_on_planes(circle, interval, [a, b], [c, d])
+                        self.ring_on_planes(curve, interval, [a, b], [c, d])
                     }
                     _ => None,
                 }
@@ -620,6 +645,21 @@ impl Work<'_, '_> {
             ) => self.ring_on_cylinders(circle, [a, b], [c, d]),
             _ => None,
         };
+        self.ring_of(e, [f0, f1], v, interval, made)
+    }
+
+    /// The ring step across the closed edge `e` (faces `faces`, its vertex `v`) with the
+    /// rails and wall `made`, where the edge's other edges at the vertex allow it (module
+    /// docs); `None` where `made` is `None` or they do not.
+    fn ring_of(
+        &self,
+        e: EdgeId,
+        [f0, f1]: [FaceId; 2],
+        v: VertexId,
+        interval: Extent1d,
+        made: Option<([Curve; 2], RingWall)>,
+    ) -> Result<Option<Step>, LocalError> {
+        let body = self.body;
         let Some((rails, wall)) = made else {
             return Ok(None);
         };
@@ -653,24 +693,28 @@ impl Work<'_, '_> {
     }
 
     /// A ring between faces of one plane (old planes `old`, new `new`) moved apart along
-    /// it: the circle carried along the normal onto each new plane, and the cylinder
-    /// between them.
+    /// it: the circle or ellipse `conic` carried along the normal onto each new plane, and
+    /// the cylinder between them (a circle's, or the ellipse's procedural extrusion).
     fn ring_on_planes(
         &self,
-        circle: &Circle,
+        conic: &Curve,
         interval: Extent1d,
         old: [(Point3, Vec3); 2],
         new: [(Point3, Vec3); 2],
-    ) -> Option<([Circle; 2], RingWall)> {
-        let frame = *circle.frame();
-        let r = circle.radius();
+    ) -> Option<([Curve; 2], RingWall)> {
+        // The conic's frame, and its reach from its centre (the larger semi-axis).
+        let (frame, reach) = match conic {
+            Curve::Circle(c) => (*c.frame(), c.radius().mm()),
+            Curve::Ellipse(el) => (*el.frame(), el.semi_x().mm().max(el.semi_y().mm())),
+            _ => return None,
+        };
         let at = [
-            circle.point(interval.min()),
-            circle.point(interval.min() + core::f64::consts::PI),
+            conic.point(interval.min()),
+            conic.point(interval.min() + core::f64::consts::PI),
         ];
         let square = |n: Vec3| {
             n.normalized()
-                .is_some_and(|n| frame.z().cross(*n).length() * r.mm() <= self.tol)
+                .is_some_and(|n| frame.z().cross(*n).length() * reach <= self.tol)
         };
         if !self.one_plane(old[0], old[1], at)
             || !self.apart(new[0], new[1], at)
@@ -683,10 +727,21 @@ impl Work<'_, '_> {
         let z = *frame.z();
         let rail = |(q, _): (Point3, Vec3)| {
             let moved = Frame::new(c + z * (q - c).dot(z), z, *frame.x())?;
-            Circle::new(moved, r, circle.sense()).ok()
+            match conic {
+                Curve::Circle(k) => Circle::new(moved, k.radius(), k.sense())
+                    .ok()
+                    .map(Curve::Circle),
+                Curve::Ellipse(el) => Ellipse::new(moved, el.semi_x(), el.semi_y(), el.sense())
+                    .ok()
+                    .map(Curve::Ellipse),
+                _ => None,
+            }
         };
         let rails = [rail(new[0])?, rail(new[1])?];
-        let wall = RingWall::Band(*rails[0].frame(), r);
+        let wall = match (conic, &rails[0]) {
+            (Curve::Circle(k), Curve::Circle(r0)) => RingWall::Band(*r0.frame(), k.radius()),
+            _ => RingWall::Slid,
+        };
         Some((rails, wall))
     }
 
@@ -698,7 +753,7 @@ impl Work<'_, '_> {
         circle: &Circle,
         old: [&Cylinder; 2],
         new: [&Cylinder; 2],
-    ) -> Option<([Circle; 2], RingWall)> {
+    ) -> Option<([Curve; 2], RingWall)> {
         let frame = *circle.frame();
         let r = circle.radius().mm();
         // The circle's axis is each cylinder's: parallel, and its centre on it.
@@ -716,7 +771,11 @@ impl Work<'_, '_> {
         {
             return None;
         }
-        let rail = |c: &Cylinder| Circle::new(frame, c.radius(), circle.sense()).ok();
+        let rail = |c: &Cylinder| {
+            Circle::new(frame, c.radius(), circle.sense())
+                .ok()
+                .map(Curve::Circle)
+        };
         Some(([rail(new[0])?, rail(new[1])?], RingWall::Annulus(frame)))
     }
 
@@ -1204,7 +1263,7 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
     }
     let rail = draft.add_edge(EdgeGeom::new(
         EdgeShape::Curve {
-            curve: Curve::Circle(r.rails[1]),
+            curve: r.rails[1].clone(),
             interval: r.interval,
         },
         [w, w],
@@ -1232,7 +1291,8 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
             // The outer loop first: the larger rail.
             let step_loop = LoopRecord::new(vec![use_of(s.edge, s0.reversed())]);
             let rail_loop = LoopRecord::new(vec![use_of(rail, s1.reversed())]);
-            let loops = if r.rails[0].radius().mm() > r.rails[1].radius().mm() {
+            let reach = |c: &Curve| c.point(r.interval.min()).distance(frame.origin());
+            let loops = if reach(&r.rails[0]) > reach(&r.rails[1]) {
                 vec![step_loop, rail_loop]
             } else {
                 vec![rail_loop, step_loop]
@@ -1266,6 +1326,35 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
             ];
             draft.add_face(FaceRecord::new(
                 Surface::Cylinder(band),
+                sides_of,
+                vec![LoopRecord::new(uses)],
+            ))?
+        }
+        RingWall::Slid => {
+            // The seam: a ruling from the vertex to the new one, at the period's start, as a
+            // band's. The wall is a rail slid onto the other, `S(u, v) = G(u) + v (to - from)`
+            // over `v` in `[0, 1]`, its normal `G' x (to - from)`: the first rail slid down
+            // where that is the loop's normal, else the second slid up.
+            let seam = draft.add_edge(EdgeGeom::new(segment(high, low, s.edge)?, [r.v, w]))?;
+            draft.derive(seam, Origin::Vertex(r.v)).map_err(lineage)?;
+            let g0 = r.rails[0].jet::<1>(r.interval.min(), Approach::Above).d[0];
+            let (generator, along) = if g0.cross(low - high).dot(normal) > 0.0 {
+                (&r.rails[0], low - high)
+            } else {
+                (&r.rails[1], high - low)
+            };
+            let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| absent(s.edge.into()))?;
+            let wall = Extrusion::new(generator, r.interval, along, unit)
+                .and_then(Procedural::new)
+                .map_err(|e| LocalDefect::Surface(scx_surface::SurfaceError::Procedural(e)))?;
+            let uses = vec![
+                use_of(s.edge, s0.reversed()),
+                use_of(seam, Sense::Forward),
+                use_of(rail, s1.reversed()),
+                use_of(seam, Sense::Reversed),
+            ];
+            draft.add_face(FaceRecord::new(
+                Surface::Procedural(std::sync::Arc::new(wall)),
                 sides_of,
                 vec![LoopRecord::new(uses)],
             ))?
