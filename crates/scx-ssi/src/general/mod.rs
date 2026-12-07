@@ -567,7 +567,6 @@ fn settled(
         }
         (planned?, Vec::new())
     };
-    let touch = ends.as_slice();
     let mut add = |s: &Seed| {
         if !seeds.iter().any(|o| o.same_as(s, tol)) {
             seeds.push(*s);
@@ -589,6 +588,19 @@ fn settled(
                             uv: if swap { [c.uv[1], c.uv[0]] } else { c.uv },
                         });
                     }
+                    CriticalKind::FlatEnd => {
+                        let t = TouchEnd {
+                            point: c.point,
+                            uv: c.uv,
+                            err: c.reach().max(found.floor()),
+                        };
+                        if !ends
+                            .iter()
+                            .any(|o| (o.point - t.point).length() <= o.err.max(t.err))
+                        {
+                            ends.push(t);
+                        }
+                    }
                     CriticalKind::Node => nodes.push(c),
                     // A contact of order above 2: an isolated touch and a curve of them are
                     // not told apart.
@@ -606,6 +618,7 @@ fn settled(
         }
         plan.seeds.iter().for_each(&mut add);
     }
+    let touch = ends.as_slice();
     let searched = !aside.is_empty();
     if let Some((at, kind)) = singular {
         return Err(SsiError::Singular { at, kind });

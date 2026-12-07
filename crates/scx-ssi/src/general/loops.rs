@@ -270,6 +270,10 @@ pub struct Critical {
     /// above 0, a minimum proved below): its lens's depth is bounded by the gap only while
     /// the loop stays in the pair ([`Critical::lens`]).
     lens: bool,
+    /// Reach of a confined flat end ([`CriticalKind::FlatEnd`]), in mm (`0.0` otherwise).
+    reach: f64,
+    /// Rim footprint radius for settling unresolved edge boxes near a confined flat end.
+    edge_reach: f64,
 }
 
 /// The kind of a collinear-normal point (73 §4.6): by whether the gap is within the
@@ -294,6 +298,11 @@ pub enum CriticalKind {
     },
     /// No contact, a form singular within its bound: treated as a point a loop can surround.
     Degenerate,
+    /// A contact whose relative form is zero within its bound (order above 2, e.g. two G2
+    /// fillets meeting on a shared support plane), proved confined to a shallow box within
+    /// a touch's reach with zero critical points in the non-empty shell outside it, and
+    /// reached by transverse intersection branch(es) from the pair's edges.
+    FlatEnd,
     /// A contact the critical solve cannot isolate (module docs, "Valleys"): a point of the
     /// pair within the coincidence of the other piece, with a box around it at the
     /// resolution that no equation of the solve excludes and over which the relative form is
@@ -619,6 +628,7 @@ impl<'s> Survey<'s> {
             Ok(None) => return Ok(Ok(None)),
             Err(which) => return Ok(Err(which)),
         };
+        let mut flat_ends: Vec<(Point3, f64)> = Vec::new();
         if let Loops::Critical { points, .. } = &mut loops {
             // A valley's pair is refused whatever its edges hold, and an edge the valley
             // crosses is tangent to the other piece there (a double root its solve sweeps
@@ -634,12 +644,15 @@ impl<'s> Survey<'s> {
                 })));
             }
             for c in points.iter_mut() {
+                if c.kind == CriticalKind::FlatEnd {
+                    flat_ends.push((c.point, c.edge_reach));
+                }
                 if c.may_surround() {
                     c.ray = self.ray(p, &pa, &pb, c, budget, stop)?;
                 }
             }
         }
-        let seeds = self.edges(p, &pa, &pb, budget, stop)?;
+        let seeds = self.edges_with(p, &pa, &pb, &flat_ends, budget, stop)?;
         Ok(Ok(Some(Plan {
             pair: *p,
             loops,
@@ -1126,9 +1139,24 @@ impl<'s> Survey<'s> {
         };
         let (pf_at, ps_at) = (a.mid(), b.mid());
         let (uv_f, uv_s) = (Point2::new(x0, x1), Point2::new(x2, x3));
-        let (kind, depth, box4, lens) = match confined {
-            Some((u, depth)) => (CriticalKind::Touch, depth, u, true),
-            None => (CriticalKind::Valley { flat }, gap.hi, around, false),
+        let (kind, depth, box4, lens, reach, edge_reach) = match confined {
+            Some(Confined::Touch { box4, depth }) => {
+                (CriticalKind::Touch, depth, box4, true, 0.0, 0.0)
+            }
+            Some(Confined::FlatEnd {
+                box4,
+                depth,
+                reach,
+                edge_reach,
+            }) => (CriticalKind::FlatEnd, depth, box4, false, reach, edge_reach),
+            None => (
+                CriticalKind::Valley { flat },
+                gap.hi,
+                around,
+                false,
+                0.0,
+                0.0,
+            ),
         };
         let [b0, b1, b2, b3] = box4;
         let (uv, enclosure) = if swap {
@@ -1144,13 +1172,19 @@ impl<'s> Survey<'s> {
             ray: Vec::new(),
             enclosure,
             lens,
+            reach,
+            edge_reach,
         }))
     }
 
     /// The box around a flat valley that holds every critical point of the pair, with the
     /// lens depth it bounds (module docs, "Flat contacts"); `None` where the box's depth
-    /// exceeds the coincidence, a critical point lies outside it or is undecided there, or an
-    /// edge of the pair meets the other piece.
+    /// exceeds the coincidence or a critical point lies outside it or is undecided there.
+    ///
+    /// When no edge of the pair meets the other piece, this is an isolated [`Confined::Touch`].
+    /// When an edge does meet the other piece (or crosses the flat contact on a rim) and the
+    /// shell outside the box is non-empty with zero critical points, this is a
+    /// [`Confined::FlatEnd`] reached by transverse branches from the pair's edges.
     ///
     /// # Errors
     ///
@@ -1164,27 +1198,50 @@ impl<'s> Survey<'s> {
         lens: &Lens<'_, '_>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<([Ivl; 4], f64)>, SsiError> {
-        let Some((u, depth)) = lens.depth() else {
+    ) -> Result<Option<Confined>, SsiError> {
+        let floor = self.found.floor();
+        let tol = self.found.tolerance();
+        let mut try_lens = Lens {
+            sys: lens.sys,
+            start: lens.start,
+            x: lens.x,
+            at: lens.at,
+            reach: lens.reach,
+        };
+        let mut shallow = None;
+        for _ in 0..10 {
+            if let Some((u, depth)) = try_lens.depth() {
+                if depth <= tol {
+                    shallow = Some((u, depth, try_lens.reach));
+                    break;
+                }
+            }
+            let next = 0.5 * try_lens.reach;
+            if next < floor {
+                break;
+            }
+            try_lens.reach = next;
+        }
+        let Some((u, depth, used_reach)) = shallow else {
             return Ok(None);
         };
-        if depth > self.found.tolerance() {
-            return Ok(None);
-        }
+        let slabs = shell(&lens.start, &u);
         // The edges first: a curve of contacts that leaves the pair meets them, and their
         // solves are one dimension fewer than the shell's.
-        match self.edges(p, pa, pb, budget, stop) {
-            Ok(seeds) if seeds.is_empty() => {}
-            Ok(_) | Err(SsiError::Unresolved { .. }) => return Ok(None),
+        let edges_empty = match self.edges_with(p, pa, pb, &[], budget, stop) {
+            Ok(seeds) => seeds.is_empty(),
+            Err(SsiError::Unresolved { .. }) => false,
             Err(e) => return Err(e),
+        };
+        if !edges_empty && slabs.is_empty() {
+            return Ok(None);
         }
-        let floor = self.found.floor();
         // One budget of CONFINE boxes for the whole shell; a caller's below it is the limit,
         // so running out there is the caller's.
         let mut shell_budget = Budget::new(CONFINE.min(budget.remaining()));
         let capped = shell_budget.limit() == CONFINE;
         let mut decided = true;
-        for slab in shell(&lens.start, &u) {
+        for slab in slabs {
             match solve::roots(lens.sys, slab, floor, &mut shell_budget, stop) {
                 Ok(r) if r.is_empty() => {}
                 Ok(_) | Err(SsiError::Unresolved { .. }) => {
@@ -1205,15 +1262,27 @@ impl<'s> Survey<'s> {
         if !decided {
             return Ok(None);
         }
-        Ok(Some((u, depth)))
+        if edges_empty {
+            Ok(Some(Confined::Touch { box4: u, depth }))
+        } else {
+            Ok(Some(Confined::FlatEnd {
+                box4: u,
+                depth,
+                reach: used_reach,
+                edge_reach: lens.reach,
+            }))
+        }
     }
 
-    /// The seeds on the pieces' edges, in order (module docs).
-    fn edges(
+    /// The seeds on the pieces' edges, in order (module docs). Any unresolved edge box within
+    /// a proved confined flat end's reach in `flat_ends` is settled as part of that flat end so
+    /// transverse seeds elsewhere on the pair's edges are still collected.
+    fn edges_with(
         &self,
         p: &PiecePair,
         pa: &Patch<'_>,
         pb: &Patch<'_>,
+        flat_ends: &[(Point3, f64)],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Seed>, SsiError> {
@@ -1238,10 +1307,34 @@ impl<'s> Survey<'s> {
                 let start = [range, ivl_u(ov), ivl_v(ov)];
                 let (floor, tol) = (self.found.floor(), self.found.tolerance());
                 let size = p.a.bbox.max_length().max(p.b.bbox.max_length());
+                let near_flat = |x: &[Ivl; 3]| -> bool {
+                    if flat_ends.is_empty() {
+                        return false;
+                    }
+                    let Some(c) = sys.curve_jet(Ivl::from(x[0].mid())) else {
+                        return false;
+                    };
+                    let pt = Point3::new(c.p.x.mid(), c.p.y.mid(), c.p.z.mid());
+                    flat_ends
+                        .iter()
+                        .any(|&(fp, reach)| (pt - fp).length() <= reach)
+                };
                 let touch = |x: &[Ivl; 3], budget: &mut Budget| {
-                    sys.touch(x, &start, floor, [tol, size], budget, stop)
+                    if let Some(found) = sys.touch(x, &start, floor, [tol, size], budget, stop)? {
+                        return Ok(Some(found));
+                    }
+                    if near_flat(x) {
+                        return Ok(Some(ProvedRoot {
+                            root: *x,
+                            region: *x,
+                        }));
+                    }
+                    Ok(None)
                 };
                 for r in solve::roots_deciding(&sys, start, floor, budget, stop, touch)? {
+                    if near_flat(&r.root) {
+                        continue;
+                    }
                     let s = sys.seed(&r, surface, Site::Edge { surface, side });
                     if let Some(s) = s.filter(|s| !out.iter().any(|o| o.same_as(s, tol))) {
                         out.push(s);
@@ -1290,6 +1383,12 @@ impl Critical {
     #[must_use]
     pub const fn lens(&self) -> bool {
         self.lens
+    }
+
+    /// Reach of a confined flat end ([`CriticalKind::FlatEnd`]), in mm (`0.0` otherwise).
+    #[must_use]
+    pub const fn reach(&self) -> f64 {
+        self.reach
     }
 
     /// Whether a loop can surround it (it is given a ray).
@@ -1545,6 +1644,19 @@ fn before(a: &Extent3d, b: &Extent3d) -> bool {
 fn within_tol(a: Point3, b: Point3, tol: f64) -> bool {
     let d = lift(a - b);
     d.norm().hi <= tol
+}
+
+/// Outcome of [`Survey::confined`] on a flat valley.
+enum Confined {
+    /// Isolated flat touch: no edge of the pair meets the other piece.
+    Touch { box4: [Ivl; 4], depth: f64 },
+    /// Confined flat contact reached by transverse branch(es) from the pair's edges.
+    FlatEnd {
+        box4: [Ivl; 4],
+        depth: f64,
+        reach: f64,
+        edge_reach: f64,
+    },
 }
 
 /// A flat valley's critical system and point, for the box around it ([`Survey::confined`]).
@@ -1826,6 +1938,8 @@ fn classify(sys: &Crit<'_>, r: &ProvedRoot<4>, tol: f64) -> Option<Critical> {
         ray: Vec::new(),
         enclosure: r.root,
         lens,
+        reach: 0.0,
+        edge_reach: 0.0,
     })
 }
 

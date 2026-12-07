@@ -223,7 +223,23 @@ fn onto(
         uv = t.uv;
         settled = Some((t.at, t.d1));
     }
-    let steps = if touch.is_some() { 0 } else { ONTO_STEPS };
+    // At a flat/tangent contact (e.g. two G2 fillets meeting on a shared support plane),
+    // the 4x4 crossing Jacobian is near-singular and Newton can jump sideways off the face
+    // boundary while staying within `tol` of both flat surfaces. Keep the initial point when
+    // the normals are already within `NEAR_PARALLEL` and the gap and plane residual are
+    // within `tol`.
+    if settled.is_none()
+        && let (Some((pa, au, av)), Some((pb, bu, bv))) =
+            (partials(surfaces[0], uv[0]), partials(surfaces[1], uv[1]))
+        && let (Some(na), Some(nb)) = (au.cross(av).normalized(), bu.cross(bv).normalized())
+    {
+        let cr = na.as_vec().cross(nb.as_vec());
+        let m = pa + (pb - pa) * 0.5;
+        if cr.dot(cr) < NEAR_PARALLEL && (pa - pb).length() <= tol && (m - x0).dot(n).abs() <= tol {
+            settled = Some((m, [(au, av), (bu, bv)]));
+        }
+    }
+    let steps = if settled.is_some() { 0 } else { ONTO_STEPS };
     for step in 0..steps {
         let (pa, au, av) = partials(surfaces[0], uv[0])?;
         let (pb, bu, bv) = partials(surfaces[1], uv[1])?;
@@ -682,7 +698,8 @@ fn hermite_spans(
         if last.t == lo && (last.near || last.tangent || short(&last, &next)) {
             match at_chord(&last, Approach::Above, &last, &next) {
                 Some(e) => last = e,
-                None => chordless = true,
+                None if !short(&last, &next) => chordless = true,
+                None => {}
             }
         }
         if !chordless && next.t == hi && (next.near || next.tangent || short(&next, &last)) {
@@ -692,7 +709,8 @@ fn hermite_spans(
                         *top = e;
                     }
                 }
-                None => chordless = true,
+                None if !short(&next, &last) => chordless = true,
+                None => {}
             }
         }
         let Some(&next) = ahead.last() else { break };
@@ -869,7 +887,7 @@ fn sample_deviation(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> Opti
     let along = na.cross(nb);
     let den = along.dot(along);
     let on = sa.distance(p).max(sb.distance(p));
-    if den <= SAMPLED_PARALLEL {
+    if den <= NEAR_PARALLEL {
         let dev = on.max(sa.distance(sb));
         return (!dev.is_nan()).then_some(Sample { dev, tangent: true });
     }

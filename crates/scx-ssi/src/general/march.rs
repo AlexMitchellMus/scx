@@ -2264,11 +2264,13 @@ impl March<'_, '_> {
             let dir = fr.t * sign;
             let bound = self.bound(&fr);
             let mut h = last_h.map_or(bound, |l: f64| bound.min(2.0 * l));
-            // A touch end ahead: halfway first, then the arc ends on it (row PF1102), unless a
-            // seed lies beside that last span: then halfway again, as to a node (PF1894).
+            // A touch end ahead: step up to it until within `2 * t.err` and `h`, so
+            // intermediate seeds near the end are met on their own steps and the final span
+            // satisfies `certify`'s `2 * e` node-gap bound (row PF1102), unless a seed lies
+            // beside that last span: then halfway again, as to a node (PF1894).
             if let Some((t, dist)) = self.touch_ahead(&st, dir, h) {
-                if dist > h {
-                    h = 0.5 * dist;
+                if dist > h || dist > 2.0 * t.err {
+                    h = (0.5 * dist).min(h);
                 } else {
                     let d = (t.point - st.p) * (1.0 / dist);
                     let (v, at) = self
@@ -2461,6 +2463,25 @@ impl March<'_, '_> {
                     let (next, nfr, i) = if let Some(i) = self.seed_at(&next) {
                         (next, nfr, i)
                     } else {
+                        // An exit inside a touch end's reach (e.g. a G2 flat end on both
+                        // surfaces' rims, where the rim seed was settled into the touch end):
+                        // end the arc on the touch end itself.
+                        if let Some(t) = self.touch_within(&next) {
+                            let d = (t.point - st.p)
+                                .normalized()
+                                .map_or(nfr.t * sign, Vec3::from);
+                            let (v, n) = self
+                                .touch_vert(&st, &t, d)
+                                .ok_or_else(|| stalled(next.p, h))?;
+                            self.touch_seeds(&st, dir, &t, &v)?;
+                            verts.push(v);
+                            runs.push(Run {
+                                verts,
+                                start: run_start,
+                                end: Cut::Node(n),
+                            });
+                            return Ok(runs);
+                        }
                         if let Some((v, n)) = self.along_end(&next, nfr.t * sign, h)? {
                             verts.push(v);
                             runs.push(Run {
