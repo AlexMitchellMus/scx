@@ -2291,6 +2291,16 @@ Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_top_turned_over_a_boss_tangent_
 
 Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_top_turned_past_a_tangent_boss_top_cuts_the_wall_where_its_loop_crosses`; scx-local tests/replace.rs `a_top_tilted_past_a_boss_top_cuts_the_wall_where_its_loop_crosses` (ledger-local-2 slice 1).
 
+### `slanted-rim-notch-shell-refused`
+
+**The pin refuses to shell a cylinder whose rim is notched at a slant, or whose tilted top is notched by a ball, once the offset passes (or nears) the point where the notch's lens goes.** Two families (rows PF2001 and ledger-offset-37 slice 1):
+- The cylinder of radius 10 and height 20 less the cylinder of radius 4 whose axis runs through `(-12, 0, 22)` along `(0, -sin a, cos a)`, shelled closed by `d`. The pin (303f928276, probe) builds to `d = 3.5` and refuses from 4: at `a = 60°` `EdgeVanishes` at 4 and 5, `LoopGapUncertified` at 6; at `a = 70°` `LoopGapUncertified` at 4, 5 and 6. (At 80° it builds every depth.)
+- The cylinder of radius 10 about `z` from `z = 0`, cut by the plane through `(0, 0, 20)` tilted 20° about `y`, less the ball of radius 4 about `(-13, 0, 24)`, shelled closed. The pin builds 1 and 2 and refuses 2.5, 3, 3.5, 4 and 5, `LoopGapUncertified`; with a cylinder or a cone notch in the same place it builds every depth.
+- The truth: shelling closed by `d` takes away the body's inward offset, which is the moved (eroded) cylinder less the notch grown by `d` (the points at least `d` from the notch); built independently with the booleans at every depth, and past the event, where the grown notch misses the moved body, the moved body alone in closed form (`pi (10 - d)^2 (20 - 2d)` for the first family). The lens goes at `d ≈ 5.0869` (60°) and `d ≈ 3.9105` (70°), and between 2 and 2.5 for the ball.
+- scx: builds every refused depth to the truth to 1e-9, Class::Solid (60°: 4, 4.5, 4.9, 5.5, 6; 70°: 4, 5, 6; ball: 2.5 to 5), except at 60° just short of the event, from 5 to 5.087, where it refuses typed (`TopologyChanges`, PF2011).
+
+Evidence: scx-offset tests/offset_topology.rs `a_rim_notched_at_60_and_70_degrees_shelled_past_its_offset_goes`, `a_rim_meeting_its_top_in_an_ellipse_notched_shelled_past_its_offset_goes`.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
