@@ -2798,8 +2798,12 @@ impl Work<'_, '_> {
         }
         // A vertex inside one section (two edges between the same two faces, such as a seam's
         // end once the seam has left it) has no third face to place it: it goes to its foot on
-        // the section (#24728; the pin takes a smooth vertex's image).
-        if let [(3, c, around, _), (3, d, other, _)] = cands.as_slice()
+        // the section (#24728; the pin takes a smooth vertex's image). So too inside one curve
+        // the caller gives (two edges of one closed rim moved along a net's normal, an open
+        // lens's column loop on a NURBS column, #24625).
+        if let [(r, c, around, _), (q, d, other, _)] = cands.as_slice()
+            && r == q
+            && [1, 3].contains(r)
             && faces.len() == 2
             && [around, other].map(Vec::len) == [2, 2]
             && faces

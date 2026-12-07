@@ -436,13 +436,14 @@ pub fn intersect(
                 Closed::Solved(Intersection::Coincident(o))
             })
         }
-        // Twin walls (rows PF1560, PF1577): two patches of one procedural record, or revolutions
-        // or screws (one screw) of one line, are one surface with one `u` ([`twin`]); walls of
+        // Twin walls (rows PF1560, PF1577, PF1939): two patches of one procedural record, or
+        // revolutions or screws (one screw) of one line, or screws of pieces of one level line or circle, are one surface with one `u` ([`twin`]); walls of
         // one screw on a profile face's edges that meet at a corner ([`screw_corner`], BB2).
         (Surface::Procedural(x), Surface::Procedural(y)) => twin::equal(x, ae, y, be)
             .or_else(|| twin::one_line(x, ae, y, be, tol.mm()))
             .or_else(|| twin::one_screwed_line(x, ae, y, be, tol.mm()))
             .or_else(|| twin::one_screw_by_phase(x, ae, y, be, tol.mm()))
+            .or_else(|| twin::one_screwed_level(x, ae, y, be, tol.mm()))
             .or_else(|| screw_corner::square_pair(x, ae, y, be, tol.mm()))
             .or_else(|| screw_corner::axial_band(x, ae, y, be, tol.mm()))
             .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved),
