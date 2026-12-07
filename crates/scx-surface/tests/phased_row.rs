@@ -1,0 +1,149 @@
+// Written for solidcorex. Apache-2.0.
+//! PF1684: a screw wall's row written on another sweep of the same screw up to a phase
+//! ([`scx_surface::phased_row`]): two threads on one helix, the second turned and raised.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    clippy::panic,
+    clippy::disallowed_methods
+)]
+
+use core::f64::consts::{PI, TAU};
+use std::sync::Arc;
+
+use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_num::extent1d::Extent1d;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Definition, Motion, Procedural, Screw, Surface, Sweep, phased_row};
+
+/// The sweep of the line `o + t d`, `t` in `[0, 1]`, by the screw about `z` of `pitch` over
+/// one whole turn.
+fn wall(o: Point3, d: Vec3, pitch: f64) -> Arc<Procedural> {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let m = Screw::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::Z,
+        pitch,
+        Extent1d::new(0.0, TAU).unwrap(),
+        None,
+        res,
+    )
+    .unwrap();
+    let sweep = Sweep::new(
+        &Curve::Line(Line::new(o, d).unwrap()),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        m,
+    )
+    .unwrap();
+    Arc::new(Procedural::new(sweep).unwrap())
+}
+
+/// `p` turned by `phi` about `z` and lifted `6 phi / 2 pi`: the pitch-6 screw.
+fn screwed(p: Point3, phi: f64) -> Point3 {
+    let (s, c) = phi.sin_cos();
+    Point3::new(p.x * c - p.y * s, p.x * s + p.y * c, p.z + 6.0 * phi / TAU)
+}
+
+fn the_screw(p: &Procedural) -> &Screw {
+    let Definition::Sweep(w) = p.definition() else {
+        unreachable!()
+    };
+    let Motion::Screw(m) = w.motion() else {
+        unreachable!()
+    };
+    m
+}
+
+/// The row at `v = 0.5` of a flank (a line square to the axis) and of a crest (one along it),
+/// on the copy started `phi` on along the helix: over the angles both turns reach, the
+/// pcurve lifts to the helix point at the angle the first net reads, to the rounding, for
+/// phases on and off the nets' stations, the row run either way.
+#[test]
+fn a_row_lifts_onto_the_phased_wall_at_its_own_angle() {
+    for phi in [PI, 0.5 * PI, 1.0] {
+        for (o, d) in [
+            (Point3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
+            (Point3::new(2.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
+        ] {
+            let a = wall(o, d, 6.0);
+            let tip = screwed(o + d, phi) - screwed(o, phi);
+            let b = wall(screwed(o, phi), tip, 6.0);
+            let (ma, q) = (the_screw(&a), o + d * 0.5);
+            let at = Curve2::Line(Line2::new(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0)).unwrap());
+            let lo = ma.param_at(phi);
+            for sense in [1.0, -1.0] {
+                let row =
+                    Curve2::Line(Line2::new(Point2::new(0.0, 0.5), Vec2::new(sense, 0.0)).unwrap());
+                let over = if sense > 0.0 {
+                    Extent1d::new(lo, TAU).unwrap()
+                } else {
+                    Extent1d::new(-TAU, -lo).unwrap()
+                };
+                let got = phased_row(&a, &row, &b, &at, over, 0.0).expect("one helix");
+                assert!(got.apart < 1e-14, "{phi} {d:?}: {}", got.apart);
+                let Curve2::Nurbs(n) = &got.pcurve else {
+                    panic!("a rational line")
+                };
+                assert_eq!(n.degree(), 1);
+                let sb = Surface::Procedural(b.clone());
+                for i in 0..=400 {
+                    let t = over.min() + (over.max() - over.min()) * f64::from(i) / 400.0;
+                    let uv = got.pcurve.point(t);
+                    assert_eq!(uv.y, 0.5);
+                    let truth = screwed(q, ma.turn_at(sense * t));
+                    let miss = (sb.point(uv) - truth).length();
+                    assert!(miss < 1e-13, "{phi} {d:?} {sense} t {t}: {miss}");
+                }
+            }
+        }
+    }
+}
+
+/// Another pitch, or a row that is not an iso line, has no phased pcurve.
+#[test]
+fn another_screw_or_a_slanted_row_has_none() {
+    let (o, d) = (Point3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    let a = wall(o, d, 6.0);
+    let b = wall(screwed(o, 1.0), screwed(o + d, 1.0) - screwed(o, 1.0), 7.0);
+    let row = Curve2::Line(Line2::new(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0)).unwrap());
+    let over = Extent1d::new(1.5, TAU).unwrap();
+    assert!(phased_row(&a, &row, &b, &row, over, 0.0).is_none());
+    let b = wall(screwed(o, 1.0), screwed(o + d, 1.0) - screwed(o, 1.0), 6.0);
+    let slant = Curve2::Line(Line2::new(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.1)).unwrap());
+    assert!(phased_row(&a, &slant, &b, &row, over, 0.0).is_none());
+}
+
+/// PF1684: a line on a ruling between the turn's ends (the end face of one thread inside
+/// the wall of another) has the exact pcurve `u = param_at(theta)`, `v` affine, so the
+/// Boolean writes it without a fit. (A crest's ruling is taken under a whole turn only, the
+/// ruling route's own rule.)
+#[test]
+fn a_line_on_an_inner_ruling_has_its_exact_pcurve() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    {
+        let (o, d) = (Point3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        let a = wall(o, d, 6.0);
+        let m = the_screw(&a);
+        let theta = 1.0;
+        let (p, q) = (screwed(o + d * 0.25, theta), screwed(o + d * 0.75, theta));
+        let line = Curve::Line(Line::new(p, q - p).unwrap());
+        let s = Surface::Procedural(a.clone());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let pc = scx_surface::pcurve_of(&line, &s, over, res).unwrap();
+        let Curve2::Line(l) = &pc else {
+            panic!("a line: {pc:?}")
+        };
+        assert_eq!(l.direction().x, 0.0, "{d:?}");
+        assert!((l.origin().x - m.param_at(theta)).abs() < 1e-15, "{d:?}");
+        for t in [0.0, 0.5, 1.0] {
+            let miss = (s.point(pc.point(t)) - line.point(t)).length();
+            assert!(miss < 1e-13, "{d:?} {t}: {miss}");
+        }
+    }
+}

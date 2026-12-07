@@ -943,6 +943,9 @@ pub(crate) fn runs_along(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<RunProof, BooleanError> {
+    // perf: SD117 two helix nets of one screw a phase apart (threads on one helix, PF1684)
+    // are proved along each other by inversion on the net, 3-14x the pin per Boolean; the
+    // exact phased map (`Screw::phased_map`) could answer it (PF1730).
     let Some(ed) = ops.of(side).edge(e) else {
         return Ok(RunProof::Unproved);
     };
