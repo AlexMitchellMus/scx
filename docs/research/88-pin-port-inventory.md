@@ -59514,3 +59514,10 @@ sampled: none. retries: none. slow-downs: none (one plane-face hull pass and a f
 Ledger only. `trace2d::valley` (partial, target `valley::piece`): the note maps the pin's valley cell and its Tangent, Clear and Split verdicts onto scx's valley squares, floors, deep vertices and crossing squares (PF1829), and rim contact (PF1753); left are contact curves of order 3 and 4 off the rim. `trace2d::contact_curve` (partial -> not-ported: none of its order-3/4 proof is in scx): the route is decided (the pin reaches it on NURBS pairs only through fitted forms, which scx's `algebraic::trace` already dispatches to the field path), the home is a contact arm in `valley::piece`, and the design is under review before code. `trace2d::crossing` and `Emit::crossing` are left to ledger-ssi-9's notes.
 
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## ledger-ssi-10 port slice 4 as built (12-07, area-ledger-ssi10-4): the sign bound's face test, Emit::crossing
+
+- **Test.** `cross::tests::a_piece_outside_a_plane_face_is_bounded_and_one_inside_is_not`: `Pair::outside_plane` on a cylinder's cap. A segment half a radius past the rim's box, its middle proved outside the disc, is bounded by minus that distance; the same segment through the disc's middle, proved inside, gets no bound. A middle the point-in-face test leaves undecided takes the same branch as inside (only `Outside` gives a bound).
+- **Ledger.** `trace2d::Emit::crossing` partial -> ported, target `zeros::Cell::node_arcs` (chords from the node group's outer crossings to the node, oriented along `n_a x n_b`); the node's width limit stays on `trace2d::crossing` (PF1952).
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
