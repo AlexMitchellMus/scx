@@ -822,6 +822,28 @@ pub fn pcurve_standing(
     {
         return Ok((pc, fit));
     }
+    // A line along an extrusion of a conic (a ruling): `u` fixed, `v` affine.
+    if let Surface::Procedural(s) = surface
+        && let Some(pc) = extrusion_ruling(curve, s, over)
+        && let Ok(fit) = lifted(&pc, curve, surface, &ts, &points, tol)
+    {
+        return Ok((pc, fit));
+    }
+    // A circle or an ellipse on an extrusion's end rim (its conic generator at either end
+    // of the extrusion: a conic edge slid out of its plane, `scx_make::sweep_selected`): `v`
+    // fixed, `u` the generator's turn parameter of the curve's angle.
+    if let Surface::Procedural(s) = surface
+        && let Some((pc, fit)) = extrusion_rims(curve, s, over)
+            .into_iter()
+            .flatten()
+            .find_map(|pc| {
+                lifted(&pc, curve, surface, &ts, &points, tol)
+                    .ok()
+                    .map(|fit| (pc, fit))
+            })
+    {
+        return Ok((pc, fit));
+    }
     // A circle or an ellipse on a sweep's end rim (its conic generator where the motion
     // starts or stops: a round thread's start face meets its screw wall there): `u` fixed,
     // `v` the generator's turn parameter of the curve's angle (PF1685).
@@ -2232,51 +2254,135 @@ fn sweep_rims(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>;
     {
         return out;
     }
-    let range = w.range();
+    let ParamDomain::Bounded(window) = s.domain().u else {
+        return out;
+    };
+    for (slot, u) in out.iter_mut().zip([window.min(), window.max()]) {
+        let at = |phi: f64| s.point(Point2::new(u, TURN.parameter(phi)));
+        *slot = conic_copy(curve, over, w.range(), at, AngleAxis::V, u);
+    }
+    out
+}
+
+/// The pcurves a circle or an ellipse may have on an extrusion's end rims: the conic
+/// generator at each end `v` of the extrusion, `S(u, v) = o + a cos + b sin + v along` at the
+/// generator's turn parameter `u`. As [`sweep_rims`], with the roles of `u` and `v` swapped:
+/// an [`AngleLine2`] along `u` at that `v`. The caller's lifting check decides.
+fn extrusion_rims(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>; 2] {
+    let mut out = [None, None];
+    let Definition::Extrusion(e) = s.definition() else {
+        return out;
+    };
+    if !matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+        || !matches!(e.generator(), Generator::Conic { .. })
+    {
+        return out;
+    }
+    let window = e.v_range();
+    for (slot, v) in out.iter_mut().zip([window.min(), window.max()]) {
+        let at = |phi: f64| s.point(Point2::new(TURN.parameter(phi), v));
+        *slot = conic_copy(curve, over, e.range(), at, AngleAxis::U, v);
+    }
+    out
+}
+
+/// The pcurve of a line along an extrusion of a conic generator (a ruling: a vertex's path
+/// beside a conic edge slid out of its plane, `scx_make::sweep_selected`): `u` fixed at the
+/// generator's turn parameter of the line's foot on the conic's plane (taken along the
+/// extrusion), `v` affine in the line's parameter. Of the angle's turns the one in the
+/// generator's range is kept. `None` for any other pair, a line not along the extrusion, or
+/// a foot outside the range; the caller's lifting check decides.
+fn extrusion_ruling(curve: &Curve, s: &Procedural, over: Extent1d) -> Option<Curve2> {
+    let (Curve::Line(l), Definition::Extrusion(e)) = (curve, s.definition()) else {
+        return None;
+    };
+    let Generator::Conic { origin, a, b } = e.generator() else {
+        return None;
+    };
+    let along = e.along();
+    let n = a.cross(b);
+    let rate = n.dot(along);
+    if !(rate.is_finite() && rate != 0.0) {
+        return None;
+    }
+    let (t0, t1) = (over.min(), over.max());
+    let v_at = |t: f64| n.dot(l.point(t) - origin) / rate;
+    let slope = (v_at(t1) - v_at(t0)) / (t1 - t0);
+    if !(slope.is_finite() && slope != 0.0) {
+        return None;
+    }
+    // The foot on the conic's plane, and its angle on the conic.
+    let tm = 0.5 * (t0 + t1);
+    let d = l.point(tm) - along * v_at(tm) - origin;
+    let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
+    let det = aa * bb - ab * ab;
+    if det.is_nan() || det.abs() <= f64::EPSILON * aa * bb {
+        return None;
+    }
+    let (da, db) = (d.dot(a), d.dot(b));
+    let phi = fmath::atan2((aa * db - ab * da) / det, (bb * da - ab * db) / det);
+    let range = e.range();
+    let reach = 1e-9 * (range.max() - range.min());
+    let u0 = TURN.parameter(phi);
+    let u = [u0, u0 - 1.0, u0 + 1.0]
+        .into_iter()
+        .find(|u| (range.min() - reach..=range.max() + reach).contains(u))?;
+    Line2::new(Point2::new(u, v_at(t0) - slope * t0), Vec2::new(0.0, slope))
+        .ok()
+        .map(Curve2::Line)
+}
+
+/// The [`AngleLine2`] along `axis`, at `other` across it, of a circle or an ellipse over
+/// `over` that is a copy of a conic generator whose point at the angle `phi` is `at(phi)`,
+/// its turn parameter in `range`: the conic is read back from its points at the angles `0`,
+/// `pi / 2` and `pi`, and a curve point's angle on it gives the turn parameter. Of the
+/// angle's turns the one whose parameter at the interval's middle is nearest the range is
+/// kept; `None` where the conic is degenerate or the curve's ends fall outside the range.
+fn conic_copy(
+    curve: &Curve,
+    over: Extent1d,
+    range: Extent1d,
+    at: impl Fn(f64) -> Point3,
+    axis: AngleAxis,
+    other: f64,
+) -> Option<Curve2> {
     let reach = 1e-9 * (range.max() - range.min());
     let inside = |v: f64| (range.min() - reach..=range.max() + reach).contains(&v);
     let (t0, t1) = (over.min(), over.max());
     let tm = 0.5 * (t0 + t1);
     // A quarter of the interval at most (a whole turn's middle is ambiguous).
     let tq = t0 + 0.25 * (t1 - t0).min(PI);
-    let ParamDomain::Bounded(window) = s.domain().u else {
-        return out;
-    };
-    for (slot, u) in out.iter_mut().zip([window.min(), window.max()]) {
-        let at = |phi: f64| s.point(Point2::new(u, TURN.parameter(phi)));
-        let (p0, p1, p2) = (at(0.0), at(FRAC_PI_2), at(PI));
-        let origin = p0 + (p2 - p0) * 0.5;
-        let (a, b) = (p0 - origin, p1 - origin);
-        let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
-        let det = aa * bb - ab * ab;
-        if det.is_nan() || det.abs() <= f64::EPSILON * aa * bb {
-            continue;
-        }
-        let angle = |q: Point3| {
-            let d = q - origin;
-            let (da, db) = (d.dot(a), d.dot(b));
-            fmath::atan2((aa * db - ab * da) / det, (bb * da - ab * db) / det)
-        };
-        let (th0, thq) = (angle(curve.point(t0)), angle(curve.point(tq)));
-        let d = (thq - th0 + PI).rem_euclid(TAU) - PI;
-        let sense = if d >= 0.0 {
-            Sense::Forward
-        } else {
-            Sense::Reversed
-        };
-        let start = th0 - sense.sign() * t0;
-        let vm = TURN.parameter(start + sense.sign() * tm);
-        let mid = 0.5 * (range.min() + range.max());
-        let start = start - (vm - mid).round() * TAU;
-        let v = |t: f64| TURN.parameter(start + sense.sign() * t);
-        if !(inside(v(t0)) && inside(v(t1))) {
-            continue;
-        }
-        *slot = AngleLine2::new(TURN, AngleAxis::V, start, sense, u, 0.0)
-            .ok()
-            .map(Curve2::AngleLine);
+    let (p0, p1, p2) = (at(0.0), at(FRAC_PI_2), at(PI));
+    let origin = p0 + (p2 - p0) * 0.5;
+    let (a, b) = (p0 - origin, p1 - origin);
+    let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
+    let det = aa * bb - ab * ab;
+    if det.is_nan() || det.abs() <= f64::EPSILON * aa * bb {
+        return None;
     }
-    out
+    let angle = |q: Point3| {
+        let d = q - origin;
+        let (da, db) = (d.dot(a), d.dot(b));
+        fmath::atan2((aa * db - ab * da) / det, (bb * da - ab * db) / det)
+    };
+    let (th0, thq) = (angle(curve.point(t0)), angle(curve.point(tq)));
+    let d = (thq - th0 + PI).rem_euclid(TAU) - PI;
+    let sense = if d >= 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let start = th0 - sense.sign() * t0;
+    let vm = TURN.parameter(start + sense.sign() * tm);
+    let mid = 0.5 * (range.min() + range.max());
+    let start = start - (vm - mid).round() * TAU;
+    let v = |t: f64| TURN.parameter(start + sense.sign() * t);
+    if !(inside(v(t0)) && inside(v(t1))) {
+        return None;
+    }
+    AngleLine2::new(TURN, axis, start, sense, other, 0.0)
+        .ok()
+        .map(Curve2::AngleLine)
 }
 
 /// The generator parameters a rim at height `h` and radius `rho` about the axis may be at:

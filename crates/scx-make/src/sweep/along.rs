@@ -54,7 +54,7 @@
 use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
+use scx_brep::{Document, EdgeId, EdgeUse, FaceId, Fin, LoopRecord, UseGeom, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
 use scx_num::certified::{Bounded, Verdict, gamma};
@@ -66,7 +66,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
-use scx_planar::Segment;
+use scx_planar::{LoopId, Region, Segment, SegmentRef};
 use scx_surface::{
     Carry, Cone, Cylinder, Generator, PathMotion, Plane, Procedural, ProceduralError, Surface,
     SurfaceError, Sweep,
@@ -137,6 +137,7 @@ struct Round {
 
 /// One edge of a vertex's path along the walls: the face's `u` at its parameter `t` is
 /// `u_at_zero + per t`, over `over`.
+#[derive(Clone)]
 struct Rail {
     edge: EdgeId,
     u_at_zero: f64,
@@ -144,11 +145,21 @@ struct Rail {
     over: Extent1d,
 }
 
+/// A pinch of the region (`Region::with_pinches`): its point in the profile's plane, its
+/// vertices at the path's two ends, and its path, made by the first loop through it.
+struct Pin {
+    at: Point2,
+    ends: [VertexId; 2],
+    rail: Option<Vec<Rail>>,
+}
+
 /// A profile loop: its walls in the stored order, its vertices' points at the start and
 /// at the end (vertex `i` at the start of stored segment `i`), and where each wall goes in
 /// [`SweepFaces::walls`].
 struct Lp {
     walls: Vec<Wall>,
+    /// its vertices in the profile's plane: a pinch among them is shared with the loops there
+    at: Vec<Point2>,
     starts: Vec<Point3>,
     ends: Vec<Point3>,
     given: Vec<usize>,
@@ -233,6 +244,15 @@ pub(super) fn build(
     // each arc's axis (PF1788).
     short_pieces(profile, &lift, path, (at, placed), zone)?;
     let chain = matches!(profile, Profile::Chain(_));
+    // A region's pinches (`Region::with_pinches`, PF1656): each loop's vertex there is one
+    // vertex at each end and one path, shared by every wall through the pinch, its fins put in
+    // radial order once the faces are made (as the extrusion's uprights, `extrude::Pins`).
+    // The walls there are all procedural: no band or round wall, whose rims and paths are
+    // their own.
+    let pinched = match profile {
+        Profile::Region(r) if !r.pinches().is_empty() => Some(r),
+        _ => None,
+    };
 
     // A parallel profile's sections lie in parallel planes the path crosses one way, so no
     // two meet; one square to the path turns about an arc's axis, which it must not reach.
@@ -313,6 +333,7 @@ pub(super) fn build(
                     // and scaled circle's surface, when it stays short of a whole turn about
                     // the axis over the length (its uv one sheet of the surface).
                     let axial = (straight
+                        && pinched.is_none()
                         && !(parallel || oblique)
                         && fmath::hypot(centre.x, centre.y) <= zone
                         && angle + shape.twist.abs() < TAU)
@@ -346,6 +367,7 @@ pub(super) fn build(
                     let b = v * (radius * turn.sign());
                     let a = u * radius;
                     let round = (straight
+                        && pinched.is_none()
                         && !(parallel || oblique)
                         && fmath::hypot(centre.x, centre.y) <= zone)
                         .then_some(Round {
@@ -416,12 +438,8 @@ pub(super) fn build(
         if let (true, Some(first), Some(last)) = (open, segments.first(), last) {
             tips.extend([lift(first.start()), lift(last)]);
         }
-        let starts: Vec<Point3> = segments
-            .iter()
-            .map(Segment::start)
-            .chain(last)
-            .map(lift)
-            .collect();
+        let at: Vec<Point2> = segments.iter().map(Segment::start).chain(last).collect();
+        let starts: Vec<Point3> = at.iter().copied().map(lift).collect();
         let ends: Vec<Point3> = segments
             .iter()
             .map(Segment::start)
@@ -431,6 +449,7 @@ pub(super) fn build(
         let given = (0..n).map(|i| given(id, turned, n, i).segment).collect();
         loops.push(Lp {
             walls,
+            at,
             starts,
             ends,
             given,
@@ -458,6 +477,10 @@ pub(super) fn build(
     let mut faces = Vec::with_capacity(loops.len());
     let mut start_rims: Vec<Vec<EdgeId>> = Vec::with_capacity(loops.len());
     let mut end_rims: Vec<Vec<EdgeId>> = Vec::with_capacity(loops.len());
+    // each pinch's vertices at the two ends and its path, made by the first loop through it
+    let mut pins: Vec<Pin> = Vec::new();
+    // each loop's faces in its own (the region's) segment order, for the pinches' fins
+    let mut ring_faces: Vec<Vec<FaceId>> = Vec::with_capacity(loops.len());
     for lp in &loops {
         if let ([w], [g]) = (lp.walls.as_slice(), lp.given.as_slice())
             && let Some(r) = w.round
@@ -497,9 +520,23 @@ pub(super) fn build(
         }
         let mut v0: Vec<VertexId> = Vec::with_capacity(nv);
         let mut v1: Vec<VertexId> = Vec::with_capacity(nv);
-        for (a, b) in lp.starts.iter().zip(&lp.ends) {
-            v0.push(asm.vertex(*a)?);
-            v1.push(asm.vertex(*b)?);
+        for ((a, b), q) in lp.starts.iter().zip(&lp.ends).zip(&lp.at) {
+            let pin = pinched.is_some_and(|r| r.pinches().contains(q));
+            let [first, last] = if let Some(p) = pins.iter().find(|p| p.at == *q) {
+                p.ends
+            } else {
+                let ends = [asm.vertex(*a)?, asm.vertex(*b)?];
+                if pin {
+                    pins.push(Pin {
+                        at: *q,
+                        ends,
+                        rail: None,
+                    });
+                }
+                ends
+            };
+            v0.push(first);
+            v1.push(last);
         }
         let at = |v: &[VertexId], i: usize| {
             v.get(i % nv.max(1))
@@ -549,6 +586,15 @@ pub(super) fn build(
                 wall.range.min()
             };
             let (first, last) = (at(&v0, j)?, at(&v1, j)?);
+            // a pinch's path, made once (every motion's path of the one point)
+            let pin = lp
+                .at
+                .get(j % nv.max(1))
+                .and_then(|q| pins.iter().position(|p| p.at == *q));
+            if let Some(rail) = pin.and_then(|k| pins.get(k)).and_then(|p| p.rail.clone()) {
+                paths.push(rail);
+                continue;
+            }
             let rail = if let Some(pieces) = motion.rail(wall.generator.point(v)) {
                 let k = pieces.len();
                 let mut out = Vec::with_capacity(k);
@@ -595,6 +641,9 @@ pub(super) fn build(
                     }]
                 }
             };
+            if let Some(p) = pin.and_then(|k| pins.get_mut(k)) {
+                p.rail = Some(rail.clone());
+            }
             paths.push(rail);
         }
         let mut rims0 = Vec::with_capacity(n);
@@ -615,6 +664,7 @@ pub(super) fn build(
             rims1.push(asm.edge(w.end.clone(), w.range, ends1)?);
         }
         let mut per: Vec<Option<FaceId>> = vec![None; n];
+        let mut ring = Vec::with_capacity(n);
         for (i, (w, s)) in lp.walls.iter().zip(&surfaces).enumerate() {
             let pc = |o: Point2, d: Vec2, iv: Extent1d| -> Result<UseGeom, MakeError> {
                 Ok(UseGeom::Pcurve {
@@ -661,6 +711,7 @@ pub(super) fn build(
                     band.rim(ax, at_lo, 0.0)?,
                 ));
                 let face = asm.face_records(band.surface, vec![LoopRecord::new(uses)])?;
+                ring.push(face);
                 let slot = lp
                     .given
                     .get(i)
@@ -690,6 +741,7 @@ pub(super) fn build(
                 Surface::Procedural(Arc::clone(s)),
                 vec![LoopRecord::new(uses)],
             )?;
+            ring.push(face);
             let slot = lp
                 .given
                 .get(i)
@@ -704,6 +756,10 @@ pub(super) fn build(
         );
         start_rims.push(rims0);
         end_rims.push(rims1);
+        ring_faces.push(ring);
+    }
+    if let Some(region) = pinched {
+        pin_fins(&mut asm, region, &pins, &ring_faces, with)?;
     }
 
     let walls = vec![
@@ -749,6 +805,15 @@ pub(super) fn build(
             r.iter().map(|&e| (e, sense)).collect()
         }
     };
+    // A pinched region's caps are bounded by its walks (`Region::walks`): the loops meeting
+    // at a pinch are one loop of the cap through it, as the extrusion's caps are.
+    let (start_rims, end_rims) = match pinched {
+        Some(region) => (
+            walked(&region.walks(), &start_rims)?,
+            walked(&region.walks(), &end_rims)?,
+        ),
+        None => (start_rims, end_rims),
+    };
     let start_loops: Vec<Vec<(EdgeId, Sense)>> = start_rims
         .iter()
         .map(|r| ring(r, !with, Sense::Forward))
@@ -769,6 +834,80 @@ pub(super) fn build(
             basis: None,
         },
     })
+}
+
+/// The rims along a region's walks ([`scx_planar::Region::walks`]): each step's segment's
+/// rim, `rims` each loop's in its segment order, outer loop first.
+fn walked(walks: &[Vec<SegmentRef>], rims: &[Vec<EdgeId>]) -> Result<Vec<Vec<EdgeId>>, MakeError> {
+    walks
+        .iter()
+        .map(|walk| {
+            walk.iter()
+                .map(|at| {
+                    rims.get(loop_index(at.in_loop))
+                        .and_then(|r| r.get(at.segment))
+                        .copied()
+                        .ok_or(MakeError::Defect(Defect::Interval))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A loop's place among a region's loops: the outer loop first, then the holes.
+const fn loop_index(id: LoopId) -> usize {
+    match id {
+        LoopId::Outer => 0,
+        LoopId::Hole(h) => h + 1,
+    }
+}
+
+/// Puts the fins of each pinch's path in radial order: the order of the segments round the
+/// pinch that the region certified ([`scx_planar::Region::pinch_rays`]), each segment's wall
+/// in `ring_faces` (each loop's faces in its segment order, outer loop first). A wall goes
+/// along its generator's start's path forward and its end's back; a generator runs with its
+/// segment when `with`, so a segment leaving the pinch uses the path forward then, an
+/// arriving one back, and the other way round against it. Every edge of a path runs along
+/// the path, which leaves the plane to the side its normal faces unless `with` (`with` is a
+/// profile drawn facing back): counter-clockwise about the normal is counter-clockwise about
+/// the path then, else the order is turned.
+fn pin_fins(
+    asm: &mut Assembly<'_>,
+    region: &Region,
+    pins: &[Pin],
+    ring_faces: &[Vec<FaceId>],
+    with: bool,
+) -> Result<(), MakeError> {
+    for (k, q) in region.pinches().iter().enumerate() {
+        let rail = pins
+            .iter()
+            .find(|p| p.at == *q)
+            .and_then(|p| p.rail.as_ref())
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let mut fins = region
+            .pinch_rays(k)
+            .into_iter()
+            .map(|(at, leaving)| {
+                let face = *ring_faces
+                    .get(loop_index(at.in_loop))
+                    .and_then(|r| r.get(at.segment))
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
+                let sense = if leaving == with {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                };
+                Ok(Fin { face, sense })
+            })
+            .collect::<Result<Vec<_>, MakeError>>()?;
+        if with {
+            fins.reverse();
+        }
+        for r in rail {
+            asm.set_fins(r.edge, fins.clone())?;
+        }
+    }
+    Ok(())
 }
 
 /// The wall of a whole circle centred on a straight path's line ([`Round`]), the path along

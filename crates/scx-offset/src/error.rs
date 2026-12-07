@@ -534,8 +534,10 @@ pub enum OffsetError {
         /// The overshoot, millimetres, zero or more.
         short: f64,
     },
-    /// The offset of a body that is not convex leaves no solid: its moved faces wind round
-    /// nothing (research 80 `OF3b`). How far short is not measured.
+    /// The offset leaves no solid where how far short is not measured: the moved faces of a
+    /// body that is not convex wind round nothing (research 80 `OF3b`), or a body proved the
+    /// intersection of its faces' sides, a sphere among them, is moved in until its moved
+    /// sides hold nothing (PF1947, `crate::terms::inset`).
     NoSolid,
     /// Valid input this build cannot offset.
     Unsupported(OffsetUnsupported),

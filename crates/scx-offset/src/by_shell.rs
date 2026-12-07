@@ -216,7 +216,9 @@ const fn vanishes(e: &OffsetError) -> bool {
 }
 
 /// `body` offset as [`offset_faces_by`] does, shell by shell where it is a solid with
-/// cavities and every face is asked at one distance (module docs).
+/// cavities and every face is asked at one distance (module docs). A body without cavities
+/// so asked inward with [`Join::Extend`] that is proved the intersection of its faces' sides
+/// is the intersection of the moved sides (`crate::terms::inset`, PF1947).
 pub(crate) fn offset_faces_by_shell(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -228,6 +230,17 @@ pub(crate) fn offset_faces_by_shell(
     };
     let found = cavities(body);
     if found.is_empty() {
+        // A body proved to be the intersection of its faces' sides, moved inward with the
+        // faces extended, is the intersection of the moved sides (PF1947, `crate::terms`).
+        // perf: the reading's certificate and the moved term are Booleans: a body the join
+        // built before costs about 8x main here (block in ball at 0.5: 33.8M -> 280.7M
+        // instructions; cut ball: 3.6M -> 27.6M), still under 0.01x the pin's solid offset.
+        if join == Join::Extend
+            && d.mm() < 0.0
+            && let Some(done) = crate::terms::inset(body, d.mm(), cx)?
+        {
+            return Ok(done);
+        }
         return offset_faces_by(body, asks, join, cx);
     }
     let (solid, cut) = outer(body, &found, cx)?;

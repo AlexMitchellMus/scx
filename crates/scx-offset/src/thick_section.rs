@@ -143,7 +143,9 @@ pub(crate) fn revolved(
             }
         }
     }
-    let (brep, changes) = transplant(body, &turned.body, &origins, cx)?;
+    // Unchanged by PF1947's typed transplant: a defect here still reads as `None`, as before
+    // (this route's own `Option`, thicken's caller; not widened in this slice).
+    let (brep, changes) = transplant(body, &turned.body, &origins, cx).ok()?;
     Some(Done::new(brep, changes, Report::empty(budget.used())))
 }
 

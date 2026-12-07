@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
-use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use super::super::plane::boundary_plane;
+use super::super::plane::{NotOneCurve, boundary_plane, one_curve};
 use super::super::{CurveBound, End, Ends, Rim};
 use super::{run, zone};
 
@@ -322,5 +322,138 @@ fn rims_whose_weights_are_a_rounding_apart_are_one_rim() {
     let other = arc_band([0.0, -0.5, -1.0], 0.5 * w);
     for pair in [[up.clone(), other.clone()], [other, up.clone()]] {
         assert!(plane(&pair).is_none_or(|t| t.branches.is_empty()));
+    }
+}
+
+/// A biquadratic-across band like [`band`] whose rim at `v = 0` runs along `u` on the knots
+/// `ku` with the plane points `arch`, over the `u` domain of `ku`.
+fn band_on(z: [f64; 3], ku: &[f64], degree: usize, arch: &[[f64; 2]]) -> (Surface, Extent2d) {
+    let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let ku = KnotVector::new(degree, ku.to_vec()).unwrap();
+    let (lo, hi) = (ku.knots()[0], *ku.knots().last().unwrap());
+    let mut pts = Vec::new();
+    for xy in arch {
+        for zj in z {
+            pts.push([xy[0], xy[1], zj]);
+        }
+    }
+    let n = NurbsSurface::new(ku, kv, Net::new(arch.len(), 3, pts).unwrap(), None).unwrap();
+    (
+        Surface::Nurbs(Arc::new(n)),
+        Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap(),
+    )
+}
+
+/// The lower bands whose rim is [`band`]'s arch `y = 0.3 (1 - x^2)`, `z = 0`, on other knots:
+/// with the knot `1/2` inserted, raised to degree 3, over `[0, 2]` and over `[5, 6]`, and with
+/// the knot inserted over `[0, 4]`.
+fn other_knots() -> Vec<(&'static str, (Surface, Extent2d))> {
+    let z = [0.0, -0.5, -1.0];
+    let arch = [[-1.0, 0.0], [0.0, 0.6], [1.0, 0.0]];
+    let refined = [[-1.0, 0.0], [-0.5, 0.3], [0.5, 0.3], [1.0, 0.0]];
+    let third = 1.0 / 3.0;
+    let raised = [[-1.0, 0.0], [-third, 0.4], [third, 0.4], [1.0, 0.0]];
+    vec![
+        (
+            "refined",
+            band_on(z, &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0], 2, &refined),
+        ),
+        (
+            "raised",
+            band_on(z, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], 3, &raised),
+        ),
+        (
+            "scaled",
+            band_on(z, &[0.0, 0.0, 0.0, 2.0, 2.0, 2.0], 2, &arch),
+        ),
+        (
+            "shifted",
+            band_on(z, &[5.0, 5.0, 5.0, 6.0, 6.0, 6.0], 2, &arch),
+        ),
+        (
+            "refined and scaled",
+            band_on(z, &[0.0, 0.0, 0.0, 2.0, 4.0, 4.0, 4.0], 2, &refined),
+        ),
+    ]
+}
+
+/// Bands sharing their rim in `z = 0` whose rims are one curve on different knots (refined,
+/// raised a degree, the domain scaled or shifted) meet along it, as on one knot vector: one
+/// branch, each pcurve the rim's iso line, mapped onto the arch's closed form. Both orders.
+#[test]
+fn rims_of_one_curve_on_different_knots_are_one_rim() {
+    let up = band([0.0, 0.5, 1.0], 0.0, None);
+    for (name, down) in other_knots() {
+        for pair in [[up.clone(), down.clone()], [down.clone(), up.clone()]] {
+            let t = plane(&pair).unwrap_or_else(|| panic!("{name}: the plane test answers"));
+            assert_eq!(t.branches.len(), 1, "{name}");
+            assert!(t.touches.is_empty() && t.nodes.is_empty(), "{name}");
+            let b = &t.branches[0];
+            assert!(b.certificate.curve.to_surfaces().mm() <= 0.25 * zone().mm());
+            let (lo, hi) = (b.curve.knots()[0], *b.curve.knots().last().unwrap());
+            for j in 0..=16 {
+                let s = lo + (hi - lo) * f64::from(j) / 16.0;
+                let p = b.curve.point(s, Approach::Above).unwrap();
+                // On the arch y = 0.3 (1 - x^2) in the plane z = 0.
+                assert!(
+                    (p[1] - 0.3 * (1.0 - p[0] * p[0])).abs() < 1e-14 && p[2] == 0.0,
+                    "{name}: {p:?}"
+                );
+                for (side, pc) in pair.iter().zip(&b.pcurves) {
+                    let uv = pc.point(s);
+                    assert!(uv.y == 0.0, "{name}: the pcurve leaves the rim at {uv:?}");
+                    let q = side.0.point(uv);
+                    let gap = dist([q.x, q.y, q.z], p);
+                    assert!(gap < 1e-14, "{name}: pcurve {gap}");
+                }
+            }
+        }
+    }
+}
+
+/// The rims of two bands as curves (their `v = 0` sides).
+fn rims_of(a: &(Surface, Extent2d), b: &(Surface, Extent2d)) -> [NurbsCurve<3>; 2] {
+    [a, b].map(|(s, _)| {
+        let Surface::Nurbs(n) = s else { panic!() };
+        n.iso(ParamAxis::V, 0.0).unwrap()
+    })
+}
+
+/// Rims on different knots that are not one curve are refused with the reason: a domain
+/// whose knots do not map exactly (`0.3` over `[0, 3]` onto `0.1` over `[0, 1]`), and an arch
+/// that is another parabola (its top at `0.35`, raised a degree).
+#[test]
+fn rims_on_different_knots_that_are_not_one_curve_are_refused() {
+    let z = [0.0, -0.5, -1.0];
+    let arch = [[-1.0, 0.0], [-0.8, 0.12], [0.8, 0.12], [1.0, 0.0]];
+    let tenth = band_on(z, &[0.0, 0.0, 0.0, 0.1, 1.0, 1.0, 1.0], 2, &arch);
+    let thirds = band_on(z, &[0.0, 0.0, 0.0, 0.3, 3.0, 3.0, 3.0], 2, &arch);
+    let [a, b] = rims_of(&tenth, &thirds);
+    assert_eq!(
+        one_curve(&a, &b, zone().mm()).unwrap_err(),
+        NotOneCurve::Map
+    );
+    let up = band([0.0, 0.5, 1.0], 0.0, None);
+    let third = 1.0 / 3.0;
+    let higher = [
+        [-1.0, 0.0],
+        [-third, 0.35 * 4.0 / 3.0],
+        [third, 0.35 * 4.0 / 3.0],
+        [1.0, 0.0],
+    ];
+    let other = band_on(z, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], 3, &higher);
+    let [a, b] = rims_of(&up, &other);
+    assert_eq!(
+        one_curve(&a, &b, zone().mm()).unwrap_err(),
+        NotOneCurve::Apart
+    );
+    for pair in [[up.clone(), other.clone()], [other, up]] {
+        assert!(plane(&pair).is_none_or(|t| t.branches.is_empty()));
+    }
+    // The same curve on the mapped knots is one curve, with its bound.
+    for (name, down) in other_knots() {
+        let [a, b] = rims_of(&band([0.0, 0.5, 1.0], 0.0, None), &down);
+        let one = one_curve(&a, &b, zone().mm()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(one.gap <= 1e-14, "{name}: {}", one.gap);
     }
 }

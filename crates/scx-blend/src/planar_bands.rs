@@ -866,7 +866,13 @@ fn on_face(
     Ok(face_holds(body, face, found.at, budget, stop)?.then_some(found))
 }
 
-/// Whether `p` is on `face` ([`scx_bodyq::face_contains`]); a face it cannot place is not.
+/// Whether `p` is on `face` ([`scx_bodyq::face_contains`]; the pin's `sample_off_face`,
+/// negated).
+///
+/// # Errors
+///
+/// A stop and a spent budget as themselves; any other answer of the query refuses
+/// [`InsertError::BandSample`], as the pin propagates the classification's error.
 pub(crate) fn face_holds(
     body: &Brep,
     face: FaceId,
@@ -874,17 +880,13 @@ pub(crate) fn face_holds(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
-    use scx_num::error::ErrorKind;
-    match scx_bodyq::face_contains(body, face, p, budget, stop) {
-        Ok(on) => Ok(on),
-        Err(e) => match e.kind() {
-            ErrorKind::Cancelled => Err(InsertError::Stopped),
-            ErrorKind::Exhausted => Err(InsertError::Exhausted(scx_num::budget::Exhausted {
-                limit: budget.limit(),
-            })),
-            _ => Ok(false),
-        },
-    }
+    scx_bodyq::face_contains(body, face, p, budget, stop).map_err(|cause| match cause {
+        scx_bodyq::BodyqError::Cancelled => InsertError::Stopped,
+        scx_bodyq::BodyqError::Exhausted { limit } => {
+            InsertError::Exhausted(scx_num::budget::Exhausted { limit })
+        }
+        cause => InsertError::BandSample { face, cause },
+    })
 }
 
 /// Exact real algebraic intervals of the parallel family's parameter (the pin's
