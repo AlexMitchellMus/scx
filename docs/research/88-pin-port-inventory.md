@@ -51781,6 +51781,37 @@ Each of the five pin PRs was read with its tests and run in scx. Each fix patche
 | #23576 | merge driver (coincident tubes, mirrored curved walls), enclosure (multi-turn coil), sweep bridges | bridges: nurbs slice 26; `tighten_monotone`: as built above; joins already present; the coil is PF1732 | `scx-boolean` `flush_joins` (new file: tubes end to end, coaxial and tilted 1 degree; mirrored tabs on a hollow cylinder's inner wall; one at a time and `boolean_all`); `scx-make` `screw::a_lead_screw_coil_of_281_turns_is_refused_too_fine`. **PF1732:** scx refuses the 281-turn coil `TooFine { spans: 12001 }` because `procedural/screw.rs` `MAX_SPANS` (12 000) caps the whole wall; ruled (a), a per-turn bound. The test holds the refusal; the pin builds it. Not portable: `crates/engine` and `crates/kernel` tests (SolidCraft app and SMLib adapter, not kernel) |
 
 sampled: none added (PF1731's 2 findings are scx-check's existing `Owed::TrimShape` readings on the cut). retries: none. slow-downs: none (no kernel change). solidcore bugs: none.
+
+## PF1689 mass-perf1 slice 2 as built (12-06)
+
+SolidCraft's slow mass on procedural walls was mostly `scx_bodyq::tight_body_box`, which SolidCraft calls on every body it measures (a coil: build 8 ms, box 9 s). The box's search for each face's extreme along an axis (`tight::interior_max`) splits a cell until it is monotone (`du` or `dv` excludes zero) or its range is narrower than the tolerance. For a procedural surface that is not a closed form, `Surface::along` (`enclose::procedural_along`) gave `du = dv = whole`, and a range never narrower than the net's range widened by twice its bound. So no cell could be proved monotone, and every cell near an extreme was halved down to the depth cap.
+
+`procedural_along` now meets that range with one read from the definition (`definition_along`). For each part (cut at `Procedural::cuts`) it encloses `S_u` and `S_v`, and the mean-value range `d . S(m) + (d . S_u)[-hu, hu] + (d . S_v)[-hv, hv]` about the part's middle. The generator's point and derivatives come from its interval jet:
+
+- **Screw sweep:** `Screw::partials_over`, as `screw_normal` reads it.
+- **Revolution, extrusion, path sweep:** the placing formula (`Procedural::placed`) read in `D1<Ivl>`, with the generator's point carrying its derivative.
+- **Drafted wall:** `DraftWall::column_over`, its line `g + v (k + t n)` with `n' = (k x G'' - n (n . k x G'')) / |k x G'|`, and `G'` and `G''` from `jet_over::<Ivl, 2>`.
+
+The definition's own evaluation in `D1` is not used. A screw's turn (`atan_in`) and a NURBS generator over several spans (`point_over`'s control-point hull) are enclosed from their range's ends, and these pass no partials (S_u came out about 0 on a coil). The offset's base read (`offset.rs`, `base_eval::<D1<T>>`) may meet the same gap: this was reported to the coordinator, not fixed here.
+
+`tight_body_box`, the box call alone, on one host and one pinned core. Release times and `instructions:u` (the run less the same run without the box) are given for three cases, against the pin's `Body::bounds` (`SmBrep::CalculateTightBoundingBox`, release, same host) on the same shapes. The other cases are debug-build seconds:
+
+| case | main | branch | pin |
+|---|---|---|---|
+| coil (2 mm circle 20 out, pitch 8, 3 turns) | 5.98 s, 114e9 | 0.037 s, 0.66e9 | 0.0044 s |
+| square-section screw (pitch 4, 5 turns) | > 400 s | 0.111 s, 2.11e9 | 0.013 s |
+| tapered extrude of cubics (drafted walls) | > 400 s | 0.138 s, 2.70e9 | 0.0004 s |
+| screw with an edge on the axis (debug) | > 120 s | 0.05 s | |
+| twisted square along a line (debug) | > 120 s | 0.007 s | |
+| barrel, a rational revolution (debug) | > 120 s | 0.02 s | |
+| half revolve of two cubics (debug) | > 300 s | 0.02 s | |
+
+The boxes are the same or tighter (the coil's z: -2.0000148 -> -2.00001, its closed form -2 less the box pad of 1e-5). The branch is still about 8x the pin on the screws and about 350x on the drafted walls: the search still splits each face's cells to the tolerance near every extreme, while the pin boxes its fitted B-spline faces. That is left for a later slice.
+
+- tests: added `a_walls_slopes_hold_and_its_range_closes_below_the_net_bound` (scx-surface enclose): a coil, a twisted path sweep, a two-span cubic revolution and a drafted cubic wall. The range, `S_u` and `S_v` hold at samples over the whole domain and over a half, and a small box's range is the surface's sampled spread to 1%. Also added `a_coil_and_a_screw_are_boxed_to_their_closed_forms` (scx-paths helix). None removed.
+- sampled: none. retries: none. solidcore bugs: none.
+- slow-downs: none. Each `along` on a procedural part does one more interval evaluation of the definition; the searches above stop instead of running to depth 60.
+- pin-shape: none.
 ## PF1661 as built (12-06, blend-runout1 slice 1): the round run out through a wall a hair off tangent
 
 `pt-d09793dc91925ffa` and its mirror `pt-b64f1088c62516f3` are the pin's
