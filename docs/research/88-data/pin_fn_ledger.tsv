@@ -362,23 +362,23 @@ solidcore::curve::spline_projection::project_curve_within	solidcore-kernel	curve
 solidcore::curve::spline_projection::edge_ends	solidcore-kernel	curve/spline_projection.rs	584	29	planar	not-needed		JUDGED	PI-ledger	area-swap-proj1-2 (12-06): an scx edge curve ends on its vertices within the body accuracy (a Brep invariant) and every read takes the curve own ends, so a curve stopping short of its vertex (#25446) is already read between its ends
 solidcore::curve::spline_projection::end_tangent_circle_projection	solidcore-kernel	curve/spline_projection.rs	680	65	planar	ported	scx_planar::sketch_projection::end_tangent_circle	JUDGED	PI-ledger	area-swap-proj1-2 (12-06): whole (#26625); its circular_boundary certificate is support_arc (on_circle + arc_sweep); ends are the curve own; Budget+Stop
 solidcore::curve::spline_projection::has_parallel_projection_within	solidcore-kernel	curve/spline_projection.rs	762	21	planar	ported	scx_planar::sketch_projection::has_parallel_projection	JUDGED	PI-ledger	area-swap-proj1-1 (12-06): whole; one entry with the plain form, Budget+Stop args (as project_curve_within)
-solidcore::develop::cells::on_span	solidcore-kernel	develop/cells.rs	72	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::parts	solidcore-kernel	develop/cells.rs	85	16	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::lines	solidcore-kernel	develop/cells.rs	103	12	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::span_where	solidcore-kernel	develop/cells.rs	117	6	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::span_ending_at	solidcore-kernel	develop/cells.rs	125	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::span_starting_at	solidcore-kernel	develop/cells.rs	130	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::closed_span	solidcore-kernel	develop/cells.rs	137	23	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::inside	solidcore-kernel	develop/cells.rs	163	5	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::near_side	solidcore-kernel	develop/cells.rs	170	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::far_side	solidcore-kernel	develop/cells.rs	179	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::span_or_refuse	solidcore-kernel	develop/cells.rs	184	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::coord	solidcore-kernel	develop/cells.rs	189	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::coordinate_at	solidcore-kernel	develop/cells.rs	198	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::last_true	solidcore-kernel	develop/cells.rs	207	13	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::first_true	solidcore-kernel	develop/cells.rs	222	13	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::coordinate_parts	solidcore-kernel	develop/cells.rs	238	176	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::cells::merge	solidcore-kernel	develop/cells.rs	417	54	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::develop::cells::on_span	solidcore-kernel	develop/cells.rs	72	3	sheetmetal	ported	scx_sheetmetal::cells::on_span		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): ported as written
+solidcore::develop::cells::parts	solidcore-kernel	develop/cells.rs	85	16	sheetmetal	ported	scx_sheetmetal::cells::parts		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): takes the NurbsSurface<3> knots and a [t0, t1] range; typed CellRefusal; no cancellation (bounded: six levels of at most 64 cuts)
+solidcore::develop::cells::lines	solidcore-kernel	develop/cells.rs	103	12	sheetmetal	ported	scx_sheetmetal::cells::Knots::lines		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): a method of the knot direction
+solidcore::develop::cells::span_where	solidcore-kernel	develop/cells.rs	117	6	sheetmetal	ported	scx_sheetmetal::cells::Knots::span_where		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): a method of the knot direction
+solidcore::develop::cells::span_ending_at	solidcore-kernel	develop/cells.rs	125	3	sheetmetal	ported	scx_sheetmetal::cells::Knots::span_ending_at		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): a method of the knot direction
+solidcore::develop::cells::span_starting_at	solidcore-kernel	develop/cells.rs	130	3	sheetmetal	ported	scx_sheetmetal::cells::Knots::span_starting_at		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): a method of the knot direction
+solidcore::develop::cells::closed_span	solidcore-kernel	develop/cells.rs	137	23	sheetmetal	ported	scx_sheetmetal::cells::Knots::closed_span		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): a method of the knot direction
+solidcore::develop::cells::inside	solidcore-kernel	develop/cells.rs	163	5	sheetmetal	ported	scx_sheetmetal::cells::inside		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): error-free product by scx_num::eft::two_prod
+solidcore::develop::cells::near_side	solidcore-kernel	develop/cells.rs	170	7	sheetmetal	ported	scx_sheetmetal::cells::Knots::near_side		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): a method of the knot direction
+solidcore::develop::cells::far_side	solidcore-kernel	develop/cells.rs	179	3	sheetmetal	ported	scx_sheetmetal::cells::Knots::far_side		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): a method of the knot direction
+solidcore::develop::cells::span_or_refuse	solidcore-kernel	develop/cells.rs	184	3	sheetmetal	ported	scx_sheetmetal::cells::span_or_refuse		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): ported as written
+solidcore::develop::cells::coord	solidcore-kernel	develop/cells.rs	189	7	sheetmetal	replaced	scx_sheetmetal::cells::OnPiece::value_and_slope		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): the coordinate of a jet from scx_nurbs::NurbsCurve::jet_on_piece
+solidcore::develop::cells::coordinate_at	solidcore-kernel	develop/cells.rs	198	7	sheetmetal	replaced	scx_sheetmetal::cells::OnPiece::value		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): scx_nurbs::NurbsCurve::jet_on_piece (new public wrapper of jet_span) instead of curve_derivs_over
+solidcore::develop::cells::last_true	solidcore-kernel	develop/cells.rs	207	13	sheetmetal	ported	scx_sheetmetal::cells::last_true		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): ported as written
+solidcore::develop::cells::first_true	solidcore-kernel	develop/cells.rs	222	13	sheetmetal	ported	scx_sheetmetal::cells::first_true		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): ported as written
+solidcore::develop::cells::coordinate_parts	solidcore-kernel	develop/cells.rs	238	176	sheetmetal	ported	scx_sheetmetal::cells::coordinate_parts		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): the monotone cut split out as monotone_cut; controls read by OnPiece::controls
+solidcore::develop::cells::merge	solidcore-kernel	develop/cells.rs	417	54	sheetmetal	ported	scx_sheetmetal::cells::merge		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): ported as written; Part has named fields
 solidcore::develop::chart::fail	solidcore-kernel	develop/chart.rs	109	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::chart::not_developable	solidcore-kernel	develop/chart.rs	113	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::chart::finite3	solidcore-kernel	develop/chart.rs	118	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
