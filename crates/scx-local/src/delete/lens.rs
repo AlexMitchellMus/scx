@@ -17,7 +17,7 @@
 //! it runs on round its whole period from that point; where it is two (a second lens on the
 //! rim deleted first, research 88 "offset port slice 18 as built"), each runs on to it.
 //!
-//! **Not a lens.** A NURBS neighbour: `None`, for the extended-surface rebuild.
+//! **Not a lens.** A NURBS or procedural neighbour: `None`, for the extended-surface rebuild.
 //!
 //! **Not built.** One spoke at both junctions without a seam inside a run, more than one
 //! vertex inside the runs, spokes on two curves or on a curve with no period:
@@ -57,9 +57,13 @@ pub(super) fn close(
             .face(r.face)
             .ok_or_else(|| absent(r.face.into()))?
             .surface();
-        // A NURBS neighbour is not a lens's: the pin's extended-surface rebuild takes the
-        // cycle ([`super::extended`], a NURBS face round its whole turn among others, PF1239).
-        if matches!(s, scx_surface::Surface::Nurbs(_)) {
+        // A NURBS or procedural neighbour is not a lens's: the pin's extended-surface rebuild
+        // takes the cycle ([`super::extended`], a face round its whole turn among others,
+        // PF1239).
+        if matches!(
+            s,
+            scx_surface::Surface::Nurbs(_) | scx_surface::Surface::Procedural(_)
+        ) {
             return Ok(None);
         }
         if !is_analytic(s) {
