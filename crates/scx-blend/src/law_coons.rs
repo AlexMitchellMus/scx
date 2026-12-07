@@ -92,65 +92,128 @@ pub(crate) struct Layout {
     ends: [End; 3],
 }
 
-/// The layout of the convex corner `corner` of three linear rolling-ball law rounds between
-/// planes, where exactly the four-sided shape holds (module docs); `None` otherwise (also
-/// where the three end balls are one, [`crate::law_ball`]'s).
-pub(crate) fn layout(
-    body: &Brep,
-    plan: &Plan,
-    asks: &[BlendAsk],
-    corner: &Corner,
-) -> Option<Layout> {
-    if corner.kind()
-        != (CornerKind::Meet {
-            bend: Some(Bend::Convex),
-        })
-        || !corner.others().is_empty()
-    {
-        return None;
+/// The three legs of a convex corner of linear rolling-ball law rounds (or a constant radius
+/// beside them) between planes, read from the asks and the edges: each leg's supports'
+/// inward normals, its centre-line offset `w` and its rails' crossings with the others on
+/// their shared supports (one 2 x 2 linear solve per support), each crossing inside both
+/// edges. One reader for the four-sided corner ([`layout`]) and the law hole
+/// ([`crate::law_hole`]).
+pub(crate) struct Legs {
+    pub(crate) rounds: [Leg; 3],
+    /// The inward normal of the support between the other two legs, by the third leg's
+    /// index.
+    normals: [Vec3; 3],
+    w: [Vec3; 3],
+    /// Each pair's stations at their crossing: (0, 1), (1, 2), (0, 2).
+    pairs: [(f64, f64); 3],
+    pub(crate) vertex: Point3,
+    pub(crate) tol: f64,
+}
+
+impl Legs {
+    /// The legs at `corner` (module docs); `None` where it is not a convex meet of three such
+    /// rounds, at least one a law, between planes, or a crossing is not inside its edges.
+    pub(crate) fn read(
+        body: &Brep,
+        plan: &Plan,
+        asks: &[BlendAsk],
+        corner: &Corner,
+    ) -> Option<Self> {
+        if corner.kind()
+            != (CornerKind::Meet {
+                bend: Some(Bend::Convex),
+            })
+            || !corner.others().is_empty()
+        {
+            return None;
+        }
+        let v = corner.vertex();
+        let [e0, e1, e2] = corner.blended() else {
+            return None;
+        };
+        let legs = [*e0, *e1, *e2].map(|e| leg(body, plan, asks, e, v));
+        let [Some(l0), Some(l1), Some(l2)] = legs else {
+            return None;
+        };
+        let legs = [l0, l1, l2];
+        // three radii are the constant-radius corner's (the setback route)
+        if !legs.iter().any(|l| l.law) {
+            return None;
+        }
+        let vertex = body.vertex(v)?.point();
+        let tol = body.resolution().approx().mm();
+        // the inward normal of the support through legs i and j, toward the third
+        let normal = |i: usize, j: usize| -> Option<Vec3> {
+            let (li, lj, lk) = (legs.get(i)?, legs.get(j)?, legs.get(3 - i - j)?);
+            let n = li.dir.cross(lj.dir).normalized()?.as_vec();
+            let side = n.dot(lk.dir);
+            (side.abs() > 1e-9).then(|| if side > 0.0 { n } else { -n })
+        };
+        let normals = [normal(1, 2)?, normal(0, 2)?, normal(0, 1)?];
+        let mut out = Self {
+            rounds: legs,
+            normals,
+            w: [Vec3::new(0.0, 0.0, 0.0); 3],
+            pairs: [(0.0, 0.0); 3],
+            vertex,
+            tol,
+        };
+        // w_i = (n_f + n_g) / (1 + n_f . n_g) over leg i's two supports
+        for i in 0..3 {
+            let (nf, ng) = (out.n(i, (i + 1) % 3)?, out.n(i, (i + 2) % 3)?);
+            *out.w.get_mut(i)? = (nf + ng) * (1.0 / (1.0 + nf.dot(ng)));
+        }
+        out.pairs = [out.cross(0, 1)?, out.cross(1, 2)?, out.cross(0, 2)?];
+        Some(out)
     }
-    let v = corner.vertex();
-    let [e0, e1, e2] = corner.blended() else {
-        return None;
-    };
-    let legs = [*e0, *e1, *e2].map(|e| leg(body, plan, asks, e, v));
-    let [Some(l0), Some(l1), Some(l2)] = legs else {
-        return None;
-    };
-    let legs = [l0, l1, l2];
-    // three radii are the constant-radius corner's (the setback route)
-    if !legs.iter().any(|l| l.law) {
-        return None;
+
+    /// The inward normal of the support between legs `i` and `j`.
+    pub(crate) fn n(&self, i: usize, j: usize) -> Option<Vec3> {
+        self.normals.get(3 - i - j).copied()
     }
-    let vertex = body.vertex(v)?.point();
-    let tol = body.resolution().approx().mm();
-    // the inward normal of the support through legs i and j, toward the third
-    let normal = |i: usize, j: usize| -> Option<Vec3> {
-        let (li, lj, lk) = (legs.get(i)?, legs.get(j)?, legs.get(3 - i - j)?);
-        let n = li.dir.cross(lj.dir).normalized()?.as_vec();
-        let side = n.dot(lk.dir);
-        (side.abs() > 1e-9).then(|| if side > 0.0 { n } else { -n })
-    };
-    // the face between legs i and j by the third leg's index, its inward normal
-    let normals = [normal(1, 2)?, normal(0, 2)?, normal(0, 1)?];
-    let n = |i: usize, j: usize| normals.get(3 - i - j).copied();
-    // w_i = (n_f + n_g) / (1 + n_f . n_g) over leg i's two supports
-    let mut w = [Vec3::new(0.0, 0.0, 0.0); 3];
-    for (i, wi) in w.iter_mut().enumerate() {
-        let (nf, ng) = (n(i, (i + 1) % 3)?, n(i, (i + 2) % 3)?);
-        *wi = (nf + ng) * (1.0 / (1.0 + nf.dot(ng)));
+
+    /// Leg `i`'s asked radius at station `s`.
+    pub(crate) fn radius(&self, i: usize, s: f64) -> Option<f64> {
+        let l = self.rounds.get(i)?;
+        Some(l.at_vertex + l.slope * s)
     }
-    let radius = |l: &Leg, s: f64| l.at_vertex + l.slope * s;
-    // leg i's foot on the support of normal nf at station s
-    let foot = |i: usize, nf: Vec3, s: f64| -> Option<Point3> {
-        let l = legs.get(i)?;
-        Some(vertex + l.dir * s + (*w.get(i)? - nf) * radius(l, s))
-    };
-    // the stations of legs i and j where their rails cross on their shared face
-    let cross = |i: usize, j: usize| -> Option<(f64, f64)> {
-        let nf = n(i, j)?;
-        let (li, lj) = (legs.get(i)?, legs.get(j)?);
-        let (ui, uj) = (*w.get(i)? - nf, *w.get(j)? - nf);
+
+    /// Leg `i`'s foot on the support of inward normal `nf` at station `s`.
+    pub(crate) fn foot(&self, i: usize, nf: Vec3, s: f64) -> Option<Point3> {
+        let l = self.rounds.get(i)?;
+        Some(self.vertex + l.dir * s + (*self.w.get(i)? - nf) * self.radius(i, s)?)
+    }
+
+    /// Leg `i`'s rail on the support of inward normal `nf`: its direction per unit station,
+    /// away from the vertex (the derivative of [`Self::foot`], the same at every station:
+    /// a linear law's rail on a plane is a line).
+    pub(crate) fn rail(&self, i: usize, nf: Vec3) -> Option<Vec3> {
+        let l = self.rounds.get(i)?;
+        Some(l.dir + (*self.w.get(i)? - nf) * l.slope)
+    }
+
+    /// Leg `i`'s ball centre at station `s` and its cone's unit axis (the centre line's
+    /// direction).
+    pub(crate) fn centre_line(&self, i: usize, s: f64) -> Option<(Point3, Vec3)> {
+        let (l, wi) = (self.rounds.get(i)?, *self.w.get(i)?);
+        Some((
+            self.vertex + l.dir * s + wi * self.radius(i, s)?,
+            (l.dir + wi * l.slope).normalized()?.as_vec(),
+        ))
+    }
+
+    /// How far leg `i`'s ball centre moves per unit station along its edge: `|d + k w|`.
+    pub(crate) fn speed(&self, i: usize) -> Option<f64> {
+        let l = self.rounds.get(i)?;
+        Some((l.dir + *self.w.get(i)? * l.slope).length())
+    }
+
+    /// The stations of legs `i` and `j` where their rails cross on their shared support,
+    /// each inside its edge with a radius above the tolerance.
+    fn cross(&self, i: usize, j: usize) -> Option<(f64, f64)> {
+        let nf = self.n(i, j)?;
+        let (li, lj) = (self.rounds.get(i)?, self.rounds.get(j)?);
+        let (ui, uj) = (*self.w.get(i)? - nf, *self.w.get(j)? - nf);
         // s (d_i + k_i u_i) - t (d_j + k_j u_j) = a_j u_j - a_i u_i, in the face's plane
         let p = li.dir + ui * li.slope;
         let q = -(lj.dir + uj * lj.slope);
@@ -161,12 +224,13 @@ pub(crate) fn layout(
         }
         let s = rhs.cross(q).dot(nf) / det;
         let t = p.cross(rhs).dot(nf) / det;
-        let inside = |l: &Leg, s: f64| s > 0.0 && s < l.length && radius(l, s) > tol;
+        let tol = self.tol;
+        let inside = |l: &Leg, s: f64| s > 0.0 && s < l.length && l.at_vertex + l.slope * s > tol;
         (inside(li, s) && inside(lj, t)).then_some((s, t))
-    };
-    // leg i's station at its crossing with leg j, by pair
-    let pairs = [cross(0, 1)?, cross(1, 2)?, cross(0, 2)?];
-    let st = |i: usize, j: usize| -> Option<f64> {
+    }
+
+    /// Leg `i`'s station at its crossing with leg `j`.
+    pub(crate) fn st(&self, i: usize, j: usize) -> Option<f64> {
         let (slot, first) = match (i, j) {
             (0, 1) => (0, true),
             (1, 0) => (0, false),
@@ -176,9 +240,25 @@ pub(crate) fn layout(
             (2, 0) => (2, false),
             _ => return None,
         };
-        let (s, t) = *pairs.get(slot)?;
+        let (s, t) = *self.pairs.get(slot)?;
         Some(if first { s } else { t })
-    };
+    }
+}
+
+/// The layout of the convex corner `corner` of three linear rolling-ball law rounds between
+/// planes, where exactly the four-sided shape holds (module docs); `None` otherwise (also
+/// where the three end balls are one, [`crate::law_ball`]'s).
+pub(crate) fn layout(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+) -> Option<Layout> {
+    let g = Legs::read(body, plan, asks, corner)?;
+    let tol = g.tol;
+    let n = |i: usize, j: usize| g.n(i, j);
+    let foot = |i: usize, nf: Vec3, s: f64| g.foot(i, nf, s);
+    let st = |i: usize, j: usize| g.st(i, j);
     let mut found = None;
     for (a, b) in [(0, 1), (1, 2), (0, 2)] {
         let k = 3 - a - b;
@@ -210,11 +290,8 @@ pub(crate) fn layout(
     let tb = foot(b, n_t, sb)?;
     let x = foot(a, n_t, st(a, b)?)?;
     let end = |i: usize, s: f64| -> Option<End> {
-        let (l, wi) = (legs.get(i)?, *w.get(i)?);
-        Some(End {
-            centre: vertex + l.dir * s + wi * radius(l, s),
-            axis: (l.dir + wi * l.slope).normalized()?.as_vec(),
-        })
+        let (centre, axis) = g.centre_line(i, s)?;
+        Some(End { centre, axis })
     };
     let mut ends = [end(k, sk)?; 3];
     for (i, s) in [(k, sk), (a, sa), (b, sb)] {
@@ -240,7 +317,7 @@ pub(crate) fn takes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner
 
 /// The exact rational quadratic of the circle arc about `centre` from `p` to `q` (less than
 /// a half turn), over `[0, 1]`, in homogeneous coordinates.
-fn arc_crv(centre: Point3, p: Point3, q: Point3) -> Result<Crv, CornerError> {
+pub(crate) fn arc_crv(centre: Point3, p: Point3, q: Point3) -> Result<Crv, CornerError> {
     let (wp, wq) = (p - centre, q - centre);
     let rr = wp.dot(wp);
     let cos = wp.dot(wq) / rr;
