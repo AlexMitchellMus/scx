@@ -59334,6 +59334,62 @@ the LB37-2 port).
   a pair with an inside sample beside the edge on the face refuses at the first, so the added
   queries are on samples off the face only.
 - solidcore bugs: none. pin-shape: none.
+## blend-roll14 port slice 1 as built (12-06): PF1545 part (b), the boss-foot round written into the faces
+
+Pin #17016 (`a_cylinder_foot_round_rolls_across_the_reported_six_section_loft`, `pt-45445d632c949c75#0`):
+the R1 concave round at the foot of a radius 6 boss on a six-section loft, whose rail on the loft's top
+(rail 0) leaves the top across the two sharp edges e31/e33 onto the faces rising beside it. Part (a)
+(BR13-1) made the creases traceable; this slice builds the round, following the pin's route
+(`trim_at_creases::trim_sheet_into`: the round traced whole on the continued supports, sectioned by the
+body's faces, the supports run on to it), written straight into the topology (no Boolean, the 12-06
+crease-W ruling). `scx_blend::crease_ring::ring`:
+
+- `creases`: certified `scx_ssi::general::intersect` of the round's sheet (its procedural surface read as
+  its net, the gap carried) with each face beside rail 0's support that shares an edge with it; one branch
+  each, both ends inverted onto rail 0 and onto the shared edge.
+- `notch`: each shared edge split at its crease's ends; the crease takes the middle piece's place in the
+  cut face. The crease edge records its certificate's distance from the intersection (1.83e-5 on f12),
+  each pcurve its residual (the round's widened by the net's gap), as the Boolean's imprint records a
+  traced branch.
+- `write` / `split_top`: rail 0 cut at the creases' ends and at the rib's vertex; the top loses the strip
+  inside the rail (the edge's use and the middles) and its kept uses close with rail 0's pieces into two
+  loops (the top and one new face).
+- `ring_wall`: rail 1 takes the edge's place on the cylinder, cut where it crosses the cylinder's seam
+  (`insert::crossing`, as the insert cuts a closed rail; an unproved crossing owes `RailEnd` on its vertex
+  exactly as there, through the shared `insert::owe_vertex`) and at its start; the seam's piece below goes
+  with the edge's vertex.
+- the round's face: rail 0's pieces and the creases in turn, the rib, rail 1, the rib back; fitted and
+  turned as `Insert::add_face` does, sides from rail 0's support.
+
+**Result.** Built, scx_check (import scope) clean, solid, record round trip exact. Volume
+80399.355445 vs the pin's 80399.356988 (rel 1.9e-8). Faces 18 as the pin; edges/vertices 48/32 against
+the pin's 47/31: the section at the edge's vertex ends 0.035 off the cylinder's seam, so rail 1 is cut at
+the seam as well as at the rib (one edge and one vertex more), as scx's insert writes any closed rail.
+The full-scope check leaves only undecided pairs: the round against its smooth joints and its 0.12 degree
+creases (Procedural, G-25 / PF1483 / PF1487) and two Unresolved loft pairs (f8/f10 at x = -50, f8/f16);
+it takes about 7 minutes, so the test uses the import scope.
+
+**Mapping.** `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease_ring::ring (partial:
+this closed boss-foot case; the rest as the row's note)`.
+
+**Cost** (instructions:u, one core, best of 3, the test process through the blend less the process that
+only loads the body; one host):
+
+| case | main 3534c5852 | branch | pin |
+|---|---|---|---|
+| #17016 round | 19.65e9, refused BL16 NotLine | 212.6e9 (about 10 s), built | 1.13 s wall (roll12); instructions not measured |
+
+Of the branch's ~10 s: the second plan on the continued supports 0.8 s, the certified net
+(`geom::faces`, NetFit::Exact) 6.1 s, the creases 1.6 s, `room` 0.5 s. About 9x the pin's wall time: a
+slow-down, declared (`// perf:` at the net call), SD row asked.
+
+**Tests.** `t_cylinder_foot_round` (the pin test, ported): built, volume to 1e-6 rel of the pin's,
+counts 18/48/32, import check clean and solid, record round trip. Count file line 311 blessed: `pt-45445d632c949c75#0 built - pin=built -` (was unsupported BL16 NotLine). t_rig passes locally.
+
+retries: none (diff checked: the only fallbacks are typed refusals). slow-downs: #17016 built at
+212.6e9 instructions:u (main refused at 19.65e9; pin 1.13 s wall), net fit 6.1 s of it; case-cost not
+run (per gate batch, by the coordinator). sampled: none new (an unproved seam crossing owes RailEnd on
+its vertex, the insert's existing rule). solidcore bugs: none. pin-shape: none.
 ## ledger-surface-10 port slice 1 as built (12-06)
 
 **The cover's boundary walk and domain margin** (the rest of the pin's `Surface::cover_coincident_surface_inner`).

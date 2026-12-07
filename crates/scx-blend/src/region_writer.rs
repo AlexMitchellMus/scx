@@ -219,6 +219,75 @@ pub(crate) fn closed_region(
     }
 }
 
+/// One open face as a sheet (the round a crease trim sections, row `PF1545`): its surface,
+/// one loop of `edges` over `vertices`, both sides outside. The loop is turned to run
+/// counter-clockwise in uv, so the face's front is the side its surface's normal points to.
+///
+/// # Errors
+///
+/// [`RegionError`], each variant as it says.
+pub(crate) fn open_face(
+    vertices: &[Point3],
+    edges: Vec<RegionEdge>,
+    face: RegionFace,
+    doc: Document,
+) -> Result<(Brep, FaceId), RegionError> {
+    let mut draft = Draft::new();
+    let outside = draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
+    let vs: Vec<VertexId> = vertices
+        .iter()
+        .map(|p| draft.add_vertex(VertexRecord::new(*p)))
+        .collect::<Result<_, _>>()?;
+    let mut ids: Vec<(EdgeId, Extent1d, Curve)> = Vec::with_capacity(edges.len());
+    for e in edges {
+        let (Some(&a), Some(&b)) = (vs.get(e.ends[0]), vs.get(e.ends[1])) else {
+            return Err(RegionError::Index);
+        };
+        let mut g = EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: e.curve.clone(),
+                interval: e.over,
+            },
+            [a, b],
+        );
+        g.accuracy = e.accuracy;
+        ids.push((draft.add_edge(g)?, e.over, e.curve));
+    }
+    let res = doc.resolution();
+    let mut uses: Vec<Placed> = Vec::with_capacity(face.uses.len());
+    for u in face.uses {
+        let (id, over, curve) = ids.get(u.edge).ok_or(RegionError::Index)?;
+        let pcurve = match u.pcurve {
+            Some(c) => c,
+            None => {
+                pcurve_of(curve, &face.surface, *over, res).map_err(|_| RegionError::Pcurve {
+                    face: 0,
+                    edge: u.edge,
+                })?
+            }
+        };
+        uses.push((*id, *over, u.sense, pcurve, u.bound));
+    }
+    let (uses, _) = counter_clockwise(uses).ok_or(RegionError::Turn { face: 0 })?;
+    let records = uses
+        .into_iter()
+        .map(|(edge, interval, sense, curve, bound)| {
+            let mut u = EdgeUse::new(edge, sense, UseGeom::Pcurve { curve, interval });
+            u.bound = bound;
+            u
+        })
+        .collect();
+    let id = draft.add_face(FaceRecord::new(
+        face.surface,
+        [outside, outside],
+        vec![LoopRecord::new(records)],
+    ))?;
+    match draft.finish(&doc) {
+        Ok((body, _)) => Ok((body, id)),
+        Err(un) => Err(RegionError::Finish(un.cause)),
+    }
+}
+
 /// The loop `uses` turned to run counter-clockwise in uv: the signed area of the polygon
 /// through its pcurves' samples, the loop reversed where it is negative; and the polygon's
 /// centroid, inside a loop of four or fewer sides that does not fold. `None` where the area
