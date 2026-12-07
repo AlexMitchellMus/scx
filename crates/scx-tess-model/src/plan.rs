@@ -13,6 +13,8 @@
 //!   [`PlanSurface::shader_normal`]) is off the mesh's by more than [`SHADER_AGREEMENT`],
 //!   and at every pole of higher order, averaged or without a limit, the node is named a
 //!   [`PoleNode`]: the face is drawn from the mesh, whose corner normals are exact.
+//! - A face the mesher could not mesh is named in [`TessPlan::unmeshed`] with its error, never
+//!   dropped unnamed: a drawer can tell a whole plan from one with a hole.
 //! - `flip` is read from the mesh: the form's `S_u × S_v` against the corner normal at the
 //!   face's first corner off a pole where both are defined.
 
@@ -28,6 +30,7 @@ use crate::error::{TessDefect, TessError, TessRefusal};
 use crate::form::PlanSurface;
 use crate::index::FaceIndex;
 use crate::mesh::Mesh;
+use crate::stats::RefusedFace;
 
 /// How far (as the length of the difference of two unit normals) the shader's normal at a
 /// split pole copy may be from the mesh's corner normal there: the shader's own agreement
@@ -47,6 +50,10 @@ pub struct TessPlan {
     pub surfaces: Vec<PlanSurface>,
     /// Each meshed face's share, in face id order.
     pub faces: Vec<FacePlan>,
+    /// Each face left out, in face id order, with why: no share in [`TessPlan::faces`] and
+    /// no triangles in the mesh, so the drawing has a hole there. Every live face of the body
+    /// is in `faces` or here; a plan with none here is whole ([`TessPlan::is_whole`]).
+    pub unmeshed: Vec<RefusedFace>,
 }
 
 /// One face's share of a [`TessPlan`] (the pin's `FacePlan`, with each node's mesh index).
@@ -186,6 +193,12 @@ impl TessPlan {
         &self.edge_faces
     }
 
+    /// Whether every face of the body is drawn: no face left out ([`TessPlan::unmeshed`]).
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        self.unmeshed.is_empty()
+    }
+
     /// Which of `slots` face slots have triangles.
     #[must_use]
     pub fn faces_with_triangles(&self, slots: usize) -> Vec<bool> {
@@ -251,6 +264,7 @@ impl TessPlan {
             edge_faces: self.edge_faces.clone(),
             surfaces,
             faces,
+            unmeshed: self.unmeshed.clone(),
         })
     }
 }

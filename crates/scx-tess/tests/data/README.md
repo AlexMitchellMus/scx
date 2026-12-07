@@ -26,3 +26,8 @@ are one round of the same 10 mm block's top front edge, radius 1 to 0 and the qu
 `strip_at_a_near_straight_corner.txt` is the concave round of scx's own
 `blends_join_at_a_near_straight_corner_only_within_the_vertex_check`, its corner 0.005 degrees
 off straight.
+
+`chamfer_on_an_arc_top_edge.txt` and `chamfer_1_on_an_arc_top_edge.txt` (`tests/unmeshed.rs`)
+are a plate whose end is an R 21 concave arc meeting the side at a knife edge, 10 mm tall, its
+arc's top edge chamfered 0.5 and 1 (`Chamfer::Equal`, chord section): the chamfer's 45 degree
+cone runs out to the knife edge's tip. Made with scx's own extrude and blend.

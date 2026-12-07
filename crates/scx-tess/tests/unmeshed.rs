@@ -1,0 +1,93 @@
+// Written for solidcorex. Apache-2.0.
+//! A face the mesher cannot mesh is never dropped unnamed (PF1688): the display plan names it,
+//! with why, beside the faces it draws. And the face SolidCraft found left out: an R 21 arc's
+//! top edge chamfered 0.5 and 1, the cone running out to the knife edge's tip (`tests/data`):
+//! its triangles were held to a bound along the radius, past the distance from a 45 degree cone
+//! by its slant, and failed in a wave of added points.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_brep::{Brep, Document};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::hypot;
+use scx_num::units::Length;
+use scx_num::vector3d::Point3;
+use scx_record::{Limits, read_text};
+use scx_surface::Surface;
+use scx_tess::{TessPlan, TessSpec, display_plan, face_id, face_index};
+
+fn body(text: &str) -> Brep {
+    read_text(text, &Document::default(), Limits::default()).unwrap()
+}
+
+fn display(b: &Brep, chord: f64) -> TessPlan {
+    let spec = TessSpec::new(Length::from_mm(chord), b.resolution()).unwrap();
+    let (p, stats) = display_plan(b, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(p.unmeshed, stats.unmeshed);
+    p
+}
+
+/// Every live face is drawn or named left out, once.
+fn accounted(b: &Brep, p: &TessPlan) {
+    let mut seen: Vec<_> = p
+        .faces
+        .iter()
+        .map(|f| f.face)
+        .chain(p.unmeshed.iter().map(|r| r.face))
+        .collect();
+    seen.sort_unstable();
+    let mut live: Vec<_> = b.faces().map(|f| face_index(f.id())).collect();
+    live.sort_unstable();
+    assert_eq!(seen, live);
+}
+
+/// The part's arc: its axis's place in `x, y`, its radius, and the top's height.
+const AXIS: (f64, f64) = (62.0 + 1.0 / 6.0, -21.0);
+const R: f64 = 21.0;
+const TOP: f64 = 10.0;
+
+/// The largest distance from the chamfer's cone (axis upright through [`AXIS`], at 45 degrees,
+/// radius `R` at `TOP - d`) of points spread over each of its triangles in the plan's mesh.
+fn off_the_cone(b: &Brep, p: &TessPlan, d: f64) -> f64 {
+    let m = p.mesh();
+    let mut worst: f64 = 0.0;
+    for (t, f) in m.triangles.iter().zip(&m.face_of) {
+        let face = b.face(face_id(*f)).unwrap();
+        if !matches!(face.surface(), Surface::Cone(_)) {
+            continue;
+        }
+        let c = t.map(|i| m.positions[i as usize]);
+        let n = 16;
+        for i in 0..=n {
+            for j in 0..=n - i {
+                let (u, v) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+                let w = 1.0 - u - v;
+                let at = |k: fn(&Point3) -> f64| k(&c[0]) * u + k(&c[1]) * v + k(&c[2]) * w;
+                let (x, y, z) = (at(|p| p.x), at(|p| p.y), at(|p| p.z));
+                let across = hypot(x - AXIS.0, y - AXIS.1);
+                let rho = R + z - (TOP - d);
+                worst = worst.max((rho - across).abs() / 2f64.sqrt());
+            }
+        }
+    }
+    worst
+}
+
+/// The edge chamfered 0.5 and 1 at the display chord SolidCraft asked, 2e-4, and coarser: every
+/// face is drawn, the cone within the chord.
+#[test]
+fn a_chamfer_running_out_at_a_knife_edge_is_drawn_whole() {
+    for (text, d) in [
+        (include_str!("data/chamfer_on_an_arc_top_edge.txt"), 0.5),
+        (include_str!("data/chamfer_1_on_an_arc_top_edge.txt"), 1.0),
+    ] {
+        let b = body(text);
+        for chord in [2e-4, 1e-3, 1e-2] {
+            let p = display(&b, chord);
+            accounted(&b, &p);
+            assert!(p.is_whole(), "d {d} chord {chord}: {:?}", p.unmeshed);
+            let off = off_the_cone(&b, &p, d);
+            assert!(off <= chord, "d {d} chord {chord}: {off} off the cone");
+        }
+    }
+}

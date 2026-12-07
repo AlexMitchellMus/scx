@@ -12,8 +12,9 @@
 //! scx runs the asked edge on across the seam before it plans, as the pin does (PF1515), so
 //! the round of 3 and both fits build from the one piece as from both. Larger sizes are
 //! refused by both. The pin names its fit (`TooLarge`) there;
-//! scx refuses by another name (coord test-gaps line): the chamfer of 2 as a ball wider than
-//! the shaft (row `PF1682`).
+//! scx names the same fit for the chamfer of 2 and the round of 5.05 (rows `PF1682`,
+//! `PF1691`); the round of 4 and the chamfer of 1 it refuses by another name (coord
+//! test-gaps line).
 
 #![allow(
     clippy::unwrap_used,
@@ -22,7 +23,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError, blend};
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -238,25 +239,30 @@ fn sizes_past_the_interior_peak_are_refused() {
 }
 
 /// The chamfer of 2, an equal chamfer, rolls one ball whose radius, its offsets at the wedge
-/// it is measured at, is wider than the shaft: no section of it is found on the cylinder.
-/// The pin judges that ball not enclosed by the cylinder (`refuse_irregular_balls`); scx
-/// names the cylinder as narrower than the ball by its definition, as for a round (row
-/// `PF1682`), not an unproved station. The pin goes on to name the smaller open-end fit
-/// 0.9774 (its second cause, the End past its side edge); scx names the cylinder's radius.
+/// it is measured at, is wider than the shaft (row `PF1682`), and the round of 5.05 is wider
+/// than it too. The pin judges each ball not enclosed by the cylinder
+/// (`refuse_irregular_balls`), then names its second cause where smaller: the End at the
+/// bottom cap, whose rail runs past the flat's bottom edge, both of whose ends lie back on the
+/// cylinder (`max_ball_over_side_edge`, row `PF1691`). So does scx: the pin's fits, the round's
+/// radius `8 cos 8 / (1 + cos 8)` less the fit margin and the chamfer's distance that rolls a
+/// ball of that radius.
 #[test]
-fn a_chamfer_whose_ball_is_wider_than_the_shaft_is_refused_naming_the_shaft() {
+fn balls_wider_than_the_shaft_name_the_end_s_fit_past_its_side_edge() {
     let body = shaft();
     let e = side_piece(&body);
-    let size = Size::Chamfer(Chamfer::Equal(mm(2.0)));
-    match with_cx(|cx| blend(&body, &[ask(e, size)], cx)) {
-        Err(InsertError::Plan(PlanError::Trace {
-            cause: TraceError::TooTight { offset, fits, .. },
-            ..
-        })) => {
-            assert!(offset > 5.0, "{offset}");
-            assert!((fits - 5.0).abs() <= 1e-12, "{fits}");
+    for (size, pin) in [
+        (
+            Size::Chamfer(Chamfer::Equal(mm(2.0))),
+            0.977_416_890_967_431_2,
+        ),
+        (Size::Radius(mm(5.05)), 3.970_440_963_886_279_7),
+    ] {
+        match with_cx(|cx| blend(&body, &[ask(e, size.clone())], cx)) {
+            Err(InsertError::TooLarge { fits, .. }) => {
+                assert!((fits - pin).abs() <= 1e-9, "{size:?}: {fits} (pin {pin})");
+            }
+            Err(e) => panic!("{size:?}: {e:?}"),
+            Ok(_) => panic!("{size:?}: built"),
         }
-        Err(e) => panic!("{e:?}"),
-        Ok(_) => panic!("built"),
     }
 }

@@ -19,11 +19,13 @@
 //! `calc_mate_geom`): on a cylinder round the plane square to its axis, on a torus round
 //! its meridian (row `PF1664`); other rounds are refused ([`ConcaveNxNStep::Mate`]).
 //!
-//! **A curved `T` (row `PF1664`).** Where `T` is a cylinder the pin builds the side in the
-//! face's parameters and lifts it by a fit. Here the side is built in a local chart of the
-//! cylinder ([`CylinderChart`]: one exact rational patch, an isometry at the window's middle)
+//! **A curved `T` (row `PF1664`).** Where `T` is curved the pin builds the side in the
+//! face's parameters and lifts it by a fit. Here `T` is a surface of revolution (a cylinder,
+//! cone, sphere or torus) and the side is built in a local chart of it ([`TurnChart`]: one
+//! exact rational patch, the revolve of its meridian's, an isometry at the window's middle)
 //! by the same interpolant, and composed with the patch exactly, so it lies on `T`; its field
 //! is the patch's partials along it. Only the corner face's interior differs from the pin's.
+//! A NURBS `T` is refused ([`ConcaveNxNStep::Faces`]).
 //!
 //! **The sides.** The corner face has four sides: a curve on `K` from `fb` to `fa`, `A`'s
 //! section from `fa` to `ta`, the conic from `ta` to `tb` on `T` (the pin's
@@ -75,9 +77,9 @@
 //! so its ribs are Sampled ([`Owed::MixedCorner`]). The exact face misses the pin's volume
 //! there (`box_diff_cyl` r1.0, `6.6e-4`); this one is within `2.4e-5`.
 //!
-//! A shape outside this (other than three rounds, a `T` neither a plane nor a cylinder, `A`
-//! or `B` neither a cylinder nor a torus, a rail that is not a line or a circle, the pin's
-//! fill on a curved `T`) is refused by name.
+//! A shape outside this (other than three rounds, a `T` neither a plane nor a surface of
+//! revolution (cylinder, cone, sphere, torus), `A` or `B` neither a cylinder nor a torus, a
+//! rail that is not a line or a circle, the pin's fill on a curved `T`) is refused by name.
 
 use std::sync::Arc;
 
@@ -112,7 +114,8 @@ pub enum ConcaveNxNStep {
         vertex: VertexId,
     },
     /// A pair of the rounds shares no single face, a round's face ends at the vertex are
-    /// not one each, or `T` is neither a plane nor a cylinder.
+    /// not one each, or `T` is neither a plane nor a cylinder, cone, sphere or torus (or its
+    /// chart's window reaches a quarter turn or the axis).
     Faces,
     /// The rounds' bends are not two of one and one of the other (`K` the odd one).
     Roles,
@@ -297,11 +300,13 @@ pub(crate) fn corner(
             .ok_or(refuse(ConcaveNxNStep::Crossing { edge: edge_of(i)? }))
     };
     let ((fa_face, fa), (fb_face, fb)) = (meet(all, a)?, meet(all, b)?);
-    // T: a plane, or a cylinder read through its local chart (row `PF1664`)
+    // T: a plane, or a surface of revolution read through its local chart (row `PF1664`)
     let top_shape = surface(body, top).cloned();
     let top_plane = match &top_shape {
         Some(Surface::Plane(p)) => Some(*p),
-        Some(Surface::Cylinder(_)) => None,
+        Some(Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)) => {
+            None
+        }
         _ => return Err(refuse(ConcaveNxNStep::Faces)),
     };
 
@@ -334,10 +339,10 @@ pub(crate) fn corner(
     // leaving tb along B's rail and arriving at ta along A's
     let top_chart = match (&top_shape, top_plane) {
         (_, Some(p)) => TChart::Plane(p),
-        (Some(Surface::Cylinder(c)), None) => TChart::Cylinder(
-            CylinderChart::new(c, &[ta, tb, vp]).ok_or(refuse(ConcaveNxNStep::Faces))?,
-        ),
-        _ => return Err(refuse(ConcaveNxNStep::Faces)),
+        (Some(t), None) => {
+            TChart::Turn(TurnChart::new(t, &[ta, tb, vp]).ok_or(refuse(ConcaveNxNStep::Faces))?)
+        }
+        (None, None) => return Err(refuse(ConcaveNxNStep::Faces)),
     };
     let chart = |p: Point3| top_chart.chart(p);
     let flat = |at: Point3, d: Vec3| top_chart.flat(at, d);
@@ -402,7 +407,7 @@ pub(crate) fn corner(
                 .ok_or(patch(MixedStep::Table))?;
             (side_t.crv(&lift), across)
         }
-        TChart::Cylinder(c) => c.side(&side_t).map_err(patch)?,
+        TChart::Turn(c) => c.side(&side_t).map_err(patch)?,
     };
     let size = 1.0
         + points
@@ -605,7 +610,7 @@ fn exact_fill(
 /// Pieces of the cubic Hermite fit of a pin tangent field (`approximate_tangent_field`, which
 /// is adaptive). On `box_diff_cyl` r1.0 the volume moves `1e-6` relative from 4 to 16 pieces
 /// while the cost is five times, so four.
-const FIELD_PIECES: usize = 4;
+pub(crate) const FIELD_PIECES: usize = 4;
 
 /// The pin's corner fill (`corner_blend_4` before WR-547 and WR-613): the bicubically blended
 /// Coons patch of the four sides (`v = 0`, `v = 1`, `u = 0`, `u = 1`), each one's cross
@@ -824,11 +829,11 @@ fn section_mate(round: &Surface, rail: &Curve, from: Point3, tol: f64) -> Option
     }
 }
 
-/// `T`'s chart, where the side on `T` is built: a plane's frame, or a cylinder's local chart
-/// ([`CylinderChart`], row `PF1664`).
+/// `T`'s chart, where the side on `T` is built: a plane's frame, or a surface of revolution's
+/// local chart ([`TurnChart`], row `PF1664`).
 enum TChart {
     Plane(scx_surface::Plane),
-    Cylinder(CylinderChart),
+    Turn(TurnChart),
 }
 
 impl TChart {
@@ -839,7 +844,7 @@ impl TChart {
                 let d = p - pl.frame().origin();
                 Point2::new(d.dot(*pl.frame().x()), d.dot(*pl.frame().y()))
             }
-            Self::Cylinder(c) => c.chart(p),
+            Self::Turn(c) => c.chart(p),
         }
     }
 
@@ -847,85 +852,245 @@ impl TChart {
     fn flat(&self, at: Point3, d: Vec3) -> Vec2 {
         match self {
             Self::Plane(pl) => Vec2::new(d.dot(*pl.frame().x()), d.dot(*pl.frame().y())),
-            Self::Cylinder(c) => c.flat(at, d),
+            Self::Turn(c) => c.flat(at, d),
         }
     }
 }
 
-/// A cylinder `T`'s local chart (row `PF1664`): one exact rational Bezier patch, `u` the
-/// rational quarter-or-less arc about the axis over an angle window holding the corner's
-/// points, `v` the height along the axis. `u` is scaled to arc length at the window's middle
-/// (the arc over `[-l/2, l/2]` about the middle angle `m`, half sweep `h`, has
-/// `tan((angle - m) / 2) = tan(h / 2) (2 u / l)`, `l = 4 r tan(h / 2)`), so the chart is an
-/// isometry there and the plane's construction is its limit as the radius grows. The pin
-/// builds the side in the cylinder's NURB parameters (its revolve's circle) and lifts it by
-/// a fit; here the side in this chart is composed with the patch exactly, so it lies on `T`
-/// (a different, equally tangent curve: only the corner face's interior differs).
-struct CylinderChart {
+/// A meridian of a surface of revolution `T` in its `(radius, height)` half-plane, as the
+/// chart's `v` reads it (row `PF1664`).
+#[derive(Debug, Clone, Copy)]
+enum Meridian {
+    /// A line, `(rho0 + v cr, zeta0 + v cz)` with `(cr, cz)` a unit vector, `v` its arc
+    /// length: a cylinder (`cr = 0`, `cz = 1`, `rho0` its radius, `zeta0 = 0`, so `v` is
+    /// the height) or a cone (`(cr, cz)` its half-angle's sine and cosine).
+    Line {
+        rho0: f64,
+        zeta0: f64,
+        cr: f64,
+        cz: f64,
+    },
+    /// A circle of radius `a` about `(rc, zc)`, at angle `phi` the point
+    /// `(rc + a cos phi, zc + a sin phi)`: a sphere (`rc = 0`) or a torus (`rc` its major
+    /// radius, `a` its minor). `v` runs the rational arc over an angle window about `mid`
+    /// (`tan((phi - mid) / 2) = tan(h / 2) (2 v / l)`, `l = 4 a tan(h / 2)`), scaled to arc
+    /// length at its middle, as `u` is about the axis.
+    Arc {
+        rc: f64,
+        zc: f64,
+        a: f64,
+        mid: f64,
+        tan_half: f64,
+        len: f64,
+    },
+}
+
+impl Meridian {
+    /// `v` of the meridian point `(rho, zeta)`.
+    fn v(&self, rho: f64, zeta: f64) -> f64 {
+        match *self {
+            Self::Line {
+                rho0,
+                zeta0,
+                cr,
+                cz,
+            } => (rho - rho0) * cr + (zeta - zeta0) * cz,
+            Self::Arc {
+                rc,
+                zc,
+                mid,
+                tan_half,
+                len,
+                ..
+            } => {
+                0.5 * len
+                    * fmath::tan(0.5 * (carried(fmath::atan2(zeta - zc, rho - rc), mid) - mid))
+                    / tan_half
+            }
+        }
+    }
+
+    /// The radius at the meridian point `(rho, zeta)` as the meridian gives it, and the unit
+    /// tangent there along `v` as `(radial, axial)` parts with `|S_v|`, the rate of arc
+    /// length in `v`.
+    fn at(&self, rho: f64, zeta: f64) -> (f64, f64, f64, f64) {
+        match *self {
+            Self::Line { rho0, cr, cz, .. } => (rho0 + self.v(rho, zeta) * cr, cr, cz, 1.0),
+            Self::Arc {
+                rc,
+                zc,
+                a,
+                mid,
+                tan_half,
+                len,
+            } => {
+                let phi = carried(fmath::atan2(zeta - zc, rho - rc), mid);
+                let w = fmath::tan(0.5 * (phi - mid));
+                let rate = a * 4.0 * tan_half / (len * (1.0 + w * w));
+                (
+                    rc + a * fmath::cos(phi),
+                    -fmath::sin(phi),
+                    fmath::cos(phi),
+                    rate,
+                )
+            }
+        }
+    }
+}
+
+/// `angle` carried by whole turns to within a half turn of `near`.
+fn carried(angle: f64, near: f64) -> f64 {
+    let turn = 2.0 * core::f64::consts::PI;
+    angle + turn * ((near - angle) / turn).round()
+}
+
+/// A curved `T`'s local chart (row `PF1664`): `T` a surface of revolution (a cylinder, cone,
+/// sphere or torus), one exact rational Bezier patch, `u` the rational quarter-or-less arc
+/// about the axis over an angle window holding the corner's points, `v` along the meridian
+/// ([`Meridian`]: a line's arc length, or a circle's rational arc over its own window). `u`
+/// is scaled to arc length at the window's middle (the arc over `[-l/2, l/2]` about the
+/// middle angle `m`, half sweep `h`, has `tan((angle - m) / 2) = tan(h / 2) (2 u / l)`,
+/// `l = 4 rho tan(h / 2)`, `rho` the radius at the middle of the `v` window), so the chart
+/// is an isometry at its middle and the plane's construction is its limit as the radii
+/// grow. The pin builds the side in the face's NURB parameters (its revolve's) and lifts it
+/// by a fit; here the side in this chart is composed with the patch exactly, so it lies on
+/// `T` (a different, equally tangent curve: only the corner face's interior differs). The
+/// patch is the revolve of the meridian's rational Bezier by the arc's, so it is exact for
+/// each kind.
+struct TurnChart {
     o: Point3,
     x: Vec3,
     y: Vec3,
     z: Vec3,
-    r: f64,
+    meridian: Meridian,
     mid: f64,
     tan_half: f64,
     len: f64,
     srf: Srf,
 }
 
-impl CylinderChart {
-    /// The chart over the angles and heights of `pts`, each window padded by half its
-    /// width (the angles also by `0.05`, as [`round_patch`]'s torus). `None` where the
-    /// window reaches a quarter turn.
-    fn new(cyl: &scx_surface::Cylinder, pts: &[Point3]) -> Option<Self> {
-        let f = cyl.frame();
-        let (o, x, y, z) = (f.origin(), f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
-        let r = cyl.radius().mm();
+impl TurnChart {
+    /// The chart of `T`, a cylinder, cone, sphere or torus, over the angles and meridian
+    /// places of `pts`, each window padded by half its width (the angles also by `0.05`, as
+    /// [`round_patch`]'s torus; a line meridian by the radius at its middle). `None` for
+    /// another surface, where an angle window reaches a quarter turn, or where a line
+    /// meridian's window reaches the axis.
+    fn new(t: &Surface, pts: &[Point3]) -> Option<Self> {
         let turn = 2.0 * core::f64::consts::PI;
+        let (f, line) = match t {
+            Surface::Cylinder(c) => (c.frame(), Some((c.radius().mm(), 0.0, 0.0, 1.0))),
+            Surface::Cone(c) => {
+                let a = c.half_angle();
+                (
+                    c.frame(),
+                    Some((c.radius().mm(), 0.0, fmath::sin(a), fmath::cos(a))),
+                )
+            }
+            Surface::Sphere(s) => (s.frame(), None),
+            Surface::Torus(s) => (s.frame(), None),
+            _ => return None,
+        };
+        let (o, x, y, z) = (f.origin(), f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
         let first = *pts.first()?;
         let angle = |p: Point3| {
             let d = p - o;
             fmath::atan2(d.dot(y), d.dot(x))
         };
         let a_first = angle(first);
-        let (mut a0, mut a1, mut h0, mut h1) = (
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        );
-        for &p in pts {
+        let polar = |p: Point3| {
             let d = p - o;
-            let mut a = angle(p);
-            a += turn * ((a_first - a) / turn).round();
-            (a0, a1) = (a0.min(a), a1.max(a));
-            let h = d.dot(z);
-            (h0, h1) = (h0.min(h), h1.max(h));
-        }
+            let zeta = d.dot(z);
+            ((d - z * zeta).length(), zeta)
+        };
+        let window = |vals: &mut dyn Iterator<Item = f64>| {
+            vals.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                (a.min(v), b.max(v))
+            })
+        };
+        let (a0, a1) = window(&mut pts.iter().map(|&p| carried(angle(p), a_first)));
         let pad = 0.5 * (a1 - a0) + 0.05;
         let (p0, p1) = (a0 - pad, a1 + pad);
         let half = 0.5 * (p1 - p0);
         if !(half > 0.0 && half < 0.25 * turn) {
             return None;
         }
-        let hpad = 0.5 * (h1 - h0) + r;
-        let (h0, h1) = (h0 - hpad, h1 + hpad);
         let mid = 0.5 * (p0 + p1);
         let tan_half = fmath::tan(0.5 * half);
-        let len = 4.0 * r * tan_half;
         let ch = fmath::cos(half);
+        // the meridian, its window and its rational Bezier (points (rho, zeta), weights)
+        let (meridian, vb, cols, rho_mid) = if let Some((rho0, zeta0, cr, cz)) = line {
+            let m = Meridian::Line {
+                rho0,
+                zeta0,
+                cr,
+                cz,
+            };
+            let (v0, v1) = window(&mut pts.iter().map(|&p| {
+                let (rho, zeta) = polar(p);
+                m.v(rho, zeta)
+            }));
+            let rho_at = |v: f64| rho0 + v * cr;
+            let rho_mid = rho_at(0.5 * (v0 + v1));
+            let vpad = 0.5 * (v1 - v0) + rho_mid;
+            let (v0, v1) = (v0 - vpad, v1 + vpad);
+            if !(rho_at(v0) > 0.0 && rho_at(v1) > 0.0) {
+                return None;
+            }
+            let col = |v: f64| (rho_at(v), zeta0 + v * cz, 1.0);
+            (m, vec![v0, v1], vec![col(v0), col(v1)], rho_mid)
+        } else {
+            let (rc, a) = match t {
+                Surface::Torus(s) => (s.major().mm(), s.minor().mm()),
+                Surface::Sphere(s) => (0.0, s.radius().mm()),
+                _ => return None,
+            };
+            let phi = |p: Point3| {
+                let (rho, zeta) = polar(p);
+                fmath::atan2(zeta, rho - rc)
+            };
+            let phi_first = phi(first);
+            let (f0, f1) = window(&mut pts.iter().map(|&p| carried(phi(p), phi_first)));
+            let fpad = 0.5 * (f1 - f0) + 0.05;
+            let (f0, f1) = (f0 - fpad, f1 + fpad);
+            let fhalf = 0.5 * (f1 - f0);
+            if !(fhalf > 0.0 && fhalf < 0.25 * turn) {
+                return None;
+            }
+            let fmid = 0.5 * (f0 + f1);
+            let ftan = fmath::tan(0.5 * fhalf);
+            let flen = 4.0 * a * ftan;
+            let fch = fmath::cos(fhalf);
+            let col = |p: f64, s: f64| (rc + a * fmath::cos(p) / s, a * fmath::sin(p) / s, s);
+            (
+                Meridian::Arc {
+                    rc,
+                    zc: 0.0,
+                    a,
+                    mid: fmid,
+                    tan_half: ftan,
+                    len: flen,
+                },
+                vec![-0.5 * flen, 0.5 * flen],
+                vec![col(f0, 1.0), col(fmid, fch), col(f1, 1.0)],
+                rc + a * fmath::cos(fmid),
+            )
+        };
+        let len = 4.0 * rho_mid * tan_half;
         let dir = |ang: f64| x * fmath::cos(ang) + y * fmath::sin(ang);
-        let mut p = Vec::with_capacity(6);
+        let mut p = Vec::with_capacity(3 * cols.len());
         for (ang, scale) in [(p0, 1.0), (mid, ch), (p1, 1.0)] {
-            for hh in [h0, h1] {
-                p.push(algebra::point(o + dir(ang) * (r / scale) + z * hh, scale));
+            for &(rho, zeta, w) in &cols {
+                p.push(algebra::point(
+                    o + dir(ang) * (rho / scale) + z * zeta,
+                    scale * w,
+                ));
             }
         }
         let srf = Srf {
             du: 2,
-            dv: 1,
+            dv: cols.len() - 1,
             ub: vec![-0.5 * len, 0.5 * len],
-            vb: vec![h0, h1],
+            vb,
             p: vec![p],
         };
         (len > 0.0 && len.is_finite()).then_some(Self {
@@ -933,7 +1098,7 @@ impl CylinderChart {
             x,
             y,
             z,
-            r,
+            meridian,
             mid,
             tan_half,
             len,
@@ -941,28 +1106,39 @@ impl CylinderChart {
         })
     }
 
-    /// `p`'s angle about the axis, carried to the window, and `tan((angle - m) / 2)`.
-    fn polar(&self, p: Point3) -> (f64, f64) {
+    /// `p`'s angle about the axis carried to the window, `tan((angle - m) / 2)`, and its
+    /// meridian point `(rho, zeta)`.
+    fn polar(&self, p: Point3) -> (f64, f64, f64, f64) {
         let d = p - self.o;
-        let turn = 2.0 * core::f64::consts::PI;
-        let mut a = fmath::atan2(d.dot(self.y), d.dot(self.x));
-        a += turn * ((self.mid - a) / turn).round();
-        (a, fmath::tan(0.5 * (a - self.mid)))
+        let a = carried(fmath::atan2(d.dot(self.y), d.dot(self.x)), self.mid);
+        let zeta = d.dot(self.z);
+        (
+            a,
+            fmath::tan(0.5 * (a - self.mid)),
+            (d - self.z * zeta).length(),
+            zeta,
+        )
     }
 
     fn chart(&self, p: Point3) -> Point2 {
-        let (_, w) = self.polar(p);
-        Point2::new(0.5 * self.len * w / self.tan_half, (p - self.o).dot(self.z))
+        let (_, w, rho, zeta) = self.polar(p);
+        Point2::new(
+            0.5 * self.len * w / self.tan_half,
+            self.meridian.v(rho, zeta),
+        )
     }
 
-    /// The chart direction of `d` at `at`: `S_u` is the circle's tangent times
-    /// `r d(angle)/du`, `d(angle)/du = 4 tan(h / 2) / (l (1 + w^2))`, `S_v` the axis; the two
-    /// are square.
+    /// The chart direction of `d` at `at`: `S_u` is the parallel's tangent times
+    /// `rho d(angle)/du`, `d(angle)/du = 4 tan(h / 2) / (l (1 + w^2))`, `S_v` the meridian's
+    /// tangent times its rate ([`Meridian::at`]); the two are square.
     fn flat(&self, at: Point3, d: Vec3) -> Vec2 {
-        let (a, w) = self.polar(at);
-        let along = self.y * fmath::cos(a) - self.x * fmath::sin(a);
-        let rate = self.r * 4.0 * self.tan_half / (self.len * (1.0 + w * w));
-        Vec2::new(d.dot(along) / rate, d.dot(self.z))
+        let (a, w, rho, zeta) = self.polar(at);
+        let (c, s) = (fmath::cos(a), fmath::sin(a));
+        let along = self.y * c - self.x * s;
+        let (r, radial, axial, rate_v) = self.meridian.at(rho, zeta);
+        let rate = r * 4.0 * self.tan_half / (self.len * (1.0 + w * w));
+        let sv = (self.x * c + self.y * s) * radial + self.z * axial;
+        Vec2::new(d.dot(along) / rate, d.dot(sv) / rate_v)
     }
 
     /// The side on `T` and its transversal field in `T`: the chart side `side` composed with
@@ -1338,74 +1514,188 @@ mod tests {
         assert!(section_mate(&Surface::Torus(tor), &Curve::Circle(off), from, 1e-9).is_none());
     }
 
-    /// Row `PF1664`: a cylinder's chart maps its points back to themselves through the patch,
-    /// is an isometry at the window's middle, and a chart side composed with the patch lies on
-    /// the cylinder with its field in the cylinder's tangent plane, across the side.
-    #[test]
-    fn a_side_in_a_cylinders_chart_lies_on_the_cylinder() {
-        let (o, r) = (Point3::new(-3.0, 0.0, 0.0), 8.0);
-        let cyl = scx_surface::Cylinder::new(
-            frame_at(o),
-            Length::from_mm(r),
-            scx_num::frame::Sense::Forward,
-        )
-        .unwrap();
-        let on = |a: f64, h: f64| o + Vec3::new(r * fmath::cos(a), r * fmath::sin(a), h);
-        let (ta, tb) = (on(0.06, 1.0), on(0.19, -0.5));
-        let c = CylinderChart::new(&cyl, &[ta, tb]).unwrap();
-        let pc = |q: Point2| Crv {
-            brk: vec![0.0, 1.0],
-            seg: vec![vec![[q.x, q.y, 0.0, 1.0]]],
+    /// A surface of revolution about `frame_at(o)`'s z axis for the chart tests: the surface,
+    /// its meridian point and derivative `(rho, zeta, rho', zeta')` at `m`, and its signed
+    /// distance and unit normal (as `(radial, axial)` parts) at a meridian point `(rho, zeta)`.
+    type Turned = (Surface, Meridian3, Gap);
+    type Meridian3 = Box<dyn Fn(f64) -> [f64; 4]>;
+    type Gap = Box<dyn Fn(f64, f64) -> (f64, f64, f64)>;
+
+    fn turned(o: Point3) -> Vec<(&'static str, Turned, [f64; 2])> {
+        let sense = scx_num::frame::Sense::Forward;
+        let f = frame_at(o);
+        let mm = Length::from_mm;
+        let alpha = 0.3_f64;
+        let (sa, ca) = (fmath::sin(alpha), fmath::cos(alpha));
+        let circle = |rc: f64, a: f64| -> (Meridian3, Gap) {
+            (
+                Box::new(move |m: f64| {
+                    let (c, s) = (fmath::cos(m), fmath::sin(m));
+                    [rc + a * c, a * s, -a * s, a * c]
+                }),
+                Box::new(move |rho: f64, zeta: f64| {
+                    let h = fmath::hypot(rho - rc, zeta);
+                    (h - a, (rho - rc) / h, zeta / h)
+                }),
+            )
         };
-        for p in [ta, tb] {
-            let back = algebra::project(
-                algebra::eval(&algebra::compose(&c.srf, &pc(c.chart(p))).unwrap(), 0.0).unwrap(),
-            );
-            assert!(back.distance(p) < 1e-12, "{back:?} {p:?}");
-        }
-        // at the middle angle, the chart's unit u step is a unit step along the circle
-        let m = on(c.mid, 0.0);
-        let along = Vec3::new(-fmath::sin(c.mid), fmath::cos(c.mid), 0.0);
-        let f = c.flat(m, along);
-        assert!((f.x - 1.0).abs() < 1e-12 && f.y.abs() < 1e-12, "{f:?}");
-        // the parabola from tb along the circle to ta along the axis
-        let (bez, w) = interpolant(
-            c.chart(tb),
-            c.chart(ta),
-            c.flat(
-                tb,
-                Vec3::new(-fmath::sin(0.19_f64), fmath::cos(0.19_f64), 0.0) * -1.0,
+        let (sm, sg) = circle(0.0, 8.0);
+        let (tm, tg) = circle(12.0, 4.0);
+        vec![
+            (
+                "cylinder",
+                (
+                    Surface::Cylinder(scx_surface::Cylinder::new(f, mm(8.0), sense).unwrap()),
+                    Box::new(|m: f64| [8.0, m, 0.0, 1.0]),
+                    Box::new(|rho: f64, _| (rho - 8.0, 1.0, 0.0)),
+                ),
+                [1.0, -0.5],
             ),
-            c.flat(ta, Vec3::new(0.0, 0.0, 1.0)),
-        )
-        .unwrap();
-        let side = TSide {
-            brk: vec![0.0, 1.0],
-            pieces: vec![(bez, w)],
-        };
-        let (crv, across) = c.side(&side).unwrap();
-        let d = algebra::deriv(&crv).unwrap();
-        for i in 0..=16 {
-            let t = f64::from(i) / 16.0;
-            let h = algebra::eval(&crv, t).unwrap();
-            let p = algebra::project(h);
-            let radial = Vec3::new(p.x - o.x, p.y - o.y, 0.0);
-            assert!((radial.length() - r).abs() < 1e-12, "{t}: {p:?}");
-            let x = |q: [f64; 4]| Vec3::new(q[0], q[1], q[2]);
-            let dh = algebra::eval(&d, t).unwrap();
-            let pv = Vec3::new(p.x, p.y, p.z);
-            let tan = (x(dh) - pv * dh[3]) * (1.0 / h[3]);
-            let a = algebra::eval(&across, t).unwrap();
-            let field = x(a) - pv * a[3];
-            let n = radial * (1.0 / r);
-            assert!(
-                field.dot(n).abs() < 1e-9 * field.length(),
-                "{t}: off the tangent plane"
-            );
-            // transversal: square where the chart is an isometry, near it across the window
-            let sin = field.cross(tan).length() / (field.length() * tan.length());
-            assert!(sin > 0.99, "{t}: {sin}");
+            (
+                "cone",
+                (
+                    Surface::Cone(scx_surface::Cone::new(f, mm(8.0), alpha, sense).unwrap()),
+                    Box::new(move |m: f64| [8.0 + m * sa, m * ca, sa, ca]),
+                    Box::new(move |rho: f64, zeta: f64| ((rho - 8.0) * ca - zeta * sa, ca, -sa)),
+                ),
+                [1.0, -0.5],
+            ),
+            (
+                "sphere",
+                (
+                    Surface::Sphere(scx_surface::Sphere::new(f, mm(8.0), sense).unwrap()),
+                    sm,
+                    sg,
+                ),
+                [0.12, -0.06],
+            ),
+            (
+                "torus",
+                (
+                    Surface::Torus(scx_surface::Torus::new(f, mm(12.0), mm(4.0), sense).unwrap()),
+                    tm,
+                    tg,
+                ),
+                [0.25, -0.12],
+            ),
+        ]
+    }
+
+    /// Row `PF1664`: the chart of each surface of revolution (cylinder, cone, sphere, torus)
+    /// maps its points back to themselves through the patch, its differential (`flat`) reads
+    /// the patch's partials as the unit steps, it is an isometry at the window's middle, and
+    /// a chart side composed with the patch lies on the surface with its field in the
+    /// surface's tangent plane, across the side.
+    #[test]
+    fn a_side_in_a_turned_faces_chart_lies_on_it() {
+        let o = Point3::new(-3.0, 0.0, 0.0);
+        for (name, (srf, meridian, gap), [m1, m2]) in turned(o) {
+            let radial = |a: f64| Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+            let z = Vec3::new(0.0, 0.0, 1.0);
+            let on = |a: f64, m: f64| {
+                let [rho, zeta, _, _] = meridian(m);
+                o + radial(a) * rho + z * zeta
+            };
+            let (ta, tb) = (on(0.06, m1), on(0.19, m2));
+            let c = TurnChart::new(&srf, &[ta, tb]).unwrap();
+            let pc = |q: Point2| Crv {
+                brk: vec![0.0, 1.0],
+                seg: vec![vec![[q.x, q.y, 0.0, 1.0]]],
+            };
+            for p in [ta, tb] {
+                let back = algebra::project(
+                    algebra::eval(&algebra::compose(&c.srf, &pc(c.chart(p))).unwrap(), 0.0)
+                        .unwrap(),
+                );
+                assert!(back.distance(p) < 1e-12, "{name}: {back:?} {p:?}");
+            }
+            // the chart's differential reads the patch's partials as unit steps, and at the
+            // window's middle the partials are square unit vectors
+            let vmid = 0.5 * (c.srf.vb[0] + c.srf.vb[1]);
+            for uv in [
+                [0.0, vmid],
+                [c.chart(ta).x, c.chart(ta).y],
+                [c.chart(tb).x, vmid],
+            ] {
+                let [_, pu, pv, _] = local(&c.srf, uv).unwrap();
+                let p = algebra::project(
+                    algebra::eval(
+                        &algebra::compose(&c.srf, &pc(Point2::new(uv[0], uv[1]))).unwrap(),
+                        0.0,
+                    )
+                    .unwrap(),
+                );
+                let (fu, fv) = (c.flat(p, pu), c.flat(p, pv));
+                assert!(
+                    (fu.x - 1.0).abs() < 1e-9 && fu.y.abs() < 1e-9,
+                    "{name} {uv:?}: {fu:?}"
+                );
+                assert!(
+                    fv.x.abs() < 1e-9 && (fv.y - 1.0).abs() < 1e-9,
+                    "{name} {uv:?}: {fv:?}"
+                );
+                if uv[0] == 0.0 && uv[1] == vmid {
+                    assert!((pu.length() - 1.0).abs() < 1e-12, "{name}: {pu:?}");
+                    assert!((pv.length() - 1.0).abs() < 1e-12, "{name}: {pv:?}");
+                    assert!(pu.dot(pv).abs() < 1e-12, "{name}");
+                }
+            }
+            // the conic from tb along the parallel to ta along the meridian
+            let [_, _, dr, dz] = meridian(m1);
+            let along = |a: f64| Vec3::new(-fmath::sin(a), fmath::cos(a), 0.0);
+            let (bez, w) = interpolant(
+                c.chart(tb),
+                c.chart(ta),
+                c.flat(tb, along(0.19) * -1.0),
+                c.flat(ta, radial(0.06) * dr + z * dz),
+            )
+            .unwrap();
+            let side = TSide {
+                brk: vec![0.0, 1.0],
+                pieces: vec![(bez, w)],
+            };
+            let (crv, across) = c.side(&side).unwrap();
+            let d = algebra::deriv(&crv).unwrap();
+            for i in 0..=16 {
+                let t = f64::from(i) / 16.0;
+                let h = algebra::eval(&crv, t).unwrap();
+                let p = algebra::project(h);
+                let q = p - o;
+                let (rho, zeta) = (fmath::hypot(q.x, q.y), q.z);
+                let (g, nr, nz) = gap(rho, zeta);
+                assert!(g.abs() < 1e-12, "{name} {t}: {p:?} off by {g}");
+                let n = Vec3::new(q.x / rho, q.y / rho, 0.0) * nr + z * nz;
+                let x = |q: [f64; 4]| Vec3::new(q[0], q[1], q[2]);
+                let dh = algebra::eval(&d, t).unwrap();
+                let pv = Vec3::new(p.x, p.y, p.z);
+                let tan = (x(dh) - pv * dh[3]) * (1.0 / h[3]);
+                let a = algebra::eval(&across, t).unwrap();
+                let field = x(a) - pv * a[3];
+                assert!(
+                    field.dot(n).abs() < 1e-9 * field.length(),
+                    "{name} {t}: off the tangent plane"
+                );
+                // transversal: square where the chart is an isometry, near it across the window
+                let sin = field.cross(tan).length() / (field.length() * tan.length());
+                assert!(sin > 0.99, "{name} {t}: {sin}");
+            }
         }
+    }
+
+    /// Row `PF1664`: a chart is refused for a surface that is not turned about an axis, and
+    /// for a cone whose window would reach its apex.
+    #[test]
+    fn a_turned_chart_refuses_a_plane_and_a_cone_window_past_its_apex() {
+        let f = frame_at(Point3::new(0.0, 0.0, 0.0));
+        let plane = Surface::Plane(scx_surface::Plane::new(f));
+        assert!(TurnChart::new(&plane, &[Point3::new(1.0, 0.0, 0.0)]).is_none());
+        let cone =
+            scx_surface::Cone::new(f, Length::from_mm(1.0), 1.2, scx_num::frame::Sense::Forward)
+                .unwrap();
+        let (s, c) = (fmath::sin(1.2_f64), fmath::cos(1.2_f64));
+        // two points on the cone 0.5 apart along a ruling near the apex (radius 1 - 0.5 s)
+        let at = |m: f64| Point3::new(1.0 + m * s, 0.0, m * c);
+        assert!(TurnChart::new(&Surface::Cone(cone), &[at(-0.5), at(0.0)]).is_none());
     }
 
     fn p3(q: Point2) -> Point3 {

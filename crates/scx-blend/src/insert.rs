@@ -709,12 +709,15 @@ impl InsertError {
                     },
                 ..
             }
-            // the mixed corner's closed form reads a straight unblended edge; the pin's
-            // corner over a curved one is a route not built yet (row PF1602)
+            // the mixed corner's unblended edge neither a line nor a conic between analytic
+            // faces (row PF1602), or its pin-shaped patch folded over a curved one (row
+            // PF1683): routes not built yet
             | Self::CornerSolve {
                 cause:
                     CornerError::Mixed(crate::mixed::MixedError::ThreeTwo {
-                        step: crate::mixed::ThreeTwoStep::UnblendedNotLine { .. },
+                        step:
+                            crate::mixed::ThreeTwoStep::UnblendedNotLine { .. }
+                            | crate::mixed::ThreeTwoStep::Folded { .. },
                     }),
                 ..
             } => ErrorKind::Unsupported,
@@ -2279,8 +2282,116 @@ fn blend_turned(
             Ok(None) => e,
             Err(stopped) => stopped,
         }),
+        // a ball refused along its edge (the pin's `refuse_irregular_balls`): its End's rail
+        // that runs past its side edge's far end is a second cause, named where its fit is
+        // smaller (row `PF1691`)
+        Err(
+            e @ InsertError::Plan(PlanError::Trace {
+                ask,
+                cause:
+                    crate::TraceError::TooTight {
+                        edge, offset, fits, ..
+                    }
+                    | crate::TraceError::BallFolds {
+                        edge,
+                        radius: offset,
+                        fits: Some(fits),
+                    },
+            }),
+        ) => Err(
+            match ends_past_side_fit(body, asks.get(ask), edge, offset, fits, cx) {
+                Ok(Some(refused)) => refused,
+                Ok(None) => e,
+                Err(stopped) => stopped,
+            },
+        ),
         done => done,
     }
+}
+
+/// The pin's second cause beside a ball refused along its edge (`refuse_irregular_balls`,
+/// its `creation_end_fit_past_side_edges`, the fork's 41a39ec): at each open End of `ask`'s
+/// edges, the radius whose rail still reaches its side edge's far end
+/// ([`crate::runout::past_side_fit_before_trace`]) for the refused ball of radius `offset`;
+/// where the least is below `fits` (the ball refusal's own), the refusal
+/// [`InsertError::TooLarge`] naming it in the ask's size (a chamfer's distance by the ratio of
+/// its distance to its ball's radius, which its offsets keep at the wedge they are measured
+/// at, as the pin names a chamfer's radius fit). Only one ball rolls on a round or an equal
+/// chamfer; `None` for any other ask and where no End names a smaller fit.
+// perf: runs only on a TooTight or folding-ball refusal of a round or equal chamfer; the
+// open shaft's two refusals cost 7.9e6 -> 30.5e6 instructions with it (the pin's same
+// refusals cost about 26e9 each). Built cases are untouched.
+fn ends_past_side_fit(
+    body: &Brep,
+    ask: Option<&BlendAsk>,
+    refused_on: EdgeId,
+    offset: f64,
+    fits: f64,
+    cx: &Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let Some(ask) = ask else {
+        return Ok(None);
+    };
+    let scale = match ask.size {
+        crate::Size::Radius(r) | crate::Size::Chamfer(crate::Chamfer::Equal(r)) => r.mm(),
+        _ => return Ok(None),
+    };
+    if !(offset > 0.0 && fits > 0.0) {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let mut least: Option<(f64, EdgeId)> = None;
+    for &e in &ask.edges {
+        let Some(edge) = body.edge(e) else {
+            continue;
+        };
+        let Some((ball, _)) = edge_ball(body, e, scale, &mut budget, cx.stop)? else {
+            continue;
+        };
+        let tol = crate::chain::accuracy(body, edge);
+        for v in edge.ends() {
+            let found = crate::runout::past_side_fit_before_trace(
+                body,
+                e,
+                v,
+                ball.faces,
+                ball.surfaces,
+                ball.sides,
+                offset,
+                tol,
+                &mut budget,
+                cx.stop,
+            );
+            let fit = match found {
+                Ok(fit) => fit,
+                Err(crate::runout::Missed::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(crate::runout::Missed::Stopped) => return Err(InsertError::Stopped),
+                // an End not read names no fit: the ball's refusal stands
+                Err(_) => None,
+            };
+            if let Some(fit) = fit
+                && least.is_none_or(|(l, _)| fit < l)
+            {
+                least = Some((fit, e));
+            }
+        }
+    }
+    Ok(least
+        .filter(|&(fit, _)| fit > 0.0 && fit < fits)
+        .map(|(fit, e)| {
+            let edge = if ask.edges.contains(&refused_on) {
+                e
+            } else {
+                refused_on
+            };
+            // a round's fit is its radius; an equal chamfer's the distance rolling that ball
+            let named = if scale == offset {
+                fit
+            } else {
+                fit * scale / offset
+            };
+            InsertError::too_large(edge, named)
+        }))
 }
 
 /// `asks` with each ask's edges run on across seams' vertices into the rest of their own
@@ -9192,9 +9303,15 @@ impl Insert<'_> {
                 Err(_) => continue,
             };
             let foot = inv.foot();
-            let past = !(foot.distance <= reach && interval.contains_value(foot.at, 0.0));
+            // a closed curve's foot on the turn of the edge's interval (a conic's angle comes
+            // back in its principal turn, which an edge's interval need not be)
+            let at = curve.domain().period().map_or(foot.at, |period| {
+                let mid = 0.5 * (interval.min() + interval.max());
+                foot.at + period * ((mid - foot.at) / period).round()
+            });
+            let past = !(foot.distance <= reach && interval.contains_value(at, 0.0));
             if best.is_none_or(|b| (past, foot.distance) < (b.0, b.1)) {
-                best = Some((past, foot.distance, foot.at, n.id));
+                best = Some((past, foot.distance, at, n.id));
             }
         }
         let Some((_, d, mut s, id)) = best else {

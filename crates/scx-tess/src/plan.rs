@@ -28,7 +28,9 @@ use crate::{Mesh, PlanStats, TessSpec};
 /// # Errors
 ///
 /// As [`crate::plan`]; [`TessDefect::Triangulation`] where a triangle's corners were not
-/// kept (never a skipped triangle).
+/// kept (never a skipped triangle). A face [`crate::plan`] leaves out is not an error: the
+/// plan names it, with why, in [`TessPlan::unmeshed`] (as the stats do), so the rest of the
+/// body is still drawn and the caller sees the hole.
 pub fn display_plan(
     body: &Brep,
     spec: &TessSpec,
@@ -291,6 +293,7 @@ fn emit(
         edge_faces,
         surfaces,
         faces,
+        unmeshed: stats.unmeshed.clone(),
     })
 }
 

@@ -60,6 +60,7 @@ mod past_side;
 
 pub(crate) use over_end::fit as over_end_fit;
 pub(crate) use past_side::fit as past_side_fit;
+pub(crate) use past_side::fit_before_trace as past_side_fit_before_trace;
 pub(crate) use past_side::overflow as overflow_fit;
 
 /// The samples of the scan for the crossing's sign change.

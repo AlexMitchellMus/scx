@@ -324,7 +324,8 @@ pub(crate) fn fit(
         face: support,
         end: f,
         pair: Pair {
-            f: sf,
+            f: sf.surface(),
+            side: sf.side(),
             g: sg.surface(),
             radius: most_judged,
             on_g_tol: body
