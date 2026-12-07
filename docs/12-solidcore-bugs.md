@@ -2291,6 +2291,16 @@ Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_top_turned_over_a_boss_tangent_
 
 Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_top_turned_past_a_tangent_boss_top_cuts_the_wall_where_its_loop_crosses`; scx-local tests/replace.rs `a_top_tilted_past_a_boss_top_cuts_the_wall_where_its_loop_crosses` (ledger-local-2 slice 1).
 
+### `oblique-four-edge-round-refused`
+
+**The pin refuses four rounds on a box cut by an oblique box from r 1.5, though they roll clear of each other (row PF1985, NodeCraft, PR #1 d576c6e8c).** The body is a box `[-20, 20]^3` intersected with the same box turned `Rz(-40.889684781257) Ry(49.3461521149458)` degrees. Its edges on planes (3, 10), (4, 9), (1, 7) and (4, 7) are rounded together with radius r.
+- The truth: each round is the ball rolled between its edge's two planes. At every mesh point off the twelve planes, the point lies within 1e-6 of a round's cylinder (r from the line of the two planes shifted in by r, on the edge's side). Along every edge, 2 r clear of its ends, no point lies in another round's removed region. This holds at r 1, 1.4, 1.5, 1.81, 1.82 and 2. The result is a sound solid under the full check. At r 1 and 1.4, where the pin builds, the volume matches the pin's to 1e-8 (7.588674233 and 14.952887500 removed).
+- The pin (303f928276, probe): refuses r 1.5 to 1.81 with `BlendFailed` 1001 ("a blend past its faces does not sew into the body along its creases and rails"), r 1.82 with `NoRoom`, and r 2 with `TooLarge { 1.8153684597, BandsOverlap }`.
+- scx: builds every size, 16 faces (17.186465504 removed at 1.5, 25.110691532 at 1.81, 30.715117334 at 2). It refused from r 1.5 (`Unrolled { Cap }`) until PF1966's oblique tee (LB51-1).
+- Under Suspected: the truth is a pointwise check of the built surface, not a closed form of the volume.
+
+Evidence: scx-blend tests/convex_turn_walls.rs `the_oblique_four_edge_round_builds_past_the_pins_sizes` (ledger-blend-55 slice 3).
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

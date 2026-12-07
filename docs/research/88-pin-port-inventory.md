@@ -60487,3 +60487,20 @@ sampled: none. retries: none. slow-downs: none (a few dot products per General c
 - sampled: none. retries: none. slow-downs: none added (a list of at most two more cut points
   read per joint; no new march or solve). Not measured: no corpus case changes route.
 - solidcore bugs: none. pin-shape: none.
+## ledger-blend-55 slice 2 (12-07, area-ledger-blend55-2): PF1982 found, tests and the pin's answers
+
+- **Pin answer.** Probed at pin 303f928276 on the row's plate: 2 thick, top outline an arc of radius 50 into `v`, then an arc of radius 40 turning `k` further, with both top arcs blended together, `Turn::Auto`. The pin builds all six (k, size) pairs (k 1e-3 to 0.1 degrees, size 0.1 to 1) as one joined blend, for both chamfers and rounds: 8 faces, valid under its full check. The volumes are in `chamfers_join_across_arcs.rs` (`PIN`).
+- **scx.** Rounds build at the pin's volume to 1e-12. Equal chamfers build only where `d k` is below the resolution (k 1e-3, d 0.1: 3e-11 from the pin). Past that they refuse `Rib`, and `Insert::face`'s `end_uses` turns the inner error into Rib. The inner error is `Side` from `with_rib`: the shared edge is the first chamfer's section, which is a ruling of its cone through the wall feet' common point `v - d z`. Its top foot is `v + d n1`, and the second cone's ruling from the same wall point reaches the top at `v + d n2`, `d k` along its rail. So the section is a chord of the second cone between two rulings, and `pcurve_of` refuses it `Inexact` (it misses by about `d k / 8`: 4.36e-5 at d 1, k 0.02 degrees, against a tolerance of 5e-6). The tori of a round share the section, so rounds are not affected.
+- **Cause, and where the fix goes.** The Join plan (`join_gap`, the pin's `join_tolerance_deg`) bounds the gap at the feet only. For two cones the shared section is not on both surfaces anywhere but at its feet. The exact shared edge is the two cones' intersection, from the wall point to where the top rails cross (on the bisector, `d / cos(k/2)` from `v`): both chamfers end there, not at their own sections. That means `geom`'s Join end giving each face that edge as its rib, with the rails trimmed at their crossing. The pin's built edge is a tolerant one. Fitting the second face's pcurve within the miss would copy that (pin-shape) and leave an edge bound about 10 times the tolerance. Not done here: this slice is the tests and the diagnosis.
+- **Tests.** Added `chamfers_join_across_arcs.rs`:
+  - `joined_rounds_across_the_side_edge_build_as_the_pin` (six cases, Full check, pin volume to 1e-9);
+  - `joined_chamfers_within_the_resolution_build_as_the_pin`;
+  - `joined_chamfers_across_the_side_edge_build_as_the_pin`, ignored as PF1982, with the pin's volumes for when it is built.
+  Removed: none.
+- ledger: no row moves (`join_gap::at_vertex` stays as ledger-blend-52 left it). sampled: none. retries: none. slow-downs: none (tests only; 2 s). solidcore bugs: none. pin-shape: none.
+## ledger-blend-55 slice 3 (12-07, area-ledger-blend55-3): PF1985 builds through PF1966's tee
+
+- **Cause.** The NodeCraft four-edge round (PR #1 d576c6e8c) refused from r 1.5 with `Unrolled { Leaves, Cap }`. Like PF1965, that was a run-on region's Boolean meeting PF1966's oblique tee. With the tee solved (LB51-1, already on 4043c6efe, before LB55-1's Cap fix), all sizes build. No kernel change.
+- **Truth.** The pin builds r up to 1.4. From 1.5 to 1.81 it refuses 1001 (does not sew), at 1.82 NoRoom, and from 1.8154 TooLarge BandsOverlap. For r 1 to 2, the test checks every mesh point off the planes: it lies on its round's cylinder, and (2 r clear of the edge ends) in no other round's removed region. It also checks Full Solid and 16 faces, and the pin's volume at r 1 and 1.4 to 1e-8. The pin's refusals are in docs/12 under `oblique-four-edge-round-refused` (Suspected: a pointwise truth, not a closed form).
+- **Tests.** Added `convex_turn_walls::the_oblique_four_edge_round_builds_past_the_pins_sizes`. Removed: none.
+- ledger: no row moves. sampled: none. retries: none. slow-downs: none (a test only; 1 s). solidcore bugs: `oblique-four-edge-round-refused` (new, Suspected). pin-shape: none.
