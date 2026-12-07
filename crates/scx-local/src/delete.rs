@@ -3784,7 +3784,19 @@ fn collapse(
     // The candidates: one point for three runs, each opposite pair for four.
     let mut found: Vec<Candidate> = Vec::new();
     if wraps {
-        // Nothing meets: the repeated face is one surface with itself.
+        // The repeated face is one surface with itself: nothing meets across it. The other
+        // pair, two distinct faces, may close to an edge with the repeated face's rim run on
+        // round to it (PF1796: a chamfer between a shaft flat's top and the shaft's wall at
+        // both ends of the flat); where it does not, the repeated face fuses with itself
+        // below (a flat across a shaft deleted).
+        for t in 0..2 {
+            if runs.get(t).map(|r| r.face) == runs.get(t + 2).map(|r| r.face) {
+                continue;
+            }
+            if let Some(cand) = meet_edge(work, &runs, &spokes, &carried, &corners, t, &prior)? {
+                found.push(cand);
+            }
+        }
     } else if one_kept {
         let junctions = (&spokes[..], &spoke_at[..]);
         if let Some(cand) = kept_corner(work, &runs, kept_at, junctions, &corners, &prior)? {
