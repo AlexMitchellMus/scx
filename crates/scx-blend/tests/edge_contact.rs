@@ -667,7 +667,11 @@ fn a_round_past_a_drafted_ring_tab_ends_on_the_ring_s_cones() {
 /// axis: the tab is the ring's continuation to z 1 with `0 <= x`, `y <= 3`, and its end face
 /// at `y = 3` does not hold the axis, so the strip of its foot edge ends on two cylinders
 /// whose axis is square to the edge but misses its line. A line along the edge at `t` off the
-/// end face crosses the ring for `sqrt(14^2 - (3 + t)^2) - sqrt(13^2 - (3 + t)^2)`.
+/// end face crosses the ring for `sqrt(14^2 - (3 + t)^2) - sqrt(13^2 - (3 + t)^2)`. From r 2
+/// (row `PF1949`) the plain ball's foot on the ring top at the edge's middle is past the outer
+/// wall as well as its foot on the end face above the tab's top, so the face rolled off is
+/// read from both sides; the pin builds every radius here (2: 0.5207739171, 2.5:
+/// 0.6236011725, 3: 0.7127498158, 4: 0.8654841824, each the integral below).
 #[test]
 fn a_round_past_an_off_axis_ring_tab_ends_on_the_ring_s_cylinders() {
     let d = 3.0;
@@ -684,7 +688,7 @@ fn a_round_past_an_off_axis_ring_tab_ends_on_the_ring_s_cylinders() {
     let body = ring_with_tab(14.0, 13.0, 0.0, &block);
     let x = 0.5 * ((169.0 - d * d).sqrt() + (196.0 - d * d).sqrt());
     let e = edge_at(&body, Point3::new(x, d, 0.0));
-    for r in [1.25, 1.5] {
+    for r in [1.25, 1.5, 2.0, 2.5, 3.0, 4.0] {
         let want = rolled_section_across(r, |a, _| {
             under_circle(d + a, 14.0)
                 - under_circle(d, 14.0)

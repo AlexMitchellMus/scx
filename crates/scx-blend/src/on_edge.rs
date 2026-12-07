@@ -353,6 +353,36 @@ fn straight(body: &Brep, e: EdgeId, tol: f64) -> Option<Line> {
     Line::new(o, du).ok()
 }
 
+/// The touch of `plan`'s chain `chain`, off its face along its edge `e`, on the far edge of
+/// the face it rolls off (row `PF1949`). The plan names `off`, the first face of the edge's
+/// reading whose foot is off at the edge's middle; where both feet are off there (the ring
+/// tab off the axis: the ball's foot on the ring top past the outer wall as well as its foot
+/// on the tab's end face above its top), that names the kept face as often as the face
+/// rolled off. The pin reads both sides (`sides_wholly_off`, `rails_wholly_past`: each side
+/// off at every section with a sharp convex far edge the ball is carried onto) and rolls off
+/// the side the ball is carried off, so both are read here too: `off`, then the edge's other
+/// face. Not a retry: [`touch`]'s gates are closed-form tests that build nothing (the face
+/// rolled off a plane strip, its far edge sharp and convex, the ball touching it in that
+/// edge's fan, so clear of the face rolled off), read on each side as the pin reads each
+/// side's candidates; the kept face's foot is then proved on it in [`roll`] (`OffFace`
+/// otherwise). Reading `off` first keeps every case whose gates take `off` as before.
+#[allow(clippy::too_many_arguments)]
+fn rolled_off(
+    body: &Brep,
+    plan: &Plan,
+    (chain, e, off): (usize, EdgeId, FaceId),
+    asks: &[BlendAsk],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Touch> {
+    let mut sides = vec![off];
+    sides.extend(faces_of(body, e).into_iter().filter(|f| *f != off));
+    sides
+        .into_iter()
+        .find_map(|f| touch(body, plan, (chain, e, f), asks, tol, budget, stop))
+}
+
 /// The touch of `plan`'s chain `chain` on its far edge, the chain off face `off` along its
 /// edge `e`, where the gates take it (module docs).
 #[allow(clippy::too_many_lines)]
@@ -748,7 +778,7 @@ pub(crate) fn roll(
     };
     let mut rolls = Vec::with_capacity(offs.len());
     for at in offs {
-        let Some(t) = touch(body, plan, at, asks, tol, budget, cx.stop) else {
+        let Some(t) = rolled_off(body, plan, at, asks, tol, budget, cx.stop) else {
             // a stop met inside the gates is the stop, not a refusal
             cx.stop.check()?;
             return Ok(None);
