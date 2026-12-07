@@ -56889,3 +56889,10 @@ Ledger only.
   - The left part of `face_surface::planar_tensor` is the SolidCraft T-spline import's in-place face rewrite. Its call site in the app's kernel tspline.rs is already listed for the swap (DC-516, coord swap-time doc). The scx counterpart is `PlanarTensor::of`.
 
 sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
+
+
+### ledger-sweep-4 port slice 2 as built (12-06)
+
+Screw of curved bodies (rows hull_points, screw_prism_embeds, screw_characteristic, Motion::side; the screw arms of cut_at_characteristics and sort). `sweep_screw` now sends a body whose faces are all planes, spheres, cylinders, cones or tori (not all straight-edged planes) to `sweep_screw_faces::screw`, the pin's prism route: cut on the screw characteristic (every arm of the pin's `screw_characteristic`; `ScrewOffAxis` is `ScrewFace`), front faces by `leads_by` with the screw velocity, each front piece checked one to one by `sweep_screw::embeds` (every surface arm of `screw_prism_embeds`, read at `Curve::hull_points` over each edge, tighter than the pin's square about a whole circle), its prism built by the generalized `sweep_screw::prism` (each edge's own curve over its interval as the wall's generator, angle-line pcurves for a conic's quarter-arc `v`, seams and poles with no wall), and the cut body united with the prisms and joined.
+
+Built, equal to the pin and the flux closed forms: a rod about the axis (5 pi), a frustum (3.403392041389), a torus (96.916738249614). Refused up front, before anything is built: a front piece with an edge other than a line or a circle about the axis, whose procedural screw wall the union reads only through its net and leaves its own edge undecided (PF1917; the pin builds the helical mill 13 pi, the half rod 6 pi, the bored block 19.062967289546). Cost against the pin (instructions, with the volume): rod 0.85x, torus 0.34x, frustum 64x (SD175: the two front pieces' walls on the shared rim coincide and are read through their nets). The planar route's prisms now share this builder: box 1.05x, bar 1.01x of before.
