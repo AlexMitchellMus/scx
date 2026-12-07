@@ -50027,6 +50027,44 @@ docs/12 `sub-resolution-wall-pinched-to-four-fins`; the scx test names the slug.
 
 **Tests.** None added or removed (a doc comment names the slug). **Sampled:** none.
 **Retries:** none. **Slow-downs:** none (no code change). **Pin-shape:** none.
+
+
+## blend-ball2 port slice 2 as built (12-06, area-blend-ball2-2): PF1292, the partial-zone cap (pin #2652)
+
+**What.** The pin's `refuse_irregular_balls` caps a too-tight ball's size by a face as wide as the
+ball along part of the edge only: its least radius there, less the fit margin. In scx the trace's
+`TooTight` arm (no law, a size that fits) asks `closed::still::open_zone` for the edge and, where
+it reads a partial zone naming less, names that. `open_zone` now reads such a face whatever the
+other face does at the edge's ends, and a procedural face the blend reads no still ball for counts
+as one of no natural quadric, as the pin's B-spline (it was read only beside a NURBS face).
+
+**Cases.** The elliptic quarter (`quarter`, r 3.7 to 5) names 3.59, the side's B^2/A less the fit
+margin, as the pin (was 3.6). Pin-test rows pt-10c7c933beaca4e0, pt-30712f1420cfd0f5,
+pt-631b68c645a49188, pt-733b6ac776a73157 and pt-cfb64d5c84409ec7 (a leaning slot's end arc) move
+`too_tight` 0.6351576204063241 -> `trace_offset_collapses` 0.625157620406324 (the pin:
+0.6251576204063222, `a_round_on_a_leaning_slot_s_end_arc_names_the_wall_s_tip_radius`): the
+wall is procedural, now read by the open zone, so the round is refused before the march (the
+pin's `ball_zone_open_at_an_end`, its `NoRoom`). No other row moved (fillets corpus, pin tests,
+rig, blend_replay).
+
+**Tests.** `a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius` now
+asserts the pin's 3.59; pin_move_pm1_8c's
+`a_round_on_a_leaning_slot_s_end_arc_names_the_wall_s_tip_radius` now asserts the pin's
+`OffsetCollapses` at the tip radius less the fit margin (was `TooTight` at the tip radius). None
+removed.
+
+**Cost** (instructions:u, best of 3, one core, slice 1 -> slice 2, op = test less setup). Built:
+elliptic r 3.5 12.264e9 -> 12.306e9 (+0.34 %: the widened zone reading); X-pin 0.8 r 0.3
+17.155e9 -> 17.155e9. Refused: elliptic r 5 8.397e9 -> 8.399e9 (+0.02 %, the zone read once);
+X-pin 0.8 r 0.5 1.346e9 -> 1.346e9. SD97 unchanged.
+
+**Dip pass reads (review of slice 1).** `face_normals_at`: a support with no normal at its foot is
+now `TraceError::NoFoot` (the pin's `evaluate_normal` fails and so does its op); a drop with no
+foot still reads no wedge and the pass skips there, as the pin's (`drop.success` false).
+
+- sampled: none. retries: none. slow-downs: elliptic r 3.5 built +0.34 % (the widened zone
+  reading), declared. solidcore bugs: none. pin-shape: an unread wedge counts as no dip, as the
+  pin's (scx idiom: owe the scan's Owed; it would refuse where the pin builds).
 ## boolean51 port slice 1 as built (12-06, area-boolean51-1): PF1647 rest, noise slabs inside a coincident face
 
 **Gap.** After BO45-1, 13 of the 22 seed-order runs of the #15049 cusp test refused `thinner_than_resolution`. In each, an edge of one side lies *inside* a face of the other (not along its edge), the face beside the edge is that face's coincident partner, and the sketch noise leaves a real slab between the two, about 2e-10 thick (seed 7 [1, 0]: s = -1.78e-10, faces 2/2 at (0, -54.5, 8.4)). `thin_at_contacts` asked that edge as a tangent line, where a wall between two voids is refused whether or not its solid is kept elsewhere.

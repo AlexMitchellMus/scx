@@ -59,7 +59,7 @@ pt-0ee5e1dbae048f75#0 built - pin=built -
 pt-0f62e6b09128aa7a#0 built - pin=built -
 pt-10898b492b94b063#0 built sampled pin=built owed=RibTangentEnd
 pt-10ab0efe0539999f#0 built - pin=built -
-pt-10c7c933beaca4e0#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 0.7 off it at the edge: an offset below 0.6351576204063241 fits)
+pt-10c7c933beaca4e0#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-112e14470e7f5c97#0 built - pin=built -
 pt-1173c7a786554e1e#0 built - pin=built -
 pt-11785038634bd32e#0 built - pin=built -
@@ -215,7 +215,7 @@ pt-2ed1184276428415#0 unsupported - pin=refused geom_run_out
 pt-2ff3a83ba23f9bbe#0 built - pin=built -
 pt-302f65e06b019e6a#0 built - pin=built -
 pt-305e5827d43a9395#0 built sampled pin=built owed=RailEnd
-pt-30712f1420cfd0f5#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 2 off it at the edge: an offset below 0.6351576204063241 fits)
+pt-30712f1420cfd0f5#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-30766d488d4148e4#0 refused - pin=refused geom_past_side_edge fits 1.4900000
 pt-307b0bb0ff1d2656#0 built - pin=built -
 pt-30ba3ad7ff4c98d7#0 built - pin=built -
@@ -474,7 +474,7 @@ pt-62c67dde22cea517#0 built - pin=built -
 pt-62d2bfdbe5ba0d1b#0 unsupported - pin=built blend_mitre
 pt-62d2d7a475f36bfc#0 built - pin=built -
 pt-62db2f7d2a4d230d#0 built sampled pin=built owed=NurbsEdgeFoot
-pt-631b68c645a49188#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 1.2 off it at the edge: an offset below 0.6351576204063241 fits)
+pt-631b68c645a49188#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-63399ac11eec887d#0 built - pin=built -
 pt-6354e707a18c257a#0 built - pin=built -
 pt-6386c742fdf3d780#0 built - pin=built -
@@ -566,7 +566,7 @@ pt-72f0f746272592bd#0 built - pin=built -
 pt-72f4a0f131c50663#0 built - pin=built -
 pt-7301881fac075a05#0 built - pin=built -
 pt-730ff9a6bd641e81#0 built - pin=built -
-pt-733b6ac776a73157#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 0.8 off it at the edge: an offset below 0.6351576204063241 fits)
+pt-733b6ac776a73157#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-738080f8247eccaf#0 built sampled pin=built owed=RibTrace
 pt-73cb381eb5fc6490#0 built - pin=built -
 pt-7407d83beabd8334#0 built - pin=built -
@@ -1034,7 +1034,7 @@ pt-cf22f1d1e0285d7d#0 built - pin=built -
 pt-cf40112f4980d717#0 built sampled pin=built owed=PinRetry
 pt-cf4c586a424c6c69#0 built - pin=built -
 pt-cf738cf7be887bc0#0 built - pin=built -
-pt-cfb64d5c84409ec7#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 1.5 off it at the edge: an offset below 0.6351576204063241 fits)
+pt-cfb64d5c84409ec7#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-cfb80c78465a0405#0 input - pin=refused blend_dropping: sizes
 pt-cfb9c07afbaf53af#0 built - pin=built -
 pt-d00449d9290113b0#0 built - pin=built -

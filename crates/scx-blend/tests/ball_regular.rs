@@ -13,7 +13,8 @@
 //!   tightest at the quarter's end, radius `b^2 / a = 3.6`, and loosest at its other end
 //!   (`a^2 / b`): a ball of 3.7 to 5 fits the face at the edge's middle and not at its end.
 //!   Before PF1292 scx judged the first station only and refused deep in the trace with no
-//!   size named (`Rail { NoBox }`); the pin names 3.59 (3.6 less its fit margin).
+//!   size named (`Rail { NoBox }`); now it names 3.59 as the pin does (3.6 less the fit
+//!   margin, by the pin's #2652 cap).
 
 #![allow(
     clippy::unwrap_used,
@@ -226,8 +227,10 @@ fn quarter() -> (Brep, EdgeId) {
 }
 
 /// A ball that fits the side at the quarter's middle but not at its end is refused naming the
-/// side's least radius of curvature, `B² / A` (the pin: 3.59, the same less its fit margin);
-/// one under it builds the pin's volume.
+/// side's least radius of curvature, `B² / A`, less the fit margin: the side is a NURBS face as
+/// wide as the ball along part of the edge only, whose least radius there caps the size named
+/// (the pin's #2652 cap in `refuse_irregular_balls`; the pin names 3.59 at r 3.7, and
+/// 3.58999999999998 at r 4 and 5); one under it builds the pin's volume.
 #[test]
 fn a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius() {
     let (body, e) = quarter();
@@ -235,7 +238,10 @@ fn a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius(
     for r in [3.7, 4.0, 5.0] {
         let (offset, fits) = too_tight(round(&body, vec![e], r));
         assert!((offset - r).abs() <= 1e-12, "{r}: {offset}");
-        assert!((fits - least).abs() <= 1e-6, "{r}: {fits} vs {least}");
+        assert!(
+            (fits - (least - FIT_MARGIN)).abs() <= 1e-6,
+            "{r}: {fits} vs {least} less the fit margin"
+        );
     }
     let v = vol(&solid(round(&body, vec![e], 3.5)));
     assert!((v - 1_477.639_193_756_356).abs() <= 1e-7 * v, "{v}");

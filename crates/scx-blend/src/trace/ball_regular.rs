@@ -55,9 +55,9 @@
 //! ([`dip_limit`]). A section moved rigidly along the edge, or one on two planes, keeps one
 //! wedge and has no dip.
 //!
-//! Not yet the pin's: the cap of a ball's limit by a face as wide as the ball along part of
-//! the edge (`refuse_irregular_balls`, #2652): scx names the face's own least radius of
-//! curvature, where the pin takes the fit margin off it.
+//! Where a face does not enclose the ball, the trace caps the size named by the open zone of a
+//! face as wide as the ball along part of the edge only (the pin's `refuse_irregular_balls`,
+//! #2652; `closed::still::open_zone`), its least radius there less the fit margin.
 
 use scx_brep::EdgeShape;
 use scx_curve::Curve;
@@ -726,11 +726,18 @@ const DIP_LESS: f64 = 1e-3;
 
 /// The supports' unit normals at the edge's `t`, each toward the ball (the pin's
 /// `face_normals_at`): the edge's point dropped on each support (Newton started at the
-/// support's rail there). `None` where a drop finds no foot or a support has no normal there.
+/// support's rail there). `None` where a drop finds no foot, as the pin's (its `drop.success`
+/// false): the dip pass then reads no wedge there, the pin's own skip (pin-shape, below).
+///
+/// pin-shape: a wedge not read counts as no dip (a station's skips the pass, a golden step's
+/// reads no dip, a limit's keeps the ball), so a fold where no foot is found is left to the
+/// scan's stations, as the pin leaves it. The scx idiom would owe the scan's `Owed` for an
+/// unread wedge instead; it would refuse where the pin builds, so the pin's skip is kept.
 ///
 /// # Errors
 ///
-/// The budget's and the stop's.
+/// [`TraceError::NoFoot`] where a support has no normal at its foot (the pin's
+/// `evaluate_normal` fails there and so does its op); the budget's and the stop's.
 fn face_normals_at(
     tracer: &Tracer<'_>,
     t: f64,
@@ -740,7 +747,7 @@ fn face_normals_at(
     let blend = &tracer.blend;
     let p = blend.spine().point(t);
     let mut normals = [Vec3::ZERO; 2];
-    for (s, normal) in blend.supports().iter().zip(&mut normals) {
+    for ((s, normal), face) in blend.supports().iter().zip(&mut normals).zip(tracer.faces) {
         budget.charge(1)?;
         let uv = match s
             .surface()
@@ -751,9 +758,10 @@ fn face_normals_at(
             Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
             Err(_) => return Ok(None),
         };
-        let Some(n) = s.surface().normal(uv, ABOVE) else {
-            return Ok(None);
-        };
+        let n = s.surface().normal(uv, ABOVE).ok_or(TraceError::NoFoot {
+            edge: tracer.edge,
+            face,
+        })?;
         *normal = n.as_vec() * s.side().sign();
     }
     Ok(Some(normals))
