@@ -576,3 +576,260 @@ fn a_shelf_shifted_the_other_way_joins_across_the_coincidence_window() {
         assert!((v - want).abs() <= 1e-9, "{what}: {v} against {want}");
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// TG45 (#24029, PF606): the turned small block lowered across the coincidence
+
+/// A convex polyhedron as its faces' corner lists, clipped to `n . p <= c` plane by plane
+/// (Sutherland-Hodgman on each face, the cut's cap closed from the points on the plane): an
+/// oracle independent of the kernel for the volume two convex blocks share.
+struct Convex(Vec<Vec<[f64; 3]>>);
+
+fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+impl Convex {
+    /// The block with corner `o` and edge vectors `e` (a right-handed frame of them).
+    fn block(o: [f64; 3], e: [[f64; 3]; 3]) -> Self {
+        let p = |i: usize, j: usize, k: usize| {
+            let at = |t: [usize; 3]| {
+                let mut q = o;
+                for (c, &w) in t.iter().enumerate() {
+                    for a in 0..3 {
+                        q[a] += f64::from(u8::try_from(w).unwrap()) * e[c][a];
+                    }
+                }
+                q
+            };
+            at([i, j, k])
+        };
+        let quad = |a: [usize; 3], b: [usize; 3], c: [usize; 3], d: [usize; 3]| {
+            vec![
+                p(a[0], a[1], a[2]),
+                p(b[0], b[1], b[2]),
+                p(c[0], c[1], c[2]),
+                p(d[0], d[1], d[2]),
+            ]
+        };
+        Self(vec![
+            quad([0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]),
+            quad([0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]),
+            quad([0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]),
+            quad([0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]),
+            quad([0, 0, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1]),
+            quad([1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]),
+        ])
+    }
+
+    /// Keeps `n . p <= c`.
+    fn clip(&self, n: [f64; 3], c: f64) -> Self {
+        let mut faces = Vec::new();
+        let mut cut: Vec<[f64; 3]> = Vec::new();
+        for f in &self.0 {
+            let mut out: Vec<[f64; 3]> = Vec::new();
+            for (i, &a) in f.iter().enumerate() {
+                let b = f[(i + 1) % f.len()];
+                let (da, db) = (dot3(n, a) - c, dot3(n, b) - c);
+                if da <= 0.0 {
+                    out.push(a);
+                }
+                if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
+                    let t = da / (da - db);
+                    let q = [
+                        a[0] + t * (b[0] - a[0]),
+                        a[1] + t * (b[1] - a[1]),
+                        a[2] + t * (b[2] - a[2]),
+                    ];
+                    out.push(q);
+                    cut.push(q);
+                } else if da == 0.0 {
+                    cut.push(a);
+                }
+            }
+            if out.len() >= 3 {
+                faces.push(out);
+            }
+        }
+        if cut.len() >= 3 {
+            let m = cut
+                .iter()
+                .fold([0.0; 3], |s, p| [s[0] + p[0], s[1] + p[1], s[2] + p[2]]);
+            let m = [
+                m[0] / cut.len() as f64,
+                m[1] / cut.len() as f64,
+                m[2] / cut.len() as f64,
+            ];
+            let u = sub3(cut[0], m);
+            let w = cross3(n, u);
+            cut.sort_by(|p, q| {
+                let ang = |r: &[f64; 3]| dot3(sub3(*r, m), w).atan2(dot3(sub3(*r, m), u));
+                ang(p).total_cmp(&ang(q))
+            });
+            faces.push(cut);
+        }
+        Self(faces)
+    }
+
+    fn volume(&self) -> f64 {
+        let pts: Vec<[f64; 3]> = self.0.iter().flatten().copied().collect();
+        if pts.is_empty() {
+            return 0.0;
+        }
+        let k = pts.len() as f64;
+        let m = pts.iter().fold([0.0; 3], |s, p| {
+            [s[0] + p[0] / k, s[1] + p[1] / k, s[2] + p[2] / k]
+        });
+        self.0
+            .iter()
+            .map(|f| {
+                // fan area vector of the face, its distance from the interior point
+                let mut a = [0.0; 3];
+                for i in 1..f.len() - 1 {
+                    let c = cross3(sub3(f[i], f[0]), sub3(f[i + 1], f[0]));
+                    a = [a[0] + c[0], a[1] + c[1], a[2] + c[2]];
+                }
+                (dot3(a, sub3(f[0], m)) / 6.0).abs()
+            })
+            .sum()
+    }
+}
+
+/// The unit block (corner at the origin, accuracies as in #24029) and the 0.2 block turned as
+/// there with its corner `h` below the faces `y = 0` and `z = 0`, and the volume the two share.
+fn lowered_pair(h: f64) -> (Brep, Brep, f64) {
+    lowered_pair2(h, h)
+}
+
+fn lowered_pair2(h: f64, h2: f64) -> (Brep, Brep, f64) {
+    let doc = Document::default();
+    let mut d = blk([0.0; 3], [1.0; 3]).edit();
+    let unit = blk([0.0; 3], [1.0; 3]);
+    for e in unit.edges().map(scx_brep::Edge::id) {
+        d.edge_mut(e).unwrap().accuracy = Some(recorded(0.005));
+    }
+    for v in unit.vertices() {
+        let acc = if v.point().to_vec().length() < 1e-12 {
+            0.01
+        } else {
+            0.005
+        };
+        d.vertex_mut(v.id()).unwrap().accuracy = Some(recorded(acc));
+    }
+    let unit = d.finish(&doc).unwrap().0;
+    let o = [0.008, -h, -h2];
+    let small = block(
+        &frame(o, [1.0, -3.0, -2.0], [3.0, 1.0, 0.0]),
+        [mm(0.2); 3],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    // the small block's edge vectors, 0.2 along its frame's axes
+    let unit_vec = |v: [f64; 3]| {
+        let l = dot3(v, v).sqrt();
+        [0.2 * v[0] / l, 0.2 * v[1] / l, 0.2 * v[2] / l]
+    };
+    let (ex, ez) = (unit_vec([3.0, 1.0, 0.0]), unit_vec([1.0, -3.0, -2.0]));
+    let ey = cross3(ez, ex);
+    let ey = unit_vec(ey);
+    let mut shared = Convex::block(o, [ex, ey, ez]);
+    for a in 0..3 {
+        let mut n = [0.0; 3];
+        n[a] = 1.0;
+        shared = shared.clip(n, 1.0);
+        n[a] = -1.0;
+        shared = shared.clip(n, 0.0);
+    }
+    (unit, small, shared.volume())
+}
+
+/// `a` joined with `b`, held to the contract, one solid region and `want` to within `slack`.
+fn joined_at(a: &Brep, b: &Brep, want: f64, slack: f64, what: &str) -> Brep {
+    let u = go(a, b, BooleanOp::Union, what);
+    proved(&u, what);
+    assert_eq!(solids(&u), 1, "{what}");
+    let v = volume(&u);
+    assert!((v - want).abs() <= slack, "{what}: {v} against {want}");
+    u
+}
+
+/// TG45 (PF606, #24029): the small turned block of the test above, its corner lowered by `h`
+/// below the unit block's faces `y = 0` and `z = 0`, so that its edge runs `h` off those faces:
+/// inside the coincidence (the edge's accuracy and the end vertices' gap, 0.011 to 0.02 here)
+/// the gap is recorded as the edge's accuracy and the union is built, with the unit block
+/// first or the small one. Truth: `1 + 0.2^3` less the volume the blocks share, by clipping the
+/// small block against the unit block's six planes (an oracle of the test's own); the merge of
+/// the points within the accuracies moves the volume by under 1.2e-6 (as above).
+#[test]
+fn a_small_block_lowered_inside_the_coincidence_unions_to_the_shared_volume() {
+    for k in 1..=8 {
+        let h = 0.0005 * f64::from(k);
+        let (unit, small, common) = lowered_pair(h);
+        let want = 1.0 + 0.2 * 0.2 * 0.2 - common;
+        for (what, a, b) in [
+            ("unit, small", &unit, &small),
+            ("small, unit", &small, &unit),
+        ] {
+            joined_at(a, b, want, 2e-6, &format!("h {h} {what}"));
+        }
+    }
+}
+
+/// TG45: the same pair lowered past the largest accuracy of the unit block (0.01 at its corner;
+/// 0.0105 and more), where the edge crosses the face for real: the union is the exact shared
+/// volume, to rounding, and has the same 12 faces, 30 edges and 20 vertices at every depth.
+#[test]
+fn a_small_block_lowered_past_the_coincidence_crosses_for_real() {
+    for h in [0.0105, 0.011, 0.012, 0.02] {
+        let (unit, small, common) = lowered_pair(h);
+        let want = 1.0 + 0.2 * 0.2 * 0.2 - common;
+        assert!(common > 1e-6, "h {h}: the blocks share {common}");
+        for (what, a, b) in [
+            ("unit, small", &unit, &small),
+            ("small, unit", &small, &unit),
+        ] {
+            let u = joined_at(a, b, want, 1e-12, &format!("h {h} {what}"));
+            assert_eq!(counts(&u), [12, 30, 20], "h {h} {what}");
+        }
+    }
+}
+
+/// TG45, the band between: from 0.0045 to 0.01 the union is a `Defect` (`Seeds` at 0.0045 and
+/// 0.005, `LooseSpan` from 0.0055 to 0.01), a bug of the stage, not a refusal; the writer finds
+/// the edge off the face by `h` within a coincidence of 0.012 at 0.0045 and 0.005, and not at
+/// all above that. Truth: built to the shared volume, or a typed `Unsupported`
+/// where the coincidence cannot be settled, but never a defect.
+#[test]
+#[ignore = "PF1745"]
+fn a_small_block_lowered_into_the_coincidence_band_is_built_or_refused_by_name() {
+    for h in [0.0045, 0.005, 0.0055, 0.0075, 0.01] {
+        let (unit, small, common) = lowered_pair(h);
+        let want = 1.0 + 0.2 * 0.2 * 0.2 - common;
+        for (what, a, b) in [
+            ("unit, small", &unit, &small),
+            ("small, unit", &small, &unit),
+        ] {
+            match run(a, b, BooleanOp::Union) {
+                Ok(u) => {
+                    let v = volume(&u);
+                    assert!((v - want).abs() <= 2e-6, "h {h} {what}: {v} against {want}");
+                }
+                Err(BooleanError::Unsupported(_)) => {}
+                Err(e) => panic!("h {h} {what}: {e:?}"),
+            }
+        }
+    }
+}
