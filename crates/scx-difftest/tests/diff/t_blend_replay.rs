@@ -4507,9 +4507,14 @@ fn on_curved_t(done: &Brep, at: &str, want: CornerVolume, off: &dyn Fn(Point3) -
         .collect();
     assert_eq!(sides.len(), 1, "{at}: one side on T");
     let (c, a, z) = sides[0];
-    let tangent = |c: &scx_curve::Curve, t: f64, a: f64, z: f64| {
-        let h = 1e-6 * (z - a);
-        let d = c.point((t + h).min(z)) - c.point((t - h).max(a));
+    // each curve's own derivative at its end, from inside its run
+    let tangent = |c: &scx_curve::Curve, t: f64, a: f64, _z: f64| {
+        let side = if t <= a {
+            scx_nurbs::Approach::Above
+        } else {
+            scx_nurbs::Approach::Below
+        };
+        let d = c.jet::<1>(t, side).d[0];
         d * (1.0 / d.length())
     };
     for t in [*a, *z] {
@@ -4557,6 +4562,93 @@ fn a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route() {
         let done = curved_step(rr, k, 0.5).unwrap_or_else(|e| panic!("{rr} {k}: {e}"));
         let off = |p: Point3| ((p.x - (5.0 - rr)).hypot(p.y) - rr).abs();
         on_curved_t(&done, &format!("{rr} {k}"), want, &off);
+    }
+}
+
+/// Row `PF1987`: the concave N x N corner on a NURBS `T`, a cubic Bezier wall from
+/// `(5, -5.5)` to `(5, 5.5)` with inner points `(5 + bulge, -2)`, `(5 + bulge, 2)` extruded
+/// along `z`, less the L-step as `curved_step`: the side interpolated in `T`'s own
+/// parameters, as the pin's `calc_rail_rail_interpolation_with_solvers` (its probe at
+/// 303f928276), composed with `T` exactly. It was refused `concave_nxn_faces`. The side's
+/// distance from `T` is to the wall's Bezier by Newton from 64 samples (`on_curved_t`). The
+/// bulge 2 with `K` 1.0 asserts scx's own volume (row `PF1716`, 1.16e-5 over the pin: the
+/// corner face's interior); `K` 1.0 takes the WR-300 cubic, as the pin does.
+#[test]
+fn a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route() {
+    use CornerVolume::{Own, Pin};
+    let p = Point2::new;
+    // (the bulge, K, the volume)
+    for (bulge, k, want) in [
+        (0.8, 0.3, Pin(929.693_115_920_926)),
+        (0.8, 1.0, Pin(930.770_850_683_616)),
+        (2.0, 0.3, Pin(983.644_644_477_356)),
+        (
+            2.0,
+            1.0,
+            Own {
+                scx: 984.895_910_627,
+                pin: 984.884_482_061_615,
+            },
+        ),
+    ] {
+        let (c1, c2) = (p(5.0 + bulge, -2.0), p(5.0 + bulge, 2.0));
+        let profile = vec![
+            Segment::line(p(-6.0, -5.5), p(5.0, -5.5)),
+            Segment::Cubic {
+                start: p(5.0, -5.5),
+                c1,
+                c2,
+                end: p(5.0, 5.5),
+            },
+            Segment::line(p(5.0, 5.5), p(-6.0, 5.5)),
+            Segment::line(p(-6.0, 5.5), p(-6.0, -5.5)),
+        ];
+        let doc = Document::default();
+        let region = Region::new(profile, vec![], doc.resolution()).unwrap();
+        let side = scx_make::extrude(
+            &region,
+            &frame(0.0, 0.0, -6.0),
+            Span::new(mm(0.0), mm(12.0)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let done = curved_side(&bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]), &side, k, 0.5)
+            .unwrap_or_else(|e| panic!("{bulge} {k}: {e}"));
+        let (b0, b3) = (p(5.0, -5.5), p(5.0, 5.5));
+        let bez = |t: f64| {
+            let s = 1.0 - t;
+            let w = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+            let x = w[0] * b0.x + w[1] * c1.x + w[2] * c2.x + w[3] * b3.x;
+            let y = w[0] * b0.y + w[1] * c1.y + w[2] * c2.y + w[3] * b3.y;
+            let dx =
+                3.0 * (s * s * (c1.x - b0.x) + 2.0 * s * t * (c2.x - c1.x) + t * t * (b3.x - c2.x));
+            let dy =
+                3.0 * (s * s * (c1.y - b0.y) + 2.0 * s * t * (c2.y - c1.y) + t * t * (b3.y - c2.y));
+            (p(x, y), (dx, dy))
+        };
+        let off = |q: Point3| {
+            let at = p(q.x, q.y);
+            let mut t = (0..=64)
+                .map(|i| f64::from(i) / 64.0)
+                .min_by(|a, b| bez(*a).0.distance(at).total_cmp(&bez(*b).0.distance(at)))
+                .unwrap_or(0.5);
+            // Newton on (B(t) - q) . B'(t) = 0, the derivative by a central difference
+            let g = |t: f64| {
+                let (b, (dx, dy)) = bez(t);
+                (b.x - at.x) * dx + (b.y - at.y) * dy
+            };
+            for _ in 0..32 {
+                let h = 1e-7;
+                let d = (g(t + h) - g(t - h)) / (2.0 * h);
+                if d == 0.0 {
+                    break;
+                }
+                t = (t - g(t) / d).clamp(0.0, 1.0);
+            }
+            bez(t).0.distance(at)
+        };
+        on_curved_t(&done, &format!("nurbs {bulge} {k}"), want, &off);
     }
 }
 
