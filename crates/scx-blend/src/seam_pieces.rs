@@ -674,6 +674,12 @@ fn seam_ends(body: &Brep, face: FaceId) -> Vec<VertexId> {
 /// middle ([`SeamRoom::Clear`]). The asks are those given: the turn joins nothing on the
 /// chain. `None` for anything but one ask of one open edge, a circle section of a constant
 /// radius and no setback, where no face is turned, or where the draft does not finish.
+///
+/// The pin's other conditions: no overflow stop (its `overflow` is set only on a pass of
+/// more than one asked edge, or on a probe of one edge's overflow, which scx reads from the
+/// plan and never blends), and no Roll-over step (not called on the Roll-over's second pass,
+/// [`crate::insert::Entry::ConcaveChain`]; its `Classify` step marks only a pass of more than
+/// one edge).
 pub(crate) fn off_open_round(
     body: &Brep,
     asks: &[BlendAsk],
