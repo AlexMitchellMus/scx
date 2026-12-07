@@ -88,6 +88,23 @@ pub(super) fn leaves_piece(s: &Surface, from: Point2, to: Point2) -> bool {
         })
 }
 
+/// The net's first span ends strictly between `lo` and `hi`, increasing, each once: a NURBS
+/// spine's interior knots and its own domain's ends (row `PF1988`). The end piece's
+/// polynomial is the spine past its domain, so no proof needs a domain end; the net still
+/// cuts there (where the round leaves its own edge), and a rail joint met within a box
+/// holding one is placed on it, so no span of the net is a sliver.
+pub(super) fn net_breaks(spine: &Curve, lo: f64, hi: f64) -> Vec<f64> {
+    let Curve::Nurbs(n) = spine else {
+        return Vec::new();
+    };
+    let d = n.knot_vector().domain();
+    let inside = |t: f64| lo < t && t < hi;
+    let mut out: Vec<f64> = Some(d.min()).filter(|&t| inside(t)).into_iter().collect();
+    out.extend(spine_knots(spine, lo, hi));
+    out.extend(Some(d.max()).filter(|&t| inside(t)));
+    out
+}
+
 /// Whether `t` is an interior knot of `spine`: the two sides' series are then of two
 /// polynomials.
 pub(super) fn at_spine_knot(spine: &Curve, t: f64) -> bool {

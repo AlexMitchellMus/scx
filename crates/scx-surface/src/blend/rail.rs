@@ -625,13 +625,13 @@ impl Blend {
         } else {
             return Err(refuse(pt));
         };
-        // the joint's parameter may be any of `P.t`; at the spine's knot where it holds one,
-        // so neither span has it inside
-        let mut held =
-            breaks::spine_knots(self.spine(), p_box.t.lo.next_down(), p_box.t.hi.next_up());
-        let tj = match (held.next(), held.next()) {
-            (None, _) => p_box.t.mid(),
-            (Some(k), None) => k,
+        // the joint's parameter may be any of `P.t`; at the net's break where it holds one
+        // (the spine's knot, or its domain's end where the round leaves its edge, row
+        // PF1988), so neither span has it inside and no span of the net is a sliver
+        let held = breaks::net_breaks(self.spine(), p_box.t.lo.next_down(), p_box.t.hi.next_up());
+        let tj = match held.as_slice() {
+            [] => p_box.t.mid(),
+            [k] => *k,
             _ => return Err(refuse(pt)),
         };
         // every station across the line, on either piece, has its feet in the hull of the

@@ -447,3 +447,157 @@ fn the_pins_one_round_answers_are_one_edge_alone() {
         }
     }
 }
+
+/// Row PF1985 (`NodeCraft`, PR #1 d576c6e8c): the box less a box turned `Rz(-40.889684781257)
+/// Ry(49.3461521149458)` degrees, its four edges on planes (3, 10), (4, 9), (1, 7) and (4, 7)
+/// rounded together. The pin builds them to r 1.4 (14.952887500 removed at 1.4, 7.588674233
+/// at 1); from r 1.5 to 1.81 it refuses status 1001 (the blend past its faces does not
+/// sew), at 1.82 `NoRoom`, and from 1.8154 `TooLarge { BandsOverlap }`. scx refused from r 1.5
+/// with a run-on region's `Cap` that hid PF1966's oblique tee; with the tee solved (LB51-1)
+/// all build. The truth for every size: every mesh point off the twelve planes lies on a
+/// round's cylinder (r from the line of its edge's two planes shifted in by r, on the edge's
+/// side), and in no round's removed region (beyond the cylinder, within r of both its
+/// planes): the bands do not overlap where the pin says they do. The result is also a sound
+/// solid under the full check, at the pin's volume where the pin builds.
+#[test]
+fn the_oblique_four_edge_round_builds_past_the_pins_sizes() {
+    use scx_num::units::Resolution;
+    use scx_tess::{TessSpec, tessellate};
+    let (b, c) = (
+        49.3461521149458_f64.to_radians(),
+        -40.889684781257_f64.to_radians(),
+    );
+    let (cb, sb, cc, sc) = (fmath::cos(b), fmath::sin(b), fmath::cos(c), fmath::sin(c));
+    // Rz Ry
+    let m = [
+        [cc * cb, -sc, cc * sb],
+        [sc * cb, cc, sc * sb],
+        [-sb, 0.0, cb],
+    ];
+    let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let base = with_cx(|cx| boolean(&cube(&id), &cube(&m), BooleanOp::Intersect, cx))
+        .unwrap()
+        .body;
+    // the twelve planes (n, 20), the box's +-x, +-y, +-z then the turned box's
+    let mut planes: Vec<V> = Vec::with_capacity(12);
+    for r in [id, m] {
+        for i in 0..3 {
+            let n = [r[0][i], r[1][i], r[2][i]];
+            planes.push(n);
+            planes.push([-n[0], -n[1], -n[2]]);
+        }
+    }
+    let slack = |x: V, n: V| 20.0 - dot(n, x);
+    let add = |a: V, b: V| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let sub = |a: V, b: V| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let scale = |a: V, s: f64| [a[0] * s, a[1] * s, a[2] * s];
+    let mids: [V; 4] = [
+        [7.411879388586637, -20.0, 8.928281507109965],
+        [-13.074387484922656, -15.1347593480285, 20.0],
+        [-20.0, 5.424549739833854, 10.32939473224906],
+        [-5.600924122468499, 4.849907961387645, 20.0],
+    ];
+    // each edge's two planes: the two on which its middle lies
+    let pairs: Vec<[V; 2]> = mids
+        .iter()
+        .map(|&p| {
+            let on: Vec<V> = planes
+                .iter()
+                .copied()
+                .filter(|&n| slack(p, n).abs() < 1e-9)
+                .collect();
+            assert_eq!(on.len(), 2, "{p:?}");
+            [on[0], on[1]]
+        })
+        .collect();
+    // each edge's ends
+    let spans: Vec<[V; 2]> = mids
+        .iter()
+        .map(|&p| {
+            let e = base.edge(edge_at(&base, p)).unwrap();
+            e.ends().map(|v| {
+                let q = base.vertex(v).unwrap().point();
+                [q.x, q.y, q.z]
+            })
+        })
+        .collect();
+    let before = vol(&base);
+    let opts = BlendOptions::default();
+    for (r, pin) in [
+        (1.0, Some(7.588674233)),
+        (1.4, Some(14.952887500)),
+        (1.5, None),
+        (1.81, None),
+        (1.82, None),
+        (2.0, None),
+    ] {
+        let ask = BlendAsk {
+            edges: mids.iter().map(|&p| edge_at(&base, p)).collect(),
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        };
+        let out = with_cx(|cx| blend_with(&base, &[ask], &opts, cx))
+            .unwrap_or_else(|e| panic!("r {r}: {e:?}"))
+            .done
+            .body;
+        let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap().class);
+        assert_eq!(class, Class::Solid, "r {r}");
+        assert_eq!(out.faces().count(), 16, "r {r}");
+        if let Some(pin) = pin {
+            let removed = before - vol(&out);
+            assert!(
+                (removed - pin).abs() <= 1e-8,
+                "r {r}: {removed} against the pin's {pin}"
+            );
+        }
+        let spec = TessSpec::new(Length::from_mm(0.05), Resolution::DEFAULT).unwrap();
+        let mesh = tessellate(&out, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let mut on_round = 0;
+        for q in &mesh.positions {
+            let x = [q.x, q.y, q.z];
+            if planes.iter().any(|&n| slack(x, n).abs() <= 1e-7) {
+                continue;
+            }
+            on_round += 1;
+            // where `x` stands from edge `e`'s ball: its distance from the axis (the shifted
+            // planes' line) less r, and whether it is on the edge's side of the axis (past
+            // the centre towards both planes)
+            let from = |[a, b]: [V; 2]| {
+                let t = cross(a, b);
+                let tt = dot(t, t);
+                let o = scale(
+                    add(scale(cross(b, t), 20.0 - r), scale(cross(t, a), 20.0 - r)),
+                    1.0 / tt,
+                );
+                let centre = add(o, scale(t, dot(sub(x, o), t) / tt));
+                let d = sub(x, centre);
+                (dot(d, d).sqrt() - r, dot(a, d), dot(b, d))
+            };
+            // on one round's cylinder, on its edge's side
+            let on = pairs.iter().any(|&e| {
+                let (off, da, db) = from(e);
+                off.abs() <= 1e-6 && da >= -1e-6 && db >= -1e-6
+            });
+            assert!(on, "r {r}: {x:?} is on no round's cylinder");
+            // and in no other round's removed region (the bands do not overlap)
+            // (along the edge 2 r short of its ends, clear of the corners)
+            for (&e, &[p, q]) in pairs.iter().zip(&spans) {
+                let (off, da, db) = from(e);
+                let pq = sub(q, p);
+                let len = dot(pq, pq).sqrt();
+                let along = dot(sub(x, p), pq) / len;
+                let inside = along > 2.0 * r && along < len - 2.0 * r;
+                assert!(
+                    !(inside
+                        && off > 1e-6
+                        && da > 1e-6
+                        && db > 1e-6
+                        && slack(x, e[0]) < r
+                        && slack(x, e[1]) < r),
+                    "r {r}: {x:?} is inside the region another round removes"
+                );
+            }
+        }
+        assert!(on_round > 100, "r {r}: {on_round}");
+    }
+}

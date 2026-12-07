@@ -1357,27 +1357,21 @@ fn a_top_tilted_under_a_boss_top_builds_to_its_closed_form() {
     }
 }
 
-/// PF1981: at 20 degrees the plane rises past the boss top for y > 13.74, so the wall's foot
-/// curve crosses its top rim in the wall's uv: the wall would have to be cut and the boss top
-/// trimmed, a change of topology the replacement does not make. It was built as a Solid of
-/// 5562.718 against the truth's 5563.788 (wrong); now it is refused as the pin's local
-/// operation refuses it (its `resolve_crossing_loops`, `LoopsCross`): the wall is one loop
-/// (its seam used twice), so scx names it `LoopCrossesItself`.
+/// PF1981, PF1998: at 20 degrees the plane rises past the boss top for y > 13.74, so the
+/// wall's foot curve crosses its top rim in the wall's uv. It was built as a Solid of 5562.718
+/// against the truth's 5563.788 (wrong), then refused as the pin's local operation refuses it
+/// (`LoopsCross`). Now the wall is cut where its loop crosses itself and the tilted top and
+/// the boss top meet along their section between the two crossings
+/// (`scx_local::crossing::itself`): the truth, with the wall's seam gone inside it and the
+/// two crossings new vertices.
 #[test]
-fn a_top_tilted_past_a_boss_top_is_refused_as_its_wall_s_loops_cross() {
+fn a_top_tilted_past_a_boss_top_cuts_the_wall_where_its_loop_crosses() {
     let (b, top, truth) = boss_under_a_tilted_top(20.0);
     assert!((truth - 5563.788).abs() < 1e-3, "{truth}");
-    let wall = b
-        .faces()
-        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
-        .unwrap()
-        .id();
-    match replace(&b, &[(top, tilted_top(20.0))]) {
-        Err(LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::LoopCrossesItself {
-            face,
-        }))) => {
-            assert_eq!(face, wall);
-        }
-        other => panic!("{:?}", other.map(|d| vol(&d.body))),
-    }
+    let done = replace(&b, &[(top, tilted_top(20.0))]).unwrap();
+    assert_eq!(class(&done.body), Class::Solid);
+    assert_eq!(done.body.faces().count(), 8);
+    assert_eq!(done.body.vertices().count(), 12);
+    let v = vol(&done.body);
+    assert!((v - truth).abs() <= 1e-9 * truth, "{v} vs {truth}");
 }
