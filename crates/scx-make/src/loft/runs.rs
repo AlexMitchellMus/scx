@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 // After solidcore at 08ddd4cd09: `solidcore-sweep/src/sweep/loft_sections/runs.rs` (`loft_runs`,
-// `joined_pieces`, `unify_curves` and what they call).
+// `joined_pieces`, `unify_curves` and what they call); `carry_unneeded` and the unneeded breaks
+// kept out of the sharing after 303f928276.
 // Upstream record (verbatim from that file): Upstream: none (not in SMLib). Replaces the forced
 // first-section knots of SolidCraft's `loft_section_curves` (`crates/kernel/src/smlib_sweeps.rs`)
 // and the knot union of `unified` (`crates/kernel/src/loft_rails.rs`), and holds the arithmetic of
@@ -32,7 +33,9 @@
 //! - **One knot vector a column.** The runs that pair are over `[0, 1]` with one degree and one
 //!   knot vector. Where knots of different sections nearly agree they share their mean: two knots
 //!   a breath apart would put control points a breath apart. Each section's knot is moved while its
-//!   spans are still Bézier curves between knots of full multiplicity, so no curve changes.
+//!   spans are still Bézier curves between knots of full multiplicity, so no curve changes. A
+//!   break its own curve does not need (a cut the matching made where nothing was drawn) takes no
+//!   part and moves with the needed breaks round it ([`carry_unneeded`], the pin's #25995).
 
 use scx_num::math::{EFF_ZERO_RAD, EFF_ZERO_SQRT};
 use scx_num::vector3d::{Point3, Vec3};
@@ -338,8 +341,23 @@ fn unify(curves: Vec<NurbsCurve<3>>) -> Result<Vec<NurbsCurve<3>>, LoftError> {
     }
     let gap = MIN_CONTROL_GAP * degree as f64 / shortest;
     let near = if gap.is_finite() { gap.max(SAME) } else { SAME };
-    let mut breaks: Vec<Vec<f64>> = curves.iter().map(inner).collect();
-    share(&mut breaks, near);
+    let given: Vec<Vec<f64>> = curves.iter().map(inner).collect();
+    // A break its own curve does not need (a cut the matching made where nothing was drawn) is
+    // removed below; it takes no part in the sharing, which would move it off the point where it
+    // is removable and so keep it as a crease (the pin's #25995).
+    let needed = curves
+        .iter()
+        .zip(&given)
+        .map(|(c, b)| {
+            let own = inner(&simplified(c.clone())?);
+            Ok(b.iter().map(|u| own.contains(u)).collect())
+        })
+        .collect::<Result<Vec<Vec<bool>>, LoftError>>()?;
+    let mut breaks = given.clone();
+    share(&mut breaks, &needed, near);
+    for ((m, b), n) in breaks.iter_mut().zip(&given).zip(&needed) {
+        carry_unneeded(m, b, n);
+    }
     let curves = curves
         .iter()
         .zip(&breaks)
@@ -351,14 +369,21 @@ fn unify(curves: Vec<NurbsCurve<3>>) -> Result<Vec<NurbsCurve<3>>, LoftError> {
         .collect()
 }
 
-/// Gives the breaks of different curves that lie within `near` of the first of them their mean.
-/// Means can come near the next breaks, so the passes are repeated until none moves.
-fn share(breaks: &mut [Vec<f64>], near: f64) {
+/// Gives the `needed` breaks of different curves that lie within `near` of the first of them
+/// their mean. Means can come near the next breaks, so the passes are repeated until none moves.
+fn share(breaks: &mut [Vec<f64>], needed: &[Vec<bool>], near: f64) {
     for _ in 0..SHARE_PASSES {
         let mut all: Vec<(f64, usize, usize)> = breaks
             .iter()
             .enumerate()
             .flat_map(|(s, b)| b.iter().enumerate().map(move |(i, &u)| (u, s, i)))
+            .filter(|&(_, s, i)| {
+                needed
+                    .get(s)
+                    .and_then(|n| n.get(i))
+                    .copied()
+                    .unwrap_or(true)
+            })
             .collect();
         all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut changed = false;
@@ -386,6 +411,30 @@ fn share(breaks: &mut [Vec<f64>], near: f64) {
         if !changed {
             return;
         }
+    }
+}
+
+/// Moves each break of one curve its curve does not need (`needed` false) with the needed breaks
+/// round it: `given` are the curve's breaks, `moved` the same after the sharing moved the needed
+/// ones (the pin's `carry_unneeded`). Between two needed breaks (or an end, 0 or 1) the unneeded
+/// ones follow the affine map that takes the two from where they were to where they are, so they
+/// keep their order and the spans between keep the ratios of their widths: a cut made inside one
+/// span stays exactly removable.
+fn carry_unneeded(moved: &mut [f64], given: &[f64], needed: &[bool]) {
+    let mut from = (0.0, 0.0);
+    let mut i = 0;
+    while i < given.len() {
+        let next = (i..given.len()).find(|&k| needed.get(k).copied().unwrap_or(true));
+        let to = next
+            .and_then(|k| Some((*given.get(k)?, *moved.get(k)?)))
+            .unwrap_or((1.0, 1.0));
+        let end = next.unwrap_or(given.len());
+        for (x, u) in moved.iter_mut().zip(given).take(end).skip(i) {
+            // The ratio first (it lies in [0, 1]), so the product cannot underflow for tiny spans.
+            *x = from.1 + (u - from.0) / (to.0 - from.0) * (to.1 - from.1);
+        }
+        from = to;
+        i = end + 1;
     }
 }
 
@@ -591,6 +640,142 @@ mod tests {
     }
 
     /// The spans of the natural chord-length cubic through `points` (a sketch's fitted spline).
+    /// Unneeded breaks keep their place between the needed breaks round them (or an end); spans
+    /// near 1e-200 do not underflow (the pin's test).
+    #[test]
+    fn unneeded_breaks_follow_the_needed_ones_round_them() {
+        let given = [0.2, 0.4, 0.5, 0.8];
+        let needed = [false, true, false, false];
+        let mut moved = [0.2, 0.3, 0.5, 0.8];
+        carry_unneeded(&mut moved, &given, &needed);
+        let want = [0.15, 0.3, 0.3 + 0.1 * 0.7 / 0.6, 0.3 + 0.4 * 0.7 / 0.6];
+        for (m, w) in moved.iter().zip(want) {
+            assert!((m - w).abs() < 1e-15, "{moved:?}");
+        }
+        let mut tiny = [1e-200, 2e-200];
+        carry_unneeded(&mut tiny, &[1e-200, 2e-200], &[false, true]);
+        assert!(tiny[0] > 0.0 && tiny[0] < tiny[1], "{tiny:?}");
+    }
+
+    /// The chord lengths of a polyline.
+    fn chords(pts: &[[f64; 3]]) -> Vec<f64> {
+        pts.windows(2)
+            .map(|w| fmath::hypot(w[1][0] - w[0][0], w[1][1] - w[0][1]))
+            .collect()
+    }
+
+    /// `pieces` with piece `k` cut at its parameter `t` into its two halves.
+    fn cut_at(pieces: &mut Vec<NurbsCurve<3>>, k: usize, t: f64) {
+        let (l, r) = pieces[k].split(t).unwrap();
+        pieces.splice(k..=k, [l, r]);
+    }
+
+    /// The count of each inner knot of every run (one a section).
+    fn knot_counts(runs: &[Vec<SectionRun>]) -> Vec<Vec<usize>> {
+        runs.iter()
+            .map(|section| {
+                let [run] = section.as_slice() else {
+                    panic!("one run: {section:?}")
+                };
+                let kv = run.curve.knot_vector();
+                inner(&run.curve)
+                    .iter()
+                    .map(|&u| kv.multiplicity(u))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Two fit splines lofted, the first's middle span cut where nothing was drawn, a hair (1e-9
+    /// of its length) after a joint of the second, as matching the sections cuts a spline (the
+    /// pin's #25995 test). The cut is no joint of the first's own curve: it is removed, not
+    /// moved to share a knot with the second's joint, which would leave it there as a crease.
+    /// Every knot of both curves is simple, as each spline is C2.
+    #[test]
+    fn a_cut_no_curve_needs_shares_no_knot_and_leaves_no_crease() {
+        let a = [
+            [0.0, 0.0, 0.0],
+            [10.0, 4.0, 0.0],
+            [20.0, 3.0, 0.0],
+            [30.0, 0.0, 0.0],
+        ];
+        let b = [
+            [0.0, 0.0, 10.0],
+            [7.0, 5.0, 10.0],
+            [15.0, 6.0, 10.0],
+            [23.0, 4.0, 10.0],
+            [30.0, 0.0, 10.0],
+        ];
+        let (ca, cb) = (chords(&a), chords(&b));
+        let (ta, tb): (f64, f64) = (ca.iter().sum(), cb.iter().sum());
+        let joint = (cb[0] + cb[1]) / tb;
+        let t = (joint * ta + 1e-9 * ta - ca[0]) / ca[1];
+        assert!(t > 0.1 && t < 0.9, "{t}");
+        let mut pieces = fit(&a);
+        cut_at(&mut pieces, 1, t);
+        let sections = [
+            RunSection {
+                joins: vec![true; pieces.len()],
+                pieces,
+            },
+            RunSection {
+                pieces: fit(&b),
+                joins: vec![true; 4],
+            },
+        ];
+        let runs = section_runs(&sections, false, GAP).unwrap();
+        for (s, counts) in knot_counts(&runs).iter().enumerate() {
+            assert!(counts.iter().all(|&m| m == 1), "{s}: {counts:?}");
+        }
+    }
+
+    /// A cut no curve needs between two joints of different sections that share their mean, past
+    /// the mean (the pin's #25995 test): the cut moves with its own curve's joint, so it stays
+    /// before it and is still removed, leaving the shared joint and the second joint of each.
+    /// Kept where it was, the joint moved past the cut and the column's knots lost their order.
+    #[test]
+    fn a_cut_past_the_mean_of_a_shared_knot_moves_with_its_joint() {
+        // Small sections (30 um), so knots share within 1e-4 (the control gap over the length)
+        // and a cut that close to a joint is still a piece the curve can lose.
+        let a = [
+            [0.0, 0.0, 0.0],
+            [0.01, 0.004, 0.0],
+            [0.02, 0.003, 0.0],
+            [0.03, 0.003, 0.0],
+        ];
+        let ca = chords(&a);
+        let ta: f64 = ca.iter().sum();
+        let ja = ca[0] / ta;
+        // The second the same but its last chord longer, so its first joint is 6e-5 before the
+        // first's: they share their mean, 3e-5 before `ja`.
+        let mut b = a;
+        for q in &mut b {
+            q[2] = 0.01;
+        }
+        b[3][0] += 6e-5 * ta * ta / (ca[0] - 6e-5 * ta);
+        let cb = chords(&b);
+        let jb = cb[0] / cb.iter().sum::<f64>();
+        assert!((ja - jb - 6e-5).abs() < 1e-12, "{}", ja - jb);
+        // The first's first span cut 1e-5 before its joint: past the mean.
+        let t = (ja - 1e-5) * ta / ca[0];
+        let mut pieces = fit(&a);
+        cut_at(&mut pieces, 0, t);
+        let sections = [
+            RunSection {
+                joins: vec![true; pieces.len()],
+                pieces,
+            },
+            RunSection {
+                pieces: fit(&b),
+                joins: vec![true; 3],
+            },
+        ];
+        let runs = section_runs(&sections, false, GAP).unwrap();
+        for (s, counts) in knot_counts(&runs).iter().enumerate() {
+            assert_eq!(counts.len(), 3, "{s}: {counts:?}");
+        }
+    }
+
     fn fit(points: &[[f64; 3]]) -> Vec<NurbsCurve<3>> {
         let flat: Vec<Point2> = points.iter().map(|&[x, y, _]| Point2::new(x, y)).collect();
         let z = points[0][2];

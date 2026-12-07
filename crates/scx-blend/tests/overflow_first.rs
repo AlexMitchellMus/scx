@@ -239,3 +239,56 @@ fn a_plate_s_whole_top_rounded_past_its_thickness_is_trimmed_at_its_bottom() {
         }
     }
 }
+
+/// The plate's top edges of [`rounded_plate`] (h = 1.1) at the front side y = -20 and at the
+/// corner arc about (22, -12).
+fn front_and_arc(plate: &Brep, h: f64) -> [EdgeId; 2] {
+    let front = edges_where(plate, |p| {
+        (p.z - h).abs() < 1e-9 && (p.y + 20.0).abs() < 1e-9
+    });
+    let arc = edges_where(plate, |p| {
+        (p.z - h).abs() < 1e-9 && p.x >= 22.0 - 1e-9 && p.y <= -12.0 + 1e-9
+    });
+    assert_eq!((front.len(), arc.len()), (1, 1));
+    [front[0], arc[0]]
+}
+
+/// The pin's `a_plate_s_corner_arc_alone_reports_the_radius_that_fits` (pin #10843's plate):
+/// one corner arc of the 1.1 plate rounded alone. Past the thickness the pin's trace has no
+/// section on the faces, and it refuses 1.2 and 1.3 `TooLarge` (`RailLeavesFace`) naming the
+/// thickness less its fit margin, 1.09 (`fit_size::unseeded_wall_fit`). scx builds them:
+/// the round over the wall's foot, trimmed where it crosses the bottom face and capped at
+/// both smooth vertices, takes its section turned a quarter about the arc's axis (Pappus,
+/// `(pi / 2) (8 area - moment)`). 1.09 builds to it in both. The front side alone builds 1.09
+/// to the pin's 12.116980278 (its ends run on past the smooth vertices).
+#[test]
+fn a_plate_s_corner_arc_alone_past_its_thickness_builds_trimmed_at_its_bottom() {
+    use std::f64::consts::FRAC_PI_2;
+    let h = 1.1;
+    let (plate, _) = rounded_plate(h);
+    let [front, arc] = front_and_arc(&plate, h);
+    let before = vol(&plate);
+    for r in [1.09, 1.2, 1.3] {
+        let made = with_cx(|cx| blend(&plate, &[round(vec![arc], r)], cx))
+            .unwrap_or_else(|e| panic!("arc r {r}: {e:?}"));
+        let class = with_cx(|cx| {
+            scx_check::check(&made.done.body, cx, Scope::Import)
+                .unwrap()
+                .class
+        });
+        assert_eq!(class, Class::Solid, "arc r {r}");
+        let (area, moment) = round_section(r, h);
+        let want = FRAC_PI_2 * (8.0 * area - moment);
+        let took = before - vol(&made.done.body);
+        assert!(
+            (took - want).abs() <= 1e-9,
+            "arc r {r}: took {took}, want {want}"
+        );
+    }
+    let made = with_cx(|cx| blend(&plate, &[round(vec![front], 1.09)], cx)).unwrap();
+    let took = before - vol(&made.done.body);
+    assert!(
+        (took - 12.116_980_278).abs() <= 1e-8,
+        "front 1.09: took {took}"
+    );
+}

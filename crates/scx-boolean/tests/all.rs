@@ -15,6 +15,7 @@ mod cone_line_contact;
 mod cone_run_on;
 mod corner_ball;
 mod crossed_cylinders;
+mod crown_touch;
 mod cusp_fold;
 mod dipped_ball;
 mod drum;
