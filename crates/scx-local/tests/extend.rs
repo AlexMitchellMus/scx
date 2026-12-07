@@ -1405,3 +1405,171 @@ fn a_bspline_sheet_with_straight_sides_grows_past_its_side() {
         }
     }
 }
+
+/// The one face of procedural surface `s` over its box `bx`.
+/// Its edges lie on the surface's NURBS form over the box: the exact one, or an offset's
+/// fitted net within its bound.
+fn procedural_sheet(s: &Surface, bx: Extent2d) -> Brep {
+    let net = s.to_nurbs(&bx).unwrap_or_else(|_| {
+        let Surface::Procedural(p) = s else {
+            panic!("not procedural");
+        };
+        p.net_over(&bx).expect("a net over the box").0.clone()
+    });
+    scx_brep::iso_face::iso_sheet(
+        s,
+        &net,
+        scx_brep::iso_face::box_loops(&bx).unwrap(),
+        true,
+        doc(),
+    )
+    .unwrap()
+    .0
+}
+
+/// A procedural surface's box: its definition's range in each bounded direction, `[0, 1/4]`
+/// (a quarter turn) in a closed one.
+fn procedural_box(s: &Surface) -> Extent2d {
+    let Surface::Procedural(p) = s else {
+        panic!("not procedural");
+    };
+    let d = p.domain();
+    let pick = |x: scx_num::domain::ParamDomain| match x {
+        scx_num::domain::ParamDomain::Bounded(e) => e,
+        _ => Extent1d::new(0.0, 0.25).unwrap(),
+    };
+    Extent2d::from_intervals(pick(d.u), pick(d.v))
+}
+
+/// PF1883 (the pin's ops `one_face` -> `surface_grown` over its B-spline form): a quarter
+/// of the cylinder of radius 5, height 10, as a quarter circle extruded. Its top grown 3
+/// Naturally rises to 13: area `(5 pi / 2) 13`; its straight side grown 2 Naturally runs
+/// on round the circle (a rational quadratic's span continued is its circle): area
+/// `(5 pi / 2 + 2) 10`, the new ruling at angle `2 / 5` past the quarter. Truth: closed form.
+#[test]
+fn a_one_face_extrusion_grows_by_its_exact_form() {
+    let r = 5.0;
+    let fr = plain();
+    let c = scx_curve::Circle::new(fr, mm(r), Sense::Forward).unwrap();
+    let e = scx_surface::Extrusion::new(
+        &scx_curve::Curve::Circle(c),
+        Extent1d::new(0.0, PI / 2.0).unwrap(),
+        scx_num::vector3d::Vec3::new(0.0, 0.0, 10.0),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    )
+    .unwrap();
+    let s: Surface = scx_surface::Procedural::new(e).unwrap().into();
+    let b = procedural_sheet(&s, procedural_box(&s));
+    let quarter = PI / 2.0 * r;
+    assert!(rel(total_area(&b), quarter * 10.0) < 1e-12);
+    let top = edge_through(
+        &b,
+        [
+            r * core::f64::consts::FRAC_1_SQRT_2,
+            r * core::f64::consts::FRAC_1_SQRT_2,
+            10.0,
+        ],
+    );
+    let out = natural(&b, top, 3.0);
+    assert!(
+        rel(total_area(&out), quarter * 13.0) < 1e-9,
+        "{}",
+        total_area(&out)
+    );
+    assert_eq!(counts(&out), (1, 4, 4));
+    assert_eq!(class(&out), Class::Sheet);
+    let side = edge_through(&b, [0.0, r, 5.0]);
+    let out = natural(&b, side, 2.0);
+    assert!(
+        rel(total_area(&out), (quarter + 2.0) * 10.0) < 1e-9,
+        "{}",
+        total_area(&out)
+    );
+    let a = PI / 2.0 + 2.0 / r;
+    edge_through(&out, [r * fmath::cos(a), r * fmath::sin(a), 5.0]);
+    assert_eq!(class(&out), Class::Sheet);
+}
+
+/// PF1883: a quarter turn of the line `x = 5` (`z` 0 to 10) about the `z` axis, as a
+/// revolution: the same quarter cylinder. Its top grown 3 Naturally: area `(5 pi / 2) 13`;
+/// its side round the axis grown 2: `(5 pi / 2 + 2) 10`. Truth: closed form.
+#[test]
+fn a_one_face_revolution_grows_by_its_exact_form() {
+    let r = 5.0;
+    let line = scx_curve::Line::new(
+        Point3::new(r, 0.0, 0.0),
+        scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let rev = scx_surface::Revolution::new(
+        &scx_curve::Curve::Line(line),
+        Extent1d::new(0.0, 10.0).unwrap(),
+        Point3::new(0.0, 0.0, 0.0),
+        scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let s: Surface = scx_surface::Procedural::new(rev).unwrap().into();
+    let b = procedural_sheet(&s, procedural_box(&s));
+    let quarter = PI / 2.0 * r;
+    assert!(
+        rel(total_area(&b), quarter * 10.0) < 1e-12,
+        "{}",
+        total_area(&b)
+    );
+    let top = edge_through(
+        &b,
+        [
+            r * core::f64::consts::FRAC_1_SQRT_2,
+            r * core::f64::consts::FRAC_1_SQRT_2,
+            10.0,
+        ],
+    );
+    let out = natural(&b, top, 3.0);
+    assert!(
+        rel(total_area(&out), quarter * 13.0) < 1e-9,
+        "{}",
+        total_area(&out)
+    );
+    assert_eq!(class(&out), Class::Sheet);
+    let side = edge_through(&b, [0.0, r, 5.0]);
+    let out = natural(&b, side, 2.0);
+    assert!(
+        rel(total_area(&out), (quarter + 2.0) * 10.0) < 1e-9,
+        "{}",
+        total_area(&out)
+    );
+    assert_eq!(class(&out), Class::Sheet);
+}
+
+/// PF1883 (the pin's `offset_extended`): the plane `z = 0` over `[0, 10] x [0, 8]` as a
+/// bilinear NURBS, offset 2 up: the plane `z = 2`. Its side `y = 8` grown 3 by its base:
+/// area `10 x 11`, the new side at `y = 11`, `z = 2`. Truth: closed form.
+#[test]
+fn a_one_face_offset_grows_by_its_base() {
+    let k = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 8.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 8.0, 0.0],
+    ];
+    let net = scx_nurbs_surface::NurbsSurface::new(
+        k(),
+        k(),
+        scx_nurbs_surface::Net::new(2, 2, pts).unwrap(),
+        None,
+    )
+    .unwrap();
+    let base = Surface::Nurbs(std::sync::Arc::new(net));
+    let bx = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let mut budget = Budget::new(50_000_000);
+    let o = scx_surface::Offset::new(base, mm(2.0), bx, 1e-9, &mut budget, &Stop::new()).unwrap();
+    let s: Surface = scx_surface::Procedural::new(o).unwrap().into();
+    let b = procedural_sheet(&s, bx);
+    assert!(rel(total_area(&b), 80.0) < 1e-12, "{}", total_area(&b));
+    let side = edge_through(&b, [5.0, 8.0, 2.0]);
+    let out = natural(&b, side, 3.0);
+    assert!(rel(total_area(&out), 110.0) < 1e-9, "{}", total_area(&out));
+    edge_through(&out, [5.0, 11.0, 2.0]);
+    assert_eq!(class(&out), Class::Sheet);
+}
