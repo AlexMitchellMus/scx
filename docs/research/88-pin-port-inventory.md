@@ -57402,6 +57402,33 @@ instead to the nearest touch built a body 3.7e-8 relative off the pin and was re
 - sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
 - slow-downs: `meets_again` runs up to one `edge_foot` per edge the merged point is on, only when a
   `spread_end` candidate passes its mid test (rare path); not measured beyond this case.
+
+## ledger-blend-17 slice 3 as built (12-06, area-ledger-blend-17-3): closed Turn located (ledger and test only)
+
+- **#2349 closed Turn, not ported: PF1930 (tier P).** A closed edge meeting itself at an angle
+  (the pin's teardrop prism: one cubic with a kink at its own vertex) is refused in the plan
+  (`Trace NotSmooth` at the tip). The pin builds it at r 0.5, 1 and 1.5 with 5 faces, its
+  side vertex at (0, 0, 10 - r). The ledger had `make_closed_turn_topology` as ported to
+  `turn::closes`, but that is the BL61 net-mitre test. The row and the four rows that
+  read the closed Turn are now not-ported.
+- Probed (wip, not merged). Opening the chain and listing the edge twice at a Turn reaches
+  `corner::mitre`, but one net cannot be met with itself (`turn::pair`, `net_mitre`).
+  Splitting the edge at its middle first (the pin's `need_split`, `scx_local::split_edge`)
+  gives an ordinary two-edge Turn. That stops in `leave`: the tip's upright is a sharp seam of
+  the wall with itself, and `leave::candidates_of` passes over any edge with both fins on one
+  face. The fix route is in PF1930: a sharp self-seam candidate read across its ruling fence
+  (`fence::ruling_normal`), then the split.
+- **WR-710 located.** `mixed_corner_rails_cross` (3x2 mixed corner whose edges leave along one
+  tangent, same sense, refused) maps to `CornerRoute::RailsCross` (`runout::rails_cross`) only
+  where one edge also runs out; it stays partial. WR-665's knife-edge refusal is
+  `fillet_solver::p5::rails_fit::is_knife_edge`, mapped ported to `leave::leaves`. The #2953
+  four-edge Mixed is `classify_mixed` with four edges, not checked further here.
+- Tests: new `closed_angle::the_teardrop_is_one_wall_and_one_closed_rim` (passes) and
+  `closed_angle::a_teardrop_rim_round_meets_itself_on_a_mitre` (ignored, PF1930; the pin's
+  closed forms).
+
+sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none.
+pin-shape: none.
 ## ledger-hlr-2 port slice 2 as built (12-07, area-ledger-hlr2-s2): a rim sliver of a face's box is no region seen edge-on (PF1912)
 
 - Pin `hlr/silhouette.rs` `silhouettes` -> `contour`: it contours a freeform face's `n · d` on a chart grid and refines points onto the curve. A strip a few ulps wide is never sampled, so the pin neither sees it nor refuses it.
