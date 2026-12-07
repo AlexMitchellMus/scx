@@ -57291,3 +57291,16 @@ Ledger slice. No code changed.
   - scx has one budget mechanism: `volume_sign` takes the build's `Budget` and `Stop` and stops with a typed refusal when it is spent. An up-front estimate would be a second, guessed budget.
   - If a case shows the budget spent where the pin refused fast, it gets an SD row.
 - sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
+
+## ledger-ops-7 port slice 2 as built (12-06, area-ledger-ops7-2): PF1916 part 1, an ellipse's and a cylinder helix's pcurves laid flat
+
+- The pin's `develop::flat_face` rebuilds each use's pcurve in its radians uv (`pcurves_within`), where a helix on a cylinder is a straight pcurve and its chart lays it as a line; other curves get fitted spline pcurves. scx reads the use's own pcurve in the arcs uv; `body_flat` refused every kind other than a line, a circle, a NURBS curve and a flat angle line (`NoExactImage`).
+- Now (ruled 12-07 by the coordinator, route (a), exact per kind):
+  - an `Ellipse2` pcurve has its exact conic form, quarter arcs on the arcs parameter of its angle, as a circle's (`body_flat::conic`, shared by both);
+  - a helix's `AngleLine2` (rate != 0) is kept as itself (`flat_face::UvPiece::Angle`, the use's run) and laid by the chart: on a cylinder whose angle is `u` on the line's own arcs, the line between its ends' flat images, exact because the chart is linear in the angle and the helix's height affine in it (`flat_face::angle_edge`); run past a turn, on a cone (a spiral) or anywhere else it stays `NoExactImage`.
+  - `develop_face` takes `&[Vec<UvPiece>]` (a NURBS pcurve converts with `From`); `UvPiece::along` runs a piece with its loop. A B-spline face never carries an angle line; one would be `NoExactImage`.
+- Left (PF1916 part 2): a helix on a cone, an `AngleWave2` (a plane's oblique section of a cylinder, on the cylinder) and `OnChart` pcurves, as certified spans from their closed-form flat images.
+- Mapping: `develop::flat_face` ported -> partial (target gains `scx_sheetmetal::flat_face::UvPiece`), note says what is left. 1 ledger row.
+- Tests (truth: the cylinder's isometry, the ellipse's equation): `flat_face::tests::a_helix_on_a_cylinder_lies_flat_as_a_line` (three radii/depths: the line from (0,0) to (r_n, 2), length hypot(r_n, 2) to 1e-12, and the reversed use the same line reversed), `a_helix_off_a_cylinder_or_past_a_turn_is_refused` (past a turn, on a cone: NoExactImage), `body_flat::tests::an_ellipse_pcurve_has_its_exact_form` (both senses: 65 points on the ellipse to 1e-14, ends the ellipse's), `an_angle_line_is_laid_by_its_chart`. The flat_face unit tests call `develop_face` through a NURBS wrapper. Removed: none. scx-sheetmetal: 248 tests pass; clippy clean.
+- Cost: the cases moved were refusals with no pin-recorded case reaching them (no corpus case flattens such a face); the added work is one match arm per pcurve and, for a helix, two chart points (closed form). Not measured beyond that: no case to measure.
+- sampled: none. retries: none. slow-downs: none known (no case reaches it; work added is closed form). solidcore bugs: none. pin-shape: none.
