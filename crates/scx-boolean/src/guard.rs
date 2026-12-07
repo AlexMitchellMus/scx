@@ -28,10 +28,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
+use scx_curve::CurveError;
 use scx_mass::{MassError, MassUnsupported, Sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::EPS_REL;
+use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -40,9 +42,9 @@ use scx_surface::Surface;
 
 use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
-use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, NurbsSite};
 use crate::faceface::FaceFace;
-use crate::geom::{Operands, Side, surface_foot};
+use crate::geom::{Operands, Side, nurbs_at, surface_foot};
 use scx_ssi::analytic::Contact;
 
 /// Units in the last place of a foot's coordinates that the offset between two feet may
@@ -92,28 +94,61 @@ pub(crate) fn thin_at_contacts(
         .map(|s| (s.faces, s.curve.point(s.t.mid()), Asked::Section));
     // An edge lying on a face of the other side (a cylinder's seam on the ruling where a
     // bore touches the wall) is a tangent line where a face beside it is tangent to that
-    // face there, which `lost_sliver` reads off their normals.
+    // face there, which `lost_sliver` reads off their normals. An edge running along a
+    // boundary edge of a face that stage 4 found coincident over a patch with the face beside
+    // the edge is that patch's outline, not a tangent line inside it: the pair is asked as a
+    // coincident pair below (`PF1647`, one reading of the pair). An edge inside the face (a
+    // pin's seam a hair off its hole's) is still asked as a tangent line.
+    let paired: BTreeSet<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
     let lying = ff.lying.iter().flat_map(|l| {
         let edge = ops.of(l.side).edge(l.edge);
         let line = edge.and_then(|e| match e.shape() {
-            scx_brep::EdgeShape::Curve { curve, .. } => {
+            EdgeShape::Curve { curve, .. } => {
                 let t = l.t.mid();
                 Some((
                     curve.point(t),
                     curve.tangent_dir(t, Approach::Above)?.as_vec(),
                 ))
             }
-            scx_brep::EdgeShape::Collapsed => None,
+            EdgeShape::Collapsed => None,
         });
-        let beside: BTreeSet<FaceId> =
-            edge.map_or_else(BTreeSet::new, |e| e.fins().map(|f| f.face).collect());
-        beside.into_iter().filter_map(move |own| {
+        // Each face beside the edge with its use's sense; a face using it twice (a seam) lies
+        // on both sides of it and has none.
+        let mut beside: BTreeMap<FaceId, Option<Sense>> = BTreeMap::new();
+        for f in edge.iter().flat_map(|e| e.fins()) {
+            beside
+                .entry(f.face)
+                .and_modify(|s| *s = None)
+                .or_insert(Some(f.sense));
+        }
+        // Where the edge runs along a boundary edge of the face, that face's one use of it
+        // (none for a seam of the face).
+        let along = l.along.and_then(|e| {
+            let edge = ops.of(l.side.other()).edge(e)?;
+            let mut uses = edge.fins().filter(|f| f.face == l.face);
+            match (uses.next(), uses.next()) {
+                (Some(f), None) => Some((e, f.sense)),
+                _ => None,
+            }
+        });
+        let paired = &paired;
+        beside.into_iter().filter_map(move |(own, own_sense)| {
             let (at, tangent) = line?;
             let faces = match l.side {
                 Side::A => [own, l.face],
                 Side::B => [l.face, own],
             };
-            Some((faces, at, Asked::Lying(tangent)))
+            let beside = along.zip(own_sense).map(|((edge, sense), own)| Beside {
+                side: l.side,
+                own,
+                edge,
+                other: sense,
+            });
+            (along.is_none() || !paired.contains(&faces)).then_some((
+                faces,
+                at,
+                Asked::Lying(tangent, beside),
+            ))
         })
     });
     // A coincident pair is asked at its first polygon's centroid and halfway from it to each
@@ -173,8 +208,24 @@ enum Asked {
     /// The middle of a tangent section: a wall between two voids is pinched to an edge.
     Section,
     /// The middle of an edge lying on a face of the other side, the edge's unit tangent
-    /// there: as a section where the faces are tangent at the feet.
-    Lying(Vec3),
+    /// there: as a section where the faces are tangent at the feet. With the edge's use by
+    /// the face beside it on its own side, and the other face's boundary edge it runs along
+    /// when it does ([`Beside`]).
+    Lying(Vec3, Option<Beside>),
+}
+
+/// An edge lying along a boundary edge of a face of the other side (`PF1647`): the edge's
+/// `side`, the sense of its use by the face beside it on that side (`own`), and the other
+/// face's boundary edge it runs along with the sense of that face's use of it (`other`).
+/// A use leaves into its face along `sense (N x T)` (`N` the surface's natural normal, `T`
+/// the edge curve's tangent, as [`crate::stop::side`] reads it): two faces that leave the
+/// line opposite ways abut there, one on each side of it, and no wall lies between them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Beside {
+    side: Side,
+    own: Sense,
+    edge: EdgeId,
+    other: Sense,
 }
 
 /// Whether two surfaces an edge lies on could be tangent along it by the test the feet
@@ -264,7 +315,8 @@ fn lost_sliver(
         return Err(defect());
     };
     let zone = ops.a.resolution().zone().mm();
-    if matches!(asked, Asked::Lying(_)) && !may_be_tangent(face_a.surface(), face_b.surface(), zone)
+    if matches!(asked, Asked::Lying(..))
+        && !may_be_tangent(face_a.surface(), face_b.surface(), zone)
     {
         return Ok(false);
     }
@@ -272,7 +324,7 @@ fn lost_sliver(
     // the point's projections and their normals their frames' axes, read exactly with no
     // inversion; a plane turns by nothing, so no bend is read.
     let planes = match (asked, face_a.surface(), face_b.surface()) {
-        (Asked::Lying(_), Surface::Plane(pa), Surface::Plane(pb)) => Some((pa, pb)),
+        (Asked::Lying(..), Surface::Plane(pa), Surface::Plane(pb)) => Some((pa, pb)),
         _ => None,
     };
     let (na, nb, at_a, at_b) = if let Some((pa, pb)) = planes {
@@ -295,7 +347,7 @@ fn lost_sliver(
         let (Some(na), Some(nb)) = (normal(face_a, uv_a), normal(face_b, uv_b)) else {
             return Ok(false);
         };
-        if let Asked::Lying(tangent) = asked {
+        if let Asked::Lying(tangent, _) = asked {
             // Tangent where the normals at the feet agree within what the feet's distance
             // along the line, at most the zone, turns them by (each surface's largest
             // curvature times the zone), plus rounding: else the faces cross at an angle there
@@ -314,6 +366,13 @@ fn lost_sliver(
         }
         (na, nb, at_a, at_b)
     };
+    // perf: one curve inversion per edge lying along the other face's edge that passes the
+    // cells test (PF1647).
+    if let Asked::Lying(tangent, Some(beside)) = asked
+        && abut(ops, beside, tangent, at, [na, nb], budget, stop)?
+    {
+        return Ok(false);
+    }
     let s = (at_b - at_a).dot(na);
     // Below this `s` is the feet's rounding: relative to the faces' own size, plus a few
     // units in the last place of the coordinates the feet are written in. Not relative to
@@ -336,6 +395,55 @@ fn lost_sliver(
         return Ok(false);
     }
     Ok(lost(s, na.dot(nb) > 0.0))
+}
+
+/// Whether the face beside a lying edge and the face whose boundary edge it runs along
+/// ([`Beside`]) leave the line opposite ways at `at`, their natural normals there `[na, nb]`
+/// (`a`'s face's, then `b`'s): each lies on its own side of the line, so nothing lies between
+/// them. Both directions lie in the faces' common tangent plane square to the line, so they
+/// agree or oppose; read at the point the lying edge is asked at, as the feet are. One foot on
+/// the other edge.
+///
+/// # Errors
+///
+/// The edge search's budget and stop, and [`BooleanUnsupported::Nurbs`] for a NURBS edge
+/// whose weights are not all positive.
+fn abut(
+    ops: Operands<'_>,
+    beside: Beside,
+    tangent: Vec3,
+    at: Point3,
+    [na, nb]: [Vec3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let other = beside.side.other();
+    let Some(edge) = ops.of(other).edge(beside.edge) else {
+        return Err(BooleanError::Defect(BooleanDefect::Build));
+    };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(false);
+    };
+    budget.charge(1)?;
+    let t = curve
+        .invert_within(at, Some(interval), budget, stop)
+        .map_err(|e| match e {
+            CurveError::Exhausted(x) => BooleanError::of_budget(x),
+            CurveError::Stopped => BooleanError::Cancelled,
+            _ => nurbs_at(edge.id(), other, NurbsSite::CurveSearch),
+        })?
+        .foot()
+        .at;
+    let Some(along) = curve.tangent_dir(t, Approach::Above) else {
+        return Ok(false);
+    };
+    let (n_own, n_other) = match beside.side {
+        Side::A => (na, nb),
+        Side::B => (nb, na),
+    };
+    let leave_own = n_own.cross(tangent) * beside.own.sign();
+    let leave_other = n_other.cross(along.as_vec()) * beside.other.sign();
+    Ok(leave_own.dot(leave_other) < 0.0)
 }
 
 /// The operands' faces stage 4 found coincident with a face of the other side over a patch,

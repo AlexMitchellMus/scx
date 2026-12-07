@@ -4345,3 +4345,31 @@ fn a_concave_nxn_corner_with_a_chamfered_k_is_refused_as_the_pin_refuses_it() {
         .unwrap_or_default();
     assert!(got.contains("ChamferK"), "{got}");
 }
+
+/// Row `PF1663`: a leaning L-step whose walls meet the top at 60 degrees or less, so the top's
+/// rounds sweep 120 degrees or more. Each round is one rational quadratic in v
+/// (`mixed::round::round_patch`), which holds any arc short of a half turn; it refused at 120
+/// degrees (`NotClosedForm`), a bound with no pin counterpart (the pin's rounds are its
+/// B-spline blend surfaces). Built, a solid with no findings, within `2e-5` of the pin's
+/// volume (the corner face's interior is not the pin's; at lean 25 about `x`, outside this
+/// change, scx already sits 1.2e-5 under the pin).
+#[test]
+fn a_concave_nxn_corner_beside_a_round_of_a_third_of_a_turn_or_more_builds() {
+    // (lean, axis, K, rest, the pin's volume)
+    for (th, ax, k, r, pin) in [
+        (30.0, 0.0, 0.2, 0.5, 920.997_950_154_457),
+        (45.0, -3.0, 0.3, 0.5, 954.537_147_721_052),
+    ] {
+        let done = leaning_step(th, ax, k, r, round).unwrap_or_else(|e| panic!("{th}: {e}"));
+        let doc = Document::default();
+        let mut cx = PlainCx::new();
+        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "{th}");
+        assert!(f.is_clean(), "{th}: {f:?}");
+        let v = scx_volume(&done).unwrap();
+        assert!(
+            (v - pin).abs() <= 2e-5 * pin,
+            "{th}: {v} against the pin's {pin}"
+        );
+    }
+}

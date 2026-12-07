@@ -130,6 +130,17 @@
 //! its hole lies in the ball, so the points left to find have both outside, and the asks
 //! are the boxes less the holes (`corner::less`, at most four boxes a face). A vertex whose
 //! ball is not proved leaves the asks whole, as before.
+//! The same is done where the faces also share an edge, at a vertex where the edge's tube
+//! drops an end run (row `PF1653`; `band` module doc, "Tubes": a straight edge coming in
+//! beside the joint, rig 1207 r0-5). The run is left to the asks, where the faces touch
+//! along the joint and the intersector refuses; the ball's shared-edge case (`corner`, "A
+//! shared edge decides its own band") bounds the points along the edge inside it, and the
+//! ball reaches at least as far as the run (its sizing only, `corner::local`'s `least`), so
+//! its hole takes the run out of the asks and the bands' parts alike. At other vertices of
+//! a shared edge the bands decide what lies near the joint, and no ball is proved. A blend
+//! face is read as its exact net here too ("Blend faces"): the same points, so the ball is
+//! the face's. A pair asked as a procedural surface is refused at its first ask, so no ball
+//! is proved for it.
 //!
 //! **Blend faces** (PF1501). The general intersector has no enclosure of a procedural
 //! surface and refuses one before any work. A blend's procedural surface is exactly its
@@ -585,34 +596,6 @@ fn pair(
                     .flat_map(move |x| others.clone().into_iter().map(move |y| (x, y)))
             }))
             .collect();
-        // The corner holes (module doc, "Corners decided first"): at a vertex the faces
-        // share with no edge, a ball the geometry proves holds no common point past its
-        // inner disc takes a uv box of each face about the vertex out of every ask.
-        if shared.is_empty() {
-            for k in corners(body, a, b) {
-                let Local::Ball { at, r, .. } =
-                    corner::local(body, [a, b], [&ba, &bb], k.vertex, k.gap, allowed, 0.0)
-                else {
-                    continue;
-                };
-                let (Some(ha), Some(hb)) = (
-                    corner::hole(a, ea, k.vertex, at, r),
-                    corner::hole(b, eb, k.vertex, at, r),
-                ) else {
-                    continue;
-                };
-                asked = asked
-                    .iter()
-                    .flat_map(|&(x, y)| {
-                        let ys = corner::less(y, hb);
-                        corner::less(x, ha)
-                            .into_iter()
-                            .flat_map(move |x| ys.clone().into_iter().map(move |y| (x, y)))
-                    })
-                    .collect();
-            }
-        }
-        let mut all = Vec::with_capacity(asked.len());
         // A blend face is asked as its net, whose points it is (module doc, "Blend faces"),
         // except beside a slow parting whose bands are not proved: decided from the pair's
         // shared edges and their bands before anything is asked (PF1501, PF1579).
@@ -623,6 +606,72 @@ fn pair(
             Asked::BlendAsNet => (&*nets[0], &*nets[1]),
             Asked::AsIs => (a.surface(), b.surface()),
         };
+        // The corner holes (module doc, "Corners decided first"): at a vertex the faces
+        // share (with no edge, or where a shared edge's tube drops an end run), a ball the
+        // geometry proves holds no common point past its inner disc takes a uv box of each
+        // face about the vertex out of every ask. Each face is read as its
+        // net where that net is exactly its points (a blend's, row `PF1653`), else as itself.
+        // Where a shared edge's tube drops an end run at the vertex, the ball reaches at least
+        // past the run (`band` module doc, "Tubes").
+        let charted = [(a, &nets[0], pad_a), (b, &nets[1], pad_b)]
+            .map(|(f, net, pad)| if pad == 0.0 { &**net } else { f.surface() });
+        // A procedural surface asked as itself is refused at the first ask, before any work
+        // (module doc, "Blend faces"): no hole would save an ask, so no ball is proved.
+        let refused_at_once = [sa, sb].iter().any(|s| matches!(s, Surface::Procedural(_)));
+        for k in corners(body, a, b).into_iter().filter(|_| !refused_at_once) {
+            let least = bands
+                .iter()
+                .filter_map(|(e, strips)| Some((body.edge(*e)?, strips)))
+                .flat_map(|(e, strips)| {
+                    let [start, end] = [e.start().id(), e.end().id()];
+                    strips.iter().flat_map(move |s| {
+                        let [d0, d1] = s.dropped();
+                        [(start, d0), (end, d1)]
+                    })
+                })
+                .filter(|&(v, _)| v == k.vertex)
+                .map(|(_, d)| d)
+                .fold(0.0, f64::max);
+            // With a shared edge, only a vertex a tube drops an end run at is left to the asks
+            // near the joint; elsewhere the bands decide it and the ball would save no ask.
+            // perf: a ball proved at every shared-edge vertex cost the blend room checks of
+            // rig 021 +8% (65.2e9 -> 70.6e9 instructions) with no verdict moved. At the
+            // dropped runs' vertices only (row PF1653, SD row asked): rig 021 +3.9% (67.7e9),
+            // every-block cylinder crease r1 +1.7%, 1207 r0-5 round and check 60.2e9 ->
+            // 67.6e9 (its two refused pairs now asked and decided).
+            if !shared.is_empty() && least == 0.0 {
+                continue;
+            }
+            let Local::Ball { at, r, .. } = corner::local(
+                body,
+                [a, b],
+                charted,
+                [&ba, &bb],
+                k.vertex,
+                k.gap,
+                allowed,
+                0.0,
+                least,
+            ) else {
+                continue;
+            };
+            let (Some(ha), Some(hb)) = (
+                corner::hole(a, charted[0], ea, k.vertex, at, r),
+                corner::hole(b, charted[1], eb, k.vertex, at, r),
+            ) else {
+                continue;
+            };
+            asked = asked
+                .iter()
+                .flat_map(|&(x, y)| {
+                    let ys = corner::less(y, hb);
+                    corner::less(x, ha)
+                        .into_iter()
+                        .flat_map(move |x| ys.clone().into_iter().map(move |y| (x, y)))
+                })
+                .collect();
+        }
+        let mut all = Vec::with_capacity(asked.len());
         for (ea, eb) in asked {
             let t = general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop);
             match t {
@@ -2256,11 +2305,13 @@ impl Pair<'_> {
                     corner::local(
                         self.body,
                         self.faces,
+                        self.faces.map(Face::surface),
                         [ba, bb],
                         k.vertex,
                         k.gap,
                         self.allowed,
                         self.claim,
+                        0.0,
                     )
                 })
                 .collect()

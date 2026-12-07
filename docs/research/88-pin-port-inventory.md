@@ -49403,6 +49403,66 @@ PF745's study left five runs of a block above the start face of the 0.75-turn th
 **Tests.** `scx-make/tests/screw_boolean.rs`, `blocks_above_the_start_face_of_a_three_quarter_turn_are_united` (36 runs: x 4, 4.5, 5; y 0, 0.5, 1; both z; both orders). No test is removed.
 
 sampled: none. retries: none. slow-downs: none added (no code change). pin-shape: none. solidcore bugs: none.
+## swap-gaps1 slice 1 as built (PF1640, 12-06): whether a cubic is a piece of another
+
+**Row.** PF1640 (tier P, SolidCraft swap gap, gist triage PF-new-g): SolidCraft finds the sketch spline a trimmed profile span came from with the pin's `Seg2::cubic_contains` (`prism/profile.rs`, #21076; called through `solidcore_ops::prism::cubic_contains` from the app's `find_free_form`). scx-planar had no such test.
+
+**Built.** `scx_planar::Segment::contains_piece(&Segment) -> bool` (new module `segment_piece.rs`), the pin's method whole: false unless both are `Segment::Cubic`; the piece's ends must lie in the span's control box within the tolerance; each end of the piece proposes span parameters, the Bernstein roots (`scx_algo::bernstein::bernstein_roots`, the pin's depth 48 and 128 halvings) of the coordinate that changes fastest along the piece there (the span's box diagonal where the piece's end leg vanishes), with the span's ends 0 and 1 always added; a pair `u != v` is accepted only when the blossom gives all four controls of the restriction to `[u, v]` within the tolerance (either direction). The tolerance is the pin's: 128 roundoff units of the span's largest coordinate (at least 1), capped at 1e-9. A root search that runs out only adds candidates, each still checked by the blossom. Exact up to that roundoff tolerance; nothing sampled. scx's `bernstein_roots` reports a split-point root once (the pin's reports duplicates); duplicates only repeat a candidate, so the answer is the same.
+
+- `pin solidcore::prism::profile::Seg2::cubic_contains -> scx_planar::segment_piece::Segment::contains_piece` (whole).
+- `pin solidcore_ops::prism::cubic_contains -> scx_planar::Segment::contains_piece` (whole; the forwarder is not needed).
+
+**Tests** (`scx-planar/tests/segment_piece.rs`): ported the pin PR's two tests on the containment itself: `a_cubic_cut_by_a_sketch_crossing_keeps_its_source` as `a_trimmed_cubic_is_a_piece_of_its_span_either_way_round` (its last step, two sources making the app's lookup ambiguous, is app logic in `find_free_form`, not portable to the kernel), and `a_trim_starting_near_a_coordinate_turn_keeps_its_source_in_both_directions` as `a_trim_starting_near_a_coordinate_turn_is_found_in_both_directions`. Added `the_contract_edges` (the span itself either way, a piece from the start, a piece running past t = 1, a piece of a different cubic, a line). Removed: none.
+
+**Cost.** A new query with no scx caller yet: no op cost changes. The work per call is the pin's (two root searches of a cubic, at most 128 halvings each, and up to four blossoms per candidate pair).
+
+sampled: none. retries: none. slow-downs: none (new query, no caller). solidcore bugs: none. pin-shape: none (a Bezier of higher degree could be tested by its blossom too; the pin tests cubics only, and no caller asks).
+
+## boolean45 port slice 1 as built (12-06, area-boolean45-1): PF1647 cusp noisy seeds, partial
+
+**Gap.** The #15049 cusp test's noisy seeds (cut 3's sketch moved by up to 3e-9) refused `ssi_pair` or `thinner_than_resolution` in scx. The pin builds every seed in both orders, at 8/17/11 (scx 7/15/10, `bug:one-torus-cut-twice-kept-as-two-faces`). It does this by meeting coaxial generators at the contact tolerance (`revolved_contact_tol`), moving points (`meeting_beside`, `stretch_within_circle`) and joining the plane trims.
+
+**Route.** (1) `scx_ssi::analytic::spindle::coaxial_cylinder`: a procedural spindle part (the tool's lemon) on a cylinder's axis is met where its meridian circle meets the cylinder's ruling, by `coaxial::line_circle` at the one reach (no raised tolerance). A hair less than tangent is one touch circle; a crossing is two section circles, clipped to both faces. (2) `scx_boolean::guard::thin_at_contacts`: an edge lying along the boundary edge of a face stage 4 found coincident with the face beside it is that patch's outline, asked as the coincident pair only. An edge lying along the other face's own edge, with the two faces leaving it opposite ways (`abut`), is no wall between voids. (3) `build::selected`: a solid kept elsewhere is bounded by a kept face that is not near the other side (blocks a hair apart still refuse their slab differences). Mapping: pin `revolved_contact_tol` -> ported (`coaxial` + `coaxial_cylinder`). `meeting_beside`, `stretch_within_circle` and `trim_curve_to_plane_domain_joined` were already replaced by the staged pipeline; the seeds that build need no point move.
+
+**Open.** 13 of 22 seed-order runs still refuse `thinner_than_resolution` (ignored test `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding`). Each refusal comes from an edge lying *inside* a coincident face, where the noise leaves a real slab about 2e-10 thick (seed 7 [1, 0]: faces 2/2 at (0, -54.5, 8.4)), in a body kept elsewhere. The pin drops it. Skipping that ask builds all 22 runs to 1.1e-11 relative to the tools' closed sum. But blocks a hair apart refuse at the same kind of ask, where the slabs are the whole result. So the fix needs a `kept`-style reading of such asks, which is the next slice.
+
+**Truth.** The tools' closed sum: every built seed matches to 1e-9 relative (measured at 1.1e-11 or better), with counts 7/15/10.
+
+**Tests.** Added scx-ssi `a_cylinder_on_a_spindle_toruss_axis_meets_it_where_the_meridians_meet` (lemon touch at r 0.4 and +-1e-10, crossing, apart; apple crossings; both orders; tilted frame; off-axis refused). In scx-rig, `a_cusp_swept_onto_a_coaxial_cylinder_cuts_through_sketch_rounding` now runs 9 seed-order runs, up from 3: 12 [0, 1], 7 [0, 1], 28 [0, 1], 32 [0, 1] and 14 [1, 0] moved in from the ignored test. Removed: none.
+
+retries: none. sampled: none (meridian meet exact; feet on the curve). slow-downs: not measured. Added work: one meridian line-circle per coaxial procedural x cylinder pair (only after `end_cylinder` declines), and one curve inversion per along-lying ask that passes the cells test. solidcore bugs: none new. pin-shape: none.
+## blend-rails3 port slice 1 as built (12-06, PF1663: rounds of a third of a turn or more)
+
+Branch `area-blend-rails3-1`. On the leaning L-step family (`t_blend_replay::leaning_step`, BR2-1's probe) the
+cases leaning 30 / 45 about `x` and 45 about `(1, -3, 0)` refused `NotClosedForm` from `mixed::round::round_patch`.
+There a wall meets the top at 60 degrees or less, so the top's round sweeps 120 degrees or more, and `round_patch`
+refused any arc of 120 degrees or more (`cos <= -0.5`). One rational quadratic holds any arc short of a half turn (the
+middle weight `cos(sweep / 2)` positive, the middle point at `r / (1 + cos)` finite), and the bound has no pin
+counterpart: the pin's rounds are its own B-spline blend surfaces (`concave_nxn` reads them as they are). The bound is
+now the half turn (`1 + cos <= 0` refuses). No tolerance is moved.
+
+Moved (scx vs pin volume, each Solid with no findings): lean 30 about `x` K 0.2 r 0.5 920.985486717464 vs
+920.997950154457 (1.35e-5); K 0.3 921.037591709814 vs 921.049401963910 (1.28e-5); lean 45 about `x` K 0.3
+940.810877141629 vs 940.829096047214 (1.94e-5); lean 45 about `(1, -3, 0)` K 0.3 954.518572918574 vs 954.537147721052
+(1.95e-5); also lean 30 about `x` K 1.0 922.004435033993 vs 921.963739470947 (4.4e-5). Lean 45 about `x` K 1.0: both
+refuse (the pin `BuildSetBackFill`, scx a trace `Undecided`). The volume gap is the corner face's interior (not the pin's,
+module docs of `mixed::concave_nxn`) and is not new with this change: on main, lean 25 about `x` K 0.3 (a 115 degree
+round, untouched here) is 913.695256342782 vs the pin's 913.705917141117 (1.17e-5), lean 20 4.9e-7, lean 35 9e-8.
+
+Not changed: `round::crv_of` (a rail circle's arc) keeps the same 120 degree bound; no case here reaches it.
+
+Mapping: `round_patch` has no pin function (scx's exact form of the pin's B-spline round); no ledger key moves.
+
+Tests: difftest `a_concave_nxn_corner_beside_a_round_of_a_third_of_a_turn_or_more_builds` (lean 30 about `x` K 0.2;
+lean 45 about `(1, -3, 0)` K 0.3; Solid, clean, within 2e-5 of the pin). None removed. Count files (blend replay,
+fillets corpus, fillets pin tests, rig) unchanged, blessed locally.
+
+Cost (instructions:u, one pinned core, best of 3, op = run less a run that stops before the blend; volume and checks
+skipped): lean 30 about `x` K 0.2: scx 137.73e9 vs pin 77.56e9 (1.78x); for scale, lean 25 about `x` K 0.3 on main
+(untouched): scx 140.49e9 vs pin 93.30e9 (1.51x). Refused on main, so no main figure.
+
+sampled: none. retries: none. slow-downs: no work added (a bound moved); the newly built cases are 1.78x the pin's op,
+the family's existing ratio is 1.51x. solidcore bugs: none. pin-shape: none.
 ## blend-cases16 port slice 1 as built (12-06): PF1556 part 2, a span cut at its pcurve extreme
 
 - scx-ssi `general/march/certify.rs`: where a span's pcurve has its extreme on one surface's axis inside the span
@@ -49450,3 +49510,24 @@ One implementation: the 2-D `bezier_rates` (width 1) and the pin's 3-D one (a st
 **Cost.** A new function with no scx caller (SolidCraft calls it): no case reaches it. The 2-D `rates` path does the same arithmetic as before (one more `Vec` of pairs per Bezier segment, built from the homogeneous points).
 
 sampled: none. retries: none. slow-downs: one small allocation per 2-D Bezier `rates` call (the control points copied into pairs for the shared implementation); not measured, no case-level change expected. solidcore bugs: none. pin-shape: none.
+## PF1653 check17 slice 1 as built (12-06, area-check17-1): corner ball at a dropped tube end run
+
+scx-only (scx-check `faces_cross`; no pin counterpart). 1207 r0-5#3 (round then check): F1/F9 and F2/F9 (the bar top plane and the NURBS bar face against the merged round net face, after PF1212) were refused `SsiRefused` `Unresolved` near V15, where the bar's straight edge comes in beside the smooth joint E21. The joint's tube on F2 drops its first piece there (n 16, the run's image reaches 0.21 mm from the vertex): the box beside the straight edge fails the "clear" claim, so the run is asked whole and the intersector meets the faces touching along the joint.
+- `corner::local` and `corner::hole` take the faces' surfaces as read: a blend face is read as its exact net (pad 0, the same points), so the ball is proved on blend faces too (it returned `Open` on the procedural blend before: no Hessian enclosure).
+- `band::Strip::Tube` carries each dropped end run's reach from the edge's start and end (`tube::Tube::pieces`: the image distance from the end to the first kept cut; sizing only, a point reading).
+- `cross::pair`: the corner holes are now also cut at a vertex of a shared edge where its tube drops an end run; the ball there reaches at least the run (`least`, before the cut to the nearest edge). The ball's shared-edge case (#21215 ruling) bounds the points along the edge inside it. Pairs asked as a procedural surface (refused at the first ask) prove no ball. Other shared-edge vertices prove none (measured: at every shared vertex, rig 021 +8.3%, no verdict moved).
+- Result: 1207 r0-5#3 check has nothing undecided (main: 2 SsiRefused). t_rig fillets/ landings unchanged (373 cases, same lines).
+- Cost (instructions:u, one pinned core): 1207 r0-5 round+check test 60.17e9 -> 67.63e9 (+12%, the two refused pairs are now asked and decided; SD row asked). Rig 021 test (2 Procedural refusals, unchanged) 65.19e9 -> 67.72e9 (+3.9%, blend room checks). Rig 1525 smooth joints 35.46e9 -> 35.46e9. Rig 4143 notch rim 132.80e9 -> 132.80e9; every-block cylinder crease r1 149.70e9 -> 152.32e9 (+1.7%).
+- Tests: `t_rig::rig_1207_r0_5_blend_pairs_banded_on_their_nets` now asserts no refused and no undecided pair (was 2 SsiRefused); `corner::tests::a_ball_reaches_at_least_a_dropped_end_run` (new). None removed.
+- sampled: none. retries: none (decided up front from the bands, before any ask). slow-downs: above (`// perf:` at the site). solidcore bugs: none. pin-shape: none. No new constant (the run's reach is measured; the ball's radius rule is PF1257's plus `least`).
+## ssi46 slice 1 as built (12-06)
+
+PF1577 (tier S, BB2), the screwed bar cases. Branch area-ssi46-1.
+
+- The bar cases (sweep-solid4's screw prism route stacked on main) stopped at `SsiPair [Plane, Procedural] Unresolved` at (12, -7.6e-6, 1): the bar end plane `x = 12` against the wall of its top edge `z = 1`. The edge is the wall's ruling at the start, on the face's top side; the quartics leave it at `y = 0` and at the edge's ends rising out of the face at about 9 degrees, so they stay within the tolerance of the side for 6.4e-5 to 1.3e-4 mm. SS45-1's cut-back sent every such bit longer than twice the tolerance the general way, which refused at the corner. Suspect confirmed by printing screw_plane's exits (no bisect needed: the exit was `curve` -> `clip_curve` -> `margin`).
+- Fix in the closed form, not a wider margin: `screw_plane::clip_curve` also cuts a bit off where it ends on a side the tolerance out (not the curve's own end) and its distance from every side it is past grows all the way from the cut (`leaves`: the Bernstein coefficients of `h' w - h w'`, the side distance's derivative numerator, all of the outward sign over the bit). A crossing, not a run along the side; a bit that runs along a side still goes the general way. A curve end on a side (to rounding) counts as on the extent, so a curve meeting the face at that end alone gives no curve.
+- With it both bar cases go one pair further, to the twin-walls pair (faces 7 vs 3, `[Procedural, Procedural]` at (12, -0.973, 1)), where ssi44 had reached.
+- Seen, not changed: a wall tangent to the plane along a ruling a whole turn on (the screwed vertical edge at radius 12) merges the rulings at 0 and 4 pi when the middle (2 pi) is a ruling too, then `ruling` refuses (both senses zero) and the pair goes the general way, which answers it.
+- Tests: `screw_plane_tests::a_quartic_crossing_a_side_at_a_shallow_angle_is_cut_back_to_it` (fails on main: the closed form gave `None`). None removed. scx-ssi 398 pass; scx-make screw/thread/sweep/knurl 340 pass; t_rig screw cases unchanged (1 built truth, 4 unsupported #4).
+- Pin mapping: none (beyond the pin, whose SMLib general intersector reads the pair on the net). No ledger keys.
+- sampled: none. retries: none (the new test decides the cut up front; the general way on its failure is the existing route choice, not a retry). slow-downs: not measured; the added sign test runs only on bits that formerly went the general way, and no main case reaches it (screw rig cases unchanged). pin-shape: none. solidcore bugs: none.
