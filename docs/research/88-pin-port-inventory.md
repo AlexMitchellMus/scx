@@ -58242,3 +58242,15 @@ The pin's last lobe case (#25686 `box_with_corner_cylinder_lobes_shells_unfillet
 - Cost (instructions:u, one pinned core, best of 3, op alone): asym 2.5/0.8 shell, scx 20091.4M - 271.4M = 19820M; the pin (`solidcore_ops::offset::shell`, 303f928276) 158420M - 10667M = 147753M: scx 0.13x. Before: refused.
 - sampled: none new (the knock-on test's FittedForm path existed). retries: none. slow-downs: none measured beyond the case (a saddle square that refused now splits two more levels). solidcore bugs: none. pin-shape: none.
 - Ledger: no key moves (PF1938 is a row, not a pin function).
+
+## ledger-hlr-4 slice 1 as built (12-07, area-ledger-hlr4-1): a silhouette meeting a crease runs along its fold (PF1935)
+
+- Case: drawing 009 b27 front. Faces 105 and 106 are helicoidal flanks, degree (2, 1). Along u they are rational arcs joined at double knots with a turn of about 1e-4 in the net, so each face is only C0 there. Both faces were refused Unresolved. At knot 13 each side's silhouette crossing lies on the knot line: v 0.79035 on one side, v 0.80035 on the other (about 0.0102 mm apart). That is wider than the link slack, so both ends were left loose.
+- Truth: between those two places the two sides' normals lie on either side of the plane normal to the sight. So that stretch of the crease is a fold and part of the silhouette. Each crossing is found on its own one-span surface (the oracle in the test).
+- Fix: `scx-ssi` `general/zeros/crease.rs` `folds`, called in `trace_zeros` before `link`. A port qualifies only when `link` would leave it loose: it is an outer-edge end, not on the rim, and no other cell's end lies within its slack. Its partner must be on the same line, from the cell across it, with no port between them. Both cells' fields at the middle of the stretch must be past their rounding, with opposite signs. The fold becomes an arc along the line, stepped so that each chord's sag from the surface is at most half the tolerance. A face that is smooth across the line has fields that are positive multiples of each other, so no fold arc is made there.
+- Pin: `hlr/silhouette.rs` `contour` samples a 128-square grid of n·d and joins its sign changes, so it draws across the crease without telling the fold apart. scx traces the fold exactly.
+- Drawings: 009 b27 front draws faces 105 and 106 (9 pending Outline spans become 0). Edges 106, 107, 109, 110 and 249 are now decided. The other thread bodies measured (024 b32, 010 b73, 4191 b21, 2526 b81, each top, front and iso) are unchanged to the bit.
+- Cost (instructions:u, one pinned core, both binaries built in one session): 009 front 24.99G to 24.66G (refused before, built now). Every other view is within 0.02%.
+- Tests: `scx-hlr` `tests/freeform.rs::a_silhouette_meeting_a_crease_runs_along_its_fold` uses two spans of face 105 at accuracies 1e-2 to 1e-5, with truth from each span alone. It fails without the fix. Removed: none.
+- Ledger: no hlr row moves (all 359 were already decided). This is a scx-only trace gap, PF1935.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
