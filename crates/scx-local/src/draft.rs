@@ -331,58 +331,7 @@ pub fn draft_faces(
         angle,
         tol: body.resolution().xsect().mm(),
     };
-    let mut seen = BTreeSet::new();
-    let mut with = Vec::with_capacity(faces.len());
-    let mut moves = Vec::with_capacity(faces.len());
-    let mut leans = BTreeMap::new();
-    for &f in faces {
-        let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
-        if !seen.insert(f) {
-            return Err(ReplaceRefusal::Repeated { face: f }.into());
-        }
-        let out = out_sign(body, f)?;
-        let (surface, mv) = match face.surface() {
-            Surface::Plane(p) => {
-                let (s, mv) = plane_draft(p, out, &draft, f)?;
-                if let Surface::Plane(q) = &s
-                    && let Some(lean) =
-                        wall::Lean::plane(q.frame().x().as_vec(), q.frame().z().as_vec(), draft.dir)
-                {
-                    leans.insert(f, lean);
-                }
-                (s, mv)
-            }
-            Surface::Cylinder(c) => {
-                let axial = Axial {
-                    frame: *c.frame(),
-                    radius: c.radius().mm(),
-                    half: 0.0,
-                    sense: c.sense(),
-                };
-                round_lean(cone_draft(&axial, out, &draft, f)?, &mut leans, f)
-            }
-            Surface::Cone(c) => {
-                let axial = Axial {
-                    frame: *c.frame(),
-                    radius: c.radius().mm(),
-                    half: c.half_angle(),
-                    sense: c.sense(),
-                };
-                round_lean(cone_draft(&axial, out, &draft, f)?, &mut leans, f)
-            }
-            Surface::Sphere(_) | Surface::Torus(_) => {
-                return Err(DraftRefusal::NotPlaneOrCone { face: f }.into());
-            }
-            Surface::Nurbs(n) => {
-                let (s, mv, lean) = wall::wall_draft(n, out, &draft, f, body.resolution())?;
-                leans.insert(f, lean);
-                (s, mv)
-            }
-            _ => return Err(DraftUnsupported::NotAnalytic { face: f }.into()),
-        };
-        with.push((f, surface));
-        moves.push((f, mv));
-    }
+    let (with, moves, leans) = new_surfaces(body, faces, &draft)?;
     if angle == 0.0 {
         let (same, changes) = body
             .edit()
@@ -460,6 +409,108 @@ pub fn draft_faces(
         replaced.changes,
         Report::empty(replaced.report.work + checked),
     ))
+}
+
+/// Each of `faces` with its new surface under the draft `draft`, its move for the
+/// break-through bound and the leans of the drafted walls and rounds.
+#[allow(clippy::type_complexity)]
+fn new_surfaces(
+    body: &Brep,
+    faces: &[FaceId],
+    draft: &Pull,
+) -> Result<
+    (
+        Vec<(FaceId, Surface)>,
+        Vec<(FaceId, Move)>,
+        BTreeMap<FaceId, wall::Lean>,
+    ),
+    LocalError,
+> {
+    let mut seen = BTreeSet::new();
+    let mut with = Vec::with_capacity(faces.len());
+    let mut moves = Vec::with_capacity(faces.len());
+    let mut leans = BTreeMap::new();
+    for &f in faces {
+        let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
+        if !seen.insert(f) {
+            return Err(ReplaceRefusal::Repeated { face: f }.into());
+        }
+        let out = out_sign(body, f)?;
+        let (surface, mv) = match face.surface() {
+            Surface::Plane(p) => {
+                let (s, mv) = plane_draft(p, out, draft, f)?;
+                if let Surface::Plane(q) = &s
+                    && let Some(lean) =
+                        wall::Lean::plane(q.frame().x().as_vec(), q.frame().z().as_vec(), draft.dir)
+                {
+                    leans.insert(f, lean);
+                }
+                (s, mv)
+            }
+            Surface::Cylinder(c) => {
+                let axial = Axial {
+                    frame: *c.frame(),
+                    radius: c.radius().mm(),
+                    half: 0.0,
+                    sense: c.sense(),
+                };
+                round_lean(cone_draft(&axial, out, draft, f)?, &mut leans, f)
+            }
+            Surface::Cone(c) => {
+                let axial = Axial {
+                    frame: *c.frame(),
+                    radius: c.radius().mm(),
+                    half: c.half_angle(),
+                    sense: c.sense(),
+                };
+                round_lean(cone_draft(&axial, out, draft, f)?, &mut leans, f)
+            }
+            Surface::Sphere(_) | Surface::Torus(_) => {
+                return Err(DraftRefusal::NotPlaneOrCone { face: f }.into());
+            }
+            Surface::Nurbs(n) => {
+                let (s, mv, lean) = wall::wall_draft(n, out, draft, f, body.resolution())?;
+                leans.insert(f, lean);
+                (s, mv)
+            }
+            _ => return Err(DraftUnsupported::NotAnalytic { face: f }.into()),
+        };
+        with.push((f, surface));
+        moves.push((f, mv));
+    }
+    Ok((with, moves, leans))
+}
+
+/// The new surface of each of `faces` under the draft [`draft_faces`] makes with the same
+/// arguments, in the order asked: what each drafted face moves onto, before the body is
+/// closed around them.
+///
+/// # Errors
+///
+/// [`draft_faces`]' refusals of its input ([`LocalRefusal::NoFaces`], [`LocalRefusal::NoFace`],
+/// [`ReplaceRefusal::Repeated`], [`LocalRefusal::Draft`]) and [`LocalCause::Draft`] for a face
+/// not handled yet.
+pub fn draft_surfaces(
+    body: &Brep,
+    faces: &[FaceId],
+    neutral: &Plane,
+    pull: UnitVec3,
+    angle: f64,
+) -> Result<Vec<(FaceId, Surface)>, LocalError> {
+    if faces.is_empty() {
+        return Err(LocalRefusal::NoFaces.into());
+    }
+    if !(angle.is_finite() && angle.abs() < FRAC_PI_2) {
+        return Err(DraftRefusal::AngleOutOfRange.into());
+    }
+    let draft = Pull {
+        normal: neutral.frame().z().as_vec(),
+        origin: neutral.frame().origin(),
+        dir: pull.as_vec(),
+        angle,
+        tol: body.resolution().xsect().mm(),
+    };
+    Ok(new_surfaces(body, faces, &draft)?.0)
 }
 
 /// A drafted cylinder's or cone's surface and move, its lean recorded for the edges beside a

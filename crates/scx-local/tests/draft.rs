@@ -1339,7 +1339,9 @@ fn notched_under_a_top(tilt: f64, cone: bool) -> Brep {
 /// side's old cylinder (`hypot(x, y) = 10`), and the bound `clear` is positive and within the
 /// part's height (60). (Leaning in, the new side lies wholly inside the notch's reach, so the
 /// body the draft means is the frustum itself; the refusal is the pin's design, not the
-/// closed form: it is not claimed to be right, only to name the wall.)
+/// closed form: it is not claimed to be right, only to name the wall. `scx_offset::draft_faces`
+/// takes a cylinder notch passed whole off first and builds the closed form, PF1748,
+/// `draft_passed.rs`.)
 #[test]
 fn a_side_drafted_past_a_cone_wall_or_under_a_tilted_top_is_refused_naming_the_wall() {
     let tilt = 10.0 * DEG;

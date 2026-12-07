@@ -777,6 +777,20 @@ pub(crate) fn turned_with_blends<K>(
     .map(Some)
 }
 
+/// The blends that follow `faces` turned by a draft ([`turned_with_blends`]): made again, so
+/// never a feature the draft passes (`passed`).
+pub(crate) fn turned_blends(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, OffsetError> {
+    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
+    Ok(found(body, &asks, Moves::Turned, cx)?
+        .into_iter()
+        .map(|c| c.face)
+        .collect())
+}
+
 /// The blends `carried` taken off `body`, the rest moved by `step` (`None`: nothing else
 /// moves) and the blends made again on their supports' new edges; gated.
 fn follow<K>(

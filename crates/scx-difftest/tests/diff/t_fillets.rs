@@ -2088,6 +2088,74 @@ fn a_cone_rib_s_end_round_meets_its_root_round_on_the_cone_continued() {
     assert_eq!(b.faces().count(), 10);
 }
 
+/// Row PF1726: [`a_cone_rib_s_end_round_meets_its_root_round_on_the_cone_continued`]'s body
+/// with the rib's cone face `on` written as `side`, built and measured: a NURBS or a procedural
+/// side surface for the side-face turn, which the turn continues as the pin continues it.
+fn cone_rib_with_side(side: fn(&Brep, scx_brep::FaceId) -> Brep) -> Option<(Brep, f64)> {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return None;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-98ed21e074eb3200"));
+    let c = cs.first().unwrap();
+    let o = open(&c.record).unwrap();
+    let (asks, opts) = asks(c, &o).map_err(|l| l.why()).unwrap();
+    // the rib's cone: the face through its middle meridian's middle (the profile's first line,
+    // turned to the seam)
+    let q = Point3::new(22.371_564_5, 30.926_8, 0.0);
+    let cone = o
+        .body
+        .faces()
+        .min_by(|a, b| {
+            let d = |f: &scx_brep::Face| {
+                f.surface()
+                    .invert(q, None, None, &mut Budget::unlimited(), &Stop::new())
+                    .map_or(f64::INFINITY, |i| i.into_foot().distance)
+            };
+            d(a).total_cmp(&d(b))
+        })
+        .map(|f| f.id())
+        .unwrap();
+    let body = side(&o.body, cone);
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(BUDGET);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let b = scx_blend::blend_with(&body, &asks, &opts, &mut cx)
+        .unwrap()
+        .done
+        .body;
+    scx_check::contract(&b, &mut cx, scx_check::Contacts::Refused).unwrap();
+    let v = scx_volume(&b).unwrap();
+    Some((b, v))
+}
+
+/// `body` with face `f`'s surface its NURBS image over the face's box.
+fn nurbs_face(body: &Brep, f: scx_brep::FaceId) -> Brep {
+    let face = body.face(f).unwrap();
+    let image = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(f).unwrap().surface = scx_surface::Surface::Nurbs(std::sync::Arc::new(image));
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// Row PF1726: the cone-rib case with the rib's cone a NURBS surface. The side-face turn's
+/// cut runs past the cone's face on the net continued; the body is the pin's.
+#[test]
+fn a_cone_rib_s_end_round_meets_its_root_round_on_a_nurbs_cone_continued() {
+    const PIN: f64 = 137_619.818_700_336_8;
+    let Some((b, v)) = cone_rib_with_side(nurbs_face) else {
+        return;
+    };
+    assert!((v - PIN).abs() <= 1e-7 * PIN, "{v}, the pin's {PIN}");
+    // as the analytic cone's: the pin's 12 less its two pieces on the extended cone
+    assert_eq!(b.faces().count(), 10);
+}
+
 /// Rows PF1594, PF1613, PF1671 (#13911): `pt-63b3a26ffac56e55`, the radius-1 rounds of a
 /// planar loop of B-spline, arc and line walls, whose walls meet at sharp side edges 3.4e-3
 /// degrees apart at eight of its seventeen vertices. The pin joins the rounds across those

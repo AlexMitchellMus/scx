@@ -338,6 +338,34 @@ fn small_cone_nurbs() {
     check(&n, &over, &r, 1e-7);
 }
 
+/// Row PF1738: an exact rational cone over a narrow turn (12 degrees, a rib's side as a
+/// revolve makes it) is recognised about its own axis to rounding: the axis is
+/// read in closed form from the rows' arcs, where a fit over so narrow a patch places it only
+/// to the accuracy (a cone's axis came back 7e-9 off, so a round beside a coaxial frustum was
+/// no torus).
+#[test]
+fn a_narrow_rational_cone_keeps_its_axis_to_rounding() {
+    let on_x = frame([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let narrow = ext((-6f64.to_radians(), 6f64.to_radians()), (18.0, 26.7));
+    {
+        let s = Surface::Cone(Cone::new(on_x, mm(28.5), 0.507, Sense::Forward).unwrap());
+        let (n, over) = nurbs(s.to_nurbs(&narrow).unwrap());
+        let r = rec(&n, &over, 1e-6).unwrap();
+        assert!(same_kind(&r.surface, &s), "{:?}", r.surface);
+        let Surface::Cone(c) = &r.surface else {
+            panic!("{:?}", r.surface);
+        };
+        let f = *c.frame();
+        let o = f.origin();
+        assert!((o.y * o.y + o.z * o.z).sqrt() <= 1e-12 * 60.0, "{o:?}");
+        assert!(
+            f.z().as_vec().cross(Vec3::new(1.0, 0.0, 0.0)).length() <= 1e-14,
+            "{f:?}"
+        );
+        check(&n, &over, &r, 1e-6);
+    }
+}
+
 /// A rational cylinder with one control point moved: recognised within an accuracy above the
 /// move, refuted below it.
 #[test]

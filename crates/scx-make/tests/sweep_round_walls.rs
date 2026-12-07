@@ -152,3 +152,58 @@ fn a_bore_off_the_line_is_swept_as_before() {
     let got = volume(&made.body, 1e-9);
     assert!((got - want).abs() <= 1e-6 * want, "{got} vs {want}");
 }
+
+/// The point at `deg` degrees on the circle of radius `r` about the origin.
+fn polar(r: f64, deg: f64) -> Point2 {
+    let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+    Point2::new(r * c, r * s)
+}
+
+/// An annulus sector from 10 to 130 degrees between radii 2 and 5: two arcs of a third of a
+/// turn (not whole quarter arcs) and two radial lines.
+fn sector() -> Region {
+    let (a, b, c, d) = (
+        polar(2.0, 10.0),
+        polar(5.0, 10.0),
+        polar(5.0, 130.0),
+        polar(2.0, 130.0),
+    );
+    let o = Point2::new(0.0, 0.0);
+    region(
+        vec![
+            Segment::line(a, b),
+            Segment::arc(o, b, c, Sense::Forward),
+            Segment::line(c, d),
+            Segment::arc(o, d, a, Sense::Reversed),
+        ],
+        Vec::new(),
+    )
+}
+
+/// PF1758: an arc of any extent keeps its closed form on the procedural walls: each arc's
+/// wall holds the conic (not a rational NURBS generator), and the twisted sweep's volume is
+/// the sector's area times the length (every section is the profile turned).
+#[test]
+fn twisted_part_arcs_keep_their_conic() {
+    let made = swept(&sector(), 0.5, 1.0);
+    for i in [1, 3] {
+        let Wall::Face(f) = made.faces.walls[0][0][i] else {
+            panic!("wall {i}");
+        };
+        let Surface::Procedural(p) = made.body.face(f).unwrap().surface() else {
+            panic!("wall {i} is not procedural");
+        };
+        let scx_surface::Definition::Sweep(s) = p.definition() else {
+            panic!("wall {i} is not a sweep");
+        };
+        assert!(
+            matches!(s.generator(), scx_surface::Generator::Conic { .. }),
+            "wall {i}: {:?}",
+            s.generator()
+        );
+    }
+    let want = (120.0_f64.to_radians() / 2.0) * (25.0 - 4.0) * LENGTH;
+    let got = volume(&made.body, 1e-9);
+    assert!((got - want).abs() <= 1e-6 * want, "{got} vs {want}");
+    checked(&made.body);
+}

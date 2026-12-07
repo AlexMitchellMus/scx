@@ -61,8 +61,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_planar::Segment;
 use scx_surface::{
-    Carry, Cone, Cylinder, PathMotion, Plane, Procedural, ProceduralError, Surface, SurfaceError,
-    Sweep,
+    Carry, Cone, Cylinder, Generator, PathMotion, Plane, Procedural, ProceduralError, Surface,
+    SurfaceError, Sweep,
 };
 
 use super::{LawFault, Orientation, Placement, Shape};
@@ -71,7 +71,7 @@ use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{given, segment_nurbs};
 use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
-use crate::screw::{arc_nurbs, circle_nurbs};
+use crate::screw::{ccw_sweep, circle_nurbs};
 use crate::sweep::walls::{Profile, Run, SweepFaces, farthest, rail_length};
 
 /// One wall: its generator (running against the loop), the generator's range, and the
@@ -82,6 +82,9 @@ struct Wall {
     end: Curve,
     /// For a whole circle centred on a straight path's line: its wall exactly (KC-4).
     round: Option<Round>,
+    /// For an arc: the conic the wall's sweep holds in closed form (PF1758), `generator`
+    /// being its exact NURBS image in the same parameter (for the rims and the hull).
+    conic: Option<Generator>,
 }
 
 /// A whole circle of the profile centred on a straight path's line, the profile square to it
@@ -241,6 +244,7 @@ pub(super) fn build(
                         range: unit,
                         end: Curve::Line(Line::new(place(a), place(b) - place(a))?),
                         round: None,
+                        conic: None,
                     }
                 }
                 Segment::Arc {
@@ -254,11 +258,31 @@ pub(super) fn build(
                     } else {
                         (e, start, sense.reversed())
                     };
+                    // The arc in closed form at any extent (PF1758): the conic from `a` round
+                    // `turn` by its angle, `o + u cos t + v sin t` with `u` to `a` and `v` the
+                    // quarter turn on, over `[0, angle]`; its rims the exact NURBS image in the
+                    // sweep's own parameter.
+                    let (d, e) = (a - centre, b - centre);
+                    let ccw = ccw_sweep(d, e);
+                    let (angle, w) = match turn {
+                        Sense::Forward => (ccw, Vec2::new(-d.y, d.x)),
+                        Sense::Reversed if ccw == TAU => (TAU, Vec2::new(d.y, -d.x)),
+                        Sense::Reversed => (TAU - ccw, Vec2::new(d.y, -d.x)),
+                    };
+                    let vec = |q: Vec2| x * q.x + y * q.y;
+                    let (u, v) = (vec(d), vec(w));
+                    let angles = interval(0.0, angle)?;
+                    let (conic, range, start) =
+                        Generator::conic_arc(lift(centre), u, v, angles).map_err(procedural)?;
+                    let (_, _, finish) =
+                        Generator::conic_arc(place(centre), end.apply(u), end.apply(v), angles)
+                            .map_err(procedural)?;
                     Wall {
-                        generator: Curve::Nurbs(Arc::new(arc_nurbs(centre, a, b, turn, &lift)?)),
-                        range: unit,
-                        end: Curve::Nurbs(Arc::new(arc_nurbs(centre, a, b, turn, &place)?)),
+                        generator: Curve::Nurbs(Arc::new(start)),
+                        range,
+                        end: Curve::Nurbs(Arc::new(finish)),
                         round: None,
+                        conic: Some(conic),
                     }
                 }
                 Segment::Circle {
@@ -292,6 +316,7 @@ pub(super) fn build(
                             end.apply(b),
                         )?)),
                         round,
+                        conic: None,
                     }
                 }
                 // An ellipse arc, a cubic, a hyperbola arc or a Bézier: its exact NURBS form,
@@ -310,6 +335,7 @@ pub(super) fn build(
                             at,
                         )?)),
                         round: None,
+                        conic: None,
                     }
                 }
             };
@@ -392,9 +418,12 @@ pub(super) fn build(
         let nv = if lp.open { n + 1 } else { n };
         let mut surfaces = Vec::with_capacity(n);
         for w in &lp.walls {
-            let s = Sweep::new(&w.generator, w.range, motion.clone())
-                .and_then(Procedural::new)
-                .map_err(procedural)?;
+            let s = match &w.conic {
+                Some(g) => Sweep::from_generator(g, w.range, motion.clone()),
+                None => Sweep::new(&w.generator, w.range, motion.clone()),
+            }
+            .and_then(Procedural::new)
+            .map_err(procedural)?;
             surfaces.push(Arc::new(s));
         }
         let mut v0: Vec<VertexId> = Vec::with_capacity(nv);

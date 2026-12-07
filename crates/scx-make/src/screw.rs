@@ -64,6 +64,14 @@
 //!   segments' reach (as `sweep_screw`'s lean). It must keep one sign, more than the
 //!   resolution from zero ([`ScrewFault::Along`]); the sign decides which way the generators
 //!   run, as the side of the axis does in a meridian plane.
+//! - **One way at every turn: exact** (`PF1755`). Turned by any angle, a point crosses the
+//!   plane at `lambda k . n + (turned w) . (n x k)`, `w` its offset from the axis. Where
+//!   `|lambda k . n|` is more than a bound on `|w|` over the region (its box's farthest corner)
+//!   times `|n x k|`, by more than the resolution, every copy crosses the plane the same way,
+//!   so no copy meets another at any turns, however far round the axis the region reaches:
+//!   the reach and coil checks below are skipped. An axis through the region square to its
+//!   plane is so (a twisted extrusion; SolidCraft's twisted sweep of a notched disk). The pin's
+//!   screw sweep has no reach or coil check across the helix at all.
 //! - **Sampled, owed `HelixTilt`.** The rest is read at points along each segment (the pin's
 //!   own check reads eight a segment): the clearance from the axis ([`ScrewFault::Axis`]),
 //!   how far round the axis the profile reaches (under half a turn, [`ScrewFault::Around`]),
@@ -196,7 +204,8 @@ pub enum ScrewFault {
     /// on the region: its velocity across the plane changes sign there, or comes within the
     /// resolution of zero.
     Along,
-    /// The axis is out of the region's plane and the region reaches half a turn or more
+    /// The axis is out of the region's plane, some copy could cross its plane back (no exact
+    /// one-way bound, module docs), and the region reaches half a turn or more
     /// round it.
     Around {
         /// The angle the region spans about the axis (radians), as sampled.
@@ -430,8 +439,8 @@ fn given_ref(region: &Region, l: usize, i: usize) -> SegmentRef {
 /// With the axis in the plane ([`ScrewAxis::of`] the plane is the meridian placement) the
 /// region lies on one side of the axis, and stays more than the resolution from it as the
 /// law moves it. With the axis out of the plane, the motion crosses the plane one way over
-/// the region, the region reaches less than half a turn round the axis, and there is no law
-/// (the module docs).
+/// the region, there is no law, and either every copy crosses the plane one way or the
+/// region reaches less than half a turn round the axis (the module docs).
 ///
 /// # Errors
 ///
@@ -804,6 +813,18 @@ fn across(
         return Err(refused(ScrewFault::Along));
     }
     let along = fhi < -zone;
+    // Exact, before the samples (PF1755): across the plane a point turned by any angle moves
+    // at `lambda k . n + (turned w) . (n x k)`, its offset `w` from the axis turned too. Where
+    // the rise across the plane outruns the most the turning can add, `|lambda k . n| > rho
+    // |n x k|` with `rho` a bound on the region's distance from the axis, every copy of the
+    // region crosses the plane the same way at every angle: the sweep never comes back to a
+    // place it passed, at any turns or however far round the axis the region reaches (an
+    // axis through the region square to its plane is a twisted extrusion). The pin's screw
+    // sweep has no such check (it builds and then reads the solid); its reach and coil checks
+    // below are this module's own sampled reading and are then not needed.
+    let one_way = (lambda * k.dot(n)).abs()
+        - farthest_bound(loops, refs, frame, o, k, zone)? * n.cross(k).length()
+        > zone;
     // The samples: each point's offset from the axis and height along it.
     let lift = |p: Point2| frame.origin() + *frame.x() * p.x + *frame.y() * p.y;
     let split = |p: Point2| {
@@ -840,7 +861,7 @@ fn across(
         }
     }
     let span = th_hi - th_lo;
-    if span >= PI {
+    if !one_way && span >= PI {
         return Err(refused(ScrewFault::Around { span }));
     }
     if total * rho_max <= zone {
@@ -849,7 +870,7 @@ fn across(
     // Two coils meet where a point's angle differs from another's by the turn and a whole turn:
     // possible once the turn and the profile's span reach a whole turn.
     let height = a_hi - a_lo;
-    if total + span >= TAU && height >= pitch.abs() - zone {
+    if !one_way && total + span >= TAU && height >= pitch.abs() - zone {
         return Err(refused(ScrewFault::Coils { height, pitch }));
     }
     Ok(Across {
@@ -861,6 +882,42 @@ fn across(
             normal: if along { n } else { -n },
         },
     })
+}
+
+/// A bound on how far `loops` (in `frame`'s plane) reach from the axis through `o` along the
+/// unit `k`: the distance from the axis is convex in the plane's coordinates (the length of
+/// an affine map), so its greatest over the loops' box ([`reach`], exact for a line, arc or
+/// circle and an enclosure for any other kind) is at one of the box's corners.
+/// [`Unsupported::Segment`] for a segment whose reach is not read.
+fn farthest_bound(
+    loops: &[&scx_planar::Loop],
+    refs: &impl Fn(usize, usize) -> SegmentRef,
+    frame: &Frame,
+    o: Point3,
+    k: Vec3,
+    zone: f64,
+) -> Result<f64, MakeError> {
+    let (mut x, mut y) = (
+        (f64::INFINITY, f64::NEG_INFINITY),
+        (f64::INFINITY, f64::NEG_INFINITY),
+    );
+    for (l, lp) in loops.iter().enumerate() {
+        for (i, s) in lp.segments().iter().enumerate() {
+            let (Some(a), Some(b)) = (reach(s, 0, zone), reach(s, 1, zone)) else {
+                return Err(MakeError::Unsupported(Unsupported::Segment(refs(l, i))));
+            };
+            x = (x.0.min(a.0), x.1.max(a.1));
+            y = (y.0.min(b.0), y.1.max(b.1));
+        }
+    }
+    let rho = |px: f64, py: f64| {
+        let w = frame.origin() + *frame.x() * px + *frame.y() * py - o;
+        (w - k * w.dot(k)).length()
+    };
+    Ok([(x.0, y.0), (x.0, y.1), (x.1, y.0), (x.1, y.1)]
+        .into_iter()
+        .map(|(px, py)| rho(px, py))
+        .fold(0.0, f64::max))
 }
 
 /// The least and greatest of `u . p` a segment reaches: exactly for a line, arc or circle,
@@ -1110,7 +1167,7 @@ fn dist(p: Point2, q: Point2) -> f64 {
 }
 
 /// The counter-clockwise angle from `u` to `w`, in `(0, 2 pi]`.
-fn ccw_sweep(u: Vec2, w: Vec2) -> f64 {
+pub(crate) fn ccw_sweep(u: Vec2, w: Vec2) -> f64 {
     let s = fmath::atan2(u.x * w.y - u.y * w.x, u.x * w.x + u.y * w.y);
     if s <= 0.0 { s + TAU } else { s }
 }

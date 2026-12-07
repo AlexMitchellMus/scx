@@ -13,10 +13,13 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean, planar_faces_on, plane_section_regions};
+use scx_boolean::{
+    BooleanError, BooleanOp, boolean, planar_faces_on, plane_section_regions, section,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Contacts, Undecided};
+use scx_curve::Curve;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -1280,7 +1283,72 @@ fn the_two_halves_of_one_traced_cut_join_into_the_whole() {
 #[test]
 fn a_cut_across_a_nurbs_wall_open_by_a_hair_keeps_the_part_below() {
     let doc = Document::default();
+    let (r, h) = (2.0, 4.0);
+    let body = open_by_a_hair(r, h, 1e-8, doc);
+    let flat = run(
+        &body,
+        &cuboid([-5.0, -5.0, -1.0], [5.0, 5.0, 1.5], doc),
+        BooleanOp::Intersect,
+        doc,
+    )
+    .unwrap();
+    checked(&flat);
+    let want = PI * r * r * 1.5;
+    let got = volume(&flat).unwrap();
+    assert!((got - want).abs() < 1e-8 * want, "{got} vs {want}");
+}
+
+/// `PF1754`: the plane section of the wall open by a hair of
+/// [`a_cut_across_a_nurbs_wall_open_by_a_hair_keeps_the_part_below`] is the disc, as the pin
+/// gives it (one region, 12.566325 at its 1e-6). The section closes the carried loop
+/// (`PF1741`) and cuts it at its first control point, a few ulps past its domain's start: that
+/// cut is the start, so the edge's interval is the curve's domain and its reader takes the
+/// whole turn as one circle. It ran 2e-14 past the domain's end, which no reader restricts
+/// to (`PlanarEdge`; before `PF1741` the loop was dropped and the section was empty). The
+/// disc's area is `pi r^2` within the arc the moved seam sweeps, `2 pi r gap` (truth: the
+/// wall lies within `gap` of the cylinder).
+#[test]
+fn the_plane_section_of_a_nurbs_wall_open_by_a_hair_is_the_disc() {
+    let doc = Document::default();
     let (r, h, gap) = (2.0, 4.0, 1e-8);
+    let body = open_by_a_hair(r, h, gap, doc);
+    let mut scratch = Scratch::new();
+    let (stop, settings) = (Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let plane = Plane::new(frame([0.0, 0.0, 1.5], Z, X));
+    // Every section edge's interval lies in its curve's domain.
+    let sheet = section(&body, &Surface::Plane(plane), &mut cx)
+        .unwrap()
+        .body;
+    assert_eq!(sheet.faces().len(), 1);
+    for e in sheet.edges() {
+        if let EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            interval,
+        } = e.shape()
+        {
+            let d = n.domain();
+            assert!(
+                d.min() <= interval.min() && interval.max() <= d.max(),
+                "{interval:?} {d:?}"
+            );
+        }
+    }
+    let got = plane_section_regions(&body, &plane, &mut cx).unwrap();
+    assert_eq!(got.len(), 1);
+    assert!(got[0].holes().is_empty());
+    let want = PI * r * r;
+    let area = got[0].area();
+    assert!(
+        (area - want).abs() <= 2.0 * PI * r * gap,
+        "{area} vs {want}"
+    );
+}
+
+/// A NURBS cylinder of radius `r` and height `h` on z (as [`curved`] makes it) whose wall's
+/// net is open by `gap` at its seam: the last row (u at its end) pushed out along `x`
+/// (`PF1741`, `PF1754`).
+fn open_by_a_hair(r: f64, h: f64, gap: f64, doc: Document) -> Brep {
     let body = curved(&cyl([0.0; 3], Z, X, r, h, doc));
     let (id, wall) = body
         .faces()
@@ -1303,20 +1371,9 @@ fn a_cut_across_a_nurbs_wall_open_by_a_hair_keeps_the_part_below() {
         .unwrap();
     let mut draft = body.into_draft();
     draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(wall));
-    let body = draft
+    draft
         .finish(&Document::default())
         .map_err(|u| u.cause)
         .unwrap()
-        .0;
-    let flat = run(
-        &body,
-        &cuboid([-5.0, -5.0, -1.0], [5.0, 5.0, 1.5], doc),
-        BooleanOp::Intersect,
-        doc,
-    )
-    .unwrap();
-    checked(&flat);
-    let want = PI * r * r * 1.5;
-    let got = volume(&flat).unwrap();
-    assert!((got - want).abs() < 1e-8 * want, "{got} vs {want}");
+        .0
 }
