@@ -14,6 +14,12 @@
 //! The pin keeps a definition (an exact round of class `Chord`) on a cone surface; scx's
 //! closed chamfer face is itself the exact cone (`scx_blend::closed::chord`), so the test
 //! asks for the cone, its apex and half-angle, the solid and its volume.
+//!
+//! PF1937: at `d = 10` the cone's rail on the side is the base's rim itself, so the side is
+//! taken whole and the cone meets the base along its old rim (the pin's body: the cone and
+//! the base, two faces). A cylinder of height 20 chamfered by 10 keeps a side band, and the
+//! rim rounded by the radius is the hemisphere about the base's centre (as the pin builds
+//! both); their volumes are closed forms too.
 
 #![allow(
     clippy::unwrap_used,
@@ -74,40 +80,61 @@ fn edge_at(b: &Brep, p: [f64; 3]) -> EdgeId {
     }
 }
 
-/// The failures of the rim chamfered by `d`: one cone face of half-angle 45 degrees about z,
-/// its apex at `(0, 0, 20 - d)`, and the body a solid of the closed-form volume to 1e-9
-/// relative.
-fn rim_chamfer(d: f64) -> Vec<String> {
-    let mut failed = Vec::new();
-    let apex_z = 20.0 - d;
-    let want = PI * (1000.0 - 10.0 * d * d + d * d * d / 3.0);
+/// The cylinder of radius 10 and height `h` on z = 0 with its top rim blended by `size`:
+/// the body, or the failure; and the failures of its check and of its volume against `want`
+/// to 1e-9 relative.
+fn rim_blended(
+    h: f64,
+    size: Size,
+    section: Section,
+    want: f64,
+) -> Result<(Brep, Vec<String>), String> {
     let frame = Frame::new(
         Point3::new(0.0, 0.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    let body = with_cx(|cx| scx_make::cylinder(&frame, mm(10.0), mm(10.0), cx))
+    let body = with_cx(|cx| scx_make::cylinder(&frame, mm(10.0), mm(h), cx))
         .unwrap()
         .body;
-    let e = edge_at(&body, [10.0, 0.0, 10.0]);
+    let e = edge_at(&body, [10.0, 0.0, h]);
     let ask = BlendAsk {
         edges: vec![e],
-        size: Size::Chamfer(Chamfer::Equal(mm(d))),
-        section: Section::Chord,
+        size,
+        section,
     };
-    let got = match with_cx(|cx| blend(&body, &[ask], cx)) {
-        Ok(done) => done.done.body,
-        Err(err) => return vec![format!("chamfer {d}: {err:?}")],
-    };
+    let got = with_cx(|cx| blend(&body, &[ask], cx))
+        .map_err(|err| format!("{err:?}"))?
+        .done
+        .body;
+    let mut failed = Vec::new();
     let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap().class);
     if class != Class::Solid {
-        failed.push(format!("chamfer {d}: {class:?}"));
+        failed.push(format!("{class:?}"));
     }
     let v = vol(&got);
     if (v - want).abs() > 1e-9 * want {
-        failed.push(format!("chamfer {d}: volume {v}, not {want}"));
+        failed.push(format!("volume {v}, not {want}"));
     }
+    Ok((got, failed))
+}
+
+/// The failures of the rim of the cylinder of height `h` chamfered by `d`: one cone face of
+/// half-angle 45 degrees about z, its apex at `(0, 0, h + 10 - d)`, and the body a solid of
+/// the closed-form volume `pi (100 h - 10 d^2 + d^3 / 3)` to 1e-9 relative.
+fn rim_chamfer_of(h: f64, d: f64) -> Vec<String> {
+    let apex_z = h + 10.0 - d;
+    let want = PI * (100.0 * h - 10.0 * d * d + d * d * d / 3.0);
+    let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+    let (got, failed) = match rim_blended(h, size, Section::Chord, want) {
+        Ok(x) => x,
+        Err(err) => return vec![format!("chamfer {d}: {err}")],
+    };
+    let mut failed: Vec<String> = failed
+        .into_iter()
+        .map(|f| format!("chamfer {d}: {f}"))
+        .collect();
     let cones: Vec<_> = got
         .faces()
         .filter_map(|f| match f.surface() {
@@ -133,6 +160,11 @@ fn rim_chamfer(d: f64) -> Vec<String> {
     failed
 }
 
+/// The rim of the cylinder of height 10 chamfered by `d`.
+fn rim_chamfer(d: f64) -> Vec<String> {
+    rim_chamfer_of(10.0, d)
+}
+
 /// #17875: the rim chamfered by 5 is the cone band.
 #[test]
 fn a_cylinder_rim_chamfer_is_a_cone() {
@@ -140,12 +172,58 @@ fn a_cylinder_rim_chamfer_is_a_cone() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// #17875: the rim chamfered by its radius runs to the cone's apex at the top's centre. scx
-/// refuses it in the plan (`Trace { Station { Undecided { t: pi } } }`: the offsets meet on
-/// the axis, where the station has no section).
+/// #17875: the rim chamfered by its radius runs to the cone's apex at the top's centre and
+/// down to the base's rim (PF1937: the side's rail is the base's rim, the side taken whole).
+/// The body is the cone and the base, as the pin's.
 #[test]
-#[ignore = "PF1937"]
 fn a_cylinder_rim_chamfer_by_its_radius_is_a_cone_to_its_apex() {
-    let failed = rim_chamfer(10.0);
+    let mut failed = rim_chamfer(10.0);
+    let (got, _) = rim_blended(
+        10.0,
+        Size::Chamfer(Chamfer::Equal(mm(10.0))),
+        Section::Chord,
+        PI * 1000.0 / 3.0,
+    )
+    .unwrap();
+    let faces = got.faces().count();
+    if faces != 2 {
+        failed.push(format!("{faces} faces, not the cone and the base"));
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// PF1937: a cylinder of height 20 chamfered by its radius keeps a side band below the cone
+/// (the pin: three faces, `pi (2000 - 1000 + 1000 / 3)`).
+#[test]
+fn a_taller_cylinder_rim_chamfer_by_its_radius_keeps_its_side() {
+    let failed = rim_chamfer_of(20.0, 10.0);
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The rim rounded by the cylinder's radius: the ball's centre stands still at the base's
+/// centre (height 10) or 10 below the top (height 20), and the round is the hemisphere about
+/// it, its rail on the side the base's rim or a circle on the side. The pin builds both:
+/// `2 pi 1000 / 3` and `pi 1000 + 2 pi 1000 / 3`.
+#[test]
+fn a_cylinder_rim_round_by_its_radius_is_a_hemisphere() {
+    let mut failed = Vec::new();
+    for (h, want) in [
+        (10.0, 2.0 * PI * 1000.0 / 3.0),
+        (20.0, PI * 1000.0 + 2.0 * PI * 1000.0 / 3.0),
+    ] {
+        match rim_blended(h, Size::Radius(mm(10.0)), Section::Circle, want) {
+            Ok((got, f)) => {
+                failed.extend(f.into_iter().map(|f| format!("height {h}: {f}")));
+                // the pin's body at height 10: the hemisphere and the base
+                let faces = got.faces().count();
+                if h == 10.0 && faces != 2 {
+                    failed.push(format!(
+                        "height {h}: {faces} faces, not the ball and the base"
+                    ));
+                }
+            }
+            Err(err) => failed.push(format!("height {h}: {err}")),
+        }
+    }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

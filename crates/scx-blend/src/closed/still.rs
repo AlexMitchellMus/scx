@@ -185,6 +185,7 @@ pub(super) fn turned(
                 point: tip.1,
                 uv: tip.0,
             }),
+            rim: None,
         },
         sampled: focal.then_some(focal::OWED),
     }))
@@ -368,6 +369,7 @@ pub(super) fn lune(
                 bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
                 round: Some(round),
                 pole: None,
+                rim: None,
             },
             sampled: None,
         },
