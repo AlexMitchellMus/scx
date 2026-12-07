@@ -59447,6 +59447,15 @@ and radial-order checks) and scx-rig `ops::a_pinched_profile_translated_round_a_
 
 sampled: none. retries: none. slow-downs: none (unpinched routes unchanged; pinched was
 refused). solidcore bugs: `pinched-profile-turned-loses-its-holes` gains the L. pin-shape: none.
+
+## ledger-offset-25 port slice 1 as built (12-06, area-ledger-offset25-1): a holed block rounded all round, shelled past its rounds
+
+- `edgeuse_across_collapsed_face` (both keys) -> still partial (left: procedural neighbours). The "whole loop that is a hole" case: a block 30 x 20 x 10 with a through hole (a 10 x 6 box or a cylinder of radius 3), rounded 1 on every outer edge and its hole's top rim (and, in two variants, every hole edge), shelled 2 inward. The top face loses both loops: its outer loop goes to `delete::rebuild` (dropped, a new outer loop put first) and its hole loop is edited by the rim's own closure (runs out, new edges in, by loop index). The apply step dropped loops before it applied edits, so the hole loop moved from index 1 to 0, the edit's `get_mut(1)` found nothing and was skipped, and the hole loop kept the deleted rim edges: `Local(Defect(Pcurves(Absent(Edge))))` on main for all four. Loops now drop after the edits (both name loops by their place before the delete); edits never change a loop's count, so the drop indices hold.
+- Truth: the cavity is the sharp body's offset: (26 x 16 - hole grown by 2) x 6, the hole a 14 x 10 box (its concave inner corners, where rounded 1, grow to 3: less (4 - pi) 9), or a cylinder of radius 5. All four build to it within 1e-8, and to the pin's cavities (pin probe at 303f928276: 1656, 1702.3539967, 2024.7611020, 2024.7611020; the round hole with only its top rim rounded is the pin's blend_ordered body 5662.745119800206 less its shell 3637.9840178386758, as re-checked by ledger-offset-28).
+- The pin refuses the box hole with only its own edges rounded (WallFolds); scx builds it (1702.3539967 cavity, the closed form) on main already.
+- Test: `offset_drop::a_holed_block_rounded_all_round_shelled_past_its_rounds` (four cases, about 2 s). Removed: none.
+- Cost (instructions:u, one pinned core, best of 3, shell op plus one volume, minus the run without it): box hole all round scx 0.493G vs pin 26.41G (0.019x); round hole all round scx 0.433G vs pin 6.05G (0.072x). Main gave a Defect on both.
+- sampled: none. retries: none. slow-downs: none (an order change in the apply step, no added work). solidcore bugs: none. pin-shape: none.
 ## local port slice LOL1-1 as built (12-06, ledger-local-1)
 
 - PF1879 (tier P): deleting a block's four mitred top rounds beside a boss standing in the
