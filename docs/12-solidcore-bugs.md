@@ -2021,6 +2021,14 @@ Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_crowned_is_the_pins_ring_c
 
 Evidence: scx-make tests/sweep_revolved.rs `a_ring_beside_a_block_slid_square_to_its_axis_is_cut_on_its_meridians_and_rims`; research 88 "ledger-sweep-2 slice 3".
 
+### `horn-torus-pole-checked-manifold`
+
+**The pin's body check passes a horn torus, whose boundary is not a manifold at its pole.** A horn torus (minor radius equal to the major) touches its axis at one point. Near that point the solid is everything but two thin cusps along the axis, one above and one below. So its boundary is two sheets that meet only at the pole. The pin's #26883 (SolidCraft #20428) moved the pole onto the tube's seam so that its check stops reporting "Bad Internal Pole", and its test `a_horn_torus_passes_the_check_with_its_pole_on_the_seam` asserts no failures at Level0 and Level2 (read from the pin source, at 2, 1e5 and 1e-3).
+- The truth: the boundary is not a 2-manifold at the pole (two sheets meet at one point), so the body is a solid with one non-manifold vertex. Its volume, `2 pi^2 R r^2`, is the same either way.
+- scx (ledger-misc-1 slice 1): `scx_make::torus` builds the horn torus with its pole on the face's boundary (its two collapsed edges), as the pin now does. `scx_check` reports the one true finding, `VertexNotManifold` at the pole, at every scale, and nothing else. The ring torus is clean. The test asserts exactly that.
+
+Evidence: scx-make `round::a_horn_torus_passes_the_check_with_its_pole_on_the_seam`; research 88 "misc port slice 1 as built".
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
