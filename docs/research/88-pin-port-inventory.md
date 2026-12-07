@@ -57982,6 +57982,12 @@ Test, ledger and docs only (no CI; clippy and fmt run locally).
 - calc_edge_on_tangent_seam: the line and conic arm is Insert::reend (row moved to ported).
 - sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: spline-prism-top-rim-volume. pin-shape: none.
 
+### ledger-blend-30 port slice 1 as built (12-06)
+
+- `calc_end_cap_edges` on a plain NURBS side face (test gap BCE3-4): a block whose roof is a cubic carried along `x` (a NURBS face), its front top line rounded alone, running on at `x = 10` into an arc that bulges out (the End at a smooth vertex). The cap plane `x = 10` holds the front wall's upright edge and cuts the roof in the cubic itself, so the spoke on the roof is the general section of the NURBS face (`corner::section_spoke`). Test `run_out::a_smooth_end_capped_across_a_nurbs_roof_matches_the_pin`: the route is `End(AtSmooth)`, counts `[9, 20, 13]`, the roof spoke bows off its chord, and the volume is the pin's to 1e-9 at r 1 and 2 (the pin, probed at 303f928276 through `solidcore_ops::blend`, builds 4943.517644260078 and 4939.641575209888; an independent quadrature of the constant section `10 A(r)` gives 4943.5176442547 and 4939.6415751890). Row moved to ported.
+- `calc_end_edge_geom`: its own body was already mapped branch by branch (bc-ends3 slice 4, ledger-blend-7 slice 1). What is left sits in its callees, which keep their own rows (`end_rail_on_rolled_edge_end`, `cap_end_whose_rail_misses_side_edge`). Row moved to ported.
+- Probe note: with the arc bulging inward (a convex run-on) the same round runs on through the arc wall as a global-merge cut, not a cap. scx matches the pin there too (2e-14 relative at r 2, 3 and 4), but that case is not added as a test.
+- sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none. pin-shape: none.
 ## ledger-blend-32 port slice 1 as built (12-06): PF1926 closed, slab caps read as NURBS planes
 
 - `run_out::slab_is_prism -> scx_blend::carry_on::slab_is_prism` (now whole): a cap is read as the pin reads it
