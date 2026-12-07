@@ -80,6 +80,7 @@ mod tangent_under;
 mod thin_lens;
 mod thin_wall;
 mod tilt_area;
+mod torus_run_on;
 mod torus_slab;
 mod torus_touch;
 mod tp_kernel_contact;
