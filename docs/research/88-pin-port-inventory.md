@@ -53042,6 +53042,35 @@ No pin function (the pin fits its blend net through stations; this is scx's cert
 - sampled: none. retries: none. slow-downs: none (faster; untwisted and analytic supports take the same code
   as before). solidcore bugs: none. pin-shape: none.
 
+## SD132 as built (12-07, twist-ser1 slice 2): a net rail records the tolerance where it lies within it
+
+- Cause: on a twisted sweep's round, `vol(1e-9)` plus `scx_check` took over 12 minutes (24 R2 edges; the check alone
+  was still running at 19 minutes, 44 face searches done). Each flank rail's use recorded the trace's bound,
+  `1.06e-4` (the net's bound plus the run's), because `Ctx::on_support` asked the rail's same-parameter gap against
+  that bound first and recorded the allowance it passed. That is past the edge's `1e-5`, so `scx_check` searched the
+  edge against the whole flank through its fitted net (`curve_surface_gap`, a global `nurbs_invert` per point,
+  about 32,000 points): 16 s and 25 s for the two flank uses of one edge, undecided at the net's pad. The rail
+  in fact lies on its flank within `1e-7` (bracket `[3e-12, 9.9e-8]`).
+- Fix (scx-blend `geom.rs` only, ruled 12-07 option (c)): a rail traced past the tolerance is asked against the
+  tolerance first, then the traced bound, then the reach, and records the first it passes (`within` now takes
+  any number of asks; every ask but the last records its allowance, the last the bracket's upper end, as before).
+  The bound is proved by `pcurve_edge_gap`, as before; no tolerance is loosened and `scx_check`, `nurbs_invert` and
+  `curve_surface_gap` are unchanged. The rail on a projection and the exact rails already asked the tolerance first.
+  No pin function (the pin drops the rail and checks it at stations; this is scx's certificate).
+- Results: unchanged. t30 one R2 edge: volume 38284.334922174 (same digits), Solid. 24 edges: Solid, volume
+  38157.262906959. SolidCraft's own swept body and edge picks (their 12-07 repro): builds, 74 faces, volume
+  38157.262906969, round 48.6 s.
+- Cost (release, one core): one edge, check 52 s -> 0.35 s, vol 3.0 s; 24 edges, check over 19 min -> 0.38 s, vol
+  5.9 s (SD132 done). The fillet pays the tolerance ask: one edge 14.20G -> 14.36G instructions:u (op alone,
+  +1.1%, the tolerance search on the two flank rails; pin 4.06G). A rail whose gap lies between the tolerance and its
+  traced bound pays a search that fails before the traced ask; none such in this case.
+- Tests: scx-blend `twisted_sweep::twisted_round_uses_within_their_edges` (new: every use of the one-edge round
+  records a bound within its edge's reach, and the body checks Solid). `twisted_rim_rounds` (all 24 edges,
+  Solid) leaves the slow tier: it took over 20 minutes, nearly all the check; now under 30 s in the test profile.
+  None removed.
+- sampled: none. retries: none. slow-downs: the fillet's tolerance ask, +1.1% on one twisted edge (see cost).
+  solidcore bugs: none. pin-shape: none.
+
 ## ssi-pf4 port slice 1 as built (12-06): PF1535, the edge-touch solve halves toward its floor
 
 - Cause (ssi-pf3 diagnosis, ruled 12-07 option 1): booleans/1140#6 spent nearly all of its run in two `Iso::touch` solves near (381.88, -92.34, 196.58), on a patch edge lying along a coincident stretch of the other surface (592k and 1.21M boxes, both Unresolved, so the touch answered None). The shared solver halved by image width, which the tangency row (`S' . N`) and the `lambda` column set, while the floor reads the size of the points' box, which `lambda` does not change: boxes stayed just above the floor and the solve walked the stretch box by box.
