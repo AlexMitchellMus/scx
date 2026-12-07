@@ -6,6 +6,11 @@
 //! equator touches the cylinder at the corner, so the curves cross themselves there: two
 //! tangent nodes at `(20, 0, +-2)`. The surfaces and boxes are those the corner's union asks.
 //! The closed form (`general::tube`) answers in either order of the operands.
+//!
+//! In the corner's plane (the arc about `z`, centre `(10, 0, 0)`) the line run's axis passes
+//! through the tube's centre square to its axis: the curves are the cylinder against the
+//! parabolic cylinders `rho - 10 = +-y`, crossing at tangent nodes `(20, 0, +-2)` (and
+//! `(0, 0, +-2)`, outside the tube's quarter turn).
 
 #![allow(
     missing_docs,
@@ -53,11 +58,32 @@ fn tube() -> (Surface, Extent2d) {
     )
 }
 
+/// The arc run's tube in the corner's plane, over its quarter turn a rounding past its
+/// start.
+fn flat_tube() -> (Surface, Extent2d) {
+    let t = Torus::new(
+        Frame::new(Point3::new(10.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        Length::from_mm(10.0),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    (
+        Surface::Torus(t),
+        ex(-0.0014793443188034776, 0.0, 0.25, 1.0),
+    )
+}
+
 fn traced(torus_first: bool) -> Traced {
+    traced_with(tube(), torus_first, 1e-5)
+}
+
+/// The pair asked at the resolution `1e-5`, each branch within `within`.
+fn traced_with(tube: (Surface, Extent2d), torus_first: bool, within: f64) -> Traced {
     let ((a, ae), (b, be)) = if torus_first {
-        (tube(), wall())
+        (tube, wall())
     } else {
-        (wall(), tube())
+        (wall(), tube)
     };
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
     let acc = |mm: f64| Accuracy::new(Length::from_mm(mm)).unwrap();
@@ -73,7 +99,7 @@ fn traced(torus_first: bool) -> Traced {
         &be,
         accs,
         res,
-        res.approx(),
+        Length::from_mm(within),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -87,6 +113,108 @@ fn off(p: [f64; 3]) -> [f64; 2] {
     let rho = hypot(y, z - 10.0);
     let tor = (hypot(rho - 10.0, x - 20.0) - 2.0).abs();
     [cyl, tor]
+}
+
+/// The distances of `p` from the cylinder and from the in-plane torus.
+fn flat_off(p: [f64; 3]) -> [f64; 2] {
+    let [x, y, z] = p;
+    let cyl = (hypot(y, z) - 2.0).abs();
+    let rho = hypot(x - 10.0, y);
+    let tor = (hypot(rho - 10.0, z) - 2.0).abs();
+    [cyl, tor]
+}
+
+/// The pair's nodes, branches and certificates, as both tests check them.
+fn checked(
+    t: &Traced,
+    off: fn([f64; 3]) -> [f64; 2],
+    nodes: &[Point3],
+    within: f64,
+) -> (usize, usize) {
+    assert!(t.owed.is_none(), "{:?}", t.owed);
+    assert!(t.coincident.is_empty() && t.touches.is_empty());
+    let crossing: Vec<Point3> = t
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Crossing)
+        .map(|n| n.point)
+        .collect();
+    assert_eq!(crossing.len(), nodes.len(), "{:?}", t.nodes);
+    for q in nodes {
+        assert!(
+            crossing.iter().any(|p| (*p - *q).length() <= 1e-12),
+            "{q:?} {crossing:?}"
+        );
+    }
+    for b in &t.branches {
+        let CurveBound::ToIntersection(to) = b.certificate.curve else {
+            panic!("{:?}", b.certificate)
+        };
+        let on = b.certificate.on_surface.map(|o| match o {
+            OnSurface::Within(l) => l.mm(),
+            other @ OnSurface::Exact => panic!("{other:?}"),
+        });
+        assert!(
+            to.mm() <= within && on.iter().all(|o| *o <= within),
+            "{:?}",
+            b.certificate
+        );
+        let c = &b.curve;
+        for w in c.knots().windows(2) {
+            let p = c.point(w[0], scx_nurbs::Approach::Above).unwrap();
+            let [dc, dt] = off(p);
+            assert!(dc <= 1e-12 && dt <= 1e-12, "{p:?} {dc} {dt}");
+        }
+        if let Ends::Open { start, end } = b.ends {
+            for e in [start, end] {
+                if let End::Node(i) = e {
+                    assert!(i < t.nodes.len());
+                }
+            }
+        }
+    }
+    (t.branches.len(), t.nodes.len())
+}
+
+/// PF1723 slice 2: in the corner's plane the general method refused at the tangent node
+/// (`Unresolved` at `(20, 0, 2)`); the square-axes closed form answers in either order.
+#[test]
+fn a_cylinder_through_a_torus_s_centre_square_to_its_axis_meets_it_in_closed_form() {
+    let nodes = [Point3::new(20.0, 0.0, 2.0), Point3::new(20.0, 0.0, -2.0)];
+    let counts: Vec<(usize, usize)> = [true, false]
+        .into_iter()
+        .map(|first| {
+            checked(
+                &traced_with(flat_tube(), first, 1e-5),
+                flat_off,
+                &nodes,
+                1e-5,
+            )
+        })
+        .collect();
+    assert_eq!(counts[0], counts[1], "{counts:?}");
+    // four pieces leave the nodes into the quarter turn: each node's two curves on the turn's
+    // side
+    assert!(counts[0].0 >= 4, "{counts:?}");
+}
+
+/// The check asks the pair within a sixteenth of its allowance (`scx-check` cross.rs
+/// `WITHIN`), under the vertices' residual over the normals' sine beside the nodes: the
+/// closed form still answers there, its spans beside a node bounded by the curves'
+/// smoothness in the cylinder's angle (`general::tube` "Beside a node"), where it fell to
+/// the general method, whose answer claimed about 2e-3.
+#[test]
+fn the_square_closed_form_meets_the_check_s_bar_beside_its_nodes() {
+    let within = 1e-5 / 16.0;
+    let nodes = [Point3::new(20.0, 0.0, 2.0), Point3::new(20.0, 0.0, -2.0)];
+    for first in [true, false] {
+        checked(
+            &traced_with(flat_tube(), first, within),
+            flat_off,
+            &nodes,
+            within,
+        );
+    }
 }
 
 /// Before PF1723 the closed form bounded each surface over the other's box when the torus

@@ -1,8 +1,39 @@
 // Written for solidcorex. Apache-2.0.
-//! A ring torus and a cylinder on parallel axes, off the torus's axis (research 80 `BL15s`):
-//! the curves in closed form, split at their tangent nodes.
+//! A ring torus and a cylinder on parallel axes, off the torus's axis (research 80 `BL15s`),
+//! or with the cylinder's axis square to the torus's and in its plane, of the tube's radius
+//! (PF1723): the curves in closed form, split at their tangent nodes.
 //!
-//! # The closed form
+//! # The closed form, square axes
+//!
+//! In the torus's axes, with `X` along the cylinder's axis and `Y` square to it in the torus's
+//! plane, the cylinder is `(Y - c)^2 + Z^2 = r_k^2` and the torus
+//! `(rho - R)^2 + Z^2 = r^2`, `rho^2 = X^2 + Y^2`. At the cylinder's angle `t`
+//! (`Y = c + r_k cos tau`, `Z = r_k sin tau`, `tau = t - beta`) a point is on the torus where
+//! `rho = R +- sqrt(r^2 - Z^2)` and `X = +- sqrt(rho^2 - Y^2)`. With `r = r_k` the root is
+//! `r |cos tau|`, so the curves are the cylinder against `rho - R = +-(Y - c)` (two parabolic
+//! cylinders), and the two signs meet where `cos tau = 0`: at `Y = c`, `Z = +-r`, on the
+//! torus's top and bottom circles, where both normals are along the torus's axis. Those are
+//! the tangent nodes, four (`X = +- sqrt(R^2 - c^2)`); elsewhere the torus's normal has a
+//! part along `X` (it has one wherever `X != 0` and `rho != R`) and the cylinder's has none.
+//! Each piece runs node to node over a half turn of `tau` on one sign of `rho - R` and of
+//! `X`. Where `R - |c| > 2 r_k`, `rho^2 - Y^2 = (R - c - 2 a)(R + c)` or
+//! `(R - c)(R + c + 2 a)` (`a = r_k cos tau`) stays positive, so `X` keeps its sign along a
+//! piece; other pairs, and radii further apart than the node gap, are the general method's.
+//!
+//! # Beside a node
+//!
+//! The normals' sine falls to zero at a node, so the sine's bound (below, "The branches")
+//! needs spans ever shorter toward it, and the node's reach takes over only within the bar
+//! of it; for a bar under the vertices' own residual over the sine there is a stretch
+//! beside the node neither covers. With square axes and equal radii each piece is smooth in
+//! the cylinder's angle `t` through its nodes: `p(t) = o_k + r_k e(t) + X(t) z_k`, with
+//! `X^2 = F = (R - c)(R + c + 2 a)` or `(R - c - 2 a)(R + c)`. So the chord of a span
+//! `dt` long leaves the curve by at most `|p''| dt^2 / 8`, `|p''| <= r_k + |X''|`, and
+//! `|X''|` is bounded from `F`'s least value and its derivatives' largest
+//! (`square_curvature`). The exact points at the span's ends are within their forward
+//! errors of the vertices.
+//!
+//! # The closed form, parallel axes
 //!
 //! In the torus's own axes (centre at the origin, `Z` its axis times its sense) the
 //! cylinder's points at its angle `t` stand over the circle `q(t) = c + r_k e(t)`, at the
@@ -99,6 +130,45 @@ struct Pair<'s> {
     c: [f64; 2],
     /// The torus's curvature bound and the cylinder's (normals turn no faster).
     kappa: f64,
+    /// Which closed form.
+    form: Form,
+}
+
+/// The two pairs this module answers (module docs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Form {
+    /// The axes parallel.
+    Parallel,
+    /// The cylinder's axis square to the torus's, in its plane: `u` the torus-plane direction
+    /// square to the cylinder's axis, `cu` the axis's offset along it from the torus's centre,
+    /// `g0` the torus's centre along the cylinder's axis from its origin, `h` the axis's height
+    /// off the torus's plane (rounding), and the cylinder's `X`, `Y` (`ku`) and `Z` (`kz`)
+    /// parts of its directions `x_k`, `y_k`. `curv` bounds the curves' second derivative in
+    /// the cylinder's angle where the radii are equal (module docs, "Beside a node"), else
+    /// infinite.
+    Square {
+        cu: f64,
+        g0: f64,
+        h: f64,
+        ku: [f64; 2],
+        kz: [f64; 2],
+        curv: f64,
+    },
+}
+
+/// Which curve of the closed form a point is on: the side `sigma` of the torus's plane
+/// (parallel) or of the torus's centre along the cylinder's axis (square), and for square
+/// axes the sign `s` of `rho - R` (0 at a node).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Way {
+    sigma: f64,
+    s: f64,
+}
+
+impl Way {
+    fn side(sigma: f64) -> Self {
+        Self { sigma, s: 1.0 }
+    }
 }
 
 /// A point of the closed form: its angle on the cylinder, its height off the torus's plane,
@@ -106,6 +176,7 @@ struct Pair<'s> {
 #[derive(Clone, Copy, Debug)]
 struct Pt {
     t: f64,
+    way: Way,
     w: f64,
     p: Point3,
     /// The torus's STEP `(u, v)` and the cylinder's STEP `(angle, height)`.
@@ -136,19 +207,76 @@ impl<'s> Pair<'s> {
         let zt = *ft.z() * torus.sense().sign();
         let (xk, yk) = (*fk.x(), *fk.y());
         let zk = *fk.z() * cyl.sense().sign();
-        // Parallel to rounding: a tilt would move the curve off the closed form.
-        if zt.cross(zk).length() > 8.0 * f64::EPSILON {
-            return None;
-        }
         let (ot, ok) = (ft.origin(), fk.origin());
         let o = ok - ot;
+        let rk = cyl.radius().mm();
+        let kappa = (1.0 / small).max(1.0 / (big - small)) + 1.0 / rk;
+        // Parallel or square to rounding: a tilt would move the curve off the closed form.
+        let tilt = 8.0 * f64::EPSILON;
+        let form = if zt.cross(zk).length() <= tilt {
+            Form::Parallel
+        } else if zt.dot(zk).abs() <= tilt {
+            let h = o.dot(zt);
+            let reach = [o.x, o.y, o.z, big + small, rk]
+                .iter()
+                .fold(1.0_f64, |m, x| m.max(x.abs()));
+            if h.abs() > tilt * reach {
+                return None;
+            }
+            let u = zt.cross(zk).normalized()?.as_vec();
+            let cu = o.dot(u);
+            // `X` keeps its sign along each piece, and the nodes are real (module docs)
+            if cu.is_nan() || big - cu.abs() <= 2.0 * rk.max(small) {
+                return None;
+            }
+            Form::Square {
+                cu,
+                g0: -o.dot(zk),
+                h,
+                ku: [xk.dot(u), yk.dot(u)],
+                kz: [xk.dot(zt), yk.dot(zt)],
+                curv: if small == rk {
+                    square_curvature(big, cu, rk)
+                } else {
+                    f64::INFINITY
+                },
+            }
+        } else {
+            return None;
+        };
+        if let Form::Square { ku, .. } = form {
+            return Some(Self {
+                torus,
+                cyl,
+                ti,
+                ot,
+                xt,
+                yt,
+                zt,
+                big,
+                small,
+                ok,
+                xk,
+                yk,
+                zk,
+                rk,
+                beta: fmath::atan2(ku[1], ku[0]),
+                a2: 0.0,
+                b2: 0.0,
+                h0: 0.0,
+                s: 1.0,
+                ex: [0.0; 2],
+                ey: [0.0; 2],
+                c: [0.0; 2],
+                kappa,
+                form,
+            });
+        }
         let c = [o.dot(xt), o.dot(yt)];
         let d = fmath::hypot(c[0], c[1]);
-        let rk = cyl.radius().mm();
         let ex = [xk.dot(xt), xk.dot(yt)];
         let ey = [yk.dot(xt), yk.dot(yt)];
         let beta = fmath::atan2(c[0] * ey[0] + c[1] * ey[1], c[0] * ex[0] + c[1] * ex[1]);
-        let kappa = (1.0 / small).max(1.0 / (big - small)) + 1.0 / rk;
         Some(Self {
             torus,
             cyl,
@@ -173,6 +301,7 @@ impl<'s> Pair<'s> {
             ey,
             c,
             kappa,
+            form,
         })
     }
 
@@ -180,8 +309,15 @@ impl<'s> Pair<'s> {
         fmath::hypot(self.c[0], self.c[1])
     }
 
-    /// The closed form at the cylinder's angle `t`, on the side `sigma` of the torus's plane.
-    fn at(&self, t: f64, sigma: f64) -> Pt {
+    /// The closed form at the cylinder's angle `t`, on the curve `way`.
+    fn at(&self, t: f64, way: Way) -> Pt {
+        if let Form::Square {
+            cu, g0, h, ku, kz, ..
+        } = self.form
+        {
+            return self.at_square(t, way, [cu, g0, h], ku, kz);
+        }
+        let sigma = way.sigma;
         let (st, ct) = fmath::sin_cos(t);
         let q = [
             self.c[0] + self.rk * (ct * self.ex[0] + st * self.ey[0]),
@@ -195,17 +331,8 @@ impl<'s> Pair<'s> {
         let v = (w + self.h0) * self.s;
         let p = self.ok + (self.xk * ct + self.yk * st) * self.rk + self.zk * v;
         // its exact distances, from where it was placed
-        let l = p - self.ot;
-        let (x, y, h) = (l.dot(self.xt), l.dot(self.yt), l.dot(self.zt));
-        let rp = fmath::hypot(x, y);
-        let dt = (fmath::hypot(rp - big, h) - small).abs();
-        let m = p - self.ok;
-        let radial = m - self.zk * m.dot(self.zk);
-        let dk = (radial.length() - self.rk).abs();
-        let reach = [p.x, p.y, p.z, big + small, self.rk]
-            .iter()
-            .fold(1.0_f64, |m, x| m.max(x.abs()));
-        let res = up(dt.max(dk) + 64.0 * f64::EPSILON * reach);
+        let reach = self.reach(&p);
+        let res = self.residual(&p);
         // The forward error of `w`: `rho` to a few units in its terms, each factor of `Q` to
         // that and its own sums, `Q` to their cross terms, and the root to `dq / |w|` or, at
         // a root near zero, `sqrt(dq)`; the placement adds its own rounding.
@@ -220,15 +347,122 @@ impl<'s> Pair<'s> {
             dq.sqrt().min(dq / w.abs())
         };
         let fe = up(root * (1.0 + 4.0 * eps) + 8.0 * eps * (w.abs() + self.h0.abs() + reach));
+        let (st, _) = self.steps(&p);
         Pt {
             t,
+            way,
             w,
             p,
-            st: [fmath::atan2(y, x), fmath::atan2(h, rp - big)],
+            st,
             sk: [t, v],
             res,
             off: rho - big,
             fe,
+        }
+    }
+
+    /// `p`'s exact distances to the torus and to the cylinder (rounding included).
+    fn residual(&self, p: &Point3) -> f64 {
+        let (big, small) = (self.big, self.small);
+        let l = *p - self.ot;
+        let (x, y, h) = (l.dot(self.xt), l.dot(self.yt), l.dot(self.zt));
+        let rp = fmath::hypot(x, y);
+        let dt = (fmath::hypot(rp - big, h) - small).abs();
+        let m = *p - self.ok;
+        let radial = m - self.zk * m.dot(self.zk);
+        let dk = (radial.length() - self.rk).abs();
+        up(dt.max(dk) + 64.0 * f64::EPSILON * self.reach(p))
+    }
+
+    /// The largest magnitude among `p`'s coordinates, the radii and 1.
+    fn reach(&self, p: &Point3) -> f64 {
+        [p.x, p.y, p.z, self.big + self.small, self.rk]
+            .iter()
+            .fold(1.0_f64, |m, x| m.max(x.abs()))
+    }
+
+    /// `p`'s STEP angles on the torus, and its distance from the torus's axis.
+    fn steps(&self, p: &Point3) -> ([f64; 2], f64) {
+        let l = *p - self.ot;
+        let (x, y, h) = (l.dot(self.xt), l.dot(self.yt), l.dot(self.zt));
+        let rp = fmath::hypot(x, y);
+        ([fmath::atan2(y, x), fmath::atan2(h, rp - self.big)], rp)
+    }
+
+    /// [`Pair::at`] with the axes square (module docs): `o` is `[cu, g0, h]` of
+    /// [`Form::Square`].
+    fn at_square(&self, t: f64, way: Way, o: [f64; 3], ku: [f64; 2], kz: [f64; 2]) -> Pt {
+        let [cu, g0, h] = o;
+        let (big, small, rk) = (self.big, self.small, self.rk);
+        let (st, ct) = fmath::sin_cos(t);
+        let eu = ct * ku[0] + st * ku[1];
+        let ez = ct * kz[0] + st * kz[1];
+        let y = cu + rk * eu;
+        let z = h + rk * ez;
+        // `rho - R`: the root on its piece's sign, nothing at a node
+        let rr = ((small - z) * (small + z)).max(0.0).sqrt();
+        let off = way.s * rr;
+        let rho = big + off;
+        let ff = (rho - y) * (rho + y);
+        let x = way.sigma * ff.max(0.0).sqrt();
+        let v = x + g0;
+        let p = self.ok + (self.xk * ct + self.yk * st) * rk + self.zk * v;
+        let res = self.residual(&p);
+        let reach = self.reach(&p);
+        // The forward error of `X`: `Y` and `Z` to a few units in their terms, `r^2 - Z^2` to
+        // that and its own rounding, its root to `dq / rr` or `sqrt(dq)`, `rho` with it,
+        // `F = (rho - Y)(rho + Y)` to its factors' errors and cross term, and the root to
+        // `dF / |X|` or `sqrt(dF)`; the placement adds its own rounding.
+        let eps = f64::EPSILON;
+        let e_y = 4.0 * eps * (cu.abs() + rk);
+        let e_z = 4.0 * eps * (h.abs() + rk);
+        let dq = up(2.0 * (small + z.abs()) * e_z + e_z * e_z + 2.0 * eps * small * small);
+        let e_rr = if rr == 0.0 {
+            dq.sqrt()
+        } else {
+            dq.sqrt().min(dq / rr)
+        };
+        let e_rho = if way.s == 0.0 {
+            0.0
+        } else {
+            up(e_rr * (1.0 + 4.0 * eps) + 2.0 * eps * rho)
+        };
+        let e_f = e_rho + e_y + 2.0 * eps * (rho + y.abs());
+        let df =
+            up((rho - y).abs() * e_f + (rho + y).abs() * e_f + e_f * e_f + 2.0 * eps * ff.abs());
+        let root = if x == 0.0 {
+            df.sqrt()
+        } else {
+            df.sqrt().min(df / x.abs())
+        };
+        let fe = up(root * (1.0 + 4.0 * eps) + 8.0 * eps * (x.abs() + g0.abs() + reach));
+        let (stt, _) = self.steps(&p);
+        Pt {
+            t,
+            way,
+            w: x,
+            p,
+            st: stt,
+            sk: [t, v],
+            res,
+            off,
+            fe,
+        }
+    }
+
+    /// The curve between two points of one piece: for parallel axes the side of the torus's
+    /// plane their heights' sum is on (one of them may be on the plane), for square axes the
+    /// first one's (a node's way is not its piece's, so the other's where it is a node).
+    fn way(&self, a: &Pt, b: &Pt) -> Way {
+        match self.form {
+            Form::Parallel => Way::side(if a.w + b.w >= 0.0 { 1.0 } else { -1.0 }),
+            Form::Square { .. } => {
+                if a.way.s == 0.0 {
+                    b.way
+                } else {
+                    a.way
+                }
+            }
         }
     }
 
@@ -253,11 +487,11 @@ impl<'s> Pair<'s> {
 }
 
 /// One stretch of a walk: the cylinder's angle `beta + side delta` with `delta` from `d0` to
-/// `d1`, on the side `sigma` of the torus's plane.
+/// `d1`, on the curve `way`.
 #[derive(Clone, Copy, Debug)]
 struct Seg {
     side: f64,
-    sigma: f64,
+    way: Way,
     d0: f64,
     d1: f64,
 }
@@ -324,7 +558,7 @@ fn walks(p: &Pair<'_>, tol: f64) -> Result<Walks, ()> {
     };
     let seg = |side: f64, sigma: f64, d0: f64, d1: f64| Seg {
         side,
-        sigma,
+        way: Way::side(sigma),
         d0,
         d1,
     };
@@ -437,6 +671,10 @@ impl Ctx<'_> {
         })
     }
 
+    // perf: `d2` comes from `derivative_bounds` over the surfaces' NURBS forms (a whole-turn
+    // cylinder's gives 6412 where `1 / r_k` holds), so `on` holds spans to the bar and the
+    // branches carry thousands of vertices (88 "ssi-cyltor2 slice 2 as built"); an analytic
+    // second-partial bound for the quadrics would lift it.
     fn span(&self, a: &Pt, b: &Pt) -> Bounds {
         let (ua, ub) = (self.uvs(a), self.uvs(b));
         let on = zip3(
@@ -463,10 +701,19 @@ impl Ctx<'_> {
             let r = (a.p - n.p).length().max((b.p - n.p).length());
             to = to.min(up(2.0 * on[1] + r + n.fe));
         }
+        // Square axes with equal radii: each curve is smooth in the cylinder's angle, so
+        // the chord leaves it by at most `curv dt^2 / 8`, the ends' own errors added (module
+        // docs, "Beside a node"); this holds through a node, where the normals' sine does not.
+        if let Form::Square { curv, .. } = self.p.form
+            && curv.is_finite()
+        {
+            let dt = wrap(b.t - a.t, TAU).abs();
+            to = to.min(up(on[1] + 0.125 * curv * dt * dt + a.fe.max(b.fe)));
+        }
         // On one stretch `rho` is monotone, so where it stays on one side of `R` the height
         // is monotone too: the curve over the span lies between the ends' heights on the
         // cylinder, within their spread of the chord's helix (module docs).
-        if a.off * b.off > 0.0 && a.w * b.w >= 0.0 {
+        if self.p.form == Form::Parallel && a.off * b.off > 0.0 && a.w * b.w >= 0.0 {
             to = to.min(up(on[1] + (b.w - a.w).abs() + a.fe + b.fe));
         }
         Bounds { on, to }
@@ -489,7 +736,7 @@ impl Ctx<'_> {
             if (s.d1 - nx) * total.signum() <= 0.0 {
                 nx = s.d1;
             }
-            let q = self.p.at(self.p.beta + s.side * nx, s.sigma);
+            let q = self.p.at(self.p.beta + s.side * nx, s.way);
             let b = self.span(&last, &q);
             if self.ok(&b) {
                 out.push(q);
@@ -516,10 +763,10 @@ fn wrap(x: f64, period: f64) -> f64 {
     }
 }
 
-/// Where a ring torus and a cylinder on parallel axes meet within the extents (module
+/// Where a ring torus and a cylinder on parallel or square axes meet within the extents (module
 /// docs); `None` for any other pair, or where the closed form cannot meet `bar` (the
 /// general method answers then).
-pub(super) fn parallel(
+pub(super) fn closed(
     a: &Surface,
     ae: &Extent2d,
     b: &Surface,
@@ -528,25 +775,38 @@ pub(super) fn parallel(
     bar: f64,
 ) -> Option<Traced> {
     let p = Pair::of(a, b)?;
-    if p.d() <= tol {
+    if p.form == Form::Parallel && p.d() <= tol {
         return None;
     }
     let ext = if p.ti == 0 { [ae, be] } else { [be, ae] };
     // A touch within this gap of its level puts the curve within a quarter of the bar of the
     // node (`sqrt((2 r + gap) gap)`); a wider one is two curves the steps resolve.
     let gap = tol.min(bar * bar / (32.0 * p.small));
-    let (loops, node_gaps, touch_gaps) = walks(&p, gap).ok()?;
-    let node_ds: Vec<f64> = node_gaps.iter().map(|n| n.0).collect();
+    let (cuts, node_specs, touch_gaps) = match p.form {
+        Form::Parallel => {
+            let (loops, node_gaps, touch_gaps) = walks(&p, gap).ok()?;
+            let node_ds: Vec<f64> = node_gaps.iter().map(|n| n.0).collect();
+            let specs: Vec<(f64, Way, f64)> = node_gaps
+                .iter()
+                .map(|&(dl, g)| (p.beta + dl, Way::side(0.0), g))
+                .collect();
+            (pieces(&loops, &node_ds), specs, touch_gaps)
+        }
+        Form::Square { .. } => {
+            let (cuts, specs) = square_pieces(&p, gap)?;
+            (cuts, specs, Vec::new())
+        }
+    };
     // Each surface over its own extent (PF1723: with the torus second, the cylinder was
     // bounded over the torus's extent, which it has no NURBS form over, and the pair fell to
     // the general method).
     let d2 = [derivative_bounds(a, ae)?.1, derivative_bounds(b, be)?.1];
     let d2 = if p.ti == 0 { d2 } else { [d2[1], d2[0]] };
-    // the nodes: the extreme's angle, on the torus's plane
-    let node_pts: Vec<Pt> = node_gaps
+    // the nodes: for parallel axes the extreme's angle, on the torus's plane
+    let node_pts: Vec<Pt> = node_specs
         .iter()
-        .map(|&(dl, g)| {
-            let mut q = p.at(p.beta + dl, 0.0);
+        .map(|&(t, way, g)| {
+            let mut q = p.at(t, way);
             q.fe = up(q.fe + ((2.0 * p.small + g) * g).sqrt() * (1.0 + 4.0 * f64::EPSILON));
             q
         })
@@ -559,9 +819,9 @@ pub(super) fn parallel(
     };
     let mut out = Traced::default();
     let mut walk_pieces = Vec::new();
-    for (segs, ends) in pieces(&loops, &node_ds) {
+    for (segs, ends) in cuts {
         let first = segs.first()?;
-        let mut verts = vec![p.at(p.beta + first.side * first.d0, first.sigma)];
+        let mut verts = vec![p.at(p.beta + first.side * first.d0, first.way)];
         for s in &segs {
             let from = *verts.last()?;
             cx.stretch(s, &from, &mut verts)?;
@@ -602,7 +862,7 @@ pub(super) fn parallel(
         }
     }
     for &(dl, _) in &touch_gaps {
-        let q = p.at(p.beta + dl, 0.0);
+        let q = p.at(p.beta + dl, Way::side(0.0));
         if let [Some(t), Some(k)] = cx.ins(&q, ext) {
             out.touches.push(Touch {
                 point: q.p,
@@ -621,16 +881,68 @@ pub(super) fn parallel(
     Some(out)
 }
 
+/// A bound on `|p''(t)|` along every curve of a square pair with equal radii `r_k` (module
+/// docs, "Beside a node"): `r_k` for the circle plus `|X''|`, from `X^2 = F`,
+/// `|X''| <= |F''| / (2 X) + F'^2 / (4 X^3)`, with `F >= (R - |c|)(R - |c| - 2 r_k)` and
+/// `|F'|, |F''| <= 2 r_k (R + |c|)`, each rounded up.
+fn square_curvature(big: f64, cu: f64, rk: f64) -> f64 {
+    let lo = (big - cu.abs()) * (big - cu.abs() - 2.0 * rk) * (1.0 - 8.0 * f64::EPSILON);
+    if lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return f64::INFINITY;
+    }
+    let x = lo.sqrt() * (1.0 - 2.0 * f64::EPSILON);
+    let df = up(2.0 * rk * (big + cu.abs()));
+    up(rk + df / (2.0 * x) + df * df / (4.0 * x * x * x))
+}
+
+/// The pieces of a square pair (module docs), node to node, and its four nodes' angles,
+/// curves and gaps: `None` where the radii are further apart than `gap` (no node; the general
+/// method answers).
+type SquarePieces = (Vec<(Vec<Seg>, Option<[usize; 2]>)>, Vec<(f64, Way, f64)>);
+
+/// [`SquarePieces`] of `p`, nodes within `gap` of a touch.
+fn square_pieces(p: &Pair<'_>, gap: f64) -> Option<SquarePieces> {
+    let g = (p.small - p.rk).abs();
+    if g > gap {
+        return None;
+    }
+    let half = 0.5 * PI;
+    let mut cuts = Vec::new();
+    let mut specs = Vec::new();
+    for sigma in [1.0, -1.0] {
+        // the nodes at `tau = pi/2` and `-pi/2` on this side
+        let up_ix = specs.len();
+        specs.push((p.beta + half, Way { sigma, s: 0.0 }, g));
+        specs.push((p.beta - half, Way { sigma, s: 0.0 }, g));
+        for s in [1.0, -1.0] {
+            let way = Way { sigma, s };
+            let seg = |d0: f64, d1: f64| Seg {
+                side: 1.0,
+                way,
+                d0,
+                d1,
+            };
+            cuts.push((vec![seg(-half, half)], Some([up_ix + 1, up_ix])));
+            cuts.push((vec![seg(half, PI + half)], Some([up_ix, up_ix + 1])));
+        }
+    }
+    Some((cuts, specs))
+}
+
 /// Whether the pair is this module's and its curves meet a tangency (a node, or a touch
 /// within the gap of its level): `None` for any other pair. A pair without one is
 /// transversal everywhere, which the general method traces with far fewer vertices, so it
 /// answers first there and the closed form only where it refuses (80 BL15s-perf as built).
 pub(super) fn tangent(a: &Surface, b: &Surface, tol: f64, bar: f64) -> Option<bool> {
     let p = Pair::of(a, b)?;
+    let gap = tol.min(bar * bar / (32.0 * p.small));
+    if let Form::Square { .. } = p.form {
+        // square axes: the closed form only where the radii meet in nodes
+        return square_pieces(&p, gap).map(|_| true);
+    }
     if p.d() <= tol {
         return None;
     }
-    let gap = tol.min(bar * bar / (32.0 * p.small));
     let (_, nodes, touches) = walks(&p, gap).ok()?;
     Some(!nodes.is_empty() || !touches.is_empty())
 }
@@ -863,18 +1175,14 @@ fn cut(cx: &Ctx<'_>, a: &Pt, b: &Pt, ins: &dyn Fn(&Pt) -> [Option<Point2>; 2]) -
     };
     let out_flags = ins(&outside_pt);
     let _ = b_in;
-    let sigma = if inside_pt.w + outside_pt.w >= 0.0 {
-        1.0
-    } else {
-        -1.0
-    };
+    let way = cx.p.way(&inside_pt, &outside_pt);
     let (mut lo, mut hi) = (inside_pt.t, outside_pt.t);
     // stay on the stretch: the angles are within one step, never across a turn
     hi = lo + wrap(hi - lo, TAU);
     let mut best = inside_pt;
     for _ in 0..CUT_STEPS {
         let mid = 0.5 * (lo + hi);
-        let mut q = cx.p.at(mid, sigma);
+        let mut q = cx.p.at(mid, way);
         if (q.w == 0.0) && inside_pt.w != 0.0 {
             q.w = 0.0;
         }
@@ -915,7 +1223,7 @@ fn seam_cut(
     ext: [&Extent2d; 2],
     periods: [[f64; 2]; 2],
 ) -> RunPt {
-    let sigma = if a.pt.w + b.pt.w >= 0.0 { 1.0 } else { -1.0 };
+    let way = cx.p.way(&a.pt, &b.pt);
     let held = |q: &Pt| {
         let uv = align(cx.uvs(q), a.uv, periods);
         clamp(uv, ext) == uv
@@ -923,13 +1231,13 @@ fn seam_cut(
     let (mut lo, mut hi) = (a.pt.t, a.pt.t + wrap(b.pt.t - a.pt.t, TAU));
     for _ in 0..CUT_STEPS {
         let mid = 0.5 * (lo + hi);
-        if held(&cx.p.at(mid, sigma)) {
+        if held(&cx.p.at(mid, way)) {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    let q = cx.p.at(hi, sigma);
+    let q = cx.p.at(hi, way);
     let uv = align(cx.uvs(&q), a.uv, periods);
     RunPt {
         pt: q,

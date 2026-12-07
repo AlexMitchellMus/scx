@@ -52035,3 +52035,67 @@ fails (out of plane: 3 corner faces named, 2 expected).
 sampled: none (one sampled site no longer reached for this pair). retries: none.
 slow-downs: none added (the closed form replaces the general method's refusal and the sampled
 tangent trace for this pair; not measured). solidcore bugs: none. pin-shape: none.
+
+## ssi-cyltor2 slice 2 as built (12-07, area-ssi-cyltor2-1): PF1723, cylinder x torus with the axes square
+
+**Slice 1's blend_replay row.** `tangent_rollover.rs::a_fin_top_round_whose_seam_lies_in_the_fin_s_side_stays_refused_at_0_93`
+moved from `owed=BoundaryCurve` to `owed=ScxRetry`. On main that body already owes two
+Sampled sites: ScxRetry on one edge and BoundaryCurve on another. The count line names the
+least code (`sampled::owed` takes the min). Slice 1's closed form answers the
+cylinder x torus pair that the sampled boundary start had answered, so the BoundaryCurve site
+is gone. The ScxRetry edge is the same on main and on the branch. The body owes less, so the
+line is re-blessed.
+
+**The square closed form** (`scx-ssi general::tube`, module docs "The closed form, square
+axes" and "Beside a node"). When the cylinder's axis is square to the torus's axis and lies in
+its plane, at offset `c` from the centre, with `R - |c| > 2 r_k`, and the radii are equal to
+within the node gap, the curves are the cylinder against `rho - R = +-(Y - c)`. They form four
+pieces on each side of the centre along the axis, running node to node over a half turn, and
+they cross at the four tangent nodes `(+-sqrt(R^2 - c^2), c, +-r)`. The points come from the
+exact nested root `rho = R +- sqrt(r^2 - Z^2)`, `X = +-sqrt(rho^2 - Y^2)`, with forward-error
+bounds. The pin has no closed form here: `torus_special_cases_into` sends the pair to
+`intersect_revolved_into`, then to the general SMLib march. So this is beyond the pin's
+method, for a pair the pin builds. `Pair::of` now reads a `Form` (Parallel | Square). The
+walks, spans, clipping and branches are shared, and `tube::parallel` is renamed
+`tube::closed`. Unequal radii (nested roots with no node) stay with the general method, which
+answers transversal pairs.
+
+**Beside a node.** The check asks the pair within `WITHIN = 1/16` of the allowance. Beside a
+node, the normals' sine bound needs the vertices' residual to be under that bar, and the
+node's reach covers only spans within the bar of the node. Between the two neither bound
+holds, so the closed form fell to the general method, which claimed about 2e-3, and the check
+landed AtAllowance. With equal radii each piece is smooth in the cylinder's angle through its
+nodes. So a span's chord leaves the curve by at most `|p''| dt^2 / 8`, with `|p''|` bounded
+in closed form from `F = rho^2 - Y^2` (`square_curvature`). The parallel form has no such
+bound yet. It needs `w''` of the signed root through the node.
+
+**Moved.** `scx-make sweep_corner_faces::a_circle_round_a_corner_in_its_plane_checks_clean`
+(new, un-ignored): the in-plane circle corner now sweeps, where the union refused
+`Unresolved` at `(20, 0, 2)`, and it checks clean (Solid, no findings, nothing undecided). The
+out-of-plane half stays ignored as
+`a_circle_round_a_corner_into_an_arc_checks_clean`. It has two open issues:
+(a) the check's face 0 x tube pair is AtAllowance beside the parallel form's nodes;
+(b) the arc run's lead against the tube is refused `Unresolved` at `(20, 0, -2)`. That pair is
+square axes with `|c| = R` (the lead's axis is tangent to the torus's centre circle), so the
+surfaces are tangent along the whole start meridian. That is a tangent contact curve, not a
+node, and it is outside this form (`R - |c| > 2 r_k` fails).
+
+**Tests.** Added to `scx-ssi tests/cyl_torus.rs`:
+`a_cylinder_through_a_torus_s_centre_square_to_its_axis_meets_it_in_closed_form` (both
+orders, the union's boxes, no owed, nodes exact, vertices on both surfaces to 1e-12) and
+`the_square_closed_form_meets_the_check_s_bar_beside_its_nodes` (at 1e-5/16). `scx-make`: the
+clean-check test is split into in-plane (runs) and out-of-plane (ignored, reason updated).
+None removed. Pin face counts and volumes for the two corner sweeps were not probed in this
+slice.
+
+**Cost.** The closed form writes polylines whose spans are held to the bar mostly by the
+cylinder's pcurve bound. `derivative_bounds` over the cylinder's whole-turn NURBS form gives
+6412 where the true second partial is `1/r_k = 0.5`. Branch vertex counts at the union's bar
+(5e-6): square 4893/5146 for the long pieces and about 160 for the short ones; parallel
+(slice 1) 1437 to 10074. At the check's bar: square 13831/14534. The general method's
+answers had 118 to 258. This is a slow-down, declared at the span (`// perf:` in
+`Ctx::span`); the fix is an analytic second-partial bound for quadrics in `tube::closed`. On
+main the in-plane pair refused, so there is no main cost for the built case to compare.
+
+sampled: none. retries: none. slow-downs: the vertex counts above (new SD row asked).
+solidcore bugs: none. pin-shape: none.

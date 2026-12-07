@@ -256,12 +256,12 @@ fn intersect_here(
     {
         return Err(SsiError::Procedural { operand });
     }
-    // A ring torus and a cylinder on parallel axes: the closed form, split at its tangent
+    // A ring torus and a cylinder on parallel (or square, PF1723) axes: the closed form, split at its tangent
     // nodes (80 BL15s as built). Where the curves meet no tangency the general method
     // answers first, with far fewer vertices, and the closed form only where it refuses
     // (80 BL15s-perf as built).
     let bar = within.mm().min(res.approx().mm());
-    let closed = || tube::parallel(a, ae, b, be, res.approx().mm(), bar);
+    let closed = || tube::closed(a, ae, b, be, res.approx().mm(), bar);
     match tube::tangent(a, b, res.approx().mm(), bar) {
         Some(true) => match closed() {
             Some(t) => Ok(t),
