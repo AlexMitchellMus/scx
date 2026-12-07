@@ -805,9 +805,9 @@ fn turned_surface(
         );
     }
     let (a, b) = (rh(p), rh(q));
-    if a.0 < -zone || b.0 < -zone {
-        return Err(meets);
-    }
+    // An end past the axis in the half-plane of a meridian edge: the edge crosses the axis.
+    // (A circle off the meridian is decided below by where it lies, not by this.)
+    let past = a.0 < -zone || b.0 < -zone;
     let frame = |h: f64| {
         Frame::new(origin + axis * h, axis, radial).ok_or(SweepSolidError::Defect {
             why: "a meridian frame has parallel axes",
@@ -815,6 +815,7 @@ fn turned_surface(
     };
     let mm = Length::from_mm;
     Ok(match curve {
+        Curve::Line(_) if past => return Err(meets),
         Curve::Line(_) => {
             if (a.0 - b.0).abs() <= zone {
                 Surface::Cylinder(
@@ -838,15 +839,67 @@ fn turned_surface(
             let z = f.z().as_vec();
             let r = c.radius().mm();
             let centre = f.origin();
-            if (centre - origin).dot(across).abs() > zone
-                || z.dot(axis).abs() * r > zone
-                || z.dot(radial).abs() * r > zone
+            if z.cross(axis).length() * r <= zone {
+                // A circle square to the axis turns in its own plane: its wall is that plane
+                // (the pin's `flat_wall`, a curve turned in a plane square to the axis).
+                // Refused where the arc passes within the zone of the axis: its point nearest
+                // the axis, toward the axis from the centre, `|d - r|` from it.
+                let h = (centre - origin).dot(axis);
+                let toward = origin + axis * h - centre;
+                let d = toward.length();
+                if (d - r).abs() <= zone {
+                    let t = fmath::atan2(
+                        c.sense().sign() * toward.dot(f.y().as_vec()),
+                        toward.dot(f.x().as_vec()),
+                    );
+                    let [lo, hi] = [interval.min(), interval.max()];
+                    let at_end = [lo, hi].iter().any(|&x| {
+                        let gap = (t - x).rem_euclid(TAU);
+                        gap.min(TAU - gap) * r <= zone
+                    });
+                    if at_end || inside(t, interval, zone / r) {
+                        return Err(meets);
+                    }
+                }
+                return Ok(Surface::Plane(Plane::new(frame(h)?)));
+            }
+            if let Some(at) = axes_meet(centre, z, origin, axis, zone)
+                && ((centre - origin).dot(across).abs() > zone || z.dot(radial).abs() * r > zone)
             {
-                // An arc no plane through the axis holds: the pin's `edge_sweep_higher`
-                // turns it as any other curve (`CreateSurfOfRevolution` of its B-spline,
-                // `check_curve_sweep` refusing only a crossing inside it), so it takes the
-                // exact NURBS route of [`revolved`] (a curve off every meridian plane where
-                // [`turns_once`] proves it).
+                // The circle's own axis meets the turn's at `at`: every point of the circle
+                // is `sqrt(r^2 + |centre - at|^2)` from `at`, so it lies on the sphere about
+                // `at`, which the turn carries into itself. Its wall is that sphere (the pin's
+                // rational surface of revolution of the arc, here its exact kind). Refused
+                // where the arc passes through a pole of the sphere, on the axis.
+                let rad = (p - at).length();
+                for pole in [at + axis * rad, at - axis * rad] {
+                    let d = pole - centre;
+                    if d.dot(z).abs() <= zone && (d.length() - r).abs() <= zone {
+                        let t = fmath::atan2(
+                            c.sense().sign() * d.dot(f.y().as_vec()),
+                            d.dot(f.x().as_vec()),
+                        );
+                        let ends = [p, q].iter().any(|x| (*x - pole).length() <= zone);
+                        if ends || inside(t, interval, zone / r) {
+                            return Err(meets);
+                        }
+                    }
+                }
+                let h = (at - origin).dot(axis);
+                return Ok(Surface::Sphere(
+                    Sphere::new(frame(h)?, mm(rad), Sense::Forward).map_err(MakeError::from)?,
+                ));
+            }
+            let off_meridian = (centre - origin).dot(across).abs() > zone
+                || z.dot(axis).abs() * r > zone
+                || z.dot(radial).abs() * r > zone;
+            if !off_meridian && past {
+                return Err(meets);
+            }
+            if off_meridian {
+                // No plane through the axis holds the arc: the Revolution of its exact form
+                // where [`revolved`] proves it turns once (the pin's `wall`, the rational
+                // surface of revolution of the edge's NURBS form).
                 return revolved(
                     e,
                     curve,
@@ -903,6 +956,25 @@ fn turned_surface(
         }
         _ => return Err(off),
     })
+}
+
+/// Where the line through `c` along the unit `z` meets the line through `origin` along the
+/// unit `axis`, within the zone, at an angle to it: the point of the axis nearest the line.
+/// `None` for parallel lines or ones that pass farther apart than the zone.
+fn axes_meet(c: Point3, z: Vec3, origin: Point3, axis: Vec3, zone: f64) -> Option<Point3> {
+    let n = z.cross(axis);
+    let len = n.length();
+    if len <= crate::sweep_solid::PARALLEL {
+        return None;
+    }
+    let w = c - origin;
+    if w.dot(n).abs() / len > zone {
+        return None;
+    }
+    // origin + s axis on the line: (c - origin - s axis) x z = 0, so s = (w x z) . (axis x z)
+    // / |axis x z|^2
+    let s = w.cross(z).dot(axis.cross(z)) / (len * len);
+    Some(origin + axis * s)
 }
 
 /// The exact surface of revolution ([`Revolution`]) of a turned edge that is not a line or a

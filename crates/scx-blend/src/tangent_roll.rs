@@ -167,7 +167,9 @@ pub(crate) fn decide(
             let Some(xe) = body.edge(x) else {
                 continue;
             };
-            if x == e {
+            // a collapsed edge (a pole between two faces of one sphere split along its seam
+            // meridian, solidcraft#20980) is a point: no ball rolls over it
+            if x == e || matches!(xe.shape(), scx_brep::EdgeShape::Collapsed) {
                 continue;
             }
             let beyond: Vec<FaceId> = xe.fins().map(|fin| fin.face).filter(|g| *g != f).collect();
