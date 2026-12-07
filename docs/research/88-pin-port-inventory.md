@@ -56085,3 +56085,22 @@ Left in this group, not moved:
 
 - tests: none added (ledger only); pin tests listed above.
 - sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none new (PS23 for the ring rows).
+
+
+## ledger-io-4 slice 2 as built (12-06, area-ledger-io4-2): PF1881 probe, closed spline joints in the sliver pass
+
+- PF1881 probe: the sliver pass reads to the zone (1e-5); the check takes two edges within the sum of their reaches as one only where they share a vertex pair, which is a lens, read to twice the allowance by the lens pass. The pin's `box_with_slivers` strip 1.2e-5 to 2.1e-5 wide, with ends as long as it is wide, builds with 7 faces, 6000 mm³ and nothing found, at uncertainty 1e-6 and 1e-5. So nothing is read to 2x; the test is `a_strip_past_the_zone_and_within_twice_it_is_kept_and_found_clean`.
+- The edge_span trap (IO3 handoff): `Reading::edge_feet` read an edge on a bounded curve closed on itself (a rational spline circle, not periodic) as the one interval between its feet. For a half running across the curve's joint, that interval is the other half. So the two halves of one closed spline lay on one arc, certified within the zone, and the disc they bound was taken for a sliver.
+  - The tp_step probe: a hole's floor 0.8 mm across left out, after which the wall waited Seamless.
+  - The pin fixture `closed-spline-cylinder`: refused on main, and built by the pin.
+- The fix: on such a curve, whose ends lie within the allowance of each other, a foot at the joint is taken at the end of the domain the run needs. An edge that still runs back crosses the joint (two intervals) and is not read (None), so the face is kept. Periodic curves are as before.
+- Results: `closed-spline-cylinder` builds as its solid, 2π mm³ exactly, [2, 2, 4, 6, 4], nothing found, as the pin builds it. The spline-floor hole builds with 9 faces and 1000 − 0.8π mm³.
+- Mapping: pin slivers::Assembly::sliver / edges_alongside -> Reading::edge_feet (the pin samples its edges along their own curves and has no interval to misread; scx now reads the same arc).
+- Cost (instructions:u, one pinned core, best of 3):
+  - closed-spline-cylinder: the scx test (parse, import, check, volume) 156.5M. The pin's read_solids alone is 87.3M per read (probe, 100 reads). The op alone was not separated on the scx side, so the ratio is at most 1.79x, with scx's check and volume counted.
+  - The spline-floor hole test is 57.1M, against 37.3M for the circle-floor one. It was refused before.
+- Tests:
+  - tp_step `a_strip_past_the_zone_and_within_twice_it_is_kept_and_found_clean` (PF1881) and `the_floor_of_a_hole_on_closed_spline_halves_is_kept`. The hole fixture is now a function, `hole_block`.
+  - tp_kernel `the_closed_spline_cylinder_is_its_cylinder`.
+  - tp_kernel `the_face_a_solids_refusal_names_is_left_out_though_it_builds_alone` is renamed `..._left_out_with_that_refusal` and now reads `ruled-spline-patch-reparametrised` (5 faces kept), on purpose: its fixture now builds. Its "builds alone" property has no committed fixture now, so coord/test-gaps.md has a line for it.
+- sampled: none. retries: none: the joint end is chosen from the foot, and an edge across the joint is not read, never retried. slow-downs: none on built cases. The fixtures above were refused before; the numbers are above. solidcore bugs: none. pin-shape: none.
