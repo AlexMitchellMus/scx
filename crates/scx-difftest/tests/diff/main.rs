@@ -45,6 +45,7 @@ pub mod t_cell_grid;
 pub mod t_curve;
 pub mod t_curve_query;
 pub mod t_curve_surface;
+pub mod t_cylinder_foot_round;
 pub mod t_defeature_replay;
 pub mod t_ellipse_rim;
 pub mod t_extent;
