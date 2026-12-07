@@ -242,16 +242,26 @@ impl Band {
 pub(super) enum Strip {
     /// Along a side of the box.
     Side(Band),
-    /// Along the pcurve: the tube's boxes, disjoint.
-    Tube(Vec<Extent2d>),
+    /// Along the pcurve: the tube's boxes, disjoint, and how far its dropped end runs reach
+    /// from the edge's start and end, in mm (0 where none dropped; module doc, "Tubes").
+    Tube(Vec<Extent2d>, [f64; 2]),
 }
 
 impl Strip {
+    /// How far the band's dropped end runs reach from the edge's start and end, in mm: a
+    /// tube's (`tube` module doc), 0 for a side band, which drops none.
+    pub(super) const fn dropped(&self) -> [f64; 2] {
+        match self {
+            Self::Side(_) => [0.0; 2],
+            Self::Tube(_, d) => *d,
+        }
+    }
+
     /// `bx` less the band.
     pub(super) fn beyond(&self, bx: Extent2d) -> Vec<Extent2d> {
         match self {
             Self::Side(b) => b.beyond(bx),
-            Self::Tube(t) => t.iter().fold(vec![bx], |left, &hole| {
+            Self::Tube(t, _) => t.iter().fold(vec![bx], |left, &hole| {
                 left.into_iter()
                     .flat_map(|x| super::corner::less(x, hole))
                     .collect()
@@ -263,7 +273,7 @@ impl Strip {
     pub(super) fn within(&self, bx: Extent2d) -> Vec<Extent2d> {
         match self {
             Self::Side(b) => b.within(bx).into_iter().collect(),
-            Self::Tube(t) => t
+            Self::Tube(t, _) => t
                 .iter()
                 .filter_map(|x| x.intersect(bx))
                 .filter(|x| x.x_min() < x.x_max() && x.y_min() < x.y_max())
@@ -516,12 +526,14 @@ fn band_of(
         {
             let [ta, tb] = tubes;
             let [sa, sb] = stretches;
-            let strip = |s: &Side<'_>, t: Vec<Extent2d>, st: Option<(f64, f64)>| match s.kind {
+            let strip = |s: &Side<'_>,
+                         (t, dropped): (Vec<Extent2d>, [f64; 2]),
+                         st: Option<(f64, f64)>| match s.kind {
                 Kind::Side { band, .. } => Strip::Side(Band {
                     along: st.or(band.along),
                     ..band
                 }),
-                Kind::Tube(_) => Strip::Tube(t),
+                Kind::Tube(_) => Strip::Tube(t, dropped),
             };
             return Some([strip(&sides[0], ta, sa), strip(&sides[1], tb, sb)]);
         }
@@ -605,10 +617,10 @@ pub(super) fn image_gap(
 
 /// The bands' verdict at one count of pieces.
 enum Verdict {
-    /// Proved, with each side's tube boxes (empty for a side band) and the stretch each
-    /// side band is cut to where the pieces' reach falls short of its box's ends (`None`
-    /// where it is not cut there: [`proved`], row `PF1629`).
-    Proved([Vec<Extent2d>; 2], [Option<(f64, f64)>; 2]),
+    /// Proved, with each side's tube boxes and dropped end runs' reach (empty and 0 for a
+    /// side band) and the stretch each side band is cut to where the pieces' reach falls
+    /// short of its box's ends (`None` where it is not cut there: [`proved`], row `PF1629`).
+    Proved([(Vec<Extent2d>, [f64; 2]); 2], [Option<(f64, f64)>; 2]),
     /// Not proved at this count.
     Not,
 }
@@ -634,7 +646,8 @@ fn proved(
     };
     let mut pieces: [Vec<Piece>; 2] = [Vec::with_capacity(n), Vec::with_capacity(n)];
     let mut far = 0.0f64;
-    let mut tubes: [Vec<Extent2d>; 2] = [Vec::new(), Vec::new()];
+    let mut tubes: [(Vec<Extent2d>, [f64; 2]); 2] =
+        [(Vec::new(), [0.0; 2]), (Vec::new(), [0.0; 2])];
     let mut stretches: [Option<(f64, f64)>; 2] = [None, None];
     for (((s, out), tube_boxes), stretch) in sides
         .iter()
@@ -652,9 +665,9 @@ fn proved(
             } => (*surface, *pcurve, *band, *uv, *off),
             Kind::Tube(t) => {
                 match t.pieces((t0, t1), n, &mut far, budget).ok()? {
-                    Some((p, b)) => {
+                    Some((p, b, dropped)) => {
                         *out = p;
-                        *tube_boxes = b;
+                        *tube_boxes = (b, dropped);
                     }
                     None => return Some(Verdict::Not),
                 }
@@ -965,7 +978,7 @@ mod tests {
             });
             done.into_iter().chain(fresh).collect()
         });
-        let tube = Strip::Tube(disjoint);
+        let tube = Strip::Tube(disjoint, [0.0; 2]);
         let (inside, rest) = (tube.within(bx), tube.beyond(bx));
         let total: f64 = inside.iter().chain(&rest).map(area).sum();
         assert!((total - area(&bx)).abs() < 1e-12, "{total}");

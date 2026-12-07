@@ -32,7 +32,10 @@
 //!
 //! A piece whose box fails either claim is not banded. Pieces may drop only in a run at
 //! each end of the edge (where another edge of the loop comes in at the vertex), each at
-//! most [`END_RUN`] of the pieces; otherwise the tube is not taken at this count.
+//! most [`END_RUN`] of the pieces; otherwise the tube is not taken at this count. A dropped
+//! run is left to the asks, and its reach from the vertex (the image's distance from the
+//! vertex's image where the first kept piece begins) sizes the corner ball there, whose
+//! hole takes it out of the asks where the ball is proved (row `PF1653`, `corner`).
 //!
 //! For the asks the pieces' boxes are merged into a few boxes inside their union ([`merged`],
 //! row `PF1617`): the face less them and the band's part against the other face are then
@@ -60,8 +63,9 @@ const END_RUN: usize = 8;
 /// the unmerged tube.
 const MARGIN: f64 = 0.0625;
 
-/// A tube's pieces for the proof and its uv boxes for the asks, disjoint.
-pub(super) type Laid = (Vec<Piece>, Vec<Extent2d>);
+/// A tube's pieces for the proof, its uv boxes for the asks, disjoint, and the reach of its
+/// dropped end runs ([`Tube::pieces`]).
+pub(super) type Laid = (Vec<Piece>, Vec<Extent2d>, [f64; 2]);
 
 /// The budget ran out.
 pub(super) struct Spent;
@@ -310,6 +314,26 @@ impl Tube<'_> {
         {
             return Ok(None);
         }
+        // How far each dropped end run reaches from its end of the edge, in mm: the image's
+        // distance from the end's image where the first kept piece begins, 0 where none
+        // dropped. It sizes the corner ball there (row `PF1653`, `corner` module doc, "The
+        // ball"), which proves what it proves at any radius, so a point reading serves.
+        let run_reach = |end: f64, kept: f64| {
+            let image = |t: f64| self.surface.point(self.pcurve.point(t));
+            (image(kept) - image(end)).length()
+        };
+        let dropped = [
+            if first > 0 {
+                run_reach(span.0, cut(first))
+            } else {
+                0.0
+            },
+            if last + 1 < n {
+                run_reach(span.1, cut(last + 1))
+            } else {
+                0.0
+            },
+        ];
         let mut pieces = Vec::with_capacity(last + 1 - first);
         let mut laid = Vec::with_capacity(last + 1 - first);
         for (k, kept) in kept.into_iter().enumerate() {
@@ -318,7 +342,7 @@ impl Tube<'_> {
                 pieces.push(p);
             }
         }
-        Ok(Some((pieces, merged(&laid))))
+        Ok(Some((pieces, merged(&laid), dropped)))
     }
 
     /// Piece `k`'s proof data and box (module doc); `None` when a claim fails.
