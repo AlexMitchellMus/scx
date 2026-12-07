@@ -54459,6 +54459,28 @@ Ruling (coordinator, 12-06): truth over pin, no order dependence. scx keeps PF92
 - Cost (instructions:u, pinned core, best of 3, op = with less without): coons (3 builds) main refused 2.538G -> 2.071G built, pin 161.1M (12.9x, SD150); moved main refused 155.8M -> 47.0M built, pin 48.1M (0.98x). The known-corner sphere/torus cases were not measured against the pin, because that needs sphere and torus `CrossFace` probes.
 - Tests: bridge.rs three un-ignored (one test's on-edge test changed as above). gordon_truth: `a_deck_whose_rails_run_at_different_speeds_is_proved_within_the_zone` new, and `a_deck_the_refit_cannot_hold_within_the_zone_is_refused_with_its_bound` moved to the steeper deck on purpose (the old deck now builds within the zone). monotone `the_inverse_finds_the_parameter_of_a_value` new. None removed.
 - sampled: none new. retries: none (the per-family doubling is the existing refinement loop, refining by the proved bound: adaptive refinement, not a retry). slow-downs: SD150 (above); the knot nodes add certificate segments on every refit network (no halvings on those cuts). solidcore bugs: none. pin-shape: none.
+
+## ledger-mass port slice 1 as built (12-06, area-ledger-mass-1): the flux axis, and the mass enclosure ledger
+
+- Worklist: the 47 `mass` ledger rows unmapped at pin 303f928276, all in the pin's `mass/enclosure.rs` (#22577, #24948, #26532 and its follow-ups, the STEP big-net cap).
+- Ported: the pin's flux axis (`Work::over_within`, #22577). A volume enclosure takes the flux of `(x_k - c) e_k`. The axis is `z` unless the set's box is long along `z` (the shorter of its `x` and `y` sides under half its `z` side); then it is the shorter of `x` and `y`. scx always used `z`. New `scx_mass::flux::Flux` holds the axis and `c`, the edges' box middle on the axis, on the same grid as before. Every reader takes the coordinates in the cyclic order that puts the axis last (`Flux::turn`, a rotation). The readers are the cells' integrand, `span_g`, the strips' and caps' reach, `closed`'s analytic rectangles and `rechart`'s sphere bands. Strips and corner caps read norms only and are unchanged. With `k = z` the turn is the identity, so every set not long along `z` is enclosed bit for bit as before.
+- Case: a box 40 long, its side face moved 5e-5 out (the `a_gap_is_closed_by_strips` gap). Laid along `z`: on main the strips alone are about +-0.08, and the enclosure stops at `CellCap` (131072 cells, width 0.164, 1.06 s). With the port it reaches 2e-2 at once (8 ms). The same box laid along `x` reached it on main too.
+- Cost (instructions:u, one pinned core, best of 3, the scx-mass test alone; the branch against the same build with the axis held at `z`, which is main's route): the long box along `z` 13.77G (CellCap, failing) -> 27.0M; `a_gap_is_closed_by_strips` 13.871M -> 13.870M; `the_curved_kinds_hold_their_closed_forms` 525.52M -> 525.49M. The pin has no comparable op here (its sign test is the lead screw).
+- Mapping:
+  - `Work::over_within` -> `scx_mass::flux::Flux::of` (the axis, whole). Its cell cap and refinement budget are replaced by the caller's `Budget`.
+  - `Weight::density_v3` -> `Engine::integrand` (the axis part).
+  - `volume_sign_within_cells`, `Work::refinement_budget` -> replaced by the caller's budget (PF1390 departure for the STEP cap).
+  - `add_knot_crossings_with_hull` -> replaced by `breaks::crossings` (PF1779, span by span; the hull only skips lines that have no crossing).
+  - `Work::add_piece_curve`, `Work::add_run` (the #24948 run telescoping) -> replaced by scx's own start (columns, `SETUP_COLUMNS`, SD143). This is a speed technique, deferred under SD152.
+  - The `SpanPoly` cache and its rational and shifted evaluators, `SmallPartials`, the `*_lk1`/`*_pair`/`*_small` partials, `g_integral_cached`, `curve_derivs_span_*`, `compose_*` and `mul_1d` (28 rows) -> replaced by the per-cell `patch::eval`. This is a speed technique of #26532 (the same enclosed quantity per cell), deferred under SD152.
+  - `Bs::*_n`, `terms`, `add_nz`, `sub_nz`, `mul_nz`, `scale_exact_f64`, `div_by_inv_pos` and `add_origin_shift` -> replaced by `tseries::Ser` (capacity by degree, exact zeros kept).
+- Tests:
+  - New: `scx-mass` `enclosure::a_long_gapped_box_is_read_across_its_length`. It fails on main (CellCap, above).
+  - New: `flux::tests` (the pin's axis rule; the turn is a right-handed rotation).
+  - Extended to every axis: `closed::tests::rectangle_integrals_match_quadrature` (Simpson panels 96 -> 192: at 96 the torus with the field along `x` missed by 2.6e-8, Simpson's own error) and `enclose::tests::a_spans_net_range_holds_its_integrand`.
+  - None removed. The pin's #22577 lead-screw sign test is not portable as is: scx's screw walls are procedural and its orientation is `check/orient`, covered by PF1732's `a_lead_screw_coil_of_281_turns_builds`.
+  - scx-mass: 162 of 162 pass.
+- sampled: none. retries: none (the axis is chosen up front from the box). slow-downs: none for sets not long along `z` (identical cells; one match per read of three coordinates). Sets long along `z` take fewer or the same cells; case-cost is left to the batch. solidcore bugs: none. pin-shape: none.
 ## ledger-surface-2 port slice 1 as built (12-06, area-ledger-surface2-1): surface rows decided (ledger only)
 
 - 29 surface rows moved, no code. Each row's note gives the reason.
