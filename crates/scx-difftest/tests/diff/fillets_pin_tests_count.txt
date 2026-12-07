@@ -468,7 +468,7 @@ pt-61d4239c39f5249f#0 built sampled pin=built owed=MitreNet
 pt-620256307a265789#0 built - pin=built -
 pt-6227cfdfb5e62631#0 built - pin=built -
 pt-6248965c2ff5a7c4#0 built - pin=built -
-pt-629037fc819560e5#0 built sampled pin=built owed=RibTrace
+pt-629037fc819560e5#0 built - pin=built -
 pt-629f6e9d2876bc65#0 input - pin=refused blend_dropping: sizes
 pt-62c67dde22cea517#0 built - pin=built -
 pt-62d2bfdbe5ba0d1b#0 unsupported - pin=built blend_mitre

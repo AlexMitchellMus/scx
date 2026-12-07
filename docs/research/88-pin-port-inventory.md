@@ -50034,3 +50034,43 @@ foot still reads no wedge and the pass skips there, as the pin's (`drop.success`
 - sampled: none. retries: none. slow-downs: elliptic r 3.5 built +0.34 % (the widened zone
   reading), declared. solidcore bugs: none. pin-shape: an unread wedge counts as no dip, as the
   pin's (scx idiom: owe the scan's Owed; it would refuse where the pin builds).
+
+## blend-ball2 port slice 3 as built (12-06, area-blend-ball2-3): PF1292, chamfers in the ball scan
+
+**What.** The pin makes every chamfer its constant-radius solver of two radii, the offsets fixed
+at the wedge it measures once (`prepare_chamfers_along`), and its `rolls_a_ball` reads the radii
+only: an equal chamfer rolls a ball, judged by checks 1 and 2 with progress over the feet alone
+(its section is not circular), and the dip pass runs on it; unequal ones are judged by check 1.
+scx's `judged_as` now reads the size alone the same way: `Size::Constant` of any section rolls
+(a chamfer of equal offsets, a conic or curvature-continuous round), `Size::Offsets` is check 1.
+`ball_is_regular_scan` is whole. Not judged, by decision: `Size::Setbacks` (setbacks held at every
+station) and `Size::ChordWidth` (a constant chord width): their ball's radius follows the wedge
+along the edge, while the pin judges fixed offsets measured at one wedge, a ball scx does not
+roll; the pin has no constant-chord-width solver at all.
+
+**Cases.** every-fillet-after-fillet-curvature-front-then-side-r3#3 (a curvature-continuous
+round, `Constant` with a non-circular section) moves `unsupported` (trace_rail, the station's
+series not enclosed) -> `refused` `trace_too_tight` naming 1.8107764259627233 (the pin refuses
+naming 1.8114941875470387); its rig row moves the same. pt-629037fc819560e5 `built sampled
+RibTrace` -> `built` is main's drift (main gives it too). pt-b1e4915796024ddd (the open shaft's
+flat-end chamfer of 2) is unchanged: unsupported at `trace_station` before the scan (the pin's
+refusal, Distance 0.977, is its open-end fit, not the scan's). No other row moved.
+
+**Tests.** New in scx-blend tests/ball_regular.rs: `unequal_offsets_tighter_than_the_side_name_its_radius`
+(test-gaps PF1292: a two-offset chamfer on a pin's rim refused naming the side's radius by
+check 1, the other way round built; an equal chamfer of 1.4 built, of 2 refused naming 1.5) and
+`a_fold_across_a_closed_rim_s_seam_is_refined_round_it` (test-gaps PF1292: the pin on a slope
+with its seam turned 0.03 either side of the fold; `refine` wraps past the rim's end, checked
+with a probe, and names 2 as with the seam away). None removed.
+
+**Cost** (instructions:u, best of 3, one core, slice 2 -> slice 3, op = test less setup). Equal
+chamfers, now scanned as the pin scans them: pin rim d 1.4 built 4.08e6 -> 5.45e6; d 2 refused
+2.16e6 -> 58.5e6 (the scan runs before the march's own focal refusal); X-pin 0.8 d 0.5 built
+7.438e9 -> 7.673e9 (+3.2 %); X-pin 0 d 0.6 built 8.422e9 -> 8.654e9 (+2.8 %); X-pin 0 d 1 built
+10.805e9 -> 11.039e9 (+2.2 %); X-pin 0.8 d 1 231.93e9 -> 232.19e9 (+0.1 %; still fails deep in
+the trace, `Rail { Order }`: a chord section's feet-only progress sees no fold there, as the
+pin's). Rounds unchanged. SD97 unchanged.
+
+- sampled: none new. retries: none. slow-downs: equal chamfers and constant non-circular rounds
+  pay the scan and dip pass (+2-3 % built on the X-pin, refusal of a too-large chamfer 2.2e6 ->
+  58.5e6 instructions), declared. solidcore bugs: none. pin-shape: none.
