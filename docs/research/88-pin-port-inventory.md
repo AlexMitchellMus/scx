@@ -51143,3 +51143,29 @@ unchanged. Cause change: a case whose fit would have failed on such an edge now 
 GapPastBody (certified) instead of PcurveFit (a wait); both refuse. None removed.
 sampled: none. retries: none. slow-downs: none (work removed on refusal). solidcore bugs: not
 checked against the pin's run. pin-shape: none.
+
+## make-sc1 slice 3 as built (12-07, area-make-sc1-3): PF1720, a loft circle begun where the pairing wants it
+
+Slice 1 started a one-curve section at its knot nearest the section before. A circle's knots
+fall at its frame's quarter turns, so a top circle on a frame turned 30 degrees still gave a
+bore twisted by up to an eighth of a turn (a SolidCraft user drawing the circle from any point
+hits it). `turn` now asks `Chain::restarted` first: a section that is one full circle
+(`Curve::Circle` over a whole turn, remembered by `Chain::new`, its sense flipped by `reverse`)
+is formed again from the circle's point nearest the section before's start
+(`Circle::closest`), over one turn from there, turned round when the chain was. Other
+one-curve sections keep the knot search.
+
+The new form comes from `nurbs_form::circle_form` (split out of `skin_form`): the same
+`NurbsCurve::circular_arc` the pin uses, with its knots left on [0, 1] at exact quarters.
+Re-knotting the turned interval onto [0, 1] (as `skin_form` + `unit` would) put a joint at
+0.5000000000000001 against the bottom's 0.5, and the grid refused the sliver wall
+(`SectionsMeet`); 137 and 311.5 degrees showed it.
+
+The pin keeps the twist (docs/12 `loft-circle-seam-twists`, updated).
+
+Tests: added `scx-make loft_capped::a_hole_on_a_frame_turned_any_way_stays_straight` (top
+frame at 30, 45, 137, 200 and 311.5 degrees, each on either normal and either sense, at the
+prism's volume within 1e-9, `scx_check` clean). None removed. Pin tests: none; the test-gaps
+line for PF1705 is now covered. sampled: none. retries: none. slow-downs: none (one closest
+point and one four-span form per full-circle section, in place of the knot search's scoring).
+pin-shape: none.
