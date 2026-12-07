@@ -56733,3 +56733,39 @@ sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore
 ## ledger-blend-12 port slice 4 as built (12-06, area-ledger-blend-12-4): rails whose corners pass each other (pin #25824)
 
 - Ledger only. `refuse_corner_past_its_face` -> ported. Its re-pin delta (`RailEndsCross`, the fit `L r / (L + overlap)` less the fit margin) is `taken_whole::corners_take` where the corners are planes at one ball: the same fit, named before the blend, with tests in tests/taken_whole.rs and pin_move_pm1_8c (#25477). A probe of a 1 x 20 x 20 slab's twelve edges built Steiner's volume (to 1e-15) up to r 0.5 and refused r 0.51 to 1 naming 0.49 (0.5 less 1000 accuracies). The pin's other way in, a round ended on a plane carried on past its edge (#25137), ends on the squarer wall in scx and builds, so no scx rail is cut back past itself.
+## ledger-surface-7 port slice 1 as built (12-06)
+
+The circle-arc torus arm of `extended_in_turn` (the pin's `revolution_turned_on`,
+`surface/extend/analytic.rs`).
+
+- `solidcore::surface::extend::sides::Surface::extended_in_turn` -> `scx_surface::extend::sides`
+  (`extend_sides_over`, new `turned_side`) (partial: the offset-of-revolution arm, below).
+  A revolution whose generator is one circle arc in a plane through the axis (a torus but for
+  its label) has its sides round the axis turned on: the face box's `u` widened by the angle that
+  is the distance along the parallel through the side's middle (radius times angle, the pin's
+  measure), at most a quarter of the turn the face leaves open (`UpToLimit`, the pin's cap); a
+  face leaving no turn open is `Closed`, a turn that rounds to no change of `u` `Unchanged`, a
+  side's middle on the axis refused `Degenerate { Radius }` (the pin's `PointOnAxis`). The
+  surface stays the exact procedural revolution; the `v` sides then grow on the turned box as
+  before. The gate is the pin's: `generator_is_circle` + `lies_on` -> the generator's exact NURBS
+  form proved one circle by `Curve::as_arc` within the pin's `1e-9 (1 + size)`, its plane holding
+  the axis within the same. Every other generator keeps `AroundAxis`.
+- Against the pin: the angle is `distance / radius` in closed form, not a bisection on a rebuilt
+  torus B-spline (nothing to prove: the revolution is exact past its box).
+- Reach: `scx_local::extend::mate_net` (the mate on a procedural sheet): a circle-arc
+  revolution's side round the axis now mates (before: `NoSection`).
+- Left: an offset of a revolution grows its `u` sides through `extend_offset_by_distance`
+  (the pin turns a circle-arc base as a torus, measured on the base, and leaves any other
+  generator's `AroundAxis`).
+- Tests: scx-surface `extend::a_revolved_circle_arc_turns_on_round_its_axis_as_a_torus`
+  (closed-form arc length, torus, quarter cap), `extend::a_revolved_circle_off_the_axis_plane_keeps_its_sides_round_the_axis`;
+  scx-local `mate::a_revolved_circle_arc_s_side_mates_round_its_axis` (area
+  `(pi/2 + 0.2) 3 (5 pi + 3)`). No pin unit tests exist for `revolution_turned_on`.
+- Cost (instructions:u, one core, best of 3): the torus side mate op scx 197.8M vs the pin's
+  `mate_lamina_edge_to_surface` on the same SurfOfRevolution 61.4M (3.2x, same area 99.383978);
+  slow-down joins SD167 (the traced section and fitted pcurves of `mate_net`), `// perf:` there.
+  Existing mate tests main vs branch: the revolution's refused side 39.81M both, the tops 491.2M
+  vs 491.1M (the circle gate on a line generator ends at once).
+- sampled: none. retries: none. solidcore bugs: none.
+- pin-shape: the circle gate is the pin's; scx's procedural revolution turns exactly for any
+  generator (would gain the mate round the axis on every revolution).

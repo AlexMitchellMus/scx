@@ -154,7 +154,8 @@ impl Grow<'_, '_> {
         }
         // perf: SD167. The parabola sheet's top onto `z = 1.5` costs 3.5x the pin's op (scx 83.9M
         // instructions, pin 23.6M): the traced section and the fitted pcurves of the new edge;
-        // its side onto `y = 1.3` 1.2x (11.3M, 9.4M). Recorded for the speed work.
+        // its side onto `y = 1.3` 1.2x (11.3M, 9.4M); the quarter torus's side turned round its
+        // axis (ledger-surface-7) 3.2x (197.8M, 61.4M). Recorded for the speed work.
         // The section's pieces, nearest the edge's middle first.
         let mid = curve.point(interval.mid());
         let corners = self.corners;
