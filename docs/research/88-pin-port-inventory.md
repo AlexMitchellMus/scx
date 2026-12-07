@@ -50875,3 +50875,26 @@ sampled: no new sites; 63b3 and the 7 new builds owe `TraceContraction`.
 slow-downs: 7cb8 2.81x the pin (94.09G vs 33.43G; refused at 4.86G on main). The JoinCut end
 builds the net's continuation (PF1671). 1a20 is no longer slowed.
 solidcore bugs: none.
+
+## PF1710 as built (12-06, blend-sc1 slice 1)
+
+A chamfer `Equal(0.001)`, `Section::Chord`, on the concave top arc of SolidCraft's issue 851
+part refused `Rib { vertex 3 }`; 0.002 and up built. The arc runs from a square corner into a
+wall it is tangent to, so the closed-form chord gives it up (the wall rail's tangent contact)
+and the general trace runs it from the edge's middle. That first span was kept at the least
+step with a bound of 2.2e-3 (440 times the tolerance), and `vertex_reach` (4 tol + the run's
+largest span bound) then took the 1.4e-3-long rib at the square corner for one vertex. The
+fix is PF1613's first-span cut (blend-split-a8, `Tracer::knot_aimed` `first`): with it every
+span is within the tolerance and the chamfer builds at 0.5, 1, 2 and 10 microns, an exact
+cone with exact rails, check Solid. This slice adds the regression test only, stacked on
+blend-split-a8 (it fails on main).
+
+- Test: `tests/tiny_arc_chamfer.rs` `a_micron_chamfer_on_a_concave_arc_builds` (7 faces,
+  Solid, a cone face, the four rail-end vertices at their closed-form points to 1e-7).
+- Volume: against a numeric integral of the clipped cone section the built volume agrees to
+  2e-9 at d = 1 and 1.5e-7 at 0.1; at 0.5 to 10 microns it is 0.8e-6 to 3.8e-6 short. Edges
+  and faces are exact to 1e-14 except the tangent end's cone-plane edge (fitted, 3e-9 to
+  1.5e-8 off the plane of the top), which the divergence form scales by the part's size:
+  within the recorded accuracy, so not a wrong result; the test does not assert volume.
+- sampled: none. retries: none. slow-downs: none added (test only). solidcore bugs: none.
+  pin-shape: none.
