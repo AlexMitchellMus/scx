@@ -31,7 +31,13 @@
 //!
 //! and, by vertex pairs ([`crate::clearance`], RP1):
 //!
-//! - [`Finding::VerticesWithinCoincidence`]: two vertices within the larger of their reaches.
+//! - [`Finding::VerticesWithinCoincidence`]: two vertices within the larger of their reaches;
+//! - [`Finding::EdgesWithinCoincidence`]: two edges of the same two vertices, each within the
+//!   sum of their reaches of the other (`PF1801`);
+//!
+//! and, by the records alone ([`odd_surfaces`](crate::structure), `PF1801`):
+//!
+//! - [`Finding::OddEuler`]: a closed surface of the body with an odd Euler count.
 //!
 //! A gap finding is made only on a lower bound past its allowance (74 R2); a bracket that
 //! straddles it, a search that ran out of its share of the budget (R6) and a procedural
@@ -108,7 +114,7 @@ use crate::health;
 use crate::loops;
 use crate::nest_loops;
 use crate::radial;
-use crate::structure::{Class, classify, pinched};
+use crate::structure::{Class, classify, odd_surfaces, pinched};
 use crate::trims;
 use crate::tube;
 
@@ -239,6 +245,32 @@ pub enum Finding {
         distance: Bracket,
         /// The larger of the two reaches.
         allowed: Length,
+    },
+    /// Two edges with the same two vertices lie within coincidence of each other (row
+    /// `PF1801`, the edge half of 74 §3.3's clearance): each is within the two reaches
+    /// summed of the other along its whole length (the certified one-sided Hausdorff
+    /// distance both ways), so they are one edge that the body holds twice, as two
+    /// vertices within coincidence are one point. Every scope asks it.
+    EdgesWithinCoincidence {
+        /// The lower edge.
+        a: EdgeId,
+        /// The higher edge.
+        b: EdgeId,
+        /// The larger of the two one-sided distances; its upper bound is within `allowed`.
+        gap: Bracket,
+        /// The two reaches, summed.
+        allowed: Length,
+    },
+    /// The closed surface through `face` has an odd Euler count (row `PF1801`): no closed
+    /// orientable surface has one. Every scope asks it; the contract does not (a walk over
+    /// every use, over a fifth of a contract on the generated bodies, for a record no
+    /// finished body has been seen to hold).
+    OddEuler {
+        /// The surface's lowest face.
+        face: FaceId,
+        /// Its vertices (once per piece of each one's link on it), edges with a curve, faces
+        /// and loops.
+        counts: [usize; 4],
     },
     /// A vertex ball or an edge tube wide past the ratio limit reaches an entity it does
     /// not bound (74 §3.3, 09 §6.3; [`crate::tube`]): their distance is within the sum of
@@ -514,6 +546,20 @@ pub enum Undecided {
         edge: EdgeId,
         /// The face.
         face: FaceId,
+    },
+    /// As [`Finding::EdgesWithinCoincidence`], undecided: a one-sided distance's bracket
+    /// holds the allowance, or its search ended first (the bracket then is what it reached).
+    EdgesWithinCoincidence {
+        /// The lower edge.
+        a: EdgeId,
+        /// The higher edge.
+        b: EdgeId,
+        /// The bracket.
+        gap: Bracket,
+        /// The allowance.
+        allowed: Length,
+        /// Why.
+        why: Why,
     },
     /// As [`Finding::VerticesWithinCoincidence`], undecided: the distance's bracket holds
     /// the allowance.
@@ -931,20 +977,27 @@ pub fn check_proved(
         })
         .collect();
     list.extend(shells.into_iter().map(|shell| Finding::NotSolid { shell }));
+    list.extend(odd_surfaces(body).into_iter().map(|s| Finding::OddEuler {
+        face: s.face,
+        counts: [s.vertices, s.edges, s.faces, s.loops],
+    }));
     let found = gaps::run(body, scope, proved, &mut budget, cx.stop)?;
     let clear = clearance::run(body, &mut budget, cx.stop)?;
+    let twins = clearance::edges(body, &mut budget, cx.stop)?;
     let tubes = tube::run(body, scope, &mut budget, cx.stop)?;
     let order = radial::run(body, &mut budget, cx.stop)?;
     let flaws = health::run(body, &mut budget, cx.stop)?;
     let unnested = nest_loops::run(body, &mut budget, cx.stop)?;
     list.extend(found.list);
     list.extend(clear.list);
+    list.extend(twins.list);
     list.extend(tubes.list);
     list.extend(order.list);
     list.extend(flaws);
     list.extend(unnested);
     let mut undecided = found.undecided;
     undecided.extend(clear.undecided);
+    undecided.extend(twins.undecided);
     undecided.extend(tubes.undecided);
     undecided.extend(order.undecided);
     if scope == Scope::Full {
