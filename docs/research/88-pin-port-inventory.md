@@ -54663,6 +54663,27 @@ Area boolean, unported rows new at pin 303f928276. Test and ledger slice: no ker
 - Tests: scx-boolean `small_parts` (the pin's `a_part_a_thousandth_across_keeps_features_a_hundredth_of_it_apart` and `the_size_rule_leaves_a_part_of_normal_size_at_the_default_tolerance`, both ported). scx-surface `recognize::an_extruded_arc_split_by_simple_knots_is_its_cylinder_on_its_trim` (the pin's `a_wider_fit_must_hold_on_the_whole_trim`). The pin's `a_wider_fit_cannot_skip_a_jump_at_the_trim_end` is not portable: the jump is a p+1 interior knot, which scx-step refuses or joins at read time (PF1637), so no scx surface carries it. None removed.
 - sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: none. pin-shape: none.
 
+## ledger-bodyq-1 port slice 2 as built
+
+The pin's #25823 tube changes (`query::tangent_edge`), plus twelve bodyq rows decided.
+
+- `tube_regularity` (`scx_bodyq::tube`): where an edge's sides cannot be read (no fin or
+  face, not exactly one solid side, the edge's sections fail, no natural field), the tube is
+  decided on the curve's curvature alone, in both normal directions: regular when
+  `d |k| < 1` along the edge, folding otherwise. Before, scx refused such an edge
+  `NotCertified`. An edge with no curve is still `NotCertified`. A sheet's open rim is
+  therefore regular at a radius below its curvature radius.
+- `tube_run`: the piece budget is checked at the top of each split, so an edge's first spans
+  count against `MAX_TUBE_PIECES` (the pin's fix for a run that spent its budget before the
+  first check).
+- `tube_bounds`: a curvature-only tube has no lower bound from the sides' normals.
+- Rows: tube_regularity, tube_run, tube_bounds, principal_curvatures and point_on_face
+  ported; principal_curvatures_on_use, edgeuse_face_frame_in, face_normal_at_edge_in,
+  edge_use_hull, far_quadrant and edge_point replaced; seam_normal_angle_within not-needed.
+- Tests: `tube::tests::first_spans_spend_the_piece_budget` (the pin's
+  `tube_initial_spans_spend_the_piece_budget`), `a_sheets_tubes_are_decided_on_the_curvature_alone`
+  (scx-bodyq), `napkin_ring_rim_tubes_are_regular` (scx-offset, the pin's test; its outset
+  half is `a_napkin_ring_grows_by_its_rims_ring_tori`).
 ## step-reweight1 slice 1 as built (12-06, area-step-reweight1-1): PF1835, a reweighted rational quadric read as the quadric
 
 - The case (row `PF1835`, found in cadir-weight1 slice 2): the exact rational cylinder side of `bspline_cylinder_body` (scx-step `analytic`), its weights at `v = 0` scaled by `sqrt(R)` and at `v = 10` by `1 / sqrt(R)`. Each ruling is the same segment run at another pace, so the side is the cylinder for every `R`. On main: built to `R = 1e8` (the recognition's deviation growing as `R^2`: `6.7e-10` at `1e2`, `6.7e-6` at `1e4`), refused `step_gap_past_body` ("edge lies 9.99 mm off its face") from `1e10` to `1e15`, and from `1e16` refused typed (PF1810, `WeightZero`).
