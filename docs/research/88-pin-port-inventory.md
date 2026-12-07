@@ -58363,6 +58363,14 @@ run is written exactly as before.
 - sampled: none. retries: none new (the run-on still runs after the walk's `Winds`, inside the
   existing Owed::ScxRetry PF1251 chain). slow-downs: none; `arrival` reads one loop's uses, as the
   count it replaces did. solidcore bugs: `sphere-quarter-union-inside-out` (new). pin-shape: none.
+## ledger-blend-37 slice 1 as built (12-06, area-ledger-blend37-1): seam run-ons' far ends split by their fans (PF1564 rest)
+
+- `session::parameters_split_blended_vertex_fans` (partial -> ported) -> `scx_blend::blended_fans::split`: the edges `insert::runs_on_across_seams` adds (the pin's `parameters_runs_on_across_seams`, which `p2.rs` adds to the edge list before its split) have their ends split by their fans too, so a run-on's far end where the body touches itself is split as an asked edge's end is. Whole; the one difference left is the module's own (a face touching itself at the vertex is not split).
+- Case: three bars of radius 5 and height 10 about `(0, 0)` (`z` 0..10), `(0, 10)` and `(-10, 0)` (`z` 10..20) and `(0, 20)` (`z` 0..10), united, each touching the next at one rim point (`(0, 5, 10)`, `(-5, 0, 10)`, `(0, 15, 10)`: vertices of two fans). The base's rim half through `(0, -5, 10)` and the top bar's rim quarter through 45 degrees each run on across their seam's vertex to `(0, 5, 10)`, from its two fans. Main refused it (`ViaSetback { Turn(Mitre), NotPlanar }` at that vertex: one corner planned of both fans' rounds); now each round ends on its own fan, at the closed form (Pappus: `r^2 (1 - pi/4)` at the centroid's radius `5 - r (10 - 3 pi) / (3 (4 - pi))`, over 270 and 180 degrees) to 1e-9, class Solid, for r 0.5 and 1. The pin not run on it (truth by closed form). With only the base's rim (one run-on to a two-fan point) main and branch give the same body.
+- Test: `seam_run_on_fans::two_seam_run_ons_ending_at_one_point_of_two_fans_end_on_their_own_fans` (new). No test removed.
+- t_rig fillets (`SCX_RIG_ONLY=fillets`, 374 cases, 919 lines): identical to rig_count.
+- Cost (instructions:u, one pinned core, best of 3, the test program filtered to one test, main -> branch): `chamfer_offsets::both_axis` 222.0696M -> 222.1261M (+0.026%), `chamfer_offsets::one_axis` 430.6352M -> 430.6614M (+0.006%): the seam walk now runs twice per blend (here and before the plan). The new case refused on main, so no op against main; not measured against the pin.
+- sampled: none. retries: none. slow-downs: the second seam walk per blend (+0.006% to +0.026% above; `// perf:` at `blended_fans::split`); corpus case-cost not run (per gate batch). solidcore bugs: none. pin-shape: none.
 
 ## ledger-surface-9 slice 1 as built (12-06)
 
