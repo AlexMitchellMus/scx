@@ -9,8 +9,10 @@
 // [`MatchedStationsFn`](super::StationsFn) at fractions of each side, each located on its
 // side by its point; the result is a sheet of one face per patch with each side's distance
 // certified (`span_bound`), as [`coons`](super::coons) and [`n_sided`](super::n_sided)
-// give; the energy's integrals are `basis_jet`'s exact Gauss products. Not here yet: sides of
-// several edges between corners.
+// give; the energy's integrals are `basis_jet`'s exact Gauss products. A side of several
+// edges is joined in standard form (end weights 1) where the pin's `corner_scales` rescales
+// the weights, and its sheet edges are cut at the joints on the sheet (`by_edge`) where the
+// pin's `on_side` reads a station's edge.
 //! The isoparametric fill through points (row PF1799), the pin's general fill
 //! (`fill_iso::iso_fill`): tensor patches whose boundary rows are the sides exactly, their
 //! insides least squares. The layout is chosen from the loop before any fill, as the pin's:
@@ -34,6 +36,15 @@
 //!   `Q_0 ... Q_3` and `i_k` as its side `k`. `Q_k` starts half way from `P_k` to the
 //!   centre. One space runs along the loop and the inner sides (holding each side and its
 //!   reversal), one along the spokes.
+//! - **Sides of several edges** (the pin's `loop_sides`): with three or more corners, a side
+//!   runs from corner to corner, its edges in turn; each edge takes the share of the side's
+//!   parameter its control polygon's length gives, the edges raised to one degree and joined
+//!   at knots of that multiplicity (the pin's `side_curve`). Stations are spread on each
+//!   edge's share of the side's (`ceil(count * share)`, at least two, the pin's
+//!   `pieces_between`); the sheet's edges along the side are cut at the joints, so each edge
+//!   given has its own border edges. A crown that creases a patch across a joint (the
+//!   control points either side moved apart) is refused
+//!   ([`PatchUnsupported::CrownCreases`]), as the pin's stitch refuses its result.
 //!
 //! - **The start**: each patch the bilinearly blended Coons patch of its sides
 //!   ([`super::coons`]'s net), spokes and inner sides starting straight, at degree at least
@@ -98,7 +109,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::certificate::SpanBound;
 
 use super::coons::pair;
-use super::matched::StationsFn;
+use super::matched::{Station as SideStation, StationsFn};
 use super::n_sided::{edge_use, iso_edge};
 use super::{
     H, MAX_FILL_POINTS, MatchedAcross, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Side,
@@ -183,18 +194,16 @@ pub enum IsoLayout {
 }
 
 impl IsoLayout {
-    /// The layout of a loop whose sides start at a corner where `corners` says (the pin's
-    /// choice in `iso_fill`), `None` where there is none here.
+    /// The layout of a loop whose edges start at a corner where `corners` says (the pin's
+    /// choice in `iso_fill`), `None` where there is none here: with three or more corners
+    /// the sides run from corner to corner (of one edge or several), one patch on three or
+    /// four, patches about a centre on five or more; with fewer, four edges are a ring.
     #[must_use]
     pub fn of(corners: &[bool]) -> Option<IsoLayout> {
-        IsoLayout::from_counts(corners.len(), corners.iter().filter(|c| **c).count())
-    }
-
-    fn from_counts(sides: usize, corners: usize) -> Option<IsoLayout> {
-        match (sides, corners) {
-            (4, c) if c < 3 => Some(IsoLayout::Ring),
-            (3, 3) | (4, 4) => Some(IsoLayout::One),
-            (n, c) if n >= 5 && c == n => Some(IsoLayout::Centre),
+        match (corners.len(), corners.iter().filter(|c| **c).count()) {
+            (_, 3 | 4) => Some(IsoLayout::One),
+            (_, c) if c >= 5 => Some(IsoLayout::Centre),
+            (4, _) => Some(IsoLayout::Ring),
             _ => None,
         }
     }
@@ -304,24 +313,30 @@ fn iso_within(
     // The layout, from the loop alone (the pin's `loop_sides`): a corner where side k starts
     // is a turn of more than the corner turn.
     let turn = fmath::cos(spec.corner_turn);
-    let mut corners = 0usize;
+    let mut corner = Vec::with_capacity(n);
     for k in 0..n {
         let (Some(a), Some(b)) = (work.get((k + n - 1) % n), work.get(k)) else {
             return Err(defect("a corner's sides"));
         };
         let (d0, d1) = (on_work(a, 1.0)?.1, on_work(b, 0.0)?.1);
-        let corner = match (d0.normalized(), d1.normalized()) {
+        let is_corner = match (d0.normalized(), d1.normalized()) {
             (Some(x), Some(y)) => x.as_vec().dot(y.as_vec()) < turn,
             _ => true,
         };
-        corners += usize::from(corner);
+        corner.push(is_corner);
     }
-    let Some(layout) = IsoLayout::from_counts(n, corners) else {
+    let Some(layout) = IsoLayout::of(&corner) else {
         return Err(PatchError::Unsupported(PatchUnsupported::IsoLayout {
             sides: n,
-            corners,
+            corners: corner.iter().filter(|c| **c).count(),
         }));
     };
+    // The layout's sides: from corner to corner, of one edge or several.
+    let shares = loop_sides(&work, &corner);
+    let lw = shares
+        .iter()
+        .map(|side| side_curve(&work, side))
+        .collect::<Result<Vec<_>, _>>()?;
     // The highest continuity asked, from each side's middle (a side's continuity is one
     // along it): G1 with a face across, the jet's order with one.
     let mut order = 0usize;
@@ -333,15 +348,35 @@ fn iso_within(
     let degree = (order + 1).max(if spec.points.is_empty() { 1 } else { 2 });
     // The loop's size: the diagonal of its sides' control points' box (the pin's).
     let size = loop_size(&work);
-    let corners = corner_orders(&work, stations, size, spec.angle_tol)?;
+    // The corners' agreement, read at the sides' ends: a side's first edge's start and its
+    // last edge's end.
+    let corners = {
+        let mut ends = |k: usize, ts: &[f64]| -> Result<Vec<SideStation>, PatchError> {
+            let chain = shares.get(k).ok_or(defect("a side's edges"))?;
+            let mut out = Vec::with_capacity(ts.len());
+            for &t in ts {
+                let (sh, x) = if t <= 0.0 {
+                    (chain.first(), 0.0)
+                } else if t >= 1.0 {
+                    (chain.last(), 1.0)
+                } else {
+                    return Err(defect("a side's end"));
+                };
+                let sh = sh.ok_or(defect("a side's edge"))?;
+                out.extend(stations(sh.edge, &[x])?);
+            }
+            Ok(out)
+        };
+        corner_orders(&lw, &mut ends, size, spec.angle_tol)?
+    };
     let mut extra: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
     let mut spans = [1usize; 2];
     loop {
         stop.check().map_err(|_| PatchError::Stopped)?;
         budget.charge(1).map_err(PatchError::Exhausted)?;
-        let quilt = Quilt::new(layout, &work, &extra, degree)?;
+        let quilt = Quilt::new(layout, &lw, &extra, degree)?;
         let shared = !quilt.seams.is_empty();
-        let at = placed(sides, &work, &quilt, stations, &corners)?;
+        let at = placed(sides, &work, &lw, &shares, &quilt, stations, &corners)?;
         let fewest = |d: usize| {
             quilt
                 .patches
@@ -380,9 +415,17 @@ fn iso_within(
                         points: achieved.point_deviation,
                     }));
                 }
+                let angle = creased(&quilt, &shares)?;
+                if angle > spec.angle_tol {
+                    return Err(PatchError::Unsupported(PatchUnsupported::CrownCreases {
+                        angle,
+                    }));
+                }
                 (quilt, achieved)
             };
-            return finished(&quilt, &work, achieved, spans, cx, budget, stop);
+            return finished(
+                &quilt, &work, &lw, &shares, achieved, spans, cx, budget, stop,
+            );
         }
         if !refine {
             return Err(PatchError::Unsupported(PatchUnsupported::IsoShort {
@@ -395,10 +438,17 @@ fn iso_within(
     }
 }
 
-/// The sheet on the finished quilt and its sides' certified distances.
+/// The sheet on the finished quilt and its sides' certified distances, each given side's
+/// (`work`, one edge of the loop) on the patches of the layout's side (`sides`) it lies on.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the fill's parts, each read once"
+)]
 fn finished(
     quilt: &Quilt,
     work: &[Side],
+    sides: &[Side],
+    shares: &[Vec<Share>],
     achieved: IsoAchieved,
     spans: [usize; 2],
     cx: &mut Cx<'_>,
@@ -411,60 +461,36 @@ fn finished(
         .map(Patch::surface)
         .collect::<Result<Vec<_>, _>>()?;
     let accuracy = target(*cx.doc)?;
-    let p = |u: f64, v: f64| Point2::new(u, v);
     let surface = |k: usize| surfaces.get(k).ok_or(defect("a patch's surface"));
-    let n = work.len();
-    let mut bounds = Vec::with_capacity(n);
-    for (k, side) in work.iter().enumerate() {
-        let bound = match quilt.layout {
-            IsoLayout::One => {
-                let corners = [p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)];
-                let (Some(&a), Some(&b)) = (corners.get(k), corners.get((k + 1) % 4)) else {
-                    return Err(defect("a side's corners"));
-                };
-                side_bound(
-                    surface(0)?,
-                    side,
-                    [0.0, 1.0],
-                    [a, b],
-                    accuracy,
-                    budget,
-                    stop,
-                )?
-            }
-            IsoLayout::Ring => side_bound(
-                surface(k)?,
-                side,
-                [0.0, 1.0],
-                [p(0.0, 0.0), p(1.0, 0.0)],
-                accuracy,
-                budget,
-                stop,
-            )?,
-            IsoLayout::Centre => {
-                let a = side_bound(
-                    surface(k)?,
-                    side,
-                    [0.0, 0.5],
-                    [p(0.0, 0.0), p(1.0, 0.0)],
+    let n = sides.len();
+    // Each edge's distance from the patches it runs beside: the worst of its pieces'.
+    let mut bounds: Vec<Option<SpanBound>> = vec![None; work.len()];
+    for (k, chain) in shares.iter().enumerate() {
+        for run in side_runs(quilt, n, k)? {
+            for sh in chain {
+                let (lo, hi) = (sh.at[0].max(run.range[0]), sh.at[1].min(run.range[1]));
+                if lo >= hi {
+                    continue;
+                }
+                let edge = work.get(sh.edge).ok_or(defect("a side's edge"))?;
+                let bound = side_bound(
+                    surface(run.patch)?,
+                    edge,
+                    [sh.on_edge(lo), sh.on_edge(hi)],
+                    [run.uv_at(lo), run.uv_at(hi)],
                     accuracy,
                     budget,
                     stop,
                 )?;
-                let b = side_bound(
-                    surface((k + 1) % n)?,
-                    side,
-                    [0.5, 1.0],
-                    [p(0.0, 1.0), p(0.0, 0.0)],
-                    accuracy,
-                    budget,
-                    stop,
-                )?;
-                super::worse(a, b)
+                let slot = bounds.get_mut(sh.edge).ok_or(defect("an edge's bound"))?;
+                *slot = Some(slot.map_or(bound, |b| super::worse(b, bound)));
             }
-        };
-        bounds.push(bound);
+        }
     }
+    let bounds = bounds
+        .into_iter()
+        .map(|b| b.ok_or(defect("an edge on no patch")))
+        .collect::<Result<Vec<_>, _>>()?;
     let (body, faces, borders) = match quilt.layout {
         IsoLayout::One => {
             let surface = surfaces
@@ -473,12 +499,13 @@ fn finished(
                 .ok_or(defect("one patch's surface"))?;
             let domain = surface.domain();
             let made = face(&held(surface), &Bound::Box(domain), cx)?;
-            let borders = one_borders(&made.body, work)?;
+            let borders = one_borders(&made.body, sides)?;
             (made.body, vec![made.faces], borders)
         }
         IsoLayout::Ring => ring_sheet(&surfaces, *cx.doc)?,
         IsoLayout::Centre => centre_sheet(&surfaces, *cx.doc)?,
     };
+    let (body, borders) = by_edge(body, &borders, quilt, sides, shares, *cx.doc)?;
     Ok(Made {
         body,
         faces: IsoFaces {
@@ -490,6 +517,113 @@ fn finished(
             spans,
         },
     })
+}
+
+/// The sheet's border edges by given side (one edge of the loop), from the edges by side of
+/// the layout (`borders`, each run's in turn): a side of several edges has its sheet edges
+/// cut where its edges meet ([`Draft::split_edge`], on the sheet edge's own curve at its
+/// point nearest the joint), each piece the given side's it lies along.
+fn by_edge(
+    body: scx_brep::Brep,
+    borders: &[Vec<EdgeId>],
+    quilt: &Quilt,
+    sides: &[Side],
+    shares: &[Vec<Share>],
+    doc: Document,
+) -> Result<(scx_brep::Brep, Vec<Vec<EdgeId>>), PatchError> {
+    let count = shares.iter().map(Vec::len).sum::<usize>();
+    if shares.iter().all(|c| c.len() == 1) {
+        // Each side one edge: the side's edges are the edge's, in the given order.
+        let mut out = vec![Vec::new(); count];
+        for (chain, edges) in shares.iter().zip(borders) {
+            for sh in chain {
+                out.get_mut(sh.edge)
+                    .ok_or(defect("an edge's borders"))?
+                    .clone_from(edges);
+            }
+        }
+        return Ok((body, out));
+    }
+    let n = sides.len();
+    let mut draft = body.edit();
+    // Each sheet edge of the layout's sides with the range of the side it runs, in turn.
+    let mut pieces: Vec<Vec<(EdgeId, [f64; 2])>> = Vec::with_capacity(n);
+    for (k, (chain, edges)) in shares.iter().zip(borders).enumerate() {
+        let side = sides.get(k).ok_or(defect("a side"))?;
+        let runs = side_runs(quilt, n, k)?;
+        if runs.len() != edges.len() {
+            return Err(defect("a side's runs and edges"));
+        }
+        let mut cut = Vec::new();
+        for (run, &e) in runs.iter().zip(edges) {
+            let [lo, hi] = run.range;
+            let joints: Vec<f64> = chain
+                .iter()
+                .map(|sh| sh.at[1])
+                .filter(|g| lo < *g && *g < hi)
+                .collect();
+            if joints.is_empty() {
+                cut.push((e, [lo, hi]));
+                continue;
+            }
+            let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+                draft.edge(e).and_then(|g| g.shape().cloned())
+            else {
+                return Err(defect("a side's sheet edge"));
+            };
+            let given = PatchSide::new(curve, interval);
+            let start = on_work(side, lo)?.0;
+            let forward = given.curve.point(interval.min()).distance(start)
+                <= given.curve.point(interval.max()).distance(start);
+            let mut ts = Vec::with_capacity(joints.len());
+            for &g in &joints {
+                let f = fraction(&given, forward, on_work(side, g)?.0, (g - lo) / (hi - lo));
+                ts.push(interval.min() + (interval.max() - interval.min()) * f);
+            }
+            ts.sort_by(f64::total_cmp);
+            let mut along = Vec::with_capacity(ts.len() + 1);
+            let mut at = e;
+            for t in ts {
+                along.push(at);
+                at = draft
+                    .split_edge(at, t)
+                    .map_err(|_| defect("a side's sheet edge cut at a joint"))?
+                    .1;
+            }
+            along.push(at);
+            if !forward {
+                along.reverse();
+            }
+            let ends: Vec<f64> = core::iter::once(lo)
+                .chain(joints.iter().copied())
+                .chain(core::iter::once(hi))
+                .collect();
+            for (x, w) in along.into_iter().zip(ends.windows(2)) {
+                let [a, b] = w else {
+                    return Err(defect("a piece's ends"));
+                };
+                cut.push((x, [*a, *b]));
+            }
+        }
+        pieces.push(cut);
+    }
+    let body = finish_sheet(draft, doc)?;
+    let mut out = vec![Vec::new(); count];
+    for (chain, cut) in shares.iter().zip(&pieces) {
+        for sh in chain {
+            let mine = cut
+                .iter()
+                .filter(|(_, [a, b])| {
+                    let m = 0.5 * (a + b);
+                    sh.at[0] < m && m < sh.at[1]
+                })
+                .map(|(e, _)| *e);
+            out.get_mut(sh.edge)
+                .ok_or(defect("an edge's borders"))?
+                .extend(mine);
+        }
+    }
+    Ok((body, out))
 }
 
 /// One patch's face's edges by side: the edge whose ends are side `k`'s corners.
@@ -717,6 +851,226 @@ fn read(
         return Err(PatchError::Refused(PatchRefusal::Neighbour(k)));
     }
     Ok(got.into_iter().map(|s| (s.point, s.across)).collect())
+}
+
+/// A loop edge's share of a side of the layout (the pin's `SidePiece`): edge `edge` (a given
+/// side) over the side's working parameters `at`, its own working parameter running from 0
+/// to 1 over them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Share {
+    edge: usize,
+    at: [f64; 2],
+}
+
+impl Share {
+    /// The edge's working parameter at the side's `g`.
+    fn on_edge(&self, g: f64) -> f64 {
+        let [a, b] = self.at;
+        if g <= a {
+            0.0
+        } else if g >= b {
+            1.0
+        } else {
+            (g - a) / (b - a)
+        }
+    }
+}
+
+/// The layout's sides from the loop's edges (the pin's `loop_sides`): where three or more
+/// edges start at a corner (`corner[k]`), each side runs from a corner to the next, its edges
+/// laid on it in turn by their control polygons' lengths (any positive measure keeps the
+/// side exact; this keeps its speed near the edges' own); else each edge is a side.
+fn loop_sides(work: &[Side], corner: &[bool]) -> Vec<Vec<Share>> {
+    let n = work.len();
+    let corners: Vec<usize> = (0..n)
+        .filter(|k| corner.get(*k).copied().unwrap_or(true))
+        .collect();
+    if corners.len() < 3 {
+        return (0..n)
+            .map(|edge| {
+                vec![Share {
+                    edge,
+                    at: [0.0, 1.0],
+                }]
+            })
+            .collect();
+    }
+    let length = |k: usize| {
+        work.get(k)
+            .map_or(0.0, |s| {
+                s.rail
+                    .points()
+                    .windows(2)
+                    .map(|w| match w {
+                        [a, b] => Point3::from_array(*a).distance(Point3::from_array(*b)),
+                        _ => 0.0,
+                    })
+                    .sum::<f64>()
+            })
+            .max(f64::MIN_POSITIVE)
+    };
+    let mut sides = Vec::with_capacity(corners.len());
+    for (c, &first) in corners.iter().enumerate() {
+        let next = corners
+            .get((c + 1) % corners.len())
+            .copied()
+            .unwrap_or(first);
+        let count = (next + n - first - 1) % n + 1;
+        let chain: Vec<usize> = (0..count).map(|i| (first + i) % n).collect();
+        let total: f64 = chain.iter().map(|k| length(*k)).sum();
+        let mut from = 0.0;
+        let mut side = Vec::with_capacity(chain.len());
+        for (i, &edge) in chain.iter().enumerate() {
+            let to = if i + 1 == chain.len() {
+                1.0
+            } else {
+                from + length(edge) / total
+            };
+            side.push(Share {
+                edge,
+                at: [from, to],
+            });
+            from = to;
+        }
+        sides.push(side);
+    }
+    sides
+}
+
+/// A side of the layout as one working curve on `[0, 1]` (the pin's `side_curve`): its
+/// edges' working curves (each in standard form, its ends' weights 1) each raised to the
+/// highest degree among them and laid on its share, joined at knots of full multiplicity.
+/// A side of one edge is that edge's.
+fn side_curve(work: &[Side], side: &[Share]) -> Result<Side, PatchError> {
+    if let [one] = side {
+        return work.get(one.edge).cloned().ok_or(defect("a side's edge"));
+    }
+    let mut parts = Vec::with_capacity(side.len());
+    for sh in side {
+        parts.push(&work.get(sh.edge).ok_or(defect("a side's edge"))?.work);
+    }
+    let q = parts.iter().map(|c| c.degree()).max().unwrap_or(1);
+    let mut knots = vec![0.0; q + 1];
+    let mut points: Vec<H> = Vec::new();
+    for (i, (part, sh)) in parts.iter().zip(side).enumerate() {
+        let raised = if part.degree() < q {
+            part.elevate(q - part.degree())
+                .map_err(PatchError::Compatible)?
+        } else {
+            (*part).clone()
+        };
+        let [a, b] = sh.at;
+        let ks = raised.knots();
+        let interior = ks
+            .iter()
+            .skip(q + 1)
+            .take(ks.len().saturating_sub(2 * (q + 1)));
+        knots.extend(interior.map(|x| a + (b - a) * x));
+        // The joint's point is the previous piece's last.
+        points.extend(raised.points().iter().skip(usize::from(i > 0)).copied());
+        let last = i + 1 == side.len();
+        knots.extend(core::iter::repeat_n(
+            if last { 1.0 } else { b },
+            if last { q + 1 } else { q },
+        ));
+    }
+    let kv = KnotVector::new(q, knots).map_err(PatchError::Compatible)?;
+    let work = NurbsCurve::new(kv.clone(), points.clone(), None).map_err(PatchError::Compatible)?;
+    let rational = points.iter().any(|h| h[3] != 1.0);
+    let (xyz, weights): (Vec<[f64; 3]>, Vec<f64>) = points
+        .iter()
+        .map(|h| ([h[0] / h[3], h[1] / h[3], h[2] / h[3]], h[3]))
+        .unzip();
+    let rail =
+        NurbsCurve::new(kv, xyz, rational.then_some(weights)).map_err(PatchError::Compatible)?;
+    Ok(Side {
+        rail,
+        work,
+        rho: 1.0,
+    })
+}
+
+/// Where a side of the layout lies on the patches: a range of its working parameter on a
+/// patch's side, from one parameter of the patch to another, and how many stations the
+/// whole range takes.
+struct Run {
+    range: [f64; 2],
+    patch: usize,
+    uv: [Point2; 2],
+    count: usize,
+}
+
+impl Run {
+    /// The patch's parameter at the side's `g` in the range.
+    fn uv_at(&self, g: f64) -> Point2 {
+        let [lo, hi] = self.range;
+        let [a, b] = self.uv;
+        if g <= lo {
+            a
+        } else if g >= hi {
+            b
+        } else {
+            let f = (g - lo) / (hi - lo);
+            Point2::new(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+        }
+    }
+}
+
+/// Side `k` of the `n` sides' runs on the quilt's patches (module docs), in the side's order.
+fn side_runs(quilt: &Quilt, n: usize, k: usize) -> Result<Vec<Run>, PatchError> {
+    let p = |u: f64, v: f64| Point2::new(u, v);
+    Ok(match quilt.layout {
+        IsoLayout::One => {
+            let patch = quilt.patches.first().ok_or(defect("a patch"))?;
+            let corners = [p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(0.0, 1.0)];
+            let (Some(&a), Some(&b)) = (corners.get(k), corners.get((k + 1) % 4)) else {
+                return Err(defect("a side's corners"));
+            };
+            let kv = if k.is_multiple_of(2) {
+                &patch.ku
+            } else {
+                &patch.kv
+            };
+            vec![Run {
+                range: [0.0, 1.0],
+                patch: 0,
+                uv: [a, b],
+                count: station_count(kv),
+            }]
+        }
+        IsoLayout::Ring => {
+            let patch = quilt.patches.get(k).ok_or(defect("a ring patch"))?;
+            vec![Run {
+                range: [0.0, 1.0],
+                patch: k,
+                uv: [p(0.0, 0.0), p(1.0, 0.0)],
+                count: station_count(&patch.ku),
+            }]
+        }
+        IsoLayout::Centre => {
+            let next = (k + 1) % n;
+            let (a, b) = (
+                quilt.patches.get(k).ok_or(defect("a patch"))?,
+                quilt.patches.get(next).ok_or(defect("a patch"))?,
+            );
+            let half =
+                |kv: &KnotVector| ((station_count(kv) as f64) * 0.5).ceil().max(2.0) as usize;
+            vec![
+                Run {
+                    range: [0.0, 0.5],
+                    patch: k,
+                    uv: [p(0.0, 0.0), p(1.0, 0.0)],
+                    count: half(&a.ku),
+                },
+                Run {
+                    range: [0.5, 1.0],
+                    patch: next,
+                    uv: [p(0.0, 1.0), p(0.0, 0.0)],
+                    count: half(&b.kv),
+                },
+            ]
+        }
+    })
 }
 
 /// The point and unit tangent of side `side`'s working curve (homogeneous) at `s`.
@@ -1726,97 +2080,96 @@ fn on_quilt(layout: IsoLayout, n: usize, k: usize, s: f64) -> (usize, usize, f64
 fn placed(
     given: &[PatchSide],
     work: &[Side],
+    sides: &[Side],
+    shares: &[Vec<Share>],
     quilt: &Quilt,
     stations: &mut StationsFn<'_>,
     corners: &[usize],
 ) -> Result<Vec<Station>, PatchError> {
-    let n = work.len();
+    let n = sides.len();
     let mut out = Vec::new();
-    for (k, side) in work.iter().enumerate() {
-        // The pieces of the side on the patches' sides: its fractions, and how many
-        // stations each takes.
-        let pieces: Vec<([f64; 2], usize)> = match quilt.layout {
-            IsoLayout::One => {
-                let p = quilt.patches.first().ok_or(defect("a patch"))?;
-                let kv = if k % 2 == 0 { &p.ku } else { &p.kv };
-                vec![([0.0, 1.0], station_count(kv))]
-            }
-            IsoLayout::Ring => {
-                let p = quilt.patches.get(k).ok_or(defect("a ring patch"))?;
-                vec![([0.0, 1.0], station_count(&p.ku))]
-            }
-            IsoLayout::Centre => {
-                let (a, b) = (
-                    quilt.patches.get(k).ok_or(defect("a patch"))?,
-                    quilt.patches.get((k + 1) % n).ok_or(defect("a patch"))?,
-                );
-                let half =
-                    |kv: &KnotVector| ((station_count(kv) as f64) * 0.5).ceil().max(2.0) as usize;
-                vec![([0.0, 0.5], half(&a.ku)), ([0.5, 1.0], half(&b.kv))]
-            }
-        };
-        let given = given.get(k).ok_or(defect("a given side"))?;
-        // Whether the side runs its curve's way round the loop.
-        let start = on_work(side, 0.0)?.0;
-        let forward = given.curve.point(given.interval.min()).distance(start)
-            <= given.curve.point(given.interval.max()).distance(start);
-        for ([lo, hi], count) in pieces {
-            // Evenly in the side's working parameter (the pin's, its sides' own parameters),
-            // each asked of the caller at its fraction of the side.
-            let ws: Vec<f64> = (0..count)
-                .map(|i| lo + (hi - lo) * (i as f64 + 0.5) / count as f64)
-                .collect();
-            let mut xs = Vec::with_capacity(ws.len());
-            for &w in &ws {
-                xs.push(fraction(given, forward, on_work(side, w)?.0, w));
-            }
-            let found = read(stations, k, &xs)?;
-            for (&s, (_, across)) in ws.iter().zip(found) {
-                let Some(across) = across else { continue };
-                let (patch, on, t) = on_quilt(quilt.layout, n, k, s);
-                let Some(p) = quilt.patches.get(patch) else {
+    for (k, side) in sides.iter().enumerate() {
+        let chain = shares.get(k).ok_or(defect("a side's edges"))?;
+        // The side's runs on the patches' sides, each cut by the side's edges: as many
+        // stations on each piece as its share of the run asks (the pin's).
+        for run in side_runs(quilt, n, k)? {
+            let [lo, hi] = run.range;
+            for sh in chain {
+                let (lo_e, hi_e) = (sh.at[0].max(lo), sh.at[1].min(hi));
+                if lo_e >= hi_e {
                     continue;
+                }
+                let count = if lo_e == lo && hi_e == hi {
+                    run.count
+                } else {
+                    ((run.count as f64) * (hi_e - lo_e) / (hi - lo))
+                        .ceil()
+                        .max(2.0) as usize
                 };
-                let (uv, (du, dv, sign)) = station_on(on, t);
-                // Near a corner whose faces agree to less: the orders above not asked
-                // within the share, faded in over the next; not held where they clash.
-                let want = asked(&across);
-                let ask = Asked::near(
-                    want,
-                    [
-                        (corners.get(k).copied().unwrap_or(usize::MAX), s),
-                        (
-                            corners.get((k + 1) % n).copied().unwrap_or(usize::MAX),
-                            1.0 - s,
-                        ),
-                    ],
-                );
-                let clear = s > CORNER_SHARE && s < 1.0 - CORNER_SHARE && ask.full == want;
-                let (nrm, w) = (across.normal, across.leave);
-                let d = p.eval(uv, [du, dv])? * sign;
-                let slide = d.dot(nrm.cross(w));
-                let speed = (d.dot(d) - slide * slide).max(0.0).sqrt();
-                let tangent = on_work(side, s)?.1;
-                let tilt = tangent.normalized().map_or(0.0, |t| {
-                    fmath::asin(t.as_vec().dot(nrm).abs().clamp(0.0, 1.0))
-                });
-                out.push(Station {
-                    patch,
-                    side: on,
-                    uv,
-                    across: (du, dv, sign),
-                    normal: nrm,
-                    leave: w,
-                    jet: across.jet,
-                    order: ask.order(),
-                    full: ask.full,
-                    fade: ask.fade,
-                    clear,
-                    tilt,
-                    held: ask.held,
-                    speed,
-                    slide,
-                });
+                let edge = work.get(sh.edge).ok_or(defect("a side's edge"))?;
+                let given = given.get(sh.edge).ok_or(defect("a given side"))?;
+                // Whether the edge runs its curve's way round the loop.
+                let start = on_work(edge, 0.0)?.0;
+                let forward = given.curve.point(given.interval.min()).distance(start)
+                    <= given.curve.point(given.interval.max()).distance(start);
+                // Evenly in the side's working parameter (the pin's, its sides' own
+                // parameters), each asked of the caller at its fraction of the edge.
+                let ws: Vec<f64> = (0..count)
+                    .map(|i| lo_e + (hi_e - lo_e) * (i as f64 + 0.5) / count as f64)
+                    .collect();
+                let mut xs = Vec::with_capacity(ws.len());
+                for &w in &ws {
+                    let x = sh.on_edge(w);
+                    xs.push(fraction(given, forward, on_work(edge, x)?.0, x));
+                }
+                let found = read(stations, sh.edge, &xs)?;
+                for (&s, (_, across)) in ws.iter().zip(found) {
+                    let Some(across) = across else { continue };
+                    let (patch, on, t) = on_quilt(quilt.layout, n, k, s);
+                    let Some(p) = quilt.patches.get(patch) else {
+                        continue;
+                    };
+                    let (uv, (du, dv, sign)) = station_on(on, t);
+                    // Near a corner whose faces agree to less: the orders above not asked
+                    // within the share, faded in over the next; not held where they clash.
+                    let want = asked(&across);
+                    let ask = Asked::near(
+                        want,
+                        [
+                            (corners.get(k).copied().unwrap_or(usize::MAX), s),
+                            (
+                                corners.get((k + 1) % n).copied().unwrap_or(usize::MAX),
+                                1.0 - s,
+                            ),
+                        ],
+                    );
+                    let clear = s > CORNER_SHARE && s < 1.0 - CORNER_SHARE && ask.full == want;
+                    let (nrm, w) = (across.normal, across.leave);
+                    let d = p.eval(uv, [du, dv])? * sign;
+                    let slide = d.dot(nrm.cross(w));
+                    let speed = (d.dot(d) - slide * slide).max(0.0).sqrt();
+                    let tangent = on_work(side, s)?.1;
+                    let tilt = tangent.normalized().map_or(0.0, |t| {
+                        fmath::asin(t.as_vec().dot(nrm).abs().clamp(0.0, 1.0))
+                    });
+                    out.push(Station {
+                        patch,
+                        side: on,
+                        uv,
+                        across: (du, dv, sign),
+                        normal: nrm,
+                        leave: w,
+                        jet: across.jet,
+                        order: ask.order(),
+                        full: ask.full,
+                        fade: ask.fade,
+                        clear,
+                        tilt,
+                        held: ask.held,
+                        speed,
+                        slide,
+                    });
+                }
             }
         }
     }
@@ -2056,6 +2409,69 @@ fn crowned(
         }
     }
     Ok(quilt)
+}
+
+/// The largest turn of a patch's normal (radians) across the joints of the sides of several
+/// edges (each a knot of the patch's degree's multiplicity, [`side_curve`]), sampled along
+/// the joint's line through the patch from either side; 0 where there is none. The pin
+/// leaves this to its stitch's check (module docs).
+fn creased(quilt: &Quilt, shares: &[Vec<Share>]) -> Result<f64, PatchError> {
+    const SAMPLES: u32 = 32;
+    let n = shares.len();
+    let mut worst = 0.0_f64;
+    for (k, chain) in shares.iter().enumerate() {
+        let runs = side_runs(quilt, n, k)?;
+        for g in chain
+            .iter()
+            .map(|sh| sh.at[1])
+            .filter(|g| 0.0 < *g && *g < 1.0)
+        {
+            let Some(run) = runs.iter().find(|r| r.range[0] < g && g < r.range[1]) else {
+                // At a run's end: the joint is a corner of the patches, not inside one.
+                continue;
+            };
+            let patch = quilt
+                .patches
+                .get(run.patch)
+                .ok_or(defect("a run's patch"))?;
+            let at = run.uv_at(g);
+            // The joint's line runs across the side: u fixed where the side runs in u.
+            let axis = usize::from((run.uv[0].x - run.uv[1].x).abs() <= 0.0);
+            let knot = if axis == 0 { at.x } else { at.y };
+            for i in 1..SAMPLES {
+                let o = f64::from(i) / f64::from(SAMPLES);
+                let uv = if axis == 0 { [knot, o] } else { [o, knot] };
+                let mut below = [false; 2];
+                if let Some(b) = below.get_mut(axis) {
+                    *b = true;
+                }
+                let (Some(a), Some(b)) = (
+                    sided_normal(patch, uv, below)?,
+                    sided_normal(patch, uv, [false; 2])?,
+                ) else {
+                    continue;
+                };
+                if let Ok(turn) = a.angle_between(b) {
+                    worst = worst.max(turn);
+                }
+            }
+        }
+    }
+    Ok(worst)
+}
+
+/// The patch's normal at `uv` approached from below in the directions `below` (none where
+/// its derivatives are parallel: a pole).
+fn sided_normal(patch: &Patch, uv: [f64; 2], below: [bool; 2]) -> Result<Option<Vec3>, PatchError> {
+    let d = |d: [usize; 2]| -> Result<Vec3, PatchError> {
+        let row = patch.row(uv, d, below)?;
+        patch
+            .basis
+            .apply(&patch.net, &row, |p| *p)
+            .map_err(|_| defect("a tensor row's value"))
+    };
+    let n = d([1, 0])?.cross(d([0, 1])?);
+    Ok(n.normalized().map(scx_num::math::UnitVec3::as_vec))
 }
 
 /// The derivatives `[c', c'', ..., c^(order)]` of the linkage curve leaving a station across

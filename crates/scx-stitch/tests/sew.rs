@@ -1050,3 +1050,122 @@ fn each_sheets_own_cut_is_sewn_and_named_in_the_result() {
         "two rings",
     );
 }
+
+/// The square `[0, 10]²` in `z = 0` with its corner at `(10, 0)` cut by a short edge from
+/// `(10, 0)` to `(10, d)`, a 200-degree arc bulging out of the square: `1.77 d` long, its
+/// farthest point `d / sin(100 deg)` from either end. (A line that short is no edge a
+/// finished body holds: shorter than the zone.)
+fn notched_square(d: f64) -> Brep {
+    use scx_brep::{Draft, EdgeUse, LoopRecord, RegionId, UseGeom};
+    use scx_curve::Circle;
+    use scx_num::vector2d::Point2;
+    let doc = Document::default();
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let pts = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(10.0, 0.0, 0.0),
+        Point3::new(10.0, d, 0.0),
+        Point3::new(10.0, 10.0, 0.0),
+        Point3::new(0.0, 10.0, 0.0),
+    ];
+    let mut dr = Draft::new();
+    let shell = dr.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let vs = pts.map(|p| dr.add_vertex(VertexRecord::new(p)).unwrap());
+    let line = |p: Point3, q: Point3| (Curve::Line(Line::new(p, q - p).unwrap()), 1.0);
+    let half = 100.0_f64.to_radians();
+    // Centre off the chord's middle, out of the square, so the arc runs -100..100 degrees.
+    let r = 0.5 * d / scx_num::fmath::sin(half);
+    let c = Point3::new(10.0 - r * scx_num::fmath::cos(half), 0.5 * d, 0.0);
+    let circle = Circle::new(
+        Frame::new(c, z, x).unwrap(),
+        Length::from_mm(r),
+        Sense::Forward,
+    );
+    let arc = Curve::Circle(circle.unwrap());
+    let mut uses = Vec::new();
+    for k in 0..5 {
+        let (curve, interval) = if k == 1 {
+            (arc.clone(), Extent1d::new(-half, half).unwrap())
+        } else {
+            let (c, hi) = line(pts[k], pts[(k + 1) % 5]);
+            (c, Extent1d::new(0.0, hi).unwrap())
+        };
+        let e = dr
+            .add_edge(EdgeGeom::new(
+                EdgeShape::Curve { curve, interval },
+                [vs[k], vs[(k + 1) % 5]],
+            ))
+            .unwrap();
+        uses.push(EdgeUse::new(
+            e,
+            Sense::Forward,
+            UseGeom::Point(Point2::ORIGIN),
+        ));
+    }
+    let f = dr
+        .add_face(FaceRecord::new(
+            Surface::Plane(Plane::new(Frame::new(Point3::ORIGIN, z, x).unwrap())),
+            [shell, shell],
+            vec![LoopRecord::new(uses)],
+        ))
+        .unwrap();
+    dr.write_pcurves(f, &doc).unwrap();
+    finish(dr)
+}
+
+/// A sheet's own open edge shorter than twice the distance of its ends, which lie within
+/// coincidence, is squeezed away (the pin's `glue_or_squeeze`, squeeze on in
+/// `StitchIntoSolid` and `StitchFaces`; before, scx glued it into a loop at one vertex):
+/// its ends are one vertex, the square keeps four edges and its area 100 (closed form), and
+/// the check finds nothing.
+#[test]
+fn a_sheets_own_short_open_edge_is_squeezed_into_one_vertex() {
+    let zone = 1.0e-5;
+    let sq = notched_square(0.9 * zone);
+    assert_eq!(counts(&sq), [1, 1, 5, 5]);
+    let s = with_cx(|cx| sew(&sq, Want::Sheets, cx)).unwrap();
+    let b = &s.done.body;
+    assert_eq!(counts(b), [1, 1, 4, 4]);
+    assert_eq!(s.open.len(), 4);
+    assert_eq!(s.report.identified.len(), 1);
+    assert!(s.report.joined.is_empty());
+    close(surface_area(b), 100.0, "square area");
+    // The arc lies within the zone of either end: no raise.
+    assert!(b.vertices().all(|v| v.accuracy().is_none()));
+    let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Stitched)).unwrap();
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
+}
+
+/// A squeezed arc that bulges past its ends' distance grows the merged vertex's accuracy to
+/// its farthest point, the arc's diameter `d / sin(100 deg)` from either end (closed form;
+/// the certified enclosure is at least that and a little more).
+#[test]
+fn a_squeezed_arc_grows_the_vertex_to_its_farthest_point() {
+    let zone = 1.0e-5;
+    let d = 0.995 * zone;
+    let far = d / scx_num::fmath::sin(100.0_f64.to_radians());
+    assert!(far > zone);
+    let sq = notched_square(d);
+    let s = with_cx(|cx| sew(&sq, Want::Sheets, cx)).unwrap();
+    let b = &s.done.body;
+    assert_eq!(counts(b), [1, 1, 4, 4]);
+    let raised: Vec<f64> = b
+        .vertices()
+        .filter_map(|v| v.accuracy().map(|r| r.acc.length().mm()))
+        .collect();
+    assert_eq!(raised.len(), 1, "{raised:?}");
+    assert!(
+        (far..=1.3 * far).contains(&raised[0]),
+        "{raised:?} vs {far}"
+    );
+    close(surface_area(b), 100.0, "square area");
+    let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Stitched)).unwrap();
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
+}

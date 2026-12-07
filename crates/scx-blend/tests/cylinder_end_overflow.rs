@@ -1,0 +1,189 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's #26204 (#26203): a round whose overflow runs past the edge of its face and
+//! reaches a cylindrical end face is cut by that cylinder continued, not refused for an end
+//! face that is not planar (the pin refused `CliffEndFaceNotPlanar` before). Each case
+//! against the pin test's closed form.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use scx_blend::{BlendAsk, Size, blend};
+use scx_bodyq::closest_to_point;
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The edge of `b` nearest `p`.
+fn edge_at(b: &Brep, p: [f64; 3]) -> EdgeId {
+    let edges: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+    let at = Point3::new(p[0], p[1], p[2]);
+    let near = closest_to_point(b, &[], &edges, at, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .unwrap();
+    assert!(near.distance.mm() < 1e-6, "{p:?}: {near:?}");
+    match near.member {
+        scx_brep::Entity::Edge(e) => e,
+        other => panic!("{p:?}: {other:?}"),
+    }
+}
+
+fn frame(o: [f64; 3]) -> Frame {
+    Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+/// A block at the origin `size` large, less the upright cylinder of `radius` about
+/// `(axis[0], axis[1])` through it.
+fn block_less_cylinder(size: [f64; 3], axis: [f64; 2], radius: f64) -> Brep {
+    let block = with_cx(|cx| {
+        scx_make::block(
+            &frame([0.0; 3]),
+            [mm(size[0]), mm(size[1]), mm(size[2])],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let cylinder = with_cx(|cx| {
+        scx_make::cylinder(
+            &frame([axis[0], axis[1], -1.0]),
+            mm(radius),
+            mm(size[2] + 2.0),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    with_cx(|cx| boolean(&block, &cylinder, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// Rounds edge `at` of `body` by `r`: one solid, its volume `want` to 1e-10 relative.
+fn rounds_to(body: &Brep, at: [f64; 3], r: f64, want: f64) -> Result<(), String> {
+    let ask = BlendAsk {
+        edges: vec![edge_at(body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let made = with_cx(|cx| blend(body, &[ask], cx))
+        .map_err(|e| format!("r {r}: {e:?}"))?
+        .done
+        .body;
+    let class = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap().class);
+    let got = vol(&made);
+    if class != Class::Solid || (got - want).abs() > 1e-10 * want {
+        return Err(format!("r {r}: {class:?}, volume {got}, want {want}"));
+    }
+    Ok(())
+}
+
+/// Simpson's rule on `n` (even) steps.
+fn simpson(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
+    let h = (b - a) / f64::from(n);
+    let mut s = f(a) + f(b);
+    for i in 1..n {
+        s += f(a + h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    s * h / 3.0
+}
+
+/// The pin's `issue_2401_refusal_sizes` (and, with SolidCraft's arguments,
+/// `round_past_its_wall_on_the_continued_wall`'s `a_round_ending_on_a_curved_face_is_cut_by_it_continued`):
+/// a 10 x 20 x 30 box whose end y = 20 is cut by an upright cylinder of radius 12 about
+/// (5, 30), its top edge x = 10, z = 30 rounded `r`. Past r = 10 the rail on the top runs off
+/// its far edge x = 0 (a cliff overflow) and reaches the cylindrical end. The box less the
+/// cylinder's cut less the round's corner section (`r - sqrt(r^2 - (x - 10 + r)^2)` high at
+/// x, from x = 0 past r = 10) along y from 0 to the cylinder, `y = 30 - sqrt(144 - (x - 5)^2)`.
+#[test]
+fn an_overflow_past_a_cylindrical_end_is_cut_by_the_cylinder_continued() {
+    let end_at = |x: f64| 30.0 - (144.0 - (x - 5.0) * (x - 5.0)).sqrt();
+    let want = |r: f64| {
+        let n = 4000;
+        let cut = simpson(|x| (20.0 - end_at(x)) * 30.0, 0.0, 10.0, n);
+        let from = fmath::asin(((r - 10.0) / r).max(0.0));
+        let removed = simpson(
+            |t| {
+                let x = 10.0 - r + r * fmath::sin(t);
+                (r - r * fmath::cos(t)) * end_at(x) * r * fmath::cos(t)
+            },
+            from,
+            core::f64::consts::FRAC_PI_2,
+            n,
+        );
+        6000.0 - cut - removed
+    };
+    let body = block_less_cylinder([10.0, 20.0, 30.0], [5.0, 30.0], 12.0);
+    let failed: Vec<String> = [6.0, 9.9, 10.01, 12.0]
+        .into_iter()
+        .filter_map(|r| rounds_to(&body, [10.0, 9.0, 30.0], r, want(r)).err())
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The pin's `wr631_cliff_overflow_construction`
+/// `an_overflow_past_a_cylindrical_end_is_cut_by_the_cylinder_continued`: a 40 x 20 x 10 box
+/// less an upright cylinder of radius 30 about (-25, 10), its top edge at y = 20 rounded 12,
+/// past the 10 high side. Across the edge the round's section at y is the column above its
+/// arc about (y, z) = (20 - r, 10 - r), from the cylinder's end `x = -25 + sqrt(900 - (y -
+/// 10)^2)` to x = 40 (the pin's closed form, 6004.70440429 at R12).
+#[test]
+fn an_overflow_of_a_cliff_past_a_cylindrical_end_is_cut_by_the_cylinder_continued() {
+    let want = |r: f64| {
+        let n = 4000;
+        let end = |y: f64| -25.0 + (900.0 - (y - 10.0) * (y - 10.0)).sqrt();
+        let cut = simpson(|y| end(y) * 10.0, 0.0, 20.0, n);
+        let height =
+            |y: f64| 10.0 - (10.0 - r + (r * r - (y - 20.0 + r) * (y - 20.0 + r)).sqrt()).max(0.0);
+        let column = |y: f64| height(y) * (40.0 - end(y));
+        let bottom = 20.0 - r + (r * r - (r - 10.0) * (r - 10.0)).sqrt();
+        let removed = simpson(column, 20.0 - r, bottom, n) + simpson(column, bottom, 20.0, n);
+        8000.0 - cut - removed
+    };
+    assert!(
+        (want(12.0) - 6_004.704_404_29).abs() < 1e-6,
+        "{}",
+        want(12.0)
+    );
+    let body = block_less_cylinder([40.0, 20.0, 10.0], [-25.0, 10.0], 30.0);
+    rounds_to(&body, [30.0, 20.0, 10.0], 12.0, want(12.0)).unwrap();
+}
