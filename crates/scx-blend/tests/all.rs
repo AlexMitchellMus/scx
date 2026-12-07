@@ -54,6 +54,7 @@ mod curved_setback;
 mod cusp_chain;
 mod cut_bar_chamfer;
 mod cylinder_cliff;
+mod cylinder_end_overflow;
 mod delete_chamfer;
 mod edge_contact;
 mod edge_turns;
