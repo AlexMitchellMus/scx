@@ -1035,14 +1035,19 @@ fn as_asked(s: &Surface) -> (Cow<'_, Surface>, f64) {
         // slice 1"); "Asks apart" and the intersector's hulls over each ask's boxes alone
         // took most of that back (docs/research/88 "check-cross-perf1 slice 1").
         Surface::Procedural(p) => match (p.exact_net(), p.definition()) {
-            (Some(net), _) => (Cow::Owned(Surface::Nurbs(Arc::new(net.clone()))), 0.0),
+            // The copy shares the face's net's hulls, built once for the face, not once a pair
+            // (SD48).
+            (Some(net), _) => (
+                Cow::Owned(Surface::Nurbs(Arc::new(net.clone_with_hulls()))),
+                0.0,
+            ),
             // perf: a revolution's or an extrusion's pairs were refused at once; now they
             // are asked (row PF1620, docs/research/88 "check14 slice 1", "check16 slice 2").
             (None, Definition::Revolution(_) | Definition::Extrusion(_))
                 if p.bound().is_finite() =>
             {
                 (
-                    Cow::Owned(Surface::Nurbs(Arc::new(p.net().clone()))),
+                    Cow::Owned(Surface::Nurbs(Arc::new(p.net().clone_with_hulls()))),
                     p.bound(),
                 )
             }
