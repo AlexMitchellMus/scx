@@ -70,6 +70,7 @@ mod pin_move_pm1_8c_d;
 mod reblend_beside_boss;
 mod relations;
 mod repin_shells;
+mod shell_corner_lobes;
 mod shell_cut_ball;
 mod shell_drilled_tip;
 mod shell_gist_1207;

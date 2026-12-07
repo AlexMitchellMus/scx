@@ -28,7 +28,7 @@
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -271,12 +271,13 @@ fn dipped_shell(dip: f64, t: f64) -> (Result<Brep, OffsetError>, f64) {
     (made.map(|d| d.body), want)
 }
 
-fn builds(dip: f64, t: f64) {
+fn builds(dip: f64, t: f64) -> Brep {
     let (made, want) = dipped_shell(dip, t);
     let s = made.unwrap_or_else(|e| panic!("{dip} {t}: {e:?}"));
     assert_eq!(class(&s), Class::Solid);
     let got = vol(&s);
     assert!((got - want).abs() <= 1e-9 * want, "{dip} {t}: {got} {want}");
+    s
 }
 
 /// The top's patch is flat on the face, so a wall thinner than the patch's least radius of
@@ -295,20 +296,51 @@ fn a_shell_under_a_patch_that_bends_off_the_face_builds() {
     builds(2.0, 2.0);
 }
 
-/// Under a dip of 4 at a wall of 2 the margin (about 13 a side) takes the fit over so much
-/// of the continuation that it stops at its cap past the aim (`Uncertified`), though the
-/// fold over the face's box is clear: the margin's size is the rest of row `PF1908`.
+/// Under a dip of 4 at a wall of 2 the margin took the fit over so much of the continuation
+/// that it stopped at its cap past the aim (`Uncertified`), though the fold over the face's
+/// box is clear: each 45 degree corner counted the distance of its offset corner's foot, 6.83
+/// from the vertex, though an inset's foot lies on the face (row `PF1908`, the 12-07 ruling:
+/// a side's margin counts a corner only where its foot lands off the face).
+///
+/// The cavity's ceiling is the face's offset met by its walls' offsets: every point of its
+/// boundary lies over the triangle itself (inside the inset by 2 between the walls, x and y
+/// at least 2, x + y at most 10 - 2 sqrt 2), so within the face's own box, inside any
+/// margin; the net the margin sizes covers every meet.
 #[test]
-#[ignore = "PF1908: the margin's fit"]
 fn a_shell_under_a_deep_dip_off_the_face_builds() {
-    builds(4.0, 2.0);
+    let s = builds(4.0, 2.0);
+    let ceiling: Vec<_> = s
+        .faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Nurbs(_))
+                && f.bounding_box().is_some_and(|b| b.max().z < 4.0)
+        })
+        .collect();
+    assert_eq!(ceiling.len(), 1);
+    let tol = 1e-6;
+    let mut samples = 0;
+    for u in ceiling[0].loops().flat_map(scx_brep::Loop::uses) {
+        let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+            continue;
+        };
+        for i in 0..=16 {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 16.0;
+            let p = curve.point(t);
+            assert!((p.z - 3.0).abs() <= tol, "{p:?}");
+            assert!(p.x >= 2.0 - tol && p.y >= 2.0 - tol, "{p:?}");
+            assert!(p.x + p.y <= 10.0 - 2.0 * 2f64.sqrt() + tol, "{p:?}");
+            samples += 1;
+        }
+    }
+    assert!(samples >= 3 * 17);
 }
 
-/// Under a dip of 2 at a wall of 3 the fold lies in the face's box (radius 2.95 at
-/// (10, 7.3)) but off the triangle: the pin's fold test reads the face's own part of its box
-/// (#20961, `TrimmedFace`) and builds; scx refuses `WallTooThin`, room 2.95.
+/// Under a dip of 4 at a wall of 2.5 the offset folds in the face's box (radius 2.42 at
+/// (10, 7.3)) but off the triangle, whose inset (inradius 10 / (2 + sqrt 2) = 2.93) still
+/// leaves a cavity: the pin's fold test reads the face's own part of its box (#20961,
+/// `TrimmedFace`) and builds; the fold over the whole box refused `WallTooThin`, room 2.42
+/// (row `PF1908`). (A dip of 2 folds only past a wall of 2.95, past the inradius: no cavity.)
 #[test]
-#[ignore = "PF1908: the face's own region (#20961)"]
 fn a_shell_under_a_dip_in_the_face_box_but_off_the_face_builds() {
-    builds(2.0, 3.0);
+    let _ = builds(4.0, 2.5);
 }
