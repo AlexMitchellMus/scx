@@ -56690,6 +56690,74 @@ edgeuse periodic adapters were moved by ledger-offset-6 before this slice).
 
 sampled: none new. retries: none. slow-downs: none (tests and ledger; one doc line in
 scx-surface). solidcore bugs: none. pin-shape: none.
+
+## ledger-nurbs-3 port slice 1 as built (12-06, area-ledger-nurbs3-1): PF1882, the curve check on every NURBS edge
+
+The pin's body check runs `BSplineCurve::assert_valid_on_edge` on every edge's B-spline
+(`validation::assert_valid::edge::edge_curve_check`, with `edge_ends` naming the ends where the
+edge's faces are tangent). scx had the curve half (`scx_curve::ShapeCheck`, nurbs slice 2) and
+nothing calling it. Now:
+
+- `scx_check::curves::run` (new), under `Scope::Full`, after the trims: each edge whose curve is
+  `Curve::Nurbs` runs `ShapeCheck` with `tangent_ends` from `trims::faces_tangent` (now
+  `pub(crate)`, taking the edge) at the interval's ends. A proved failure is
+  `Finding::CurveShape { edge, test, at }` (the pin's test number by `ShapeTest::pin_test`); an
+  open test, a spent share, a refused search or a piece that cannot be cut is
+  `Undecided::CurveShape { edge, open: ShapeOpen }`. The edges share what is left of the budget in
+  turn, as `radial::run`. Only NURBS edges are read: a body of lines, arcs and procedural curves
+  costs what it did.
+- `p3::zero_speed_radius_stretch` -> `scx_curve::zero_speed_stretch<D>` (new, public): one
+  generic reading for the 2D trim (`scx_check::trims::stretch`) and the 3D curve
+  (`ShapeCheck::stretch`), the two copies nurbs slice 2 left (its "unify later").
+
+Differences from the pin, on purpose:
+
+- **The curve's whole spans over the edge's interval, not the whole curve.** The pin checks
+  the edge's whole curve. An scx edge may run over part of a shared curve (a profile's closed
+  rim, one edge per side, corners at knots outside each edge): reading the whole curve failed
+  each side for test 8 at a corner it does not have
+  (`chamfer_loft_seam::every_crease_chamfer_checks_clean_at_full_scope`, edges 0/3/6/9). Nor
+  is the piece cut at the interval: an interval a rounding off a knot (1e-15 to 5e-9 in
+  `sweep_corner_faces`, `pin_move_2b`, `nurbs::a_tube_is_read_as_a_cylinder...`) left a sliver
+  span that failed tests 3 or 15 for a cut the check made. The piece is the smallest run of the
+  curve's own spans holding the interval (`curves::spans_over`, no knot added); an end of it is
+  a tangent end only where it is the edge's end.
+- **Test 12 reads only where the speed is not proved at least the tolerance.** A traced contact
+  line (cubic Hermite, double knots, near arc-length speed) has `SpeedRate` near zero at the
+  rounding along every span; the certified zero search halved each span without end (probe:
+  a 236-span blend edge of `keep_features::cones_are_kept` ran out of 20 000 units on every
+  span, 2M on the curve in 36 s; the keep_features tests went from under 25 s to past 180 s).
+  `Run::slow_pieces` now cuts the run at its knots and proves each span's speed at least `tol`
+  from the hodograph hull (`enclose_derivs_over`) along the span's middle direction; the rate
+  search runs only on the spans left. A stationary place where the speed is at least `tol` was
+  passed over anyway, so a proved answer is unchanged; the same edge now takes 472 units, 4 ms.
+  The first rate reading in each searched stretch is taken from the stretch's start (no zero
+  lies between it and the zero before), so its sign is the pin's.
+
+Tests: scx-check tests/curve_shape.rs (4, new): a block edge as a NURBS line of degree 1 and 2
+passes; coincident start / end poles on a block edge fail tests 3 / 4 under Full only, nothing
+under Import; the same poles on a cylinder's seam are a tangent end (test 3 passed over) and the
+straight curve's radius fails test 14 at the start; an edge whose interval starts a few
+roundings below a knot of a longer NURBS line is clean (no sliver).. Changed on purpose:
+scx-difftest `t_booleans::a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid` now holds
+four full-scope findings, not two: its two sampled `TrimShape` `Sharp` trims, and a test 14
+(`Radius`) `CurveShape` on each of the same two edges at the same place (edge parameters agree
+to 1e-5): the turn the rounding made, read on the 3D curve as the pin's edge check reads it.
+None removed. Run green:
+the scx-blend/boolean/make/offset/local/repair tests that check at Full scope (1130 with
+scx-curve and scx-check, all pass).
+
+Cost (side-channel timing, not committed; the scx-blend, boolean and make tests that check at
+Full scope, 548 checks on the branch): the curve pass took 4.24 s of 490 s of check time
+(0.9%), at most 1.48 s in one check (a 30 s check, 8 000 units of 128 000). Only `check` at
+`Scope::Full` runs it (tests, the bench corpus); no op calls it, so no op's cost changes
+(t_rig unaffected). The pin runs the same test on every edge curve in its body check; its cost
+is not measured here.
+
+sampled: the tangent-end stretch reading (floating, owed `Owed::TrimShape`, existing; it only
+passes readings over). retries: none. slow-downs: none on any op; the Full-scope check gains
+the pass above (0.9%). solidcore bugs: none new. pin-shape: none (the WR-668 stretch is one
+generic helper now, closing nurbs slice 2's two copies).
 ### ledger-ops-6 port slice 1 as built (12-06): analytic rings in the extended closure
 
 PF1239, `trim::remove_extending_neighbours` (the ops entry to the pin's `ext_surface_rebuild`), `scx_local::delete::extended`.
