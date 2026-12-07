@@ -101,7 +101,7 @@ fn assert_valid(b: &Brep) {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
-/// Every span's bound is proved within `tol`, and no wall raised.
+/// Every span's bound is proved within `tol` (else the loft is refused at the cap).
 fn assert_certified(m: &scx_make::Made<LoftFaces>, rails: usize, tol: f64) {
     let cert = &m.faces.certificate;
     assert_eq!(cert.spans.len(), rails * (cert.wires - 1));
@@ -117,7 +117,6 @@ fn assert_certified(m: &scx_make::Made<LoftFaces>, rails: usize, tol: f64) {
             b.mm()
         );
     }
-    assert!(cert.raised.is_empty(), "{:?}", cert.raised);
 }
 
 /// The largest distance from `samples + 1` points along `rail` to the walls of `m`.

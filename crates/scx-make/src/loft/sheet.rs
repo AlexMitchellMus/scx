@@ -1090,7 +1090,6 @@ fn written(
                 through,
                 wires: rows.len(),
                 spans: Vec::new(),
-                raised: Vec::new(),
             },
         });
         edges.push(cells.rows);
