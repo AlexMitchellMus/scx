@@ -56965,3 +56965,12 @@ through both ends, and the replacement refuses the gap (`GapDoesNotClose`, read 
   `scx_offset::strip` (the strip is deleted before the offset). The same file pair in
   `offset_geometry_creation` (`strip_rails`, `collapsed_rail`) is ledger-offset-9's.
 - pin-shape: none.
+
+## ledger-offset-11 port slice 2 as built (12-06)
+
+Ledger only. Rows left partial by the repin whose deltas earlier slices already decided, back to
+ported: `p1::seams_onto_iso_curves` and `p1::seam_iso_curve` (#26315: the closed-rim moves
+not-needed, ledger-offset-8 slice 1), `reach::edge_interval_maximum_to` (#26769: a field rename
+only), `p2::opening_tube` (#25614: `refuse_closing_opening` ported, ledger-offset-5 slice 1,
+PF1867). sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none.
+pin-shape: none.
