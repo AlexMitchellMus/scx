@@ -301,10 +301,17 @@ pub(crate) fn planar_fill(
     }
     let rows = round_rows(sides, tolerance)?;
     let ngon = Polygon::new(sides.len());
+    // Pinning quintic spring curves adds up to 6 independent constraints per face; starting at
+    // degree ACROSS + 1 (6) keeps thin-plate bending energy from being over-constrained.
+    let min_degree = if face_springs(sides).iter().any(Option::is_some) {
+        ACROSS + 1
+    } else {
+        ACROSS
+    };
     let mut turned_back = false;
     // the least degree that built without the shape asked
     let mut built: Option<PlanarFill> = None;
-    for degree in ACROSS..=MOST {
+    for degree in min_degree..=MOST {
         work.unit()?;
         let maps = maps(&rows, &ngon, degree)?;
         let Some(nets) = fair(sides, &maps, tolerance)? else {
@@ -396,12 +403,14 @@ fn face_springs(sides: &[FillSide]) -> Vec<Option<(f64, f64, [Point3; 3])>> {
         .collect()
 }
 
-/// The first three rows of each setback patch: its round's position and derivatives along its
-/// edge at the end section. Where both rails of a round converge ahead on their faces, the
-/// step is capped to the exact de Casteljau half-curve step (`3/16` of the shorter rail
-/// distance to the rail intersection) so the spring curves stay strictly inside the rails.
-fn round_rows(sides: &[FillSide], tolerance: f64) -> Result<Vec<[Vec<[f64; 4]>; 3]>, FillError> {
-    let springs = face_springs(sides);
+/// Computes the per-side `(step_low, step_high)` setback step lengths on each round's two
+/// faces. Where a rail converges ahead on its face, its end takes the exact de Casteljau
+/// half-curve step (`3/16` of the rail distance to the rail intersection); otherwise it falls
+/// back to the default `(middle - centre).length() / 5.0`.
+fn round_steps(
+    sides: &[FillSide],
+    springs: &[Option<(f64, f64, [Point3; 3])>],
+) -> Result<Vec<(f64, f64)>, FillError> {
     let middles = sides
         .iter()
         .map(|s| {
@@ -416,22 +425,69 @@ fn round_rows(sides: &[FillSide], tolerance: f64) -> Result<Vec<[Vec<[f64; 4]>; 
     #[allow(clippy::cast_precision_loss)] // the count of a corner's rounds
     let centre = middles.iter().fold(Vec3::ZERO, |a, &m| a + m) / sides.len() as f64;
     let n = sides.len();
+    let mut steps = Vec::with_capacity(n);
+    for (m, &middle) in middles.iter().enumerate() {
+        let base = (middle - centre).length() / 5.0;
+        let step_low = match springs.get(m).copied().flatten() {
+            Some((s_low, _, _)) => 0.1875 * s_low,
+            None => base,
+        };
+        let step_high = match springs.get((m + 1) % n).copied().flatten() {
+            Some((_, t_high, _)) => 0.1875 * t_high,
+            None => base,
+        };
+        steps.push((step_low, step_high));
+    }
+    Ok(steps)
+}
+
+/// The first three rows of each setback patch: its round's position and derivatives along its
+/// edge at the end section. When `step_low != step_high`, the step varies linearly in `v`
+/// (raising the section degree by 1) so each rail matches its own face's exact `3/16`
+/// de Casteljau step while preserving exact G2 continuity (`S_u || toward`, `S_uu = 0`).
+fn round_rows(sides: &[FillSide], tolerance: f64) -> Result<Vec<[Vec<[f64; 4]>; 3]>, FillError> {
+    let springs = face_springs(sides);
+    let steps = round_steps(sides, &springs)?;
+    let n = sides.len();
     let mut out = Vec::with_capacity(n);
-    for (m, ((side, planes), &middle)) in with_next(sides).zip(&middles).enumerate() {
-        let mut step_len = (middle - centre).length() / 5.0;
-        if let (Some((s_low, _, _)), Some((_, t_high, _))) = (
-            springs.get(m).copied().flatten(),
-            springs.get((m + 1) % n).copied().flatten(),
-        ) {
-            step_len = step_len.min(0.1875 * s_low.min(t_high));
-        }
-        let step = side.toward * step_len;
+    for ((side, planes), (step_low, step_high)) in with_next(sides).zip(steps) {
+        let d0 = side.toward * step_low;
+        let d1 = side.toward * step_high;
         let moved = |times: f64| -> Vec<[f64; 4]> {
-            let d = step * times;
-            side.section
-                .iter()
-                .map(|&[x, y, z, w]| [x + d.x * w, y + d.y * w, z + d.z * w, w])
-                .collect()
+            if (step_low - step_high).abs() <= 1e-12 * step_low.max(step_high).max(1.0) {
+                let d = d0 * times;
+                return side
+                    .section
+                    .iter()
+                    .map(|&[x, y, z, w]| [x + d.x * w, y + d.y * w, z + d.z * w, w])
+                    .collect();
+            }
+            let q = side.section.len().saturating_sub(1);
+            let q1 = (q + 1) as f64;
+            let mut row = Vec::with_capacity(q + 2);
+            for k in 0..=q + 1 {
+                let a = (q + 1 - k) as f64 / q1;
+                let b = k as f64 / q1;
+                let h_cur = side.section.get(k).copied().unwrap_or([0.0; 4]);
+                let h_prev = k
+                    .checked_sub(1)
+                    .and_then(|j| side.section.get(j).copied())
+                    .unwrap_or([0.0; 4]);
+                let base = [
+                    a * h_cur[0] + b * h_prev[0],
+                    a * h_cur[1] + b * h_prev[1],
+                    a * h_cur[2] + b * h_prev[2],
+                    a * h_cur[3] + b * h_prev[3],
+                ];
+                let shift = (d0 * (a * h_cur[3]) + d1 * (b * h_prev[3])) * times;
+                row.push([
+                    base[0] + shift.x,
+                    base[1] + shift.y,
+                    base[2] + shift.z,
+                    base[3],
+                ]);
+            }
+            row
         };
         // the homogeneous derivatives are (w d, 0) and 0, so each row is the section moved on
         let rows = [moved(0.0), moved(1.0), moved(2.0)];
@@ -644,19 +700,18 @@ fn raised(row: &[[f64; 4]], q: usize) -> Result<Vec<[f64; 4]>, FillError> {
     Ok(columns.map(|(((&x, &y), &z), &w)| [x, y, z, w]).collect())
 }
 
-/// For a convex corner whose face planes meet at a common vertex `V` and whose rounds all
-/// converge ahead on their faces, returns the natural dome apex `F(0, 0)` along the outward
-/// corner axis `e`, matching the exact spherical apex for circular rounds and scaling
-/// proportionally with the round's fullness for G2 rounds.
-fn dome_apex(sides: &[FillSide], springs: &[Option<(f64, f64, [Point3; 3])>]) -> Option<Point3> {
+/// For a corner whose face planes meet at a common vertex `V` and whose rounds all converge
+/// ahead on their faces, returns the natural interior apex `F(0, 0)` and (for a 3-edge mixed
+/// convex-concave corner) the matching `15°` rolling-ball point for the odd side's `u = 1`
+/// ridge midpoint `S_k(1, 0.5)` so the ridge flares monotonically without tucking inward.
+#[allow(clippy::type_complexity)]
+fn corner_apex(
+    sides: &[FillSide],
+    springs: &[Option<(f64, f64, [Point3; 3])>],
+) -> Option<(Point3, Option<(usize, Point3)>)> {
     if springs.iter().any(Option::is_none) {
         return None;
     }
-    let e = sides
-        .iter()
-        .fold(Vec3::ZERO, |acc, s| acc + s.face.normal)
-        .normalized()?
-        .as_vec();
     // Solve for the common vertex V of the face planes via normal equations (A^T A) V = A^T b.
     let mut ata = [[0.0_f64; 3]; 3];
     let mut atb = [0.0_f64; 3];
@@ -692,11 +747,15 @@ fn dome_apex(sides: &[FillSide], springs: &[Option<(f64, f64, [Point3; 3])>]) ->
         }
     }
     let vertex = Point3::new(v_arr[0], v_arr[1], v_arr[2]);
-    // Verify all face planes pass through `vertex` and each round bends convexly toward -e.
-    for s in sides {
+    let n_sides = sides.len();
+    let mut signs = Vec::with_capacity(n_sides);
+    let mut rail_dists = Vec::with_capacity(n_sides);
+    for (m, s) in sides.iter().enumerate() {
         if s.face.distance(vertex).abs() > 1e-4 {
             return None;
         }
+        let next = sides.get((m + 1) % n_sides)?;
+        let bis = (s.face.normal + next.face.normal).normalized()?.as_vec();
         let section = HomNet {
             p: 0,
             q: s.section.len().saturating_sub(1),
@@ -705,31 +764,86 @@ fn dome_apex(sides: &[FillSide], springs: &[Option<(f64, f64, [Point3; 3])>]) ->
         let middle = section.first(0.0, 0.5).ok()?.0;
         let rel = middle - vertex;
         let perp = rel - s.toward * rel.dot(s.toward);
-        if !((-perp).dot(e) > 0.0) {
+        let d = perp.dot(bis);
+        if d.abs() <= 1e-9 {
             return None;
         }
-    }
-    // Exact spherical dome apex: average distance from vertex to rail intersections along -e
-    // gives the inscribed ball radius R; apex = O + R * e.
-    let mut r_sum = 0.0_f64;
-    for s in sides {
+        // +1.0 for convex (bends inward against bis), -1.0 for concave (bends outward with bis)
+        signs.push(if d < 0.0 { 1.0_f64 } else { -1.0_f64 });
         let end = s.section.first()?;
         let p = Point3::new(end[0] / end[3], end[1] / end[3], end[2] / end[3]);
-        let rel = p - vertex;
-        let perp = rel - s.toward * rel.dot(s.toward);
-        r_sum += perp.length();
+        let r_rel = p - vertex;
+        let r_perp = r_rel - s.toward * r_rel.dot(s.toward);
+        rail_dists.push(r_perp.length());
     }
-    #[allow(clippy::cast_precision_loss)]
-    let radius = r_sum / sides.len() as f64;
-    // Distance from vertex to ball centre along -e is `radius / (n_m . e)`; apex is `radius` back.
-    let cos_sum: f64 = sides.iter().map(|s| s.face.normal.dot(e)).sum();
-    #[allow(clippy::cast_precision_loss)]
-    let avg_cos = cos_sum / sides.len() as f64;
-    if !(avg_cos > 1e-6) {
-        return None;
+    if signs.iter().all(|&s| s > 0.0) {
+        let e = sides
+            .iter()
+            .fold(Vec3::ZERO, |acc, s| acc + s.face.normal)
+            .normalized()?
+            .as_vec();
+        #[allow(clippy::cast_precision_loss)]
+        let radius = rail_dists.iter().sum::<f64>() / n_sides as f64;
+        let cos_sum: f64 = sides.iter().map(|s| s.face.normal.dot(e)).sum();
+        #[allow(clippy::cast_precision_loss)]
+        let avg_cos = cos_sum / n_sides as f64;
+        if !(avg_cos > 1e-6) {
+            return None;
+        }
+        let depth = radius * (1.0 / avg_cos - 1.0);
+        return Some((vertex - e * depth, None));
     }
-    let depth = radius * (1.0 / avg_cos - 1.0);
-    Some(vertex - e * depth)
+    // 3-edge mixed convex-concave corner: evaluate the exact Fullness::Fair (alpha = 3/8) G2
+    // quintic curve from the odd edge's ridge at `rad_pair` off the opposite face, around the
+    // corner `ridge_at_v`, to the opposite face at `rad_pair` outward. Pin F(0, 0) to t = 0.45
+    // and the odd setback's u = 1 ridge midpoint to t = 0.20 so the corner silhouette matches
+    // the G2 Fair cross-section instead of a shallower circular arc.
+    if n_sides == 3 {
+        let pos = signs.iter().filter(|&&s| s > 0.0).count();
+        if pos == 1 || pos == 2 {
+            let odd_sign = if pos == 1 { 1.0 } else { -1.0 };
+            let pair_sign = -odd_sign;
+            let k = signs.iter().position(|&s| (s - odd_sign).abs() < 0.5)?;
+            let odd = sides.get(k)?;
+            let n_a = odd.face.normal;
+            let n_b = sides.get((k + 1) % 3)?.face.normal;
+            let n_opp = sides.get((k + 2) % 3)?.face.normal;
+            let u_k = (n_a + n_b).normalized()?.as_vec();
+            let section = HomNet {
+                p: 0,
+                q: odd.section.len().saturating_sub(1),
+                pts: odd.section.clone(),
+            };
+            let mid = section.first(0.0, 0.5).ok()?.0;
+            let rel = mid - vertex;
+            let perp = rel - odd.toward * rel.dot(odd.toward);
+            let corner = vertex + perp;
+            let r_pair_a = *rail_dists.get((k + 1) % 3)?;
+            let r_pair_b = *rail_dists.get((k + 2) % 3)?;
+            let rad_pair = 0.5 * (r_pair_a + r_pair_b);
+            let p_top = corner - n_opp * (pair_sign * rad_pair);
+            let p_bot = corner + u_k * (odd_sign * rad_pair);
+            let lerp = |a: Point3, b: Point3, s: f64| a + (b - a) * s;
+            let ctrl = [
+                p_top,
+                lerp(p_top, corner, 0.375),
+                lerp(p_top, corner, 0.75),
+                lerp(p_bot, corner, 0.75),
+                lerp(p_bot, corner, 0.375),
+                p_bot,
+            ];
+            let eval_fair = |t: f64| {
+                let [b, ..] = basis(5, t);
+                let v = ctrl
+                    .iter()
+                    .zip(&b)
+                    .fold(Vec3::ZERO, |acc, (&p, &w)| acc + (p - Point3::ORIGIN) * w);
+                Point3::ORIGIN + v
+            };
+            return Some((eval_fair(0.48), Some((k, eval_fair(0.25)))));
+        }
+    }
+    None
 }
 
 /// The nets of the map of least bending energy whose patches' columns lie on the faces
@@ -773,9 +887,10 @@ fn fair(
             }
         }
     }
-    // Pin the interior centre F(0, 0) (monomial 0) to the natural dome apex for convex corners
-    // so thin-plate bending energy does not flatten the corner into a chamfered bevel.
-    if let Some(apex) = dome_apex(sides, &springs) {
+    // Pin the interior centre F(0, 0) (monomial 0) to the natural corner apex so thin-plate
+    // bending energy does not flatten a convex dome or pull a mixed saddle inward; on mixed
+    // corners, also pin the odd setback's u = 1 ridge midpoint to the rolling-ball arc.
+    if let Some((apex, ridge_pin)) = corner_apex(sides, &springs) {
         for (axis, target) in (apex - Point3::ORIGIN).to_array().into_iter().enumerate() {
             for c in 0..3 {
                 for m_idx in 0..count {
@@ -783,6 +898,28 @@ fn fair(
                 }
             }
             rhs.push(target);
+        }
+        if let Some((k, target_pt)) = ridge_pin
+            && let Some(map) = maps.get(k)
+        {
+            let q = map.fixed.q;
+            let [bv, ..] = basis(q, 0.5);
+            let base = ACROSS * (q + 1);
+            let coords = (target_pt - Point3::ORIGIN).to_array();
+            for (axis, target) in coords.into_iter().enumerate() {
+                for c in 0..3 {
+                    let scale = if c == axis { 1.0 } else { 0.0 };
+                    for add in &map.adds {
+                        let val: f64 = bv
+                            .iter()
+                            .enumerate()
+                            .map(|(j, &w)| w * add.get(base + j).copied().unwrap_or(0.0))
+                            .sum();
+                        a.push(scale * val);
+                    }
+                }
+                rhs.push(target);
+            }
         }
     }
     let size = rhs.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
