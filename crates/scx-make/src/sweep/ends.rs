@@ -15,8 +15,9 @@
 //! closed path has no caps, a path of one piece no joint, and a path with a corner keeps
 //! the one-piece sweep (the pin's corner route mitres runs it then joins).
 
-use scx_boolean::{BooleanError, BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean_with};
 use scx_brep::op::Cx;
+use scx_brep::op::MergeFaces;
 use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin};
 use scx_num::budget::Stopped;
 use scx_num::frame::Frame;
@@ -65,7 +66,15 @@ pub(super) fn plain(
     .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
     let first = plain(profile, plane, &head, cx)?;
     let second = plain(profile, &tail_plane, &tail, cx)?;
-    let joined = boolean(&first.body, &second.body, BooleanOp::Union, cx).map_err(|e| match e {
+    // both halves are the sweep's own: merge across their construction edges
+    let joined = boolean_with(
+        &first.body,
+        &second.body,
+        BooleanOp::Union,
+        MergeFaces::AcrossOperandEdges,
+        cx,
+    )
+    .map_err(|e| match e {
         BooleanError::Cancelled => MakeError::Stopped(Stopped),
         e => MakeError::Unsupported(Unsupported::EndsJoin(e)),
     })?;
