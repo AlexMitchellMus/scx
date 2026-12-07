@@ -235,20 +235,15 @@ pub(super) fn one_screwed_line(
     }
     let (m0, m1) = (shift + s * v0, shift + s * v1);
     let (c0, c1) = (m0.min(m1), m0.max(m1));
-    // a gap of `g` in the first's `v` is `g len` along the ruling
-    let touch_v = (tol - off) / ad.length();
     let (u0, u1) = (ae.min().x.max(be.min().x), ae.max().x.min(be.max().x));
     let (w0, w1) = (ae.min().y.max(c0), ae.max().y.min(c1));
-    let ([u0, u1], [w0, w1]) = if u0 < u1 && w0 < w1 {
-        ([u0, u1], [w0, w1])
-    } else if u0 < u1 && w0 - w1 <= touch_v {
-        let w = (0.5 * (w0 + w1)).clamp(ae.min().y, ae.max().y);
-        ([u0, u1], [w, w])
-    } else {
-        // apart along the ruling, or meeting only across `u` (a side of no width whose
-        // distance the screw's turn does not bound simply): not read here
+    if !(u0 < u1 && w0 < w1) {
+        // Apart along the ruling, or meeting only along a row or across `u`, with no
+        // width: the patches share at most a boundary (the pieces of one split edge meet
+        // end to end along a helix row, a curve and not an overlap), which the general
+        // method answers.
         return None;
-    };
+    }
     let back = |va: f64| (va - shift) / s;
     let corners = [(u0, w0), (u1, w0), (u1, w1), (u0, w1)];
     let on_a = corners.map(|(u, v)| Point2::new(u, v)).to_vec();

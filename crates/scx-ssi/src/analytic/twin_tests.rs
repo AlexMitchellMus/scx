@@ -200,3 +200,17 @@ fn screws_of_another_line_or_screw_are_not_twins() {
         Closed::Solved(Intersection::Coincident(_))
     ));
 }
+
+/// PF1577: the walls of two pieces of one split edge meeting end to end share only the helix
+/// row their common end sweeps, a curve of no width: no overlap (the general method answers
+/// it). Read as a twin of no width, it hung a coil meeting a whole turn
+/// (`screw::meeting_turns_end_near_a_whole_turn_half_on_the_axis`).
+#[test]
+fn screws_of_pieces_meeting_end_to_end_are_not_twins() {
+    let a = screw_wall(Point3::new(0.0, -1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    let b = screw_wall(Point3::new(1.0, -1.0, 0.0), Vec3::new(3.0, 0.0, 0.0));
+    let e = ext(4.0 * core::f64::consts::PI, 0.0, 1.0);
+    for r in [ask(&a, &e, &b, &e), ask(&b, &e, &a, &e)] {
+        assert!(!matches!(r, Closed::Solved(Intersection::Coincident(_))));
+    }
+}
