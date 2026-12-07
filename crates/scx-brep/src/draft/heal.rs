@@ -1044,17 +1044,13 @@ impl Draft {
         }
         // the fins about the turned direction: the other radial order, each sense flipped;
         // written after the faces' edits, which move each fin to the end
-        let fins: Vec<Fin> = self
-            .t
-            .adjacency
-            .get(e)
-            .map_or_else(Vec::new, |a| {
-                a.fins
-                    .iter()
-                    .rev()
-                    .map(|f| Fin::new(f.face, f.sense.reversed()))
-                    .collect()
-            });
+        let fins: Vec<Fin> = self.t.adjacency.get(e).map_or_else(Vec::new, |a| {
+            a.fins
+                .iter()
+                .rev()
+                .map(|f| Fin::new(f.face, f.sense.reversed()))
+                .collect()
+        });
         let mut faces: Vec<FaceId> = fins.iter().map(|f| f.face).collect();
         faces.sort_unstable();
         faces.dedup();
