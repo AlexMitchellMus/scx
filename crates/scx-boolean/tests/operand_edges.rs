@@ -181,3 +181,57 @@ fn subtract_keeps_the_split_arc() {
     let merged = run(doc, |cx| combine(&shaft, &tool, &asked, cx)).unwrap();
     assert_eq!(cylinders(&merged.body), 1);
 }
+
+/// Whether `body` has a vertex at `p`.
+fn vertex_at(body: &Brep, p: [f64; 3]) -> bool {
+    let p = Point3::new(p[0], p[1], p[2]);
+    body.vertices().any(|v| (v.point() - p).length() < 1e-9)
+}
+
+/// The split block with its split merged away by hand: the split's two ends stay, each a
+/// vertex between two edges on one line, as an imported body may have them.
+fn block_with_lone_vertices(doc: Document) -> Brep {
+    let a = split_block(doc);
+    let split = a
+        .edges()
+        .find(|e| {
+            let [s, t] = e.ends();
+            let z = |v| a.vertex(v).unwrap().point().z;
+            (z(s) - 15.0).abs() < 1e-9 && (z(t) - 15.0).abs() < 1e-9 && {
+                let x = |v| a.vertex(v).unwrap().point().x;
+                (x(s) - 25.0).abs() < 1e-9 && (x(t) - 25.0).abs() < 1e-9
+            }
+        })
+        .unwrap()
+        .id();
+    let mut draft = a.edit();
+    draft
+        .merge_faces_across(split, &std::collections::BTreeSet::new(), &doc)
+        .unwrap();
+    let (body, _) = draft.finish(&doc).unwrap();
+    assert_eq!(on_plane(&body, [25.0, 0.0, 0.0], [1.0, 0.0, 0.0]).len(), 1);
+    assert!(vertex_at(&body, [25.0, 0.0, 15.0]));
+    body
+}
+
+#[test]
+fn an_operands_own_vertex_on_an_edge_stays() {
+    let doc = Document::default();
+    let (a, b) = (block_with_lone_vertices(doc), boss(doc));
+    let done = run(doc, |cx| boolean(&a, &b, BooleanOp::Union, cx)).unwrap();
+    assert!(vertex_at(&done.body, [25.0, 0.0, 15.0]));
+    assert!(vertex_at(&done.body, [25.0, 47.5, 15.0]));
+}
+
+#[test]
+fn a_merged_splits_ends_go_with_it() {
+    let doc = Document::default();
+    let (a, b) = (split_block(doc), boss(doc));
+    let rule = Rule {
+        merge: MergeFaces::AcrossOperandEdges,
+        ..Rule::of(BooleanOp::Union)
+    };
+    let done = run(doc, |cx| combine(&a, &b, &rule, cx)).unwrap();
+    assert!(!vertex_at(&done.body, [25.0, 0.0, 15.0]));
+    assert!(!vertex_at(&done.body, [25.0, 47.5, 15.0]));
+}

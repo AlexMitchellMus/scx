@@ -538,8 +538,22 @@ fn selected(
     // A wall or a lamina: the result is not one manifold solid, and its shells are found
     // over cells.
     let cellular = kept.values().any(|k| k.both.is_some());
+    // The ends of the edges between two faces before the merge: those the merge takes out
+    // are where a vertex may have been left between two edges of one curve (`PF1686`).
+    let between: Vec<(EdgeId, [VertexId; 2])> = m
+        .draft
+        .edges()
+        .filter(|e| e.fins().count() == 2)
+        .map(|e| (e.id(), e.ends()))
+        .collect();
     let absorbed = merge(ops, &mut m, &mut kept, rule.merge, doc, budget, stop)?;
     edges(&mut m, cellular, ops.a.resolution().zone().mm())?;
+    let mut joinable: BTreeSet<VertexId> = m.points.iter().copied().collect();
+    for (e, ends) in between {
+        if m.draft.edge(e).is_none() {
+            joinable.extend(ends);
+        }
+    }
     // A touch inside a face (stage 4 records no other) where both faces keep a piece: the
     // result meets itself at that point, a lone vertex in the face. Written before edges
     // are joined, so a vertex an edge was cut at for the touch stays.
@@ -551,7 +565,7 @@ fn selected(
             .collect();
         cells::touches(&mut m, &ff.touches, &live, budget, stop)?;
     }
-    join_edges(ops, &mut m, doc, budget, stop)?;
+    join_edges(ops, &mut m, &joinable, doc, budget, stop)?;
     vertices(&mut m);
     stop.check()?;
     // Before the shells, whose nesting reads a finished copy of the draft: a face's loops
@@ -1827,11 +1841,16 @@ fn vertices(m: &mut Imprint) {
 /// quadratic in the turns), and a joined top, with edges up to a zone off it and so without
 /// an exact pcurve, still loses the vertices on its straight runs (PF605).
 ///
+/// Only the vertices in `joinable` go (`PF1686`, the pin's `boolean_post_process` vertex
+/// list): where the operands meet (the merged points) and the ends of the edges the merge
+/// took out. An operand's own vertex between two of its edges stays, as the operand had it.
+///
 /// Each join scans every edge's ends: a unit of `budget` and a poll of `stop` a join (row
 /// `PF1443`).
 fn join_edges(
     ops: Operands<'_>,
     m: &mut Imprint,
+    joinable: &BTreeSet<VertexId>,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -1852,7 +1871,7 @@ fn join_edges(
             let (Some(&e0), Some(&e1), 2) = (es.first(), es.get(1), es.len()) else {
                 continue;
             };
-            if e0 == e1 || kept.contains(&v) {
+            if e0 == e1 || kept.contains(&v) || !joinable.contains(&v) {
                 continue;
             }
             if let Some(plan) = join_plan(ops, m, v, e0, e1) {
