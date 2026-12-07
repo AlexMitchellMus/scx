@@ -50027,3 +50027,53 @@ docs/12 `sub-resolution-wall-pinched-to-four-fins`; the scx test names the slug.
 
 **Tests.** None added or removed (a doc comment names the slug). **Sampled:** none.
 **Retries:** none. **Slow-downs:** none (no code change). **Pin-shape:** none.
+## boolean23 slice 1 as built (12-06, area-boolean23-1): PF1280 measured, PF1542 torii, PF977 and PF782 tests
+
+**PF1280 measured** on main 56cef866b from the blessed count files: no SolidCraft boolean call that the pin builds is refused `nurbs` or `ssi_pair`. Of rig_count's boolean, boolean_tagged and union_all op lines, 436 are pin=built and all 436 build. Every pin=built line of booleans_count builds too. 23570-sector-groove (4 variants) refuses `nurbs`, but the pin records nothing for it (PF1543, tier X). PF1280 was closed on this measurement.
+
+**PF1542** (defeature replay, feature compare). Five cases match the pin's volume but `scx_local::separate` refuses a Boolean `SsiPair Unresolved` on them. There are three causes:
+- fillet_group_torii_fillet_b_rb23: built here.
+- extended_surface_7_LShape_I: open.
+- add_by_faces_extrusion, multi_feature_extrusion and multi_feature_adv_extrusion: open; all three refuse the same Boolean.
+
+*Torii.* The base's bottom round (a cylinder along y, radius 2) meets the body's corner wall (a cylinder along z, radius 5.83) on skew axes, so the closed forms answer `General` and the general intersector traces the pair on the wall's net. The section's angle on the wall is greatest at (12, -3.831, 2). That greatest angle falls on a knot line of the net, within about 1e-14. The curve dips into the sliver piece past the knot and comes straight back, crossing the knot line twice, 1.7e-7 apart, against a crossing slack of 5.7e-5. One piece holds the dip: an arc whose two ends both lie on that edge. The piece across sees the two crossings as the ends of two separate arcs. Before this slice, `zeros::link` found two candidates for each port and refused the crowd.
+
+New rule in `link`, applied only where the crowd would otherwise be refused, i.e. after the PF1148 rule:
+- It applies when each side has exactly two ports on the shared edge within the slack, and one side's two are the ends of one arc.
+- Either pairing then makes the same single chain: the arcs on one side with the dip between them. So the choice is not a guess.
+- The rule pairs the crossings in their order along the edge, so the chain does not double back by 1.7e-7.
+- No port is taken for being the nearest. Any other crowd is still refused.
+
+The pin traces this pair with its own marcher and builds it. This is scx's linking, not a port of a pin function, so no ledger key moves.
+
+*LShape_I (open).* The base's round (a cylinder along -y, radius 2, axis at x 66.80, z 12) and the body's wall (a cylinder along z, radius 10.857, axis at x 75.66, y -10.35) have axes 8.857 apart, which is R - r. They touch inside at one point, (64.80, -10.348, 12), and that point lies on both faces' edges. The field trace stalls there (`field::piece_error`, Stall with a box of 8.6e-6).
+
+*Extrusion trio (open).* The base's extended NURBS wall (degree 2, extended in u past its old end) meets the body's bottom plane z 0 over x 8..10, y 10, where the wall was extended. The trace stalls (`loops.rs` pieces unresolved, then `field::piece_error`) over a region of size 2.
+
+**PF977** (PF694b bodies mirrored in an oblique plane): `curved_walls_that_coincide_over_part_of_each` now runs a sixth placement, mirrored in the plane through (1, -2, 3) square to (1, 2, 3). All 12 Booleans in it pass against the closed forms, the contract and the full check on this branch. Main was not run without the link rule. The rule can only turn a link refusal into a chain, so it may or may not be what moved these.
+
+**PF782** (#18301, a hole's rim touching the frustum's top rim at one point, x = 8.8): new test `a_hole_whose_rim_touches_the_top_rim_at_a_point_stays_blind`. In place and turned 30 degrees, the result is a solid, keeps its contract, has the closed-form volume to 1e-9, and has one vertex at the touch. Counts [5, 6, 3] in place and [5, 8, 5] turned, where the seams cut both rims.
+
+**Rows.** defeature_replay_count: fillet_group_torii_fillet_b_rb23 moves from features_unsupported_0_SsiPair to features_match. No other defeature row moves.
+
+**Cost.** The new rule runs only where `link` refused before, so cases that built before do no new work. The pf1542 test takes 20.67 G instructions:u: both subtracts, the full check and the volumes. It is not op-only. The pin's op was not measured, because the pin runs this Boolean inside `into_feature_breps` and its recorder has no op-only entry for it.
+
+**Tests.** New: scx-boolean `pf1542::a_section_dipping_across_a_knot_line_at_its_extreme_is_one_chain`. It reads the two operands as records (tests/data/pf1542) and checks that filled plus stood equals the pin's feature volume 674.3716430942261 to 1e-6. It also holds the full check on the filled part. Also new: `rim_touch_hole::a_hole_whose_rim_touches_the_top_rim_at_a_point_stays_blind`, and the oblique case in `nurbs::curved_walls_that_coincide_over_part_of_each`. Removed: none.
+
+retries: none (the rule decides a pairing up front from the ports; nothing is tried again). slow-downs: none measured; the rule runs only on what was refused. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## boolean25 slice 1 as built (12-06, area-boolean25-1): PF1542 dip rule narrowed, PF977 and PF782 close
+
+This slice carries boolean23's slice 1 (rebased onto main) and narrows its `link` dip rule. That rule had also fired inside blends, on crowds that refused before: `scx_blend::geom::cut_through_on` calls `general::intersect`, and on a refusal `cut_between` marches the rib (the pin's route, `calc_end_edge_geom`). Logged where it fires:
+- torii (pf1542): crossings 1.66e-7 / 1.71e-7 apart as the two pieces see them, slack 5.7e-5; the pieces agree on each crossing to 2.4e-9.
+- curved_end_face, c 7 r 0.5 (A): crossings 4.3e-9 / 1.9e-8 apart, slack 4.4e-6; the pieces disagree by 7.5e-9, more than the crossings lie apart.
+- curved_end_face, c 7 r 1 (B, both tests): crossings 2.1e-8 / 1.75e-8 apart; the pieces agree to 1.9e-9.
+All three have the same shape: a 2-vertex arc lying along the edge on one side and two arcs coming at it from either side, on the line where the domain meets its extension. Topologically the order pairing is right in all three.
+
+Ruled (coordinator, 12-06), option (a): the pairing needs the two crossings **told apart** (`zeros::told_apart`). The two pieces find each crossing on their own, so where they disagree on a crossing by as much as the two crossings lie apart (on either side), it is not known which crossing is which, and the crowd stays refused. This stops A. Where both pieces give both places at the same bits, the crossings were solved once (on the part of the edge the two segments share), which measures nothing, so that crowd is not told apart either. This is t_blend_replay's tangent_rollover `..._stays_refused_at_0_93` (crossings 9.6e-10 apart, same bits, segments [0.2369, 0.25] and [0.2434, 0.25]). The rule had turned it from owed=BoundaryCurve into owed=ScxRetry. B still pairs: there the general-SSI rib (sag bound about 2.5e-6 uv) replaces the marched rib, and the two curved_end_face tests miss their 1e-12 bar at r 1. Option (b), sending that rib to the march where the pin marches (scx-blend geom.rs), is filed as a blend row. It is not part of this slice.
+
+PF977 and PF782: both tests pass on main with the rule off (checked 12-06), so the two rows can close on this branch's tests.
+
+Tests: new unit test `general::zeros::tests::a_dip_is_paired_only_where_its_crossings_are_told_apart` (the torii numbers are told apart; A's and the fin's same-bits pair are not). pf1542, PF977's sixth placement and PF782's test are carried from boolean23.
+
+retries: none (`told_apart` decides up front from the ports; nothing is tried again). slow-downs: none; the check runs only on crowds `link` would refuse. sampled: none. solidcore bugs: none. pin-shape: none.
