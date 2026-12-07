@@ -35,7 +35,9 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, Segment, Sense};
+use scx_surface::Surface;
 use scx_weld::{
     BeadEnd, BeadJoint, BeadRun, BeadsError, CornerWhy, Crown, Joint, Legs, OutsideCorner, Weld,
     beads_with,
@@ -513,7 +515,8 @@ fn reach_square(outer: bool) -> f64 {
 /// is the square one less six ends' loss ([`end_loss`]), not eight; in a square inside
 /// corner it is sound and smaller (a free end's zone there reaches into the other bead).
 /// Ignored: each bead builds, but the Boolean does not join beads with tapered (NURBS) zones
-/// yet (`Unsupported(Nurbs)` after the foot) (PF1876).
+/// yet (PF1876): `Unsupported(Nurbs)` after the foot, over the defect `LooseSpan` (a kept
+/// piece of an edge lying on the other operand's face ends at no merged point).
 #[test]
 #[ignore = "PF1876"]
 fn spans_that_reach_a_corner_shape_only_the_free_ends() {
@@ -854,13 +857,99 @@ fn two_walls_leaning_alike_within_the_fit_wrap_round_an_outside_corner() {
 /// A wall leaning out over its bead past the fit tolerance, at 0.003 (its foot 0.015 mm
 /// out), wraps round the outside corner with the part's corner cut from the wrap behind
 /// both walls' planes (the pin's `corner_wedge`) and the lean told (`Leaning`): the volume
-/// is the square corner's to the lean. Ignored: the blended wrap is built, but the Boolean
-/// does not join it to the beads yet (PF1858).
+/// is the square corner's to the lean.
 #[test]
-#[ignore = "PF1858"]
 fn a_wall_leaning_out_past_the_fit_wraps_with_the_corner_cut() {
     let square = 2.0 * FLAT * 25.0 + FLAT * (L / 3.0) * (PI / 2.0);
     let got = leaning((0.003, 0.0)).unwrap_or_else(|why| panic!("{why:?}"));
+    assert!((got - square).abs() <= 1e-3 * square, "{got} {square}");
+}
+
+/// `part` with its face on the plane `x = 0` through the origin's corner (the wall across
+/// the lean of [`outside_leaning`], leaning along `-x`) written as the NURBS image of its
+/// plane over the face's box, as some exporters write planes, raised to degree 2 both ways
+/// and the net's middle point moved `off` along the plane's normal (0: exactly flat). The
+/// face's edges are the net's border, so they stay; the middle of the face moves `off / 4`
+/// (the middle basis functions are `1/2` there), the most anywhere.
+fn nurbs_wall(part: &Brep, off: f64) -> Brep {
+    use std::sync::Arc;
+    let doc = doc();
+    let mut draft = part.clone().into_draft();
+    let mut written = 0;
+    for f in part.faces() {
+        let Surface::Plane(pl) = f.surface() else {
+            continue;
+        };
+        let n = pl.frame().z().as_vec();
+        let o = pl.frame().origin();
+        if n.x.abs() < 0.9 || (Point3::new(0.0, 0.0, 0.0) - o).dot(n).abs() > 1e-9 {
+            continue;
+        }
+        let image = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+        let image = image
+            .elevate(ParamAxis::U, 1)
+            .unwrap()
+            .elevate(ParamAxis::V, 1)
+            .unwrap();
+        let mut net = image.points().clone();
+        let middle = &mut net.row_mut(1).unwrap()[1];
+        *middle = [
+            middle[0] + n.x * off,
+            middle[1] + n.y * off,
+            middle[2] + n.z * off,
+        ];
+        draft.face_mut(f.id()).unwrap().surface =
+            Surface::Nurbs(Arc::new(image.with_points(net).unwrap()));
+        written += 1;
+    }
+    assert_eq!(written, 1, "the leaning wall's one face");
+    draft.finish(&doc).unwrap().0
+}
+
+/// The pin's `CornerEnd::flat` in `wrap_piece`: round an outside corner a wall leaning out
+/// past the fit (0.003, as `a_wall_leaning_out_past_the_fit_wraps_with_the_corner_cut`) is
+/// cut behind both walls' planes, so each wall must be flat. The leaning wall written as a
+/// NURBS surface bent 0.025 mm off its plane in its middle (2.5 times the weld's fit; see
+/// [`nurbs_wall`]) is not flat and is refused as `WallNotPlane`; bent 0.0025 (a quarter of
+/// the fit) or written as its plane's exact image it is proved flat within the fit and is
+/// not refused for it.
+#[test]
+fn a_leaning_wall_written_as_nurbs_is_flat_only_within_the_fit() {
+    let part = outside_leaning((0.003, 0.0));
+    let e = joints(&part, 90.0, false);
+    let bent = nurbs_wall(&part, 0.1);
+    let why = refused_at_origin(try_welds(&bent, &[(e[0], L), (e[1], L)], 0.0));
+    assert_eq!(why, CornerWhy::WallNotPlane);
+    for off in [0.0, 0.01] {
+        let flat = nurbs_wall(&part, off);
+        let r = try_welds(&flat, &[(e[0], L), (e[1], L)], 0.0);
+        assert!(
+            !matches!(
+                r,
+                Err(BeadsError::Corner {
+                    why: CornerWhy::WallNotPlane,
+                    ..
+                })
+            ),
+            "{off}: {r:?}"
+        );
+    }
+}
+
+/// The leaning wall of `a_wall_leaning_out_past_the_fit_wraps_with_the_corner_cut` written
+/// as its plane's exact NURBS image wraps as the plane does: the square corner's volume to
+/// the lean.
+#[test]
+fn a_leaning_wall_written_as_nurbs_wraps_as_its_plane() {
+    let square = 2.0 * FLAT * 25.0 + FLAT * (L / 3.0) * (PI / 2.0);
+    let part = nurbs_wall(&outside_leaning((0.003, 0.0)), 0.0);
+    let e = joints(&part, 90.0, false);
+    let ws = try_welds(&part, &[(e[0], L), (e[1], L)], 0.0).unwrap();
+    let [w] = &ws[..] else {
+        panic!("{} welds", ws.len())
+    };
+    assert_eq!(class(w.body()), Class::Solid);
+    let got = volume(w.body());
     assert!((got - square).abs() <= 1e-3 * square, "{got} {square}");
 }
 
