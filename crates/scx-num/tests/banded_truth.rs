@@ -4,7 +4,14 @@
 //! definite and not symmetric, each built from a chosen `x` so the answer is known, and the
 //! least-pivot share met from both sides.
 
-#![allow(missing_docs, clippy::pedantic)]
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::arithmetic_side_effects
+)]
 
 use scx_num::banded::{BandedError, solve_banded};
 use scx_num::matrix::Matrix;

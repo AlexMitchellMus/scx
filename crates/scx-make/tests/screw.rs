@@ -997,7 +997,7 @@ fn a_run_of_two_lines_on_the_axis_builds_its_coil() {
         let mut on_axis = Vec::new();
         for v in m.body.vertices() {
             let p = v.point();
-            if p.x.hypot(p.y) <= 1e-6 {
+            if fmath::hypot(p.x, p.y) <= 1e-6 {
                 on_axis.push(p.z);
             }
         }
