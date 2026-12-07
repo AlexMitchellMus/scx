@@ -19,10 +19,18 @@
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done};
-use scx_brep::seam::{Region, SeamRoom, Turned, seam_room, turn_back, turn_seam};
-use scx_brep::{Brep, Changes, Face, FaceId};
+use scx_brep::seam::{
+    Hull, Region, SeamRoom, Turned, seam_frame, seam_room, seam_room_clear_of, turn_back, turn_seam,
+};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId};
 use scx_num::cert::Owed;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
 use scx_surface::Surface;
+use scx_surface::{CurveSurfaceHit, intersect_curve};
 
 pub(crate) mod poles;
 
@@ -74,12 +82,23 @@ fn neighbours(body: &Brep, replaced: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
 }
 
 /// `body` with the seam of every wrapping neighbour of `replaced` turned clear of the face's
-/// loops, where one is to turn; `None` where none is (the replacement runs on `body`).
-pub(crate) fn clear(body: &Brep, replaced: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Option<Cleared> {
+/// loops, and of the lens its new loop will cut off ([`lens`]), where one is to turn; `None`
+/// where none is (the replacement runs on `body`). `with` are the replaced faces' new
+/// surfaces.
+pub(crate) fn clear(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    replaced: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Option<Cleared> {
     let mut draft = None;
     let mut turned = Vec::new();
     for g in neighbours(body, replaced) {
-        let Ok(room @ SeamRoom::Turn { .. }) = seam_room(body, g, &Region::Loops) else {
+        let room = match lens(body, g, with, replaced, cx) {
+            Some(band) => seam_room_clear_of(body, g, &band),
+            None => seam_room(body, g, &Region::Loops),
+        };
+        let Ok(room @ SeamRoom::Turn { .. }) = room else {
             continue;
         };
         // A refused turn leaves the draft as it was: the face keeps its input seam.
@@ -96,6 +115,102 @@ pub(crate) fn clear(body: &Brep, replaced: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Op
         changes,
         turned,
     })
+}
+
+/// The stretches of wrapping face `g`'s own edges that a replaced face's new surface will
+/// cut away (PF2012), as a hull on `g`'s seam frame; `None` where there are none, or where they
+/// are not read (the face keeps [`Region::Loops`] alone).
+///
+/// A wall standing on a replaced face `f` has its foot carried along it onto `f`'s new surface.
+/// Where the new surface passes the wall's other rim, that rim lies behind it (on `f`'s
+/// material side) and the wall's loop crosses itself there: the replacement cuts the lens
+/// between the crossings away (`crate::crossing::itself`). A seam inside it would have its
+/// foot carried past its other end (`GapDoesNotClose`), so the seam is turned clear of those
+/// stretches, as of the loops: the result does not hang on where the seam lay. Each edge of
+/// `g` not on a replaced face and not its seam is cut where its curve meets the new surface
+/// ([`intersect_curve`]); a piece whose middle stands behind the new surface by more than the
+/// zone goes in the hull. Decided up front, from the input and the asked surfaces.
+fn lens(
+    body: &Brep,
+    g: FaceId,
+    with: &[(FaceId, Surface)],
+    replaced: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Option<Hull> {
+    let face = body.face(g)?;
+    let frame = seam_frame(face.surface(), g).ok()?;
+    let res = body.resolution();
+    let zone = res.zone().mm();
+    let corners = body.bounding_box()?.corners();
+    let m = corners[0].distance(corners[7]);
+    let mut budget = cx.budget();
+    let mut uses: Vec<EdgeId> = Vec::new();
+    for u in face.record().loops.iter().flat_map(|l| l.uses.iter()) {
+        uses.push(u.edge);
+    }
+    let mut hull = Hull::new();
+    for (f, s) in with {
+        let on_g = |e: EdgeId| body.edge(e).is_some_and(|e| e.fins().any(|n| n.face == *f));
+        if !replaced.contains(f) || !uses.iter().any(|&e| on_g(e)) {
+            continue;
+        }
+        let Ok(Some(out)) = crate::draft::out_side(body, *f) else {
+            continue;
+        };
+        // The new surface's extent over the body's box (its feet, and the box's size past).
+        let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
+        let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &c in &corners {
+            let uv = s
+                .invert(c, None, None, &mut budget, cx.stop)
+                .ok()?
+                .foot()
+                .at;
+            lo = Point2::new(lo.x.min(uv.x), lo.y.min(uv.y));
+            hi = Point2::new(hi.x.max(uv.x), hi.y.max(uv.y));
+        }
+        let d = s.domain();
+        let se = Extent2d::from_intervals(
+            crate::replace::range(d.u, lo.x, hi.x, m)?,
+            crate::replace::range(d.v, lo.y, hi.y, m)?,
+        );
+        let behind = |p: Point3, budget: &mut _| -> Option<bool> {
+            let uv = s.invert(p, None, None, budget, cx.stop).ok()?.foot().at;
+            let n = s.normal(uv, [Approach::Above; 2])?.as_vec() * out;
+            Some((p - s.point(uv)).dot(n) < -zone)
+        };
+        for (i, &e) in uses.iter().enumerate() {
+            // Not the seam (used twice), nor an edge the replaced face moves.
+            if uses.iter().skip(i + 1).any(|&o| o == e)
+                || uses.iter().take(i).any(|&o| o == e)
+                || on_g(e)
+            {
+                continue;
+            }
+            let edge = body.edge(e)?;
+            let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+                continue;
+            };
+            let hits = intersect_curve(curve, interval, s, &se, res, &mut budget, cx.stop).ok()?;
+            let mut cuts: Vec<f64> = hits
+                .iter()
+                .filter_map(|h| match h {
+                    CurveSurfaceHit::Point { t, .. } => Some(*t),
+                    CurveSurfaceHit::Overlap { .. } => None,
+                })
+                .filter(|t| *t > interval.min() && *t < interval.max())
+                .collect();
+            cuts.sort_by(f64::total_cmp);
+            let mut from = interval.min();
+            for to in cuts.into_iter().chain([interval.max()]) {
+                if to > from && behind(curve.point(0.5 * (from + to)), &mut budget)? {
+                    hull.add_curve(&frame, curve, Extent1d::new(from, to)?, zone);
+                }
+                from = to;
+            }
+        }
+    }
+    (hull.is_whole() || !hull.arcs().is_empty()).then_some(hull)
 }
 
 /// `done`, the replacement on `cleared`'s body, with the faces it kept turned back to their
