@@ -15,7 +15,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Size, TurnChoice, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, Tool, boolean_with, split_faces};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId, Touch};
@@ -894,4 +896,56 @@ fn two_chamfer_nets_on_one_cove_meet_on_their_rails_crossings() {
             "k {k} d {d}: {v} against the pin's {pin}"
         );
     }
+}
+
+/// The edge along the fold between the lower block's side and the step's slope (the pin's
+/// fifth edge in `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split`).
+const FOLD: [f64; 3] = [14.0, 7.953_202_011_958_373, 29.0];
+
+/// Row `TG10`: the pin's `23831-chamfer-chain-folds-onto-a-step-over-a-cove` against the case's
+/// own analytic volume, which the replay does not compare: 1 mm chamfers on the four edges up
+/// the side, V = 33218.6226954 from the case's integral over the removed strip. The case
+/// itself says the chamfer over the cove section of the step face leaves about 0.12 mm3 more
+/// than the 1 mm legs give, the pin's result 0.15 mm3 over; scx's volume is the pin's
+/// to 1e-9 (above), so it holds the same bar.
+#[test]
+fn the_chamfer_chain_over_the_fold_meets_the_cases_analytic_volume() {
+    let out = chamfered(&part(), &[DOWN, COVE, SLOPE, UP], 1.0).done.body;
+    sound(&out);
+    let (v, truth) = (vol(&out), 33_218.622_695_4);
+    assert!(v >= truth && v - truth <= 0.16, "{v} against {truth}");
+}
+
+/// Row `TG10`: the pin's `23831-round-fold-and-cove-chain-meet-where-the-cove-is-split` against
+/// the case's analytic volume, 33225.6523923, the middle of the rolling ball's sphere corner and
+/// the three rounds meeting without a corner blend, within half their span (0.0370536; the case
+/// grades to 0.038). Five edges: the four up the side and the fold, rounded 1, `turn: auto`. The
+/// fillets replay builds the same call on the pin's recorded body and meets this truth
+/// (`fillets_count.txt`, `#8 built truth`); this part, made here by extrusions, an
+/// intersection and a union, has the same faces but not the pin's chamfer-made slope, and the
+/// call refuses on it.
+#[test]
+#[ignore = "TG10: the five-edge R1 round with the fold refuses on this hand-made part (EndFaces ViaSetback Turn(Mitre) NotPlanar at the fold); the recorded case body builds in the replay and meets the same truth"]
+fn the_round_fold_meeting_the_split_cove_chain_is_within_the_cases_corner_span() {
+    let part = part();
+    let asks = [BlendAsk {
+        edges: [DOWN, COVE, SLOPE, UP, FOLD]
+            .iter()
+            .map(|p| edge_at(&part, *p))
+            .collect(),
+        size: round(1.0),
+        section: Section::Circle,
+    }];
+    // the case's `turn: auto`
+    let options = BlendOptions {
+        turn: TurnChoice::Auto,
+        ..BlendOptions::default()
+    };
+    let out = with_cx(|cx| blend_with(&part, &asks, &options, cx))
+        .unwrap()
+        .done
+        .body;
+    sound(&out);
+    let (v, truth) = (vol(&out), 33_225.652_392_3);
+    assert!((v - truth).abs() <= 0.038, "{v} against {truth}");
 }
