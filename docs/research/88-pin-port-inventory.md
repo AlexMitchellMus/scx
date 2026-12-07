@@ -54766,3 +54766,17 @@ PF1853 (#4102): an edge of one operand lying inside a vertex tolerance of the ot
 - Tests: `crates/scx-repair/tests/squeezed_into.rs`, 3 added. The #4102 chamfered cube less itself in both orders, after squeezing, is empty; the boolean alone refuses `ChainCutTwice`. The built part squeezed is the one-corner part: 8/17/11, clean, and one widened vertex at 7.495e-5. Ordinary operands come back unchanged. The `closed_parts` asserts were added to 4 split tests. None removed.
 - Cost: `squeezed_into` is about 9.3k instructions per call on two 10 mm blocks (no held edge; instructions:u, 100 extra call pairs). It runs only when the caller calls it. The heal test binary is 77.68M -> 77.71M instructions (+0.05%; the floor fold and the kept-edge re-end loop). scx-boolean code is unchanged.
 - sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+
+## ledger-boolean-1 port slice 3 as built (12-07)
+
+A ledger-only slice. The repin changes behind two partial rows were checked.
+
+- `merge::p4::classify_edge_faces`: its repin change is #25796 (#20838: a sheet edge lying in a body face, via `lamina_side_at_edge`). It is replaced by `scx_boolean::split`'s cell sides. The #20838 split tests check that both parts are closed solids (slices 1 and 2). Moved partial -> replaced.
+- `merge::p1::boolean_post_process_with_notifications`: its repin change is #26564 (#26436). The pin's clean-up queue removed the seam that the merged face's seam completion had just put back, and so looped. This is not needed in scx: `build::splice` decides each merged group's seams up front (`Seams::Kept` / `KeptOnNet` / `Joined`, `run_on`, a bounded set of slit pairs), with no clean-up queue to re-enter. An scx surface is also exactly closed or not, never closed only to a tolerance. Moved partial -> replaced.
+- `coincident_strip::seam_strip_contacts` / `seam_strip_ends` (#19680) are PF1860, left open. The pin's tests were rebuilt in scx (`fit_beziers` outline, `extrude_joined`, cylinder hole):
+  - first hole: d = 1.5e-5 is built clean at the closed form. The pin refuses it with `LoopLeftOpen`, so this result is beyond the pin.
+  - run-on hole: w = 4e-5, 3e-5 and 2e-5 are built clean at the closed form, within 1e-14.
+  - d = 1e-5 and w = 1e-5 are refused, `Unsupported(Pcurve)` on the hole's wall. The spline's top-rim piece from L1 to the seam vertex lies along the hole's rim, and its seam end is exactly the zone (1e-5) off the cylinder. The certified gap cannot decide it against the coincidence: `Aim::Against` stops on Precision at 1.0000000007837e-5 against a coincidence of 1.0000000007308e-5.
+  - d = 5e-6 is refused `NonManifold`: the strip between L1 and the seam is thinner than the zone.
+  - w = 0 is refused by scx-ssi, `Unresolved` on Nurbs x Cylinder (PF1861).
+- Tests: none added or removed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
