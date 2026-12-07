@@ -69,6 +69,8 @@
 //! is refused under an angle bound, and read as before under the chord alone.
 
 use core::cell::OnceCell;
+use std::borrow::Cow;
+use std::sync::Arc;
 
 use scx_brep::{Brep, Face, UseGeom};
 use scx_num::extent2d::Extent2d;
@@ -973,6 +975,13 @@ impl Grid {
     pub(crate) fn of(face: Face<'_>, spec: &TessSpec) -> Option<Self> {
         let surface = face.surface();
         let (lo, hi) = face_box(face)?;
+        // The bounds read the same net with its weights near one: the same to the bit but
+        // where huge weights overflow its partials' sums (PF1833).
+        if let Surface::Nurbs(n) = surface
+            && let Some(Cow::Owned(near)) = n.weights_near_one()
+        {
+            return Self::over_box(&Surface::Nurbs(Arc::new(near)), (lo, hi), spec);
+        }
         Self::over_box(surface, (lo, hi), spec)
     }
 

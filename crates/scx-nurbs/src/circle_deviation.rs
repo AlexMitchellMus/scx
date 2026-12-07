@@ -77,8 +77,8 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Vec3;
 
+use crate::NurbsCurve;
 use crate::length::{H, Span};
-use crate::{KnotVector, NurbsCurve};
 
 /// The most times a piece's `N` and `W²` are halved (the pin's constant).
 pub const MAX_LEVEL: usize = 20;
@@ -377,10 +377,10 @@ impl Near {
         if !(1..=MAX_DEGREE).contains(&p) {
             return Ok(None);
         }
-        let Some(c) = weights_near_one(c) else {
+        let Some(c) = c.weights_near_one() else {
             return Ok(None);
         };
-        let c = &c;
+        let c = &*c;
         // the Bezier points of each knot span's piece, absolute and homogeneous, with the
         // error of each coordinate (module docs)
         let (lo, hi) = (range.min(), range.max());
@@ -523,39 +523,6 @@ impl Near {
             frame_moved,
         }))
     }
-}
-
-/// `c` with its weights multiplied by the power of two that brings the largest into `[1, 2)`:
-/// the same curve (module docs, underflow); a non-rational curve unchanged. `None` when the
-/// scaling is not exact.
-fn weights_near_one(c: &NurbsCurve<3>) -> Option<NurbsCurve<3>> {
-    let Some(weights) = c.weights() else {
-        return Some(c.clone());
-    };
-    let w_max = weights.iter().fold(0.0_f64, |m, &w| m.max(w));
-    if !(w_max.is_finite() && w_max > 0.0) {
-        return None;
-    }
-    let mut s = 1.0_f64;
-    while w_max * s >= 2.0 {
-        s *= 0.5;
-    }
-    while w_max * s < 1.0 {
-        s *= 2.0;
-    }
-    if s == 1.0 {
-        return Some(c.clone());
-    }
-    let mut scaled = Vec::with_capacity(weights.len());
-    for &w in weights {
-        let t = w * s;
-        if !(t.is_finite() && t >= f64::MIN_POSITIVE && t / s == w) {
-            return None;
-        }
-        scaled.push(t);
-    }
-    let knots = KnotVector::new(c.degree(), c.knots().to_vec()).ok()?;
-    NurbsCurve::new(knots, c.points().to_vec(), Some(scaled)).ok()
 }
 
 /// `C(n, k)` for `k = 0..=n`, exact for `n <= 2 MAX_DEGREE`.

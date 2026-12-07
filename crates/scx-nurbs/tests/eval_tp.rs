@@ -417,3 +417,52 @@ fn an_enclosure_holds_a_value_that_is_no_float() {
     let [x, ..] = c.point_over(Ivl::new(0.0, 1.0), Approach::Above);
     assert!(x.lo <= 0.0 && x.hi >= least);
 }
+
+/// [`NurbsCurve::weights_near_one`] (PF1833): scaling every weight by one power of two leaves a
+/// rational curve's arithmetic the same to the bit, so a curve whose weights are already near
+/// one is itself, one whose weights are `2^k` times another's encloses exactly as that one, and
+/// a curve with weights near `1e306` (homogeneous points near `f64::MAX`) gets the finite
+/// derivatives of its polynomial self, where read as it is they overflow.
+#[test]
+fn weights_scaled_near_one_give_the_same_curve_to_the_bit() {
+    let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [-57.74, -4.79, -20.02],
+        [3.65, -7.33, -5.68],
+        [6.12, -0.788, 2.96],
+    ];
+    let with = |w: [f64; 3]| NurbsCurve::new(knots(), pts.clone(), Some(w.to_vec())).unwrap();
+    // Already in [1, 2): the curve itself, not a copy.
+    let arc = with([1.0, W, 1.0]);
+    assert!(matches!(
+        arc.weights_near_one(),
+        Some(std::borrow::Cow::Borrowed(_))
+    ));
+    // 2^40 times an arc's weights: the same enclosures to the bit once scaled.
+    let big = with([2f64.powi(40), W * 2f64.powi(40), 2f64.powi(40)]);
+    let near = big.weights_near_one().unwrap();
+    assert_eq!(near.weights().unwrap(), arc.weights().unwrap());
+    let u = Ivl::new(0.25, 0.375);
+    assert_eq!(
+        format!("{:?}", near.jet_over::<Ivl, 3>(u, Approach::Above)),
+        format!("{:?}", arc.jet_over::<Ivl, 3>(u, Approach::Above))
+    );
+    // Weights of 1e306: read as they are the first derivative overflows; scaled it is finite
+    // and holds the polynomial curve's (equal weights cancel).
+    let huge = with([1e306; 3]);
+    let (_, [d1, _, _]) = huge.jet_over::<Ivl, 3>(u, Approach::Above);
+    assert!(d1.iter().any(|x| !x.lo.is_finite() || !x.hi.is_finite()));
+    let near = huge.weights_near_one().unwrap();
+    let w = near.weights().unwrap()[0];
+    assert!((1.0..2.0).contains(&w) && near.weights().unwrap().iter().all(|&x| x == w));
+    let poly = NurbsCurve::new(knots(), pts.clone(), None).unwrap();
+    let (_, [d1, _, _]) = near.jet_over::<Ivl, 3>(u, Approach::Above);
+    for t in [0.25, 0.3, 0.375] {
+        let (_, [e1]) = poly.jet_over::<Ivl, 1>(Ivl::from(t), Approach::Above);
+        for (x, y) in d1.iter().zip(e1) {
+            assert!(x.lo.is_finite() && x.hi.is_finite() && x.lo <= y.lo && y.hi <= x.hi);
+        }
+    }
+    // A weight the scale would carry into the subnormals: no exact scaling.
+    assert!(with([1e300, 1e300, 1e-20]).weights_near_one().is_none());
+}

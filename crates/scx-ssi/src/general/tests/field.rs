@@ -767,6 +767,60 @@ fn a_cone_is_met_on_its_own_nappe_alone() {
     }
 }
 
+/// A full cone whose apex lies on a cylinder's wall, its axis along the wall's ruling
+/// (cylinder of radius 8 about z; the cone's base, radius 5, on `z = 0` about `(8, 0, 0)`,
+/// its apex `(8, 0, 5)`), its extent running to the apex (row PF1824). The cone is the net
+/// side, and its apex row is a net pole on the field side, as a NURBS net's collapsed side
+/// is: the two curves `x = 8 - (5 - z)^2 / 16`, `y = +-sqrt(64 - x^2)` run up to the apex
+/// and end there. Every knot point lies on both surfaces, and the branches reach the apex
+/// and the base.
+#[test]
+fn a_cone_whose_apex_is_on_the_field_side_is_traced_to_its_apex() {
+    let wall = Cylinder::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        mm(8.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let c = Cone::new(
+        frame([8.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        mm(5.0),
+        -core::f64::consts::FRAC_PI_4,
+        Sense::Forward,
+    )
+    .unwrap();
+    let pole = c.pole();
+    assert!(dist(pole.point, p3([8.0, 0.0, 5.0])) < 1e-12, "{pole:?}");
+    let t = trace(
+        &[
+            (Surface::Cylinder(wall), rect(0.0, 0.0, TAU * 8.0, 10.0)),
+            (Surface::Cone(c), rect(0.0, 0.0, 1.0, pole.v)),
+        ],
+        &mut Budget::unlimited(),
+    )
+    .unwrap();
+    let tol = zone().mm();
+    let (mut apex, mut base) = (f64::INFINITY, f64::INFINITY);
+    for br in &t.branches {
+        for &k in br.curve.knots() {
+            let p = p3(br.curve.point(k, Approach::Above).unwrap());
+            let (x, y, z) = (p.x, p.y, p.z);
+            assert!(
+                (fmath::hypot(x, y) - 8.0).abs() <= tol,
+                "off the wall: {p:?}"
+            );
+            assert!(
+                (fmath::hypot(x - 8.0, y) - (5.0 - z)).abs() <= tol,
+                "off the cone: {p:?}"
+            );
+            apex = apex.min(dist(p, pole.point));
+            base = base.min(z.abs());
+        }
+    }
+    assert!(apex <= tol, "no branch reaches the apex: {apex}");
+    assert!(base <= tol, "no branch reaches the base: {base}");
+}
+
 /// The plane `x = at`.
 fn flat_x(at: f64) -> Surface {
     Surface::Plane(Plane::new(frame(

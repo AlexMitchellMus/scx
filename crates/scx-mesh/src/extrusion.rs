@@ -204,17 +204,31 @@ pub(crate) fn extrusion_on(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Recognised<Extruded, NotExtrusion>, MeshError> {
+    Ok(match extrusion_proven(mesh, fit, cx, budget)? {
+        Recognised::Found((swept, proof)) => Recognised::Found(Extruded {
+            made: swept.made,
+            frame: swept.frame,
+            span: swept.span,
+            proof,
+        }),
+        Recognised::NotRecognised { why } => Recognised::NotRecognised { why },
+    })
+}
+
+/// [`extrusion_on`] with the prism's section kept: the swept prism and its proof (shoulder
+/// parts reads the section's arcs against the cuts that bound a piece).
+pub(crate) fn extrusion_proven(
+    mesh: &TriMesh,
+    fit: Fit,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Recognised<(Swept, Proof), NotExtrusion>, MeshError> {
     first_axis(mesh, fit, cx, budget, |swept, budget| {
         let proof = prove_fit(mesh, &swept.made.body, fit, cx.doc, budget, cx.stop)?;
         if let Proof::Exceeds { at_least } = proof {
             return Ok(Err(NotExtrusion::Exceeds { at_least }));
         }
-        Ok(Ok(Extruded {
-            made: swept.made,
-            frame: swept.frame,
-            span: swept.span,
-            proof,
-        }))
+        Ok(Ok((swept, proof)))
     })
 }
 

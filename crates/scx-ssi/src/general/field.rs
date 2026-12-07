@@ -132,7 +132,9 @@
 //!   bound to the intersection, the branch is cut at the pole ([`NodeKind::Pole`]), each side
 //!   keeping its own `u` at the pole's `v`. A seam crossing with so large a step and no pole
 //!   near is refused.
-//! - **Net pole.** A side of the net that is one point `P` on the field side is a row of zeros
+//! - **Net pole.** A side of the net that is one point `P` on the field side (a NURBS net's
+//!   collapsed side, or an analytic side's extent ending on its pole line, a cone's apex on
+//!   the field side: row PF1824) is a row of zeros
 //!   of `g` in uv and no curve in space. Where a curve runs to `P` in some piece, every piece
 //!   at that side is traced by `g` over the distance from the side ([`off_pole`]): the curve
 //!   is the quotient's zero set and ends on the rim at the pole. Where none does, `P` is a
@@ -1628,6 +1630,21 @@ fn seam_jumps(out: &Out<'_>, vs: &[Placed], periods: [Option<f64>; 2], sag: f64)
         .collect()
 }
 
+/// Whether the net side's `side` of its extent `ne` is one of its kind's pole lines (a
+/// cone's apex, a sphere's pole: [`Surface::pole_lines`]), so that its net's row there is
+/// one point in space, as a NURBS net's collapsed side is ([`Surface::collapsed_side`]).
+/// Only the extent's `v` bounds can be: the pole lines are iso lines of `v`. The bound is
+/// the pole's own `v`, bit for bit: an extent of a face that runs to its apex is cut back
+/// to it ([`scx_surface::one_period`]).
+fn pole_side(ns: &Surface, ne: &Extent2d, side: Boundary) -> bool {
+    let bound = match side {
+        Boundary::VMin => ne.y_min(),
+        Boundary::VMax => ne.y_max(),
+        Boundary::UMin | Boundary::UMax => return false,
+    };
+    ns.pole_lines().into_iter().flatten().any(|p| p.v == bound)
+}
+
 /// The field side's poles and apexes: where an iso line of `u` collapses to one point.
 fn field_poles(fs: &Surface) -> Vec<Pole> {
     match fs {
@@ -3068,7 +3085,7 @@ pub(super) fn traced(
         Boundary::VMin,
         Boundary::VMax,
     ]
-    .map(|side| ns.collapsed_side(side));
+    .map(|side| ns.collapsed_side(side) || pole_side(ns, ne, side));
     let ns_box = match ns {
         Surface::Nurbs(n) => n.domain(),
         _ => *ne,
