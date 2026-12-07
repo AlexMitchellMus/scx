@@ -2675,6 +2675,48 @@ mod tests {
         );
     }
 
+    /// The pin's `rectangle_construction_refuses_bad_numbers_and_collapsed_geometry`
+    /// (#22070): numbers not finite, sizes not positive, a collapsed square or base, a cursor
+    /// on the base of a plain rectangle and corners that overflow or round onto each other
+    /// give no rectangle.
+    #[test]
+    fn rectangle_construction_refuses_bad_numbers_and_collapsed_geometry() {
+        let (o, one) = (Point2::ORIGIN, q(1.0, 1.0));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                rectangle_corner(o, q(bad, 1.0), false, true, None, None),
+                None
+            );
+            assert_eq!(rectangle_corner(o, one, false, true, Some(bad), None), None);
+            assert_eq!(
+                rectangle_three_point(o, q(1.0, 0.0), q(bad, 1.0), true),
+                None
+            );
+        }
+        for bad in [0.0, -1.0] {
+            assert_eq!(rectangle_corner(o, one, false, true, None, Some(bad)), None);
+        }
+        assert_eq!(rectangle_corner(o, o, false, true, None, None), None);
+        assert_eq!(rectangle_three_point(o, o, one, true), None);
+        assert_eq!(
+            rectangle_three_point(o, q(1.0, 0.0), q(2.0, 0.0), false),
+            None
+        );
+        assert_eq!(
+            rectangle_corner(q(f64::MAX, 0.0), q(-f64::MAX, 1.0), false, true, None, None),
+            None
+        );
+        assert_eq!(
+            rectangle_three_point(q(f64::MAX, 0.0), q(-f64::MAX, 0.0), q(0.0, 1.0), true),
+            None
+        );
+        assert_eq!(
+            rectangle_three_point(o, q(f64::MAX, f64::MAX), q(-f64::MAX, f64::MAX), true),
+            None
+        );
+        assert_eq!(rectangle_three_point(o, one, q(-1e20, 1e20), false), None);
+    }
+
     #[test]
     fn det3_is_the_integer_determinant() {
         // Small integer entries: every product and sum is exact, so `det3` must equal the

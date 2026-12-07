@@ -50027,3 +50027,24 @@ docs/12 `sub-resolution-wall-pinched-to-four-fins`; the scx test names the slug.
 
 **Tests.** None added or removed (a doc comment names the slug). **Sampled:** none.
 **Retries:** none. **Slow-downs:** none (no code change). **Pin-shape:** none.
+
+## features-pf97 slice 1 as built (12-06): PF97 re-check
+
+Re-check of every pin PR on the PF97 line against main 3791cd30d and pin 303f928276. Only two pin tests were missing; this slice ports them. No code change.
+
+**Already built (ledger and code checked, pin unchanged since 08ddd4cd09 in these files):**
+- #23155 thread library: LP2-A1 to A6 (`scx-threads`, every function of the pin's `threads/` in the ledger, ported or not-needed). The pin's thread cases (kernel_cases/threads, ladder/06-threads) all build at the pin's answer (booleans_count, rig_count). The 7 pin thread cases not in scx's pin-cases (995, 1443, 2152, 2369, 2705, 2969, 3366) are SolidCraft engine refusals (eval_thread.rs, hole size against thread size) with no kernel call: app-level, nothing to port.
+- #24278 inspect & holes: `coaxial_overlap` in `scx_bodyq::measure`; machinability moved to the app crate feature-fabrication in the pin (#25258): not-needed / deferred (OP4, 12-06 DIRECT CALLS).
+- #24952 entry rise: `scx_bodyq::rise::face_rise` (the pin moved entry_rise to the app; ledger replaced).
+- #24649 emboss wall angle: `scx_bodyq::cylinder_wall::angle_about`, with its pin test.
+- #24780 radial lift cam: the pin moved cam to the app crate feature-cam (#25258): deferred (OP4, DIRECT CALLS ruling).
+- #23856 offset section views: `SilhouetteClip` and the omissions in `scx-hlr` (test `a_descending_silhouette_keeps_the_gaps_between_covered_jog_spans`); section_reach is app logic in the pin (feature-drawing): deferred.
+- #22070 squares and rectangles: `scx_num::math::rectangle_*`; the pin's `diff_products_sign` is replaced by the exact `Expansion` sign (no overflow or underflow by construction).
+- #21872 compact flat patterns: `Vec3::direction_cosine` with its test; develop helpers duplicates in `scx_sheetmetal::meet`.
+
+**Tests added (scx-num):**
+- `math::tests::rectangle_construction_refuses_bad_numbers_and_collapsed_geometry`: the pin's test of the same name (#22070), every assertion.
+- `expansion::tests::a_product_difference_keeps_its_sign_across_the_range`: the pin's five `product_difference_sign_*` tests of `diff_products_sign`, as the exact `Expansion` sign `rectangle_three_point` uses. The pin's non-finite refusals are `rectangle_frame`'s in scx (covered by the test above).
+- Not ported: the pin's edge_turn tests of `angle_between_deg` / `cone_radius` (not-needed) and `distance_to_line` (replaced by `scx_algo::geom::line::line_point_distance`, tested there).
+
+**Sampled:** none. **Retries:** none. **Slow-downs:** none (tests only). **Solidcore bugs:** none. **Pin-shape:** none.
