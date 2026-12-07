@@ -145,6 +145,7 @@ mod nodal;
 mod overlap;
 mod quadric;
 mod screw;
+mod screw_corner;
 mod screw_plane;
 mod section;
 mod spindle;
@@ -436,11 +437,14 @@ pub fn intersect(
             })
         }
         // Twin walls (rows PF1560, PF1577): two patches of one procedural record, or revolutions
-        // or screws (one screw) of one line, are one surface with one `u` ([`twin`]).
+        // or screws (one screw) of one line, are one surface with one `u` ([`twin`]); walls of
+        // one screw on a profile face's edges that meet at a corner ([`screw_corner`], BB2).
         (Surface::Procedural(x), Surface::Procedural(y)) => twin::equal(x, ae, y, be)
             .or_else(|| twin::one_line(x, ae, y, be, tol.mm()))
             .or_else(|| twin::one_screwed_line(x, ae, y, be, tol.mm()))
             .or_else(|| twin::one_screw_by_phase(x, ae, y, be, tol.mm()))
+            .or_else(|| screw_corner::square_pair(x, ae, y, be, tol.mm()))
+            .or_else(|| screw_corner::axial_band(x, ae, y, be, tol.mm()))
             .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved),
         (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, res, Order::PlaneSecond),
         (Surface::Plane(p), _) => {
@@ -501,6 +505,8 @@ pub fn section_by_plane(
     section::section(s, se, plane, pe, tol.zone(), tol, Order::PlaneSecond)
 }
 
+#[cfg(test)]
+mod screw_corner_tests;
 #[cfg(test)]
 mod screw_plane_tests;
 #[cfg(test)]
