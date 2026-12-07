@@ -53208,6 +53208,14 @@ sweep-solid6 left the 3-turn `fine-thread-with-sharp-crests` refused at the impr
 - Count against chord: under the 20 degree angle bound the M10 ridge is 78,720 triangles at chord 1.6, 0.16 and 0.016 alike (31,244 per flank). With no angle bound it follows the chord (5,560 / 11,120 / 26,684). So the angle bound, the grid's normal-turn enclosure, sets it. A flank turns about 0.22 rad/mm along the turn and hardly across, which allows sides of about 1.6 mm, so 31k per flank is well over what the bound needs: part of PF1784.
 - sampled: none. retries: none. slow-downs: railed skin +0.77% of its whole probe (scale points; see cost), none elsewhere. solidcore bugs: none. pin-shape: none.
 
+## sweep-solid7 slice 2 as built (12-06, area-sweep-solid7-2): BB2, a lying edge's pcurve on a twin wall
+
+Slice 1 left the 3-turn fine thread at 2.79e12 instructions:u (29x the pin), and one pcurve fit took 149 s of about 175 s. That fit came from one edge: a quartic section of an earlier union (a's edge), lying inside b's face, which is a twin of a's wall: the two prisms' walls of one split edge, so one line swept by one screw. `Build::lying` cut the face with the piece but gave it no pcurve, so stage 5 fitted it against the twin wall's net.
+
+- Fix (scx-boolean imprint, narrow): `Build::lying` now calls `twin_lying`. Where the lying piece's edge has a pcurve on a procedural wall and the face it lies in is that wall's twin, it gives that pcurve to the writer for both senses. The pcurve is written by `scx_surface::twin_pcurve` (new): `v` is mapped affinely along the shared carrier, `u` is kept, and the result is exact (a line stays a line; a NURBS curve's control points move, its knots and weights stay). The given pcurve's gap is the use's own (at least the zone) plus the carriers' distance. A twin is decided up front from the two walls' records (equal screw, both generators lines, carriers within the zone). Any other face goes on to the fit as before; this is not a fallback after a failure.
+- Cost (instructions:u, one core, release, the whole case): 2.79e12 -> 428.5e9 (29 s), against the pin's 96.4e9: 4.4x, down from 29x. What is left is spread across about 18 pcurve fits of 2-4 s each (NURBS evaluation, inversion and fit bands; no one hotspot).
+- Tests: scx-surface `phased_row::a_pcurve_on_a_twin_wall_is_the_same_place` (a line and a rational NURBS pcurve map to the same points of the definition to 1e-12; another screw gives none; another carrier is reported apart). The 3-turn volume test is unchanged (still at the pin's volume to 1e-6) and stays ignored at about 30 s in release. None removed.
+- sampled: none. retries: none. slow-downs: the case is still 4.4x the pin. Added work: one `twin_pcurve` check per lying piece in a procedural face (two record comparisons). solidcore bugs: none. pin-shape: none.
 
 ## PF1779 as built (12-06, mass-defect1 slice 1): a trim's break crossings are searched span by span
 
