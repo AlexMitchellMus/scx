@@ -476,8 +476,16 @@ impl Bernstein2 {
         if du > bound || dv > bound {
             return Err(invalid(Invalid::Unrepresentable));
         }
-        if let (Some(a), Some(b)) = (self.bicubic(), other.bicubic()) {
-            return Self::new_within(du, dv, bicubic_product(&a, &b), bound);
+        if let Some(a) = self.bicubic() {
+            // a square's factors are one: scaled once
+            let b = if core::ptr::eq(self, other) {
+                Some(a)
+            } else {
+                other.bicubic()
+            };
+            if let Some(b) = b {
+                return Self::new_within(du, dv, bicubic_product(&a, &b), bound);
+            }
         }
         // each factor's coefficients times their binomials, once: `(c C(du, i)) C(dv, j)`,
         // the same products in the same order as scaling at every use, so the same bits

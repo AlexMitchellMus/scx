@@ -435,17 +435,27 @@ impl Piece {
     /// quotient's ([`lower_bound_sq`]).
     fn bounded(mut self, hull: f64) -> Result<Self, Halt> {
         let (du, dv) = self.degrees;
-        let net = &self.net;
-        let form = |k: usize| -> Result<Bounded, Halt> {
-            let c = net.iter().map(|(h, _)| at(h, k)).collect();
-            let err = net.iter().fold(0.0, |m: f64, (_, e)| m.max(at(e, k)));
+        // Each coordinate's form: its coefficients and their largest error, the four read
+        // in one pass over the net (row SD157: a pass each).
+        let mut coefficients: [Vec<f64>; 4] =
+            core::array::from_fn(|_| Vec::with_capacity(self.net.len()));
+        let mut errs = [0.0_f64; 4];
+        for (h, e) in &self.net {
+            for (k, (c, m)) in coefficients.iter_mut().zip(&mut errs).enumerate() {
+                c.push(at(h, k));
+                *m = m.max(at(e, k));
+            }
+        }
+        let form = |c: Vec<f64>, err: f64| -> Result<Bounded, Halt> {
             Bernstein2::new(du, dv, c)
                 .map(|f| Bounded { f, err })
                 .map_err(|_| Halt::Defect(DEFECT_BERNSTEIN))
         };
-        let d = [form(0)?, form(1)?, form(2)?];
-        let (quotient, flat) =
-            lower_bound_sq(&d, &form(3)?, (du, dv)).map_err(|()| Halt::Defect(DEFECT_BERNSTEIN))?;
+        let [cx, cy, cz, cw] = coefficients;
+        let [ex, ey, ez, ew] = errs;
+        let d = [form(cx, ex)?, form(cy, ey)?, form(cz, ez)?];
+        let (quotient, flat) = lower_bound_sq(&d, &form(cw, ew)?, (du, dv))
+            .map_err(|()| Halt::Defect(DEFECT_BERNSTEIN))?;
         self.lb_sq = quotient.max(hull);
         self.flat = flat;
         Ok(self)
