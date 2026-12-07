@@ -189,6 +189,159 @@ fn square_cylinders_internally_tangent() {
     }
 }
 
+/// The oblique tee (row `PF1966`): radii 5 (axis z) and 3 (axis at 50 degrees to it in the
+/// `xz` plane, 2 off in y), as two rounds of unequal radii on one wall meet where their lines of
+/// contact cross. The truth is the smaller cylinder's own form: at angle `psi` about its axis
+/// the point `(0, 2, 0) + 3 cos(psi) y + 3 sin(psi) c + L b` is on the larger where a quadratic
+/// in `L` has its roots. Every sample of the two lobes is on both cylinders, every truth point
+/// is on a lobe, and the node is the one answer point; both orders, at two scales. (At 1000
+/// times, against a tolerance of `1e-6`, the rounding bound of the far control points is past
+/// a sixteenth of it, and the pair is the general path's.)
+#[test]
+fn oblique_cylinders_internally_tangent() {
+    let (sn, cs) = fmath::sin_cos(50.0_f64.to_radians());
+    for k in [1.0, 100.0] {
+        let (big, r) = (5.0 * k, 3.0 * k);
+        let a = cylinder(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            big,
+            [-40.0 * k, 40.0 * k],
+        );
+        let b = cylinder(
+            [0.0, 2.0 * k, 0.0],
+            [sn, 0.0, cs],
+            [0.0, 1.0, 0.0],
+            r,
+            [-40.0 * k, 40.0 * k],
+        );
+        let (ob, bv, cv) = (
+            Point3::new(0.0, 2.0 * k, 0.0),
+            Vec3::new(sn, 0.0, cs),
+            Vec3::new(cs, 0.0, -sn),
+        );
+        let off = |p: Point3| {
+            let on_a = (fmath::hypot(p.x, p.y) - big).abs();
+            let w = p - ob;
+            let on_b = ((w - bv * w.dot(bv)).length() - r).abs();
+            on_a.max(on_b)
+        };
+        let mut truth = Vec::new();
+        for i in 0..2000 {
+            let psi = TAU * f64::from(i) / 2000.0;
+            let (s, c) = fmath::sin_cos(psi);
+            let q = ob + Vec3::new(0.0, 1.0, 0.0) * (r * c) + cv * (r * s);
+            // |(q + L b)_xy|^2 = big^2: (1 - b_z^2) L^2 + 2 (q_xy . b_xy) L + |q_xy|^2 - big^2.
+            let (qa, qb) = (q.x * bv.x + q.y * bv.y, q.x * q.x + q.y * q.y - big * big);
+            let (aa, disc) = (1.0 - bv.z * bv.z, qa * qa - (1.0 - bv.z * bv.z) * qb);
+            if disc < 0.0 {
+                continue;
+            }
+            for sign in [-1.0, 1.0] {
+                let l = (-qa + sign * disc.sqrt()) / aa;
+                truth.push(q + bv * l);
+            }
+        }
+        assert!(truth.len() > 1000);
+        let node = Point3::new(0.0, 5.0 * k, 0.0);
+        for (p, q) in [(&a, &b), (&b, &a)] {
+            let got = solve(p, q);
+            let (curves, points) = pieces(&got);
+            assert_eq!((curves.len(), points.len()), (2, 1), "{k}");
+            assert!(points[0].distance(node) <= 1e-12 * k, "{:?}", points[0]);
+            let mut lines = Vec::new();
+            for c in curves {
+                let mut samples = Vec::new();
+                let (t0, t1) = (c.span.min(), c.span.max());
+                assert_eq!(c.near.mm(), 0.0);
+                assert_eq!(c.curve.point(t0), c.curve.point(t1), "a lobe's ends");
+                for i in 0..=4000 {
+                    let pt = c.curve.point(t0 + (t1 - t0) * f64::from(i) / 4000.0);
+                    assert!(off(pt) <= 1e-12 * k, "{pt:?} off by {}", off(pt));
+                    samples.push(pt);
+                }
+                lines.push(samples);
+            }
+            for t in &truth {
+                let d = lines
+                    .iter()
+                    .flat_map(|l| l.windows(2))
+                    .map(|w| {
+                        let (p0, d) = (w[0], w[1] - w[0]);
+                        let f =
+                            ((*t - p0).dot(d) / d.dot(d).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+                        (p0 + d * f).distance(*t)
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                assert!(d <= 1e-5 * k, "{t:?}: {d} from the lobes");
+            }
+        }
+    }
+}
+
+/// Two rounds on one wall (row `PF1966`, the crease Boolean of an unequal mitre on the cube
+/// `[-20, 20]^3` cut by the cube turned `Ry(23.72 deg) Rx(25.13 deg)`): radius 2 on the edge
+/// `x = 20, y = -20`, radius 1.5 on the edge of `y = -20` with the turned cube's top, its axis
+/// where the two walls moved in by 1.5 meet, in doubles. The axes cross `R - r` apart up to
+/// that rounding, so the pair is the oblique tee or near it: two lobes through the node where the
+/// lines of contact cross on the wall, each stating how far it stands and every sample within
+/// that of both cylinders. Before, the general path refused it (`Unresolved`, size `7e-6`).
+#[test]
+fn two_rounds_on_one_wall_meet_in_the_near_oblique_tee() {
+    let (a, b) = (25.13_f64.to_radians(), 23.72_f64.to_radians());
+    let ((sa, ca), (sb, cb)) = (fmath::sin_cos(a), fmath::sin_cos(b));
+    // The turned cube's top, `n . p <= 20`, and the wall `y = -20`.
+    let n = Vec3::new(sb * ca, -sa, cb * ca);
+    let (big, r) = (2.0, 1.5);
+    let y = -20.0 + r;
+    let x0 = (20.0 - r - n.y * y) / n.x;
+    let d = Vec3::new(0.0, -1.0, 0.0).cross(n);
+    let d = d / d.length();
+    let o = Point3::new(x0, y, 0.0);
+    let round = cylinder(
+        [18.0, -18.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        big,
+        [-20.0, 20.0],
+    );
+    let side = Vec3::new(0.0, 1.0, 0.0).cross(d);
+    let other = cylinder(
+        [o.x, o.y, o.z],
+        [d.x, d.y, d.z],
+        [side.x, side.y, side.z],
+        r,
+        [-30.0, 30.0],
+    );
+    let off = |p: Point3| {
+        let on_a = (fmath::hypot(p.x - 18.0, p.y + 18.0) - big).abs();
+        let w = p - o;
+        let on_b = ((w - d * w.dot(d)).length() - r).abs();
+        on_a.max(on_b)
+    };
+    // Where the lines of contact `x = 18` and the other's cross on the wall.
+    let t = (18.0 - o.x) / d.x;
+    let node = Point3::new(18.0, -20.0, o.z + d.z * t);
+    for (p, q) in [(&round, &other), (&other, &round)] {
+        let got = solve(p, q);
+        let (curves, points) = pieces(&got);
+        assert!(curves.len() >= 2, "{}", curves.len());
+        assert_eq!(points.len(), 1);
+        assert!(points[0].distance(node) <= 1e-6, "{:?} {node:?}", points[0]);
+        for c in curves {
+            let stated = c.near.mm();
+            assert!(stated <= 1e-6, "{stated}");
+            let (t0, t1) = (c.span.min(), c.span.max());
+            for i in 0..=2000 {
+                let pt = c.curve.point(t0 + (t1 - t0) * f64::from(i) / 2000.0);
+                let bar = stated.max(1e-12 * 20.0);
+                assert!(off(pt) <= bar, "{pt:?} off by {} past {bar}", off(pt));
+            }
+        }
+    }
+}
+
 /// [`tangent_tee`] decides the tee on the input doubles, in either order, as
 /// [`intersect`] does (row `PF1004`): the pair it holds for is answered by the nodal
 /// quartic; off the class by one rounding of the offset, one of the axis, or with equal
@@ -234,11 +387,12 @@ fn off_by_a_rounding_is_not_the_class() {
 }
 
 /// Cylinders near the tee (row `PF1542`): the radius-5 axis off `R - r` by a gap whose
-/// opening `sqrt(2 R gap)` is a part of the tolerance, or off square by a tilt whose share
-/// `R tilt` is, or both. The two lobes and the node are answered, the lobes stating how far
-/// they stand, and every sample of them lies within that of both cylinders. Past the
-/// tolerance the pair is not this closed form's. The tilt of `1e-12` that
-/// `off_by_a_rounding_is_not_the_class` sent to the general path is answered here.
+/// opening `sqrt(2 R gap)` is a part of the tolerance. The two lobes and the node are
+/// answered, the lobes stating how far they stand, and every sample of them lies within that
+/// of both cylinders. Past the tolerance the pair is not this closed form's. An axis turned off
+/// square (by `1e-12`, or past the tolerance's share, or by half a radian) at `R - r` exactly is
+/// the oblique tee, exact (row `PF1966`; before, a tilt past `tol / R` went to the general
+/// path); with a gap too it states how far, the gap's opening over the angle's sine.
 #[test]
 fn cylinders_near_the_tee_state_how_far() {
     let res = Resolution::new(Length::from_mm(1e-4)).unwrap();
@@ -254,7 +408,10 @@ fn cylinders_near_the_tee_state_how_far() {
         (0.0, 1e-12, true),
         (0.2, 0.2 * tol / big, true),
         (1.5, 0.0, false),
-        (0.0, 1.5 * tol / big, false),
+        (0.0, 1.5 * tol / big, true),
+        (0.0, 0.5, true),
+        (0.3, 0.5, true),
+        (1.5, 0.5, false),
     ] {
         let axis = Vec3::new(1.0, 0.0, tilt);
         let other = cylinder(
@@ -279,15 +436,23 @@ fn cylinders_near_the_tee_state_how_far() {
                 continue;
             }
             let (curves, points) = pieces(&got);
-            assert_eq!((curves.len(), points.len()), (2, 1), "{what}");
+            // Turned by half a radian one lobe runs out of the larger's extent: cut there.
+            let lobes = if tilt < 0.4 { 2 } else { 3 };
+            assert_eq!((curves.len(), points.len()), (lobes, 1), "{what}");
             for c in curves {
                 let stated = c.near.mm();
-                assert!(stated > 0.0 && stated <= tol, "{what}: {stated}");
+                let exact = gap_part == 0.0;
+                if exact {
+                    assert_eq!(stated, 0.0, "{what}");
+                } else {
+                    assert!(stated > 0.0 && stated <= tol, "{what}: {stated}");
+                }
+                let bar = if exact { 1e-12 * big } else { stated };
                 let (t0, t1) = (c.span.min(), c.span.max());
                 for i in 0..=2000 {
                     let p = c.curve.point(t0 + (t1 - t0) * f64::from(i) / 2000.0);
                     let off = off_big(p).max(off_small(p));
-                    assert!(off <= stated, "{what}: {p:?} off by {off} past {stated}");
+                    assert!(off <= bar, "{what}: {p:?} off by {off} past {bar}");
                 }
             }
         }

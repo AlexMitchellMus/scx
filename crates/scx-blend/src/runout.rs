@@ -1057,8 +1057,10 @@ fn side(
 pub(crate) const RUN_ON: usize = 3;
 
 /// How far past an open end a rail may run on along an edge it leaves along (row `PF936`), of
-/// the traced edge's parameter range: as far as the pin extends a blend's surface past its ends
-/// to find where a rail ends (half of it, then all of it: `fillet_geom/p2.rs`).
+/// the traced edge's parameter range, or of its support face's length along the edge where
+/// that is longer ([`support_reach`], row PF1957): as far as the pin extends a blend's support
+/// surfaces past their domains to find where a rail ends (half of each domain's size, then all
+/// of it: `fillet_geom/p2.rs`'s retry, `FilletSolver::reaching_extension`).
 const REACH: f64 = 1.0;
 
 /// How far off [`bends_to`]'s estimate is taken to be, of itself.
@@ -1102,7 +1104,7 @@ pub(crate) fn run_on(
     if verts[0] == verts[1] {
         return Ok(further);
     }
-    let reach = REACH * (tv[1] - tv[0]).abs();
+    let edge_reach = REACH * (tv[1] - tv[0]).abs();
     for (end, slot) in further.iter_mut().enumerate() {
         let (None, Some(&v), Some(&t_v)) = (
             joins.get(end).copied().flatten(),
@@ -1125,6 +1127,7 @@ pub(crate) fn run_on(
                 continue;
             };
             budget.charge(1).map_err(Missed::Exhausted)?;
+            let reach = edge_reach.max(support_reach(body, run, support, end, t_v));
             let (Some(gv), Some(gr)) = (
                 side(s, curve, t_v, budget, stop)?,
                 side(s, curve, reached, budget, stop)?,
@@ -1210,6 +1213,39 @@ pub(crate) fn run_on(
         }
     }
     Ok(further)
+}
+
+/// Row PF1957: how far, in spine parameter, the rail on `support` may run on past end `end` (at
+/// spine parameter `t_v`) by its face's size: [`REACH`] of the face's length along the spine's
+/// tangent there (its box's), the pin's extension of a support surface by its domain's size.
+/// A rail that leaves a short edge along a long face (the top's edge of a strip 10 wide, its
+/// rail on the side wall running on 30 past the strip to the wall's rim) reaches its crossing
+/// as the pin's does. 0 where the face has no box or the spine no speed there.
+///
+/// [`REACH`] 1.0 is the pin's factor 0.5 after its B465 retry doubles it, taken up front with
+/// no retry. The face's box along the tangent is close to the pin's measure, the support
+/// surface's parameter domain scaled to 3D, not the same: they differ where the surface's
+/// domain is larger than the face (an untrimmed spline, a plane made larger than its loop),
+/// on a curved face (the box's length is not the arc's) and on a face slanted to the spine
+/// (the box's projection is longer than the face's extent along it).
+fn support_reach(body: &Brep, run: &Run, support: FaceId, end: usize, t_v: f64) -> f64 {
+    let Some(b) = body.face(support).and_then(scx_brep::Face::bounding_box) else {
+        return 0.0;
+    };
+    let side = if end == 0 {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    let d = run.blend().spine().jet::<1>(t_v, side).d[0];
+    let speed = d.length();
+    if !(speed.is_finite() && speed > 0.0) {
+        return 0.0;
+    }
+    let size = b.max() - b.min();
+    let along = (d.x * size.x).abs() + (d.y * size.y).abs() + (d.z * size.z).abs();
+    // `along / speed` in length, over the speed again for the parameter
+    REACH * along / (speed * speed)
 }
 
 /// [`Missed`] for a refusal of [`crate::plan::run_on_leaves`]: an edge whose curve or
