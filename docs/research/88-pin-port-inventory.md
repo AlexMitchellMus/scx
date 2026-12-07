@@ -60487,6 +60487,52 @@ sampled: none. retries: none. slow-downs: none (a few dot products per General c
 - sampled: none. retries: none. slow-downs: none added (a list of at most two more cut points
   read per joint; no new march or solve). Not measured: no corpus case changes route.
 - solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-60 port slice 1 as built (12-06, area-ledger-blend60-1): law corners with rails apart (PF1244 (b))
+- what: three rolling-ball law rounds at a convex corner of planes whose rails end apart on two
+  or three faces (each round ending at its parallel through the farther of its crossings) now
+  build, continuing ledger-blend-59's WIP (`law_hole`). Ruled 12-07 (a): each face's spring is
+  the pin's rail-rail interpolation, tangent to both rails at their ends
+  (`law_hole::rail_rail`: `FilletBrep::calc_rail_rail_interpolation_with_solvers`' plane-face
+  G1 branch, `interpolate_endpts_and_tangents` on the rails' incoming tangents, one
+  implementation with `open_end::interpolant` in the face's plane; the pin's drop/lift is exact
+  on a plane). Both rails past their crossing: the parabola `P, X, Q` (the circular arc where
+  `X` is as far from both ends, new `SpringForm::Arc`); one rail at its crossing: the cubic
+  Hermite (`SpringForm::Cubic`), which leaves the crossing along its own rail, so the hole is
+  convex there. The WIP's straight piece (`SpringForm::Straight`, removed) left it reflex and the
+  fill folded (LawNotG1). Both rails at their crossing: no side (`SpringForm::Point`). The hole
+  is filled by `scx_make::n_sided_tangent` beside the cones and planes and certified G1 on every
+  side, else typed `LawNotG1` (no common-path case reaches it). An interpolant with no curve
+  refuses `HoleError::Pinched` from the hole, before any fill (ruling (c)'s residue).
+- pin -> scx: `FilletCorner::create_corner_patch_default` -> `law_ball::solve` /
+  `law_coons::solve` / `law_hole::law_fill` (ported: every law-corner branch reaches scx);
+  `FilletCorner::make_convex_nxn_corner_topology` -> `law_coons::layout` + `law_hole::law_hole`
+  (partial: other old NxN classes not ported by ruling, 04 row 112);
+  `FilletBrep::calc_rail_rail_interpolation_with_solvers` -> adds `law_hole::rail_rail`
+  (partial: what its ledger row leaves).
+- result: `[1, 1.5], [1, 2], [1.5, 2.5]` (five-sided hole) removes 17.441456 within the asked
+  laws' bounds 15.656614..18.631805 (`apart_bounds`, independent quadrature); the pin removes
+  15.921413 with its stretched laws (`bug:variable-law-corner-stretched-law`, laws not as
+  asked). `[1, 2], [2, 1], [1.5, 1.5]` removes 15.064994 within 12.296283..17.358545; the pin
+  refuses it (`ExecutiveStepFailed`, probed 12-07); main refused both (`blend_via_setback`).
+  Both Solid, rails at the asked radii, every fill edge proved G1 by `scx_bodyq::continuity`
+  within `G1_ANGLE` (largest seam angle 0.349 and 0.147 degrees: G1 within the angle, not
+  exact).
+- cost (instructions:u, one pinned core, best of 3, same host): `[1, 1.5], [1, 2], [1.5, 2.5]`
+  scx op 1.192 G vs the pin's op 3.536 G (0.34x); `[1, 2], [2, 1], [1.5, 1.5]` scx builds in
+  0.758 G, the pin refuses in 0.483 G (a refusal on main and the pin, built here). t_rig
+  `SCX_RIG_ONLY=variable`: identical to rig_count (no traced case reaches a law corner).
+- tests: `law_turn::law_corners_with_rails_apart_on_two_faces_take_the_n_sided_fill`
+  un-ignored and run over both law sets (ends from the new closed-form `law_ends`); its
+  `rails_at_law` reads only the supports and takes the block's far end (`s = 10`).
+  `three_variable_laws_ending_on_one_ball_are_its_sphere`: its last assertion
+  (`[1, 2], [2, 1], [1.5, 1.5]` refuses `blend_via_setback`) removed on purpose: that corner now
+  builds, checked against truth in the test above. Pin tests: none for this route (the pin's
+  law corner is its stretched-law one).
+- sampled: none. retries: none. slow-downs: none (the new route replaces a refusal; the built
+  case is 0.34x the pin). solidcore bugs: `variable-law-corner-stretched-law` (both cases added:
+  the pin's stretched four-sided corner, and its refusal of `[1, 2], [2, 1], [1.5, 1.5]`).
+  pin-shape: none.
 ## ledger-blend-55 slice 2 (12-07, area-ledger-blend55-2): PF1982 found, tests and the pin's answers
 
 - **Pin answer.** Probed at pin 303f928276 on the row's plate: 2 thick, top outline an arc of radius 50 into `v`, then an arc of radius 40 turning `k` further, with both top arcs blended together, `Turn::Auto`. The pin builds all six (k, size) pairs (k 1e-3 to 0.1 degrees, size 0.1 to 1) as one joined blend, for both chamfers and rounds: 8 faces, valid under its full check. The volumes are in `chamfers_join_across_arcs.rs` (`PIN`).
