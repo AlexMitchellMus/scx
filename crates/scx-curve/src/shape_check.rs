@@ -71,12 +71,14 @@ use scx_num::Resolution;
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve, bezier};
 
 use crate::cubic::{Undecided, dot, point_sized, polygon_box, within, within_strict};
+use crate::property::charge;
 use crate::{Curve, Property, PropertyError, Zero};
 
 /// Cosine of the pin's `SM_CONTINUITY_ANGLE` (one degree), as `AssertValid` writes it.
@@ -229,6 +231,7 @@ impl ShapeCheck {
             let size = box_diagonal(c, lo, hi);
             let tol = (size / domain.length()) / 10_000.0;
             let edge = EFF_ZERO * (1.0 + domain.length());
+            let breaks: Vec<f64> = distinct_inner(c.knots()).copied().collect();
             for w in cuts.windows(2) {
                 let [a, b] = *w else { continue };
                 if a >= b {
@@ -241,7 +244,7 @@ impl ShapeCheck {
                     inner: [a > lo_t, b < hi_t],
                     edge,
                 };
-                match run.speed_test(tol, size, budget, stop)? {
+                match run.speed_test(tol, size, &breaks, budget, stop)? {
                     None => {}
                     Some(Verdict::Fails(at)) => {
                         return Ok(ShapeVerdict::Fails {
@@ -337,8 +340,9 @@ impl ShapeCheck {
     }
 
     /// The stretch from end `end` over which the radius's growth from a zero-speed end keeps
-    /// it below `tol` (the pin's `zero_speed_radius_stretch`, read on the curve moved so the
-    /// end's control point is the origin, #17744); `None` where the radius does not grow so.
+    /// it below `tol` ([`zero_speed_stretch`] on the curve moved so the end's control point
+    /// is the origin, #17744), with that moved curve; `None` where the radius does not grow
+    /// so.
     fn stretch(&self, end: usize, tol: f64) -> Option<(f64, Curve)> {
         let c = &*self.curve;
         let pts = c.points();
@@ -353,31 +357,7 @@ impl ShapeCheck {
             c.weights().map(<[f64]>::to_vec),
         )
         .ok()?;
-        let d = local.domain();
-        let (t, side) = if end == 0 {
-            (d.min(), Approach::Above)
-        } else {
-            (d.max(), Approach::Below)
-        };
-        let [_, _, d2, d3] = local.derivs::<4>(t, side).ok()?;
-        let turn = norm(cross(d2, d3));
-        let d2_len = norm(d2);
-        if turn <= EFF_ZERO * d2_len * d2_len {
-            return None;
-        }
-        let stretch = tol * turn / (2.0 * d2_len * d2_len * d2_len);
-        if stretch.partial_cmp(&d.length()) != Some(core::cmp::Ordering::Less) {
-            return None;
-        }
-        let at = if end == 0 { t + stretch } else { t - stretch };
-        let [_, a1, a2] = local.derivs::<3>(at, Approach::Above).ok()?;
-        let speed = norm(a1);
-        let at_cross = norm(cross(a1, a2));
-        if at_cross.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
-            return None;
-        }
-        ((speed * speed * speed / at_cross - tol).abs() <= 0.5 * tol)
-            .then(|| (stretch, Curve::Nurbs(Arc::new(local))))
+        zero_speed_stretch(&local, end, tol).map(|s| (s, Curve::Nurbs(Arc::new(local))))
     }
 
     /// How far from the stopped end `end` the radius is passed: the stretch `s` and as far
@@ -490,6 +470,70 @@ impl ShapeCheck {
 /// The derivatives the Taylor reading of a stopped end takes ([`ShapeCheck::cleared`]): a
 /// curve of degree up to this.
 const TAYLOR_ORDER: usize = 7;
+
+/// The zero-speed stretch at end `end` (0: the start, 1: the end) of `local`, a curve in
+/// the plane or in space moved so that its end control point there is the origin (the pin's
+/// `zero_speed_radius_stretch`, the fork's WR-668 `sm_ZeroSpeedRadiusStretch`, #17744): with
+/// the second and third derivatives `C''`, `C'''` at the end, the radius of curvature grows
+/// from it as `rate |t - t_end|`, `rate = 2 |C''|^3 / |C'' x C'''|`, so it stays below `tol`
+/// over `tol / rate`. `None` where it does not grow so: `|C'' x C'''|` is within
+/// `EFF_ZERO |C''|^2` of 0, the stretch is not shorter than the curve's domain, or the radius
+/// at the stretch's far end (read from above) is off `tol` by more than half of it. A curve
+/// of a dimension other than 2 or 3 has none.
+///
+/// One reading for the UV trims of the body check (`scx-check`, on the trim mapped by its
+/// surface's metric) and for [`ShapeCheck`] on a curve in space. The caller decides that the
+/// end is a zero-speed one (its two end control points coincide and `C''` does not vanish)
+/// and that it is a tangent end of its edge. It is the pin's floating-point reading, a place
+/// to stop looking, not a certificate: the proof owed is `Owed::TrimShape`'s.
+#[must_use]
+pub fn zero_speed_stretch<const D: usize>(
+    local: &NurbsCurve<D>,
+    end: usize,
+    tol: f64,
+) -> Option<f64> {
+    let d = local.domain();
+    let (t, side) = if end == 0 {
+        (d.min(), Approach::Above)
+    } else {
+        (d.max(), Approach::Below)
+    };
+    let [_, _, d2, d3] = local.derivs::<4>(t, side).ok()?;
+    let turn = wedge(d2, d3)?;
+    let d2_len = length(d2);
+    if turn <= EFF_ZERO * d2_len * d2_len {
+        return None;
+    }
+    let stretch = tol * turn / (2.0 * d2_len * d2_len * d2_len);
+    if stretch.partial_cmp(&d.length()) != Some(core::cmp::Ordering::Less) {
+        return None;
+    }
+    let at = if end == 0 { t + stretch } else { t - stretch };
+    let [_, a1, a2] = local.derivs::<3>(at, Approach::Above).ok()?;
+    let speed = length(a1);
+    let at_wedge = wedge(a1, a2)?;
+    if at_wedge.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    ((speed * speed * speed / at_wedge - tol).abs() <= 0.5 * tol).then_some(stretch)
+}
+
+/// The length of `v`: `hypot` in the plane, the root of the sum of squares in space.
+fn length<const D: usize>(v: [f64; D]) -> f64 {
+    match *v.as_slice() {
+        [x, y] => hypot(x, y),
+        _ => v.iter().fold(0.0, |acc, x| acc + x * x).sqrt(),
+    }
+}
+
+/// `|a x b|` in the plane or in space; `None` in any other dimension.
+fn wedge<const D: usize>(a: [f64; D], b: [f64; D]) -> Option<f64> {
+    match (a.as_slice(), b.as_slice()) {
+        (&[a0, a1], &[b0, b1]) => Some((a0 * b1 - a1 * b0).abs()),
+        (&[a0, a1, a2], &[b0, b1, b2]) => Some(norm(cross([a0, a1, a2], [b0, b1, b2]))),
+        _ => None,
+    }
+}
 
 fn scale(v: Vec3<Ivl>, k: Ivl) -> Vec3<Ivl> {
     Vec3::new(v.x * k, v.y * k, v.z * k)
@@ -663,6 +707,7 @@ impl Run<'_> {
         &self,
         tol: f64,
         size: f64,
+        breaks: &[f64],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Verdict>, PropertyError> {
@@ -695,54 +740,113 @@ impl Run<'_> {
             return Ok(undecided.map(Verdict::Undecided));
         };
         let rate_tol = EFF_ZERO * (1.0 + size);
-        let zeros = self
-            .curve
-            .property_zeros(over, Property::SpeedRate, rate_tol, budget, stop)?;
         let ends = self.speed(a).lo.min(self.speed(b).lo);
         let below_ends = |s: Ivl| s.hi < tol && s.hi < ends;
-        let mut prev = a;
-        for z in &zeros {
-            let (za, zb) = (z.start().max(lo_cut), z.end().min(hi_cut));
-            if za > zb {
-                prev = z.end();
+        // A stationary place where the speed is at least `tol` is passed over below, so the
+        // search looks only where it is not proved to be ([`Run::slow_pieces`]); each
+        // piece's first reading is taken from its start, which no zero lies between and the
+        // zero before it (perf: the search on a curve of near-constant speed, a traced
+        // contact line, halves each span to the rounding; this reads each span once).
+        let mut zeros = Vec::new();
+        for (from, to) in self.slow_pieces(over, breaks, tol, budget, stop)? {
+            let Some(piece) = Extent1d::new(from, to) else {
                 continue;
-            }
-            let s = match *z {
-                Zero::At(t) | Zero::Near(t) => self.speed(t),
-                Zero::Along(_) => {
-                    let slack = Ivl::new(-rate_tol * (zb - za), rate_tol * (zb - za));
-                    self.speed(za).hull(self.speed(zb)) + slack
-                }
             };
-            if s.lo >= tol {
-                prev = z.end();
-                continue;
-            }
-            if below_ends(s) {
-                return Ok(Some(Verdict::Fails(z.start())));
-            }
-            match *z {
-                Zero::At(t) => {
-                    let before = self.speed_rate(0.5 * prev + 0.5 * t);
-                    if before.hi < 0.0 {
-                        if s.hi < tol {
-                            return Ok(Some(Verdict::Fails(t)));
+            let found =
+                self.curve
+                    .property_zeros(piece, Property::SpeedRate, rate_tol, budget, stop)?;
+            zeros.push((from, found));
+        }
+        for (from, found) in zeros {
+            let mut prev = from;
+            for z in &found {
+                let (za, zb) = (z.start().max(lo_cut), z.end().min(hi_cut));
+                if za > zb {
+                    prev = z.end();
+                    continue;
+                }
+                let s = match *z {
+                    Zero::At(t) | Zero::Near(t) => self.speed(t),
+                    Zero::Along(_) => {
+                        let slack = Ivl::new(-rate_tol * (zb - za), rate_tol * (zb - za));
+                        self.speed(za).hull(self.speed(zb)) + slack
+                    }
+                };
+                if s.lo >= tol {
+                    prev = z.end();
+                    continue;
+                }
+                if below_ends(s) {
+                    return Ok(Some(Verdict::Fails(z.start())));
+                }
+                match *z {
+                    Zero::At(t) => {
+                        let before = self.speed_rate(0.5 * prev + 0.5 * t);
+                        if before.hi < 0.0 {
+                            if s.hi < tol {
+                                return Ok(Some(Verdict::Fails(t)));
+                            }
+                            undecided.get_or_insert(Undecided::AtThreshold);
+                        } else if before.lo <= 0.0 {
+                            undecided.get_or_insert(Undecided::Touch { at: t });
                         }
-                        undecided.get_or_insert(Undecided::AtThreshold);
-                    } else if before.lo <= 0.0 {
+                    }
+                    Zero::Near(t) => {
                         undecided.get_or_insert(Undecided::Touch { at: t });
                     }
+                    Zero::Along(e) => {
+                        undecided.get_or_insert(Undecided::Flat { over: e });
+                    }
                 }
-                Zero::Near(t) => {
-                    undecided.get_or_insert(Undecided::Touch { at: t });
-                }
-                Zero::Along(e) => {
-                    undecided.get_or_insert(Undecided::Flat { over: e });
-                }
+                prev = z.end();
             }
-            prev = z.end();
         }
         Ok(undecided.map(Verdict::Undecided))
+    }
+
+    /// The stretches of `over` where the speed is not proved at least `tol`, in order, those
+    /// that meet joined: `over` cut at the curve's `breaks`, and a piece proved where the
+    /// first derivative's enclosure over it ([`Curve::enclose_derivs_over`], the hodograph's
+    /// hull) along its own middle direction is at least `tol` (`|C'| >= u . C'` for a unit
+    /// `u`). One unit of the budget a piece.
+    fn slow_pieces(
+        &self,
+        over: Extent1d,
+        breaks: &[f64],
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<(f64, f64)>, PropertyError> {
+        let (lo, hi) = (over.min(), over.max());
+        let mut cuts = vec![lo];
+        cuts.extend(breaks.iter().copied().filter(|&k| k > lo && k < hi));
+        cuts.push(hi);
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        for w in cuts.windows(2) {
+            let [x, y] = *w else { continue };
+            charge(budget, stop)?;
+            if self.fast_over(x, y, tol) {
+                continue;
+            }
+            match out.last_mut() {
+                Some((_, end)) if *end == x => *end = y,
+                _ => out.push((x, y)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether the speed over `[x, y]` is proved at least `tol` ([`Run::slow_pieces`]).
+    fn fast_over(&self, x: f64, y: f64, tol: f64) -> bool {
+        let [d] = self.curve.enclose_derivs_over::<1>(Ivl::new(x, y)).d;
+        let mid = [d.x.mid(), d.y.mid(), d.z.mid()];
+        let len = norm(mid);
+        if !(len.is_finite() && len > 0.0) {
+            return false;
+        }
+        let u = Vec3::new(Ivl::from(mid[0]), Ivl::from(mid[1]), Ivl::from(mid[2]));
+        let along = dot(u, d) / dot(u, u).sqrt();
+        along.lo >= tol
     }
 
     /// Test 14 on the run, less the stretches `skip` at the curve's stopped ends

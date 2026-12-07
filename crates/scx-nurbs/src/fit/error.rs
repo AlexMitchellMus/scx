@@ -169,6 +169,33 @@ pub enum FitError {
         /// The window given.
         window: f64,
     },
+    /// No curves to fit together ([`fit_shared_knots`](super::fit_shared_knots)).
+    NoCurves,
+    /// The budgets are not one per curve, each finite and positive
+    /// ([`fit_shared_knots`](super::fit_shared_knots)).
+    Budgets,
+    /// Curves to fit together of different degrees or knot vectors
+    /// ([`fit_shared_knots`](super::fit_shared_knots)).
+    Members {
+        /// The first curve that differs from the first.
+        index: usize,
+    },
+    /// Curves of a dimension other than 2 or 3 ([`fit_shared_knots`](super::fit_shared_knots)).
+    Dimension {
+        /// The dimension.
+        dimension: usize,
+    },
+    /// An end knot held more than `degree + 1` times or an inner knot more than `degree`: not
+    /// one clamped piece ([`fit_shared_knots`](super::fit_shared_knots)).
+    Multiplicity,
+    /// A held knot that is not one of the source's inner knots, or held fewer than once or
+    /// more times than the source holds it ([`fit_shared_knots`](super::fit_shared_knots)).
+    HeldKnot {
+        /// The knot.
+        at: f64,
+        /// The multiplicity asked.
+        multiplicity: usize,
+    },
     /// The certificate of a fit to a B-spline source failed.
     Deviation(DeviationError),
     /// The budget ran out.
@@ -218,7 +245,13 @@ impl FitError {
             | Self::Reaches
             | Self::HermiteDegree { .. }
             | Self::NearDegree { .. }
-            | Self::Window { .. } => ErrorKind::Refused,
+            | Self::Window { .. }
+            | Self::NoCurves
+            | Self::Budgets
+            | Self::Members { .. }
+            | Self::Dimension { .. }
+            | Self::Multiplicity
+            | Self::HeldKnot { .. } => ErrorKind::Refused,
         }
     }
 
@@ -253,6 +286,12 @@ impl FitError {
             Self::HermiteDegree { .. } => "hermite_degree",
             Self::NearDegree { .. } => "near_degree",
             Self::Window { .. } => "window",
+            Self::NoCurves => "no_curves",
+            Self::Budgets => "budgets",
+            Self::Members { .. } => "members",
+            Self::Dimension { .. } => "dimension",
+            Self::Multiplicity => "multiplicity",
+            Self::HeldKnot { .. } => "held_knot",
             Self::Deviation(_) => "deviation",
             Self::Exhausted(_) => "exhausted",
             Self::Stopped(_) => "stopped",
@@ -368,6 +407,23 @@ impl fmt::Display for FitError {
                     "degree {degree}: a derivative at every point takes 2 or 3"
                 )
             }
+            Self::NoCurves => f.write_str("no curves to fit together"),
+            Self::Budgets => f.write_str("the budgets are not one per curve, finite and positive"),
+            Self::Members { index } => {
+                write!(f, "curve {index} differs from the first in degree or knots")
+            }
+            Self::Dimension { dimension } => {
+                write!(f, "curves of dimension {dimension}, not 2 or 3")
+            }
+            Self::Multiplicity => f.write_str(
+                "an end knot held more than the degree plus one times, or an inner knot more \
+                 than the degree",
+            ),
+            Self::HeldKnot { at, multiplicity } => write!(
+                f,
+                "held knot {at} ({multiplicity} times) is not an inner knot of the source held \
+                 that often"
+            ),
             Self::Deviation(e) => write!(f, "{e}"),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped(e) => write!(f, "{e}"),

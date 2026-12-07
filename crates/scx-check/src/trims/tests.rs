@@ -289,8 +289,8 @@ fn a_stretch_needs_a_vertex_where_the_faces_are_tangent() {
             let faces: Vec<_> = u.edge().uses().map(|o| o.face().id()).collect();
             let seam = faces.iter().all(|&f| f == face.id());
             seen[usize::from(seam)] += 1;
-            assert_eq!(faces_tangent(u, lo), seam);
-            assert_eq!(faces_tangent(u, hi), seam);
+            assert_eq!(faces_tangent(u.edge(), lo), seam);
+            assert_eq!(faces_tangent(u.edge(), hi), seam);
             let on = |a: f64, b: f64| curve(1, &[a, a, b, b], &[[0.0, 0.0], [1.0, 1.0]]);
             let ends = |c: &NurbsCurve<2>| [0, 1].map(|end| tangent_end(u, c, *interval, end));
             assert_eq!(ends(&on(lo, hi)), [seam; 2]);

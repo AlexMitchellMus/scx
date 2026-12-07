@@ -648,3 +648,64 @@ fn the_pin_s_conic_made_a_curve_reads_back_as_its_ellipse_arc() {
         .fold(f64::INFINITY, f64::min);
     assert!(near_mid < 0.05, "{s:?}");
 }
+
+/// The pin's `free_form` keeps any rational quadratic span as its `Seg2::Conic` (middle weight
+/// `w1 / sqrt(w0 w2)`); an ellipse span whose weight is within `conic_ellipse`'s margin of 1
+/// (its axes not certified) reads as that held conic (`Segment::Conic`, PF1614), its weight
+/// normalised to end weights 1, either as one span or span by span, never unread. Each held
+/// arc's points are the curve's.
+#[test]
+fn a_conic_too_near_a_parabola_to_certify_reads_as_the_held_conic() {
+    let w = 1.0 - 1e-8;
+    let c = nurbs(
+        2,
+        vec![0., 0., 0., 1., 1., 1.],
+        vec![[0., 0., 3.], [1., 2., 3.], [3., 0.5, 3.]],
+        Some(vec![2., 2.0 * w, 2.]),
+    );
+    let s = read(&c, whole(&c)).expect("the held conic");
+    let Segment::Conic {
+        start,
+        apex,
+        end,
+        weight,
+    } = s
+    else {
+        panic!("{s:?}")
+    };
+    assert_eq!((start, apex, end), (p(0., 0.), p(1., 2.), p(3., 0.5)));
+    assert!((weight - w).abs() <= 4.0 * f64::EPSILON, "{weight}");
+    for t in [0.1, 0.3, 0.5, 0.7, 0.9] {
+        let q = c.point(t);
+        assert!(s.point_at(t).distance(p(q.x, q.y)) < 1e-12, "{t}");
+    }
+    assert_eq!(read_spans(&c, whole(&c)), Some(vec![s]));
+
+    // two such spans read one by one, meeting at the joint
+    let two = nurbs(
+        2,
+        vec![0., 0., 0., 1., 1., 2., 2., 2.],
+        vec![
+            [0., 0., 3.],
+            [1., 2., 3.],
+            [3., 0.5, 3.],
+            [5., -1., 3.],
+            [6., 1., 3.],
+        ],
+        Some(vec![1., w, 1., w, 1.]),
+    );
+    assert_eq!(read(&two, whole(&two)), None, "no one segment");
+    let spans = read_spans(&two, whole(&two)).expect("two held conics");
+    assert_eq!(spans.len(), 2, "{spans:?}");
+    for (k, s) in spans.iter().enumerate() {
+        assert!(matches!(s, Segment::Conic { .. }), "span {k}: {s:?}");
+        for t in [0.25, 0.5, 0.75] {
+            let q = two.point(k as f64 + t);
+            assert!(
+                s.point_at(t).distance(p(q.x, q.y)) < 1e-12,
+                "span {k} at {t}"
+            );
+        }
+    }
+    assert_eq!(spans[0].end(), spans[1].start());
+}
