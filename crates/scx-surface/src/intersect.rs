@@ -93,6 +93,8 @@ mod nurbs_curve;
 mod ruling;
 mod screw_wall;
 
+pub(crate) use ruling::ruling_pcurve;
+
 /// How the curve meets the surface at a point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Contact {

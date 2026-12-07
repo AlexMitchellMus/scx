@@ -5049,6 +5049,7 @@ fn once_routed(
         retried: Vec::new(),
         stood: Vec::new(),
         held: Vec::new(),
+        joined: Vec::new(),
         stop: cx.stop,
         limit: cx.budget().limit(),
     };
@@ -5817,6 +5818,10 @@ struct Insert<'a> {
     /// Each standoff rib's edge with its sampled record ([`Rib::standoff`]), recorded on its
     /// uses once the faces are written.
     held: Vec<(EdgeId, Arc<Recorded>)>,
+    /// The shared sections of plain Joins ([`FaceEnd::Join`]): each blend face ends on its
+    /// own rib's iso, which the pin's Join holds within the intersection tolerance of the
+    /// one section both share (row `PF115`, [`Insert::owe_between`]).
+    joined: Vec<EdgeId>,
     stop: &'a Stop,
     /// The work limit of the operation's settings: each inversion that is not metered by a
     /// caller's budget starts from it (PF1489).
@@ -6121,7 +6126,11 @@ impl Insert<'_> {
                         continue;
                     }
                     *slot = Some(match end {
-                        FaceEnd::Join { vertex, rib } => self.shared(*vertex, None, rib)?,
+                        FaceEnd::Join { vertex, rib } => {
+                            let id = self.shared(*vertex, None, rib)?;
+                            self.joined.push(id);
+                            id
+                        }
                         FaceEnd::Rounded { vertex, slot, rib } => {
                             self.shared(*vertex, Some(*slot), rib)?
                         }
@@ -9057,9 +9066,18 @@ impl Insert<'_> {
     /// [`Owed::CurveOnSurface`] on that use. Only [`pcurve_of`]'s forms are looked at: a traced
     /// or a fitted pcurve came with its own proof, not recorded inside the tolerance, or with
     /// its own tag.
+    ///
+    /// A plain Join's shared section ([`Insert::joined`], row `PF115`) is the first face's
+    /// rib; the second face ends on its own rib's iso. The pin's Join holds the two within the
+    /// B-rep's intersection tolerance ([`Resolution::xsect`], `XSectTol3d`: the bound of
+    /// `blend_corner::join_within_xsect_tolerance_deg`, as [`crate::join_gap`] reads it), so
+    /// there the gap is searched to that reach and, where proved, recorded on the use: walls
+    /// tangent at the vertex but kinked below it (a drafted wall's fit, G0 across its knots)
+    /// put the two balls' wall feet apart by the radius times the kink.
     fn owe_between(&mut self, new: &[EdgeId]) -> Result<(), InsertError> {
         let zone = self.res.zone();
         let mut owed = Vec::new();
+        let mut stands = Vec::new();
         for &edge in new {
             // an edge an earlier step removed has nothing to check
             let Some(e) = self.draft.edge(edge) else {
@@ -9083,7 +9101,10 @@ impl Insert<'_> {
                 if !own {
                     continue;
                 }
-                match between_samples(face.surface(), pc, curve, *interval, zone, zone) {
+                let joined = self.joined.contains(&edge);
+                let reach = if joined { self.res.xsect() } else { zone };
+                match between_samples(face.surface(), pc, curve, *interval, zone, reach) {
+                    Between::Within(gap) if joined => stands.push((face.id(), edge, gap.mm())),
                     // only splines come here
                     Between::Exact | Between::Within(_) | Between::NotHere => {}
                     Between::Off(_) => {
@@ -9105,6 +9126,9 @@ impl Insert<'_> {
                     }
                 })
                 .ok_or(InsertError::Loop { face })?;
+        }
+        for (face, edge, gap) in stands {
+            self.stands_off(face, edge, gap)?;
         }
         Ok(())
     }
