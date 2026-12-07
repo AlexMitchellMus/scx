@@ -877,7 +877,9 @@ pub use gordon::{
     GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,
     gordon_across, loft_curves,
 };
-pub use iso::{IsoAchieved, IsoFaces, IsoLayout, IsoSpec, MAX_ISO_SPANS, iso_fill};
+pub use iso::{
+    IsoAchieved, IsoFaces, IsoLayout, IsoSpec, MAX_CROWN, MAX_ISO_SPANS, MIN_CROWN, iso_fill,
+};
 pub use matched::{
     Across as MatchedAcross, FADE_SHARE, MAX_FILL_POINTS, MAX_MATCHED_SPANS, MatchedFill,
     MatchedSpec, Station as MatchedStation, StationsFn as MatchedStationsFn, fill_matched,

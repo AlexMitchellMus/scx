@@ -75,7 +75,7 @@ fn rim(b: &Brep) -> Vec<EdgeId> {
 fn a_five_sided_window_patched_g1_meets_the_wall_within_a_tenth_of_a_degree() {
     let open = window();
     let edges = rim(&open);
-    let p = with_cx(|cx| patch_loop(&open, &edges, Continuity::G1, &[], cx)).unwrap();
+    let p = with_cx(|cx| patch_loop(&open, &edges, Continuity::G1, &[], 0.0, cx)).unwrap();
     let h = &p.holes[0];
     assert_eq!((h.fill, h.faces.len()), (Fill::Matched, 1), "{h:?}");
     let m = h.matched.unwrap();
@@ -121,7 +121,7 @@ fn a_five_sided_window_patched_through_a_point_at_g0_and_g1() {
     let point = [Point3::new(10.5, 0.0, 20.0)];
     let cylinder = core::f64::consts::PI * 100.0 * 40.0;
     for g in [Continuity::G0, Continuity::G1] {
-        let p = with_cx(|cx| patch_loop(&open, &edges, g, &point, cx)).unwrap();
+        let p = with_cx(|cx| patch_loop(&open, &edges, g, &point, 0.0, cx)).unwrap();
         let h = &p.holes[0];
         assert_eq!((h.fill, h.faces.len()), (Fill::Matched, 1), "{g:?} {h:?}");
         let m = h.matched.unwrap();

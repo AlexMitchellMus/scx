@@ -109,6 +109,10 @@ use crate::face::{Bound, face};
 
 /// Most spans of the fill's space each way (the pin's `MAX_ISO_SPANS`).
 pub const MAX_ISO_SPANS: usize = 64;
+/// The least crown a fill takes (the pin's `fill::MIN_CROWN`).
+pub const MIN_CROWN: f64 = -0.9;
+/// The greatest crown a fill takes (the pin's `fill::MAX_CROWN`).
+pub const MAX_CROWN: f64 = 3.0;
 /// Most free control points one solve takes (the pin's `MAX_BANDED_POINTS`).
 pub const MAX_BANDED_POINTS: usize = 6000;
 /// Stations per span of a side (the pin's).
@@ -161,7 +165,7 @@ pub struct IsoSpec<'a> {
     pub points: &'a [Point3],
     /// How full the middle is made: its inside control points moved out along the fill's
     /// normals by `crown` times the loop's size (the pin's `IsoSpec::crown`; 0 none). The
-    /// caller keeps it in the pin's range (`MIN_CROWN ..= MAX_CROWN` in scx-surfacing).
+    /// caller keeps it in the pin's range, [`MIN_CROWN`] ..= [`MAX_CROWN`].
     pub crown: f64,
 }
 

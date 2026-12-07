@@ -640,7 +640,8 @@ fn a_crowned_tube_end_fills_out_of_the_tube() {
         assert_eq!(m.faces.layout, IsoLayout::Ring);
         sides_on(&m);
         // Uncrowned the wall is held; the pin's test checks no angle once crowned (the
-        // crown moves the spokes' neighbours along each patch's own normal).
+        // crown moves the spokes' neighbours along each patch's own normal, so the patches
+        // kink across the spokes as the pin's do: docs/12 `fill-crown-spoke-kink`).
         if crown == 0.0 {
             assert!(a.normal_excess <= ANGLE, "{a:?}");
         }
