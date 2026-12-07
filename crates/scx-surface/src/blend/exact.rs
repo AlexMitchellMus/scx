@@ -523,6 +523,9 @@ pub(super) struct Analysis {
     pub(super) radius: f64,
     pub(super) centre: Point2,
     pub(super) tol: f64,
+    /// A chord of signed offsets (row `PF1864`): one at or below zero, so the centre lies
+    /// on the chord or past it and the chord is oriented by the wedge's corner instead.
+    pub(super) signed: bool,
 }
 
 impl Analysis {
@@ -547,7 +550,13 @@ impl Analysis {
         let [f0, f1] = self.feet()?;
         let along = (f1 - f0).normalized()?;
         let mut n = perp(*along);
-        let off = n.dot(f0 - self.centre);
+        // the corner of a wedge of lines lies on the chord's other side from a centre that
+        // stands off both supports; past a support the centre is no witness, the corner is
+        let off = if self.signed {
+            -n.dot(f0 - self.wedge()?)
+        } else {
+            n.dot(f0 - self.centre)
+        };
         if off.abs() <= self.tol {
             return None;
         }
@@ -810,6 +819,7 @@ pub(super) fn analyse(blend: &Blend) -> Option<Analysis> {
             radius,
             centre,
             tol,
+            signed: radii.iter().any(|r| *r <= 0.0),
         });
     }
     let Size::Constant(r) = blend.size else {
@@ -829,6 +839,7 @@ pub(super) fn analyse(blend: &Blend) -> Option<Analysis> {
         radius,
         centre: Point2::ORIGIN,
         tol,
+        signed: false,
     })
 }
 

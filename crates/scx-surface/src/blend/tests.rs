@@ -247,9 +247,59 @@ fn two_offsets_refuse_a_round_section() {
         w.supports().clone(),
         w.spine().clone(),
         Size::Offsets([mm(1.0), mm(0.0)]),
-        Section::Chord,
+        Section::Conic(Rho::new(0.5).unwrap()),
     );
     assert!(matches!(got, Err(BlendError::SizeNotPositive { .. })));
+    // a chord's offsets may be signed, but one of them stands off its support (row PF1864)
+    for o in [[0.0, 0.0], [-1.0, 0.0], [-1.0, -2.0]] {
+        let got = Blend::new(
+            w.supports().clone(),
+            w.spine().clone(),
+            Size::Offsets(o.map(mm)),
+            Section::Chord,
+        );
+        assert!(
+            matches!(got, Err(BlendError::SizeNotPositive { .. })),
+            "{o:?}"
+        );
+    }
+}
+
+/// A chord of signed offsets (row PF1864, the pin's #25564): across the acute wedge
+/// `cos a = 3/5` a point on a support or past it is still the point of the feet at the
+/// setbacks `d1 = (r2 + r1 cos a) / sin a` and `d2 = (r1 + r2 cos a) / sin a`, both positive,
+/// and the chamfer is the plane through them.
+#[test]
+fn a_chord_of_signed_offsets_cuts_at_the_trigonometric_setbacks() {
+    let wedge = &WEDGES[1];
+    for (r1, r2) in [(-0.3, 1.9), (0.0, 1.9), (1.9, 0.0), (1.9, -0.3)] {
+        let w = wedge.blend(Size::Constant(mm(1.0)));
+        let [s0, s1] = w.supports().clone();
+        let b = Blend::new(
+            [s0, s1],
+            w.spine().clone(),
+            Size::Offsets([mm(r1), mm(r2)]),
+            Section::Chord,
+        )
+        .unwrap();
+        let st = b.station_in(0.75, &mut StationCache::new()).unwrap();
+        let d1 = (r2 + r1 * wedge.cos) / wedge.sin;
+        let d2 = (r1 + r2 * wedge.cos) / wedge.sin;
+        assert!(d1 > 0.0 && d2 > 0.0);
+        let [f1, f2] = st.feet();
+        let want1 = Point3::new(0.75, d1, 0.0);
+        let want2 = Point3::new(0.75, 0.0, 0.0) + wedge.e() * d2;
+        let slack = st.bound() + 1e-12;
+        assert!(f1.distance(want1) <= slack, "{r1} {r2}: {f1:?} {want1:?}");
+        assert!(f2.distance(want2) <= slack, "{r1} {r2}: {f2:?} {want2:?}");
+        let Some(ExactRound::Plane(p)) = b.exact() else {
+            panic!("a chamfer across a wedge is a plane: {:?}", b.exact());
+        };
+        let n = *p.frame().z();
+        for q in [want1, want2, want1 + Vec3::new(5.0, 0.0, 0.0)] {
+            assert!((q - p.frame().origin()).dot(n).abs() <= 1e-12, "{q:?}");
+        }
+    }
 }
 
 /// A cache hit equals a fresh solve, bit for bit, and a cache used with another blend

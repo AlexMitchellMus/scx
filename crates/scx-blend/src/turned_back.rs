@@ -109,6 +109,94 @@ pub(crate) fn turned_back(
     })
 }
 
+/// The sine of the kernel's angle tolerance (the pin's `ANG_TOL_DEG`, 0.5 degrees), within
+/// which the end face runs on into the face beyond ([`end_face_runs_on`]).
+const RUN_ON_SIN: f64 = 0.008_726_535_498_373_935;
+
+/// Row `PF1863` (the pin's `side_edgeuse_across_end_face_run_on`, `blend_corner/end.rs`, and
+/// its `end_face_run_on_rail_face`, `fillet_geom/p2.rs`, #23834): whether the end face `P` of
+/// a turned-back end `tb` runs on tangentially past `W` into a face `H`, so that a convex round
+/// does not turn back there. At `W` stand exactly three edges: `E`, `N` between the rail's
+/// support `S` and `H`, and `T` between `P` and `H`. `S` meets `H` at a sharp `N` (by the pin's
+/// fillet tangency; where `N` is tangent the rail rolls over it, which is not this end), and `P`
+/// runs on into `H` across `T` within the kernel's angle tolerance. `P` and `H` are then one
+/// smooth surface there: a convex round takes material off up to it, so its rail ends on `N`
+/// (the plan's leave onto `H`) and the round is cut by `H` and `P` in turn ([`crate::corner::end_chain`]).
+/// A concave round adds material only up to `P`'s plane, which `H` does not bound, and a
+/// chamfer keeps its end as before (the pin's conditions): `false` for those (`convex_round`
+/// unset).
+///
+/// A face whose foot at `W` is refused is read as not tangent, the pin's
+/// `check_tangential_edgeuse_at_vertex` failing to `FALSE` (RD18, [`crate::corner::tangent_at`]):
+/// the answer then owes [`scx_num::cert::Owed::PinRetry`].
+///
+/// # Errors
+///
+/// [`crate::TraceError::Exhausted`] or [`crate::TraceError::Stopped`] where a tangency read runs
+/// out or is stopped.
+pub(crate) fn end_face_runs_on(
+    body: &Brep,
+    tb: &TurnedBack,
+    convex_round: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<crate::retried::Retried<bool>, crate::TraceError> {
+    use crate::retried::Retried;
+    let no = Ok(Retried::clean(false));
+    if !convex_round || tb.along.is_some() {
+        return no;
+    }
+    let Some(w) = body.vertex(tb.far) else {
+        return no;
+    };
+    let edges: Vec<EdgeId> = w.edges().map(scx_brep::Edge::id).collect();
+    if edges.len() != 3 {
+        return no;
+    }
+    let (s, p) = (tb.support, tb.end_face);
+    let (mut on_s, mut on_p) = (None, None);
+    for &x in &edges {
+        if x == tb.side {
+            continue;
+        }
+        let Some(edge) = body.edge(x) else {
+            return no;
+        };
+        let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let [a, b] = faces.as_slice() else {
+            return no;
+        };
+        let other = |of: FaceId| match (*a == of, *b == of) {
+            (true, false) => Some(*b),
+            (false, true) => Some(*a),
+            _ => None,
+        };
+        if let Some(h) = other(s).filter(|&h| h != p) {
+            on_s = Some((x, h, edge.start().id() == edge.end().id()));
+        } else if let Some(h) = other(p).filter(|&h| h != s) {
+            on_p = Some((x, h));
+        }
+    }
+    let (Some((n, h, n_closed)), Some((t, h_p))) = (on_s, on_p) else {
+        return no;
+    };
+    if h != h_p || n_closed {
+        return no;
+    }
+    let sharp = crate::corner::tangent_at(body, n, tb.far, budget, stop)?;
+    if sharp.value {
+        return Ok(Retried {
+            value: false,
+            retried: sharp.retried,
+        });
+    }
+    let smooth = crate::corner::tangent_within(body, t, tb.far, RUN_ON_SIN, budget, stop)?;
+    Ok(Retried {
+        value: smooth.value,
+        retried: sharp.retried.or(smooth.retried),
+    })
+}
+
 /// [`turned_back`] for rail `k` and side edge `e`.
 fn at_rail(
     body: &Brep,

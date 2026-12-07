@@ -1,0 +1,235 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's #19967 case 4 (`blend_crossing.rs`,
+//! `chamfers_overlapping_near_free_ends_build_as_two_features_do`, pin #25865): chamfers
+//! ending either side of a short wall, their bands overlapping near both free ends.
+//!
+//! **Truth.** A chamfer keeps the half-space on the material's side of its plane near its
+//! edge, and intersections commute: where each chamfer's edge stays whole while the other is
+//! cut, the two built one after the other, in either order, give the one-feature body (the
+//! pin's own check). Below about 0.26 the bands do not meet and all three agree. From there
+//! the pin builds the one feature in turns (a tangent chain one turn); scx refuses it
+//! (`PF1885`), and refuses two of the two-feature steps the pin builds (`PF1886`).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Size, blend_with};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+const P: [f64; 2] = [3.995_872_981_732_775, 2.069_540_797_824_006];
+const Q: [f64; 2] = [3.325_878_449_210_181, 2.222_280_932_078_408_7];
+const V_AT: [f64; 3] = [2.660_702_759_368_145, 1.777_824_745_662_727, 0.0];
+const CHAIN_AT: [[f64; 3]; 2] = [
+    [4.5, -1.4, 0.0],
+    [4.372_152_125_543_98, 1.065_028_540_040_715, 0.0],
+];
+
+/// The pin's `notched_arc_block`: a block 5 tall, its outline a tangent chain (the wall x 4.5
+/// and the arc r 4.5 on to `P`), a 0.687 wall `PQ`, and the V edge from `Q` to the origin,
+/// mirrored on the left.
+fn notched_arc_block() -> Brep {
+    let doc = Document::default();
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let l = |a: [f64; 2], b: [f64; 2]| Segment::line(q(a[0], a[1]), q(b[0], b[1]));
+    let o = q(0.0, 0.0);
+    let segs = vec![
+        l([2.5, -5.0], [2.5, -4.0]),
+        l([2.5, -4.0], [3.7, -2.8]),
+        l([3.7, -2.8], [4.5, -2.8]),
+        l([4.5, -2.8], [4.5, 0.0]),
+        Segment::arc(o, q(4.5, 0.0), q(P[0], P[1]), Sense::Forward),
+        l(P, Q),
+        l(Q, [0.0, 0.0]),
+        l([0.0, 0.0], [-Q[0], Q[1]]),
+        l([-Q[0], Q[1]], [-P[0], P[1]]),
+        Segment::arc(o, q(-P[0], P[1]), q(-4.5, 0.0), Sense::Forward),
+        l([-4.5, 0.0], [-4.5, -2.8]),
+        l([-4.5, -2.8], [-3.7, -2.8]),
+        l([-3.7, -2.8], [-2.5, -4.0]),
+        l([-2.5, -4.0], [-2.5, -5.0]),
+        l([-2.5, -5.0], [2.5, -5.0]),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(5.0)), &doc)
+        .unwrap()
+        .body
+}
+
+fn edge_at(body: &Brep, at: [f64; 3]) -> EdgeId {
+    let q = Point3::new(at[0], at[1], at[2]);
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let d = (0..=64)
+                .map(|i| {
+                    let t =
+                        interval.min() + (interval.max() - interval.min()) * f64::from(i) / 64.0;
+                    (curve.point(t) - q).length()
+                })
+                .fold(f64::INFINITY, f64::min);
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(best.0 < 0.05, "no edge at {q:?}: {}", best.0);
+    best.1.unwrap()
+}
+
+fn chamfer(body: &Brep, edges: Vec<EdgeId>, d: f64) -> Result<Blended, InsertError> {
+    let ask = BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend_with(body, &[ask], &BlendOptions::default(), &mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn class(b: &Brep) -> Class {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::check(b, &mut cx, Scope::Import).unwrap().class
+}
+
+/// The chain and the V edges of `part`.
+fn picks(part: &Brep) -> (Vec<EdgeId>, EdgeId) {
+    (
+        CHAIN_AT.iter().map(|a| edge_at(part, *a)).collect(),
+        edge_at(part, V_AT),
+    )
+}
+
+/// The one feature, the chain then the V, and the V then the chain, each built solid.
+fn three_ways(d: f64) -> [f64; 3] {
+    let part = notched_arc_block();
+    let (chain, v) = picks(&part);
+    let mut all = chain.clone();
+    all.push(v);
+    let built = |b: Result<Blended, InsertError>, what: &str| {
+        let b = b.unwrap_or_else(|e| panic!("{d} {what}: {e:?}")).done.body;
+        assert_eq!(class(&b), Class::Solid, "{d} {what}");
+        b
+    };
+    let one = built(chamfer(&part, all, d), "one");
+    let first = built(chamfer(&part, chain, d), "chain");
+    let chain_v = built(chamfer(&first, vec![edge_at(&first, V_AT)], d), "chain, V");
+    let first = built(chamfer(&part, vec![v], d), "V");
+    let then = CHAIN_AT.iter().map(|a| edge_at(&first, *a)).collect();
+    let v_chain = built(chamfer(&first, then, d), "V, chain");
+    [vol(&one), vol(&chain_v), vol(&v_chain)]
+}
+
+fn rel(a: f64, b: f64) -> f64 {
+    (a - b).abs() / b.abs()
+}
+
+/// Bands clear of each other: one feature and either two-feature order give one body.
+#[test]
+fn chamfers_clear_of_each_other_near_free_ends_build_as_two_features_do() {
+    let [one, chain_v, v_chain] = three_ways(0.25);
+    assert!(rel(chain_v, one) < 1e-10, "{chain_v} {one}");
+    assert!(rel(v_chain, one) < 1e-10, "{v_chain} {one}");
+}
+
+/// The pin's case at 0.4: the bands overlap near both free ends; the pin builds the one
+/// feature in turns, as the chain then the V do here (245.846268336935).
+#[test]
+#[ignore = "PF1885: one feature refused BandsCross; the V then the chain refused Unrolled Cap (PF1886)"]
+fn chamfers_overlapping_near_free_ends_build_as_two_features_do() {
+    let [one, chain_v, v_chain] = three_ways(0.4);
+    assert!(rel(chain_v, one) < 1e-10, "{chain_v} {one}");
+    assert!(rel(v_chain, one) < 1e-10, "{v_chain} {one}");
+}
+
+/// The pin's case at 0.5 (past the size at which the V's bevel reaches `P`, so the V does
+/// not go first): the chain alone, then the V, give the one feature.
+#[test]
+#[ignore = "PF1886: the chain alone refused Unrolled Cap at P"]
+fn chamfers_past_p_build_chain_first() {
+    let part = notched_arc_block();
+    let (chain, v) = picks(&part);
+    let mut all = chain.clone();
+    all.push(v);
+    let one = chamfer(&part, all, 0.5).unwrap().done.body;
+    let first = chamfer(&part, chain, 0.5).unwrap().done.body;
+    let two = chamfer(&first, vec![edge_at(&first, V_AT)], 0.5)
+        .unwrap()
+        .done
+        .body;
+    assert!(rel(vol(&two), vol(&one)) < 1e-10);
+}
+
+/// The pin: a chamfer whose turns would cut into each other's edges (1.2) stays refused.
+#[test]
+fn a_chamfer_too_large_for_its_turns_is_refused() {
+    let part = notched_arc_block();
+    let (mut all, v) = picks(&part);
+    all.push(v);
+    assert!(chamfer(&part, all, 1.2).is_err());
+}
+
+/// Rounds 0.4 there: the pin refuses them (`TooLarge`, bands overlapping); scx builds them,
+/// a solid, the same as the chain rounded and then the V on what it left (the crossing is
+/// past both edges' free ends, so neither ball rolls on what the other takes off, as for
+/// #22798's rounds built in turns).
+#[test]
+fn rounds_overlapping_near_free_ends_build_as_the_chain_then_the_v() {
+    let part = notched_arc_block();
+    let (chain, v) = picks(&part);
+    let round = |b: &Brep, edges: Vec<EdgeId>| {
+        let ask = BlendAsk {
+            edges,
+            size: Size::Radius(mm(0.4)),
+            section: Section::Circle,
+        };
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_with(b, &[ask], &BlendOptions::default(), &mut cx)
+            .unwrap()
+            .done
+            .body
+    };
+    let mut all = chain.clone();
+    all.push(v);
+    let one = round(&part, all);
+    assert_eq!(class(&one), Class::Solid);
+    let first = round(&part, chain);
+    let two = round(&first, vec![edge_at(&first, V_AT)]);
+    assert_eq!(class(&two), Class::Solid);
+    assert!(
+        rel(vol(&one), vol(&two)) < 1e-10,
+        "{} {}",
+        vol(&one),
+        vol(&two)
+    );
+}
