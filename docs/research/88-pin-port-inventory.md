@@ -59278,3 +59278,20 @@ the LB37-2 port).
   a pair with an inside sample beside the edge on the face refuses at the first, so the added
   queries are on samples off the face only.
 - solidcore bugs: none. pin-shape: none.
+## ledger-surface-10 port slice 1 as built (12-06)
+
+**The cover's boundary walk and domain margin** (the rest of the pin's `Surface::cover_coincident_surface_inner`).
+
+- **Boundary walk.** After the 6 x 6 grid the pin walks each side of the covered region with 15 points (`NUM_BDRY_SAMPLES`, odd so each side's middle, often its extreme, is one), corners left off, each side from its first corner's foot (bottom left to right, right side up, top right to left, left side down), each drop seeded by the last. `Surface::covers` now does the same (`COVER_BOUNDARY_SAMPLES`); the feet join `Cover::Within::reached`, and a foot past the tolerance refuses as any drop does. The grid alone misses a side's extreme between samples, so the domain the merged surface takes could miss part of a face's edges.
+- **Domain margin.** The pin widens the feet's box by 2% of its length each way (`expand_relative(0.02)`, "since we created the new domain just by dropping points ... expand it a bit") and cuts it to its search domain (`big_domain`). `Surface::covers_grown` does the same in each direction that grows, cut to the reach (`FEET_MARGIN`); a direction that does not grow keeps the feet's interval (its domain is never adjusted here).
+- **Not taken, on purpose.** The bilinear shortcut (both surfaces bilinear: done after the corners) is truth only when the four feet are the corners of a uv rectangle on this surface; the grid is kept, the more concretely correct test. `check_seam_drop` and the seam-crossing refusal of the walk (WR-599 `across_wrapped_seams`) are not needed: the foot is the global nearest point, and a periodic direction's domain is never adjusted in scx.
+
+**Mapping.** `solidcore::surface::surface::p3::Surface::cover_coincident_surface_inner` -> `scx_surface::cover::Surface::covers` + `scx_surface::cover::grow::Surface::covers_grown` (whole; partial -> ported).
+
+**Tests.** `cover::tests::the_boundary_walk_reaches_a_side_extreme_the_grid_misses` (a biquadratic region in z = 0 whose bottom side bulges to y = -0.2 at its middle; the grid's nearest samples give -0.192, the walk the closed form -0.2). `cover::grow::tests` `a_sheet_grows_over_a_smooth_continuation_and_no_further` (domain to 1.406 = 1.4 + 0.02 x 0.3) and `an_extrusion_grows_along_its_sweep` (to 5.02) take the pin's margin. None removed.
+
+**Reach.** `Surface::covers` is reached only through `covers_grown`: `scx_bodyq::face_covers*` (one-surface growth) and `scx_stitch::merge_faces`. No corpus or rig op calls either (the rig's `merge_faces` is `Draft::heal`), so no count row can move.
+
+**Cost** (`instructions:u`, one core, best of 3, the test alone). `scx-stitch` `two_stacked_nurbs_bars_are_proved_one_surface_by_growing_the_lower_wall`: main 1,263.4 M, here 548.7 M (0.43x; the cause of the drop was not traced: the walk and margin change the domain the surface is grown to, and the later steps on it). `two_boxes_merge_into_one_box` (planes, no cover): 35.563 M both. Work added: a successful cover drops up to 89 points where it dropped 37 (the walk's 52).
+
+retries: none. slow-downs: up to 52 more drops per successful cover (the walk, the pin's own); the one measured case got cheaper overall. sampled: no new site (Owed::SurfaceCover, as before). solidcore bugs: none. pin-shape: none.
