@@ -4670,10 +4670,10 @@ pub enum CornerError {
     /// the pin's step.
     EndFace(crate::end_face::EndFaceStep),
     /// A side-face turn's small side rail (row `PF1631`) meets the large round past its run,
-    /// on its side face's surface continued, and that surface is a net or procedural one,
-    /// bounded: the pin continues it (`extended_sides`, the faces it adds on the extended
-    /// side surface), which scx does for an analytic side surface only (its own
-    /// continuation). Decided from the surface's kind once the meeting is found.
+    /// on its side face's surface continued, and that surface is a net or procedural one
+    /// whose continuation over the face's box grown by ten times the side-end gap (the pin's
+    /// `extended_sides`, row `PF1726`) is refused ([`scx_surface::extend`]: a continued
+    /// weight not positive, or a sweep with no exact continuation).
     SideCutOffFace {
         /// The side face.
         face: FaceId,

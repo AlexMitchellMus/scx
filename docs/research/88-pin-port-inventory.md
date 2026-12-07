@@ -52884,6 +52884,43 @@ Fix (pin parity: `solidcore::prism::section::plane_section_regions` joins a run 
 - Tests: `scx-boolean` tests/nurbs.rs `a_cut_across_a_nurbs_wall_open_by_a_hair_keeps_the_part_below`; faceface `loop_tests` (`an_open_section_whose_ends_meet_is_a_loop`, `ends_apart_a_line_or_a_speck_stay_open`, `a_circle_short_of_its_turn_by_a_hair_is_the_whole_turn`, `a_join_scales_the_second_pieces_weights_to_the_joint`). No tests removed.
 - Cost (op-only instructions:u on one P-core, best of 3; the run minus the run that stops before the op): the whole-wall flat cut (the guard runs and does not fire) went from 10.37M on main to 9.22M, which is noise with no added cost. The flat cut on the wall open by 1e-8 went from 2.47M on main (wrong: it kept the whole cylinder) to 187.4M (built, right volume). The cost there is downstream of the guard, in interval enclosures of the NURBS wall (`Ivl::mul`, `NurbsSurface::homogeneous`/`taylor`/`piece_in`), on the loop that main dropped. Pin on the same body (the seam row of `turn_to_nurbs_plain`'s 9x2 net moved 1e-8; `plane_section_regions`, tol 1e-6): 19.78M for one region of area 12.566325 (the disc). The pin's Boolean op was not measured. scx's `plane_section_regions` on that body spends 186.1M and then refuses `PlanarEdge`: main answered `Ok(vec![])` (silent). That is a parity gap in reading the closed section edge as segments (scx-planar `edge_segment`), outside this row: PF1754.
 - sampled: none. retries: none. slow-downs: two point evaluations per open section (declared, `// perf:` at the site); the hair-open wall's cut costs 187.4M where main's wrong answer cost 2.47M (about 9.5x the pin's 19.78M section op, which is the nearest pin figure; SD128). solidcore bugs: none. pin-shape: none.
+
+## area blend-sidecut1 port slice 1 as built (12-07): the side-face turn on a net side surface (PF1726, PF1738)
+
+- Case: b7's cone-rib case (pt-98ed21e0) with the rib's cone face written as its NURBS image over the face box
+  (`t_fillets::a_cone_rib_s_end_round_meets_its_root_round_on_a_nurbs_cone_continued`). Pin probe (pin 303f928276,
+  rib revolved from a degree-2 NURBS profile edge that is a straight line, bow 1e-12): built, check valid, volume
+  137619.8187003367, counts [12, 25, 16], as the analytic case. With a real bow (0.01 to 0.3) the pin refuses
+  (`CalcFilletIntSideFace`: no intersection of the round with the side face); scx refuses those too, so they match.
+- PF1738 (scx-surface `recognize`): a NURBS face standing for a cone or cylinder had its axis fitted (LM), 7e-9 off
+  on this face, past the coaxial check (`ROUNDING`, about 6e-11 here), so the root round was not a torus and the case
+  went through the setback route (NotPlanar). Now, for an exact rational surface of revolution (degree 2 along one
+  direction, Bezier-form knots), the axis comes in closed form from its arcs, as the pin reads arcs (`IsArc`). Each
+  control triple gives the arc's centre (half-angle form) and the normal of its plane, with each arc weighted by
+  theta^4 (the inverse variance of a centre read from a sliver arc). All arcs must agree to the rounding they are read
+  to (over theta^2 for a centre) and to the accuracy, so a net bent off its revolution (`still_ball`'s lifted
+  control point) is fitted as before. The axis is oriented the way the centres advance across the lines (the fit's
+  sense: `scx-hlr` silhouettes keep their generator's direction). Here it is 1.5e-13 off. The candidate is still certified by the same deviation check.
+- PF1726 (scx-blend `turn::net_side_turn`): where x lies past the small rail's run and the side surface is a net or a
+  procedural one, the side surface is continued with `scx_surface::extend` over the face box grown by ten times the
+  side-end gap (the pin's `extended_sides(.., 10 * gap_dist)` then `add_extended_original_surface_with_map`), and
+  the cut rib carries that box (`Rib::grown`), so the insert grows the side face onto the same continued surface
+  (the parameters stay the same, so its pcurves hold). If the surface cannot be continued, it still refuses
+  `SideCutOffFace`. scx: 10 faces, as the analytic case (the pin's 12 less its two pieces on the extended surface).
+- Mapping: pin `FilletCorner::add_extended_original_surface_with_map` -> `scx_blend::turn::net_side_turn` +
+  `insert::grow` (whole for nets; procedural sides are reached only once a procedural revolution is stood in, see
+  below). Pin `recognise_analytic` (arc axis) -> `scx_surface::recognize::revolution_axis` (partial: cone and
+  cylinder of revolution).
+- Not built: a procedural-sided cone rib. `stand_in` does not stand a procedural revolution in for its quadric, so
+  the root round stays a net and the case takes the setback route (two nets, NotPlanar), as on main. Suggested row.
+- Cost (instructions:u, one core, best of 3, the blend with its check and volume, less the run without it): scx
+  25.0G (test profile), pin 2.89G (release probe, bow 1e-12). The analytic case, already on main, is 22.56G, so the net
+  side adds 2.4G over it. The 8.6x is mostly the b7 route's existing cost. Main refused this case (setback NotPlanar).
+- Tests: scx-difftest `t_fillets::a_cone_rib_s_end_round_meets_its_root_round_on_a_nurbs_cone_continued` (the pin's
+  volume to 1e-7 rel, contract, 10 faces); scx-surface `recognize::a_narrow_rational_cone_keeps_its_axis_to_rounding`.
+  No test removed.
+- sampled: none new. retries: none. slow-downs: recognize reads the arcs once per NURBS stand-in (a pass over the
+  control net; cheaper than the fit it replaces where it succeeds). solidcore bugs: none. pin-shape: none.
 ## PF1757 as built (12-07, twist-ser1 slice 1): procedural supports in the net's one-variable series
 
 PF1739's net certificate read a procedural support (a twisted sweep's flank) by building its definition's
