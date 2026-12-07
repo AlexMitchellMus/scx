@@ -116,9 +116,20 @@ pub(super) fn onto_seam(
                 continue;
             };
             let entity = entities.get(&u.edge).copied().unwrap_or(0);
-            let bound = Assembler::gap(zone, entity, GapKind::PcurveToEdge, |aim| {
-                pcurve_edge_gap(surface, moved, curve, interval, aim, budget, stop)
-            })?;
+            let bound = Assembler::gap(
+                zone,
+                entity,
+                GapKind::PcurveToEdge,
+                |(aim, then, carry_on)| {
+                    let a = pcurve_edge_gap(surface, moved, curve, interval, aim, budget, stop)?;
+                    let b = carry_on(a)
+                        .then(|| {
+                            pcurve_edge_gap(surface, moved, curve, interval, then, budget, stop)
+                        })
+                        .transpose()?;
+                    Ok((a, b))
+                },
+            )?;
             u.bound = match bound {
                 Some(b) => {
                     let acc = Accuracy::new(Length::from_mm(b)).ok_or(BuildError::Gap {

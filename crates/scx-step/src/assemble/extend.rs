@@ -113,8 +113,9 @@ impl Assembler<'_> {
         let on = |s: &Surface, budget: &mut Budget| -> Result<Option<Vec<Option<f64>>>> {
             let mut gaps = Vec::with_capacity(off.len());
             for (entity, id, curve, interval, _) in off {
-                let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aim| {
-                    OnSurface::prove(*id, curve, interval, s, aim, budget, stop).map(|(b, _)| b)
+                let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aims| {
+                    OnSurface::prove_then(*id, curve, interval, s, aims, budget, stop)
+                        .map(|(a, b, _)| (a, b))
                 })?;
                 if g.is_some_and(|g| g > allowance) {
                     return Ok(None);
@@ -132,9 +133,9 @@ impl Assembler<'_> {
         }
         let Some(mut gaps) = on(&all.surface, budget)? else {
             for (entity, id, curve, interval, was) in off {
-                let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aim| {
-                    OnSurface::prove(*id, curve, interval, &all.surface, aim, budget, stop)
-                        .map(|(b, _)| b)
+                let g = Self::gap(zone, *entity, GapKind::EdgeToFace, |aims| {
+                    OnSurface::prove_then(*id, curve, interval, &all.surface, aims, budget, stop)
+                        .map(|(a, b, _)| (a, b))
                 })?;
                 if g.is_some_and(|g| g < was - zone) {
                     return Err(BuildError::PastPatch {

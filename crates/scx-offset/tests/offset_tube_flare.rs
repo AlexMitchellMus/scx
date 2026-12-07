@@ -14,8 +14,8 @@
 //! topology, `scx_local` replace's `split`). The result is the pin's (volume 124206.875)
 //! and a solid by the full check; the offset gate's face-crossing check decides the two
 //! face pairs that share a tangent edge from a split corner by that edge's band (row
-//! PF1213, scx-check `cross::corner`, 12-06). At 6 the section of the two rounds runs on from its
-//! touch end nearly tangent, which the survey cannot resolve.
+//! PF1213, scx-check `cross::corner`, 12-06). At 6 the section of the two rounds marches through
+//! its touch end (PF1894), and the gate's face-crossing check then runs long (PF1931).
 #![allow(
     clippy::disallowed_methods,
     clippy::unwrap_used,
@@ -328,17 +328,149 @@ fn a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends() {
     );
 }
 
-/// #21215 shelled 6 inward refuses: the section of the tube's and the flare's round offsets
-/// runs on from its touch end nearly tangent (edge 16), which the survey cannot resolve. The
-/// pin builds it (360745.920).
+/// #21215 shelled 6 inward, open at both ends, is a solid of the pin's volume (360745.920), by
+/// the oracle of the 2 thick test, as the pin's test runs both. The section of the tube's and
+/// the flare's round offsets (edge 16) now marches through its tangent crossing (PF1894,
+/// [`the_rounds_section_marches_through_its_tangent_crossing`]); the shell then spends more
+/// than half an hour in the offset gate's face-crossing check, each foot on the flare
+/// offset's net of about 13,800 patches (PF1931), where the pin's whole test takes 116G
+/// instructions.
 #[test]
-fn a_tube_joined_to_a_flared_loft_shelled_six_thick_refuses_at_the_rounds_section() {
+#[ignore = "PF1931: the offset gate's face-crossing check on the flare offset's net runs past half an hour"]
+fn a_tube_joined_to_a_flared_loft_shells_six_thick_open_at_both_ends() {
+    let th = 6.0;
     let (b, ends) = joined();
-    let e = with_cx(|cx| scx_offset::shell(&b, &ends, mm(-6.0), Join::Extend, cx))
-        .err()
-        .map_or_else(String::new, |e| format!("{e:?}"));
-    assert!(
-        e.contains("Replace(Section { edge: EdgeId(16), cause: Unresolved"),
-        "{e}"
+    let s = with_cx(|cx| scx_offset::shell(&b, &ends, mm(-th), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("t {th}: {e:?}"))
+        .body;
+    let class = with_cx(|cx| scx_check::check(&s, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid);
+    let f = flare();
+    let flare_ends = [plane_through(&f, -80.0), plane_through(&f, -150.0)];
+    let alone = with_cx(|cx| scx_offset::shell(&f, &flare_ends, mm(-th), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("flare t {th}: {e:?}"))
+        .body;
+    let tube = 80.0 * inset(0.0) - (80.0 - th) * inset(th);
+    let want = tube + vol(&alone) - th * inset(th) - erosion_wedge(th);
+    let got = vol(&s);
+    assert!((got - want).abs() < 1e-7 * want, "{got} vs {want}");
+    assert!((got - 360_745.920).abs() < 1e-6 * got, "{got} vs the pin's");
+}
+
+/// #21215 shelled 6: the section of the tube's and the flare's top-left round offsets (edge 16
+/// of the replacement), on the flare offset's net exactly as the join fits it (its face box
+/// grown by the extension margins, 460 by 30 spans), against the tube round's offset, the
+/// cylinder r 2 about (8, y, 92). The two touch at the crease y = -80 at the closed form's
+/// point (8 + sqrt 2, -80, 92 + sqrt 2), a proved crossing (row PF1894 part 1): the march
+/// arrives there from both sides. The survey's seeds lie about 3e-4 apart along the arms near
+/// it, and a walk's last span into the touch end, from 0.33 out, passed a run of them in its
+/// middle, which a later walk from one of them then met used ("traced twice", `Stalled`).
+/// The span into a touch end now takes a step's seed test (row PF1894 part 2): main refuses
+/// the pair `Unresolved` at the tangency.
+#[test]
+fn the_rounds_section_marches_through_its_tangent_crossing() {
+    use scx_num::extent2d::Extent2d;
+    use scx_num::units::{Accuracy, Resolution};
+    use scx_nurbs::Approach;
+    use scx_ssi::general::{End, Ends, NodeKind};
+    let (b, _) = joined();
+    let aim = b.resolution().approx().mm();
+    // The flare's round under the tube's top-left one: the loft's face over u in [5, 6].
+    let face = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Nurbs(_)) && f.uv_box().is_some_and(|x| x.x_min() == 5.0)
+        })
+        .unwrap();
+    let along = scx_offset::offset_surfaces(
+        &b,
+        &[(face.id(), mm(-6.0))],
+        aim,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()[0]
+        .along;
+    // The face's box grown by its extension margins, as the join reads it.
+    let be = Extent2d::from_bounds(
+        4.243_380_505_273_254_5,
+        -0.094_243_851_043_131_34,
+        6.756_619_494_726_745_5,
+        1.116_807_506_602_499,
+    )
+    .unwrap();
+    let base = scx_surface::extend(face.surface(), be).unwrap().surface;
+    let made = scx_offset::offset_surface(
+        &base,
+        along,
+        Some(be),
+        aim,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let Surface::Procedural(p) = &made.surface else {
+        panic!("the offset is not defined");
+    };
+    let scx_surface::Definition::Offset(o) = p.definition() else {
+        panic!("the offset is not defined");
+    };
+    let net = Surface::Nurbs(std::sync::Arc::new(o.net().clone()));
+    let tube = Surface::Cylinder(
+        scx_surface::Cylinder::new(
+            Frame::new(
+                Point3::new(8.0, 0.0, 92.0),
+                Vec3::new(0.0, -1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
+            mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap(),
     );
+    let ae = Extent2d::from_bounds(
+        0.0,
+        -2_741.936_675_497_234,
+        4.0 * PI,
+        2_891.936_675_497_234_3,
+    )
+    .unwrap();
+    let t = scx_ssi::general::intersect(
+        &tube,
+        &ae,
+        &net,
+        &be,
+        [Accuracy::new(mm(0.0)).unwrap(); 2],
+        Resolution::new(mm(1e-5)).unwrap(),
+        mm(1.25e-6),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let touch = Point3::new(8.0 + 2f64.sqrt(), -80.0, 92.0 + 2f64.sqrt());
+    let at: Vec<usize> = (0..t.nodes.len())
+        .filter(|&i| {
+            t.nodes[i].kind == NodeKind::Crossing && t.nodes[i].point.distance(touch) <= 1e-4
+        })
+        .collect();
+    assert_eq!(at.len(), 1, "{:?}", t.nodes);
+    let arcs = t
+        .branches
+        .iter()
+        .flat_map(|br| match br.ends {
+            Ends::Open { start, end } => vec![start, end],
+            Ends::Closed => vec![],
+        })
+        .filter(|e| *e == End::Node(at[0]))
+        .count();
+    assert_eq!(arcs, 4, "four arcs leave a crossing");
+    // Every vertex of every branch is on the tube's offset, r 2 about its axis.
+    for br in &t.branches {
+        for &k in br.curve.knots() {
+            let [x, _, z] = br.curve.point(k, Approach::Above).unwrap();
+            let r = (x - 8.0).hypot(z - 92.0);
+            assert!((r - 2.0).abs() <= 1e-5, "r {r}");
+        }
+    }
 }

@@ -386,6 +386,54 @@ fn a_plane_seen_from_above_or_obliquely_has_none() {
     }
 }
 
+/// PF1912: a face's box ending a rounding past a knot (a thread's flank whose box starts
+/// 2e-14 before its knot) leaves a sliver cell whose field is below its rounding everywhere,
+/// once read as seen edge-on. The sliver is ruled and lies within the trace's floor of its
+/// rim, so it is left out: the twisted patch's line is traced from the knot, as over the
+/// box from the knot itself, either end.
+#[test]
+fn a_sliver_cell_at_the_box_s_end_is_no_region_seen_edge_on() {
+    // the twisted patch with a knot at u = 1/2 (x = 0): rows at x = -5, 0, 5
+    let z = |x: f64, y: f64| 0.5 - x * y / 50.0;
+    let row = |x: f64| [[x, -5.0, z(x, -5.0)], [x, 5.0, z(x, 5.0)]];
+    let pts: Vec<[f64; 3]> = [row(-5.0), row(0.0), row(5.0)].concat();
+    let s = Surface::Nurbs(Arc::new(
+        NurbsSurface::<3>::new(
+            KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, pts).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    // the box a rounding past the knot, the box from the knot, and the line's x range
+    let ends = [
+        ([0.5 - 2e-14, 1.0], [0.5, 1.0], [0.0, 5.0]),
+        ([0.0, 0.5 + 2e-14], [0.0, 0.5], [-5.0, 0.0]),
+    ];
+    for ([lo, hi], [e0, e1], want_x) in ends {
+        let sliver = Extent2d::from_bounds(lo, 0.0, hi, 1.0).unwrap();
+        let exact = Extent2d::from_bounds(e0, 0.0, e1, 1.0).unwrap();
+        for k in [0.0, 0.3, -0.7] {
+            let got = trace(&s, &sliver, v(1.0, k, 0.0), 1e-9);
+            let base = trace(&s, &exact, v(1.0, k, 0.0), 1e-9);
+            assert_eq!(got.len(), 1, "{k}");
+            assert_eq!(base.len(), 1, "{k}");
+            let t = &got[0];
+            for q in samples(t) {
+                assert!((q.y + k * q.x).abs() <= 1e-9, "{k}: {q:?}");
+            }
+            let (a, b) = (t.point(t.range().min()), t.point(t.range().max()));
+            let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
+            assert!(
+                (x0 - want_x[0]).abs() <= 1e-9 && (x1 - want_x[1]).abs() <= 1e-9,
+                "{k}: {x0} {x1}"
+            );
+            assert_eq!(t.curve().points(), base[0].curve().points(), "{k}");
+        }
+    }
+}
+
 /// The twisted patch seen from the side: the silhouette is the line `y = -k x` on the
 /// saddle (`n · d ∝ y + k x`), from rim to rim; seen from nearly above, none.
 #[test]

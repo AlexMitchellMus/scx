@@ -434,3 +434,258 @@ fn a_d_shaped_disc_rounded_all_round_drops_its_rounds() {
     assert!((got - 1322.431944463).abs() <= 1e-8 * want, "the pin's");
     assert_eq!(class(&made.body), Class::Solid);
 }
+
+/// A lens: the discs of radius 10 about (5, 0) and (-5, 0) in common, 10 high, every edge
+/// rounded by 1. Its two sides are cylinders meeting at the vertical lines x = 0,
+/// y = +-sqrt 75, so at each corner the top or bottom meets two cylinders: a junction of one
+/// plane (the pin's `edgeuse_across_collapsed_face` trims the extended edge, the top's meet
+/// with one side, where it crosses the other side).
+fn lens() -> Brep {
+    let a = with_cx(|cx| scx_make::cylinder(&at([5.0, 0.0, 0.0]), mm(10.0), mm(10.0), cx))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| scx_make::cylinder(&at([-5.0, 0.0, 0.0]), mm(10.0), mm(10.0), cx))
+        .unwrap()
+        .body;
+    let l = with_cx(|cx| boolean(&a, &b, BooleanOp::Intersect, cx))
+        .unwrap()
+        .body;
+    let edges = l
+        .edges()
+        .filter(|e| {
+            let faces: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
+            faces.len() == 2
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&l, &[ask], cx)).unwrap().done.body
+}
+
+/// The area the discs of radius `r` about centres `2 d` apart have in common.
+fn lens_area(r: f64, d: f64) -> f64 {
+    2.0 * (r * r * scx_num::fmath::acos(d / r) - d * (r * r - d * d).sqrt())
+}
+
+#[test]
+fn every_round_of_a_lens_deleted_gives_the_lens_back() {
+    // Each plane takes a new outer loop of two arcs, each side one of two arcs and two lines;
+    // every corner is a plane's circle crossing the other cylinder.
+    let b = lens();
+    let keep: BTreeSet<FaceId> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
+        .filter(|f| !matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() < 5.0))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(keep.len(), 4);
+    let rounds: Vec<FaceId> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !keep.contains(f))
+        .collect();
+    let made = with_cx(|cx| scx_local::delete_faces(&b, &rounds, cx)).unwrap();
+    let want = 10.0 * lens_area(10.0, 5.0);
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
+    assert_eq!(made.body.faces().len(), 4);
+    assert_eq!(class(&made.body), Class::Solid);
+}
+
+#[test]
+fn a_lens_rounded_all_round_drops_its_rounds() {
+    // Inward by 2 past the rounds: the cavity is the sharp lens's offset, the discs of radius
+    // 8 about the same centres, from z = 2 to 8 closed, and down through the bottom when it
+    // is open. The pin builds 896.5451956238 and 792.1549683641 (its rounded lens
+    // 1209.7158774027).
+    let b = lens();
+    let body = vol(&b);
+    assert!(
+        (body - 1209.7158774027).abs() <= 1e-8 * body,
+        "the pin's: {body}"
+    );
+    let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx)).unwrap();
+    let want = body - 6.0 * lens_area(8.0, 5.0);
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
+    assert!(
+        (got - 896.5451956238).abs() <= 1e-8 * want,
+        "the pin's: {got}"
+    );
+    assert_eq!(class(&made.body), Class::Solid);
+    let made = with_cx(|cx| shell(&b, &[d_bottom(&b)], mm(-2.0), Join::Extend, cx)).unwrap();
+    let want = body - 8.0 * lens_area(8.0, 5.0);
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
+    assert!(
+        (got - 792.1549683641).abs() <= 1e-8 * want,
+        "the pin's: {got}"
+    );
+    assert_eq!(class(&made.body), Class::Solid);
+}
+
+/// A block 30 x 20 x 10 with a through hole 10 x 6 in its middle, the hole's top rim rounded
+/// by 1: four rounds mitred at the hole's corners, between the top's hole loop and the walls.
+fn rimmed_hole() -> Brep {
+    let block = with_cx(|cx| scx_make::block(&at([0.0; 3]), [30.0, 20.0, 10.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let hole = with_cx(|cx| scx_make::block(&at([10.0, 7.0, -1.0]), [10.0, 6.0, 12.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| boolean(&block, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let edges = b
+        .edges()
+        .filter(|e| {
+            let [v0, v1] = e.geometry().ends;
+            [v0, v1].iter().all(|&v| {
+                let p = b.vertex(v).unwrap().point();
+                (p.z - 10.0).abs() < 1e-9 && p.x > 5.0 && p.x < 25.0 && p.y > 2.0 && p.y < 18.0
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .collect::<Vec<_>>();
+    assert_eq!(edges.len(), 4);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body
+}
+
+#[test]
+fn a_hole_s_rounded_rim_shelled_past_its_round_is_dropped() {
+    // Inward by 2: the cavity is the sharp-rimmed body's offset, the block inset by 2 less the
+    // hole grown by 2, (26 x 16 - 14 x 10) x 6, so the shell is the rimmed block less 1656
+    // (the pin's 3736.7492598692 of its rimmed block 5392.7492598692; scx's rimmed block
+    // differs at the mitred corners, a blend matter reported apart).
+    let b = rimmed_hole();
+    let body = vol(&b);
+    let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx)).unwrap();
+    let want = body - (26.0 * 16.0 - 14.0 * 10.0) * 6.0;
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
+    assert_eq!(class(&made.body), Class::Solid);
+}
+
+/// A prism 10 high on a profile of three lines and a cubic, (0, 0), (20, 0), (20, 10), the
+/// cubic over (15, 16) and (5, 16) to (0, 10), its top rim rounded by 1: its spline wall a
+/// NURBS face beside the rounds, meeting the end walls at sharp vertical edges (the kept
+/// edges run on to the top).
+fn spline_prism() -> Brep {
+    use scx_make::Span;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let doc = Document::default();
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(20.0, 0.0)),
+        Segment::line(p(20.0, 0.0), p(20.0, 10.0)),
+        Segment::Cubic {
+            start: p(20.0, 10.0),
+            c1: p(15.0, 16.0),
+            c2: p(5.0, 16.0),
+            end: p(0.0, 10.0),
+        },
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let prism =
+        with_cx(|cx| scx_make::extrude(&region, &at([0.0; 3]), Span::new(mm(0.0), mm(10.0)), cx))
+            .unwrap()
+            .body;
+    let ask = BlendAsk {
+        edges: prism
+            .edges()
+            .filter(|e| {
+                e.geometry()
+                    .ends
+                    .iter()
+                    .all(|&v| (prism.vertex(v).unwrap().point().z - 10.0).abs() < 1e-9)
+            })
+            .map(scx_brep::Edge::id)
+            .collect(),
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&prism, &[ask], cx)).unwrap().done.body
+}
+
+/// The area of the spline prism's profile inset by `d`: under the cubic's parallel curve at
+/// `d` inside, between the inset end walls `x = d` and `x = 20 - d`, above `y = d` (the
+/// parallel curve a graph over x there), by Simpson's rule over the cubic's parameter.
+fn spline_inset_area(d: f64) -> f64 {
+    let c = [[20.0, 10.0], [15.0, 16.0], [5.0, 16.0], [0.0, 10.0]];
+    let at = |t: f64| -> ([f64; 2], [f64; 2]) {
+        let u = 1.0 - t;
+        let b = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        let db = [
+            -3.0 * u * u,
+            3.0 * u * (u - 2.0 * t),
+            3.0 * t * (2.0 * u - t),
+            3.0 * t * t,
+        ];
+        let mut p = [0.0; 2];
+        let mut v = [0.0; 2];
+        for k in 0..4 {
+            for j in 0..2 {
+                p[j] += b[k] * c[k][j];
+                v[j] += db[k] * c[k][j];
+            }
+        }
+        (p, v)
+    };
+    // The parallel point (left of travel is inside) and its x speed.
+    let q = |t: f64| -> [f64; 2] {
+        let (p, v) = at(t);
+        let s = (v[0] * v[0] + v[1] * v[1]).sqrt();
+        [p[0] - d * v[1] / s, p[1] + d * v[0] / s]
+    };
+    let cross = |x: f64| -> f64 {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if q(mid)[0] > x { lo = mid } else { hi = mid }
+        }
+        0.5 * (lo + hi)
+    };
+    let (t0, t1) = (cross(20.0 - d), cross(d));
+    // y dx along the curve (x falls), by Simpson with a central-difference dx/dt.
+    let n = 20_000_u32;
+    let h = (t1 - t0) / f64::from(n);
+    let f = |t: f64| {
+        let e = 1e-6;
+        q(t)[1] * (q(t + e)[0] - q(t - e)[0]) / (2.0 * e)
+    };
+    let mut sum = f(t0) + f(t1);
+    for i in 1..n {
+        let t = t0 + h * f64::from(i);
+        sum += if i % 2 == 1 { 4.0 } else { 2.0 } * f(t);
+    }
+    -sum * h / 3.0 - d * (20.0 - 2.0 * d)
+}
+
+#[test]
+fn a_spline_prism_s_rim_rounded_shelled_past_its_rounds() {
+    // Inward by 2: the cavity is the sharp prism's offset, its profile inset by 2 (the cubic's
+    // parallel curve) from z = 2 to 8. The pin's cavity is the same to 1e-8 (1709.96565146352
+    // of its rimmed prism 2622.6633666444864: 912.6977151810).
+    let b = spline_prism();
+    let body = vol(&b);
+    let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx)).unwrap();
+    let cavity = body - vol(&made.body);
+    let want = 6.0 * spline_inset_area(2.0);
+    assert!((cavity - want).abs() <= 1e-7 * want, "{cavity} vs {want}");
+    assert!(
+        (cavity - 912.6977151810).abs() <= 1e-7 * want,
+        "the pin's: {cavity}"
+    );
+    assert_eq!(class(&made.body), Class::Solid);
+}

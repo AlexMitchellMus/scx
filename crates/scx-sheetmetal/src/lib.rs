@@ -136,7 +136,8 @@ pub use develop::{
 };
 pub use face_chart::{ChartRefusal, FaceChart};
 pub use flat_face::{
-    FaceRefusal, FlatEdge, FlatFace, along, develop_certified_face, develop_face, same_image,
+    FaceRefusal, FlatEdge, FlatFace, UvPiece, along, develop_certified_face, develop_face,
+    same_image,
 };
 pub use fold::{ACROSS_TOL, Bent, Fold, FoldedPanel, Unwrapped, fold};
 pub use folded::{FoldRefusal, FoldedEdge, FoldedFace, flat_frame, fold_face, fold_point};
