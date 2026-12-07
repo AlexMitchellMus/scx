@@ -5,6 +5,7 @@
 //!   each size together, with the turn named ([`TurnChoice`]);
 //! - `blend_setback` and `blend_setback_open` (edges, kind, sizes, corners, setbacks): the
 //!   same asks, with a [`SetBack`] on each picked edge at each picked corner it ends at;
+//!   `blend_setback_open` leaves the set-back corners open (`scx_blend::blend_open`);
 //! - `chamfer_sides` (edges, distance, first, second): one chamfer per edge, of two distances
 //!   or a distance and an angle, its first distance along the face `first` points into
 //!   ([`edge_faces_along`]);
@@ -16,7 +17,7 @@
 //!
 //! The kinds: `round` and `chord` a circular section (`chord` sized by its chord width),
 //! `chamfer` a flat one, `curvature` a G2 section of equal area. Each runs through
-//! `scx_blend::blend_with` ([`crate::ops::run`]).
+//! `scx_blend::blend_with` (`blend_open` for `blend_setback_open`) ([`crate::ops::run`]).
 
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, SetBack, Size, SizeError, TurnChoice,
@@ -49,6 +50,33 @@ const fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
+/// The lengths of the array `v`, a `null` read as not a number: the capture writes a size that
+/// was not finite as `null` (JSON has no NaN), a length the blend refuses, not bad replay data.
+fn lengths(v: &Json) -> Option<Vec<f64>> {
+    match v {
+        Json::Array(a) => a
+            .iter()
+            .map(|x| match x {
+                Json::Null => Some(f64::NAN),
+                x => num(x),
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+/// The first of `xs` that is not finite and above zero, refused as scx refuses such a size
+/// ([`SizeError::NotPositive`]), before a repeated pick drops one: the pin's `blend` checks
+/// every value given (`Error::Argument`), so a bad duplicate does not disappear (row PF1674).
+fn all_positive(xs: &[f64]) -> Result<(), Land> {
+    match xs.iter().find(|x| !(x.is_finite() && **x > 0.0)) {
+        Some(&x) => Err(Land::Refused(
+            SizeError::NotPositive { size: mm(x) }.name().to_owned(),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// A pick's input landing with the op's name before it.
 fn named(op: &str) -> impl Fn(Land) -> Land + '_ {
     move |l| match l {
@@ -63,7 +91,7 @@ fn named(op: &str) -> impl Fn(Land) -> Land + '_ {
 ///
 /// [`Land::Input`] for a call not well formed (a missing parameter, a pick of nothing);
 /// [`Land::Unsupported`] for a knotted variable law scx does not take; [`Land::Refused`] for
-/// a law it refuses; [`Land::Failed`] when the face a chamfer's first distance runs along
+/// a law it refuses or sizes neither one nor one per edge; [`Land::Failed`] when the face a chamfer's first distance runs along
 /// cannot be read.
 pub fn asks(
     op: &str,
@@ -96,9 +124,13 @@ pub fn asks(
     let grouped = |kind: &str, sizes: &[f64]| -> Result<Vec<BlendAsk>, Land> {
         let sec = section(kind)?;
         let one = sizes.len() == 1;
+        // sizes neither one nor one per pick: the pin's `blend` refuses the call
+        // (`Error::Argument`, its test `arguments_are_checked_before_the_kernel`), a refusal,
+        // not bad replay data (row PF1674)
         if !(one || sizes.len() == edges.len()) {
-            return Err(input("sizes"));
+            return Err(Land::Refused(format!("{op}_sizes_not_one_per_edge")));
         }
+        all_positive(sizes)?;
         let mut seen = Vec::new();
         let mut out: Vec<(f64, Vec<EdgeId>)> = Vec::new();
         for (k, e) in edges.iter().enumerate() {
@@ -142,7 +174,7 @@ pub fn asks(
                 Some("auto") => TurnChoice::Auto,
                 Some(t) => return Err(input(&format!("turn {t}"))),
             };
-            let sizes = nums(get(p, "sizes")).ok_or_else(|| input("sizes"))?;
+            let sizes = lengths(get(p, "sizes")).ok_or_else(|| input("sizes"))?;
             Ok((
                 grouped(kind, &sizes)?,
                 BlendOptions {
@@ -152,12 +184,13 @@ pub fn asks(
             ))
         }
         "blend_setback" | "blend_setback_open" => {
-            let sizes = nums(get(p, "sizes")).ok_or_else(|| input("sizes"))?;
-            let distances = nums(get(p, "setbacks")).ok_or_else(|| input("setbacks"))?;
+            let sizes = lengths(get(p, "sizes")).ok_or_else(|| input("sizes"))?;
+            let distances = lengths(get(p, "setbacks")).ok_or_else(|| input("setbacks"))?;
             let corners = pick::vertices(get(p, "corners"), o).map_err(named(op))?;
             if corners.len() != distances.len() {
                 return Err(input("setbacks"));
             }
+            all_positive(&distances)?;
             let mut setbacks = Vec::new();
             for (&v, d) in corners.iter().zip(&distances) {
                 for e in &edges {

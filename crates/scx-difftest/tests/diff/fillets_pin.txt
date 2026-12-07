@@ -1,4 +1,4 @@
-# pin 303f9282760cc997129e377f9afa507d9be500b9 driver 29cb3d535f823e31
+# pin 303f9282760cc997129e377f9afa507d9be500b9 driver cdc65a18be86cead
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -223,7 +223,7 @@ cov-fillet-exact-sphere-coaxial-cone-r3%233 a8cafc7ee9a9f824 built ok 40b1ff8ab5
 cov-fillet-exact-sphere-plane-rim-r2%233 55e97b681f5b13fa built ok 40a97b099b3dbc8c ok
 cov-fillet-g2-corner-beside-a-cylinder%233 258ecacca4094256 unsupported the%20blend%20failed%20%28status%201001%29:%20unsupported:%20a%20blend%20past%20its%20faces%20lies%20on%20the%20body%27s%20boundary%20away%20from%20its%20creases:%20a%20blend%20past%20its%20faces%20lies%20on%20the%20body%27s%20boundary%20away%20from%20its%20creases
 cov-fillet-g2-mixed-corner%230 47fb73d4616be2e7 built ok 40c192a73a46f388 ok
-cov-fillet-g2-oblique-three-edge-corner%233 e34af60693327bb1 built ok 40b27bf450855d7f ok
+cov-fillet-g2-oblique-three-edge-corner%233 e34af60693327bb1 opened ok 409cc545c38d861b 1
 cov-fillet-pocket-floor-round-corners-r3-chain-r1%233 5c40abbd7b16338c built ok 40c5950c89f7fccc ok
 cov-fillet-section-chamfer-box-edge-3%233 8eb5aa775387a60e built ok 40d742ffffffffff ok
 cov-fillet-section-chamfer-pipe-on-plate-2%233 b5edae80f28b0acd built ok 40e3a636ed606bc0 ok

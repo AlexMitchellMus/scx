@@ -50461,3 +50461,48 @@ Branch `area-taper3-1`. Row PF19-a2 (tier P). **Re-check on main** (`8f4b516c5`)
 **Cost** (instructions:u, one core, best of 3, 10 extrudes each): cubic-cubic 1.5 zones Tangent scx 224.6G vs pin 11.26G; arc-cubic 1.1 zones 224.6G vs 10.81G (20x, both); the same profile smooth (0.9 zones) 224.6G and with tangent planes (5 zones) 224.7G: the cost is the drafted-wall route's (SD37), the chord adds no measurable work. Main refused or broke on these inputs.
 
 sampled: none. retries: none (the chord is chosen up front from the placed points; no fallback). slow-downs: none added (the chord builds one face where tangent planes build two; per gap joint one meet and two point distances); existing SD37 (drafted walls ~20x the pin) applies. solidcore bugs: none. pin-shape: none.
+### PF1674 as built (2026-12-06)
+
+The rest of PF1666's lenient driver readings (pin-driver2-1), each now read as the pin reads it:
+
+- **(a) booleans call reader** (`t_booleans.rs` `calls_in`): a `boolean` whose `params.op` is
+  missing or not union/subtract/intersect, or that has other than two inputs, is bad replay
+  data (`input op` / `input two inputs`) on both sides, as the pin's driver
+  (`kernel_cases.rs` `call_with_copy`) stops it; it was read as an intersect of its first two
+  inputs. Its outputs are not threaded on. The bad reason is hashed into the pin inputs only
+  when present, so no recorded row's hash changes. `union_all` takes any operands, as the pin's.
+- **(b) `blend_setback_open`** (ruled 12-07, route A): the pin's driver has no such op (not in
+  PORTED: it lands unported), but the pin's API runs the app's call as `blend_ordered` with
+  `Corners::Open` (the sheet with each set-back corner's hole). Both sides now run it open:
+  the pin driver with `Corners::Open`, scx with `scx_blend::blend_open`, in t_fillets and in
+  scx-rig's blend arm (was `blend_with`, filled corners, on both sides). t_fillets lands such a
+  call `opened` (the sheet's area and its hole count; record word `opened`), compared by area
+  (`differs`, 1e-7 of the pin's and 1e-3 mm²) and by exact hole count (a different count fails
+  the progress test). An open sheet has no volume truth. scx-rig names a fill that is no disc
+  `blend_open_corner_not_a_disc`.
+- **(c) scx-rig blend sizes**: sizes neither one nor one per pick are a refusal,
+  `<op>_sizes_not_one_per_edge`, as the pin's `blend` refuses them (`Error::Argument`, its test
+  `arguments_are_checked_before_the_kernel`); they were bad data (`input`).
+
+- (c, found here) a size or setback not finite and above zero (a captured `null` is a
+  non-finite size) is refused before a repeated pick drops it, by scx's name for it,
+  `size_not_positive` (`SizeError::NotPositive`), as the pin's `blend` refuses every bad value
+  given; a `null` was bad data (`input`). The pin's `MAX_SIZE` cap is not taken (an SMLib cap).
+
+**Re-recorded** fillets, fillets_pin_tests, booleans (driver hashes changed; every other pin row
+byte-equal): cov-fillet-g2-oblique-three-edge-corner#3 pin built filled (volume) -> opened, one
+hole, area 1841.3181288. The beside-a-cylinder call stays pin unsupported (the blend refuses
+before any corner opens).
+
+**Rows moved:** fillets_count: cov-fillet-g2-oblique-three-edge-corner#3 built sampled
+owed=ConvexFill pin=built -> opened, pin=opened (areas agree within 1e-7, holes 1 = 1).
+fillets_pin_tests_count: pt-629f6e9d#0 input -> refused `blend_dropping_sizes_not_one_per_edge`
+(pin refused); pt-cfb80c78#0 input -> refused `size_not_positive` (pin refused);
+pt-3df9bd5c#0 refused `plan_trace trace_size` -> refused `size_not_positive` (both refuse a
+zero size; now named at the call). booleans_count and rig_count (fillets/ run): none moved.
+
+Tests: added `t_booleans::a_boolean_without_its_op_or_two_inputs_is_bad_data`,
+`t_fillets::the_pin_opens_a_set_back_corner` (reads the recorded opened pin answer). None
+removed. sampled: none. retries: none. slow-downs: none (test drivers and the rig's mapping;
+`blend_setback_open` now also removes the fills, work the app's call asks). solidcore bugs:
+none. pin-shape: none.
