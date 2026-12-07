@@ -3110,6 +3110,19 @@ fn a_vertex_written_twice_is_joined_by_close_gaps_within_the_allowance() {
 /// about x = 1 (an affine image of a rational B-spline is the rational B-spline of its
 /// points, so the surface is exactly the stretched one).
 fn stretched_rational(w: &mut W, n: &scx_nurbs_surface::NurbsSurface<3>, sx: f64) -> u64 {
+    moved_rational(w, n, |_, _, mut p| {
+        p[0] = 1.0 + (p[0] - 1.0) * sx;
+        p
+    })
+}
+
+/// `n` written as a `RATIONAL_B_SPLINE_SURFACE` with each control point (row `i` along u,
+/// column `j` along v) moved by `to`, its weight kept.
+fn moved_rational(
+    w: &mut W,
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    to: impl Fn(usize, usize, V) -> V,
+) -> u64 {
     let (rows, cols) = (n.points().nrows(), n.points().ncols());
     let mut rows_of_points = Vec::new();
     let mut rows_of_weights = Vec::new();
@@ -3117,8 +3130,7 @@ fn stretched_rational(w: &mut W, n: &scx_nurbs_surface::NurbsSurface<3>, sx: f64
         let mut pts = Vec::new();
         let mut ws = Vec::new();
         for j in 0..cols {
-            let mut p = n.points().points()[i * cols + j];
-            p[0] = 1.0 + (p[0] - 1.0) * sx;
+            let p = to(i, j, n.points().points()[i * cols + j]);
             pts.push(format!("#{}", w.pt(p)));
             ws.push(real(n.weights().unwrap().points()[i * cols + j]));
         }
@@ -3198,6 +3210,74 @@ fn a_closed_spline_dome_with_no_seam_edge_gets_a_seam_to_its_pole() {
     let owed = seams[0].accuracy().and_then(|r| r.basis.owed());
     assert_eq!(owed, Some(Owed::SeamWinding));
     near(vol(&s), 2.0 / 3.0 * PI * a * r * r);
+}
+
+/// A dome of radius 5 about `(1, 2, 0)`: the upper half sphere as its exact rational B-spline,
+/// closed round its axis, bounded by its rim circle alone (no seam edge, no `VERTEX_LOOP`),
+/// closed by the disc under it, with its top row of control points (one point, the pole)
+/// spread round the axis to a ring `spread` across, each point moved straight out from the
+/// axis in the plane of the row under it.
+fn near_pole_dome(spread: f64) -> Exchange {
+    let r = 5.0;
+    let c = [1.0, 2.0, 0.0];
+    let f = Frame::new(
+        Point3::new(c[0], c[1], c[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ball = Surface::Sphere(Sphere::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+    let n = ball
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.5, 1.0, 1.0).unwrap())
+        .unwrap();
+    let cols = n.points().ncols();
+    let below: Vec<V> = (0..n.points().nrows())
+        .map(|i| n.points().points()[i * cols + cols - 2])
+        .collect();
+    let mut w = W::default();
+    let dome = moved_rational(&mut w, &n, |i, j, p| {
+        if j + 1 < cols {
+            return p;
+        }
+        let (dx, dy) = (below[i][0] - c[0], below[i][1] - c[1]);
+        let len = fmath::hypot(dx, dy);
+        [
+            p[0] + 0.5 * spread * dx / len,
+            p[1] + 0.5 * spread * dy / len,
+            p[2],
+        ]
+    });
+    let v = w.vertex([c[0] + r, c[1], c[2]]);
+    let rim = w.circle(c, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+    let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{rim},.T.)"));
+    let o = w.oe(rim, true);
+    let bound = w.bound(&[o], true, true);
+    let top = w.face(&[bound], dome, true);
+    let o = w.oe(rim, false);
+    let bound = w.bound(&[o], true, true);
+    let plane = w.plane(c, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let base = w.face(&[bound], plane, false);
+    let shell = closed_shell(&mut w, &[base, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file(&[solid])
+}
+
+/// PF1851, the pin's `spline_axis_in` pole on a near pole: [`near_pole_dome`] with its top
+/// row a ring 1e-10 across (an exporter's rounding) builds as the exact dome does, its seam
+/// run to the pole, `2/3 pi r^3`; the pin at 303f928276 builds it too (261.7993877991495,
+/// its `poles_within` making the side one point first, as scx's reader does). A ring 1e-6
+/// across is within the zone of a point too, so the reader makes it one and the dome builds;
+/// the pin, taking only the file's uncertainty (1e-7) as its reach there, refuses it (a face
+/// round an open surface of revolution with one bound).
+#[test]
+fn a_closed_spline_dome_with_its_top_a_hair_from_a_point_gets_a_seam_to_its_pole() {
+    let want = 2.0 / 3.0 * PI * 125.0;
+    for spread in [0.0, 1e-10, 1e-6] {
+        let s = built(&near_pole_dome(spread));
+        assert_eq!(counts(&s), [2, 2, 2, 3, 2], "{spread}");
+        let v = vol(&s);
+        assert!((v - want).abs() <= 1e-9 * want, "{spread}: {v} vs {want}");
+    }
 }
 
 /// The pin's `a_band_on_a_spline_closed_in_both_parameters_keeps_its_face` (#24902): the upper
