@@ -58230,3 +58230,29 @@ PF1917's remainder. The ScrewFace refusal of a circle beside the axis on a curve
   - t_rig split_faces cases unchanged. Corpus case-cost not run (per gate batch).
 - sampled: `split_faces.rs` `space_meets`, Owed::SplitMeetingsUnproved, only where `meetings` is not proved (the NURBS touch test; no rig case). retries: none (the space route is chosen from the curve kinds up front). slow-downs: crossings_on_a_procedural_face +7.1% (above), `// perf:` at `in_space`. solidcore bugs: none. pin-shape: none.
 - Left: a line and a circle, or a cut with no pcurve in one piece, crossing off a plane are still met in uv (a singular pair there stays Crossing).
+## ledger-blend-33 slice 1 as built (12-06): PF1862 mitre seam run in closed form, closed by the pin's tangent piece
+
+Row PF1862 (pin #26424, `sequential_fillet_over_acute_convex_mitre_seam`), ruled 12-07 option (a). Built on ledger-blend-27's WIP (`closed::mitre::ellipse`).
+
+- **Route.** Between two cylinders of one radius `r` whose axes meet, the ball of radius `R < r` has its centre on the seam's ellipse scaled by `k = 1 - R/r` (`trace::centre::mitre`), and each rail is that ellipse's image under the radial map out from its cylinder's axis: an exact ellipse on the spine's own parameter, with the closed-form pcurve. `closed::run` takes this run after `still::lune`, chosen up front from the supports; nothing is marched.
+- **The tip.** At the seam's top the feet meet and the station system is singular, so the net (`Blend::to_nurbs_across`) is certified up to a knot short of the tip and closed there by the pin's `Blend::tangent_close` (`closed::mitre::close`, `Run::closes`). The knot is placed up front from the closed form: each rail runs on its cylinder at angle `+-t + c` with a sinusoidal height, so the straight-in-uv piece parts from it by at most `(r rates_most[0] max|u''| + A) dt^2 / 8` (`u''` the arcs map's, enclosed over one arc by `Arcs::parameter_jet`; `A` the height's amplitude). `dt` is the largest keeping that within the run's tolerance less its bound; the gap is added to the run's bound. A knot within the closed form's share (`SHARE * tol`, `dt` about 2e-4) is not certified on the near-radius seams (`Station Undecided`); from 1e-3 out it is; the tolerance rule gives `dt` 4.3e-3 to 6.4e-3.
+- **Rows.** 45 deg R 1.995 and 30 deg R 1.99 (refused `Stalled` on main) now build `[10, 22, 13]` at the pin's volumes (6514.68050866191 against 6514.680508661955; 4131.83088002707 against 4131.830880027004). Every built row stays built (45: 1.5, 1.7, 1.8, 1.95, 2.0; 30/60: 1.7, 1.9, 2.0; 90: 1.9, 2.0; 120: 2.0), volumes within 2e-14 relative of main's, except 45 R 1.95, which moves from 3.4e-10 off the pin to 2e-15 (6516.7489525726560 against 6516.748952572671; main 6516.7489547740915).
+- **Tests.** `acute_mitre_seam::mitre_seams_round_just_below_the_legs_radius` un-ignored (was PF1862). `against_pin` tightened from 1e-9 to 1e-10 relative (ten times the volume's own accuracy). None removed.
+- **Cost** (instructions:u, one pinned core, best of 3, the seam's blend alone: legs and seam less legs only; pin by a probe of its test on 303f928276):
+
+| Case | pin | main | branch |
+|---|---|---|---|
+| 45 R 1.5 | 0.601G | 30.60G | 21.16G |
+| 45 R 1.7 | 0.580G | 45.07G | 30.96G |
+| 45 R 1.8 | 0.591G | 65.17G | 41.44G |
+| 45 R 1.95 | 0.591G | 0.606G | 53.99G |
+| 45 R 1.995 | 0.650G | refused at 298.7G | 47.95G |
+| 30 R 1.7 | 0.975G | 46.31G | 31.17G |
+| 30 R 1.9 | 1.584G | 103.12G | 52.75G |
+| 30 R 1.99 | 1.039G | refused at 300.5G | 46.52G |
+| 60 R 1.7 | 0.562G | 42.85G | 27.74G |
+| 60 R 1.9 | 0.559G | 102.22G | 54.37G |
+| 90 R 1.9 | 0.431G | 96.20G | 47.44G |
+
+  Every row but 45 R 1.95 costs 31-51% less than main; the two refusals now build at about a sixth of main's cost before refusing. 45 R 1.95 is 89x main: main's march closed it far from the tip (its volume 3.4e-10 off), the net now runs to within 6e-3 of the tip, where the station system's conditioning makes the certified net's spans fine (perf: the net's series `Ser::mul` and the stations' Krawczyk solves). Every row is far over 1.5x the pin, as on main (main 47-223x the pin but 1.03x at 45 R 1.95; branch 32-110x): docs/13 entry and an SD row.
+- sampled: none (the WIP's nine-point read of the rails against the feet checks an exact identity and only widens the bound). retries: none (the closed route is chosen up front; a knot or piece not certified is refused typed, `Station`/`Rail`, not handed to the march). slow-downs: 45 R 1.95 0.606G -> 53.99G (89x main), SD row asked. solidcore bugs: none. pin-shape: none (the closing piece is the pin's; the known-centre net, option (b), stays a later idea).
