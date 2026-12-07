@@ -22,10 +22,11 @@ pub struct SphereCapFaces {
 }
 
 /// The part of the ball of `radius` about `frame`'s origin beyond the plane `y = offset`
-/// (on the frame's `+y` side; `offset` may be negative, the cap then more than half the
-/// ball). The sphere's poles are on the frame's z axis and its seam the meridian through
-/// its x axis, as for [`sphere`](super::sphere); the cut circle runs about the y axis, so
-/// for `offset` near zero it passes beside both poles.
+/// (on the frame's `+y` side; `offset` must be positive: a cap of more than half the ball
+/// would hold both poles inside its face, which finish refuses as `LoopOrientation`). The
+/// sphere's poles are on the frame's z axis and its seam the meridian through its x axis, as
+/// for [`sphere`](super::sphere); the cut circle runs about the y axis, so for `offset` near
+/// zero it passes beside both poles.
 ///
 /// # Errors
 ///

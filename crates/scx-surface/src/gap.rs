@@ -210,6 +210,20 @@ impl Aim {
         }
     }
 
+    /// The gap a point's own search may leave (the NURBS nearest point search's
+    /// certified gap, through which the point's bracket is padded by about twice it): an
+    /// eighth of the width the search ends at, so the points' brackets keep three quarters of
+    /// it for the pieces between them. None (the search's own relative gap) for
+    /// [`Aim::Against`], which ends at a bracket of any width, and for [`Aim::Decide`], whose
+    /// callers want the allowance decided where they can and read a straddle as undecided: a
+    /// wider point gap would leave more brackets straddling it (row SD157).
+    fn point_gap(self) -> f64 {
+        match self {
+            Self::Width(w) => 0.125 * w,
+            Self::Against(_) | Self::Decide { .. } => 0.0,
+        }
+    }
+
     /// The aim for a bracket that can never be narrower than `by` more than the aim's width:
     /// a distance read through a net within `bound` of the surface is bracketed at least
     /// `2 bound` wide (the net's gap less and plus the bound), so a width the net's own gap
@@ -1292,7 +1306,7 @@ pub fn curve_surface_gap(
                 why: Short::Defect("a surface kind with no gap arm"),
             });
         };
-        let field = nurbs::CurveToNurbs::new(curve, n);
+        let field = nurbs::CurveToNurbs::new(curve, n, aim.point_gap());
         return widened(distance(search(&field, &cuts, aim, budget, stop)), pad);
     };
     let field = ToSurface {

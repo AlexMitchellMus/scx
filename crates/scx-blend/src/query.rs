@@ -114,8 +114,12 @@ pub const SIDES_LEAN_APART: f64 = 1e-9;
 /// the side all share the notch's wall, which keeps the second size all along, though on the
 /// side both faces are vertical and lean alike (the pin's #24995).
 ///
+/// Edges whose leans tie and that no leaning chain placed then keep one side across every face
+/// they share, chain or not: the two upright edges either side of a box's face, both tied along
+/// `+z`, take that face's size on both (the pin's #25844).
+///
 /// The answer is in the order of `leans`. The work is one turn per pair of edges that share a
-/// vertex and a face, each two edge tangents.
+/// vertex and a face, each two edge tangents, and one face comparison per pair of tied edges.
 ///
 /// # Errors
 ///
@@ -142,10 +146,16 @@ pub fn sides_kept_along_chains(
         .filter(apart)
         .chain((0..leans.len()).filter(|i| !apart(i)));
     let mut set = vec![false; leans.len()];
+    // whether an edge's side was set by a chain rooted at an edge whose leans differ
+    let mut from_apart = vec![false; leans.len()];
     for root in roots {
         match set.get_mut(root) {
             Some(s) if !*s => *s = true,
             _ => continue,
+        }
+        let rooted_apart = apart(&root);
+        if let Some(slot) = from_apart.get_mut(root) {
+            *slot = rooted_apart;
         }
         let mut queue = vec![root];
         let mut next = 0;
@@ -173,7 +183,53 @@ pub fn sides_kept_along_chains(
                 if !runs_on(body, e, g, at, *other)? {
                     continue;
                 }
-                if let (Some(f), Some(s)) = (first.get_mut(j), set.get_mut(j)) {
+                if let (Some(f), Some(s), Some(a)) =
+                    (first.get_mut(j), set.get_mut(j), from_apart.get_mut(j))
+                {
+                    *f = side;
+                    *s = true;
+                    *a = rooted_apart;
+                }
+                queue.push(j);
+            }
+        }
+    }
+    // Edges whose leans tie, not placed by a leaning chain, keep one side across any face
+    // they share, chain or not: the two upright edges either side of a box's face would else
+    // each take their own fins' first face, and so the shared face's size on one and the other
+    // size on the other (the pin's #25844). A square corner still carries no side on: only
+    // tied edges take part, and a leaning chain's edges are left as it set them.
+    let tied = |i: usize| !apart(&i) && from_apart.get(i) != Some(&true);
+    let mut tied_set = vec![false; leans.len()];
+    for root in 0..leans.len() {
+        if !tied(root) || tied_set.get(root) != Some(&false) {
+            continue;
+        }
+        if let Some(s) = tied_set.get_mut(root) {
+            *s = true;
+        }
+        let mut queue = vec![root];
+        let mut next = 0;
+        while let Some(&i) = queue.get(next) {
+            next += 1;
+            let (Some(&(_, [(f0, _), (f1, _)])), Some(&fi)) = (leans.get(i), first.get(i)) else {
+                continue;
+            };
+            let second = if fi == f0 { f1 } else { f0 };
+            for (j, &(_, [(g0, _), (g1, _)])) in leans.iter().enumerate() {
+                if j == i || !tied(j) || tied_set.get(j) != Some(&false) {
+                    continue;
+                }
+                let side = if g0 == fi || g1 == fi {
+                    fi
+                } else if g0 == second {
+                    g1
+                } else if g1 == second {
+                    g0
+                } else {
+                    continue;
+                };
+                if let (Some(f), Some(s)) = (first.get_mut(j), tied_set.get_mut(j)) {
                     *f = side;
                     *s = true;
                 }
