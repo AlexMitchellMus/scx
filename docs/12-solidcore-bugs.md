@@ -2047,6 +2047,15 @@ Evidence: scx-blend tests/edge_contact.rs `a_round_past_a_shallow_boss_rolls_on_
 
 Evidence: scx-make `round::a_horn_torus_passes_the_check_with_its_pole_on_the_seam`; research 88 "misc port slice 1 as built".
 
+### `draft-boss-over-side-unmerged`
+
+**The pin's draft with a boss over the drafted side returns the body and the boss as two unmerged shells sharing a face.** The cylinder r 20 x 60, its top rim rounded 2, a boss r 2.4 x 4.8 standing on the top's plane at rho 21 (or 22.3), overhanging the side; the side drafted out 3 degrees about the floor. The pin takes the boss off (#25310), drafts, remakes the round and puts the boss back, and returns the two pieces touching over the band of the top they share (87822.857883312 at rho 21), which is no solid.
+- The truth: the drafted top's flat runs to rho 21.04, so the boss's underside shares the band of the flat from its foot (rho 18.6, or 19.9) to 21.04 with it, and overhangs the remade round past it (a tangent cusp at the contact arc, a boundary edge). The body is the lean-out cylinder and the boss merged: one solid, its volume the two summed (87822.857883312 at rho 21).
+- The pin: by the scx test's record of it (`draft_standing.rs`, row `PF737`), two pieces.
+- scx (PF1841, ledger-offset-6 slice 1, ruled 12-07): builds the merged solid, Class::Solid, at the closed form; before PF1841 it refused `BreaksThrough`.
+
+Evidence: scx-offset tests/draft_standing.rs `a_boss_over_the_side_itself_stays_while_the_side_drafts_in`; research 88 "ledger-offset-6 port slice 1 as built".
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
