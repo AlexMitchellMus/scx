@@ -673,7 +673,8 @@ fn structure(
 }
 
 /// The order of a radial edge (already in order at its middle) along the whole interval:
-/// each pair not within [`TIED`] at the middle certified clear of zero (see the crate doc).
+/// each pair not tied at the middle (within its spread) certified clear of zero (see the
+/// crate doc).
 fn along(edge: Edge<'_>, zone: f64, budget: &mut Budget) -> Result<(), ContractError> {
     let id = edge.id();
     let Some(w) = radial::Edgewise::new(edge, zone) else {
@@ -686,7 +687,7 @@ fn along(edge: Edge<'_>, zone: f64, budget: &mut Budget) -> Result<(), ContractE
         .pairs()
         .iter()
         .enumerate()
-        .filter(|(_, p)| p.theta.abs() > TIED)
+        .filter(|(_, p)| !p.tied())
         .map(|(k, _)| k)
         .collect();
     match w.certify(&ask, budget) {
@@ -714,6 +715,9 @@ struct Leaving {
     bend: f64,
     /// How far `bend` may be from the true bend.
     slack: f64,
+    /// How far `d` may be from the true direction: the fin's radial spread,
+    /// `2 k rho + TIED / 2` (as [`radial`]'s certificate spreads it).
+    spread: f64,
     /// Whether the sector after the fin is solid.
     solid: bool,
 }
@@ -816,6 +820,7 @@ fn leavings(edge: Edge<'_>, zone: f64) -> Option<(Vec3, Vec<Leaving>)> {
             // The lift within `rho` of the edge moves the bend by about twice `k^2 rho`,
             // doubled for the change of curvature the jet does not bound.
             slack: 4.0 * k * k * rho + CURVATURE_SLACK * k.max(bend.along.abs()),
+            spread: 2.0 * k * rho + 0.5 * TIED,
             solid: u.face().shell(side).region().is_solid(),
         });
     }
@@ -824,8 +829,9 @@ fn leavings(edge: Edge<'_>, zone: f64) -> Option<(Vec3, Vec<Leaving>)> {
 
 /// The test of the crate doc on each fin's leaving, in the edge's order, about the unit
 /// tangent `tan`: the counter-clockwise gaps from each fin to the next make one turn, each
-/// over `TIED`, or within it with the next bending further counter-clockwise by more
-/// than both bends' slack (faces tangent along the edge, ordered past it by their bends).
+/// over the pair's spread, or within it with the next bending further counter-clockwise by
+/// more than both bends' slack (faces tangent along the edge at the body's resolution,
+/// ordered past it by their bends; PF1672, as the Boolean's `order_fins` ties them).
 fn is_radial(tan: Vec3, fins: &[Leaving]) -> bool {
     let n = fins.len();
     let mut turn = 0.0;
@@ -834,7 +840,7 @@ fn is_radial(tan: Vec3, fins: &[Leaving]) -> bool {
             return false;
         };
         let theta = fmath::atan2(a.d.cross(b.d).dot(tan), a.d.dot(b.d));
-        if theta.abs() > TIED {
+        if theta.abs() > a.spread + b.spread {
             turn += if theta > 0.0 { theta } else { theta + TAU };
         } else if b.bend - a.bend <= a.slack + b.slack {
             return false;
@@ -866,6 +872,7 @@ mod tests {
                 d: dir(a),
                 bend: 0.0,
                 slack: 0.0,
+                spread: 0.5 * TIED,
                 solid: i % 2 == 0,
             })
             .collect()
