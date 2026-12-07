@@ -3768,7 +3768,7 @@ fn march_run<R: Reach>(
         *run = [lo, hi];
         *end = [e0, e1];
         let seed = seeds.get(j).copied().unwrap_or(Point2::ORIGIN);
-        let c = match rail_curve_closed(&spans, &own_closes(&bwd, &fwd, [e0, e1]), j) {
+        let c = match rail_curve_closed(&spans, &own_closes([bwd.close, fwd.close], [e0, e1]), j) {
             Some(c) => c,
             None => placeholder(seed)?,
         };
@@ -3807,12 +3807,23 @@ fn march_run<R: Reach>(
     }))
 }
 
+/// How far a span from `a` to `b` reaches: the farthest either foot moves along it.
+fn reach(a: &RailKnot, b: &RailKnot) -> f64 {
+    a.station()
+        .feet()
+        .iter()
+        .zip(b.station().feet())
+        .map(|(p, q)| (q - *p).length())
+        .fold(0.0, f64::max)
+}
+
 /// The closing pieces a rail runs on over: a leg's where the rail vanishes at its end.
-fn own_closes(bwd: &Leg, fwd: &Leg, ends: [TraceEnd; 2]) -> Vec<TangentClose> {
-    [(bwd, ends[0]), (fwd, ends[1])]
+fn own_closes(closes: [Option<TangentClose>; 2], ends: [TraceEnd; 2]) -> Vec<TangentClose> {
+    closes
         .into_iter()
-        .filter_map(|(leg, end)| match end {
-            TraceEnd::Vanishes { .. } => leg.close,
+        .zip(ends)
+        .filter_map(|(close, end)| match end {
+            TraceEnd::Vanishes { .. } => close,
             _ => None,
         })
         .collect()
@@ -6301,7 +6312,15 @@ impl<'a> Tracer<'a> {
     /// proved, or its bound passes the tolerance, it is shortened, down to that step, whose
     /// answer is the march's. So what the march reads from a refusal (past the edge's end,
     /// that the rails run out) is never read from a step that was only too long. Toward a
-    /// vanishing end a bound past the tolerance is kept: the march tries the closing piece.
+    /// vanishing end a bound past the tolerance is kept, the march then trying the closing
+    /// piece, except on a leg's first span (below), which no earlier span sized, where the
+    /// bound passes the span's own reach (the farthest a foot moves along it, [`reach`]): a
+    /// bound wider than the span says nothing of where its rail lies, and the next step
+    /// collapses at its start (row `PF1924`: `brepForFillet2`'s edge 5, a first span of bound
+    /// 6.9e96 over a reach of 0.19, the march then stopped at its end as out of order; edge
+    /// 7, 8.9e16 over 0.049). Such a span is cut by the aim as any first span is. A bound
+    /// within the reach is kept as before (the chamfer of SolidCraft's square-to-circle loft,
+    /// 1.9e-2 over 0.81, `chamfer_loft_seam`).
     ///
     /// The least step comes from the contraction a short probe about `cur` measured, which
     /// says nothing of the supports over a longer step's box. Where that box runs past a
@@ -6312,7 +6331,11 @@ impl<'a> Tracer<'a> {
     /// halved, within the same [`SAMPLED_HALVINGS`] tries, the same certified test at each
     /// length, and the answer stays inside the asked step. This is adaptive step control,
     /// not a retry (the 12-05 RD17 ruling): one method, a stated bounded rule, no looser
-    /// terms. Any other refusal at the least step is the march's answer, as before.
+    /// terms. On a leg's first span (`first`, below) a [`RailError::NoSeries`] at the least
+    /// step is halved the same way whether or not it ran past a domain: the least step there
+    /// comes from the probe alone (row `PF1924`, the 12-07 ruling: `brepForFillet2`'s edge 7,
+    /// whose first span `0.5..0.5058` has no series where a shorter one has). Any other
+    /// refusal at the least step is the march's answer, as before.
     ///
     /// The least step bounds where a refusal is believed, not where a proved span is kept: on
     /// the first span of a leg (`first`: no earlier span sized the step, which comes from the
@@ -6346,7 +6369,16 @@ impl<'a> Tracer<'a> {
             let tried = self.knot_at_once(cur, t1, budget);
             // the part of the step to try next
             let part = match &tried {
-                Ok((_, span)) if vanishes || worst(span) <= self.tol => return tried,
+                // perf: SD177: a leg toward a vanishing end where the supports turn tangent
+                // (pin #24894's brepForFillet2) is now marched, not refused at its first
+                // span: 8535 / 4575 spans as the steps shrink toward the end, each certified
+                // in the net (31-34x the pin's op)
+                Ok((knot, span))
+                    if (vanishes && !(first && worst(span) > reach(cur, knot)))
+                        || worst(span) <= self.tol =>
+                {
+                    return tried;
+                }
                 Ok((_, span)) => fmath::powf(AIM * self.tol / worst(span), CUT_RATE).max(0.0625),
                 // a knot line is crossed or shortened for by the march, and no shorter step
                 // gets past a kink of the spine
@@ -6362,9 +6394,9 @@ impl<'a> Tracer<'a> {
                     // so a proved span past the tolerance is cut by the same aim
                     Ok(_) if first => part,
                     Err(TraceError::Rail {
-                        cause: RailError::NoSeries { past: true, .. },
+                        cause: RailError::NoSeries { past, .. },
                         ..
-                    }) => 0.5,
+                    }) if *past || first => 0.5,
                     _ => return tried,
                 };
                 t1 = cur.t() + dir * cut * h;
