@@ -23,9 +23,7 @@ use scx_num::frame::Sense;
 use scx_num::hash::Rng;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_planar::{
-    Loop, Profile, Profiles, ProfilesError, Region, RegionBooleanError, Segment, find_profiles,
-};
+use scx_planar::{Loop, Profile, Profiles, ProfilesError, Region, Segment, find_profiles};
 
 fn res(mm: f64) -> Resolution {
     Resolution::new(Length::from_mm(mm)).unwrap()
@@ -394,17 +392,34 @@ fn a_line_ending_on_the_middle_of_a_side_cuts_it() {
 }
 
 #[test]
-fn circles_that_touch_inside_at_a_point_are_refused_as_a_pinch_not_guessed() {
-    // Tangent within the resolution, the circles touch at (5, 0) (research 79 `SK12`); the
-    // crescent between them is pinched there, which no region holds.
-    let e = find_profiles(
+fn circles_that_touch_inside_at_a_point_are_a_pinched_crescent() {
+    // Tangent exactly, the circles touch at (5, 0) (research 79 `SK12`); the crescent
+    // between them is pinched there: one region, the small disc a hole meeting the large
+    // circle at the pinch, both circles seamed there; the small disc is a profile too.
+    let found = find_profiles(
         &[circle(0.0, 0.0, 5.0), circle(2.0, 0.0, 3.0)],
         res(1e-7),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
-    .unwrap_err();
-    assert_eq!(e, ProfilesError::Arrangement(RegionBooleanError::Pinched));
+    .unwrap();
+    let a = areas(&found.profiles);
+    assert_eq!(a.len(), 2, "{a:?}");
+    assert!(
+        close(a[0], 9.0 * PI, 1e-12) && close(a[1], 16.0 * PI, 1e-12),
+        "{a:?}"
+    );
+    let crescent = found
+        .profiles
+        .iter()
+        .find(|q| q.region.holes().len() == 1)
+        .unwrap();
+    assert_eq!(crescent.region.pinches(), &[p(5.0, 0.0)]);
+    for l in core::iter::once(crescent.region.outer()).chain(crescent.region.holes()) {
+        assert_eq!(l.segments()[0].start(), p(5.0, 0.0));
+    }
+    assert_eq!(crescent.outer_pieces, vec![0]);
+    assert_eq!(crescent.hole_pieces, vec![vec![1]]);
 }
 
 #[test]

@@ -3694,13 +3694,17 @@ fn run_profile_case(c: &ProfileCase) -> Row {
         &Stop::new(),
     ) {
         Ok(f) => f.profiles,
-        // A region pinched at a touch is scx's known missing feature (PF1155, ruled to build
-        // after the area-port rows): the pin builds it, scx refuses it by name.
+        // A region pinched at a touch builds where the touch is proved to rounding (PF75,
+        // `find_profiles` with `Region::with_pinches`); curves the arrangement met within the
+        // zone but apart by more than rounding are refused by name (PF1155 ruling 4), where
+        // the pin builds them.
         Err(scx_planar::ProfilesError::Arrangement(scx_planar::RegionBooleanError::Pinched)) => {
             return Row {
                 key,
                 outcome: "unsupported",
-                detail: "feature missing: a region pinched at a touch (Pinched, PF1155)".into(),
+                detail:
+                    "a pinch whose curves miss by more than rounding (Pinched, PF1155 ruling 4)"
+                        .into(),
             };
         }
         Err(e) => return differs(format!("find_profiles refused: {e:?}")),
