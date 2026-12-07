@@ -22,10 +22,13 @@
 //!   `D(a) + (w'(B) - s)(b - a)` lies wholly at or past half a period, the lift provably
 //!   leaves the band at `b`: the band rule refuses, as the sampled one does.
 //!
+//! A spline's walk starts with one box per knot span (PF1713: a helix of many turns, one
+//! edge, is not halved down to its spans from one box over all of them).
 //! A box is halved at its middle until it is decided; the halves of a box clear of the axis
 //! are not checked again. One that holds no `f64` inside, or
-//! the [`BOXES`]th box tried, is [`PcurveError::Undecided`], never a pass. The walk takes no
-//! choice from the budget, so a span decided within it gives the same answer every time.
+//! the [`BOXES`]th box tried within one knot span, is [`PcurveError::Undecided`], never a
+//! pass. The walk takes no choice from the budget, so a span decided within it gives the
+//! same answer every time.
 
 use scx_curve::{Curve, OnChart};
 use scx_num::extent1d::Extent1d;
@@ -37,7 +40,7 @@ use scx_nurbs::Approach;
 use crate::common::Axes;
 use crate::pcurve::{Check, PcurveError};
 
-/// The most boxes one walk tries. A span clear of the axis by a margin `g` (and of the
+/// The most boxes one walk tries within one knot span. A span clear of the axis by a margin `g` (and of the
 /// band's edge) takes about `log(span / g)` boxes at each near approach, so this is reached
 /// only by a curve that runs within rounding of `tol` from the axis along a stretch.
 pub(crate) const BOXES: usize = 1 << 14;
@@ -89,6 +92,16 @@ pub(crate) fn certify(
     // Each right end, with whether a box holding `[a, end]` was already proved off the axis
     // (a sub-box of a clear box is clear: the enclosures are inclusion-monotone).
     let mut ends = vec![(hi, !axis)];
+    // The knots inside the span, each the end of a first box (`seeds`, ascending).
+    let mut seeds = Vec::new();
+    if let Curve::Nurbs(n) = curve {
+        for &k in n.knots() {
+            if k > lo && k < hi && seeds.last().is_none_or(|&s| k > s) {
+                seeds.push(k);
+            }
+        }
+    }
+    ends.extend(seeds.iter().rev().map(|&k| (k, !axis)));
     let mut tried = 0_usize;
     while let Some(&(b, known)) = ends.last() {
         tried += 1;
@@ -135,6 +148,10 @@ pub(crate) fn certify(
             ends.pop();
             a = b;
             d_a = next;
+            // A knot span decided: the next one has its own count of boxes.
+            if seeds.binary_search_by(|s| s.total_cmp(&b)).is_ok() {
+                tried = 0;
+            }
             continue;
         }
         if !inner || tried >= BOXES {

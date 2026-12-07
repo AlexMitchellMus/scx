@@ -438,12 +438,32 @@ fn faces(b: &Brep) -> usize {
     b.faces().len()
 }
 
+/// The ops example, a square of two axial lines (cylinders) and two flanks, two turns: one
+/// face per wall and two caps in either layout (`PF1713`; the pin builds 18 faces in pieces
+/// and 12 joined, its cylinders broken at every half turn, which its Boolean merged away).
 #[test]
-fn the_ops_example_is_18_faces_in_pieces_and_12_joined() {
-    let pieces = make(&[square()], &plain(), &motion(2.0, 2.0, &[], Walls::Pieces));
-    assert_eq!(faces(&pieces), 18);
-    let joined = make(&[square()], &plain(), &motion(2.0, 2.0, &[], Walls::Joined));
-    assert_eq!(faces(&joined), 12);
+fn the_ops_example_is_six_faces_in_either_layout() {
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let b = make(&[square()], &plain(), &motion(2.0, 2.0, &[], walls));
+        assert_eq!(faces(&b), 6, "{walls:?}");
+        assert_eq!((b.edges().len(), b.vertices().len()), (12, 8), "{walls:?}");
+    }
+}
+
+/// A thread of many turns is still one face per wall: its crest and root cylinders run on
+/// round every turn, their edges one helix each (`PF1713`).
+#[test]
+fn a_ten_turn_thread_is_one_face_per_wall() {
+    let v = [polygon(&[[7.2, 0.5], [8.5, 0.0], [8.5, 1.0]])];
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let b = make(&v, &plain(), &motion(1.25, 10.0, &[], walls));
+        assert_eq!(
+            (faces(&b), b.edges().len(), b.vertices().len()),
+            (5, 9, 6),
+            "{walls:?}"
+        );
+        assert_eq!(cylinders(&b), [8.5], "{walls:?}");
+    }
 }
 
 #[test]
@@ -523,8 +543,8 @@ fn a_point_sweeps_a_helix() {
                 );
             }
         }
-        // Four corners' paths, each cut where the walls are.
-        assert!(paths >= 16, "{paths}");
+        // Four corners' paths, each cut only at the law's angles (`PF1713`).
+        assert_eq!(paths, 4 * (law.len() + 1), "{paths}");
     }
 }
 
@@ -554,7 +574,8 @@ fn a_line_along_the_axis_sweeps_its_cylinder() {
     };
     // Segments 1 (x = 6) and 3 (x = 5) are along the axis; 0 and 2 are not.
     let walls = &m.faces.walls[0];
-    assert_eq!(walls.iter().map(Vec::len).collect::<Vec<_>>(), [1, 4, 1, 4]);
+    // One face each, the cylinders running on round both turns (`PF1713`).
+    assert_eq!(walls.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 1, 1]);
     assert!(walls[1].iter().all(|&f| kind(f) == Some(6.0)));
     assert!(walls[3].iter().all(|&f| kind(f) == Some(5.0)));
     assert!(kind(walls[0][0]).is_none() && kind(walls[2][0]).is_none());
@@ -572,7 +593,8 @@ fn the_law_offsets_the_profile_at_its_turns() {
         &motion(2.0, 2.0, &law, Walls::Joined),
     );
     let radii = cylinders(&b);
-    assert_eq!(radii.len(), 4, "{radii:?}");
+    // One face per axial line where the law holds its offset (`PF1713`: no half turns).
+    assert_eq!(radii.len(), 2, "{radii:?}");
     for r in radii {
         assert!((r - 5.3).abs() <= 1e-12 || (r - 6.3).abs() <= 1e-12, "{r}");
     }

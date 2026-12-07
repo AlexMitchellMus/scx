@@ -51782,6 +51782,86 @@ Each of the five pin PRs was read with its tests and run in scx. Each fix patche
 
 sampled: none added (PF1731's 2 findings are scx-check's existing `Owed::TrimShape` readings on the cut). retries: none. slow-downs: none (no kernel change). solidcore bugs: none.
 
+### PF1713 as built (12-06): screw walls with no construction splits (screw-faces1 slice 1)
+
+**Row.** PF1713 (tier S, follows PF1686): scx_make::screw emitted same-surface faces split per
+half turn (every wall in `Walls::Pieces`, the cylinder walls in `Walls::Joined`) and relied on
+the Boolean merging them; under PF1686 the Boolean keeps an operand's edges, so the splits
+reached user bodies (a thread on a shank).
+
+**What changed.**
+- `scx_make::screw`: a wall breaks only at the radial law's angles (a crease of the surface);
+  no half-turn breaks for cylinders or for the walls beside them. A cylinder wall is one face
+  round all its turns (scx_surface::Cylinder is periodic; the pcurve writer writes the turns'
+  continuous lifts). `Walls::Pieces` and `Walls::Joined` now lay out the same body; both are
+  kept, documented as such, and removed in PF1725 (slice 3).
+- The turns-that-meet layout (`screw/meeting.rs`) drops its half-turn plane for cylinders. It
+  still cuts its walls at the profile's own plane once a turn (the stack of copies changes
+  there only at the coil's ends): those per-turn faces are left as they are, see Open.
+- `scx_surface::chart_check::certify` (the band walk behind a cylinder's pcurve): a spline's
+  walk starts with one box per knot span, and its box cap (`BOXES`) counts within one span.
+  A 202-turn crest helix as one edge ran out of boxes at 55 turns (one box halved down to
+  1600 spans). Every piece is still proved; seeding only costs boxes.
+- Tests re-expected: scx-make screw `the_ops_example_is_18_faces_in_pieces_and_12_joined`
+  renamed `the_ops_example_is_six_faces_in_either_layout` (6 faces, 12 edges, 8 vertices in
+  both layouts; the pin builds 18 and 12), `a_line_along_the_axis_sweeps_its_cylinder`
+  ([1, 4, 1, 4] -> [1, 1, 1, 1]), `a_point_sweeps_a_helix` (paths cut only at law angles,
+  exactly 4 x (law points + 1)), `the_law_offsets_the_profile_at_its_turns` (4 -> 2
+  cylinders); pin_move_2b flat-root coil cut (56, 159, 105) under PF1686 -> (16, 39, 25), the
+  arc-root case's counts (before PF1686 it was (16, 43, 29): the Boolean joined the root's
+  half-turn helices only as far as an edge may turn, `turns_past_check`, so the 21-turn root
+  kept 4 extra edges and vertices). thread_union two turns back to 8 faces (11 under PF1686).
+  The thread_on_shank fixture no longer opts in to `AcrossOperandEdges`.
+- Test added: `a_ten_turn_thread_is_one_face_per_wall` (5 faces, 9 edges, 6 vertices, one
+  cylinder, both layouts). None removed.
+
+**Pin.** The pin's screw sweep breaks every wall (Pieces) or its cylinders (Joined) at half
+turns (its `cylinder_piece` stays under 202.5 degrees, a bounded cylinder) and merges them in
+its Boolean. For the ops example the pin builds 18 faces (Pieces) and 12 (Joined); scx builds 6.
+pin-shape: none.
+
+**Open.** (1) thread_union's 16-turn test (ignored, slow tier) leaves two radial orders
+undecided (`Why::Enclosure`) on 16-turn edges: scx-check's radial certificate halves at most
+6 times from the whole edge; PF1727 (slice 2) seeds its runs by the edge's tangent turning.
+(2) Turns that meet (PF656) still make a face per turn per exposed strand.
+
+**Costs** (instructions:u, best of 3, one pinned core, test-level; branch vs main):
+    t_rig rig_corpus_progress (all cores, one run): 8571.5e9 vs 8561.0e9 (+0.12%)
+    scx-paths helix coil (pitch-8-style one-wall coil, 3 faces both): 52.624e9 vs 52.623e9 (0.00%)
+    thread_union two turns: 1.055e9 vs 1.242e9 (-15.1%)
+    screw 202 turns: 51.73e9 vs 50.09e9 (+3.3%, the crest edge's chart walk)
+    thread_on_shank shank plus thread: 54.55e9 vs 47.68e9 (+14.4%, not yet traced)
+    pin_move_2b flat-root coil cut: 87.21e9 vs 97.76e9 (-10.8%)
+
+retries: none. sampled: none. solidcore bugs: none.
+
+### PF1727 as built (12-07): radial certificate runs follow the edge's turning (screw-faces1 slice 2)
+
+**Row.** PF1727 (tier S, follows PF1713): with a thread's helices one edge round all their
+turns, scx-check's radial certificate (`radial.rs`, `Edgewise::certify`) halved a piece at
+most `MAX_MISSES` (6) times counted from the whole edge, so on a 16-turn edge it stopped at
+a quarter turn per piece and left two orders `Why::Enclosure`.
+
+**What changed.** The certificate's runs (the stretches it starts from, before only cut at
+`C^0` kinks) are also cut by `bends`, a sound bound on the tangent's turning, at most half a
+turn (`RUN_TURN`) per run: a circle every pi of its parameter; a spline with positive weights
+where its control polygon has turned past pi (variation diminishing plus Fary: the curve
+turns no more than its polygon); other curves are not cut. The cuts only seed pieces; every
+piece is still proved, so a loose bound costs pieces, never soundness. No per-knot seeding.
+
+**Tests.** Unit test `bends_cut_a_spline_every_half_turn_of_its_polygon` added (scx-check).
+thread_union's 16-turn test passes again (still ignored, slow tier); its comment updated.
+None removed.
+
+**Pin.** The pin certifies no radial order (scx-check is scx's own); nothing to port.
+pin-shape: none.
+
+**Costs** (instructions:u; slice 2 vs slice 1):
+    t_rig rig_corpus_progress (one run): 8475.0e9 vs 8474.7e9 (+0.003%; count file unchanged)
+    thread_union two turns: 1.009e9 vs 1.055e9 (-4.3%)
+    thread_union 16 turns (ignored, slow tier): 13.15e9 vs 13.36e9 (-1.5%; slice 1 left 2 orders undecided, slice 2 decides all)
+
+retries: none. sampled: none. solidcore bugs: none.
 ## PF1704 as built (12-06): the G2 corner fill matches curvature (area nsided1)
 
 **Before.** `patch_loop` asked G2 filled the loop with `n_sided_tangent` (G1 by construction) and only measured the curvature jumps (`n_sided_curvature`). On SolidCraft's three-R5 corner (a 60x40x20 box, R5 on the three edges at (60, 40, 20), `blend_open` with setback 7) 6 of 9 jumps were Unbounded (1.9e6 to 7.8e6), the joins kinked 0.46 degrees and three were Unproven: a result claiming G2 that kinks.
