@@ -56955,3 +56955,6 @@ through both ends, and the replacement refuses the gap (`GapDoesNotClose`, read 
   and `reach::corner` (#25998) moved partial -> ported: every delta is a helper already decided
   (covered recesses replaced by `scx_local::draft::covered`; the radical-plane and boundary-side
   pieces not-needed, ledger-offset-8 slices 1 and 3).
+- **Ledger (reach::quadric::Radical, new at the repin):** `planes`, `touching`,
+  `sphere_and_cylinder`, `crosses` unmapped -> not-needed: they serve only the kept-quadric reach
+  arms scx never continues (as `Radical::of`, ruling (a)).
