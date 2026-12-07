@@ -679,6 +679,46 @@ fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
     assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
+/// SD47: 1207's round of the bar's top edge after the boss arc round (recorded `b17`). Its
+/// band and corner cuts leave 2,348 asks of the boss cylinder (F0) against the round (F9),
+/// most over parts of the faces far apart; each ask paid the intersector's setup, and the
+/// setup extracted the hulls of the round's whole net (12.5 s for the pair). The asks whose
+/// boxes lie apart past the reach are no longer made (422 are), and the intersector reads
+/// the net's hulls over each ask's boxes alone: the pair is decided as before, for less
+/// work. Left: F2 (the NURBS bar face) against F9, refused `Unresolved` by the intersector,
+/// and F9 against the straight round's cylinder (F10), a slow joint with no bands, refused as
+/// procedural.
+#[test]
+fn rig_1207_after_boss_round_asks_apart_are_not_made() {
+    let (found, refused) = round_then_cross(
+        "fillets/1207-fillet-bar-top-edge-after-boss-arc-round.json",
+        "b17",
+        3,
+    );
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    // Main (33d70a174) spent 191,728 units with every ask made; each ask not made saves one.
+    assert!(found.spent.work < 191_728, "{}", found.spent.work);
+    assert_eq!(
+        refused.len(),
+        found.undecided.len(),
+        "{:?}",
+        found.undecided
+    );
+    let procedural = refused
+        .iter()
+        .filter(|c| matches!(c, scx_ssi::SsiError::Procedural { .. }))
+        .count();
+    let unresolved = refused
+        .iter()
+        .filter(|c| matches!(c, scx_ssi::SsiError::Unresolved { .. }))
+        .count();
+    assert_eq!(
+        (procedural, unresolved, refused.len()),
+        (1, 1, 2),
+        "{refused:?}"
+    );
+}
+
 /// Run `cases` on every core (big stacks, as deep chains need), in case order. A case taking
 /// 20 s or more is named on stderr.
 #[allow(clippy::disallowed_types)] // the slow-case line reads the wall clock; no landing depends on it

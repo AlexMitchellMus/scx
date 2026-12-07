@@ -563,8 +563,17 @@ pub enum PatchRefusal {
     },
     /// The angle given to [`fit_cross_ends`] is not in `(0, pi]`.
     AcrossAngle,
-    /// A tolerance given to [`fill_matched`] is not a positive number.
+    /// A tolerance given to [`fill_matched`] is not a positive number, or a station asks G2
+    /// with no curvature tolerance given.
     MatchSpec,
+    /// More than [`MAX_FILL_POINTS`] points given to [`fill_matched`], or one not finite.
+    MatchPoints {
+        /// How many.
+        given: usize,
+    },
+    /// A point given to [`fill_matched`] (its index) is not over the inside of the loop: its
+    /// projection onto the fill's plane is outside the loop's.
+    PointOutside(usize),
 }
 
 /// What this build does not make.
@@ -657,6 +666,12 @@ pub enum PatchUnsupported {
         /// The largest curvature miss.
         curvature: f64,
     },
+    /// The closest grid of [`fill_matched`] met the loop's tolerances but passed no closer
+    /// than `deviation` to its points (along the plane's normal).
+    PointsOff {
+        /// The largest distance from a point.
+        deviation: f64,
+    },
 }
 
 /// Why no patch was made.
@@ -741,6 +756,8 @@ impl PatchError {
             Self::Refused(PatchRefusal::EndKnot { .. }) => "patch_across_end_knot",
             Self::Refused(PatchRefusal::AcrossAngle) => "patch_across_angle",
             Self::Refused(PatchRefusal::MatchSpec) => "patch_match_spec",
+            Self::Refused(PatchRefusal::MatchPoints { .. }) => "patch_match_points",
+            Self::Refused(PatchRefusal::PointOutside(_)) => "patch_point_outside",
             Self::Unsupported(PatchUnsupported::Form(_)) => "patch_curve_form",
             Self::Unsupported(PatchUnsupported::Weights) => "patch_weights",
             Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
@@ -762,6 +779,7 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::NotHeightField) => "patch_not_height_field",
             Self::Unsupported(PatchUnsupported::StandsAlong) => "patch_stands_along",
             Self::Unsupported(PatchUnsupported::MatchShort { .. }) => "patch_match_short",
+            Self::Unsupported(PatchUnsupported::PointsOff { .. }) => "patch_points_off",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",
@@ -824,8 +842,8 @@ pub use gordon::{
     gordon_across, loft_curves,
 };
 pub use matched::{
-    Across as MatchedAcross, FADE_SHARE, MAX_MATCHED_SPANS, MatchedFill, MatchedSpec,
-    Station as MatchedStation, StationsFn as MatchedStationsFn, fill_matched,
+    Across as MatchedAcross, FADE_SHARE, MAX_FILL_POINTS, MAX_MATCHED_SPANS, MatchedFill,
+    MatchedSpec, Station as MatchedStation, StationsFn as MatchedStationsFn, fill_matched,
     stands_as_height_field,
 };
 pub use n_sided::{n_sided, n_sided_curvature, n_sided_tangent};

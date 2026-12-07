@@ -68,19 +68,22 @@ fn rim(b: &Brep) -> Vec<EdgeId> {
     .collect()
 }
 
-/// Asked G1, the window takes the matched fill: one face, its normal within the pin's 0.1
+/// Asked G1, the window takes the matched fill on a 20 x 20 grid (SD142): one face, its normal within the pin's 0.1
 /// degree of the wall's at the stations, every join proved within [`G1_ANGLE`], and the
 /// body closes to a solid holding about the whole cylinder.
 #[test]
 fn a_five_sided_window_patched_g1_meets_the_wall_within_a_tenth_of_a_degree() {
     let open = window();
     let edges = rim(&open);
-    let p = with_cx(|cx| patch_loop(&open, &edges, Continuity::G1, cx)).unwrap();
+    let p = with_cx(|cx| patch_loop(&open, &edges, Continuity::G1, &[], cx)).unwrap();
     let h = &p.holes[0];
     assert_eq!((h.fill, h.faces.len()), (Fill::Matched, 1), "{h:?}");
     let m = h.matched.unwrap();
     assert!(m.angle < 0.1f64.to_radians(), "{m:?}");
     assert!(m.curvature_tol.is_infinite(), "G1 asks no curvature: {m:?}");
+    // SD142: the grid is sized by how far the last fell short (16 spans just short in
+    // deviation), not doubled to 32 as the pin's G2 grids are.
+    assert_eq!(m.spans, [20, 20], "{m:?}");
     assert_eq!(h.joins.len(), 5, "{:?}", h.joins);
     for j in &h.joins {
         assert!(
@@ -105,4 +108,40 @@ fn a_five_sided_window_patched_g1_meets_the_wall_within_a_tenth_of_a_degree() {
     let cylinder = core::f64::consts::PI * 100.0 * 40.0;
     eprintln!("g1 window: {m:?}, volume {v} (cylinder {cylinder})");
     assert!((v - cylinder).abs() < 3.0, "{v} against {cylinder}");
+}
+
+/// The pin's `a_five_sided_window_fills_g1_and_through_a_point`, its second half (row
+/// PF1797): through a point half a millimetre out from the wall in the window's middle, at
+/// G0 and at G1, the matched fill passes within its tolerance of the point and the body
+/// closes to a solid holding more than the cylinder.
+#[test]
+fn a_five_sided_window_patched_through_a_point_at_g0_and_g1() {
+    let open = window();
+    let edges = rim(&open);
+    let point = [Point3::new(10.5, 0.0, 20.0)];
+    let cylinder = core::f64::consts::PI * 100.0 * 40.0;
+    for g in [Continuity::G0, Continuity::G1] {
+        let p = with_cx(|cx| patch_loop(&open, &edges, g, &point, cx)).unwrap();
+        let h = &p.holes[0];
+        assert_eq!((h.fill, h.faces.len()), (Fill::Matched, 1), "{g:?} {h:?}");
+        let m = h.matched.unwrap();
+        assert!(m.points <= m.tol && m.deviation <= m.tol, "{g:?} {m:?}");
+        if g == Continuity::G1 {
+            assert!(m.angle < 0.1f64.to_radians(), "{m:?}");
+        }
+        let s = &p.done.body;
+        let class = with_cx(|cx| scx_check::check(s, cx, Scope::Import).unwrap().class);
+        assert_eq!(class, scx_check::Class::Solid, "{g:?}");
+        let v = scx_mass::volume(
+            s,
+            RelAccuracy::new(1e-9).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        eprintln!("window through a point {g:?}: {m:?}, volume {v} (cylinder {cylinder})");
+        assert!(v > cylinder, "{g:?}: {v} against {cylinder}");
+    }
 }

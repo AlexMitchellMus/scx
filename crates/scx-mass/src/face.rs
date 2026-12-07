@@ -49,7 +49,8 @@ use std::sync::Arc;
 
 use crate::bands::Bands;
 use crate::breaks::{
-    Dir, Extent, SHORT, base_v, crossing_samples, crossings, curve_breaks, surface_breaks,
+    Dir, Extent, SHORT, base_v, crossing_samples, crossings, curve_breaks, excursions,
+    surface_breaks,
 };
 use crate::closure::{self, Strip};
 use crate::error::{MassDefect, MassError, MassUnsupported};
@@ -113,6 +114,17 @@ impl Piece<'_> {
                 (j.point, d * sign)
             }
             Path::Segment { a, d } => (a + d * t, d),
+        }
+    }
+
+    /// The derivative in the path's own parameter at `t`, read from `side`.
+    fn slope(&self, t: f64, side: Approach) -> Vec2 {
+        match self.path {
+            Path::Curve { curve, .. } => {
+                let [d] = curve.jet::<1>(t, side).d;
+                d
+            }
+            Path::Segment { d, .. } => d,
         }
     }
 
@@ -659,6 +671,55 @@ impl Peaks {
     };
 }
 
+/// The cell between two of the surface's `u` break lines that one trim window runs in. A
+/// window is cut at every crossing of a line the search finds, so its samples lie in one
+/// cell; but a trim that touches a line without crossing it (a fitted seam pcurve tangent
+/// to the period line, PF1779) has samples that round onto the line or a few roundings past
+/// it. Read there from the line's far side, the integrand takes the next piece of the
+/// surface (across the period line, the other end of a closed net, whose partials need not
+/// match), and jumps back and forth at the rounding's scale, which halving never resolves
+/// (SD139: the coil wire's two seam windows took 865,000 of 905,000 evaluations). Such a
+/// sample is read on the line from the window's own side: the same point within the
+/// sample's own rounding, which its error already carries.
+#[derive(Clone, Copy)]
+struct Cell {
+    lo: f64,
+    hi: f64,
+}
+
+impl Cell {
+    /// The cell of `lines` (ascending) holding `u`, unbounded past the outermost lines.
+    fn of(lines: &[f64], u: f64) -> Self {
+        let i = lines.partition_point(|&k| k <= u);
+        Self {
+            lo: i
+                .checked_sub(1)
+                .and_then(|j| lines.get(j))
+                .copied()
+                .unwrap_or(f64::NEG_INFINITY),
+            hi: lines.get(i).copied().unwrap_or(f64::INFINITY),
+        }
+    }
+
+    /// Where and from which side the surface is read for a sample at `u` with rounding `du`.
+    /// Off the cell's upper line by `du` at most, from below, at the line where `u` lies past
+    /// it; within `du` of its lower line, from above, at that line where `u` lies below it;
+    /// elsewhere, and on the upper line itself, `u` from above, as every other sample and the
+    /// band cells' ends read it (a farther sample is a crossing the search missed, left as it
+    /// is). A sample inside the cell keeps its place, so the integrand stays smooth along the
+    /// window; only the side it is read from turns to the cell's, which on a closed surface
+    /// keeps a sample a rounding below the period line on its own copy of the net.
+    fn read(self, u: f64, du: f64) -> (f64, Approach) {
+        if u != self.hi && (u - self.hi).abs() <= du {
+            (u.min(self.hi), Approach::Below)
+        } else if (u - self.lo).abs() <= du {
+            (u.max(self.lo), Approach::Above)
+        } else {
+            (u, Approach::Above)
+        }
+    }
+}
+
 /// The roundings a curved analytic surface's point is taken to carry, of its local terms'
 /// size per axis: the local point's own (a radius times a cosine and its trigonometry's),
 /// its products by the axes, and the additions after them (72 §14.31).
@@ -1147,10 +1208,11 @@ impl Inner<'_> {
 
     /// `G(u, v) = ∫_base^v F(u, s) ds` into `g` and its error into `ge`, and into `peak` the
     /// largest of the integrand (`f`) and of its change along `u` through the point (`du`) at
-    /// the nodes: what an error in `v` or in `u` moves `G` by, per unit.
+    /// the nodes: what an error in `v` or in `u` moves `G` by, per unit. The surface is read
+    /// at `u` from `side` ([`Cell::read`]).
     fn at(
         &self,
-        u: f64,
+        (u, side): (f64, Approach),
         (base, v): (f64, f64),
         jets: &mut SurfaceJets<'_, 1>,
         g: &mut [f64],
@@ -1169,7 +1231,7 @@ impl Inner<'_> {
         }
         let n = self.set.len();
         // (u is fixed here: a turned kind's axes and trig at u are built once, XT13)
-        let mut line = jets.iso_u(u, Approach::Above);
+        let mut line = jets.iso_u(u, side);
         // The span the line is read on.
         let terms = match self.polygon {
             Some((net, polygon)) => {
@@ -1507,6 +1569,22 @@ fn attempt(
                 .iter()
                 .map(|c| c.at),
         );
+        // perf: SD139. The excursion pass looks at every sample pair against its nearest
+        // lines and finds nothing on most trims: +2.9% on a trim of 8,192 spans
+        // (`a_trim_of_tiny_spans_measures_as_one_of_few`), against the coil wire's 1e-8 run
+        // falling to a fifth.
+        ends.extend(excursions(
+            &us,
+            &u_lines,
+            |t, side| p.slope(t, side).x,
+            |t| p.point(t).x,
+        ));
+        ends.extend(excursions(
+            &vs,
+            &inner.v_breaks,
+            |t, side| p.slope(t, side).y,
+            |t| p.point(t).y,
+        ));
         ends.sort_by(f64::total_cmp);
         ends.dedup();
         let width = p.hi - p.lo;
@@ -1543,6 +1621,7 @@ fn attempt(
                 _ => None,
             };
             let (from, to) = (p.point(a), p.point(b));
+            let cell = Cell::of(&u_lines, p.point(0.5 * (a + b)).x);
             let small = (to.x - from.x).abs() <= SMALL * (u_hi - u_lo)
                 && (to.y - from.y).abs() <= SMALL * (v_hi - v_lo);
             // On a plane `G` is a polynomial of degree 4 at most in `(u, v)`, and along a
@@ -1576,11 +1655,12 @@ fn attempt(
                     if d.x == 0.0 {
                         return Ok(());
                     }
+                    let dq = point_rounding(q, build);
                     let mut g = [0.0; MAX_COMPONENTS];
                     let mut ge = [0.0; MAX_COMPONENTS];
                     let mut peak = Peaks::ZERO;
                     inner.at(
-                        q.x,
+                        cell.read(q.x, dq),
                         (base, q.y),
                         &mut jets,
                         &mut g,
@@ -1592,7 +1672,6 @@ fn attempt(
                     // `G` by the integrand there times `dq`, and in `u` by `G`'s change
                     // along `u`, at most the integrand's over the span from the base; the
                     // derivative off by its own rounding; the product's.
-                    let dq = point_rounding(q, build);
                     let dd = gamma(PCURVE_ROUNDINGS) * d.x.abs().max(d.y.abs());
                     let span = (q.y - base).abs();
                     let dx = d.x.abs();
@@ -1724,7 +1803,7 @@ fn attempt(
                 meter,
                 |u, out, meter| {
                     inner.at(
-                        u,
+                        (u, Approach::Above),
                         (lo, hi),
                         &mut jets,
                         out.value,
@@ -1753,7 +1832,7 @@ fn attempt(
             let mut ge = [0.0; MAX_COMPONENTS];
             inner
                 .at(
-                    band.end,
+                    (band.end, Approach::Above),
                     (lo, hi),
                     &mut jets,
                     &mut g,
@@ -1831,6 +1910,34 @@ mod tests {
     use super::*;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
+
+    /// PF1779, SD139: a sample within its rounding of its cell's line is read from the cell's
+    /// side, on the line where it lies past it, never across it; elsewhere at itself.
+    #[test]
+    fn a_sample_by_its_cells_line_is_read_from_inside_the_cell() {
+        let lines = [-1.0, 0.0, 1.0];
+        let cell = Cell::of(&lines, 0.5);
+        assert_eq!((cell.lo, cell.hi), (0.0, 1.0));
+        let du = 1e-15;
+        // Past a line, or on the lower: on it, from the cell's side.
+        assert_eq!(cell.read(1.0_f64.next_up(), du), (1.0, Approach::Below));
+        // On the upper line itself, as the band cells' ends read it.
+        assert_eq!(cell.read(1.0, du), (1.0, Approach::Above));
+        for u in [-1e-16, 0.0] {
+            assert_eq!(cell.read(u, du), (0.0, Approach::Above), "{u:e}");
+        }
+        // Inside, by a line: its own place, from the cell's side.
+        assert_eq!(cell.read(1.0 - 1e-16, du), (1.0 - 1e-16, Approach::Below));
+        assert_eq!(cell.read(1e-16, du), (1e-16, Approach::Above));
+        assert_eq!(cell.read(0.5, du), (0.5, Approach::Above));
+        // A sample farther past the line is left as it is.
+        assert_eq!(cell.read(1.0 + 1e-14, du), (1.0 + 1e-14, Approach::Above));
+        // Past the outermost lines a cell is unbounded on that side.
+        let out = Cell::of(&lines, 2.0);
+        assert_eq!((out.lo, out.hi), (1.0, f64::INFINITY));
+        assert_eq!(out.read(1e300, du), (1e300, Approach::Above));
+        assert_eq!(Cell::of(&lines, -2.0).lo, f64::NEG_INFINITY);
+    }
 
     /// PF1187: a plane face 1e-3 wide and 0.12 long whose frame's origin lies 400 away. Its
     /// pcurves' coordinates round at 400 and an inner integral's ends cancel down to its

@@ -9,6 +9,7 @@ use scx_curve::arcs::Arcs;
 use std::cmp::Ordering;
 
 use scx_num::vector2d::Point2;
+use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
@@ -255,6 +256,103 @@ pub(crate) fn crossings(
     out
 }
 
+/// Where a trim leaves one side of a line and comes back between two samples on that side,
+/// which [`crossings`] cannot see (nor the pin's sign-change search). A fitted seam pcurve
+/// whose knot is put on the period line, rounding a few hundred ulps to one side, may run
+/// over the line in the span before it and back by the knot (PF1779's coil wire: `1.7e-7`
+/// past the line, the knot `4.4e-14` short of it). A pair (`samples`, each `(t, coord)`) is
+/// looked at when its nearer sample is closer to the line than the pair's own change, and
+/// the trim's `slope` there, taken from inside the pair, heads for the line and reaches it
+/// within the pair. It is probed inside that sample at twice the distance the slope gives,
+/// and twice as far each time up to the pair's middle (by a knot rounding onto the line the
+/// first guess can fall short); where a probe lies over the line, each half is bisected for
+/// its crossing as [`crossings`] bisects. A trim no probe finds over the line is left as it
+/// is: a missed split costs only bisections, never accuracy.
+pub(crate) fn excursions(
+    samples: &[(f64, f64)],
+    lines: &[f64],
+    mut slope: impl FnMut(f64, Approach) -> f64,
+    mut coord: impl FnMut(f64) -> f64,
+) -> Vec<f64> {
+    let mut out = Vec::new();
+    for pair in samples.windows(2) {
+        let [(t0, c0), (t1, c1)] = *pair else {
+            continue;
+        };
+        let h = t1 - t0;
+        if h.partial_cmp(&0.0) != Some(Ordering::Greater) {
+            continue;
+        }
+        // The one line nearest the pair, with both samples strictly on one side of it.
+        let i = lines.partition_point(|&x| x < 0.5 * (c0 + c1));
+        for &line in lines
+            .get(i.saturating_sub(1)..(i + 1).min(lines.len()))
+            .unwrap_or(&[])
+        {
+            let (f0, f1) = (c0 - line, c1 - line);
+            if (f0 * f1).partial_cmp(&0.0) != Some(Ordering::Greater) {
+                continue;
+            }
+            // From the nearer end, inward.
+            let (t, f, inward, side) = if f0.abs() <= f1.abs() {
+                (t0, f0, 1.0, Approach::Above)
+            } else {
+                (t1, f1, -1.0, Approach::Below)
+            };
+            if f.abs().partial_cmp(&(c1 - c0).abs()) != Some(Ordering::Less) {
+                continue;
+            }
+            let g = slope(t, side) * inward;
+            // Heading for the line, and reaching it within the interval by its slope.
+            if !(g * f < 0.0 && f.abs() < g.abs() * h) {
+                continue;
+            }
+            let mut d = 2.0 * f.abs() / g.abs();
+            let probe = loop {
+                let d_here = d.min(0.5 * h);
+                let probe = t + inward * d_here;
+                if t0 < probe && probe < t1 && (coord(probe) - line) * f < 0.0 {
+                    break Some(probe);
+                }
+                if d_here >= 0.5 * h {
+                    break None;
+                }
+                d *= 2.0;
+            };
+            let Some(probe) = probe else {
+                continue;
+            };
+            out.push(bisect((t0, probe), f0, line, &mut coord));
+            out.push(bisect((probe, t1), -f1, line, &mut coord));
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
+}
+
+/// The parameter in `(a, z)` where `coord - line` changes sign, `fa` its sign at `a`,
+/// bisected to the last bit.
+fn bisect(
+    (mut a, mut z): (f64, f64),
+    fa: f64,
+    line: f64,
+    coord: &mut impl FnMut(f64) -> f64,
+) -> f64 {
+    for _ in 0..80 {
+        let m = 0.5 * (a + z);
+        if !(a < m && m < z) {
+            break;
+        }
+        if (coord(m) - line) * fa > 0.0 {
+            a = m;
+        } else {
+            z = m;
+        }
+    }
+    0.5 * (a + z)
+}
+
 /// A proved bracket `[lo, hi]` about crossing `c`, inside its pair: `side(t)` is the
 /// certified side of the line the trim's coordinate lies on at `t` (`None` where its
 /// enclosure holds the line), and the bracket's ends lie on the sides of the pair's ends.
@@ -311,6 +409,35 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!((found[0] - 0.5).abs() <= 1e-15, "{found:?}");
         assert!(calls <= 80, "{calls}");
+    }
+
+    /// PF1779, SD139: a trim that runs over a line and back between two samples on the line's
+    /// one side, the second a rounding short of it (a seam pcurve's knot put on the period
+    /// line), has no sign change for [`crossings`]; [`excursions`] finds both crossings. The
+    /// last stretch before the knot reads flat at the rounding, below the line, as the coil
+    /// wire's does, so the slope's first probe falls short and a farther one is taken.
+    #[test]
+    fn a_trim_over_a_line_and_back_between_samples_is_split_at_both_crossings() {
+        let line = 0.0;
+        let flat = 1e-10;
+        let coord = |t: f64| {
+            if t > 0.5 - flat {
+                -1e-14
+            } else {
+                (t - 0.3) * (0.5 - t) - 1e-14
+            }
+        };
+        let slope = |t: f64, _: Approach| 0.8 - 2.0 * t;
+        let samples: Vec<(f64, f64)> = [0.0, 0.5, 1.0].map(|t| (t, coord(t))).to_vec();
+        assert!(crossings(&samples, &[line], coord).is_empty());
+        let found = excursions(&samples, &[line], slope, coord);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!((found[0] - 0.3).abs() <= 1e-12, "{found:?}");
+        assert!(found[1] > 0.5 - 2.0 * flat && found[1] < 0.5, "{found:?}");
+        // A trim heading away from the line, or not reaching it, is left as it is.
+        let away = |t: f64| -0.1 - t;
+        let samples: Vec<(f64, f64)> = [0.0, 0.5, 1.0].map(|t| (t, away(t))).to_vec();
+        assert!(excursions(&samples, &[line], |_, _| -1.0, away).is_empty());
     }
 
     /// A crossing's bracket has the pair's sides proved at its ends, a few ulps apart
