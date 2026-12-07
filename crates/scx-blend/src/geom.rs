@@ -525,6 +525,22 @@ pub enum FaceEnd {
         /// `face`, for its two uses' records; `None` where the pcurve is a closed form.
         off: [Option<f64>; 2],
     },
+    /// A crossed turn whose side rails reach both sharp edges apart (the pin's
+    /// `calc_rail_limited_fillet_pair`, #19144): the round deeper on both ends on the cut by
+    /// the shallower round's side face beside one sharp edge, the mitre it shares with the
+    /// shallower round by `slot`, and the cut by its side face beside the other. Each cut's
+    /// face takes that rib in its loop, as [`FaceEnd::SideCut`]'s.
+    SideCuts {
+        /// The vertex.
+        vertex: VertexId,
+        /// The mitre's slot.
+        slot: usize,
+        /// The faces cut, the first's from rail 0's end.
+        faces: [FaceId; 2],
+        /// The cut from rail 0's end, the mitre, the cut to rail 1's end (boxed: three ribs
+        /// make the end larger than the others).
+        ribs: Box<[Rib; 3]>,
+    },
     /// A chamfer mitred at a corner of three or more chamfers (row `BL22`): the face ends
     /// on a chain of straight ribs, from its rail 0's end to its rail 1's end, each shared
     /// with the chamfer across it (by `slot`, as for [`FaceEnd::Rounded`]); the chain's

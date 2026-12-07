@@ -365,3 +365,113 @@ fn two_cylinders_of_one_edge_are_turned_together_and_build_the_same_round() {
         );
     }
 }
+
+/// The pin's #20532 part (`blend_seam_band.rs`
+/// `a_bore_rim_round_that_builds_beside_the_seam_keeps_the_bore`): a block 40 x 40 x 30 with a
+/// bore of radius 10 along z about (20, 20), a keyway 3 wide and 3 deep running out from the
+/// bore in the top face to a half circle of radius 1.5 at (20, 33), and a hole of radius 1.19
+/// through the block at (20, 33.3), 0.01 from the keyway's end. The bore's seam at `seam`
+/// degrees about its axis from +x.
+fn keyway(seam: f64) -> Brep {
+    let doc = Document::default();
+    let block = |o: [f64; 3], s: [f64; 3]| {
+        let at = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+        made::block(&at, s.map(mm), &doc).unwrap().body
+    };
+    let rod = |o: [f64; 3], r: f64, h: f64, seam: f64| {
+        let (s, c) = fmath::sincosd(seam);
+        let at = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+        made::cylinder(&at, mm(r), mm(h), &doc).unwrap().body
+    };
+    let sub = |a: &Brep, b: &Brep| {
+        with_cx(|cx| boolean(a, b, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let mut part = block([0.0; 3], [40.0, 40.0, 30.0]);
+    part = sub(&part, &rod([20.0, 20.0, 0.0], 10.0, 30.0, seam));
+    part = sub(&part, &block([18.5, 18.0, 27.0], [3.0, 15.0, 3.0]));
+    part = sub(&part, &rod([20.0, 33.0, 27.0], 1.5, 3.0, 0.0));
+    sub(&part, &rod([20.0, 33.3, 0.0], 1.19, 30.0, 0.0))
+}
+
+/// The edge with every point within 1e-9 of the bore's wall and the keyway's floor `z = 27`.
+fn keyway_floor_edge(b: &Brep) -> EdgeId {
+    let on: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            (0..=8).all(|i| {
+                let p = curve.point(interval.min() + interval.length() * f64::from(i) / 8.0);
+                (p.z - 27.0).abs() < 1e-9
+                    && (fmath::hypot(p.x - 20.0, p.y - 20.0) - 10.0).abs() < 1e-9
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let [edge] = on[..] else {
+        panic!("one keyway floor edge, not {on:?}")
+    };
+    edge
+}
+
+/// The angles about the bore's axis, degrees in `[0, 360)`, of the middles of the edges with
+/// one face on both sides that lie on the bore's wall.
+fn bore_seams(b: &Brep) -> Vec<f64> {
+    let mut out = Vec::new();
+    for e in b.edges() {
+        let mut fins = e.fins();
+        let (Some(f), Some(g)) = (fins.next(), fins.next()) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let p = curve.point(interval.min() + 0.5 * interval.length());
+        if f.face == g.face && (fmath::hypot(p.x - 20.0, p.y - 20.0) - 10.0).abs() < 1e-9 {
+            out.push(
+                fmath::atan2(p.y - 20.0, p.x - 20.0)
+                    .to_degrees()
+                    .rem_euclid(360.0),
+            );
+        }
+    }
+    out
+}
+
+/// Pin #20532 (the reason the pin turns an open round's seam only after the round is refused
+/// without the turn, `chain_seams::seam_turns_for_open_round` in solidcore-ops `pass`): the
+/// keyway floor's edge on the bore ([`keyway`]), rounded 0.3, builds where the bore's seam
+/// is, and the pin keeps that result: 0.05816 comes off the part (the pin's volumes before
+/// and after, 38417.162663 and 38417.104504, to 1e-5, from its test) and the bore stays a
+/// bore. scx decides the turn up front (`seam_pieces::off_open_round`), so the turned chart
+/// must give the same body: the pin's volume to 1e-5, a sound solid, and the bore's seam
+/// back where it was. The seam is placed at +x and at three other places round the bore clear
+/// of the keyway: at 0, 45 and 180 degrees the round takes the turn (one face turned into the
+/// gap's middle third, about 270 degrees, then put back); at 300 the seam already lies in the
+/// gap's middle third and is not turned (`SeamRoom::Clear`), the body as it is.
+#[test]
+fn a_bore_rim_round_beside_the_seam_builds_the_pin_s_body() {
+    for seam in [0.0, 45.0, 180.0, 300.0] {
+        let part = keyway(seam);
+        let before = vol(&part);
+        assert!((before - 38_417.162_663).abs() < 1e-5, "{seam}: {before}");
+        let b =
+            rounded(&part, keyway_floor_edge(&part), 0.3).unwrap_or_else(|e| panic!("{seam}: {e}"));
+        let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
+        assert!(report.list.is_empty(), "{seam}: {report:?}");
+        let after = vol(&b);
+        assert!((after - 38_417.104_504).abs() < 1e-5, "{seam}: {after}");
+        let seams = bore_seams(&b);
+        assert!(
+            !seams.is_empty()
+                && seams.iter().all(|&a| {
+                    let off = (a - seam).rem_euclid(360.0);
+                    off.min(360.0 - off) < 1e-9
+                }),
+            "{seam}: the bore's seams at {seams:?}"
+        );
+    }
+}
