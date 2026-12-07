@@ -49595,6 +49595,37 @@ PF1577 (tier S, BB2), the screwed bar cases. Branch area-ssi46-1.
 - Tests: `screw_plane_tests::a_quartic_crossing_a_side_at_a_shallow_angle_is_cut_back_to_it` (fails on main: the closed form gave `None`). None removed. scx-ssi 398 pass; scx-make screw/thread/sweep/knurl 340 pass; t_rig screw cases unchanged (1 built truth, 4 unsupported #4).
 - Pin mapping: none (beyond the pin, whose SMLib general intersector reads the pair on the net). No ledger keys.
 - sampled: none. retries: none (the new test decides the cut up front; the general way on its failure is the existing route choice, not a retry). slow-downs: not measured; the added sign test runs only on bits that formerly went the general way, and no main case reaches it (screw rig cases unchanged). pin-shape: none. solidcore bugs: none.
+
+## PF670 boolean49 slice 1 as built (12-06, area-boolean49-1): edge-level R2, band rim stretches between ruling ends
+
+Follows boolean48's WIP (the coordinator's 12-07 ruling, PF670 slice 2: inside an R2 band an edge's crossing with the other wall is an Overlap over the band; band.rs is the one source; no new constant).
+
+- scx-ssi: `band.rs` `resolved`, `ends`, `span` and `holds` factored out of `bands` (one decision); `quadric.rs` `Parallel::of` and `crossings_of` shared with `parallel`; new `scx_ssi::analytic::in_band`.
+- scx-boolean `contact.rs` `ef`: a Crossing hit of an edge inside a band of its own wall and the other face makes no contact (the edge lies on that wall over the band).
+- scx-boolean `faceface.rs` `edge_end`, band case: the rim stretch from a ruling end runs to the merged point next to it (as before) or to the foot on the rim of another of the pair's ruling ends (`rulings`, every band ruling's two ends). A stretch that holds a third ruling foot leaves the band and is not taken; on a closed rim (a circle) the way round past the rim's ends is taken where the direct way leaves the band, as two spans (`EdgeEnd::spans`). Both ends of one band read the same stretch whichever comes first, so the seeds pass and operand order agree. Non-band ends are unchanged (one way, same middle and gap tests).
+- Cause of the tp-order Trace found on the way: a ruling end's stretch to the rim's seam vertex at t = 0 was read as [0, 330 deg], the long way round through the other band, whose middle passed the middle test; the third-ruling test refuses it and the closed-rim way takes [330, 360] deg.
+
+Rows (96: d x shank/screw x U/S/I x both orders; main b355a46e6 per boolean48's trace): d 1.1e-5, 1.2e-5, 1.5e-5 and 2e-5: union and both cuts build for the shank and the screw, in both orders (32 rows; main built 5 of them: 2e-5 shank pt-S, tp-S and U both orders, 1.5e-5 shank pt-S), each within the band bound (dv 5.8e-5, 4.8e-5, 3.4e-5, 2.4e-5 against 2.1e-4, 1.8e-4, 1.3e-4, 9.4e-5), contract clean. Common: ThinnerThanResolution at every d < 2.5e-5 (as main). d 1e-5: unchanged (U Defect(Build), S built, I ThinnerThan). d >= 2.5e-5: exact as main. scx-boolean + scx-ssi tests: 1168 pass (boxes_a_hair_apart x2 and ops_cases::a_bore_starting_at_a_clipped_spheres_rim included; slice 1's split_across stays dropped). t_rig passes locally.
+
+Cost (instructions:u, one core, best of 3, same host): d 3e-5 non-band test 1.3472e9 main -> 1.3475e9 (+0.02%); the 2e-5 shank rows main built 2.364e9 -> 2.078e9 (0.88x); the new test (48 Booleans with volumes and contracts) 2.72e10. The pin is no guide on these (PF670's row: not manifold 1.2 to 2.0 zones).
+
+Tests: added `interference::a_screw_off_its_hole_within_its_bands_is_built_in_both_orders` (d 1.1e-5 to 2e-5, shank and screw, U and S both orders within the band bound, common refused ThinnerThanResolution). Outside a band crossings still contact: `a_screw_off_its_hole_by_three_zones_keeps_its_exact_crossings` (d 3e-5) and scx-ssi's above-the-bar test stand. No test removed; boolean48's zz_ probes removed before landing.
+
+sampled: none. retries: none. slow-downs: none measured (above); batch case-cost by the coordinator. solidcore bugs: none new. pin-shape: none (scx design per the ruling; the pin has no band).
+## PF513 check19 slice 1 as built (12-06, area-check19-1): the seam cost is gone on main, no code
+
+- Re-checked on main 3791b0eb8 with PF508's unfinished `replace.rs` (1084d2d15) carried onto a scratch branch, which is what makes the offset bodies (PF508 itself stays parked, post-parity). Each PF513 body is offset with `Join::Extend` (the grown ones' round join still refuses at convexity, PF514), then given the full check (`Scope::Full`):
+
+  | body (a, b, h, d) | full check, instructions:u (one core, best of 3) | wall | verdict |
+  |---|---|---|---|
+  | elliptic-cylinder-shrunk (5, 3, 10, -1) | 3.67G | 0.13 s | Solid, nothing found, nothing undecided |
+  | elliptic-cylinder-grown (5, 3, 10, 1) | 5.96G | 0.24 s | Solid, nothing found, nothing undecided |
+  | flat-elliptic-cylinder-grown (10, 2, 10, 1) | 6.23G | 0.23 s | Solid, nothing found, nothing undecided |
+
+  On 12-03 the shrunk case cost 178.78G (op twice and a check, 12.7 s); now op twice and the check are under 23G and PF508's `an_elliptic_cylinder_shrinks_to_its_inner_parallel_prism` passes (1.6 s) with its ignore removed. The tangent pairs along the moved seams are decided by the bands beside a smooth joint (PF1579, PF1603: `band`, "Flat ends"), as check16 slice 3 found for the direct bodies. No exclusion band of a new kind is needed, so none is built (no new constant, no code).
+- PF513 can close: nothing left in scx-check. When PF508 resumes, drop its shrunk test's ignore (its reason, the gate's faces_cross, is gone); the grown tests wait on PF514 only.
+- Tests: none added (the direct-body probe is check16's `extrude_general::walls_tangent_along_smooth_seams_check_clean`; the offset bodies need PF508's replace, not on main, and a recorded body is 300 to 430 KB). Removed: none.
+- sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
 ## blend-ball2 port slice 1 as built (12-06, area-blend-ball2-1): PF1292, the dip pass (pin #3459)
 
 **What.** The pin's `ball_is_regular` is whole: the scan (`scx_blend::trace::ball_regular::scan`,
@@ -49745,3 +49776,28 @@ reflection move it as the surface); scx-tess `ids` round trip. No test removed. 
 change: every scx-tess, difftest and downstream test is unchanged but for index conversions and
 `{:?}` in failure messages. sampled: none. retries: none. slow-downs: none (no work added; an
 index conversion is a field copy).
+## boolean52 slice 1 as built (12-06): PF71 re-check, #24261 and #24264
+
+**Re-check.** PF71 was built in boolean slice 6 (#24261 cradle, #24264 rim sweeps) and the
+slender wall's `TouchSpread` was closed in boolean slice 12. Every ledger key the two pin PRs
+touch is mapped: `coincident_edges::within`, `joins`, `relate_coincident_edges`, `ends`,
+`certified_line_gap` (replaced), `topology_intersector::p1::intersect_wire_lamina_edges`
+(replaced by `contact::wire_cuts`), `cone::p3::section_touching_a_rim` (replaced),
+`resolves_its_vertex` (not-needed), `BSplineCurve::trim_gap` and `trim_gap_intersection`
+(ported, `scx_curve::close_gap`), `tangent_sections::*` (ported, `scx_check::radial::sections`).
+The scx tests (`pf48_49::a_box_filling_a_trough_that_touches_the_bottom_cuts_and_intersects_either_way`,
+`revolve_sheet_tp::a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume`,
+`a_cut_at_the_rim_of_a_cone_wall_at_any_slope_leaves_its_volume`,
+`a_cut_at_the_rim_of_a_steep_wall_or_a_solid_cone_is_never_an_invalid_body`) pass on main
+5c2798466.
+
+**The one difference left.** The corners 1e-10 to 1e-6 outside the rim (and, in the slope
+sweep, the one a ten-thousandth of the zone outside) are refused `ThinnerThanResolution` by the
+PF506 ruling, where the pin builds. A probe of pin 303f928276 shows what the pin builds there: the
+volume `128 pi - 9`, its Level 2 check clean, but not a closed manifold (`brep_is_closed_manifold`
+false, `brep_is_closed_touching_solids` true, 9 faces and 22 edges), the same body as for the
+corner on the rim; the exact body is a manifold wall that thin. Recorded as a difference by choice,
+docs/12 `sub-resolution-wall-pinched-to-four-fins`; the scx test names the slug. No code change.
+
+**Tests.** None added or removed (a doc comment names the slug). **Sampled:** none.
+**Retries:** none. **Slow-downs:** none (no code change). **Pin-shape:** none.
