@@ -3436,11 +3436,13 @@ fn past_tangent_seam(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(Retried::clean(false));
     };
-    let periodic = match curve {
-        Curve::Line(_) => false,
-        Curve::Circle(_) | Curve::Ellipse(_) => true,
-        _ => return Ok(Retried::clean(false)),
+    let approx = body.resolution().approx();
+    let Some((curve, interval)) = crate::runout::seam_continued(curve, *interval, approx.mm())
+    else {
+        return Ok(Retried::clean(false));
     };
+    let (curve, interval) = (curve.as_ref(), &interval);
+    let periodic = !matches!(curve, Curve::Line(_));
     let near = if edge.start().id() == v {
         interval.min()
     } else {
@@ -3465,7 +3467,6 @@ fn past_tangent_seam(
         return Ok(Retried::clean(false));
     }
     let surface = support.surface();
-    let approx = body.resolution().approx();
     let Some(over) = scx_num::extent1d::Extent1d::new(near.min(to), near.max(to)) else {
         return Ok(Retried::clean(false));
     };

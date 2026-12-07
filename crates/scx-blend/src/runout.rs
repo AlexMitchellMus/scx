@@ -418,6 +418,23 @@ fn crossing_owing(
     let EdgeShape::Curve { curve, interval } = ek.shape() else {
         return Err(Missed::NoCrossing);
     };
+    // row PF1602 (pin #17723): a tangent seam written as a NURBS arc runs on past the vertex
+    // as the circle it is ([`seam_continued`]), not as its spline's clamped end (row TB16)
+    let arc = match curve {
+        Curve::Nurbs(_) => {
+            match seam_continued(curve, *interval, body.resolution().approx().mm()) {
+                Some(arc) if tangent_seam(body, ek.id(), v, budget, stop)?.owing(retried) => {
+                    Some(arc)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let (curve, interval) = match &arc {
+        Some((c, i)) => (c.as_ref(), i),
+        None => (curve, interval),
+    };
     let side = |t: f64, budget: &mut Budget| side(s, curve, t, budget, stop);
     let at = |i: usize| start + (reached - start) * (i as f64 / SCAN as f64);
     let first = (start, side(start, budget)?.ok_or(Missed::NoCrossing)?);
@@ -559,6 +576,29 @@ fn crossing_owing(
         // away from the rail, and the end is capped past the vertex there
         None if touches => Err(Missed::Crest(t)),
         _ => Err(Missed::NoCrossing),
+    }
+}
+
+/// A tangent seam's curve as it continues past its edge (row PF1602, pin #17723): a line, a
+/// circle or an ellipse is itself, over the edge's `interval`; a rational quadratic NURBS curve
+/// proved within `tol` of a circle's arc both ways ([`Curve::as_arc`]) is that circle, over the
+/// arc's angles, its start at the interval's start. A seam a boolean wrote as a NURBS arc (the
+/// pin's revolved end cap whose flat side runs tangent into a torus band) then runs on as the
+/// band's parameter circle it is, as the pin's `run_tangent_seam_on_in_its_surface` runs its
+/// trim on along the surface's parameter line. `None` for any other curve.
+pub(crate) fn seam_continued(
+    curve: &Curve,
+    interval: scx_num::extent1d::Extent1d,
+    tol: f64,
+) -> Option<(Cow<'_, Curve>, scx_num::extent1d::Extent1d)> {
+    match curve {
+        Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_) => {
+            Some((Cow::Borrowed(curve), interval))
+        }
+        Curve::Nurbs(_) => curve
+            .as_arc(interval, tol)
+            .map(|(circle, over)| (Cow::Owned(Curve::Circle(circle)), over)),
+        _ => None,
     }
 }
 
@@ -1614,6 +1654,39 @@ mod tests {
         d.write_pcurves_fitting(front, &doc, &mut Budget::unlimited(), &stop)
             .unwrap();
         (d.finish(&doc).map_err(|u| u.cause).unwrap().0, front)
+    }
+
+    /// Row PF1602 (pin #17723): a tangent seam written as a rational quadratic arc (here the
+    /// quarter of the circle of radius 40 about (0, 0, -5) in the plane z = -5, as a boolean
+    /// writes a torus band's parameter circle) continues past its end as that circle: the
+    /// continuation 0.2 radians past the arc's end is the circle's point there. A spline that
+    /// is no arc (the same points unweighted) has no continuation.
+    #[test]
+    fn a_seam_written_as_a_rational_arc_runs_on_as_its_circle() {
+        let r = 40.0;
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[r, 0.0, -5.0], [r, r, -5.0], [0.0, r, -5.0]];
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let arc = Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(knots.clone(), points.clone(), Some(vec![1.0, w, 1.0]))
+                .unwrap(),
+        ));
+        let over = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let (circle, angles) = seam_continued(&arc, over, 1e-9).unwrap();
+        assert!(matches!(circle.as_ref(), Curve::Circle(_)));
+        assert!((angles.length() - core::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        let start = circle.point(angles.min());
+        assert!(
+            (start - Point3::new(r, 0.0, -5.0)).length() < 1e-9,
+            "{start:?}"
+        );
+        let past = circle.point(angles.max() + 0.2);
+        let want = Point3::new(-r * fmath::sin(0.2), r * fmath::cos(0.2), -5.0);
+        assert!((past - want).length() < 1e-9, "{past:?}");
+        let spline = Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+        ));
+        assert!(seam_continued(&spline, over, 1e-9).is_none());
     }
 
     fn read(body: &Brep, f: FaceId) -> Surface {

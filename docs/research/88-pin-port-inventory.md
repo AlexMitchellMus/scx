@@ -50847,3 +50847,19 @@ sampled: none. retries: none. slow-downs: the sphere bodies are 1.08x to 1.46x t
 - Still open: chamfer 0.01 and 0.1 on the same edge at the coarse display chord (band
   narrower than its chord: rim sag past the band, centroids sliver along the rim; 0.1 a
   Duplicate on another face). They are now named in `unmeshed`, not dropped silently.
+
+## blend-pt7 slice 1 as built (12-06): PF1602, a tangent seam written as a NURBS arc runs on as its circle (pt-88a10d77)
+
+**Case.** pt-88a10d773d5febc5 (the pin's `a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds`, #17723), round 0.3 on the cap's arc of the ring and wedge, on the pin's recorded body. scx's own `ring_and_wedge` already built (PF1160, `smooth_end_crease::a_round_on_a_revolved_end_cap_that_closes_to_a_cusp_builds`), but in the pin's record the tangent seam e10 (torus band F3 / plane x = -5 F5) is a rational quadratic spline, not a circle. PF1160's `past_tangent_seam` took only a line, circle or ellipse, so the band's rail stayed a leave onto F0 (x = -4.98) and the end was refused FaceClosesToPoint (BL10).
+
+**Port.** pin `fillet_solver::p2::run_tangent_seam_on_in_its_surface` (#17723) runs a seam whose uv trim is a straight line on along that parameter line. scx: `runout::seam_continued` reads a line, circle or ellipse as itself and a rational quadratic NURBS seam as the circle `Curve::as_arc` proves it within the approximation tolerance of (both ways, every rounding counted; PT902). `plan::past_tangent_seam` (the leave becomes a run-out) and `runout::crossing` (the run-out rail's end on the seam continued, only where the seam is tangent at the vertex) both read the seam through it. Partial: the pin's route covers a straight uv trim on any surface kind; scx covers seams whose 3D curve is a line, conic or proved arc (pin-shape below).
+
+**Result.** pt-88a1 refused -> built (sampled, owed RailEnd, the existing rail-end tag), V = 11293.237214, the pin's 11293.237214. No other row moved in fillets pin_tests, the fillets corpus, blend_replay or the rig's blend cases.
+
+**Cost.** op-only instructions:u, one core, best of 3, same host: pin 3,812,931,635 (probe with all fixes, blend_ordered, minus the load-only run); scx 4,487,399,732 (difftest case minus empty filter; includes the volume and contract check and the record load, so an upper bound): 1.18x the pin.
+
+**Tests.** Added `runout::tests::a_seam_written_as_a_rational_arc_runs_on_as_its_circle` (a proved quarter arc continues 0.2 rad past its end on its circle; the same points unweighted have no continuation). The pin's test is already ported (PF1160, above); the pin's unit test `a_tangent_seam_s_trim_runs_on_to_the_boundary_at_its_own_rate` covers `trim_runs_on_in`, which scx replaces by the closed-form inversion (not portable: no uv trim run-on). The difftest case is the record-body test. Removed: none.
+
+sampled: none new (the case lands on the existing RailEnd site). retries: none (the arc reading is chosen up front from the seam's curve and the tangent test; `tangent_at`'s existing RD18 PinRetry owing is passed on as before). slow-downs: a NURBS side edge at a run-out end, or a NURBS seam under `past_tangent_seam`, now pays one `as_arc` proof (and in `crossing` one tangent test); before, the first returned at once. No corpus row moved, case-cost not run (per-batch, coordinator). solidcore bugs: none.
+
+pin-shape: the pin runs the seam's straight uv trim on along the support's parameter line to the domain's edge (any surface); scx continues the seam's 3D curve (line/conic/proved arc). The scx-idiom alternative is a support iso line (`scx_surface::IsoCurve`) as the continuation, which would also cover seams on NURBS or procedural supports; no case needs it yet.
