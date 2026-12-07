@@ -671,6 +671,25 @@ scx `area-swap-misc12-1` against solidcore 303f928276, user-mode instructions on
 
 **Follow-up:** a post-parity speed row, to be filed by the coordinator.
 
+### The peg's concave round, then its front edge run up the round's end (SD140, scx-blend rails_cross, 2026-12-06)
+
+scx `area-blend-pf7-2` (PF1800 merged in) against solidcore 303f928276: user-mode instructions on one pinned core, best of 3, the op alone (both rounds less the first round alone, same calls on both sides; the pin through the fork's `fork_9bebf34_tangent_end_cases` helpers).
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| concave r2, then front r2 | 1.864G | 3.021G | 1.62 |
+| concave r3, then front r1.5 | 3.618G | 16.884G | 4.67 |
+
+**Where the time goes** (wall-time split of the op by side-channel timers, noisy machine, shares only):
+- **The long link is traced twice.** `trace_links` traces each link (`started`), then the `again` pass (rows PF896, PF1006, PF1017: a smooth joint whose rail crosses onto the other link's face moves the link's `to` at that joint) re-runs the whole link with `ask.run` though only its joint end moved. On both cases the front round's link up the concave round's end (edge 21) is marched in full twice: its leg toward the vanishing end is the same both times (r3/r1.5: 358 rail knots each time, of 924 in the op; r2/r2: 15 of 57), closing piece and `closing_on_faces` included; only the leg at the joint changes (back end 0.3685 -> 0.302 at r3/r1.5). About half of the trace, which is about 90% of the r2/r2 op and about 55% of the r3/r1.5 op. The pin traces the chain once.
+- **The certified net** (r3/r1.5 only; r2/r2's net is the pin's sampled fit, `TraceContraction`): `closing_net` -> `to_nurbs_across` certifies the net up to the closing piece, where the supports turn tangent and the series widen (`net::decide`, `ser` arithmetic): about 20-30% of the op. The pin fits a sampled net there.
+- **The march toward the vanishing end** steps at about 1.4% of what is left to the end (span bounds widen as the supports turn tangent), so the r3/r1.5 leg takes 358 knots (r2/r2: 15).
+- **The room check** (`room::room`, `scx_check::faces_cross_pairs`): about 5% (r2/r2) and 8-10% (r3/r1.5); the pin has no such check.
+
+**Ideas left** (estimates): (1) re-run only the leg whose end the `again` pass moves, keeping the other leg (its closing piece included): about half the trace, which would bring r2/r2 to about the pin's cost and r3/r1.5 to about 3.5x; (2) the certified net near a vanishing end is proof cost the pin does not pay (tier L, with the other net certification rows).
+
+**Follow-up:** a post-parity speed row for (1), to be filed by the coordinator.
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here

@@ -53905,3 +53905,9 @@ default leave or strength 1.2.
 - Cost (instructions:u, one pinned core, best of 3, op = both rounds less the first alone, same binary with the new end on and off): r2/r2 3.157G -> 3.021G (-4.3%; pin 1.864G, now 1.62x, SD140); r3/r1.5 16.884G -> 16.884G (pin 3.618G, 4.67x, SD140). `end_rail_rollover::the_middle_edge_r1_9_is_not_refused_as_rolling_past_an_end` (whole test, slow on main too) 1175.33785G -> 1175.33782G.
 - Tests: `rails_cross::the_peg_s_concave_arc_rounded_then_its_front_edge_runs_on_up_the_first_round_s_end` now runs every frame (the x3 exclusion naming PF1800 removed, on purpose: it now builds). None removed. Pin tests: the pin has no scaled case; the fork's case is already ported (PF998).
 - sampled: none new. retries: none (the end centre is chosen up front from the feet; no fallback after a refusal). slow-downs: none (r2/r2 cheaper). solidcore bugs: none. pin-shape: none.
+
+## SD140 as found (12-06, area-blend-pf7-2): where the peg's concave-first rounds cost more than the pin
+
+- Op cost (instructions:u, pinned core, best of 3; pin probe on 303f928276): r2/r2 3.021G against the pin's 1.864G (1.62x, after PF1800), r3/r1.5 16.884G against 3.618G (4.67x).
+- Found (side-channel timers, not committed): `trace_links`' `again` pass (PF896/PF1006/PF1017) re-runs the whole front-round link when only its joint end moves, so the leg toward the vanishing end (closing piece and its on-face proof included) is marched twice: about half the trace. r3/r1.5 also certifies its net up to the closing piece (`closing_net`, 20-30% of the op; the pin samples it) and marches 358 knots toward the vanishing end at about 1.4% of what is left per step. Details and ideas in docs/13 (SD140 entry). No code change: re-running only the moved leg changes how `Run`s are rebuilt, significant work, held for a post-parity row.
+- sampled: none. retries: none. slow-downs: SD140 stands (1.62x, 4.67x). solidcore bugs: none. pin-shape: none.
