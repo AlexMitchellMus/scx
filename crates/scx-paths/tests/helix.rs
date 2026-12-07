@@ -1180,8 +1180,10 @@ fn a_disc_across_the_axis_sweeps_its_area_times_the_rise() {
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
-    tilted_owed(&m);
-    near(volume(&m.body), 1.5 * 8.0 * PI * 4.0, 1e-3, "flat disc");
+    // PF1756: square to the axis, every copy crosses the plane one way and the disc keeps
+    // off the axis, read in closed form: nothing is sampled.
+    assert_eq!(m.faces.basis, None);
+    near(volume(&m.body), 1.5 * 8.0 * PI * 4.0, 1e-9, "flat disc");
     checked(&m.body);
 }
 

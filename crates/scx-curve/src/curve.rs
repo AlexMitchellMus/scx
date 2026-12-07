@@ -33,7 +33,7 @@ use crate::angle_line::{AngleLine2, AngleWave2};
 use crate::boost_line::BoostLine2;
 use crate::chart::OnChart;
 use crate::conic::{Circle, Circle2, Ellipse, Ellipse2};
-use crate::hull::{derivatives, hull};
+use crate::hull::{derivatives, derivatives_continued, hull};
 use crate::line::{Line, Line2};
 use crate::open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
 
@@ -352,6 +352,23 @@ impl Curve {
     /// the run sees as an ill-conditioned system (research 80, `BL31c`); the hulls are not.
     #[must_use]
     pub fn enclose_derivs_over<const K: usize>(&self, t: Ivl) -> CurveJet<K, Ivl> {
+        self.derivs_over::<K>(t, false)
+    }
+
+    /// [`Curve::enclose_derivs_over`] that also reads a NURBS curve over a range wholly past
+    /// an end of its domain, no farther than the domain is long: each higher derivative
+    /// the end piece's hull continued there (crate `hull`, `derivatives_continued`). For a
+    /// caller that reads a curve past its ends on purpose: a round's spine read past its
+    /// vertex by the trace's run-out (row `PF1756`, a twisted sweep's helical rim). Every
+    /// other caller keeps [`Curve::enclose_derivs_over`], where such a range has only the
+    /// interval evaluator's enclosure.
+    #[must_use]
+    pub fn enclose_derivs_continued<const K: usize>(&self, t: Ivl) -> CurveJet<K, Ivl> {
+        self.derivs_over::<K>(t, true)
+    }
+
+    /// [`Curve::enclose_derivs_over`], with `past` [`Curve::enclose_derivs_continued`].
+    fn derivs_over<const K: usize>(&self, t: Ivl, past: bool) -> CurveJet<K, Ivl> {
         let mut j = self.jet_over::<Ivl, K>(t, Approach::Above);
         let Self::Nurbs(n) = self else {
             return j;
@@ -370,9 +387,12 @@ impl Curve {
                 meet3(d, h.d);
             }
         }
-        if K > 1
-            && let Some(hd) = derivatives::<3, K>(n, t.lo, t.hi, seed3(&j))
-        {
+        let hd = match (K > 1, past) {
+            (false, _) => None,
+            (true, true) => derivatives_continued::<3, K>(n, t.lo, t.hi, seed3(&j)),
+            (true, false) => derivatives::<3, K>(n, t.lo, t.hi, seed3(&j)),
+        };
+        if let Some(hd) = hd {
             for (d, h) in j.d.iter_mut().zip(hd).skip(1) {
                 meet3(d, h);
             }

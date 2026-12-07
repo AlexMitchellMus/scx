@@ -378,6 +378,11 @@ pub struct Screw {
     stations: Vec<f64>,
     turn: Extent1d,
     approx: f64,
+    /// [`Screw::smooth_across_stations`], decided once from the law and stations (it is read
+    /// for every piece of a gap search, row PF1756).
+    smooth: bool,
+    /// The largest jump of `theta'` at any station ([`Screw::turn_rate_jump`]), decided once.
+    kink: f64,
 }
 
 /// One span's data: its ends, middle, the `x` scale `2 tau / w`, and the law's stretch.
@@ -499,12 +504,15 @@ impl Unstationed {
             return Err(ProceduralError::NotFinite);
         }
         let turn = Extent1d::new(lo, hi).ok_or(bad)?;
+        let smooth = smooth_across(self.law.is_none(), &stations);
         Ok(Screw {
             origin: self.origin,
             axis: self.axis,
             pitch: self.pitch,
             law: self.law,
             radial: self.radial,
+            smooth,
+            kink: station_kink(&stations),
             stations,
             turn,
             approx: gap.total,
@@ -597,6 +605,53 @@ impl Unstationed {
         }
         gap
     }
+}
+
+/// Whether a screw is one smooth formula across its stations (see
+/// [`Screw::smooth_across_stations`]): no law and spans of one width to the stations' rounding.
+fn smooth_across(no_law: bool, stations: &[f64]) -> bool {
+    let (Some(&lo), Some(&hi)) = (stations.first(), stations.last()) else {
+        return false;
+    };
+    let n = stations.len() - 1;
+    #[allow(clippy::cast_precision_loss)]
+    let w = (hi - lo) / n as f64;
+    // the stations' own rounding: a few ulps of the turn's ends
+    let ulps = 64.0 * f64::EPSILON * (lo.abs() + hi.abs());
+    no_law
+        && n > 0
+        && stations
+            .windows(2)
+            .all(|p| matches!(p, &[a, b] if ((b - a) - w).abs() <= ulps))
+}
+
+/// The rate `theta'` at either end of the span `[t0, t1]`, as [`Screw::eval`] reads it in
+/// intervals: with `a = 2 tan(w / 4) / w`, `2 a / (1 + (a w / 2)^2)` (both ends alike).
+fn end_rate(t0: f64, t1: f64) -> Ivl {
+    let w = Ivl::from(t1) - Ivl::from(t0);
+    let (s, c) = (w * Ivl::from(0.25)).sin_cos();
+    let a = s / c * Ivl::from(2.0) / w;
+    let x = a * w * Ivl::from(0.5);
+    a * Ivl::from(2.0) / (Ivl::from(1.0) + x * x)
+}
+
+/// The largest jump of `theta'` at any interior station, enclosed from above
+/// ([`Screw::turn_rate_jump`]); nought for one span.
+fn station_kink(stations: &[f64]) -> f64 {
+    let rates: Vec<Ivl> = stations
+        .windows(2)
+        .filter_map(|w| match w {
+            &[a, b] => Some(end_rate(a, b)),
+            _ => None,
+        })
+        .collect();
+    rates
+        .windows(2)
+        .filter_map(|r| match r {
+            &[a, b] => Some((a - b).mag()),
+            _ => None,
+        })
+        .fold(0.0, f64::max)
 }
 
 impl Screw {
@@ -846,6 +901,50 @@ impl Screw {
         let knots = KnotVector::new(2, knots).map_err(|_| ProceduralError::NotFinite)?;
         NurbsCurve::new(knots, pts.iter().map(|q| q.to_array()).collect(), Some(w))
             .map_err(|_| ProceduralError::NotFinite)
+    }
+
+    /// Whether the definition is one smooth formula across its stations, read so by a
+    /// pcurve's gap check ([`super::Procedural::one_piece_sweep_arcs`], row PF1756): no
+    /// radial law (whose slope breaks at its angles) and spans of one width, to the
+    /// stations' rounding. The angle `theta = m + 2 atan(a (t - m))` of a span of width `w`
+    /// then leaves each station at the rate `4 tau / (w (1 + tau^2))` it arrives at, so the
+    /// surface is C1 across it (its second derivative jumps, which an enclosure joined over
+    /// both spans holds); the widths' rounding moves that rate by a few ulps, which a chord
+    /// bound across a station holds ([`Screw::turn_rate_jump`]). Decided once, at
+    /// construction.
+    pub(crate) const fn smooth_across_stations(&self) -> bool {
+        self.smooth
+    }
+
+    /// A bound on how far `theta'` jumps at a station strictly inside `u` (nought for none):
+    /// a screw smooth across its stations ([`Screw::smooth_across_stations`]) has spans of
+    /// one width only to the rounding, so its rate leaving a station may differ from the rate
+    /// arriving by a few ulps, and a chord bound over a piece across it must hold that kink
+    /// (row PF1756). The largest over all stations, decided once, so a gap search's piece
+    /// reads it in two lookups.
+    pub(crate) fn turn_rate_jump(&self, u: Ivl) -> f64 {
+        let i0 = self.span_of(u.lo, Approach::Above);
+        let i1 = self.span_of(u.hi, Approach::Below);
+        if i1 > i0 { self.kink } else { 0.0 }
+    }
+
+    /// A bound on how far `S_u` jumps at a station strictly inside `u` for a profile point
+    /// in `p`: [`Screw::turn_rate_jump`] times `|S_theta| = sqrt(lambda^2 + |r|^2)` (`r` the
+    /// point's radial part, `lambda` the rise per radian). Infinite with a radial law, whose
+    /// slope breaks at its angles (row PF1756).
+    pub(crate) fn su_jump(&self, u: Ivl, p: Point3<Ivl>) -> f64 {
+        let jump = self.turn_rate_jump(u);
+        if jump == 0.0 {
+            return 0.0;
+        }
+        if self.law.is_some() {
+            return f64::INFINITY;
+        }
+        let lambda = Ivl::from(self.pitch) / tau_in::<Ivl>();
+        let r = self.radial_of(p - self.origin.map(Ivl::from));
+        let st = (lambda * lambda + r.dot(r)).sqrt().mag();
+        let b = scx_num::interval::round_up(jump * st);
+        if b.is_nan() { f64::INFINITY } else { b }
     }
 
     /// The number of spans.
@@ -1132,6 +1231,8 @@ impl Screw {
             stations: self.stations.iter().rev().map(|&t| -t).collect(),
             turn: self.turn.negated(),
             approx: self.approx,
+            smooth: self.smooth,
+            kink: self.kink,
         }
     }
 
@@ -1234,6 +1335,38 @@ mod tests {
                 "{half}: {bound} loose over {most}"
             );
         }
+    }
+
+    /// The jump of `theta'` at a station (row PF1756): `2 sin(w / 2) / w` at either end of a
+    /// span of width `w`, so spans of one width leave a station at the rate they arrive at, to
+    /// the rounding; spans of two widths jump by the difference, which the bound holds, and a
+    /// range with no station inside has none. `S_u` jumps by that times `sqrt(lambda^2 + r^2)`.
+    #[test]
+    fn a_station_kink_is_bounded() {
+        let o = Point3::ORIGIN;
+        let res = Resolution::DEFAULT;
+        let even =
+            Screw::new(o, Vec3::Z, 2.0, Extent1d::new(0.0, 3.0).unwrap(), None, res).unwrap();
+        assert!(even.spans() > 2);
+        assert!(even.smooth_across_stations());
+        let all = Ivl::new(-1.0, 4.0);
+        let tiny = even.turn_rate_jump(all);
+        assert!(tiny < 1e-13, "{tiny}");
+        let uneven = Screw::with_stations(o, Vec3::Z, 2.0, None, vec![0.0, 0.3, 0.7]).unwrap();
+        assert!(!uneven.smooth_across_stations());
+        let rate = |w: f64| 2.0 * fmath::sin(0.5 * w) / w;
+        let truth = (rate(0.3) - rate(0.4)).abs();
+        let got = uneven.turn_rate_jump(Ivl::new(0.1, 0.5));
+        assert!(
+            got >= truth && got <= truth * (1.0 + 1e-9),
+            "{got} against {truth}"
+        );
+        assert_eq!(uneven.turn_rate_jump(Ivl::new(0.0, 0.25)), 0.0);
+        assert_eq!(uneven.turn_rate_jump(Ivl::new(0.35, 0.7)), 0.0);
+        let p = Point3::new(Ivl::from(3.0), Ivl::from(4.0), Ivl::from(1.0));
+        let st = (1.0 / TAU / TAU * 4.0 + 25.0_f64).sqrt();
+        let su = uneven.su_jump(Ivl::new(0.1, 0.5), p);
+        assert!(su >= truth * st && su <= truth * st * (1.0 + 1e-9), "{su}");
     }
 
     /// A wider `tau` interval bounds every `tau` it holds.

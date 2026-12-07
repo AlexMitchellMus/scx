@@ -1595,9 +1595,11 @@ fn standing_off(
     // A surface held by its definition is read through its net, so no bracket of its gap is
     // narrower than the net's recorded bound on either side. Where that is past the width asked
     // for, no less is asked, and only a gap proved within the reach is taken: the wider bracket
-    // lets nothing further off through.
+    // lets nothing further off through. A surface whose gap is read by its own formula
+    // (`Procedural::gap_by_definition`, row PF1756) is held to no net's bound.
     if let Surface::Procedural(p) = surface
         && p.exact_net().is_none()
+        && !p.gap_by_definition()
         && 2.0 * p.bound() > fine
     {
         let (width, reach) = (fine + 2.0 * p.bound(), zone.max(re));
