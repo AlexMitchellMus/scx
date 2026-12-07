@@ -3323,9 +3323,8 @@ fn turned_cap(
         // the V's bevel past `P`) runs on there, as a line's rail does ([`line_cap`]); the
         // region is cut by the plane and the faces it changes are checked after the Boolean
         // ([`ran_past`])
-        if !on_end(body, r, es, q, tol)
-            && !(past.is_some() && leaves_past(plan, r, t, k, (angle, q), tol))
-        {
+        let runs_on = past.is_some() && leaves_past(plan, r, t, k, (angle, q), tol);
+        if !(runs_on || on_end(body, r, es, q, tol)) {
             return Err(RollWhy::Cap { vertex: v });
         }
     }

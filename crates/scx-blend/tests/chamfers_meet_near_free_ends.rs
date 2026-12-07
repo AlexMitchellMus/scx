@@ -275,7 +275,11 @@ fn a_chamfer_too_large_for_its_turns_is_refused() {
     assert!(chamfer(&part, all, 1.2).is_err());
     let alone = chamfer(&part, chain, 1.2).unwrap().done.body;
     assert_eq!(class(&alone), Class::Solid);
-    assert!(rel(vol(&alone), 242.946_238_659_392_52) < 1e-9, "{}", vol(&alone));
+    assert!(
+        rel(vol(&alone), 242.946_238_659_392_52) < 1e-9,
+        "{}",
+        vol(&alone)
+    );
 }
 
 /// Rounds 0.4 there: the pin refuses them (`TooLarge`, bands overlapping); scx builds them,
