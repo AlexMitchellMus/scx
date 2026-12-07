@@ -88,7 +88,9 @@ use crate::error::SurfaceError;
 use crate::surface::Surface;
 use scx_curve::arcs::Arcs;
 
+mod cylinder_wall;
 mod helix_wall;
+mod level_wall;
 mod meridian;
 mod nurbs_curve;
 mod ruling;
@@ -213,6 +215,24 @@ pub fn intersect_curve(
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
         return h.hits(c, ce, se, res);
     }
+    if let Surface::Procedural(q) = s
+        && let Some(l) = level_wall::LevelWall::of(c, ce, q)
+    {
+        // A level line or circle against a screw's wall of a level circle: its meets with
+        // the one circle of the wall at its height, in closed form (PF1917).
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        return l.hits(ce, se, res);
+    }
+    if let Surface::Procedural(q) = s
+        && let Some(w) = cylinder_wall::CylinderWall::of(c, q)
+    {
+        // A circle against a screw's wall of a line along its axis: the circle against the
+        // wall's cylinder, placed on the wall (PF1917).
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        return w.hits(c, ce, se, res, budget, stop);
+    }
     let Some(target) = Target::of(s) else {
         return Err(SurfaceError::NurbsIntersection);
     };
@@ -249,7 +269,10 @@ pub fn reads_exactly(s: &Surface) -> bool {
 /// to or along its axis (a body edge on its screw prism's wall, PF1577), or a line along or
 /// square to a screw's axis against the sweep of a line square to it, or a line not along the
 /// axis against the sweep of a line along it (PF1577), or a screw's row of a point against
-/// a wall of the same screw of a line square to or along its axis (BB2). A caller that would read a procedural
+/// a wall of the same screw of a line square to or along its axis (BB2), or a line square to a
+/// screw's axis or a circle in a plane square to it against the screw's sweep of a circle
+/// square to the axis, or a circle not about the axis against a screw's sweep of a line along
+/// it (PF1917). A caller that would read a procedural
 /// face through its net reads such a face as itself for that curve.
 #[must_use]
 pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface) -> bool {
@@ -257,7 +280,9 @@ pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface) -> bool {
         || matches!(s, Surface::Procedural(q) if meridian::Meridian::of(c, ce, q).is_some()
             || ruling::Ruling::of(c, ce, q).is_some()
             || screw_wall::ScrewWall::of(c, ce, q).is_some()
-            || helix_wall::HelixWall::of(c, q).is_some())
+            || helix_wall::HelixWall::of(c, q).is_some()
+            || level_wall::LevelWall::of(c, ce, q).is_some()
+            || cylinder_wall::CylinderWall::of(c, q).is_some())
 }
 
 /// [`intersect_curve`] on a NURBS surface, answering a curve the pin's coincidence check

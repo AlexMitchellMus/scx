@@ -243,19 +243,42 @@ fn refused_face(body: &Brep, degrees: f64, rise: f64) {
     );
 }
 
-/// A front piece with an arc beside the axis is refused up front: the union does not read
-/// the arc's screw wall yet (PF1917). The pin builds these, the truth they will be held to:
-/// helical milling of the rod at `x = 5` (radius 1, height 1, 180 degrees rising 2) is its
-/// volume plus the flux through its front faces, `pi + theta 2 h r d + rise pi r^2` =
-/// 13 pi (the pin: 40.840704496667); the half of it with `y <= 0` at 90 degrees rising 1 is
-/// `pi / 2 + theta 10 + rise pi / 2` = 6 pi (the pin: 18.849555921539); a block with a bore
-/// beside the axis at 60 degrees rising 1, the pin's 19.062967289546.
+/// The half of the rod at `x = a` (radius `r`, height `h`) with `y <= 0`.
+fn half_rod(a: f64, r: f64, h: f64) -> Brep {
+    let block = boxed([a - r - 1.0, a + r + 1.0], [-r - 1.0, 0.0], [-1.0, h + 1.0]);
+    boolean_of(&rod(a, r, h), &block, BooleanOp::Intersect)
+}
+
+/// The half rod screwed (PF1917): its front pieces are its flat face `y = 0` and its top (or,
+/// sinking, its bottom) half disc, whose arc beside the axis sweeps a level circle's screw
+/// wall. The truth is its volume plus the flux through the front faces (each helix meets the
+/// body in one interval): `pi r^2 h / 2 + theta 2 a r h + |rise| pi r^2 / 2`; the pin's at
+/// `a = 5`, `r = h = 1`, 90 degrees rising 1, 6 pi (18.849555921539).
 #[test]
-fn a_body_with_an_arc_beside_the_axis_on_a_front_piece_is_refused_up_front() {
+fn a_half_rod_beside_the_axis_screwed_has_the_flux_volume() {
+    use core::f64::consts::PI;
+    let truth = |a: f64, r: f64, h: f64, deg: f64, rise: f64| {
+        PI * r * r * h / 2.0 + deg.to_radians() * 2.0 * a * r * h + rise.abs() * PI * r * r / 2.0
+    };
+    screwed_to(&half_rod(5.0, 1.0, 1.0), 90.0, 1.0, 6.0 * PI);
+    for (a, r, h, deg, rise) in [(3.0, 0.5, 2.0, 90.0, 1.0), (5.0, 1.0, 1.0, 180.0, -0.5)] {
+        screwed_to(&half_rod(a, r, h), deg, rise, truth(a, r, h, deg, rise));
+    }
+}
+
+/// A front piece on a rod's side beside the axis is still refused up front: its pieces' walls
+/// on the shared rim meet in a procedural pair the union does not resolve yet (PF1917's
+/// remainder). The pin builds these, the truth they will be held to: helical milling of the
+/// rod at `x = 5` (radius 1, height 1, 180 degrees rising 2) is its volume plus the flux
+/// through its front faces, `pi + theta 2 h r d + rise pi r^2` = 13 pi (the pin:
+/// 40.840704496667); a block with a bore beside the axis at 60 degrees rising 1, the pin's
+/// 19.062967289546.
+#[test]
+fn a_body_with_a_rod_s_side_beside_the_axis_on_a_front_piece_is_refused_up_front() {
     let body = rod(5.0, 1.0, 1.0);
     refused_face(&body, 180.0, 2.0);
     refused_face(&body, 180.0, -2.0);
-    let block = boxed([3.0, 7.0], [-2.0, 0.0], [-1.0, 2.0]);
+    let block = boxed([3.0, 7.0], [0.0, 2.0], [-1.0, 2.0]);
     refused_face(&boolean_of(&body, &block, BooleanOp::Intersect), 90.0, 1.0);
     let block = boxed([4.0, 6.0], [-1.0, 1.0], [0.0, 1.0]);
     let at = Frame::new(Point3::new(5.0, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();

@@ -57809,6 +57809,37 @@ volume within 1e-9 (the pin's volume to 1e-15). The pin builds both cuts.
 - The offset-of-a-revolution turn (extended_in_turn) was already built by ledger-surface-7 slice 2; surface-8's copy of it was not merged.
 - Mate dispatch: the mate on a face that is not its surface's whole box, or that sits in a multi-face sheet, is not needed. The pin reaches it only from the offset inset at a shell face (offset_geometry_creation, result ignored soft), which scx does in replace_faces (PF1904). SolidCraft calls no mate, and scx's mate_sheet_edge has no production caller. New test: scx-offset shell_open_nurbs_face::an_inset_wall_meets_an_open_face_on_a_patch_wider_than_the_face (closed form 848).
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none new.
+## ledger-sweep-5 port slice 1 as built (12-06)
+
+PF1917 (partial): the union reads the screw walls of a curved body's level arcs in closed form.
+- `scx_surface` intersect `level_wall` (new): a line square to a screw's axis, a circle in a
+  plane square to it, or a line along the axis, against the screw sweep (no law) of a circle
+  square to the axis. A level curve meets only the wall's circle at its height (circle-circle
+  or line-circle in that plane, overlaps on the same circle over the face's window, touches
+  where the roots lie within the tolerance); an upright line meets it where the generator's
+  circle meets the line's circle about the axis, at the turn carrying that point onto it.
+- `scx_surface` intersect `cylinder_wall` (new): a circle not about the axis against the screw
+  sweep of a line along the axis: the circle against the wall's cylinder (the analytic closed
+  form), each point placed on the wall at every turn the face's window holds.
+- `scx_make::sweep_screw_faces::read` accepts a circle square to the axis on a plane front
+  piece. A half rod beside the axis screwed now builds: 6 pi at 90 degrees rising 1 (the
+  pin's 18.849555921539), and the truth `pi r^2 h / 2 + theta 2 a r h + |rise| pi r^2 / 2` to
+  12 digits at other sizes, angles and either way (12 variants probed, 3 in the test).
+- Left (PF1917 remainder): an arc on a curved front piece (the rod's side beside the axis, a
+  bore) stays refused up front (ScrewFace). With the refusal lifted, helical milling of the
+  rod meets `SsiPair` (Unresolved) between its two pieces' walls on the shared rim, the bored
+  block `SsiPair` (DegenerateForm) between two procedural walls: scx-ssi work.
+- Pin route: the pin reads these walls through their BSpline nets; scx reads them by their
+  definitions (closed forms), so no net is searched for these pairs.
+- Cost: half rod, 90 degrees rising 1, op only (with the volume): scx 8.248e9 instructions
+  against the pin's 8.618e9 (its probe also computes the area): 0.96x. Main refused up front.
+- Test changed: `screw_boolean::a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact`
+  now also accepts `Unsupported(SsiPair)`: the disc's rim is a level circle, so its wall is read
+  in closed form and the refusal moves on to the walls' meeting (the test's doc: build or
+  refuse by name, never a Defect).
+- sampled: none. retries: none. slow-downs: the groove-cut refusal above runs further before it
+  refuses (test 0.7-2.6 s on the branch; main's cost not measured). solidcore bugs: none.
+  pin-shape: none.
 ## ledger-ops-8 slice 3 as built (12-06, area-ledger-ops-8-3): split cuts that touch or share a stretch off a plane
 
 - `solidcore_ops::split::cut_face` (partial; ops-6 left this). Two tools' cuts on a curved face whose meet in uv stays singular were `SplitUnsupported::Crossing`. The pin, in `merge_curves_on_surface`, classifies each curve against the face's others in 3D, never in uv. `scx_boolean::split_faces::crossed` now decides circle pairs and line pairs off a plane in space first, from the geometry (a route chosen up front, not a retry):
