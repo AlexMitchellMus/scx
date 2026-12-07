@@ -88,7 +88,7 @@ use scx_num::jet::Jet2;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Place, PlanarError, Region, Segment};
 use scx_surface::{Plane, Surface};
@@ -99,6 +99,9 @@ use crate::loops::{draft_plane_loops, plane_loops, plane_point, use_segment};
 use crate::replace::{NewCurve, Work};
 
 mod chain;
+mod itself;
+
+pub(crate) use itself::resolve_loops_crossing_themselves;
 
 /// The result kind of [`resolve_crossing_loops`]: its report has nothing besides its work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,17 +186,36 @@ pub(crate) fn draft_loop_crosses_itself(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, LocalError> {
+    Ok(!self_crossings(face, res, budget, stop, true)?.is_empty())
+}
+
+/// Where two edges of curved face `face`'s first loop cross, as
+/// [`draft_loop_crosses_itself`] finds them: each crossing's point (on the first edge's curve)
+/// and both edges with their parameters there; only the first found when `first`. Empty for
+/// a plane face and for one with an edge whose curve is not yet written.
+///
+/// # Errors
+///
+/// As [`draft_loop_crosses_itself`].
+fn self_crossings(
+    face: Face<'_, Drafting<'_>>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+    first: bool,
+) -> Result<Vec<Crossing>, LocalError> {
+    let mut out = Vec::new();
     if matches!(face.surface(), Surface::Plane(_)) {
-        return Ok(false);
+        return Ok(out);
     }
     let Some(lp) = face.loops().next() else {
-        return Ok(false);
+        return Ok(out);
     };
     let tol = res.approx().mm();
     let mut edges: Vec<(EdgeId, &Curve, Extent1d, [Point3; 2], f64)> = Vec::new();
     for u in lp.uses() {
         let Some(e) = u.edge() else {
-            return Ok(false);
+            return Ok(out);
         };
         if edges.iter().any(|(seen, ..)| *seen == e.id()) {
             continue;
@@ -206,8 +228,8 @@ pub(crate) fn draft_loop_crosses_itself(
         edges.push((e.id(), curve, *interval, ends, acc));
     }
     let sine = fmath::sin(PARALLEL_ANGLE_RAD);
-    for (i, (_, ca, ia, ends_a, acc_a)) in edges.iter().enumerate() {
-        for (_, cb, ib, ends_b, acc_b) in edges.iter().skip(i + 1) {
+    for (i, (ea, ca, ia, ends_a, acc_a)) in edges.iter().enumerate() {
+        for (eb, cb, ib, ends_b, acc_b) in edges.iter().skip(i + 1) {
             let found = match ca.meetings(*ia, cb, *ib, tol, budget, stop) {
                 Ok(m) => m,
                 Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => return Err(e.into()),
@@ -230,12 +252,18 @@ pub(crate) fn draft_loop_crosses_itself(
                 let [db] = cb.jet::<1>(tb, Approach::Above).d;
                 let lengths = da.length() * db.length();
                 if lengths > 0.0 && da.cross(db).length() > sine * lengths {
-                    return Ok(true);
+                    out.push(Crossing {
+                        at: p,
+                        cuts: [(*ea, ta), (*eb, tb)],
+                    });
+                    if first {
+                        return Ok(out);
+                    }
                 }
             }
         }
     }
-    Ok(false)
+    Ok(out)
 }
 
 /// Whether a face's loops, as plane segments outer first, are proved to cross one another.
@@ -361,40 +389,10 @@ fn resolve_face(
         return Ok(None);
     }
 
-    // The cuts, each edge's in rising order: the edge keeps its first piece and each cut
-    // makes a new edge of the rest.
     let mut draft = body.edit();
-    let mut per_edge: BTreeMap<EdgeId, Vec<(f64, usize, usize)>> = BTreeMap::new();
-    for (k, c) in found.iter().enumerate() {
-        for (side, &(e, t)) in c.cuts.iter().enumerate() {
-            per_edge.entry(e).or_default().push((t, k, side));
-        }
-    }
-    let mut at_crossing: Vec<[Option<VertexId>; 2]> = vec![[None; 2]; found.len()];
-    for (&e, cuts) in &mut per_edge {
-        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut rest = e;
-        for &(t, k, side) in cuts.iter() {
-            let Ok((v, next)) = draft.split_edge(rest, t) else {
-                return Ok(None);
-            };
-            if let Some(slot) = at_crossing.get_mut(k).and_then(|s| s.get_mut(side)) {
-                *slot = Some(v);
-            }
-            rest = next;
-        }
-    }
-    // Each crossing one vertex of both loops.
-    let mut crossing_vertices: Vec<VertexId> = Vec::with_capacity(found.len());
-    for (c, vs) in found.iter().zip(&at_crossing) {
-        let [Some(keep), Some(gone)] = *vs else {
-            return Ok(None);
-        };
-        merge_into(&mut draft, gone, keep)?;
-        let v = draft.vertex_mut(keep).ok_or_else(|| absent(keep.into()))?;
-        v.point = c.at;
-        crossing_vertices.push(keep);
-    }
+    let Some(crossing_vertices) = cut_at(&mut draft, &found)? else {
+        return Ok(None);
+    };
 
     // 2. Stretches, by the winding just left of each.
     let record = draft
@@ -873,21 +871,67 @@ fn resolve_face(
     Ok(Some(Done::new(made, changes, Report::empty(calls))))
 }
 
+/// Each edge of `draft` cut at the crossings `found`, and each crossing made one vertex of
+/// both passes, at its point: the vertices, in `found`'s order. `None` where an edge does not
+/// split there.
+fn cut_at(draft: &mut Draft, found: &[Crossing]) -> Result<Option<Vec<VertexId>>, LocalError> {
+    // The cuts, each edge's in rising order: the edge keeps its first piece and each cut
+    // makes a new edge of the rest.
+    let mut per_edge: BTreeMap<EdgeId, Vec<(f64, usize, usize)>> = BTreeMap::new();
+    for (k, c) in found.iter().enumerate() {
+        for (side, &(e, t)) in c.cuts.iter().enumerate() {
+            per_edge.entry(e).or_default().push((t, k, side));
+        }
+    }
+    let mut at_crossing: Vec<[Option<VertexId>; 2]> = vec![[None; 2]; found.len()];
+    for (&e, cuts) in &mut per_edge {
+        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut rest = e;
+        for &(t, k, side) in cuts.iter() {
+            let Ok((v, next)) = draft.split_edge(rest, t) else {
+                return Ok(None);
+            };
+            if let Some(slot) = at_crossing.get_mut(k).and_then(|s| s.get_mut(side)) {
+                *slot = Some(v);
+            }
+            rest = next;
+        }
+    }
+    // Each crossing one vertex of both loops.
+    let mut crossing_vertices: Vec<VertexId> = Vec::with_capacity(found.len());
+    for (c, vs) in found.iter().zip(&at_crossing) {
+        let [Some(keep), Some(gone)] = *vs else {
+            return Ok(None);
+        };
+        merge_into(draft, gone, keep)?;
+        let v = draft.vertex_mut(keep).ok_or_else(|| absent(keep.into()))?;
+        v.point = c.at;
+        crossing_vertices.push(keep);
+    }
+    Ok(Some(crossing_vertices))
+}
+
 /// The direction loop `lp`'s use `u` runs at its vertex `at` (its start when `leaving`, its
 /// end otherwise), along its sense, in the plane's frame `fr`.
 fn use_direction(draft: &Draft, fr: &Frame, u: &EdgeUse, leaving: bool) -> Option<Vec2> {
-    let g = draft.edge(u.edge)?.geometry();
+    let d = use_tangent(draft, u.edge, u.sense, leaving)?;
+    Some(Vec2::new(d.dot(fr.x().as_vec()), d.dot(fr.y().as_vec())))
+}
+
+/// The tangent a use of edge `e` in `sense` runs with at its start (when `leaving`) or its
+/// end, along its sense.
+fn use_tangent(draft: &Draft, e: EdgeId, sense: Sense, leaving: bool) -> Option<Vec3> {
+    let g = draft.edge(e)?.geometry();
     let EdgeShape::Curve { curve, interval } = &g.shape else {
         return None;
     };
-    let forward = u.sense == Sense::Forward;
+    let forward = sense == Sense::Forward;
     let (t, from) = if forward == leaving {
         (interval.min(), Approach::Above)
     } else {
         (interval.max(), Approach::Below)
     };
-    let d = curve.jet::<1>(t, from).d[0] * u.sense.sign();
-    Some(Vec2::new(d.dot(fr.x().as_vec()), d.dot(fr.y().as_vec())))
+    Some(curve.jet::<1>(t, from).d[0] * sense.sign())
 }
 
 /// Whether use `u` lies left of loop `j` where they cross: at its start, the side it leaves
@@ -1137,7 +1181,7 @@ fn lens_kind(
     draft: &Draft,
     f: FaceId,
     lp: &[Stretch],
-    outward: scx_num::vector3d::Vec3,
+    outward: Vec3,
     moved: &BTreeSet<FaceId>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1258,12 +1302,7 @@ fn lens_kind(
 /// `into`, enclosed in rounded interval arithmetic ([`Jet2`] through the kind's ring
 /// evaluator). `None` where the enclosure holds 0 (a degenerate tie, a plane), or the kind has
 /// no ring evaluator (a NURBS or procedural surface).
-fn bend_side(
-    surface: &Surface,
-    uv: Point2,
-    into: scx_num::vector3d::Vec3,
-    outward: scx_num::vector3d::Vec3,
-) -> Option<f64> {
+fn bend_side(surface: &Surface, uv: Point2, into: Vec3, outward: Vec3) -> Option<f64> {
     // `into` in uv: the least-squares solution of `J w = into`. Any uv direction whose image
     // runs into the wall serves: the rise's sign does not depend on its length.
     let jet = surface.jet::<1>(uv, [Approach::Above; 2]);
@@ -1319,7 +1358,7 @@ fn meet(
     named: EdgeId,
     ends: [VertexId; 2],
     sides: [f64; 2],
-    outward: scx_num::vector3d::Vec3,
+    outward: Vec3,
 ) -> Result<Met, LocalError> {
     let corners = work.work_box(&BTreeSet::new())?;
     // A meet the section does not certify (walls all but tangent) is a lens not built: the
@@ -1463,7 +1502,7 @@ fn meet_along(
     named: EdgeId,
     ends: [VertexId; 2],
     side: f64,
-    outward: scx_num::vector3d::Vec3,
+    outward: Vec3,
 ) -> Result<Met, LocalError> {
     let corners = work.work_box(&BTreeSet::new())?;
     let (Some(a), Some(b)) = (draft.vertex(ends[0]), draft.vertex(ends[1])) else {
