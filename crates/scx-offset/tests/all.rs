@@ -18,6 +18,7 @@ mod near_records;
 mod nurbs_revolution_route;
 mod offset_apex;
 mod offset_blends;
+mod offset_by_shell;
 mod offset_chamfer_corners;
 mod offset_closed_net;
 mod offset_closes;

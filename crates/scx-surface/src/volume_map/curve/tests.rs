@@ -257,6 +257,44 @@ fn an_arc_off_the_rules_is_fitted_within_its_bound() {
     }
 }
 
+/// A whole circle's fit leaves and reaches its seam along the map's image of the circle's
+/// tangent there, so it runs on smoothly through the seam as the circle does (row PF1877: a
+/// wrapped pocket's floor circle turned 1.4e-4 rad through its seam, and a round along it
+/// could not close on itself).
+#[test]
+fn a_whole_circle_is_fitted_smooth_through_its_seam() {
+    let m = bend(world(), 4.0);
+    let cf = Frame::new(
+        p(3.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let c = Curve::Circle(Circle::new(cf, mm(1.0), Sense::Forward).unwrap());
+    let over = span(0.0, 2.0 * PI);
+    for aim in [1e-3, 1e-6] {
+        let fit = assert_fitted(&m, &c, over, aim);
+        let tangent = |t: f64, side: Approach| {
+            let d = fit.curve.jet::<1>(t, side).d[0];
+            d * (1.0 / d.length())
+        };
+        let want = {
+            let jet = c.jet::<1>(0.0, Approach::Above);
+            let d = m.push(jet.point, jet.d[0]);
+            d * (1.0 / d.length())
+        };
+        for got in [
+            tangent(over.min(), Approach::Above),
+            tangent(over.max(), Approach::Below),
+        ] {
+            assert!(
+                got.cross(want).length() <= 1e-12 && got.dot(want) > 0.0,
+                "aim {aim}: {got:?} against {want:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn unbend_rules() {
     let d = 2.0;

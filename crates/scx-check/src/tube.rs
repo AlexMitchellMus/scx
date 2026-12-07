@@ -36,7 +36,8 @@
 //! proves outside ([`Face::side_of_cell`]) holds none of the face; otherwise a point of each
 //! piece (a curve's middle, a cell's centre the region proves inside), enclosed, gives an
 //! upper bound, and one within the allowance is contact. Else the piece with the larger box
-//! is split (a span in halves, a cell in quarters). A pair that cannot be split, a box that
+//! is split (a span in halves, a cell across its longer side in space, [`cell_halves`]). A
+//! pair that cannot be split, a box that
 //! cannot be had, the pair cap ([`PAIRS`]) and the budget leave the pair undecided, never
 //! clear: nothing is sampled into a pass. The pin's separate drop-point, trimmed-face
 //! classification, surface-cell, plane-cell and curve-interval proofs are this one search.
@@ -52,8 +53,9 @@ use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_surface::Bracket;
+use scx_surface::{Bracket, Surface};
 
 use crate::error::CheckError;
 use crate::findings::{Finding, Scope, Undecided, Why};
@@ -231,8 +233,8 @@ impl Piece<'_> {
         matches!(self, Self::Cell(f, cell) if f.side_of_cell(cell) == Some(UvSide::Outside))
     }
 
-    /// The halves of a span, the quarters of a cell; none for a point or a piece too small
-    /// to cut.
+    /// The halves of a span, a cell's halves ([`cell_halves`]); none for a point or a piece
+    /// too small to cut.
     fn split(self) -> Vec<Self> {
         match self {
             Self::Point(_) => Vec::new(),
@@ -244,23 +246,67 @@ impl Piece<'_> {
                     Vec::new()
                 }
             }
-            Self::Cell(f, cell) => {
-                let (lo, mid, hi) = (cell.min(), cell.mid(), cell.max());
-                if !(lo.x < mid.x && mid.x < hi.x && lo.y < mid.y && mid.y < hi.y) {
-                    return Vec::new();
-                }
-                let mut out = Vec::with_capacity(4);
-                for (u0, u1) in [(lo.x, mid.x), (mid.x, hi.x)] {
-                    for (v0, v1) in [(lo.y, mid.y), (mid.y, hi.y)] {
-                        if let Some(c) = Extent2d::from_bounds(u0, v0, u1, v1) {
-                            out.push(Self::Cell(f, c));
-                        }
-                    }
-                }
-                out
+            Self::Cell(f, cell) => cell_halves(f.surface(), cell)
+                .into_iter()
+                .map(|c| Self::Cell(f, c))
+                .collect(),
+        }
+    }
+}
+
+/// A cell's sides measured in space (the pin's `polygon_lengths`, #26354, which reads the
+/// piece's control polygon): the polylines through the surface's points at the cell's lower,
+/// middle and upper parameter of one direction, along its middle line of the other (u across,
+/// then v along; five points, the centre shared). They depend only on the points' distances
+/// from one another, so a cell is measured the same wherever the body sits and however it is
+/// turned. `None` where a point is not finite.
+fn side_lengths(surface: &Surface, cell: Extent2d) -> Option<(f64, f64)> {
+    let (lo, mid, hi) = (cell.min(), cell.mid(), cell.max());
+    let at = |u: f64, v: f64| {
+        let p = surface.point(Point2::new(u, v));
+        [p.x, p.y, p.z].iter().all(|c| c.is_finite()).then_some(p)
+    };
+    let centre = at(mid.x, mid.y)?;
+    let line = |a: Point3, c: Point3| (centre - a).length() + (c - centre).length();
+    let across_u = line(at(lo.x, mid.y)?, at(hi.x, mid.y)?);
+    let along_v = line(at(mid.x, lo.y)?, at(mid.x, hi.y)?);
+    Some((across_u, along_v))
+}
+
+/// The cells a cell is split into (the pin's `surface_cell_halves`, #26354): halved across
+/// its longer side in space ([`side_lengths`]), or in four where the sides are equal or not
+/// known; none where a side to halve is too narrow to have a middle. A long narrow cell (a
+/// strip along a helix, a long tube) is cut along its length only: halving its narrow side as
+/// well doubles the cells near a point at each level for nothing, and turned off the axes such
+/// a cell's box stays wide until its length is cut, so a search within its pairs in place
+/// would run out of them after a rigid motion. Any split is sound; this one decides how fast
+/// the boxes shrink.
+fn cell_halves(surface: &Surface, cell: Extent2d) -> Vec<Extent2d> {
+    let (lo, mid, hi) = (cell.min(), cell.mid(), cell.max());
+    let (split_u, split_v) = match side_lengths(surface, cell) {
+        Some((across_u, along_v)) => (across_u >= along_v, along_v >= across_u),
+        None => (true, true),
+    };
+    if (split_u && !(lo.x < mid.x && mid.x < hi.x)) || (split_v && !(lo.y < mid.y && mid.y < hi.y))
+    {
+        return Vec::new();
+    }
+    let halves = |split: bool, lo: f64, mid: f64, hi: f64| {
+        if split {
+            vec![(lo, mid), (mid, hi)]
+        } else {
+            vec![(lo, hi)]
+        }
+    };
+    let mut out = Vec::with_capacity(4);
+    for (u0, u1) in halves(split_u, lo.x, mid.x, hi.x) {
+        for &(v0, v1) in &halves(split_v, lo.y, mid.y, hi.y) {
+            if let Some(c) = Extent2d::from_bounds(u0, v0, u1, v1) {
+                out.push(c);
             }
         }
     }
+    out
 }
 
 fn ivl3(p: Point3) -> Point3<Ivl> {
@@ -616,6 +662,97 @@ fn tube(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Vec3;
+
+    /// The pin's #26354 wall: a round wall of radius 2 and length 100 about the z axis of the
+    /// frame through `(12.3, -45.6, 78.9)` turned `turn` degrees about x (0: the axes'), and a
+    /// map from the wall's own coordinates to space.
+    fn long_wall(turn: f64) -> (Brep, scx_brep::FaceId, impl Fn(Vec3) -> Point3) {
+        let t = turn.to_radians();
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        let z = Vec3::new(0.0, -s, c);
+        let origin = Point3::new(12.3, -45.6, 78.9);
+        let frame = Frame::new(origin, z, Vec3::X).unwrap();
+        let y = z.cross(Vec3::X);
+        let made = scx_testkit::bodies::made::cylinder(
+            &frame,
+            Length::from_mm(2.0),
+            Length::from_mm(100.0),
+            &Document::default(),
+        )
+        .unwrap();
+        let wall = made.faces.wall;
+        (made.body, wall, move |p: Vec3| {
+            origin + Vec3::X * p.x + y * p.y + z * p.z
+        })
+    }
+
+    /// The pin's #26354 test (`a_ball_clear_of_a_long_round_wall_stays_clear_when_both_are_turned_and_moved`):
+    /// a point 0.01 outside the long wall halfway along is proved clear of it at 0.009 and
+    /// within it at 0.011, in place and with the wall and the point turned 37 degrees and
+    /// moved. A cell cut in four every time ran out of pairs turned.
+    #[test]
+    fn a_ball_clear_of_a_long_round_wall_stays_clear_when_both_are_turned_and_moved() {
+        let stop = Stop::new();
+        for turn in [0.0, 37.0] {
+            let (body, wall, place) = long_wall(turn);
+            let face = body.face(wall).unwrap();
+            let centre = Piece::Point(place(Vec3::new(0.0, 2.01, 50.0)));
+            let piece = whole_face(face).unwrap();
+            let mut budget = Budget::new(100_000);
+            let c = contact(centre, piece, 0.009, &mut budget, &stop).unwrap();
+            assert!(matches!(c, Contact::Clear), "{turn}: {c:?}");
+            let c = contact(centre, piece, 0.011, &mut budget, &stop).unwrap();
+            assert!(matches!(c, Contact::Within(_)), "{turn}: {c:?}");
+        }
+    }
+
+    /// The pin's #26354 test (`an_edge_tube_clear_of_a_long_round_wall_stays_clear_when_both_are_turned_and_moved`):
+    /// a straight edge 2 long parallel to the long wall and 0.1 outside it halfway along is
+    /// proved clear of it at 0.05 and within it at 0.11, in place and turned 37 degrees and
+    /// moved with the wall.
+    #[test]
+    fn an_edge_tube_clear_of_a_long_round_wall_stays_clear_when_both_are_turned_and_moved() {
+        let stop = Stop::new();
+        for turn in [0.0, 37.0] {
+            let (body, wall, place) = long_wall(turn);
+            let face = body.face(wall).unwrap();
+            let line = Curve::Line(
+                scx_curve::Line::through(
+                    place(Vec3::new(0.0, 2.1, 49.0)),
+                    place(Vec3::new(0.0, 2.1, 51.0)),
+                )
+                .unwrap(),
+            );
+            let span = Piece::Span(&line, 0.0, 1.0);
+            let piece = whole_face(face).unwrap();
+            let mut budget = Budget::new(100_000);
+            let c = contact(span, piece, 0.05, &mut budget, &stop).unwrap();
+            assert!(matches!(c, Contact::Clear), "{turn}: {c:?}");
+            let c = contact(span, piece, 0.11, &mut budget, &stop).unwrap();
+            assert!(matches!(c, Contact::Within(_)), "{turn}: {c:?}");
+        }
+    }
+
+    /// A cell is halved across its longer side in space only, and in four where the sides
+    /// match: the long wall's whole cell (a turn round, 4 r = 8 by the three-point polyline,
+    /// against 100 along) is cut along its length, whatever its placement.
+    #[test]
+    fn a_long_cell_is_halved_along_its_length_only() {
+        for turn in [0.0, 37.0] {
+            let (body, wall, _) = long_wall(turn);
+            let face = body.face(wall).unwrap();
+            let cell = face.uv_box().unwrap();
+            let halves = cell_halves(face.surface(), cell);
+            assert_eq!(halves.len(), 2, "{turn}");
+            for h in &halves {
+                assert_eq!(h.min().x, cell.min().x, "{turn}");
+                assert_eq!(h.max().x, cell.max().x, "{turn}");
+            }
+        }
+    }
 
     #[test]
     fn boxes_apart_are_clear_and_a_shared_point_is_contact() {
