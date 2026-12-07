@@ -281,6 +281,7 @@ fn solid(
     let rule = Rule {
         solid: &never,
         faces: Faces::Where(&closure),
+        merge: scx_brep::op::MergeFaces::KeepOperandEdges,
     };
     let (done, (found, ff)) = staged(body, tool, &rule, &Incidences::NONE, cx)?;
     let ops = Operands { a: body, b: tool };

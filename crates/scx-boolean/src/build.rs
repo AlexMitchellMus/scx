@@ -33,6 +33,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_brep::op::MergeFaces;
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide,
@@ -537,7 +538,7 @@ fn selected(
     // A wall or a lamina: the result is not one manifold solid, and its shells are found
     // over cells.
     let cellular = kept.values().any(|k| k.both.is_some());
-    let absorbed = merge(ops, &mut m, &mut kept, doc, budget, stop)?;
+    let absorbed = merge(ops, &mut m, &mut kept, rule.merge, doc, budget, stop)?;
     edges(&mut m, cellular, ops.a.resolution().zone().mm())?;
     // A touch inside a face (stage 4 records no other) where both faces keep a piece: the
     // result meets itself at that point, a lone vertex in the face. Written before edges
@@ -641,10 +642,21 @@ const fn defect() -> BooleanError {
 type Absorbed = BTreeMap<FaceId, (FaceId, Side, FaceId)>;
 
 /// Merges the kept faces that are one face, returning the faces absorbed.
+///
+/// With [`MergeFaces::KeepOperandEdges`] two pieces of different faces of one operand stay
+/// apart across the edge between them (`PF1686`): two faces of one operand meet only along
+/// that operand's own edges, so the edge is one the operand had (a split drawn on purpose, an
+/// imported edge). The pin likewise tests only edges with a mate in the other operand
+/// (`boolean_post_process`, `check_all_edges` false). Such an edge inside a group the
+/// operation's own merges join (both its faces merged with one flush face of the other
+/// operand) is a slit of the merged face and goes with the group's other inner edges, as the
+/// pin's slit pass (WR-304) takes it.
+#[allow(clippy::too_many_arguments)]
 fn merge(
     ops: Operands<'_>,
     m: &mut Imprint,
     kept: &mut BTreeMap<FaceId, Kept>,
+    across: MergeFaces,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -699,6 +711,9 @@ fn merge(
             if !seam() {
                 set.join(f0.face, f1.face);
             }
+            continue;
+        }
+        if k0.side == k1.side && across == MergeFaces::KeepOperandEdges {
             continue;
         }
         // On one surface, the material lies on one side where the natural normals agree and

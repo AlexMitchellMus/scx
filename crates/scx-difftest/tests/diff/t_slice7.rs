@@ -743,6 +743,7 @@ fn cases_combine_given() -> Vec<Case7> {
                 let rule = Rule {
                     solid: &|m| m == scx_boolean::Membership::A || m == scx_boolean::Membership::B,
                     faces: scx_boolean::Faces::Boundary,
+                    merge: scx_brep::op::MergeFaces::KeepOperandEdges,
                 };
                 done(
                     "combine-symmetric-difference",

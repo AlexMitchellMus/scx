@@ -28,7 +28,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use scx_brep::op::{Cx, Done, Outcome, Report};
+use scx_brep::op::{Cx, Done, MergeFaces, Outcome, Report};
 use scx_brep::{Brep, Changes, Draft, Operand, RegionId};
 
 use crate::boolean::{Meet, NoItems, meet, same_document};
@@ -123,6 +123,7 @@ fn in_some(m: Membership) -> bool {
 const WALLS: Rule<'static> = Rule {
     solid: &in_some,
     faces: Faces::Walls,
+    merge: MergeFaces::KeepOperandEdges,
 };
 
 fn number(i: usize) -> Operand {

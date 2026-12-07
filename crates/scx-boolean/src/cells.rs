@@ -25,6 +25,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_brep::op::MergeFaces;
 use scx_brep::{
     Brep, Document, EdgeGeom, EdgeShape, EdgeUse, Entity, FaceId, Fin, LoopRecord, Origin,
     RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
@@ -127,12 +128,18 @@ pub struct Rule<'r> {
     pub solid: &'r dyn Fn(Membership) -> bool,
     /// The faces kept beyond the boundary.
     pub faces: Faces<'r>,
+    /// Whether two kept faces of one operand on one surface merge across that operand's own
+    /// edge between them (`PF1686`): by default they stay apart, as the pin keeps every edge
+    /// with no mate in the other operand. Faces of two operands brought onto one surface merge
+    /// either way.
+    pub merge: MergeFaces,
 }
 
 impl core::fmt::Debug for Rule<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Rule")
             .field("faces", &self.faces)
+            .field("merge", &self.merge)
             .finish_non_exhaustive()
     }
 }
@@ -165,7 +172,11 @@ impl Rule<'static> {
             BooleanOp::Intersect => &intersect,
             BooleanOp::Subtract => &subtract,
         };
-        Self { solid, faces }
+        Self {
+            solid,
+            faces,
+            merge: MergeFaces::KeepOperandEdges,
+        }
     }
 }
 

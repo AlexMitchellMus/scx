@@ -154,6 +154,7 @@ fn spelt_rules_are_the_booleans() {
             let rule = Rule {
                 solid,
                 faces: Faces::Boundary,
+                merge: scx_brep::op::MergeFaces::KeepOperandEdges,
             };
             let got = built(&a, &b, &rule, doc);
             let pin = op(&a, &b, which, doc).unwrap().body;
@@ -300,6 +301,7 @@ fn overlapping_boxes_cell_by_cell() {
     let rule = Rule {
         solid: &xor,
         faces: Faces::Boundary,
+        merge: scx_brep::op::MergeFaces::KeepOperandEdges,
     };
     let body = built(&a, &b, &rule, doc);
     near(volume(&body), 3.5, 1e-12);
@@ -343,6 +345,7 @@ fn section(a: &Brep, b: &Brep, doc: Document) -> Brep {
     let rule = Rule {
         solid: &never,
         faces: Faces::Where(&inside_a),
+        merge: scx_brep::op::MergeFaces::KeepOperandEdges,
     };
     built(a, b, &rule, doc)
 }

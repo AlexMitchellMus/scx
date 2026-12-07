@@ -61,6 +61,7 @@ mod relations;
 mod shell_cut_ball;
 mod shell_drilled_tip;
 mod shell_holes_through_rim;
+mod shell_keeps_splits;
 mod shell_open_features;
 mod shell_open_smooth;
 mod shell_periodic_seam;
