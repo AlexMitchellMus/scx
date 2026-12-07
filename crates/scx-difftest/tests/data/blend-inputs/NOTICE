@@ -1,0 +1,10 @@
+Fillet inputs, converted once with the pin
+
+`brepForFillet2.json.gz`: the SMLib test file `Fillet/brepForFillet2.smb` (the pin's
+`upstream/TestFiles/pt_TestFiles`), copyright NVIDIA CORPORATION & AFFILIATES, licensed under the
+Apache License, Version 2.0. It was read by the pinned solidcore (commit
+303f9282760cc997129e377f9afa507d9be500b9) and written as the pin's B-rep record the way
+`crates/scx-pin-record/examples/smb_to_record.rs` writes one, with an `edges` list beside
+`faces` (`edges[i]` is the record edge of the pin's `i`th edge, the order the pin's fillet cases
+select by). The SMLib file format itself is not read by scx (Brett 12-04). Read by
+`t_blend_inputs`. Do not edit.
