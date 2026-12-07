@@ -60248,3 +60248,11 @@ sampled: none. retries: none. slow-downs: `pinch_at` now inverts the vertex onto
 - `fillet_geom::p4::create_uv_curve` -> replaced: a wrapper of `create_uv_curve_on_face` (replaced), whose callers are replaced by scx's corner events; the plane branch the 3x2 ribs need is `mixed::three_two::rib_plane` (PF1683).
 - tests: scx-blend `open_round_seam::a_bore_rim_round_beside_the_seam_builds_the_pin_s_body` (pin test ported). Removed: none.
 - sampled: none new. retries: none (the pin's run-first retry is not ported; scx's up-front turn stays). slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-63 slice 1 as built (12-07, area-ledger-blend63-1): PF1844, the tube joint across a chamfer crease rounds at every size the pin builds
+
+- Pin first: the pin (303f928276, `blend`, `Corners::Filled`) on its copy of the part (`16654-fillet-tube-joint-across-a-chamfer-crease-r1`, body `b17`, the joint picked as the case picks it) builds the joint's round at 0.25, 0.5, 0.75 and 1, each 7 faces, 14 edges, 9 vertices, adding 0.0967455233, 0.3814910307, 0.8468339066 and 1.4863368564.
+- scx on main (e06af883e): the r=0.5 `RibTrace` refusal on the chamfer cone recorded under PF1819 is gone; scx builds all four sizes on its own copy of the part (`tube_across_crease.rs`, made by scx's makers and Boolean), each a sound solid with one round face, adding the pin's volumes to within 2e-10 (relative 5e-10). Not bisected to the commit that cleared it (the rib end and cut code in `geom.rs` changed under PF1906, PF1957, #19144 and PF1990 since PF1819).
+- No code change. Test: scx-blend `tube_across_crease::the_joint_s_half_round_builds_as_the_pin_s_adding_its_volume` (new, r 0.5 only to keep its time down; check Full, Solid, one made face, the added volume against the pin's within four volume accuracies; the other sizes were run once by hand, matching to 2e-10). The file's header no longer says scx refuses the round. None removed.
+- Cost (instructions:u, one pinned core, best of 3, op only = run less the run without the blend): r 0.5 scx 9.92G vs pin 9.51G (1.04x); r 1 scx 9.54G vs pin 12.36G (0.77x).
+- sampled: none new. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
