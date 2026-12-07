@@ -2279,9 +2279,28 @@ Evidence: scx-local tests/replace.rs `the_pins_step_corner_split_cases_build_at_
 **The pin refuses to turn a block's top over a boss tangent inside the block's side, though the result is a valid solid.** A block `20 x 20 x 10` united with a boss r 5 at (15, 10), z 0..15, tangent inside the side x = 20 along x = 20, y = 10; the top replaced by the plane through (0, 0, 10) turned `t` about x (`scx_local::replace_faces`, the pin's `local_operation`).
 - The truth: the block under the plane and the boss above it, `4000 + 4000 tan t + 25 pi (5 - 10 tan t)` while the plane stays under the boss top: 4673.9403 at 5 degrees, 4111.4579 at -5, 4448.8102 at 1. The vertex at the tangent line stays one vertex, where the turned top meets both walls.
 - The pin (303f928276, probe): refuses all three, `SplitAtEdgeEnd` at plus and minus 5 degrees and `EdgeVanishes` at 1. Its `split_moved_face_pinches` keeps the touch but the walls through it are tangent (the same outward normal), so their offsets never part.
-- scx: builds all three at the truth to 1e-9 (PF1978). Main refused 5 (`LoopsUnchecked`) and gave a defect at 1. At 20 degrees the plane passes over the boss top and both refuse (PF1981).
+- scx: builds all three at the truth to 1e-9 (PF1978). Main refused 5 (`LoopsUnchecked`) and gave a defect at 1. At 20 degrees the plane passes over the boss top: `turned-top-past-boss-top-refused`.
 
 Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_top_turned_over_a_boss_tangent_inside_its_side_keeps_their_vertex` (ledger-brep-3 slice 1, landed by ledger-local-1).
+
+### `turned-top-past-boss-top-refused`
+
+**The pin refuses to turn a block's top past the top of a boss standing on it, though the result is a valid solid.** A block `20 x 20 x 10` united with a boss r 5, z 0..15, at (15, 10) (tangent inside the side x = 20) or at (14, 10); the top replaced by the plane through (0, 0, 10) turned 20 degrees about x (`scx_local::replace_faces`, the pin's `local_operation`). The plane rises past the boss top for y > 5 / tan t = 13.74, so the boss wall's foot crosses its top rim twice.
+- The truth: the block under the plane and the boss above it up to where the plane meets its top. With `s = y - 10` and `s0 = 5 / tan t - 10`, the volume is `4000 + 4000 tan t + (5 - 10 tan t) (s0 sqrt(25 - s0^2) + 25 asin(s0 / 5) + 25 pi / 2) + (2/3) tan t (25 - s0^2)^(3/2)` = 5563.788, the same for both boss positions (the boss stays inside the block's footprint). Simpson across the disk agrees to 1e-4. The wall is cut between the two crossings, where the turned top and the boss top meet along a chord.
+- The pin (303f928276): refuses it, `LoopsCross` from `resolve_crossing_loops_of_face` (its local operation does not cut a curved face's loop that crosses itself).
+- scx: builds a Solid with 8 faces and 12 vertices at the truth to 1e-9 (PF1998, `scx_local::crossing::itself`). Main once built a Solid of 5562.718 (wrong), then refused it `LoopCrossesItself` (PF1981).
+
+Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_top_turned_past_a_tangent_boss_top_cuts_the_wall_where_its_loop_crosses`; scx-local tests/replace.rs `a_top_tilted_past_a_boss_top_cuts_the_wall_where_its_loop_crosses` (ledger-local-2 slice 1).
+
+### `oblique-four-edge-round-refused`
+
+**The pin refuses four rounds on a box cut by an oblique box from r 1.5, though they roll clear of each other (row PF1985, NodeCraft, PR #1 d576c6e8c).** The body is a box `[-20, 20]^3` intersected with the same box turned `Rz(-40.889684781257) Ry(49.3461521149458)` degrees. Its edges on planes (3, 10), (4, 9), (1, 7) and (4, 7) are rounded together with radius r.
+- The truth: each round is the ball rolled between its edge's two planes. At every mesh point off the twelve planes, the point lies within 1e-6 of a round's cylinder (r from the line of the two planes shifted in by r, on the edge's side). Along every edge, 2 r clear of its ends, no point lies in another round's removed region. This holds at r 1, 1.4, 1.5, 1.81, 1.82 and 2. The result is a sound solid under the full check. At r 1 and 1.4, where the pin builds, the volume matches the pin's to 1e-8 (7.588674233 and 14.952887500 removed).
+- The pin (303f928276, probe): refuses r 1.5 to 1.81 with `BlendFailed` 1001 ("a blend past its faces does not sew into the body along its creases and rails"), r 1.82 with `NoRoom`, and r 2 with `TooLarge { 1.8153684597, BandsOverlap }`.
+- scx: builds every size, 16 faces (17.186465504 removed at 1.5, 25.110691532 at 1.81, 30.715117334 at 2). It refused from r 1.5 (`Unrolled { Cap }`) until PF1966's oblique tee (LB51-1).
+- Under Suspected: the truth is a pointwise check of the built surface, not a closed form of the volume.
+
+Evidence: scx-blend tests/convex_turn_walls.rs `the_oblique_four_edge_round_builds_past_the_pins_sizes` (ledger-blend-55 slice 3).
 
 ## Fixed in solidcore
 

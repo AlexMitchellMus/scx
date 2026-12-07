@@ -40,6 +40,15 @@ pub(crate) const PIECES: NurbsSurfaceError = NurbsSurfaceError::Defect {
     why: "the edited lines do not form one net",
 };
 
+/// The point whose coordinates are `f` of `p`'s and `q`'s.
+fn mix<const D: usize>(p: &[f64; D], q: &[f64; D], f: impl Fn(f64, f64) -> f64) -> [f64; D] {
+    let mut out = [0.0; D];
+    for ((o, x), y) in out.iter_mut().zip(p).zip(q) {
+        *o = f(*x, *y);
+    }
+    out
+}
+
 impl<const D: usize> NurbsSurface<D> {
     /// The same surface with the knot `t` of `axis` inserted `times` times (the pin's
     /// `srf_tool::insert_knot`; A5.3, Boehm's insertion on each line of the net along
@@ -174,6 +183,126 @@ impl<const D: usize> NurbsSurface<D> {
             }
         }
         Ok((s, bound))
+    }
+
+    /// [`Self::extended_bounded`] keeping a ruled direction ruled (row PF1999): along a
+    /// direction of degree 1 with two lines across ([`Self::ruling_pairs`], an extrusion's
+    /// sweep), each ruling is continued as itself, the one segment of its two control points
+    /// over the grown span, its new ends the segment's points at the span's ends, instead of
+    /// a knot at each old end and a line more past it. The other direction is continued by
+    /// [`Self::extended_bounded`] first. The net stays two lines across, so an extrusion stays
+    /// one that [`Self::extrusion_within`] reads.
+    ///
+    /// A ruling's new end at `x` is `a P0 + b P1`, `a = (s1 - x) / (s1 - s0)`,
+    /// `b = (x - s0) / (s1 - s0)` over the old span `[s0, s1]`: on the homogeneous points, or,
+    /// where the pair's weights are one value, on the Cartesian points with that weight kept,
+    /// which is the same point (an extrusion's pairs keep one weight each). The bound is
+    /// [`Self::extended_bounded`]'s times `|a| + |b|`, plus the interpolation's rounding:
+    /// how far each control coordinate is from the exact segment's ends.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::extended_bounded`]; [`NurbsSurfaceError::Edit`] with
+    /// [`NurbsError::Weight`] where a continued weight is not positive.
+    pub fn extended_ruled_bounded(&self, to: Extent2d) -> Result<(Self, f64)> {
+        if self.ruling_pairs().is_none() {
+            return self.extended_bounded(to);
+        }
+        let ruled = if self.degree(ParamAxis::U) == 1 && self.points().nrows() == 2 {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        };
+        let d = self.domain();
+        let (have, want) = match ruled {
+            ParamAxis::U => (d.x_interval(), to.x_interval()),
+            ParamAxis::V => (d.y_interval(), to.y_interval()),
+        };
+        let edit = |cause| NurbsSurfaceError::Edit { axis: ruled, cause };
+        // the other direction first, the ruled one kept to its own span
+        let other = match ruled {
+            ParamAxis::U => Extent2d::from_bounds(have.min(), to.y_min(), have.max(), to.y_max()),
+            ParamAxis::V => Extent2d::from_bounds(to.x_min(), have.min(), to.x_max(), have.max()),
+        }
+        .ok_or_else(|| edit(NurbsError::EmptyDomain { at: want.min() }))?;
+        let (s, bound) = self.extended_bounded(other)?;
+        let (lo, hi) = (want.min().min(have.min()), want.max().max(have.max()));
+        if lo == have.min() && hi == have.max() {
+            return Ok((s, bound));
+        }
+        let (s0, s1) = (have.min(), have.max());
+        let factors = |x: f64| ((s1 - x) / (s1 - s0), (x - s0) / (s1 - s0));
+        let reach = [lo, hi].map(|x| {
+            let (a, b) = factors(x);
+            a.abs() + b.abs()
+        });
+        let reach = reach[0].max(reach[1]);
+        if !reach.is_finite() {
+            return Err(edit(NurbsError::EmptyDomain { at: lo }));
+        }
+        let pairs = s.ruling_pairs().ok_or(PIECES)?;
+        let mut points = s.points().clone();
+        let mut weights = s.weights().cloned();
+        let mut largest = 0.0f64;
+        for [p, q] in pairs {
+            let (p0, p1) = (
+                *s.points().get(p.0, p.1).ok_or(PIECES)?,
+                *s.points().get(q.0, q.1).ok_or(PIECES)?,
+            );
+            let (w0, w1) = match s.weights() {
+                Some(w) => (
+                    *w.get(p.0, p.1).ok_or(PIECES)?,
+                    *w.get(q.0, q.1).ok_or(PIECES)?,
+                ),
+                None => (1.0, 1.0),
+            };
+            let mut ends = [(p0, w0); 2];
+            for (end, x) in ends.iter_mut().zip([lo, hi]) {
+                let (a, b) = factors(x);
+                *end = if w0 == w1 {
+                    (mix(&p0, &p1, |x, y| a * x + b * y), w0)
+                } else {
+                    let w = a * w0 + b * w1;
+                    if !(w.is_finite() && w > 0.0) {
+                        return Err(edit(NurbsError::Weight {
+                            index: p.0.max(p.1),
+                            weight: w,
+                        }));
+                    }
+                    (mix(&p0, &p1, |x, y| (a * w0 * x + b * w1 * y) / w), w)
+                };
+                largest = largest.max(
+                    w0.abs().max(w1.abs())
+                        * p0.iter().chain(&p1).fold(1.0f64, |m, x| m.max(x.abs())),
+                );
+            }
+            for ((i, j), (pt, w)) in [p, q].into_iter().zip(ends) {
+                if !pt.iter().all(|x| x.is_finite()) {
+                    return Err(edit(NurbsError::PointNotFinite { index: i.max(j) }));
+                }
+                *points.row_mut(i).and_then(|r| r.get_mut(j)).ok_or(PIECES)? = pt;
+                if let Some(ws) = weights.as_mut() {
+                    *ws.row_mut(i).and_then(|r| r.get_mut(j)).ok_or(PIECES)? = w;
+                }
+            }
+        }
+        let knots = KnotVector::new(1, vec![lo, lo, hi, hi]).map_err(edit)?;
+        let (u, v) = match ruled {
+            ParamAxis::U => (knots, s.knot_vector(ParamAxis::V).clone()),
+            ParamAxis::V => (s.knot_vector(ParamAxis::U).clone(), knots),
+        };
+        let mut periods = s.periods();
+        if let Some(p) = periods.get_mut(match ruled {
+            ParamAxis::U => 0,
+            ParamAxis::V => 1,
+        }) {
+            *p = None;
+        }
+        let grown = Self::new(u, v, points, weights)?.with_periods_of(periods);
+        // each new coordinate is a combination of two old ones with factors summing in size
+        // to `reach`, rounded in the factors, the products, the sum and the division
+        let rounding = 16.0 * f64::EPSILON * reach * largest;
+        Ok((grown, reach * bound + rounding))
     }
 
     /// The same surface traversed the other way along `axis`, with that parameter negated:
@@ -1108,5 +1237,57 @@ mod tests {
         let knots = m.knot_vector(ParamAxis::U);
         assert!(knots.breakpoints().any(|k| k == crease));
         assert!(knots.span_count() <= 12);
+    }
+
+    /// Row PF1999: an oblique extrusion of a rational cubic, continued past its domain both
+    /// ways, stays two rulings across, an extrusion within rounding, and is the polynomial
+    /// continuation's surface: the same points over the grown domain.
+    #[test]
+    fn a_continued_extrusion_keeps_its_two_rulings() {
+        let section = scx_nurbs::NurbsCurve::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![
+                [10.0, 0.0, 0.0],
+                [10.0, 5.5, 0.3],
+                [7.0, 9.0, -0.2],
+                [5.5, 10.0, 0.1],
+                [0.0, 10.0, 0.0],
+            ],
+            Some(vec![1.0, 0.7, 1.3, 0.9, 1.0]),
+        )
+        .unwrap();
+        let along = scx_nurbs::NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 0.0, 0.0], [0.3, -0.2, 1.7]],
+            None,
+        )
+        .unwrap();
+        let n = NurbsSurface::translational(&section, &along).unwrap();
+        let to = Extent2d::from_bounds(-0.3, -0.8, 1.25, 1.6).unwrap();
+        let (grown, bound) = n.extended_ruled_bounded(to).unwrap();
+        let exact = n.extended(to).unwrap();
+        assert!(bound < 1e-10, "{bound}");
+        assert_eq!(grown.ruling_pairs().map(|p| p.len()), Some(5 + 2 * 3));
+        let axis = grown.extrusion_within(1e-12).expect("still an extrusion");
+        let d = Vec3::new(0.3, -0.2, 1.7);
+        assert!((axis - d * (1.0 / d.length())).length() < 1e-14, "{axis:?}");
+        let dom = grown.domain();
+        assert_eq!(dom, exact.domain());
+        for i in 0..=12 {
+            for j in 0..=12 {
+                let uv = [
+                    dom.x_min() + (dom.x_max() - dom.x_min()) * f64::from(i) / 12.0,
+                    dom.y_min() + (dom.y_max() - dom.y_min()) * f64::from(j) / 12.0,
+                ];
+                let a = grown.point(uv, [Approach::Above; 2]).unwrap();
+                let b = exact.point(uv, [Approach::Above; 2]).unwrap();
+                let gap = Point3::from(a).distance(Point3::from(b));
+                assert!(gap < 1e-11, "{uv:?}: {gap}");
+            }
+        }
+        // inside its own span the ruled direction is not continued
+        let inside = Extent2d::from_bounds(-0.3, 0.2, 1.25, 0.6).unwrap();
+        let (kept, _) = n.extended_ruled_bounded(inside).unwrap();
+        assert_eq!(kept.knot_vector(ParamAxis::V), n.knot_vector(ParamAxis::V));
     }
 }

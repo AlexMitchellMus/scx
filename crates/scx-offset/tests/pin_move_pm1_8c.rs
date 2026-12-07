@@ -16,7 +16,7 @@
     clippy::panic
 )]
 
-use core::f64::consts::PI;
+use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -29,7 +29,7 @@ use scx_local::{
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
-use scx_num::fmath::{acos, cos, sin, sin_cos, tan};
+use scx_num::fmath::{acos, asin, cos, sin, sin_cos, tan};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -1340,14 +1340,15 @@ fn a_top_turned_over_a_boss_tangent_inside_its_side_keeps_their_vertex() {
     }
 }
 
-/// PF1978 at 20 degrees (PF1981): the turned top rises past the boss top for
+/// PF1978 at 20 degrees (PF1981, PF1998): the turned top rises past the boss top for
 /// y > 5 / tan t = 13.74, so the boss's wall's foot crosses its top rim. The truth (the block
 /// under the plane, the boss above it up to where the plane meets its top, by quadrature
-/// across the disk) is a valid solid that needs the wall cut and the boss top trimmed, a
-/// change of topology the replacement does not make: it is refused with the wall named, as
-/// the pin's local operation refuses it (`LoopsCross`). Main built a Solid off the truth.
+/// across the disk) is a valid solid: the wall is cut where its loop crosses itself, the
+/// turned top and the boss top meeting along their section between the two crossings
+/// (`scx_local::crossing::itself`). The pin's local operation refuses it (`LoopsCross`);
+/// main refused it naming the wall, and built a Solid off the truth before that.
 #[test]
-fn a_top_turned_past_a_tangent_boss_top_is_refused_naming_the_wall() {
+fn a_top_turned_past_a_tangent_boss_top_cuts_the_wall_where_its_loop_crosses() {
     let b = block_with_tangent_boss();
     let t = tan(20.0_f64.to_radians());
     // Simpson across the disk, s = y - 10: the boss's height above the plane, clipped at 0.
@@ -1368,21 +1369,21 @@ fn a_top_turned_past_a_tangent_boss_top_is_refused_naming_the_wall() {
         .sum::<f64>()
         * h
         / 3.0;
-    let truth = 4000.0 + 4000.0 * t + boss;
+    // The same in closed form: over s in [-5, s0], s0 = 5 / tan t - 10 where the plane
+    // reaches the boss top, int 2 sqrt(25 - s^2) = s sqrt(25 - s^2) + 25 asin(s / 5) and
+    // int 2 s sqrt(25 - s^2) = -2/3 (25 - s^2)^(3/2).
+    let s0 = 5.0 / t - 10.0;
+    let r0 = (25.0 - s0 * s0).sqrt();
+    let disk = s0 * r0 + 25.0 * asin(s0 / 5.0) + 25.0 * FRAC_PI_2;
+    let moment = -2.0 / 3.0 * r0 * r0 * r0;
+    let closed = (5.0 - 10.0 * t) * disk - t * moment;
+    assert!((closed - boss).abs() < 1e-4, "{closed} vs {boss}");
+    let truth = 4000.0 + 4000.0 * t + closed;
     assert!((truth - 5563.788).abs() < 2e-3, "{truth}");
-    let wall = b
-        .faces()
-        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
-        .unwrap()
-        .id();
-    match top_turned(&b, 20.0) {
-        Err(LocalError::Refused(LocalRefusal::Replace(
-            ReplaceRefusal::LoopsCross { face } | ReplaceRefusal::LoopCrossesItself { face },
-        ))) => assert_eq!(face, wall),
-        Ok(made) => {
-            assert_eq!(class(&made), Class::Solid);
-            assert!(rel(vol(&made), truth) < 1e-6, "{} want {truth}", vol(&made));
-        }
-        Err(e) => panic!("{e:?}"),
-    }
+    let made = top_turned(&b, 20.0).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(class(&made), Class::Solid);
+    assert_eq!(made.faces().count(), 8);
+    // The two crossings join the block's ten.
+    assert_eq!(made.vertices().count(), 12);
+    assert!(rel(vol(&made), truth) < 1e-9, "{} want {truth}", vol(&made));
 }
