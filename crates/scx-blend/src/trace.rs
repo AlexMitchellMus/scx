@@ -2509,9 +2509,7 @@ fn run<R: Reach>(
         marched_from(tracer, tm, first, lims, budget)
     };
     let first_at = |tracer: &Tracer<'_>, budget: &mut Budget| {
-        first_station(
-            tracer, &reading, tm, seeds, own_nears, &size, &section, budget, stop,
-        )
+        first_station(tracer, &reading, tm, seeds, own_nears, &size, budget, stop)
     };
     // the run on the centre curve's spine; `None` where no such spine is built. Started on it
     // (`lims` none, row `PF1087`), the spine is the centre curve marched on past each open end
@@ -2736,7 +2734,6 @@ fn first_station(
     seeds: [Point2; 2],
     again: Option<[Point3; 2]>,
     size: &DefSize,
-    section: &Section,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Station, TraceError> {
@@ -2747,17 +2744,16 @@ fn first_station(
         Err(cause) => {
             // no section found at all: a ball wider than a face by its definition is named
             // (the pin's `ball_wider_than_a_face_along_the_edge`)
-            let refused =
-                match wider_than_a_face(tracer, reading.faces, seeds, reading.uv, size, section) {
-                    Some((face, offset, fits, sampled)) => TraceError::TooTight {
-                        edge: e,
-                        face,
-                        offset,
-                        fits,
-                        sampled,
-                    },
-                    None => TraceError::Station { edge: e, cause },
-                };
+            let refused = match wider_than_a_face(tracer, reading.faces, seeds, reading.uv, size) {
+                Some((face, offset, fits, sampled)) => TraceError::TooTight {
+                    edge: e,
+                    face,
+                    offset,
+                    fits,
+                    sampled,
+                },
+                None => TraceError::Station { edge: e, cause },
+            };
             let Some(nears) = again else {
                 return Err(refused);
             };
@@ -3756,8 +3752,9 @@ fn worst(span: &RailSpan) -> f64 {
     a.max(b)
 }
 
-/// Where a constant round's ball is wider than one of its faces by the face's definition,
-/// that face, the ball's radius and the face's radius, the lesser where both are (the pin's
+/// Where a constant ball (a round's, or an equal chamfer's) is wider than one of its faces by
+/// the face's definition, that face, the ball's radius and the face's radius, the lesser where
+/// both are (the pin's
 /// `ball_wider_than_a_face_along_the_edge`, `narrower_than_the_ball_by_definition` and
 /// `BlendQuadric::narrower_than_a_ball`): a sphere, a cylinder, or a torus by its tube, or a
 /// revolution that is one by its definition ([`round_of`]), with the ball's centre (from the
@@ -3779,9 +3776,11 @@ fn wider_than_a_face(
     seeds: [Point2; 2],
     on_edge: [Point2; 2],
     size: &DefSize,
-    section: &Section,
 ) -> Option<(FaceId, f64, f64, Option<Owed>)> {
-    let (DefSize::Constant(r), Section::Circle) = (size, section) else {
+    // one ball of any section (the pin's `rolls_a_ball`, which reads the radii only): a round,
+    // or a chamfer of equal offsets, whose ball the pin's constant-radius solver rolls with
+    // its offsets fixed at the wedge (row `PF1682`, as [`ball_regular`] judges it)
+    let DefSize::Constant(r) = size else {
         return None;
     };
     let r = r.mm();

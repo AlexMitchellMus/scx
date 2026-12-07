@@ -879,7 +879,7 @@ pt-b1679c8c7c052429#0 built - pin=built -
 pt-b19a61f7ccbba92c#0 built - pin=built -
 pt-b1c790c4c59ca778#0 built - pin=built -
 pt-b1dc627f77eb35d1#0 built sampled pin=built owed=RibTrace
-pt-b1e4915796024ddd#0 unsupported - pin=refused plan_trace trace_station (along the edge: the station at t = -0.4636476090008064 is not proved (residual 0.6095112710370688))
+pt-b1e4915796024ddd#0 refused - pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 8.124355125389037 off it at the edge: an offset below 5 fits)
 pt-b23959b3007bea29#0 built - pin=refused -
 pt-b23ea562cfef912c#0 built - pin=built -
 pt-b25d1a0c0b835fb2#0 built - pin=built -
