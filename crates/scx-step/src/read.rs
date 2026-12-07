@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use scx_p21::product::{self, BodyKind, ItemKind};
+use scx_p21::product::{self, ItemKind};
 use scx_p21::units::Units;
 use scx_p21::{Exchange, protocol};
 
@@ -170,13 +170,6 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
             });
         }
         for (item, kind) in listed {
-            if kind == BodyKind::FacetedBrep {
-                skipped.push(Skipped {
-                    entity: item.entity,
-                    why: SkipReason::BodyKind("FACETED_BREP".to_owned()),
-                });
-                continue;
-            }
             match skeleton::body(ex, item.entity, kind) {
                 Ok((shape, shells)) => bodies.push(ImportedBody {
                     entity: item.entity,

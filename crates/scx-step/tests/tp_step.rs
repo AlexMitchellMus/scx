@@ -1443,6 +1443,188 @@ fn a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge() {
     }
 }
 
+/// A `FACE_SURFACE` on a plane through `o` with normal `z`, bounded by one `POLY_LOOP` of the
+/// points `ids` (`FACE_OUTER_BOUND` with `orientation`); the face and its loop.
+fn poly_face_loop(w: &mut W, ids: &[u64], orientation: bool, o: V, z: V, x: V) -> (u64, u64) {
+    let l = w.add(format!("POLY_LOOP('',({}))", list(ids)));
+    let bound = w.add(format!("FACE_OUTER_BOUND('',#{l},{})", b(orientation)));
+    let s = w.plane(o, z, x);
+    (w.add(format!("FACE_SURFACE('',(#{bound}),#{s},.T.)")), l)
+}
+
+/// [`poly_face_loop`]'s face.
+fn poly_face(w: &mut W, ids: &[u64], orientation: bool, o: V, z: V, x: V) -> u64 {
+    poly_face_loop(w, ids, orientation, o, z, x).0
+}
+
+/// The pin's `a_faceted_brep_of_poly_loops_is_a_closed_solid` (topology_tests.rs): a
+/// `FACETED_BREP` tetrahedron of four `FACE_SURFACE`s on planes, each bounded by a `POLY_LOOP`
+/// of three of its four points. Each point is one vertex and each side one edge, shared by the
+/// two faces it bounds, so the shell closes: the solid of volume 10³/6.
+#[test]
+fn a_faceted_brep_of_poly_loops_is_a_closed_solid() {
+    let mut w = W::default();
+    let p = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [0.0, 0.0, 10.0],
+    ]
+    .map(|q| w.pt(q));
+    let k = 1.0 / 3f64.sqrt();
+    let x = [-(0.5f64.sqrt()), 0.5f64.sqrt(), 0.0];
+    // Each face's points counter-clockwise seen from outside.
+    let faces = [
+        poly_face(
+            &mut w,
+            &[p[0], p[2], p[1]],
+            true,
+            [0.0; 3],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        poly_face(
+            &mut w,
+            &[p[0], p[1], p[3]],
+            true,
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        poly_face(
+            &mut w,
+            &[p[0], p[3], p[2]],
+            true,
+            [0.0; 3],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+        poly_face(
+            &mut w,
+            &[p[1], p[2], p[3]],
+            true,
+            [10.0, 0.0, 0.0],
+            [k, k, k],
+            x,
+        ),
+    ];
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("FACETED_BREP('tetra',#{shell})"));
+    let b = built(&w.file(&[solid]));
+    assert_eq!(counts(&b), [2, 2, 4, 6, 4]);
+    near(vol(&b), 1000.0 / 6.0);
+}
+
+/// A `FACETED_BREP` cube whose square `POLY_LOOP`s are written as files write them: one with
+/// its first point again at its end, one with a point twice in a row, and one wound the other
+/// way under a bound of `orientation` `.F.` (the pin's `Builder::poly_loop`, which drops the
+/// repeats). Each is still its square: the cube of volume 10³, twelve edges.
+#[test]
+fn poly_loops_with_repeated_points_or_turned_bounds_are_their_polygons() {
+    let mut w = W::default();
+    let c: Vec<u64> = (0..8)
+        .map(|i| {
+            let q = |bit: usize| if i & bit == 0 { 0.0 } else { 10.0 };
+            w.pt([q(1), q(2), q(4)])
+        })
+        .collect();
+    let f = |w: &mut W, ids: &[usize], orientation: bool, o: V, z: V, x: V| {
+        let ids: Vec<u64> = ids.iter().map(|&i| c[i]).collect();
+        poly_face(w, &ids, orientation, o, z, x)
+    };
+    let (o, t) = ([0.0; 3], [10.0; 3]);
+    let faces = [
+        // Bottom (-z), its first point again at its end.
+        f(
+            &mut w,
+            &[0, 2, 3, 1, 0],
+            true,
+            o,
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        // Top (+z), a point twice in a row.
+        f(
+            &mut w,
+            &[4, 5, 5, 7, 6],
+            true,
+            t,
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        // Front (-y), wound clockwise seen from outside under a turned bound.
+        f(
+            &mut w,
+            &[0, 4, 5, 1],
+            false,
+            o,
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        f(
+            &mut w,
+            &[2, 3, 7, 6],
+            true,
+            t,
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        f(
+            &mut w,
+            &[0, 2, 6, 4],
+            true,
+            o,
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+        f(
+            &mut w,
+            &[1, 5, 7, 3],
+            true,
+            t,
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+    ];
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("FACETED_BREP('cube',#{shell})"));
+    let b = built(&w.file(&[solid]));
+    assert_eq!(counts(&b), [2, 2, 6, 12, 8]);
+    near(vol(&b), 1000.0);
+}
+
+/// A `POLY_LOOP` of fewer than three points, or with a side no longer than the file's
+/// uncertainty, bounds no polygon: the body is refused naming the loop (the pin refuses both).
+#[test]
+fn a_poly_loop_of_two_points_or_a_side_of_no_length_is_refused() {
+    for second in [None, Some([1e-9, 0.0, 0.0])] {
+        let mut w = W::default();
+        let a = w.pt([0.0; 3]);
+        let bp = w.pt([10.0, 0.0, 0.0]);
+        let mut ids = vec![a, bp];
+        if let Some(q) = second {
+            let c = w.pt([0.0, 10.0, 0.0]);
+            let near_a = w.pt(q);
+            ids.extend([c, near_a]);
+        }
+        let (face, l) = poly_face_loop(
+            &mut w,
+            &ids,
+            true,
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        );
+        let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        let e = try_built(&w.file(&[model])).unwrap_err();
+        assert!(
+            matches!(e, BuildError::Degenerate { edge } if edge == l),
+            "{second:?}: {e:?}"
+        );
+    }
+}
+
 /// A cube file with one reference or kind spoilt at a time: each is a typed refusal (a body
 /// skipped with its reason, an unbuilt body with its cause, or an error of the whole file) and
 /// the unspoilt cube is the only body built; none panics.

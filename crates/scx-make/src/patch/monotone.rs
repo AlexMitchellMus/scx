@@ -164,6 +164,35 @@ impl Monotone {
         y.clamp(y0.min(y1), y0.max(y1))
     }
 
+    /// The parameter at which the map reaches `y` (the pin's `Placement::param_of`): its
+    /// inverse by bisection over the points' range, the map rising; the range's ends for a `y`
+    /// past them.
+    pub(super) fn inverse(&self, y: f64) -> f64 {
+        let (Some(&x0), Some(&x1)) = (self.x.first(), self.x.last()) else {
+            return y;
+        };
+        if y <= self.at(x0) {
+            return x0;
+        }
+        if y >= self.at(x1) {
+            return x1;
+        }
+        let (mut lo, mut hi) = (x0, x1);
+        // 64 halvings reach the neighbouring floats of any range within [0, 1].
+        for _ in 0..64 {
+            let mid = 0.5 * (lo + hi);
+            if mid <= lo || mid >= hi {
+                break;
+            }
+            if self.at(mid) < y {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
     /// The value and first two derivatives at `t`, within the points' range (the pin's `eval`).
     pub(super) fn jet(&self, t: f64) -> [f64; 3] {
         let (k, [x0, x1, y0, y1, m0, m1]) = self.piece(t);
@@ -212,6 +241,22 @@ mod tests {
             let y = m.at(f64::from(i) / 1000.0);
             assert!(y >= last);
             last = y;
+        }
+    }
+
+    /// The inverse (the pin's `Placement::param_of`) takes each value back to its parameter,
+    /// at strength 1 and with end factors, and the range's ends past it.
+    #[test]
+    fn the_inverse_finds_the_parameter_of_a_value() {
+        let (x, y) = (vec![0.0, 0.3, 1.0], vec![0.0, 0.6, 1.0]);
+        for factors in [[1.0, 1.0], [0.5, 3.0], [2.0, 0.1]] {
+            let m = Monotone::with_end_factors(&x, &y, factors).unwrap();
+            for i in 0..=100 {
+                let t = f64::from(i) / 100.0;
+                assert!((m.inverse(m.at(t)) - t).abs() < 1e-12, "{factors:?} at {t}");
+            }
+            assert_eq!(m.inverse(-1.0), 0.0);
+            assert_eq!(m.inverse(2.0), 1.0);
         }
     }
 

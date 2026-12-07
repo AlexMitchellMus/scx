@@ -111,9 +111,10 @@ pub enum BuildError {
         cause: GeomCause,
     },
     /// An edge whose vertices are the same point of a curve that does not close, or two
-    /// vertices at the same parameter of one: an edge of no length.
+    /// vertices at the same parameter of one: an edge of no length. Also a `POLY_LOOP` of
+    /// fewer than three points or with a side of no length.
     Degenerate {
-        /// The `EDGE_CURVE`.
+        /// The `EDGE_CURVE` (or the `POLY_LOOP`).
         edge: u64,
     },
     /// A gap the budget did not decide: the body is not built rather than built on a

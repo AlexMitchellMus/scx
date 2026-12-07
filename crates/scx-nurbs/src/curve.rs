@@ -12,8 +12,11 @@
 //!
 //! Where the pin's knot insertion combines two control points with `CPoint::combine2`, this
 //! uses the affine form (`CPoint::affine2`, [`Control::affine`]), which keeps a coordinate
-//! equal in both points exactly, so insertion and splitting keep a plane exactly. Degree
-//! elevation keeps the pin's `combine2`: its Bezier sums lose that exactness anyway.
+//! equal in both points exactly, so insertion and splitting keep a plane exactly. Its factors
+//! are the pin's `alpha` and `1 - alpha`, except in [`NurbsCurve::embed`], which takes the
+//! second from its own knot difference as the pin's `spline_space::embed` does
+//! ([`Factors::Direct`], PF1828). Degree elevation keeps the pin's `combine2`: its Bezier sums
+//! lose that exactness anyway.
 //!
 //! Degree elevation does not keep the pin's knot removal. A5.9 solves each removal's
 //! equations from both ends to a fixed middle one; across a span many times shorter than
@@ -382,6 +385,11 @@ impl<const D: usize> NurbsCurve<D> {
     /// `u` must lie strictly inside the domain, and its multiplicity after the insertion
     /// must not exceed the degree.
     pub fn insert_knot(&self, u: f64, times: usize) -> Result<Self> {
+        self.insert_knot_with(u, times, Factors::Complement)
+    }
+
+    /// [`NurbsCurve::insert_knot`] with the factors `factors`.
+    pub(crate) fn insert_knot_with(&self, u: f64, times: usize, factors: Factors) -> Result<Self> {
         let multiplicity = self.knots.check_insertion(u, times)?;
         if times == 0 {
             return Ok(self.clone());
@@ -389,6 +397,7 @@ impl<const D: usize> NurbsCurve<D> {
         let knots = self.knots.inserted(u, times)?;
         let span = self.knots.span_of(u, Approach::Above);
         let plan = Insertion {
+            factors,
             knots: self.knots.knots(),
             degree: self.degree(),
             span,
@@ -587,6 +596,8 @@ fn set<T>(v: &mut [T], i: isize, x: T) -> Option<()> {
 
 /// The control points of a knot insertion (A5.1).
 pub(crate) struct Insertion<'a> {
+    /// How the second factor of each combination is formed.
+    pub(crate) factors: Factors,
     pub(crate) knots: &'a [f64],
     pub(crate) degree: usize,
     /// The span of `u` from above.
@@ -594,6 +605,18 @@ pub(crate) struct Insertion<'a> {
     pub(crate) multiplicity: usize,
     pub(crate) times: usize,
     pub(crate) u: f64,
+}
+
+/// The two factors of an insertion's combination `alpha a + beta b`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Factors {
+    /// `beta = 1 - alpha`: the pin's `crv_tool::p1::Curve::insert_knot` (A5.1), which the
+    /// recorded insertion and split answers follow to the bit.
+    Complement,
+    /// `beta = (hi - u) / (hi - lo)`, from its own knot difference: the pin's
+    /// `eval::pcurve::guide_factors`, which its `spline_space::embed` inserts with. Beside a
+    /// heavy weight a factor of a few ulps keeps its share of the point (PF1828).
+    Direct,
 }
 
 impl Insertion<'_> {
@@ -638,8 +661,13 @@ impl Insertion<'_> {
         for i in 1..=r {
             l = k - p + i;
             for j in 0..=p - i - s {
-                let alf = (u - get(up, l + j)?) / (get(up, k + j + 1)? - get(up, l + j)?);
-                let c = P::affine(alf, get(rw, j + 1)?, get(rw, j)?);
+                let (lo, hi) = (get(up, l + j)?, get(up, k + j + 1)?);
+                let alf = (u - lo) / (hi - lo);
+                let beta = match self.factors {
+                    Factors::Complement => 1.0 - alf,
+                    Factors::Direct => (hi - u) / (hi - lo),
+                };
+                let c = P::affine(alf, beta, get(rw, j + 1)?, get(rw, j)?);
                 set(rw, j, c)?;
             }
             set(qw, l, get(rw, 0)?)?;

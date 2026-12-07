@@ -39,6 +39,41 @@ pub enum Legs {
     Chord(Length),
 }
 
+impl Legs {
+    /// The equal legs that give a bead the throat `throat` in a corner of `wedge` radians
+    /// under `crown`: `throat / cos(wedge / 2)` for a flat or a convex crown (at 90 degrees
+    /// `throat · sqrt 2`), `(throat + h) / cos(wedge / 2)` for a concave crown of sagitta `h`
+    /// (its face dips `h` toward the edge along the bisector). The inverse of
+    /// [`Section::throat`] for equal legs. The pin's `equal_legs_for_throat`, which ops'
+    /// `bead::Size::Throat` calls at the angle `pair_angle` reads at the middle of the edge
+    /// ([`pair_angle`](crate::pair_angle), [`between_angle`](crate::between_angle),
+    /// [`meet_angle`](crate::meet_angle)): an application sizing a bead by its throat reads
+    /// the angle there and passes the legs this gives.
+    ///
+    /// # Errors
+    ///
+    /// [`BeadRefusal::Size`] for a throat not finite and positive, a wedge not inside
+    /// `(0, π)`, or legs not finite.
+    pub fn for_throat(throat: Length, wedge: f64, crown: Crown) -> Result<Self, BeadRefusal> {
+        let a = throat.mm();
+        if !(a.is_finite() && a > 0.0) {
+            return Err(BeadRefusal::Size { value: a });
+        }
+        if !(wedge.is_finite() && wedge > 0.0 && wedge < core::f64::consts::PI) {
+            return Err(BeadRefusal::Size { value: wedge });
+        }
+        let dip = match crown {
+            Crown::Concave(h) => h.mm(),
+            Crown::Flat | Crown::Convex(_) => 0.0,
+        };
+        let leg = (a + dip) / fmath::cos(0.5 * wedge);
+        if !(leg.is_finite() && leg > 0.0) {
+            return Err(BeadRefusal::Size { value: leg });
+        }
+        Ok(Self::Distances([Length::from_mm(leg); 2]))
+    }
+}
+
 /// The bead's crown: the face between the two toes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Crown {
@@ -205,6 +240,45 @@ impl Section {
             (0.25 * c * c + h * h) / (2.0 * h),
             4.0 * fmath::atan(2.0 * h / c),
         ))
+    }
+
+    /// The throat (ISO 2553's nominal throat, EN 1993-1-8's effective throat of a fillet
+    /// weld), mm: the distance from the root (the edge) to the bead's face, convexity left
+    /// out. For a flat or a convex crown it is the height of the triangle of the root and the
+    /// toes over the chord, `d1 d2 sin(α) / c`, whatever the legs. For a concave crown the face
+    /// dips toward the root and the throat is the root's distance to the arc,
+    /// `|root - centre| - R`, where the circle's nearest point to the root lies on the arc (both toe angles
+    /// acute, as [`Section::new`] asks), else the distance to the nearer toe. The pin's
+    /// `BeadDefinition::throat`; [`Legs::for_throat`] is its inverse for equal legs.
+    #[must_use]
+    pub fn throat(&self) -> f64 {
+        let [d1, d2] = self.legs;
+        let c = self.chord();
+        let height = d1 * d2 * fmath::sin(self.wedge) / c;
+        if self.sagitta >= 0.0 {
+            return height;
+        }
+        let Some((radius, _)) = self.arc() else {
+            return height;
+        };
+        // the chord along x with its middle at 0, the root above it at (p, height), the
+        // circle's centre below it, `radius - h` from the chord
+        let [b1, _] = self.toe_angles();
+        let p = -0.5 * c + d1 * fmath::cos(b1);
+        let h = self.sagitta.abs();
+        let below = radius - h;
+        let up = height + below;
+        let reach = fmath::hypot(p, up);
+        // the circle's nearest point to the root, `radius` from the centre toward it, lies on
+        // the arc (over the chord) unless the root lies past a toe; then the arc's nearest
+        // point is the nearer toe
+        if reach > 0.0 && -below + radius * up / reach < 0.0 {
+            let toe = |x: f64| fmath::hypot(p - x, height);
+            return toe(-0.5 * c).min(toe(0.5 * c));
+        }
+        // `reach - radius` without taking two near-equal lengths apart (a shallow sagitta):
+        // `reach² - radius² = p² + (height - h) (height - h + 2 radius)`
+        (p * p + (height - h) * (height - h + 2.0 * radius)) / (reach + radius)
     }
 
     /// The section's area, mm².

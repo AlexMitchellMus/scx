@@ -1532,16 +1532,24 @@ impl March<'_, '_> {
                 };
                 let c = if axis == 0 { v.x } else { v.y };
                 let c = if low { c } else { -c };
-                // Along the edge within the rounding of the velocity: tangent to the rim.
-                if c.abs() <= 1e-9 * (v.x.abs() + v.y.abs()) {
-                    return Err(stalled(at, 0.0));
-                }
                 let x = coord(&st.uv, k, axis);
                 let depth = if low {
                     x - sd.lo(axis)
                 } else {
                     sd.hi(axis) - x
                 };
+                // Along the edge within the rounding of the velocity: tangent to the rim when
+                // on it. A seed inside the extent, within the seeds' reach of an edge it runs
+                // along, does not leave by that edge either way (row PF1813: a crossing a
+                // zone and a half beside a piece's straight side): it bounds neither.
+                if c.abs() <= 1e-9 * (v.x.abs() + v.y.abs()) {
+                    // perf: such a seed is now traced where it stalled (row PF1813): +25% on
+                    // the poking-void NURBS twins in scx-check, same findings.
+                    if depth > 0.0 {
+                        continue;
+                    }
+                    return Err(stalled(at, 0.0));
+                }
                 let run = depth.max(0.0) / c.abs();
                 if c > 0.0 {
                     minus = minus.min(run);
