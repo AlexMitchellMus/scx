@@ -60775,3 +60775,33 @@ Ledger only. The six area=blend rows still partial were read against the pin and
 - sampled: none. retries: none (the crossing count decides the route before the finish; the rebuild is tried once; nothing falls back).
 - slow-downs: +0.29M per offset of faces or draft with a curved face of one loop met again (the uv read), `// perf:` at both sites; the two refused-to-built cases above; case-cost not run (per-gate, coordinator).
 - solidcore bugs: `turned-top-offset-past-boss-top-refused`, `side-drafted-past-boss-end-refused` (new, docs/12). pin-shape: none.
+## PF1861 as built (12-06, ledger-ssi-13, area-ledger-ssi13-1): a hole's wall through an extruded spline's seam
+
+- Case: #19680's part (a 2 mm extrusion of the closed spline through (2, 0), ..., one NURBS wall
+  whose seam is the line through (2, 0)) less the run-on hole (radius 0.145, z 1 to 2.1) whose wall
+  passes exactly through the seam point (w = 0). The pin cuts it; scx refused
+  `SsiPair Nurbs x Cylinder Unresolved` at the middle of the wall's last piece.
+- Cause: the field path (cylinder's implicit form over the wall's net) meets the zero set along
+  the piece's rim (the seam line u = end) and again about 0.038 away across the same piece. At the
+  piece's root square the field runs along the rim edge, but the quotient off the edge
+  (`zeros::quotient`) holds the second zero, so `rim_span` was not proved and the square stalled
+  `AlongRim` at once.
+- Fix (scx-ssi `general/zeros.rs`, `Cell::rim_settles`, `Along::Settles`): where the quotient
+  restricted to the rim edge itself is strictly signed past its rounding (the field leaves the
+  rim at a signed rate all along it), the square splits toward the edge, so the quarters by the
+  edge prove the rim span and the quarters off it trace the second curve. Decided up front, not
+  a retry: the edge's own strip at this size gives the part of the side at which the span is
+  proved, and the square splits only while squares of that size lie above the rules' floor;
+  otherwise it stalls `AlongRim` as before. A proved saddle square keeps its node route first
+  (PF1148), as before.
+- Result: w = 0 cuts clean, one solid, volume 18.681923505477947 against the closed form
+  18.68192350547795 (the pin's probe gives the same volume to the last bit).
+- tests: `seam_strip_19680::a_hole_run_on_above_the_top_a_hair_inside_an_extruded_splines_seam_is_cut`
+  now runs w = 0 too (it failed on main). Removed: none.
+- cost (instructions:u, op alone, best of 3, test profile; the pin release probe): w = 0 scx
+  5,137M vs pin 1,955M (2.63x; refused on main). For comparison, w = 1e-5 (built on main, route
+  unchanged) is scx 10,099M vs pin 4,277M (2.36x), w = 2e-5 260M vs 177M (1.47x): the near-seam
+  booleans are over the pin before this change.
+- ledger rows moved: none (scx's own field trace; no pin function changes state).
+- sampled: none. retries: none. slow-downs: w = 0 built at 2.63x the pin (SD row asked).
+- solidcore bugs: none. pin-shape: none.
