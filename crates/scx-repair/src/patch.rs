@@ -67,6 +67,16 @@
 //! `Measured`, in `report.raised`. Either way the joins are then measured and proved on
 //! the result as above.
 //!
+//! **Through points** ([`patch_loop`]'s `points`, row PF1797, the pin's general fill's
+//! `PatchSpec::points`): with any point the loop is filled by the same matched fill at the
+//! continuity asked, G0 holding position only, G1 the tangent planes too (no curvature
+//! rows), G2 as above, and one more position row per point at its projection onto the
+//! fill's plane ([`scx_make::fill_matched`]); the fill must pass within its tolerance of
+//! every point, else a typed refusal. The pin fills such loops by its general fill
+//! (`fill_iso`), a patch on a development; a height field takes the same loops when they
+//! bound one over their plane, and refuses the rest (`NotHeightField`, `StandsAlong`: the
+//! general fill there is PF1799).
+//!
 //! **A cap on a support** ([`patch_on_face`], the pin's `patch_edges_on_face` and
 //! `supported_cap_chain`, SolidCraft's matched Forms cap, row KC-19). The one loop picked is
 //! closed by a face on the surface of a face of another body, the support, kept as it is
@@ -161,8 +171,8 @@ pub struct Hole {
     /// The curvature jump to each side's neighbour, in loop order (`edges`), where a G2
     /// fill bounds it; empty otherwise (a [`Fill::Matched`] reports [`Hole::matched`]).
     pub jumps: Vec<CurvatureJump>,
-    /// Filled by the matched fill ([`Fill::Matched`]: asked [`Continuity::G2`], or G1 on a
-    /// height field), what it achieved at its stations (sampled,
+    /// Filled by the matched fill ([`Fill::Matched`]: asked [`Continuity::G2`], G1 on a
+    /// height field, or through points), what it achieved at its stations and points (sampled,
     /// [`Owed::MatchedFill`](scx_num::cert::Owed::MatchedFill)); `None` otherwise.
     pub matched: Option<Matched>,
 }
@@ -180,12 +190,16 @@ pub struct Matched {
     /// The largest normal-curvature miss (1/mm) across the loop at the stations clear of the
     /// corners' fades ([`scx_make::FADE_SHARE`] of each run), and the tolerance.
     pub curvature: f64,
-    /// The curvature tolerance (1/mm); infinite for a G1 fill, which asks no curvature.
+    /// The curvature tolerance (1/mm); infinite where G2 was not asked, which asks no
+    /// curvature.
     pub curvature_tol: f64,
     /// The largest curvature miss at any station, the fades included.
     pub curvature_all: f64,
     /// The largest distance from a station to the surface (mm), and the tolerance.
     pub deviation: f64,
+    /// The largest distance from a point to pass through to the surface, along the fill's
+    /// plane's normal (mm; 0 with none), held to `tol`.
+    pub points: f64,
     /// The distance tolerance (mm).
     pub tol: f64,
     /// The height field's spans each way, and the stations read.
@@ -223,8 +237,8 @@ pub enum Fill {
     /// A face on a support face's surface, as it is or reversed ([`patch_on_face`]).
     Support,
     /// One height field meeting its neighbours G2 at its stations ([`Continuity::G2`],
-    /// [`scx_make::fill_matched`]), or G1 on a height field asked [`Continuity::G1`]; what it
-    /// achieved is [`Hole::matched`].
+    /// [`scx_make::fill_matched`]), G1 on a height field asked [`Continuity::G1`], or at any
+    /// continuity through points ([`patch_loop`]); what it achieved is [`Hole::matched`].
     Matched,
 }
 
@@ -274,33 +288,38 @@ pub fn patch_holes(
 }
 
 /// The one hole of `body` whose open edges are `edges` patched to meet the faces round it
-/// with `continuity` (see the [module](self)): the same placing, joining and closing as
-/// [`patch_holes`], on that loop only. The picks may come in any order, once or more each.
+/// with `continuity` and to pass through `points` (see the [module](self)): the same
+/// placing, joining and closing as [`patch_holes`], on that loop only. The picks may come in
+/// any order, once or more each. With no points the hole is filled by `continuity`'s fill;
+/// with any, at any continuity, by the matched fill through them ([`Fill::Matched`], row
+/// PF1797).
 ///
 /// # Errors
 ///
 /// [`RepairError::Cause`] with [`RepairCause::Patch`]: [`PatchCause::NoEdges`],
 /// [`PatchCause::NotOpen`], [`PatchCause::NotALoop`] and [`PatchCause::NotOneLoop`] for
 /// picks that are not one hole, [`PatchCause::Neighbour`] for a tangent patch beside a face
-/// that is neither plane nor cylinder, and the placing's causes; otherwise as
-/// [`patch_holes`].
+/// that is neither plane nor cylinder, [`PatchCause::Patch`] with the matched fill's
+/// refusals of the points ([`scx_make::PatchRefusal::MatchPoints`],
+/// [`scx_make::PatchRefusal::PointOutside`], [`scx_make::PatchUnsupported::PointsOff`]),
+/// and the placing's causes; otherwise as [`patch_holes`].
 pub fn patch_loop(
     body: &Brep,
     edges: &[EdgeId],
     continuity: Continuity,
+    points: &[Point3],
     cx: &mut Cx<'_>,
 ) -> Result<Patched, RepairError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(RepairError::Cause(RepairCause::OtherDocument));
     }
     let loops = one_loop(body, edges)?;
-    patch(
-        body,
-        &loops,
-        Route::Fill(continuity),
-        OnItemFailure::Stop,
-        cx,
-    )
+    let route = if points.is_empty() {
+        Route::Fill(continuity)
+    } else {
+        Route::Through(continuity, points)
+    };
+    patch(body, &loops, route, OnItemFailure::Stop, cx)
 }
 
 /// The one hole of `body` whose open edges are `edges` closed by a cap on `support`'s face
@@ -369,10 +388,12 @@ fn one_loop(
     Ok(loops)
 }
 
-/// What fills a hole: a patch of a continuity, or a cap on a support.
+/// What fills a hole: a patch of a continuity, the matched fill of a continuity through
+/// points, or a cap on a support.
 #[derive(Clone, Copy)]
 enum Route<'a> {
     Fill(Continuity),
+    Through(Continuity, &'a [Point3]),
     Support(&'a On<'a>),
 }
 
@@ -736,8 +757,9 @@ fn place(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Placed, Fail> {
-    let continuity = match route {
-        Route::Fill(c) => c,
+    let (continuity, points): (Continuity, &[Point3]) = match route {
+        Route::Fill(c) => (c, &[]),
+        Route::Through(c, points) => (c, points),
         Route::Support(on) => return place_on(body, t, runs, on, doc, budget, stop),
     };
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
@@ -763,13 +785,22 @@ fn place(
         .face;
     let face_sides = body.face(round).ok_or_else(defect)?.record().sides;
     let zone = doc.resolution().zone();
-    // G2, and G1 on a loop standing as a height field over its plane (row PF1792), take the
-    // matched fill; G1 elsewhere the tangent n-sided patch below. Decided before any fill.
-    if continuity != Continuity::G0
-        && let Some(placed) =
-            place_matched(body, t, runs, face_sides, continuity, doc, budget, stop)?
-    {
-        return Ok(placed);
+    // G2, G1 on a loop standing as a height field over its plane (row PF1792), and any fill
+    // through points (row PF1797) take the matched fill; G1 elsewhere the tangent n-sided
+    // patch below. Decided before any fill. Points on a loop the matched fill cannot take are
+    // refused (the pin's general fill there is PF1799).
+    if continuity != Continuity::G0 || !points.is_empty() {
+        if let Some(placed) = place_matched(
+            body, t, runs, face_sides, continuity, points, doc, budget, stop,
+        )? {
+            return Ok(placed);
+        }
+        if !points.is_empty() {
+            return Err(Fail::Item(PatchCause::Patch {
+                edges,
+                cause: PatchError::Unsupported(scx_make::PatchUnsupported::NotHeightField),
+            }));
+        }
     }
     let plain = continuity == Continuity::G0;
     if let Some(frame) = plane_of(&sides, zone.mm()).filter(|_| plain) {
@@ -870,10 +901,18 @@ struct MatchSide<'a> {
     interval: Extent1d,
     /// The patch's sense on the edge.
     sense: Sense,
-    /// The face across: its surface, its use's pcurve and the sense of that use.
+    /// The face across, for G1 and G2 (`None` for G0): its surface, its use's pcurve and the
+    /// sense of that use.
+    across: Option<FaceAcross<'a>>,
+}
+
+/// The face across a matched fill's side.
+struct FaceAcross<'a> {
     surface: &'a Surface,
     pcurve: &'a Curve2,
     fin: Sense,
+    /// G2: the face's normal curvature is asked too.
+    bend: bool,
 }
 
 impl MatchSide<'_> {
@@ -902,50 +941,66 @@ impl MatchSide<'_> {
         d.normalized().map(UnitVec3::as_vec)
     }
 
-    /// The station at `t`: the point and what the face across asks (G2), and, for the
-    /// largest curvature beside the loop, the face's largest principal curvature there.
+    /// The station at `t`: the point and what the face across asks (G1, G2), and, for the
+    /// largest curvature beside the loop, the face's largest principal curvature there (0
+    /// where G2 is not asked).
     fn station(&self, t: f64, corner: bool) -> Option<(MatchedStation, f64)> {
         let s = self.at(t);
         let side = self.side(s);
         let point = self.curve.point(s);
-        let uv = self.pcurve.point(s);
+        let Some(face) = &self.across else {
+            let station = MatchedStation {
+                point,
+                across: None,
+                corner,
+                clash: false,
+            };
+            return Some((station, 0.0));
+        };
+        let uv = face.pcurve.point(s);
         let sides = [Approach::Above; 2];
-        let normal = self.surface.normal(uv, sides)?.as_vec();
+        let normal = face.surface.normal(uv, sides)?.as_vec();
         // The face's boundary runs the edge by its use's sense, counter-clockwise about the
         // face's front: away from the face is the boundary's right, `boundary x normal`.
-        let along = self.curve.jet::<1>(s, side).d[0] * self.fin.sign();
+        let along = self.curve.jet::<1>(s, side).d[0] * face.fin.sign();
         let leave = along.cross(normal).normalized()?.as_vec();
-        let bend = self.surface.normal_curvature(uv, sides, leave)?;
+        let (bend, largest) = if face.bend {
+            let b = face.surface.normal_curvature(uv, sides, leave)?;
+            (Some(b.along), b.largest)
+        } else {
+            (None, 0.0)
+        };
         Some((
             MatchedStation {
                 point,
                 across: Some(MatchedAcross {
                     leave,
                     normal,
-                    bend: Some(bend.along),
+                    bend,
                 }),
                 corner,
                 clash: false,
             },
-            bend.largest,
+            largest,
         ))
     }
 }
 
-/// The hole filled for G2 by the pin's matched fill (`fill::matched_patch` over
-/// `fill_matched::fill_matched`): one height field over the loop's plane, G1 within
-/// [`PATCH_ANGLE_TOL_DEG`] and G2 within [`CURVATURE_SHARE`] of the largest curvature
-/// beside the loop at every station clear of the corners, within the hole edges' least
-/// recorded accuracy of the loop; each edge's use written by its certified projection, which
-/// must stay within that edge's accuracy ([`PatchCause::OffFill`]). Anything the fill cannot
-/// meet is refused as [`PatchCause::Patch`]. On failure `t` is left part-edited.
+/// The hole filled by the pin's matched fill (`fill::matched_patch` over
+/// `fill_matched::fill_matched`): one height field over the loop's plane, through `points`
+/// (row PF1797), meeting the faces round it as `continuity` asks: G1 within
+/// [`PATCH_ANGLE_TOL_DEG`], and for G2 also within [`CURVATURE_SHARE`] of the largest
+/// curvature beside the loop, at every station clear of the corners; within the fill's
+/// tolerance of the loop and of the points; each edge's use written by its certified
+/// projection, which must stay within that tolerance ([`PatchCause::OffFill`]). Anything the
+/// fill cannot meet is refused as [`PatchCause::Patch`]. On failure `t` is left part-edited.
 ///
-/// Asked G1 (row PF1792), the same fill with the tangent rows only (no curvature asked), and
-/// only where the loop stands as a height field over its plane
-/// ([`scx_make::stands_as_height_field`], decided before the fill); `None` where it does not,
-/// for the caller's tangent n-sided patch. The pin's G1 is its isoparametric fill
-/// (`fill_iso::iso_fill`, not ported, PF1799); on a height field this fill meets the pin's
-/// angle (its `a_five_sided_window_fills_g1` holds under 0.1 degree).
+/// Short of G2 (G1 asked, row PF1792, or G0 through points), only where the loop stands as a
+/// height field over its plane ([`scx_make::stands_as_height_field`], decided before the
+/// fill); `None` where it does not, for the caller's tangent n-sided patch or refusal. The
+/// pin's G1 is its isoparametric fill (`fill_iso::iso_fill`, not ported, PF1799); on a
+/// height field this fill meets the pin's angle (its `a_five_sided_window_fills_g1` holds
+/// under 0.1 degree).
 #[allow(clippy::too_many_arguments)]
 fn place_matched(
     body: &Brep,
@@ -953,6 +1008,7 @@ fn place_matched(
     runs: &[Run],
     face_sides: [scx_brep::ShellId; 2],
     continuity: Continuity,
+    points: &[Point3],
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -980,25 +1036,33 @@ fn place_matched(
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return Err(defect());
         };
-        let u = edge.uses().next().ok_or_else(defect)?;
-        let face = u.face();
-        let UseGeom::Pcurve { curve: pcurve, .. } = u.geom() else {
-            if !g2 {
-                // no face across to read: not this route for G1
-                return Ok(None);
-            }
-            return Err(Fail::Item(PatchCause::Neighbour {
-                edges: edges.clone(),
-                face: face.id(),
-            }));
+        let across = if continuity == Continuity::G0 {
+            None
+        } else {
+            let u = edge.uses().next().ok_or_else(defect)?;
+            let face = u.face();
+            let UseGeom::Pcurve { curve: pcurve, .. } = u.geom() else {
+                if !g2 {
+                    // no face across to read: not this route short of G2
+                    return Ok(None);
+                }
+                return Err(Fail::Item(PatchCause::Neighbour {
+                    edges: edges.clone(),
+                    face: face.id(),
+                }));
+            };
+            Some(FaceAcross {
+                surface: face.surface(),
+                pcurve,
+                fin: u.sense(),
+                bend: g2,
+            })
         };
         sides.push(MatchSide {
             curve,
             interval: *interval,
             sense: r.sense,
-            surface: face.surface(),
-            pcurve,
-            fin: u.sense(),
+            across,
         });
     }
     let n = sides.len();
@@ -1046,6 +1110,7 @@ fn place_matched(
         } else {
             f64::INFINITY
         },
+        points,
     };
     let mut stations = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
         let side = sides
@@ -1056,13 +1121,6 @@ fn place_matched(
                 let at_corner = t == 0.0 && corner.get(k).copied().unwrap_or(false);
                 side.station(t, at_corner)
                     .map(|s| s.0)
-                    .map(|mut s| {
-                        // G1: the tangent rows only
-                        if let Some(a) = s.across.as_mut().filter(|_| !g2) {
-                            a.bend = None;
-                        }
-                        s
-                    })
                     .ok_or(PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)))
             })
             .collect()
@@ -1075,7 +1133,8 @@ fn place_matched(
         }
         cause => Fail::Item(PatchCause::Patch { edges, cause }),
     };
-    // perf: a G1 loop's first round of stations is read once more for this decision (PF1792)
+    // perf: short of G2 a loop's first round of stations is read once more for this
+    // decision (PF1792)
     if !g2 && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))? {
         return Ok(None);
     }
@@ -1203,6 +1262,7 @@ fn place_matched(
             curvature_tol: spec.curvature_tol,
             curvature_all: fill.curvature_mismatch_all,
             deviation: fill.deviation,
+            points: fill.point_deviation,
             tol,
             spans: fill.spans,
             stations: fill.stations,

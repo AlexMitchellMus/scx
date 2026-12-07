@@ -376,7 +376,7 @@ fn a_patch_step_is_the_entry_run_by_hand() {
 
 fn picked(b: &Brep, edges: &[EdgeId], c: Continuity) -> Result<Patched, RepairError> {
     let d = Document::with_resolution(b.resolution());
-    with_cx(&d, |cx| patch_loop(b, edges, c, cx))
+    with_cx(&d, |cx| patch_loop(b, edges, c, &[], cx))
 }
 
 #[test]
@@ -416,6 +416,7 @@ fn picks_that_are_not_one_open_loop_are_refused() {
             &b,
             &open,
             Continuity::G0,
+            &[],
             cx
         ))
         .unwrap_err(),
