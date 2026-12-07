@@ -54624,7 +54624,26 @@ sampled: none new (the route's `FittedForm` stays). retries: none (no new fallba
 - `det::sqrt` is replaced by f64::sqrt (IEEE, correctly rounded). `line_split::points_along_segment` is replaced by `scx_planar::profiles`, as its ops copy already was.
 - query/curve_surface_gap: `NetSurface::partials_across`, `partials_along_line` and `continuous_jump` are replaced by `gap::nurbs::partials` plus `PcurveOnNurbs::by_pieces`. The pin's sliver past a low knot line (#25065) gets a second-order bound on each side's polynomial in scx, so no jump slack is needed.
 - Tests: none added or removed (decisions only). sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
+## ledger-boolean-1 port slice 1 as built (12-06)
 
+Area boolean, unported rows new at pin 303f928276. Test and ledger slice: no kernel code changes.
+
+- `boolean::merge::p4::on_one_side` (#20838, Split Body with a tool ending in a face or on an edge of the body) -> replaced by `scx_boolean::split::by_sheet`. scx reads each region's side from the sheet pieces on its boundary, so a lamina edge of the sheet names no side. The pin's five #20838 split tests are ported to `tests/split.rs`, and all pass on main unchanged: `a_box_by_a_sheet_ending_in_a_face` (five tool spans, 300 + 700), `a_box_by_a_sheet_ending_on_edges` (60 + 60), `a_box_by_a_leaning_sheet_ending_in_a_face` (300 + 500/sqrt(3) on the foot's side), `a_cylinder_by_a_sheet_ending_in_its_wall` (125 pi each, and the x = 3 segment) and `a_sheet_touching_the_body_from_outside_does_not_divide` (three touches, and the roofed slab: `DoesNotDivide`).
+- `merge::p4::shift_operand`, `ManifoldIntersector::shift_brep`, `kernel_adapter::transform_operand` and `kernel_adapter::shift_brep` (#22596, #26342: the temporary move to the origin and back) -> not needed. scx never shifts the operands, as already ruled for `p1::temporary_brep_transform`. `manifold_boolean_transformed` -> ported (the repin change is that move).
+- `operand_tolerances::tightened_to_finer` -> replaced, as `matched_tolerances` is (`scx_stitch::rebase`).
+- `operand_tolerances::sized_tolerances`, `small_joint_size` (#3528) -> replaced. The resolution is the document's, picked from the model's size when the document is made (`zone_for_size`, the same decade table). The pin's two tests are ported to `tests/thin_lens.rs` at `zone_for_size`'s resolution and pass: cut, common and union of the 0.0015 cube and its copy raised a hundredth, plus the cylinder common, each volume and area within 1e-9 of the closed form; and the 1.5 cube at the default resolution. Swap note: SolidCraft makes a small part's document at its size's resolution, where the pin tightened per boolean.
+- Left: `squeezed_into_balls` and its helpers (#4102), ruled as PF1853 (slice 2). `seam_strip_contacts` / `seam_strip_ends` (#19680) are under investigation. The partial rows `classify_edge_faces`, `boolean_post_process_with_notifications`, `create_planar_section_curves` and `glue_coincident_brep_vertices` (LA1, settled by PF1853) are not touched here.
+- Tests: 7 added, none removed. sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: none. pin-shape: none.
+
+## ledger-weld-1 port slice 1 as built (12-06, area-ledger-weld-1): weld corners new at pin 303f928276 (mitre, crossing, back to back)
+
+- `beads_among_with` / `bead_body_with` -> `scx_weld::beads_with(parts, joints, crown, run, OutsideCorner, cx)`; `beads` keeps the default `OutsideCorner::Wrap` (Q03). The `_with_notices` pair stays partial until the blended wrap (its only notice, `WrapOnLeaningWalls`, comes with it).
+- `corner_beads` (partial, now closer): `corner::pair` follows the pin's order: run-on ends first; beads that share no face cross and run through whole (T27, lapped bars); two beads leaving the vertex the same way are joined when they are back to back on one wall, else `CornerWhy::Overlap`; `against_back_of` (T26) joins a bead lying against the back of the other's wall; outside pairs are mitred when asked or when more than two beads meet (an L of sheets welded on both sides, Q04): same legs, square walls and the turned-profile gap as before, both joints straight between two planes (else `CornerWhy::NotStraight`, replacing `OutsideNotTwo`), each bead carried `2 lead sqrt((1 + cos) / (1 - cos))` past the vertex and cut by the block behind the halving plane, reach `2 (carry + lead)` (the pin's numbers).
+- `FootBlend::carried_past` -> the planar bead swept farther (`bead_cut`'s `carry`), and the toes' build on the carried line (`foot::Joint::build_carried`): planes are over every uv in scx, so no domain is grown; toes and gates are checked on the joint itself first, spans keep their places, a span reaching an end runs on to the carried end. A closed joint or one not straight between planes is refused `BeadUnsupported::CarriedAlongToes` (corner planning asks straightness first, so it is not met from `beads_with`).
+- `FootBlend::of_faces` (partial): a sheet's face (void on both sides) takes its front as its outer side, as the pin takes the upward use; it was refused `NoOuterSide`. Material on both sides is still refused.
+- Left in `corner_beads`: the wrap by `blended_revolve` (any legs, leaning walls cut by `corner_wedge`, slice 2, approved), `Rod` cylinder walls below 90 degrees (T29), `WallCut::ahead` for curved beads, inside cuts carried onto run-on beads, spans and shaped ends at corners (Q286, `ends_reached`).
+- Tests (pin `blend_bead_section.rs`): `corners::beads_round_an_outside_corner_mitre_when_asked` (T31, 60/90/120 degrees, flat closed form `2 FLAT WALL + cot(θ/2) L³/3`, convex and concave sound), `corners::beads_round_lapped_bars_cross_at_the_corners_and_run_through` (T27, 20 faces, `4 L²/2 · 20`), `among::two_beads_round_a_post_on_a_plate_wrap_by_default_and_mitre_when_asked` (wrap flat, mitre flat/convex/concave, closed forms), `among::an_l_of_sheets_welded_on_both_sides_mitres_outside_and_joins_inside` (T26, `4 · 25 · L²/2`). Not ported: the pin's record rebuild checks (scx records of bead faces are a separate row) and `a_mitred_corner_follows_its_parts_turned_and_moved` (test gap). No test removed; `a_third_bead_at_an_outside_corner_is_refused` still refuses (its third joint is on an outside edge).
+- sampled: none new (the carried toes' nets are the existing FootNet/FacesJoint sites). retries: none. slow-downs: corner planning adds a few vector products per pair and one `line_within` per corner end; mitred beads are new builds (were refused); op cost not measured against the pin (no weld case in the rig or difftest). solidcore bugs: none. pin-shape: none.
 ## PF1837 as built (12-06, area-step-slowfit1-1): a pcurve fit that took minutes, then refused
 
 - Case (a user's STEP solid from SolidCraft, 348 faces; not in the repo): `build_closing_gaps` spent 320-420 s in one pcurve fit, a cubic B-spline edge off its 45 deg cone face by up to 1.34e-5 mm (aim rec + zone/2 = 2.13e-5), which ended `Missed { NoRoom }` after 2040 fits and was refused `step_waits_pcurve_fit`. A 2^30 budget did not end it (the fit charges per sample and point evaluated; the fit alone ran to NoRoom under 2^30).
@@ -54679,3 +54698,23 @@ sampled: none new (the route's `FittedForm` stays). retries: none (no new fallba
   - Pin, exact path (`freeform=true`): prepare 0.46 s, then top 2.1 s, front 1.6 s, iso 5.0 s.
   - scx `prepare` + `hidden_lines`, top view: not finished after 15 min. The time goes to `Work::image_cuts`: the turns' coincident images give K^2 overlap searches. Fixed by PF1857. Until it lands, SolidCraft keeps the mesh fallback for threads (swap-time note).
 - Tests: none added or removed (ledger only). sampled: none. retries: none. slow-downs: none added; the thread slow-down above is on main (SD154, PF1857). solidcore bugs: none. pin-shape: none.
+## ledger-blend-1 slice 5 as built (12-06, area-ledger-blend-1-5): the unseeded wall fit, built beyond the pin
+
+The case is pin #10843's plate, 1.1 thick, with corner arcs of radius 8. One corner arc is rounded alone. Past the thickness the pin's trace has no section on the faces. `refuse_unseeded_round_past_its_faces` with `fit_size::unseeded_wall_fit` then refuses 1.2 and 1.3 `TooLarge` (`RailLeavesFace`), naming 1.09.
+
+scx builds them, trimmed at the wall's foot and capped at both smooth vertices, to Pappus `(pi/2)(8 area - moment)`:
+
+| r | took | Pappus truth |
+|---|---|---|
+| 1.2 | 3.751484308718 | 3.751484308718 |
+| 1.3 | 4.379181498565 | 4.379181498565 |
+| 1.09 | 3.106516931 | 3.106516931 (the pin's value too) |
+
+The four unseeded rows are not-needed, beyond the pin (284 loc).
+
+A pin probe on the same plate found two gaps where scx refuses what the pin builds:
+- PF1854: the front side alone at r 1.2. The pin builds it and takes 14.732229049. scx refuses `Unrolled` (Rollover), and at 1.3 refuses naming no size, where the pin names 1.09.
+- PF1855: the arc alone at r = h = 1.1. The pin builds 3.162867624, the Pappus truth. scx refuses `Corner { End(AtSmooth) }`.
+
+Test added: `overflow_first::a_plate_s_corner_arc_alone_past_its_thickness_builds_trimmed_at_its_bottom`. It covers the arc at 1.09, 1.2 and 1.3 against Pappus, and the front side at 1.09 against the pin's 12.116980278.
+- sampled: none. retries: none. slow-downs: none (test only). solidcore bugs: none. pin-shape: none.
