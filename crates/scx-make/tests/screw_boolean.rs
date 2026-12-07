@@ -1103,3 +1103,85 @@ fn blocks_above_the_start_face_of_a_three_quarter_turn_are_united() {
         }
     }
 }
+
+/// PF746: a round thread, a circle of radius `0.4` about `(5.5, 0.5)` swept half a turn, and a
+/// rod along `z` whose rim is that circle on the thread's start face, the rod on the side the
+/// thread leaves. The rim is an arc shared by the rod's end and the screw wall, on parameters
+/// that differ by the two seams. `Build::carried` moves only lines and equal curves, so it
+/// leaves this piece to the wall's own writer, which writes the rim exactly: every order
+/// builds, contract-clean, with the closed form's volume, as the pin does (`9.187906697533`
+/// for the union). `V_thread = 0.5 * 2 pi * 5.5 * pi 0.16` (Pappus), `V_rod = pi 0.16`.
+#[test]
+fn a_rod_on_a_round_threads_start_face_shares_its_rim() {
+    let doc = Document::default();
+    let thread_v = 0.5 * 2.0 * PI * 5.5 * PI * 0.16;
+    let rod_v = PI * 0.16;
+    let c = Point2::new(5.5, 0.5);
+    let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    // Each thread seam with one rod seam: the circles' starts a quarter turn, half a turn,
+    // none and an angle off the axes apart.
+    let (down, aslant) = ([0.0, -1.0, 0.0], [0.6, 0.8, 0.0]);
+    for (walls, seam, x) in [
+        (Walls::Pieces, Point2::new(5.9, 0.5), down),
+        (Walls::Pieces, Point2::new(5.5, 0.9), [1.0, 0.0, 0.0]),
+        (Walls::Pieces, Point2::new(5.1, 0.5), aslant),
+        (Walls::Joined, Point2::new(5.9, 0.5), aslant),
+    ] {
+        let seg = Segment::circle_seamed_at(c, 0.4, seam, Sense::Forward).unwrap();
+        let region = Region::new(vec![seg], vec![], doc.resolution()).unwrap();
+        let motion = Screw {
+            pitch: 2.0,
+            turns: 0.5,
+            law: vec![],
+            walls,
+        };
+        let wound = screw(
+            &region,
+            &plain,
+            ScrewAxis::of(&plain),
+            &motion,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let rod = cylinder(
+            &frame([5.5, 0.5, 0.0], [0.0, 0.0, 1.0], x),
+            Length::from_mm(0.4),
+            Length::from_mm(1.0),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        for (what, a, b, op, want) in [
+            (
+                "rod first",
+                &rod,
+                &wound,
+                BooleanOp::Union,
+                thread_v + rod_v,
+            ),
+            (
+                "thread first",
+                &wound,
+                &rod,
+                BooleanOp::Union,
+                thread_v + rod_v,
+            ),
+            ("rod less", &rod, &wound, BooleanOp::Subtract, rod_v),
+            ("thread less", &wound, &rod, BooleanOp::Subtract, thread_v),
+        ] {
+            let what = format!("{walls:?}, seam {seam:?}, rod x {x:?}, {what}");
+            let got = run(a, b, op);
+            let bad = violations(
+                &got.edit(),
+                Tolerance {
+                    space: 1e-5,
+                    uv: 1e-9,
+                },
+            );
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+            let v = volume(&got);
+            assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} vs {want}");
+        }
+    }
+}

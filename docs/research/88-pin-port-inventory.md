@@ -50364,3 +50364,13 @@ Follows boolean49's handoff: the d 1e-5 union (R1, d <= z) refused `Defect(Build
   match-pin on main.
 - No pin functions mapped (no ledger keys move). sampled: none. retries: none. slow-downs: none (test-only).
   solidcore bugs: none. pin-shape: none.
+
+## boolean54 port slice 1 as built (12-06): PF746 re-check, arc kind
+
+Branch `area-boolean54-1`, test only. PF746 said `imprint::Build::carried` moves a shared piece's pcurve onto A's edge only for two lines or two equal curves, so another shared edge of a procedural face of B (an arc or a helix on another parameter) would be `Unsupported(Pcurve)`.
+
+**Arc kind: no gap.** A round thread (a circle of radius 0.4 swept half a turn, pieces and joined walls, three profile seams) with a rod along `z` whose rim is the start face's circle (three rod seams), as union and subtraction in both orders. `carried` is called (A's circle against B's NURBS rim, an affine shift between them) and returns `None`, but the screw wall's own writer writes the rim exactly. Every run builds, contract-clean at `uv` 1e-9, with the closed-form volume, and matches the pin (union `9.187906697533` on both sides). Like boolean31's revolution case, no case needs an arc carry, so none is added.
+
+**Helix kind: blocked earlier.** A shared helix edge needs two threads overlapping along one helix. Thread A is the MK6 square thread, one turn. Thread B is A turned by pi or pi/2 about the axis and raised to match. scx refuses before imprint: at a half turn, stage 2's edge-on-wall test gives `Nurbs { EdgeSurface }`; at a quarter turn, the coincident screw walls give `SsiPair { Procedural, Procedural, Untraced }`. The pin builds all 24 runs (pieces and joined, union, intersection and subtraction, both orders; union `51.836` = 1.5 x 11 pi and `43.197`). Filed as PF1684, the next slice of this area. On the way: a rod entering the round thread's first part is `SsiPair { Cylinder, Procedural, Uncertified }` in scx, and the pin builds it (union `8.71816`). That is PF1685, for an SSI builder.
+
+**Test** (`scx-make/tests/screw_boolean.rs`): `a_rod_on_a_round_threads_start_face_shares_its_rim` has four seam pairs x four runs and takes 35 s locally. It passes on main as it stands. No test is removed. No ledger keys change: the pin has no `carried`, because SMLib keeps each operand's pcurves.
