@@ -575,6 +575,12 @@ pub enum PatchRefusal {
     /// A point given to [`fill_matched`] (its index) is not over the inside of the loop: its
     /// projection onto the fill's plane is outside the loop's.
     PointOutside(usize),
+    /// The crowned [`iso_fill`] no longer passes within the tolerance of its points: the
+    /// farthest (the pin's "the crowned fill does not meet the guide tolerance").
+    CrownMissesPoints {
+        /// The farthest point's distance from the crowned fill.
+        points: f64,
+    },
 }
 
 /// What this build does not make.
@@ -694,6 +700,10 @@ pub enum PatchUnsupported {
         /// The vertices where the loop turns by more than the corner turn.
         corners: usize,
     },
+    /// A crown asked of an [`iso_fill`] whose patches have no control point clear of the
+    /// rows its conditions hold (the pin's "a crown on a fill with no room inside its held
+    /// rows").
+    IsoCrownRoom,
 }
 
 /// Why no patch was made.
@@ -780,6 +790,7 @@ impl PatchError {
             Self::Refused(PatchRefusal::MatchSpec) => "patch_match_spec",
             Self::Refused(PatchRefusal::MatchPoints { .. }) => "patch_match_points",
             Self::Refused(PatchRefusal::PointOutside(_)) => "patch_point_outside",
+            Self::Refused(PatchRefusal::CrownMissesPoints { .. }) => "patch_crown_points",
             Self::Unsupported(PatchUnsupported::Form(_)) => "patch_curve_form",
             Self::Unsupported(PatchUnsupported::Weights) => "patch_weights",
             Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
@@ -804,6 +815,7 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::PointsOff { .. }) => "patch_points_off",
             Self::Unsupported(PatchUnsupported::IsoShort { .. }) => "patch_iso_short",
             Self::Unsupported(PatchUnsupported::IsoLayout { .. }) => "patch_iso_layout",
+            Self::Unsupported(PatchUnsupported::IsoCrownRoom) => "patch_iso_crown_room",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",
@@ -865,7 +877,9 @@ pub use gordon::{
     GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,
     gordon_across, loft_curves,
 };
-pub use iso::{IsoAchieved, IsoFaces, IsoLayout, IsoSpec, MAX_ISO_SPANS, iso_fill};
+pub use iso::{
+    IsoAchieved, IsoFaces, IsoLayout, IsoSpec, MAX_CROWN, MAX_ISO_SPANS, MIN_CROWN, iso_fill,
+};
 pub use matched::{
     Across as MatchedAcross, FADE_SHARE, MAX_FILL_POINTS, MAX_MATCHED_SPANS, MatchedFill,
     MatchedSpec, Station as MatchedStation, StationsFn as MatchedStationsFn, fill_matched,

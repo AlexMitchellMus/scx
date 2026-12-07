@@ -45,7 +45,7 @@ use scx_surface::Surface;
 
 use super::{Drafted, out_sign};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
-use crate::wedge::tool_faces_as;
+use crate::wedge::operand_as;
 
 /// A round surface's axis: origin and unit direction, and the radius as an affine function
 /// of the height along it.
@@ -90,6 +90,11 @@ pub(super) struct Contract {
     heights: [f64; 2],
     /// The new radii at the end heights.
     new: [f64; 2],
+    /// The wall's rims at the two end heights (the pin's `rims_by_end`), and whether each end
+    /// is closed by an annular cap (the new radius below the old), where the sweep's rim
+    /// takes the old rim's place.
+    rims: [Vec<EdgeId>; 2],
+    caps: [bool; 2],
     /// The sweep's meridian and the frame it turns in.
     meridian: Region,
     frame: Frame,
@@ -176,6 +181,14 @@ pub(super) fn choose(
         return Ok(None);
     }
     let heights = if h0 < h1 { [*h0, *h1] } else { [*h1, *h0] };
+    // The rims by end: the arcs at the end heights that are not cuts (the pin's
+    // `rims_by_end`, a cut across the wall no rim).
+    let rims = heights.map(|at| {
+        arcs.iter()
+            .filter(|(e, h)| (h - at).abs() <= tol && !cuts.contains(e))
+            .map(|a| a.0)
+            .collect::<Vec<_>>()
+    });
     // With cuts, the recesses must lie inside the old support (`recesses_inside`).
     if !cuts.is_empty() && !recesses_inside(body, *f, was, heights, &cuts, tol) {
         return Ok(None);
@@ -203,14 +216,14 @@ pub(super) fn choose(
     };
     let old = heights.map(|h| was.radius(h));
     let inner = heights.map(|h| now.radius(along(h)));
-    let mut cap = false;
-    for (w, n) in old.iter().zip(&inner) {
+    let mut caps = [false; 2];
+    for ((w, n), cap) in old.iter().zip(&inner).zip(&mut caps) {
         if !(*w > tol && *n > tol && n - w <= tol) {
             return Ok(None);
         }
-        cap |= n - w < -tol;
+        *cap = n - w < -tol;
     }
-    if !cap {
+    if !caps.iter().any(|&c| c) {
         return Ok(None);
     }
     // The sweep's meridian, in the plane of the axis and the old frame's x: (radius, height),
@@ -245,6 +258,8 @@ pub(super) fn choose(
         axis: was,
         heights,
         new: inner,
+        rims,
+        caps,
         meridian,
         frame,
         surface: new.clone(),
@@ -592,8 +607,32 @@ pub(super) fn build(
         Err(BooleanError::Cancelled) => return Err(LocalError::Stopped),
         Err(e) => return Err(LocalError::Boolean(e)),
     };
+    // The lineage: the sweep's inner wall is the drafted face, and on a capped end its rim is
+    // the old rim it takes the place of, as the pin copies the rims' marks across
+    // (`contract_complete_cone`'s pairs from `rims_by_end`); at the hinge the old rim stays.
+    let middle = 0.5 * (h0 + h1);
+    let rim_of = |t: EdgeId| -> Vec<scx_brep::Origin> {
+        let Some(e) = tool.edge(t) else {
+            return Vec::new();
+        };
+        let on_wall = e.fins().any(|fin| Some(fin.face) == inner);
+        if !on_wall || e.fins().all(|fin| Some(fin.face) == inner) {
+            return Vec::new();
+        }
+        let end = usize::from((e.start().point() - c.axis.o).dot(c.axis.z) > middle);
+        match (c.caps.get(end), c.rims.get(end)) {
+            (Some(true), Some(rims)) => rims.iter().map(|&r| scx_brep::Origin::Edge(r)).collect(),
+            _ => Vec::new(),
+        }
+    };
     let mut changes = done.changes;
-    tool_faces_as(&mut changes, |g| (Some(g) == inner).then_some(c.face));
+    let operand = scx_brep::Operand::from_raw(1);
+    operand_as(&mut changes, |op, x| match x {
+        _ if op != operand => Vec::new(),
+        scx_brep::Entity::Face(g) if Some(g) == inner => vec![scx_brep::Origin::Face(c.face)],
+        scx_brep::Entity::Edge(t) => rim_of(t),
+        _ => Vec::new(),
+    });
     Ok(Done::new(
         done.body,
         changes,

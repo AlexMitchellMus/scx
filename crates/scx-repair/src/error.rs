@@ -180,6 +180,21 @@ pub enum PatchCause {
         /// The allowance asked.
         within: Length,
     },
+    /// A crown outside [`scx_make::MIN_CROWN`] ..= [`scx_make::MAX_CROWN`], or not a number
+    /// (the pin's "a patch's crown must be between -0.9 and 3").
+    Crown {
+        /// The crown asked.
+        crown: f64,
+    },
+    /// A crown asked of a patch with no G1 or higher side: through points (the pin's "not
+    /// supported yet: a crown on a patch through points with no g1 or higher edge"), or with
+    /// none, the pin's crowned height field, not built here yet (PF1848).
+    CrownAtG0 {
+        /// The crown asked.
+        crown: f64,
+        /// The points the patch was to pass through.
+        points: usize,
+    },
 }
 
 impl PatchCause {
@@ -189,15 +204,17 @@ impl PatchCause {
         match self {
             Self::Patch { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
-            Self::NotALoop { .. } | Self::NotOneLoop { .. } | Self::Neighbour { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::NotALoop { .. }
+            | Self::NotOneLoop { .. }
+            | Self::Neighbour { .. }
+            | Self::CrownAtG0 { .. } => ErrorKind::Unsupported,
             Self::NoEdges
             | Self::NotOpen { .. }
             | Self::SupportFace { .. }
             | Self::OffSupport { .. }
             | Self::OffFill { .. }
-            | Self::Within { .. } => ErrorKind::Refused,
+            | Self::Within { .. }
+            | Self::Crown { .. } => ErrorKind::Refused,
         }
     }
 
@@ -216,6 +233,8 @@ impl PatchCause {
             Self::OffSupport { .. } => "off_support",
             Self::OffFill { .. } => "off_fill",
             Self::Within { .. } => "within",
+            Self::Crown { .. } => "crown",
+            Self::CrownAtG0 { .. } => "crown_at_g0",
         }
     }
 
@@ -231,7 +250,11 @@ impl PatchCause {
             | Self::OffSupport { edges, .. }
             | Self::OffFill { edges, .. } => edges,
             Self::NotOpen { edge } => core::slice::from_ref(edge),
-            Self::NoEdges | Self::SupportFace { .. } | Self::Within { .. } => &[],
+            Self::NoEdges
+            | Self::SupportFace { .. }
+            | Self::Within { .. }
+            | Self::Crown { .. }
+            | Self::CrownAtG0 { .. } => &[],
         }
     }
 }
@@ -1107,6 +1130,17 @@ impl fmt::Display for PatchCause {
                 f,
                 "a cap's allowance {:e} mm is not a finite length above zero",
                 within.mm()
+            ),
+            Self::Crown { crown } => write!(
+                f,
+                "a patch's crown must be between {} and {}, not {crown}",
+                scx_make::MIN_CROWN,
+                scx_make::MAX_CROWN
+            ),
+            Self::CrownAtG0 { crown, points } => write!(
+                f,
+                "not supported yet: a patch crowned {crown} through {points} points with no \
+                 G1 or higher side"
             ),
         }
     }
