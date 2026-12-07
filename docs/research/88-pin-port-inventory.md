@@ -56066,6 +56066,14 @@ Area make, core, num, brep, check, bodyq and stitch (successor of ledger-misc-1)
 - slow-downs: none on built cases; this route is new work only on cases refused before.
 - pin-shape: the face-by-face prism union, as the pin does it. The scx-idiom alternative is to join the front pieces into one sheet, as `sweep_turn_planes::front_sheet` does. It would gain one boolean instead of one per front face.
 
+## ledger-offset-8 port slice 3 as built (12-06, area-ledger-offset8-3): reach rows new at the re-pin (#3480 review)
+
+Ledger and tests only.
+- Pin b5cd39e0a4 (#3480 review): a sphere and a cylinder on one axis line meet on two radical planes' circles; the pin's reach of a kept quadric now bounds both and takes the larger (`reach::radical_piece`, `CornerMeeting::either`), and marks the edge crossing only where the two were tangent along their circle exactly (`touching_before`), so a ball a hair wider than its pin is not cut on the sphere's side. scx widens no analytic surface (`Work::widen` continues kept NURBS faces only), so this reach arm has no case, as for its siblings (`quadric_pair_piece`, `trace_quadric_piece`, `corner_with_quadric`, ruled 12-05) -> not needed (three rows).
+- Behaviour checked against the pin: balls of radius 5.0002, 5.01 and 5.1 on a pin of 5, halved, the dome moved out 0.5 or the side moved in 0.5. The pin (probed at 303f928276) cuts every one on the lower of the two new circles, below the centre, where the ball's face ended; scx builds all six the same, to closed-form volume and area (1e-9), counts kept, checker `Solid`. The exactly tangent ball stays on the sphere's side (the existing #3480 tests).
+
+Tests added: `ball_pin::a_ball_wider_than_its_pin_meets_it_below_its_centre`; `halved_ball_pin` now calls `ball_pin` with the ball's radius. Removed: none.
+sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
 ## ledger-io-4 slice 1 as built (12-06, area-ledger-io4-1): PF1880, the rest of a sphere round a lens
 
 - Case: the pin's #25731 test `the_rest_of_a_sphere_round_a_lens_is_not_left_out`, a ball of three sphere faces: a lens 0.02 long split in two by a middle arc, and the rest of the sphere round it, the three arcs within 3.1e-6 of each other. scx refused it: "shell bounds nothing".
