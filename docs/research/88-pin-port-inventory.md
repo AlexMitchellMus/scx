@@ -49732,6 +49732,37 @@ the true order agree: at +x the r 3.5 piece, the plane, the r 60 piece, counter-
 - sampled: none. retries: none. slow-downs: none (one multiply-add per neighbouring pair in
   a sort already done; no extra pass). pin-shape: none. solidcore bugs: none.
 
+## area blend-split-b4 port slice 1 as built (PF1631, 12-06)
+
+A constant round whose supports are coaxial (the pin's `classify_blend_spine` answering `BlendSpine::Circle`, so
+`ExactClass::Circle`) stays exact in scx when the edge it rounds is stored as a spline. The pin classifies the spine
+from the supports' quadric offsets alone; scx's `ExactRound::Torus` class (`scx_surface::blend::exact::analyse`)
+already did the same, but `geom::analytic_rail` copied the spine onto each support with `closed::rigid` only, which
+takes a line or circle spine. A rational-spline circle arc (the root edge of pt-98ed21e074eb3200, a revolved rib)
+failed the copy, so the exact class was dropped and the round went procedural.
+
+- `closed::coaxial` is new: a NURBS spine is copied onto the support through the foot by the affine map that keeps
+  the torus axis, scales the distance from it by `r_foot / r_spine` and shifts along it by the foot's height
+  difference. A NURBS circle about the axis maps exactly (an affine image of its control net) to the coaxial circle
+  through the foot; the copy is kept only where `holds` accepts it, as for `rigid`.
+  The spine must lie on one circle about the axis (height and radius within the tolerance at 17 stations over the
+  run) or no copy is made.
+- `analytic_rail` tries it after `rigid` when the run's exact class is a torus. The choice is made from the spine's
+  kind, not after a failure of another path.
+- Not for a run of a roll-on to an End (the pin's #2406): `Run::rolls_on` is new, set where the plan settles an end
+  by its roll-on (`Rims::to_ends`) and on a roll-on piece. Those rails leave the support's circle for the face they
+  roll onto; with the coaxial copy the #2406 tests (`end_rail_rollover`, four radii) lost their rolled rail.
+
+Rows moved: none in the counts. pt-98ed21e074eb3200 #0 still refuses `ViaSetback Turn(Mitre) NotPlanar`; its root
+round is exact (the pin's Circle class) once its end chains are traced past (slice (a), not built), which the later turn route needs (the pin's mitre joins the exact root
+round to the end rounds). Test: scx-blend `closed::tests::a_nurbs_circle_spine_is_copied_coaxially_through_the_foot`
+(a rational quadratic quarter circle copied to a coaxial circle of another radius and height lies on it at the
+spine's angles; a line spine, the arc about a parallel axis and a spine on the axis get no copy); the #2406
+`end_rail_rollover` tests cover the roll-on exclusion. No tests removed.
+
+sampled: none new. retries: none. slow-downs: none measurable (one affine copy of the spine per rail, only on torus
+rounds over a spline spine, replacing the procedural rails those rounds built before).
+solidcore bugs: none. pin-shape: none.
 ## boolean50 slice 2 as built (12-07, PF1672): a slit joins an edge where the other side meets itself
 
 A block less an r 2 hole touching its top face along a line (the block meets itself

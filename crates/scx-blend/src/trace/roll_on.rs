@@ -465,6 +465,8 @@ fn march_piece(
             tol,
             swapped: [None; 2],
             stalls: [None; 2],
+            // a roll-on piece is the roll-on's own (its rails the march past the rollover)
+            rolls_on: [true; 2],
             retried: run.retried(),
         },
         whole: free || exit.is_none(),
