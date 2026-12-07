@@ -341,8 +341,8 @@ fn a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends() {
 /// and the round's net against its other side and top refused `Unresolved` by SSI: the
 /// band's tube along the plane dropped end runs of one piece in eight (9.4 mm) at the open
 /// ends, where no corner ball reaches past 0.26 mm, so the asks met the faces along the
-/// joint. The tube is now cut finer until its runs lie within the ball, and the search reads
-/// the same ball (PF1983, PF1931 part 3).
+/// joint. The tube's end pieces are now cut finer until its runs lie within the ball, and
+/// the search reads the same ball (PF1983, PF1931 part 3).
 /// The pin's whole test takes 116G instructions.
 #[test]
 fn a_tube_joined_to_a_flared_loft_shells_six_thick_open_at_both_ends() {

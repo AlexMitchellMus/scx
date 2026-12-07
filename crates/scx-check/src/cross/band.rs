@@ -111,20 +111,31 @@
 //! up to [`MAX_FINER`] are tried for one that drops less; the first proved band is taken
 //! where none does. Sizing chosen from the geometry, not after a refusal.
 //!
-//! **Runs within the ball** (row `PF1983`). The same is done where a dropped run reaches past
-//! the farthest a corner ball at that end can be read (`corner::widest`: the nearest other
-//! edge, and the radius past which a face may stop being a graph over the ball's plane). The
-//! run is left to the asks, and the ball's hole takes it out only where the ball reaches past
-//! it; beyond it the asks meet the faces along the joint, where they touch (a flared loft's
-//! offset side plane against its round's offset net, dropping 9.4 mm at eight pieces where a
-//! ball reads to 0.26 mm). Where the ball cannot be read at all, nothing changes.
+//! **Runs within the ball** (row `PF1983`). A dropped run is left to the asks, and the corner
+//! ball's hole takes it out only where the ball reaches past it; beyond it the asks meet the
+//! faces along the joint, where they touch (a flared loft's offset side plane against its
+//! round's offset net, dropping 9.4 mm at eight pieces where a ball reads to 0.26 mm). So
+//! where a proved band's run reaches past the farthest a ball at that end can be read
+//! (`corner::widest`: the nearest other edge, and the radius past which a face may stop being
+//! a graph over the ball's plane), the band is proved once more on a graded cut ([`Cut`]):
+//! the same pieces, with the dropped run's pieces alone cut finer toward the end, the finest
+//! by the power of two that brings the run's reach within half the ball's (a run of the
+//! finest pieces holding up to two of them, as the even cuts drop), so a few pieces are
+//! added only where the run was and the proved middle is cut as before. Re-cutting the whole
+//! edge finer instead (up to [`MAX_FINER`] pieces, each proved against every other) doubled
+//! a round's whole check; cutting the run's pieces evenly finer tripled a notched rim
+//! round's; halving them toward the end (pieces as long as their distance from it) left runs
+//! of three and four pieces, as long again as the ball.
+//! The graded band is taken where it brings every such run within its ball; otherwise the
+//! band first proved is, as where the ball cannot be read at all. Sizing chosen from the
+//! geometry before anything is asked, not after a refusal.
 //!
 //! **Closed edges.** On a ring the pieces either side of where it starts meet in space at
 //! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
 //! the edge's ends (their rounding).
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
@@ -153,9 +164,103 @@ const MAX_PIECES: usize = 512;
 
 /// The most pieces along the edge where a band proved at [`MAX_PIECES`] or fewer is cut
 /// finer, for a tube's dropped end run to come within the other face's narrow end (row
-/// `PF1811`, `band_of`). A choice of method like [`MAX_PIECES`]: the band first proved is
-/// taken where no finer count does it.
+/// `PF1811`, `band_of`), and the finest a graded cut's end pieces are (row `PF1983`, [`Cut`]).
+/// A choice of method like [`MAX_PIECES`]: the band first proved is taken where no finer
+/// cut does it.
 const MAX_FINER: usize = 4 * MAX_PIECES;
+
+/// A cut of the edge's parameter into pieces: `n` equal ones, except that at each end the
+/// first `k` of them may be graded (`graded`, `(k, m)` per end; `(0, 0)` keeps the end's
+/// pieces as they are): cut at points of the even cut into `n 2^m`, whose pieces `d` long
+/// are taken four at the end and then two at each doubled length, `d` four times, `2d`
+/// twice, `4d` twice, ..., to the block's inner end ([`graded_at`]). Every piece past the
+/// first four is at most half as long as its distance from the end, as an even cut's
+/// pieces away from the end are: so the pieces near the end drop as the even cut into
+/// `n 2^m` drops them (module doc, "Runs within the ball"), for `2m + 2` pieces or so in
+/// place of `k 2^m`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Cut {
+    n: usize,
+    graded: [(usize, u32); 2],
+}
+
+impl Cut {
+    /// `n` equal pieces.
+    pub(super) const fn even(n: usize) -> Self {
+        Self {
+            n,
+            graded: [(0, 0); 2],
+        }
+    }
+
+    /// The cut's points over `span`, increasing, from its start to its end: the even cut's
+    /// `t0 + (t1 - t0) k / n` (`t1` at `k = n`), and in a graded block points of the even
+    /// cut into `n 2^m` (the same points where they meet: `k 2^m / (n 2^m)` is `k / n`
+    /// exactly).
+    pub(super) fn points(self, span: (f64, f64)) -> Vec<f64> {
+        let n = self.n.max(1);
+        let [(k0, m0), (k1, m1)] = self.graded;
+        let (k0, k1) = (k0.min(n / 2), k1.min(n / 2));
+        let (n0, n1) = (n << m0, n << m1);
+        let (g0, g1) = (graded_at(k0 << m0), graded_at(k1 << m1));
+        let mut out = Vec::with_capacity(n + 1 + g0.len() + g1.len());
+        out.push(span.0);
+        out.extend(g0.iter().map(|&j| even_at(span, n0, j)));
+        out.extend((k0.max(1)..=n - k1.max(1)).map(|j| even_at(span, n, j)));
+        out.extend(g1.iter().rev().map(|&j| even_at(span, n1, n1 - j)));
+        out.push(span.1);
+        out
+    }
+
+    /// The same grading at both ends, the larger block and the finer cut of the two: for the
+    /// face's other boundary pieces, whose ends at the edge's vertices are not told apart
+    /// (`tube` module).
+    pub(super) fn both_ends(self) -> Self {
+        let [(k0, m0), (k1, m1)] = self.graded;
+        let g = (k0.max(k1), m0.max(m1));
+        Self {
+            n: self.n,
+            graded: [g, g],
+        }
+    }
+
+    /// The even cut's points `k` pieces in from each end over `[t0, t1]`: a tube may drop
+    /// its pieces only up to these (`tube` module doc).
+    pub(super) fn run_ends(self, span: (f64, f64), k: usize) -> (f64, f64) {
+        let n = self.n.max(1);
+        (even_at(span, n, k), even_at(span, n, n.saturating_sub(k)))
+    }
+
+    /// Its count of equal pieces.
+    pub(super) const fn n(self) -> usize {
+        self.n
+    }
+}
+
+/// The graded block's inner points ([`Cut`]), in pieces of the finer even cut from the end,
+/// increasing, short of the block's length `len` (the block's inner end, an even point): `1,
+/// 2, 3, 4`, then each step the largest power of two at most half the distance so far, cut
+/// to what is left: `6, 8, 12, 16, 24, ...`.
+fn graded_at(len: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut at = 1;
+    while at < len {
+        out.push(at);
+        let step = if at < 4 { 1 } else { 1 << (at / 2).ilog2() };
+        at += step;
+    }
+    out
+}
+
+/// The `k`-th point of the cut of `[t0, t1]` into `n` equal pieces (`t1` at `k >= n`).
+#[allow(clippy::cast_precision_loss)]
+fn even_at((t0, t1): (f64, f64), n: usize, k: usize) -> f64 {
+    if k >= n {
+        t1
+    } else {
+        t0 + (t1 - t0) * (k as f64 / n as f64)
+    }
+}
 
 /// The widest band, as a share of the box across it.
 const WIDEST: f64 = 0.25;
@@ -620,20 +725,15 @@ fn band_of(
     let ends_reach = sides.each_ref().map(|s| {
         [t0, t1].map(|t| super::narrow::reach(s.surface(), s.pcurve(), t, curve.point(t), s.ends))
     });
-    // How far the corner ball at each end of the edge can reach (`corner::widest`): a tube
-    // dropping a longer end run there leaves part of the run outside every ball the
-    // geometry proves, so the asks meet the faces along the joint, where they touch
-    // (row `PF1983`: a flared loft's offset side plane against its round's offset net,
-    // whose runs of one piece in eight reached 9.4 mm, where a ball at the vertex is read to
-    // 0.26 mm, the round's offset bending away from the plane past it). A finer count is
-    // taken where it drops less, as for a narrow end. Sizing only, decided from the
-    // geometry before anything is asked.
-    // perf: row PF1983 (SD row to come): finer counts up to `MAX_FINER` where a run passes
-    // the ball, cut back by `within` where none could; the two-thick tube/flare shell went
-    // 512G -> 1267G instructions:u (its gate's bands, four edges to 2048 pieces).
-    let widest = [edge.start(), edge.end()]
-        .map(|v| super::corner::widest(body, faces, surfaces, bounds, v.id(), allowed));
+    let strip = |s: &Side<'_>, (t, dropped, _): Tubed, st: Option<(f64, f64)>| match s.kind {
+        Kind::Side { band, .. } => Strip::Side(Band {
+            along: st.or(band.along),
+            ..band
+        }),
+        Kind::Tube(_) => Strip::Tube(t, dropped),
+    };
     let mut first = None;
+    let mut taken = None;
     let mut n = FIRST_PIECES;
     while n <= MAX_PIECES || (first.is_some() && n <= MAX_FINER) {
         if let Verdict::Proved(tubes, stretches) = proved(
@@ -642,47 +742,109 @@ fn band_of(
             (t0, t1),
             closed,
             &sides,
-            n,
+            Cut::even(n),
             allowed,
             budget,
         )? {
-            let short = tubes
-                .iter()
-                .zip(ends_reach.iter().rev())
-                .any(|((_, dropped), reach)| {
-                    dropped.iter().zip(reach).zip(&widest).any(|((&d, r), w)| {
-                        r.is_some_and(|r| d > r) || w.is_some_and(|w| d > w && within(d, n, w))
-                    })
-                });
-            let [ta, tb] = tubes;
-            let [sa, sb] = stretches;
-            let strip = |s: &Side<'_>,
-                         (t, dropped): (Vec<Extent2d>, [f64; 2]),
-                         st: Option<(f64, f64)>| match s.kind {
-                Kind::Side { band, .. } => Strip::Side(Band {
-                    along: st.or(band.along),
-                    ..band
-                }),
-                Kind::Tube(_) => Strip::Tube(t, dropped),
-            };
-            let found = [strip(&sides[0], ta, sa), strip(&sides[1], tb, sb)];
+            let short =
+                tubes
+                    .iter()
+                    .zip(ends_reach.iter().rev())
+                    .any(|((_, dropped, _), reach)| {
+                        dropped
+                            .iter()
+                            .zip(reach)
+                            .any(|(&d, r)| r.is_some_and(|r| d > r))
+                    });
             if !short {
-                return Some(found);
+                taken = Some((n, tubes, stretches));
+                break;
             }
-            first.get_or_insert(found);
+            first.get_or_insert((n, tubes, stretches));
         }
         n *= 2;
     }
-    first
+    let (n, tubes, stretches) = taken.or(first)?;
+    // A run past the farthest the corner ball at its end can be read (`corner::widest`) is
+    // graded (module doc, "Runs within the ball"): its pieces cut finer toward the end, the
+    // finest by the power of two from the run's reach over the ball's ([`levels`]). Only
+    // where a tube dropped a run: `widest` is read there alone.
+    // perf: row PF1983: one more proof of the band, on its first proved count plus the
+    // graded pieces (about `2m + 2` per end), and `corner::widest` read at an end a run
+    // drops at.
+    // Per end of the edge, the longer run's reach and the most pieces a run holds.
+    let reach_of = |t: &[Tubed; 2]| {
+        let [a, b] = [&t[0].1, &t[1].1];
+        [a[0].max(b[0]), a[1].max(b[1])]
+    };
+    let reach = reach_of(&tubes);
+    let [ka, kb] = [&tubes[0].2, &tubes[1].2];
+    let grade = |d: f64, k: usize, v: VertexId| {
+        if d <= 0.0 || k == 0 {
+            return None;
+        }
+        let w = super::corner::widest(body, faces, surfaces, bounds, v, allowed)?;
+        if d <= w {
+            return None;
+        }
+        Some((k, levels(d, w, n, k)?, w))
+    };
+    let graded = [
+        grade(reach[0], ka[0].max(kb[0]), edge.start().id()),
+        grade(reach[1], ka[1].max(kb[1]), edge.end().id()),
+    ];
+    let found = |(tubes, stretches): ([Tubed; 2], [Option<(f64, f64)>; 2])| {
+        let [ta, tb] = tubes;
+        let [sa, sb] = stretches;
+        [strip(&sides[0], ta, sa), strip(&sides[1], tb, sb)]
+    };
+    if graded.iter().all(Option::is_none) {
+        return Some(found((tubes, stretches)));
+    }
+    let cut = Cut {
+        n,
+        graded: graded.map(|g| g.map_or((0, 0), |(k, m, _)| (k, m))),
+    };
+    if let Verdict::Proved(finer, finer_stretches) = proved(
+        curve,
+        via.as_ref(),
+        (t0, t1),
+        closed,
+        &sides,
+        cut,
+        allowed,
+        budget,
+    )? {
+        let inside = graded
+            .iter()
+            .zip(reach_of(&finer))
+            .all(|(g, d)| g.is_none_or(|(_, _, w)| d <= w));
+        if inside {
+            return Some(found((finer, finer_stretches)));
+        }
+    }
+    Some(found((tubes, stretches)))
 }
 
-/// Whether a dropped run reaching `d` at `n` pieces could come within `w` by [`MAX_FINER`]
-/// pieces, as a runs reach goes with its pieces length (row `PF1983`): where it could not
-/// (a ball that reads nowhere, `w` zero), no finer count is tried for it. Sizing only.
-fn within(d: f64, n: usize, w: f64) -> bool {
-    #[allow(clippy::cast_precision_loss)]
-    let shrink = n as f64 / MAX_FINER as f64;
-    d * shrink <= w
+/// How much finer (`2^m`) a graded block ([`Cut`]) of `k` of `n` equal pieces is cut at its
+/// end for a dropped run reaching `d` over it to come within `w`: the least `m` with
+/// `d / 2^m <= w / 2` (a run of the finest pieces holds up to two of them, as the even cuts
+/// drop). `None` where that would cut finer than [`MAX_FINER`] equal pieces (a ball that
+/// reads nowhere, `w` zero, is never reached): the band first proved is then taken. Sizing
+/// only.
+fn levels(d: f64, w: f64, n: usize, k: usize) -> Option<u32> {
+    // The finest piece may be no shorter than one of `MAX_FINER` equal pieces.
+    let most = (k * MAX_FINER / n.max(1)).max(1).ilog2();
+    let mut r = d;
+    let mut m = 0;
+    while r > 0.5 * w {
+        if m >= most {
+            return None;
+        }
+        r *= 0.5;
+        m += 1;
+    }
+    Some(m)
 }
 
 /// A certified bound, in mm, on how far the image `S(p(t))` of the pcurve `p` on `surface`
@@ -893,17 +1055,21 @@ impl<'a> Images<'a> {
     }
 }
 
-/// The bands' verdict at one count of pieces.
+/// A side's tube boxes for the asks, and at each end of the edge how far its dropped run
+/// reaches, in mm, and how many pieces of the cut it holds (empty, 0 and 0 for a side band).
+type Tubed = (Vec<Extent2d>, [f64; 2], [usize; 2]);
+
+/// The bands' verdict at one cut.
 enum Verdict {
-    /// Proved, with each side's tube boxes and dropped end runs' reach (empty and 0 for a
-    /// side band) and the stretch each side band is cut to where the pieces' reach falls
-    /// short of its box's ends (`None` where it is not cut there: [`proved`], row `PF1629`).
-    Proved([(Vec<Extent2d>, [f64; 2]); 2], [Option<(f64, f64)>; 2]),
+    /// Proved, with each side's tube boxes and dropped end runs ([`Tubed`]) and the stretch
+    /// each side band is cut to where the pieces' reach falls short of its box's ends (`None`
+    /// where it is not cut there: [`proved`], row `PF1629`).
+    Proved([Tubed; 2], [Option<(f64, f64)>; 2]),
     /// Not proved at this count.
     Not,
 }
 
-/// Whether the bands cut into `n` pieces along the edge are proved (module doc): with each
+/// Whether the bands on the edge's `cut` are proved (module doc): with each
 /// side's tube boxes (empty for a side band) when they are; `None` when the budget runs out
 /// or an enclosure fails.
 #[allow(clippy::too_many_arguments)]
@@ -913,21 +1079,19 @@ fn proved(
     (t0, t1): (f64, f64),
     closed: bool,
     sides: &[Side<'_>; 2],
-    n: usize,
+    cuts: Cut,
     allowed: f64,
     budget: &mut Budget,
 ) -> Option<Verdict> {
-    let cut = |k: usize| {
-        if k >= n {
-            t1
-        } else {
-            t0 + (t1 - t0) * (k as f64 / n as f64)
-        }
-    };
+    let points = cuts.points((t0, t1));
+    let n = points.len() - 1;
+    let cut = |k: usize| points.get(k).copied().unwrap_or(t1);
     let mut pieces: [Vec<Piece>; 2] = [Vec::with_capacity(n), Vec::with_capacity(n)];
     let mut far = 0.0f64;
-    let mut tubes: [(Vec<Extent2d>, [f64; 2]); 2] =
-        [(Vec::new(), [0.0; 2]), (Vec::new(), [0.0; 2])];
+    let mut tubes: [Tubed; 2] = [
+        (Vec::new(), [0.0; 2], [0; 2]),
+        (Vec::new(), [0.0; 2], [0; 2]),
+    ];
     let mut stretches: [Option<(f64, f64)>; 2] = [None, None];
     for (((s, out), tube_boxes), stretch) in sides
         .iter()
@@ -944,10 +1108,10 @@ fn proved(
                 off,
             } => (*surface, *pcurve, *band, *uv, *off),
             Kind::Tube(t) => {
-                match t.pieces((t0, t1), n, &mut far, budget).ok()? {
-                    Some((p, b, dropped)) => {
+                match t.pieces((t0, t1), cuts, &mut far, budget).ok()? {
+                    Some((p, b, dropped, count)) => {
                         *out = p;
-                        *tube_boxes = (b, dropped);
+                        *tube_boxes = (b, dropped, count);
                     }
                     None => return Some(Verdict::Not),
                 }
@@ -1260,8 +1424,17 @@ mod tests {
         let mut budget = Budget::unlimited();
         let sides = [a, b];
         let at = |via: Option<&Images<'_>>, n: usize, budget: &mut Budget| {
-            proved(&edge, via, span, true, &sides, n, allowed, budget)
-                .unwrap_or_else(|| unreachable!())
+            proved(
+                &edge,
+                via,
+                span,
+                true,
+                &sides,
+                Cut::even(n),
+                allowed,
+                budget,
+            )
+            .unwrap_or_else(|| unreachable!())
         };
         assert!(matches!(at(None, MAX_PIECES, &mut budget), Verdict::Not));
         let via = Images::of(&sides[0], &sides[1], span, true, allowed, &mut budget)
@@ -1283,23 +1456,59 @@ mod tests {
         assert!(Images::of(&a, &b, span, true, allowed, &mut budget).is_none());
     }
 
+    #[test]
+    fn a_graded_cut_cuts_its_end_blocks_finer_toward_the_ends_and_keeps_the_even_points() {
+        let span = (2.0, 10.0);
+        // The even cut is the plain one.
+        assert_eq!(
+            Cut::even(8).points(span),
+            [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
+        );
+        // One piece at the start graded at sixteen times finer: pieces of 1/16 four times
+        // from the end, then two of 1/8 and two of 1/4 (points of the even cut into 128);
+        // two at the end twice finer: four of 1/2 (the even cut into 16).
+        let cut = Cut {
+            n: 8,
+            graded: [(1, 4), (2, 1)],
+        };
+        assert_eq!(
+            cut.points(span),
+            [
+                2.0, 2.0625, 2.125, 2.1875, 2.25, 2.375, 2.5, 2.75, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0,
+                8.5, 9.0, 9.5, 10.0
+            ]
+        );
+        assert_eq!(graded_at(16), [1, 2, 3, 4, 6, 8, 12]);
+        assert_eq!(
+            graded_at(128),
+            [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96]
+        );
+        // A block of three pieces: the last step is cut to the block's end.
+        assert_eq!(graded_at(24), [1, 2, 3, 4, 6, 8, 12, 16]);
+        assert!(graded_at(1).is_empty());
+        assert_eq!(cut.run_ends(span, 1), (3.0, 9.0));
+        assert_eq!(cut.both_ends().graded, [(2, 4), (2, 4)]);
+    }
+
+    #[test]
+    fn a_run_is_graded_only_as_far_as_the_finest_even_count_reaches() {
+        // 9.4 mm at one of eight pieces into a 0.26 mm ball (the six-thick shell's flare):
+        // cut finer until within half the ball, 9.4 / 64 = 0.147 > 0.13, 9.4 / 128 = 0.073.
+        assert_eq!(MAX_FINER, 2048);
+        assert_eq!(levels(9.4, 0.26, 8, 1), Some(7));
+        // Within half the ball already: no finer cut.
+        assert_eq!(levels(0.1, 0.26, 8, 1), Some(0));
+        // One of 1024 pieces may be cut in two at most (2048 even pieces).
+        assert_eq!(levels(0.156, 0.143, 1024, 1), None);
+        assert_eq!(levels(0.07, 0.143, 1024, 1), Some(0));
+        // A ball reading nowhere is never reached.
+        assert_eq!(levels(0.018, 0.0, 8, 1), None);
+    }
+
     /// A ball cut by a plane (testkit `cut_sphere`): the crease along the cut runs through the
     /// sphere's uv box, on a surface closed in `u`, and through the disc's. Each face gets a
     /// tube along it, the sphere's proved on its periodic cover (row PF1541; before, a crease
     /// and a closed surface had no tube, and the pair was asked whole).
-    #[test]
-    fn a_run_is_cut_finer_only_where_the_finest_count_could_bring_it_within_the_ball() {
-        // Halving the pieces halves the run: 9.4 mm at eight pieces is 9.4 / 256 = 0.037 mm
-        // at MAX_FINER, within a 0.26 mm ball (the six-thick shell's flare), and 0.15 mm at
-        // 1024 is 0.078 at 2048, within 0.14; a ball reading nowhere is never reached.
-        assert_eq!(MAX_FINER, 2048);
-        assert!(within(9.4, 8, 0.26));
-        assert!(within(0.156, 1024, 0.143));
-        assert!(!within(0.156, 1024, 0.07));
-        assert!(!within(0.018, 1024, 0.0));
-        assert!(within(0.0, 8, 0.0));
-    }
-
     #[test]
     fn a_crease_on_a_closed_surface_is_banded_by_tubes() {
         use scx_testkit::bodies::made;
