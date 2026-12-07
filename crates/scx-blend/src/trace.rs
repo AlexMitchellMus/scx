@@ -2945,10 +2945,12 @@ fn run<R: Reach>(
                     lims,
                     centre_heights(
                         &tracer,
+                        &reading,
                         curve,
                         &at_first,
                         [ta.max(lims[0]), tb.min(lims[1])],
                         budget,
+                        stop,
                     )?,
                     tol,
                     budget,
@@ -3001,8 +3003,9 @@ fn run<R: Reach>(
 /// Row `PF1724`: the least and greatest height of the ball's centre `x` over the edge `c`
 /// toward its curvature, `(x - c) · N` (`N` the principal normal; 0 where the curvature is,
 /// as at an inflection, where no plane turns), read at the middle station `at_first` and at
-/// the link's ends `ends` (each solved from the middle's feet; an end with no section there
-/// is not read). Between two curved supports the centre's distance changes along the edge
+/// the link's ends `ends` (each solved from the edge's own point there, as [`end_on_faces`]
+/// solves an end's section; an end on other faces or with no section there is not read).
+/// Between two curved supports the centre's distance changes along the edge
 /// (`r / sin(θ/2)` for a dihedral angle `θ`): read at the middle alone it misses the planes'
 /// fold near an end (the replay case `ladder_021_round_runs_on_into_the_earlier_round`, edge
 /// 19: 2.42 at the middle, 3.12 at the start, folding at t = 0.584 where the curvature is
@@ -3011,14 +3014,20 @@ fn run<R: Reach>(
 /// `report-peg-concave-round-then-front-round-r2` edge 1 and
 /// `report-peg-front-and-concave-rounds-together-r5` edge 18, the ball outside the peg's
 /// bend: their curvature times the distance passes 1, the height stays below 0 all along).
+/// An end is not solved from the middle's feet: far along the edge (round a closed edge, the
+/// fillets case `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` edge 1) that seed settles
+/// on another section, its centre 21 from the edge for a ball of radius about 1.
 /// Only a route choice reads it ([`planes_may_fold`]); a line's or a circle's planes never
 /// fold, so neither is read.
+#[allow(clippy::too_many_arguments)]
 fn centre_heights(
     tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
     curve: &Curve,
     at_first: &Station,
     ends: [f64; 2],
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<[f64; 2], TraceError> {
     // `(x - c) · N` as the curvature vector `K = κ N` reads it, over `κ`
     let height = |t: f64, x: Point3| {
@@ -3039,11 +3048,15 @@ fn centre_heights(
     let h = height(at_first.t(), at_first.centre());
     let mut range = [h, h];
     for t in ends {
+        // an end on other faces, or with no section solved from the edge's point there (a
+        // ball wider than a face there, or a solve that does not settle), is not read: the
+        // middle's and the other end's heights decide, as the middle's alone did before
+        let here = read(tracer.body, tracer.edge, t, budget, stop)?;
+        if here.faces != reading.faces {
+            continue;
+        }
         budget.charge(1)?;
-        // an end with no section solved from the middle's feet (a ball wider than a face
-        // there, or a solve that does not settle) is not read: the middle's and the other
-        // end's heights decide, as the middle's alone did before
-        if let Ok(st) = tracer.blend.station_from(t, at_first.uv()) {
+        if let Ok(st) = tracer.blend.station_from(t, here.uv) {
             let h = height(t, st.centre());
             range = [range[0].min(h), range[1].max(h)];
         }
