@@ -3522,7 +3522,8 @@ fn past_tangent_seam(
         curve,
         &over,
         surface,
-        scx_surface::Aim::Against(approx.mm()),
+        // a straddle within `NEAR` of the tolerance is not on (PF1895)
+        scx_surface::Aim::near(approx.mm()),
         budget,
         stop,
     );

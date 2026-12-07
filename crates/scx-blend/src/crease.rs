@@ -3334,25 +3334,33 @@ fn turned_cap(
 }
 
 /// How far (radians) the turned round `r`'s region runs on past its end at `angle` (0 or
-/// the sweep) before the plane through `at` (unit normal `n`, towards the side kept) leaves
-/// its whole section behind: 0 where it already does at `angle`; for each corner of the
-/// section (the edge's point and the feet: the section lies in their hull, so the plane's
-/// distance is least at one of them) the first angle past the end, turning away from the
-/// edge, where the corner's circle crosses the plane, and the largest of them. `None` where
-/// a corner's circle does not cross it before the region would close on itself. Closed
-/// form: each corner's distance to the plane is `a cos x + b sin x + c` in its turn `x`.
+/// the sweep) before the plane through `at` (unit normal `n`, towards the side kept, square
+/// to the axis: [`turned_cap`]) leaves its whole section behind: 0 where it already does at
+/// `angle`, `None` where part of the section never crosses the plane before the region would
+/// close on itself. Both the section straddling the end face at `v` (a slanted end face,
+/// row `PF1886`, #19967's notched arc) and the section not yet reaching it (an end plane
+/// along the axis past a round rolled fully over a curved face, row `PF1890`: the pin's
+/// `process_full_roll_over` with the cliff's side faces extended,
+/// `create_cliff_roll_over_side_fg`) take this run-on.
+///
+/// Closed form: the section lies in a plane through the axis, so each of its points is a
+/// signed distance `x` out from the axis along the section's own direction `x0`, and turned
+/// by `a` its distance to the plane is `x (x0(a) . n) + k`: linear in `x`. The section is
+/// past the plane at a turn exactly when its least and greatest `x` are ([`section_reach`]),
+/// so the run is the later of those two circles' first crossings, each where
+/// `x (p cos a + q sin a) + k` changes sign.
 fn run_past(r: &Round, t: &Turned, angle: f64, at: Point3, n: Vec3, tol: f64) -> Option<f64> {
     let w = r.start - t.centre;
+    let x0 = unit(w - t.axis * w.dot(t.axis))?;
+    let y0 = t.axis.cross(x0);
     let out = if angle > 0.0 { 1.0 } else { -1.0 };
-    let room = core::f64::consts::TAU - t.sweep;
+    let tau = core::f64::consts::TAU;
+    let room = tau - t.sweep;
+    let (p, q, k) = (x0.dot(n), y0.dot(n), (t.centre - at).dot(n));
     let mut run: f64 = 0.0;
-    for c in [Vec3::new(0.0, 0.0, 0.0), r.feet[0], r.feet[1]] {
-        let q = w + c;
-        let h = t.axis * q.dot(t.axis);
-        let across = q - h;
-        let s = t.axis.cross(across);
-        // distance at turn x from the start: a cos x + b sin x + k
-        let (a, b, k) = (across.dot(n), s.dot(n), (t.centre + h - at).dot(n));
+    for x in section_reach(r, w, x0) {
+        // distance at turn s from the start: a cos s + b sin s + k
+        let (a, b) = (x * p, x * q);
         if a * fmath::cos(angle) + b * fmath::sin(angle) + k <= tol {
             continue;
         }
@@ -3363,7 +3371,7 @@ fn run_past(r: &Round, t: &Turned, angle: f64, at: Point3, n: Vec3, tol: f64) ->
         let (phi, delta) = (fmath::atan2(b, a), fmath::acos(-k / amp));
         // the two roots, as turns past the end in the outward sense, the first one
         let first = [phi + delta, phi - delta]
-            .map(|x| ((x - angle) * out).rem_euclid(core::f64::consts::TAU))
+            .map(|s| ((s - angle) * out).rem_euclid(tau))
             .into_iter()
             .fold(f64::INFINITY, f64::min);
         if !(first.is_finite() && first < room) {
@@ -3372,6 +3380,43 @@ fn run_past(r: &Round, t: &Turned, angle: f64, at: Point3, n: Vec3, tol: f64) ->
         run = run.max(first);
     }
     (run < room).then_some(run)
+}
+
+/// The least and greatest signed distance out from the axis (along `x0`, the section
+/// plane's direction away from the axis at the edge's start, `w` the edge's start from the
+/// axis's centre) over the turned round `r`'s section: over its corners (the edge's point
+/// and the feet) and, on each of its arcs (a circular round's, and a wall's on a sphere or
+/// torus), the arc's points nearest and farthest from the axis where they lie within the
+/// short arc between its ends.
+fn section_reach(r: &Round, w: Vec3, x0: Vec3) -> [f64; 2] {
+    let edge = Vec3::new(0.0, 0.0, 0.0);
+    let [fa, fb] = r.feet;
+    let x = |c: Vec3| (w + c).dot(x0);
+    let mut lo = x(edge).min(x(fa)).min(x(fb));
+    let mut hi = x(edge).max(x(fa)).max(x(fb));
+    let mut arc = |c: Vec3, rad: f64, from: Vec3, to: Vec3| {
+        let (u, v) = (from - c, to - c);
+        let normal = u.cross(v);
+        for d in [x0, -x0] {
+            if u.cross(d).dot(normal) > 0.0 && d.cross(v).dot(normal) > 0.0 {
+                let e = x(c + d * rad);
+                lo = lo.min(e);
+                hi = hi.max(e);
+            }
+        }
+    };
+    if let Some((c, rad)) = r.circle {
+        arc(c, rad, fa, fb);
+    }
+    for wl in r.walls.iter().flatten() {
+        arc(
+            wl.centre,
+            wl.radius,
+            edge,
+            r.feet.get(wl.k).copied().unwrap_or(edge),
+        );
+    }
+    [lo, hi]
 }
 
 /// A face of `body` a turned round's region cut (`changes`) that it has no business with:
