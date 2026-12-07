@@ -2931,8 +2931,8 @@ fn run<R: Reach>(
             }
         },
         // row PF1724: where the edge's own planes may fold over the link (their family turns
-        // back on the centre's path where the edge's curvature times the centre's distance
-        // passes 1, [`planes_may_fold`]), the run is the centre curve's from the start, decided
+        // back on the centre's path where the edge's curvature times the centre's height
+        // toward it passes 1, [`planes_may_fold`]), the run is the centre curve's from the start, decided
         // up front: the pin traces a constant-radius round on the supports' offsets, whose
         // meeting is the centre curve (fillet_solver `surfaces.rs`, the rails' offset
         // surfaces), so its route is this one; the spine is the one a run started on the
@@ -2943,7 +2943,7 @@ fn run<R: Reach>(
                 && planes_may_fold(
                     curve,
                     lims,
-                    centre_distances(
+                    centre_heights(
                         &tracer,
                         curve,
                         &at_first,
@@ -2998,34 +2998,54 @@ fn run<R: Reach>(
     traced
 }
 
-/// Row `PF1724`: the least and greatest distance from the edge to the ball's centre over the
-/// link, read at the middle station `at_first` and at the link's ends `[ta, tb]` (each solved
-/// from the middle's feet; an end with no section there is not read). Between two curved
-/// supports the distance changes along the edge (`r / sin(θ/2)` for a dihedral angle `θ`):
-/// read at the middle alone it misses the planes' fold near an end (the replay case
-/// `ladder_021_round_runs_on_into_the_earlier_round`, edge 19: 2.42 at the middle, 3.12 at
-/// the start, folding at t = 0.584 where the curvature is 0.32). Only a route choice reads
-/// it ([`planes_may_fold`]); a line's or a circle's planes never fold, so neither is read.
-fn centre_distances(
+/// Row `PF1724`: the least and greatest height of the ball's centre `x` over the edge `c`
+/// toward its curvature, `(x - c) · N` (`N` the principal normal; 0 where the curvature is,
+/// as at an inflection, where no plane turns), read at the middle station `at_first` and at
+/// the link's ends `ends` (each solved from the middle's feet; an end with no section there
+/// is not read). Between two curved supports the centre's distance changes along the edge
+/// (`r / sin(θ/2)` for a dihedral angle `θ`): read at the middle alone it misses the planes'
+/// fold near an end (the replay case `ladder_021_round_runs_on_into_the_earlier_round`, edge
+/// 19: 2.42 at the middle, 3.12 at the start, folding at t = 0.584 where the curvature is
+/// 0.32). The height, not the distance: a centre on the edge's convex side (height below
+/// 0) is where the planes spread, never fold, however far it is (traced SolidCraft cases
+/// `report-peg-concave-round-then-front-round-r2` edge 1 and
+/// `report-peg-front-and-concave-rounds-together-r5` edge 18, the ball outside the peg's
+/// bend: their curvature times the distance passes 1, the height stays below 0 all along).
+/// Only a route choice reads it ([`planes_may_fold`]); a line's or a circle's planes never
+/// fold, so neither is read.
+fn centre_heights(
     tracer: &Tracer<'_>,
     curve: &Curve,
     at_first: &Station,
     ends: [f64; 2],
     budget: &mut Budget,
 ) -> Result<[f64; 2], TraceError> {
-    let d = (at_first.centre() - curve.point(at_first.t())).length();
-    let mut range = [d, d];
+    // `(x - c) · N` as the curvature vector `K = κ N` reads it, over `κ`
+    let height = |t: f64, x: Point3| {
+        let [d1, d2] = curve.jet::<2>(t, Approach::Above).d;
+        let s2 = d1.dot(d1);
+        let k = (d2 - d1 * (d2.dot(d1) / s2)) * (1.0 / s2);
+        let kappa = k.length();
+        if kappa > 0.0 {
+            k.dot(x - curve.point(t)) / kappa
+        } else {
+            0.0
+        }
+    };
     if matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
-        return Ok(range);
+        let d = (at_first.centre() - curve.point(at_first.t())).length();
+        return Ok([d, d]);
     }
+    let h = height(at_first.t(), at_first.centre());
+    let mut range = [h, h];
     for t in ends {
         budget.charge(1)?;
         // an end with no section solved from the middle's feet (a ball wider than a face
         // there, or a solve that does not settle) is not read: the middle's and the other
-        // end's distances decide, as the middle's alone did before
+        // end's heights decide, as the middle's alone did before
         if let Ok(st) = tracer.blend.station_from(t, at_first.uv()) {
-            let d = (st.centre() - curve.point(t)).length();
-            range = [range[0].min(d), range[1].max(d)];
+            let h = height(t, st.centre());
+            range = [range[0].min(h), range[1].max(h)];
         }
     }
     Ok(range)
@@ -3033,15 +3053,16 @@ fn centre_distances(
 
 /// Row `PF1724`: whether the edge's own stations' planes may fold over the run `[a, b]` (the
 /// link and the run-on past its open ends: a spline continued as its end pieces' own
-/// polynomials, as the march's spine is) for the centre `near` to `far` from the edge
-/// ([`centre_distances`]), decided up front from the geometry. The planes normal to the
+/// polynomials, as the march's spine is) for the centre `near` to `far` above the edge toward
+/// its curvature ([`centre_heights`]), decided up front from the geometry. The planes normal to the
 /// edge `c` meet a centre path `x` as `g(x, t) = (x - c(t)) · T(t) = 0`, whose rate along the
 /// edge is `|c'| (κ (x - c) · N - 1)`: the family turns back on the centre's path where
-/// `κ (x - c) · N` passes 1. With the centre `d` from the edge that can happen only where
-/// `κ d` reaches 1 somewhere (`κ far`) and stays under it somewhere else (`κ near`); an edge
-/// of one curvature (a line, a circle) never folds. Where `κ r` crosses 1 is certified as the
+/// `κ (x - c) · N` passes 1. With the centre `h` above the edge that can happen only where
+/// `κ h` reaches 1 somewhere (`κ far`) and stays under it somewhere else (`κ near`); a centre
+/// at or below the edge (`far` not above 0: on its convex side) never folds it, nor does an
+/// edge of one curvature (a line, a circle). Where `κ r` crosses 1 is certified as the
 /// zeros of `r κ - 1` ([`Curve::property_zeros`]) to `tol / r`, for `r` each of `near` and
-/// `far`; with no zero the side `κ r` keeps is the run's start's. The distances are read at
+/// `far`; with no zero the side `κ r` keeps is the run's start's. The heights are read at
 /// stations, not bounded between them: a fold this misses is refused by the march's own
 /// fold test (`Folds`), not retried.
 /// A route choice, not a claim: the run on either route is certified by its own march.
@@ -3055,8 +3076,9 @@ fn planes_may_fold(
 ) -> Result<bool, TraceError> {
     use scx_curve::Property;
     // a line's planes are parallel, a circle's curvature is the same all round (kd passes
-    // one nowhere): by their definition neither folds, no search asked
-    if matches!(curve, Curve::Line(_) | Curve::Circle(_)) || !(near > tol) {
+    // one nowhere): by their definition neither folds, no search asked; nor where the centre
+    // is nowhere above the edge toward its curvature (on its convex side, the planes spread)
+    if matches!(curve, Curve::Line(_) | Curve::Circle(_)) || !(far > tol) {
         return Ok(false);
     }
     let Some(over) = Extent1d::new(a, b).filter(|o| o.length() > 0.0) else {
@@ -3096,7 +3118,8 @@ fn planes_may_fold(
         }
     };
     // `κ far` reaches 1 somewhere (crossing it, or over it from the start), and `κ near`
-    // stays under it somewhere (crossing it, or under it from the start)
+    // stays under it somewhere (crossing it, or under it from the start: as it is wherever
+    // `near` is not above 0)
     let Some(far_crosses) = crosses(far)? else {
         return Ok(false);
     };
@@ -6505,6 +6528,34 @@ mod tests {
             |d: [f64; 2]| planes_may_fold(&ellipse, run, d, 1e-9, &mut budget, &stop).unwrap();
         assert!(!folds([0.4, 0.4]));
         assert!(folds([0.4, 0.6]));
+    }
+
+    /// Row `PF1724`: a centre on the edge's convex side (height below 0 toward its curvature)
+    /// never folds its planes, however far it is; the traced SolidCraft cases
+    /// `report-peg-concave-round-then-front-round-r2` (edge 1) and
+    /// `report-peg-front-and-concave-rounds-together-r5` (edge 18) have such a ball, whose
+    /// distance times the curvature passes 1. On the ellipse 2 by 1 (curvature 1/4 to 2), a
+    /// centre 1 to 5 below never folds; one from 0.5 below to 0.6 above may (2 x 0.6 > 1).
+    #[test]
+    fn the_planes_never_fold_where_the_centre_is_on_the_edges_convex_side() {
+        use scx_curve::Ellipse;
+        use scx_num::frame::{Frame, Sense};
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let ellipse = Curve::Ellipse(
+            Ellipse::new(
+                Frame::WORLD,
+                Length::from_mm(2.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let run = [0.0, core::f64::consts::FRAC_PI_2];
+        let mut folds =
+            |h: [f64; 2]| planes_may_fold(&ellipse, run, h, 1e-9, &mut budget, &stop).unwrap();
+        assert!(!folds([-1.0, -1.0]));
+        assert!(!folds([-5.0, -1.0]));
+        assert!(folds([-0.5, 0.6]));
     }
 
     /// A revolution is read as the sphere, torus or cylinder it is by its definition, as the
