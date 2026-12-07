@@ -349,6 +349,11 @@ pub(crate) struct InBand {
     /// The free ends of the run edge the foot lies on, each with that edge's other end
     /// (the pin's `run_free_ends`), for the caller's #19967 test.
     pub(crate) free_ends: Vec<(Point3, Point3)>,
+    /// Where the sample lies past an end of the band's own edge, in the band's run-on
+    /// (#18563, [`past_end_inside`]): that end. The caller judges it further: on the face,
+    /// at a corner (#21749, [`in_corner_wedge`]) or past a free end of the sample's own edge
+    /// too (#22798).
+    pub(crate) past_end: Option<Point3>,
 }
 
 /// The curve's certified boxes over `over` on [`BAND_PIECES`] pieces; `None` where one cannot be enclosed.
@@ -484,9 +489,10 @@ pub(crate) fn band_width_bound(band: &FaceRail, run: &[RunEdge<'_>]) -> Option<f
 ///
 /// The pin's samples: `rail` at fifteen points, its sixteenths. For each sample `p`:
 /// - `e` is `p`'s foot on the run. Where it is at an end of the run that is not an end of the
-///   band's own edge, `p` is beside the band, not across it (#18563); where it is past the
-///   band's own edge's end, the pin's past-end band (#18563, #21749, #22798) is not ported
-///   and the sample is not read (partial: such samples pass).
+///   band's own edge (`own`: its two ends, `None` for a closed edge), `p` is beside the band,
+///   not across it (#18563). Where it is at an end of the band's own edge and the band's
+///   rail has ends, `p` is judged in the band's run-on past that end ([`past_end_inside`]),
+///   after the run-on test below, and found inside with [`InBand::past_end`] set.
 /// - `r` is the band rail's point nearest `p`. Where it is an end of the rail's kept part,
 ///   `p` lies past the section that ends the band, on its run-on (#24996): not inside.
 /// - `p` is inside where it lies past the rail into the band by more than `tol` along the
@@ -508,6 +514,7 @@ pub(crate) fn rail_in_band(
     rail: &FaceRail,
     band: &FaceRail,
     run: &[RunEdge<'_>],
+    own: Option<[Point3; 2]>,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -557,8 +564,12 @@ pub(crate) fn rail_in_band(
             && (foot_p.at <= edge.over.min() || (e - edge.ends[0]).length() <= tol))
             || (edge.free[1]
                 && (foot_p.at >= edge.over.max() || (e - edge.ends[1]).length() <= tol));
-        if at_run_end {
-            // beside the band; or past its own edge's end (the past-end band, not ported)
+        // (#18563) past an end of the band's own edge the band runs on with its rail's kept
+        // part; past another end of the run (a tangent chain's), beside the band
+        let past_end = own
+            .filter(|_| at_run_end && band_has_ends)
+            .filter(|ends| ends.iter().any(|&q| (e - q).length() <= tol));
+        if at_run_end && past_end.is_none() {
             continue;
         }
         let Some(on_rail) = nearest(band.curve(), kept, p, budget)? else {
@@ -571,6 +582,29 @@ pub(crate) fn rail_in_band(
                 || band_ends.iter().any(|&q| (r - q).length() <= tol))
         {
             continue; // past the section that ends the band (#24996)
+        }
+        if let Some([q0, q1]) = past_end {
+            let other = if (e - q0).length() <= (e - q1).length() {
+                q1
+            } else {
+                q0
+            };
+            let at = PastEnd {
+                end: e,
+                other,
+                sample: p,
+                on_rail: (on_rail.at, r),
+            };
+            if let Some(width) = past_end_inside(band, at, tol, apart, budget, stop)? {
+                inside.push(InBand {
+                    point: p,
+                    foot: e,
+                    width,
+                    free_ends: Vec::new(),
+                    past_end: Some(e),
+                });
+            }
+            continue;
         }
         // `|p - e| >= |e - r| + apart` leaves `p` farther than the band's width from its run
         if (p - e).length() >= (e - r).length() + apart {
@@ -607,10 +641,163 @@ pub(crate) fn rail_in_band(
                 foot: foot_p.point,
                 width,
                 free_ends,
+                past_end: None,
             });
         }
     }
     Ok(inside)
+}
+
+/// A sample of the band test whose foot on the band's run is an end of the band's own edge
+/// ([`past_end_inside`]; the pin's `PastRunEnd`).
+#[derive(Clone, Copy)]
+struct PastEnd {
+    /// The edge's end: the sample's foot on the run.
+    end: Point3,
+    /// The edge's other end.
+    other: Point3,
+    /// The sample.
+    sample: Point3,
+    /// The point of the band's rail nearest the sample, by its parameter, inside the rail's
+    /// kept part.
+    on_rail: (f64, Point3),
+}
+
+/// The foot of `q` on `curve` over its whole domain (the pin's drop over the rail's natural
+/// interval), its parameter taken into the period from `from` on a periodic curve. `None`
+/// where the drop fails other than by a stop or a spent budget (only a NURBS weight that is
+/// not positive, which no rail has), as the band test's own drops.
+fn foot_on_whole(
+    curve: &Curve,
+    q: Point3,
+    from: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Foot>, TouchError> {
+    budget.charge(1).map_err(TouchError::Exhausted)?;
+    let domain = curve.domain();
+    let whole = match domain {
+        scx_num::domain::ParamDomain::Bounded(x) => Some(x),
+        _ => None,
+    };
+    let found = match curve.invert_within(q, whole.as_ref(), budget, stop) {
+        Ok(found) => found,
+        Err(CurveError::Exhausted(x)) => return Err(TouchError::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(TouchError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let mut foot = match &whole {
+        Some(x) => curve.foot_within(x, q, found),
+        None => found.into_foot(),
+    };
+    if let Some(period) = domain.period() {
+        foot.at = from + (foot.at - from).rem_euclid(period);
+    }
+    Ok(Some(foot))
+}
+
+/// The pin's band test past an end of the band's own edge (#18563,
+/// `inside_band_past_run_end`): whether the sample lies in the band's run-on, the part of the
+/// band beside the rail's kept part past the edge's end, and the band's width there. The
+/// band's section at that end goes from the rail's point across from the end to the end. The
+/// run-on is the rail's part from that point to the end of its kept part on the side away from
+/// the edge (the side the point across from the edge's other end does not lie on). The sample
+/// is in the run-on's band where its nearest point of the rail lies strictly within the
+/// run-on, and it lies on the end's side of the rail in the end section's direction, further
+/// than `tol` from the rail and short of that section's width by more than `apart`, and nearer
+/// the rail than that width, as the test beside the edge judges a sample. The section's
+/// direction is the end's, not the rail's at the sample's nearest point: the two agree where
+/// the run-on is straight and stays on a plane. A rail without a point across from either
+/// end, or a section no wider than `2 apart`, takes no band there.
+fn past_end_inside(
+    band: &FaceRail,
+    at: PastEnd,
+    tol: f64,
+    apart: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, TouchError> {
+    let PastEnd {
+        end,
+        other,
+        sample,
+        on_rail: (t, r),
+    } = at;
+    let kept = band.over();
+    let curve = band.curve();
+    let (Some(across), Some(across_other)) = (
+        foot_on_whole(curve, end, kept.min(), budget, stop)?,
+        foot_on_whole(curve, other, kept.min(), budget, stop)?,
+    ) else {
+        return Ok(None);
+    };
+    // the run-on: from the point across from the end to the kept end on the side away from
+    // the point across from the edge's other end
+    let (lo, hi) = if across_other.at <= across.at {
+        (across.at, kept.max())
+    } else {
+        (kept.min(), across.at)
+    };
+    if !(t > lo && t < hi) {
+        return Ok(None);
+    }
+    let section = end - across.point;
+    let width = section.length();
+    if !matches!(
+        width.partial_cmp(&(2.0 * apart)),
+        Some(core::cmp::Ordering::Greater)
+    ) {
+        return Ok(None);
+    }
+    let from_rail = (sample - r).dot(section) / width;
+    Ok(
+        (from_rail > tol && from_rail < width - apart && (sample - r).length() < width)
+            .then_some(width),
+    )
+}
+
+/// The pin's corner wedge (#21749, `inside_corner_wedge`): whether a sample past a band's
+/// edge's end at a corner, already inside that band's run-on ([`past_end_inside`]), lies in
+/// the material the corner takes off. Past a corner where two edges meet on the face, each of
+/// the face's two sides keeps what lies beyond its blend's rail; the blends run on past the
+/// corner to their mitre and take off what neither side keeps. So the sample is inside where
+/// it also lies on the edge's side of one of `rails` (the rails on the sample's face of the
+/// blends of the other open edges at the corner, run on past it): further than `tol` from it
+/// in the direction of that band's section at `end` (from the rail's point across from `end`
+/// to `end`), however far. A rail whose section there is no wider than `2 apart` (a rail on
+/// the corner itself) takes no band; where no rail does, the end is judged as a free one:
+/// inside. A drop that fails other than by a stop or a spent budget leaves that rail unread
+/// (the pin calls it a defect; no rail has a weight that is not positive).
+pub(crate) fn in_corner_wedge(
+    rails: &[&FaceRail],
+    end: Point3,
+    sample: Point3,
+    tol: f64,
+    apart: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TouchError> {
+    let mut on_face = false;
+    for rail in rails {
+        let from = rail.over().min();
+        let (Some(across), Some(on_rail)) = (
+            foot_on_whole(rail.curve(), end, from, budget, stop)?,
+            foot_on_whole(rail.curve(), sample, from, budget, stop)?,
+        ) else {
+            continue;
+        };
+        let section = end - across.point;
+        let width = section.length();
+        // a rail on the corner itself takes no band there
+        if width <= 2.0 * apart {
+            continue;
+        }
+        on_face = true;
+        if (sample - on_rail.point).dot(section) / width > tol {
+            return Ok(true);
+        }
+    }
+    Ok(!on_face)
 }
 
 /// Whether rails `a` and `b`, which touch at `point`, are proved to touch nowhere else: they
@@ -1272,7 +1459,8 @@ fn run_middle(
 mod tests {
     use super::{
         Extent1d, FaceId, FaceRail, Meeting, Point3, RunEdge, Sampled, Stop, Surface, Vec3,
-        band_width_bound, judge, misses_line, one_circle, only_touch, rail_in_band, runs_along,
+        band_width_bound, in_corner_wedge, judge, misses_line, one_circle, only_touch,
+        rail_in_band, runs_along,
     };
     use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
     use scx_num::frame::{Frame, Sense};
@@ -1641,14 +1829,67 @@ mod tests {
         let band = line(p(0.0, 2.0), p(100.0, 2.0));
         let read = |a: &FaceRail| {
             let mut budget = scx_num::budget::Budget::unlimited();
-            rail_in_band(a, &band, &run, 1e-6, &mut budget, &Stop::new())
+            let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
+            rail_in_band(a, &band, &run, own, 1e-6, &mut budget, &Stop::new())
                 .ok()
                 .unwrap()
         };
         let inside = read(&line(p(20.0, 1.0), p(80.0, 1.0)));
         assert_eq!(inside.len(), 15);
         assert!(inside.iter().all(|x| (x.width - 2.0).abs() < 1e-12));
+        assert!(inside.iter().all(|x| x.past_end.is_none()));
         assert!(read(&line(p(20.0, 3.0), p(80.0, 3.0))).is_empty());
         assert!(read(&line(p(110.0, 1.0), p(150.0, 1.0))).is_empty());
+    }
+
+    /// The pin's past-end band (#18563, `inside_band_past_run_end`): where the band's rail
+    /// runs on past its edge's end (kept to x = 120 beside an edge ending at x = 100), a rail
+    /// at y = 1 beside that run-on is inside it at every sample, past the edge's end, the
+    /// band's section at the end 2 wide; one at y = 3, outside, at none, nor one past the
+    /// rail's kept end. Past an end of the run that is not an end of the band's own edge (a
+    /// chain's), the sample is beside the band.
+    #[test]
+    fn a_rail_inside_the_bands_run_on_past_its_edges_end_is_found() {
+        let edge = Curve::Line(Line::new(p(0.0, 0.0), Vec3::new(100.0, 0.0, 0.0)).unwrap());
+        let run = edge_run(&edge);
+        let band = line(p(0.0, 2.0), p(120.0, 2.0));
+        let read = |a: &FaceRail, own: Option<[Point3; 2]>| {
+            let mut budget = scx_num::budget::Budget::unlimited();
+            rail_in_band(a, &band, &run, own, 1e-6, &mut budget, &Stop::new())
+                .ok()
+                .unwrap()
+        };
+        let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
+        let inside = read(&line(p(105.0, 1.0), p(115.0, 1.0)), own);
+        assert_eq!(inside.len(), 15);
+        for x in &inside {
+            assert!((x.width - 2.0).abs() < 1e-12, "{}", x.width);
+            assert_eq!(x.past_end, Some(p(100.0, 0.0)));
+        }
+        assert!(read(&line(p(105.0, 3.0), p(115.0, 3.0)), own).is_empty());
+        assert!(read(&line(p(125.0, 1.0), p(150.0, 1.0)), own).is_empty());
+        // the run's end at x = 100 is not the band's own edge's
+        assert!(read(&line(p(105.0, 1.0), p(115.0, 1.0)), None).is_empty());
+    }
+
+    /// The pin's corner wedge (#21749, `inside_corner_wedge`): past a corner at the origin,
+    /// the other edge's rail at x = 2 (its edge on x = 0) keeps what lies beyond it, so a
+    /// sample on the corner's side of that rail (x below 2) is in the wedge and one beyond it
+    /// is not; no rail on the face, or one on the corner itself, judges the end as free.
+    #[test]
+    fn the_corner_wedge_holds_the_samples_on_the_edges_side_of_the_other_rail() {
+        let other = line(p(2.0, -50.0), p(2.0, 50.0));
+        let corner = line(p(0.0, -50.0), p(0.0, 50.0));
+        let wedge = |rails: &[&FaceRail], q: Point3| {
+            let mut budget = scx_num::budget::Budget::unlimited();
+            in_corner_wedge(rails, p(0.0, 0.0), q, 1e-6, 1e-5, &mut budget, &Stop::new())
+                .ok()
+                .unwrap()
+        };
+        assert!(wedge(&[&other], p(1.0, 3.0)));
+        assert!(wedge(&[&other], p(-1.0, 3.0)));
+        assert!(!wedge(&[&other], p(3.0, 3.0)));
+        assert!(wedge(&[], p(3.0, 3.0)));
+        assert!(wedge(&[&corner], p(3.0, 3.0)));
     }
 }

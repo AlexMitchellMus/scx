@@ -434,7 +434,7 @@ pt-5bf60261670c9017#0 built - pin=built -
 pt-5c2e9b456c19da4a#0 built sampled pin=built owed=RibTrace
 pt-5c445c630aa558ef#0 built - pin=built -
 pt-5c4e6634c0067ac6#0 built - pin=built -
-pt-5c7dea35bcda192d#0 unsupported - pin=refused BL16: blend_unrolled NotLine
+pt-5c7dea35bcda192d#0 refused - pin=refused blend_too_large
 pt-5c9536f3042d385e#0 built - pin=built -
 pt-5ca24ff7c4c05a5f#0 built - pin=built -
 pt-5cba2cbe32c758ab#0 built sampled pin=built owed=TraceContraction

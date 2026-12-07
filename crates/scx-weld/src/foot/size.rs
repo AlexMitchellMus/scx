@@ -172,7 +172,7 @@ impl<'a> Joint<'a> {
     /// fit). Of the leg found, not the leg asked: a face far shorter than the leg asked
     /// still gets its fit.
     ///
-    /// On a joint between faces each leg's strip is proved too, over the whole joint
+    /// On a joint between faces each leg's strip is proved too, over the spans
     /// ([`Joint::strip_off_face`], the pin's `toes_on_bodies`): a leg whose strip's proof does
     /// not finish is not taken as holding, and the halving goes on below it, stopping once
     /// the bracket is within the strip's margin ([`strip_margin`]).
@@ -217,7 +217,7 @@ impl<'a> Joint<'a> {
             if self.edge.is_some() {
                 return Ok(Ok(true));
             }
-            Ok(match tried.strip_off_face(i, budget, cx)? {
+            Ok(match tried.strip_off_face(i, &plan.within, budget, cx)? {
                 Strip::Held => Ok(true),
                 Strip::Off(_) => Ok(false),
                 Strip::Unproved(at) => Err(at),

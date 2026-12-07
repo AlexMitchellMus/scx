@@ -1,18 +1,19 @@
 // Written for solidcorex. Apache-2.0.
-//! The strip of a support from the root to the toe, proved on its face over the whole joint,
-//! for a joint between faces (the pin's `FootBlend::strip_off_face`, `strip_cover`,
-//! `StripCover` and `strip_not_proved`, #15130): the toes at the check stations are read at
-//! those stations only, and an edge of the face may cross the strip between them (a hole or
-//! a pocket under the bead).
+//! The strip of a support from the root to the toe, proved on its face over the bead's spans
+//! (none: the whole joint), for a joint between faces (the pin's `FootBlend::strip_off_face`,
+//! `strip_cover`, `StripCover` and `strip_not_proved`, #15130): the toes at the check
+//! stations are read at those stations only, and an edge of the face may cross the strip
+//! between them (a hole or a pocket under the bead).
 //!
 //! The band is the points `P` of the station planes `(P − e(t))·e′(t) = 0`, `t` over the
-//! joint, less [`strip_margin`] (`η`, along the joint) from an open joint's ends, and
+//! spans, less [`strip_margin`] (`η`, along the joint) from each span's ends (none on a
+//! ring, the whole of a closed joint, nor where two spans meet across its seam), and
 //! `|P − e(t)|` from `η` to `z − η`: the strip less a margin of the bead's fit at the root,
 //! at the toe and at the ends, where the face may end (its own edge on the root, its side at
 //! a square end) or the toe lie on its boundary. Two parts:
 //!
-//! - one point of the band is on the face: the foot at half the leg at the middle of the
-//!   joint;
+//! - one point of each span's band is on the face: the foot at half the leg at the span's
+//!   middle;
 //! - no edge of the face's boundary (a seam, used twice by the face, is not its boundary; a
 //!   collapsed edge neither) has a point in the band: each edge's span and each of the
 //!   joint's pieces between its breaks are paired, and each pair cleared in intervals, else
@@ -158,7 +159,7 @@ impl StripRoots {
 /// What [`Joint::strip_off_face`] proved of a support's strip (the pin's `Strip`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::foot) enum Strip {
-    /// On the face over the whole joint.
+    /// On the face over the spans.
     Held,
     /// Off the face: the point found (a point of the face's boundary proved in the strip,
     /// or the strip's anchor off the face).
@@ -178,16 +179,21 @@ enum StripPair {
     Split,
 }
 
-/// What a support's pairs read, the same for every pair: the leg, the margin, the joint's
-/// range and its ends' margins in its parameter, a plane support's side, the edge's pad, and
-/// the strip's cover (made the first time a pair needs it).
+/// What a support's pairs read, the same for every pair: the leg, the margin, the spans'
+/// ends' margin in the joint's parameter (none on a ring, nor at the seam where two spans
+/// meet across it), a plane support's side, and the strip's cover (made the first time a
+/// pair needs it).
 struct Band {
     i: usize,
     z: f64,
     eta: f64,
-    lo: f64,
-    hi: f64,
     margin: f64,
+    /// The span is the whole of a closed joint: no ends.
+    ring: bool,
+    /// The spans meet across a closed joint's seam: no end at the joint's start and end
+    /// ([`Joint::meets_across_seam`]), the joint's range `lo`, `hi` and the gap they are
+    /// matched to.
+    seam: Option<[f64; 3]>,
     across: Option<Vec3<Ivl>>,
     /// Whether the cover was asked for yet, and what it came to.
     asked: bool,
@@ -195,18 +201,41 @@ struct Band {
 }
 
 impl Band {
-    /// Whether `t` is in an end's margin.
-    fn in_margin(&self, t: Ivl) -> bool {
-        self.margin > 0.0 && (t.hi <= self.lo + self.margin || t.lo >= self.hi - self.margin)
+    /// The margins at span `[a, b]`'s start and end (the pin's `margins`): none on a ring,
+    /// none at an end on the seam the spans meet across.
+    fn margins(&self, [a, b]: [f64; 2]) -> [f64; 2] {
+        if self.ring {
+            return [0.0; 2];
+        }
+        let on = |x: f64, at: f64, gap: f64| (x - at).abs() <= gap;
+        match self.seam {
+            Some([lo, hi, gap]) => [
+                if on(a, lo, gap) { 0.0 } else { self.margin },
+                if on(b, hi, gap) { 0.0 } else { self.margin },
+            ],
+            None => [self.margin; 2],
+        }
+    }
+
+    /// Whether `t` is in an end's margin of `span`.
+    fn in_margin(&self, t: Ivl, span: [f64; 2]) -> bool {
+        let [ms, me] = self.margins(span);
+        (ms > 0.0 && t.hi <= span[0] + ms) || (me > 0.0 && t.lo >= span[1] - me)
+    }
+
+    /// Whether `t` is clear of both of `span`'s ends' margins.
+    fn inside(&self, t: Ivl, span: [f64; 2]) -> bool {
+        let [ms, me] = self.margins(span);
+        (ms <= 0.0 || t.lo > span[0] + ms) && (me <= 0.0 || t.hi < span[1] - me)
     }
 }
 
 impl Joint<'_> {
-    /// Whether the strip of support `i` at its leg, from the root to the toe over the whole
-    /// joint, lies on its face: [`Strip::Held`] where it is **proved** to, [`Strip::Off`] at a
-    /// point where it is proved not to, [`Strip::Unproved`] where the proof stopped (past
-    /// [`STRIP_PAIRS`] pairs, or a piece halved down to rounding). The module docs give the
-    /// proof.
+    /// Whether the strip of support `i` at its leg, from the root to the toe over the spans
+    /// `within` (the joint's parameters; none: the whole joint), lies on its face:
+    /// [`Strip::Held`] where it is **proved** to, [`Strip::Off`] at a point where it is proved
+    /// not to, [`Strip::Unproved`] where the proof stopped (past [`STRIP_PAIRS`] pairs, or a
+    /// piece halved down to rounding). The module docs give the proof.
     ///
     /// # Errors
     ///
@@ -214,6 +243,7 @@ impl Joint<'_> {
     pub(in crate::foot) fn strip_off_face(
         &self,
         i: usize,
+        within: &[[f64; 2]],
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Strip, BeadError> {
@@ -224,19 +254,27 @@ impl Joint<'_> {
         let z = sup.leg;
         let eta = strip_margin(z);
         let (lo, hi) = (self.lo, self.hi);
-        // one point of the band on the face: the foot at half the leg at the middle
-        let mid = 0.5 * (lo + hi);
-        let Some((root, tangent)) = self.root_at(mid) else {
-            return Ok(Strip::Unproved(self.curve.point(mid)));
-        };
-        let root_uv = match self.foot(i, root, tangent, 0.5 * z, None, budget, cx)? {
-            Ok((p, uv, r)) => {
-                if Self::toe_off_face(sup, uv) {
-                    return Ok(Strip::Off(p));
+        let whole = [[lo, hi]];
+        let spans: &[[f64; 2]] = if within.is_empty() { &whole } else { within };
+        // one point of each span's band on the face: the foot at half the leg at its middle
+        let mut root_uv = None;
+        for &[a, b] in spans {
+            let mid = 0.5 * (a + b);
+            let Some((root, tangent)) = self.root_at(mid) else {
+                return Ok(Strip::Unproved(self.curve.point(mid)));
+            };
+            match self.foot(i, root, tangent, 0.5 * z, None, budget, cx)? {
+                Ok((p, uv, r)) => {
+                    if Self::toe_off_face(sup, uv) {
+                        return Ok(Strip::Off(p));
+                    }
+                    root_uv = root_uv.or(Some(r));
                 }
-                r
+                Err(_) => return Ok(Strip::Off(root)),
             }
-            Err(_) => return Ok(Strip::Off(root)),
+        }
+        let Some(root_uv) = root_uv else {
+            return Err(BeadError::Defect(BeadDefect::Station));
         };
         // a plane support's side, `s (n × e′)` as `n` times the side: its strip is the ray
         // along it
@@ -247,15 +285,27 @@ impl Joint<'_> {
             }),
             _ => None,
         };
-        let joint_pieces = pieces(self.curve, lo, hi);
-        // an open joint's ends' margins, in its parameter: `η` over the joint's top speed
+        // each span's pieces, with the span
+        let joint_pieces: Vec<([f64; 2], [f64; 2])> = spans
+            .iter()
+            .flat_map(|&[a, b]| {
+                pieces(self.curve, a, b)
+                    .into_iter()
+                    .map(move |p| (p, [a, b]))
+            })
+            .collect();
+        // the spans' ends' margins, in the joint's parameter: `η` over the joint's top speed
         let [d] = self.curve.enclose_derivs_over::<1>(Ivl::new(lo, hi)).d;
         let speed = d.norm().hi;
-        let margin = if self.closed || !(speed.is_finite() && speed > 0.0) {
-            0.0
-        } else {
+        let margin = if speed.is_finite() && speed > 0.0 {
             eta / speed
+        } else {
+            0.0
         };
+        let ring = spans.len() == 1 && spans.first().is_some_and(|&s| self.is_ring(s));
+        let seam = self
+            .meets_across_seam(spans)
+            .then_some([lo, hi, self.gap()]);
         // the face's boundary edges, each with how many uses it has in the face's loops
         let mut edges: Vec<(EdgeId, usize)> = Vec::new();
         for u in face.uses() {
@@ -270,9 +320,9 @@ impl Joint<'_> {
             i,
             z,
             eta,
-            lo,
-            hi,
             margin,
+            ring,
+            seam,
             across,
             asked: false,
             cover: None,
@@ -303,9 +353,11 @@ impl Joint<'_> {
                 if joint_pieces.len() > STRIP_PAIRS.saturating_sub(pairs) {
                     return Ok(Strip::Unproved(curve.point(0.5 * (a + b))));
                 }
-                let mut work: Vec<([f64; 2], [f64; 2])> =
-                    joint_pieces.iter().map(|&jp| (span, jp)).collect();
-                while let Some((ep, jp)) = work.pop() {
+                let mut work: Vec<([f64; 2], [f64; 2], [f64; 2])> = joint_pieces
+                    .iter()
+                    .map(|&(jp, whole)| (span, jp, whole))
+                    .collect();
+                while let Some((ep, jp, whole)) = work.pop() {
                     cx.stop.check()?;
                     pairs += 1;
                     let [ua, ub] = ep;
@@ -314,7 +366,7 @@ impl Joint<'_> {
                     if pairs > STRIP_PAIRS {
                         return Ok(Strip::Unproved(here));
                     }
-                    match self.strip_pair(&mut band, curve, pad, ep, jp, budget, cx)? {
+                    match self.strip_pair(&mut band, curve, pad, ep, jp, whole, budget, cx)? {
                         StripPair::Clear => {}
                         StripPair::Off => return Ok(Strip::Off(here)),
                         StripPair::Split => {
@@ -332,15 +384,15 @@ impl Joint<'_> {
                                     return Ok(Strip::Unproved(here));
                                 }
                                 let m = 0.5 * (ua + ub);
-                                work.push(([ua, m], jp));
-                                work.push(([m, ub], jp));
+                                work.push(([ua, m], jp, whole));
+                                work.push(([m, ub], jp, whole));
                             } else {
                                 if tiny(ta, tb) {
                                     return Ok(Strip::Unproved(here));
                                 }
                                 let m = 0.5 * (ta + tb);
-                                work.push((ep, [ta, m]));
-                                work.push((ep, [m, tb]));
+                                work.push((ep, [ta, m], whole));
+                                work.push((ep, [m, tb], whole));
                             }
                         }
                     }
@@ -350,8 +402,9 @@ impl Joint<'_> {
         Ok(Strip::Held)
     }
 
-    /// One pair of the edge `curve`'s piece `ep` and the joint's piece `jp` (the pin's
-    /// `pair` in `strip_off_face`; the module docs say when it is cleared or off).
+    /// One pair of the edge `curve`'s piece `ep` and the joint's piece `jp` of the span
+    /// `span` (the pin's `pair` in `strip_off_face`; the module docs say when it is cleared
+    /// or off).
     #[allow(clippy::too_many_arguments)]
     fn strip_pair(
         &self,
@@ -360,6 +413,7 @@ impl Joint<'_> {
         pad: f64,
         ep: [f64; 2],
         jp: [f64; 2],
+        span: [f64; 2],
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<StripPair, BeadError> {
@@ -372,7 +426,7 @@ impl Joint<'_> {
         let (c, [c1]) = (over.point.to_vec(), over.d);
         let (j, [d]) = (along.point.to_vec(), along.d);
         let w = c - j;
-        if ivl_least(w) > z || w.norm().hi < eta || band.in_margin(Ivl::new(ta, tb)) {
+        if ivl_least(w) > z || w.norm().hi < eta || band.in_margin(Ivl::new(ta, tb), span) {
             return Ok(StripPair::Clear);
         }
         let g = w.dot(d);
@@ -381,12 +435,13 @@ impl Joint<'_> {
         }
         let one_sign = |x: Ivl| x.lo > 0.0 || x.hi < 0.0;
         // interval Newton on g in t about the joint's piece's middle, for every τ: on the
-        // piece, then on it widened by half on each side (within the joint), for a root next
-        // to the piece's end; the roots in the wider piece hold those in it
+        // piece, then on it widened by half on each side (within the span: a station outside
+        // it is not in its band), for a root next to the piece's end; the roots in the wider
+        // piece hold those in it
         let width = tb - ta;
         let wide = [
-            (ta - 0.5 * width).max(band.lo),
-            (tb + 0.5 * width).min(band.hi),
+            (ta - 0.5 * width).max(span[0]),
+            (tb + 0.5 * width).min(span[1]),
         ];
         let mut found = None;
         // the roots in the piece where the image did not fit inside it
@@ -404,7 +459,7 @@ impl Joint<'_> {
             let n = Ivl::from(sm) - (c - jm).dot(dm) / gt;
             let ts = Ivl::new(n.lo.max(sa), n.hi.min(sb));
             // no root in the piece, or all of them in an end's margin
-            if ts.lo > ts.hi || ts.lo.is_nan() || ts.hi.is_nan() || band.in_margin(ts) {
+            if ts.lo > ts.hi || ts.lo.is_nan() || ts.hi.is_nan() || band.in_margin(ts, span) {
                 return Ok(StripPair::Clear);
             }
             roots = Some(StripRoots {
@@ -465,8 +520,7 @@ impl Joint<'_> {
         {
             return Ok(StripPair::Clear);
         }
-        let inside =
-            band.margin <= 0.0 || (ts.lo > band.lo + band.margin && ts.hi < band.hi - band.margin);
+        let inside = band.inside(ts, span);
         if least > eta && most < z - eta && inside && sigma.is_none_or(|s| s.lo > 0.0) {
             return Ok(StripPair::Off);
         }
@@ -581,7 +635,47 @@ mod tests {
     use scx_num::interval::Ivl;
     use scx_num::vector3d::Vec3;
 
-    use super::{StripCover, StripRoots};
+    use super::{Band, StripCover, StripRoots};
+
+    /// A band with margin 0.1 on a joint over `[0, 1]`.
+    fn band(ring: bool, seam: bool) -> Band {
+        Band {
+            i: 0,
+            z: 1.0,
+            eta: 0.01,
+            margin: 0.1,
+            ring,
+            seam: seam.then_some([0.0, 1.0, 1e-12]),
+            across: None,
+            asked: false,
+            cover: None,
+        }
+    }
+
+    /// The spans' ends' margins (the pin's `margins` in `strip_off_face`): each span's own
+    /// at both ends on an open joint; none on a ring; none at the joint's start and end where
+    /// two spans meet across a closed joint's seam, the margins between them kept.
+    #[test]
+    fn a_span_s_margins_are_at_its_own_ends_less_a_ring_s_and_the_seam_s() {
+        let open = band(false, false);
+        let span = [0.2, 0.6];
+        assert_eq!(open.margins(span), [0.1, 0.1]);
+        // stations of [0.2, 0.6] all within an end's margin are in it; reaching past it, not
+        assert!(open.in_margin(Ivl::new(0.22, 0.29), span));
+        assert!(!open.in_margin(Ivl::new(0.22, 0.31), span));
+        assert!(open.in_margin(Ivl::new(0.51, 0.58), span));
+        assert!(open.inside(Ivl::new(0.31, 0.49), span));
+        assert!(!open.inside(Ivl::new(0.25, 0.31), span));
+        let ring = band(true, false);
+        assert_eq!(ring.margins([0.0, 1.0]), [0.0, 0.0]);
+        assert!(!ring.in_margin(Ivl::new(0.0, 0.01), [0.0, 1.0]));
+        assert!(ring.inside(Ivl::new(0.0, 0.01), [0.0, 1.0]));
+        let seam = band(false, true);
+        assert_eq!(seam.margins([0.0, 0.3]), [0.0, 0.1]);
+        assert_eq!(seam.margins([0.6, 1.0]), [0.1, 0.0]);
+        assert!(!seam.in_margin(Ivl::new(0.95, 1.0), [0.6, 1.0]));
+        assert!(seam.in_margin(Ivl::new(0.6, 0.65), [0.6, 1.0]));
+    }
 
     /// Pin `a_point_within_the_pad_of_the_next_station_s_box_is_not_cleared`: the stations a
     /// strip's enclosure is asked over are the point's own widened by as far as the pad moves

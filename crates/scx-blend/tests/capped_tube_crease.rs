@@ -407,3 +407,90 @@ fn a_capped_tube_s_feet_rounded_together_mitre_at_the_crease() {
         );
     }
 }
+
+/// [`part`] with the far cap split (`part(true)`) and the tube split too, along the generator
+/// `arc` (along its circle) from the slope's rim on the tube's side above the slope, as the
+/// pin's issue body is (solidcraft#20980: the tube is two faces of one cylinder split 0.224
+/// from the slope's rim). The split runs from cap to cap, so it cuts each side edge at the
+/// rim's ends (the tube's circle onto its cap) `arc` from the rim. The tube is split by a
+/// half-plane sheet from its axis out, which meets it along that one generator.
+fn part_tube_split(arc: f64) -> Brep {
+    let body = part(true);
+    let tube = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    // the slope's rim on the tube: (y, z) = (0.5, 25) + 3 (cos a, sin a) on z = 25 + y / 2,
+    // so 3 sin a - 1.5 cos a = 0.25; the tube is above the slope past it
+    let rim = fmath::atan2(1.5, 3.0) + fmath::asin(0.25 / 11.25_f64.sqrt());
+    let (s, c) = fmath::sin_cos(rim + arc / 3.0);
+    let frame = Frame::new(Point3::new(15.0, 0.5, 25.0), Vec3::new(0.0, -s, c), Vec3::X).unwrap();
+    let doc = Document::default();
+    let ps = [
+        Point2::new(0.0, 0.0),
+        Point2::new(70.0, 0.0),
+        Point2::new(70.0, 6.0),
+        Point2::new(0.0, 6.0),
+    ];
+    let segs = ps
+        .iter()
+        .zip(ps.iter().cycle().skip(1))
+        .map(|(&p, &q)| Segment::line(p, q))
+        .collect();
+    let region = Region::new(segs, Vec::new(), doc.resolution()).unwrap();
+    let sheet = with_cx(|cx| scx_make::sheet(&[region], &frame, cx))
+        .unwrap()
+        .body;
+    let facing = sheet.faces().next().unwrap().id();
+    let split = with_cx(|cx| {
+        split_faces(
+            &body,
+            &[tube],
+            &[Tool::Sheet {
+                sheet: &sheet,
+                facing,
+            }],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let tubes = split
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .count();
+    assert_eq!(tubes, 2, "the tube in two faces");
+    split
+}
+
+/// The pin's `seam_pieces::splits_beside` (solidcraft#20980): with the tube also two faces
+/// split 0.224 from the slope's rim, the slope's round, the front's and both together build
+/// as on the part whose tube is one face (the pin's closed forms, within 2e-6). The pin joins
+/// the tube's two faces across the split before it blends: the side edges at the rim's ends
+/// are cut 0.224 long by the split, shorter than the round reaches, and its rail ran on past
+/// them. scx blends across the split as it is: the rail is handed across the split edge
+/// (`handoff`, row `BL9o`) and the corner's rails end on the side edge's continuation.
+#[test]
+fn a_capped_tube_s_feet_round_beside_its_tube_s_split() {
+    let (front, slope) = alone();
+    let both = front + slope + 2.0 * overlap(FRONT, slope_foot(), 300);
+    let s5 = 5.0_f64.sqrt();
+    let (front_n, slope_n) = (
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(0.0, -1.0 / s5, 2.0 / s5),
+    );
+    let b = part_tube_split(0.224);
+    for (name, edges, want) in [
+        ("slope", foot(&b, slope_n), slope),
+        ("front", foot(&b, front_n), front),
+        (
+            "both",
+            [foot(&b, front_n), foot(&b, slope_n)].concat(),
+            both,
+        ),
+    ] {
+        let got = added(&b, edges);
+        assert!((got - want).abs() < 2e-6, "{name}: {got} want {want}");
+    }
+}

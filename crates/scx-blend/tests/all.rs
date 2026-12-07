@@ -8,6 +8,7 @@ mod arm_foot_corner;
 mod ball_regular;
 mod ball_wider;
 mod bands_cross;
+mod bands_past_end;
 mod basin_walls;
 mod bend_ends;
 mod boss_round_fit;

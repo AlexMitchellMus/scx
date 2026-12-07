@@ -22,6 +22,21 @@
 //!
 //! Asks on faces with no split seam cost one look at each asked edge's faces' surfaces.
 //!
+//! **A seam that touches the chain** (the pin's `seam_touch`, solidcore#3474, [`seam_touch`]):
+//! a radial hole whose wall passes within the coincidence of a cylinder's seam has its
+//! opening touch the seam, a vertex there splitting both the opening and the seam in two.
+//! Where a cylinder's or cone's seam runs on through an asked edge's end (its two seam edges
+//! there, the next piece of the opening between the same two faces and running on), the
+//! face is turned whatever the pieces' length: blended across the touch, each side's blend
+//! loops on the face. The next piece is asked at the same size and section, or the run-on
+//! across seams' vertices (#2864) takes it into an ask of that size and section, and it is
+//! asked so on the turned body; otherwise the seam stays (the pin's `apart`: the turn joins
+//! the pieces at every vertex the seam ended at, and a joined edge takes one size).
+//!
+//! A seam split between two faces of one surface beside the chain (the pin's
+//! `splits_beside`, solidcraft#20980) is not joined: the blend runs across the split as it
+//! is, its rail handed across the split edge (`crate::handoff`, row `BL9o`).
+//!
 //! **A seam that ends where an asked edge ends** (row `PF915`, [`off_crowded_ends`]). The
 //! vertex then has one edge more than the solid needs there, and the blend's end would be
 //! refused as crowded or as running out. Which ends are turned is decided before the blend
@@ -57,6 +72,7 @@ use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use crate::PlanError;
 use crate::corner::BlendOptions;
 use crate::insert::InsertError;
 use crate::plan::BlendAsk;
@@ -78,12 +94,21 @@ const PIECES: u32 = 16;
 const MARGIN: f64 = 1e-12;
 
 /// [`Off`] for `asks` on `body`; `None` where no face's split seam meets a short piece of
-/// the chain (module docs), no turn joined anything the asks can use, or the turned draft
-/// does not finish: the blend then runs on the body as given.
-pub(crate) fn off_split_seams(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Option<Off> {
-    let faces = split_seam_faces(body, asks);
+/// the chain or touches it (module docs), no turn joined anything the asks can use, or the
+/// turned draft does not finish: the blend then runs on the body as given.
+///
+/// # Errors
+///
+/// Those of reading the tangents at a touching seam ([`seam_touch`]) and of the run-on
+/// across seams' vertices it may read ([`crate::insert::runs_on_across_seams`]).
+pub(crate) fn off_split_seams(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Off>, InsertError> {
+    let Split { faces, run_on } = split_seam_faces(body, asks)?;
     if faces.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut draft = body.edit();
     let mut turned = false;
@@ -99,9 +124,19 @@ pub(crate) fn off_split_seams(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -
         joins.extend(t.joins());
     }
     if !turned {
-        return None;
+        return Ok(None);
     }
-    mapped(draft, &joins, asks, cx)
+    // the pieces past a touching seam the run-on across seams' vertices takes: the blend
+    // covers them too, so they are asked as the edge they run on from
+    let mut asks = asks.to_vec();
+    for (k, n) in run_on {
+        if let Some(a) = asks.get_mut(k)
+            && !a.edges.contains(&n)
+        {
+            a.edges.push(n);
+        }
+    }
+    Ok(mapped(draft, &joins, &asks, cx))
 }
 
 /// `draft` finished, and `asks` on it with the edges `joins` joined; `None` where a join
@@ -773,8 +808,157 @@ fn band(body: &Brep, face: FaceId, asks: &[BlendAsk]) -> Option<Hull> {
     Some(hull)
 }
 
+/// The seams [`off_split_seams`] turns off the chain.
+struct Split {
+    /// Each face whose split seam meets a short piece of the chain, or touches it
+    /// ([`seam_touch`]), in order.
+    faces: Vec<FaceId>,
+    /// Each piece past a touching seam that is not asked but that the run-on across seams'
+    /// vertices adds to an ask, with that ask's place.
+    run_on: Vec<(usize, EdgeId)>,
+}
+
+/// The faces whose split seam meets a short piece of the chain ([`short_split_faces`]) or
+/// touches the chain at a vertex ([`seam_touch`]), as the pin's `seam_pieces::pieces` takes
+/// them. Past a touch the next piece is asked at the same size and section, or the run-on
+/// across seams' vertices ([`crate::insert::runs_on_across_seams`], pin #2864) adds it to an
+/// ask of that size and section, the length of either piece aside: the face lies between
+/// the two pieces on both sides of its seam there, and the blends on either side of the
+/// vertex meet across the seam's edges at every size (solidcore#3474). A touch whose next
+/// piece is asked at another size or section, or not reached, leaves its face's seam where
+/// it is, as the pin's `apart` does: the turn joins the pieces at every vertex the seam
+/// ended at, and a joined edge takes one size. The run-on is read once, and only where a
+/// touch's next piece is not asked.
+///
+/// # Errors
+///
+/// As [`off_split_seams`].
+fn split_seam_faces(body: &Brep, asks: &[BlendAsk]) -> Result<Split, InsertError> {
+    let mut faces = short_split_faces(body, asks);
+    let mut run_on: Vec<(usize, EdgeId)> = Vec::new();
+    let mut apart: Vec<FaceId> = Vec::new();
+    let mut run_ons: Option<Option<Vec<BlendAsk>>> = None;
+    for (i, a) in asks.iter().enumerate() {
+        for &e in &a.edges {
+            let Some(edge) = body.edge(e) else {
+                continue;
+            };
+            for v in edge.ends() {
+                let Some((n, f)) = seam_touch(body, e, v)
+                    .map_err(|cause| InsertError::Plan(PlanError::Trace { ask: i, cause }))?
+                else {
+                    continue;
+                };
+                let alike = |b: &BlendAsk| b.size == a.size && b.section == a.section;
+                let joined = if let Some(b) = asks.iter().find(|b| b.edges.contains(&n)) {
+                    alike(b)
+                } else {
+                    if run_ons.is_none() {
+                        run_ons = Some(crate::insert::runs_on_across_seams(body, asks)?);
+                    }
+                    let from = run_ons
+                        .iter()
+                        .flatten()
+                        .flatten()
+                        .position(|b| b.edges.contains(&n));
+                    match from {
+                        Some(k) if asks.get(k).is_some_and(alike) => {
+                            if !run_on.contains(&(k, n)) {
+                                run_on.push((k, n));
+                            }
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if !joined {
+                    if !apart.contains(&f) {
+                        apart.push(f);
+                    }
+                    continue;
+                }
+                if !faces.contains(&f) {
+                    faces.push(f);
+                }
+            }
+        }
+    }
+    faces.retain(|f| !apart.contains(f));
+    Ok(Split { faces, run_on })
+}
+
+/// The pin's `seam_pieces::seam_touch` (solidcore#3474): asked edge `e` continued across its
+/// end `v` where the seam of a face F on a cylinder or cone runs on through `v` instead of
+/// ending there. `v`'s other edges are N and two seam edges of F (each with F on both its
+/// sides; a cylinder or cone has one seam line, so they are one seam), `e` and N both open
+/// and between F and one other face, and N [`runs_on`](crate::chain::runs_on) from `e` at
+/// `v`. N and F; `None` otherwise. A torus's or a closed B-spline's u and v seams meeting
+/// there are not read as a touch. Topology and one tangent test.
+///
+/// # Errors
+///
+/// Those of the tangent test.
+fn seam_touch(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+) -> Result<Option<(EdgeId, FaceId)>, crate::TraceError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let ends = edge.ends();
+    if ends[0] == ends[1] || !ends.contains(&v) {
+        return Ok(None);
+    }
+    let Some(vx) = body.vertex(v) else {
+        return Ok(None);
+    };
+    let at: Vec<Edge> = vx.edges().collect();
+    if at.len() != 4 {
+        return Ok(None);
+    }
+    let mut seams: Vec<FaceId> = Vec::new();
+    let mut next: Vec<EdgeId> = Vec::new();
+    for x in at.iter().filter(|x| x.id() != e) {
+        let mut fins = x.fins();
+        match (fins.next(), fins.next(), fins.next()) {
+            (Some(p), Some(q), None) if p.face == q.face => seams.push(p.face),
+            _ => next.push(x.id()),
+        }
+    }
+    let (&[f, g], &[n]) = (seams.as_slice(), next.as_slice()) else {
+        return Ok(None);
+    };
+    if f != g {
+        return Ok(None);
+    }
+    let Some(ne) = body.edge(n) else {
+        return Ok(None);
+    };
+    if ne.ends()[0] == ne.ends()[1] {
+        return Ok(None);
+    }
+    if !body
+        .face(f)
+        .is_some_and(|face| matches!(face.surface(), Surface::Cylinder(_) | Surface::Cone(_)))
+    {
+        return Ok(None);
+    }
+    let faces_of = |x: &Edge| {
+        let mut on: Vec<FaceId> = x.fins().map(|fin| fin.face).collect();
+        on.sort_unstable();
+        on
+    };
+    let (on_e, on_n) = (faces_of(&edge), faces_of(&ne));
+    let two = matches!(on_e[..], [p, q] if p != q);
+    if !two || on_e != on_n || !on_e.contains(&f) {
+        return Ok(None);
+    }
+    Ok(crate::chain::runs_on(body, e, n, v)?.then_some((n, f)))
+}
+
 /// The faces whose split seam meets a short piece of the chain (module docs), in order.
-fn split_seam_faces(body: &Brep, asks: &[BlendAsk]) -> Vec<FaceId> {
+fn short_split_faces(body: &Brep, asks: &[BlendAsk]) -> Vec<FaceId> {
     let mut faces: Vec<FaceId> = Vec::new();
     for a in asks {
         let reach = a.size.scale().mm();

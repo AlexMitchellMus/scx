@@ -579,6 +579,27 @@ fn roll_on(
             joined.push((k, at));
             return Ok(Vec::new());
         }
+        // row PF1929 (the pin's #26014): both of the run's faces end at smooth seams at the
+        // join, so the next link shares neither (and did not roll over onto `at.onto` whole,
+        // row PF1495): each rail crosses its seam before the join, one piece for each, chained
+        if across_both(body, t.runs(), k, next, at)
+            && let Some((pieces, next)) = roll_on_chained(
+                body,
+                t.runs(),
+                k,
+                at,
+                l.edge(),
+                true,
+                tol,
+                scale,
+                budget,
+                stop,
+            )?
+        {
+            return Ok(chained_seams(pieces, next, k, piece, scale, rolled));
+        }
+        // anywhere else (and an across roll-on that is not built: its one piece is refused
+        // by name as before, `GeomError::RollOn`) the piece runs on the next link's supports
         return Ok(vec![Seam {
             run: k,
             next: Some(next),
@@ -604,9 +625,46 @@ fn roll_on(
         return Err(unbuilt(edge));
     }
     *tried = true;
-    let (pieces, next) =
-        roll_on_chained(body, t.runs(), k, at, l.edge(), tol, scale, budget, stop)?
-            .ok_or_else(|| unbuilt(edge))?;
+    let (pieces, next) = roll_on_chained(
+        body,
+        t.runs(),
+        k,
+        at,
+        l.edge(),
+        false,
+        tol,
+        scale,
+        budget,
+        stop,
+    )?
+    .ok_or_else(|| unbuilt(edge))?;
+    Ok(chained_seams(pieces, next, k, piece, scale, rolled))
+}
+
+/// Row `PF1929`: whether the roll-on of `runs[k]` past `at` onto `runs[next]` is across both
+/// seams at the join: the next link shares neither of the run's faces, and its own edge lies
+/// on `at.onto` (it did not roll over onto it whole, row `PF1495`).
+fn across_both(body: &Brep, runs: &[Run], k: usize, next: usize, at: Crossing) -> bool {
+    let (Some(run), Some(nx)) = (runs.get(k), runs.get(next)) else {
+        return false;
+    };
+    let shares = nx.faces().iter().any(|f| run.faces().contains(f));
+    let on_onto = body
+        .edge(nx.edge())
+        .is_some_and(|x| x.fins().any(|fin| fin.face == at.onto));
+    !shares && on_onto
+}
+
+/// The seams of a chained roll-on's `pieces` past run `k` (rows `BL16u`, `PF1929`), the first
+/// piece face `piece`, each traced into `rolled`, the last onto run `next` at the join.
+fn chained_seams(
+    pieces: Vec<(Crossing, EdgeId, Run)>,
+    next: usize,
+    k: usize,
+    piece: usize,
+    scale: f64,
+    rolled: &mut Vec<Run>,
+) -> Vec<Seam> {
     let mut seams = Vec::with_capacity(pieces.len());
     let mut from = k;
     for (i, (at, boundary, run)) in pieces.into_iter().enumerate() {
@@ -622,7 +680,7 @@ fn roll_on(
         rolled.push(run);
         from = piece + i;
     }
-    Ok(seams)
+    seams
 }
 
 /// The crossings of smooth seams read at the ends of run `k` of `t` that are in `open`, where
@@ -2211,31 +2269,54 @@ fn plan_body(
                     t.run_out(k, rail, end, inside);
                 }
                 let scale = a.size.scale().mm();
+                // row PF1929: at each end of a run its crossings in the order the run meets
+                // them toward that end, so a roll-on across both seams starts at the first
+                // and its chain takes the other rail's crossing, which then has no roll-on of
+                // its own
+                rolls.sort_by(|(j, a), (m, b)| {
+                    let toward = |l: &Leave| {
+                        let [lo, hi] = l.t();
+                        if l.end() == 1 { lo + hi } else { -(lo + hi) }
+                    };
+                    (j, a.end())
+                        .cmp(&(m, b.end()))
+                        .then(toward(a).total_cmp(&toward(b)))
+                });
+                let mut crossed: Vec<(usize, usize, usize)> = Vec::new();
                 for (k, l) in rolls {
+                    if crossed.contains(&(k, l.end(), l.rail())) {
+                        continue;
+                    }
                     let piece = t.runs().len() + seams.len();
                     let to_end = ends_to
                         .iter()
                         .find(|(j, m, _)| *j == k && *m == l)
                         .map(|(.., p)| p.clone());
-                    seams.extend(
-                        roll_on(
-                            body,
-                            &t,
-                            k,
-                            &l,
-                            piece,
-                            scale,
-                            tolerance.mm(),
-                            neighbours,
-                            to_end,
-                            tried,
-                            &mut rolled,
-                            &mut joined,
-                            budget,
-                            stop,
-                        )
-                        .map_err(|cause| PlanError::trace(ask, cause))?,
-                    );
+                    let made = roll_on(
+                        body,
+                        &t,
+                        k,
+                        &l,
+                        piece,
+                        scale,
+                        tolerance.mm(),
+                        neighbours,
+                        to_end,
+                        tried,
+                        &mut rolled,
+                        &mut joined,
+                        budget,
+                        stop,
+                    )
+                    .map_err(|cause| PlanError::trace(ask, cause))?;
+                    // the run's crossings its chain took past `l` (row PF1929): the other
+                    // rail's at the same end
+                    for s in made.iter().skip(1) {
+                        if s.at.rail != l.rail() && s.at.end == l.end() {
+                            crossed.push((k, l.end(), s.at.rail));
+                        }
+                    }
+                    seams.extend(made);
                 }
                 (Some(t), left)
             }
