@@ -919,7 +919,9 @@ fn cut(lo: f64, hi: f64, cuts: &[f64], parts: usize) -> Vec<(f64, f64)> {
 }
 
 /// The pieces of a pcurve over `[lo, hi]`: its own knots end one; a line in uv is cut
-/// where it crosses a break of the surface in `v`; any other curve is cut in eighths.
+/// where it crosses a break of the surface in `v`; any other curve is cut at the knots of
+/// the 3-D curve it charts ([`knots_on`]) and in the level's pieces spread over the stretches
+/// between.
 fn panels(
     curve: &Curve2,
     lo: f64,
@@ -960,10 +962,38 @@ fn panels(
                 out.extend(cut(x, y, &at, parts));
             }
             (Curve2::Line(_), None) => out.push((x, y)),
-            _ => out.extend(cut(x, y, &[], level.curve_parts)),
+            _ => {
+                let at = knots_on(curve, x, y);
+                // The level's pieces spread over the stretches between knots, one at least
+                // in each.
+                let parts = level.curve_parts.div_ceil(at.len() + 1);
+                out.extend(cut(x, y, &at, parts));
+            }
         }
     }
     out
+}
+
+/// The distinct knots strictly inside `(lo, hi)` of a pcurve that is a NURBS 3-D curve
+/// through an analytic surface's chart ([`Curve2::OnChart`]), on the pcurve's parameter, in
+/// order; none for any other pcurve. Between two knots the curve is one rational piece, so
+/// the rules see a smooth integrand; across one they need not (a screw's helix edge has a
+/// knot every eighth of a turn or less), and a fixed number of pieces over hundreds of turns
+/// leaves each piece across many of them: the rules then never agree (PF1750).
+fn knots_on(curve: &Curve2, lo: f64, hi: f64) -> Vec<f64> {
+    let Some((knots, _)) = (match curve {
+        Curve2::OnChart(on) => on.knots(),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    let mut at: Vec<f64> = knots
+        .iter()
+        .copied()
+        .filter(|&k| k > lo && k < hi)
+        .collect();
+    at.dedup();
+    at
 }
 
 /// The integral of `h` over a cylinder, cone, sphere or torus face's uv domain, in closed

@@ -4,8 +4,8 @@
 //! line. The integrals are split there, as the pin splits them, so no Kronrod piece spans a
 //! kink; a missed split costs only bisections, never accuracy.
 
+use scx_curve::Curve2;
 use scx_curve::arcs::Arcs;
-use scx_curve::{Curve, Curve2, ParamShift};
 use std::cmp::Ordering;
 
 use scx_num::vector2d::Point2;
@@ -110,16 +110,9 @@ pub(crate) fn curve_joins(c: &Curve2, lo: f64, hi: f64) -> Vec<(f64, usize)> {
         Curve2::Nurbs(n) => joins(n.knots(), n.degree(), lo, hi),
         // Its smoothness is its 3D curve's, at the parameter moved by its shift (which
         // keeps the knots' order).
-        Curve2::OnChart(o) => match o.curve() {
-            Curve::Nurbs(n) if o.shift() == ParamShift::NONE => {
-                joins(n.knots(), n.degree(), lo, hi)
-            }
-            Curve::Nurbs(n) => {
-                let moved: Vec<f64> = n.knots().iter().map(|&k| o.shift().apply(k)).collect();
-                joins(&moved, n.degree(), lo, hi)
-            }
-            _ => Vec::new(),
-        },
+        Curve2::OnChart(o) => o
+            .knots()
+            .map_or_else(Vec::new, |(knots, degree)| joins(&knots, degree, lo, hi)),
         _ => Vec::new(),
     }
 }

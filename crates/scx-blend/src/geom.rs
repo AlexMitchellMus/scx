@@ -2758,8 +2758,10 @@ impl Ctx<'_> {
     /// support, not the gap at one parameter: the row and the traced rail are parametrised
     /// apart between the trace's nodes (on bbench's `fillet/tee-of-two-cylinders` the
     /// certified gap is at least `1.21e-5` against a `traced` of `1.14e-5`). The gap is asked
-    /// against `traced` (or the tolerance, if larger) and recorded as that where it holds,
-    /// else against `traced` plus the tolerance and recorded as its certified upper bound,
+    /// against the tolerance, then against `traced` where that is larger, and recorded as the
+    /// first that holds (SD132: a twisted sweep's flank rail, traced within `1.06e-4`, is on
+    /// its support within `1e-7`), else against `traced` plus the tolerance and recorded as
+    /// its certified upper bound,
     /// else the pcurve is the row's projection ([`projected`]), else [`GeomError::RailOff`].
     /// An uncertified net (`traced` is `None`) keeps the traced rail unbounded.
     fn on_support(
@@ -2793,15 +2795,17 @@ impl Ctx<'_> {
         if sampled && let Some(gap) = sampled_gap(s.surface(), rail, curve, over, reach) {
             return Ok((rail.clone(), false, Some(gap.max(first))));
         }
-        let got = match within(
-            s.surface(),
-            rail,
-            curve,
-            over,
-            [first, reach],
-            budget,
-            self.stop,
-        ) {
+        // perf: a rail traced past the tolerance is asked against the tolerance first, so a
+        // rail that lies on its support within it records the tolerance, not the net's
+        // bound: a use bound past the edge's reach sends scx_check to the face-level gap
+        // through the support's net (SD132: about 20 s per flank use on a twisted sweep's
+        // round). The ask costs one gap search per such rail (0.2-0.4 s on that round's flanks).
+        let asks: &[f64] = if traced > self.tol {
+            &[self.tol, traced, reach]
+        } else {
+            &[first, reach]
+        };
+        let got = match within(s.surface(), rail, curve, over, asks, budget, self.stop) {
             Ok((pc, gap)) => Ok((pc.clone(), gap)),
             Err(Off::Gap(_)) => {
                 let ask = Projected {
@@ -2927,7 +2931,7 @@ impl Ctx<'_> {
                 s.rail(),
                 curve,
                 over,
-                [self.tol, reach],
+                &[self.tol, reach],
                 budget,
                 self.stop,
             )
@@ -5819,7 +5823,7 @@ fn projected(
     let Projected { res, tol, reach } = ask;
     let pc = pcurve_of_projection(curve, surface, over, res, Length::from_mm(reach))
         .map_err(|_| Off::Gap(None))?;
-    let gap = within(surface, &pc, curve, over, [tol, reach], budget, stop)?.1;
+    let gap = within(surface, &pc, curve, over, &[tol, reach], budget, stop)?.1;
     Ok((pc, gap))
 }
 
@@ -5885,18 +5889,19 @@ fn sampled_gap(
 /// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface`
 /// ([`pcurve_edge_gap`]), asked against each allowance in turn: the first proved within
 /// one records that allowance (a gap proved within it is within it, whatever the bracket's
-/// upper end), past the first the bracket's upper end.
+/// upper end), the last the bracket's upper end.
 fn within<'a>(
     surface: &Surface,
     pc: &'a Curve2,
     curve: &Curve,
     over: Extent1d,
-    allowances: [f64; 2],
+    allowances: &[f64],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(&'a Curve2, f64), Off> {
     let mut lower = None;
-    for (k, allowance) in allowances.into_iter().enumerate() {
+    let last = allowances.len().saturating_sub(1);
+    for (k, &allowance) in allowances.iter().enumerate() {
         match pcurve_edge_gap(
             surface,
             pc,
@@ -5907,7 +5912,7 @@ fn within<'a>(
             stop,
         ) {
             Ok(b) if b.exceeds(allowance) == Some(false) => {
-                return Ok((pc, if k == 0 { allowance } else { b.upper() }));
+                return Ok((pc, if k < last { allowance } else { b.upper() }));
             }
             Ok(b)
             | Err(GapError::Undecided {

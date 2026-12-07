@@ -52884,6 +52884,42 @@ Fix (pin parity: `solidcore::prism::section::plane_section_regions` joins a run 
 - Tests: `scx-boolean` tests/nurbs.rs `a_cut_across_a_nurbs_wall_open_by_a_hair_keeps_the_part_below`; faceface `loop_tests` (`an_open_section_whose_ends_meet_is_a_loop`, `ends_apart_a_line_or_a_speck_stay_open`, `a_circle_short_of_its_turn_by_a_hair_is_the_whole_turn`, `a_join_scales_the_second_pieces_weights_to_the_joint`). No tests removed.
 - Cost (op-only instructions:u on one P-core, best of 3; the run minus the run that stops before the op): the whole-wall flat cut (the guard runs and does not fire) went from 10.37M on main to 9.22M, which is noise with no added cost. The flat cut on the wall open by 1e-8 went from 2.47M on main (wrong: it kept the whole cylinder) to 187.4M (built, right volume). The cost there is downstream of the guard, in interval enclosures of the NURBS wall (`Ivl::mul`, `NurbsSurface::homogeneous`/`taylor`/`piece_in`), on the loop that main dropped. Pin on the same body (the seam row of `turn_to_nurbs_plain`'s 9x2 net moved 1e-8; `plane_section_regions`, tol 1e-6): 19.78M for one region of area 12.566325 (the disc). The pin's Boolean op was not measured. scx's `plane_section_regions` on that body spends 186.1M and then refuses `PlanarEdge`: main answered `Ok(vec![])` (silent). That is a parity gap in reading the closed section edge as segments (scx-planar `edge_segment`), outside this row: PF1754.
 - sampled: none. retries: none. slow-downs: two point evaluations per open section (declared, `// perf:` at the site); the hair-open wall's cut costs 187.4M where main's wrong answer cost 2.47M (about 9.5x the pin's 19.78M section op, which is the nearest pin figure; SD128). solidcore bugs: none. pin-shape: none.
+## PF1750 as built (12-06, orient-panels1 port slice 1): a long helix pcurve's integral cut at its knots
+
+PF1750 (after PF1732): a far synthetic screw (1 x 1 square at r 1e4, pitch 2, 1400 turns) built its walls and then
+finish's orientation check left the shell undecided (`Defect(Orientation Undecided)`). scx-native check, no pin
+function (the pin decides a sign by its certified enclosure).
+
+- Cause, found by probing each face's term: not `curved_flux` (the row's guess). The two screw walls (procedural
+  helicoids, line pcurves) erred by about 1e-7 of their terms at every level. The walls at a fixed radius are
+  cylinders whose helix edges are NURBS curves of one span per station (71 375 spans at 1400 turns), charted as
+  `Curve2::OnChart` pcurves. `panels` cut any pcurve that is not a line into the level's `curve_parts` (2, 8, 32,
+  128) uniform pieces whatever its length, so each piece crossed hundreds of knots (corners of the arc chain) and
+  the rules disagreed: at 20 turns it took level 3 (6 s per pass, 10 s of the build); at 281 and 1400 turns no
+  level decided.
+- Fix (`scx-brep` check/orient.rs `panels`, `knots_on`): an `OnChart` pcurve of a NURBS 3-D curve is cut at that
+  curve's distinct knots (on the pcurve's parameter), the level's `curve_parts` spread over the stretches between
+  (at least one piece each). A pcurve with no knots inside its interval is cut as before. The integral costs one
+  rule pass per span: linear in the edge's spans, no per-face cap. The agreement test is unchanged.
+- One implementation: the knots on the pcurve's parameter are `scx_curve::OnChart::knots` (new), which
+  `scx-mass` breaks.rs `curve_joins` now reads too (it had the same mapping inline).
+- Tried and dropped: a per-turn corner count for screw nets in `Net::breaks` (`MAX_CORNERS` per quarter turn):
+  it changed no face's error (the helicoids were not the cause) and made the 20-turn case 4x slower.
+- Moved: far screw 1400 turns Defect -> built, Pappus's volume to 1e-9 (orientation decided at level 1, its own
+  volume 8.79689e7 vs Pappus 8.79690e7); 281 turns the same. On main at 20 turns the check escalated to level 3;
+  now level 0 (10 ms).
+- Tests: `screw::a_far_profile_of_1400_turns_builds` (was `a_far_profile_of_1400_turns_builds_or_is_refused_by_name`,
+  ignored PF1750: renamed on purpose, it now asks for the build and Pappus's volume); a `ruled_volume` helper
+  (two points across `v`, exact for straight-edged profiles). The test takes about 22 s (build about 16 s).
+- Cost (instructions:u, one core, test programs filtered to the screw files, dev profile, main vs branch, far
+  case skipped): `screw::` (42 tests) 3458.22G -> 3463.90G (+0.16%); `sweep_screw::` (7) 2448.11G -> 2447.98G
+  (-0.01%); `screw_boolean::` (18) 1270.94G -> 1271.81G (+0.07%). The far square at 20 turns (built on main):
+  about 10 s -> 0.22 s wall, the check deciding at level 0 instead of level 3. No pin figure (the pin refuses
+  past its 12 000 spans). t_rig cases holding screw, coil or thread (151 lines) unchanged from rig_count.txt.
+- CI: PASS 467aba612 (tests job 677 s, in the 663-745 s range of the day's runs; the far test 13 s on CI).
+- sampled: none. retries: none (the level escalation is the check's existing refinement by its stated error;
+  nothing new). slow-downs: the +0.16% above (a pcurve of more knots than the level's pieces now costs a rule pass
+  per knot span); corpora not measured, batch case-cost. solidcore bugs: none. pin-shape: none.
 
 ## boolean-band2 port slice 2 as built (12-06, area-boolean-band2-2): PF1745 rest, the lowered pair from 0.0043 to 0.005
 
@@ -53006,6 +53042,35 @@ No pin function (the pin fits its blend net through stations; this is scx's cert
 - sampled: none. retries: none. slow-downs: none (faster; untwisted and analytic supports take the same code
   as before). solidcore bugs: none. pin-shape: none.
 
+## SD132 as built (12-07, twist-ser1 slice 2): a net rail records the tolerance where it lies within it
+
+- Cause: on a twisted sweep's round, `vol(1e-9)` plus `scx_check` took over 12 minutes (24 R2 edges; the check alone
+  was still running at 19 minutes, 44 face searches done). Each flank rail's use recorded the trace's bound,
+  `1.06e-4` (the net's bound plus the run's), because `Ctx::on_support` asked the rail's same-parameter gap against
+  that bound first and recorded the allowance it passed. That is past the edge's `1e-5`, so `scx_check` searched the
+  edge against the whole flank through its fitted net (`curve_surface_gap`, a global `nurbs_invert` per point,
+  about 32,000 points): 16 s and 25 s for the two flank uses of one edge, undecided at the net's pad. The rail
+  in fact lies on its flank within `1e-7` (bracket `[3e-12, 9.9e-8]`).
+- Fix (scx-blend `geom.rs` only, ruled 12-07 option (c)): a rail traced past the tolerance is asked against the
+  tolerance first, then the traced bound, then the reach, and records the first it passes (`within` now takes
+  any number of asks; every ask but the last records its allowance, the last the bracket's upper end, as before).
+  The bound is proved by `pcurve_edge_gap`, as before; no tolerance is loosened and `scx_check`, `nurbs_invert` and
+  `curve_surface_gap` are unchanged. The rail on a projection and the exact rails already asked the tolerance first.
+  No pin function (the pin drops the rail and checks it at stations; this is scx's certificate).
+- Results: unchanged. t30 one R2 edge: volume 38284.334922174 (same digits), Solid. 24 edges: Solid, volume
+  38157.262906959. SolidCraft's own swept body and edge picks (their 12-07 repro): builds, 74 faces, volume
+  38157.262906969, round 48.6 s.
+- Cost (release, one core): one edge, check 52 s -> 0.35 s, vol 3.0 s; 24 edges, check over 19 min -> 0.38 s, vol
+  5.9 s (SD132 done). The fillet pays the tolerance ask: one edge 14.20G -> 14.36G instructions:u (op alone,
+  +1.1%, the tolerance search on the two flank rails; pin 4.06G). A rail whose gap lies between the tolerance and its
+  traced bound pays a search that fails before the traced ask; none such in this case.
+- Tests: scx-blend `twisted_sweep::twisted_round_uses_within_their_edges` (new: every use of the one-edge round
+  records a bound within its edge's reach, and the body checks Solid). `twisted_rim_rounds` (all 24 edges,
+  Solid) leaves the slow tier: it took over 20 minutes, nearly all the check; now under 30 s in the test profile.
+  None removed.
+- sampled: none. retries: none. slow-downs: the fillet's tolerance ask, +1.1% on one twisted edge (see cost).
+  solidcore bugs: none. pin-shape: none.
+
 ## ssi-pf4 port slice 1 as built (12-06): PF1535, the edge-touch solve halves toward its floor
 
 - Cause (ssi-pf3 diagnosis, ruled 12-07 option 1): booleans/1140#6 spent nearly all of its run in two `Iso::touch` solves near (381.88, -92.34, 196.58), on a patch edge lying along a coincident stretch of the other surface (592k and 1.21M boxes, both Unresolved, so the touch answered None). The shared solver halved by image width, which the tangency row (`S' . N`) and the `lambda` column set, while the floor reads the size of the points' box, which `lambda` does not change: boxes stayed just above the floor and the solve walked the stretch box by box.
@@ -53069,3 +53134,14 @@ The block against the prism whose cubic wall crosses the block's left face `x = 
   - scx-bodyq, scx-boolean, scx-make, scx-blend and scx-check all pass (4092), and t_rig passes.
 - Cost: no added work. The crossing test is the sample's own arithmetic, now asked in the tangent arm too; the samples and inversions are unchanged.
 - retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+## twist-arcs2 port slice 1 as built (12-06): PF1758(a), axis-centred arcs on a straight path as exact bands
+
+Branch `area-twist-arcs2-1`. Generalises KC-4's `Round` (whole circles) to arcs in `scx_make` sweep `along`: an arc centred on a straight path's line (profile square to it, not parallel or oblique) is turned onto its own circle by the twist and grown about its centre by the end scale, so its wall is a band of an exact cylinder, or a cone under an end scale (`Axial`, `band`). Decided up front: the arc's angle plus the twist must stay short of a turn (the band's uv one sheet, its frame's x opposite the band's middle angle), and both its vertices need a wall of another kind beside them (else procedural: two arcs on the line side by side, an open chain's end arc).
+
+- Rails: a band's vertex takes its path from the neighbour wall's net row (the wall ending there when the band starts there). Under a twist the row is run by the turn's angle (knots scaled by `|twist| / L`, the curve unchanged; the neighbour's pcurve `per = L / |twist|`), so on the band it is `AngleLine2(start angle, sign(twist), rate = sense L / |twist|)`; without a twist a `Line2` at the angle's `u`. Rims: `Curve::Circle` arcs over the arc's angle, pcurves angle lines; faces by `face_records`.
+- `scx_surface`: `Cylinder::arcs` made public, new `Cone::arcs` (the angle direction a pcurve reads).
+- Scope after PF1756 (twist-screw1): the screw route takes straight, constant-twist, unscaled sweeps, so this slice's live cases are straight sweeps with an end scale (twisted or not). Curved paths do not carry an arc onto its circle: no band there.
+- PF1739 t30 probe (release, one core, instructions:u, best of 3, on 08b90ba6a vs branch): sweep 35.52G -> 25.09G; sweep plus the one-edge R2 fillet 55.57G -> 36.32G (fillet alone 20.05G -> 11.23G, now onto the exact cylinder). Sweep volume 38289.859792401 unchanged; fillet volume 38284.334922174 both, Solid.
+- PF1759 (one net per distinct wall, copies placed): parked by the coordinator (tier X): a copy is a rigid motion of another wall only on a straight path, so after PF1756 it helps straight scaled sweeps only.
+- Tests: scx-make `sweep_round_walls`: `twisted_sector_on_the_line_has_cylinder_arcs` (twist +-0.5, 2.0), `scaled_sector_on_the_line_has_cone_arcs` (twist 0.7 scale 1.5; scale 0.6 alone), `bands_are_decided_up_front` (wrap past a turn; two arcs side by side), `the_notched_twisted_sweep_has_cylinder_arcs` (PF1739 profile: 12 cylinders, volume unchanged, Solid). Changed on purpose: `twisted_part_arcs_keep_their_conic` now sweeps the sector off the path's line (its arcs on the line are bands now). None removed.
+- sampled: none. retries: none. slow-downs: none (both probe figures fall); case-cost left to the batch. pin-shape: none (the pin skins NURBS sections). solidcore bugs: none.

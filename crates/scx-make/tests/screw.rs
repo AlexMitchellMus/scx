@@ -293,6 +293,18 @@ fn gauss(n: usize) -> Vec<(f64, f64)> {
 /// The volume: the flux of `((p - o) . k) k` out through the procedural faces (the caps'
 /// and cylinders' normals are square to `k`, so they carry none).
 fn volume(b: &Brep, frame: &Frame) -> f64 {
+    volume_by(b, frame, 4, &gauss(10))
+}
+
+/// [`volume`] for a profile of straight edges: each wall is then affine across `v`, so its
+/// integrand is linear there and one piece of two points is exact (a body of tens of
+/// thousands of spans costs a few seconds, not minutes).
+fn ruled_volume(b: &Brep, frame: &Frame) -> f64 {
+    volume_by(b, frame, 1, &gauss(2))
+}
+
+/// [`volume`] with `nv` pieces across `v`, each by the rule `gv`.
+fn volume_by(b: &Brep, frame: &Frame, nv: i32, gv: &[(f64, f64)]) -> f64 {
     let (o, k) = (frame.origin(), *frame.y());
     let g = gauss(10);
     let mut total = 0.0;
@@ -321,14 +333,13 @@ fn volume(b: &Brep, frame: &Frame) -> f64 {
             .collect();
         us.insert(0, u0);
         us.push(u1);
-        let nv = 4;
         let dv = (v1 - v0) / f64::from(nv);
         for w in us.windows(2) {
             let du = w[1] - w[0];
             for j in 0..nv {
                 let (cu, cv) = (w[0] + 0.5 * du, v0 + dv * (f64::from(j) + 0.5));
                 for &(x, wx) in &g {
-                    for &(y, wy) in &g {
+                    for &(y, wy) in gv {
                         let p = Point2::new(cu + 0.5 * du * x, cv + 0.5 * dv * y);
                         let jet = s.jet::<1>(p, [Approach::Above; 2]);
                         let (q, su, sv) = (
@@ -751,30 +762,30 @@ fn refusals() {
 }
 
 /// A profile far out (a 1 x 1 square at radius 1e4), pitch 2, 1400 turns: within the turns'
-/// and spans' bounds since PF1732, so it builds or is refused by name, never a defect. Today
-/// finish's orientation check leaves it undecided (`curved_flux` cuts a long net's inner
-/// integral into a fixed number of panels whatever its turns; PF1750).
+/// and spans' bounds since PF1732, it builds with Pappus's volume. The walls at a fixed radius
+/// are cylinders trimmed by helix edges of tens of thousands of spans; the orientation check
+/// cuts such a pcurve's integral at its edge's knots, so its two rules agree (PF1750: a fixed
+/// number of pieces over 1400 turns left the shell undecided, a defect).
 #[test]
-#[ignore = "PF1750"]
-fn a_far_profile_of_1400_turns_builds_or_is_refused_by_name() {
-    let far = region(&[polygon(&[
+fn a_far_profile_of_1400_turns_builds() {
+    let far = [polygon(&[
         [1e4, 0.0],
         [1e4 + 1.0, 0.0],
         [1e4 + 1.0, 1.0],
         [1e4, 1.0],
-    ])]);
-    let got = screw(
-        &far,
+    ])];
+    let turns = 1400.0;
+    let b = screw(
+        &region(&far),
         &plain(),
         ScrewAxis::of(&plain()),
-        &motion(2.0, 1400.0, &[]),
+        &motion(2.0, turns, &[]),
         &mut PlainCx::new().cx(&Document::default()),
-    );
-    assert!(
-        matches!(got, Ok(_) | Err(MakeError::Refused(_))),
-        "{:?}",
-        got.err()
-    );
+    )
+    .unwrap()
+    .body;
+    let (got, want) = (ruled_volume(&b, &plain()), TAU * (1e4 + 0.5) * turns);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
 }
 
 /// solidcore #22619 (#22577): a thread along a whole rod, 202 turns of pitch 1.25, builds

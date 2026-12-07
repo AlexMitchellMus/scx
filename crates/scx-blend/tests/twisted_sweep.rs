@@ -191,6 +191,32 @@ fn twisted_rim_edge_rounds() {
     near(v, 38_284.338_693_086, 1e-7);
 }
 
+/// Every use on the R2 round of one twisted rim edge records a bound within its edge's reach
+/// (SD132): the flank rails, traced within the net's `1.06e-4`, lie on their supports within
+/// `1e-7`, and recorded the trace's bound, past the edge's `1e-5`, so the check searched each
+/// flank through its net (about 20 s each). It now reads the recorded bound and passes.
+#[test]
+fn twisted_round_uses_within_their_edges() {
+    let b = part(30.0);
+    let done = round(&b, rim(&b, 30.0, 1), 2.0).unwrap();
+    let zone = Document::default().resolution().zone().mm();
+    let reach =
+        |r: Option<&scx_num::cert::Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+    for e in done.edges() {
+        for u in e.uses() {
+            assert!(
+                reach(u.bound()) <= reach(e.accuracy()),
+                "edge {:?} on face {:?}: use bound {:e} past the edge's {:e}",
+                e.id(),
+                u.face().id(),
+                reach(u.bound()),
+                reach(e.accuracy()),
+            );
+        }
+    }
+    assert!(solid(&done));
+}
+
 /// The left flank's rim edge, R0.5 (through the basis, the NURBS rim's partials let its foot
 /// normal's length hold zero over the rail's box). A half turn about the notch's middle line
 /// through the axis at mid-height carries the part to itself, the twist's sense kept, and
@@ -210,7 +236,6 @@ fn twisted_left_flank_rounds() {
 /// The SolidCraft design whole: the R2 round on all 24 rim edges builds a solid with the
 /// pin's face count, each edge taking the truth's volume to 1e-4.
 #[test]
-#[ignore = "slow tier: over 20 min, nearly all the check (about a minute an edge); cargo test -p scx-blend -- --ignored"]
 fn twisted_rim_rounds() {
     let b = part(30.0);
     let done = round(&b, rim(&b, 30.0, 24), 2.0).unwrap();
