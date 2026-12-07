@@ -37,6 +37,7 @@ mod mass_memo;
 mod merge;
 mod nodal_mass;
 mod nurbs;
+mod operand_edges;
 mod ops_cases;
 mod pf1241;
 mod pf1542;

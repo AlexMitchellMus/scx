@@ -591,9 +591,15 @@ fn plate_with(body: &Brep) -> Brep {
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_boolean::boolean(&plate, body, scx_boolean::BooleanOp::Union, &mut cx)
-        .unwrap()
-        .body
+    scx_boolean::boolean_with(
+        &plate,
+        body,
+        scx_boolean::BooleanOp::Union,
+        scx_brep::op::MergeFaces::AcrossOperandEdges,
+        &mut cx,
+    )
+    .unwrap()
+    .body
 }
 
 /// The circle of radius `radius` about the z axis at z = 0 on `body`, and the plate's top

@@ -17,7 +17,7 @@ use scx_blend::{
     BlendAsk, BlendOptions, Blended, Chamfer, CornerKind, EndKind, GeomError, InsertError, Size,
     blend_with,
 };
-use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
+use scx_boolean::{BooleanOp, Imprint, boolean_with, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -58,7 +58,9 @@ fn extrude(segs: Vec<Segment>, height: f64) -> Brep {
 }
 
 fn joined(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
-    within(|cx| boolean(a, b, op, cx)).unwrap().body
+    within(|cx| boolean_with(a, b, op, scx_brep::op::MergeFaces::AcrossOperandEdges, cx))
+        .unwrap()
+        .body
 }
 
 /// The bar from `x = -25` to `x = -25 + length`, its left end the half round.

@@ -62,7 +62,9 @@ fn thread(turns: f64) -> (Brep, scx_check::Findings) {
 #[test]
 fn a_two_turn_thread_on_its_shaft_is_one_clean_solid_checked_in_little_work() {
     let (u, f) = thread(2.0);
-    assert_eq!(u.faces().count(), 8);
+    // 11: the Boolean keeps the sweep's own same-surface splits (`PF1686`); 8 again once the
+    // helix sweep makes no per-turn splits of one surface (`PF1713`).
+    assert_eq!(u.faces().count(), 11);
     assert_eq!(f.class, Class::Solid);
     assert!(f.list.is_empty(), "{:?}", f.list);
     // PF523: every radial order at the fins' meeting edges is decided (the screw walls'
