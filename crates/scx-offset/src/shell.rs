@@ -388,7 +388,16 @@ pub(crate) fn hollow(
             return hollow_dropped(body, &opened, &dropped, thickness, cx);
         }
     }
-    let other = match crate::join::offset_faces_opened(body, &asks, &opened, join, cx) {
+    // An open face's step along a round run on past an edge whose offsets part: the cavity's
+    // source is the body rewired as the offset's topology stands (the pin's open lens,
+    // `crate::open_lens`), decided up front in closed form.
+    let lensed = if join == Join::Extend {
+        crate::open_lens::rewired(body, &opened, thickness, cx)?
+    } else {
+        None
+    };
+    let source = lensed.as_ref().unwrap_or(body);
+    let other = match crate::join::offset_faces_opened(source, &asks, &opened, join, cx) {
         Ok(other) => other,
         // The walls just meet: the cavity is flat, a set of no volume, and the body less it
         // is the body (research 74 §93). With no face open there is no wall left but the
