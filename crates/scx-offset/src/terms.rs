@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeShape, Face, FaceId, Fin};
+use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, Fin, Origin};
 use scx_make::{block, cone, cylinder, sphere, torus};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
@@ -46,7 +46,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::error::OffsetError;
-use crate::regions::outward;
+use crate::join::Offset;
+use crate::regions::{outward, transplant};
 use crate::round::fins;
 use crate::shell::{Shelled, solid_boolean as boolean};
 
@@ -611,6 +612,26 @@ pub(crate) fn by_terms(
     sampled(body, opened, t, Samples::of, cx)
 }
 
+/// A body proved to be the union of the kept terms of its faces' sides (module docs).
+struct Reading {
+    /// The sides, each once.
+    sides: Vec<Side>,
+    /// Each face's side.
+    of_face: BTreeMap<FaceId, usize>,
+    /// The open faces' sides.
+    open: BTreeSet<usize>,
+    /// The concave side pairs: none for a body that is the intersection of its sides.
+    joins: usize,
+    /// The terms proved inside the body that cover it, by side.
+    kept: Vec<Vec<usize>>,
+    /// The box every term is read in, past the wall.
+    bx: Extent3d,
+    /// Twice the box's diagonal: a plane side's block.
+    big: f64,
+    /// The convexity reads' and the certificate's work.
+    work: u64,
+}
+
 /// [`by_terms`] with the points tried before the certificate, which alone accepts.
 fn sampled(
     body: &Brep,
@@ -619,6 +640,129 @@ fn sampled(
     samples: fn(&Brep) -> Samples,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
+    let Some(Reading {
+        sides,
+        open,
+        kept,
+        bx,
+        big,
+        mut work,
+        ..
+    }) = read(body, opened, t, samples, cx)?
+    else {
+        return Ok(None);
+    };
+    // The cavity: the kept terms with the closed sides moved by the wall, the open dropped.
+    // With a sphere the cavity then runs on over the ball's far side past the opening; it is
+    // the same in the body (every term, so the body, is inside the open plane). The open
+    // plane was moved out by the wall here while the Boolean refused that union (PF763).
+    let moved: Vec<Vec<Side>> = kept
+        .iter()
+        .map(|ids| {
+            ids.iter()
+                .filter(|i| !open.contains(i))
+                .filter_map(|i| sides.get(*i).map(|s| s.moved(-t)))
+                .collect()
+        })
+        .collect();
+    let Ok(cavity) = union_of(&moved, &bx, big, &mut work, cx) else {
+        return Ok(None);
+    };
+    // No cavity: the wall fills the body; left to the caller's refusal.
+    let Some(cavity) = cavity else {
+        return Ok(None);
+    };
+    let Ok(made) = boolean(body, &cavity, BooleanOp::Subtract, cx) else {
+        return Ok(None);
+    };
+    work = work.saturating_add(made.report.work);
+    Ok(Some(Done::new(
+        made.body,
+        made.changes,
+        Report::empty(work),
+    )))
+}
+
+/// Every face of `body` offset inward by `d < 0` with [`crate::Join::Extend`], where `body`
+/// is proved to be the intersection of its faces' sides (module docs: no concave join, a
+/// sphere among the sides, as for [`by_terms`]): with every edge convex, the extended offset
+/// is the intersection of the sides each moved by the wall into its material (PF1947). That
+/// holds through any change of topology the moved faces make (the inset sides of a block in
+/// a ball meeting again across the ball's band, #25013), where the face-by-face join
+/// refuses; the pin's solid offset builds the same body by splitting the loop that crosses
+/// itself (its `crossing_loops`, PF1948 for the general case). Decided up front from the
+/// certificate, never after a refusal of the join. A body of one side is its own face moved
+/// and is left to the face-by-face join, as is every body the reading does not prove (a
+/// Boolean of the certificate that refuses leaves it unproved, as in [`by_terms`]); an inset
+/// that is empty, or whose Boolean refuses, also gives `None`, and the join runs as before
+/// (declared with PF1947: the route is the certificate's, not a retry of the join).
+///
+/// The faces' lineage is by the sides: an inset face is the [`Origin::Offset`] of every
+/// face of `body` whose side, moved by the wall, it lies on.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`] from the convexity reads.
+pub(crate) fn inset(
+    body: &Brep,
+    d: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let Some(Reading {
+        sides,
+        of_face,
+        joins,
+        bx,
+        big,
+        mut work,
+        ..
+    }) = read(body, &BTreeSet::new(), d, Samples::of, cx)?
+    else {
+        return Ok(None);
+    };
+    if joins != 0 || sides.len() < 2 {
+        return Ok(None);
+    }
+    let moved: Vec<Side> = sides.iter().map(|s| s.moved(-d)).collect();
+    let Ok(Some(made)) = term(&moved, &bx, big, &mut work, cx) else {
+        return Ok(None);
+    };
+    let tol = body.resolution().zone().mm();
+    let mut origins: Vec<(FaceId, Vec<Origin>)> = Vec::new();
+    for face in made.faces() {
+        let Some(on) = side_of(face) else {
+            return Ok(None);
+        };
+        let from: Vec<Origin> = of_face
+            .iter()
+            .filter(|&(_, &i)| moved.get(i).is_some_and(|m| m.same(&on, tol)))
+            .map(|(&f, _)| Origin::Offset(Entity::Face(f)))
+            .collect();
+        // A face on no moved side would be the box's: not the inset.
+        if from.is_empty() {
+            return Ok(None);
+        }
+        origins.push((face.id(), from));
+    }
+    let Some((brep, changes)) = transplant(body, &made, &origins, cx) else {
+        return Ok(None);
+    };
+    Ok(Some(Done::new(brep, changes, Report::empty(work))))
+}
+
+/// `body` read as a union of terms of its faces' sides and certified (module docs), for
+/// the inward wall `t < 0` with `opened` faces open; `None` when the reading is not proved.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`] from the convexity reads.
+fn read(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    t: f64,
+    samples: fn(&Brep) -> Samples,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Reading>, OffsetError> {
     if t >= 0.0 {
         return Ok(None);
     }
@@ -770,35 +914,16 @@ fn sampled(
         Some(rest) if empty(&rest) => {}
         _ => return Ok(None),
     }
-    // The cavity: the kept terms with the closed sides moved by the wall, the open dropped.
-    // With a sphere the cavity then runs on over the ball's far side past the opening; it is
-    // the same in the body (every term, so the body, is inside the open plane). The open
-    // plane was moved out by the wall here while the Boolean refused that union (PF763).
-    let moved: Vec<Vec<Side>> = kept
-        .iter()
-        .map(|ids| {
-            ids.iter()
-                .filter(|i| !open.contains(i))
-                .filter_map(|i| sides.get(*i).map(|s| s.moved(-t)))
-                .collect()
-        })
-        .collect();
-    let Ok(cavity) = union_of(&moved, &bx, big, &mut work, cx) else {
-        return Ok(None);
-    };
-    // No cavity: the wall fills the body; left to the caller's refusal.
-    let Some(cavity) = cavity else {
-        return Ok(None);
-    };
-    let Ok(made) = boolean(body, &cavity, BooleanOp::Subtract, cx) else {
-        return Ok(None);
-    };
-    work = work.saturating_add(made.report.work);
-    Ok(Some(Done::new(
-        made.body,
-        made.changes,
-        Report::empty(work),
-    )))
+    Ok(Some(Reading {
+        sides,
+        of_face,
+        open,
+        joins: pairs.len(),
+        kept,
+        bx,
+        big,
+        work,
+    }))
 }
 
 #[cfg(test)]
@@ -924,5 +1049,57 @@ mod tests {
             let made = sampled(&body, &BTreeSet::new(), -0.1, none, &mut cx).unwrap();
             assert!(made.is_none(), "gap {gap} without points");
         }
+    }
+
+    /// A ball of radius 10 cut by the plane `z = 3` (the intersection of its two sides),
+    /// every face moved in by `w`: the ball of radius `10 - w` cut by `z = 3 - w`, whose
+    /// volume is the ball's less its cap of height `h = r - c`, `pi h^2 (3 r - h) / 3`. Each
+    /// inset face comes from the face whose moved side it lies on. A ball alone (one side)
+    /// and the domed block (a concave join) are left to the face-by-face join.
+    #[test]
+    fn a_cut_ball_insets_to_its_moved_sides() {
+        let doc = Document::default();
+        let mut p = PlainCx::new();
+        let mut cx = p.cx(&doc);
+        let cut_ball = |cx: &mut Cx<'_>| {
+            let ball = sphere(&at(0.0, 0.0, 0.0), mm(10.0), cx).unwrap().body;
+            let slab = block(&at(-20.0, -20.0, -20.0), [40.0, 40.0, 23.0].map(mm), cx);
+            boolean(&ball, &slab.unwrap().body, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body
+        };
+        let capped = |r: f64, c: f64| {
+            let h = r - c;
+            4.0 * PI * r * r * r / 3.0 - PI * h * h * (3.0 * r - h) / 3.0
+        };
+        let body = cut_ball(&mut cx);
+        assert!((vol(&body) - capped(10.0, 3.0)).abs() <= 1e-9 * capped(10.0, 3.0));
+        for w in [0.5, 2.0] {
+            let made = inset(&body, -w, &mut cx).unwrap().unwrap();
+            let want = capped(10.0 - w, 3.0 - w);
+            assert!(
+                (vol(&made.body) - want).abs() <= 1e-9 * want,
+                "wall {w}: {} {want}",
+                vol(&made.body)
+            );
+            assert_eq!(made.body.faces().len(), 2, "wall {w}");
+            for f in made.body.faces() {
+                let from = made.changes.faces.origins(f.id()).unwrap();
+                let [Origin::Offset(Entity::Face(g))] = from.as_slice() else {
+                    panic!("wall {w}: {from:?}");
+                };
+                let same = |a: &Surface, b: &Surface| {
+                    core::mem::discriminant(a) == core::mem::discriminant(b)
+                };
+                assert!(same(body.face(*g).unwrap().surface(), f.surface()));
+            }
+        }
+        let ball = sphere(&at(0.0, 0.0, 0.0), mm(10.0), &mut cx).unwrap().body;
+        assert!(inset(&ball, -1.0, &mut cx).unwrap().is_none());
+        assert!(
+            inset(&domed(3.0, &mut cx), -1.0, &mut cx)
+                .unwrap()
+                .is_none()
+        );
     }
 }
