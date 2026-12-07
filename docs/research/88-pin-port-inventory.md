@@ -57704,6 +57704,39 @@ The import asks each edge's gap from its face twice (`Assembler::gap`): `Aim::Ag
 - Tests (truth: the developable surfaces' isometries onto the plane, do Carmo §4-2): `flat_face::tests::a_helix_on_a_cone_lies_flat_as_its_spiral` (three runs, forward and reversed: every span within its bound of `((r0 + slope v)/sin) e^{-i sin t}` at its ends and middle, the edge's ends the spiral's), `an_angle_wave_on_a_cylinder_lies_flat_as_its_sinusoid` (three radii/depths, two runs: spans within bound of `(r_n (start + t), mean + c cos t + d sin t)`), `a_helix_past_a_turn_or_a_wave_off_a_cylinder_is_refused` (renamed from slice 2's `a_helix_off_a_cylinder_or_past_a_turn_is_refused`: its cone-helix case now builds and is tested above, so it is replaced on purpose by a cone angle wave), `body_flat::tests::a_pcurve_through_a_chart_is_refused_by_name` (OnChart refused as `OnChart`; an angle wave kept as itself). scx-sheetmetal: 251 tests pass; clippy clean.
 - Cost: only faces that were refused before reach the new code (no pin-recorded case flattens such a face); a built edge costs its spans, two closed-form chart jets per node. No existing path gains work beyond one match arm.
 - sampled: none. retries: none (the step halving is the stated refinement of `straight_spans`). slow-downs: none known. solidcore bugs: none. pin-shape: none.
+## ledger-blend-23 port slice 1 as built (12-06): PF1718, the sampled march's valley join
+
+- PF1718 asked whether the sampled march's join at a kinked knot line in a valley (PF115, `Tracer::joint_sampled`:
+  the far piece's foot is already past the line at the station the march stands on, where the pin's bracket
+  misses and it raises a Defect) is correct, and whether a secant that does not converge refuses typed.
+- Argument (now the doc of `scx_blend::trace::valley_gap`): at the station the true ball touches the kinked
+  support on one of its two pieces, so it is one of the two stations' balls. Between the station and the true
+  change-over the trace keeps the other ball. That ball stands into the piece it does not touch by at most its
+  centre's distance from the true ball's, because distance to a piece is 1-Lipschitz. In a valley the two
+  centres draw together towards the change-over: for two planes at a turn `theta` they stand `tan(theta) |t - t*|`
+  apart. So the distance at the station is the largest over that stretch. At the change-over the true envelope is
+  the ball's strip between the two arcs, within `jump^2 / (8 r)` of their chord. "Far foot past the line, near
+  foot short of it" happens only in a valley; at a ridge it would need `t > r |sin theta|` and `t < 0` at once.
+  The join stands where the larger of the centre distance, the other-support feet distance and that sag is
+  within the tolerance traced to. Past that it refuses `RailError::KnotLine` (kind Unsupported), the pin's
+  Defect, typed. No behaviour change: the gap check moved into the pure fn `valley_gap`.
+- Truth tests: `trace::tests::a_valley_join_stands_from_the_true_ball_by_at_most_its_gap` uses an exact V
+  valley (plane top, wall kinked by `theta`, stations on `x = t`, the true ball picked as the one clear of the
+  other piece). For stations at 0.1, 0.25, 0.75 and 0.9 of the window, the joined trace stands from the true
+  balls by at most the gap, and the bound is tight (equal to the centre term). A 3.4e-6 turn (the drafted
+  ellipse's) joins within 5e-6; a one-degree turn refuses. End to end, `t_ellipse_rim`'s plan stand-in
+  (pt-641ebe9be4ffa493#0) reaches the valley join and is checked against the closed form (PF115 slice).
+- Secant: `scx_surface::blend::rail::secant` is now generic over its payload so it can be tested alone.
+  `rail::tests::a_crossing_secant_that_does_not_reach_the_line_gives_nothing` covers three cases: a smooth
+  distance reaches the line; a jump across the bracket never comes within the reach in 60 rounds, giving
+  `None`; a failing solve gives `None`. The caller maps `None` to `RailError::KnotLine` (Unsupported), so the
+  march never joins on it.
+- Left (test-gaps PF115 line): no end-to-end case yet where the valley gap passes the tolerance, or where a
+  real crossing's secant runs out.
+- Ledger: no rows moved (the PF115 rows are surface area and already state their targets).
+- sampled: none new (inside Owed::TraceContraction as before). retries: none. slow-downs: none (no behaviour
+  change; one extra function call). solidcore bugs: none new; the pin's Defect at a valley station is a
+  refusal of a buildable round, and scx builds it within the tolerance. pin-shape: none.
 
 ## ledger-blend-18 port slice 3 as built (12-06, area-ledger-blend-18-3): the tangent roll-over re-pin deltas (#26028, #26159, #24737)
 - #24737 (#24374) in `roll_over_tangent_edges`, `sides_wholly_off` and `carried_rolled` (sharp-edge rolls for apart rounds, the 0.5 degree fan margin, pipe normals clamped to the domain) is covered by `scx_blend::on_edge` (Several; `in_fan` at `FAN` 1e-9 rad, which takes at least what the pin takes), with tests in `tests/edge_contact.rs`.

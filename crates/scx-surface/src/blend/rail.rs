@@ -806,13 +806,14 @@ impl Blend {
 /// The pin's secant placing a crossing station (`SmGnSectionFSG::Build`, #25322): the
 /// parameter in `t` where `solve`'s signed distance from the line is within `1e-12 (1 +
 /// |k|)` of it, the bracket's middle where the secant leaves it, in 60 rounds at most; the
-/// station there. `None` where a solve fails or the rounds run out (the pin's Defects).
-fn secant(
-    solve: &impl Fn(f64) -> Result<(Station, f64), RailError>,
+/// station there. `None` where a solve fails or the rounds run out (the pin's Defects): the
+/// caller refuses typed ([`RailError::KnotLine`]), never joins.
+fn secant<S>(
+    solve: &impl Fn(f64) -> Result<(S, f64), RailError>,
     t: [f64; 2],
     g: [f64; 2],
     reach: f64,
-) -> Option<(f64, Station)> {
+) -> Option<(f64, S)> {
     let ([mut a, mut b], [mut ga, mut gb]) = (t, g);
     for _ in 0..60 {
         let mut x = a - ga * (b - a) / (gb - ga);
