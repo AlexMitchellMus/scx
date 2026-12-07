@@ -53956,3 +53956,40 @@ The pin divides each direction of a face apart by its sag and turn along the iso
 - Tests: `grid::tests::a_cylinders_lattice_is_stretched_along_its_straight_direction` (a quarter cylinder: aspect at most 1/16, under a quarter of the even lattice's points). `nurbs::a_lofted_tubes_rounded_corners_are_not_over_meshed` now holds the tube under 6 times the pin's (was 16). No test was removed.
 - pin-shape: one aspect per face, against the pin's division of each direction along its iso-lines. Per-direction division would follow a face whose stretch changes across it (a run-out band) without the even cells.
 - PF1808 (`m` reading `|N . S_ij|`) is not in this slice: `q` reads `|S_ij|`, which only over-bounds.
+
+## tess-aniso1 slice 3 as built (12-07): PF1808, and the cell bounds PF1812 found
+
+PF1812 asked for the pin's graded per-direction divide. Measured first on the lofted tube's rounded corners, whose lattice (not refinement) sets the count:
+
+- A graded tensor divide (each column and row of cells at the least spacing its cells allow, each cell at its own best aspect) would place 1,110 points on a corner face against the 1,373 placed: 1.24x.
+- The corners' around spacing (2.78 on a radius about 20) is set by the turn rate along `u`. It read 0.29 over a span against a true 0.05. Two parts:
+  - the rate read `|s_ij|`, which counts the loft's uneven speed along a section (PF1808);
+  - a box's enclosures part the second partials from the speeds they are divided by, so the looseness shrinks with the box.
+
+As built:
+
+- **PF1808.** The turn reads `L = N . s_uu`, `M = N . s_uv`, `N . s_vv`, each `|n . s_ij| / |n|` over the box, at most `|s_ij|`. Of `∂n/∂u = s_uu × s_v + s_u × s_uv`, only `L N × s_v` and `M s_u × N` lie off `N`, so `r_u = (|L| |s_v| + |s_u| |M|) / |n|`. Weingarten's `|II|` is at most the largest eigenvalue of the entries' bounds (Perron). The chord still reads `|s_ij|`: its sag is a vector in space, the part along the face included.
+- **Cells bounded by their quarters.** Each cell's bounds are also the largest of its four quarters', and the less of the two is kept. Eighths gave little more (tube 9,044 at quarters, 8,696 at sixteenths, before the rim count below).
+- **The aspect counts the rim.** The box's rim through each span adds its length in the mesh frame over the span's side, since edges are stepped in that frame and the faces beside share them. Of the aspects within a point of the fewest, the nearest 1 is taken. Without this, PF1808 left the tube's flat faces no inner points at any aspect, they took aspect 64, and their shared edges were stepped finely (tube 13,722).
+- Triangle counts at chord 0.1 under 20 degrees, slice 2 against this branch, time in the test profile:
+
+| body | slice 2 | slice 3 | pin |
+|---|---|---|---|
+| thread run-out band | 28,988 (0.24 s) | 27,142 (0.25 s) | 4,074 |
+| M10 union | 16,072 (0.10 s) | 14,956 (0.11 s) | not recorded |
+| G2 rounded boss plate | 1,242 | 816 | not recorded |
+| twisted notched sweep, filleted | 15,148 (0.33 s) | 13,292 (0.56 s) | not recorded |
+| G1 five-sided window | 12,400 (0.08 s) | 8,896 (0.25 s) | not recorded |
+| loft tube joined to a cylinder | 24,736 (0.06 s) | 22,108 (0.10 s) | 3,812 |
+| G2 corner box, patched | 22,998 (0.16 s) | 22,798 (0.59 s) | not recorded |
+| issue 851 arc blend | 606 | 606 | not recorded |
+| screwed disc groove cut | 432 | 400 | not recorded |
+| square-to-circle loft | 3,780 | 2,620 | not recorded |
+| coil wire (one face refused on both) | 191 (0.02 s) | 164 (0.09 s) | not recorded |
+| stitched sheet (faces refused on both) | 178 | 170 | not recorded |
+
+- Lofted tube record (chord extent x 1e-3): slice 2 12,062, this branch 6,946; the pin 2,420.
+- **Checked apart from the bounds** (the slice 2 check, every curved face, the threads with the dense seed): worst 0.98 of the chord (joined loft tube) and 20.00 degrees (threads); tube record 0.38 of the chord and 12.4 degrees.
+- **Slow-down, declared** (`// perf:` at the quarters): four more enclosures a cell. The G2 corner box 0.16 s to 0.59 s, the G1 window 0.08 s to 0.25 s, the twisted sweep 0.33 s to 0.56 s.
+- **What is left.** The graded tensor divide (1.24x on the corners' lattice) is not built. The threads stay at 7x the pin, and their span cells set the count. pin-shape: unchanged from slice 2.
+- Tests: `grid::tests::an_uneven_parameter_along_a_cylinder_does_not_turn_its_normal` (PF1808: a cylinder with control heights 0, 5, 90, 100 has a nil turn rate along `v` and `|s_vv|` over 1e-3). `nurbs::a_lofted_tubes_rounded_corners_are_not_over_meshed` now holds the tube under 4 times the pin's (was 6). No test was removed.

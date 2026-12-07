@@ -41,7 +41,10 @@
 //! second, Weingarten's equations give `|dN|² = (II d)ᵀ G⁻¹ (II d)`, so `|dN| / |d| <= τ_W =
 //! M / sqrt(lambda_min(G))`, `lambda_min` taken as a lower bound from the partials'
 //! enclosures ([`least_stretch`]); or, each axis apart, `τ_A = hypot(r_u, r_v)` with
-//! `r_u = (|s_uu| |s_v| + |s_u| |s_uv|) / |n|` (`v` alike), `n = s_u × s_v`. Both are proved
+//! `r_u = (|L| |s_v| + |s_u| |M|) / |n|` (`v` alike), `n = s_u × s_v`, `L = N . s_uu`,
+//! `M = N . s_uv`. `M` here reads `II`'s entries `|N . s_ij|` (PF1808), no more than the
+//! `|s_ij|` the chord reads: a loft's uneven speed along a section adds to `s_uu` along the
+//! face, which does not turn the normal. Both are proved
 //! and neither is always the less, so `τ` is the smaller ([`bend_over`]). A triangle passes
 //! when `τ` times its longest scaled side is at most `a`: along each side the normal turns at
 //! most `a`. The lattice side is cut to `SIDE·a/τ`. On a procedural face with `delta > 0`
@@ -631,8 +634,9 @@ fn least_stretch(su: [Ivl; 3], sv: [Ivl; 3], det: f64) -> f64 {
 /// rate has no bound (the first partials may be parallel over the box).
 ///
 /// **The turn.** In the scaled `uv` with first fundamental form `G = Jᵀ J`, `J = [s_u s_v]`,
-/// and second `II`, `|II(d, d)| = |N . D²S[d, d]| <= m |d|²`, so `II`, symmetric, has norm at
-/// most `m`. Weingarten's equations give `DN = -J G⁻¹ II`, so `|DN d|² = (II d)ᵀ G⁻¹ J ᵀ J
+/// and second `II`, `|II(d, d)| = |N . D²S[d, d]|`, so `II`, symmetric, has norm at most
+/// `m` and at most the largest eigenvalue of `[[|L|, |M|], [|M|, |N|]]`, its entries' bounds
+/// (PF1808). Weingarten's equations give `DN = -J G⁻¹ II`, so `|DN d|² = (II d)ᵀ G⁻¹ J ᵀ J
 /// G⁻¹ (II d) = (II d)ᵀ G⁻¹ (II d) <= |II d|² / lambda_min(G)`: `|dN| / |d| <= m /
 /// sqrt(lambda_min)`, `lambda_min` from below by [`least_stretch`]. (PF1784: the bound read
 /// before, `m tr^(3/2) / det`, is never under this one: twice it at least on exact partials,
@@ -698,35 +702,58 @@ fn bend_over(
     let det: f64 = n.iter().map(|c| c.mig() * c.mig()).sum();
     let (nu, nv) = (norm(su), norm(sv));
     let least = least_stretch(su, sv, det);
-    let t = m / sqrt(least) * (1.0 + 16.0 * f64::EPSILON);
+    // The second fundamental form's entries `N . s_ij` (PF1808): only the second partials'
+    // part along the normal turns it; the part along the face (a parameter's uneven speed,
+    // a loft's) does not. `|N . s_ij| <= |n . s_ij| / |n|`, and at most `|s_ij|`.
+    let [luu, luv, lvv] = if det > 0.0 {
+        let root = sqrt(det);
+        let along_n = |(p, q): (usize, usize), w: f64, most: f64| {
+            j.get(p, q).map_or(most, |s| {
+                let s = s.map(|c| c.times_point(w));
+                let d = n[0] * s[0] + n[1] * s[1] + n[2] * s[2];
+                (d.mag() / root * up).min(most)
+            })
+        };
+        [
+            along_n((2, 0), 1.0 / (a * a), suu),
+            along_n((1, 1), 1.0 / (a * b), suv),
+            along_n((0, 2), 1.0 / (b * b), svv),
+        ]
+    } else {
+        [suu, suv, svv]
+    };
+    // The largest eigenvalue of `[[luu, luv], [luv, lvv]]`, at most `m`.
+    let m2 = ((0.5 * (luu + lvv) + hypot(0.5 * (luu - lvv), luv)) * up).min(m);
+    let t = m2 / sqrt(least) * (1.0 + 16.0 * f64::EPSILON);
     // Along each axis alone (PF1782): `∂N/∂u` is `∂n/∂u` less its part along `N`, over `|n|`,
-    // and `∂n/∂u = s_uu × s_v + s_u × s_uv` (`v` alike), so `|∂N/∂u| <= r_u = (|s_uu| |s_v| +
-    // |s_u| |s_uv|) / |n|`. Along a side `d` the normal turns at most `r_u |d_u| + r_v |d_v| <=
-    // hypot(r_u, r_v) |d|`. On a face bent one way (a lofted tube's rounded corner) that is
+    // and `∂n/∂u = s_uu × s_v + s_u × s_uv` (`v` alike). Of `s_uu × s_v` only `L N × s_v`
+    // (`L = N . s_uu`) is off `N`, and of `s_u × s_uv` only `M s_u × N` (`M = N . s_uv`), so
+    // `|∂N/∂u| <= r_u = (|L| |s_v| + |s_u| |M|) / |n|` (PF1808; `|s_ij|` before). Along a side
+    // `d` the normal turns at most `r_u |d_u| + r_v |d_v| <= hypot(r_u, r_v) |d|`. On a face bent one way (a lofted tube's rounded corner) that is
     // under Weingarten's rate, which charges the largest second partial to every direction;
     // on a face bent both ways about evenly (a screw flank) Weingarten's is the less. Both
     // bound the turn, so the smaller is taken. (PF1784: `m tr^(3/2) / det`, read before, is
     // dropped: it is never under `m / sqrt(lambda_min)`, see above.)
     // Each axis: the same, and Weingarten's along it, `|DN e_u| <= |II e_u| / sqrt(lambda_min)
-    // <= hypot(|s_uu|, |s_uv|) / sqrt(lambda_min)` (`v` alike); the less of the two.
+    // <= hypot(|L|, |M|) / sqrt(lambda_min)` (`v` alike); the less of the two.
     let mut r = [f64::INFINITY; 2];
     if det > 0.0 {
         let root = sqrt(det);
         r = [
-            (suu * nv + nu * suv) / root * up,
-            (suv * nv + nu * svv) / root * up,
+            (luu * nv + nu * luv) / root * up,
+            (luv * nv + nu * lvv) / root * up,
         ];
     }
     if least > 0.0 {
         let root = sqrt(least);
         r = [
-            r[0].min(hypot(suu, suv) / root * up),
-            r[1].min(hypot(suv, svv) / root * up),
+            r[0].min(hypot(luu, luv) / root * up),
+            r[1].min(hypot(luv, lvv) / root * up),
         ];
     }
     let along = if det > 0.0 {
         let root = sqrt(det);
-        hypot(suu * nv + nu * suv, suv * nv + nu * svv) / root * up
+        hypot(luu * nv + nu * luv, luv * nv + nu * lvv) / root * up
     } else {
         f64::INFINITY
     };
@@ -766,6 +793,16 @@ fn pair<const N: usize>(a: [f64; N], b: [f64; N], f: fn(f64, f64) -> f64) -> [f6
         *o = f(*o, y);
     }
     out
+}
+
+/// The four quarters of the box `[u0, u1] x [v0, v1]`.
+fn quarters(u0: f64, u1: f64, v0: f64, v1: f64) -> impl Iterator<Item = (Point2, Point2)> {
+    let (um, vm) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+    [(u0, um), (um, u1)].into_iter().flat_map(move |(a, b)| {
+        [(v0, vm), (vm, v1)]
+            .into_iter()
+            .map(move |(c, d)| (Point2::new(a, c), Point2::new(b, d)))
+    })
 }
 
 /// A box `[lo, hi]` and its bounds.
@@ -1081,7 +1118,7 @@ impl Grid {
                 })
             })
             .collect();
-        let aspect = grid.aspect_of(&spans, &asked, &widths);
+        let aspect = grid.aspect_of(&spans, &asked, &widths, nv);
         grid.set_aspect(aspect);
         let mesh = grid.mesh;
         for (i, wu) in us.windows(2).enumerate() {
@@ -1147,6 +1184,16 @@ impl Grid {
                     grid.boxes(net, a, b, DEPTH, &mut boxes)?;
                     largest(&boxes).min(span)
                 };
+                // Each cell also bounded as the largest of its quarters' bounds: a box's
+                // enclosures part the second partials from the speeds they are read over,
+                // and over a quarter that parting is about half as wide.
+                // perf: four more enclosures a cell (PF1812): the G2 corner box meshes in
+                // 0.59 s for 0.16 s, the twisted sweep 0.56 s for 0.33 s (test profile).
+                let m = quarters(*u0, *u1, *v0, *v1)
+                    .try_fold(Bend::ZERO, |acc, (a, b)| {
+                        Some(acc.max(grid.over(net, a, b)?))
+                    })
+                    .map_or(m, |q| q.min(m));
                 grid.m.push(m);
             }
         }
@@ -1370,35 +1417,56 @@ impl Grid {
     }
 
     /// The lattice's aspect (PF1805): of the aspects `2^(i/2)`, `|i| <= ASPECTS`, the one
-    /// whose lattice has the fewest points over the spans (each span's scaled area over its
-    /// triangle's, at its bounds `spans`, its size-field side `asked` and its scaled widths
-    /// `widths`), 1 where none has fewer. The pin divides each direction apart
-    /// (`solidcore-tess` `mesher::uv::divide`); here one aspect per face keeps one even frame
-    /// to triangulate in, and every triangle is still held to the proved bounds.
-    fn aspect_of(&mut self, spans: &[Bend], asked: &[f64], widths: &[(f64, f64)]) -> f64 {
+    /// whose lattice and rim have the fewest points over the spans (each span's scaled area
+    /// over its triangle's, and its share of the box's rim over its side, at its bounds
+    /// `spans`, its size-field side `asked` and its scaled widths `widths`; `nv` spans each
+    /// column, `v` fastest), the nearest 1 within a point of the fewest. The pin divides each
+    /// direction apart (`solidcore-tess` `mesher::uv::divide`); here one aspect per face keeps
+    /// one even frame to triangulate in, and every triangle is still held to the proved
+    /// bounds.
+    fn aspect_of(
+        &mut self,
+        spans: &[Bend],
+        asked: &[f64],
+        widths: &[(f64, f64)],
+        nv: usize,
+    ) -> f64 {
+        let n = spans.len();
         let mut count = |k: f64| {
             self.set_aspect(k);
-            let mut n = 0.0;
-            for ((&b, &cap), &(wx, wy)) in spans.iter().zip(asked).zip(widths) {
+            let rk = sqrt(k);
+            let mut points = 0.0;
+            for (at, ((&b, &cap), &(wx, wy))) in spans.iter().zip(asked).zip(widths).enumerate() {
                 let side = self.side(b).min(cap);
-                if side.is_finite() && side > 0.0 {
-                    n += wx * wy / (ROW * side * side);
+                if !(side.is_finite() && side > 0.0) {
+                    continue;
                 }
+                points += wx * wy / (ROW * side * side);
+                // The box's rim through this span, `v` fastest: its edges are stepped in the
+                // mesh frame too, and the faces beside share them.
+                let (i, j) = (at / nv.max(1), at % nv.max(1));
+                let rim_u = usize::from(j == 0) + usize::from(j + 1 == nv);
+                let rim_v = usize::from(i == 0) + usize::from(at + nv >= n);
+                points += (rim_u as f64 * wx / rk + rim_v as f64 * wy * rk) / side;
             }
-            n
+            points
         };
-        let (mut best, mut fewest) = (1.0, count(1.0));
+        // Each aspect's count, nearest 1 first; the first within one point of the fewest is
+        // taken, so a face with no inner points at any aspect (a flat one) keeps its even
+        // frame, whose edge steps its neighbours share.
+        let mut tried = vec![(1.0, count(1.0))];
         let mut up = 1.0;
         for _ in 0..ASPECTS {
             up *= core::f64::consts::SQRT_2;
             for k in [up, 1.0 / up] {
-                let n = count(k);
-                if n < fewest {
-                    (best, fewest) = (k, n);
-                }
+                tried.push((k, count(k)));
             }
         }
-        best
+        let fewest = tried.iter().map(|t| t.1).fold(f64::INFINITY, f64::min);
+        tried
+            .iter()
+            .find(|t| t.1 <= fewest + 1.0)
+            .map_or(1.0, |t| t.0)
     }
 
     /// [`Grid::side`] at `bend`, or the box's span where that is not finite.
@@ -2283,26 +2351,54 @@ mod tests {
         }
     }
 
+    /// A quarter cylinder of radius 10 about `z`, `u` round it and `v` along it, one Bezier
+    /// span each way: its control heights `zs` (the degree in `v` one less).
+    fn quarter_cylinder(zs: &[f64]) -> Surface {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for (x, y, wt) in [(10.0, 0.0, 1.0), (10.0, 10.0, w), (0.0, 10.0, 1.0)] {
+            for &z in zs {
+                points.push([x, y, z]);
+                weights.push(wt);
+            }
+        }
+        let n = zs.len();
+        let mut kv = vec![0.0; n];
+        kv.extend(vec![1.0; n]);
+        let net = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(n - 1, kv).unwrap(),
+            Net::new(3, n, points).unwrap(),
+            Some(Net::new(3, n, weights).unwrap()),
+        )
+        .unwrap();
+        Surface::Nurbs(Arc::new(net))
+    }
+
+    /// PF1808: a cylinder's length parameter run unevenly (control heights 0, 5, 90, 100)
+    /// has large second partials along it, all along the face: the normal does not turn
+    /// along `v`, and each cell's rate along it is nil, though its `|s_vv|` is not.
+    #[test]
+    fn an_uneven_parameter_along_a_cylinder_does_not_turn_its_normal() {
+        let surface = quarter_cylinder(&[0.0, 5.0, 90.0, 100.0]);
+        let spec = TessSpec::new(Length::from_mm(0.01), Resolution::default())
+            .unwrap()
+            .with_angle(20f64.to_radians())
+            .unwrap();
+        let box_ = (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0));
+        let grid = Grid::over_box(&surface, box_, &spec).expect("a bound");
+        let along = grid.m.iter().map(|b| b.r[1]).fold(0.0, f64::max);
+        let svv = grid.m.iter().map(|b| b.q[2]).fold(0.0, f64::max);
+        assert!(along < 1e-9, "turn rate along v {along}");
+        assert!(svv > 1e-3, "|s_vv| {svv}");
+    }
+
     /// PF1805: a quarter cylinder of radius 10 and length 100 bends round `u` only. Its
     /// lattice is drawn at an aspect that stretches it along the straight `v`, and holds
     /// under a quarter of the points of the even (aspect 1) lattice over the same cells.
     #[test]
     fn a_cylinders_lattice_is_stretched_along_its_straight_direction() {
-        let w = core::f64::consts::FRAC_1_SQRT_2;
-        let mut points = Vec::new();
-        for (x, y, _) in [(10.0, 0.0, 1.0), (10.0, 10.0, w), (0.0, 10.0, 1.0)] {
-            for z in [0.0, 100.0] {
-                points.push([x, y, z]);
-            }
-        }
-        let net = NurbsSurface::new(
-            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
-            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-            Net::new(3, 2, points).unwrap(),
-            Some(Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap()),
-        )
-        .unwrap();
-        let surface = Surface::Nurbs(Arc::new(net));
+        let surface = quarter_cylinder(&[0.0, 100.0]);
         let spec = TessSpec::new(Length::from_mm(0.01), Resolution::default())
             .unwrap()
             .with_angle(20f64.to_radians())

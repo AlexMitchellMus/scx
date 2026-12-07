@@ -450,9 +450,10 @@ fn angle_bound_at_sphere_poles(spread: f64) {
 /// `perf_loft_tube_union_cylinder`) at its display chord (size × 1e-3) and the display angle.
 /// Its rounded corners bend one way only, and the crude turn rate (the largest curvature
 /// charged to every direction) drew 191 540 triangles; each axis apart 34 288, and with its
-/// lattice stretched along the straight run (PF1805) 12 062 (the pin 2 420 on its own build).
-/// Every face meshes, no side's corner normals turn past the angle, and the count stays under
-/// six times the pin's.
+/// lattice stretched along the straight run (PF1805) 12 062, and with the turn read off the
+/// normal's part of the second partials and each cell's bounds the largest of its quarters'
+/// (PF1808, PF1812) 7 296 (the pin 2 420 on its own build). Every face meshes, no side's
+/// corner normals turn past the angle, and the count stays under four times the pin's.
 #[test]
 fn a_lofted_tubes_rounded_corners_are_not_over_meshed() {
     let body = scx_record::read_text(
@@ -478,7 +479,7 @@ fn a_lofted_tubes_rounded_corners_are_not_over_meshed() {
         }
     }
     assert!(
-        mesh.triangles.len() < 6 * 2_420,
+        mesh.triangles.len() < 4 * 2_420,
         "{} triangles",
         mesh.triangles.len()
     );
