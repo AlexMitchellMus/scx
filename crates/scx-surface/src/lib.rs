@@ -203,8 +203,8 @@ pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{
     Check, CurveKind, PcurveError, PhasedRow, Standing, SurfaceKind, is_projection, near_form,
-    pcurve_of, pcurve_of_projection, pcurve_standing, pcurve_through, phased_row, spline_off_plane,
-    standing_of,
+    pcurve_of, pcurve_of_projection, pcurve_standing, pcurve_through, phased_helix, phased_row,
+    spline_off_plane, standing_of,
 };
 pub use plane::Plane;
 pub use procedural::{
