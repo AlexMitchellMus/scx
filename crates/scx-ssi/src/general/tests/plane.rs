@@ -324,3 +324,49 @@ fn rims_whose_weights_are_a_rounding_apart_are_one_rim() {
         assert!(plane(&pair).is_none_or(|t| t.branches.is_empty()));
     }
 }
+
+/// A band whose rim at `v = 0` is the Bezier curve on `rim` (its degree the points' count less
+/// one) in the plane `z = 0`, its rows across `v` that rim moved to the heights `z`.
+fn rim_band(rim: &[[f64; 2]], z: [f64; 3]) -> (Surface, Extent2d) {
+    let p = rim.len() - 1;
+    let mut knots = vec![0.0; p + 1];
+    knots.extend(vec![1.0; p + 1]);
+    let ku = KnotVector::new(p, knots).unwrap();
+    let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    for xy in rim {
+        for zj in z {
+            pts.push([xy[0], xy[1], zj]);
+        }
+    }
+    let n = NurbsSurface::new(ku, kv, Net::new(rim.len(), 3, pts).unwrap(), None).unwrap();
+    (
+        Surface::Nurbs(Arc::new(n)),
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+    )
+}
+
+/// Bands on either side of `z = 0` whose rims there touch: an arch and a cup of cubics, one
+/// on the other at `(0, 0.45, 0)`, tangent there. The curve search finds the touch but does
+/// not prove it alone in its place, so, as the pin takes `global_curve_intersect`'s answer,
+/// the touch is the answer and the result owes `BoundaryPlaneMeetings` (row PF693's sampled
+/// part). Both orders.
+#[test]
+fn rims_that_touch_unproved_give_the_touch_owing() {
+    let up = rim_band(
+        &[[-1.0, 0.0], [-1.0 / 3.0, 0.6], [1.0 / 3.0, 0.6], [1.0, 0.0]],
+        [0.0, 0.5, 1.0],
+    );
+    let down = rim_band(
+        &[[-1.0, 0.9], [-1.0 / 3.0, 0.3], [1.0 / 3.0, 0.3], [1.0, 0.9]],
+        [0.0, -0.5, -1.0],
+    );
+    for pair in [[up.clone(), down.clone()], [down, up.clone()]] {
+        let t = plane(&pair).expect("the plane test answers");
+        assert!(t.branches.is_empty() && t.nodes.is_empty());
+        assert_eq!(t.touches.len(), 1, "{:?}", t.touches);
+        let p = t.touches[0].point;
+        assert!(dist([p.x, p.y, p.z], [0.0, 0.45, 0.0]) < 1e-6, "{p:?}");
+        assert_eq!(t.owed, Some(scx_num::cert::Owed::BoundaryPlaneMeetings));
+    }
+}

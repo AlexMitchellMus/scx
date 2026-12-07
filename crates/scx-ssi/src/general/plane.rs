@@ -10,7 +10,8 @@
 //! loft joined at a section are such a pair (`sweeps/1140`, `booleans/1140`): the survey
 //! cannot settle them, as the two surfaces agree to first order all along the rim.
 //!
-//! Here the same answer is proved, not sampled.
+//! Here the same answer is proved, up to the rims' meetings, which are kept sampled where
+//! the curve search does not prove them, as the pin keeps them (below).
 //!
 //! # The proof
 //!
@@ -36,8 +37,19 @@
 //!   rim curve, so where the two rim curves meet within `c` ([`Curve::meetings`], proved): a
 //!   point is a touch, a stretch along both rims a curve.
 //!
-//! Where any step does not close the pair goes on to the survey, as before. Nothing is
-//! sampled: a meeting the curve search does not prove gives no answer here.
+//! Where any step before the rims' meetings does not close, the pair goes on to the survey,
+//! as before.
+//!
+//! # The rims' meetings, sampled where the search does not prove them
+//!
+//! The pin takes whatever `global_curve_intersect` answers. So here, parity first: where
+//! [`Curve::meetings`] does not prove its meetings to be all of them (and its stretches do
+//! not cover both rims whole), the meetings it found are the answer all the same, and the
+//! result owes [`Owed::BoundaryPlaneMeetings`]; where a stretch is not proved along, it owes
+//! the overlap's [`Owed::MeetingOverlapSampled`] as the search gives it. [`Traced`] carries
+//! one kind: where both apply, the unproved meetings' kind is recorded and the overlap's is
+//! shadowed, so whoever certifies `BoundaryPlaneMeetings` re-checks the overlaps too. No
+//! fit and no second try: one search, its answer kept as the pin keeps it.
 //!
 //! # The net cut to the clip
 //!
@@ -55,6 +67,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -511,8 +524,8 @@ fn sides<'s>(n: &'s NurbsSurface<3>, cut: &'s Cut, clip: &Extent2d) -> Vec<Patch
 }
 
 /// The answer for the first patch's side `p[0]` and the second's `p[1]` standing on opposite
-/// sides of one plane, or `None` where the strips are wider than a quarter of `tol` or the
-/// rims' meetings are not proved.
+/// sides of one plane, or `None` where the strips are wider than a quarter of `tol`. Meetings
+/// the search does not prove are kept, owing (module docs).
 fn answer(
     p: [&Patch<'_>; 2],
     st: [Stand; 2],
@@ -547,14 +560,20 @@ fn answer(
         Err(_) => return Ok(None),
     };
     // Every meeting is proved, or the stretches cover both rims whole: nothing is left
-    // where another could be.
+    // where another could be. Otherwise the meetings found are the pin's answer, sampled
+    // (module docs): the unproved search's kind shadows an overlap's where both apply.
     let whole = met.meets.iter().all(|m| {
         matches!(m, Meeting::Overlap { over, reversed: false, .. } if over[0] == ra && over[1] == rb)
     });
-    if met.owed.is_some() || !(met.proved || whole) {
-        return Ok(None);
-    }
-    let mut out = Traced::default();
+    let owed = if met.proved || whole {
+        met.owed
+    } else {
+        Some(Owed::BoundaryPlaneMeetings)
+    };
+    let mut out = Traced {
+        owed,
+        ..Traced::default()
+    };
     for m in &met.meets {
         match *m {
             Meeting::Point { t, .. } => {

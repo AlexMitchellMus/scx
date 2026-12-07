@@ -58805,3 +58805,23 @@ reviewed again at pin 303f928276, now that `contact_at` is replaced (ledger-blen
 - Tests: edge_contact.rs `a_round_past_a_rib_on_a_drum_rolls_on_its_top_edge_keeping_the_drum` (the drum r 10, the rib x 9..11, y -1..1; r 1.5, 2 and 3 against the closed form: the triangle P F Q less the drum's segment over P F and the ball's over F Q, times 20, to 1e-9; one cylinder face). The pin builds the same values: 5.8679025358, 8.0121664767, 10.9790436772. Removed: none.
 - Cost (instructions:u, one pinned core, best of 3, op alone): drum r 2 was refused (Geom OverflowsSideEdge) at 224.0M before; it now builds at 79.7M, against the pin's 524.7M (0.15x). Drum r 1 (built before and now, no roll): 3.98M -> 3.99M (+4K, +0.1%; this chain is not off its face, so not traced to a cause). `an_l_bracket_past_both_faces_is_refused`: 5.482M either way.
 - sampled: none. retries: none (`takes` is decided up front, before the trace; nothing is built). slow-downs: a chain that is off a plane face and goes the PF1160 route now first reads the edge roll's closed-form gates (measured +0.1% on drum r 1; not measured on a PF1160 case). solidcore bugs: none. pin-shape: none.
+## ledger-ssi-9 port slice 1 as built (12-06, area-ledger-ssi9-1): the boundary plane test's unproved meetings, sampled as the pin keeps them
+
+- `p2::SurfaceIntersector::do_boundary_plane_test` -> partial (`scx_ssi::general::plane::answer`). The
+  pin takes whatever `global_curve_intersect` answers for the two rims. scx used to send a pair to the
+  survey where `Curve::meetings` did not prove its meetings to be all (`proved` false, stretches not
+  covering both rims whole) or an overlap owed its bound. Per the coordinator's parity-first ruling,
+  those meetings are now the answer: the result owes `Owed::BoundaryPlaneMeetings` (167, new, pin
+  method `do_boundary_plane_test`), or `MeetingOverlapSampled` (133) for an overlap not proved along.
+  `Traced` carries one kind; where both apply 167 is recorded and 133 shadowed, so certifying 167
+  re-checks the overlaps (said in the kind's doc). Left: rims on different knots (LSS8-2's `one_curve`).
+- `trace2d::Emit::crossing` -> replaced by `zeros::Cell::node_arcs` (chords from the node group's
+  outer edge crossings to the node) and `field::runs` (the `NodeKind::Crossing` node), oriented along
+  `n_a x n_b` as every branch is; exits outside the other side's extent are `Out::clip`'s cuts.
+- `trace2d::crossing` stays partial: what is left is the box width alone, PF1952 (tier L).
+- Test: `general::tests::plane::rims_that_touch_unproved_give_the_touch_owing` (two cubic rims, an
+  arch on a cup tangent at (0, 0.45, 0): one touch, owing 167, both orders). Removed: none.
+- sampled: plane.rs `answer` (the `owed` binding), Owed 167 BoundaryPlaneMeetings and 133
+  MeetingOverlapSampled (shadowed by 167 where both apply). retries: none (one search, its answer
+  kept; the survey is no longer reached for these pairs). slow-downs: none added (a pair answered here
+  skips the survey). solidcore bugs: none. pin-shape: none.
