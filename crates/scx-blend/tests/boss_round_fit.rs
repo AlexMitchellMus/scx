@@ -176,3 +176,38 @@ fn a_boss_round_too_large_names_the_size_that_fits_the_boss() {
         assert_boss_round_builds(size);
     }
 }
+
+fn try_chamfer(b: &Brep, d: f64) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: vec![edge_at(b, [-36.0, -65.0, 2.5])],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    with_cx(|cx| blend(b, &[ask], cx)).map(|d| d.done.body)
+}
+
+/// Row `PF1897`: an equal chamfer at C, whose rail on the side rolls over onto the boss as the
+/// round's does, builds a sound solid at every size the pin builds it (pin probe, 12-07:
+/// 26, 36, 37, 37.39, under the round's bound [`BOSS_ROUND_FITS`]); past the bound both
+/// refuse it without naming a size (the pin's surface computation fails, status 1001; here
+/// the rolled rail leaves its face, `Unrolled`). Its fit, sized as its ball's radius, is
+/// checked in `insert`'s unit test.
+#[test]
+fn an_equal_chamfer_rolled_onto_the_boss_builds_where_the_pin_does() {
+    let b = arm_and_boss();
+    let before = vol(&b);
+    let mut last = before;
+    for d in [26.0, 36.0, 37.0, 37.39] {
+        let got = try_chamfer(&b, d).unwrap_or_else(|e| panic!("d {d}: {e:?}"));
+        let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Import).unwrap().class);
+        assert_eq!(class, Class::Solid, "d {d}");
+        // a concave chamfer adds material, more the larger it is
+        let v = vol(&got);
+        assert!(v > last, "d {d}: {v} after {last}");
+        last = v;
+    }
+    assert!(matches!(
+        try_chamfer(&b, 37.5),
+        Err(InsertError::Unrolled { .. })
+    ));
+}
