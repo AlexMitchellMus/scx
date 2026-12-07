@@ -57981,3 +57981,21 @@ Test, ledger and docs only (no CI; clippy and fmt run locally).
 - #25389 (#17875), fillet_exact::keep_definition: a cylinder rim chamfered 5 is the exact cone band (tests/rim_chamfer_apex.rs). Chamfered by its radius it is refused (PF1937, ignored).
 - calc_edge_on_tangent_seam: the line and conic arm is Insert::reend (row moved to ported).
 - sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: spline-prism-top-rim-volume. pin-shape: none.
+
+## ledger-blend-32 port slice 1 as built (12-06): PF1926 closed, slab caps read as NURBS planes
+
+- `run_out::slab_is_prism -> scx_blend::carry_on::slab_is_prism` (now whole): a cap is read as the pin reads it
+  (`carried_face::plane_normal`, planar within the approximation tolerance), so a NURBS face proved a plane by
+  `flat::Flats::plane` is a cap, not `Surface::Plane` only. Test
+  `carry_on::tests::caps_written_as_nurbs_planes_are_read_as_their_planes` (cube with top and bottom as the NURBS
+  images of their planes is a prism along z, not along a tilted slab; main read it as no prism).
+- `straight_wedge::straight_wedge` partial -> ported. The rest LB23-2 left (the groove top written as NURBS beside
+  its chamfer arc, not flattened because `flatten` re-meets curved edges with no proved bound) is beyond the pin:
+  a pin probe on 303f928276 (grooved block, top or front face rewritten in the record as a degree-1 spline) refuses
+  both NURBS variants `TooLarge` at the edges' middle for chamfer 0.5 and round 1, where the plane top builds.
+  scx keeps its typed `Unrolled` refusal (parity), asserted by
+  `carry_on::a_groove_top_written_as_a_nurbs_plane_keeps_its_refusal_as_the_pins`. The flattening of curved edges
+  is PF1941 (tier X). LB23-2's front-as-NURBS build is likewise beyond the pin (matches truth by volume).
+- sampled: none. retries: none (the slab's existing PinRetry sites unchanged). slow-downs: not measured; plane faces
+  take the same path plus one empty map, a NURBS face that is not a wall adds one `recognize` call, only on the
+  run-out after the blend refused. solidcore bugs: none. pin-shape: none.
