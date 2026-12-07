@@ -4447,7 +4447,8 @@ fn sphere_step(rr: f64, k: f64, r: f64) -> Result<Brep, String> {
 /// solid with no findings within `1e-5` of the pin's volume (the corner face's interior is
 /// not the pin's), and the side on `T` (the one B-spline edge near the corner whose points
 /// are within `1e-9` of `T` by `off`) lies on `T` (it is composed with `T`'s patch exactly)
-/// and leaves each end tangent to the rail it meets there.
+/// and leaves each end tangent to the rail it meets there (the other edge on `T` at that
+/// end, within `1e-6` of it: a net round's rail is traced).
 fn on_curved_t(done: &Brep, at: &str, pin: f64, off: &dyn Fn(Point3) -> f64) {
     let doc = Document::default();
     let mut cx = PlainCx::new();
@@ -4460,18 +4461,22 @@ fn on_curved_t(done: &Brep, at: &str, pin: f64, off: &dyn Fn(Point3) -> f64) {
         "{at}: {v} against the pin's {pin}"
     );
     let near = |p: Point3| (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
-    let on_side: Vec<(scx_curve::Curve, f64, f64)> = done
-        .edges()
-        .filter_map(|e| match e.shape() {
-            EdgeShape::Curve { curve, interval } => {
-                let (a, z) = (interval.min(), interval.max());
-                let all =
-                    (0..=16).all(|i| off(curve.point(a + (z - a) * f64::from(i) / 16.0)) < 1e-9);
-                all.then(|| (curve.clone(), a, z))
-            }
-            _ => None,
-        })
-        .collect();
+    // the edges on T within `within`: the side within 1e-9, a rail within the accuracy of
+    // a net round's traced rail
+    let on_t = |within: f64| -> Vec<(scx_curve::Curve, f64, f64)> {
+        done.edges()
+            .filter_map(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let (a, z) = (interval.min(), interval.max());
+                    let all = (0..=16)
+                        .all(|i| off(curve.point(a + (z - a) * f64::from(i) / 16.0)) < within);
+                    all.then(|| (curve.clone(), a, z))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let (on_side, rails) = (on_t(1e-9), on_t(1e-6));
     let sides: Vec<_> = on_side
         .iter()
         .filter(|(c, a, z)| {
@@ -4487,10 +4492,10 @@ fn on_curved_t(done: &Brep, at: &str, pin: f64, off: &dyn Fn(Point3) -> f64) {
     };
     for t in [*a, *z] {
         let p = c.point(t);
-        let (r, ra, rz) = on_side
+        let (r, ra, rz) = rails
             .iter()
             .find(|(r, ra, rz)| {
-                !matches!(r, scx_curve::Curve::Nurbs(_))
+                (r, ra, rz) != (c, a, z)
                     && (r.point(*ra).distance(p) < 1e-7 || r.point(*rz).distance(p) < 1e-7)
             })
             .unwrap();
@@ -4542,6 +4547,79 @@ fn a_concave_nxn_corner_on_a_sphere_takes_the_pins_route() {
         let done = sphere_step(rr, k, 0.5).unwrap_or_else(|e| panic!("{rr} {k}: {e}"));
         let off = |p: Point3| ((p - Point3::new(5.0 - rr, 0.0, 0.0)).length() - rr).abs();
         on_curved_t(&done, &format!("sphere {rr} {k}"), pin, &off);
+    }
+}
+
+/// Row `PF1717`: the curved `T` of each kind the pin builds beside NURBS rounds: a cone about
+/// `z` (radius `rr` at `z = 0`, slope `s`, the block 20 long in `x`), a torus about `z`
+/// (major 12, minor 8, centre `z = tz`) and a torus about `y` (major 12, minor 8), each
+/// through `x = 5` at the corner, less the L-step as `curved_step`.
+fn turned_step(shape: &str, k: f64, r: f64) -> Result<Brep, String> {
+    let cx = &mut PlainCx::new();
+    let doc = Document::default();
+    let (rr, s, tr, tm) = (20.0, 0.25, 12.0, 8.0);
+    let c0 = 5.0 - tr - tm;
+    let (blk, side) = match shape {
+        "cone" => (
+            bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]),
+            scx_make::cone(
+                &frame(5.0 - rr, 0.0, -6.0),
+                [mm(rr + 6.0 * s), mm(rr - 6.0 * s)],
+                mm(12.0),
+                &mut cx.cx(&doc),
+            )
+            .map_err(|e| format!("{e:?}"))?
+            .body,
+        ),
+        "torusz" => (
+            bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
+            scx_make::torus(&frame(c0, 0.0, -1.0), mm(tr), mm(tm), &mut cx.cx(&doc))
+                .map_err(|e| format!("{e:?}"))?
+                .body,
+        ),
+        _ => (
+            bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
+            scx_make::torus(
+                &Frame::new(
+                    Point3::new(c0, 0.0, 0.0),
+                    Vec3::new(0.0, 1.0, 0.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+                mm(tr),
+                mm(tm),
+                &mut cx.cx(&doc),
+            )
+            .map_err(|e| format!("{e:?}"))?
+            .body,
+        ),
+    };
+    curved_side(&blk, &side, k, r)
+}
+
+/// Row `PF1717`: the concave N x N corner on a cone or torus `T` (`turned_step`), as the pin
+/// builds it (its probe at 303f928276, through `calc_rail_rail_interpolation_with_solvers`;
+/// `on_curved_t`). A round beside `T` is a net round there (plane `y = 1` x cone, a
+/// hyperbola; plane x torus, a spiric curve; on the torus about `y` the plane `z = 0`
+/// through its axis, a meridian), whose NURBS rail stopped the corner at `Crossing`. `K` 1.0
+/// bodies are left out: they sit 1.0e-5 to 1.5e-5 over the pin (cone 891.704171146 /
+/// 891.694916310, torus about `z` 835.913421825 / 835.901203587, about `y` 836.904862926 /
+/// 836.893554950), the corner face's interior, as the sphere's (row `PF1716`).
+#[test]
+fn a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route() {
+    let (c0, rr, s) = (5.0 - 12.0 - 8.0, 20.0, 0.25);
+    type Off = fn(Point3, f64, f64, f64) -> f64;
+    let cone: Off = |p, _, rr, s| ((p.x - (5.0 - rr)).hypot(p.y) - (rr - s * p.z)).abs();
+    let torusz: Off = |p, c0, _, _| (((p.x - c0).hypot(p.y) - 12.0).hypot(p.z + 1.0) - 8.0).abs();
+    let torusy: Off = |p, c0, _, _| (((p.x - c0).hypot(p.z) - 12.0).hypot(p.y) - 8.0).abs();
+    // (T, K, the pin's volume, T's distance)
+    for (shape, k, pin, off) in [
+        ("cone", 0.3, 890.709_315_361_820, cone),
+        ("torusz", 0.3, 834.924_045_816_211, torusz),
+        ("torusy", 0.3, 835.907_853_177_272, torusy),
+    ] {
+        let done = turned_step(shape, k, 0.5).unwrap_or_else(|e| panic!("{shape} {k}: {e}"));
+        on_curved_t(&done, &format!("{shape} {k}"), pin, &|p| off(p, c0, rr, s));
     }
 }
 
