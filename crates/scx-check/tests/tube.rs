@@ -295,3 +295,80 @@ fn one_ball_is_asked_at_any_width() {
     assert!(one.undecided.is_empty(), "{one:?}");
     assert_eq!(tubes(&one), tubes(&found(&b, Scope::Import)));
 }
+
+/// An L-shaped slab (an `L` of side 8, arms 3 wide, 1 high) with a straight wire of its own
+/// beside it, widened to `reach` mm: the wire runs `from` to `to` at height 1, in the plane
+/// of the slab's top face. Returns the body, the wire edge and the top face.
+fn slab_with_wire(from: [f64; 2], to: [f64; 2], reach: f64) -> (Brep, Entity, Entity) {
+    use scx_brep::compound;
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_testkit::bodies::made::{Region, Segment, Span, extrude, wire};
+
+    let doc = Document::default();
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let pts = [
+        p(0.0, 0.0),
+        p(8.0, 0.0),
+        p(8.0, 3.0),
+        p(3.0, 3.0),
+        p(3.0, 8.0),
+        p(0.0, 8.0),
+    ];
+    let segs: Vec<Segment> = (0..pts.len())
+        .map(|i| Segment::line(pts[i], pts[(i + 1) % pts.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let slab = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::from_mm(0.0), Length::from_mm(1.0)),
+        &doc,
+    )
+    .unwrap();
+    let line = Line::through(
+        Point3::new(from[0], from[1], 1.0),
+        Point3::new(to[0], to[1], 1.0),
+    )
+    .unwrap();
+    let w = wire(&Curve::from(line), Extent1d::new(0.0, 1.0).unwrap(), &doc).unwrap();
+    let old = w.edges().next().unwrap().id();
+    let (both, maps) = compound(&[&slab.body, &w], &doc).unwrap();
+    let e = maps[1].edge(old).unwrap();
+    let mut d = both.into_draft();
+    d.edge_mut(e).unwrap().accuracy = recorded(reach);
+    (finish(d), Entity::Edge(e), Entity::Face(slab.faces.end))
+}
+
+/// The pin's `edge_tube_clears_planar_face_when_edge_sits_outside_trims_and_catches_interior`
+/// (#24171), on a non-convex face. A wire in the plane of an L-shaped face's top, inside the
+/// face's box but in its notch, with the notch's nearest wall 1.5 away: a tube under 1.5
+/// is proved clear of the trimmed face (the notch is not the face), one past it reaches the
+/// slab; the same wire over the face's own interior reaches that face.
+#[test]
+fn a_tube_in_a_faces_plane_clears_the_notch_and_reaches_the_interior() {
+    // Under 1.5 (the wire is 1.5 from the wall x = 3, 2.5 from y = 3): clear; well under
+    // the limit nothing is asked, so the reaches here are all past it.
+    for reach in [0.3, 1.49] {
+        let (b, _, _) = slab_with_wire([4.5, 5.5], [6.5, 5.5], reach);
+        for scope in [Scope::Import, Scope::Stitched] {
+            let f = found(&b, scope);
+            assert!(f.undecided.is_empty(), "{reach}: {:?}", f.undecided);
+            assert!(tubes(&f).is_empty(), "{reach}: {:?}", f.list);
+        }
+    }
+    // Past 1.5: the tube reaches the slab (the wall at x = 3 or the face edges along it).
+    let (b, e, _) = slab_with_wire([4.5, 5.5], [6.5, 5.5], 1.51);
+    let f = found(&b, Scope::Import);
+    let t = tubes(&f);
+    assert!(!t.is_empty() && t.iter().all(|(x, _)| *x == e), "{t:?}");
+    // On the face: the tube reaches the top face itself, which is the one it lies in.
+    let (b, e, top) = slab_with_wire([1.0, 1.0], [2.0, 1.0], 0.3);
+    let f = found(&b, Scope::Import);
+    assert!(f.undecided.is_empty(), "{:?}", f.undecided);
+    assert_eq!(tubes(&f), vec![(e, top)]);
+}
