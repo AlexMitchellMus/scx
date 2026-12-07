@@ -150,6 +150,18 @@ fn sound(body: &Brep, s: &Sides) {
     close(volume(b), volume(body));
 }
 
+/// Each side, taken out as its own body, is a closed solid that checks clean: the pin's
+/// #20838 failure was a sheet edge in a body face leaving neither part closed.
+fn closed_parts(s: &Sides) {
+    let doc = Document::default();
+    for &r in s.front.iter().chain(&s.back) {
+        let (part, _) = s.done.body.part(&[r], &doc).unwrap();
+        let found = run(|cx| scx_check::check(&part, cx, scx_check::Scope::Import)).unwrap();
+        assert!(found.is_clean(), "region {r:?}: {:?}", found.list);
+        assert_eq!(found.class, scx_check::Class::Solid, "region {r:?}");
+    }
+}
+
 #[test]
 fn a_box_by_a_plane() {
     // The pin's `body_by_a_plane`: a 10 mm cube cut at x = 3.
@@ -1159,6 +1171,7 @@ fn a_box_by_a_sheet_ending_in_a_face() {
         let s = by_rectangle(&body, &tool)
             .unwrap_or_else(|e| panic!("y in {us:?}, z in {vs:?}: {e:?}"));
         sound(&body, &s);
+        closed_parts(&s);
         assert_eq!((s.front.len(), s.back.len()), (1, 1), "{us:?} {vs:?}");
         // the sheet's normal is +x: behind it x < 3
         close(side_volume(&s.done.body, &s.back), 300.0);
@@ -1197,6 +1210,7 @@ fn a_box_by_a_sheet_ending_on_edges() {
     );
     let s = by_rectangle(&body, &tool).unwrap();
     sound(&body, &s);
+    closed_parts(&s);
     assert_eq!((s.front.len(), s.back.len()), (1, 1));
     close(side_volume(&s.done.body, &s.back), 60.0);
     close(side_volume(&s.done.body, &s.front), 60.0);
@@ -1225,6 +1239,7 @@ fn a_box_by_a_leaning_sheet_ending_in_a_face() {
         );
         let s = by_rectangle(&body, &tool).unwrap_or_else(|e| panic!("from x = {at}: {e:?}"));
         sound(&body, &s);
+        closed_parts(&s);
         close(side_volume(&s.done.body, &s.back), behind);
         close(side_volume(&s.done.body, &s.front), 1000.0 - behind);
     }
@@ -1258,6 +1273,7 @@ fn a_cylinder_by_a_sheet_ending_in_its_wall() {
         );
         let s = by_rectangle(&body, &tool).unwrap_or_else(|e| panic!("at x = {at}: {e:?}"));
         sound(&body, &s);
+        closed_parts(&s);
         close(side_volume(&s.done.body, &s.back), whole - in_front);
         close(side_volume(&s.done.body, &s.front), in_front);
     }

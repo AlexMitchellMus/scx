@@ -60,6 +60,7 @@ mod along;
 mod bent;
 mod bridges;
 mod cornered;
+pub(crate) use cornered::stitched_face;
 mod gap;
 mod placed;
 pub use placed::{carry_back, re_origin, re_origin_chain};

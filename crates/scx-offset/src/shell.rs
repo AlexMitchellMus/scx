@@ -162,7 +162,9 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///   face open, also a wall exactly as thick as the room: it would leave no cavity);
 ///   [`OffsetError::NoSolid`] when the cavity vanishes where the room is not measured (a
 ///   body that is not convex, or one read in a plane whose faces are not all planes: a
-///   prism with an arc in its section, PF1699);
+///   prism with an arc in its section, PF1699); [`OffsetError::VoidsTouch`] with no face
+///   open, where a dome's inset ball would touch the main cavity at one point
+///   ([`crate::thin`]);
 /// - [`OffsetError::Unsupported`]: [`ShellWhy`], and every refusal of [`offset_faces`](crate::offset_faces)
 ///   (`TopologyChanges` among them, also for a cavity that reaches the outside);
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Local`],
@@ -192,6 +194,13 @@ pub fn shell(
     }
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
+    }
+    // A dome whose inset ball would touch the main cavity at one point, decided up front from
+    // the geometry, as the pin's `shell_brep` (solidcraft#22788).
+    if open.is_empty()
+        && let Some((face, at)) = crate::thin::voids_touch(body, thickness)
+    {
+        return Err(OffsetError::VoidsTouch { face, at });
     }
     let mark = cx.scratch.owed_mark();
     // A dome in several faces opens as one (`one_dome`).

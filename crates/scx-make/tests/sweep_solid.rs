@@ -378,8 +378,9 @@ fn a_torus_slid_short_of_its_hole_is_not_swept_yet() {
 
 #[test]
 fn two_spheres_are_not_swept_yet() {
-    // The union of two overlapping balls: a chord between the two spheres has no one plane
-    // through its midpoint, so the quadric covering does not hold.
+    // The union of two overlapping balls: no one quadric covers them, and they are not convex
+    // (their spheres meet in a concave circle), so the pin's prism route takes them; its
+    // leading half spheres keep their poles, whose prisms are not written yet.
     let doc = doc();
     let a = sphere(&Frame::WORLD, mm(2.0), &mut PlainCx::new().cx(&doc))
         .unwrap()
@@ -397,7 +398,7 @@ fn two_spheres_are_not_swept_yet() {
     assert!(
         matches!(
             e,
-            SweepSolidError::Unsupported(SweepSolidUnsupported::Quadrics { .. })
+            SweepSolidError::Unsupported(SweepSolidUnsupported::CurvedSlide { .. })
         ),
         "{e:?}"
     );

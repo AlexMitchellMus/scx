@@ -15,6 +15,7 @@ use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_surface::OffsetError as SurfaceOffsetError;
 
 use crate::sheets::OffsetSheetsError;
@@ -649,6 +650,17 @@ pub enum OffsetError {
         /// How the loops meet.
         contact: WallContact,
     },
+    /// A closed inward shell whose dome (a sphere face standing only on planes, holding its
+    /// material inside) keeps its inset ball as a void of its own, and that ball touches the
+    /// main cavity's inset of one of those planes at one point: the two voids would meet there
+    /// and bound no manifold solid (the pin's `ShellVoidsTouch`, solidcraft#22788;
+    /// [`crate::thin`]).
+    VoidsTouch {
+        /// The dome's face, of the input.
+        face: FaceId,
+        /// Where the two voids touch.
+        at: Point3,
+    },
 }
 
 impl OffsetError {
@@ -679,6 +691,7 @@ impl OffsetError {
             | Self::PastSide { .. }
             | Self::MissesWall { .. }
             | Self::WallsTouch { .. }
+            | Self::VoidsTouch { .. }
             | Self::NoSolid => ErrorKind::Refused,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Faces(e) => e.kind(),
@@ -733,6 +746,7 @@ impl OffsetError {
             Self::PastSide { .. } => "offset_past_side",
             Self::MissesWall { .. } => "offset_misses_wall",
             Self::WallsTouch { .. } => "offset_walls_touch",
+            Self::VoidsTouch { .. } => "offset_voids_touch",
         }
     }
 }
@@ -807,6 +821,9 @@ impl fmt::Display for OffsetError {
                     "two loops of an offset face touch without crossing, so the offset walls would meet there"
                 }
             }),
+            Self::VoidsTouch { .. } => f.write_str(
+                "a dome's inset ball would touch the main cavity at one point, so the two voids would meet there",
+            ),
         }
     }
 }

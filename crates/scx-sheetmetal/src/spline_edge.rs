@@ -253,7 +253,7 @@ fn scale([x, y]: [Ivl; 2], s: Ivl) -> [Ivl; 2] {
 }
 
 /// The midpoint of a box and the radius of a disc holding it.
-fn mid_rad([x0, x1]: [Ivl; 2]) -> (Point2, f64) {
+pub(crate) fn mid_rad([x0, x1]: [Ivl; 2]) -> (Point2, f64) {
     let (m0, m1) = (x0.mid(), x1.mid());
     let half = |xi: Ivl, mi: f64| {
         (Ivl::from(mi) - Ivl::from(xi.lo))

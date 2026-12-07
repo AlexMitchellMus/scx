@@ -3209,8 +3209,8 @@ pub(crate) fn cap_by(
         let tau = Vec3::from(nc.tangent_dir(nt, nside)?) * nsign;
         let lean = tau.dot(along.map_or(out, |(m, _)| m));
         // along the spoke: the edge's line holds the foot, and reaches past it (split), ends
-        // on it (whole) or short of it (row BL38c: the last two beside a loop's neighbour
-        // only, so BL10's and BL14i's caps keep their one rule)
+        // on it (whole) or short of it (row BL38c: short beside a loop's neighbour only, so
+        // BL10's and BL14i's caps keep their rule)
         let line = matches!(nc, Curve::Line(_))
             || (along.is_some() && crate::flat::line_of(nc, *ni, tol).is_some());
         let on_line = line && tau.dot(w) > 0.0 && (tau.cross(w)).length() <= tol;
@@ -3218,7 +3218,10 @@ pub(crate) fn cap_by(
         let m = along.map_or(out, |(m, _)| m);
         let kind = if on_line && len > d + tol {
             SpokeKind::Split
-        } else if on_line && next_rule == Next::InLoop && len >= d - tol {
+        } else if on_line && len >= d - tol {
+            // the foot is the edge's far vertex: under either rule, the whole edge (a smooth
+            // End's support as high as the round, row `PF1855`, #10843: a plate's corner arc
+            // rounded at its thickness, its wall rail on the wall's bottom edge)
             SpokeKind::Whole
         } else if on_line && next_rule == Next::InLoop {
             SpokeKind::Short { room: len }

@@ -1764,9 +1764,9 @@ impl Grow<'_, '_> {
             SurfaceError::Across(_)
             | SurfaceError::AcrossSide(_)
             | SurfaceError::NotExact { .. } => ExtendUnsupported::NotExact(e).into(),
-            SurfaceError::NotReached { .. } | SurfaceError::WeightVanishes { .. } => {
-                ExtendRefusal::TooFar(e).into()
-            }
+            SurfaceError::NotReached { .. }
+            | SurfaceError::WeightVanishes { .. }
+            | SurfaceError::OverATurn { .. } => ExtendRefusal::TooFar(e).into(),
             SurfaceError::Nurbs(c) if c.kind() == ErrorKind::Refused => {
                 ExtendRefusal::TooFar(e).into()
             }

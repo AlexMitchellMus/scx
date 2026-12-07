@@ -64,6 +64,7 @@ use crate::Made;
 use crate::arc_runs;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
+use crate::extrude::general_reach;
 
 /// How far a revolve turns about its axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -617,7 +618,7 @@ impl Plan {
                 let at = refs(l, i);
                 reaches.push((
                     at,
-                    reach_x(s).ok_or(MakeError::Unsupported(Unsupported::Segment(at)))?,
+                    reach_x(s, zone).ok_or(MakeError::Unsupported(Unsupported::Segment(at)))?,
                 ));
             }
         }
@@ -953,8 +954,21 @@ impl Plan {
     }
 }
 
-/// The least and greatest `x` a segment reaches; `None` for a kind not swept here.
-fn reach_x(s: &Segment) -> Option<(f64, f64)> {
+/// The least and greatest `x` a segment reaches; `None` for a kind not swept here. A cubic,
+/// conic or Bezier is read by its control hull, which holds it; where the hull reaches more than
+/// `zone` across the axis on both sides, by the curve's certified extent instead
+/// ([`general_reach`], widened by `zone`) when that lies wholly on one side, so a curve whose
+/// hull crosses but which stays off the axis is built (PF1847; the pin halves the curve).
+fn reach_x(s: &Segment, zone: f64) -> Option<(f64, f64)> {
+    let curved = |hull: (f64, f64)| {
+        if hull.0 >= -zone || hull.1 <= zone {
+            return hull;
+        }
+        match general_reach(s, Vec2::new(1.0, 0.0), zone) {
+            Some((lo, hi)) if lo > 0.0 || hi < 0.0 => (lo, hi),
+            _ => hull,
+        }
+    };
     match *s {
         Segment::Line { start, end } => Some((start.x.min(end.x), start.x.max(end.x))),
         Segment::Arc {
@@ -1012,11 +1026,11 @@ fn reach_x(s: &Segment) -> Option<(f64, f64)> {
             Some((lo_x, hi_x))
         }
         // The control polygon's hull holds the curve (a hyperbola's weight is positive).
-        Segment::Cubic { start, c1, c2, end } => Some(hull_x(&[start, c1, c2, end])),
+        Segment::Cubic { start, c1, c2, end } => Some(curved(hull_x(&[start, c1, c2, end]))),
         Segment::Conic {
             start, apex, end, ..
-        } => Some(hull_x(&[start, apex, end])),
-        Segment::Bezier(ref b) => Some(hull_x(b.controls())),
+        } => Some(curved(hull_x(&[start, apex, end]))),
+        Segment::Bezier(ref b) => Some(curved(hull_x(b.controls()))),
         _ => None,
     }
 }
@@ -1412,7 +1426,9 @@ fn spline_piece(
 /// PT1004, PF1274). An end on the axis is a pole the curve crosses the axis at: its tangent
 /// there runs to the next control point, off the axis. An inner control point on the axis
 /// leaves a tangent touch this does not build ([`Unsupported::Segment`]); the inner points
-/// off the axis, with positive weights, keep the curve off it between its ends.
+/// off the axis, with positive weights, keep the curve off it between its ends. An inner point
+/// across the axis is built only where the curve's certified reach keeps it off ([`reach_x`]):
+/// the curve's own polynomial is the same whichever side a control point lies.
 fn bezier_piece(
     controls: &[Point2],
     weights: &[f64],

@@ -29,6 +29,7 @@
 mod arc_runs;
 mod assembly;
 mod blend;
+mod blended_revolve;
 mod block;
 mod cavity;
 mod cone;
@@ -61,6 +62,7 @@ mod sphere;
 mod spline_body;
 mod sweep;
 mod sweep_drum;
+mod sweep_envelope;
 mod sweep_general;
 mod sweep_revolved;
 mod sweep_screw;
@@ -72,6 +74,7 @@ mod torus;
 
 pub use arc_runs::{ArcRun, join_circle_arcs};
 pub use blend::{BlendError, BlendRefusal, Blended, EndOrder, SectionFrame, section_blend};
+pub use blended_revolve::{BlendedFault, BlendedRevolveFaces, blended_revolve};
 pub use block::{BlockFaces, block};
 pub use cavity::{CavityFaces, CavityFault, block_with_cavity};
 pub use cone::{ConeFaces, cone};

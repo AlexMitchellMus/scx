@@ -59,7 +59,7 @@ mod section;
 mod symbol;
 
 pub use bead::{Bead, BeadFaces, Joint, NoItems, bead};
-pub use beads::{BeadJoint, BeadsError, CornerBuild, Weld, beads, beads_with};
+pub use beads::{BeadJoint, BeadsError, CornerBuild, Leaning, Weld, beads, beads_with};
 pub use corner::{CornerWhy, OutsideCorner};
 pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported, JointFailure};
 pub use joints::{
