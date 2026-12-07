@@ -1322,11 +1322,11 @@ mod tests {
         .unwrap();
         // a point on the round's other rail (the circle of radius 19.5 at z = 0)
         let a = 0.07_f64;
-        let from = Point3::new(-15.0 + 19.5 * a.cos(), 19.5 * a.sin(), 0.0);
+        let from = Point3::new(-15.0 + 19.5 * fmath::cos(a), 19.5 * fmath::sin(a), 0.0);
         let (p, d) = section_mate(&Surface::Torus(tor), &Curve::Circle(rail), from, 1e-9).unwrap();
-        let want = Point3::new(-15.0 + 20.0 * a.cos(), 20.0 * a.sin(), -0.5);
+        let want = Point3::new(-15.0 + 20.0 * fmath::cos(a), 20.0 * fmath::sin(a), -0.5);
         assert!(p.distance(want) < 1e-12, "{p:?}");
-        assert!(d.dot(Vec3::new(a.cos(), a.sin(), 0.0)).abs() < 1e-12);
+        assert!(d.dot(Vec3::new(fmath::cos(a), fmath::sin(a), 0.0)).abs() < 1e-12);
         assert!(d.z.abs() < 1e-12 && (d.length() - 1.0).abs() < 1e-12);
         // a circle off the torus's axis is not its rail
         let off = scx_curve::Circle::new(
@@ -1350,7 +1350,7 @@ mod tests {
             scx_num::frame::Sense::Forward,
         )
         .unwrap();
-        let on = |a: f64, h: f64| o + Vec3::new(r * a.cos(), r * a.sin(), h);
+        let on = |a: f64, h: f64| o + Vec3::new(r * fmath::cos(a), r * fmath::sin(a), h);
         let (ta, tb) = (on(0.06, 1.0), on(0.19, -0.5));
         let c = CylinderChart::new(&cyl, &[ta, tb]).unwrap();
         let pc = |q: Point2| Crv {
@@ -1365,14 +1365,17 @@ mod tests {
         }
         // at the middle angle, the chart's unit u step is a unit step along the circle
         let m = on(c.mid, 0.0);
-        let along = Vec3::new(-c.mid.sin(), c.mid.cos(), 0.0);
+        let along = Vec3::new(-fmath::sin(c.mid), fmath::cos(c.mid), 0.0);
         let f = c.flat(m, along);
         assert!((f.x - 1.0).abs() < 1e-12 && f.y.abs() < 1e-12, "{f:?}");
         // the parabola from tb along the circle to ta along the axis
         let (bez, w) = interpolant(
             c.chart(tb),
             c.chart(ta),
-            c.flat(tb, Vec3::new(-0.19_f64.sin(), 0.19_f64.cos(), 0.0) * -1.0),
+            c.flat(
+                tb,
+                Vec3::new(-fmath::sin(0.19_f64), fmath::cos(0.19_f64), 0.0) * -1.0,
+            ),
             c.flat(ta, Vec3::new(0.0, 0.0, 1.0)),
         )
         .unwrap();
