@@ -3,18 +3,22 @@
 //! `fit_size::closed_wall_seam_fit`, #23758).
 //!
 //! A 40 x 40 x 5 plate with a cylinder boss of radius 5 and height 3 on its top; the boss's
-//! foot rounded r. The ball's centre is `(5 + r, 5 + r)` in the section (distance from the
-//! axis, height). Up to r = 3 the round is the plain fillet. Past it the wall's rail at
-//! `5 + r` lies above the boss's top: the pin refuses that (`RailLeavesFace`), naming the
-//! boss's height as the fit. scx builds the cliff overflow there, the round cut by the top's
-//! plane: the top grows to the round's circle, the wall is taken whole, 8 faces.
+//! foot rounded r. Up to r = 3 the round is the plain fillet: the ball's centre is
+//! `(5 + r, r)` in the section (distance from the axis, height above the plate). Past it the
+//! wall's rail at `5 + r` would lie above the boss's top: the pin refuses that
+//! (`RailLeavesFace`), naming the boss's height as the fit. A ball of that size rests on the
+//! plate and the boss's sharp top rim `Q = (5, 3)` instead (the edge roll, `on_edge`, row
+//! PF1865): its centre is `(5 + sqrt(r^2 - (r - 3)^2), r)`, the round the torus its arc from
+//! the foot on the plate to `Q` sweeps, the wall taken whole, 8 faces.
 //!
 //! **Departure from the pin (for review).** The pin's refusal past the height is its choice
-//! not to build the cliff overflow on a closed wall; the overflow is one sound solid, at the
-//! closed form below, so scx keeps it.
+//! not to roll a closed wall's foot round on the rim; the rolled round is one sound solid, at
+//! the closed form below, so scx keeps it. (Before PF1865 scx cut the round continued past the
+//! rim at the top's plane, leaving a ledge no ball touches: a wrong result, PF1884.)
 //!
-//! The volume is Pappus's: with `u` the depth below the ball's centre, the round adds
-//! `pi \int ((rc - sqrt(r^2 - u^2))^2 - 5^2) du` over `u` from `max(0, r - 3)` to `r`.
+//! The volume is Pappus's: with `u` the depth below the ball's centre and `rc` its distance
+//! from the axis, the round adds `pi \int ((rc - sqrt(r^2 - u^2))^2 - 5^2) du` over `u` from
+//! `max(0, r - 3)` to `r`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -87,7 +91,12 @@ fn vol(b: &Brep) -> f64 {
 
 /// The bossed plate with its foot rounded `r` (module docs).
 fn closed_form(r: f64) -> f64 {
-    let rc = BOSS + r;
+    // the plain fillet's centre, or past the height the ball on the plate and the rim
+    let rc = if r > HEIGHT {
+        BOSS + (r * r - (r - HEIGHT) * (r - HEIGHT)).sqrt()
+    } else {
+        BOSS + r
+    };
     let (a, b) = ((r - HEIGHT).max(0.0), r);
     // the integral of sqrt(r^2 - u^2)
     let f = |u: f64| 0.5 * (u * (r * r - u * u).max(0.0).sqrt() + r * r * fmath::asin(u / r));
@@ -123,8 +132,10 @@ fn a_foot_round_up_to_the_boss_s_height_is_the_plain_fillet() {
     }
 }
 
+/// PF1884: the closed forms are r 3.5: 8326.970455926832, r 4.0: 8346.90869079448 (the
+/// old cut-at-the-top answers, 8330.933265102125 at r 3.5, were a ledge no ball touches).
 #[test]
-fn a_foot_round_past_the_boss_s_height_is_cut_by_its_top() {
+fn a_foot_round_past_the_boss_s_height_rolls_on_its_top_rim() {
     for r in [3.5, 4.0] {
         let (v, n) = rounded(r);
         let want = closed_form(r);

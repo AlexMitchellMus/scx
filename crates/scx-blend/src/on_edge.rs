@@ -16,8 +16,9 @@
 //! plane), whose exact round is that surface.
 //!
 //! **Taken** (the pin's gates, `tangent_rollover`'s `own_edge_concave`, `sharp_far_edge`,
-//! `convex_far_edge`, `in_fan`): one chain of one edge, concave, its round off a plane
-//! face; the far edge of that face sharp and convex (the face across turns away from the
+//! `convex_far_edge`, `in_fan`): each chain one edge, concave, its round off a plane face
+//! (about a circle edge, or a cylinder or cone coaxial with it, whose meridian is a line from
+//! the edge to the far edge as a plane's is); the far edge of that face sharp and convex (the face across turns away from the
 //! face's material side); the ball's direction from `Q` in the fan between the two faces'
 //! outward normals; for a circle, the swept arc clear of the axis (the pin's `clip_at_fold`:
 //! a fan past the pipe's fold has no support). A line edge's strip ends on planes square to
@@ -26,8 +27,20 @@
 //! **Built.** The section region `P F (arc) Q`, turned a whole turn about the axis (circle)
 //! or extruded along the edge (line), is added to the body by one Boolean union, which
 //! reaches only the kept face, the face rolled off, the face across and the strip's end
-//! faces. A plan this does not match, or a union that reaches another face, is left to the
-//! routed path (its answer unchanged).
+//! faces. A plan this does not match is left to the routed path (its answer unchanged).
+//!
+//! **Retry, declared** (RD72, scx's own, [`Owed::ScxRetry`]): a roll whose gates all passed
+//! but whose region cannot be built (the section, the sweep or the union refused, or the
+//! union reaching a face outside the reach set or an earlier round) falls back to the routed
+//! path, and the result owes [`Owed::ScxRetry`]. Removal: decide the reach up front, before
+//! the union.
+//!
+//! **Several** (the pin's `sharp` for rounds proved apart, `Apart` other than `No`, #24374):
+//! every chain of the plan off its face so, each touch read on the body asked; their regions
+//! are added in the chains' order, each union reaching only the faces some region may reach
+//! (or what an earlier union made of them) and never a round an earlier one made. Rounds
+//! whose regions meet are left to the routed path. Each region is one Boolean union, so the
+//! work is the single round's times the chains.
 //!
 //! **Refused.** A ball whose foot is proved off the kept face (on its surface continued past
 //! its boundary, the pin's `rolled_rails_on_their_faces`) touches no face there: the round of
@@ -43,6 +56,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, Origin};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -222,30 +236,19 @@ fn straight(body: &Brep, e: EdgeId, tol: f64) -> Option<Line> {
     Line::new(o, du).ok()
 }
 
-/// The touch of `plan`'s one chain on its far edge, where the gates take it (module docs).
+/// The touch of `plan`'s chain `chain` on its far edge, the chain off face `off` along its
+/// edge `e`, where the gates take it (module docs).
 #[allow(clippy::too_many_lines)]
 fn touch(
     body: &Brep,
     plan: &Plan,
+    (chain, e, off): (usize, EdgeId, FaceId),
     asks: &[BlendAsk],
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Touch> {
-    let (
-        [planned],
-        [
-            Overflow::Off {
-                chain: 0,
-                edge,
-                face: off,
-            },
-        ],
-    ) = (plan.chains(), plan.overflows())
-    else {
-        return None;
-    };
-    let (e, off) = (*edge, *off);
+    let planned = plan.chains().get(chain)?;
     if planned.bend() != Bend::Concave || planned.chain().links().len() != 1 {
         return None;
     }
@@ -274,11 +277,18 @@ fn touch(
         }
     };
     let kept = faces_of(body, e).into_iter().find(|f| *f != off)?;
-    if !matches!(
-        body.face(off).map(scx_brep::Face::surface),
-        Some(Surface::Plane(_))
-    ) {
-        return None;
+    // the face rolled off: a plane, or about a circle edge a cylinder or cone coaxial with it
+    // (its meridian a line from the edge to the far edge, as a plane's)
+    let s_off = body.face(off)?.surface().clone();
+    match (&s_off, curve) {
+        (Surface::Plane(_), _) => {}
+        (Surface::Cylinder(_) | Surface::Cone(_), Curve::Circle(c)) => {
+            let (o, a): (Point3, Vec3) = (c.frame().origin(), c.frame().z().into());
+            if !crate::meridian::coaxial(&s_off, o, a, tol) {
+                return None;
+            }
+        }
+        _ => return None,
     }
     let s_kept = body.face(kept)?.surface().clone();
     let off_edges = face_edges(body, off);
@@ -292,8 +302,13 @@ fn touch(
             if !crate::meridian::coaxial(&s_kept, o, a, tol) {
                 return None;
             }
-            // the band: the edge and one coaxial circle
-            let others: Vec<EdgeId> = off_edges.iter().copied().filter(|x| *x != e).collect();
+            // the band: the edge and one coaxial circle (and a cylinder's or cone's seam,
+            // whose fins are both the band's)
+            let others: Vec<EdgeId> = off_edges
+                .iter()
+                .copied()
+                .filter(|x| *x != e && faces_of(body, *x).iter().any(|f| *f != off))
+                .collect();
             let [far] = others.as_slice() else {
                 return None;
             };
@@ -558,36 +573,139 @@ pub(crate) fn roll(
     let res = doc.resolution();
     let tol = res.approx().mm();
     budget.charge(1)?;
-    let Some(t) = touch(body, plan, asks, tol, budget, cx.stop) else {
-        // a stop met inside the gates is the stop, not a refusal
-        cx.stop.check()?;
+    // every chain one edge off its face along its whole length, each once (the pin's
+    // `sharp` takes a lone round, or rounds proved apart: `Apart` other than `No`)
+    let mut offs = Vec::new();
+    for o in plan.overflows() {
+        let Overflow::Off { chain, edge, face } = *o else {
+            return Ok(None);
+        };
+        if offs.iter().any(|(c, _, _)| *c == chain) {
+            return Ok(None);
+        }
+        offs.push((chain, edge, face));
+    }
+    if offs.len() != plan.chains().len() {
         return Ok(None);
-    };
+    }
+    offs.sort_unstable();
     let Some(def_res) = Resolution::new(res.approx() * 2.0) else {
         return Ok(None);
     };
-    let Some((blend, rail_k)) = definition(body, &t, def_res, tol, budget, cx.stop) else {
-        return Ok(None);
-    };
+    let mut rolls = Vec::with_capacity(offs.len());
+    for at in offs {
+        let Some(t) = touch(body, plan, at, asks, tol, budget, cx.stop) else {
+            // a stop met inside the gates is the stop, not a refusal
+            cx.stop.check()?;
+            return Ok(None);
+        };
+        let Some((blend, rail_k)) = definition(body, &t, def_res, tol, budget, cx.stop) else {
+            return Ok(None);
+        };
+        rolls.push((at.0, t, blend, rail_k));
+    }
     // the ball's foot runs on the kept face (the pin's `rolled_rails_on_their_faces`): a foot
     // proved off that face's trim touches only the face's surface continued, so no ball of
     // the asked size touches the kept face and the far edge there (WR-631's concave round 8,
     // whose foot is above the wall's top). Refused by name; a trim the test cannot decide
     // keeps the roll.
-    match curve_lies_on_face(body, t.kept, &rail_k, t.over, res.approx(), budget, cx.stop) {
-        Ok(Lies::OutsideTrim) => {
-            return Err(InsertError::Unrolled {
-                overflow: Box::new(Overflow::Off {
-                    chain: 0,
-                    edge: t.edge,
-                    face: t.off,
-                }),
-                why: RollWhy::OffFace { face: t.kept },
-            });
+    for (chain, t, _, rail_k) in &rolls {
+        match curve_lies_on_face(body, t.kept, rail_k, t.over, res.approx(), budget, cx.stop) {
+            Ok(Lies::OutsideTrim) => {
+                return Err(InsertError::Unrolled {
+                    overflow: Box::new(Overflow::Off {
+                        chain: *chain,
+                        edge: t.edge,
+                        face: t.off,
+                    }),
+                    why: RollWhy::OffFace { face: t.kept },
+                });
+            }
+            Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+            Ok(_) | Err(_) => {}
         }
-        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-        Ok(_) | Err(_) => {}
     }
+    // each round's region added in turn, the chains' order (module docs: **Several**)
+    let mut at = body.clone();
+    let mut all: Option<scx_brep::Changes> = None;
+    let mut made: Vec<MadeFace> = Vec::new();
+    // the faces of `body` some region may reach
+    let mut reach: BTreeSet<FaceId> = BTreeSet::new();
+    for (_, t, _, _) in &rolls {
+        reach.extend(t.ends.iter().copied());
+        reach.extend([t.kept, t.off, t.onto]);
+    }
+    // perf: one extrude or revolve plus one Boolean union per chain (rib both sides 4.1M ->
+    // 69.9M instructions over main's wrong crease trim; declared in research 88, SD row asked)
+    for (chain, t, blend, _) in &rolls {
+        let Some((done, changes)) = region(body, &at, t, &reach, &made, res, budget, cx)? else {
+            // Retry, declared (RD72): the decided roll's region was refused, so the routed
+            // path builds the plan instead (module docs)
+            cx.scratch.owe(Owed::ScxRetry, None);
+            return Ok(None);
+        };
+        let ask = plan.chains().get(*chain).map_or(0, crate::Planned::ask);
+        let start = made.len();
+        made.extend(
+            changes
+                .faces
+                .created
+                .iter()
+                .filter(|(_, os)| os.iter().any(|o| *o == Origin::Edge(t.edge)))
+                .map(|(face, _)| MadeFace {
+                    face: *face,
+                    edge: t.edge,
+                    chain: *chain,
+                    ask,
+                    blend: blend.clone(),
+                }),
+        );
+        if made.len() == start {
+            // Retry, declared (RD72): the union made no round of the edge; the routed path
+            // builds the plan instead
+            cx.scratch.owe(Owed::ScxRetry, None);
+            return Ok(None);
+        }
+        all = Some(match all {
+            None => changes,
+            Some(c) => c.then(changes, &done, |o| o),
+        });
+        at = done;
+    }
+    let Some(changes) = all else {
+        return Ok(None);
+    };
+    // a round made by an earlier region and changed by a later one is no longer the face made
+    made.retain(|m| at.face(m.face).is_some());
+    if made.is_empty() {
+        // Retry, declared (RD72): later unions changed every round made; the routed path
+        // builds the plan instead
+        cx.scratch.owe(Owed::ScxRetry, None);
+        return Ok(None);
+    }
+    Ok(Some((at, changes, made, Vec::new())))
+}
+
+/// Round `t`'s region added to `at` (the body built so far from `body`): the body, its
+/// changes (the round's faces owned by `t`'s edge); `None`
+/// where the region cannot be built, or the union reaches a face of `body` outside `reach` or
+/// a round already `made`, which [`roll`] leaves to the routed path owing
+/// [`Owed::ScxRetry`] (RD72).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+#[allow(clippy::too_many_arguments)]
+fn region(
+    body: &Brep,
+    at: &Brep,
+    t: &Touch,
+    reach: &BTreeSet<FaceId>,
+    made: &[MadeFace],
+    res: Resolution,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, scx_brep::Changes)>, InsertError> {
     // the section region P F (arc) Q, counter-clockwise
     let ccw = cross2(sub(t.f, t.p), sub(t.q, t.p)) > 0.0;
     let short = |a: Point2, b: Point2| {
@@ -641,13 +759,12 @@ pub(crate) fn roll(
     };
     budget.charge(1)?;
     cx.stop.check()?;
-    let Ok(done) = boolean(body, &w, BooleanOp::Union, cx) else {
+    let Ok(done) = boolean(at, &w, BooleanOp::Union, cx) else {
         cx.stop.check()?;
         return Ok(None);
     };
-    // the union reaches only the kept face, the face rolled off, the face across and the ends
-    let mut kept: BTreeSet<FaceId> = t.ends.iter().copied().collect();
-    kept.extend([t.kept, t.off, t.onto]);
+    // the union reaches only the kept face, the face rolled off, the face across and the
+    // ends of some region (or what an earlier region made of them), never an earlier round
     let ch = &done.changes.faces;
     let touched = ch
         .replaced
@@ -661,28 +778,12 @@ pub(crate) fn roll(
                 .flat_map(|m| core::iter::once(m.survivor).chain(m.absorbed.iter().copied())),
         );
     for f in touched {
-        if body.face(f).is_some() && !kept.contains(&f) {
+        if (body.face(f).is_some() && !reach.contains(&f)) || made.iter().any(|m| m.face == f) {
             return Ok(None);
         }
     }
     let changes = crate::crease::own(done.changes, &[(round, t.edge)]);
-    let made = changes
-        .faces
-        .created
-        .iter()
-        .filter(|(_, os)| os.iter().any(|o| *o == Origin::Edge(t.edge)))
-        .map(|(face, _)| MadeFace {
-            face: *face,
-            edge: t.edge,
-            chain: 0,
-            ask: plan.chains().first().map_or(0, crate::Planned::ask),
-            blend: blend.clone(),
-        })
-        .collect::<Vec<_>>();
-    if made.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some((done.body, changes, made, Vec::new())))
+    Ok(Some((done.body, changes)))
 }
 
 #[cfg(test)]
