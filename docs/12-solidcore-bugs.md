@@ -200,6 +200,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-round-refuses-past-trace-domain`](#pin-round-refuses-past-trace-domain): a round wider than both its faces is refused in solidcore once the ball's contact leaves the trace's capped domain; scx builds the body it builds below that size.
 
 - [`mitre-rails-cross-behind-refused`](#mitre-rails-cross-behind-refused): two rounds of unequal radii mitred at an obtuse corner, whose rails cross behind the vertex along one of them, are refused, though the turn is valid.
+- [`split-ruling-chamfer-one-cone-face`](#split-ruling-chamfer-one-cone-face): an equal chamfer on a cone's ruling split in two leaves two cone faces in solidcore and one in scx, at the same volume.
 
 **Suspected**
 
@@ -1775,6 +1776,17 @@ Evidence: scx-blend tests/rails_off_faces.rs `a_round_wider_than_both_faces_is_t
 - scx: builds every r in 0.1, 0.25, 0.3, 0.33 and 0.5. Each result is a solid under the full check and the contract, and the volume taken grows with r. Each round is a cylinder of its radius with its axis on the ball's centre line, to 1e-9. Every edge lies on both its faces' surfaces at 17 points: to 1e-9, or for the marched crease within its recorded accuracy (largest miss 9.6e-8). At r = q = 0.25 and 0.5, the volume matches the closed form to 1e-9 of the body. Ruling 12-07: valid input never becomes a refusal, so the refusal is not ported.
 
 Evidence: `crates/scx-blend/tests/end_face_mitre.rs` (`unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`, `equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector`). The pin's refusal is read from the current pin source (`303f928276`), not run.
+
+### `split-ruling-chamfer-one-cone-face`
+
+**An equal chamfer on both pieces of a ruling split in two: solidcore keeps the split and leaves two cone faces; scx takes the split out first, as both do for a round, and leaves one.**
+
+- Input: the profile (0, 0), (5, 0), (7.5, 5), (10, 10), (0, 10) revolved 0.4 about y, so the slanted side is one cone written as two faces split at (7.5, 5); both pieces of the ruling chamfered equally by 1, 1.5 and 2.
+- Truth: the two cone faces are one surface and the two edges one line, so the chamfer is the chamfer of the unsplit ruling: the same body as the profile without (7.5, 5) chamfered on its one edge.
+- Pin (303f928276, probe): builds all three with 8 faces, at 109.609847832632, 98.338571099303 and 79.664758226995, the one-ruling volumes; at 2 its own check fails. It takes splits out for rounds only.
+- scx: takes the split out for equal chamfers too where the chain is collinear pieces on one plane face beside one cone surface, decided before the build (ruling 12-07); the chamfer then meets one cone face. Same volumes to 1e-9, full check Solid at all three. Before, 1.5 and 2 were refused (the cone wall's region takes one edge).
+
+Evidence: `crates/scx-blend/tests/cone_wall.rs` (`chamfers_leaving_a_split_ruling_build_the_whole_ruling_s`); research 88, "ledger-blend-51 slice 2 as built". Current pin.
 
 ## Suspected
 

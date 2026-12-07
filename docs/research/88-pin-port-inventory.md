@@ -59719,6 +59719,40 @@ Truth: the 135 degree cut corner (`obtuse_block`), with the edge on C rounded q 
 
 No code change. Tests added: `end_face_mitre::equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector` and `unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`. Bug entry: `mitre-rails-cross-behind-refused` (docs/12).
 
+## ledger-blend-51 slice 2 as built (12-07, area-ledger-blend51-2): equal chamfers on a split ruling
+
+The pin builds an equal chamfer on both pieces of a cone's ruling split in two (the profile
+(0,0), (5,0), (7.5,5), (10,10), (0,10) revolved 0.4; chamfers 1, 1.5, 2) at the one-ruling
+volumes, keeping the split, so two cone faces. scx built 1 and refused 1.5 and 2 (`ConeWall`:
+the cone wall's region takes one edge, and the rails of the larger chamfers leave the face).
+
+Ruling 12-07 (route a): one implementation, the body LB38-2 gives the round. `own_splits::out`
+now takes equal chamfers too, decided up front from the chain: every vertex where asked edges
+meet holds two of them that are collinear pieces of one line to the records' rounding
+(`ROUND_OFF`), with one plane face beside both and cones on their other side; every split
+there lies between two cones, and `Covers::one` (`same_surface`) reads them as one surface.
+Anything else keeps the body as given (the old refusal). The chamfer then meets one cone face
+and one edge, and the one-link cone wall builds it.
+
+Difference from the pin: one cone face where the pin keeps two, same volume (docs/12
+`split-ruling-chamfer-one-cone-face`, a difference by choice, not a pin bug).
+
+Truth: 1.5 gives 98.338571099306 and 2 gives 79.664758226997, the pin's split-ruling volumes
+(98.338571099303, 79.664758226995) and the one-ruling chamfer (`chamfered`) to 1e-9; full
+check (`Scope::Full`) Solid at both; one cone face. At 2 the pin's own check fails.
+
+Costs (instructions:u, best of 3 on one core, op minus skip): chamfer 1 (built before)
+2.32G -> 2.15G; 1.5 refused 1.31G -> built 4.88G; 2 refused 1.68G -> built 5.45G. Pin 0.89G,
+1.17G, 1.45G. The two newly built cases are about 4x the pin.
+
+Tests: added `cone_wall::chamfers_leaving_a_split_ruling_build_the_whole_ruling_s`; the
+split-ruling test's doc now says chamfers take the split out. None removed.
+
+Ledger: `without_splits_at_picks` note (equal chamfers on a split ruling, a choice past the pin).
+
+sampled: none. retries: none. slow-downs: chamfer 1.5 and 2 on the split ruling build at about
+4x the pin's count (were refusals). solidcore bugs: none new; docs/12 difference by choice
+`split-ruling-chamfer-one-cone-face`. pin-shape: none.
 ## ledger-blend-48 slice 1 as built (12-07, area-ledger-blend48-1): the band test's crossing pieces (PF1970)
 
 The last part of the pin's `geometry_bands_clear_other_rails`, #18178, left by ledger-blend-41.

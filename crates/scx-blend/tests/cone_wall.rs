@@ -381,10 +381,10 @@ fn split_wedge(doc: Document) -> (Brep, Vec<EdgeId>) {
 /// one-ruling volumes. A round takes the split out first (`own_splits`, the two cone records
 /// read as one surface and the two pieces joined as one line), so it is the whole ruling's
 /// round at every size; its volume is the quadrature's
-/// (`rounds_on_the_cone_wall_take_the_quadrature_s_volume`, and the r 2 one). A chamfer
-/// keeps the split (the pin takes splits out for rounds only): within the face, its rails
-/// cross the arc between the two faces of one cone, read across the plane of that arc
-/// (`leave::fence`), and it builds at the pin's volume.
+/// (`rounds_on_the_cone_wall_take_the_quadrature_s_volume`, and the r 2 one). An equal
+/// chamfer on this ruling takes the split out the same way (ruling 12-07; the pin keeps it for
+/// chamfers, docs/12 `split-ruling-chamfer-one-cone-face`) and builds at the pin's volume;
+/// the larger ones are `chamfers_leaving_a_split_ruling_build_the_whole_ruling_s`.
 #[test]
 fn a_blend_on_a_cone_wall_ruling_split_in_two_is_the_blend_on_the_whole_ruling() {
     let doc = Document::default();
@@ -435,5 +435,59 @@ fn a_blend_on_a_cone_wall_ruling_split_in_two_is_the_blend_on_the_whole_ruling()
         .unwrap()
         .value;
         assert!((v - truth).abs() < 1e-7, "{what}: {v} against {truth}");
+    }
+}
+
+/// Ruling 12-07 (PF1290's chamfer leaving the face): equal chamfers 1.5 and 2 on both pieces
+/// of the split ruling, whose rails leave the cone over the far side edge, take the split out
+/// up front as the round does (`own_splits`, the pieces collinear on one plane face, the two
+/// cone records one surface) and build the one-ruling chamfer: the pin's volumes on the whole
+/// ruling (`chamfers_on_the_cone_wall_take_the_pin_s_volume`, turn 0.4; the pin builds the split
+/// ones too, keeping two cone faces: docs/12 `split-ruling-chamfer-one-cone-face`), one cone
+/// face left, and a full check (`Scope::Full`) Solid. Before, both were refused (`ConeWall`:
+/// the region takes one edge).
+#[test]
+fn chamfers_leaving_a_split_ruling_build_the_whole_ruling_s() {
+    let doc = Document::default();
+    let (body, edges) = split_wedge(doc);
+    let cones = |b: &Brep| {
+        b.faces()
+            .filter(|f| matches!(f.surface(), Surface::Cone(_)))
+            .count()
+    };
+    assert_eq!(cones(&body), 2);
+    for (d, pin) in [(1.5, 98.338_571_099_306), (2.0, 79.664_758_226_997)] {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(d))),
+            section: Section::Chord,
+        };
+        let done = blend(&body, &[ask], &mut cx)
+            .unwrap_or_else(|e| panic!("d {d}: {e:?}"))
+            .done
+            .body;
+        let report = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "d {d}: {report:?}");
+        assert_eq!(cones(&done), 1, "d {d}");
+        let v = scx_mass::volume(
+            &done,
+            scx_mass::RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        let whole = chamfered(0.4, d).unwrap();
+        assert!(
+            (v - pin).abs() < 1e-9 * pin,
+            "d {d}: {v} against the pin's {pin}"
+        );
+        assert!(
+            (v - whole).abs() < 1e-9 * pin,
+            "d {d}: {v} against the whole ruling's {whole}"
+        );
     }
 }
