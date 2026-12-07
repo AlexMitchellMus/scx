@@ -955,8 +955,10 @@ impl Draft {
     /// [`Draft::join_edges_at_anew`] writes them. The joined edge's accuracy is the larger
     /// of the two, a bound no longer proved, grown by how far the kept curve may lie from
     /// the curves it replaces; Sampled where either is. The two edges must meet at a vertex
-    /// nothing else ends at, the first running into it and the second out of it, bound by
-    /// the same faces the same way.
+    /// nothing else ends at, bound by the same faces the same way. Where both run into the
+    /// vertex or both out of it, the higher id is first turned to run the other way
+    /// ([`Draft::turn_edge`]), as the pin joins the copies by the ends at the vertex
+    /// whichever way each edge runs (`join_copied_curves`, row PF1819).
     ///
     /// # Errors
     ///
@@ -978,15 +980,97 @@ impl Draft {
             .into());
         }
         let mut stars = Stars::of(&self.t);
-        let plan = self.splice(vertex, &stars, *doc)?;
+        // the draft before a turn, put back if the join is refused after it
+        let facing = self.facing_at(vertex, &stars);
+        let before = facing.map(|_| self.clone());
+        if let Some(e) = facing {
+            self.turn_edge(e);
+        }
+        let plan = match self.splice(vertex, &stars, *doc) {
+            Ok(plan) => plan,
+            Err(skip) => {
+                if let Some(b) = before {
+                    *self = b;
+                }
+                return Err(skip.into());
+            }
+        };
         let faces: Vec<FaceId> = plan.faces.iter().map(|(f, _)| *f).collect();
-        let backup = self.clone();
+        let backup = before.unwrap_or_else(|| self.clone());
         let join = self.apply_join(plan, &mut stars);
         if faces.iter().all(|&f| self.write_pcurves(f, doc).is_ok()) {
             return Ok(join);
         }
         *self = backup;
         Err(Refusal::Left(Why::Uses))
+    }
+
+    /// The higher id of the two edges at `v` where both run into it or both out of it, each
+    /// with its other end elsewhere and a curve; `None` otherwise.
+    fn facing_at(&self, v: VertexId, stars: &Stars) -> Option<EdgeId> {
+        let &[e0, e1] = stars.star(v) else {
+            return None;
+        };
+        let (g0, g1) = (self.t.edges.get(e0)?, self.t.edges.get(e1)?);
+        let curved = |g: &EdgeGeom| matches!(g.shape, EdgeShape::Curve { .. });
+        let at = |g: &EdgeGeom| (g.ends[0] == v) != (g.ends[1] == v);
+        (e0 != e1
+            && curved(g0)
+            && curved(g1)
+            && at(g0)
+            && at(g1)
+            && (g0.ends[0] == v) == (g1.ends[0] == v))
+            .then(|| e0.max(e1))
+    }
+
+    /// Turns edge `e` to run the other way, every point in place: its curve run back
+    /// ([`Curve::reversed`], `C'(t) = C(-t)`) over the negated interval, its ends swapped,
+    /// its fins in the other radial order with each sense flipped, and each face's use of it
+    /// flipped with its pcurve run back the same way ([`Curve2::reversed`]), so each use
+    /// keeps its points, parameter for parameter. Exact: the negations are. Nothing for an
+    /// edge that is not live or has no curve.
+    fn turn_edge(&mut self, e: EdgeId) {
+        let Some(EdgeShape::Curve { curve, interval }) = self.t.edges.get(e).map(|g| &g.shape)
+        else {
+            return;
+        };
+        let shape = EdgeShape::Curve {
+            curve: curve.reversed(),
+            interval: interval.negated(),
+        };
+        if let Some(g) = self.edge_mut(e) {
+            g.shape = shape;
+            g.ends.reverse();
+        }
+        // the fins about the turned direction: the other radial order, each sense flipped;
+        // written after the faces' edits, which move each fin to the end
+        let fins: Vec<Fin> = self.t.adjacency.get(e).map_or_else(Vec::new, |a| {
+            a.fins
+                .iter()
+                .rev()
+                .map(|f| Fin::new(f.face, f.sense.reversed()))
+                .collect()
+        });
+        let mut faces: Vec<FaceId> = fins.iter().map(|f| f.face).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        for f in faces {
+            self.edit_face(f, |r| {
+                for u in r.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+                    if u.edge != e {
+                        continue;
+                    }
+                    u.sense = u.sense.reversed();
+                    if let UseGeom::Pcurve { curve, interval } = &mut u.geom {
+                        *curve = curve.reversed();
+                        *interval = interval.negated();
+                    }
+                }
+            });
+        }
+        if let Some(adj) = self.adjacency_mut(e) {
+            adj.fins = fins;
+        }
     }
 
     /// Joins every pair of edges that [`Draft::join_edges_at`] would, in the order of the
