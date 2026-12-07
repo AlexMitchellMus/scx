@@ -42,9 +42,11 @@
 //!   at knots of that multiplicity (the pin's `side_curve`). Stations are spread on each
 //!   edge's share of the side's (`ceil(count * share)`, at least two, the pin's
 //!   `pieces_between`); the sheet's edges along the side are cut at the joints, so each edge
-//!   given has its own border edges. A crown that creases a patch across a joint (the
-//!   control points either side moved apart) is refused
-//!   ([`PatchUnsupported::CrownCreases`]), as the pin's stitch refuses its result.
+//!   given has its own border edges. A patch that creases across a knot (a crown
+//!   moving the control points either side of a joint apart, or a side's own C0 knot, a
+//!   rational arc's double knot) is refused ([`PatchUnsupported::Creased`], test 4 of the
+//!   surface check on every patch, crowned or not), as the pin's stitch refuses its result
+//!   (row PF1911).
 //!
 //! - **The start**: each patch the bilinearly blended Coons patch of its sides
 //!   ([`super::coons`]'s net), spokes and inner sides starting straight, at degree at least
@@ -98,6 +100,7 @@ use scx_brep::{
 use scx_forms::fill::basis::{TensorBasis, Term};
 use scx_forms::fill::linkage::{Jet, MAX_CONTINUITY};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::ordered_solve::Normal;
@@ -106,6 +109,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::coons::{self as shared, Rows};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+use scx_surface::Flaw;
 use scx_surface::certificate::SpanBound;
 
 use super::coons::pair;
@@ -415,12 +419,6 @@ fn iso_within(
                         points: achieved.point_deviation,
                     }));
                 }
-                let angle = creased(&quilt, &shares)?;
-                if angle > spec.angle_tol {
-                    return Err(PatchError::Unsupported(PatchUnsupported::CrownCreases {
-                        angle,
-                    }));
-                }
                 (quilt, achieved)
             };
             return finished(
@@ -460,6 +458,32 @@ fn finished(
         .iter()
         .map(Patch::surface)
         .collect::<Result<Vec<_>, _>>()?;
+    // The pin's stitch refuses a sheet whose surface creases across a knot (its check's test
+    // 4, "a G1 or C0 discontinuity across a knot value", row PF1911): a crown moving the
+    // control points either side of a joint apart, or of a side's own C0 knot (a rational
+    // arc's double knot).
+    // perf: test 4 on every patch, instructions per G1 patch_edges before and after: the split
+    // box top (its joint a full knot, read) 1.4920e8 and 1.4909e8, the split hexagon 4.7243e8
+    // and 4.7244e8, the box top and the cylinder end ring (no full knot) +1.4e3 and +8.0e3:
+    // within the runs' noise.
+    let mut read_smooth = false;
+    for s in &surfaces {
+        match scx_surface::crease(s) {
+            Some(Flaw::Crease { axis, knot }) => {
+                return Err(PatchError::Unsupported(PatchUnsupported::Creased {
+                    axis,
+                    knot,
+                }));
+            }
+            Some(_) => return Err(defect("test 4's flaw")),
+            None => read_smooth |= has_full_knot(s),
+        }
+    }
+    if read_smooth {
+        // Owed::SurfaceHealth: read smooth by test 4's samples, as the pin's
+        // CalculateContinuities reads it.
+        cx.scratch.owe(Owed::SurfaceHealth, None);
+    }
     let accuracy = target(*cx.doc)?;
     let surface = |k: usize| surfaces.get(k).ok_or(defect("a patch's surface"));
     let n = sides.len();
@@ -2412,67 +2436,17 @@ fn crowned(
     Ok(quilt)
 }
 
-/// The largest turn of a patch's normal (radians) across the joints of the sides of several
-/// edges (each a knot of the patch's degree's multiplicity, [`side_curve`]), sampled along
-/// the joint's line through the patch from either side; 0 where there is none. The pin
-/// leaves this to its stitch's check (module docs).
-fn creased(quilt: &Quilt, shares: &[Vec<Share>]) -> Result<f64, PatchError> {
-    const SAMPLES: u32 = 32;
-    let n = shares.len();
-    let mut worst = 0.0_f64;
-    for (k, chain) in shares.iter().enumerate() {
-        let runs = side_runs(quilt, n, k)?;
-        for g in chain
-            .iter()
-            .map(|sh| sh.at[1])
-            .filter(|g| 0.0 < *g && *g < 1.0)
-        {
-            let Some(run) = runs.iter().find(|r| r.range[0] < g && g < r.range[1]) else {
-                // At a run's end: the joint is a corner of the patches, not inside one.
-                continue;
-            };
-            let patch = quilt
-                .patches
-                .get(run.patch)
-                .ok_or(defect("a run's patch"))?;
-            let at = run.uv_at(g);
-            // The joint's line runs across the side: u fixed where the side runs in u.
-            let axis = usize::from((run.uv[0].x - run.uv[1].x).abs() <= 0.0);
-            let knot = if axis == 0 { at.x } else { at.y };
-            for i in 1..SAMPLES {
-                let o = f64::from(i) / f64::from(SAMPLES);
-                let uv = if axis == 0 { [knot, o] } else { [o, knot] };
-                let mut below = [false; 2];
-                if let Some(b) = below.get_mut(axis) {
-                    *b = true;
-                }
-                let (Some(a), Some(b)) = (
-                    sided_normal(patch, uv, below)?,
-                    sided_normal(patch, uv, [false; 2])?,
-                ) else {
-                    continue;
-                };
-                if let Ok(turn) = a.angle_between(b) {
-                    worst = worst.max(turn);
-                }
-            }
-        }
-    }
-    Ok(worst)
-}
-
-/// The patch's normal at `uv` approached from below in the directions `below` (none where
-/// its derivatives are parallel: a pole).
-fn sided_normal(patch: &Patch, uv: [f64; 2], below: [bool; 2]) -> Result<Option<Vec3>, PatchError> {
-    let d = |d: [usize; 2]| -> Result<Vec3, PatchError> {
-        let row = patch.row(uv, d, below)?;
-        patch
-            .basis
-            .apply(&patch.net, &row, |p| *p)
-            .map_err(|_| defect("a tensor row's value"))
-    };
-    let n = d([1, 0])?.cross(d([0, 1])?);
-    Ok(n.normalized().map(scx_num::math::UnitVec3::as_vec))
+/// Whether `s` has an interior knot repeated at least its degree in either direction: where
+/// test 4 reads it ([`scx_surface::crease`]).
+fn has_full_knot(s: &NurbsSurface<3>) -> bool {
+    [ParamAxis::U, ParamAxis::V].into_iter().any(|axis| {
+        let p = s.degree(axis);
+        let kv = s.knot_vector(axis);
+        let (Some(&t0), Some(&t1)) = (kv.knots().first(), kv.knots().last()) else {
+            return false;
+        };
+        kv.breakpoints().any(|(t, m)| t0 < t && t < t1 && m >= p)
+    })
 }
 
 /// The derivatives `[c', c'', ..., c^(order)]` of the linkage curve leaving a station across

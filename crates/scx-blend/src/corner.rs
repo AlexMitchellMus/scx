@@ -5122,7 +5122,7 @@ pub(crate) fn mitre(
     // support, stepped (row `PF1192` a, the pin's `calc_rail_limited_fillet_pair`)
     if face_at(all, a)?.exact.is_none() && face_at(all, b)?.exact.is_none() {
         let apart = || -> Result<bool, CornerError> {
-            let [xa, xb] = crate::turn::side_ends(all, [a, b])?;
+            let [xa, xb] = crate::turn::side_ends(body, v, all, [a, b])?;
             Ok(!((xa - xb).length() <= reach))
         };
         if crate::turn::share_no_support(all, [a, b])? || apart()? {
@@ -5135,7 +5135,7 @@ pub(crate) fn mitre(
     // rails leave at one point (SolidCraft #19691), else stepped where they share no
     // support or their rails reach the sharp edge apart (rows `PF528`, `PF962`)
     if face_at(all, a)?.exact.is_none() != face_at(all, b)?.exact.is_none() {
-        if let Ok([xa, xb]) = crate::turn::side_ends(all, [a, b])
+        if let Ok([xa, xb]) = crate::turn::side_ends(body, v, all, [a, b])
             && (xa - xb).length() <= reach
         {
             return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
@@ -5166,7 +5166,7 @@ pub(crate) fn mitre(
         (Some(ExactRound::Cylinder(_)), Some(ExactRound::Torus(_)))
             | (Some(ExactRound::Torus(_)), Some(ExactRound::Cylinder(_)))
     ) {
-        if let Ok([xa, xb]) = crate::turn::side_ends(all, [a, b])
+        if let Ok([xa, xb]) = crate::turn::side_ends(body, v, all, [a, b])
             && !((xa - xb).length() <= reach)
         {
             return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)

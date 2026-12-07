@@ -51,8 +51,8 @@
 //! the solutions within the stretch: a least of its sampled search in the second stretch
 //! fails there and passes here. The pin's test 4 reads the start
 //! pair's values (an upstream slip; a curve whose last two points coincide fails test 14 at
-//! any tolerance away from a tangent end); here it reads the end pair, with the same
-//! tangent-end rule as test 3.
+//! any tolerance away from a tangent end, `bug:curve-check-end-pair-reads-start-pair`); here
+//! it reads the end pair, with the same tangent-end rule as test 3.
 //!
 //! **Basis.** Every reading is an interval enclosure, every search the certified property
 //! search: nothing is sampled. The pin reads tests 12 and 14 from its sampled
@@ -61,9 +61,12 @@
 //! is the diagonal of the pin's `CalculateBoundingBox`: the control points' box, or for one
 //! span of degree 2 or 3 the box of its two halves' control points (as
 //! [`check_cubic`](crate::check_cubic)). The pin's line case there (a straight one-span
-//! quadratic or cubic boxed by its end points) is not ported, as in `check_cubic`: it differs
-//! only where such a span's control points run past its ends. The stretch of a tangent end is the pin's floating-point reading (a place to
-//! stop looking, not a certificate): its owed proof is the trims' `Owed::TrimShape` one.
+//! curve boxed by its end points) is not ported, as in `check_cubic`: it differs only where
+//! such a span runs past its ends, which a quadratic or cubic the pin takes for a line cannot
+//! (it is linear in its parameter), and a quartic or higher can, the pin's box then not
+//! holding it (`bug:line-bezier-box-from-its-ends`). The stretch of a tangent end is the pin's
+//! floating-point reading (a place to stop looking, not a certificate): its owed proof is the
+//! trims' `Owed::TrimShape` one.
 
 use std::sync::Arc;
 

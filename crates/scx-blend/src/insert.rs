@@ -333,6 +333,14 @@ pub enum InsertError {
         /// Why.
         cause: scx_local::LocalError,
     },
+    /// An asked closed edge meeting itself at an angle was not split in two before the blend
+    /// (row `PF1930`, the pin's closed Turn and its `need_split`).
+    ClosedTurn {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: scx_local::LocalError,
+    },
     /// A corner no builder here takes: a join onto a cliff other than a plane cliff
     /// (`BL12`), an end that runs out or
     /// a smooth end with no plane cap (`BL10`), or an end the geometry left to the corner step at a
@@ -738,7 +746,9 @@ impl InsertError {
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } => cause.kind(),
-            Self::Flatten { cause, .. } | Self::Fans { cause, .. } => cause.kind(),
+            Self::Flatten { cause, .. }
+            | Self::Fans { cause, .. }
+            | Self::ClosedTurn { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -765,6 +775,7 @@ impl InsertError {
             Self::Kept { .. } => "blend_kept_feature",
             Self::Flatten { .. } => "blend_flatten",
             Self::Fans { .. } => "blend_fans",
+            Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::Corner { .. } => "blend_corner",
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
@@ -976,6 +987,10 @@ impl fmt::Display for InsertError {
                 f,
                 "the vertex where the body touches itself is not split by its fans: {cause} (row PF1564)"
             ),
+            Self::ClosedTurn { cause, .. } => write!(
+                f,
+                "the closed edge meeting itself at an angle is not split in two: {cause} (row PF1930)"
+            ),
             Self::Flatten { cause, .. } => write!(
                 f,
                 "the NURBS planes at the corner at the vertex are not put on their planes: {cause} (row BL60)"
@@ -1150,6 +1165,13 @@ pub fn blend_with(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mark = cx.scratch.owed_mark();
+    // an asked closed edge meeting itself at an angle, split in two first (row `PF1930`, the
+    // pin's closed Turn): its two halves turn at its vertex as two rounds at a side edge
+    let closed = crate::closed_turn::split(body, asks, cx)?;
+    let (body, asks) = match &closed {
+        None => (body, asks),
+        Some(s) => (&s.body, s.asks.as_slice()),
+    };
     // an asked edge's end where the body touches itself, split by its fans first and joined
     // again after (row `PF1564`, the pin's `SplitBlendedVertexFans`)
     let split = crate::blended_fans::split(body, asks, cx)?;
@@ -1184,6 +1206,10 @@ pub fn blend_with(
         }
         refused => refused,
     }
+    .map(|done| match &closed {
+        Some(s) => crate::closed_turn::join(s, done),
+        None => done,
+    })
 }
 
 /// [`blend_with`], its corner refusals as the blend gives them.
@@ -1651,6 +1677,9 @@ fn full_round_in_turns(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    // a swept turn is tried in turns too, where the pin keeps the blend's refusal
+    // (`!any_swept(turn, edge_turns)`): a full round's turns all run on tangentially, so no
+    // corner takes the rule, and the plate is the same whichever turn is asked
     let mark = cx.scratch.owed_mark();
     let Some((radius, shorts)) = full_round_shorts(body, asks, opts, cx)? else {
         return Ok(None);
@@ -1713,7 +1742,36 @@ fn full_round_in_turns(
         .iter()
         .map(|(_, edges)| round(edges.clone()))
         .collect();
-    let done = match blend_seams(at, &turn, opts, cx) {
+    // the second turn's rules (#25510): each asked edge's own, and on each cap the rule of the
+    // highest group among them (the pin's `cap_turn`), or the blend's turn in group 0 where
+    // none of them has one; no rules where none were asked
+    let caps: Vec<EdgeId> = second
+        .iter()
+        .flat_map(|(i, edges)| {
+            edges
+                .iter()
+                .copied()
+                .filter(|e| !asks.get(*i).is_some_and(|a| a.edges.contains(e)))
+        })
+        .collect();
+    let asked_again: Vec<EdgeId> = second
+        .iter()
+        .flat_map(|(_, edges)| edges.iter().copied())
+        .filter(|e| !caps.contains(e))
+        .collect();
+    let mut rules = turn_rules(&asked_again, None, opts);
+    if !opts.edge_turns.is_empty() {
+        let (turn, group) = rules
+            .iter()
+            .max_by_key(|t| t.group)
+            .map_or((opts.turn, 0), |t| (t.turn, t.group));
+        rules.extend(caps.iter().map(|&edge| EdgeTurn::new(edge, turn, group)));
+    }
+    let then = BlendOptions {
+        edge_turns: rules,
+        ..opts.clone()
+    };
+    let done = match blend_seams(at, &turn, &then, cx) {
         Ok(done) => done,
         Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
         Err(_) => return Ok(None),
@@ -2177,8 +2235,9 @@ fn in_turns(
     let (mut made, mut fills, mut removed) = (Vec::new(), Vec::new(), Vec::new());
     let mut chains = 0;
     for turn in turns {
-        // the turn's asks on `at`, and each one's place in `asks`
-        let (mut asked, mut places) = (Vec::new(), Vec::new());
+        // the turn's asks on `at`, each one's place in `asks`, and the turn rules of its
+        // asked edges carried to the edges the turn blends (the pin's `turns_for_at`, #25510)
+        let (mut asked, mut places, mut rules) = (Vec::new(), Vec::new(), Vec::new());
         for a in turn {
             let now = match &changes {
                 None => vec![a.clone()],
@@ -2190,10 +2249,19 @@ fn in_turns(
             {
                 return Ok(None);
             }
+            rules.extend(turn_rules(&a.edges, changes.as_ref(), opts));
             places.extend(now.iter().map(|_| place(a)));
             asked.extend(now);
         }
-        let done = blend_seams(&at, &asked, opts, cx)?;
+        let done = blend_seams(
+            &at,
+            &asked,
+            &BlendOptions {
+                edge_turns: rules,
+                ..opts.clone()
+            },
+            cx,
+        )?;
         let Blended {
             done,
             made: m,
@@ -2225,6 +2293,24 @@ fn in_turns(
             fills,
         )
     }))
+}
+
+/// The turn rules ([`EdgeTurn`]) `opts` asks of `edges`, each on the edges the edits `before`
+/// made of its edge: the edge itself where it is kept, each of its pieces where it is split
+/// (the pin carries its `Picked` tag, and the rule with it, to every piece). A rule of an edge
+/// none of `edges` is dropped: a turn takes only its own edges' rules (the pin's
+/// `turns_for_at`).
+fn turn_rules(edges: &[EdgeId], before: Option<&Changes>, opts: &BlendOptions) -> Vec<EdgeTurn> {
+    let mut rules = Vec::new();
+    for &e in edges {
+        let pieces = before
+            .and_then(|b| b.edges.split_of(e))
+            .map_or_else(|| core::slice::from_ref(&e), |s| s.pieces.as_slice());
+        for t in opts.edge_turns.iter().filter(|t| t.edge == e) {
+            rules.extend(pieces.iter().map(|&edge| EdgeTurn { edge, ..*t }));
+        }
+    }
+    rules
 }
 
 /// Whether `edge` of `body` is whole on `at`, which the edits `before` made of `body`: not

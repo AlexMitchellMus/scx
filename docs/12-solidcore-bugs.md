@@ -131,6 +131,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`deform-rational-end-tangent-weighted`](#deform-rational-end-tangent-weighted): moving a rational spline's end with a tangent asked gives another tangent.
 - [`spline-corner-side`](#spline-corner-side): the closest point of a control spline at a corner gets its side from whichever span was searched first.
 - [`check-folds-from-closed-net`](#check-folds-from-closed-net): the surface check calls a closed spline surface folded wherever its control net turns back, though the surface does not.
+- [`curve-check-end-pair-reads-start-pair`](#curve-check-end-pair-reads-start-pair): the curve check's test for coincident last control points reads the first pair, so it never fails on its own.
+- [`line-bezier-box-from-its-ends`](#line-bezier-box-from-its-ends): the box of one straight Bezier span is the box of its ends, though a quartic or higher span can run past them.
 
 **Solver, boxes and queries**
 
@@ -1340,6 +1342,28 @@ Evidence: research 88, "check10 slice 1 as built" (PF1532). Current pin.
 - scx: refuses by name (`BlendSurface::across_to`, `NotExtendable`, "a net of more than one span down v"). A sound bound would use the last piece's range `[tk, t1]` (and the earlier pieces' gaps at `tk`), which is post-parity work.
 
 Evidence: pin probe (ledger-surface-4, 303f928276); research 88 "ledger-surface-4 port slice 1 as built".
+
+### `curve-check-end-pair-reads-start-pair`
+
+**The curve check's test 4 (coincident last control points) reads the first pair, so it never fails on its own.**
+
+- Input: a B-spline curve, not degenerate, whose last two control points coincide and whose first two do not (`BSplineCurve::assert_valid_with`, test 4, "coincident end control points").
+- Truth: the curve's speed at its end is `p / (t_n+p - t_n) |P_n - P_n-1|` (clamped end), zero when the last pair coincides: the curve has no tangent at its end, the fault test 4 names, as test 3 names it at the start.
+- solidcore: tests the end pair to enter the test, then tests and reports the start pair's distance (`ok = !is_zero_to_tol(start_cpt_dist, ...)`, with the start pair's values; the port keeps it, "upstream tests and reports the start pair's values here"). With the start pair apart, test 4 passes; the end is still caught later by test 14 (the radius below the tolerance at the end), unless that end is a tangent end.
+- scx: test 4 reads the end pair, with the same tangent-end rule as test 3 (`ShapeTest::EndPoles`, `crates/scx-curve/src/shape_check.rs`); accepted 12-06 (nurbs port slice 2).
+- Evidence: by reading `nurbs/b_spline_curve/p3.rs` (`assert_valid_with`, "check for end ControlPoint coincidence"); `crates/scx-curve/tests/shape_check.rs`, `coincident_end_points_fail_tests_3_and_4`.
+- Seen: current pin, by reading.
+
+### `line-bezier-box-from-its-ends`
+
+**The box of one straight Bezier span is the box of its two ends, though the span can run past them.**
+
+- Input: `BSplineCurve::calculate_bounding_box` (`CalculateBoundingBox`) on a curve of one Bezier span that `is_line` takes for a line, whose control points run past its end points along the line. `is_line` reads four samples, at thirds of the span: evenly spaced along the line, the tangents parallel to it in either sense. A quadratic or cubic that passes is `t` itself and stays between its ends; a quartic need not. Example: the quartic Bezier on `0, 7/4, -2, 9/4, 1` along x, `x(t) = t - 27 t (t - 1/3) (t - 2/3) (t - 1)`.
+- Truth: the example is `0, 1/3, 2/3, 1` at the thirds, so `is_line` takes it, but it runs out to x = 1.22140 near t = 0.9024 (the root of `x'(t)` there), past its end at x = 1, so the box of its ends does not hold it.
+- solidcore: returns the box of the points at the interval's ends; `assert_valid_with` sizes its tolerances (tests 11, 12, 14) from that box's diagonal.
+- scx: sizes them from the control points' box (one span of degree 2 or 3: its two halves' control points, as the pin's non-line case), which holds the curve (`crates/scx-curve/src/shape_check.rs` `box_diagonal`, `crates/scx-curve/src/cubic.rs`). Equal to the pin's for every quadratic or cubic line and wherever a span's control points lie between its ends.
+- Evidence: by reading `nurbs/b_spline_curve/p2.rs` (`calculate_bounding_box_onto`, "if line then recompute from start,end"); the closed form above.
+- Seen: current pin, by reading.
 
 ## Solver, boxes and queries
 

@@ -106,6 +106,9 @@ pub struct Offset {
     over: Extent2d,
     /// The box the fold check proved, within `over` ([`Offset::regular`]).
     regular: Extent2d,
+    /// Whether the fold check proved only the face's part of `regular` ([`FaceRegion`]):
+    /// pieces proved off the face were left out ([`Offset::on_region`]).
+    on_region: bool,
     aim: f64,
     net: Arc<NurbsSurface<3>>,
     bound: f64,
@@ -156,6 +159,49 @@ pub enum Fold {
     },
 }
 
+/// Where a face lies in its surface's parameters, for the fold check
+/// ([`Offset::regular_on`]): a trimmed face is only part of its parameter box, and its offset
+/// is only that part's (the pin's `FaceRegion`, #20961, `offset/construction/sheets.rs`).
+pub trait FaceRegion {
+    /// Where the parameter box `piece` lies against the face: [`Place::Outside`] and
+    /// [`Place::Inside`] only where proved, [`Place::Unknown`] otherwise.
+    fn place(&self, piece: Extent2d) -> Place;
+    /// Whether the parameter point `at` is proved on the face (inside it or on its boundary);
+    /// `false` where that is not proved.
+    fn contains(&self, at: Point2) -> bool;
+    /// Whether every box is the face's ([`WholeBox`]): no piece is ever left out.
+    fn is_whole(&self) -> bool {
+        false
+    }
+}
+
+/// Where a parameter box lies against a face ([`FaceRegion::place`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// No point of the box is on the face.
+    Outside,
+    /// Every point of the box is on the face.
+    Inside,
+    /// Neither is proved: the box may cross the face's boundary.
+    Unknown,
+}
+
+/// The whole parameter box is the face (the pin's `WholeBox`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WholeBox;
+
+impl FaceRegion for WholeBox {
+    fn place(&self, _: Extent2d) -> Place {
+        Place::Inside
+    }
+    fn contains(&self, _: Point2) -> bool {
+        true
+    }
+    fn is_whole(&self) -> bool {
+        true
+    }
+}
+
 impl OffsetProof {
     /// Whether both the bound within the aim and the absence of folds are proved.
     #[must_use]
@@ -194,7 +240,7 @@ impl Offset {
         Self::capped(
             base,
             distance,
-            [over, over],
+            ([over, over], &WholeBox),
             aim,
             MAX_FOLD_PIECES,
             budget,
@@ -217,7 +263,7 @@ impl Offset {
         base: Surface,
         distance: Length,
         over: Extent2d,
-        regular: Extent2d,
+        (regular, region): (Extent2d, &dyn FaceRegion),
         aim: f64,
         budget: &mut Budget,
         stop: &Stop,
@@ -229,7 +275,7 @@ impl Offset {
         Self::capped(
             base,
             distance,
-            [over, regular],
+            ([over, regular], region),
             aim,
             MAX_FOLD_PIECES,
             budget,
@@ -243,7 +289,7 @@ impl Offset {
     fn capped(
         base: Surface,
         distance: Length,
-        [over, regular]: [Extent2d; 2],
+        ([over, regular], region): ([Extent2d; 2], &dyn FaceRegion),
         aim: f64,
         cap: usize,
         budget: &mut Budget,
@@ -268,7 +314,7 @@ impl Offset {
         let base = opened(base, &over);
         let seams = smooth_seams(&base, &over);
         let poles = poles_of(&base);
-        let fold = fold(&base, &poles, d, regular, cap, budget, stop)?;
+        let fold = fold(&base, &poles, d, (regular, region), cap, budget, stop)?;
         let def = Def {
             base: &base,
             distance: d,
@@ -312,6 +358,7 @@ impl Offset {
             flip: [false, false],
             over,
             regular,
+            on_region: !region.is_whole(),
             aim,
             net: Arc::new(fit.surface),
             bound,
@@ -409,7 +456,15 @@ impl Offset {
         }
         let base = opened(base, &over);
         let poles = poles_of(&base);
-        let fold = fold(&base, &poles, d, over, MAX_FOLD_PIECES, budget, stop)?;
+        let fold = fold(
+            &base,
+            &poles,
+            d,
+            (over, &WholeBox),
+            MAX_FOLD_PIECES,
+            budget,
+            stop,
+        )?;
         let def = Def {
             base: &base,
             distance: d,
@@ -445,6 +500,7 @@ impl Offset {
             flip: [false, false],
             over,
             regular: over,
+            on_region: false,
             aim,
             net: Arc::new(net),
             bound,
@@ -490,6 +546,14 @@ impl Offset {
     #[must_use]
     pub const fn regular(&self) -> Extent2d {
         self.regular
+    }
+
+    /// Whether the fold check proved only a face's part of [`Offset::regular`]
+    /// ([`Offset::regular_on`] with a [`FaceRegion`] other than [`WholeBox`]): the offset may
+    /// fold over the rest of that box.
+    #[must_use]
+    pub const fn on_region(&self) -> bool {
+        self.on_region
     }
 
     /// The aim the net was fitted within.
@@ -1267,11 +1331,19 @@ fn above(f: D1<Ivl>, mid: Ivl, hu: Ivl, hv: Ivl) -> bool {
 /// The fold check over `over` (module docs): [`Fold::Clear`], [`Fold::Undecided`] past
 /// `cap` pieces ([`MAX_FOLD_PIECES`] from [`Offset::new`]), or
 /// [`ProceduralError::SelfIntersecting`].
+///
+/// Over the face's part of the box only (`region`, the pin's `certify_regular_on`, #20961):
+/// a piece is placed against the face only once it is neither cleared nor proved to fold at
+/// its middle, so a face whose offset clears asks the region nothing; a piece proved off the
+/// face is left out, a fold counts only at a middle proved on the face (its piece on the face
+/// whole, or [`FaceRegion::contains`]), and a piece the region cannot place is split as any
+/// undecided piece, so an unknown region only makes the test as strict as over the whole box.
+/// The corners' normals are read only at the corners of pieces not proved off the face.
 fn fold(
     base: &Surface,
     poles: &[PoleFactor],
     d: f64,
-    over: Extent2d,
+    (over, region): (Extent2d, &dyn FaceRegion),
     cap: usize,
     budget: &mut Budget,
     stop: &Stop,
@@ -1285,19 +1357,45 @@ fn fold(
     let (lo, hi) = (over.min(), over.max());
     let cu = cuts(ParamAxis::U, lo.x, hi.x, over.x_interval());
     let cv = cuts(ParamAxis::V, lo.y, hi.y, over.y_interval());
-    let mut queue: VecDeque<[f64; 4]> = VecDeque::new();
-    for u in cu.windows(2) {
-        for v in cv.windows(2) {
+    // Each piece with whether it is proved on the face whole.
+    let mut queue: VecDeque<([f64; 4], bool)> = VecDeque::new();
+    // The pieces between the breaks proved off the face, by their (u, v) index.
+    let mut off = vec![vec![false; cv.len().saturating_sub(1)]; cu.len().saturating_sub(1)];
+    for (i, u) in cu.windows(2).enumerate() {
+        for (j, v) in cv.windows(2).enumerate() {
             if let ([u0, u1], [v0, v1]) = (u, v) {
-                queue.push_back([*u0, *u1, *v0, *v1]);
+                let piece = [*u0, *u1, *v0, *v1];
+                if region.is_whole() {
+                    queue.push_back((piece, true));
+                    continue;
+                }
+                match place_of(region, piece) {
+                    Place::Outside => {
+                        if let Some(o) = off.get_mut(i).and_then(|r| r.get_mut(j)) {
+                            *o = true;
+                        }
+                    }
+                    place => queue.push_back((piece, place == Place::Inside)),
+                }
             }
         }
     }
+    // Whether a corner of the cuts touches a piece not proved off the face.
+    let touched = |i: usize, j: usize| {
+        let near = |k: usize, len: usize| k.saturating_sub(1)..k.min(len.saturating_sub(1)) + 1;
+        near(i, off.len()).any(|a| {
+            near(j, off.first().map_or(0, Vec::len))
+                .any(|b| off.get(a).and_then(|r| r.get(b)) == Some(&false))
+        })
+    };
     // A pole at a corner of the box or of a piece between breaks (a sphere's or a torus's
     // seam on its axis, a cone's apex): no normal, no offset, found before the pieces near
     // it are split to the cap.
-    for &u in &cu {
-        for &v in &cv {
+    for (i, &u) in cu.iter().enumerate() {
+        for (j, &v) in cv.iter().enumerate() {
+            if !touched(i, j) {
+                continue;
+            }
             budget
                 .charge(1)
                 .map_err(|e| ProceduralError::Fit(ApproximateError::Exhausted(e)))?;
@@ -1313,7 +1411,7 @@ fn fold(
         }
     }
     let mut pieces = 0_usize;
-    while let Some([u0, u1, v0, v1]) = queue.pop_front() {
+    while let Some(([u0, u1, v0, v1], inside)) = queue.pop_front() {
         stop.check()
             .map_err(|e| ProceduralError::Fit(ApproximateError::Stopped(e)))?;
         budget
@@ -1334,17 +1432,39 @@ fn fold(
         if above(s.phi, at.phi, hu, hv) && above(s.psi, at.psi, hu, hv) {
             continue;
         }
+        // Undecided here: where the piece lies against the face, read once.
+        let mut placed = inside.then_some(Place::Inside);
+        let mut place = || *placed.get_or_insert_with(|| place_of(region, [u0, u1, v0, v1]));
         if at.w2.hi.is_nan() || at.w2.hi <= 0.0 {
+            if place() == Place::Outside {
+                continue;
+            }
             return Err(ProceduralError::NoNormal {
                 at: Point2::new(um, vm),
             });
         }
         if at.w2.lo > 0.0 && !(at.phi.lo > 0.0 && at.psi.lo > 0.0) {
+            let mid = Point2::new(um, vm);
+            match place() {
+                Place::Outside => continue,
+                Place::Inside => {}
+                Place::Unknown if region.contains(mid) => {}
+                // A fold off the face says nothing of the face's offset: split on.
+                Place::Unknown => {
+                    if split(&mut queue, [u0, u1, v0, v1], false, pieces, cap) {
+                        continue;
+                    }
+                    return Ok(Fold::Undecided { at: mid });
+                }
+            }
             return Err(ProceduralError::SelfIntersecting {
-                at: Point2::new(um, vm),
-                radius: largest_wall(base, poles, d, (&cu, &cv), [um, vm]),
+                at: mid,
+                radius: largest_wall(base, poles, d, (&cu, &cv), region, [um, vm]),
                 owed: Some(scx_num::cert::Owed::FoldWall),
             });
+        }
+        if !region.is_whole() && place() == Place::Outside {
+            continue;
         }
         let room = um > u0 && um < u1 && vm > v0 && vm < v1;
         if pieces + queue.len() >= cap || !room {
@@ -1370,15 +1490,46 @@ fn fold(
                 at: Point2::new(um, vm),
             });
         }
-        if u1 - u0 >= v1 - v0 {
-            queue.push_back([u0, um, v0, v1]);
-            queue.push_back([um, u1, v0, v1]);
-        } else {
-            queue.push_back([u0, u1, v0, vm]);
-            queue.push_back([u0, u1, vm, v1]);
-        }
+        split(
+            &mut queue,
+            [u0, u1, v0, v1],
+            placed == Some(Place::Inside),
+            pieces,
+            usize::MAX,
+        );
     }
     Ok(Fold::Clear)
+}
+
+/// Where the piece `[u0, u1, v0, v1]` lies against `region` (unknown for a box that is not
+/// one).
+fn place_of(region: &dyn FaceRegion, [u0, u1, v0, v1]: [f64; 4]) -> Place {
+    Extent2d::from_bounds(u0, v0, u1, v1).map_or(Place::Unknown, |b| region.place(b))
+}
+
+/// Halves `piece` across its longer side onto `queue`, its halves on the face whole where it
+/// is (`inside`); `false` (nothing pushed) where `pieces` and the queue reach `cap` or the
+/// piece has no room left to halve.
+fn split(
+    queue: &mut VecDeque<([f64; 4], bool)>,
+    [u0, u1, v0, v1]: [f64; 4],
+    inside: bool,
+    pieces: usize,
+    cap: usize,
+) -> bool {
+    let (um, vm) = (u0 + (u1 - u0) / 2.0, v0 + (v1 - v0) / 2.0);
+    let room = um > u0 && um < u1 && vm > v0 && vm < v1;
+    if pieces + queue.len() >= cap || !room {
+        return false;
+    }
+    if u1 - u0 >= v1 - v0 {
+        queue.push_back(([u0, um, v0, v1], inside));
+        queue.push_back(([um, u1, v0, v1], inside));
+    } else {
+        queue.push_back(([u0, u1, v0, vm], inside));
+        queue.push_back(([u0, u1, vm, v1], inside));
+    }
+    true
 }
 
 /// The radius `1 / k` of the largest principal curvature `k` on the offset's side (the sign
@@ -1410,6 +1561,10 @@ const DESCEND_STEPS: usize = 60;
 /// samples), also the search from the fold's own point, whose radius is. The pin's
 /// `largest_wall_among`, `descend` and `wall_from` (`offset/construction/sheets.rs`, #26282).
 ///
+/// Over the face's part of the box only (`region`, the pin's `largest_wall_on`, #20961): the
+/// pieces proved off the face are left out, and a sample or a search step counts only at a
+/// point on the face (its piece on the face whole, or [`FaceRegion::contains`]).
+///
 /// Sampled, as the pin's: the refusal is proved (the fold at `fold`), the room it names is
 /// the least radius the search reached, not a certified minimum
 /// (the refusal carries `Owed::FoldWall`).
@@ -1419,15 +1574,32 @@ fn largest_wall(
     poles: &[PoleFactor],
     d: f64,
     (cu, cv): (&[f64], &[f64]),
+    region: &dyn FaceRegion,
     fold: [f64; 2],
 ) -> f64 {
-    let pieces = || {
-        cu.windows(2).flat_map(move |u| {
+    // Each piece with whether it lies on the face whole; those proved off it left out.
+    let placed: Vec<([f64; 4], bool)> = cu
+        .windows(2)
+        .flat_map(|u| {
             cv.windows(2).filter_map(move |v| match (u, v) {
                 ([u0, u1], [v0, v1]) => Some([*u0, *u1, *v0, *v1]),
                 _ => None,
             })
         })
+        .filter_map(|piece| match place_of(region, piece) {
+            Place::Outside => None,
+            place => Some((piece, place == Place::Inside)),
+        })
+        .collect();
+    let pieces = || placed.iter().map(|p| p.0);
+    let inside_of = |piece: [f64; 4]| placed.iter().any(|&(p, inside)| p == piece && inside);
+    // The radius at `(u, v)` of `piece`, infinite off the face.
+    let on_face = |inside: bool, u: f64, v: f64, r: f64| {
+        if inside || region.contains(Point2::new(u, v)) {
+            r
+        } else {
+            f64::INFINITY
+        }
     };
     let pole_of = |[u0, u1, v0, v1]: [f64; 4]| {
         pole_at(
@@ -1439,6 +1611,7 @@ fn largest_wall(
     let mut best: Option<(f64, [f64; 4], f64, f64)> = None;
     for piece in pieces() {
         let pole = pole_of(piece);
+        let inside = inside_of(piece);
         let [u0, u1, v0, v1] = piece;
         let mut here = (f64::INFINITY, 0.5, 0.5);
         for a in 0..=WALL_SAMPLES {
@@ -1447,8 +1620,9 @@ fn largest_wall(
                     f64::from(a) / f64::from(WALL_SAMPLES),
                     f64::from(c) / f64::from(WALL_SAMPLES),
                 );
-                let r = wall(base, pole, d, u0 + s * (u1 - u0), v0 + t * (v1 - v0));
-                if r < here.0 {
+                let (u, v) = (u0 + s * (u1 - u0), v0 + t * (v1 - v0));
+                let r = wall(base, pole, d, u, v);
+                if r < here.0 && on_face(inside, u, v, r).is_finite() {
                     here = (r, s, t);
                 }
             }
@@ -1476,16 +1650,12 @@ fn largest_wall(
         best = from_fold();
     }
     let search = |(r, piece, s, t): (f64, [f64; 4], f64, f64)| {
+        let inside = inside_of(piece);
         descend(
             |s, t| {
                 let [u0, u1, v0, v1] = piece;
-                wall(
-                    base,
-                    pole_of(piece),
-                    d,
-                    u0 + s * (u1 - u0),
-                    v0 + t * (v1 - v0),
-                )
+                let (u, v) = (u0 + s * (u1 - u0), v0 + t * (v1 - v0));
+                on_face(inside, u, v, wall(base, pole_of(piece), d, u, v))
             },
             (r, s, t),
         )

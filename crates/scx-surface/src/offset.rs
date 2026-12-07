@@ -71,8 +71,8 @@ use scx_num::units::Length;
 
 use crate::UvMap;
 use crate::procedural::{
-    Definition, Fold, Offset, OffsetProof, Procedural, ProceduralError, Revolution, RevolvedError,
-    revolution_offset,
+    Definition, FaceRegion, Fold, Offset, OffsetProof, Procedural, ProceduralError, Revolution,
+    RevolvedError, WholeBox, revolution_offset,
 };
 use crate::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
@@ -389,18 +389,19 @@ impl Surface {
             Self::Torus(s) => s.offset(d).map(|(k, m)| (Self::Torus(k), m)),
             Self::Procedural(p) => match p.definition() {
                 Definition::Revolution(r) => revolved(self, r, d, aim, budget, stop),
-                _ => defined(self, d, [over, over], aim, budget, stop),
+                _ => defined(self, d, ([over, over], &WholeBox), aim, budget, stop),
             },
-            Self::Nurbs(_) => defined(self, d, [over, over], aim, budget, stop),
+            Self::Nurbs(_) => defined(self, d, ([over, over], &WholeBox), aim, budget, stop),
         }
     }
 
     /// [`Surface::offset`] with a NURBS or procedural (not revolution) surface's net fitted
     /// over `over` and its fold check run over `regular` only ([`Offset::regular_on`]: a
-    /// face's own box, `over` that box grown by its extension margin; row `PF1908`). Every
-    /// other kind as [`Surface::offset`], `regular` not read. An offset of an offset is
-    /// folded into its base's where its box holds `over` and its fold check's holds
-    /// `regular`.
+    /// face's own box, `over` that box grown by its extension margin; row `PF1908`), and
+    /// there over the face's own part of it, `region` (the pin's `TrimmedFace`, #20961). Every
+    /// other kind as [`Surface::offset`], `regular` and `region` not read. An offset of an
+    /// offset is folded into its base's where its box holds `over` and its fold check's
+    /// holds `regular`, proved over the whole of it.
     ///
     /// # Errors
     ///
@@ -410,14 +411,15 @@ impl Surface {
         &self,
         d: Length,
         [over, regular]: [Extent2d; 2],
+        region: &dyn FaceRegion,
         aim: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Self, UvMap), OffsetError> {
         match self {
-            Self::Nurbs(_) => defined(self, d, [over, regular], aim, budget, stop),
+            Self::Nurbs(_) => defined(self, d, ([over, regular], region), aim, budget, stop),
             Self::Procedural(p) if !matches!(p.definition(), Definition::Revolution(_)) => {
-                defined(self, d, [over, regular], aim, budget, stop)
+                defined(self, d, ([over, regular], region), aim, budget, stop)
             }
             _ => self.offset(d, over, aim, budget, stop),
         }
@@ -457,7 +459,7 @@ fn revolved(
 fn defined(
     s: &Surface,
     d: Length,
-    [over, regular]: [Extent2d; 2],
+    ([over, regular], region): ([Extent2d; 2], &dyn FaceRegion),
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -480,7 +482,7 @@ fn defined(
         base.clone(),
         Length::from_mm(total),
         over,
-        regular,
+        (regular, region),
         aim,
         budget,
         stop,
@@ -492,7 +494,8 @@ fn defined(
 
 /// The offset `s` is, where moving it again is moving its base by the sum over `over`: not
 /// transformed or reversed, its box holding `over`, and its fold check's box, proved free of
-/// folds, holding `regular`.
+/// folds over the whole of it (not only a face's part, [`Offset::on_region`]), holding
+/// `regular`.
 fn folded(s: &Surface, [over, regular]: [Extent2d; 2]) -> Option<&Offset> {
     let Surface::Procedural(p) = s else {
         return None;
@@ -509,5 +512,10 @@ fn folded(s: &Surface, [over, regular]: [Extent2d; 2]) -> Option<&Offset> {
         a.x <= c.x && a.y <= c.y && e.x <= b.x && e.y <= b.y
     };
     let holds = within(over, o.over()) && within(regular, o.regular());
-    (clear && holds && *o.place() == Affine::IDENTITY && o.flip() == [false, false]).then_some(o)
+    (clear
+        && holds
+        && !o.on_region()
+        && *o.place() == Affine::IDENTITY
+        && o.flip() == [false, false])
+    .then_some(o)
 }
