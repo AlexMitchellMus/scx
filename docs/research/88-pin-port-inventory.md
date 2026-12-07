@@ -54646,3 +54646,24 @@ sampled: none new (the route's `FittedForm` stays). retries: none (no new fallba
 - Costs (`instructions:u`, one pinned core, best of 3, the build minus the file's writing): main `R = 1` 11.84M, `1e2` 11.86M, `1e4` 14.38M, `1e8` 1763M, `1e10` 15393M (refused), `1e15` 212M (refused), `1e17` 0.36M (refused typed). Branch: 11.84M at `R = 1`, 11.87M at every `R` from `1e2` to `1e17` (all built). The pin's build of `R = 1` (its whole record: faces, stitch, area, volume, heal) 4417M, `1e2` 5755M.
 - Tests: scx-surface `balance::tests` (3: a level net left alone, a crushed pace levelled exactly with its parameter map, a scaling past the doubles refused); `certificate::tests::a_reweighted_cylinder_is_proved_and_its_witness_is_its_own` (`R` to `1e30`, bound under `1e-12`; a wider radius refuted at `1e20` with a witness at least `by` off it); `tests/recognize.rs::a_reweighted_cylinder_or_cone_is_still_recognised` (`R` `1e2` to `1e30`, sizes to `1e-9`, deviation under `1e-12`, facing as the unweighted form's). scx-step `analytic::a_reweighted_cylinder_is_built_as_the_cylinder` (`R` `1e2` to `1e17`: counts, volume `250 pi`, the cylinder radius 5, deviation under `1e-12`). Changed: `a_rational_surface_with_a_weight_zero_by_its_domain_is_refused` now bumps a control point 0.05 mm (so the net is kept, not the cylinder) for its typed refusal at `1e17`; its old "unscaled it is the cylinder" check is covered by `a_cylinder_written_as_a_bspline_is_built_as_the_cylinder`. A misplaced doc paragraph moved back to `a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder`. None removed.
 - sampled: none. retries: none (levelling is chosen up front from the weights; no second attempt). slow-downs: none measured (`R = 1` 11.835M -> 11.836M); the work added is one pass over each patch's corner-line weights in the certificate and one over the weights in recognition. t_rig (`rig_corpus_progress`) passes locally. solidcore bugs: `surface-weight-range-refuses-reweighted-quadric` (new). pin-shape: none (the pin has no such levelling).
+
+## ledger-blend-1 slice 5 as built (12-06, area-ledger-blend-1-5): the unseeded wall fit, built beyond the pin
+
+The case is pin #10843's plate, 1.1 thick, with corner arcs of radius 8. One corner arc is rounded alone. Past the thickness the pin's trace has no section on the faces. `refuse_unseeded_round_past_its_faces` with `fit_size::unseeded_wall_fit` then refuses 1.2 and 1.3 `TooLarge` (`RailLeavesFace`), naming 1.09.
+
+scx builds them, trimmed at the wall's foot and capped at both smooth vertices, to Pappus `(pi/2)(8 area - moment)`:
+
+| r | took | Pappus truth |
+|---|---|---|
+| 1.2 | 3.751484308718 | 3.751484308718 |
+| 1.3 | 4.379181498565 | 4.379181498565 |
+| 1.09 | 3.106516931 | 3.106516931 (the pin's value too) |
+
+The four unseeded rows are not-needed, beyond the pin (284 loc).
+
+A pin probe on the same plate found two gaps where scx refuses what the pin builds:
+- PF1854: the front side alone at r 1.2. The pin builds it and takes 14.732229049. scx refuses `Unrolled` (Rollover), and at 1.3 refuses naming no size, where the pin names 1.09.
+- PF1855: the arc alone at r = h = 1.1. The pin builds 3.162867624, the Pappus truth. scx refuses `Corner { End(AtSmooth) }`.
+
+Test added: `overflow_first::a_plate_s_corner_arc_alone_past_its_thickness_builds_trimmed_at_its_bottom`. It covers the arc at 1.09, 1.2 and 1.3 against Pappus, and the front side at 1.09 against the pin's 12.116980278.
+- sampled: none. retries: none. slow-downs: none (test only). solidcore bugs: none. pin-shape: none.
