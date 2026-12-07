@@ -301,6 +301,9 @@ impl Stack {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, RegionBooleanError> {
+        if !region.pinches().is_empty() {
+            return Err(RegionBooleanError::Pinched);
+        }
         let res = region.resolution();
         let zone = res.zone().mm();
         let segments: Vec<(usize, usize, Segment)> = core::iter::once(region.outer())

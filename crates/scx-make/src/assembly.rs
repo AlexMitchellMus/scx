@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::{
-    Absent, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord,
-    RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
+    Absent, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, Fin,
+    LoopRecord, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::cert::{Basis, Recorded};
@@ -277,6 +277,25 @@ impl<'d> Assembly<'d> {
             Ok((body, _changes)) => Ok(body),
             Err(un) => Err(MakeError::Defect(Defect::Finish(un.cause))),
         }
+    }
+
+    /// Puts the fins of `edge` in the radial order `order`, which must hold each of its fins
+    /// once: an order the caller has proved.
+    pub(crate) fn set_fins(&mut self, edge: EdgeId, order: Vec<Fin>) -> Result<(), MakeError> {
+        let adj = self
+            .draft
+            .adjacency_mut(edge)
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let mut have = adj.fins.clone();
+        let mut want = order.clone();
+        let key = |f: &Fin| (f.face, f.sense == Sense::Forward);
+        have.sort_by_key(key);
+        want.sort_by_key(key);
+        if have != want {
+            return Err(MakeError::Defect(Defect::Interval));
+        }
+        adj.fins = order;
+        Ok(())
     }
 
     /// Where the vertex `v` is.

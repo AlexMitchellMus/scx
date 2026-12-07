@@ -78,6 +78,8 @@ impl core::error::Error for CavityFault {}
 ///
 /// # Errors
 ///
+/// - [`Unsupported::Profile`] ([`scx_planar::PlanarError::Pinched`]) for a region with a pinch
+///   (`Region::with_pinches`), not held here yet.
 /// - [`Refusal::Size`](crate::Refusal::Size) for a size that is not finite and above the
 ///   document's resolution.
 /// - [`Refusal::Cavity`] for a region with holes, or one whose turned bound is not inside the
@@ -92,6 +94,8 @@ pub fn block_with_cavity(
     cavity_frame: &Frame,
     cx: &mut Cx<'_>,
 ) -> Result<Made<CavityFaces>, MakeError> {
+    // a pinch (`Region::with_pinches`) is not held here yet: refused by name
+    region.unpinched()?;
     let doc = cx.doc;
     cx.stop.check()?;
     if !region.holes().is_empty() {

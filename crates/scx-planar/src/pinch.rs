@@ -1,0 +1,414 @@
+// Written for solidcorex. Apache-2.0.
+//! Pinches: an exact point where two or more loops of a region meet, each passing it once
+//! at one of its joints ([`Region::with_pinches`](crate::Region::with_pinches), PF1656).
+//!
+//! A hole may touch the outer loop, or another hole, at one point: a circle cut out of a
+//! frame that touches the frame's side from inside, three slots that meet at one point. The
+//! region keeps the loops apart, each simple, and records the point they share. The B-rep
+//! holds the same shape: a face whose loops share a vertex (as `scx-boolean`'s imprint splits
+//! a boundary passing a vertex twice), and a solid made from it an edge of more than two fins
+//! there.
+//!
+//! The pin (WR-405, `p2::join_touching_loops`) joins such a hole into the loop it touches,
+//! so the face's boundary passes the vertex twice in one loop. Here the touch is not hidden
+//! in a joined loop; it is proved to be a single point:
+//!
+//! - **The only contact.** Two segments of different loops that both end at the pinch share
+//!   it as a joint ([`shared`]), so the contact test ([`crate::contact`]) proves them apart
+//!   everywhere past the joint's reach, as it proves two neighbours in a loop; every other
+//!   pair of the two loops must be apart outright.
+//! - **The wedges.** Near the pinch each loop is two rays: the segment leaving it and the
+//!   segment arriving, run back. Each ray is followed to the circle of radius `s` about the
+//!   pinch, `s` twice the joint's reach at the largest radius among the rays, where the
+//!   contact test has proved the rays apart; the point where it crosses that circle is
+//!   enclosed exactly ([`ray_point`]). Two loops whose rays interleave round the pinch cross
+//!   there; rays that do not interleave keep each loop's wedge clear of the other's (or, for
+//!   a hole in the outer loop, inside it, which nesting settles). The order is read past the
+//!   joint's reach because within it the resolution makes the rays one: pieces leaving a
+//!   vertex are ordered by where they go past it, as the trace orders them
+//!   (`boolean::leave_same_way`).
+//!
+//! A ray that is an ellipse arc or a cubic, or one that ends before the circle, leaves the
+//! order undecided: the pinch is refused as a touch.
+
+use scx_num::certified::Verdict;
+use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
+
+use crate::cert::{IP, Iv, greater, or};
+use crate::contact::{Shape, joint_reach};
+use crate::error::{LoopId, PlanarError, SegmentRef};
+use crate::segment::Segment;
+
+/// The points that segments of two or more loops start at, each passed once by every loop
+/// that passes it (a loop passing a point twice is not pinched there: its contact test
+/// refuses it as a touch), in `(x, y)` order.
+pub(crate) fn points(loops: &[&[Segment]]) -> Vec<Point2> {
+    let mut seen: Vec<(Point2, usize)> = Vec::new();
+    let mut twice: Vec<Point2> = Vec::new();
+    for l in loops {
+        let mut here: Vec<Point2> = Vec::with_capacity(l.len());
+        for s in *l {
+            let p = s.start();
+            if here.contains(&p) {
+                twice.push(p);
+            } else {
+                here.push(p);
+            }
+        }
+        for p in here {
+            match seen.iter_mut().find(|(q, _)| *q == p) {
+                Some((_, n)) => *n += 1,
+                None => seen.push((p, 1)),
+            }
+        }
+    }
+    let mut out: Vec<Point2> = seen
+        .into_iter()
+        .filter(|&(p, n)| n >= 2 && !twice.contains(&p))
+        .map(|(p, _)| p)
+        .collect();
+    out.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    out
+}
+
+/// The pinches two segments of different loops share: each one an end of both.
+pub(crate) fn shared(pinches: &[Point2], a: &Segment, b: &Segment) -> Vec<Point2> {
+    let ends = |s: &Segment| [s.start(), s.end()];
+    pinches
+        .iter()
+        .copied()
+        .filter(|p| ends(a).contains(p) && ends(b).contains(p))
+        .collect()
+}
+
+/// One loop's rays at a pinch: its leaving segment, and where both rays cross the circle.
+struct Rays {
+    out: SegmentRef,
+    /// Where each crosses the circle about the pinch, the leaving one first.
+    at: [IP; 2],
+}
+
+/// Checks the wedges of the loops at each pinch: every two loops' rays proved not to
+/// interleave round it.
+///
+/// # Errors
+///
+/// [`PlanarError::Crossing`] for two loops whose rays are proved to interleave (they cross
+/// at the pinch), [`PlanarError::Touching`] where the order is not decided.
+pub(crate) fn check_wedges(
+    loops: &[(LoopId, &[Segment])],
+    pinches: &[Point2],
+    res: f64,
+) -> Result<(), PlanarError> {
+    for &p in pinches {
+        // the loops through p: the segment leaving it and the one arriving
+        let mut through: Vec<(SegmentRef, SegmentRef, Segment, Segment)> = Vec::new();
+        for &(in_loop, segs) in loops {
+            let n = segs.len();
+            let Some(i) = segs.iter().position(|s| s.start() == p) else {
+                continue;
+            };
+            let j = (i + n - 1) % n;
+            let (Some(&out), Some(&back)) = (segs.get(i), segs.get(j)) else {
+                continue;
+            };
+            let at = |segment: usize| SegmentRef { in_loop, segment };
+            through.push((at(i), at(j), out, back));
+        }
+        let radius = |s: &Segment| match *s {
+            Segment::Arc { centre, start, .. } => centre.distance(start),
+            Segment::Circle { radius, .. } => radius,
+            _ => 0.0,
+        };
+        let rmax = through
+            .iter()
+            .flat_map(|(_, _, o, b)| [radius(o), radius(b)])
+            .fold(0.0_f64, f64::max);
+        // perf: two ray points per loop at each pinch and a pair test per two loops there;
+        // regions with no pinch do none of it
+        let s = Iv::exact(2.0 * joint_reach(rmax, res));
+        let mut rays = Vec::with_capacity(through.len());
+        for (out_ref, back_ref, out, back) in &through {
+            let (Some(a), Some(b)) = (ray_point(out, p, true, s), ray_point(back, p, false, s))
+            else {
+                return Err(touching(*out_ref, *back_ref, &through));
+            };
+            rays.push(Rays {
+                out: *out_ref,
+                at: [a, b],
+            });
+        }
+        let ip = IP::exact(p);
+        for (k, a) in rays.iter().enumerate() {
+            for b in rays.iter().skip(k + 1) {
+                let dir = |q: IP| q.sub(ip);
+                let [a1, a2] = a.at.map(dir);
+                let [b1, b2] = b.at.map(dir);
+                let first = between(a1, a2, b1);
+                let second = between(a1, a2, b2);
+                let pair = if a.out <= b.out {
+                    (a.out, b.out)
+                } else {
+                    (b.out, a.out)
+                };
+                match (first, second) {
+                    (Verdict::Yes, Verdict::Yes) | (Verdict::No, Verdict::No) => {}
+                    (Verdict::Yes, Verdict::No) | (Verdict::No, Verdict::Yes) => {
+                        return Err(PlanarError::Crossing {
+                            a: pair.0,
+                            b: pair.1,
+                        });
+                    }
+                    _ => {
+                        return Err(PlanarError::Touching {
+                            a: pair.0,
+                            b: pair.1,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A touch naming the least ray of `through` other than this loop's, and this loop's
+/// leaving ray: the pinch whose order is not decided.
+fn touching(
+    out: SegmentRef,
+    back: SegmentRef,
+    through: &[(SegmentRef, SegmentRef, Segment, Segment)],
+) -> PlanarError {
+    let other = through
+        .iter()
+        .map(|t| t.0)
+        .filter(|r| r.in_loop != out.in_loop)
+        .min()
+        .unwrap_or(back);
+    let (a, b) = if out <= other {
+        (out, other)
+    } else {
+        (other, out)
+    };
+    PlanarError::Touching { a, b }
+}
+
+/// Whether direction `x` lies strictly inside the counter-clockwise turn from `a` to `b`.
+fn between(a: IP, b: IP, x: IP) -> Verdict {
+    let ab = a.cross(b);
+    let after = a.cross(x).pos();
+    let before = x.cross(b).pos();
+    let minor = after.and(before);
+    let major = or(after, before);
+    match ab.pos() {
+        Verdict::Yes => minor,
+        _ if ab.neg_sign() == Verdict::Yes => major,
+        _ if minor == major => minor,
+        _ => Verdict::Undecided,
+    }
+}
+
+/// Where the ray along `seg` from the pinch `p` (its start when `leaving`, else its end, run
+/// back) crosses the circle of radius `s` about `p`, enclosed; `None` where the segment ends
+/// before the circle or is no line, arc or circle.
+fn ray_point(seg: &Segment, p: Point2, leaving: bool, s: Iv) -> Option<IP> {
+    let ip = IP::exact(p);
+    match *seg {
+        Segment::Line { start, end } => {
+            let other = if leaving { end } else { start };
+            let d = IP::exact(other).sub(ip);
+            let len2 = d.norm2();
+            if greater(len2, s.sq()) != Verdict::Yes {
+                return None;
+            }
+            Some(ip.add(d.scale(s.div(len2.sqrt()))))
+        }
+        Segment::Arc { centre, sense, .. } | Segment::Circle { centre, sense, .. } => {
+            let ic = IP::exact(centre);
+            let u = ip.sub(ic);
+            let r2 = u.norm2();
+            // the chord s reaches before the far side of the circle: one crossing
+            if greater(Iv::exact(4.0) * r2, s.sq()) != Verdict::Yes {
+                return None;
+            }
+            let one = Iv::exact(1.0);
+            let cos = one - s.sq().div(Iv::exact(2.0) * r2);
+            let sin = (one - cos.sq()).sqrt();
+            // counter-clockwise when leaving a counter-clockwise arc or arriving on a
+            // clockwise one
+            let ccw = leaving == (sense == Sense::Forward);
+            let sin = if ccw { sin } else { -sin };
+            let turned = IP {
+                x: u.x * cos - u.y * sin,
+                y: u.x * sin + u.y * cos,
+            };
+            let Shape::Arc(g) = Shape::new(seg) else {
+                return None;
+            };
+            if g.contains_dir(turned) != Verdict::Yes {
+                return None;
+            }
+            Some(ic.add(turned))
+        }
+        _ => None,
+    }
+}
+
+/// One ray at a pinch: a loop (its index in the region, the outer loop 0), the segment, and
+/// whether it leaves the pinch (else it arrives there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ray {
+    pub(crate) in_loop: usize,
+    pub(crate) segment: usize,
+    pub(crate) leaving: bool,
+}
+
+/// The rays of `loops` at `p`, counter-clockwise round it from the first loop's leaving ray,
+/// read where they cross the circle of [`check_wedges`].
+///
+/// # Errors
+///
+/// [`PlanarError::Touching`] where two rays' order is not decided.
+pub(crate) fn order(loops: &[&[Segment]], p: Point2, res: f64) -> Result<Vec<Ray>, PlanarError> {
+    let undecided = || PlanarError::Touching {
+        a: SegmentRef {
+            in_loop: LoopId::Outer,
+            segment: 0,
+        },
+        b: SegmentRef {
+            in_loop: LoopId::Outer,
+            segment: 0,
+        },
+    };
+    let mut rays: Vec<(Ray, Segment)> = Vec::new();
+    for (l, segs) in loops.iter().enumerate() {
+        let n = segs.len();
+        let Some(i) = segs.iter().position(|s| s.start() == p) else {
+            continue;
+        };
+        let j = (i + n - 1) % n;
+        let (Some(&out), Some(&back)) = (segs.get(i), segs.get(j)) else {
+            continue;
+        };
+        rays.push((
+            Ray {
+                in_loop: l,
+                segment: i,
+                leaving: true,
+            },
+            out,
+        ));
+        rays.push((
+            Ray {
+                in_loop: l,
+                segment: j,
+                leaving: false,
+            },
+            back,
+        ));
+    }
+    let radius = |s: &Segment| match *s {
+        Segment::Arc { centre, start, .. } => centre.distance(start),
+        Segment::Circle { radius, .. } => radius,
+        _ => 0.0,
+    };
+    let rmax = rays.iter().map(|(_, s)| radius(s)).fold(0.0_f64, f64::max);
+    let s = Iv::exact(2.0 * joint_reach(rmax, res));
+    let ip = IP::exact(p);
+    let mut dirs: Vec<(Ray, IP)> = Vec::with_capacity(rays.len());
+    for (ray, seg) in &rays {
+        let q = ray_point(seg, p, ray.leaving, s).ok_or_else(undecided)?;
+        dirs.push((*ray, q.sub(ip)));
+    }
+    let Some(&(_, r0)) = dirs.first() else {
+        return Ok(Vec::new());
+    };
+    // counter-clockwise from r0: the half turn a direction lies in (the opposite direction
+    // starts the second), then the cross product within a half
+    let half = |d: IP| -> Option<u8> {
+        let c = r0.cross(d);
+        if c.pos() == Verdict::Yes {
+            Some(0)
+        } else if c.neg_sign() == Verdict::Yes {
+            Some(1)
+        } else if r0.dot(d).pos() == Verdict::Yes {
+            Some(0)
+        } else if r0.dot(d).neg_sign() == Verdict::Yes {
+            Some(1)
+        } else {
+            None
+        }
+    };
+    let mut keyed: Vec<(u8, Ray, IP)> = Vec::with_capacity(dirs.len());
+    for (k, (ray, d)) in dirs.into_iter().enumerate() {
+        let h = if k == 0 {
+            0
+        } else {
+            half(d).ok_or_else(undecided)?
+        };
+        keyed.push((h, ray, d));
+    }
+    // insertion by certified comparison: a before b in one half when b is counter-clockwise
+    // of a; r0 first
+    let mut sorted: Vec<(u8, Ray, IP)> = Vec::with_capacity(keyed.len());
+    for (k, item) in keyed.into_iter().enumerate() {
+        let mut at = sorted.len();
+        if k > 0 {
+            for (i, other) in sorted.iter().enumerate().skip(1) {
+                let before = if item.0 == other.0 {
+                    match item.2.cross(other.2) {
+                        c if c.pos() == Verdict::Yes => true,
+                        c if c.neg_sign() == Verdict::Yes => false,
+                        _ => return Err(undecided()),
+                    }
+                } else {
+                    item.0 < other.0
+                };
+                if before {
+                    at = i;
+                    break;
+                }
+            }
+        }
+        sorted.insert(at, item);
+    }
+    Ok(sorted.into_iter().map(|(_, r, _)| r).collect())
+}
+
+/// Whether the loops through `pinches` touch as a tree: no two loops are joined by more than
+/// one chain of pinches (a ring of touching loops, or two loops touching twice, cuts the
+/// region in two). Returns the first pinch that closes a ring.
+pub(crate) fn ring(loops: &[&[Segment]], pinches: &[Point2]) -> Option<Point2> {
+    let mut parent: Vec<usize> = (0..loops.len()).collect();
+    let root = |parent: &[usize], mut k: usize| {
+        while let Some(&p) = parent.get(k) {
+            if p == k {
+                break;
+            }
+            k = p;
+        }
+        k
+    };
+    for &p in pinches {
+        let through: Vec<usize> = loops
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.iter().any(|s| s.start() == p))
+            .map(|(i, _)| i)
+            .collect();
+        let Some((&first, rest)) = through.split_first() else {
+            continue;
+        };
+        for &other in rest {
+            let (a, b) = (root(&parent, first), root(&parent, other));
+            if a == b {
+                return Some(p);
+            }
+            if let Some(slot) = parent.get_mut(a.max(b)) {
+                *slot = a.min(b);
+            }
+        }
+    }
+    None
+}
