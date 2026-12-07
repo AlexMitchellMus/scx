@@ -1995,16 +1995,15 @@ fn a_rail_run_on_across_a_periodic_net_s_end_stays_on_it() {
 /// planar loop of B-spline, arc and line walls, whose walls meet at sharp side edges 3.4e-3
 /// degrees apart at eight of its seventeen vertices. The pin joins the rounds across those
 /// edges (`blend_corner::join_gap`, the over side) on the first round's section
-/// (`FilletBrep::calc_join_section`); scx now plans the same Join and cuts the second round by
+/// (`FilletBrep::calc_join_section`); scx plans the same Join and cuts the second round by
 /// that section's plane. The cut leaves the rail through the side edge tangent to the round
-/// net's domain side, and runs past it, where the net's box ends: the rib is not found there
-/// (`geom_rib_needs_general`), the same rank as main's refusal. Widening the box past the
-/// net's domain built this case but broke the window-rim cases (`pt-5a69`, `pt-a07a`), which
-/// main builds (12-07 ruling); the net-extension rib is row PF1671. When PF1671 lands, this
-/// case builds at the pin's volume (`fillets_pin_tests_pin.txt`, f64 bits 40dcaabf377703a9,
-/// 29354.987760308813) and this test changes with it.
+/// net's domain side; it is traced on the net continued past that side (row PF1671), so the
+/// loop is one closed chain of seventeen links. It builds as a solid, its volume the pin's to
+/// rounding (the pin's recorded volume, `fillets_pin_tests_pin.txt`).
 #[test]
-fn the_grazing_near_straight_corner_waits_for_the_net_extension_rib() {
+fn the_grazing_near_straight_corner_joins_across_its_sharp_side_edges() {
+    // the pin's volume for this case (`fillets_pin_tests_pin.txt`, f64 bits 40dcaabf377703a9)
+    const PIN: f64 = 29_354.987_760_308_813;
     let dir = pt_corpus();
     if !dir.is_dir() {
         return;
@@ -2012,12 +2011,36 @@ fn the_grazing_near_straight_corner_waits_for_the_net_extension_rib() {
     let cs = calls_in(&dir, |n| n.contains("pt-63b3a26ffac56e55"));
     let c = cs.first().expect("the case is in the pin tests' corpus");
     let land = scx_run(c);
-    assert_eq!(land.category(), "unsupported", "{}", land.why());
-    assert!(
-        land.why().contains("geom_rib_needs_general"),
-        "{}",
-        land.why()
-    );
+    let Land::Built {
+        volume, contract, ..
+    } = &land
+    else {
+        panic!("{} {}", land.category(), land.why());
+    };
+    assert_eq!(contract, &Ok(()));
+    let v = volume.clone().expect("the volume");
+    assert!((v - PIN).abs() <= 1e-9 * PIN, "{v} against the pin's {PIN}");
+}
+
+/// Row PF1671: the window rims `pt-5a695c98decf372e` and `pt-a07a0ddc624c7b7e`, whose rounds
+/// join on a plane cut that grazes the net's domain side as 63b3's does. Over a box widened
+/// past the net's domain with the net read there as it is, their cut was unresolved
+/// (`geom_rib_trace`); on the net continued over the box they build, as on main.
+#[test]
+fn the_window_rims_join_on_the_continued_net() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    for name in ["pt-5a695c98decf372e", "pt-a07a0ddc624c7b7e"] {
+        let cs = calls_in(&dir, |n| n.contains(name));
+        let c = cs.first().expect("the case is in the pin tests' corpus");
+        let land = scx_run(c);
+        let Land::Built { contract, .. } = &land else {
+            panic!("{name}: {} {}", land.category(), land.why());
+        };
+        assert_eq!(contract, &Ok(()), "{name}");
+    }
 }
 
 /// The pin's own test (`arguments_are_checked_before_the_kernel`) gives one edge two sizes and

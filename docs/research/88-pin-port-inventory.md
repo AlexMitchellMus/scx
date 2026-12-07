@@ -50786,3 +50786,44 @@ not a retry; the first-span cut is step control on a stated bound, ruled 12-07).
 sampled: no new sites; bulge48/48.05/48.11 now owe `RibTrace`; d0.002 and 629037fc drop theirs.
 slow-downs: 1a20 1.75x (Behind run-on); 7cb8 builds at 81.8G against main's 4.86G refusal.
 solidcore bugs: none.
+
+## blend-rib1 port slice 1 as built (PF1671, 12-06): the Join's plane cut on the continued net
+
+Stacked on blend-split-a7 (PF1613 route B). The Join across a sharp side edge cuts the second
+round by the first round's section plane (`EndAt::JoinCut`). The cut leaves the rail through
+the side edge tangent to the net's `u` side. a7 dropped `join_box`'s widening of the box past
+the net's domain, because over that box the net was read past its knots as it stands and the
+plane cut of the window rims (`pt-5a69`, `pt-a07a`) came back `SsiError::Unresolved`; 63b3 then
+refused (`geom_rib_needs_general`).
+
+- `geom::join_box` is back, and the net is now continued over the widened box
+  (`scx_surface::extend`, the end pieces' own polynomials, unchanged on the domain) before the
+  cut is traced. 63b3 builds at the pin's volume (within 1e-9 relative); 5a69 and a07a stay
+  built (MitreNet, as on main). Every JoinCut rib on 63b3 is certified (Krawczyk, bounds
+  1.9e-7 to 2.0e-7); its pcurves on the round stay within the net's domain up to rounding
+  (least `u` -2.2e-16), so the continuation only gives the intersector room at the side.
+- Probe (26 PF1613 cases, against the a7 tree): only 63b3 moves (unsupported -> built).
+  Padding the box by `padded` instead of the spread lost 20fd, so the spread stays.
+- Why the rails' spread is room enough (argued, not proved): the cut runs from one rail's end
+  to the other's in the section plane, and those ends differ along the spine by the spread,
+  which is first order in the angle between the plane and the net's `u` section at the side.
+  The cut's run past the side is the plane's sag against that section over the cut, second
+  or higher order in the same angle, so it lies inside the spread for the small angles a Join
+  is planned for. Measured on 63b3: the least `u` of every JoinCut is -2.2e-16 against spreads
+  of 2.9e-5 to 1.1e-4. A proof would bound the cut's `u` range directly: an interval bound of
+  the plane's signed distance over the net's strip `[side - spread, side]` showing no zero past
+  the cut's end (or the traced branch's certificate box staying off the widened side),
+  refusing typed where it does not hold.
+- Tests: `the_grazing_near_straight_corner_joins_across_its_sharp_side_edges` (63b3 built at
+  the pin's volume, restored from a7's waiting form) and new
+  `the_window_rims_join_on_the_continued_net` (5a69, a07a built, contract met).
+
+**Mapping.** `FilletBrep::calc_join_section` (+ `_with_live_solvers`) -> `scx_blend::trace::join_plane`
++ `Run::crossings` + geom `EndAt::JoinCut` on the continued net (whole).
+
+retries: none (the continued net is the route chosen up front for every JoinCut; no fallback).
+slow-downs: the JoinCut end now builds the net's continuation and traces over a box wider by
+the rails' spread (see the slice report for counts).
+sampled: none new.
+pin-shape: none.
+solidcore bugs: none.

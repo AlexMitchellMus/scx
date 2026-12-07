@@ -479,7 +479,7 @@ pt-63399ac11eec887d#0 built - pin=built -
 pt-6354e707a18c257a#0 built - pin=built -
 pt-6386c742fdf3d780#0 built - pin=built -
 pt-63936ff742666b68#0 built - pin=built -
-pt-63b3a26ffac56e55#0 unsupported - pin=built BL7n: geom_rib_needs_general
+pt-63b3a26ffac56e55#0 built sampled pin=built owed=TraceContraction
 pt-6400d41748114592#0 built - pin=built -
 pt-641ebe9be4ffa493#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [0.12500009543572432, 0.12500009543572432]: the ends are not increasing and finite)
 pt-64d300740cfa1179#0 refused - pin=refused blend_too_large
