@@ -51564,3 +51564,28 @@ pin-shape: none.
   closed-form speed bound per open conic edge.
 - Tests: `tests/unmeshed.rs` `narrow_chamfers_at_the_display_tolerance_are_drawn_whole`, both
   at SolidCraft's display tolerance: whole, every face accounted, the cone within the chord.
+
+## PF1715 as built (12-07, blend-determ1 slice 1)
+
+No order or shared-state dependence found: the rows reported as drift were stale count lines,
+not results that change with what ran before. Reproduced on main cdf7a9acc: fillets corpus
+filtered to each case (twice each), two full runs, and three blesses of both fillets count files
+in one process (both progress tests side by side): every run gives the same lines, bit for bit
+(volume and work), and the blesses leave both count files unchanged. 15858#4 lands
+`built -` (certified, V 57992.336291, w 5432) and 16654#12 `built sampled owed=RailEnd`
+(V 315265.443867, w 25658) in every run; both lines were last moved by BPT6-1 (PF1602,
+775ae2597), which explains branches based before it seeing TraceAtSeam/RibTrace. pt-629037fc
+lands `built -` in every bless. Kernel search: no static or hash-ordered state, and no
+pointer-keyed cache, reaches a blend (per-body `OnceLock` cells only; `Recent` in
+scx-mass keys borrowed curves for its own lifetime).
+booleans count: two lines stale on main, the same in two full blesses and two filtered runs,
+blessed: `17346-drafted-wall-near-miss-r5-over-r2-refused#2` unsupported (extrude draft) ->
+built unchecked: the subtract of the 5-degree drafted pocket from the box gives V
+14169.874482888, the closed form 16000 - (2000 - 2000 t + 2000 t^2 / 3), t = tan 5 deg, is
+14169.874482888146 (the pin's driver does not run the step); `3897-sweep-ring-along-a-short-arc-
+joined-to-a-collar#6` sampled RunAlongSampled -> truth+pin (certified, the pin's volume and the
+truth). Moving merges not bisected (taper and sweep slices after 741b961bd / 795fe3f1b).
+Test added: scx-difftest t_fillets `a_call_lands_the_same_after_other_calls_as_alone` (both
+calls alone, then in the same run after the corpus's first calls and each other; Land
+equal bit for bit). None removed. sampled: none. retries: none. slow-downs: none (test and
+count file only). solidcore bugs: none. pin-shape: none.
