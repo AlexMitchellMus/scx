@@ -156,3 +156,14 @@ fn rounds_on_both_walls_end_on_the_ceiling_apart() {
     walls.extend(wall_edges(&b, 7.0));
     builds_as_the_pin(&b, walls, 1.0, 8701.951784833760);
 }
+
+/// At 1.44 the two-piece wall's links have their wall foot above the ceiling at their
+/// middles and quarters: each is marched from the join at the seam, where both feet are on
+/// their faces (the pin traces the chain as one from its end section).
+#[test]
+fn rounds_on_both_walls_build_at_the_largest_size_the_pin_builds() {
+    let b = body();
+    let mut walls = wall_edges(&b, -7.0);
+    walls.extend(wall_edges(&b, 7.0));
+    builds_as_the_pin(&b, walls, 1.44, 8676.485289841305);
+}
