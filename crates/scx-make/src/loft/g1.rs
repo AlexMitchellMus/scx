@@ -55,7 +55,7 @@ use scx_planar::Segment;
 use scx_surface::net_turns_back;
 
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Grid, finish_solid};
+use super::grid::{Flat, Grid, finish_solid};
 use super::nurbs;
 use super::section::{
     Holds, Matched, Section, area_centroid, matched, middle, piece_sources, pieces_in,
@@ -127,7 +127,7 @@ pub fn loft_sheet_planar_g1(
         across: false,
         shift: 0,
         points: points(&skin, [true, false], res),
-        flat: Some(res),
+        flat: Flat::Sheet(res),
     }
     .write(&mut asm)?;
     let body = finish_solid(asm)?;

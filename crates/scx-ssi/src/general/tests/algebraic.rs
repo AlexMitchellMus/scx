@@ -11,7 +11,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Sphere, Surface, Torus};
 
-use super::super::algebraic::{Fitted, monomials, null_vector};
+use super::super::algebraic::{Fitted, Fitter, monomials, null_vector};
 use super::super::field::periods;
 use super::super::{OnSurface, intersect, intersect_sampled};
 
@@ -310,4 +310,44 @@ fn a_touch_against_a_fitted_form_lies_on_both_patches() {
             }
         }
     }
+}
+
+/// The strided rows a fit reads first (SD48) have the bits of every cell's rows taken a
+/// stride at a time, at each degree, on a patch of many cells (a NURBS torus, its knots
+/// refined: stride above one): the cells holding them are raised a degree short, each row's
+/// coefficient of the last product read alone. And the fit still finds the torus's form.
+#[test]
+fn the_strided_rows_read_alone_are_every_cells_rows_a_stride_apart() {
+    let f = frame();
+    let tor = Surface::Torus(Torus::new(f, mm(3.0), mm(1.25), Sense::Forward).unwrap());
+    let e = Extent2d::from_bounds(0.05, 0.1, 0.7, 0.9).unwrap();
+    let n = tor.to_nurbs(&e).unwrap();
+    let ks: Vec<f64> = (1..6).map(|k| f64::from(k) / 6.0 + 0.013).collect();
+    let refined =
+        |n: &scx_nurbs_surface::NurbsSurface<3>, axis| -> scx_nurbs_surface::NurbsSurface<3> {
+            let (a, b) = n.knot_vector(axis).ends();
+            ks.iter().fold(n.clone(), |m, k| {
+                m.insert_knot(axis, a + (b - a) * k, 1).unwrap()
+            })
+        };
+    let n = refined(
+        &refined(&n, scx_nurbs_surface::ParamAxis::U),
+        scx_nurbs_surface::ParamAxis::V,
+    );
+    let (u0, u1) = n.knot_vector(scx_nurbs_surface::ParamAxis::U).ends();
+    let (v0, v1) = n.knot_vector(scx_nurbs_surface::ParamAxis::V).ends();
+    let s = Surface::Nurbs(std::sync::Arc::new(n));
+    let e = Extent2d::from_bounds(u0, v0, u1, v1).unwrap();
+    for degree in 1..=4 {
+        let (some, every, stride) = Fitter::strided_both_ways(&s, &e, degree).unwrap();
+        assert!(stride > 1, "degree {degree}: stride {stride}");
+        assert_eq!(some.len(), every.len());
+        for (a, b) in some.iter().zip(&every) {
+            assert_eq!(a.len(), b.len(), "degree {degree}");
+            for (x, y) in a.iter().zip(b) {
+                assert_eq!(x.to_bits(), y.to_bits(), "degree {degree}: {x} vs {y}");
+            }
+        }
+    }
+    fits(&s, &e, 4);
 }

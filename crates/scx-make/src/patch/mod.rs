@@ -685,6 +685,15 @@ pub enum PatchUnsupported {
         /// Whether the patch folds.
         folded: bool,
     },
+    /// A loop [`iso_fill`] has no layout for here: three corners (the pin's pole patch), a
+    /// side of several edges between corners, or a loop of fewer than three corners not in
+    /// four pieces (the pin's ring takes four); the sides given and the corners among them.
+    IsoLayout {
+        /// The sides given.
+        sides: usize,
+        /// The vertices where the loop turns by more than the corner turn.
+        corners: usize,
+    },
 }
 
 /// Why no patch was made.
@@ -794,6 +803,7 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::MatchShort { .. }) => "patch_match_short",
             Self::Unsupported(PatchUnsupported::PointsOff { .. }) => "patch_points_off",
             Self::Unsupported(PatchUnsupported::IsoShort { .. }) => "patch_iso_short",
+            Self::Unsupported(PatchUnsupported::IsoLayout { .. }) => "patch_iso_layout",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",
@@ -855,7 +865,7 @@ pub use gordon::{
     GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,
     gordon_across, loft_curves,
 };
-pub use iso::{IsoAchieved, IsoFaces, IsoSpec, MAX_ISO_SPANS, iso_fill};
+pub use iso::{IsoAchieved, IsoFaces, IsoLayout, IsoSpec, MAX_ISO_SPANS, iso_fill};
 pub use matched::{
     Across as MatchedAcross, FADE_SHARE, MAX_FILL_POINTS, MAX_MATCHED_SPANS, MatchedFill,
     MatchedSpec, Station as MatchedStation, StationsFn as MatchedStationsFn, fill_matched,

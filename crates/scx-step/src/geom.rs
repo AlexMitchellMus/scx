@@ -2114,6 +2114,83 @@ mod tests {
         );
     }
 
+    /// Rows with no support (iges correct rows): u knots `1` written `3 + k` times put `k`
+    /// rows inside the break whose basis functions vanish; they are dropped exactly, here far
+    /// from the joint (the pin's mean would take them in), and the break joins as written.
+    #[test]
+    fn rows_without_support_are_dropped_and_the_break_joins_exactly() {
+        for extra in [1, 2] {
+            let mut b = broken_sheet(0.0);
+            for i in 0..extra {
+                let far = 50.0 + f64::from(i);
+                b.points
+                    .insert(3, vec![[far, far, far], [far, 1.0 + far, -far]]);
+            }
+            b.u_multiplicities = vec![3, 3 + extra as usize, 3];
+            let mut rec = Recognize {
+                accuracy: accuracy(1e-3),
+                budget: &mut Budget::unlimited(),
+                stop: &Stop::new(),
+            };
+            let (s, dev) = surface(&geom::Surface::BSpline(Box::new(b.clone())), &mut rec).unwrap();
+            assert_eq!(dev, None, "{extra}");
+            let Surface::Nurbs(n) = &s else {
+                panic!("{s:?}")
+            };
+            assert_eq!(
+                n.knot_vector(ParamAxis::U).knots(),
+                &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]
+            );
+            let Surface::Nurbs(plain) = sheet_surface(0.0, 1e-3).unwrap().0 else {
+                panic!()
+            };
+            assert_eq!(n.points(), plain.points(), "{extra}");
+            assert_eq!(
+                knots_joined(&geom::Surface::BSpline(Box::new(b)), accuracy(1e-3)),
+                Some(KnotsJoined {
+                    count: 1,
+                    moved: Length::ZERO
+                })
+            );
+        }
+    }
+
+    /// Lines with no support on an edge curve (iges correct rows): a linear curve with knot `1`
+    /// three times holds one line that never reaches it; dropped, the break of equal points
+    /// joins exactly. With the points either side apart it stays the multiplicity refusal.
+    #[test]
+    fn a_curve_line_without_support_is_dropped() {
+        let curve = |bump: f64| geom::BSplineCurve {
+            degree: 1,
+            points: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [5.0, 1.0, 0.0],
+                [1.0, bump, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
+            weights: None,
+            knots: vec![0.0, 1.0, 2.0],
+            multiplicities: vec![2, 3, 2],
+            form: CurveForm::Unspecified,
+            closed: Logical::Unknown,
+            self_intersect: Logical::Unknown,
+            knot_spec: KnotSpec::Unspecified,
+        };
+        let joined = nurbs_curve(&curve(0.0)).unwrap();
+        assert_eq!(joined.knot_vector().knots(), &[0.0, 0.0, 1.0, 2.0, 2.0]);
+        assert_eq!(
+            joined.points(),
+            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]
+        );
+        assert!(matches!(
+            nurbs_curve(&curve(1e-9)),
+            Err(NotMade::Bad(GeomCause::Curve(CurveError::Nurbs(
+                NurbsError::Multiplicity { .. }
+            ))))
+        ));
+    }
+
     /// PF1637: an edge curve's break joins only where its two points are one (an edge has no
     /// deviation to carry a move); any other break is refused as multiplicity.
     #[test]
