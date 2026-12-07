@@ -2002,3 +2002,154 @@ fn an_l_of_sheets_has_its_right_angle_and_a_flat_sheet_none() {
         );
     });
 }
+
+// ---- shaped ends on a T of sheets (#18495, TG36) -----------------------------------------
+
+/// A T of sheets on the z axis: the right flange (the plane y = 0 over x from 0 to 10), the
+/// stem (x = 0 over y from 0 to 10) and a quarter circle arm leaving the joint along -x
+/// (centre (0, -10), radius 10, from 90 to 180 degrees), each `LENGTH` long. A stitch does
+/// not build an edge of three fins, so the sheets are the three faces kept of a square block
+/// in the first quadrant and a quarter-disc block in the third, touching only along the z
+/// axis (as `blocks_on_a_line`), every other face taken away. Returns the body, the joint
+/// edge and the flange, stem and arm faces.
+fn tee_of_sheets() -> (Brep, EdgeId, [FaceId; 3]) {
+    let doc = Document::default();
+    let prism = |outer: Vec<Segment>| {
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(Length::ZERO, mm(LENGTH)),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let block = prism(vec![
+        line(p(0.0, 0.0), p(10.0, 0.0)),
+        line(p(10.0, 0.0), p(10.0, 10.0)),
+        line(p(10.0, 10.0), p(0.0, 10.0)),
+        line(p(0.0, 10.0), p(0.0, 0.0)),
+    ]);
+    let sector = prism(vec![
+        Segment::arc(p(0.0, -10.0), p(0.0, 0.0), p(-10.0, -10.0), Sense::Forward),
+        line(p(-10.0, -10.0), p(0.0, -10.0)),
+        line(p(0.0, -10.0), p(0.0, 0.0)),
+    ]);
+    let both = scx_boolean::boolean(
+        &block,
+        &sector,
+        scx_boolean::BooleanOp::Union,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let joint = edge_at(&both, 0.0, 0.0);
+    assert_eq!(both.edge(joint).unwrap().uses().len(), 4);
+    // the plane face of the block holding `at` in its plane `axis` (the plane's normal) and
+    // reaching out to `far`
+    let flat = |at: Point3, axis: Vec3, far: Point3| {
+        both.faces()
+            .find(|f| {
+                let Surface::Plane(pl) = f.surface() else {
+                    return false;
+                };
+                (at - pl.frame().origin())
+                    .dot(pl.frame().z().as_vec())
+                    .abs()
+                    < 1e-9
+                    && pl.frame().z().as_vec().dot(axis).abs() > 1.0 - 1e-9
+                    && f.uses().any(|u| {
+                        let q = u.start().point();
+                        (q.x - far.x).abs() < 1e-9 && (q.y - far.y).abs() < 1e-9
+                    })
+            })
+            .unwrap()
+            .id()
+    };
+    let right = flat(Point3::ORIGIN, Vec3::Y, Point3::new(10.0, 0.0, 0.0));
+    let stem = flat(Point3::ORIGIN, Vec3::X, Point3::new(0.0, 10.0, 0.0));
+    let curved = both
+        .faces()
+        .find(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    let others: Vec<FaceId> = both
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| ![right, stem, curved].contains(f))
+        .collect();
+    let t = scx_local::remove_faces(&both, &others, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .done
+        .body;
+    assert_eq!(t.faces().count(), 3);
+    (t, joint, [right, stem, curved])
+}
+
+/// The pin's `shaped_ends_read_only_the_bead_s_two_faces`: on a T of sheets whose left arm is
+/// a quarter circle leaving the joint along -x, tapered and rounded ends build between the
+/// flange and the stem (either first) with the curved arm not one of the bead's faces, in the
+/// right angle (x, y > 0). The volumes are the closed forms of the square corner's shaped
+/// ends (the bead is the same right triangle of legs 4 over the two spans): a taper holds
+/// `A (l - 4H/3)` of a span of length `l` with `H = 4 / sqrt 2` the bead's height, a round
+/// `A (l - 2R/3)` with `R = 4`, `A = 8` (the rounded ends' nets hold to 0.01 mm, sampled, as
+/// `rounded_ends_take_two_thirds_of_their_zone` allows). With the curved arm named, a shaped
+/// end is the leg law's on any joint: the bead is built sound, or refused for another reason
+/// than its ends. The pin's check read every face of the joint, so the curved arm refused the
+/// planes' bead too.
+#[test]
+fn shaped_ends_read_only_the_bead_s_two_faces() {
+    let (t, joint, [right, stem, curved]) = tee_of_sheets();
+    let spans = [(0.1, 0.4), (0.6, 0.95)];
+    let lengths: f64 = spans.iter().map(|(a, b)| (b - a) * LENGTH).sum();
+    let height = 4.0 / f64::sqrt(2.0);
+    for (ends, want, rel) in [
+        (BeadEnd::Taper, 8.0 * (lengths - 8.0 * height / 3.0), 1e-5),
+        (BeadEnd::Round, 8.0 * (lengths - 4.0 * 4.0 / 3.0), 3e-4),
+    ] {
+        let run = BeadRun::new(&spans, [ends; 2]).unwrap();
+        for pair in [[right, stem], [stem, right]] {
+            let j = Joint {
+                edge: joint,
+                legs: legs(4.0, 4.0),
+                along: Some(pair[0]),
+                across: Some(pair[1]),
+            };
+            let b = run_along(&t, j, Crown::Flat, &run)
+                .unwrap_or_else(|e| panic!("{ends:?}, {pair:?}: {e}"));
+            assert_solid(&b.done.body);
+            close(volume(&b.done.body), want, rel);
+            assert!(
+                all_vertices(&b.done.body, |q| q.x > -1e-9 && q.y > -1e-9),
+                "{ends:?}, {pair:?}: off its corner"
+            );
+            assert!(b.faces.ends.is_empty(), "no caps at shaped ends");
+        }
+        let j = Joint {
+            edge: joint,
+            legs: legs(4.0, 4.0),
+            along: Some(curved),
+            across: Some(stem),
+        };
+        match run_along(&t, j, Crown::Flat, &run) {
+            Ok(b) => {
+                println!("{ends:?} between the curved arm and the stem: built");
+                assert_solid(&b.done.body);
+                assert!(volume(&b.done.body) > 0.0, "{ends:?}");
+            }
+            Err(e) => {
+                println!("{ends:?} between the curved arm and the stem: refused, {e:?}");
+                assert!(
+                    !matches!(
+                        e,
+                        BeadError::Refused(
+                            BeadRefusal::EndCutsFace { .. } | BeadRefusal::SpanShort { .. }
+                        )
+                    ),
+                    "{ends:?}: a shaped end refused for its ends: {e:?}"
+                );
+            }
+        }
+    }
+}

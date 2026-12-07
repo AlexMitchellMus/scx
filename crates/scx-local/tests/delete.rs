@@ -1473,3 +1473,82 @@ fn a_window_under_its_plate_s_top_deleted_closes() {
     let done = healed(&body, &gone, (60.0 * 35.0 - sag) * 10.0);
     assert_eq!(counts(&done.body), [8, 18, 12]);
 }
+
+/// A plate of radius 20 (z from -10 to 0) carrying a ball of radius 8 (its upper part, centre
+/// on the plate's top, cut flat at `top` when given, else whole to its pole), the corner
+/// between them rounded by a fillet of radius 1: the fillet's circle is tangent to the plane
+/// at x = sqrt(80) and to the ball at 8/9 of its centre (sqrt(80), 1). The body, the fillet's
+/// face and the sharp body's volume (the plate and the ball's part over the plane, a cap of
+/// height `h`: `pi (64 h - h^3 / 3)`).
+fn ball_on_a_plate_rounded(top: Option<f64>) -> (Brep, Vec<FaceId>, f64) {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let c = 80f64.sqrt();
+    let touch = p(c * 8.0 / 9.0, 8.0 / 9.0);
+    let mut segs = vec![
+        Segment::line(p(0.0, -10.0), p(20.0, -10.0)),
+        Segment::line(p(20.0, -10.0), p(20.0, 0.0)),
+        Segment::line(p(20.0, 0.0), p(c, 0.0)),
+        Segment::arc(p(c, 1.0), p(c, 0.0), touch, Sense::Reversed),
+    ];
+    let h = top.unwrap_or(8.0);
+    let rim = p((64.0 - h * h).max(0.0).sqrt(), h);
+    segs.push(Segment::arc(p(0.0, 0.0), touch, rim, Sense::Forward));
+    if top.is_some() {
+        segs.push(Segment::line(rim, p(0.0, h)));
+    }
+    segs.push(Segment::line(p(0.0, h), p(0.0, -10.0)));
+    let body = turned(segs, 0.0);
+    let round = tori(&body);
+    let pi = std::f64::consts::PI;
+    (
+        body,
+        round,
+        pi * 400.0 * 10.0 + pi * (64.0 * h - h * h * h / 3.0),
+    )
+}
+
+/// The ball on the plate healed by deleting its fillet, to the sharp body at the closed form;
+/// with `notched`, a block over x >= 8.2, |y| <= h, z from -3 to 0.5 taken first, which bites
+/// the fillet and the plate and leaves the ball whole: the sharp body less the notch's part
+/// of the plate, `3 (h sqrt(400 - h^2) + 400 asin(h / 20) - 16.4 h)`.
+fn ball_round_deleted(top: Option<f64>, notched: bool) {
+    let (part, round, sharp) = ball_on_a_plate_rounded(top);
+    assert_eq!(round.len(), 1, "{round:?}");
+    if !notched {
+        healed(&part, &round, sharp);
+        return;
+    }
+    for h in [0.3, 0.8] {
+        let notch = block_at([8.2, -h, -3.0], [30.0, 2.0 * h, 3.5]);
+        let body = combine(&part, &notch, BooleanOp::Subtract);
+        let round = tori(&body);
+        assert_eq!(round.len(), 1, "{h}");
+        let slot =
+            3.0 * (h * (400.0 - h * h).sqrt() + 400.0 * scx_num::fmath::asin(h / 20.0) - 16.4 * h);
+        let done = healed(&body, &round, sharp - slot);
+        assert!(tori(&done.body).is_empty(), "{h}");
+    }
+}
+
+/// PF645, a round between a ball and a plane (#23106's heal against a sphere neighbour, which
+/// `clears` takes as a convex one), the ball cut flat at 7 so its face has no pole: the
+/// fillet deleted gives the sharp ball on the plate at the closed form.
+#[test]
+fn a_round_between_a_flat_topped_ball_and_a_plane_deleted_gives_the_sharp_ball_on_the_plate() {
+    ball_round_deleted(Some(7.0), false);
+}
+
+/// The same with the ball whole to its pole.
+#[test]
+fn a_round_between_a_ball_to_its_pole_and_a_plane_deleted_gives_the_sharp_ball_on_the_plate() {
+    ball_round_deleted(None, false);
+}
+
+/// A notch biting the fillet (its wall x = 8.2 cuts the round, 0.4 high there): refused
+/// `Unsupported(MixedLoops)` for the flat-topped ball, and the same for a cylinder boss
+/// of radius 8 with a fillet 1 (its notch at x = 9.2 and 10.5, clear of the round, heals).
+#[test]
+#[ignore = "PF1744"]
+fn a_notch_in_a_round_between_a_ball_and_a_plane_deleted_gives_the_sharp_notched_body() {
+    ball_round_deleted(Some(7.0), true);
+}
