@@ -24,6 +24,7 @@
 //! the pin's are wrong (`pin_defects` in `scx-difftest`).
 
 use core::fmt;
+use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use scx_num::consts::ELEVATION_ERROR;
@@ -221,6 +222,22 @@ impl<const D: usize> NurbsCurve<D> {
     #[must_use]
     pub const fn is_rational(&self) -> bool {
         self.rational.is_some()
+    }
+
+    /// The same curve with its weights multiplied by the power of two that brings the largest
+    /// into `[1, 2)` ([`weights_near_one`]): the curve itself where they are already so (or it
+    /// is not rational); `None` where the scaling is not exact.
+    #[must_use]
+    pub fn weights_near_one(&self) -> Option<Cow<'_, Self>> {
+        let Some(weights) = self.weights() else {
+            return Some(Cow::Borrowed(self));
+        };
+        match weights_near_one(weights)? {
+            Cow::Borrowed(_) => Some(Cow::Borrowed(self)),
+            Cow::Owned(scaled) => Self::new(self.knots.clone(), self.points.clone(), Some(scaled))
+                .ok()
+                .map(Cow::Owned),
+        }
     }
 
     /// The point `C(u)`, on the piece `side` picks at a knot ([`Approach`]).
@@ -896,6 +913,41 @@ impl<const D: usize> fmt::Display for NurbsCurve<D> {
             self.points.len()
         )
     }
+}
+
+/// `weights` multiplied by the power of two that brings the largest into `[1, 2)`. A rational
+/// curve's or surface's points do not change when every weight is scaled alike, and a power
+/// of two scales exactly, so every product and quotient of the homogeneous arithmetic is the
+/// same to the bit but for overflow and underflow, which weights near one keep away from
+/// (weights near `1e306` put the homogeneous points near `f64::MAX`, and the derivatives'
+/// sums overflow). The weights themselves where the largest is already in `[1, 2)`; `None`
+/// where they are not all positive and finite or the scaling is not exact (a weight would
+/// underflow).
+#[must_use]
+pub fn weights_near_one(weights: &[f64]) -> Option<Cow<'_, [f64]>> {
+    let w_max = weights.iter().fold(0.0_f64, |m, &w| m.max(w));
+    if !(w_max.is_finite() && w_max > 0.0) {
+        return None;
+    }
+    let mut s = 1.0_f64;
+    while w_max * s >= 2.0 {
+        s *= 0.5;
+    }
+    while w_max * s < 1.0 {
+        s *= 2.0;
+    }
+    if s == 1.0 {
+        return Some(Cow::Borrowed(weights));
+    }
+    let mut scaled = Vec::with_capacity(weights.len());
+    for &w in weights {
+        let t = w * s;
+        if !(t.is_finite() && t >= f64::MIN_POSITIVE && t / s == w) {
+            return None;
+        }
+        scaled.push(t);
+    }
+    Some(Cow::Owned(scaled))
 }
 
 #[cfg(test)]

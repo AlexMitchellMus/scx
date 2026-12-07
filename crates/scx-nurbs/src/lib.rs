@@ -92,7 +92,7 @@ pub use basis::{Basis, BasisDerivs, BasisJet};
 pub use coarse::Coarse;
 pub use compatible::mapped_parameter;
 pub use conic::{CircularArc, ConicDegree, ConicError, EllipseAngle, EllipticalArc};
-pub use curve::NurbsCurve;
+pub use curve::{NurbsCurve, weights_near_one};
 pub use curves::{CompatibleCurves, Homogeneous};
 pub use error::NurbsError;
 pub use knots::{Approach, KnotVector};

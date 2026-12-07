@@ -861,6 +861,10 @@ fn nurbs(
     need: &Need,
     budget: &mut Budget,
 ) -> Result<Plan, TessError> {
+    // The bounds read the same curve with its weights near one: the same to the bit but
+    // where huge weights overflow its derivatives' sums (PF1833).
+    let near_one = curve.weights_near_one();
+    let curve = near_one.as_deref().unwrap_or(curve);
     if let Some(c) = curve.coarsened(grid::MERGE * need.chord) {
         let read = Need {
             chord: need.chord - 2.0 * c.gap,

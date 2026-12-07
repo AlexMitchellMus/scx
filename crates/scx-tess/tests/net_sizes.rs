@@ -260,9 +260,9 @@ fn a_net_over_weights_of_1e300_builds() {
 
 /// The pin's `huge_homogeneous_control_points_with_small_geometry_build` as it is: weights of
 /// 1e306, the weighted points near 6e307 (1e306 below `f64::MAX`'s 1.8e308), geometry still
-/// small. The pin builds it; the mesher refuses with `Unsupported(NoBound)` on the first edge.
+/// small. The pin builds it, and so does the mesher: its bounds read the net and its edges with
+/// the weights scaled near one, exactly (PF1833; before, the first edge refused `NoBound`).
 #[test]
-#[ignore = "PF1833"]
 fn a_net_of_huge_homogeneous_coordinates_over_small_geometry_builds() {
     assert_builds_over_weights_of(1e306);
 }
