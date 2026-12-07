@@ -54840,3 +54840,11 @@ Refusals: the pin refuses 9 faces by its chamfer heuristics, in `delete_fillet_c
 Not portable: the pin's unit tests of the classifier's internals (`a_box_edge_chamfer_has_its_first_and_third_edges_as_sides`, `a_frustum_top_is_ambiguous`, `a_groove_flank_is_no_chamfer`, `profile_lines_of_the_coaxial_surfaces` and the like). scx has no classifier for them to test. The draft half of #26102 (`gusset_bracket_with_root_rounds_drafts_all_configurations`, scx-offset) goes to test-gaps.
 
 - sampled: none. retries: none (no code changed). slow-downs: none (no code changed). solidcore bugs: none (the pin's refusals are its heuristics, not wrong answers). pin-shape: none.
+
+## ledger-local-1 port slice 2 as built (12-06, area-ledger-local-2): inset-cube chamfers replayed, analytic rings owed (tests only)
+
+- The pin's `blend.fillet_removal` goldens that #17292 moved from refused to built (the 45 degree chamfer strips of `fe-inset_cube_1x1fillet`, `1x2fillet`, `1x3fillet`, `3x1fillet`, 9 faces) are replayed in `t_defeature_replay::inset_cube_chamfers_the_pin_now_removes_are_deleted`: each comes off by `delete_faces` as one face fewer, a solid, and the chamfer's prism (0.02) given back, a closed form.
+- `ext_surface_rebuild` stays partial. Its rings of cones, spheres and tori are reached by no replayed case: every `GapDoesNotClose` refusal in `t_defeature_replay` is one the pin refuses too. The ledger note holds the design (from `analytic_extended_sides`) for whoever ports them under PF1184.
+- `take_off` stays partial (annular joint closures, crossing base patches, the separated feature body, rebuild 2_2/3_3 owed under PF1184); not started in this slice.
+
+- sampled: none. retries: none (no code changed). slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
