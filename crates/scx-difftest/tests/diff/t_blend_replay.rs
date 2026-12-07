@@ -3474,8 +3474,15 @@ fn the_lobed_disc_adds_its_caps_and_names_its_fit_where_the_cap_grazes() {
 /// (bulge 49.5 to 49.9), owe the rail end's crossing (`Owed::RailEnd`) and record how far
 /// they lie from their own geometry. Main recorded the rail end's distance from the side edge
 /// it was read against, 0.2019 to 0.2656 mm, which the cap's edge spans: each lies on its
-/// edges' curves and its uses' lifts within 2.3e-10. The record holds every such distance and
-/// stays under the body's resolution.
+/// edges' curves and its uses' lifts within about 1e-9. The record holds every such distance,
+/// and each edge's own gap at the vertex is within the edge's certified bound.
+///
+/// The gap is where the rail's interpolant and the cap's section, solved on the round's net,
+/// end at the crest's station: the crest falls inside a traced span, so the gap is that span's
+/// interpolation error, as the knots fall (2.3e-10 at 49.5 on main, 1.08e-9 once the first span
+/// of a leg is cut to the tolerance, row `PF1613`). The 1e-9 cap the test held was where main's
+/// knots fell, not a kernel tolerance: it is replaced by the span's certified bound, which the
+/// rail edge records (12-07 ruling (B)). An exact station knot at the crest is row `PF1694`.
 #[test]
 fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
     let r = 0.5;
@@ -3494,6 +3501,7 @@ fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
             })
             .collect();
         assert_eq!(owing.len(), 2, "bulge {bulge}");
+        let zone = got.resolution().zone().mm();
         for v in owing {
             let acc = v.accuracy().unwrap().acc.length().mm();
             let mut gap: f64 = 0.0;
@@ -3506,7 +3514,8 @@ fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
                     if end.id() != v.id() {
                         continue;
                     }
-                    gap = gap.max((curve.point(t) - v.point()).length());
+                    // the edge's own gap at the vertex, within its certified bound
+                    let mut own = (curve.point(t) - v.point()).length();
                     for u in e.uses() {
                         let scx_brep::UseGeom::Pcurve {
                             curve: pc,
@@ -3517,8 +3526,16 @@ fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
                         };
                         let s = if k == 0 { over.min() } else { over.max() };
                         let face = got.face(u.fin().face).unwrap();
-                        gap = gap.max((face.surface().point(pc.point(s)) - v.point()).length());
+                        own = own.max((face.surface().point(pc.point(s)) - v.point()).length());
                     }
+                    let bound = e.accuracy().map_or(zone, |r| r.acc.length().mm());
+                    assert!(
+                        own <= bound,
+                        "bulge {bulge} {:?} {:?}: gap {own:e} over its bound {bound:e}",
+                        v.id(),
+                        e.id()
+                    );
+                    gap = gap.max(own);
                 }
             }
             assert!(
@@ -3526,7 +3543,6 @@ fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
                 "bulge {bulge} {:?}: gap {gap:e} over {acc:e}",
                 v.id()
             );
-            assert!(acc <= 1e-9, "bulge {bulge} {:?}: {acc:e}", v.id());
         }
     }
 }
