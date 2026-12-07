@@ -1459,3 +1459,29 @@ Main refused the first case (`PastTolerance`) at 2.538G, so the branch costs les
 **Where the time goes** (perf, one run): `SpanCertificate::bound` on the cross arcs, about 64%. The curves are refitted at a strength (the placement bends), and the certificate halves each piece between the refit's nodes until the linear correspondence is within the zone: about four halvings a piece at 32 samples a span, each with a Newton foot. The fold check (`folds::check_folds`, σ 1.3 and 2, both surfaces' Bézier patches) takes about 26%. The pin fits by sampled checks and pays for neither proof.
 
 **Ideas left** (estimates): (1) give the certificate nodes along the strand's own placement inside each piece (the map is known), not only by Newton feet: it would remove most of the halvings, perhaps half the op; (2) fewer refit knots along a family whose placement stays linear (its rows are lines here), which shrinks the fold check's patch count.
+
+### Rounds that run out where their supports turn tangent (SD177, scx-blend trace, 2026-12-07)
+
+scx `area-ledger-blend-26-1` against solidcore 303f928276: user-mode instructions on one pinned core, best of 3, the op alone (the round run less the body only opened; the pin's `fillet_edges` in a probe on the same `.smb`, r 0.5). Row PF1924, pin #24894.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| brepForFillet2 edge 5, r0.5 | 7.18G | 243.9G | 34.0 |
+| brepForFillet2 edge 7, r0.5 | 5.55G | 173.9G | 31.3 |
+
+Main refused both in the trace. Built cases that now take the changed paths, the same outcomes, user-mode instructions of the whole case (every call, records read included; scx main against this branch, best of 3, one pinned core). Two paths are new. (a) A first span toward a vanishing end whose bound passes its own reach is cut by the aim. (c) A first span refused `NoSeries` at the least step is halved:
+
+| Case | Path | main | branch | Ratio |
+|---|---|---|---|---|
+| `report-peg-concave-round-r3-then-front-round-r1-5` | (a) | 23.59G | 23.67G | 1.003 |
+| `report-peg-concave-round-then-front-round-r2` | (a) | 29.00G | 29.09G | 1.003 |
+| `t_fillets::the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc` | (a) | 83.44G | 83.61G | 1.002 |
+| `report-round-branch-tube-under-flange-ledge` | (c) | 45.42G | 47.84G | 1.053 |
+| `t_fillets::deviation::a_round_flat_on_the_plane_beside_its_knife_edge_is_meshed_again` | (c) | 37.17G | 39.58G | 1.065 |
+| `pt-62d2bfdbe5ba0d1b` (12 edges) | (c) | 92.09G | 101.90G | 1.107 |
+
+(c)'s cost is the halved first spans and the finer steps after them.
+
+**Where the time goes** (perf, edge 7): the blend net's series certification (`scx_surface::blend::net::ser`, its products and sums) about 70%, NURBS support enclosures about 10%. The march takes 8535 spans on edge 5 (477 back, 8058 on toward the vanishing end) and 4575 on edge 7, its steps shrinking toward the end where the supports turn tangent; the net is certified span by span.
+
+**Ideas left:** (1) try the closing piece (`tangent_close`) earlier, from the span bound's growth, so the march stops well short of the end; (2) a net over fewer, longer pieces of the march where the rails stay smooth.
