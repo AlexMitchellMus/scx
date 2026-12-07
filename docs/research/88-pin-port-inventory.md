@@ -53860,3 +53860,28 @@ sampled: none. retries: none (both are decided up front: the hulls are read over
 Pin mapping: none (a truth check; no ledger key moves).
 
 sampled: none. retries: none. slow-downs: none (test only; no kernel code changed). solidcore bugs: `round-fit-inside-rolling-ball`. pin-shape: none.
+
+## PF1814 as built (12-06, area-loft-start1-1): tilted squares already join as the pin's route joins them
+
+The row asked scx's loft to keep the second square's given start, as the pin's test
+`matched_sections_on_turned_planes_keep_their_starts_through_the_skin` (solidcore-ops
+tests/sweep.rs) gets from `loft_leaving` (joins 0, 1, 2, 3). Run on the pin at 303f928276, that
+answer comes only from handing `loft_leaving` the sections as drawn. Its contract is sections the
+match has paired already (`match_loft_section_runs`), and the pin's app always matches first.
+scx's `loft` is that route: the match, then the skin that keeps the match's starts. On the pin, that
+route gives:
+
+| tilted | route | joins | volume |
+|---|---|---|---|
+| 30 | match, then `loft_leaving` (default leave, strength 1.2) or `loft` | 3, 0, 1, 2 | 6135.110453162178 |
+| 40 | the same | 0, 3, 2, 1 | 4047.979631719682 |
+| 30 | match with a connector through both first corners, then `loft_leaving` | 0, -, 1, 2 | 5677.503678819661 |
+| 40 | the same | 0, 3, 2, 1 | 4047.979631719682 |
+| 30 / 40 | the sections as drawn, straight to `loft_leaving` (the pin test) | 0, 1, 2, 3 | 4144.683355792111 / 1001.833619519804 |
+
+scx gives the first four rows exactly (volumes within 1e-12), free, with a default leave and with a
+strength alike. No code changed. Making scx's loft keep the drawn start would break parity with the
+pin's match on every SolidCraft loft of turned sections. The test, now
+`squares_on_turned_planes_join_as_the_pins_match_and_skin_join_them`, holds scx to the pin's joins
+and volumes in all twelve combinations: two tilts, with and without the connector, and free, a
+default leave or strength 1.2.
