@@ -1082,6 +1082,17 @@ impl<R: Rules> Cell<'_, R> {
             Some(Err(_)) => return Err(self.stall(StallWhy::AlongRim, q, bbox)),
             None => {}
         }
+        // A square within the margin whose field is within the exact bound everywhere may
+        // hold a zero anywhere: the signs of its derivatives are the rounding's, and no graph
+        // is read from them (PF1818: a NURBS hook lying on a fitted plane read a curve across
+        // the region they share).
+        if band
+            && q.wk
+                .as_ref()
+                .is_some_and(|wk| super::field::within(&q.g, wk, self.rules.exact()))
+        {
+            return Err(self.stall(StallWhy::EdgeOn, q, bbox));
+        }
         if strict_sign(&q.g.deriv_v()).is_some() {
             return Ok((Class::Graph(true), bbox));
         }

@@ -373,6 +373,7 @@ pub(crate) fn end_of_faces(
 
 /// The bead along `asked.edge` of `body` where the edge is not a line between two planes
 /// ([`crate::bead`] says which errors).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn bead_along(
     body: &Brep,
     asked: Asked,
@@ -381,6 +382,7 @@ pub(crate) fn bead_along(
     run: &BeadRun,
     planar: Planar,
     cuts: &[WallCut],
+    carry: [f64; 2],
     cx: &Cx<'_>,
 ) -> Result<Bead, BeadError> {
     let zone = cx.doc.resolution().zone();
@@ -407,10 +409,80 @@ pub(crate) fn bead_along(
         .check(sagitta, &plan, read, &mut budget, cx)
         .map_err(|e| joint.ends_at_fit(e, sagitta, &plan, &mut budget, cx))?;
     cx.stop.check()?;
-    joint.build(sagitta, &plan, &mut budget, cx)
+    joint.build_carried(carry, sagitta, &plan, &mut budget, cx)
 }
 
 impl<'a> Joint<'a> {
+    /// [`Joint::build`] with the bead carried `by[0]` past the joint's start and `by[1]` past
+    /// its end along its own line (a mitre's, the pin's `FootBlend::carried_past`): the
+    /// stations past the joint lie on the same planes (each support's surface, over every
+    /// `uv`), so the toes there are the same plane geometry; toes and gates were checked on
+    /// the joint itself before. The spans keep their places on the joint, a span reaching an
+    /// end running on to the carried end. Nothing carried: [`Joint::build`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Joint::build`]; [`BeadUnsupported::CarriedAlongToes`] for a joint that is
+    /// closed or not straight between two planes.
+    fn build_carried(
+        &self,
+        by: [f64; 2],
+        sagitta: f64,
+        plan: &Plan,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Bead, BeadError> {
+        if by == [0.0; 2] {
+            return self.build(sagitta, plan, budget, cx);
+        }
+        let not = || BeadError::Unsupported(BeadUnsupported::CarriedAlongToes { edge: self.edge });
+        let planes = self
+            .supports
+            .iter()
+            .all(|s| matches!(s.surface, Surface::Plane(_)));
+        let interval = Extent1d::new(self.lo, self.hi).ok_or_else(not)?;
+        let approx = cx.doc.resolution().approx().mm();
+        let line = self.curve.line_within(interval, approx);
+        let (Some((start, dir)), true, false) = (line, planes, self.closed) else {
+            return Err(not());
+        };
+        if !by.iter().all(|b| b.is_finite() && *b >= 0.0) {
+            return Err(not());
+        }
+        let [before, after] = by;
+        let length = (self.curve.point(self.hi) - start).dot(dir);
+        let from = start - dir * before;
+        let total = before + length + after;
+        // unit speed: the carried line's parameter is the length from its start
+        let carried_line =
+            Curve::Line(Line::new(from, dir).map_err(|_| BeadError::Defect(BeadDefect::Frame))?);
+        let gap = self.gap();
+        let at = |t: f64| {
+            if t <= self.lo + gap {
+                0.0
+            } else if t >= self.hi - gap {
+                total
+            } else {
+                (self.curve.point(t) - from).dot(dir)
+            }
+        };
+        let within: Vec<[f64; 2]> = plan.within.iter().map(|&[a, b]| [at(a), at(b)]).collect();
+        let carried = Joint {
+            curve: &carried_line,
+            lo: 0.0,
+            hi: total,
+            closed: false,
+            breaks: vec![0.0, total],
+            within: within.clone(),
+            ..self.clone()
+        };
+        let plan = Plan {
+            within,
+            ends: plan.ends,
+        };
+        carried.build(sagitta, &plan, budget, cx)
+    }
+
     /// The joint along `asked.edge` of `body` over `chain` ([`crate::bead::reach`], its
     /// first edge `asked.edge`), its legs two distances (else
     /// [`BeadUnsupported::CurvedJoint`]), the first along `asked.along`.
@@ -634,6 +706,7 @@ pub(crate) fn bead_between(
     crown: Crown,
     run: &BeadRun,
     cuts: &[WallCut],
+    carry: [f64; 2],
     cx: &Cx<'_>,
 ) -> Result<Bead, BeadError> {
     let zone = cx.doc.resolution().zone();
@@ -650,7 +723,7 @@ pub(crate) fn bead_between(
         .check(sagitta, &plan, true, &mut budget, cx)
         .map_err(|e| joint.ends_at_fit(e, sagitta, &plan, &mut budget, cx))?;
     cx.stop.check()?;
-    joint.build(sagitta, &plan, &mut budget, cx)
+    joint.build_carried(carry, sagitta, &plan, &mut budget, cx)
 }
 
 /// Whether `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` meet along `curve` over
@@ -757,10 +830,13 @@ impl<'a> Joint<'a> {
                 .face(id)
                 .ok_or_else(|| refused(BeadRefusal::NoFace { face: id }))?;
             let solid = |side| face.shell(side).region().is_solid();
+            // the face's outer side is the one on a void; a sheet's face (a void on both
+            // sides) takes its front, its surface's natural normal's side, as the pin's
+            // `of_faces` takes its upward use (a sheet turned over reads the other side)
             let solid_front = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
                 (true, false) => true,
-                (false, true) => false,
-                _ => return Err(refused(BeadRefusal::NoOuterSide { face: id })),
+                (false, true | false) => false,
+                (true, true) => return Err(refused(BeadRefusal::NoOuterSide { face: id })),
             };
             let surface = face.surface();
             supports.push(Support {

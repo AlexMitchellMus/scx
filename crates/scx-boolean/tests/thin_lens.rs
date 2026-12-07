@@ -27,7 +27,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, sphere};
+use scx_testkit::bodies::made::{block, cylinder, sphere};
 
 const R: f64 = 5.0;
 
@@ -384,4 +384,74 @@ fn a_wedge_a_millionth_steep_is_refused_not_emptied() {
         close(v, want_v, 1e-6, &format!("wedge volume, slope {k}"));
         close(ar, want_a, 1e-9, &format!("wedge area, slope {k}"));
     }
+}
+
+#[test]
+fn a_part_a_thousandth_across_keeps_features_a_hundredth_of_it_apart() {
+    // The pin's test of the same name (#3528, `operand_tolerances::sized_tolerances`): the
+    // pin tightens the operands of a boolean of a part under 0.5 across to the zone of its
+    // size. In scx the resolution is the document's, picked from the model's size when the
+    // document is made (`zone_for_size`, docs/09 §7.1): 1e-7 for the cube s = 0.0015, whose
+    // copy raised h = s / 100 leaves the slab s^2 h (area 2 s^2 + 4 s h) cut; s^2 (s - h) and
+    // 2 s^2 + 4 s (s - h) in common; s^2 (s + h) and 2 s^2 + 4 s (s + h) united; the cylinder
+    // r = s / 2 raised h has the common pi r^2 (s - h), area 2 pi r^2 + 2 pi r (s - h).
+    let s: f64 = 0.0015;
+    let h = s / 100.0;
+    let size = (s * s * 2.0 + (s + h) * (s + h)).sqrt();
+    let zone = scx_num::tol::zone_for_size(size);
+    assert_eq!(zone.mm(), 1e-7);
+    let doc = Document::with_resolution(Resolution::new(zone).unwrap());
+    let (cube, raised) = cube_and_raised(s, h, doc);
+    for (op, want_v, want_a) in [
+        (BooleanOp::Subtract, s * s * h, 2.0 * s * s + 4.0 * s * h),
+        (
+            BooleanOp::Intersect,
+            s * s * (s - h),
+            2.0 * s * s + 4.0 * s * (s - h),
+        ),
+        (
+            BooleanOp::Union,
+            s * s * (s + h),
+            2.0 * s * s + 4.0 * s * (s + h),
+        ),
+    ] {
+        let (v, ar) = measure(&run(&cube, &raised, op, doc).unwrap());
+        close(v, want_v, 1e-9, &format!("{op:?} volume"));
+        close(ar, want_a, 1e-9, &format!("{op:?} area"));
+    }
+    let r = s / 2.0;
+    let rod = |z: f64| {
+        cylinder(
+            &at([0.0, 0.0, z]),
+            Length::from_mm(r),
+            Length::from_mm(s),
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    let (v, ar) = measure(&run(&rod(0.0), &rod(h), BooleanOp::Intersect, doc).unwrap());
+    close(v, PI * r * r * (s - h), 1e-9, "cylinder common volume");
+    close(
+        ar,
+        2.0 * PI * r * r + 2.0 * PI * r * (s - h),
+        1e-9,
+        "cylinder common area",
+    );
+}
+
+#[test]
+fn the_size_rule_leaves_a_part_of_normal_size_at_the_default_resolution() {
+    // The pin's test of the same name: the cut a thousand times larger is of normal size,
+    // its zone the default 1e-5, and holds its closed form.
+    let s: f64 = 1.5;
+    let h = s / 100.0;
+    assert_eq!(
+        scx_num::tol::zone_for_size(s * 3.0_f64.sqrt()),
+        Document::default().resolution().zone()
+    );
+    let doc = Document::default();
+    let (cube, raised) = cube_and_raised(s, h, doc);
+    let (v, _) = measure(&run(&cube, &raised, BooleanOp::Subtract, doc).unwrap());
+    close(v, s * s * h, 1e-9, "slab volume");
 }

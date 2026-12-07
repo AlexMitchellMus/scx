@@ -58,6 +58,10 @@
 //! - [`overlap_across`], [`shared_edge_ways`], [`zones_cross`] and [`zone_middle`] are how a
 //!   flange laid out in a hole meets the pieces round it.
 //!
+//! [`certify_flat`] is the certified class of a development (the pin's `develop/flat.rs`): a
+//! B-spline surface proved to lie flat on its knot cells, its Gaussian curvature's numerator
+//! enclosing zero within the representation's rounding and no crease across a knot line.
+//!
 //! [`fold`] places a development's panels and bends in space from one root per piece: each
 //! panel's frame and the map between its flat and its surface ([`FoldedPanel`]), each bend's
 //! wrap round its axis and its inverse ([`Bent`]), and how far each loop's closing bend misses
@@ -65,6 +69,14 @@
 
 mod bead;
 mod bend;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "staged: its caller, the edge development (the pin's develop/edge.rs), is the next slice"
+    )
+)]
+mod cells;
 mod chart;
 mod contour;
 mod corner_tail;
@@ -85,6 +97,7 @@ mod rule;
 mod seg;
 mod sheet;
 mod slit;
+mod spline_flat;
 mod surface;
 
 pub use bead::{
@@ -129,4 +142,5 @@ pub use seg::{
 };
 pub use sheet::{JointId, MAX_JOINTS, MAX_PANELS, PanelId, Sheet, SheetParts};
 pub use slit::{MIN_REACH, ON_END, tear_slit};
+pub use spline_flat::{FlatRefusal, LINE_LEVELS, STORED_ROUNDINGS, SplineFlat, certify_flat};
 pub use surface::{Material, Panel, Surface};

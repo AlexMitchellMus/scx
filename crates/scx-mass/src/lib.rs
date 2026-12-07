@@ -58,6 +58,7 @@ mod enclose;
 mod error;
 mod face;
 mod faceted;
+mod flux;
 mod guard;
 mod integrand;
 mod kronrod;

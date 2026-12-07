@@ -40,6 +40,10 @@ use super::pieces::breaks;
 use super::traced::{CurveBound, OnSurface, Traced};
 use crate::error::SsiError;
 
+/// Columns of rows, one per monomial (the test helper reads them both ways).
+#[cfg(test)]
+type Columns = Vec<Vec<f64>>;
+
 /// The highest degree tried (the pin's).
 pub(crate) const MAX_DEGREE: usize = 10;
 
@@ -370,80 +374,175 @@ impl Fitter {
     }
 
     /// The next degree's form, where it passes the check.
+    ///
+    /// The cells are raised to the degree only as the rows read need them: the strided rows
+    /// (about four a column) first, from the cells that hold them ([`Fitter::strided`]);
+    /// every cell only where those give a null vector. A patch with no form of the degree is
+    /// then turned down from the cells holding those rows: the same rows, so the same answer,
+    /// as from every cell raised (SD48: the twisted strip's offset walls, 832 cells, were
+    /// raised whole at every degree to be turned down from the rows of one cell in six).
     pub(crate) fn next(&mut self) -> Option<Fitted> {
         self.degree += 1;
-        let degree = self.degree;
-        let monomials = monomials(degree);
-        // A column per monomial: its composition's coefficients over every cell.
-        let mut columns = vec![Vec::new(); monomials.len()];
-        for p in &mut self.powers {
-            p.raise()?;
-            for (column, term) in columns.iter_mut().zip(p.terms(&monomials)?) {
-                column.extend_from_slice(term.coefficients());
-            }
-        }
-        let power = i32::try_from(degree).ok()?;
-        let proved = |subset: &[Vec<f64>]| -> Result<Fitted, bool> {
-            let Some((coef, ratio)) = null_vector(subset) else {
-                return Err(false);
-            };
-            if ratio > EXACT {
-                return Err(false);
-            }
-            // The check: F composed with every cell, from the compositions of the monomials
-            // already made (each cell's coefficients a run of the columns).
-            let mut start = 0;
-            let mut residual = 0.0_f64;
-            for p in &self.powers {
-                let (du, dv) = p.degrees();
-                let n = (degree * du + 1) * (degree * dv + 1);
-                let base = p
-                    .base
-                    .iter()
-                    .fold(0.0_f64, |m, b| m.max(b.max_abs_coefficient()));
-                let scale = fmath::powi(base, power);
-                let mut largest = 0.0_f64;
-                for r in start..start + n {
-                    let row: Option<f64> = columns
-                        .iter()
-                        .zip(&coef)
-                        .map(|(column, c)| column.get(r).map(|x| c * x))
-                        .sum();
-                    largest = largest.max(row.ok_or(false)?.abs());
-                }
-                if largest.is_nan() || largest > PROOF * scale {
-                    return Err(true);
-                }
-                residual = residual.max(largest / scale);
-                start += n;
-            }
-            Ok(Fitted {
-                degree,
-                residual,
-                center: self.center,
-                length: self.length,
-                monomials: monomials.clone(),
-                coef,
-            })
-        };
+        let monomials = monomials(self.degree);
         // The null vector from every stride-th row, about four a column; where that one
         // fails the check, from them all (the pin's: a sphere's pole cells repeat their
         // coefficients, and a strided subset of them lost rank).
-        let rows = columns.first().map_or(0, Vec::len);
-        let stride = (rows / (4 * monomials.len())).max(1);
+        let (picked, stride) = self.picked(&monomials);
         if stride > 1 {
-            let some: Vec<Vec<f64>> = columns
-                .iter()
-                .map(|c| c.iter().step_by(stride).copied().collect())
-                .collect();
-            match proved(&some) {
+            let some = self.strided(&monomials, &picked)?;
+            let coef = null_form(&some)?;
+            let columns = self.columns(&monomials)?;
+            match self.checked(&monomials, &columns, coef) {
                 Ok(form) => return Some(form),
                 Err(false) => return None,
                 Err(true) => {}
             }
+            let coef = null_form(&columns)?;
+            return self.checked(&monomials, &columns, coef).ok();
         }
-        proved(&columns).ok()
+        let columns = self.columns(&monomials)?;
+        let coef = null_form(&columns)?;
+        self.checked(&monomials, &columns, coef).ok()
     }
+
+    /// The strided rows of the columns at the current degree, each a cell and a coefficient
+    /// in it, and the stride: every `stride`-th row of all the cells' rows (each cell's
+    /// products are of degrees `(degree du, degree dv)`), about four a column.
+    fn picked(&self, monomials: &[[usize; 3]]) -> (Vec<(usize, usize)>, usize) {
+        let degree = self.degree;
+        let counts: Vec<usize> = self
+            .powers
+            .iter()
+            .map(|p| {
+                let (du, dv) = p.degrees();
+                (degree * du + 1) * (degree * dv + 1)
+            })
+            .collect();
+        let rows: usize = counts.iter().sum();
+        let stride = (rows / (4 * monomials.len())).max(1);
+        let mut picked = Vec::new();
+        let mut first = 0_usize;
+        for (cell, &n) in counts.iter().enumerate() {
+            let mut r = first.div_ceil(stride) * stride;
+            while r < first + n {
+                picked.push((cell, r - first));
+                r += stride;
+            }
+            first += n;
+        }
+        (picked, stride)
+    }
+
+    /// The `picked` rows of the columns at the current degree, each read from its cell's
+    /// compositions one degree below: the row's coefficient of each product alone
+    /// (`Bernstein2::mul_coefficient`, with the bits of the whole product's), so the cells'
+    /// compositions of this degree are built only for the check ([`Fitter::columns`]).
+    fn strided(
+        &mut self,
+        monomials: &[[usize; 3]],
+        picked: &[(usize, usize)],
+    ) -> Option<Vec<Vec<f64>>> {
+        let below = self.degree.checked_sub(1)?;
+        let mut some = vec![Vec::with_capacity(picked.len()); monomials.len()];
+        for &(cell, at) in picked {
+            let p = self.powers.get_mut(cell)?;
+            p.raise_to(below)?;
+            for (column, x) in some.iter_mut().zip(p.raised_at(monomials, at)?) {
+                column.push(x);
+            }
+        }
+        Some(some)
+    }
+
+    /// The strided rows of `s` over `e` at `degree` read both ways: by [`Fitter::strided`],
+    /// and from every cell's columns ([`Fitter::columns`]) taken a stride at a time; and the
+    /// stride.
+    #[cfg(test)]
+    pub(crate) fn strided_both_ways(
+        s: &Surface,
+        e: &Extent2d,
+        degree: usize,
+    ) -> Option<(Columns, Columns, usize)> {
+        let (mut lazy, mut whole) = (Self::new(s, e)?, Self::new(s, e)?);
+        (lazy.degree, whole.degree) = (degree, degree);
+        let monomials = monomials(degree);
+        let (picked, stride) = lazy.picked(&monomials);
+        let some = lazy.strided(&monomials, &picked)?;
+        let every = whole
+            .columns(&monomials)?
+            .iter()
+            .map(|c| c.iter().step_by(stride).copied().collect())
+            .collect();
+        Some((some, every, stride))
+    }
+
+    /// A column per monomial: its composition's coefficients over every cell, each cell
+    /// raised to the current degree.
+    fn columns(&mut self, monomials: &[[usize; 3]]) -> Option<Vec<Vec<f64>>> {
+        let degree = self.degree;
+        let mut columns = vec![Vec::new(); monomials.len()];
+        for p in &mut self.powers {
+            p.raise_to(degree)?;
+            for (column, term) in columns.iter_mut().zip(p.terms(monomials)?) {
+                column.extend_from_slice(term.coefficients());
+            }
+        }
+        Some(columns)
+    }
+
+    /// The check: `F` (coefficients `coef`) composed with every cell, from the compositions
+    /// of the monomials already made (each cell's coefficients a run of the columns).
+    /// `Err(true)` where a cell's composition is past [`PROOF`] of its terms' scale (the
+    /// rows of every cell may still give a form), `Err(false)` where a row is missing.
+    fn checked(
+        &self,
+        monomials: &[[usize; 3]],
+        columns: &[Vec<f64>],
+        coef: Vec<f64>,
+    ) -> Result<Fitted, bool> {
+        let degree = self.degree;
+        let power = i32::try_from(degree).map_err(|_| false)?;
+        let mut start = 0;
+        let mut residual = 0.0_f64;
+        for p in &self.powers {
+            let (du, dv) = p.degrees();
+            let n = (degree * du + 1) * (degree * dv + 1);
+            let base = p
+                .base
+                .iter()
+                .fold(0.0_f64, |m, b| m.max(b.max_abs_coefficient()));
+            let scale = fmath::powi(base, power);
+            let mut largest = 0.0_f64;
+            for r in start..start + n {
+                let row: Option<f64> = columns
+                    .iter()
+                    .zip(&coef)
+                    .map(|(column, c)| column.get(r).map(|x| c * x))
+                    .sum();
+                largest = largest.max(row.ok_or(false)?.abs());
+            }
+            if largest.is_nan() || largest > PROOF * scale {
+                return Err(true);
+            }
+            residual = residual.max(largest / scale);
+            start += n;
+        }
+        Ok(Fitted {
+            degree,
+            residual,
+            center: self.center,
+            length: self.length,
+            monomials: monomials.to_vec(),
+            coef,
+        })
+    }
+}
+
+/// The null vector of the columns where their least singular value is at the rounding
+/// ([`EXACT`] of the largest): the form a degree proposes.
+fn null_form(columns: &[Vec<f64>]) -> Option<Vec<f64>> {
+    let (coef, ratio) = null_vector(columns)?;
+    if ratio > EXACT { None } else { Some(coef) }
 }
 
 /// The net's control points, `H / W` at each.
@@ -492,6 +591,33 @@ impl Powers {
     /// The cell's degrees.
     fn degrees(&self) -> (usize, usize) {
         self.base[3].degrees()
+    }
+
+    /// Coefficient `at` of each of `monomials` (of one degree above the cell's) composed with
+    /// the cell, homogenized: the coefficient of the product [`Powers::raise`] would build,
+    /// with its bits, from the composition it would build it from (the exponents less one of
+    /// the last coordinate they hold) times that coordinate.
+    fn raised_at(&self, monomials: &[[usize; 3]], at: usize) -> Option<Vec<f64>> {
+        let k = self.degree + 1;
+        monomials
+            .iter()
+            .map(|&[a, b, c]| {
+                let mut e = [a, b, c, k.checked_sub(a + b + c)?];
+                let last = e.iter().rposition(|&x| x > 0)?;
+                *e.get_mut(last)? -= 1;
+                let (from, by) = (self.level.get(&e)?, self.base.get(last)?);
+                let dv = from.degrees().1 + by.degrees().1;
+                from.mul_coefficient(by, at / (dv + 1), at % (dv + 1)).ok()
+            })
+            .collect()
+    }
+
+    /// Raised a degree at a time up to `degree`.
+    fn raise_to(&mut self, degree: usize) -> Option<()> {
+        while self.degree < degree {
+            self.raise()?;
+        }
+        Some(())
     }
 
     fn raise(&mut self) -> Option<()> {
