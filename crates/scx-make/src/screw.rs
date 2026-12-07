@@ -35,6 +35,13 @@
 //!   only at an end, every other control point of its form off it (`touches_at_an_end`);
 //!   one reaching it otherwise is [`ScrewFault::Axis`].
 //! - **Caps** are the region placed at each end of the turn, in the meridian planes there.
+//! - **Pinches** (`Region::with_pinches`, PF1656; the pin's `join_touching_loops`, WR-405,
+//!   whose screw sweep builds such profiles). Where loops meet at a point, every wall
+//!   through it shares the point's vertex at each station and its path: one helical edge
+//!   per surface piece, its fins put in the radial order the region certified round the
+//!   pinch ([`Region::pinch_rays`]). Each cap is bounded by the region's walks
+//!   ([`Region::walks`]). A pinch on a profile that touches the axis, or in turns that
+//!   meet, is still refused by name ([`scx_planar::PlanarError::Pinched`]).
 //! - **The fronts face away from the solid.** A hole sweeps an inner wall of the same
 //!   shell, which the caps join to the outer walls.
 //! - **On the axis (the pin's #24205).** With no law offset nothing moves the profile off
@@ -87,7 +94,7 @@ use scx_brep::op::Cx;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::{EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
+use scx_brep::{EdgeId, EdgeUse, FaceId, Fin, LoopRecord, UseGeom, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent1d::Extent1d;
@@ -361,8 +368,6 @@ impl ScrewAxis {
 ///
 /// # Errors
 ///
-/// - [`Unsupported::Profile`] ([`scx_planar::PlanarError::Pinched`]) for a region with a pinch
-///   (`Region::with_pinches`), not held here yet.
 /// - [`Refusal::Screw`] with [`ScrewFault::AxisLine`] for an axis with no direction or one
 ///   that is not finite, and with [`ScrewFault::Axis`] at the first segment reaching past the
 ///   axis, by more than the resolution, on the side away from the region's farthest point:
@@ -373,8 +378,6 @@ pub fn screw_holds_axis(
     plane: &Frame,
     axis: ScrewAxis,
 ) -> Result<bool, MakeError> {
-    // a pinch (`Region::with_pinches`) is not held here yet: refused by name
-    region.unpinched()?;
     let zone = region.resolution().zone().mm();
     let k = axis.unit()?;
     if !axis.in_plane(plane, k, zone) {
@@ -478,7 +481,7 @@ fn given_ref(region: &Region, l: usize, i: usize) -> SegmentRef {
 /// # Errors
 ///
 /// - [`Unsupported::Profile`] ([`scx_planar::PlanarError::Pinched`]) for a region with a pinch
-///   (`Region::with_pinches`), not held here yet.
+///   (`Region::with_pinches`) that touches the axis or whose turns meet (module docs).
 /// - [`Refusal::Resolution`] when the region was built at a resolution other than `doc`'s.
 /// - [`Refusal::Screw`] for a motion that is refused ([`ScrewFault`]).
 /// - [`Unsupported::Segment`] for a segment kind it does not take (every kind is taken: a
@@ -492,8 +495,6 @@ pub fn screw(
     motion: &Screw,
     cx: &mut Cx<'_>,
 ) -> Result<Made<ScrewFaces>, MakeError> {
-    // a pinch (`Region::with_pinches`) is not held here yet: refused by name
-    region.unpinched()?;
     let doc = cx.doc;
     cx.stop.check()?;
     let zone = doc.resolution().zone().mm();
@@ -676,8 +677,13 @@ fn moved_region(region: &Region, plane: &Frame, to: &Frame) -> Result<Region, Ma
         .enumerate()
         .map(|(h, lp)| carried(h + 1, lp.segments()).map_err(|e| given_error(e, region)))
         .collect::<Result<Vec<_>, _>>()?;
-    Region::new(outer, holes, region.resolution())
-        .map_err(|_| MakeError::Defect(Defect::PlaneFrame))
+    // a pinch moves with its loops: each loop's point there is moved alike, to the bit
+    if region.pinches().is_empty() {
+        Region::new(outer, holes, region.resolution())
+    } else {
+        Region::with_pinches(outer, holes, region.resolution())
+    }
+    .map_err(|_| MakeError::Defect(Defect::PlaneFrame))
 }
 
 /// The screw of a region placed in `frame`: about `frame`'s y axis, or across the helix.
@@ -794,6 +800,123 @@ struct Plan {
     sampled: bool,
     /// The resolution's zone (mm): heights on the axis this near are one.
     zone: f64,
+    /// The region's pinches ([`Pinches`]).
+    pinches: Pinches,
+}
+
+/// A wall through a pinch, `(loop, wall, sense)`: the sense it uses the pinch's path in.
+type Ray = (usize, usize, Sense);
+
+/// A region's pinches as the plan's walls (`(loop, wall)`, in the order the generators run)
+/// meet them.
+#[derive(Default)]
+struct Pinches {
+    /// By `(loop, wall)`: the first wall (by loop, then wall) whose generator starts at the
+    /// same pinch as this wall's does, whose vertices and path every such wall shares; each
+    /// wall not starting at a pinch is its own.
+    shared: BTreeMap<(usize, usize), (usize, usize)>,
+    /// For each pinch, its key in `shared`, and the walls through it with the sense each uses
+    /// the pinch's path in (forward where the generator starts there, so its bottom side runs
+    /// with the turn), counter-clockwise about the path as the turn runs.
+    fins: Vec<((usize, usize), Vec<Ray>)>,
+    /// The cap's loops ([`Region::walks`]) as `(loop, wall)` steps in the order the generators
+    /// run; `None` with no pinch (each loop is its own).
+    walks: Option<Vec<Vec<(usize, usize)>>>,
+}
+
+impl Pinches {
+    /// The pinches of `region` for walls laid out with the loops (`along`) or against them:
+    /// wall `w` of a loop of `n` segments is segment `w`, or `n - 1 - w`. The rays at a pinch
+    /// are counter-clockwise about the region's plane normal, which the turn crosses against
+    /// where the generators run with the loops (`t . n < 0`, the module docs), so the order
+    /// about the path is turned then.
+    fn of(region: &Region, along: bool) -> Result<Self, MakeError> {
+        if region.pinches().is_empty() {
+            return Ok(Self::default());
+        }
+        let count = |l: usize| {
+            core::iter::once(region.outer())
+                .chain(region.holes())
+                .nth(l)
+                .map_or(0, |lp| lp.segments().len())
+        };
+        let wall_of = |at: SegmentRef| -> Result<(usize, usize), MakeError> {
+            let l = match at.in_loop {
+                LoopId::Outer => 0,
+                LoopId::Hole(h) => h + 1,
+            };
+            let n = count(l);
+            if at.segment >= n {
+                return Err(MakeError::Defect(Defect::Interval));
+            }
+            Ok((
+                l,
+                if along {
+                    at.segment
+                } else {
+                    n - 1 - at.segment
+                },
+            ))
+        };
+        let mut shared = BTreeMap::new();
+        let mut fins = Vec::with_capacity(region.pinches().len());
+        for k in 0..region.pinches().len() {
+            let mut rays = Vec::new();
+            let mut starts = Vec::new();
+            for (at, leaving) in region.pinch_rays(k) {
+                let (l, w) = wall_of(at)?;
+                // the generator starts where the segment does when it runs with the loop
+                let start = leaving == along;
+                rays.push((
+                    l,
+                    w,
+                    if start {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    },
+                ));
+                if start {
+                    starts.push((l, w));
+                }
+            }
+            let key = *starts
+                .iter()
+                .min()
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            for &s in &starts {
+                shared.insert(s, key);
+            }
+            if along {
+                rays.reverse();
+            }
+            fins.push((key, rays));
+        }
+        let walks = region
+            .walks()
+            .into_iter()
+            .map(|walk| {
+                let mut steps = walk
+                    .into_iter()
+                    .map(wall_of)
+                    .collect::<Result<Vec<_>, _>>()?;
+                if !along {
+                    steps.reverse();
+                }
+                Ok(steps)
+            })
+            .collect::<Result<Vec<_>, MakeError>>()?;
+        Ok(Self {
+            shared,
+            fins,
+            walks: Some(walks),
+        })
+    }
+
+    /// The wall whose vertices and path wall `(l, w)`'s start uses.
+    fn key(&self, l: usize, w: usize) -> (usize, usize) {
+        self.shared.get(&(l, w)).copied().unwrap_or((l, w))
+    }
 }
 
 /// The start cap of a screw across the helix: the region's plane, its normal facing back
@@ -1524,6 +1647,8 @@ impl Plan {
                 rho_max = rho_max.max(out);
             }
             if touched {
+                // a pinch on a profile on the axis is not held yet: refused by name
+                region.unpinched()?;
                 axis_runs(&loops, &refs, zone)?;
             }
             if total * (rho_max + most) <= zone {
@@ -1542,6 +1667,8 @@ impl Plan {
                     law: None,
                 };
                 if let Some(m) = Meeting::new(region, frame, carry, side, (turns, rho_max), cx)? {
+                    // a pinch in turns that meet is not held yet: refused by name
+                    region.unpinched()?;
                     return Ok(Planned::Meeting(m));
                 }
             }
@@ -1667,6 +1794,7 @@ impl Plan {
             cap,
             sampled,
             zone,
+            pinches: Pinches::of(region, along)?,
         }))
     }
 
@@ -2163,7 +2291,8 @@ impl Build<'_, '_> {
     }
 
     fn vertex(&mut self, l: usize, w: usize, i: usize) -> Result<VertexId, MakeError> {
-        let w = w % self.plan.count(l).max(1);
+        // a pinch's vertex is shared by every wall through it
+        let (l, w) = self.plan.pinches.key(l, w % self.plan.count(l).max(1));
         if let Some(&v) = self.vertices.get(&(l, w, i)) {
             return Ok(v);
         }
@@ -2196,7 +2325,8 @@ impl Build<'_, '_> {
     /// The path edges of vertex `w` from station `a` to station `b`, in order. A vertex on
     /// the axis rises along it: its edges are the axis's, their parameter its height.
     fn path(&mut self, l: usize, w: usize, a: usize, b: usize) -> Result<Vec<PathUse>, MakeError> {
-        let w = w % self.plan.count(l).max(1);
+        // a pinch's path is shared by every wall through it
+        let (l, w) = self.plan.pinches.key(l, w % self.plan.count(l).max(1));
         if let (Some(ha), Some(hb)) = (self.axis_height(l, w, a)?, self.axis_height(l, w, b)?) {
             let plan = self.plan;
             let z = (plan.wall(l, w)?.start - plan.carry.origin).dot(plan.carry.axis);
@@ -2247,12 +2377,20 @@ impl Build<'_, '_> {
     /// Every wall's faces, `[loop][given segment][piece]`.
     fn walls(&mut self) -> Result<Vec<Vec<Vec<FaceId>>>, MakeError> {
         let plan = self.plan;
-        let mut out = Vec::with_capacity(plan.loops.len());
+        let mut made = Vec::with_capacity(plan.loops.len());
         for l in 0..plan.loops.len() {
+            made.push(
+                (0..plan.count(l))
+                    .map(|w| self.wall_faces(l, w))
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+        }
+        self.pinch_fins(&made)?;
+        let mut out = Vec::with_capacity(plan.loops.len());
+        for (l, walls) in made.into_iter().enumerate() {
             let n = plan.count(l);
             let mut faces = vec![Vec::new(); n];
-            for w in 0..n {
-                let pieces = self.wall_faces(l, w)?;
+            for (w, pieces) in walls.into_iter().enumerate() {
                 let given = plan
                     .given
                     .get(l)
@@ -2266,6 +2404,37 @@ impl Build<'_, '_> {
             out.push(faces);
         }
         Ok(out)
+    }
+
+    /// Puts the fins of each pinch's path edges in the radial order the plan read off the
+    /// region ([`Pinches`]): along each surface piece, the piece's face of every wall through
+    /// the pinch. `made` holds each wall's faces by piece, `[loop][wall][piece]`.
+    fn pinch_fins(&mut self, made: &[Vec<Vec<FaceId>>]) -> Result<(), MakeError> {
+        let plan = self.plan;
+        for ((kl, kw), rays) in &plan.pinches.fins {
+            let edges: Vec<EdgeId> = self
+                .paths
+                .get(&(*kl, *kw))
+                .ok_or(MakeError::Defect(Defect::Interval))?
+                .values()
+                .map(|&(e, _)| e)
+                .collect();
+            for (piece, &edge) in edges.iter().enumerate() {
+                let fins = rays
+                    .iter()
+                    .map(|&(l, w, sense)| {
+                        let face = *made
+                            .get(l)
+                            .and_then(|walls| walls.get(w))
+                            .and_then(|pieces| pieces.get(piece))
+                            .ok_or(MakeError::Defect(Defect::Interval))?;
+                        Ok(Fin { face, sense })
+                    })
+                    .collect::<Result<Vec<_>, MakeError>>()?;
+                self.asm.set_fins(edge, fins)?;
+            }
+        }
+        Ok(())
     }
 
     /// Wall `w`'s faces along the turn.
@@ -2335,6 +2504,23 @@ impl Build<'_, '_> {
         // Seen from the start cap's front the half-plane's `(rho, h)` turn
         // counter-clockwise, so its loops run with the generators; the end cap's against.
         let mut loops = Vec::with_capacity(plan.loops.len());
+        if let Some(walks) = &plan.pinches.walks {
+            // Pinched: the region's walks, each a loop of the cap (no wall is on the axis).
+            for walk in walks {
+                let mut uses = walk
+                    .iter()
+                    .map(|&(l, w)| Ok((self.profile(l, w, i)?, Sense::Forward)))
+                    .collect::<Result<Vec<_>, MakeError>>()?;
+                if end {
+                    uses.reverse();
+                    for u in &mut uses {
+                        u.1 = u.1.reversed();
+                    }
+                }
+                loops.push(uses);
+            }
+            return self.asm.face(Surface::Plane(Plane::new(frame)), &loops);
+        }
         for l in 0..plan.loops.len() {
             let mut uses = Vec::with_capacity(plan.count(l));
             for w in 0..plan.count(l) {

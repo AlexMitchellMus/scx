@@ -986,3 +986,163 @@ fn a_pinched_profile_translated_along_a_line_then_round_a_corner_onto_an_arc() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// A region of closed polygons in `plane`'s `x, y` plane, its loops kept apart at the points
+/// where they touch (`Region::with_pinches`): the first polygon the outer loop.
+fn pinched_region(loops: &[&[[f64; 2]]]) -> scx_planar::Region {
+    let poly = |p: &[[f64; 2]]| -> Vec<scx_planar::Segment> {
+        (0..p.len())
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                scx_planar::Segment::line(
+                    scx_num::vector2d::Point2::new(a[0], a[1]),
+                    scx_num::vector2d::Point2::new(b[0], b[1]),
+                )
+            })
+            .collect()
+    };
+    scx_planar::Region::with_pinches(
+        poly(loops[0]),
+        loops[1..].iter().map(|l| poly(l)).collect(),
+        doc().resolution(),
+    )
+    .unwrap()
+}
+
+/// A polygon's area and first moment about the `y` axis, `[A, int x dA]`, in closed form
+/// (Green's theorem over its edges), whatever way round it runs.
+fn area_moment(p: &[[f64; 2]]) -> [f64; 2] {
+    let (mut a, mut mx) = (0.0, 0.0);
+    for i in 0..p.len() {
+        let ([x0, y0], [x1, y1]) = (p[i], p[(i + 1) % p.len()]);
+        let c = x0 * y1 - x1 * y0;
+        a += 0.5 * c;
+        mx += (x0 + x1) * c / 6.0;
+    }
+    let s = a.signum();
+    [a * s, mx * s]
+}
+
+/// The pin's screw sweep of a pinched profile (`screw_sweep` through
+/// `create_plane_with_3d_curves`, whose `join_touching_loops` joins a hole touching another
+/// loop into it): a pin probe at 303f928276 builds a 3 x 1.5 section from radius 5 with a
+/// triangle hole touching its inner side (349.7639820996636), the same section with the hole
+/// clear of it (348.1931857728687) and a 4 x 1.5 section with two triangles touching each
+/// other (485.8996637552214), two turns of pitch 2 about the section's `y` axis, each to
+/// Pappus (`2 pi turns int x dA`) and passing the pin's check. scx shares each pinch's path
+/// between every wall through it, its fins in the region's radial order, and bounds each cap
+/// by the region's walks: one solid in two shells, the Boolean's radial order at each pinch's
+/// path, within the resolution's approximation of its topology, one face per wall and two
+/// caps, volume to Pappus within `1e-7`. Mirrored to `x < 0` (the generators run against the
+/// loops) it is the same. Across the helix (the axis square to the plane through the
+/// section, a twisted extrusion, a quarter turn of pitch 20) its volume is `A` times the rise
+/// (Cavalieri). A pinched section touching the axis is still refused at the pinch.
+#[test]
+fn a_pinched_profile_screws_round_an_axis_keeping_its_holes() {
+    use scx_make::{Screw, ScrewAxis, screw};
+    let doc = doc();
+    let side: [[f64; 2]; 5] = [[5.0, 0.0], [8.0, 0.0], [8.0, 1.5], [5.0, 1.5], [5.0, 0.75]];
+    let side_hole: [[f64; 2]; 3] = [[5.0, 0.75], [6.0, 0.5], [6.0, 1.0]];
+    let wide: [[f64; 2]; 4] = [[5.0, 0.0], [9.0, 0.0], [9.0, 1.5], [5.0, 1.5]];
+    let first: [[f64; 2]; 3] = [[5.5, 0.75], [6.5, 0.5], [6.5, 1.0]];
+    let second: [[f64; 2]; 3] = [[6.5, 0.5], [7.5, 0.25], [7.5, 0.75]];
+    let mirror = |p: &[[f64; 2]]| -> Vec<[f64; 2]> { p.iter().map(|q| [-q[0], q[1]]).collect() };
+    let (side_m, side_hole_m) = (mirror(&side), mirror(&side_hole));
+    let motion = Screw {
+        pitch: 2.0,
+        turns: 2.0,
+        law: Vec::new(),
+    };
+    let plain = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let pin = [349.763_982_099_663_6, 485.899_663_755_221_4];
+    let mut failed = Vec::new();
+    for (name, loops, want_pin) in [
+        (
+            "hole on the side",
+            vec![&side[..], &side_hole[..]],
+            Some(pin[0]),
+        ),
+        (
+            "two holes touching",
+            vec![&wide[..], &first[..], &second[..]],
+            Some(pin[1]),
+        ),
+        (
+            "mirrored",
+            vec![&side_m[..], &side_hole_m[..]],
+            Some(pin[0]),
+        ),
+    ] {
+        let region = pinched_region(&loops);
+        assert!(!region.pinches().is_empty(), "{name}: no pinch");
+        let moment: f64 = loops
+            .iter()
+            .enumerate()
+            .map(|(k, l)| area_moment(l)[1].abs() * if k == 0 { 1.0 } else { -1.0 })
+            .sum();
+        let want = TAU * motion.turns * moment;
+        if let Some(p) = want_pin {
+            assert!(
+                rel(want, p) < 1e-12,
+                "{name}: Pappus {want} vs the pin's {p}"
+            );
+        }
+        let segments: usize = loops.iter().map(|l| l.len()).sum();
+        let got = screw(
+            &region,
+            &plain,
+            ScrewAxis::of(&plain),
+            &motion,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .map_err(|e| format!("{e:?}"))
+        .and_then(|m| closed_walls(&m.body, doc));
+        match got {
+            Ok((counts, v)) if counts[0] == segments + 2 && rel(v, want) < 1e-7 => {}
+            other => failed.push(format!("{name}: {other:?}, want {want}")),
+        }
+    }
+    // across the helix: a twisted extrusion of the side section
+    let region = pinched_region(&[&side, &side_hole]);
+    let area = area_moment(&side)[0] - area_moment(&side_hole)[0];
+    let twist = Screw {
+        pitch: 20.0,
+        turns: 0.25,
+        law: Vec::new(),
+    };
+    let axis = ScrewAxis {
+        origin: Point3::new(7.0, 0.75, 0.0),
+        direction: Vec3::new(0.0, 0.0, 1.0),
+    };
+    let got = screw(&region, &plain, axis, &twist, &mut PlainCx::new().cx(&doc))
+        .map_err(|e| format!("{e:?}"))
+        .and_then(|m| closed_walls(&m.body, doc));
+    let want = area * twist.pitch * twist.turns;
+    match got {
+        Ok((counts, v)) if counts[0] == 8 + 2 && rel(v, want) < 1e-7 => {}
+        other => failed.push(format!("across the helix: {other:?}, want {want}")),
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    // a pinched section on the axis is refused at the pinch
+    let on_axis: [[f64; 2]; 5] = [[0.0, 0.0], [3.0, 0.0], [3.0, 1.5], [0.0, 1.5], [0.0, 0.75]];
+    let on_axis_hole: [[f64; 2]; 3] = [[0.0, 0.75], [1.0, 0.5], [1.0, 1.0]];
+    let region = pinched_region(&[&on_axis, &on_axis_hole]);
+    let at = region.pinches()[0];
+    let e = screw(
+        &region,
+        &plain,
+        ScrewAxis::of(&plain),
+        &motion,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(e, MakeError::Unsupported(Unsupported::Profile(PlanarError::Pinched { at: q })) if q == at),
+        "{e:?}"
+    );
+}
