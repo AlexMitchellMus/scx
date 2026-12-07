@@ -263,12 +263,19 @@ fn chamfers_crossing_near_free_ends_not_past_them_build_in_turns() {
 }
 
 /// The pin: a chamfer whose turns would cut into each other's edges (1.2) stays refused.
+/// The chain alone at 1.2 builds, as the pin's does (242.94623865939252, recorded by a pin
+/// probe): its bottom rail, run on past `P`, leaves across the V edge onto the V's wall
+/// before the end plane (`PF1886`).
 #[test]
 fn a_chamfer_too_large_for_its_turns_is_refused() {
     let part = notched_arc_block();
-    let (mut all, v) = picks(&part);
+    let (chain, v) = picks(&part);
+    let mut all = chain.clone();
     all.push(v);
     assert!(chamfer(&part, all, 1.2).is_err());
+    let alone = chamfer(&part, chain, 1.2).unwrap().done.body;
+    assert_eq!(class(&alone), Class::Solid);
+    assert!(rel(vol(&alone), 242.946_238_659_392_52) < 1e-9, "{}", vol(&alone));
 }
 
 /// Rounds 0.4 there: the pin refuses them (`TooLarge`, bands overlapping); scx builds them,

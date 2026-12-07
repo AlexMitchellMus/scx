@@ -3735,7 +3735,7 @@ fn left(plan: &Plan, r: &Round, k: usize, o: Point3, at: Point3, d: Vec3, tol: f
 /// Whether the rail `k` of the turned round `r` leaves its face past its end at `angle` (0
 /// or the sweep) and before it reaches `q`, its crossing with the end plane: a Leaves of the
 /// plan on `r`'s chain with its point on the rail's circle, turned from the end away from the
-/// edge by less than `q` is.
+/// edge by less than `q` is, across an edge the plan does not blend.
 fn leaves_past(
     plan: &Plan,
     r: &Round,
@@ -3774,8 +3774,14 @@ fn leaves_past(
     }
     plan.overflows().iter().any(|o| match o {
         Overflow::Leaves { chain, leave, .. } if *chain == r.chain => {
+            // a rail run on across an edge the plan also blends cuts into that edge's own
+            // blend (the pin's one feature at #19967's 1.2: `TooLarge`, bands overlapping)
+            let blended = plan
+                .chains()
+                .iter()
+                .any(|c| c.chain().links().iter().any(|l| l.edge() == leave.edge));
             let (a, off) = past(leave.point);
-            off <= tol + leave.bound && a > 0.0 && a < to_q
+            !blended && off <= tol + leave.bound && a > 0.0 && a < to_q
         }
         _ => false,
     })
