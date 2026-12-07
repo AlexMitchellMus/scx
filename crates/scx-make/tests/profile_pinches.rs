@@ -846,3 +846,66 @@ fn a_pinched_profile_by_laws_along_a_smooth_path_keeps_its_holes() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// A pinched profile translated round corners (PF1961, the pin's translate `sweep_placed`):
+/// the path cut at its corners into runs, each run's walls the profile carried parallel along
+/// it on the procedural walls, sharing the run before's end vertices and rims, each pinch one
+/// path per run shared by every wall there. The pin builds two holes touching in a plate
+/// (56) and the WR-591 plate (59) along an L; scx builds both by Cavalieri: every section the
+/// profile, so the volume is `A` times the rise along the plane's normal, 12 here, along the
+/// path facing the profile's normal and against it. Each is one solid in two shells, its fins
+/// alternating round every edge and in the Boolean's radial order at each pinch's path, its
+/// volume within `1e-7`.
+#[test]
+fn a_pinched_profile_translated_round_corners_keeps_its_holes() {
+    let doc = doc();
+    let parallel = PathFrame::Shaped(Shape {
+        orientation: Orientation::Parallel {
+            least_crossing: 0.0,
+        },
+        ..Shape::PLAIN
+    });
+    let mut failed = Vec::new();
+    for (name, drawn) in [
+        ("WR-591 plate", polygons(&[&WR591_OUTLINE, &WR591_HOLE])),
+        (
+            "two triangles",
+            polygons(&[&PLATE, &LEFT_TRIANGLE, &RIGHT_TRIANGLE]),
+        ),
+    ] {
+        let (region, plane) = region_of(&drawn, doc);
+        let want = green(&drawn).abs() * 12.0;
+        for (how, along) in [
+            ("an L", [[0.0, 0.0, 6.0], [3.0, 0.0, 12.0]]),
+            ("an L, facing back", [[0.0, 0.0, -6.0], [0.0, 3.0, -12.0]]),
+        ] {
+            let case = format!("{name}, {how}");
+            let path = path_from(&plane, &along);
+            let m = match sweep(
+                &region,
+                &plane,
+                &path,
+                &parallel,
+                &mut PlainCx::new().cx(&doc),
+            ) {
+                Ok(m) => m,
+                Err(e) => {
+                    failed.push(format!("{case}: {e:?}"));
+                    continue;
+                }
+            };
+            match closed_walls(&m.body, doc) {
+                Ok((_, v)) => {
+                    if rel(v, want) > 1e-7 {
+                        failed.push(format!("{case}: volume {v} want {want}"));
+                    }
+                }
+                Err(e) => failed.push(format!("{case}: {e}")),
+            }
+            if m.faces.walls.len() != 2 {
+                failed.push(format!("{case}: runs {}", m.faces.walls.len()));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}

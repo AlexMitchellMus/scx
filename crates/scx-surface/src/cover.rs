@@ -14,7 +14,8 @@
 //! | a drop is the pin's `step_inversion_in` over the surface grown to its "max analytic domain" | the certified nearest point ([`Surface::invert`]) over the surface's own domain; a foot outside it is [`Cover::Outside`] (growing the surface to cover is Open) |
 //! | the seam check of each drop (`check_seam_drop`) | not needed: the foot is the nearest point over the whole surface, not a local solve that may stop on the far side of a seam |
 //! | a sphere covering a sphere: a drop within `tol` of a pole fixes only its `v`, its `u` the last foot's (`pole_drop`, `add_drop`, `with_pole_v`; solidcraft#20980) | the same: the feet's box takes the pole's `v` only, grown in `v` to it where other feet give it a `u` extent; every foot on a pole is [`Cover::Outside`] (no domain, as the pin refuses it) |
-//! | the boundary walk, the domain grown and the fold rule | Open: the caller takes [`Cover::Within::reached`] (the feet's box) as it is |
+//! | the boundary walk: 15 points a side ([`COVER_BOUNDARY_SAMPLES`]), corners left off, each side from its first corner's foot, each drop seeded by the last | the same; its feet join [`Cover::Within::reached`] (the seam-crossing check of each step is not needed: the foot is global, and a periodic direction's domain is never adjusted here) |
+//! | the domain grown (the feet's box widened by 2%, within the reach) and the fold rule | [`Surface::covers_grown`] |
 //!
 //! A [`Cover::Within`] is [`Basis::Sampled`], owed [`Owed::SurfaceCover`]: the samples are
 //! within `tol`, the surface between them is not bounded.
@@ -35,6 +36,15 @@ pub use grow::{GrownCover, Growth};
 
 /// The grid's points a side, corners included (the pin's `NUM_SAMPLES`).
 pub const COVER_SAMPLES: usize = 6;
+
+/// The boundary walk's points a side, corners included (the pin's `NUM_BDRY_SAMPLES`: odd,
+/// so each side's middle, often its extreme, is one).
+pub const COVER_BOUNDARY_SAMPLES: usize = 15;
+
+/// The boundary walk's last sample index.
+const fn last_boundary_sample() -> usize {
+    COVER_BOUNDARY_SAMPLES - 1
+}
 
 /// What [`Surface::covers`] found.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -157,13 +167,17 @@ impl Surface {
         if !same_sense {
             return Ok(Cover::Opposite);
         }
-        // The corners.
-        for (i, j) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0)] {
-            let mut g = None;
-            if let Some(c) = drop(region.evaluate(i, j), &mut g, budget)? {
+        // The corners, each from no seed; their feet seed the boundary walk.
+        let mut corner = [None; 4];
+        for ((i, j), foot) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0)]
+            .into_iter()
+            .zip(&mut corner)
+        {
+            if let Some(c) = drop(region.evaluate(i, j), foot, budget)? {
                 return Ok(c);
             }
         }
+        let [c00, c01, c10, c11] = corner;
         // The grid, back and forth on the inner loop, each drop seeded by the last.
         let last = COVER_SAMPLES - 1;
         let denom = last as f64;
@@ -176,6 +190,26 @@ impl Surface {
                 }
                 let at = region.evaluate(i as f64 / denom, k as f64 / denom);
                 if let Some(c) = drop(at, &mut seed, budget)? {
+                    return Ok(c);
+                }
+            }
+        }
+        // The boundary walk: each side of the region from its first corner's foot, the
+        // corners left off, each drop seeded by the last (the pin's walk: the bottom left to
+        // right, the right side up, the top right to left, the left side down).
+        let walk = last_boundary_sample();
+        let denom = walk as f64;
+        for (start, side) in [(c00, 0_u8), (c10, 1), (c11, 2), (c01, 3)] {
+            let mut seed = start;
+            for j in 1..walk {
+                let f = j as f64 / denom;
+                let (fu, fv) = match side {
+                    0 => (f, 0.0),
+                    1 => (1.0, f),
+                    2 => (1.0 - f, 1.0),
+                    _ => (0.0, 1.0 - f),
+                };
+                if let Some(c) = drop(region.evaluate(fu, fv), &mut seed, budget)? {
                     return Ok(c);
                 }
             }

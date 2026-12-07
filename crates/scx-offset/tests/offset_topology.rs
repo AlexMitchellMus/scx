@@ -944,3 +944,105 @@ fn a_cone_cut_rim_lens_with_its_material_outside_shelled_past_its_offset_goes() 
         );
     }
 }
+
+/// The cylinder of radius 10 and height 20 with its top rim cut by a torus about the vertical
+/// through `(cx, 0)`, its tube's circle at height `zc`: less the torus (major 19, minor 2 about
+/// `(-30, 0, 20)`, a lens with its material outside) or meeting it (major 30, minor 28 about
+/// `(-25, 0, -6)`, a lens with its material inside). The torus's offset by `d` is the torus of
+/// minor `rho ± d`.
+fn torus_cut(inside: bool, grow: f64) -> Brep {
+    let cylinder = scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let (c, major, minor, op) = if inside {
+        (
+            [-25.0, 0.0, -6.0],
+            30.0,
+            28.0 - grow,
+            scx_boolean::BooleanOp::Intersect,
+        )
+    } else {
+        (
+            [-30.0, 0.0, 20.0],
+            19.0,
+            2.0 + grow,
+            scx_boolean::BooleanOp::Subtract,
+        )
+    };
+    let f = Frame::new(Point3::new(c[0], c[1], c[2]), Vec3::Z, Vec3::X).unwrap();
+    let t = scx_make::torus(&f, mm(major), mm(minor), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let core = if grow == 0.0 {
+        cylinder
+    } else {
+        scx_make::cylinder(
+            &Frame::new(Point3::new(0.0, 0.0, grow), Vec3::Z, Vec3::X).unwrap(),
+            mm(10.0 - grow),
+            mm(20.0 - 2.0 * grow),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body
+    };
+    with_cx(|cx| scx_boolean::boolean(&core, &t, op, cx))
+        .unwrap()
+        .body
+}
+
+/// [`torus_cut`] shelled closed (ledger-offset-28, the offset-19 leftover "torus lenses"):
+/// short of where the lens's offset goes, the cavity is the moved cylinder cut by the torus
+/// moved by `d` (an independent construction), and the shell is the pin's (303f928276) to
+/// 1e-9. Past it (the moved rim inside the moved tube: `d > 3` outside, `d > 5.9` inside) the
+/// pin refuses too (`OffsetRefused LoopGapUncertified`), so scx's typed `TopologyChanges`
+/// there is parity, not a port gap (scx's lens route takes spheres, cylinders, cones and NURBS
+/// faces; a torus lens would go beyond the pin).
+#[test]
+fn a_torus_cut_rim_lens_shells_as_the_pin() {
+    for (inside, built, past) in [
+        (
+            false,
+            &[
+                (0.5, 894.4324089307388),
+                (1.0, 1699.5714173593144),
+                (2.0, 3061.237630309453),
+            ][..],
+            &[3.5, 4.0][..],
+        ),
+        (
+            true,
+            &[
+                (0.5, 887.6376297642397),
+                (2.0, 3039.4519720733797),
+                (5.0, 5458.688278293337),
+            ][..],
+            &[6.0, 7.0][..],
+        ),
+    ] {
+        let b = torus_cut(inside, 0.0);
+        let whole = vol(&b);
+        for &(d, pin) in built {
+            let cavity = vol(&torus_cut(inside, d));
+            let done = with_cx(|cx| scx_offset::shell(&b, &[], mm(-d), Join::Extend, cx)).unwrap();
+            close(vol(&done.body), whole - cavity);
+            assert!(
+                (vol(&done.body) - pin).abs() <= 1e-9 * pin,
+                "{inside} {d}: the pin's {pin}, scx {}",
+                vol(&done.body)
+            );
+            assert_eq!(class(&done.body), Class::Solid);
+        }
+        for &d in past {
+            let got = with_cx(|cx| scx_offset::shell(&b, &[], mm(-d), Join::Extend, cx));
+            assert!(
+                matches!(
+                    got,
+                    Err(OffsetError::Unsupported(
+                        scx_offset::OffsetUnsupported::TopologyChanges { .. }
+                    ))
+                ),
+                "{inside} {d}: {got:?}"
+            );
+        }
+    }
+}
