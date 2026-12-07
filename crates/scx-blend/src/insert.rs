@@ -3091,6 +3091,7 @@ pub(crate) fn edge_ball<'b>(
         surfaces: [f0.surface(), f1.surface()],
         sides,
         spine: (curve, interval, closed),
+        zone: body.resolution().zone().mm(),
     };
     Ok(Some((ball, m)))
 }
