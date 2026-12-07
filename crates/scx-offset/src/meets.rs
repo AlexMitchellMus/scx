@@ -19,10 +19,18 @@
 //!   edge and at each corner, plus the offset; nothing past a side whose edges no section
 //!   meets (a seam, a lamina edge, an edge whose faces move alike along it, which the join
 //!   moves to its image over the edge's own `uv`). A continuation that falls short of the
-//!   margin at a station of a side is asked again farther. The net is fitted and certified,
-//!   folds included, over that box and no farther: a fold past it lies where no face reaches
-//!   (the 12-06 ruling OFFSET MARGIN SIZED BY THE MEETS; 4567 #3, where the pin's one margin
-//!   for every side reached a fold of the revolved wall's continuation that no meet needs).
+//!   margin at a station of a side is asked again farther. The net is fitted and its bound
+//!   certified over that box and no farther (the 12-06 ruling OFFSET MARGIN SIZED BY THE
+//!   MEETS; 4567 #3, where the pin's one margin for every side reached a fold of the revolved
+//!   wall's continuation that no meet needs).
+//! - **Folds on the face.** The fold check reads the face's own box, not the margin (row
+//!   `PF1908`, the pin's `refuse_folding_offset` over the face's `uv_domain`): a base
+//!   continued past its domain may bend tighter there than anywhere on the face (a patch
+//!   flat on a triangle, dipping past its hypotenuse, refused a wall the face allows). Past
+//!   the face's box the net is the definition to its bound, folded or not; a meet that lands
+//!   there is not proved regular, as the pin's is not. The face's own trimmed part of its box
+//!   (#20961, `TrimmedFace`) is not yet read: a fold inside the box but off the face still
+//!   refuses.
 //! - **A whole turn.** The fit opens a periodic base, so its net has no period; where the box
 //!   is one whole period of the base and the net's end rows are proved one curve, the net
 //!   takes the period back, so a seam on it has its two uses a period apart.
@@ -109,7 +117,7 @@ pub(crate) fn meet_surface(
         let (net, _) = scx_surface::extend_by_side_margins(&made.surface, fb, margins);
         return Ok(Meet::Exact(net));
     }
-    let (base, over) = match s {
+    let (base, over, regular) = match s {
         Surface::Nurbs(_) if along.mm() != 0.0 => {
             let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
             let margins = extension_margins(face, distances, zone)
@@ -118,9 +126,10 @@ pub(crate) fn meet_surface(
             // leaves the base as it is: the net then ends at its domain.
             let (base, to) = scx_surface::extend_by_side_margins(s, fb, margins);
             let over = clamped(to, &base.domain()).ok_or(OffsetSurfaceError::NoBox)?;
-            (base, Some(over))
+            // The fold is proved over the face's own box (module docs, "Folds on the face").
+            (base, Some(over), Some(fb))
         }
-        _ => (s.clone(), None),
+        _ => (s.clone(), None, None),
     };
     let reach = || match (&over, s) {
         (Some(o), _) => Some(*o),
@@ -128,7 +137,15 @@ pub(crate) fn meet_surface(
         (None, _) => face.uv_box(),
     };
     // The replacement makes the face's edges again: a cone is not held to its old radii.
-    let made = offset_with(&base, along, reach, Apex::Remade, aim, budget, stop)?;
+    let made = offset_with(
+        &base,
+        along,
+        (reach, regular),
+        Apex::Remade,
+        aim,
+        budget,
+        stop,
+    )?;
     if made.route != Route::Defined {
         return Ok(Meet::Exact(made.surface));
     }

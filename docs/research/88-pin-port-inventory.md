@@ -56993,6 +56993,38 @@ Ledger only.
 
 sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
 
+## ledger-offset-9 port slice 3 as built (12-06)
+
+Rule LO9-3, row **PF1908** (tier P), part 1.
+
+- **The fold on the face's box.** `scx_offset::meets` continues a NURBS base past its domain
+  by the face's extension margin and fits the offset's net over that grown box. The fold check
+  ran over the same box, so a continuation bending tighter than anything on the face refused a
+  wall the face allows. The pin's `refuse_folding_offset` reads the face's `uv_domain` only.
+  Now `Offset::regular_on` (scx-surface) fits over `over` and runs the fold check over
+  `regular`, a box within it; `Offset::regular` names that box; `Surface::offset_regular_on`
+  routes a NURBS or procedural (not revolution) surface there; `Offset::new` and
+  `Surface::offset` are unchanged (`regular` = `over`). A folded offset is folded into its
+  base's only where its fold box holds the new one. `scx_offset::surface::offset_with` takes
+  the optional fold box; `meets` passes the face's box. Past the face's box the net is the
+  definition to its bound, folded or not: a meet there is not proved regular, as the pin's is
+  not (meets module docs, "Folds on the face").
+- **Test.** `shell_open_nurbs_face::a_shell_under_a_patch_that_bends_off_the_face_builds`: a
+  triangular prism whose top patch is flat on the triangle and dips only past it, shelled open
+  at the bottom: walls 0.5 and 1 under a dip of 4 and 2 under a dip of 2 build to the closed
+  form (`250 - (10 - (2 + sqrt 2) t)^2 (5 - t) / 2`). Before: the dip-2 wall of 2 refused
+  `WallTooThin` with room 0.95 (a fold in the continuation).
+- **Left (ignored tests, PF1908).** A dip of 4 at a wall of 2: the margin is about 13 a side
+  (3.6 t: the 45 degree corners' reach `corner_reach`, unsigned, plus the offset, though an
+  inset's corners move into the face), and the fit over that much continuation stops at its
+  cap (`Uncertified`). A dip of 2 at a wall of 3: the fold (radius 2.95, matching the
+  closed-form least radius 2.9515 the LO9-1 search names) is in the face's box but off the
+  triangle; the pin's #20961 `TrimmedFace` proves only the face's own region.
+- api-changes: `Offset::regular_on`, `Offset::regular`, `Surface::offset_regular_on` (new,
+  scx-surface); the private `Offset::capped` takes `[over, regular]`.
+
+sampled: none. retries: none. slow-downs: none (the fold check reads a smaller box; the fit is
+unchanged). solidcore bugs: none. pin-shape: none.
 ## ledger-blend-20 port slice 1 as built (12-06, area-ledger-blend-20): the constant-radius corner fill is not reached
 
 Test and ledger only.
