@@ -54678,6 +54678,26 @@ Area boolean, unported rows new at pin 303f928276. Test and ledger slice: no ker
 - Tests: scx-surface `balance::tests` (3: a level net left alone, a crushed pace levelled exactly with its parameter map, a scaling past the doubles refused); `certificate::tests::a_reweighted_cylinder_is_proved_and_its_witness_is_its_own` (`R` to `1e30`, bound under `1e-12`; a wider radius refuted at `1e20` with a witness at least `by` off it); `tests/recognize.rs::a_reweighted_cylinder_or_cone_is_still_recognised` (`R` `1e2` to `1e30`, sizes to `1e-9`, deviation under `1e-12`, facing as the unweighted form's). scx-step `analytic::a_reweighted_cylinder_is_built_as_the_cylinder` (`R` `1e2` to `1e17`: counts, volume `250 pi`, the cylinder radius 5, deviation under `1e-12`). Changed: `a_rational_surface_with_a_weight_zero_by_its_domain_is_refused` now bumps a control point 0.05 mm (so the net is kept, not the cylinder) for its typed refusal at `1e17`; its old "unscaled it is the cylinder" check is covered by `a_cylinder_written_as_a_bspline_is_built_as_the_cylinder`. A misplaced doc paragraph moved back to `a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder`. None removed.
 - sampled: none. retries: none (levelling is chosen up front from the weights; no second attempt). slow-downs: none measured (`R = 1` 11.835M -> 11.836M); the work added is one pass over each patch's corner-line weights in the certificate and one over the weights in recognition. t_rig (`rig_corpus_progress`) passes locally. solidcore bugs: `surface-weight-range-refuses-reweighted-quadric` (new). pin-shape: none (the pin has no such levelling).
 
+## ledger-hlr-1 port slice 1 as built (12-07, area-ledger-hlr-1): hlr rows decided (ledger only)
+
+- The 32 hlr rows left unmapped or partial by the re-pin to 303f928276 were read against the pin. 31 are decided. `crossings_past` stays partial, because its coincident-curve grouping is unported (PF1857).
+- `hlr/trim.rs` (`Runs`, `Exact`, `straighten`, `code`/`decode`, `Trim::{boundary_chords, chord_starts}`) is the pin's sampled chart boundary and its memory layout: #26295, #26680, and circles kept as circles. In scx no boundary is sampled. A point's side of the face is `Face::contains_uv`. Where a curve meets the boundary is found by exact edge inversions and plane hits (`scx_hlr::silhouette`, `found_meets` and `plane_splits`, each edge's `Rim::near`), whatever the edge's curve. Rows: replaced, and the store's packing and shrinking are not-needed.
+- The `heap_bytes` rows (`Prepared`, `Trim`, `Runs`, `C3`, `S3`, `NurbsSurface`, `SilhouetteClip`) are not-needed. SolidCraft's `drawing_view_exact` reads `Prepared::heap_bytes` to evict prepared bodies past `KEPT_BYTES`. `scx_hlr::Scene` borrows its bodies and holds only frames and a box, so there is no prepared data to estimate.
+- `crossings_past::Crowd::*` (#26050, the finer grid of a crowded cell) is replaced by the x-sorted piece boxes and exact `scx_planar::crossings` of `Work::image_cuts`.
+- `crossings_past` is partial. Left: the grouping of curves that lie on each other end to end (K curves cost K tests, not K^2), the coincident chord-pair skip, and the outermost-crossings collapse. A modelled thread seen along its axis reaches this code: every turn's edge projects onto one circle. PF1857 (tier S) ports it.
+- `prepare_until` (#22974) is the whole pin prepare body, moved out of `prepare_cancellable`, which is now its forwarder. Its parts are replaced as follows:
+  - anchor, shift and boxes by `scene::prepare`;
+  - seams by `Work::edges` (both faces on one surface);
+  - recognised surfaces and trims by `silhouette`;
+  - tangent edges by the caller's `Omissions`, as SolidCraft's `omit_edges` does;
+  - `PrepareReport.freeform_faces` and `unsupported_trims` by `Drawing::unsupported`.
+- `prepare_unless_freeform` (#21190) is not-needed: scx traces freeform silhouettes (HL4). SD154 measures what that costs on threads.
+- `silhouettes_on` (#26956, a worker pool) is replaced by `Scene::silhouettes`. Threads stay in SolidCraft (DC-564).
+- SD154 (thread drawings, one thread, wall time): threads/1250 b12 has 82 faces, 40 of them helical.
+  - Pin, `prepare_unless_freeform(freeform=false)`: None in 0.027 s; SolidCraft then draws the body from its mesh.
+  - Pin, exact path (`freeform=true`): prepare 0.46 s, then top 2.1 s, front 1.6 s, iso 5.0 s.
+  - scx `prepare` + `hidden_lines`, top view: not finished after 15 min. The time goes to `Work::image_cuts`: the turns' coincident images give K^2 overlap searches. Fixed by PF1857. Until it lands, SolidCraft keeps the mesh fallback for threads (swap-time note).
+- Tests: none added or removed (ledger only). sampled: none. retries: none. slow-downs: none added; the thread slow-down above is on main (SD154, PF1857). solidcore bugs: none. pin-shape: none.
 ## ledger-blend-1 slice 5 as built (12-06, area-ledger-blend-1-5): the unseeded wall fit, built beyond the pin
 
 The case is pin #10843's plate, 1.1 thick, with corner arcs of radius 8. One corner arc is rounded alone. Past the thickness the pin's trace has no section on the faces. `refuse_unseeded_round_past_its_faces` with `fit_size::unseeded_wall_fit` then refuses 1.2 and 1.3 `TooLarge` (`RailLeavesFace`), naming 1.09.
