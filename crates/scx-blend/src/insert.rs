@@ -7560,31 +7560,50 @@ impl Insert<'_> {
         Ok(rails)
     }
 
-    /// The pin's band test (`geometry_bands_clear_other_rails`, #18823, #20532,
-    /// [`crate::touch::rail_in_band`]) on every pair of rails of two chains' blends on one
-    /// support whose edges share no vertex and that [`crate::touch::meetings`] found to meet nowhere:
-    /// a rail wholly inside the other's band is refused [`InsertError::BandsCross`] there,
-    /// which the caller sizes by the bands' fit (`bands_fit`, the pin's
-    /// `refuse_overlapping_bands`), as it sizes rails that cross. Pairs whose edges share a
-    /// vertex (a chain's neighbours, a corner's) are the corner's and the meetings'.
+    /// The pin's band test (`geometry_bands_clear_other_rails`, #18823, #20532, #16654,
+    /// #19967, #24996, [`crate::touch::rail_in_band`]) on every pair of rails of two chains'
+    /// blends on one support whose edges share no vertex and that [`crate::touch::meetings`]
+    /// found to meet nowhere: a sample of one rail inside the other's band is refused
+    /// [`InsertError::BandsCross`] there, which the caller sizes by the bands' fit
+    /// (`bands_fit`, the pin's `refuse_overlapping_bands`), as it sizes rails that cross.
+    /// Pairs whose edges share a vertex (a chain's neighbours, a corner's) are the corner's
+    /// and the meetings'. Each band is judged against its run: its edge and the edges of its
+    /// chain that meet it (#18823).
     ///
-    /// perf: per pair of rails on one support, 32 samples with three drops each; a pair of
-    /// straight or circular rails drops in closed form (the boss wall's two rounds and two
-    /// hole rims: +17k instructions:u of 73.9M, +0.02%).
+    /// (#19967) A sample inside the band near a free end of the run (one no other blended
+    /// edge meets), within the band's width of it and farther than that from the run's other
+    /// end, and near a free end of its own edge too ([`near_free_end`]) is not refused at
+    /// once: the pair is noted and refused, once every pair is judged, with its `near_ends`
+    /// (the pin's `bands_meeting_at_free_ends`), which equal chamfers build in turns
+    /// ([`crossing_in_turns`]).
+    ///
+    /// A pair is read only where its boxes leave room for a sample inside (the pin's prune,
+    /// `band_reach_bound`, #16645, with the pin's margin `100 tol + apart`):
+    /// [`crate::touch::band_clear`] on [`crate::touch::band_width_bound`], exact. A rail read at samples that
+    /// passes owes [`Owed::RailBand`] (row `PF1940`): recorded at its first vertex, as
+    /// [`Owed::RailMeetings`] is.
+    ///
+    /// perf: per pair of rails on one support that the boxes leave, 15 samples with up to
+    /// four drops each on the run's edges and the band's rail, closed form for lines and
+    /// circles.
     fn bands_clear(
-        &self,
+        &mut self,
         all: &[Vec<BlendFace>],
         meetings: &crate::touch::Met,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let tol = self.body.resolution().approx().mm();
+        let apart = 10.0 * tol;
+        let margin = 100.0 * tol + apart;
+        let body = self.body;
         let faces: Vec<(usize, usize, &BlendFace)> = all
             .iter()
             .enumerate()
             .flat_map(|(c, got)| got.iter().enumerate().map(move |(i, f)| (c, i, f)))
             .collect();
+        let blended: Vec<EdgeId> = faces.iter().map(|x| x.2.edge()).collect();
         let edge_of = |e: EdgeId| {
-            let edge = self.body.edge(e)?;
+            let edge = body.edge(e)?;
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
                 return None;
             };
@@ -7596,10 +7615,25 @@ impl Insert<'_> {
                 (x == a && y == b) || (x == b && y == a)
             })
         };
-        for (i, &(ca, fa, a)) in faces.iter().enumerate() {
-            for &(cb, fb, b) in faces.iter().skip(i + 1) {
-                let (Some((edge_a, ends_a)), Some((edge_b, ends_b))) =
-                    (edge_of(a.edge()), edge_of(b.edge()))
+        // an end where two blended edges meet (the pin's `corner_ends`, #21749)
+        let corner = |q: Point3| {
+            blended
+                .iter()
+                .filter(|&&e| {
+                    body.edge(e).is_some_and(|x| {
+                        [x.start().point(), x.end().point()]
+                            .iter()
+                            .any(|&c| (c - q).length() <= tol)
+                    })
+                })
+                .count()
+                > 1
+        };
+        let mut near_ends: Vec<([EdgeId; 2], FaceId, Point3)> = Vec::new();
+        let mut sampled: Vec<[usize; 3]> = Vec::new();
+        for &(ca, fa, a) in &faces {
+            for &(cb, fb, b) in &faces {
+                let (Some((_, ends_a)), Some((_, ends_b))) = (edge_of(a.edge()), edge_of(b.edge()))
                 else {
                     continue;
                 };
@@ -7611,35 +7645,108 @@ impl Insert<'_> {
                 {
                     continue;
                 }
-                for ra in a.rails() {
+                if !a
+                    .rails()
+                    .iter()
+                    .any(|ra| b.rails().iter().any(|rb| ra.face() == rb.face()))
+                {
+                    continue;
+                }
+                // band `b`'s run: its edge and the edges of its chain that meet it; an end of
+                // an edge of the run that no other edge of the run shares is an end of the run
+                let members: Vec<EdgeId> = all
+                    .get(cb)
+                    .into_iter()
+                    .flatten()
+                    .map(BlendFace::edge)
+                    .filter(|&e| {
+                        e == b.edge()
+                            || edge_of(e)
+                                .is_some_and(|(_, ends)| ends.iter().any(|v| ends_b.contains(v)))
+                    })
+                    .collect();
+                let mut run = Vec::with_capacity(members.len());
+                for &e in &members {
+                    let Some(((curve, over), ends)) = edge_of(e) else {
+                        continue;
+                    };
+                    let free = ends.map(|v| {
+                        !members.iter().any(|&o| {
+                            o != e && edge_of(o).is_some_and(|(_, ends_o)| ends_o.contains(&v))
+                        })
+                    });
+                    run.push(crate::touch::RunEdge {
+                        curve,
+                        over,
+                        ends: [over.min(), over.max()].map(|t| curve.point(t)),
+                        free,
+                    });
+                }
+                for (ia, ra) in a.rails().iter().enumerate() {
                     for rb in b.rails() {
                         if ra.face() != rb.face() || ra.is_pole() || rb.is_pole() {
                             continue;
                         }
-                        let inside = match crate::touch::rail_in_band(
-                            rb, ra, edge_a, tol, budget, self.stop,
-                        ) {
-                            Ok(None) => {
-                                crate::touch::rail_in_band(ra, rb, edge_b, tol, budget, self.stop)
-                            }
-                            other => other,
+                        // the pin's prune (`band_reach_bound`)
+                        if let Some(wide) = crate::touch::band_width_bound(rb, &run)
+                            && crate::touch::band_clear(ra, rb, &run, wide, apart, margin)
+                        {
+                            continue;
                         }
-                        .map_err(|e| match e {
-                            TouchError::Exhausted(x) => InsertError::Exhausted(x),
-                            _ => InsertError::Stopped,
-                        })?;
-                        if let Some(at) = inside {
-                            return Err(InsertError::BandsCross {
-                                edges: [a.edge(), b.edge()],
-                                face: ra.face(),
-                                at,
-                                past_ends: Vec::new(),
-                                near_ends: Vec::new(),
+                        let inside =
+                            crate::touch::rail_in_band(ra, rb, &run, tol, budget, self.stop)
+                                .map_err(|e| match e {
+                                    TouchError::Exhausted(x) => InsertError::Exhausted(x),
+                                    _ => InsertError::Stopped,
+                                })?;
+                        let edges = [a.edge(), b.edge()];
+                        for x in &inside {
+                            let reach = x.width + apart;
+                            let near_b = x.free_ends.iter().any(|&(q, other)| {
+                                !corner(q)
+                                    && (x.foot - q).length() <= reach
+                                    && (x.foot - other).length() > reach
                             });
+                            if !(near_b && near_free_end(body, a.edge(), &blended, x.point, tol)) {
+                                return Err(InsertError::BandsCross {
+                                    edges,
+                                    face: ra.face(),
+                                    at: x.point,
+                                    past_ends: Vec::new(),
+                                    near_ends: Vec::new(),
+                                });
+                            }
+                            if !near_ends
+                                .iter()
+                                .any(|(p, _, _)| *p == edges || *p == [edges[1], edges[0]])
+                            {
+                                near_ends.push((edges, ra.face(), x.point));
+                            }
+                        }
+                        if inside.is_empty() && !sampled.contains(&[ca, fa, ia]) {
+                            sampled.push([ca, fa, ia]);
                         }
                     }
                 }
             }
+        }
+        if let Some(&(edges, face, at)) = near_ends.first() {
+            return Err(InsertError::BandsCross {
+                edges,
+                face,
+                at,
+                past_ends: Vec::new(),
+                near_ends: near_ends.iter().map(|x| x.0).collect(),
+            });
+        }
+        // a rail read at samples owes their proof (row `PF1940`)
+        for rail in sampled {
+            self.open.push(OpenRail {
+                rail,
+                end: 0,
+                gap: 0.0,
+                owed: Owed::RailBand,
+            });
         }
         Ok(())
     }
