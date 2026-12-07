@@ -555,17 +555,17 @@ solidcore::develop::rigid::Rigid2::curve2	solidcore-kernel	develop/rigid.rs	283	
 solidcore::develop::rigid::l1	solidcore-kernel	develop/rigid.rs	310	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::rigid::Uncertainty::at	solidcore-kernel	develop/rigid.rs	336	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::rigid::Uncertainty::laid	solidcore-kernel	develop/rigid.rs	356	37	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::not_spline	solidcore-kernel	develop/segment.rs	40	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::Pcurve::read	solidcore-kernel	develop/segment.rs	45	25	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::Pcurve::end	solidcore-kernel	develop/segment.rs	73	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::Pcurve::enclose	solidcore-kernel	develop/segment.rs	79	38	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::indicator	solidcore-kernel	develop/segment.rs	124	9	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::basis	solidcore-kernel	develop/segment.rs	137	42	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::apart	solidcore-kernel	develop/segment.rs	182	11	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::is_end	solidcore-kernel	develop/segment.rs	197	5	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::leave	solidcore-kernel	develop/segment.rs	206	24	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::apart_over	solidcore-kernel	develop/segment.rs	233	29	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::segment_inside	solidcore-kernel	develop/segment.rs	271	17	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::develop::segment::not_spline	solidcore-kernel	develop/segment.rs	40	3	sheetmetal	not-needed			ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): a NurbsCurve has degree at least 1 and positive weights; no NotSpline case
+solidcore::develop::segment::Pcurve::read	solidcore-kernel	develop/segment.rs	45	25	sheetmetal	not-needed			ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): reads the NurbsCurve<2> directly (knots, domain, points)
+solidcore::develop::segment::Pcurve::end	solidcore-kernel	develop/segment.rs	73	4	sheetmetal	replaced	scx_nurbs::NurbsCurve::points		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): the first and last control points as stored (weights are positive)
+solidcore::develop::segment::Pcurve::enclose	solidcore-kernel	develop/segment.rs	79	38	sheetmetal	replaced	scx_sheetmetal::segment::enclose		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): scx_nurbs::NurbsCurve::jet_over::<Ivl, 1> with the side of the piece the interval lies on
+solidcore::develop::segment::indicator	solidcore-kernel	develop/segment.rs	124	9	sheetmetal	replaced	scx_nurbs::NurbsCurve::jet_over		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): the curve's own interval enclosure over the pieces an interval meets (the Approach side keeps an interval ending at a knot on its own piece, as the half-open indicator did)
+solidcore::develop::segment::basis	solidcore-kernel	develop/segment.rs	137	42	sheetmetal	replaced	scx_nurbs::NurbsCurve::jet_over		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): the curve's own interval enclosure instead of a second interval Cox-de Boor
+solidcore::develop::segment::apart	solidcore-kernel	develop/segment.rs	182	11	sheetmetal	ported	scx_sheetmetal::segment::apart		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): ported as written
+solidcore::develop::segment::is_end	solidcore-kernel	develop/segment.rs	197	5	sheetmetal	ported	scx_sheetmetal::segment::is_end		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): ported as written
+solidcore::develop::segment::leave	solidcore-kernel	develop/segment.rs	206	24	sheetmetal	ported	scx_sheetmetal::segment::leave		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): ported as written
+solidcore::develop::segment::apart_over	solidcore-kernel	develop/segment.rs	233	29	sheetmetal	ported	scx_sheetmetal::segment::apart_over		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): ported as written
+solidcore::develop::segment::segment_inside	solidcore-kernel	develop/segment.rs	271	17	sheetmetal	ported	scx_sheetmetal::segment::segment_inside		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 2 (12-06): takes any iterator of loop pcurves; typed SegmentCrossesLoop
 solidcore::develop::spiral::fail	solidcore-kernel	develop/spiral.rs	44	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::spiral::not_spline	solidcore-kernel	develop/spiral.rs	48	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::spiral::Cone::rho	solidcore-kernel	develop/spiral.rs	66	3	sheetmetal	replaced	scx_sheetmetal::Chart::point	JUDGED	newcalls2-3	newcalls2 slice 3 (12-06): SolidCraft's sheet flat chart (plane, roll, cone in the sheet's own parameters) is scx_sheetmetal::Chart; follow keeps a line/arc/conic/Bezier kind where the chart does, else Hermite cubics within the Aim (Followed.deviation)

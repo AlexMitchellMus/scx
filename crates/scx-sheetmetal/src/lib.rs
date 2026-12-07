@@ -95,6 +95,14 @@ mod rigid;
 mod rip;
 mod rule;
 mod seg;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "staged: its caller, the walk over a face (the pin's develop/walk.rs), is a later slice"
+    )
+)]
+mod segment;
 mod sheet;
 mod slit;
 mod spline_flat;
