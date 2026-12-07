@@ -7,6 +7,7 @@
 
 pub mod bernstein;
 pub mod box_tree;
+pub mod cdt;
 pub mod error;
 pub mod executor;
 pub mod geom;

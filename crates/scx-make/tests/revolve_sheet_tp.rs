@@ -451,7 +451,8 @@ fn rays_at_45() -> [[f64; 2]; 2] {
 /// leaves, along the tool's side, a wall that thin between the tool and the wall's inside
 /// (the cylinder r = 4): a wall between two voids thinner than the resolution along a
 /// tangent line, refused `ThinnerThanResolution` by scx's ruling (`PF506`), where the pin's
-/// contact tolerance closes it.
+/// contact tolerance closes it into an edge of four fins
+/// (`bug:sub-resolution-wall-pinched-to-four-fins`).
 #[test]
 fn a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume() {
     let wall = turned_about_z(&[[4.0, 0.0], [12.0, 8.0], [12.0, 9.0], [4.0, 1.0]]);

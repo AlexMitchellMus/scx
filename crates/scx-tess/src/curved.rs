@@ -53,8 +53,9 @@ use scx_surface::Surface;
 
 use crate::cdt::{CdtError, Lenient, triangulate_as};
 use crate::error::{TessDefect, TessError, TessRefusal};
+use crate::ids::{edge_index, face_index};
 use crate::mesh::Mesh;
-use crate::spec::{Ask, TessSpec};
+use crate::spec::{Ask, SpecAsk as _, TessSpec};
 
 /// How many points of a lattice row the size field is read at ([`Rules::narrowed`]).
 const FIELD_SAMPLES: u32 = 8;
@@ -1196,7 +1197,11 @@ pub(crate) fn curved_face(
     stop: &Stop,
 ) -> Result<(), TessError> {
     let id = face.id();
-    let lost = || TessError::Defect(TessDefect::Triangulation { face: id });
+    let lost = || {
+        TessError::Defect(TessDefect::Triangulation {
+            face: face_index(id),
+        })
+    };
     let surface = face.surface();
 
     // The face's widest circumference radius, from its pcurves' `v` range, for the pole
@@ -1298,7 +1303,11 @@ pub(crate) fn gather(
 ) -> Result<Length, TessError> {
     let id = face.id();
     let defect = |d: TessDefect| TessError::Defect(d);
-    let lost = || defect(TessDefect::Triangulation { face: id });
+    let lost = || {
+        defect(TessDefect::Triangulation {
+            face: face_index(id),
+        })
+    };
     s.clear();
     let mut chord = Length::ZERO;
 
@@ -1311,16 +1320,20 @@ pub(crate) fn gather(
         for u in lp.uses() {
             let edge = u.edge();
             let eid = edge.id();
-            let li = lines
-                .line_of
-                .get(eid.index())
-                .copied()
-                .ok_or_else(|| defect(TessDefect::Unindexed { edge: eid }))?;
+            let li = lines.line_of.get(eid.index()).copied().ok_or_else(|| {
+                defect(TessDefect::Unindexed {
+                    edge: edge_index(eid),
+                })
+            })?;
             let (line, inner) = mesh
                 .edges
                 .get(li)
                 .zip(lines.params.get(li))
-                .ok_or_else(|| defect(TessDefect::Unindexed { edge: eid }))?;
+                .ok_or_else(|| {
+                    defect(TessDefect::Unindexed {
+                        edge: edge_index(eid),
+                    })
+                })?;
             chord = chord.max(line.chord);
             let first = *line.points.first().ok_or_else(lost)?;
             let at_of = |i: u32| mesh.positions.get(i as usize).copied();
@@ -1470,18 +1483,23 @@ pub(crate) fn refine(
     let id = face.id();
     let mut fallback = fallback;
     let defect = |d: TessDefect| TessError::Defect(d);
-    let lost = || defect(TessDefect::Triangulation { face: id });
+    let lost = || {
+        defect(TessDefect::Triangulation {
+            face: face_index(id),
+        })
+    };
     let failed = |f: CdtError| match f {
-        CdtError::Duplicate { .. } => defect(TessDefect::Duplicate { face: id }),
-        CdtError::Crossing => defect(TessDefect::Crossing { face: id }),
-        // The mesher's own points and segments are finite and in range: as before the
-        // entry was public, any of these is the triangulation's fault.
-        CdtError::Lost
-        | CdtError::Parity
-        | CdtError::NotFinite { .. }
-        | CdtError::TooLarge { .. }
-        | CdtError::NoSuchPoint { .. } => lost(),
+        CdtError::Duplicate { .. } => defect(TessDefect::Duplicate {
+            face: face_index(id),
+        }),
+        CdtError::Crossing => defect(TessDefect::Crossing {
+            face: face_index(id),
+        }),
         CdtError::Exhausted(e) => e.into(),
+        // The mesher's own points and segments are finite and in range: as before the
+        // entry was public, any other cause (`Lost`, `Parity`, `NotFinite`, `TooLarge`,
+        // `NoSuchPoint`) is the triangulation's fault.
+        _ => lost(),
     };
     let surface = face.surface();
     let mut tris;
@@ -1552,7 +1570,7 @@ pub(crate) fn refine(
             );
             if u32::try_from(s.xy.len()).is_err() {
                 return Err(TessError::Refused(TessRefusal::FaceTooFine {
-                    face: id,
+                    face: face_index(id),
                     needed: s.xy.len() as f64,
                 }));
             }
@@ -1611,7 +1629,9 @@ pub(crate) fn refine(
             // face meshed as it is till then, as for a fold against the boundary.
             if !cuts.is_empty() {
                 if !s.cut_folds {
-                    return Err(defect(TessDefect::Refinement { face: id }));
+                    return Err(defect(TessDefect::Refinement {
+                        face: face_index(id),
+                    }));
                 }
                 cuts.sort_unstable();
                 cuts.dedup();
@@ -1625,7 +1645,9 @@ pub(crate) fn refine(
                 }
                 round += 1;
                 if round > ROUNDS {
-                    return Err(defect(TessDefect::Refinement { face: id }));
+                    return Err(defect(TessDefect::Refinement {
+                        face: face_index(id),
+                    }));
                 }
                 continue;
             }
@@ -1638,7 +1660,9 @@ pub(crate) fn refine(
             }
             round += 1;
             if round > ROUNDS {
-                return Err(defect(TessDefect::Refinement { face: id }));
+                return Err(defect(TessDefect::Refinement {
+                    face: face_index(id),
+                }));
             }
             // A failing triangle flat in `uv` with a point at the middle of its long side (a
             // sliver beside a tangent cusp, the side halved before) has that point for its
@@ -1647,7 +1671,9 @@ pub(crate) fn refine(
             // triangulation would have refused the repeated point.
             let mut placed = Placed::of(s, scale);
             if !added.iter().all(|g| placed.add(*g)) {
-                return Err(defect(TessDefect::Folded { face: id }));
+                return Err(defect(TessDefect::Folded {
+                    face: face_index(id),
+                }));
             }
             for g in added {
                 s.push(g, surface.point(g), None, false);
@@ -1676,13 +1702,19 @@ pub(crate) fn refine(
         }
         match unfold(s, &leaning, unfolds == 0, zone, scale, surface).ok_or_else(lost)? {
             Unfold::None => break,
-            Unfold::Repeats => return Err(defect(TessDefect::Folded { face: id })),
+            Unfold::Repeats => {
+                return Err(defect(TessDefect::Folded {
+                    face: face_index(id),
+                }));
+            }
             Unfold::Moved if unfolds < UNFOLDS => unfolds += 1,
             Unfold::Moved | Unfold::Stuck => {
                 // Folded against the boundary: while the edges may be cut, the run is made
                 // again on them halved, this face meshed as it is till then.
                 if !s.cut_folds || s.leaned.is_empty() {
-                    return Err(defect(TessDefect::Folded { face: id }));
+                    return Err(defect(TessDefect::Folded {
+                        face: face_index(id),
+                    }));
                 }
                 let asked = s.leaned.drain(..);
                 s.splits.extend(asked);
@@ -1723,7 +1755,7 @@ pub(crate) fn refine(
             } else {
                 let i = u32::try_from(mesh.positions.len()).map_err(|_| {
                     TessError::Refused(TessRefusal::FaceTooFine {
-                        face: id,
+                        face: face_index(id),
                         needed: mesh.positions.len() as f64,
                     })
                 })?;
@@ -1830,11 +1862,11 @@ pub(crate) fn refine(
             mesh.triangles.push([a, b, c]);
             mesh.normals.push([na, nb, nc]);
         }
-        mesh.face_of.push(id);
+        mesh.face_of.push(face_index(id));
     }
     average_poles(mesh, from, &averaged).ok_or_else(lost)?;
     mesh.chord_bound
-        .push((id, chord.max(Length::from_mm(worst))));
+        .push((face_index(id), chord.max(Length::from_mm(worst))));
     Ok(())
 }
 
@@ -2661,7 +2693,7 @@ fn steps(x: f64, face: FaceId) -> Result<u32, TessError> {
         Ok(x.ceil().max(1.0) as u32)
     } else {
         Err(TessError::Refused(TessRefusal::FaceTooFine {
-            face,
+            face: face_index(face),
             needed: x,
         }))
     }

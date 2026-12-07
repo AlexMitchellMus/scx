@@ -250,7 +250,7 @@ fn answer(
         .candidates_mut()
         .leave_found(&met, budget, stop)
         .map_err(cut)?;
-    let rest = surveyed(a, ae, b, be, &survey, swap, &[], budget, stop).map_err(cut)?;
+    let rest = surveyed(a, ae, b, be, &survey, swap, &[], None, budget, stop).map_err(cut)?;
     for r in &rest.branches {
         let (lo, hi) = r.curve.knot_vector().ends();
         let mid = Curve::Nurbs(Arc::clone(&r.curve)).point(0.5 * (lo + hi));

@@ -33,8 +33,9 @@ use crate::curved::{
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{Grid, Grids};
 use crate::guided::FaceGuides;
+use crate::ids::{edge_id, edge_index, face_id, face_index};
 use crate::mesh::{EdgePolyline, Mesh};
-use crate::spec::{Ask, TessSpec};
+use crate::spec::{Ask, SpecAsk as _, TessSpec};
 use crate::stats::{AveragedPole, PinchedSide, PlanStats, RefusedFace, Unshaped};
 use crate::wire::{wire, wire_for};
 
@@ -95,9 +96,11 @@ pub fn tessellate_faces(
     let grids = Grids::new(body);
     let mut jobs = Vec::with_capacity(ids.len());
     for &id in &ids {
-        let face = body
-            .face(id)
-            .ok_or(TessError::Refused(TessRefusal::NoFace { face: id }))?;
+        let face = body.face(id).ok_or_else(|| {
+            TessError::Refused(TessRefusal::NoFace {
+                face: face_index(id),
+            })
+        })?;
         let work = work_of(face, spec, &grids).ok_or_else(|| unsupported(face))?;
         jobs.push((face, work));
     }
@@ -158,7 +161,9 @@ fn mesh_all(
     };
     let met = |run: &mut Run<()>, budget: &mut Budget| {
         if let Some(&face) = run.points.flat.first() {
-            return Err(TessError::Defect(TessDefect::Duplicate { face }));
+            return Err(TessError::Defect(TessDefect::Duplicate {
+                face: face_index(face),
+            }));
         }
         meet(body, spec, ids, jobs, run, budget, stop)
     };
@@ -292,7 +297,7 @@ pub(crate) fn plan_run(
                 jobs.push((face, work));
             }
             None => stats.unmeshed.push(RefusedFace {
-                face: face.id(),
+                face: face_index(face.id()),
                 reason: unsupported(face),
             }),
         }
@@ -309,7 +314,7 @@ pub(crate) fn plan_run(
         stop,
     )?;
     for refused in &stats.unsampled_edges {
-        let Some(edge) = body.edge(refused.edge) else {
+        let Some(edge) = body.edge(edge_id(refused.edge)) else {
             continue;
         };
         for u in edge.uses() {
@@ -319,7 +324,7 @@ pub(crate) fn plan_run(
             {
                 *k = false;
                 stats.unmeshed.push(RefusedFace {
-                    face: f,
+                    face: face_index(f),
                     reason: refused.reason,
                 });
             }
@@ -376,7 +381,7 @@ pub(crate) fn plan_run(
                 hopeful(
                     body,
                     Reach::of(spec),
-                    refused.map(|r| r.face),
+                    refused.map(|r| face_id(r.face)),
                     &on_again,
                     &line_of,
                     stop,
@@ -531,7 +536,7 @@ fn plan_all(
                 made = match again {
                     Ok(()) => {
                         round.lenient.push(RefusedFace {
-                            face: face.id(),
+                            face: face_index(face.id()),
                             reason: first,
                         });
                         round.owed = Some(Owed::LenientFill);
@@ -554,7 +559,7 @@ fn plan_all(
                     }
                     if let Some(angle) = points.unshaped {
                         round.unshaped.push(Unshaped {
-                            face: face.id(),
+                            face: face_index(face.id()),
                             angle,
                             limits: points.limits.clone(),
                         });
@@ -562,7 +567,7 @@ fn plan_all(
                     round
                         .averaged_poles
                         .extend(points.averaged.drain(..).map(|a| AveragedPole {
-                            face: face.id(),
+                            face: face_index(face.id()),
                             point: a.point,
                             uv: a.uv,
                             reason: a.reason,
@@ -572,7 +577,7 @@ fn plan_all(
                 Err(reason) => {
                     back(mesh, points);
                     round.unmeshed.push(RefusedFace {
-                        face: face.id(),
+                        face: face_index(face.id()),
                         reason,
                     });
                 }
@@ -586,18 +591,21 @@ fn plan_all(
             // Out of the finished mesh, as a face that failed is out of its round's.
             let kept = run.points.corners.as_mut().map(core::mem::take);
             let span = replace(&mut run.mesh, body.vertices().len(), face, |mesh| {
-                mesh.chord_bound.push((face, Length::from_mm(0.0)));
+                mesh.chord_bound
+                    .push((face_index(face), Length::from_mm(0.0)));
                 Ok(())
             })?;
             splice(&mut run.points.corners, kept, span, face)?;
-            run.mesh.chord_bound.retain(|c| c.0 != face);
+            run.mesh.chord_bound.retain(|c| c.0 != face_index(face));
             ids.retain(|f| *f != face);
-            round.unshaped.retain(|u| u.face != face);
-            round.averaged_poles.retain(|a| a.face != face);
+            round.unshaped.retain(|u| u.face != face_index(face));
+            round.averaged_poles.retain(|a| a.face != face_index(face));
             round.planar -= 1;
             round.unmeshed.push(RefusedFace {
-                face,
-                reason: TessError::Defect(TessDefect::Duplicate { face }),
+                face: face_index(face),
+                reason: TessError::Defect(TessDefect::Duplicate {
+                    face: face_index(face),
+                }),
             });
         }
         let ids = core::mem::take(&mut run.out.0);
@@ -607,7 +615,7 @@ fn plan_all(
         let held: Vec<FaceId> = ids
             .iter()
             .copied()
-            .filter(|f| lenient.iter().all(|l| l.face != *f))
+            .filter(|f| lenient.iter().all(|l| l.face != face_index(*f)))
             .collect();
         let met = meet(body, spec, &held, jobs, run, budget, stop);
         let (_, round) = &mut run.out;
@@ -616,13 +624,17 @@ fn plan_all(
         let mut ids = ids;
         for refused in core::mem::take(&mut run.points.refused) {
             let face = refused.face;
-            if !ids.contains(&face) {
+            if !ids.contains(&face_id(face)) {
                 continue;
             }
-            ids.retain(|f| *f != face);
+            ids.retain(|f| *f != face_id(face));
             round.unshaped.retain(|u| u.face != face);
             round.averaged_poles.retain(|a| a.face != face);
-            match jobs.iter().find(|(f, _)| f.id() == face).map(|(_, w)| w) {
+            match jobs
+                .iter()
+                .find(|(f, _)| f.id() == face_id(face))
+                .map(|(_, w)| w)
+            {
                 Some(Work::Plane(_)) => round.planar -= 1,
                 Some(Work::Curved(_)) => round.curved -= 1,
                 Some(Work::Grid(..)) => round.grid -= 1,
@@ -662,7 +674,7 @@ fn work_of<'b>(face: Face<'b>, spec: &TessSpec, grids: &'b Grids) -> Option<Work
 
 fn unsupported(face: Face<'_>) -> TessError {
     TessError::Unsupported(TessUnsupported::FaceKind {
-        face: face.id(),
+        face: face_index(face.id()),
         kind: SurfaceKind::of(face.surface()),
     })
 }
@@ -787,7 +799,9 @@ fn rounds<T>(
             };
             let face = fold.face;
             if cuts >= CUT_ROUNDS {
-                return Err(TessError::Defect(TessDefect::Folded { face }));
+                return Err(TessError::Defect(TessDefect::Folded {
+                    face: face_index(face),
+                }));
             }
             let leaned = folds.iter().map(|f| Split {
                 ends: f.side,
@@ -798,7 +812,9 @@ fn rounds<T>(
                 .splits
                 .retain(|s| s.ends.iter().all(|&i| (i as usize) < wire_points));
             if done.points.splits.is_empty() {
-                return Err(TessError::Defect(TessDefect::Folded { face }));
+                return Err(TessError::Defect(TessDefect::Folded {
+                    face: face_index(face),
+                }));
             }
         }
         let Run {
@@ -915,7 +931,7 @@ fn cut_edges(
         let slot = moved.get_mut(v as usize).ok_or_else(lost)?;
         if slot.is_none() {
             let p = *wire.positions.get(v as usize).ok_or_else(lost)?;
-            *slot = Some(index(positions.len(), edge)?);
+            *slot = Some(index(positions.len(), edge_id(edge))?);
             positions.push(p);
         }
     }
@@ -923,7 +939,7 @@ fn cut_edges(
     for (at, (line, inner)) in wire.edges.iter_mut().zip(params.iter_mut()).enumerate() {
         let edge = line.edge;
         let lost = || TessError::Defect(TessDefect::Unindexed { edge });
-        let shape = body.edge(edge).map(scx_brep::Edge::shape);
+        let shape = body.edge(edge_id(edge)).map(scx_brep::Edge::shape);
         let Some(EdgeShape::Curve { curve, interval }) = shape else {
             continue;
         };
@@ -963,7 +979,7 @@ fn cut_edges(
                     match shared.get(&key) {
                         Some(&i) if straight => i,
                         _ => {
-                            let i = index(positions.len(), edge)?;
+                            let i = index(positions.len(), edge_id(edge))?;
                             positions.push(curve.point(t));
                             if straight {
                                 shared.insert(key, i);
@@ -985,7 +1001,7 @@ fn cut_edges(
                     if let Some(i) = *slot {
                         i
                     } else {
-                        let i = index(positions.len(), edge)?;
+                        let i = index(positions.len(), edge_id(edge))?;
                         positions.push(*wire.positions.get(q as usize).ok_or_else(lost)?);
                         *slot = Some(i);
                         i
@@ -1009,7 +1025,7 @@ fn cut_edges(
 fn index(count: usize, edge: scx_brep::EdgeId) -> Result<u32, TessError> {
     u32::try_from(count).map_err(|_| {
         TessError::Refused(TessRefusal::TooFine {
-            edge,
+            edge: edge_index(edge),
             needed: count as f64,
         })
     })
@@ -1070,7 +1086,9 @@ fn mesh_face(
                 points.flat.push(face.id());
                 return Ok(());
             }
-            Err(TessError::Defect(TessDefect::Duplicate { face: face.id() }))
+            Err(TessError::Defect(TessDefect::Duplicate {
+                face: face_index(face.id()),
+            }))
         }
         Work::Curved(rules) => curved_face(mesh, lines, face, rules, points, budget, stop),
         Work::Grid(grid, guides) => {
@@ -1095,7 +1113,11 @@ const LEAST_HEIGHT: f64 = 1e-9;
 /// later round is run for it.
 fn flat(mesh: &Mesh, from: usize, face: FaceId) -> Result<bool, TessError> {
     const LEAST: f64 = LEAST_HEIGHT * LEAST_HEIGHT;
-    let lost = || TessError::Defect(TessDefect::Triangulation { face });
+    let lost = || {
+        TessError::Defect(TessDefect::Triangulation {
+            face: face_index(face),
+        })
+    };
     let mut found = false;
     for &[a, b, c] in mesh.triangles.get(from..).unwrap_or_default() {
         let at = |i: u32| mesh.positions.get(i as usize).copied().ok_or_else(lost);
@@ -1113,7 +1135,9 @@ fn flat(mesh: &Mesh, from: usize, face: FaceId) -> Result<bool, TessError> {
                 continue;
             }
             if sides.iter().any(|s| *s <= LEAST * longest) {
-                return Err(TessError::Defect(TessDefect::Duplicate { face }));
+                return Err(TessError::Defect(TessDefect::Duplicate {
+                    face: face_index(face),
+                }));
             }
             found = true;
         }
@@ -1173,7 +1197,7 @@ fn meet<T>(
 
 /// The faces of `ids` not among those whose mend refused (`refused`).
 fn kept(ids: &[FaceId], refused: &[RefusedFace]) -> Vec<FaceId> {
-    let out = |f: &FaceId| refused.iter().any(|r| r.face == *f);
+    let out = |f: &FaceId| refused.iter().any(|r| r.face == face_index(*f));
     ids.iter().copied().filter(|f| !out(f)).collect()
 }
 
@@ -1183,7 +1207,9 @@ fn meets(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<PinchedSide>, T
     let Met { doubled, pinched } = cracks(body, mesh, ids)?;
     match doubled.first().and_then(|c| faces_on(mesh, *c).next()) {
         None => Ok(pinched),
-        Some(face) => Err(TessError::Defect(TessDefect::Doubled { face })),
+        Some(face) => Err(TessError::Defect(TessDefect::Doubled {
+            face: face_index(face),
+        })),
     }
 }
 
@@ -1224,7 +1250,7 @@ fn folded(mesh: &Mesh, points: &Points) -> Vec<Again> {
                 k = next.get(k).copied().unwrap_or(NONE);
                 let at = |i: u32| mesh.positions.get(i as usize).copied();
                 if lean.side == side
-                    && lean.face != *face
+                    && lean.face != face_id(*face)
                     && let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c))
                 {
                     let n = (b - a).cross(c - a);
@@ -1248,7 +1274,7 @@ fn faces_on(mesh: &Mesh, [a, b]: [u32; 2]) -> impl Iterator<Item = FaceId> + '_ 
         .iter()
         .zip(&mesh.face_of)
         .filter(move |(t, _)| t.contains(&a) && t.contains(&b))
-        .map(|(_, f)| *f)
+        .map(|(_, f)| face_id(*f))
 }
 
 /// Meshes the faces of `again` again, each once. A face that refuses (but for the budget or a
@@ -1327,7 +1353,8 @@ fn mend<T>(
                     if let Some(k) = run.points.corners.as_mut() {
                         k.clear();
                     }
-                    mesh.chord_bound.push((id, Length::from_mm(0.0)));
+                    mesh.chord_bound
+                        .push((face_index(id), Length::from_mm(0.0)));
                     refused = Some(e);
                     Ok(())
                 }
@@ -1338,8 +1365,11 @@ fn mend<T>(
         run.points.apart.clear();
         run.points.across.clear();
         if let Some(reason) = refused {
-            run.mesh.chord_bound.retain(|c| c.0 != id);
-            run.points.refused.push(RefusedFace { face: id, reason });
+            run.mesh.chord_bound.retain(|c| c.0 != face_index(id));
+            run.points.refused.push(RefusedFace {
+                face: face_index(id),
+                reason,
+            });
         }
     }
     Ok(())
@@ -1358,7 +1388,9 @@ fn splice(
         return Ok(());
     };
     if kept.len() < from + count {
-        return Err(TessError::Defect(TessDefect::Triangulation { face }));
+        return Err(TessError::Defect(TessDefect::Triangulation {
+            face: face_index(face),
+        }));
     }
     let tail = kept.split_off(from + count);
     kept.truncate(from);
@@ -1378,15 +1410,23 @@ fn replace(
     face: FaceId,
     again: impl FnOnce(&mut Mesh) -> Result<(), TessError>,
 ) -> Result<[usize; 2], TessError> {
-    let lost = || TessError::Defect(TessDefect::Triangulation { face });
+    let lost = || {
+        TessError::Defect(TessDefect::Triangulation {
+            face: face_index(face),
+        })
+    };
     // Its triangles are one run; its inner points too, the points no other face names past
     // the wireframe's.
     let from = mesh
         .face_of
         .iter()
-        .position(|f| *f == face)
+        .position(|f| *f == face_index(face))
         .ok_or_else(lost)?;
-    let count = mesh.face_of.iter().filter(|f| **f == face).count();
+    let count = mesh
+        .face_of
+        .iter()
+        .filter(|f| **f == face_index(face))
+        .count();
     let last_wire = mesh.edges.iter().flat_map(|l| &l.points).copied().max();
     let wire = last_wire.map_or(0, |m| m as usize + 1).max(vertices);
     let before = mesh.triangles.get(..from).ok_or_else(lost)?;
@@ -1406,7 +1446,10 @@ fn replace(
     mesh.face_of.truncate(from);
     again(mesh)?;
 
-    let slot = mesh.chord_bound.iter().position(|c| c.0 == face);
+    let slot = mesh
+        .chord_bound
+        .iter()
+        .position(|c| c.0 == face_index(face));
     let new = mesh.chord_bound.pop().ok_or_else(lost)?;
     *slot
         .and_then(|k| mesh.chord_bound.get_mut(k))
@@ -1419,7 +1462,7 @@ fn replace(
         } else {
             u32::try_from(i - end + now).map_err(|_| {
                 TessError::Refused(TessRefusal::FaceTooFine {
-                    face,
+                    face: face_index(face),
                     needed: (i - end + now) as f64,
                 })
             })
@@ -1478,7 +1521,7 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
     };
     let mut pinched = Vec::new();
     for line in &mesh.edges {
-        let Some(edge) = body.edge(line.edge) else {
+        let Some(edge) = body.edge(edge_id(line.edge)) else {
             continue;
         };
         let uses = edge
@@ -1563,7 +1606,7 @@ fn pinch(
     for (&[a, b, c], &face) in mesh.triangles.iter().zip(&mesh.face_of) {
         for (x, y) in [(a, b), (b, c), (c, a)] {
             if [x, y] == [p, q] || [x, y] == [q, p] {
-                on.push((face, x == p));
+                on.push((face_id(face), x == p));
             }
         }
     }
@@ -1579,7 +1622,7 @@ fn pinch(
     if !(one_each_way(&mine) && mine_once && one_each_way(&other)) {
         return false;
     }
-    let Some(face) = body.face(lobe) else {
+    let Some(face) = body.face(face_id(face_index(lobe))) else {
         return false;
     };
     let edges: Vec<_> = face
@@ -1591,7 +1634,7 @@ fn pinch(
             let planar = e
                 .uses()
                 .any(|u| matches!(u.face().surface(), Surface::Plane(_)));
-            let line = mesh.edges.iter().find(|l| l.edge == e.id());
+            let line = mesh.edges.iter().find(|l| l.edge == edge_index(e.id()));
             let inside = line.is_some_and(|l| {
                 let n = l.points.len();
                 l.points
@@ -1621,7 +1664,7 @@ fn shared_uses(body: &Brep, mesh: &Mesh, ids: &[FaceId], [p, q]: [u32; 2]) -> Op
         .edges
         .iter()
         .filter(on)
-        .filter_map(|l| body.edge(l.edge))
+        .filter_map(|l| body.edge(edge_id(l.edge)))
     {
         lines += 1;
         let uses = edge.uses().map(|u| u.face().id());
@@ -1681,14 +1724,18 @@ fn grid_face(
     let id = face.id();
     let surface = face.surface();
     let chord = gather(mesh, lines, face, s, &|a, b| grid.pole_steps(a, b))?;
-    grid.lattice(surface, s)
-        .map_err(|needed| TessError::Refused(TessRefusal::FaceTooFine { face: id, needed }))?;
+    grid.lattice(surface, s).map_err(|needed| {
+        TessError::Refused(TessRefusal::FaceTooFine {
+            face: face_index(id),
+            needed,
+        })
+    })?;
     // A crease not kept as edges leaves both bounds unproved across it: the chord's Taylor
     // form needs the surface C1 along a triangle, the angle its normal continuous. After the
     // lattice, so the lattice's points on a crease become its stops.
     if grid.constrain(surface, s).is_err() {
         return Err(TessError::Unsupported(TessUnsupported::FaceKind {
-            face: id,
+            face: face_index(id),
             kind: SurfaceKind::of(surface),
         }));
     }
@@ -1759,7 +1806,11 @@ fn plane_boundary(
             let line = line_of
                 .get(edge.index())
                 .and_then(|&i| mesh.edges.get(i))
-                .ok_or_else(|| defect(TessDefect::Unindexed { edge }))?;
+                .ok_or_else(|| {
+                    defect(TessDefect::Unindexed {
+                        edge: edge_index(edge),
+                    })
+                })?;
             chord = chord.max(line.chord);
             // Each use's points but its last, which is the next use's first.
             let pts = line.points.get(..line.points.len().saturating_sub(1));
@@ -1779,11 +1830,11 @@ fn plane_boundary(
     let (o, x, y) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
     s.uv.clear();
     for &i in &s.locals {
-        let d = *mesh
-            .positions
-            .get(i as usize)
-            .ok_or_else(|| defect(TessDefect::Triangulation { face: id }))?
-            - o;
+        let d = *mesh.positions.get(i as usize).ok_or_else(|| {
+            defect(TessDefect::Triangulation {
+                face: face_index(id),
+            })
+        })? - o;
         s.uv.push(Point2::new(d.dot(x), d.dot(y)));
     }
     let local = |i: u32| s.locals.binary_search(&i).map(|l| l as u32);
@@ -1821,7 +1872,11 @@ fn shaped_plane_face(
     stop: &Stop,
 ) -> Result<(), TessError> {
     let chord = plane_boundary(mesh, line_of, face, plane, s)?;
-    let lost = || TessError::Defect(TessDefect::Triangulation { face: face.id() });
+    let lost = || {
+        TessError::Defect(TessDefect::Triangulation {
+            face: face_index(face.id()),
+        })
+    };
     let at = s
         .locals
         .iter()
@@ -1899,16 +1954,19 @@ fn plane_face(
     let chord = plane_boundary(mesh, line_of, face, plane, s)?;
 
     let tris = triangulate_as(&s.uv, &s.segments, lenient, budget).map_err(|f| match f {
-        CdtError::Duplicate { .. } => defect(TessDefect::Duplicate { face: id }),
-        CdtError::Crossing => defect(TessDefect::Crossing { face: id }),
-        // The mesher's own points and segments are finite and in range: as before the
-        // entry was public, any of these is the triangulation's fault.
-        CdtError::Lost
-        | CdtError::Parity
-        | CdtError::NotFinite { .. }
-        | CdtError::TooLarge { .. }
-        | CdtError::NoSuchPoint { .. } => defect(TessDefect::Triangulation { face: id }),
+        CdtError::Duplicate { .. } => defect(TessDefect::Duplicate {
+            face: face_index(id),
+        }),
+        CdtError::Crossing => defect(TessDefect::Crossing {
+            face: face_index(id),
+        }),
         CdtError::Exhausted(e) => e.into(),
+        // The mesher's own points and segments are finite and in range: as before the
+        // entry was public, any other cause (`Lost`, `Parity`, `NotFinite`, `TooLarge`,
+        // `NoSuchPoint`) is the triangulation's fault.
+        _ => defect(TessDefect::Triangulation {
+            face: face_index(id),
+        }),
     })?;
 
     let flip = flipped(face);
@@ -1918,20 +1976,23 @@ fn plane_face(
     for tri in tris {
         let mut corners = [0; 3];
         for (m, l) in corners.iter_mut().zip(tri) {
-            *m = *s
-                .locals
-                .get(l as usize)
-                .ok_or_else(|| defect(TessDefect::Triangulation { face: id }))?;
+            *m = *s.locals.get(l as usize).ok_or_else(|| {
+                defect(TessDefect::Triangulation {
+                    face: face_index(id),
+                })
+            })?;
         }
         let [a, b, c] = corners;
         mesh.triangles
             .push(if flip { [a, c, b] } else { [a, b, c] });
         mesh.normals.push([n; 3]);
-        mesh.face_of.push(id);
+        mesh.face_of.push(face_index(id));
         if let Some(k) = captured.as_mut() {
             let local = tri.map(|l| s.uv.get(l as usize).copied());
             let [Some(p), Some(q), Some(r)] = local else {
-                return Err(defect(TessDefect::Triangulation { face: id }));
+                return Err(defect(TessDefect::Triangulation {
+                    face: face_index(id),
+                }));
             };
             k.push(TriCorners {
                 uv: if flip { [p, r, q] } else { [p, q, r] },
@@ -1941,11 +2002,15 @@ fn plane_face(
         if let Some(w) = written.as_mut() {
             let local = tri.map(|l| s.uv.get(l as usize).copied());
             let [Some(p), Some(q), Some(r)] = local else {
-                return Err(defect(TessDefect::Triangulation { face: id }));
+                return Err(defect(TessDefect::Triangulation {
+                    face: face_index(id),
+                }));
             };
             let at = |i: u32| mesh.positions.get(i as usize).copied();
             let (Some(x), Some(y), Some(z)) = (at(a), at(b), at(c)) else {
-                return Err(defect(TessDefect::Triangulation { face: id }));
+                return Err(defect(TessDefect::Triangulation {
+                    face: face_index(id),
+                }));
             };
             w.push(if flip {
                 Written::new(id, [x, z, y], [p, r, q], [false; 3])
@@ -1954,7 +2019,7 @@ fn plane_face(
             });
         }
     }
-    mesh.chord_bound.push((id, chord));
+    mesh.chord_bound.push((face_index(id), chord));
     Ok(())
 }
 
@@ -2051,7 +2116,7 @@ mod tests {
         let on_wall: Vec<&EdgePolyline> = wall
             .loops()
             .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
-            .filter_map(|e| mesh.edges.iter().find(|l| l.edge == e))
+            .filter_map(|e| mesh.edges.iter().find(|l| l.edge == edge_index(e)))
             .collect();
         let inside = |i: u32| {
             on_wall.iter().any(|l| {
@@ -2080,13 +2145,13 @@ mod tests {
         let free = |i: &u32| !polylines.contains(i);
         let wall_nodes = mesh.triangles.iter().zip(&mesh.face_of);
         let mut nodes = wall_nodes
-            .filter(|(_, f)| **f == wall.id())
+            .filter(|(_, f)| **f == face_index(wall.id()))
             .flat_map(|(t, _)| *t);
         let x = nodes.find(free).unwrap();
         let y = nodes.find(|i| free(i) && *i != x).unwrap();
         let push = |mesh: &mut Mesh, t: [u32; 3], face: FaceId| {
             mesh.triangles.push(t);
-            mesh.face_of.push(face);
+            mesh.face_of.push(face_index(face));
         };
         let base = mesh.clone();
         push(&mut mesh, [p, q, x], wall.id());
@@ -2155,8 +2220,11 @@ mod tests {
             found.collect::<Vec<_>>()
         };
         let (mine, n) = (mesh.face_of[0], normal(other));
-        assert_eq!(found(-n, mine), vec![(mine, side, Some(n))]);
-        assert_eq!(found(normal(0), mine), vec![]);
-        assert_eq!(found(-normal(0), mesh.face_of[0]), vec![]);
+        assert_eq!(
+            found(-n, face_id(mine)),
+            vec![(face_id(mine), side, Some(n))]
+        );
+        assert_eq!(found(normal(0), face_id(mine)), vec![]);
+        assert_eq!(found(-normal(0), face_id(mesh.face_of[0])), vec![]);
     }
 }

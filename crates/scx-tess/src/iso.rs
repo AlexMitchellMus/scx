@@ -21,22 +21,12 @@ use scx_num::vector3d::Point3;
 use crate::curved::Written;
 use crate::error::{TessError, TessRefusal};
 use crate::face::{Capture, plan_run};
+use crate::ids::{face_id, face_index};
 use crate::spec::TessSpec;
-
-/// Most isoparm lines one direction of a face may ask for.
-pub const MAX_ISOPARMS: usize = 1024;
+use scx_tess_model::{IsoLine, MAX_ISOPARMS};
 
 /// Most copies, a period apart, of a line on a closed direction that can cross one face.
 const MAX_COPIES: usize = 8;
-
-/// One isoparm line of a face: points on its display triangles, in order along the line.
-#[derive(Debug, Clone, PartialEq)]
-pub struct IsoLine {
-    /// The face it is drawn on.
-    pub face: FaceId,
-    /// Its points, at least two.
-    pub points: Vec<Point3>,
-}
 
 /// The interior isoparms of every face of `body` that [`crate::plan`] meshes under `spec`: on
 /// each face, `u_count` lines of constant `u` at `u0 + i (u1 - u0) / (u_count + 1)`, `i` from 1
@@ -93,10 +83,10 @@ pub fn isoparms(
         let [Some(a), Some(b), Some(c)] = at else {
             continue;
         };
-        let Some(w) = by_place.get(&(*f, [bits(&a), bits(&b), bits(&c)])) else {
+        let Some(w) = by_place.get(&(face_id(*f), [bits(&a), bits(&b), bits(&c)])) else {
             continue;
         };
-        faces.entry(*f).or_default().push(w);
+        faces.entry(face_id(*f)).or_default().push(w);
     }
     let mut out = Vec::new();
     for (id, ws) in faces {
@@ -113,12 +103,10 @@ pub fn isoparms(
             for i in 1..=count {
                 let c = lo + (i as f64 / (count + 1) as f64) * (hi - lo);
                 for c in copies([lo, hi], c, period) {
-                    out.extend(
-                        nodes
-                            .line(d, c)
-                            .into_iter()
-                            .map(|points| IsoLine { face: id, points }),
-                    );
+                    out.extend(nodes.line(d, c).into_iter().map(|points| IsoLine {
+                        face: face_index(id),
+                        points,
+                    }));
                 }
             }
         }

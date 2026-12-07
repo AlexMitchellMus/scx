@@ -193,9 +193,9 @@ pub fn triangulate(
 
 /// Whether [`triangulate_as`] leaves out the segments that cross one already kept (the pin's
 /// `Fill::lenient`): the last resort of a display plan for a face whose boundary crosses
-/// itself in its `uv` ([`crate::face::plan`]), so the display has no hole.
+/// itself in its `uv` (scx-tess's `plan`), so the display has no hole.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Lenient {
+pub enum Lenient {
     /// Two segments crossing are refused ([`CdtError::Crossing`]).
     #[default]
     No,
@@ -207,7 +207,7 @@ pub(crate) enum Lenient {
 }
 
 /// [`triangulate`], or with `lenient` its lenient fill ([`Lenient::Yes`]).
-pub(crate) fn triangulate_as(
+pub fn triangulate_as(
     points: &[Point2],
     segments: &[[u32; 2]],
     lenient: Lenient,
