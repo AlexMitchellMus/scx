@@ -382,6 +382,18 @@ pub enum Note {
         /// Whether every span came within the aim.
         proved: bool,
     },
+    /// The edge's pcurve on the face ran a hair past a closed direction's seam, beside uses
+    /// that end on it: its control points past the seam were put on it (the pin's
+    /// `onto_seam`), and its image is within `bound` (mm, certified; `None` within the zone)
+    /// of the edge's curve.
+    OntoSeam {
+        /// The face.
+        face: u64,
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// The moved pcurve's certified gap, mm.
+        bound: Option<f64>,
+    },
     /// The edge's two `VERTEX_POINT`s are written at one point (their coordinates equal): the
     /// edge is closed, and both are its one vertex, under the lower entity number (the pin's
     /// `at_one_point`, as when the file writes that vertex once). A full circle or a closed
