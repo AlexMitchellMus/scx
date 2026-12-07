@@ -133,6 +133,16 @@ pub(crate) fn angle_rounding(phi: f64) -> f64 {
     gamma(6) * (phi.abs() + core::f64::consts::PI)
 }
 
+/// A flat point and its rate along a curve, each with its proved rounding bound
+/// ([`FaceChart::angle_jet`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AngleJet {
+    pub(crate) point: Point2,
+    pub(crate) point_bound: f64,
+    pub(crate) rate: Vec2,
+    pub(crate) rate_bound: f64,
+}
+
 /// A plane, a cylinder or a cone of space laid flat at a depth along its natural normal.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FaceChart {
@@ -212,6 +222,110 @@ impl FaceChart {
     #[must_use]
     pub const fn depth(&self) -> f64 {
         self.depth
+    }
+
+    /// The flat point at the angle `phi` (radians) and height `v` of a cylinder or a cone,
+    /// and its rate for the rates `phi1`, `v1` (a curve's `d phi/dt`, `dv/dt`), each with a
+    /// proved bound on its rounding given `phi` within `dphi` and `v` within `dv` of the
+    /// values meant: the chart in the angle itself, which the arcs chart is through
+    /// `Arcs::angle` (PF1916). `None` on a plane.
+    ///
+    /// # Errors
+    /// [`ChartRefusal::NotFinite`]; on a cone the refusals of its radii.
+    pub(crate) fn angle_jet(
+        &self,
+        (phi, dphi): (f64, f64),
+        (v, dv): (f64, f64),
+        (phi1, v1): (f64, f64),
+    ) -> Result<Option<AngleJet>, ChartRefusal> {
+        if ![phi, dphi, v, dv, phi1, v1].iter().all(|x| x.is_finite()) {
+            return Err(ChartRefusal::NotFinite);
+        }
+        Ok(match self.form {
+            Form::Plane => None,
+            Form::Cylinder { neutral, .. } => {
+                let x = neutral * phi;
+                let dx = neutral * phi1;
+                Some(AngleJet {
+                    point: Point2::new(x, v),
+                    point_bound: neutral.abs() * dphi + gamma(2) * x.abs() + dv,
+                    rate: Vec2::new(dx, v1),
+                    rate_bound: gamma(2) * dx.abs(),
+                })
+            }
+            Form::Cone {
+                r0,
+                slope,
+                sin,
+                cos,
+                sense,
+            } => {
+                let (_, neutral) = Self::cone_radii(r0, slope, cos, sense, self.depth, v)?;
+                let s = sin.abs();
+                let rho = neutral / s;
+                let theta = -sin * phi;
+                let (sn, cs) = fmath::sin_cos(theta);
+                let rho1 = slope * v1 / s;
+                let theta1 = -sin * phi1;
+                let radial = r0.abs() + (slope * v).abs() + (cos * self.depth).abs();
+                let rho_max = radial / s;
+                Some(AngleJet {
+                    point: Point2::new(rho * cs, rho * sn),
+                    // as `point_bound`, the angle's error now `dphi` and the height's `dv`
+                    point_bound: rho_max * (gamma(8) + gamma(2) * (1.0 + theta.abs()))
+                        + rho_max * s * dphi
+                        + slope.abs() / s * dv,
+                    rate: Vec2::new(rho1 * cs - rho * theta1 * sn, rho1 * sn + rho * theta1 * cs),
+                    rate_bound: gamma(8) * (rho1.abs() + rho_max * theta1.abs()),
+                })
+            }
+        })
+    }
+
+    /// A bound on the fourth derivative of [`FaceChart::angle_jet`]'s point along a curve
+    /// whose angle runs at the constant rate `phi1` and whose height's derivatives one to
+    /// four are at most `v_most` in size, the flat radius at most `rho_most` (a cone's
+    /// neutral radius over its slant; unused on a cylinder). On a cylinder `(n phi, v)`: the
+    /// height's fourth. On a cone `rho e^(i theta)` with `rho` affine in `v` (rate
+    /// `k = slope / |sin|`) and `theta' = -sin phi1` constant: Leibniz's rule,
+    /// `sum C(4, j) |rho^(j)| |theta'|^(4-j)`. `None` on a plane.
+    pub(crate) fn angle_fourth(&self, phi1: f64, v_most: [f64; 4], rho_most: f64) -> Option<f64> {
+        let pad = 1.0 + gamma(16);
+        match self.form {
+            Form::Plane => None,
+            Form::Cylinder { .. } => Some(v_most[3] * pad),
+            Form::Cone { slope, sin, .. } => {
+                let s = sin.abs();
+                let w = s * phi1.abs();
+                let k = slope.abs() / s;
+                let [v1, v2, v3, v4] = v_most;
+                Some(
+                    (rho_most * w * w * w * w
+                        + 4.0 * k * v1 * w * w * w
+                        + 6.0 * k * v2 * w * w
+                        + 4.0 * k * v3 * w
+                        + k * v4)
+                        * pad,
+                )
+            }
+        }
+    }
+
+    /// A cone's flat radius (its neutral radius over `|sin|`) at `v`; `None` off a cone.
+    ///
+    /// # Errors
+    /// The refusals of the cone's radii.
+    pub(crate) fn flat_radius(&self, v: f64) -> Result<Option<f64>, ChartRefusal> {
+        Ok(match self.form {
+            Form::Cone {
+                r0,
+                slope,
+                sin,
+                cos,
+                sense,
+            } => Some(Self::cone_radii(r0, slope, cos, sense, self.depth, v)?.1 / sin.abs()),
+            _ => None,
+        })
     }
 
     /// A cone's radius at `v` and neutral radius, each at least 0.
