@@ -42,7 +42,9 @@
 //!   parameter along which its control polygon is more than twice as long, else in both
 //!   (a tiny weight crowds the surface into a thin strip, which quartering would need about
 //!   `1 / width` pieces to cover), until the least bound left is not below the incumbent
-//!   less `eps`. A corner that beats the incumbent by more than `eps` starts a Newton run
+//!   less `eps`. A part whose hull bound alone already reaches the target is dropped before
+//!   the quotient's products are taken ([`Piece::below`]). A corner that beats the incumbent
+//!   by more than `eps` starts a Newton run
 //!   there. A parameter whose interval holds no floating point value inside (a knot span
 //!   of one ulp, whose patch can still be long) is not halved: the piece becomes its two
 //!   edges there, the only `uv`s that exist. Every region dropped is no nearer than the
@@ -302,36 +304,6 @@ fn nearest(
 
 // ---------------------------------------------------------------- the Bezier patches
 
-/// The control points of a Bezier curve's two halves, by de Casteljau at 1/2.
-fn halves(c: &[Hb]) -> (Vec<Hb>, Vec<Hb>) {
-    parts(c, mid)
-}
-
-/// The control points of a Bezier curve's two parts either side of the parameter `s` in
-/// `(0, 1)`, by de Casteljau at `s`.
-fn parts_at(c: &[Hb], s: f64) -> (Vec<Hb>, Vec<Hb>) {
-    parts(c, |a, b| lerp(a, b, s, 0.0, 1.0))
-}
-
-/// De Casteljau's two parts of a Bezier curve, each level's points made by `step`.
-fn parts(c: &[Hb], step: impl Fn(&Hb, &Hb) -> Hb) -> (Vec<Hb>, Vec<Hb>) {
-    let mut level = c.to_vec();
-    let (mut lower, mut upper) = (Vec::with_capacity(c.len()), Vec::with_capacity(c.len()));
-    while let (Some(&first), Some(&last)) = (level.first(), level.last()) {
-        lower.push(first);
-        upper.push(last);
-        level = level
-            .windows(2)
-            .filter_map(|w| match w {
-                [a, b] => Some(step(a, b)),
-                _ => None,
-            })
-            .collect();
-    }
-    upper.reverse();
-    (lower, upper)
-}
-
 // ---------------------------------------------------------------- the bound
 
 /// `D = w P - q w` of a patch's net, and `w`: each coordinate's error is its inputs' (`q`
@@ -403,7 +375,49 @@ impl Piece {
     }
 
     fn new(lo: Point2, hi: Point2, degrees: (usize, usize), net: Vec<Hb>) -> Result<Self, Halt> {
-        let (du, dv) = degrees;
+        let piece = Self::unbounded(lo, hi, degrees, net);
+        let hull = piece.hull_bound_sq();
+        piece.bounded(hull)
+    }
+
+    /// [`Self::new`] where its bound may be below `target_sq` (always where `None`): `None`
+    /// where the hull bound ([`Self::hull_bound_sq`]) alone is not below it. The bound is
+    /// the larger of the hull bound and the quotient's, so such a piece's bound would not be
+    /// below `target_sq` either; it is dropped without the quotient's four products (row
+    /// SD157: of the pieces a search halved off on the stealth body, more than half). A
+    /// piece kept has the same bound, bit for bit, as [`Self::new`]'s.
+    fn below(
+        lo: Point2,
+        hi: Point2,
+        degrees: (usize, usize),
+        net: Vec<Hb>,
+        target_sq: Option<f64>,
+    ) -> Result<Option<Self>, Halt> {
+        let piece = Self::unbounded(lo, hi, degrees, net);
+        let hull = piece.hull_bound_sq();
+        if target_sq.is_some_and(|t| hull.partial_cmp(&t) != Some(Ordering::Less)) {
+            return Ok(None);
+        }
+        piece.bounded(hull).map(Some)
+    }
+
+    /// The piece with no bound yet (0, no direction flat).
+    const fn unbounded(lo: Point2, hi: Point2, degrees: (usize, usize), net: Vec<Hb>) -> Self {
+        Self {
+            lo,
+            hi,
+            degrees,
+            net,
+            lb_sq: 0.0,
+            flat: (false, false),
+        }
+    }
+
+    /// The piece with its bound: the larger of `hull`, its [`Self::hull_bound_sq`], and the
+    /// quotient's ([`lower_bound_sq`]).
+    fn bounded(mut self, hull: f64) -> Result<Self, Halt> {
+        let (du, dv) = self.degrees;
+        let net = &self.net;
         let form = |k: usize| -> Result<Bounded, Halt> {
             let c = net.iter().map(|(h, _)| at(h, k)).collect();
             let err = net.iter().fold(0.0, |m: f64, (_, e)| m.max(at(e, k)));
@@ -414,16 +428,9 @@ impl Piece {
         let d = [form(0)?, form(1)?, form(2)?];
         let (quotient, flat) =
             lower_bound_sq(&d, &form(3)?, (du, dv)).map_err(|()| Halt::Defect(DEFECT_BERNSTEIN))?;
-        let mut piece = Self {
-            lo,
-            hi,
-            degrees,
-            net,
-            lb_sq: 0.0,
-            flat,
-        };
-        piece.lb_sq = quotient.max(piece.hull_bound_sq());
-        Ok(piece)
+        self.lb_sq = quotient.max(hull);
+        self.flat = flat;
+        Ok(self)
     }
 
     /// The most a coefficient's rounding moves its Euclidean `S - q`: the largest
@@ -526,8 +533,9 @@ impl Piece {
         lb * lb * (1.0 - 4.0 * f64::EPSILON)
     }
 
-    /// The piece's two edges at its ends in `u` (`along_u`) or `v`, each of degree 0 there.
-    fn edges(&self, along_u: bool) -> Result<[Self; 2], Halt> {
+    /// The piece's two edges at its ends in `u` (`along_u`) or `v`, each of degree 0 there,
+    /// those [`Self::below`] `target_sq`.
+    fn edges(&self, along_u: bool, target_sq: Option<f64>) -> Result<Vec<Self>, Halt> {
         let (du, dv) = self.degrees;
         let line = |end: usize| -> Vec<Hb> {
             if along_u {
@@ -559,9 +567,12 @@ impl Piece {
         };
         let end = if along_u { du } else { dv };
         Ok([
-            Self::new(self.lo, hi, deg, line(0))?,
-            Self::new(lo, self.hi, deg, line(end))?,
-        ])
+            Self::below(self.lo, hi, deg, line(0), target_sq)?,
+            Self::below(lo, self.hi, deg, line(end), target_sq)?,
+        ]
+        .into_iter()
+        .flatten()
+        .collect())
     }
 
     /// The piece halved in the parameter along which its control polygon is more than twice
@@ -570,14 +581,19 @@ impl Piece {
     /// parameter instead, the only `uv`s floating point holds there (a knot span of one
     /// ulp, whose patch can be long). A piece that is a point gives none.
     fn split(&self) -> Result<Vec<Self>, Halt> {
+        self.split_below(None)
+    }
+
+    /// [`Self::split`]'s parts [`Self::below`] `target_sq`: a part dropped would not be.
+    fn split_below(&self, target_sq: Option<f64>) -> Result<Vec<Self>, Halt> {
         let m = Point2::new(0.5 * (self.lo.x + self.hi.x), 0.5 * (self.lo.y + self.hi.y));
         let mut su = self.lo.x < m.x && m.x < self.hi.x;
         let mut sv = self.lo.y < m.y && m.y < self.hi.y;
         if !su && self.lo.x < self.hi.x {
-            return Ok(self.edges(true)?.into());
+            return self.edges(true, target_sq);
         }
         if !sv && self.lo.y < self.hi.y {
-            return Ok(self.edges(false)?.into());
+            return self.edges(false, target_sq);
         }
         let (lu, lv) = self.extents();
         if su && sv {
@@ -618,16 +634,17 @@ impl Piece {
                 })
                 .collect();
         }
-        parts
-            .into_iter()
-            .map(|(lo, hi, net)| Self::new(lo, hi, self.degrees, net))
-            .collect()
+        let mut out = Vec::with_capacity(parts.len());
+        for (lo, hi, net) in parts {
+            out.extend(Self::below(lo, hi, self.degrees, net, target_sq)?);
+        }
+        Ok(out)
     }
 }
 
 /// A net of degrees `(du, dv)` halved in `u` (`along_u`) or in `v`.
 pub(crate) fn halved(net: &[Hb], degrees: (usize, usize), along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
-    split_net(net, degrees, along_u, halves)
+    split_net(net, degrees, along_u, mid)
 }
 
 /// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v` at the fraction `s` in
@@ -638,15 +655,19 @@ pub(crate) fn split_at(
     along_u: bool,
     s: f64,
 ) -> (Vec<Hb>, Vec<Hb>) {
-    split_net(net, degrees, along_u, |c| parts_at(c, s))
+    split_net(net, degrees, along_u, |a, b| lerp(a, b, s, 0.0, 1.0))
 }
 
-/// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v`, each line by `cut`.
+/// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v`, each line by de
+/// Casteljau's levels, each level's points made by `step` from the level before. The levels
+/// are made in place in one buffer for every line (row SD157: a vector per level and per
+/// line was a tenth of a NURBS inversion's work); the parts are the first and the last point
+/// of each level, the same points as a level made whole.
 fn split_net(
     net: &[Hb],
     (du, dv): (usize, usize),
     along_u: bool,
-    cut: impl Fn(&[Hb]) -> (Vec<Hb>, Vec<Hb>),
+    step: impl Fn(&Hb, &Hb) -> Hb,
 ) -> (Vec<Hb>, Vec<Hb>) {
     let (mut lower, mut upper) = (net.to_vec(), net.to_vec());
     let (lines, len) = if along_u {
@@ -654,6 +675,7 @@ fn split_net(
     } else {
         (du + 1, dv + 1)
     };
+    let mut level: Vec<Hb> = Vec::with_capacity(len);
     for line in 0..lines {
         let idx = |t: usize| {
             if along_u {
@@ -662,11 +684,27 @@ fn split_net(
                 line * (dv + 1) + t
             }
         };
-        let c: Vec<Hb> = (0..len).filter_map(|t| net.get(idx(t)).copied()).collect();
-        let (a, b) = cut(&c);
-        for (t, (x, y)) in a.into_iter().zip(b).enumerate() {
-            if let (Some(l), Some(u)) = (lower.get_mut(idx(t)), upper.get_mut(idx(t))) {
+        level.clear();
+        level.extend((0..len).filter_map(|t| net.get(idx(t)).copied()));
+        let n = level.len();
+        for r in 0..n {
+            if r > 0 {
+                for j in 0..n - r {
+                    if let (Some(a), Some(b)) = (level.get(j), level.get(j + 1)) {
+                        let m = step(a, b);
+                        if let Some(slot) = level.get_mut(j) {
+                            *slot = m;
+                        }
+                    }
+                }
+            }
+            // Level `r` holds `n - r` points: its first is the lower part's point `r`, its
+            // last the upper part's point `n - 1 - r`.
+            let last = n - 1 - r;
+            if let (Some(&x), Some(l)) = (level.first(), lower.get_mut(idx(r))) {
                 *l = x;
+            }
+            if let (Some(&y), Some(u)) = (level.get(last), upper.get_mut(idx(last))) {
                 *u = y;
             }
         }
@@ -905,7 +943,15 @@ impl<'a> Index<'a> {
             };
             let (lo, hi, net) = (*lo, *hi, net.clone());
             search.tick(budget)?;
-            pieces.push(Piece::new(lo, hi, degrees, net)?);
+            // A patch whose hull bound is not below the target now never is: the incumbent
+            // only falls, and the refinement would close it untouched.
+            pieces.extend(Piece::below(
+                lo,
+                hi,
+                degrees,
+                net,
+                Some(search.target_sq()),
+            )?);
         }
         pieces.sort_by(|a, b| a.lb_sq.total_cmp(&b.lb_sq));
         for piece in pieces {
@@ -1139,7 +1185,7 @@ impl Search<'_> {
                 self.slack = self.slack.max(short);
                 continue;
             }
-            for child in piece.split()? {
+            for child in piece.split_below(Some(self.target_sq()))? {
                 if self.open(child.lb_sq) {
                     self.seq += 1;
                     heap.push(Queued {

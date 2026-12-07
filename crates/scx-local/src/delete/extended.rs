@@ -572,6 +572,7 @@ pub(super) fn close(
         fine: false,
         core: None,
         pieces: cut.into_iter().zip(piece_faces).collect(),
+        band: None,
     }))
 }
 

@@ -41,8 +41,8 @@ pub use topology::{
     Brep, Edge, EdgeUseRef, Face, Loop, OrientedEdge, OrientedFace, Region, Shell, VERSION, Vertex,
 };
 pub use validate::{
-    BlendWhy, MAX_BLEND_DEPTH, MAX_DEPTH, MAX_ITEMS, MAX_SHELLS, MAX_SPLINE_DEGREE, Site,
-    StructureCause, StructureError, SweepWhy, Table,
+    BlendWhy, MAX_BLEND_DEPTH, MAX_DEPTH, MAX_ITEMS, MAX_SHELLS, MAX_SPLINE_CONTROLS,
+    MAX_SPLINE_DEGREE, Site, StructureCause, StructureError, SweepWhy, Table,
 };
 
 use crate::{Limits, Value, decode_value};

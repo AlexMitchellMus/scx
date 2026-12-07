@@ -742,7 +742,8 @@ fn onto_body(body: &Brep, edge: Edge<'_>, v: Vec3, zone: f64) -> Result<(), Swee
 
 /// The surface of revolution a turned edge sweeps, its axis the turn's: a plane, cylinder or
 /// cone for a line, a sphere or torus for a circular arc, either in a plane through the axis
-/// (the pin's analytic revolutions); for a skew line or another curve, [`revolved`]. Refused where the edge meets the axis past its ends
+/// (the pin's analytic revolutions); for a skew line, an arc off every plane through the axis or
+/// another curve, [`revolved`]. Refused where the edge meets the axis past its ends
 /// (the pin's `RotOnCurve`).
 fn turned_surface(
     e: EdgeId,
@@ -841,7 +842,21 @@ fn turned_surface(
                 || z.dot(axis).abs() * r > zone
                 || z.dot(radial).abs() * r > zone
             {
-                return Err(off);
+                // An arc no plane through the axis holds: the pin's `edge_sweep_higher`
+                // turns it as any other curve (`CreateSurfOfRevolution` of its B-spline,
+                // `check_curve_sweep` refusing only a crossing inside it), so it takes the
+                // exact NURBS route of [`revolved`] (a curve off every meridian plane where
+                // [`turns_once`] proves it).
+                return revolved(
+                    e,
+                    curve,
+                    interval,
+                    [p, q],
+                    origin,
+                    axis,
+                    [radial, across],
+                    zone,
+                );
             }
             let (rc, hc) = rh(centre);
             // The circle's point nearest the axis, `centre - r radial`, is at the angle `t`
@@ -948,8 +963,19 @@ fn revolved(
             else {
                 return Err(off());
             };
-            let domain = form.domain();
-            let rev = Revolution::new(&Curve::Nurbs(Arc::new(form)), domain, origin, axis);
+            // A circular arc turns its exact conic (the Revolution's conic generator over
+            // the edge's own interval, so the arc and its turned copy have their closed-form
+            // pcurves); another curve its NURBS form. The proof above reads the form either
+            // way: it is the same point set.
+            let (rev, domain) = if let Curve::Circle(_) = curve {
+                (Revolution::new(curve, interval, origin, axis), interval)
+            } else {
+                let domain = form.domain();
+                (
+                    Revolution::new(&Curve::Nurbs(Arc::new(form)), domain, origin, axis),
+                    domain,
+                )
+            };
             if poles.contains(&true)
                 && let Ok(rev) = &rev
                 && !poles_held(rev, poles, domain)

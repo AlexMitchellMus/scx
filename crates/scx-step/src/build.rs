@@ -701,6 +701,9 @@ struct Joins {
     /// Each `EDGE_CURVE` of a sliver made one with its pair's other: that edge, and whether
     /// it runs against it ([`Reading::slivers`]).
     merged: BTreeMap<u64, (u64, bool)>,
+    /// The closed `EDGE_CURVE`s at the ends of walls left out ([`Reading::hairpins`]): left
+    /// out of every loop, except an outer bound of nothing else, which stays whole.
+    cut: BTreeSet<u64>,
     /// What was joined, in the body's order.
     notes: Vec<Note>,
 }
@@ -773,6 +776,7 @@ impl Reading<'_> {
         self.slivers(body, zone, budget, stop);
         let allowance = self.asm.allowance();
         self.lenses(body, allowance, zone, budget, stop);
+        self.hairpins(body, allowance, budget, stop);
         for n in self.joins.notes.clone() {
             self.asm.note(n);
         }
@@ -1006,7 +1010,14 @@ impl Reading<'_> {
         let (read, turned) = geom::untrimmed(&trimmed);
         let mut loops = Vec::with_capacity(bounds.len());
         let mut points = Vec::new();
-        for bid in bounds {
+        // Whether the face marks an outer bound: where it marks none, its first bound is
+        // taken as the outer one (the pin's `outer.unwrap_or(0)`, [`Reading::hairpins`]).
+        let marked = bounds.iter().any(|&b| {
+            self.ex
+                .get(b)
+                .is_some_and(|be| be.record("FACE_OUTER_BOUND").is_some())
+        });
+        for (k, bid) in bounds.into_iter().enumerate() {
             let be = get(self.ex, bid)?;
             let (bp, outer) = if let Some(bp) = be.record("FACE_OUTER_BOUND") {
                 (bp, true)
@@ -1046,7 +1057,25 @@ impl Reading<'_> {
             let mut uses = Vec::new();
             let mut keys = Vec::new();
             let mut dropped = None;
-            for oid in refs(lid, lp, 1)? {
+            let oids = refs(lid, lp, 1)?;
+            // A loop of nothing but the closed ends of walls left out goes, unless it is the
+            // face's outer bound, which stays whole ([`Reading::hairpins`]).
+            let cut_only = !self.joins.cut.is_empty()
+                && oids.iter().all(|&o| {
+                    self.ex
+                        .get(o)
+                        .and_then(|oe| {
+                            oe.record("ORIENTED_EDGE")
+                                .or_else(|| oe.record("SEAM_EDGE"))?
+                                .get(3)?
+                                .as_ref_id()
+                        })
+                        .is_some_and(|e| self.joins.cut.contains(&e))
+                });
+            if cut_only && !(outer || (k == 0 && !marked)) {
+                continue;
+            }
+            for oid in oids {
                 let oe = get(self.ex, oid)?;
                 // A SEAM_EDGE is an oriented_edge with the pcurve it runs along (ISO 10303-42);
                 // its edge and orientation are where an ORIENTED_EDGE has them, and the pcurve
@@ -1061,6 +1090,10 @@ impl Reading<'_> {
                 if self.joins.collapsed.contains(&ec) {
                     // No edge at the document's resolution ([`Reading::joins`]).
                     dropped.get_or_insert(ec);
+                    continue;
+                }
+                if !cut_only && self.joins.cut.contains(&ec) {
+                    // A closed end of a wall left out ([`Reading::hairpins`]).
                     continue;
                 }
                 let forward = boolean(oid, op, 4)? != against;
