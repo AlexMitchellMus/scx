@@ -218,12 +218,21 @@ pub fn heal(
                 .collect(),
         ));
     }
+    let (healed, changes) =
+        if state.targets.is_empty() && state.reshaped.is_empty() && state.collapsed.is_empty() {
+            (body.clone(), Changes::default())
+        } else {
+            state.apply(*cx.doc)?
+        };
+    // Last, as the pin's heal: wide accuracies tightened to what the healed body needs.
+    let (healed, changes) = match crate::tighten::tighten_wide(&healed, &mut budget, cx)? {
+        Some(t) => {
+            let changes = changes.then(t.changes, &t.body, |o| o);
+            (t.body, changes)
+        }
+        None => (healed, changes),
+    };
     let work = budget.used();
-    if state.targets.is_empty() && state.reshaped.is_empty() && state.collapsed.is_empty() {
-        let report = Report::new(Vec::new(), failed, Vec::new(), work);
-        return Ok(Done::new(body.clone(), Changes::default(), report));
-    }
-    let (healed, changes) = state.apply(*cx.doc)?;
     Ok(Done::new(
         healed,
         changes,

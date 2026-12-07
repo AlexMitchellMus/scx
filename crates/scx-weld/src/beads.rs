@@ -232,7 +232,22 @@ pub enum Weld {
         joints: Vec<usize>,
         /// The joined body (no changes: every entity is new) and the work done.
         done: Done<NoItems>,
+        /// The outside corners wrapped round walls that lean off square to their floors
+        /// (the pin's `BeadNotice::WrapOnLeaningWalls`), what the user is told.
+        leaning: Vec<Leaning>,
     },
+}
+
+/// An outside corner wrapped round a wall leaning off square to its floor past the weld's
+/// fit (the pin's `BeadNotice::WrapOnLeaningWalls`): where a wall leans out over its bead,
+/// the part's corner is cut from the wrap behind both walls' planes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Leaning {
+    /// The corner.
+    pub at: Point3,
+    /// The larger of the two walls' leans off square to the floor, in degrees: positive
+    /// leaning out over the bead.
+    pub lean: f64,
 }
 
 impl Weld {
@@ -700,6 +715,7 @@ fn weld_groups(
                         corner::PieceFault::Make(m) => CornerBuild::Block(m),
                         corner::PieceFault::Profile(p) => CornerBuild::Profile(p),
                         corner::PieceFault::Frame => CornerBuild::Frame,
+                        corner::PieceFault::Boolean(e) => CornerBuild::Boolean(e),
                     })
                 })?;
                 let done = boolean(&body, &block, BooleanOp::Subtract, cx)
@@ -720,19 +736,27 @@ fn weld_groups(
                 }
             });
         }
-        for (_, ends, wraps) in planned.iter().filter(|(_, ends, _)| {
+        let mut leaning = Vec::new();
+        for (at, ends, wraps) in planned.iter().filter(|(_, ends, _)| {
             ends.first()
                 .is_some_and(|e| group.get(e.joint) == Some(&lead))
         }) {
             for w in wraps {
-                let Some(e) = ends.get(w.end) else { continue };
-                let piece = corner::wrap(e, w, cx).map_err(|f| {
+                let (Some(e), Some(other)) = (ends.get(w.end), ends.get(w.other)) else {
+                    continue;
+                };
+                let (piece, cut) = corner::wrap(e, other, w, cx).map_err(|f| {
                     fail(match f {
                         corner::PieceFault::Profile(p) => CornerBuild::Profile(p),
                         corner::PieceFault::Make(m) => CornerBuild::Wrap(m),
                         corner::PieceFault::Frame => CornerBuild::Frame,
+                        corner::PieceFault::Boolean(e) => CornerBuild::Boolean(e),
                     })
                 })?;
+                work += cut;
+                if let Some(lean) = w.lean {
+                    leaning.push(Leaning { at: *at, lean });
+                }
                 let Some(sum) = joined.take() else { continue };
                 let done = boolean(&sum, &piece, BooleanOp::Union, cx)
                     .map_err(|e| fail(CornerBuild::Boolean(e)))?;
@@ -754,6 +778,7 @@ fn weld_groups(
         welds.push(Weld::Corners {
             joints: members,
             done: Done::new(body, Changes::default(), report),
+            leaning,
         });
     }
     Ok(welds)
@@ -1054,11 +1079,17 @@ fn over_welds(welds: Vec<Weld>, units: &[Unit]) -> Vec<Weld> {
                 _ => Weld::Corners {
                     joints: over(&[joint], units),
                     done: bead.done,
+                    leaning: Vec::new(),
                 },
             },
-            Weld::Corners { joints, done } => Weld::Corners {
+            Weld::Corners {
+                joints,
+                done,
+                leaning,
+            } => Weld::Corners {
                 joints: over(&joints, units),
                 done,
+                leaning,
             },
         })
         .collect()

@@ -131,6 +131,11 @@ pub enum Route {
     /// A screw of a body bounded by planes: the body and the screw prism of each front piece
     /// of its faces (`sweep_screw`, the pin's prism route).
     ScrewFaces,
+    /// A convex body slid where the union routes do not build it: its envelope shell, the
+    /// faces that do not lead where they are, the leading ones moved and the walls their
+    /// edges between sweep, written face by face with no union (`sweep_envelope`, the pin's
+    /// envelope route).
+    Envelope,
     /// A path of pieces: the union of what each piece swept from its own start
     /// ([`sweep_solid_pieces`](crate::sweep_solid_pieces)).
     Pieces,
@@ -846,6 +851,10 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
                 if let Some(s) = crate::sweep_revolved::across(body, v, dir.as_vec(), cx)? {
                     return Ok(s);
                 }
+                // A convex body goes the envelope route, which needs no union.
+                if let Some(s) = crate::sweep_envelope::slide(body, v, cx)? {
+                    return Ok(s);
+                }
                 return Err(SweepSolidError::Unsupported(
                     SweepSolidUnsupported::Quadrics {
                         first: *first,
@@ -862,6 +871,10 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
         .iter()
         .find(|(id, _)| quadric.is_some() || leading(*id))
     {
+        // A convex body goes the envelope route, whose walls take the oblique arcs.
+        if let Some(s) = crate::sweep_envelope::slide(body, v, cx)? {
+            return Ok(s);
+        }
         return Err(SweepSolidError::Unsupported(
             SweepSolidUnsupported::ObliqueArc { face, edge },
         ));

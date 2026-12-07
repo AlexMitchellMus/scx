@@ -33,7 +33,8 @@
 //!   [`nurbs_invert`]'s certified nearest: its foot is within `eps = GAP_REL (diagonal +
 //!   first incumbent)` of the true nearest, and the first incumbent is a patch corner, inside
 //!   the net's box, so `eps <= GAP_REL (1.5 diagonal + |q - centre|)` with `diagonal` and
-//!   `centre` the net box's. The bracket at `t` is `|C(t) - S(foot)|` enclosed above; below,
+//!   `centre` the net box's, or the gap the search reports where that is larger (a piece
+//!   closed at its coefficients' rounding, far from the origin). The bracket at `t` is `|C(t) - S(foot)|` enclosed above; below,
 //!   that less `2 eps`, twice the query's distance from the enclosed `C(t)`, and how far the
 //!   search's own distance (in doubles, at its rounded point) can sit below the true one. A
 //!   piece is bounded through a correspondence `uv(t)`, since `min_uv |C - S| <=
@@ -604,6 +605,18 @@ impl PcurveOnNurbs<'_> {
 /// surface's net, `pad`'s bound is added where the line lies in its box ([`NetPad`]), and
 /// the row is not taken where it leaves it. `None` where the shapes differ: the search
 /// decides those.
+///
+/// A polynomial net's row is also taken for a straight pcurve that stands a little off the
+/// row's own parameter (the pin's `row_parameter_shift` and `spline_speed`, #26763: a loft's
+/// rails are rows of its walls' nets, and the trims a boolean drops onto them stand about
+/// 1e-10 off): `p(t) = (x(t), y(t))`, affine, with `x(t)` near `τ(t) = ±t`. Then
+/// `|C(t) - S(p(t))| <= |C(t) - R(τ(t))| + |R(τ(t)) - R(x(t))| + |S(x(t), at) - S(x(t), y(t))|`,
+/// `R` the row at `at`: the first term is the bound above, the second at most the row's
+/// speed ([`row_speed`]) times `sup |x - τ|`, which is affine and so largest at an end; the
+/// third is zero for a constant `y`, and for a `y` that drifts (the pin's two-row case) on a
+/// net of degree one and two lines across, `S(x, y) = (1 - β) R_0(x) + β R_1(x)`, so at most
+/// `max_j |P_j1 - P_j0|` times the largest `|Δβ|`, again at an end. A rational net is taken
+/// only on its own parameter, as before (the pin's speed is of weights 1).
 pub(super) fn iso_row_gap(
     n: &NurbsSurface<3>,
     pcurve: &Curve2,
@@ -611,26 +624,32 @@ pub(super) fn iso_row_gap(
     (lo, hi): (f64, f64),
     pad: Option<NetPad>,
 ) -> Option<f64> {
-    let (Curve2::Line(line), Curve::Nurbs(c)) = (pcurve, curve) else {
+    let Curve::Nurbs(c) = curve else {
         return None;
     };
-    let (o, d) = (line.origin(), line.direction());
-    // `p(t) = o + t d` is `(±t, o.y)` or `(o.x, ±t)` exactly: the held parameter's axis,
-    // and whether the curve runs the row backwards (`C(t)` the row at `-t`).
-    let unit = |x: f64| x == 1.0 || x == -1.0;
-    let (axis, at, back) = if unit(d.x) && d.y == 0.0 && o.x == 0.0 {
-        (ParamAxis::V, o.y, d.x < 0.0)
-    } else if d.x == 0.0 && unit(d.y) && o.y == 0.0 {
-        (ParamAxis::U, o.x, d.y < 0.0)
+    let ends = straight_ends(pcurve, (lo, hi))?;
+    let [[x0, y0], [x1, y1]] = ends;
+    let fixed = |a: Ivl, b: Ivl| a.lo == a.hi && b.lo == a.lo && b.hi == a.lo;
+    // The held parameter's axis: the coordinate that stays put (exactly, or else the one
+    // that moves less), and whether the curve runs the row backwards (`C(t)` the row at `-t`).
+    let (axis, [s0, s1], [h0, h1]) = if fixed(y0, y1) {
+        (ParamAxis::V, [x0, x1], [y0, y1])
+    } else if fixed(x0, x1) {
+        (ParamAxis::U, [y0, y1], [x0, x1])
+    } else if (y1.mid() - y0.mid()).abs() <= (x1.mid() - x0.mid()).abs() {
+        (ParamAxis::V, [x0, x1], [y0, y1])
     } else {
-        return None;
+        (ParamAxis::U, [y0, y1], [x0, x1])
     };
+    let back = s1.mid() < s0.mid();
     let along = match axis {
         ParamAxis::U => ParamAxis::V,
         ParamAxis::V => ParamAxis::U,
     };
     let kv = n.knot_vector(axis);
     let (a, b) = kv.ends();
+    let drift = !fixed(h0, h1);
+    let at = if drift { h0.mid().clamp(a, b) } else { h0.lo };
     let dom = c.domain();
     if !(a <= at && at <= b && dom.min() <= lo && hi <= dom.max() && lo <= hi) {
         return None;
@@ -652,16 +671,33 @@ pub(super) fn iso_row_gap(
     if !same {
         return None;
     }
-    if let Some(pad) = pad {
-        let t = if back {
-            Ivl::new(-hi, -lo)
+    // `sup |x - τ|` over the pcurve, at its ends: zero on the row's own parameter.
+    // (`|s - x|` enclosed, 0 where `s` is `x` exactly)
+    let gap_to = |s: Ivl, x: f64| {
+        if s.lo == x && s.hi == x {
+            0.0
         } else {
-            Ivl::new(lo, hi)
-        };
-        let h = Ivl::from(at);
+            (s - Ivl::from(x)).mag()
+        }
+    };
+    let tau = |t: f64| if back { -t } else { t };
+    let shift = gap_to(s0, tau(lo)).max(gap_to(s1, tau(hi)));
+    let (ra, rb) = row.ends();
+    let on_row = |s: Ivl| ra <= s.lo && s.hi <= rb;
+    let off_own = shift > 0.0 || drift;
+    if off_own && !(n.weights().is_none() && on_row(s0) && on_row(s1)) {
+        return None;
+    }
+    // A drift only across a net of degree one and two lines, inside it.
+    let held_in = |h: Ivl| a <= h.lo && h.hi <= b;
+    if drift && !(kv.degree() == 1 && kv.knots().len() == 4 && held_in(h0) && held_in(h1)) {
+        return None;
+    }
+    if let Some(pad) = pad {
+        let (s, h) = (s0.hull(s1), h0.hull(h1));
         let (u, v) = match axis {
-            ParamAxis::V => (t, h),
-            ParamAxis::U => (h, t),
+            ParamAxis::V => (s, h),
+            ParamAxis::U => (h, s),
         };
         if !pad.holds(u, v) {
             return None;
@@ -673,13 +709,13 @@ pub(super) fn iso_row_gap(
     let net = n.points();
     let (wnet, weights) = (n.weighted_points(), n.weights());
     let count = c.points().len();
-    // The net's homogeneous point `(i, first + l)` along the curve's index `i` (the row's
+    // The net's homogeneous point `(i, j)` along the curve's index `i` (the row's
     // `count - 1 - i` where the curve runs it backwards).
-    let at_net = |i: usize, l: usize| -> Option<([f64; 3], f64)> {
+    let net_at = |i: usize, j: usize| -> Option<([f64; 3], f64)> {
         let i = if back { count.checked_sub(1 + i)? } else { i };
         let (r, col) = match axis {
-            ParamAxis::V => (i, first + l),
-            ParamAxis::U => (first + l, i),
+            ParamAxis::V => (i, j),
+            ParamAxis::U => (j, i),
         };
         match (wnet, weights) {
             (Some(wp), Some(w)) => Some((*wp.get(r, col)?, *w.get(r, col)?)),
@@ -695,11 +731,12 @@ pub(super) fn iso_row_gap(
     let mut gap = Ivl::from(0.0);
     let mut off = Ivl::from(0.0);
     let mut least = f64::INFINITY;
+    let mut qs = Vec::with_capacity(if off_own { count } else { 0 });
     for i in 0..count {
         let mut qi = [Ivl::from(0.0); 3];
         let mut wi = Ivl::from(0.0);
         for (l, nl) in basis.iter().enumerate() {
-            let (p, w) = at_net(i, l)?;
+            let (p, w) = net_at(i, first + l)?;
             qi = [
                 qi[0] + *nl * Ivl::from(p[0]),
                 qi[1] + *nl * Ivl::from(p[1]),
@@ -712,6 +749,9 @@ pub(super) fn iso_row_gap(
         gap = Ivl::from(gap.hi.max(g.hi));
         off = Ivl::from(off.hi.max((wi - Ivl::from(w)).mag()));
         least = least.min(wi.lo);
+        if off_own {
+            qs.push(qi);
+        }
     }
     if !least.is_finite() || least <= 0.0 {
         return None;
@@ -721,12 +761,104 @@ pub(super) fn iso_row_gap(
         .iter()
         .map(|p| norm(p.map(Ivl::from)).hi)
         .fold(0.0, f64::max);
-    let upper = (gap + Ivl::from(size) * off) / Ivl::from(least);
+    let mut upper = (gap + Ivl::from(size) * off) / Ivl::from(least);
+    if shift > 0.0 {
+        // The row's speed in the curve's parameter (its knots are the row's, or the row's
+        // negated and reversed, so the speed is the row's either way).
+        upper = upper + Ivl::from(row_speed(&qs, c.knots(), c.degree())?) * Ivl::from(shift);
+    }
+    if drift {
+        let mut spread = 0.0_f64;
+        for i in 0..count {
+            let (p0, _) = net_at(i, 0)?;
+            let (p1, _) = net_at(i, 1)?;
+            spread = spread.max(norm(sub3(p1.map(Ivl::from), p0.map(Ivl::from))).hi);
+        }
+        let moved = gap_to(h0, at).max(gap_to(h1, at));
+        let beta = (Ivl::from(moved) / (Ivl::from(b) - Ivl::from(a))).hi;
+        upper = upper + Ivl::from(spread) * Ivl::from(beta);
+    }
     let upper = match pad {
         Some(pad) => upper + Ivl::from(pad.bound),
         None => upper,
     };
     upper.hi.is_finite().then_some(upper.hi)
+}
+
+/// The ends `p(lo)` and `p(hi)` of a straight pcurve over `[lo, hi]`, enclosed: a line, or a
+/// polynomial NURBS curve of degree one and two points (the pin's trims). An affine `p` takes
+/// its extremes in each coordinate at the ends. `None` for any other pcurve.
+fn straight_ends(pcurve: &Curve2, (lo, hi): (f64, f64)) -> Option<[[Ivl; 2]; 2]> {
+    match pcurve {
+        Curve2::Line(line) => {
+            let (o, d) = (line.origin(), line.direction());
+            // (exact where the coordinate is held, or is `±t`: [`Ivl`]'s sums widen by an
+            // ulp even where they are exact)
+            let coord = |o: f64, d: f64, t: f64| {
+                if d == 0.0 {
+                    Ivl::from(o)
+                } else if o == 0.0 && (d == 1.0 || d == -1.0) {
+                    Ivl::from(d * t)
+                } else {
+                    Ivl::from(o) + Ivl::from(t) * Ivl::from(d)
+                }
+            };
+            let at = |t: f64| [coord(o.x, d.x, t), coord(o.y, d.y, t)];
+            Some([at(lo), at(hi)])
+        }
+        Curve2::Nurbs(p) => {
+            let ([p0, p1], [k0, k1]) = (
+                <[[f64; 2]; 2]>::try_from(p.points()).ok()?,
+                [p.domain().min(), p.domain().max()],
+            );
+            if p.degree() != 1 || p.weights().is_some() || k0 >= k1 || lo < k0 || hi > k1 {
+                return None;
+            }
+            let span = Ivl::from(k1) - Ivl::from(k0);
+            let at = |t: f64| {
+                let (f, g) = (Ivl::from(k1) - Ivl::from(t), Ivl::from(t) - Ivl::from(k0));
+                let mix = |a: f64, b: f64| {
+                    if a == b {
+                        Ivl::from(a)
+                    } else {
+                        (Ivl::from(a) * f + Ivl::from(b) * g) / span
+                    }
+                };
+                let ([ax, ay], [bx, by]) = (p0, p1);
+                [mix(ax, bx), mix(ay, by)]
+            };
+            Some([at(lo), at(hi)])
+        }
+        _ => None,
+    }
+}
+
+/// A bound on the speed `|r'|` of the polynomial B-spline of degree `p` with the control
+/// points `qs` (enclosed) over the knots `k`, whatever the knots' multiplicities (the pin's
+/// `spline_speed`): `r'` is the B-spline of degree `p - 1` with the control points
+/// `p (Q_(i+1) - Q_i) / (k_(i+p+1) - k_(i+1))` (a span of zero length gives none), so
+/// `|r'|` is at most the largest of their lengths (its basis is not negative and sums to
+/// one). `None` for data not of that shape or a bound that is not finite.
+fn row_speed(qs: &[[Ivl; 3]], k: &[f64], p: usize) -> Option<f64> {
+    if p == 0 || k.len() != qs.len().checked_add(p + 1)? {
+        return None;
+    }
+    let mut most = 0.0_f64;
+    for (i, pair) in qs.windows(2).enumerate() {
+        let (Some(&d0), Some(&d1)) = (pair.first(), pair.get(1)) else {
+            return None;
+        };
+        let span = Ivl::from(*k.get(i + p + 1)?) - Ivl::from(*k.get(i + 1)?);
+        if span.hi <= 0.0 {
+            continue;
+        }
+        if !span.is_positive() {
+            return None;
+        }
+        let q = Ivl::from(p as f64) * Ivl::from(norm(sub3(d1, d0)).hi) / span;
+        most = most.max(q.hi);
+    }
+    most.is_finite().then_some(most)
 }
 
 /// The span `k` holding `t` and the nonzero basis values `N_{k-q..=k}(t)` there, enclosed
@@ -932,7 +1064,8 @@ impl Field for CurveToNurbs<'_> {
         let c = ivl3(self.curve.point_over(Ivl::from(t)));
         let q = self.curve.point(t);
         let qi = [Ivl::from(q.x), Ivl::from(q.y), Ivl::from(q.z)];
-        let inv = nurbs_invert::invert(self.n, q, None, None, budget, stop).map_err(short)?;
+        let (inv, gap) =
+            nurbs_invert::invert_gapped(self.n, q, None, None, budget, stop).map_err(short)?;
         let foot = inv.foot();
         let uv = foot.at;
         let s = point_over(self.n, [Ivl::from(uv.x), Ivl::from(uv.y)]).unwrap_or([Ivl::whole(); 3]);
@@ -942,7 +1075,7 @@ impl Field for CurveToNurbs<'_> {
         // the true one at its foot.
         let cq = norm(sub3(c, qi)).mag();
         let off = norm(sub3(qi, self.centre.map(Ivl::from))).mag();
-        let eps = round_up(GAP_REL * round_up(round_up(1.5 * self.diagonal) + off));
+        let eps = round_up(GAP_REL * round_up(round_up(1.5 * self.diagonal) + off)).max(gap);
         let fp = foot.point;
         let rounded = norm(sub3(s, [Ivl::from(fp.x), Ivl::from(fp.y), Ivl::from(fp.z)])).mag();
         let rounded = round_up(rounded + round_up(8.0 * f64::EPSILON * foot.distance));

@@ -29,7 +29,7 @@ use scx_surface::Surface;
 
 use crate::assemble::{
     Assembled, Assembler, BoundSpec, Corner, EdgeSpec, FaceSpec, ShellSpec, allowance, along,
-    reversed, sew,
+    reversed, sew_on,
 };
 use crate::geom::{self, NotMade};
 use crate::import::{
@@ -38,6 +38,7 @@ use crate::import::{
 use crate::skeleton::{boolean, get, reference, refs, wrong};
 use crate::{FacePlan, ImportedBody, ReadOptions, ShellPlan, SolidOrSheet, StepError, read};
 
+mod curveless;
 mod slivers;
 mod voids;
 
@@ -55,6 +56,14 @@ fn made(entity: u64, n: NotMade) -> BuildError {
 /// The file's side of a build: the exchange, its reader, and the assembly it feeds.
 struct Reading<'a> {
     ex: &'a Exchange,
+    /// The body being built.
+    body: &'a ImportedBody,
+    /// Each `EDGE_CURVE` of the body with no curve and the faces using it, made at the first
+    /// such edge ([`curveless::curveless_faces`]).
+    curveless: Option<BTreeMap<u64, Vec<[u64; 2]>>>,
+    /// What the build owes for the intersector's own fallbacks, noted on the operation when
+    /// the faces are read ([`Reading::curve_from_faces`]).
+    owed: Vec<Owed>,
     reader: Reader<'a>,
     asm: Assembler<'a>,
     /// The vertices made one and the edges collapsed ([`Reading::joins`]).
@@ -68,7 +77,8 @@ struct Reading<'a> {
 }
 
 /// Builds `body` from `ex` in `cx`'s document. The body is built once; the product tree
-/// places it.
+/// places it. Every step of the build draws on one budget of `cx`'s limit, and its work is
+/// noted on `cx.scratch` (row PF1836).
 ///
 /// # Errors
 ///
@@ -77,16 +87,33 @@ struct Reading<'a> {
 /// cannot be oriented, or records that do not finish; [`BuildError::Cancelled`] where
 /// `cx.stop` was set before the build ended.
 pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
+    on_one_budget(cx, |cx, work| built(ex, body, cx, work))
+}
+
+/// [`build`] on `work`.
+fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
     if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
-        return exterior(ex, body, keep, cx);
+        return exterior(ex, body, keep, cx, work);
     }
     let left = without_flat_voids(ex, body, *cx.doc);
     let (body, flat) = left
         .as_ref()
         .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
-    let (body_out, mut parts) = run(ex, body, cx, None)?;
+    let (body_out, mut parts) = run(ex, body, cx, None, work)?;
     parts.notes.splice(0..0, flat.iter().copied());
-    finished(body, body_out, parts, None, cx)
+    finished(body, body_out, parts, None, cx, work)
+}
+
+/// Runs a whole build, every step of it, on one budget of `cx`'s limit (row PF1836): the
+/// joins, the recognition, the assembly, the stitch and the check each draw on what the
+/// steps before them left, so the limit bounds the build, not each step. The work done is
+/// noted on `cx.scratch` ([`scx_brep::op::Scratch::note_charged`]) for a caller that meters
+/// its own budget across builds.
+fn on_one_budget<T>(cx: &mut Cx<'_>, f: impl FnOnce(&mut Cx<'_>, &mut Budget) -> T) -> T {
+    let mut work = cx.budget();
+    let made = f(cx, &mut work);
+    cx.scratch.note_charged(work.used());
+    made
 }
 
 /// The faces of a solid whose doubled triangle voids reach outside it that are kept as a
@@ -106,17 +133,18 @@ fn exterior(
     body: &ImportedBody,
     mut keep: BTreeSet<u64>,
     cx: &mut Cx<'_>,
+    work: &mut Budget,
 ) -> Result<Built> {
     let faces = keep.len();
     // Each face once, the first time the body lists it.
     let sheets = exploded(body, |f| keep.remove(&f.entity));
     let join = allowance_of(*cx.doc, body);
-    let (out, mut parts) = run(ex, &sheets, cx, Some(join))?;
+    let (out, mut parts) = run(ex, &sheets, cx, Some(join), work)?;
     parts.notes.push(Note::ExteriorVoidsKept {
         body: body.entity,
         faces,
     });
-    finished(&sheets, out, parts, None, cx)
+    finished(&sheets, out, parts, None, cx, work)
 }
 
 /// `body` without its voids that enclose no volume ([`Voids::flat`]), with a note for each;
@@ -174,32 +202,36 @@ fn without_flat_voids(
 /// As [`build`]; [`BuildError::Stitch`] where the stitch refuses or cannot close a solid. A
 /// build that ends with `cx.stop` set is not closed: its result stands.
 pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
-    let built = build(ex, body, cx);
-    // A stopped build is not built again (the pin's `read_with`, #25377).
-    if cx.stop.is_set() {
-        return built;
-    }
-    match built {
-        Err(BuildError::Unfinished(_) | BuildError::NotOrientable { .. }) => close(ex, body, cx),
-        Ok(built) if body.kind == SolidOrSheet::Sheet && !open_edges(&built.body).is_empty() => {
-            close(ex, body, cx)
+    on_one_budget(cx, |cx, work| {
+        let first = built(ex, body, cx, work);
+        // A stopped build is not built again (the pin's `read_with`, #25377).
+        if cx.stop.is_set() {
+            return first;
         }
-        r => r,
-    }
+        match first {
+            Err(BuildError::Unfinished(_) | BuildError::NotOrientable { .. }) => {
+                close(ex, body, cx, work)
+            }
+            Ok(b) if body.kind == SolidOrSheet::Sheet && !open_edges(&b.body).is_empty() => {
+                close(ex, body, cx, work)
+            }
+            r => r,
+        }
+    })
 }
 
-/// The body as one sheet per face, sewn at its allowance.
-fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
+/// The body as one sheet per face, sewn at its allowance, on what is left of `work`.
+fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget) -> Result<Built> {
     let join = allowance_of(*cx.doc, body);
     let left = without_flat_voids(ex, body, *cx.doc);
     let (body, flat) = left
         .as_ref()
         .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
     let sheets = exploded(body, |_| true);
-    let (exploded, parts) = run(ex, &sheets, cx, Some(join))?;
-    let (sewn, mut parts, report) = sew(&exploded, parts, body.kind, join, cx)?;
+    let (exploded, parts) = run(ex, &sheets, cx, Some(join), work)?;
+    let (sewn, mut parts, report) = sew_on(&exploded, parts, body.kind, join, cx, work)?;
     parts.notes.splice(0..0, flat.iter().copied());
-    finished(body, sewn, parts, Some(report), cx)
+    finished(body, sewn, parts, Some(report), cx, work)
 }
 
 /// `body`'s faces that `keep` takes, each in a shell of its own, as a sheet: the faces do not
@@ -261,6 +293,17 @@ pub fn build_as_surfaces(
     if cx.stop.is_set() {
         return Err(refused);
     }
+    on_one_budget(cx, |cx, work| as_surfaces(ex, body, refused, cx, work))
+}
+
+/// [`build_as_surfaces`] on `work`.
+fn as_surfaces(
+    ex: &Exchange,
+    body: &ImportedBody,
+    refused: BuildError,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<Built> {
     let mark = cx.scratch.owed_mark();
     let join = allowance_of(*cx.doc, body);
     let mut seen = BTreeSet::new();
@@ -283,7 +326,7 @@ pub fn build_as_surfaces(
         let alone = exploded(body, |f| {
             f.entity == plan.entity && core::mem::take(&mut first)
         });
-        if let Err(why) = run(ex, &alone, cx, Some(join)) {
+        if let Err(why) = run(ex, &alone, cx, Some(join), work) {
             left_out.push(Unbuilt {
                 entity: plan.entity,
                 why,
@@ -303,8 +346,9 @@ pub fn build_as_surfaces(
     let together = |out: &BTreeSet<u64>, cx: &mut Cx<'_>| {
         let mut once = BTreeSet::new();
         let sheets = exploded(body, |f| !out.contains(&f.entity) && once.insert(f.entity));
-        let (exploded, parts) = run(ex, &sheets, cx, Some(join))?;
-        let (sewn, parts, report) = sew(&exploded, parts, SolidOrSheet::Sheet, join, cx)?;
+        let (exploded, parts) = run(ex, &sheets, cx, Some(join), &mut *work)?;
+        let (sewn, parts, report) =
+            sew_on(&exploded, parts, SolidOrSheet::Sheet, join, cx, &mut *work)?;
         Ok((sheets, sewn, parts, report))
     };
     let Some((retries, (sheets, sewn, mut parts, report))) = left_out_rounds(
@@ -321,7 +365,7 @@ pub fn build_as_surfaces(
         left_out: left_out.len(),
     });
     let mut built =
-        finished(&sheets, sewn, parts, Some(report), cx).map_err(|_| refused.clone())?;
+        finished(&sheets, sewn, parts, Some(report), cx, work).map_err(|_| refused.clone())?;
     // The rounds' PinRetry notes are recorded on the sheet (on its first edge that owes
     // nothing). `Built` has no warning list: `AsSurfaces::retries` reports the rounds on the
     // result, also for a sheet with no edge, where `settle` gives the note only as a warning.
@@ -394,16 +438,21 @@ fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
         .map(|f| f.entity)
 }
 
-/// The built body of `parts`, after the import check.
+/// The built body of `parts`, after the import check, run on what is left of `work`.
 fn finished(
     body: &ImportedBody,
     body_out: Brep,
     mut parts: Assembled,
     stitch: Option<scx_stitch::StitchReport>,
     cx: &mut Cx<'_>,
+    work: &mut Budget,
 ) -> Result<Built> {
-    let findings = scx_check::check_proved(&body_out, &parts.proofs, cx, Scope::Import)
+    let findings = cx
+        .metered(work, |cx| {
+            scx_check::check_proved(&body_out, &parts.proofs, cx, Scope::Import)
+        })
         .map_err(BuildError::Check)?;
+    let _ = work.charge(findings.spent.work);
     parts.raised.sort_by_key(|r| r.entity);
     Ok(Built {
         entity: body.entity,
@@ -429,12 +478,14 @@ fn allowance_of(doc: Document, body: &ImportedBody) -> f64 {
 
 /// Everything of the build but the check: the finished body and what it says. With `join`,
 /// every face is made on edges and vertices of its own, its vertices within `join` of each
-/// other one vertex (a sheet per face, for [`close`]).
+/// other one vertex (a sheet per face, for [`close`]). The joins, the recognition and the
+/// assembly all draw on `work`.
 fn run(
     ex: &Exchange,
     body: &ImportedBody,
     cx: &mut Cx<'_>,
     join: Option<f64>,
+    work: &mut Budget,
 ) -> Result<(Brep, Assembled)> {
     let shells = body
         .shells
@@ -447,25 +498,22 @@ fn run(
         .collect();
     let mut b = Reading {
         ex,
+        body,
+        curveless: None,
+        owed: Vec::new(),
         reader: Reader::new(ex, body.context.units),
         asm: Assembler::new(cx.doc, body.kind, body.context.uncertainty, shells, join),
         joins: Joins::default(),
         poly_sides: BTreeMap::new(),
         next_side: past_last_entity(ex),
     };
-    b.joins(
-        body,
-        cx.doc.resolution().zone().mm(),
-        &mut cx.budget(),
-        cx.stop,
-    );
+    b.joins(body, cx.doc.resolution().zone().mm(), work, cx.stop);
     // A surface may be stated as a quadric within the body's allowance (SP2b).
     let accuracy =
         Accuracy::new(Length::from_mm(b.asm.allowance())).ok_or(BuildError::Pending {
             entity: body.entity,
             waits: Waits::OtherSurface,
         })?;
-    let mut recognition_budget = cx.budget();
     for (k, shell) in body.shells.iter().enumerate() {
         let kept: Vec<_> = shell
             .faces
@@ -475,14 +523,17 @@ fn run(
         for plan in kept {
             let mut rec = geom::Recognize {
                 accuracy,
-                budget: &mut recognition_budget,
+                budget: &mut *work,
                 stop: cx.stop,
             };
             let f = b.face(plan, k, &mut rec)?;
             b.asm.add_face(f);
         }
     }
-    let finished = b.asm.finish(cx);
+    for owed in b.owed.drain(..) {
+        cx.scratch.owe(owed, None);
+    }
+    let finished = b.asm.finish_on(cx, work);
     // A step that saw the stop may have decided short of its answer (a join left unmade, a
     // sign not refined), so a stopped build has no body, whatever the finish gave (the pin's
     // `read_at`, #25377).
@@ -781,22 +832,34 @@ impl Reading<'_> {
         let p = e
             .record("EDGE_CURVE")
             .ok_or_else(|| wrong(e, id, "EDGE_CURVE"))?;
-        let (v1, v2, g) = (
-            reference(id, p, 1)?,
-            reference(id, p, 2)?,
-            reference(id, p, 3)?,
-        );
-        let same = boolean(id, p, 4)?;
+        let (v1, v2) = (reference(id, p, 1)?, reference(id, p, 2)?);
         let (start, end) = (self.vertex(v1)?, self.vertex(v2)?);
-        let read = self.reader.curve(g).map_err(|x| x.within(id))?;
-        // A two-point degree-1 B-spline is its line (PF1802); an edge is bounded by its
-        // vertices, so the line's parameter need not be the file's.
-        let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
-        // A rational spline that is exactly a circle is that circle's arc (PF1123).
         let ends = [start.point(), end.point()];
         let closed = start.id() == end.id();
-        let curve = geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop)
-            .unwrap_or(curve);
+        let (g, curve, same) = if matches!(p.get(3), Some(scx_p21::Param::Unset)) {
+            // Some exporters leave an edge between two faces without its curve (`$`): it is
+            // where the two faces' surfaces meet (PF1852). Its `same_sense` is the found
+            // curve's way from the start to the end.
+            if closed {
+                return Err(BuildError::Curveless {
+                    edge: id,
+                    cause: crate::import::Curveless::ClosesOnOneVertex,
+                });
+            }
+            let (curve, same) = self.curve_from_faces(id, ends, rec)?;
+            (id, curve, same)
+        } else {
+            let g = reference(id, p, 3)?;
+            let same = boolean(id, p, 4)?;
+            let read = self.reader.curve(g).map_err(|x| x.within(id))?;
+            // A two-point degree-1 B-spline is its line (PF1802); an edge is bounded by its
+            // vertices, so the line's parameter need not be the file's.
+            let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
+            // A rational spline that is exactly a circle is that circle's arc (PF1123).
+            let curve = geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop)
+                .unwrap_or(curve);
+            (g, curve, same)
+        };
         self.asm.add_edge(
             EdgeSpec {
                 entity: id,
