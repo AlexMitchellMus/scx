@@ -489,12 +489,22 @@ fn carried(
     if !(slack + sweep.off <= tol && v0 <= v_lo && v_hi <= v1 && in_plane_extent) {
         return None;
     }
-    let curve = NurbsCurve::new(
-        KnotVector::new(p, knots.to_vec()).ok()?,
-        pts,
-        weights.map(<[f64]>::to_vec),
-    )
-    .ok()?;
+    let mut weights = weights.map(<[f64]>::to_vec);
+    if closes(c, [u0, u1], slack) {
+        // A generator that closes on itself to `P`'s rounding (a net round a whole turn whose
+        // seam columns are a few ulps apart, with no period recorded), asked over its whole
+        // domain: its section is closed. Its last control point is made its first, within
+        // the `slack` the answer already carries, so the section closes to the bit as the
+        // closed forms' whole conics do, and is read as closed (PF1735: else its two ends
+        // were one cut and the whole loop a stub).
+        if let [first, .., last] = pts.as_mut_slice() {
+            *last = *first;
+        }
+        if let Some([first, .., last]) = weights.as_deref_mut() {
+            *last = *first;
+        }
+    }
+    let curve = NurbsCurve::new(KnotVector::new(p, knots.to_vec()).ok()?, pts, weights).ok()?;
     let forward = match order {
         Order::PlaneSecond => ne < 0.0,
         Order::PlaneFirst => ne > 0.0,
@@ -514,6 +524,34 @@ fn carried(
         }],
         Vec::new(),
     ))
+}
+
+/// Whether the generator `c`, asked over `[u0, u1]`, is a closed curve to `slack`: the span
+/// is its whole domain, its knots clamped at both ends (its ends are its first and last
+/// control points), those two points within `slack` of each other, and their weights one to
+/// the same relative rounding.
+fn closes(c: &NurbsCurve<3>, [u0, u1]: [f64; 2], slack: f64) -> bool {
+    let dom = c.domain();
+    let p = c.degree();
+    let k = c.knots();
+    let clamped = |ends: &[f64]| ends.windows(2).all(|w| w.first() == w.last());
+    let (Some(head), Some(tail)) = (k.get(..=p), k.get(k.len().saturating_sub(p + 1)..)) else {
+        return false;
+    };
+    let (Some(a), Some(b)) = (c.points().first(), c.points().last()) else {
+        return false;
+    };
+    let gap = Point3::new(a[0], a[1], a[2]).distance(Point3::new(b[0], b[1], b[2]));
+    let weights_one = c.weights().is_none_or(|w| match (w.first(), w.last()) {
+        (Some(x), Some(y)) => (x - y).abs() <= REL_SLACK * x.abs().max(y.abs()),
+        _ => false,
+    });
+    u0 == dom.min()
+        && u1 == dom.max()
+        && clamped(head)
+        && clamped(tail)
+        && gap <= slack
+        && weights_one
 }
 
 /// A bound `h` of `|n . (G(u) - p0)|` over `[u0, u1]` and the rounding of its terms; `None`

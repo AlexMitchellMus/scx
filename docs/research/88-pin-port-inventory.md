@@ -52180,3 +52180,143 @@ slow-downs: d097 and b64f at about 3x the pin (above); the added work is the run
 **Left (not certified).** The full scope still finds 2 sampled `TrimShape` `Sharp` trims, one per side (radius 5.4e-6 on -x, 2.6e-5 on +x, tol 1e-4). They are real: with the 6.65e-11 offset the section of the arc wall and the cylinder is a hyperbola whose vertex (radius about a / 6, a = 2.8e-5) sits at the crossing, so each trim turns that sharply before it reaches the vertex. Certifying them would need the section's tail inside the spread replaced (a design choice, not in the pin: the pin's loose edges just fit through it). Ruled 12-07 (coordinator): accepted as real geometry, the test holds the two; certifying the tail inside the spread is PF1740 (tier L).
 
 pin-shape: none. sampled: none added. retries: none (spread_end decides from the geometry, before any refusal). slow-downs: the cut's op 4,054.15M instructions:u after vs 6,627.67M before on main (0.61x: the stub's edge_end proof is gone); the pin's op 10,952.3M (scx 0.37x the pin). Best of 3, one pinned core, op-only by subtraction on both sides. solidcore bugs: none.
+
+## ssi-cyltor1 slice 1 as built (12-06, area-ssi-cyltor1-1): PF1723, the parallel-axes cylinder x torus in either order
+
+SolidCraft's circle swept round a corner into an arc (PF1706's repro, `scx-make
+sweep_corner_faces`) meets the arc run's tube with the line run's cylinder at the corner. The
+pin's route for a cylinder against a torus is `torus_special_cases_into`
+(surface/surface/p2.rs), which takes the cylinder as a cone into `intersect_revolved_into`
+(surf_of_revolution/p3.rs): coaxial pairs meet in exact circles, every other pair goes to the
+general intersection (`base_global_surface_intersect_into`, the SMLib march). scx answers the
+coaxial pairs in `analytic::coaxial`, the parallel-axes pairs with tangent nodes in closed form
+(`general::tube`, 80 BL15s), and the rest by the general method.
+
+Out of the corner's plane the axes are parallel (the cylinder's along the torus's axis, 10 off
+it, touching the tube's inner equator at the corner: tangent nodes at `(20, 0, +-2)`). The
+union asks the pair cylinder first, and `tube::parallel` bounded each surface's second
+partials over the other's box (the cylinder over the torus's turns, which it has no NURBS form
+over), found none, and left the pair to the general method, which refused at the node; the
+boolean's sampled pass then traced it (`Owed::TangentTrace`). Fixed: each surface is bounded
+over its own extent, so the closed form answers in either order and the union's pair owes
+nothing.
+
+Not in this slice (slice 2): in the corner's plane the cylinder's axis passes through the
+torus's centre square to its axis, and the union refuses that pair at its tangent node
+(`Unresolved` at `(20, 0, 2)`, general method; no closed form for square axes). The out-of-plane
+body still checks unclean: the line run's wall against the tube sits at its allowance beside
+the nodes (the closed form's certificate there is the span's reach from the node), and the arc
+run's lead against the tube, a tangent leg on the bend, is asked with the tube's box a rounding
+past its start meridian, so `bend::meridian` cannot keep out its second curve and the general
+method refuses at a node. Both want the square-axes closed form (the cylinder's axis in the
+torus's plane: the curves are the cylinder against `rho - R = +-(y - c)` for equal radii) and
+the check's reading of node-side spans.
+
+Tests: added `scx-ssi tests/cyl_torus.rs`
+`a_cylinder_and_a_torus_on_parallel_axes_meet_in_closed_form_in_either_order` (the union's
+surfaces and boxes, both orders: no owed, the two nodes exact, vertices on both surfaces, the
+same counts); fails on main (refused cylinder first). Added `scx-make sweep_corner_faces`
+`a_circle_round_a_corner_into_an_arc_checks_clean`, ignored for slice 2. None removed.
+Seen on main, not this slice's: `a_square_round_a_corner_into_an_arc_names_its_corner_faces`
+fails (out of plane: 3 corner faces named, 2 expected).
+sampled: none (one sampled site no longer reached for this pair). retries: none.
+slow-downs: none added (the closed form replaces the general method's refusal and the sampled
+tangent trace for this pair; not measured). solidcore bugs: none. pin-shape: none.
+
+## ssi-cyltor2 slice 2 as built (12-07, area-ssi-cyltor2-1): PF1723, cylinder x torus with the axes square
+
+**Slice 1's blend_replay row.** `tangent_rollover.rs::a_fin_top_round_whose_seam_lies_in_the_fin_s_side_stays_refused_at_0_93`
+moved from `owed=BoundaryCurve` to `owed=ScxRetry`. On main that body already owes two
+Sampled sites: ScxRetry on one edge and BoundaryCurve on another. The count line names the
+least code (`sampled::owed` takes the min). Slice 1's closed form answers the
+cylinder x torus pair that the sampled boundary start had answered, so the BoundaryCurve site
+is gone. The ScxRetry edge is the same on main and on the branch. The body owes less, so the
+line is re-blessed.
+
+**The square closed form** (`scx-ssi general::tube`, module docs "The closed form, square
+axes" and "Beside a node"). When the cylinder's axis is square to the torus's axis and lies in
+its plane, at offset `c` from the centre, with `R - |c| > 2 r_k`, and the radii are equal to
+within the node gap, the curves are the cylinder against `rho - R = +-(Y - c)`. They form four
+pieces on each side of the centre along the axis, running node to node over a half turn, and
+they cross at the four tangent nodes `(+-sqrt(R^2 - c^2), c, +-r)`. The points come from the
+exact nested root `rho = R +- sqrt(r^2 - Z^2)`, `X = +-sqrt(rho^2 - Y^2)`, with forward-error
+bounds. The pin has no closed form here: `torus_special_cases_into` sends the pair to
+`intersect_revolved_into`, then to the general SMLib march. So this is beyond the pin's
+method, for a pair the pin builds. `Pair::of` now reads a `Form` (Parallel | Square). The
+walks, spans, clipping and branches are shared, and `tube::parallel` is renamed
+`tube::closed`. Unequal radii (nested roots with no node) stay with the general method, which
+answers transversal pairs.
+
+**Beside a node.** The check asks the pair within `WITHIN = 1/16` of the allowance. Beside a
+node, the normals' sine bound needs the vertices' residual to be under that bar, and the
+node's reach covers only spans within the bar of the node. Between the two neither bound
+holds, so the closed form fell to the general method, which claimed about 2e-3, and the check
+landed AtAllowance. With equal radii each piece is smooth in the cylinder's angle through its
+nodes. So a span's chord leaves the curve by at most `|p''| dt^2 / 8`, with `|p''|` bounded
+in closed form from `F = rho^2 - Y^2` (`square_curvature`). The parallel form has no such
+bound yet. It needs `w''` of the signed root through the node.
+
+**Moved.** `scx-make sweep_corner_faces::a_circle_round_a_corner_in_its_plane_checks_clean`
+(new, un-ignored): the in-plane circle corner now sweeps, where the union refused
+`Unresolved` at `(20, 0, 2)`, and it checks clean (Solid, no findings, nothing undecided). The
+out-of-plane half stays ignored as
+`a_circle_round_a_corner_into_an_arc_checks_clean`. It has two open issues:
+(a) the check's face 0 x tube pair is AtAllowance beside the parallel form's nodes;
+(b) the arc run's lead against the tube is refused `Unresolved` at `(20, 0, -2)`. That pair is
+square axes with `|c| = R` (the lead's axis is tangent to the torus's centre circle), so the
+surfaces are tangent along the whole start meridian. That is a tangent contact curve, not a
+node, and it is outside this form (`R - |c| > 2 r_k` fails).
+
+**Tests.** Added to `scx-ssi tests/cyl_torus.rs`:
+`a_cylinder_through_a_torus_s_centre_square_to_its_axis_meets_it_in_closed_form` (both
+orders, the union's boxes, no owed, nodes exact, vertices on both surfaces to 1e-12) and
+`the_square_closed_form_meets_the_check_s_bar_beside_its_nodes` (at 1e-5/16). `scx-make`: the
+clean-check test is split into in-plane (runs) and out-of-plane (ignored, reason updated).
+None removed. Pin face counts and volumes for the two corner sweeps were not probed in this
+slice.
+
+**Cost.** The closed form writes polylines whose spans are held to the bar mostly by the
+cylinder's pcurve bound. `derivative_bounds` over the cylinder's whole-turn NURBS form gives
+6412 where the true second partial is `1/r_k = 0.5`. Branch vertex counts at the union's bar
+(5e-6): square 4893/5146 for the long pieces and about 160 for the short ones; parallel
+(slice 1) 1437 to 10074. At the check's bar: square 13831/14534. The general method's
+answers had 118 to 258. This is a slow-down, declared at the span (`// perf:` in
+`Ctx::span`); the fix is an analytic second-partial bound for quadrics in `tube::closed`. On
+main the in-plane pair refused, so there is no main cost for the built case to compare.
+
+sampled: none. retries: none. slow-downs: the vertex counts above (new SD row asked).
+solidcore bugs: none. pin-shape: none.
+## sweep-solid5 slice 1 as built (12-06, area-sweep-solid5-1): BB2, a screwed bar turned by an edit first
+
+**Census (BB2, on main 057f917b6, brep-bench runner).** The 223789d41 wip is already on main (eb02ef665, ssi47), so it adds nothing now. ssi46's Left 1-2 (through-rod bar, box) were closed by ssi47's screw_wall forms. Of brep-bench's swept cases SolidCraft passes, scx still refuses: ball-end-mill-screwed, ball-thread-groove, frustum-screwed, tetrahedron-screwed, ellipsoid-pushed-aslant, ring-slid-flat-short, coin-turned, cone-spun (and x10), cube-spun-on-its-diagonal. A pin probe (303f928276, its swept_volume on the same inputs) refuses every one of them (screw of a face it may carry across itself, a cone screwed off its axis, a non-quadric face, status 1001, a whole turn), so by the 12-06 BB2 SCOPE ruling they are not gaps. bar-end-turned-into-a-floor and creased-bar build (PF1560 done), bull-nose-along-line-arc-line builds (PF1571 done). Of the bar cases the pin builds: square-bar-through, short-bar, box-inside, square-thread-with-a-run-out build on main; box-inside-a-tilted-rod is refused, but the pin's body for it is invalid (check fails), so it is not a target (as drum-screwed-across). Left: square-bar-screwed-partway-up-rod (this slice) and fine-thread-with-sharp-crests (pin 12574.046634117838, valid; scx refuses after 233 s, SsiPair Procedural/Procedural at the corner (-4.5, 8, -0.05)).
+
+**Cause.** The runner turns the bar -120 degrees and lowers it by edits before the screw; scx's own test built it from a block placed by a frame, which put the corners on the walls exactly. Turned by an edit, the bar's upright edge touches the wall of its top edge at the corner only to the rounding, and `screw_wall`'s upright lay read the touch from the roots' half angle `acos(d0 / rho)` against the rounding. A rounding `delta` of `d0` moves that angle by about `sqrt(2 delta / rho)` (1e-8 here), so the touch went to the net: `UndecidedSpan` (masked as `Nurbs AfterFoot` at edge 15), the class ssi46 saw on the box.
+
+**Change (scx-surface `intersect/screw_wall.rs`).** The upright lay reads the touch as the line's distance outside the circle the generator's line turns about, `rho - |d0|`, against the rounding (well conditioned), and answers it as one touch per turn at `theta = phi` (`d0 > 0`) or `phi + pi` (`d0 < 0`). Crossings stay with the net, as before; the two-crossing branch of `hits` was unreachable (the gate admitted touches and misses only) and is gone. No tolerance changed; nothing sampled.
+
+**Rows moved.** brep-bench square-bar-screwed-partway-up-rod: refused -> built. The swept cutter is the pin's volume (test `sweep_screw::the_bar_moved_to_the_benchs_start_and_screwed_partway_has_the_pins_volume`, 4550.143336650328 to 1e-6).
+
+**Tests.** Added `screw_wall::tests::a_turned_box_s_upright_edge_still_touches_its_top_edge_s_wall_at_the_corner` and the sweep_screw test above. Removed: none. No pin test to port (the pin reads these pairs through SMLib's curve-surface intersector on fitted walls).
+
+sampled: none. retries: none. slow-downs: none added (a closed form now answers what went to the net and refused). solidcore bugs: none. pin-shape: none.
+## parity-pf2 port slice 1 as built (12-06, area-parity-pf2-1): PF1030 and PF1035 found fixed on main
+
+Test-only slice: both rows were run on main d4620c821 and already have the pin's answer; the tests now hold it.
+
+- **PF1030** (#19092, four 2 mm rounds meeting the chord round at a chamfered notch). The row: scx built `B_Y`'s far corner (the x = 0 wall's round and the chord round) as two faces where the pin builds one, 18 faces against 17. On main scx builds 17 faces, 39 edges and 24 vertices at 1, 2 and 2.5 mm, the pin's (303f928276, a probe of its `rounds_meet_a_chord_round_at_a_chamfered_notch` with the SolidCraft fixes), with `B_Y` one procedural round face on the floor and the chord round's cylinder. Face kinds match one for one: 10 planes, 4 cylinders (the pin's revolved cones), 1 torus, 1 sphere (the pin's ball patch) and 1 free-form round. Volumes: scx 6530.842537042, 6518.431583697, 6509.169657478; pin 6530.842537041, 6518.431583696, 6509.169657478 (within 2e-9). The commit that closed it was not traced; later corner work on main reaches it.
+- **PF1035** (union of two weld beads sharing their square end face, the #23874 tube tee). The tee's joint runs on along one curve and is one bead with no union (blend-feet slice 13); at the pin's legs it builds: 12.2166 along the main tube (`beads::a_leg_too_large_on_a_tee_names_a_leg_whose_feet_are_proved`); at 22 along the branch it is refused `ToeFolds` (PF1580; the pin refuses `NotCertified`). Beads of two different curves that share a square end face still meet in a union: the tangent line and arc's beads now unite flat, convex (sagitta 1) and concave (0.5), each one Solid.
+- Tests: scx-blend `pin_move_pm1_3a::rounds_meet_a_chord_round_at_a_chamfered_notch` and `the_notch_rounds_meet_the_chord_round_at_other_radii` now assert the pin's counts and its volume within 1e-7 (new helper `pin_notch_rounds`). scx-weld `corners::a_tangent_line_and_arc_join_without_a_corner_piece` also runs the convex and concave crowns. Removed: none.
+- Pin -> scx: none (no code). Ledger: no rows. Costs: no code changed.
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF1735 as built (12-06, section-nurbs1 slice 1): a plane across a whole NURBS wall
+
+The fault was not in the section path but in the closed form it asks. `scx_ssi::analytic::extruded::carried` (the pin's `IsNurbSurfaceSurfOfExtrusion` route) answers a plane across a NURBS extrusion with the generator carried onto the plane. For a net round a whole turn whose seam columns are a few ulps apart (no period recorded), that curve's ends were 1.75e-14 apart, so stage 4 (`faceface::closed_curves`, closed only to the bit) read it as an open curve. Both its ends then fell on the same one cut at the seam, and `pieces` dropped the whole loop as a stub. The section sheet came back empty (`plane_section_regions` gave `Ok(vec![])`). Worse, `boolean` gave silent wrong bodies: a slab cut at z = 1.5 intersected with the NURBS cylinder kept the whole cylinder.
+
+Fix (pin parity: the pin's `plane_section_regions` joins loop ends within `tol` and gives the disc, 12.566325 against pi r^2 = 12.566371; the ellipse; and the 2 r h rectangle): `carried` now tests the generator with `closes`. When the span is the generator's whole domain, its knots are clamped, its first and last control points lie within the `slack` the answer already carries, and their weights agree to rounding, the section's last control point (and weight) is set to its first. The section then closes to the bit and is read as closed, as the closed forms' whole conics are. No tolerance is raised: the move is inside the rounding `slack + off <= tol` the answer already declares.
+
+- pin `solidcore::prism::section::plane_section_regions` -> `scx_boolean::section::plane_section_regions` (whole, unchanged; ledger note).
+- pin `SurfOfExtrusion::is_nurb_surface_surf_of_extrusion` -> `scx_ssi::analytic::extruded::{ruled, carried, closes}` (replaced; the closing step added).
+- Other routes checked by probe: NURBS twins of a cone, sphere and torus cut square and slanted give one region each (torus square: one hole), all within 3e-8 of truth. No other silent empty answer was found. The general risk stays: an open curve from any closed form whose two ends meet at one cut is dropped as a stub. Only `carried` is known to make one; this is not refused generically.
+- Tests: `scx-boolean` tests/nurbs.rs `a_plane_section_of_a_nurbs_wall_is_read_by_its_closed_form` un-ignored (TG16). Added `a_cut_across_a_whole_nurbs_wall_keeps_the_part_below`: a square and a slanted slab across the NURBS cylinder, volume pi r^2 z within 1e-8 and full contract. It fails on main, which keeps the whole cylinder. No tests removed.
+- Cost: op-only instructions:u (flat z = 1.5 section; best of 5; the run minus the run without the op). scx 8.31M against the pin's 20.75M (0.40x). Main gave an empty answer. Added work elsewhere: one `closes` test (O(degree)) per `carried` answer; not measured beyond that.
+- sampled: none. retries: none. slow-downs: none measured; the O(degree) closing test per carried answer is declared. solidcore bugs: none (the pin is right). pin-shape: none.

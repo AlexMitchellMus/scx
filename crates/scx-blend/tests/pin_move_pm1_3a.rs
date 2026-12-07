@@ -311,6 +311,19 @@ fn the_notch_rounds_meet_the_chord_round_at_other_radii() {
     }
 }
 
+/// The pin's (303f928276) faces, edges, vertices and volume after the rounds of `size`, by
+/// its `ops::blend` with the SolidCraft fixes (a probe of the pin's test). Row PF1030: the
+/// round `B_Y` (on the floor and the chord round's cylinder) is one face at its far corner,
+/// where it meets the x = 0 wall's round and the chord round, as the pin's.
+fn pin_notch_rounds(size: f64) -> ([usize; 3], f64) {
+    match size {
+        1.0 => ([17, 39, 24], 6530.842537040572),
+        2.0 => ([17, 39, 24], 6518.431583696008),
+        2.5 => ([17, 39, 24], 6509.169657477827),
+        _ => unreachable!("no pin probe at {size}"),
+    }
+}
+
 fn notch_rounds(size: f64) {
     let stock = block([-10.0, -10.0, 0.0], [20.0, 20.0, 20.0]);
     let notch = block([0.0; 3], [10.0; 3]);
@@ -349,6 +362,17 @@ fn notch_rounds(size: f64) {
     );
     assert_eq!(class(&got), Class::Solid);
     assert!(got.faces().len() >= faces + 6, "{faces} faces before");
+    let (counts, pin) = pin_notch_rounds(size);
+    let built = [got.faces().len(), got.edges().len(), got.vertices().len()];
+    assert_eq!(
+        built, counts,
+        "{size}: faces, edges, vertices against the pin's"
+    );
+    let v = vol(&got);
+    assert!(
+        (v - pin).abs() < 1e-7,
+        "{size}: volume {v}, the pin's {pin}"
+    );
     let change = (vol(&got) - before).abs();
     assert!(
         change > 1e-3 && change < (1.0 - PI / 4.0) * size * size * 4.0 * 12.0,
