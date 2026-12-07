@@ -31,13 +31,16 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_repair::{self as repair, Fill, PatchCause, RepairCause, RepairError, patch_loop};
 use scx_stitch::open_edges;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_surfacing::fill::{Continuity, FillCause, MAX_FILL_POINTS, PatchSpec, patch_edges};
 use scx_surfacing::{FeatureError, Stage};
+use scx_testkit::bodies::made::{Span, extrude};
 
 fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let d = Document::default();
@@ -891,6 +894,132 @@ fn a_cylinder_end_passes_through_4_and_64_guides() {
             points: dome,
             ..PatchSpec::default()
         },
+    );
+}
+
+/// The same cylinder's end G1 to its wall through the ring of 4 guides (row PF1799): no
+/// height field leaves an upright wall tangent, and the rim is one closed edge with no
+/// corner, so the pin's general fill takes its ring layout (`fill_iso::iso_fill`): the rim
+/// in four equal pieces of its parameter, four patches round it and one inside. The
+/// cylinder is turned so its rim's seam is where the pin's is (its frame's x towards
+/// `(-8.1787, -5.7541)`), the pieces' ends the pin's.
+#[test]
+fn a_cylinder_end_g1_passes_through_4_guides_in_a_ring() {
+    let x = Vec3::new(-8.178_681_931_579_773, -5.754_056_122_601_736, 0.0);
+    let frame = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+    let c = scx_make::cylinder(
+        &frame,
+        mm(10.0),
+        mm(20.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let top = c
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => (p.frame().origin().z - 20.0).abs() < 1e-9,
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let (b, at) = opened(&c, &[top]);
+    let ring: Vec<Point3> = (0..4)
+        .map(|k| {
+            let a = f64::from(k) * core::f64::consts::FRAC_PI_2 + 0.3;
+            Point3::new(
+                5.0 * scx_num::fmath::cos(a),
+                5.0 * scx_num::fmath::sin(a),
+                21.0,
+            )
+        })
+        .collect();
+    let spec = PatchSpec {
+        continuity: Continuity::G1,
+        points: ring.clone(),
+        ..PatchSpec::default()
+    };
+    let p = with_cx(|cx| patch_edges(&b, &at, &spec, cx)).unwrap();
+    let s = p.featured.body.body().clone();
+    assert!(open_edges(&s).is_empty());
+    assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, 5));
+    let gap = ring
+        .iter()
+        .map(|g| {
+            p.hole
+                .faces
+                .iter()
+                .map(|f| off_face(&s, *f, *g))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(0.0, f64::max);
+    for j in p.hole.joins.iter().chain(&p.hole.inner) {
+        eprintln!("{j:?}");
+    }
+    let v = vol(&s);
+    eprintln!("guides off the patch {gap:e}, volume {v}");
+    // The pin's face tolerance: 1e-6 of the body's size, at least 1e-5 mm.
+    assert!(gap <= 1e-5, "{gap}");
+    // The pin's general fill on this case (303f928276): 6696.1835821933 mm^3, through the
+    // guides within 1.385e-6, five faces. Here 6696.1794 (1.3846e-6): the faces across are
+    // read from the exact cylinder, the pin's from its own forms (6e-7 of the volume apart).
+    assert!((v - 6_696.183_582_193_3).abs() <= 5e-3, "{v}");
+}
+
+/// A regular pentagonal prism (radius 10, 5 high) less its top, G1 to its walls through a
+/// point 1 above (row PF1799): five sides each a corner take the pin's centre layout
+/// (`fill_iso::iso_fill`), five patches about the middle. The walls stand at 108 degrees, so
+/// no surface is tangent to both at a corner; past the corners' shares the patches cannot
+/// turn upright within the angle tolerance in the finest space, and the fill is refused as
+/// short (the pin refuses it too, at 303f928276: its normals 0.4103 degrees off the walls'
+/// beyond the edges' lean, here 0.18).
+#[test]
+fn a_pentagon_top_g1_is_short_as_the_pins() {
+    let d = Document::default();
+    let c: Vec<Point2> = (0..5)
+        .map(|k| {
+            let a = f64::from(k) * core::f64::consts::TAU / 5.0;
+            Point2::new(10.0 * scx_num::fmath::cos(a), 10.0 * scx_num::fmath::sin(a))
+        })
+        .collect();
+    let segs = (0..5)
+        .map(|k| Segment::line(c[k], c[(k + 1) % 5]))
+        .collect();
+    let region = Region::new(segs, Vec::new(), d.resolution()).unwrap();
+    let prism = extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(5.0)), &d)
+        .unwrap()
+        .body;
+    let top = prism
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                (p.frame().origin().z - 5.0).abs() < 1e-9 && p.frame().z().as_vec().z.abs() > 0.5
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let (b, at) = opened(&prism, &[top]);
+    let guide = Point3::new(0.5, -0.5, 6.0);
+    let spec = PatchSpec {
+        continuity: Continuity::G1,
+        points: vec![guide],
+        ..PatchSpec::default()
+    };
+    let (stage, c) = cause(with_cx(|cx| patch_edges(&b, &at, &spec, cx)));
+    assert_eq!(stage, Stage::Make);
+    assert!(
+        matches!(
+            c,
+            FillCause::Patch(RepairError::Cause(RepairCause::Patch(PatchCause::Patch {
+                cause: scx_make::PatchError::Unsupported(scx_make::PatchUnsupported::IsoShort {
+                    folded: false,
+                    ..
+                }),
+                ..
+            })))
+        ),
+        "{c:?}"
     );
 }
 
