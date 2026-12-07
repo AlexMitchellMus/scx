@@ -311,7 +311,7 @@ fn a_rational_profile_swung_on_a_circle_is_a_torus() {
         assert!(s.weights().is_some());
         for uv in grid() {
             let [x, y, z] = s.point(uv, AT).unwrap();
-            let tube = (fmath::hypot(x, y) / scale - 3.0).hypot(z);
+            let tube = fmath::hypot(fmath::hypot(x, y) / scale - 3.0, z);
             assert!((tube - 1.0).abs() < 1e-13, "{scale} {uv:?} {tube}");
         }
     }

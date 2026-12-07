@@ -274,7 +274,7 @@ fn torus_error(derivs: SpineDerivs, span: f64) -> f64 {
     grid()
         .map(|uv| {
             let [x, y, z] = sur.point(uv, AT).unwrap();
-            ((fmath::hypot(x, y) - big).hypot(z) - small).abs()
+            (fmath::hypot(fmath::hypot(x, y) - big, z) - small).abs()
         })
         .fold(0.0, f64::max)
 }
