@@ -314,3 +314,39 @@ fn a_dip_is_paired_only_where_its_crossings_are_told_apart() {
     let fin = [0.245_376_640_385_693_48, 0.245_376_641_343_865_53];
     assert!(!told_apart(fin, fin));
 }
+
+/// A field of degree (2, 1) from its Bernstein coefficients, rows the first parameter.
+fn field(c: [[f64; 2]; 3], err: f64) -> Bounded {
+    Bounded {
+        f: Bernstein2::new(2, 1, c.concat()).unwrap(),
+        err,
+    }
+}
+
+/// The double quotient off two edges meeting at a corner (row PF1858): `s t (1 + s)` is zero
+/// along `s = 0` and `t = 0` and its quotient `1 + s` is positive, so both edges are its zeros
+/// and the rounding bounds how far from them; `(1 - s)(1 - t)` reads the same at the far
+/// corner. A field that leaves a corner edge, or whose quotient changes sign (a third curve,
+/// `s = 1/2`), is not a corner.
+#[test]
+fn a_field_zero_along_two_edges_is_their_corner() {
+    // s + s^2 = [0, 1/2, 2] and t = [0, 1] in Bernstein form.
+    let st = field([[0.0, 0.0], [0.0, 0.5], [0.0, 2.0]], 0.0);
+    // Exact coefficients leave the quotient's own rounding: zeros within ~3e-8 of the edges.
+    assert!(off_corner(&st, 0, 2).is_some_and(|(sign, root)| sign == 1 && root < 1e-7));
+    let (sign, root) =
+        off_corner(&field([[0.0, 0.0], [0.0, 0.5], [0.0, 2.0]], 1e-12), 0, 2).unwrap();
+    // eps >= (err g + err h) / max H, with err h >= 2 n err g and max H = 2.
+    assert_eq!(sign, 1);
+    assert!(root >= (2.5e-12_f64).sqrt() && root < 1e-5, "{root}");
+    // (1 - s)(1 - t): [1, 1/2, 0] times [1, 0].
+    let far = field([[1.0, 0.0], [0.5, 0.0], [0.0, 0.0]], 0.0);
+    assert!(off_corner(&far, 1, 3).is_some_and(|(sign, root)| sign == 1 && root < 1e-7));
+    assert_eq!(off_corner(&far, 0, 2), None);
+    // s (t + 1): zero along s = 0 only.
+    let one = field([[0.0, 0.0], [0.5, 1.0], [1.0, 2.0]], 0.0);
+    assert_eq!(off_corner(&one, 0, 2), None);
+    // s t (s - 1/2): s^2 - s/2 = [0, -1/4, 1/2].
+    let third = field([[0.0, 0.0], [0.0, -0.25], [0.0, 0.5]], 0.0);
+    assert_eq!(off_corner(&third, 0, 2), None);
+}

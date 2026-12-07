@@ -2732,7 +2732,7 @@ fn end_cut(
             let n: Vec3 = p.frame().z().into();
             match r.turned {
                 None => line_cap(plan, r, &es, body, (v, into), at, (*g, n), tol),
-                Some(t) => turned_cap(plan, r, &t, &es, body, v, at, n, tol),
+                Some(t) => turned_cap(plan, r, &t, &es, body, (v, *g), at, n, tol),
             }
         }
         // the edge runs on tangentially into an edge not asked: the pin's section end in a
@@ -3262,9 +3262,14 @@ fn on_end(body: &Brep, r: &Round, es: &[EdgeId], q: Point3, tol: f64) -> bool {
 
 /// The end face's plane (normal `n`) as the cap of the turned round `r` at `v` (module
 /// docs): a plane through the axis ends the region where the edge ends; a plane along the
-/// axis is taken only where it leaves the whole section past it at `v` and before it at the
-/// edge's other end, so it cuts each circle of the section once between them. Each rail
-/// ends on the end face at one of its edges at `v` or is off its face, as for a line.
+/// axis is taken where it leaves the whole section before it at the edge's other end and
+/// cuts each circle of the section once between there and the angle the region is run on
+/// to past `v` ([`run_past`]: none where the whole section is past the plane at `v`). A
+/// section that straddles the plane at `v` (a convex corner whose end face meets the edge
+/// at a slant, #19967's notched arc) runs on past `v` through the end face `g`, as a line's
+/// run-on does, and the faces it changes are checked after the Boolean ([`ran_past`]).
+/// Each rail ends on the end face at one of its edges at `v` or is off its face, as for a
+/// line.
 #[allow(clippy::too_many_arguments)]
 fn turned_cap(
     plan: &Plan,
@@ -3272,7 +3277,7 @@ fn turned_cap(
     t: &Turned,
     es: &[EdgeId],
     body: &Brep,
-    v: VertexId,
+    (v, g): (VertexId, FaceId),
     at: Point3,
     n: Vec3,
     tol: f64,
@@ -3292,13 +3297,18 @@ fn turned_cap(
         return Err(RollWhy::Corner { vertex: v });
     }
     let n = if side > 0.0 { n } else { -n };
+    let mut past = None;
     if !through {
         let corners = [Vec3::new(0.0, 0.0, 0.0), r.feet[0], r.feet[1]];
         for c in corners {
             let p = |a: f64| t.centre + t.turn(w + c, a);
-            if n.dot(p(angle) - at) > tol || n.dot(p(other) - at) < -tol {
+            if n.dot(p(other) - at) < -tol {
                 return Err(RollWhy::Cap { vertex: v });
             }
+        }
+        let run = run_past(r, t, angle, at, n, tol).ok_or(RollWhy::Cap { vertex: v })?;
+        if run > 0.0 {
+            past = Some(g);
         }
     }
     for (k, foot) in r.feet.into_iter().enumerate() {
@@ -3315,12 +3325,53 @@ fn turned_cap(
     Ok(Cut {
         at,
         normal: n,
-        past: None,
+        past,
         cliff: None,
         on: None,
         gap: None,
         crossing: None,
     })
+}
+
+/// How far (radians) the turned round `r`'s region runs on past its end at `angle` (0 or
+/// the sweep) before the plane through `at` (unit normal `n`, towards the side kept) leaves
+/// its whole section behind: 0 where it already does at `angle`; for each corner of the
+/// section (the edge's point and the feet: the section lies in their hull, so the plane's
+/// distance is least at one of them) the first angle past the end, turning away from the
+/// edge, where the corner's circle crosses the plane, and the largest of them. `None` where
+/// a corner's circle does not cross it before the region would close on itself. Closed
+/// form: each corner's distance to the plane is `a cos x + b sin x + c` in its turn `x`.
+fn run_past(r: &Round, t: &Turned, angle: f64, at: Point3, n: Vec3, tol: f64) -> Option<f64> {
+    let w = r.start - t.centre;
+    let out = if angle > 0.0 { 1.0 } else { -1.0 };
+    let room = core::f64::consts::TAU - t.sweep;
+    let mut run: f64 = 0.0;
+    for c in [Vec3::new(0.0, 0.0, 0.0), r.feet[0], r.feet[1]] {
+        let q = w + c;
+        let h = t.axis * q.dot(t.axis);
+        let across = q - h;
+        let s = t.axis.cross(across);
+        // distance at turn x from the start: a cos x + b sin x + k
+        let (a, b, k) = (across.dot(n), s.dot(n), (t.centre + h - at).dot(n));
+        if a * fmath::cos(angle) + b * fmath::sin(angle) + k <= tol {
+            continue;
+        }
+        let amp = fmath::hypot(a, b);
+        if !(amp.is_finite() && amp > 0.0) || (k / amp).abs() >= 1.0 {
+            return None;
+        }
+        let (phi, delta) = (fmath::atan2(b, a), fmath::acos(-k / amp));
+        // the two roots, as turns past the end in the outward sense, the first one
+        let first = [phi + delta, phi - delta]
+            .map(|x| ((x - angle) * out).rem_euclid(core::f64::consts::TAU))
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+        if !(first.is_finite() && first < room) {
+            return None;
+        }
+        run = run.max(first);
+    }
+    (run < room).then_some(run)
 }
 
 /// A face of `body` a turned round's region cut (`changes`) that it has no business with:
@@ -4484,12 +4535,27 @@ fn turned_region(
     let segs = vec![side(0, p, a), mid, side(1, b, p)];
     let reg =
         Region::new(segs, Vec::new(), doc.resolution()).map_err(|e| CreaseError::Make(e.into()))?;
+    // each end run on past its vertex where its cut leaves the section straddling the end
+    // face there ([`turned_cap`], [`run_past`])
+    let mut ran = [0.0_f64; 2];
+    if !t.whole {
+        for ((k, cut), slot) in cuts.iter().enumerate().zip(&mut ran) {
+            let Some(c) = cut.as_ref().filter(|c| c.past.is_some()) else {
+                continue;
+            };
+            let end = if k == 0 { 0.0 } else { t.sweep };
+            match run_past(r, t, end, c.at, c.normal, tol) {
+                Some(x) => *slot = x,
+                None => return Ok(Err(RollWhy::Short { edge: r.edge })),
+            }
+        }
+    }
     let turn = if t.whole {
         Turn::Full
     } else {
         Turn::Partial {
-            from: 0.0,
-            to: t.sweep,
+            from: -ran[0],
+            to: t.sweep + ran[1],
         }
     };
     let mut w_body = revolve(&reg, &frame, turn, cx)

@@ -712,6 +712,7 @@ dependencies = [
 name = "scx-plastic"
 version = "0.1.0"
 dependencies = [
+ "scx-blend",
  "scx-bodyq",
  "scx-boolean",
  "scx-brep",
