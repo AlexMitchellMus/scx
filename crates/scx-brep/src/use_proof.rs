@@ -26,7 +26,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Cert, Claim, Method, Reads};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
-use scx_surface::{Aim, Bracket, GapError, Surface, curve_surface_gap};
+use scx_surface::{Aim, Bracket, GapError, Surface, curve_surface_gap_then};
 
 use crate::id::EdgeId;
 
@@ -44,12 +44,12 @@ pub struct OnSurface {
 
 impl OnSurface {
     /// `edge`'s `curve` over `over` against `surface`, searched to `aim`
-    /// ([`curve_surface_gap`]). Returns the bracket, and the proof of its upper end where
+    /// ([`curve_surface_gap`](scx_surface::curve_surface_gap)). Returns the bracket, and the proof of its upper end where
     /// that is finite.
     ///
     /// # Errors
     ///
-    /// As [`curve_surface_gap`].
+    /// As [`curve_surface_gap`](scx_surface::curve_surface_gap).
     pub fn prove(
         edge: EdgeId,
         curve: &Curve,
@@ -59,15 +59,48 @@ impl OnSurface {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Bracket, Option<Self>), GapError> {
-        let b = curve_surface_gap(curve, over, surface, aim, budget, stop)?;
-        let proof = b.upper().is_finite().then(|| Self {
+        Self::prove_then(
             edge,
-            curve: curve.clone(),
-            over: *over,
-            surface: surface.clone(),
-            bound: Length::from_mm(b.upper()),
-        });
-        Ok((b, proof))
+            curve,
+            over,
+            surface,
+            (aim, aim, |_| false),
+            budget,
+            stop,
+        )
+        .map(|(b, _, proof)| (b, proof))
+    }
+
+    /// As [`OnSurface::prove`], through [`curve_surface_gap_then`]: the bracket to `first`,
+    /// the bracket to `then` where `carry_on` asks it of the first (one search, row SD157),
+    /// and the proof of the last finite one.
+    ///
+    /// # Errors
+    ///
+    /// As [`curve_surface_gap_then`].
+    pub fn prove_then(
+        edge: EdgeId,
+        curve: &Curve,
+        over: &Extent1d,
+        surface: &Surface,
+        (first, then, carry_on): (Aim, Aim, impl Fn(Bracket) -> bool),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Bracket, Option<Bracket>, Option<Self>), GapError> {
+        let (a, b) =
+            curve_surface_gap_then(curve, over, surface, first, then, carry_on, budget, stop)?;
+        let proof = [b, Some(a)]
+            .into_iter()
+            .flatten()
+            .find(|x| x.upper().is_finite())
+            .map(|x| Self {
+                edge,
+                curve: curve.clone(),
+                over: *over,
+                surface: surface.clone(),
+                bound: Length::from_mm(x.upper()),
+            });
+        Ok((a, b, proof))
     }
 
     /// The edge.
