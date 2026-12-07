@@ -54840,3 +54840,29 @@ Refusals: the pin refuses 9 faces by its chamfer heuristics, in `delete_fillet_c
 Not portable: the pin's unit tests of the classifier's internals (`a_box_edge_chamfer_has_its_first_and_third_edges_as_sides`, `a_frustum_top_is_ambiguous`, `a_groove_flank_is_no_chamfer`, `profile_lines_of_the_coaxial_surfaces` and the like). scx has no classifier for them to test. The draft half of #26102 (`gusset_bracket_with_root_rounds_drafts_all_configurations`, scx-offset) goes to test-gaps.
 
 - sampled: none. retries: none (no code changed). slow-downs: none (no code changed). solidcore bugs: none (the pin's refusals are its heuristics, not wrong answers). pin-shape: none.
+
+
+## ledger-hlr-1 port slice 2 as built (12-07, area-ledger-hlr-2): PF1857, curves lying on each other are crossed once
+
+- Pin: `hlr.rs` `crossings_past` (#26050) groups curves whose chords lie on each other end to end, chord for chord, and never tests a group's chords against each other, only against the other curves: K curves on each other cost K, not K^2. It also skips a pair of chords of two curves that lie on each other end to end (`coincide`).
+- scx before: `Work::image_cuts` crossed every pair of pieces whose boxes meet. A modelled thread seen along its axis puts every turn's edge on one circle. threads/1250 b12 (82 faces) made 329,024 chord pieces and 9.4M pairs, and the top view did not finish in 60 s.
+- Port, in `scx_hlr::visibility`:
+  - `groups`: each curve's group, decided on the images themselves. A group's curves have the same number of pieces. Each piece is a chord with a sag, a single straight piece, or a conic arc; each piece's control points are within half the zone of the first curve's, and its weight is the same, bit for bit. Every point of one curve is then the same combination of control points as the other's, so any two curves of a group lie within the zone: proved, not sampled.
+  - Buckets keyed by the pin's quantum (1e-6 of the scene's size) only index the candidates. Pairs within a group are not crossed.
+  - `coincide`: two straight pieces of curves with a sag whose ends lie within the zone of each other are not crossed.
+- Pin constants ported: the bucket quantum (1e-6 of the scene). The pin's 1e-9 x scale tolerances become the scene's zone, the distance at which scx's crossings are one meet. The pin's outermost-crossings collapse (pairs of more than 8 crossings) is not ported: curves within the zone of each other are overlaps in `scx_planar::crossings`.
+- Wall times, one thread, scx `prepare` + `hidden_lines` (top / front / iso), pin exact path (`freeform: true`) beside:
+
+| body | scx main | scx branch | pin |
+|---|---|---|---|
+| threads/1250 b12 | >60 s (stopped) / 0.50 / 1.41 | 2.71 / 0.45 / 1.35 | 2.11 / 1.63 / 4.99 |
+| threads/1995 b22 | not measured | 3.71 / 0.50 / 2.01 | 2.65 / 1.94 / 8.39 |
+| threads/2193 b12 | not measured | 1.00 / 0.30 / 0.60 | 0.90 / 1.10 / 3.74 |
+| threads/2209 b12 | not measured | 1.05 / 0.25 / 0.60 | see SD154 log |
+| threads/2406 b22 | not measured | 2.86 / 0.45 / 1.41 | see SD154 log |
+| threads/1395 b12 | not measured | 15.9 / 1.25 / 3.46 | 8.07 / 3.48 / 12.4 |
+| threads/2526 b81 | not measured | >120 (stopped) / 10.9 / 15.4 | see SD154 log |
+
+- Left (new row asked of the coordinator): threads/2526 top (three threads in holes). The holes' exact circles are crossed with the helix chords lying along them: 220,000 conic x chord pairs at about 180 us each in `scx_planar::crossings` (`Job<5>`, `halves`), near-tangent secants. Two ways on: a closed-form line-conic crossing in scx-planar, or the pin's cheap chord tests plus its outermost-crossings collapse.
+- Tests: scx-hlr `visibility::tests::{curves_lying_on_each_other_are_one_group, exact_straight_runs_are_not_grouped_but_lines_and_conics_are, chords_coincide_only_end_to_end_within_the_zone}`, and `tests/visibility.rs::stacked_equal_cylinders_seen_along_their_axis_draw_one_seen_circle` (along the axis every span decided and only the top rim seen; tilted, every span agrees with the stack's truth). None removed.
+- sampled: none (the grouping is a bound on the images). retries: none. slow-downs: added work is one pass over the items and a bucket map (O(pieces)), against the K^2 pairs saved; instructions not measured (wall times above). solidcore bugs: none. pin-shape: none.
