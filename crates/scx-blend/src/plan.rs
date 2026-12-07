@@ -1661,7 +1661,32 @@ fn plan_body(
         stop.check()?;
         let ask = ask_of.get(&e).copied().unwrap_or(0);
         let radius = asks.get(ask).map_or(0.0, |a| a.size.scale().mm());
-        let Character::Sharp(bend) = character(body, e, radius, budget, stop)? else {
+        let read = character(body, e, radius, budget, stop);
+        // a constant round whose faces touch at the edge's middle may fade to nothing there
+        // (the pin's `sector_fades`, #22694): named, in place of the middle's cause
+        // perf: only a round already refused here reads its edge at up to six more points
+        let touches = matches!(
+            read,
+            Ok(Character::Smooth)
+                | Err(PlanError::Read {
+                    cause: TraceError::Osculating { .. },
+                    ..
+                })
+        );
+        if touches && matches!(asks.get(ask).map(|a| &a.size), Some(Size::Radius(_))) {
+            let at = crate::chain::fades(body, e, radius, budget, stop).map_err(|c| match c {
+                TraceError::Exhausted(x) => PlanError::Exhausted(x),
+                TraceError::Stopped => PlanError::Stopped,
+                cause => PlanError::Read { edge: e, cause },
+            })?;
+            if let Some(at) = at {
+                return Err(PlanError::Read {
+                    edge: e,
+                    cause: TraceError::RoundFades { edge: e, at },
+                });
+            }
+        }
+        let Character::Sharp(bend) = read? else {
             return Err(PlanError::Read {
                 edge: e,
                 cause: TraceError::Smooth { edge: e },

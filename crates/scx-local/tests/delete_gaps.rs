@@ -555,6 +555,38 @@ fn a_notch_across_a_flatted_frustum_s_edge_deleted_gives_the_flatted_frustum() {
     assert_eq!(done.body.faces().count(), flatted.faces().count());
 }
 
+/// The frustum of radius `rho = 5 - z / 10` over `0 <= z <= 10` with a flat parallel to its
+/// axis, `x >= 3` cut away: the flat meets the cone in a hyperbola. Each section is the
+/// circle less its segment past `x = 3`, `rho^2 acos(3 / rho) - 3 sqrt(rho^2 - 9)`, so the
+/// volume is `10 (F(5) - F(4))` (by `z = 50 - 10 rho`), with
+/// `F(r) = pi r^3 / 3 - r^3 / 3 acos(3 / r) + 2 r sqrt(r^2 - 9) - 9 ln(r + sqrt(r^2 - 9))`.
+/// Also its volume.
+fn hyperbola_flatted_frustum() -> (Brep, f64) {
+    let cone = frustum_at([5.0, 4.0], 10.0);
+    let cutter = block_at([3.0, -10.0, -1.0], [10.0, 20.0, 12.0]);
+    let f = |r: f64| {
+        let w = (r * r - 9.0).sqrt();
+        PI * r * r * r / 3.0 - r * r * r / 3.0 * fmath::acos(3.0 / r) + 2.0 * r * w
+            - 9.0 * fmath::ln(r + w)
+    };
+    (minus(&cone, &cutter), 10.0 * (f(5.0) - f(4.0)))
+}
+
+/// PF1918: as the flatted frustum's notch, with the flat parallel to the axis, so the flat
+/// and the cone meet along a hyperbola. The rebuilt flat is checked to still bound a region
+/// with its hyperbola edge read as the plane's exact conic segment (it was refused
+/// `MixedLoops` once the plan built). The flatted frustum again, with its faces.
+#[test]
+fn a_notch_across_a_frustum_s_hyperbola_edge_deleted_gives_the_flatted_frustum() {
+    let (flatted, want) = hyperbola_flatted_frustum();
+    close(vol(&flatted), want);
+    let b = minus(&flatted, &block_at([2.0, 2.5, 3.0], [10.0, 10.0, 3.0]));
+    let g = faces_in(&b, [2.0, 2.5, 3.0], [5.0, 5.0, 6.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, want);
+    assert_eq!(done.body.faces().count(), flatted.faces().count());
+}
+
 /// brep-bench `edit/ball-flat-deleted`: a ball of radius 5 with everything above `z = 3` cut
 /// away. The flat deleted, its one neighbour, the ball's face round the whole turn, closes
 /// over it with the rest of the sphere (the pin's extended-surface rebuild): the ball,
