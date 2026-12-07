@@ -60403,3 +60403,27 @@ sampled: none. retries: none. slow-downs: none past 2x (1.44x the pin's op). sol
 - scx refuses the blend first: an r1 rail runs onto the G2 face, a Procedural face, and leave.rs certifies no crossing there (Trace Procedural). This is row PF2002, to be fixed in slice 2. Once the blend builds, delete::rebuild::shape takes a procedural neighbour with an exact net.
 - Test: offset_drop::explore_lo36_g2_front_block (#[ignore], PF2002). It prints the three blend orders and the shells.
 - sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+## ledger-blend-61 port slice 1 as built (12-06, area-ledger-blend61-1): a cone and a cylinder sharing a ruling (PF1996)
+
+- The Boolean of a cone and a cylinder that touch along one of the cone's generators now gives that generator as an exact line (`scx_ssi::analytic::generator`), not the cubic NURBS that the general marcher traced before. Miller-Goldman leaves such a pair General. The new closed form is reached from `quadric::pair` only when Miller-Goldman answers General, so every other pair is unchanged.
+- How the case is decided from the two surfaces (toleranced-class convention):
+  - The cylinder's axis tilts from the generator `d` (the cone's generator in the plane of the two axes, on the cylinder's side) by no more than the move `tol - rounding` allows over the cylinder's reach.
+  - The generator lies at the cylinder's radius from its axis, within the same move.
+- The rest of the intersection besides the generator is a rational cubic on the pencil of planes through it, `P(t) = A + r(mu0 + mu1 t)(V0 + V1 t + V2 t^2)/(c zeta (1 + t^2))`.
+  - The closed form answers only where that rest misses both faces' extents. Each extent's sides become cubics in t (and in 1/t), whose roots in Bernstein form split the pencil into spans; any span whose midpoint lies inside both extents leaves the pair General.
+  - Where the rest does reach both faces, the answer stays General, as before. The one-line answer is never given with part of the curve missing.
+- scx-blend: a straight round or chamfer whose cone support has a non-planar other support now goes to the traced sheet (`RollWhy::TracedWall`, `crate::cone_wall`). Before, rounds took that route only where `traced` was set; chamfers, and rounds without `traced`, were refused `NotPlane`. The chamfer's chord is written by `cone_wall` as for PF1290.
+- Probe (b) from LB54 (a revolved wedge -0.4..0.4 less a rod r 20 or 60 sharing the cone's ruling at y = 2x):
+  - The edge is now a `Curve::Line`.
+  - All twelve rounds and chamfers (0.5, 1, 1.5 on each rod) build at the pin's volumes within 1e-9 of the body. Before, the 1.5 rounds and chamfers were refused.
+  - Test: `cone_wall::blends_on_a_ruling_shared_with_a_cylinder_take_the_pin_s_volumes`.
+- Tests in scx-ssi `quadrics`:
+  - `a_cone_and_a_cylinder_sharing_a_generator_meet_along_it` (both orders, both senses, rods 20 and 60, either side of the cone).
+  - `a_cone_and_a_cylinder_sharing_a_generator_whose_rest_reaches_both_are_general`.
+  - Unit tests `generator::the_bernstein_form_is_the_power_form` and `generator::the_rest_lies_on_both_surfaces`.
+- Counts:
+  - t_rig and t_booleans: no change. The four 23570 rows read `ssi_pair` on main as well as on the branch, so their committed `nurbs` row is stale on main.
+  - t_fillets: no change. The one row that differs, `report-peg-concave-round-r3-then-front-round-r1-5#3`, reads `owed=VanishingNet` on main too, so main's committed `owed=RailEnd` is stale.
+- Cost (instructions:u, the Boolean alone, best of 3): rod 20 main 25.0M, branch 7.3M; rod 60 main 23.3M, branch 7.9M. The closed form replaces the traced marcher. For other cone-cylinder pairs that Miller-Goldman leaves General, the added work is a few dot products.
+
+sampled: none. retries: none. slow-downs: none (a few dot products per General cone-cylinder pair). solidcore bugs: none. pin-shape: none.
