@@ -49,6 +49,7 @@ use about::{
 };
 
 mod about;
+mod bands;
 mod slit;
 
 /// The most splits at poles one face makes: a curve meets a sphere's axis at most twice a
@@ -1172,8 +1173,12 @@ impl Assembler<'_> {
     /// takes each `VERTEX_LOOP` at a pole into the loop there.
     pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         let mut work = Work { budget, stop };
-        for fi in 0..self.faces.len() {
+        // A face split into bands ([`Self::split_bands`]) adds faces after the last: each is
+        // seamed in turn.
+        let mut fi = 0;
+        while fi < self.faces.len() {
             self.seam_face(fi, &mut work)?;
+            fi += 1;
         }
         Ok(())
     }
@@ -1260,6 +1265,14 @@ impl Assembler<'_> {
         let winding: Vec<usize> = (0..lifted.len())
             .filter(|&i| lifted.get(i).is_some_and(|l| l.turns != [0, 0]))
             .collect();
+        // Loops winding round more than twice: one face per band, each seamed as its own.
+        if winding.len() > 2 && self.split_bands(fi, &lifted, &winding, &points, work) {
+            return self.seam_face(fi, work);
+        }
+        // A cone band with a rim the writer gave backwards: that rim turned.
+        if self.turn_cone_rim(fi, &lifted, &winding) {
+            return self.seam_face(fi, work);
+        }
         let mut wound = false;
         let seam = match *winding.as_slice() {
             [] if nat.is_empty() && points.is_empty() => {

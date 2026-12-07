@@ -477,6 +477,17 @@ fn turns(curve: &Curve, interval: Extent1d, axis: Vec3) -> Option<[Option<f64>; 
     }))
 }
 
+/// The least and greatest heights over the plane through `o` with unit normal `n` of the
+/// curve over `interval`: [`height_extrema`]'s where the kind has them, else
+/// [`height_range`]'s bounds (the pin's `kernel::curve_axis_range`, as its rim ordering reads
+/// it).
+pub(super) fn heights(curve: &Curve, interval: Extent1d, o: Point3, n: Vec3) -> Option<[f64; 2]> {
+    match height_extrema(curve, interval, o, n) {
+        Some([[_, lo], [_, hi]]) => Some([lo, hi]),
+        None => height_range(curve, interval, o, n),
+    }
+}
+
 /// Bounds on the heights over the plane through `o` with unit normal `n` of a curve with no
 /// closed form for them (the pin's `kernel::curve_axis_range`): a NURBS curve's control points
 /// over its own domain (its hull holds it where every weight is positive), else its certified

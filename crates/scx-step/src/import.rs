@@ -547,6 +547,24 @@ pub enum Note {
         /// The two faces.
         faces: [u64; 2],
     },
+    /// The face's loops wind round its closed surface more than twice (both lands of a grooved
+    /// shaft as one cylinder face with four rims): it is one face per band between a pair of
+    /// rims (or cap round a pole), each with its windows and points, all under the face's key
+    /// (the pin's `split_multi_band`, counted in its "faces on a periodic surface with several
+    /// bands split").
+    BandsSplit {
+        /// The face.
+        face: u64,
+        /// The faces it is split into.
+        bands: usize,
+    },
+    /// The face is a band of a cone whose two rims the file gave running the same way round
+    /// its axis, their heights apart: the upper rim (or, for a band below both, the lower)
+    /// is turned (the pin's `cone_band_rims`, counted in its "inner loops turned").
+    RimTurned {
+        /// The face.
+        face: u64,
+    },
     /// The face is a shallow step's floor whose walls the file leaves out, bounding it by the
     /// edges of the face above it, which lie past what any raise covers off it: each wall is
     /// built again along the floor's normal and the floor takes the edges moved onto it (the
