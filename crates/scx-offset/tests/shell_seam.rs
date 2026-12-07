@@ -192,3 +192,128 @@ fn a_half_torus_notched_at_its_seam_shells_open() {
         assert_eq!(class, Class::Solid, "a {a}");
     }
 }
+
+/// The volume a radial disc of radius `r`, its centre `off` from the axis's plane, takes out
+/// of the cylinder of radius `big` about +z when it runs out from `x0` along +x: the integral
+/// over the disc of `sqrt(big^2 - y^2) - x0`, with `y = off + r sin t` (the disc's width
+/// `2 r cos t`), by Simpson's rule on 20000 panels (the integrand is smooth on the closed
+/// interval; the rule's error is far under the 1e-9 the test asks).
+fn radial_disc_to_wall(big: f64, r: f64, off: f64, x0: f64) -> f64 {
+    let n = 20_000;
+    let h = PI / f64::from(n);
+    let g = |t: f64| {
+        let (s, c) = (fmath::sin(t), fmath::cos(t));
+        let y = off + r * s;
+        2.0 * r * r * c * c * ((big * big - y * y).sqrt() - x0)
+    };
+    let mut sum = g(-PI / 2.0) + g(PI / 2.0);
+    for i in 1..n {
+        let t = -PI / 2.0 + f64::from(i) * h;
+        sum += if i % 2 == 1 { 4.0 } else { 2.0 } * g(t);
+    }
+    sum * h / 3.0
+}
+
+/// A cylinder r 10, h 20 about +z (its seam the line at +x) with a blind radial hole r 2
+/// from the wall in to x = 6 at z = 10, the hole's axis `off` beside the seam's plane (at
+/// `2 + 1e-5` its wall passes 1e-5 from the seam line); with `quarter`, the hole a quarter
+/// turn round the axis (the pin's `radial_hole_off_seam`, tangency-labs/solidcore#3475).
+fn radial_hole_off_seam(off: f64, quarter: bool) -> Brep {
+    let d = doc();
+    let up = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let body = scx_make::cylinder(&up, mm(10.0), mm(20.0), &mut PlainCx::new().cx(&d)).unwrap();
+    let at = if quarter {
+        Frame::new(
+            Point3::new(-off, 6.0, 10.0),
+            Vec3::Y,
+            Vec3::new(0.0, 0.0, -1.0),
+        )
+    } else {
+        Frame::new(
+            Point3::new(6.0, off, 10.0),
+            Vec3::X,
+            Vec3::new(0.0, 0.0, -1.0),
+        )
+    }
+    .unwrap();
+    let hole = scx_make::cylinder(&at, mm(2.0), mm(8.0), &mut PlainCx::new().cx(&d)).unwrap();
+    with_cx(|cx| boolean(&body.body, &hole.body, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+fn counts(b: &Brep) -> [usize; 3] {
+    [b.faces().count(), b.edges().count(), b.vertices().count()]
+}
+
+/// The pin's `a_cylinder_with_a_radial_hole_a_hair_off_its_seam_shells_to_its_closed_form`
+/// (tangency-labs/solidcore#3475): the cylinder with a radial hole a hair off its seam,
+/// shelled 1 in and open at its top, is the same part as the hole a quarter turn round the
+/// axis. The hole 1e-5 across the seam line and 1e-3 off it are checked beside it.
+///
+/// Every face but the open top moves in by 1 and the convex edges are extended, so the
+/// cavity is the r 9 cylinder from z = 1 to the top less the hole grown to r 3 from its
+/// floor moved out to x = 5: `pi 81 19 - int over the r 3 disc of (sqrt(81 - y^2) - 5)`.
+/// The body before is `pi 100 20 - int over the r 2 disc of (sqrt(100 - y^2) - 6)`.
+///
+/// With the hole's wall 1e-5 off the seam line or 1e-5 across it, scx's boolean puts the
+/// hole's mouth through a vertex on the seam line, as the pin's does (the body has more
+/// edges and vertices than its twin): the trigger of the pin's `shell_seams::touching_holes`.
+/// scx's seam step carries a seam its loops split as one edge (`scx_brep::seam`), so the
+/// shell needs no reading of the rim as a hole touching the seam: in all three places the
+/// shelled part has its twin's faces, edges and vertices. The pin keeps the mouth split on
+/// the outside 1e-5 across the line (it asserts only the counts the shell adds); scx's
+/// outside is the twin's, the same part with fewer edges.
+#[test]
+fn a_cylinder_with_a_radial_hole_a_hair_off_its_seam_shells_to_its_closed_form() {
+    for off in [2.0 + 1e-5, 2.0 - 1e-5, 2.0 + 1e-3] {
+        let before = PI * 100.0 * 20.0 - radial_disc_to_wall(10.0, 2.0, off, 6.0);
+        let cavity = PI * 81.0 * 19.0 - radial_disc_to_wall(9.0, 3.0, off, 5.0);
+        let want = before - cavity;
+        let mut seen: Vec<([usize; 3], [usize; 3])> = Vec::new();
+        for quarter in [false, true] {
+            let at = format!("off {off}, quarter {quarter}");
+            let b = radial_hole_off_seam(off, quarter);
+            let got = vol(&b);
+            assert!(
+                (got - before).abs() <= 1e-9 * before,
+                "{at}: the body {got:.13} want {before:.13}"
+            );
+            let top = b
+                .faces()
+                .find(|f| {
+                    matches!(f.surface(), Surface::Plane(p)
+                        if (p.frame().origin().z - 20.0).abs() < 1e-9)
+                })
+                .unwrap()
+                .id();
+            let s = with_cx(|cx| shell(&b, &[top], mm(-1.0), Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"))
+                .body;
+            assert_eq!(
+                with_cx(|cx| scx_check::check(&s, cx, Scope::Import).unwrap().class),
+                Class::Solid,
+                "{at}"
+            );
+            let got = vol(&s);
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "{at}: {got:.13} want {want:.13}"
+            );
+            seen.push((counts(&b), counts(&s)));
+        }
+        let [(input, shelled), (twin_input, twin)] = seen.as_slice() else {
+            panic!("off {off}: two shells");
+        };
+        if off < 2.0 + 1e-4 {
+            assert_ne!(
+                input, twin_input,
+                "off {off}: the mouth through a vertex of the seam"
+            );
+        }
+        assert_eq!(
+            shelled, twin,
+            "off {off}: the shell's faces, edges and vertices"
+        );
+    }
+}

@@ -472,6 +472,45 @@ fn a_keyway_open_below_deleted_gives_the_shaft() {
     assert_eq!(done.body.faces().count(), 3);
 }
 
+fn frustum_at(r: [f64; 2], h: f64) -> Brep {
+    scx_make::cone(
+        &frame_at([0.0; 3]),
+        r.map(mm),
+        mm(h),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body
+}
+
+/// A frustum (radius 5 at `z = 0`, 3 at `z = 20`) less the box `-1 <= x <= 1, y <= -2,
+/// z >= 8`, a keyway open through the top. Its four faces deleted, the cone closes over it
+/// round its whole turn, running on along its rulings (the pin's extended-surface rebuild,
+/// `analytic_extended_sides` on a cone), and the top grows back to a disc: the frustum,
+/// `pi h / 3 (R^2 + R r + r^2)`, with three faces.
+#[test]
+fn an_open_keyway_in_a_frustum_deleted_gives_the_frustum() {
+    let cone = frustum_at([5.0, 3.0], 20.0);
+    let b = minus(&cone, &block_at([-1.0, -10.0, 8.0], [2.0, 8.0, 20.0]));
+    let g = faces_in(&b, [-1.0, -5.0, 8.0], [1.0, -2.0, 20.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, PI * 20.0 / 3.0 * (25.0 + 15.0 + 9.0));
+    assert_eq!(done.body.faces().count(), 3);
+}
+
+/// The same keyway open through the bottom of a frustum widening upward (radius 3 at
+/// `z = 0`, 5 at `z = 20`, `z <= 12`): the band runs down past the face's lower side,
+/// toward the apex below.
+#[test]
+fn an_open_keyway_below_in_a_frustum_deleted_gives_the_frustum() {
+    let cone = frustum_at([3.0, 5.0], 20.0);
+    let b = minus(&cone, &block_at([-1.0, -10.0, -1.0], [2.0, 8.0, 13.0]));
+    let g = faces_in(&b, [-1.0, -5.0, 0.0], [1.0, -2.0, 12.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, PI * 20.0 / 3.0 * (25.0 + 15.0 + 9.0));
+    assert_eq!(done.body.faces().count(), 3);
+}
+
 /// brep-bench `edit/ball-flat-deleted`: a ball of radius 5 with everything above `z = 3` cut
 /// away. The flat deleted, its one neighbour, the ball's face round the whole turn, closes
 /// over it with the rest of the sphere (the pin's extended-surface rebuild): the ball,
