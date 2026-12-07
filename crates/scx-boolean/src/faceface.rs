@@ -3026,11 +3026,15 @@ fn pairs(
         // A procedural face is worked through its net: the intersectors read the net as
         // the exact surface it is, and the side's accuracy then holds the net's bound too,
         // so the curves found and their reach keep it (BO32).
+        // The faces' accuracies where they meet: a wider vertex only where it lies on the
+        // other face (PF1745).
+        let [pa_acc, pb_acc] =
+            crate::contact::pair_accuracy(ops, [(face_a, pa), (face_b, pb)], budget, stop)?;
         let acc = [
-            pa.accuracy.unwrap_or(Accuracy::ZERO),
-            pb.accuracy.unwrap_or(Accuracy::ZERO),
+            pa_acc.unwrap_or(Accuracy::ZERO),
+            pb_acc.unwrap_or(Accuracy::ZERO),
         ];
-        let (mut acc_a, mut acc_b) = (widened(pa.accuracy, ta.1)?, widened(pb.accuracy, tb.1)?);
+        let (mut acc_a, mut acc_b) = (widened(pa_acc, ta.1)?, widened(pb_acc, tb.1)?);
         let mut reach = ops.coincidence(acc_a, acc_b);
         let mut film = 0.0;
         let kinds = [SurfaceKind::of(sa), SurfaceKind::of(sb)];
@@ -3058,7 +3062,7 @@ fn pairs(
                 apart(sa, xa, sb, xb, reach, budget)
             };
         let found_here = if let Closed::Solved(answer) =
-            ops.closed_form([sa, sb], [&ua, &ub], pa.accuracy, pb.accuracy)?
+            ops.closed_form([sa, sb], [&ua, &ub], pa_acc, pb_acc)?
         {
             match Found::closed(answer) {
                 Some(f) => f,
@@ -3088,13 +3092,13 @@ fn pairs(
                     ops,
                     [face_a, face_b],
                     [&ua, &ub],
-                    [pa.accuracy, pb.accuracy],
+                    [pa_acc, pb_acc],
                     budget,
                     stop,
                 )?
                 .and_then(|r| Some((Found::read(&r)?, r.gaps)));
             if let Some((f, [ga, gb])) = read {
-                (acc_a, acc_b) = (widened(pa.accuracy, ga)?, widened(pb.accuracy, gb)?);
+                (acc_a, acc_b) = (widened(pa_acc, ga)?, widened(pb_acc, gb)?);
                 reach = ops.coincidence(acc_a, acc_b);
                 film = ga + gb;
                 f
@@ -4915,7 +4919,10 @@ fn lying(
         return Ok(());
     };
     let acc = recorded(ed.accuracy());
-    let reach = ops.coincidence(acc, parts.accuracy);
+    // The face's accuracy for this edge, as stage 2 read it (PF1745).
+    let face_acc =
+        crate::contact::face_accuracy_for_edge(ops, parts, fside, span.edge, budget, stop)?;
+    let reach = ops.coincidence(acc, face_acc);
     let lo = span.t.min();
     let hi = span.t.max();
     // The points on the edge: inside it by parameter, and at its ends.
@@ -4956,11 +4963,7 @@ fn lying(
     // `speck_on_vertex`): eight samples would lose a small loop of the edge between them.
     cuts.dedup_by(|q, p| q.1 == p.1 && curve.stays_within(p.0, q.0, slack(p.0), reach));
     let of = [Of { side: fside, face }];
-    let worst = if acc >= parts.accuracy {
-        acc
-    } else {
-        parts.accuracy
-    };
+    let worst = if acc >= face_acc { acc } else { face_acc };
     // Each piece read back into the edge's interval, where its pieces in the draft are,
     // whole periods away when the span was read beyond it.
     let period = curve.domain().period();

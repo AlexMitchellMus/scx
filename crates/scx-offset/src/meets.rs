@@ -26,6 +26,13 @@
 //! - **A whole turn.** The fit opens a periodic base, so its net has no period; where the box
 //!   is one whole period of the base and the net's end rows are proved one curve, the net
 //!   takes the period back, so a seam on it has its two uses a period apart.
+//! - **A revolution.** A net read as a revolution (`scx_surface::offset_revolved`, the pin's
+//!   `SurfOfRevolution`) is offset as the pin offsets it: the revolution of its offset
+//!   meridian over the face's own domain (`SurfOfRevolution::create_offset_surface`), and the
+//!   offset continued by the face's margins (the pin's `extended_by_margin` on the new
+//!   surface). Continuing the base first would carry its meridian past the axis, where it is
+//!   no revolution, and leave the fitted definition a fold it cannot decide (row `PF1737`:
+//!   a bore through a spheroid, whose ellipse continued past its rims crosses the axis).
 //! - **Within the net.** The replacement takes a new surface over the domain it is given
 //!   (it continues only the kept neighbours, `LO3n`), so every face ends inside its net: an
 //!   edge that would run past it does not close, and is refused as a gap.
@@ -43,7 +50,7 @@ use scx_surface::{Definition, SideMargins, Surface};
 use crate::error::{NetWhy, OffsetSurfaceError};
 use crate::margin::extension_margins;
 use crate::moved_round::{MovedRound, moved_round};
-use crate::surface::{Apex, Route, clamped, offset_with};
+use crate::surface::{Apex, Route, clamped, offset_with, revolved};
 
 /// An asked face's surface for the replacement, or why it has none.
 pub(crate) enum Meet {
@@ -87,6 +94,20 @@ pub(crate) fn meet_surface(
     if matches!(s, Surface::Procedural(_)) {
         let made = moved_round(face, along, distances, aim, budget, stop)?;
         return Ok(made.map_or_else(Meet::No, Meet::Round));
+    }
+    // A net read as a revolution is offset as one on its own domain, then continued by its
+    // margins (module docs, "A revolution"), decided by the net before anything is fitted.
+    // perf: the certified meridian fit (`offset_revolved`) is most of the spheroid ring's
+    // 30-40G op against the pin's 2.3-4.2G (docs/13, PF1737; SD row asked).
+    if let Surface::Nurbs(_) = s
+        && along.mm() != 0.0
+        && let Some(made) = revolved(s, along, aim, budget, stop)?
+    {
+        let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
+        let margins =
+            extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);
+        let (net, _) = scx_surface::extend_by_side_margins(&made.surface, fb, margins);
+        return Ok(Meet::Exact(net));
     }
     let (base, over) = match s {
         Surface::Nurbs(_) if along.mm() != 0.0 => {

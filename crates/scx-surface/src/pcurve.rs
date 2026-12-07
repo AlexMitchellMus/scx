@@ -1463,9 +1463,36 @@ fn on_chart(
             *s = in_window(*s, w);
         }
     }
-    // Every coordinate (unwrapped where periodic) at each parameter the walk visits.
+    // Every coordinate (unwrapped where periodic) at each parameter the walk visits. A
+    // spline's knots inside the span are visited too (PF1732): a step of many knot spans may
+    // turn by nearly a whole period and look like a short step back (a helix of 220 turns
+    // over 64 samples: steps of 7/8 of a turn read as -1/8), where its knot spans each turn
+    // as little as the spline's own pieces do.
     let mut walk: Vec<(f64, [f64; 2])> = vec![(lo, start)];
+    let knots = match curve {
+        Curve::Nurbs(n) if periods.iter().any(Option::is_some) => n.knots(),
+        _ => &[],
+    };
+    let mut inner = knots
+        .iter()
+        .copied()
+        .filter(|&k| lo < k && k < hi)
+        .peekable();
     for (&t, &p) in ts.iter().zip(&points).skip(1) {
+        while let Some(k) = inner.next_if(|&k| k < t) {
+            let (t0, at0) = walk.last().copied().unwrap_or((lo, start));
+            if k > t0 {
+                step(
+                    &chart,
+                    curve,
+                    periods,
+                    (t0, at0),
+                    (k, curve.point(k)),
+                    0,
+                    &mut walk,
+                );
+            }
+        }
         let (t0, at0) = walk.last().copied().unwrap_or((lo, start));
         step(&chart, curve, periods, (t0, at0), (t, p), 0, &mut walk);
     }
@@ -3717,5 +3744,32 @@ mod tests {
         .unwrap();
         let s = Surface::Procedural(Procedural::new(r).unwrap().into());
         assert!(pcurve_of(&c, &s, span(-0.5, 1.0), res(1e-9)).is_err());
+    }
+
+    /// A screw net's row of many turns on its coaxial cylinder (PF1732: a lead screw's
+    /// thread crest, 220 and 281 turns of pitch 1.5875 at radius 8.5) has its chart pcurve.
+    /// The walk visits the row's knots: over 64 samples alone its steps of 7/8 of a turn read
+    /// as 1/8 back, and the lift's band refused it (`NoClosedForm`).
+    #[test]
+    fn a_helix_of_many_turns_lifts_onto_its_cylinder() {
+        let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let resolution = Resolution::default();
+        let cyl = Surface::Cylinder(Cylinder::new(f, mm(8.5), Sense::Forward).unwrap());
+        for turns in [220.0, 281.0] {
+            let turn = Extent1d::new(0.0, turns * TAU).unwrap();
+            let screw =
+                crate::Screw::new(Point3::ORIGIN, Vec3::Z, 1.5875, turn, None, resolution).unwrap();
+            let row = screw.path(Point3::new(8.5, 0.0, 0.0)).unwrap();
+            let c = Curve::Nurbs(Arc::new(row));
+            let pc = pcurve_of(&c, &cyl, turn, resolution).unwrap();
+            for i in 0..=1000 {
+                let t = turn.max() * f64::from(i) / 1000.0;
+                let miss = (cyl.point(pc.point(t)) - c.point(t)).length();
+                assert!(
+                    miss <= resolution.approx().mm(),
+                    "{turns} turns, t {t}: {miss}"
+                );
+            }
+        }
     }
 }
