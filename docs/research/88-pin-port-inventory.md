@@ -52625,3 +52625,21 @@ PF1745 (TG45): the #24029 pair (unit block, edges 0.005, corner 0.01; the 0.2 bl
 - Tests: `pf48_49::a_small_block_lowered_past_the_edges_inside_the_corner_crosses_for_real` (new, 0.0055/0.0075/0.01); `a_small_block_lowered_into_the_coincidence_band_is_built_or_refused_by_name` narrowed to 0.0045 and 0.005, still ignored PF1745. None removed. scx-boolean's test program passes whole (793).
 - retries: none (no fallback; the wider vertex is decided up front per entity). slow-downs: not measured. Added work: `Parts::of` one more pass over the face's uses; where a face has a vertex wider than its edges, one `vertex_on_edge` per such vertex per edge-face test, one point distance per vertex-face test, one face foot (and, off the face, an edge foot per rim edge) per face pair; the classifier builds two `Parts` per section side. Op-only counts against main and the pin are owed.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF1741 as built (12-06, pieces-guard1 slice 1): an open section whose ends meet is a loop
+
+PF1735 closed one source of the fault (`scx_ssi::analytic::extruded::carried`). The fault itself sat in stage 4: `faceface::closed_curves` calls a NURBS section closed only when its ends agree to the bit, and `pieces` drops a stub at an open end within the reach of the next cut. An open curve whose two ends meet, with its one cut at the joint, was therefore dropped whole as two stubs, which gave a silent empty section or a boolean that kept the whole wall.
+
+Fix (pin parity: `solidcore::prism::section::plane_section_regions` joins a run into a loop when its end lies within `tol` of its start, and otherwise refuses "a section that does not close"): `faceface::sections` now reads each open curve through `loop_of`, for every closed form and route that reaches stage 4. If the curve's ends lie within the pair's reach (the slack stage 4 already merges points at), it is a loop:
+- a circle or an ellipse: its span is taken round the whole turn (the added arc is on the curve, shorter than the gap);
+- a NURBS curve: cut to its span and clamped (`trimmed`, `clamped`), and its last control point moved onto its first. A curve point is a convex combination of the control points, so the curve moves by at most the gap. That move is recorded as the section's `near`, which the edge records as a `CurveToIntersection` bound (`Method::Interval`, proved, not sampled). Its given pcurves are dropped, and stage 5 fits pcurves for the closed curve, as for a nodal lobe;
+- a line, parabola or hyperbola whose ends meet is a speck, left to `speck`;
+- a NURBS curve that cannot be cut out or clamped is refused `BooleanUnsupported::LoopNotClosed` (`loop_not_closed`). It is never dropped.
+
+`joined` (used by `turned`) now scales the second piece's weights so that its first weight equals the first piece's last weight. A rational curve whose weights are all scaled alike is the same curve, so a loop whose end weights differ joins without changing shape. Where the weights already agree the scale is exactly 1, so the weights stay bit-identical.
+
+- pin `solidcore::prism::section::plane_section_regions` (loop joining) -> `scx_boolean::faceface::{loop_of, closed_up}` (whole for the joining rule; ledger note added).
+- Other routes: the closed forms PF1735 probed (NURBS cone, sphere, torus) close already. The marcher closes its arcs within `tol` (rim and node joins). No second live route was found. The route is tested on a NURBS wall whose seam is open by 1e-8, a gap beyond what `carried` closes within: main keeps the whole cylinder, and now the cut keeps `pi r^2 z`.
+- Tests: `scx-boolean` tests/nurbs.rs `a_cut_across_a_nurbs_wall_open_by_a_hair_keeps_the_part_below`; faceface `loop_tests` (`an_open_section_whose_ends_meet_is_a_loop`, `ends_apart_or_a_line_stay_open`, `a_circle_short_of_its_turn_by_a_hair_is_the_whole_turn`, `a_join_scales_the_second_pieces_weights_to_the_joint`). No tests removed.
+- Cost: two curve point evaluations per open section in stage 4. A trim, a clamp and one curve rebuild only where the ends meet. 
+- sampled: none. retries: none. slow-downs: two point evaluations per open section (declared, `// perf:` at the site). solidcore bugs: none. pin-shape: none.

@@ -1476,6 +1476,74 @@ fn undecided(of: Of<'_>) -> BooleanError {
     })
 }
 
+/// What [`loop_of`] reads an open curve as.
+#[derive(Debug)]
+enum Loop {
+    /// Its ends do not meet: an open curve.
+    Open,
+    /// Its ends meet: the loop, closed to the bit.
+    Closed(Box<IntersectionCurve>),
+    /// Its ends meet, but its curve could not be closed.
+    Unclosed,
+}
+
+/// The open curve `c` read as a loop where its two ends meet within `reach` (PF1741), as the
+/// pin's `plane_section_regions` joins a run whose end lies within `tol` of its start.
+///
+/// A circle's or an ellipse's span is taken round the whole turn: the arc added is on the
+/// curve, shorter than the gap. A NURBS curve is cut to its span and clamped, so its ends are
+/// its first and last control points, and the last is moved onto the first. That moves the
+/// curve by at most the gap (a point of the curve is a convex combination of its control
+/// points), which is recorded as the section's `near`, a bound on its distance from the
+/// true section; its pcurves are dropped, for stage 5 to fit on the closed curve. A line,
+/// a parabola or a hyperbola whose ends meet is a speck, left to [`speck`].
+fn loop_of(c: &IntersectionCurve, reach: f64) -> Loop {
+    let t = c.span;
+    let gap = c.curve.point(t.min()).distance(c.curve.point(t.max()));
+    if gap.is_nan() || gap > reach {
+        return Loop::Open;
+    }
+    match &c.curve {
+        Curve::Circle(_) | Curve::Ellipse(_) => match Extent1d::new(t.min(), t.min() + TAU) {
+            Some(span) => Loop::Closed(Box::new(IntersectionCurve {
+                span,
+                pcurves: [None, None],
+                ..c.clone()
+            })),
+            None => Loop::Unclosed,
+        },
+        Curve::Nurbs(n) => closed_up(n, t).map_or(Loop::Unclosed, |(n, moved)| {
+            Loop::Closed(Box::new(IntersectionCurve {
+                curve: Curve::Nurbs(Arc::new(n)),
+                near: c.near + Length::from_mm(moved),
+                pcurves: [None, None],
+                ..c.clone()
+            }))
+        }),
+        _ => Loop::Open,
+    }
+}
+
+/// `n` over `span`, clamped, its last control point moved onto its first (its weight kept:
+/// the curve's end is that point whatever its weight, and [`joined`] scales the piece after
+/// the joint to the weight before it), with the distance moved; `None` where the cut or the
+/// clamp fails.
+fn closed_up(n: &NurbsCurve<3>, span: Extent1d) -> Option<(NurbsCurve<3>, f64)> {
+    let n = n.trimmed(span).ok()?.clamped().ok()?;
+    let mut pts = n.points().to_vec();
+    let moved = match pts.as_mut_slice() {
+        [first, .., last] => {
+            let d = Point3::from(*first).distance(Point3::from(*last));
+            *last = *first;
+            d
+        }
+        _ => return None,
+    };
+    let weights = n.weights().map(<[f64]>::to_vec);
+    let kv = KnotVector::new(n.degree(), n.knots().to_vec()).ok()?;
+    Some((NurbsCurve::new(kv, pts, weights).ok()?, moved))
+}
+
 /// The pieces of the curve over `span` between the cuts (parameter, point index), each
 /// with its end points; `closed` for a closed curve whose parameter runs on by `period`
 /// past its start (a conic's whole turn, or a closed B-spline [`turned`] to its first cut).
@@ -1738,8 +1806,14 @@ fn joined<const D: usize>(a: &NurbsCurve<D>, b: &NurbsCurve<D>) -> Option<NurbsC
     let mut points: Vec<[f64; D]> = a.points().to_vec();
     points.extend(b.points().get(1..)?.iter().copied());
     if a.is_rational() {
+        // `b`'s weights scaled so its first is `a`'s last, the joint's one weight: a rational
+        // curve's weights scaled all alike are the same curve, so `b` is kept as it is where
+        // its own first weight differs (a loop closed by [`closed_up`], PF1741). The scale is
+        // one, and the weights unchanged to the bit, where the two weights agree.
         let mut w: Vec<f64> = a.weights()?.to_vec();
-        w.extend(b.weights()?.get(1..)?.iter().copied());
+        let wb = b.weights()?;
+        let k = w.last()? / wb.first()?;
+        w.extend(wb.get(1..)?.iter().map(|x| x * k));
         return NurbsCurve::new(kv, points, Some(w)).ok();
     }
     NurbsCurve::new(kv, points, None).ok()
@@ -3587,6 +3661,25 @@ fn sections(
     // band's coincident piece of two cylinders.
     let band = (!rulings.is_empty() && is_ruling(c)).then_some(rulings);
     let faces = [oa.face.id(), ob.face.id()];
+    // An open curve whose two ends meet within the reach is a loop (PF1741): read open, both
+    // its ends fell on the one cut at the joint and [`pieces`] dropped the whole loop as two
+    // stubs, a silent empty section (a NURBS wall's carried section, PF1735). It is closed
+    // here, for every route that reaches this stage, or refused typed.
+    // perf: two curve points per open curve; a trim and a clamp only where the ends meet.
+    let looped;
+    let no_pcurves = [None, None];
+    let (c, given, closed) = match (closed, loop_of(c, reach)) {
+        (true, _) | (false, Loop::Open) => (c, given, closed),
+        (false, Loop::Closed(l)) => {
+            looped = *l;
+            (&looped, &no_pcurves, true)
+        }
+        (false, Loop::Unclosed) => {
+            return Err(BooleanError::Unsupported(
+                BooleanUnsupported::LoopNotClosed { faces },
+            ));
+        }
+    };
     // Two planar faces crossing inside a coincident pair: the crossing is no feature.
     if matches!(c.curve, Curve::Line(_))
         && crate::strip_crossing::inside_coincident_pair(oa.face, ob.face, reach)
@@ -5284,5 +5377,140 @@ mod unbounded_tests {
         assert_eq!(widened(None, 0.0), Ok(None));
         assert_eq!(widened(None, 0.25), Ok(Some(acc(0.25))));
         assert_eq!(widened(Some(acc(0.5)), 0.25), Ok(Some(acc(0.75))));
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+    use core::f64::consts::{FRAC_1_SQRT_2, TAU};
+    use std::sync::Arc;
+
+    use scx_curve::{Circle, Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_ssi::analytic::{Contact, IntersectionCurve};
+
+    use super::{Loop, joined, loop_of, pieces, turned};
+
+    const REACH: f64 = 1e-5;
+
+    /// The unit circle as the nine-point rational quadratic, its last control point moved by
+    /// `gap` along `y`: open by `gap` at `(1, 0, 0)`.
+    fn circle(gap: f64) -> NurbsCurve<3> {
+        let w = FRAC_1_SQRT_2;
+        let pts = [
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [-1.0, -1.0],
+            [0.0, -1.0],
+            [1.0, -1.0],
+            [1.0, gap],
+        ]
+        .map(|[x, y]| [x, y, 0.0]);
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        NurbsCurve::new(
+            KnotVector::new(2, knots).unwrap(),
+            pts.to_vec(),
+            Some(vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0]),
+        )
+        .unwrap()
+    }
+
+    fn section(curve: Curve, span: [f64; 2]) -> IntersectionCurve {
+        IntersectionCurve::new(
+            curve,
+            Extent1d::new(span[0], span[1]).unwrap(),
+            Contact::Transversal,
+        )
+    }
+
+    /// PF1741: a NURBS section open by less than the reach, cut once at its joint, is read
+    /// open as two stubs and nothing kept; read as the loop it is, it closes to the bit, owes
+    /// the move as its `near`, and is one piece from the cut round to the cut.
+    #[test]
+    fn an_open_section_whose_ends_meet_is_a_loop() {
+        let gap = 1e-9;
+        let n = circle(gap);
+        let c = section(Curve::Nurbs(Arc::new(n.clone())), [0.0, 4.0]);
+        let cuts = [(0.0, 7)];
+        // The drop the guard stands before: both stubs, no piece.
+        assert!(pieces(&c.curve, c.span, false, TAU, &cuts, REACH).is_empty());
+        let Loop::Closed(l) = loop_of(&c, REACH) else {
+            panic!("a loop");
+        };
+        let Curve::Nurbs(m) = &l.curve else {
+            panic!("a NURBS loop");
+        };
+        assert_eq!(m.points().first(), m.points().last());
+        assert_eq!(m.weights(), n.weights());
+        assert!((l.near.mm() - gap).abs() <= 1e-24, "{:?}", l.near);
+        assert_eq!(l.pcurves, [None, None]);
+        let round = Curve::Nurbs(Arc::new(turned(m, 0.0).unwrap()));
+        let got = pieces(&round, l.span, true, l.span.length(), &cuts, REACH);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].1, [Some(7), Some(7)]);
+        assert_eq!(got[0].0.length(), 4.0);
+        // Cut away from the joint, it turns to start at the cut and is still one loop.
+        let round = Curve::Nurbs(Arc::new(turned(m, 1.5).unwrap()));
+        let got = pieces(
+            &round,
+            Extent1d::new(1.5, 5.5).unwrap(),
+            true,
+            4.0,
+            &[(1.5, 3)],
+            REACH,
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].1, [Some(3), Some(3)]);
+    }
+
+    /// Ends farther apart than the reach are an open curve; so are a line's.
+    #[test]
+    fn ends_apart_or_a_line_stay_open() {
+        let c = section(Curve::Nurbs(Arc::new(circle(2.0 * REACH))), [0.0, 4.0]);
+        assert!(matches!(loop_of(&c, REACH), Loop::Open));
+        let line = Line::new(Point3::ORIGIN, Vec3::X).unwrap();
+        let c = section(Curve::Line(line), [0.0, 1.0]);
+        assert!(matches!(loop_of(&c, REACH), Loop::Open));
+    }
+
+    /// A circle's arc short of its turn by less than the reach is the whole turn: the added
+    /// arc is on the circle.
+    #[test]
+    fn a_circle_short_of_its_turn_by_a_hair_is_the_whole_turn() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let circle = Circle::new(frame, Length::from_mm(3.0), Sense::Forward).unwrap();
+        let c = section(Curve::Circle(circle), [0.25, 0.25 + TAU - 1e-9]);
+        let Loop::Closed(l) = loop_of(&c, REACH) else {
+            panic!("a loop");
+        };
+        assert_eq!(l.span, Extent1d::new(0.25, 0.25 + TAU).unwrap());
+        assert_eq!(l.near, Length::ZERO);
+    }
+
+    /// [`joined`] keeps a rational piece after the joint as it is when its first weight is
+    /// not the joint's: its weights are scaled to it.
+    #[test]
+    fn a_join_scales_the_second_pieces_weights_to_the_joint() {
+        let n = circle(0.0);
+        let (head, tail) = n.split(2.5).unwrap();
+        let w: Vec<f64> = tail.weights().unwrap().iter().map(|w| 3.0 * w).collect();
+        let kv = KnotVector::new(2, tail.knots().to_vec()).unwrap();
+        let tail3 = NurbsCurve::new(kv, tail.points().to_vec(), Some(w)).unwrap();
+        let back = joined(&head, &tail3).unwrap();
+        for i in 0..=40 {
+            let t = 4.0 * f64::from(i) / 40.0;
+            let [p, q] = [&back, &n].map(|c| c.point(t, scx_nurbs::Approach::Above).unwrap());
+            let d = Point3::from(p).distance(Point3::from(q));
+            assert!(d <= 1e-14, "{t}: {d}");
+        }
     }
 }
