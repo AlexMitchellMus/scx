@@ -6745,17 +6745,6 @@ fn apply(
             .map_err(LocalDefect::Full)?;
         pole_ids.push(id);
     }
-    for (face, lps) in &plan.drops {
-        draft
-            .edit_face(*face, |r| {
-                for &lp in lps.iter().rev() {
-                    if lp < r.loops.len() {
-                        r.loops.remove(lp);
-                    }
-                }
-            })
-            .ok_or_else(|| absent((*face).into()))?;
-    }
     let mut by_face: BTreeMap<FaceId, Vec<(usize, &LoopEdit)>> = BTreeMap::new();
     for ((f, lp), ed) in &plan.edits {
         by_face.entry(*f).or_default().push((*lp, ed));
@@ -6795,6 +6784,20 @@ fn apply(
                         if !ed.out.contains(&pos) {
                             l.uses.push(u);
                         }
+                    }
+                }
+            })
+            .ok_or_else(|| absent((*face).into()))?;
+    }
+    // Loops drop after the edits: both name loops by their place in the record before the
+    // delete, so a face that loses one loop (its outer loop, rebuilt) and has another edited
+    // (a hole's rim) keeps the edit on the loop it names.
+    for (face, lps) in &plan.drops {
+        draft
+            .edit_face(*face, |r| {
+                for &lp in lps.iter().rev() {
+                    if lp < r.loops.len() {
+                        r.loops.remove(lp);
                     }
                 }
             })
