@@ -464,7 +464,7 @@ const SHARE: usize = 256;
 /// What a piece came to.
 enum PieceOut {
     Cell(CellOut),
-    Floors(Vec<valley::Floor>),
+    Floors(valley::Valleys),
 }
 
 /// Traces `cell`, or finds its floors where it is a tangency (research 73 §38): tried when
@@ -1125,6 +1125,9 @@ struct Placed {
     p: Point3,
     q: Point2,
     inside: bool,
+    /// Where outside, the sides of the field side's extent it lies past, as [`rim_sides`]'
+    /// bits (a NURBS field side's: [`past_end`]'s); none where inside.
+    past: u8,
     /// The distance bound to the intersection (3D); at a seam cut, which lies on a chord,
     /// that chord's ends' bound (the vertex itself within it plus the chain's sag, which
     /// every span adds).
@@ -1154,10 +1157,6 @@ struct Out<'a> {
     bar: f64,
     /// The resolution: points nearer are one point.
     floor: f64,
-    /// A point whose foot is on a side of a NURBS field side's own domain and that lies past
-    /// it is outside ([`past_end`]): set for the valley floors, which are proved against the
-    /// field side's implicit form, and that runs on past the face's end (PF1280).
-    domain_ends: bool,
 }
 
 impl Out<'_> {
@@ -1177,18 +1176,24 @@ impl Out<'_> {
         // apex, which the cone's extent may end at, so it reads as inside; it is not on the
         // surface (#24728).
         // A NURBS side ends at its domain, so the foot of a point past a side is on that
-        // side and reads as inside; on a valley floor that point is not on the surface
-        // (PF1280: a tangent floor running past the field face's end, where the implicit
-        // form goes on).
-        let inside = matches!(inv, Inversion::Inside(_))
-            && !past_apex(self.fs, p, self.bar)
-            && !(self.domain_ends && past_end(self.fs, p, inv.foot().at, inv.foot().point));
+        // side and reads as inside, though the point is not on the surface: the field side's
+        // implicit form goes on past the face's end, and so do the curves traced against it,
+        // a valley floor's (PF1280) and a crossing's (PF1818) alike. The pin's inversion runs
+        // on past the domain and its margin clips them there (`trace2d::point_at`).
+        let found = matches!(inv, Inversion::Inside(_)) && !past_apex(self.fs, p, self.bar);
         let foot = inv.into_foot();
+        let q = clamp_to(foot.at, self.fe);
+        let past = if found {
+            past_end(self.fs, p, foot.at, foot.point)
+        } else {
+            rim_sides(q, self.fe)
+        };
         Ok(Placed {
             uv,
             p,
-            q: clamp_to(foot.at, self.fe),
-            inside,
+            q,
+            inside: found && past == 0,
+            past,
             err,
             residual: foot.distance,
         })
@@ -1328,13 +1333,15 @@ fn past_apex(fs: &Surface, p: Point3, bar: f64) -> bool {
     h * c.slope().signum() < -bar
 }
 
-/// Whether `p`, whose foot on the NURBS surface `fs` is `foot` at `q`, lies past a side of
-/// the surface's domain that `q` is on: its offset from the foot along that side's outward
-/// tangent is above its rounding, as an analytic kind's foot, its closed form past any
-/// extent, reads as outside there by its parameter alone.
-fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> bool {
+/// The sides of the NURBS surface `fs`'s domain, as [`rim_sides`]' bits, that `p` lies past,
+/// its foot on `fs` being `foot` at `q`: those `q` is on along whose outward tangent `p`'s
+/// offset from the foot is above its rounding, as an analytic kind's foot, its closed form
+/// past any extent, reads as outside there by its parameter alone. A point on a side, its
+/// foot there too (a crossing that runs along the face's rim), is past only the sides it
+/// leaves. None for another kind.
+fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> u8 {
     let Surface::Nurbs(n) = fs else {
-        return false;
+        return 0;
     };
     let d = n.domain();
     let off = p - foot;
@@ -1345,7 +1352,11 @@ fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> bool {
         (q.y <= d.y_min(), 1, -1.0),
         (q.y >= d.y_max(), 1, 1.0),
     ];
-    sides.into_iter().filter(|s| s.0).any(|(_, axis, out)| {
+    let mut past = 0;
+    for (bit, (on, axis, out)) in sides.into_iter().enumerate() {
+        if !on {
+            continue;
+        }
         // The one-sided partial from inside the domain.
         let toward = if out > 0.0 {
             Approach::Below
@@ -1354,9 +1365,13 @@ fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> bool {
         };
         let j = fs.jet::<1>(q, [toward; 2]);
         let t = if axis == 0 { j.get(1, 0) } else { j.get(0, 1) };
-        t.and_then(Vec3::normalized)
+        if t.and_then(Vec3::normalized)
             .is_some_and(|t| off.dot(Vec3::from(t)) * out > rounding)
-    })
+        {
+            past |= 1 << bit;
+        }
+    }
+    past
 }
 
 fn clamp_to(q: Point2, e: &Extent2d) -> Point2 {
@@ -1382,8 +1397,10 @@ const CROSS_TRIES: usize = 63;
 /// once, so a span whose ends both lie outside was dropped whole, though it may pass
 /// through the extent: on difftest `sweeps/4683-cut-mirrored-loft-with-tilted-last-section#6`
 /// a straight branch of two vertices, far past a plane face on both sides, lost the cut
-/// across it. A span crosses where its ends' feet, clamped to the extent, lie on its rim
-/// with no side in common: the clamped feet's segment then runs through the extent. Its
+/// across it. A span crosses where its ends lie past sides of the extent with none in common
+/// ([`Placed::past`]): the clamped feet's segment then runs through the extent. A NURBS
+/// field side's ends past its domain's ends, along the side between them, have that side's
+/// feet but lie past only the ends (PF1818: a crossing along the face's rim). Its
 /// points are tried at dyadic places, coarsest first, until one is inside; that vertex lies
 /// on the chord, so it keeps the chord's ends' bound plus the sag, as [`Out::clip`]'s
 /// bisection points do, and the runs then clip either side of it as usual. A span with no
@@ -1402,7 +1419,7 @@ fn crossed(
             && !a.inside
             && !v.inside
         {
-            let (sa, sv) = (rim_sides(a.q, out.fe), rim_sides(v.q, out.fe));
+            let (sa, sv) = (a.past, v.past);
             if sa != 0 && sv != 0 && sa & sv == 0 {
                 let err = up(a.err.max(v.err) + sag);
                 for k in 1..=CROSS_TRIES {
@@ -1707,6 +1724,7 @@ fn seam_cut(
             p,
             q: clamp_to(Point2::new(a.q.x, pole.v), out.fe),
             inside: true,
+            past: 0,
             err: up(a.err.max(b.err) + sag),
             residual: up((p - pole.point).length().max(dist)),
         };
@@ -1764,6 +1782,7 @@ fn seam_cut(
         p,
         q: clamp_to(q, fe),
         inside: true,
+        past: 0,
         err,
         residual,
     };
@@ -2256,6 +2275,7 @@ fn on_seams(
                 p: at.p,
                 q,
                 inside: v.inside,
+                past: v.past,
                 err: up(v.err + (at.p - v.p).length()),
                 residual: v.residual.max(at.gap),
             };
@@ -3107,6 +3127,9 @@ pub(super) fn traced(
         };
         met.get_mut(k).is_some_and(|m| *m.get_or_insert_with(find))
     };
+    // The squares of valley pieces proved to hold a crossing, with their pieces' partners:
+    // traced after the pieces, each as a piece of its own.
+    let mut crossing_squares: Vec<(Extent2d, Vec<Extent3d>)> = Vec::new();
     let mut flat = FlatEdges::new(&uvs, |k| form.field(&Net::of(ns, uvs.get(k)?)?));
     for (id, (uv, bbox, partners)) in order.into_iter().enumerate() {
         let refuse = || unresolved(&bbox);
@@ -3176,7 +3199,9 @@ pub(super) fn traced(
         let o = match trace_or_floors(&cell, &wk, margins, budget, stop) {
             Ok(PieceOut::Cell(o)) => o,
             Ok(PieceOut::Floors(f)) => {
-                floors.extend(f);
+                floors.extend(f.floors);
+                crossing_squares
+                    .extend(f.crossings.into_iter().map(|r| (r, piece.partners.clone())));
                 continue;
             }
             Err(h) => return Err(piece_error(h, ns, &uv)),
@@ -3184,6 +3209,52 @@ pub(super) fn traced(
         if o.arcs.is_empty() && !o.touches.is_empty() {
             touched.push((uv, margins(), near.len()..near.len() + o.touches.len()));
         }
+        arcs.extend(o.arcs);
+        ports.extend(o.ports);
+        overlaps.extend(o.overlaps);
+        near.extend(o.touches);
+        spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
+    }
+    // Each crossing square of a valley piece is traced alone (row PF1829): the trace, not the
+    // floors, follows a crossing. Its arcs link with the others' by place.
+    for (k, (uv, partners)) in crossing_squares.into_iter().enumerate() {
+        let id = pieces.len() + k;
+        let bbox = ns
+            .box_over(uv)
+            .ok_or_else(|| unresolved_at(ns.point(uv.mid()), tol))?;
+        let refuse = || unresolved(&bbox);
+        let net = Net::of(ns, &uv).ok_or_else(refuse)?;
+        let g = form.field(&net).ok_or_else(refuse)?;
+        let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
+        let b = bounds(&form, &bbox, &net, tol).ok_or_else(refuse)?;
+        let piece = FieldRules {
+            ns,
+            fs,
+            fe,
+            partners,
+            tol,
+            floor,
+            b,
+            field_slack,
+            form: &form,
+            net: &net,
+        };
+        let (cell_net, j, d2) = cell_bounds(ns, &uv).ok_or_else(refuse)?;
+        let cell = Cell {
+            id,
+            uv,
+            tol,
+            bar,
+            g,
+            j,
+            d2,
+            net: cell_net,
+            rim: rim(&uv, ne),
+            rules: &piece,
+        };
+        let o = Trace::new(&cell, Some(wk))
+            .finish(&cell, budget, stop)
+            .map_err(|h| piece_error(h, ns, &uv))?;
         arcs.extend(o.arcs);
         ports.extend(o.ports);
         overlaps.extend(o.overlaps);
@@ -3231,7 +3302,6 @@ pub(super) fn traced(
         nside,
         bar,
         floor,
-        domain_ends: false,
     };
     let found = match touches(&out, &near, &arcs, tol, budget, stop) {
         Ok(t) => t,
@@ -3253,7 +3323,11 @@ pub(super) fn traced(
                 let Some(f) = valley::piece(uv, &g, &wk, margins, budget, stop)? else {
                     return Err(e);
                 };
-                floors.extend(f);
+                // A piece of touches only has no crossing to leave to the trace.
+                if !f.crossings.is_empty() {
+                    return Err(e);
+                }
+                floors.extend(f.floors);
                 for k in members.clone() {
                     if let Some(x) = keep.get_mut(k) {
                         *x = false;
@@ -3354,28 +3428,18 @@ pub(super) fn traced(
             }
         }
     }
-    // The valley floors are read against the field face's own domain end (PF1280).
-    let floors_out = Out {
-        domain_ends: true,
-        ..out
-    };
     for chain in &tangent {
         if chain.verts.len() < 2 {
             continue;
         }
-        for (run, cuts, closed) in runs(
-            &floors_out,
-            chain,
-            &mut traced.nodes,
-            &mut crossings,
-            budget,
-            stop,
-        )? {
+        for (run, cuts, closed) in
+            runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?
+        {
             let first = run.first().map(|v| (v.p, v.uv, v.q));
-            let built = match prepared(&floors_out, run, cuts, closed) {
+            let built = match prepared(&out, run, cuts, closed) {
                 Some((vs, ends)) => {
                     let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
-                    branch(&floors_out, vs, ends, closed, chain, CurveBound::ToSurfaces)?
+                    branch(&out, vs, ends, closed, chain, CurveBound::ToSurfaces)?
                         .map(|b| (b, hull))
                 }
                 None => None,

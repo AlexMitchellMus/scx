@@ -37,6 +37,7 @@ mod offset;
 mod offset_definition;
 mod offset_nurbs_b3;
 mod pcurve_nurbs_iso;
+mod pcurve_off_cone;
 mod pcurve_tp;
 mod phased_row;
 mod pin_move_2b;
