@@ -256,11 +256,23 @@ fn a_deck_whose_rails_cross_at_different_parameters_holds_every_curve() {
     }
 }
 
+/// A deck whose rails run at different speeds (one fast where the other is slow) is refitted
+/// and proved within the zone. Before PF1822 it was refused past the zone: the certificate cut
+/// the correspondence at the surface's knot lines by the line between the refit's nodes, and a
+/// monotone map's bend there stood as the bound however far the pieces were halved.
+#[test]
+fn a_deck_whose_rails_run_at_different_speeds_is_proved_within_the_zone() {
+    let (us, vs) = deck([0.0, 5.0, 35.0, 50.0], [0.0, 20.0, 30.0, 50.0]);
+    let (_, f) = made(&us, &vs);
+    assert!(matches!(f.fit, GordonFit::Refitted { .. }), "{:?}", f.fit);
+    all_within(&f);
+}
+
 /// A deck whose rails run at very different speeds is refused, with the bound it reached, past
 /// the zone: never a surface that misses a curve by more than the zone.
 #[test]
 fn a_deck_the_refit_cannot_hold_within_the_zone_is_refused_with_its_bound() {
-    let (us, vs) = deck([0.0, 5.0, 35.0, 50.0], [0.0, 20.0, 30.0, 50.0]);
+    let (us, vs) = deck([0.0, 1.0, 30.0, 50.0], [0.0, 30.0, 45.0, 50.0]);
     match gordon(&us, &vs, &mut PlainCx::new().cx(&doc())) {
         Err(PatchError::Refused(PatchRefusal::PastTolerance { bound })) => {
             assert!(bounded(bound) > zone(), "{bound:?}");

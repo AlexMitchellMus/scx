@@ -457,3 +457,23 @@ fn a_trim_beside_a_knot_keeps_its_short_span_on_the_circle() {
         }
     }
 }
+
+/// The pin's ops `curve_knots::remove_knot` (#23664): one copy removed whatever it moves
+/// (`remove_one`: `remove_knot(t, 1, f64::MAX)`), then its certified bound against the curve as
+/// it was compared with the caller's tolerance: kept within it, else refused with the bound.
+/// Here: at any bound the removal is made and its bound is the one a looser tolerance reports,
+/// the curve is the same, and a tolerance below the bound keeps the knot.
+#[test]
+fn a_removal_at_any_bound_reports_the_bound_a_tolerance_is_held_to() {
+    let c = cubic();
+    let any = c.remove_knot(1.0, 1, f64::MAX).unwrap();
+    assert_eq!(any.removed, 1);
+    let within = c.remove_knot(1.0, 1, any.bound).unwrap();
+    assert_eq!(within.removed, 1);
+    assert_eq!(within.curve, any.curve);
+    assert_eq!(within.bound, any.bound);
+    let below = c.remove_knot(1.0, 1, any.bound.next_down()).unwrap();
+    assert_eq!(below.removed, 0);
+    assert_eq!(below.curve, c);
+    assert_eq!(deviation::distance(&c, &any.curve).unwrap(), any.bound);
+}
