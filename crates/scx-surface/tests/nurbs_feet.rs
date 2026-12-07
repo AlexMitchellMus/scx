@@ -285,3 +285,68 @@ fn the_same_edge_with_its_parameter_shifted_fits_the_same_geometric_ends() {
         "{start:?}"
     );
 }
+
+/// An edge off its face by `h`, far past the resolution but within the fit's aim (a STEP
+/// edge within its zone, row SD157): its pcurve is fitted within the aim, no nearer than
+/// `h` (the edge is that far off everywhere), and the samples' feet are taken by Newton from
+/// the walk as on the face, not by a global search each: the fit charges no more than twice
+/// the units of the same edge on the face.
+#[test]
+fn an_edge_off_its_face_within_the_aim_fits_as_cheaply_as_one_on_it() {
+    let n = stacked_runs(3);
+    let s = Surface::Nurbs(Arc::new(n.clone()));
+    let (f, h, aim) = (2.5, 1e-5, 1e-4);
+    let on = iso_edge(&n, f, 0.0);
+    // The strip is straight in v, so its normal along the iso line is one vector.
+    let (a, b) = (
+        at(&n, Point2::new(f - 1e-4, 0.5)),
+        at(&n, Point2::new(f + 1e-4, 0.5)),
+    );
+    let t = (b - a) * (1.0 / (b - a).length());
+    let normal = Point3::new(-t.z, 0.0, t.x) - Point3::new(0.0, 0.0, 0.0);
+    let Curve::Nurbs(c) = &on else {
+        panic!("an iso line is a NURBS curve")
+    };
+    let lifted: Vec<[f64; 3]> = c
+        .points()
+        .iter()
+        .map(|p| {
+            [
+                p[0] + h * normal.x,
+                p[1] + h * normal.y,
+                p[2] + h * normal.z,
+            ]
+        })
+        .collect();
+    let off = Curve::Nurbs(Arc::new(
+        NurbsCurve::<3>::new(
+            c.knot_vector().clone(),
+            lifted,
+            c.weights().map(<[f64]>::to_vec),
+        )
+        .unwrap(),
+    ));
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let fit = |edge: &Curve| {
+        let mut budget = Budget::new(1_000_000_000);
+        let fit = spline_pcurve(
+            edge,
+            &s,
+            over,
+            PcurveAim::within(aim),
+            resolution(),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        (fit.bound, budget.used())
+    };
+    let (bound_on, units_on) = fit(&on);
+    let (bound_off, units_off) = fit(&off);
+    assert!(bound_on <= aim, "{bound_on}");
+    assert!(0.9 * h <= bound_off && bound_off <= aim, "{bound_off}");
+    assert!(
+        units_off <= 2 * units_on,
+        "{units_off} units off the face, {units_on} on it"
+    );
+}
