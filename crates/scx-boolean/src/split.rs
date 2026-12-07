@@ -298,7 +298,6 @@ fn by_block(
     let rule = Rule {
         solid: &in_body,
         faces: Faces::Walls,
-        merge: scx_brep::op::MergeFaces::KeepOperandEdges,
     };
     let mut budget = cx.budget();
     let built = walls(
@@ -353,6 +352,7 @@ fn walls(
         rule,
         Labels::PLAIN,
         cells,
+        scx_brep::op::MergeFaces::KeepOperandEdges,
         doc,
         budget,
         cx.stop,
@@ -382,7 +382,6 @@ fn by_sheet(
     let rule = Rule {
         solid: &in_body,
         faces: Faces::Where(&both_in_body),
-        merge: scx_brep::op::MergeFaces::KeepOperandEdges,
     };
     let mut budget = cx.budget();
     let built = walls(

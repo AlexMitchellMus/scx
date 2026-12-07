@@ -273,11 +273,15 @@ pub(crate) fn build(
     rule: &Rule<'_>,
     labels: Labels<'_>,
     cells: bool,
+    across: MergeFaces,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Built, BooleanError> {
-    selected(ops, m, ff, cls, rule, labels, cells, doc, budget, stop).map_err(|e| ff.after_feet(e))
+    selected(
+        ops, m, ff, cls, rule, labels, cells, across, doc, budget, stop,
+    )
+    .map_err(|e| ff.after_feet(e))
 }
 
 /// The partner of `side`'s lone piece `f` (a piece of its face `of`) found on the other
@@ -343,6 +347,7 @@ fn selected(
     rule: &Rule<'_>,
     labels: Labels<'_>,
     cells: bool,
+    across: MergeFaces,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -546,7 +551,7 @@ fn selected(
         .filter(|e| e.fins().count() == 2)
         .map(|e| (e.id(), e.ends()))
         .collect();
-    let absorbed = merge(ops, &mut m, &mut kept, rule.merge, doc, budget, stop)?;
+    let absorbed = merge(ops, &mut m, &mut kept, across, doc, budget, stop)?;
     edges(&mut m, cellular, ops.a.resolution().zone().mm())?;
     let mut joinable: BTreeSet<VertexId> = m.points.iter().copied().collect();
     for (e, ends) in between {
@@ -727,7 +732,10 @@ fn merge(
             }
             continue;
         }
-        if k0.side == k1.side && across == MergeFaces::KeepOperandEdges {
+        // Two faces of one operand stay apart across its own edge unless asked (`PF1686`).
+        // One side of a fold's step may hold several operands' walls: faces of different
+        // operands there bound different cells, and merge as two operands' faces do.
+        if k0.side == k1.side && k0.cells == k1.cells && across == MergeFaces::KeepOperandEdges {
             continue;
         }
         // On one surface, the material lies on one side where the natural normals agree and

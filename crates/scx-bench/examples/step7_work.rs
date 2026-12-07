@@ -351,7 +351,6 @@ fn table_q4() {
             let rule = Rule {
                 solid: &|m| m.bits() != 0,
                 faces: Faces::Boundary,
-                merge: scx_brep::op::MergeFaces::KeepOperandEdges,
             };
             m.select(&rule, &mut cx).map(|d| d.report.work)
         };

@@ -175,7 +175,6 @@ fn cells_by_selection(boxes: &[([f64; 3], [f64; 3])]) {
                 let rule = Rule {
                     solid: &solid,
                     faces: Faces::Boundary,
-                    merge: scx_brep::op::MergeFaces::KeepOperandEdges,
                 };
                 let got = volume(&merged.select(&rule, cx).unwrap().body);
                 assert!(close(got, want), "{order:?} cell {bits:b}: {got} vs {want}");

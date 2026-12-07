@@ -257,7 +257,6 @@ fn selected(
         let rule = Rule {
             solid: &in_some,
             faces: Faces::Where(&every),
-            merge: scx_brep::op::MergeFaces::KeepOperandEdges,
         };
         Some(cells.select(&rule, cx).map_err(SweepSolidError::Boolean)?)
     };

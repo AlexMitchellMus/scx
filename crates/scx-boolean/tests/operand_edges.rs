@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! An operand's own edges stay (`PF1686`, SolidCraft's split-face repros): the Boolean never
-//! merges two faces of one operand across the edge between them unless the rule asks
-//! ([`MergeFaces::AcrossOperandEdges`]), as the pin tests only edges with a mate in the other
+//! merges two faces of one operand across the edge between them unless the caller asks
+//! ([`MergeFaces::AcrossOperandEdges`], `boolean_with`), as the pin tests only edges with a mate in the other
 //! operand (`boolean_post_process`, `check_all_edges` false). Faces of two operands brought
 //! onto one surface still merge. The kept split's faces are kept, not merged, in the lineage.
 #![allow(
@@ -11,9 +11,9 @@
     clippy::indexing_slicing
 )]
 
-use scx_boolean::{BooleanOp, Rule, Tool, boolean, combine, split_faces};
+use scx_boolean::{BooleanOp, Tool, boolean, boolean_with, split_faces};
 use scx_brep::op::{Cx, MergeFaces, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeId, FaceId, Origin};
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -92,6 +92,52 @@ fn boss(doc: Document) -> Brep {
     .body
 }
 
+/// The edge of `body` whose two ends both satisfy `at`.
+fn edge_where(body: &Brep, at: impl Fn(Point3) -> bool) -> Option<EdgeId> {
+    body.edges()
+        .find(|e| {
+            e.ends()
+                .iter()
+                .all(|&v| at(body.vertex(v).unwrap().point()))
+        })
+        .map(scx_brep::Edge::id)
+}
+
+/// The block's split: the edge along y at x = 25, z = 15.
+fn block_split(body: &Brep) -> Option<EdgeId> {
+    edge_where(body, |p| {
+        (p.x - 25.0).abs() < 1e-9 && (p.z - 15.0).abs() < 1e-9
+    })
+}
+
+/// Whether each of `faces` goes on in `done`'s body as itself and no other face: under its
+/// own id (kept or modified) or as one new face made from it alone, and in no merge.
+fn kept(done: &scx_brep::op::Done<scx_boolean::NoItems>, faces: &[FaceId]) -> bool {
+    let c = &done.changes.faces;
+    let own = |f: FaceId| {
+        done.body.face(f).is_some() && !c.removed.contains(&f)
+            || c.created
+                .iter()
+                .any(|(_, o)| o.as_slice() == [Origin::Face(f)])
+    };
+    faces.iter().all(|&f| {
+        own(f)
+            && !c.merged.iter().any(|m| {
+                m.survivor == f || m.absorbed.contains(&f) || m.taken.contains(&Origin::Face(f))
+            })
+    })
+}
+
+/// Whether `done`'s history merges the faces `pieces` into one: each the survivor, one it
+/// absorbed, or the origin of a new piece it took in.
+fn merged(done: &scx_brep::op::Done<scx_boolean::NoItems>, pieces: &[FaceId]) -> bool {
+    done.changes.faces.merged.iter().any(|m| {
+        pieces.iter().all(|&f| {
+            m.survivor == f || m.absorbed.contains(&f) || m.taken.contains(&Origin::Face(f))
+        })
+    })
+}
+
 #[test]
 fn union_keeps_a_split_far_from_the_contact() {
     let doc = Document::default();
@@ -99,9 +145,11 @@ fn union_keeps_a_split_far_from_the_contact() {
     let done = run(doc, |cx| boolean(&a, &b, BooleanOp::Union, cx)).unwrap();
     let side = on_plane(&done.body, [25.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
     assert_eq!(side.len(), 2, "the split x = 25 face stays two faces");
-    for f in &side {
-        assert!(a.face(*f).is_some(), "each piece keeps its operand id");
-    }
+    assert!(block_split(&done.body).is_some(), "the split edge stays");
+    assert!(
+        kept(&done, &side),
+        "each piece is kept under its operand id"
+    );
     assert!(
         done.changes.faces.merged.is_empty(),
         "no face is merged: {:?}",
@@ -113,16 +161,18 @@ fn union_keeps_a_split_far_from_the_contact() {
 fn union_merges_the_split_when_asked() {
     let doc = Document::default();
     let (a, b) = (split_block(doc), boss(doc));
-    let rule = Rule {
-        merge: MergeFaces::AcrossOperandEdges,
-        ..Rule::of(BooleanOp::Union)
-    };
-    let done = run(doc, |cx| combine(&a, &b, &rule, cx)).unwrap();
+    let pieces = on_plane(&a, [25.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let done = run(doc, |cx| {
+        boolean_with(&a, &b, BooleanOp::Union, MergeFaces::AcrossOperandEdges, cx)
+    })
+    .unwrap();
     assert_eq!(
         on_plane(&done.body, [25.0, 0.0, 0.0], [1.0, 0.0, 0.0]).len(),
         1
     );
+    assert!(block_split(&done.body).is_none(), "the split edge is gone");
     assert_eq!(done.changes.faces.merged.len(), 1);
+    assert!(merged(&done, &pieces), "the history merges the two pieces");
 }
 
 #[test]
@@ -166,6 +216,27 @@ fn cylinders(body: &Brep) -> usize {
         .count()
 }
 
+/// The shaft's split: the arc at z = 20 between its two cylinder faces.
+fn shaft_split(body: &Brep) -> Option<EdgeId> {
+    let on = |p: Point3| (p.z - 20.0).abs() < 1e-9 && (p.x * p.x + p.y * p.y - 100.0).abs() < 1e-6;
+    body.edges()
+        .find(|e| {
+            e.ends()
+                .iter()
+                .all(|&v| on(body.vertex(v).unwrap().point()))
+                && e.fins()
+                    .all(|f| matches!(body.face(f.face).unwrap().surface(), Surface::Cylinder(_)))
+        })
+        .map(scx_brep::Edge::id)
+}
+
+fn cylinder_faces(body: &Brep) -> Vec<FaceId> {
+    body.faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
 #[test]
 fn subtract_keeps_the_split_arc() {
     let doc = Document::default();
@@ -173,13 +244,32 @@ fn subtract_keeps_the_split_arc() {
     let tool = cuboid([6.0, -11.0, 20.0], [13.0, 11.0, 41.0], doc);
     let done = run(doc, |cx| boolean(&shaft, &tool, BooleanOp::Subtract, cx)).unwrap();
     assert_eq!(cylinders(&done.body), 2, "the split side stays two faces");
+    assert!(shaft_split(&done.body).is_some(), "the split arc stays");
+    assert!(kept(&done, &cylinder_faces(&shaft)));
     assert!(done.changes.faces.merged.is_empty());
-    let asked = Rule {
-        merge: MergeFaces::AcrossOperandEdges,
-        ..Rule::of(BooleanOp::Subtract)
-    };
-    let merged = run(doc, |cx| combine(&shaft, &tool, &asked, cx)).unwrap();
-    assert_eq!(cylinders(&merged.body), 1);
+}
+
+#[test]
+fn subtract_merges_the_split_arc_when_asked() {
+    let doc = Document::default();
+    let shaft = split_shaft(doc);
+    let tool = cuboid([6.0, -11.0, 20.0], [13.0, 11.0, 41.0], doc);
+    let done = run(doc, |cx| {
+        boolean_with(
+            &shaft,
+            &tool,
+            BooleanOp::Subtract,
+            MergeFaces::AcrossOperandEdges,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_eq!(cylinders(&done.body), 1);
+    assert!(shaft_split(&done.body).is_none(), "the split arc is gone");
+    assert!(
+        merged(&done, &cylinder_faces(&shaft)),
+        "the history merges the two sides"
+    );
 }
 
 /// Whether `body` has a vertex at `p`.
@@ -227,11 +317,10 @@ fn an_operands_own_vertex_on_an_edge_stays() {
 fn a_merged_splits_ends_go_with_it() {
     let doc = Document::default();
     let (a, b) = (split_block(doc), boss(doc));
-    let rule = Rule {
-        merge: MergeFaces::AcrossOperandEdges,
-        ..Rule::of(BooleanOp::Union)
-    };
-    let done = run(doc, |cx| combine(&a, &b, &rule, cx)).unwrap();
+    let done = run(doc, |cx| {
+        boolean_with(&a, &b, BooleanOp::Union, MergeFaces::AcrossOperandEdges, cx)
+    })
+    .unwrap();
     assert!(!vertex_at(&done.body, [25.0, 0.0, 15.0]));
     assert!(!vertex_at(&done.body, [25.0, 47.5, 15.0]));
 }

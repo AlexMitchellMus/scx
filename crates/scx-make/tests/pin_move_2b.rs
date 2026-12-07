@@ -289,7 +289,9 @@ fn a_right_handed_flat_root_coil_cut_on_a_rod_builds_like_its_twin() {
     assert_eq!(c, ct);
     // The thread's crests cross the rod's seam once a turn and run on there as one edge, as
     // far as a body's edge may turn (PF605: 228 edges while each crossing kept its vertex).
-    assert_eq!(c, (16, 43, 29));
+    // (56, 159, 105) while the Boolean keeps the screw's own per-turn splits of one surface
+    // (`PF1686`); (16, 43, 29) again once the screw makes none (`PF1713`).
+    assert_eq!(c, (56, 159, 105));
     assert!((v - vt).abs() <= 1e-9 * vt, "{v} vs twin {vt}");
     // the section's first moment about the axis, int r dA over the quadrilateral a b c d
     let q = [

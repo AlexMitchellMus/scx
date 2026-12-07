@@ -15,7 +15,7 @@ use core::f64::consts::{FRAC_PI_4, PI};
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, Chamfer, InsertError, SetBack, SetbackWhy, Size, blend_with,
 };
-use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
+use scx_boolean::{BooleanOp, Imprint, boolean_with, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Contacts, Scope};
@@ -65,9 +65,17 @@ fn within<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 }
 
 fn union(a: &Brep, b: &Brep) -> Brep {
-    within(|cx| boolean(a, b, BooleanOp::Union, cx))
-        .unwrap()
-        .body
+    within(|cx| {
+        boolean_with(
+            a,
+            b,
+            BooleanOp::Union,
+            scx_brep::op::MergeFaces::AcrossOperandEdges,
+            cx,
+        )
+    })
+    .unwrap()
+    .body
 }
 
 /// The slot and its post, the post's outline `post`: a bar with a half round left end, joined
@@ -438,9 +446,17 @@ fn notched(body: &Brep, x: f64) -> Brep {
     let corners = [q(x, -20.0), q(50.0, -20.0), q(50.0, 20.0), q(x, 20.0)];
     let outline = (0..4).map(|i| Segment::line(corners[i], corners[(i + 1) % 4]));
     let block = extrude(outline.collect(), 3.0, 9.0);
-    within(|cx| boolean(body, &block, BooleanOp::Subtract, cx))
-        .unwrap()
-        .body
+    within(|cx| {
+        boolean_with(
+            body,
+            &block,
+            BooleanOp::Subtract,
+            scx_brep::op::MergeFaces::AcrossOperandEdges,
+            cx,
+        )
+    })
+    .unwrap()
+    .body
 }
 
 /// A face's own seam: the edge with that face on both its sides.
