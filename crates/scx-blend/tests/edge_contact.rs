@@ -702,6 +702,67 @@ fn a_round_past_an_off_axis_ring_tab_ends_on_the_ring_s_cylinders() {
     }
 }
 
+/// A rib on a drum (row `PF1953`): the drum the cylinder of radius 10 about z (z from 0 to
+/// 20), the rib the block `9 <= x <= 11`, `-1 <= y <= 1`; the round of the concave edge where
+/// the rib's side `y = 1` meets the drum (the line `x = sqrt 99`, `y = 1`). Past r 1.22 the
+/// ball cannot touch the side (1.05 high) and rolls on its top edge `Q = (11, 1)`, keeping the
+/// drum: the edge roll with a kept cylinder along the edge. In the section the centre `C` is
+/// on the circle of radius `10 + r` and at `r` from `Q`, the foot `F` on the drum where `C`
+/// is seen from the axis; the round adds the triangle `P F Q` less the drum's segment over
+/// `P F` and the ball's over `F Q`, times 20. The pin builds r 1.5, 2 and 3 at 5.8679025358,
+/// 8.0121664767 and 10.9790436772 (each that closed form within 3e-12).
+#[test]
+fn a_round_past_a_rib_on_a_drum_rolls_on_its_top_edge_keeping_the_drum() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let z = |x: f64, y: f64| {
+        Frame::new(
+            Point3::new(x, y, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    };
+    let drum = made::cylinder(&z(0.0, 0.0), mm(10.0), mm(20.0), &doc)
+        .unwrap()
+        .body;
+    let rib = made::block(&z(9.0, -1.0), [mm(2.0), mm(2.0), mm(20.0)], &doc)
+        .unwrap()
+        .body;
+    let body = scx_boolean::boolean(&drum, &rib, scx_boolean::BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let p = Point2::new(99.0_f64.sqrt(), 1.0);
+    let e = edge_at(&body, Point3::new(p.x, p.y, 10.0));
+    let q = Point2::new(11.0_f64, 1.0);
+    let segment = |rr: f64, chord: f64| {
+        rr * rr * fmath::asin(chord / (2.0 * rr))
+            - 0.5 * chord * (rr * rr - 0.25 * chord * chord).sqrt()
+    };
+    let dist = |a: Point2, b: Point2| fmath::hypot(a.x - b.x, a.y - b.y);
+    for r in [1.5_f64, 2.0, 3.0] {
+        // C: the circles about the axis (radius 10 + r) and about Q (radius r), the root with y > 1
+        let d = fmath::hypot(q.x, q.y);
+        let along = ((10.0 + r) * (10.0 + r) - r * r + d * d) / (2.0 * d);
+        let h = ((10.0 + r) * (10.0 + r) - along * along).sqrt();
+        let c = Point2::new((q.x * along - q.y * h) / d, (q.y * along + q.x * h) / d);
+        assert!(c.y > 1.0);
+        let f = Point2::new(c.x * 10.0 / (10.0 + r), c.y * 10.0 / (10.0 + r));
+        let tri = 0.5 * ((f.x - p.x) * (q.y - p.y) - (q.x - p.x) * (f.y - p.y)).abs();
+        let want = 20.0 * (tri - segment(10.0, dist(p, f)) - segment(r, dist(f, q)));
+        let got = rounded(&body, &[(vec![e], r)]).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(vol(out) - vol(&body), want, 1e-9);
+        assert_eq!(got.made.len(), 1);
+        assert!(matches!(
+            out.face(got.made[0].face()).unwrap().surface(),
+            Surface::Cylinder(_)
+        ));
+    }
+}
+
 /// The rib of [`rib`] (2 wide, 1 high on a plate 2 thick) with plate and rib cut to the ball
 /// of radius 10 about the origin: the strip of the rib's foot edge ends at both ends on the
 /// sphere, its side edges arcs. A line along the edge at `x = 1 + t`, height `z`, crosses the
