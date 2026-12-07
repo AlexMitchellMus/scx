@@ -27,7 +27,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_p21::protocol::Doubt;
 use scx_p21::{Exchange, parse};
-use scx_step::{BuildError, Built, Import, ImportWarning, ReadOptions, World, build, import, read};
+use scx_step::{
+    BuildError, Built, Import, ImportWarning, ReadOptions, World, build, build_body, import, read,
+};
 
 type V = [f64; 3];
 
@@ -602,6 +604,49 @@ fn several_bodies_keep_their_names_and_volumes() {
     assert_eq!(got, vec![("left", left), ("right", right)]);
     near(vol(&i.built[0]), 6.0);
     near(vol(&i.built[1]), 120.0);
+}
+
+/// `build_body` on each body is the per-body step of `import`: under each option set it gives
+/// the same bodies, names, entity lists, raises, notes and volumes as the one import of the file.
+#[test]
+fn build_body_on_each_body_equals_the_import_of_the_file() {
+    let mut w = W::default();
+    let left = named_box(&mut w, "left", [0.0; 3], [1.0, 2.0, 3.0]);
+    let right = named_box(&mut w, "right", [5.0, 0.0, 0.0], [9.0, 5.0, 6.0]);
+    let ex = w.file(&[left, right]);
+    let opts_list = [
+        ReadOptions::default(),
+        ReadOptions::default().healing(),
+        ReadOptions::default()
+            .closing_gaps()
+            .healing()
+            .keeping_refused_as_surfaces(),
+    ];
+    for opts in &opts_list {
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let whole = import(&ex, opts, &mut cx).unwrap();
+        assert!(whole.unbuilt.is_empty(), "{:?}", whole.unbuilt);
+        let read = read(&ex, opts).unwrap();
+        assert_eq!(read.bodies.len(), whole.built.len());
+        for (body, want) in read.bodies.iter().zip(&whole.built) {
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = build_body(&ex, body, opts, &mut cx).unwrap();
+            assert_eq!(got.entity, want.entity);
+            assert_eq!(got.name, want.name);
+            assert_eq!(got.kind, want.kind);
+            assert_eq!(got.faces, want.faces);
+            assert_eq!(got.edges, want.edges);
+            assert_eq!(got.vertices, want.vertices);
+            assert_eq!(got.raised, want.raised);
+            assert_eq!(got.notes, want.notes);
+            assert_eq!(got.findings.list.len(), want.findings.list.len());
+            near(vol(&got), vol(want));
+        }
+    }
 }
 
 /// One part's shape maps one cube representation at x = 0, 30 and 60 and lists a spare solid
