@@ -377,7 +377,7 @@ pub fn mate_sheet_edge(
             .ok_or_else(|| absent(face.into()))?
             .surface(),
         Surface::Nurbs(_)
-    );
+    ) || one_procedural(sheet);
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let mut x = Grow::new(sheet, res, &mut budget, cx.stop, 0.0, Some(mating.clone()));

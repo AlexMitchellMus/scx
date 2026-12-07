@@ -234,3 +234,91 @@ pub fn parabola_arc(x: f64) -> f64 {
     let t = 2.0 * x;
     0.5 * x * (1.0 + t * t).sqrt() + 0.25 * scx_num::fmath::ln(t + (t * t + 1.0).sqrt())
 }
+
+/// The one face of procedural surface `s` over its box `bx`.
+/// Its edges lie on the surface's NURBS form over the box: the exact one, or an offset's
+/// fitted net within its bound.
+pub fn procedural_sheet(s: &Surface, bx: scx_num::extent2d::Extent2d) -> Brep {
+    let net = s.to_nurbs(&bx).unwrap_or_else(|_| {
+        let Surface::Procedural(p) = s else {
+            panic!("not procedural");
+        };
+        p.net_over(&bx)
+            .unwrap_or_else(|| panic!("no net over the box"))
+            .0
+            .clone()
+    });
+    scx_brep::iso_face::iso_sheet(
+        s,
+        &net,
+        scx_brep::iso_face::box_loops(&bx).unwrap(),
+        true,
+        doc(),
+    )
+    .unwrap()
+    .0
+}
+
+/// A procedural surface's box: its definition's range in each bounded direction, `[0, 1/4]`
+/// (a quarter turn) in a closed one.
+pub fn procedural_box(s: &Surface) -> scx_num::extent2d::Extent2d {
+    let Surface::Procedural(p) = s else {
+        panic!("not procedural");
+    };
+    let d = p.domain();
+    let pick = |x: scx_num::domain::ParamDomain| match x {
+        scx_num::domain::ParamDomain::Bounded(e) => e,
+        _ => scx_num::extent1d::Extent1d::new(0.0, 0.25).unwrap(),
+    };
+    scx_num::extent2d::Extent2d::from_intervals(pick(d.u), pick(d.v))
+}
+
+/// The round of radius `r` between `z = 0` and `y = 0` on the straight spine through
+/// `(0, r, r)` along x, as a blend surface over spine run `[0, len]` (a quarter cylinder of
+/// radius `r`), and its net's box.
+pub fn round_blend(r: f64, len: f64) -> (Surface, scx_num::extent2d::Extent2d) {
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_surface::blend::{Blend, NetFit, Section, Side, Size, Support};
+    use scx_surface::{BlendSurface, Plane, Procedural};
+    use std::sync::Arc;
+    let rail = || Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let plane = |z: Vec3, hint: Vec3| {
+        Arc::new(Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, z, hint).unwrap(),
+        )))
+    };
+    let b = Blend::new(
+        [
+            Support::new(
+                plane(Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)),
+                Side::Front,
+                rail(),
+            ),
+            Support::new(
+                plane(Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
+                Side::Front,
+                rail(),
+            ),
+        ],
+        Curve::Line(Line::new(Point3::new(0.0, r, r), Vec3::new(1.0, 0.0, 0.0)).unwrap()),
+        Size::Constant(mm(r)),
+        Section::Circle,
+    )
+    .unwrap();
+    let n = b
+        .to_nurbs(
+            Extent1d::new(0.0, len).unwrap(),
+            1e-6,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let dom = n.net().domain();
+    (
+        Surface::Procedural(Arc::new(Procedural::new(BlendSurface::from(n)).unwrap())),
+        dom,
+    )
+}

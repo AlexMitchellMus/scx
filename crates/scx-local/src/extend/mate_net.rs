@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! The mate on a NURBS face (the pin's `MateLaminaEdgeToSurface`, `brep::p2`, on a face whose
-//! surface is no analytic kind), row `PF1896`.
+//! The mate on a NURBS or procedural face (the pin's `MateLaminaEdgeToSurface`, `brep::p2`,
+//! on a face whose surface is no analytic kind), row `PF1896`: a NURBS face, and a blend, an
+//! offset, a revolution or an extrusion face read on its exact net or form as `Grow::nurbs`
+//! reads it (ledger-surface-5 slice 2, [`scx_surface::extend_sides_over`]).
 //!
 //! The pin's route, for one face that is its NURBS surface's whole box, the picked edge all of
 //! one side of it and its two neighbours along the sides beside it:
@@ -8,7 +10,7 @@
 //! - the edge's distance from the mating surface is read at the pin's 21 points along it;
 //!   at most the tolerance, nothing moves;
 //! - the face's surface is extended past every side by 1.5 times that distance, ruled (the
-//!   pin's `extended_sides(ALL, Ruled, ..)`, [`scx_surface::extend_sides`]): the extension
+//!   pin's `extended_sides(ALL, Ruled, ..)`, [`scx_surface::extend_sides_over`]): the extension
 //!   keeps the face's net bit for bit, so the face is where it was on it;
 //! - the extended surface is intersected with the mating surface; the new edge is a section
 //!   piece both neighbours meet, each neighbour run on (or cut back) along its iso line of the
@@ -32,7 +34,8 @@ use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::{ContinueAs, Surface, SurfaceError};
 
 use super::{
-    ExtendRefusal, ExtendUnsupported, Grow, NEAR, Plan, box_corner, grow_error, on_curve, use_sides,
+    ExtendRefusal, ExtendUnsupported, Grow, NEAR, Plan, box_corner, grow_error, net_view, on_curve,
+    pcurve_box, use_sides,
 };
 use crate::error::LocalError;
 use crate::replace::{NewCurve, absent};
@@ -58,13 +61,17 @@ impl Grow<'_, '_> {
         if body.faces().count() != 1 || f.loops().count() != 1 {
             return Err(ExtendUnsupported::Surface(face).into());
         }
-        let Surface::Nurbs(n) = f.surface() else {
-            return Err(ExtendUnsupported::Surface(face).into());
+        // A NURBS face's box is its net's; a procedural one's the box its straight pcurves
+        // span, checked below to be its whole box.
+        let dom = match f.surface() {
+            Surface::Nurbs(n) => n.domain(),
+            Surface::Procedural(_) => pcurve_box(f).ok_or(ExtendUnsupported::Surface(face))?,
+            _ => return Err(ExtendUnsupported::Surface(face).into()),
         };
-        let dom = n.domain();
+        let n = net_view(f.surface(), dom).ok_or(ExtendUnsupported::Surface(face))?;
         let band = NEAR * self.work.tol;
         // The face is its surface's whole box, the edge all of one side of it.
-        let on = use_sides(f, n, dom, band).ok_or(ExtendUnsupported::NotSide(e))?;
+        let on = use_sides(f, &n, dom, band).ok_or(ExtendUnsupported::NotSide(e))?;
         let mut along = on.iter().filter(|&&(h, _)| h == e).map(|&(_, s)| s);
         let (Some(side), None) = (along.next(), along.next()) else {
             return Err(ExtendUnsupported::NotSide(e).into());
@@ -96,18 +103,24 @@ impl Grow<'_, '_> {
         }
         self.d = far;
         self.corners = self.corners()?;
-        let grown =
-            scx_surface::extend_sides(f.surface(), ContinueAs::Ruled, SURFACE_EXTENSION * far)
-                .map_err(|err| grow_error(err, face, e))?;
+        let grown = scx_surface::extend_sides_over(
+            f.surface(),
+            dom,
+            ContinueAs::Ruled,
+            SURFACE_EXTENSION * far,
+            self.work.budget,
+            self.work.stop,
+        )
+        .map_err(|err| grow_error(err, face, e))?;
         for owed in grown.owed {
             self.owed.push(Owing {
                 owed,
                 at: Some(Entity::Face(face)),
             });
         }
-        let Surface::Nurbs(g) = &grown.surface else {
-            return Err(ExtendUnsupported::Surface(face).into());
-        };
+        // A procedural result's isos are its net's: a blend's exactly, an offset's within its
+        // certified bound.
+        let g = net_view(&grown.surface, grown.to).ok_or(ExtendUnsupported::Surface(face))?;
         // Each end: its neighbour along a side beside, and that side's iso on the extension.
         let beside = match side {
             Boundary::UMin | Boundary::UMax => [Boundary::VMin, Boundary::VMax],
@@ -139,13 +152,22 @@ impl Grow<'_, '_> {
             .map_err(SurfaceError::Nurbs)?;
             ends.push((v, nb, Curve::Nurbs(Arc::new(iso))));
         }
-        // perf: the parabola sheet's top onto `z = 1.5` costs 3.5x the pin's op (scx 83.9M
+        // perf: SD167. The parabola sheet's top onto `z = 1.5` costs 3.5x the pin's op (scx 83.9M
         // instructions, pin 23.6M): the traced section and the fitted pcurves of the new edge;
         // its side onto `y = 1.3` 1.2x (11.3M, 9.4M). Recorded for the speed work.
         // The section's pieces, nearest the edge's middle first.
         let mid = curve.point(interval.mid());
         let corners = self.corners;
-        let pieces = match self.work.section_of(e, &grown.surface, mating, &corners)? {
+        // A blend is its exact net: the section is made on it. An offset's net is only within
+        // its bound, so an offset is sectioned as itself (not yet in general: refused typed).
+        let exact = match &grown.surface {
+            Surface::Procedural(p) => p.exact_net().map_or_else(
+                || grown.surface.clone(),
+                |n| Surface::Nurbs(Arc::new(n.clone())),
+            ),
+            other => other.clone(),
+        };
+        let pieces = match self.work.section_of(e, &exact, mating, &corners)? {
             NewCurve::Pieces(pieces, _) => pieces,
             NewCurve::Coincident => return Err(ExtendRefusal::OnMating(e).into()),
             NewCurve::Seam(_) | NewCurve::Carried(..) | NewCurve::Given(_) => Vec::new(),

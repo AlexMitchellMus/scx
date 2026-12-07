@@ -24,13 +24,21 @@
 //!   `(1, 1)` and meets the plane at `(1.15, 1.3)`, `0.15 √5` on (`L + 0.15 √5`);
 //! - refused: its top onto `x = −5`, which its neighbours, the lines `x = 0` and `x = 1` along
 //!   z, never meet.
+//!
+//! And on one procedural face (ledger-surface-5 slice 2, the pin's `extended_sides` on its
+//! extrusion and revolution arms), the quarter cylinder of radius 5 and height 10 (`Q = 5π/2`
+//! round it): as an extrusion, its top onto `z = 13` (`13 Q`) and `z = 6` (`6 Q`), its
+//! straight side at `(0, 5)` onto `x = −1`, run on along its tangent `(−1, 0)` (`(Q + 1) 10`);
+//! as a revolution, its top onto `z = 13` (`13 Q`), its side round the axis left by the
+//! extension (the pin's `AroundAxis`), so the side's mate meets nothing (`NoSection`).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use crate::common;
 
 use common::{
-    class, doc, edge_through, mm, parabola_arc, parabola_sheet_to, plain, rel, total_area, with_cx,
+    class, doc, edge_through, mm, parabola_arc, parabola_sheet_to, plain, procedural_box,
+    procedural_sheet, rel, round_blend, total_area, with_cx,
 };
 use scx_brep::Brep;
 use scx_brep::op::{Done, PlainCx};
@@ -238,4 +246,118 @@ fn a_nurbs_sheet_s_neighbours_that_miss_the_section_are_refused() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The quarter cylinder of radius 5 and height 10 about z, from the x axis to the y axis: as
+/// a circle's quarter extruded (`revolved` false), or a line revolved a quarter turn.
+fn quarter(revolved: bool) -> Brep {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_num::extent1d::Extent1d;
+    let s: Surface = if revolved {
+        let line =
+            scx_curve::Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        scx_surface::Procedural::new(
+            scx_surface::Revolution::new(
+                &scx_curve::Curve::Line(line),
+                Extent1d::new(0.0, 10.0).unwrap(),
+                Point3::ORIGIN,
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .into()
+    } else {
+        let c = scx_curve::Circle::new(plain(), mm(5.0), Sense::Forward).unwrap();
+        scx_surface::Procedural::new(
+            scx_surface::Extrusion::new(
+                &scx_curve::Curve::Circle(c),
+                Extent1d::new(0.0, FRAC_PI_2).unwrap(),
+                Vec3::new(0.0, 0.0, 10.0),
+                Extent1d::new(0.0, 1.0).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .into()
+    };
+    procedural_sheet(&s, procedural_box(&s))
+}
+
+const QUARTER_TOP: [f64; 3] = [
+    5.0 * core::f64::consts::FRAC_1_SQRT_2,
+    5.0 * core::f64::consts::FRAC_1_SQRT_2,
+    10.0,
+];
+
+fn quarter_mate(
+    revolved: bool,
+    through: [f64; 3],
+    s: &Surface,
+) -> Result<Done<Extended>, LocalError> {
+    let b = quarter(revolved);
+    let e = edge_through(&b, through);
+    with_cx(|cx| mate_sheet_edge(&b, e, s, cx))
+}
+
+fn quarter_area(revolved: bool, through: [f64; 3], s: &Surface) -> f64 {
+    let made = quarter_mate(revolved, through, s).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(made.body.faces().count(), 1);
+    assert_eq!(made.body.edges().count(), 4);
+    assert_eq!(class(&made.body), scx_check::Class::Sheet);
+    total_area(&made.body)
+}
+
+#[test]
+fn a_procedural_sheet_s_top_mates_with_planes() {
+    let q = 2.5 * core::f64::consts::PI;
+    for revolved in [false, true] {
+        let up = quarter_area(
+            revolved,
+            QUARTER_TOP,
+            &plane([0.0, 0.0, 13.0], [0.0, 0.0, 1.0]),
+        );
+        assert!(rel(up, 13.0 * q) < 1e-9, "{revolved}: {up}");
+    }
+    let down = quarter_area(false, QUARTER_TOP, &plane([0.0, 0.0, 6.0], [0.0, 0.0, 1.0]));
+    assert!(rel(down, 6.0 * q) < 1e-9, "{down}");
+}
+
+#[test]
+fn a_procedural_sheet_s_side_runs_on_its_ruled_extension() {
+    let q = 2.5 * core::f64::consts::PI;
+    let side = [0.0, 5.0, 5.0];
+    let got = quarter_area(false, side, &plane([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]));
+    assert!(rel(got, (q + 1.0) * 10.0) < 1e-9, "{got}");
+    // A revolution's side round its axis is left: the mate meets nothing there.
+    let b = quarter(true);
+    let e = edge_through(&b, side);
+    match with_cx(|cx| mate_sheet_edge(&b, e, &plane([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]), cx)) {
+        Err(LocalError::Refused(LocalRefusal::Extend(why))) => {
+            assert_eq!(why, ExtendRefusal::NoSection(e));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A one-face blend sheet (the round of radius 2 between `z = 0` and `y = 0`, spine along x
+/// over `[0, 4]`, a quarter cylinder): its spine end `x = 4` onto `x = 5.5` (`π · 5.5`, the
+/// round's quarter arc `π` times the run). Truth: closed form.
+#[test]
+fn a_blend_sheet_s_end_mates_with_a_plane() {
+    let (s, dom) = round_blend(2.0, 4.0);
+    let b = procedural_sheet(&s, dom);
+    let end = edge_through(
+        &b,
+        [
+            4.0,
+            2.0 - 2.0 * core::f64::consts::FRAC_1_SQRT_2,
+            2.0 - 2.0 * core::f64::consts::FRAC_1_SQRT_2,
+        ],
+    );
+    let made = with_cx(|cx| mate_sheet_edge(&b, end, &plane([5.5, 0.0, 0.0], [1.0, 0.0, 0.0]), cx))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(class(&made.body), scx_check::Class::Sheet);
+    let got = total_area(&made.body);
+    assert!(rel(got, core::f64::consts::PI * 5.5) < 1e-6, "{got}");
 }

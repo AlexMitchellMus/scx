@@ -22,14 +22,32 @@
 //! naming of a shorter distance that works after a `NotExact` refusal (a loop of halvings
 //! whose only output is the refusal's message) is not ported: the refusal is the same.
 //! Analytic kinds are their callers' (a plane or a cylinder is grown in its own closed form).
+//!
+//! **Procedural surfaces** ([`extend_sides_over`], the pin's non-B-spline arms of
+//! `extended_in_turn`, ledger-surface-5): over a face box, a blend, a revolution, an extrusion
+//! or an offset grows side by side as [`extend_by_distance_at`] (or
+//! [`extend_offset_by_distance`]) grows each. What a side is (closed, one point, a turn of
+//! Natural) is read on the surface's exact NURBS form over the face, as the pin reads it on the
+//! source: a NURBS surface itself, a blend's exact net, a revolution's or extrusion's exact
+//! form, an offset's base (its sides mapped where the offset runs against it). A revolution's
+//! sides round its axis (`u`) are left ([`SideGrown::AroundAxis`], the pin's `AroundAxis`). A
+//! blend's spine is always its `u` here, so the pin's order of spine sides first is the order
+//! below. An offset is measured at the middle of the grown box's side, not the face's (its
+//! extension measures on the base over the box it is given). Not ported: the pin's revolution
+//! of one circle arc turned round its axis as a torus (`revolution_turned_on`); such a side is
+//! left round its axis.
 
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_nurbs_surface::closure::{Tol, closes};
 use scx_nurbs_surface::{Boundary, ParamAxis};
 
+use scx_num::budget::{Budget, Stop};
+use scx_nurbs_surface::NurbsSurface;
+
 use super::mirror::{Turn, natural_turn};
-use super::{ByDistance, ContinueAs, extend_by_distance_at};
+use super::{ByDistance, ContinueAs, extend_by_distance_at, extend_offset_by_distance};
+use crate::procedural::Definition;
 use crate::{Result, Surface, SurfaceError};
 
 /// The sides in the pin's `BoxSide::ALL` order.
@@ -56,6 +74,8 @@ pub enum SideGrown {
     /// open before their ellipse closes, where that is shorter than the distance
     /// (solidcore#3481).
     UpToLimit,
+    /// Left: a revolution's side round its axis (the pin's `AroundAxis`).
+    AroundAxis,
 }
 
 /// A NURBS surface extended past its sides ([`extend_sides`]).
@@ -88,11 +108,98 @@ pub fn extend_sides(surface: &Surface, how: ContinueAs, distance: f64) -> Result
             kind: "surface other than a NURBS one, on every side",
         });
     };
-    let face = source.domain();
-    // Closure is read once per direction, on the source, as the pin reads it at the face.
+    in_turn(surface, source.domain(), how, distance, None)
+}
+
+/// `surface` over its face box `face` extended `distance` past each side of the box in turn,
+/// as `how` says: a NURBS surface as [`extend_sides`], a blend, a revolution, an extrusion or
+/// an offset by its own extension (module docs, procedural surfaces). `budget` and `stop` are
+/// an offset's refit's.
+///
+/// # Errors
+///
+/// [`SurfaceError::NotExtendable`] for an analytic kind, a sweep, a surface in a volume map or
+/// a drafted wall; those of [`extend_by_distance_at`] and [`extend_offset_by_distance`] at
+/// the first side refused, other than [`SurfaceError::BelowLeastStep`] (the side is left).
+pub fn extend_sides_over(
+    surface: &Surface,
+    face: Extent2d,
+    how: ContinueAs,
+    distance: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ExtendedSides> {
+    in_turn(surface, face, how, distance, Some((budget, stop)))
+}
+
+/// The exact NURBS form `surface`'s sides are read on over face box `face` (module docs),
+/// with the axes along which it runs against the surface (an offset's flipped base); `None`
+/// for a kind with no such form.
+fn form_of(surface: &Surface, face: Extent2d) -> Result<Option<(NurbsSurface<3>, [bool; 2])>> {
+    Ok(match surface {
+        Surface::Nurbs(n) => Some(((**n).clone(), [false; 2])),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Blend(_) => p.exact_net().map(|n| (n.clone(), [false; 2])),
+            Definition::Revolution(_) | Definition::Extrusion(_) => {
+                Some((p.to_nurbs(&face)?, [false; 2]))
+            }
+            Definition::Offset(o) => {
+                let flip = o.flip();
+                form_of(o.base(), super::flipped(face, flip))?
+                    .map(|(n, f)| (n, [f[0] != flip[0], f[1] != flip[1]]))
+            }
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// `side` on a form that runs against its surface along the axes `flip`.
+const fn side_on(side: Boundary, flip: [bool; 2]) -> Boundary {
+    match (side, flip) {
+        (Boundary::UMin, [true, _]) => Boundary::UMax,
+        (Boundary::UMax, [true, _]) => Boundary::UMin,
+        (Boundary::VMin, [_, true]) => Boundary::VMax,
+        (Boundary::VMax, [_, true]) => Boundary::VMin,
+        (s, _) => s,
+    }
+}
+
+/// The sides of `surface`'s face box `face` in turn (the pin's `extended_in_turn`).
+fn in_turn(
+    surface: &Surface,
+    face: Extent2d,
+    how: ContinueAs,
+    distance: f64,
+    mut refit: Option<(&mut Budget, &Stop)>,
+) -> Result<ExtendedSides> {
+    let not_kind = || SurfaceError::NotExtendable {
+        axis: ParamAxis::U,
+        kind: "surface with no exact NURBS form, on every side",
+    };
+    let (form, flip) = form_of(surface, face)?.ok_or_else(not_kind)?;
+    let is_offset = matches!(surface, Surface::Procedural(p)
+        if matches!(p.definition(), Definition::Offset(_)));
+    let is_revolution = matches!(surface, Surface::Procedural(p)
+        if matches!(p.definition(), Definition::Revolution(_)));
+    // The face on the form: an offset's base runs on its own parameters.
+    let form_face = if is_offset {
+        let mut own = surface;
+        let mut f = face;
+        while let Surface::Procedural(p) = own
+            && let Definition::Offset(o) = p.definition()
+        {
+            f = super::flipped(f, o.flip());
+            own = o.base();
+        }
+        f
+    } else {
+        face
+    };
+    // Closure is read once per direction, on the form, as the pin reads it at the face.
     let (closed_u, closed_v) = (
-        closes(source, ParamAxis::U, Tol::Scaled),
-        closes(source, ParamAxis::V, Tol::Scaled),
+        closes(&form, ParamAxis::U, Tol::Scaled),
+        closes(&form, ParamAxis::V, Tol::Scaled),
     );
     let mut owed = vec![Owed::SurfaceClosure];
     let mut current = surface.clone();
@@ -104,8 +211,14 @@ pub fn extend_sides(surface: &Surface, how: ContinueAs, distance: f64) -> Result
             *done = SideGrown::Closed;
             continue;
         }
-        if surface.collapsed_side(side) {
+        let on_form = side_on(side, flip);
+        if form.boundary_collapsed(on_form, 0.0).unwrap_or(false) {
             *done = SideGrown::Collapsed;
+            continue;
+        }
+        // A revolution's `u` turns round its axis: those sides are left.
+        if is_revolution && is_u {
+            *done = SideGrown::AroundAxis;
             continue;
         }
         // Measured at the face: the grown domain with its extent along the side cut back to
@@ -117,10 +230,10 @@ pub fn extend_sides(surface: &Surface, how: ContinueAs, distance: f64) -> Result
         };
         // Natural round an edge row that closes on an ellipse: up to a quarter of the turn
         // the source leaves open there, and said so; a source proved a full turn there
-        // already is closed (the pin's arm, solidcore#3481). Read on the source at the face.
+        // already is closed (the pin's arm, solidcore#3481). Read on the form at the face.
         let mut ask = distance;
         if how == ContinueAs::Natural {
-            match natural_turn(source, face, face, side) {
+            match natural_turn(&form, form_face, form_face, on_form) {
                 Some(Turn::Closed) => {
                     *done = SideGrown::Closed;
                     continue;
@@ -129,7 +242,15 @@ pub fn extend_sides(surface: &Surface, how: ContinueAs, distance: f64) -> Result
                 None => {}
             }
         }
-        match extend_by_distance_at(&current, dom, at, side, ask, how) {
+        let grown = if is_offset {
+            let Some((budget, stop)) = refit.as_mut() else {
+                return Err(not_kind());
+            };
+            extend_offset_by_distance(&current, dom, side, ask, how, budget, stop)
+        } else {
+            extend_by_distance_at(&current, dom, at, side, ask, how)
+        };
+        match grown {
             Ok(ByDistance {
                 extended,
                 to,

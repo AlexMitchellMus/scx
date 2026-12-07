@@ -56119,3 +56119,25 @@ Left in this group, not moved:
 - Pin probe (sheet_on of the parabola sheet, factors 1.5/10): top onto z = 1.5, 0.6 and the leaning plane, side x = 1 onto y = 1.3 build with the closed-form areas scx gives (2.21841, 0.88737, 1.94440, 1.81435); side onto x = 1.3 and top onto x = -5 are the pin's `NoMatingCurve` (the 1.5 factor is short of the ruled run to x = 1.3). scx: NoSection on x = -5 (tested).
 - Cost (op only, instructions:u, main box): top onto z = 1.5 scx 83.9M vs pin 23.6M (3.5x, the traced section and fitted pcurves; `// perf:` at the site, SD row asked); side onto y = 1.3 scx 11.3M vs pin 9.4M (1.2x).
 - Not yet: procedural one-face sheets (needs `extended_in_turn`'s non-NURBS arms), NURBS faces beside other faces or not whole boxes. Dispatch: the pin's only caller is the offset executive's inset at a shell face (`offset_geometry_creation`); scx-offset does not call `mate_sheet_edge` (reported to the coordinator).
+
+## ledger-surface-5 port slice 2 as built (12-06)
+
+- `Surface::extended_in_turn` (pin `surface/extend/sides.rs`), procedural arms -> `scx_surface::extend_sides_over`
+  (partial). It extends a face's box on any surface. A blend is read on its exact net. A revolution or an extrusion is
+  read on its exact NURBS form over the face. An offset is read on its base, flips included, and grows through
+  `extend_offset_by_distance`. The sides of a revolution round its axis are left, as in the pin
+  (`SideGrown::AroundAxis`). The blend's spine-first side order is scx's fixed u spine. A plane's unbounded sides are
+  not needed: analytic kinds are extended by their callers. Left: the pin's arm that turns the revolution of a circle
+  arc as a torus. The final re-measure is not needed, since each extension keeps the net it stands on.
+- `mate_lamina_edge_to_surface` (`brep::p2`, PF1896), continued: one-face blend, revolution and extrusion sheets now
+  take the slice 1 route, with the face box taken from its straight pcurves. A blend is sectioned on its exact net. An
+  offset sheet is refused typed, because an offset's section is not general yet (PF1904 covers the offset dispatch).
+- Tests:
+  - scx-local mate:
+    - `a_procedural_sheet_s_top_mates_with_planes`: a quarter revolution and a quarter extrusion, closed-form areas;
+    - `a_procedural_sheet_s_side_runs_on_its_ruled_extension`: the extrusion's area is (Q + 1)·10, and the
+      revolution's side, which is round the axis, gives NoSection;
+    - `a_blend_sheet_s_end_mates_with_a_plane`: area π·5.5.
+  - scx-local extend: `a_one_face_blend_grows_along_its_spine`, which covers the test-gaps item for a one-face blend
+    sheet through extend_sheet.
+  - scx-surface extend: `procedural_surfaces_extend_on_every_side_in_turn`.
