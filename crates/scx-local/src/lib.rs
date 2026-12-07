@@ -33,6 +33,7 @@
 //! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft), does not run the
 //! result contract (research 78 R11) and fails with the crate's one [`LocalError`].
 
+mod beyond;
 pub mod blend;
 mod crossing;
 mod cvs;
@@ -59,6 +60,7 @@ mod subdivide;
 mod untrim;
 mod wedge;
 
+pub use beyond::{BEYOND_PIECES, beyond_surface, outward_normal};
 pub use crossing::{Resolved, resolve_crossing_loops};
 pub use cvs::{
     FaceNet, FacePoint, NetMoved, NetRefusal, NetUnsupported, REBUILD_MAX_SAMPLES, Rebuilt,

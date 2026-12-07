@@ -445,3 +445,40 @@ fn angle_bound_at_sphere_poles(spread: f64) {
         );
     }
 }
+
+/// PF1782: SolidCraft's lofted tube (a ruled loft through six rounded-rectangle sections,
+/// `perf_loft_tube_union_cylinder`) at its display chord (size × 1e-3) and the display angle.
+/// Its rounded corners bend one way only, and the crude turn rate (the largest curvature
+/// charged to every direction) drew 191 540 triangles; each axis apart it draws 34 288 (the
+/// pin 2 420 on its own build). Every face meshes, no side's corner normals turn past the
+/// angle, and the count stays under sixteen times the pin's.
+#[test]
+fn a_lofted_tubes_rounded_corners_are_not_over_meshed() {
+    let body = scx_record::read_text(
+        include_str!("data/lofted_tube_rounded_corners.txt"),
+        &Document::default(),
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let chord = scx_tess::extent(&body) * 1e-3;
+    let spec = TessSpec::new(Length::from_mm(chord), body.resolution())
+        .unwrap()
+        .with_angle(scx_tess::DISPLAY_ANGLE)
+        .unwrap();
+    let (plan, _) =
+        scx_tess::display_plan(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert!(plan.unmeshed.is_empty(), "{:?}", plan.unmeshed);
+    let mesh = plan.mesh();
+    let most = 2.0 * scx_num::fmath::sin(0.5 * scx_tess::DISPLAY_ANGLE);
+    for (k, n) in mesh.normals.iter().enumerate() {
+        for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+            let g = gap(n[i], n[j]);
+            assert!(g <= most * (1.0 + 1e-9), "triangle {k}: normals {g} apart");
+        }
+    }
+    assert!(
+        mesh.triangles.len() < 16 * 2_420,
+        "{} triangles",
+        mesh.triangles.len()
+    );
+}

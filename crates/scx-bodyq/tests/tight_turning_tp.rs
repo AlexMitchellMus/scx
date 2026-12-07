@@ -17,7 +17,10 @@
 
 use scx_bodyq::tight_body_box;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Draft, EdgeGeom, EdgeShape, RegionId, ShellRecord, VertexRecord};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeShape, FinishCause, RegionId, ShellRecord, StructureCause,
+    Unfinished, VertexRecord,
+};
 use scx_curve::Curve;
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
@@ -38,6 +41,11 @@ fn nurbs(degree: usize, knots: &[f64], pts: &[[f64; 3]], w: Option<Vec<f64>>) ->
 
 /// A wire body of one edge on `curve` over `[lo, hi]`.
 fn wire(curve: &Curve, lo: f64, hi: f64) -> Brep {
+    try_wire(curve, lo, hi).map_err(|u| u.cause).unwrap()
+}
+
+/// [`wire`], the draft's refusal if it has one.
+fn try_wire(curve: &Curve, lo: f64, hi: f64) -> Result<Brep, Box<Unfinished>> {
     let mut d = Draft::new();
     let a = d.add_vertex(VertexRecord::new(curve.point(lo))).unwrap();
     let b = d.add_vertex(VertexRecord::new(curve.point(hi))).unwrap();
@@ -53,10 +61,7 @@ fn wire(curve: &Curve, lo: f64, hi: f64) -> Brep {
     let mut shell = ShellRecord::new(RegionId::OUTSIDE);
     shell.wires.push(e);
     d.add_shell(shell).unwrap();
-    d.finish(&Document::default())
-        .map_err(|u| u.cause)
-        .unwrap()
-        .0
+    d.finish(&Document::default()).map(|(body, _)| body)
 }
 
 fn body_box(body: &Brep) -> Extent3d {
@@ -252,44 +257,27 @@ fn a_curve_that_turns_back_on_its_line_reaches_its_peak() {
     assert!(bx.min().z <= z[4] + 1e-15 && bx.min().z >= z[4] - 3.0 * zone);
 }
 
-/// A clamped quadratic continues past its end knots as its end polynomial piece, and the box of
-/// an edge over such an interval reaches that piece's extremes (closed forms): the quadratic
-/// `(0,0,0), (1,0,1), (2,0,1.2)` on `[0, 1]` has `z = 2t - 0.8t^2`, greatest, 1.25, at
-/// `t = 1.25` over `[0, 2]`; the same points reversed peak at `t = -0.25` over `[-1, 1]`.
+/// PF1769: a clamped quadratic continues past its end knots as its end polynomial piece, but
+/// an edge over an interval past them is refused where it is written, so no box is asked of
+/// one: `(0,0,0), (1,0,1), (2,0,1.2)` on `[0, 1]` over `[0, 2]`, and the same points reversed
+/// over `[-1, 1]`; over the knot range itself the wire finishes.
 #[test]
-fn a_box_past_the_knots_of_one_span_reaches_the_continued_pieces_extremes() {
+fn an_edge_past_the_knots_is_refused_naming_it() {
     let up = [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [2.0, 0.0, 1.2]];
     let c = nurbs(2, &CLAMPED, &up, None);
-    assert_top("past the last knot", &c, 0.0, 2.0, 1.25);
+    let refused = |c: &Curve, lo, hi| match try_wire(c, lo, hi) {
+        Err(u) => matches!(
+            u.cause,
+            FinishCause::Structure(StructureCause::EdgeOutsideDomain { .. })
+        ),
+        Ok(_) => false,
+    };
+    assert!(refused(&c, 0.0, 2.0));
+    assert!(try_wire(&c, 0.0, 1.0).is_ok());
     let down = [[2.0, 0.0, 1.2], [1.0, 0.0, 1.0], [0.0, 0.0, 0.0]];
     let c = nurbs(2, &CLAMPED, &down, None);
-    assert_top("before the first knot", &c, -1.0, 1.0, 1.25);
-}
-
-/// The two-span curve (knots `0, 0, 0, 1, 2, 2, 2`, `x = t`, `z = 1 - t - t^2` on `[0, 1]` and
-/// `z = -1 - 3s + s^2`, `s = t - 1`, on `[1, 2]`; Bezier values of z `1, 1/2, -1` then
-/// `-1, -5/2, -3`, so the controls are z `1, 1/2, -5/2, -3` at x `0, 1/2, 3/2, 2`): over
-/// `[-1, 3]` each end piece continues, z greatest, 1.25, at `t = -0.5` and least, -3.25, at
-/// `t = 2.5`. The curve itself evaluates there (`z(-0.5) = 1.25`), but the box found 1.00001
-/// and -3.00001: the single-span cases above reach their continued peaks.
-#[test]
-#[ignore = "bug: the tight box of an edge past the domain of a multi-span NURBS curve cuts the end pieces' continuations"]
-fn a_box_past_the_knots_of_two_spans_reaches_each_continued_extreme() {
-    let two = [
-        [0.0, 0.0, 1.0],
-        [0.5, 0.0, 0.5],
-        [1.5, 0.0, -2.5],
-        [2.0, 0.0, -3.0],
-    ];
-    let c = nurbs(2, &[0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0], &two, None);
-    assert_eq!((c.point(-0.5).z, c.point(2.5).z), (1.25, -3.25));
-    assert_top("first piece continued", &c, -1.0, 3.0, 1.25);
-    let (bx, zone) = boxed(&c, -1.0, 3.0);
-    assert!(
-        bx.min().z <= -3.25 + 1e-12 && bx.min().z >= -3.25 - 3.0 * zone,
-        "{}",
-        bx.min().z
-    );
+    assert!(refused(&c, -1.0, 1.0));
+    assert!(try_wire(&c, 0.0, 1.0).is_ok());
 }
 
 /// A coil's edge as the helix sweep makes it (PF1689): a rational quadratic of many arcs,
