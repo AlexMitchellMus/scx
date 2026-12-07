@@ -1101,7 +1101,11 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 /// RD14, RD15) is noted on the operation, and the result records it owing
 /// [`Owed::PinRetry`] (`scx_brep::op::record_owed`), its warnings joined to the report's.
 ///
-/// Where rounds of both convexities meet ([`CornerEvent::Mixed`], row `BL11`) the blend is
+/// Where rounds of both convexities meet and every such corner is the pin's concave N x N
+/// corner (every edge at the vertex blended, [`CornerRoute::ConcaveNxN`]) with at most one
+/// convex round, the blend is one pass, as the pin's one call (row `PF1712`). At any other
+/// such corner
+/// ([`CornerEvent::Mixed`], row `BL11`) the blend is
 /// two passes: the concave edges of `asks` on `body`, then the convex ones on that body, each
 /// pass's corners of one convexity; the changes are the two passes' composed
 /// ([`Changes::then`]), and each [`MadeFace`] names the chain and the ask of the plan of
@@ -4066,6 +4070,24 @@ fn passes(
             });
         }
     }
+    // the pin's concave N x N corner (`SmFilletCorner::Create`'s `ConcaveNByN`, row PF1712):
+    // where every Mixed corner is one whose two alike rounds are concave, the pin blends
+    // every round in its one call and fills each such corner with its patch; chosen up front
+    // from the plan, never after a refusal. Two convex rounds there keep BL11's passes, where
+    // BL32 wraps the convex round around the concave one (its closed-form truth)
+    if concave_pair_corners(plan, routes)
+        && let Some(routes) = one_pass(plan, asks, routes)
+    {
+        let (out, changes, made, fills) = once(body, plan, asks, &routes, opts, budget, cx)?;
+        return Ok(Blended::new(
+            {
+                let report = reported(&out, budget.used());
+                Done::new(out, changes, report)
+            },
+            made,
+            fills,
+        ));
+    }
     // a mixed corner (row BL11): the concave rounds first, then the convex ones on that
     // body, so each pass's corners are of one convexity; the edges kept their ids
     let (concave, convex) = split_by_bend(plan, asks);
@@ -4284,6 +4306,24 @@ fn off_section(
         }
     }
     None
+}
+
+/// Whether at every Mixed corner of `plan` at most one blended edge is convex (row `PF1712`):
+/// at a concave N x N corner the two alike rounds are then the concave ones, and BL11's
+/// convex pass would end the convex round at a smooth vertex where no wrap (row `BL32`)
+/// can take it. Work: topology.
+fn concave_pair_corners(plan: &Plan, routes: &[(VertexId, CornerRoute)]) -> bool {
+    plan.corners()
+        .iter()
+        .zip(routes)
+        .filter(|(_, (_, r))| *r == CornerRoute::Built(CornerEvent::Mixed))
+        .all(|(c, _)| {
+            c.blended()
+                .iter()
+                .filter(|&&e| corner::bend_of(plan, e) == Some(Bend::Convex))
+                .count()
+                <= 1
+        })
 }
 
 /// `routes` with each Mixed corner of `plan` routed as the pin's concave N x N corner
