@@ -42,6 +42,7 @@ pub mod t_booleans;
 pub mod t_btree;
 pub mod t_cadir_replay;
 pub mod t_cell_grid;
+pub mod t_chamfer_fits;
 pub mod t_curve;
 pub mod t_curve_query;
 pub mod t_curve_surface;

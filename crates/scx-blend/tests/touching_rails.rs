@@ -214,7 +214,12 @@ fn a_boss_round_touching_the_pocket_floor_round_builds_on_every_side() {
                     // the touch is proved the only one; where the bands overlap, the two
                     // rails also cross inside the run, past the reach of the touch, so the
                     // touch is not proved and the body owes it, there
-                    let owes = owed(&b);
+                    // the two rounds' rails meet at the touch, so the band test reads them at
+                    // its samples and the pieces' middles (row PF1970): they may owe RailBand
+                    let owes: Vec<_> = owed(&b)
+                        .into_iter()
+                        .filter(|o| o.0 != Owed::RailBand)
+                        .collect();
                     if d < 0.0 {
                         assert!(
                             matches!(&owes[..], [(Owed::RailMeetings, Some(p))]
@@ -301,13 +306,17 @@ fn flat_touch(half: f64) -> (Vec<(Owed, Option<Point3>)>, usize) {
 
 #[test]
 fn a_touch_too_flat_to_prove_is_owed_by_the_finished_body() {
-    let (owed, warnings) = flat_touch(18.0);
+    let (all, warnings) = flat_touch(18.0);
+    // one warning for each thing owed
+    assert_eq!(warnings, all.len());
+    // the rails meet at the touch, so the band test reads them at samples (row PF1970): they
+    // may owe RailBand
+    let owed: Vec<_> = all.into_iter().filter(|o| o.0 != Owed::RailBand).collect();
     // the full round's run-out is decided up front (row PF1204): no retry is owed
     let [(Owed::RailMeetings, Some(p))] = owed[..] else {
         panic!("{owed:?}");
     };
     assert!((p - Point3::new(19.0, 0.0, 3.0)).length() <= 1e-4, "{p:?}");
-    assert_eq!(warnings, 1);
 }
 
 /// The rails' nearest samples are away from the touch here, so the search misses it (as it did

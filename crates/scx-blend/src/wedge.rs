@@ -26,7 +26,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::interval::{Ivl, round_up};
+use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
@@ -302,7 +302,8 @@ pub(crate) fn unfolded_wedge(narrowest: f64, setbacks: [f64; 2], widest: f64, ma
     narrowest.max(least.min(widest))
 }
 
-/// A piece of an edge's parameter with the lower end of its enclosed wedge cosine.
+/// A piece of an edge's parameter with the lower end of its enclosed key (the wedge's
+/// cosine for [`widest_wedge`], its negation for [`narrowest_wedge`]).
 struct Piece {
     lo: f64,
     a: f64,
@@ -324,7 +325,7 @@ impl PartialOrd for Piece {
 }
 
 impl Ord for Piece {
-    // the lowest cosine first: the widest wedge
+    // the lowest key first: the widest wedge, or the narrowest
     fn cmp(&self, other: &Self) -> Ordering {
         other.lo.total_cmp(&self.lo)
     }
@@ -355,16 +356,62 @@ pub(crate) fn widest_wedge(
     clear: &dyn Fn(f64) -> bool,
     budget: &mut Budget,
 ) -> Result<f64, TraceError> {
+    let bound_of = |lo: f64| round_up(fmath::acos(lo.max(-1.0))).min(std::f64::consts::PI);
+    let least = least_key(body, e, 1.0, gap, &|lo| clear(bound_of(lo)), budget)?;
+    Ok(bound_of(least))
+}
+
+/// The narrowest wedge between the faces of edge `e` anywhere along it, proved: a lower bound
+/// on every wedge read along it ([`widest_wedge`]'s search on the cosine's upper ends, the
+/// highest first, halved until within `gap` of the greatest cosine enclosed at a single
+/// parameter or until [`MAX_PIECES`]; rounded down).
+///
+/// # Errors
+///
+/// [`TraceError::WedgeUnbounded`] for an edge without two pcurve uses, or one whose greatest
+/// cosine is not enclosed below 1; the budget's (one unit per enclosure).
+pub(crate) fn narrowest_wedge(
+    body: &Brep,
+    e: EdgeId,
+    gap: f64,
+    budget: &mut Budget,
+) -> Result<f64, TraceError> {
+    let least = least_key(body, e, -1.0, gap, &|_| false, budget)?;
+    Ok(round_down(fmath::acos((-least).min(1.0))).max(0.0))
+}
+
+/// The least of `sign` times the wedge's cosine along edge `e`, enclosed from below (the
+/// search [`widest_wedge`] documents, on the cosine for `sign` 1 and on its negation for
+/// `sign` -1); `clear` of a piece's lower end stops the halving.
+///
+/// # Errors
+///
+/// As [`widest_wedge`]: the least is not enclosed above -1.
+fn least_key(
+    body: &Brep,
+    e: EdgeId,
+    sign: f64,
+    gap: f64,
+    clear: &dyn Fn(f64) -> bool,
+    budget: &mut Budget,
+) -> Result<f64, TraceError> {
     let unbounded = TraceError::WedgeUnbounded { edge: e };
     let sides = Sides::of(body, e)?;
     let [t0, t1] = sides.t;
-    let mut cos_over = |a: f64, z: f64| sides.cos_over(a, z, budget);
-    let bound_of = |lo: f64| round_up(fmath::acos(lo.max(-1.0))).min(std::f64::consts::PI);
-    // the least cosine proved at one parameter: an upper bound on the least of all
-    let mut most = cos_over(0.5 * (t0 + t1), 0.5 * (t0 + t1))?.hi;
+    let mut key_over = |a: f64, z: f64| {
+        sides.cos_over(a, z, budget).map(|c| {
+            if sign > 0.0 {
+                c
+            } else {
+                Ivl::new(-c.hi, -c.lo)
+            }
+        })
+    };
+    // the least key proved at one parameter: an upper bound on the least of all
+    let mut most = key_over(0.5 * (t0 + t1), 0.5 * (t0 + t1))?.hi;
     let mut pieces = BinaryHeap::new();
     pieces.push(Piece {
-        lo: cos_over(t0, t1)?.lo,
+        lo: key_over(t0, t1)?.lo,
         a: t0,
         z: t1,
     });
@@ -374,26 +421,26 @@ pub(crate) fn widest_wedge(
         };
         let m = 0.5 * (piece.a + piece.z);
         // halved while it is past the gap, its bound not yet clear, and its middle splits it
-        let open = most - piece.lo > gap && !clear(bound_of(piece.lo));
+        let open = most - piece.lo > gap && !clear(piece.lo);
         if !(open && piece.a < m && m < piece.z) {
             pieces.push(piece);
             break;
         }
-        most = most.min(cos_over(m, m)?.hi);
+        most = most.min(key_over(m, m)?.hi);
         for (a, z) in [(piece.a, m), (m, piece.z)] {
             pieces.push(Piece {
-                lo: cos_over(a, z)?.lo,
+                lo: key_over(a, z)?.lo,
                 a,
                 z,
             });
         }
     }
     let least = pieces.iter().fold(f64::INFINITY, |l, p| l.min(p.lo));
-    // a cosine not enclosed above -1 leaves the wedge unbounded below pi
+    // a key not enclosed above -1 leaves the wedge unbounded (below pi, or above 0)
     if !(least.is_finite() && least > -1.0) {
         return Err(unbounded);
     }
-    Ok(bound_of(least))
+    Ok(least)
 }
 
 /// An edge's two faces as [`widest_wedge`] and [`narrowest_station`] enclose them: each
@@ -743,6 +790,15 @@ mod tests {
             (narrowest.to_degrees() - 90.0).abs() < 1e-3,
             "the station {}",
             narrowest.to_degrees()
+        );
+        // the proved ends (`narrowest_wedge`, `widest_wedge`): at most the station's and at
+        // least the middle's wedge, each within the search's gap of them
+        let lo = super::narrowest_wedge(&body, e, 1e-9, &mut budget).unwrap();
+        assert!(lo <= narrowest && narrowest - lo < 1e-4, "{lo} {narrowest}");
+        let hi = super::widest_wedge(&body, e, 1e-9, &|_| false, &mut budget).unwrap();
+        assert!(
+            hi.to_degrees() >= middle && hi.to_degrees() - middle < 1e-2,
+            "{hi} {middle}"
         );
     }
 

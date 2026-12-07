@@ -487,7 +487,11 @@ pub(crate) fn band_width_bound(band: &FaceRail, run: &[RunEdge<'_>]) -> Option<f
 /// between that blend's rail `band` and its run `run` (its edge and the edges of its tangent
 /// chain that meet it).
 ///
-/// The pin's samples: `rail` at fifteen points, its sixteenths. For each sample `p`:
+/// The pin's samples: `rail` at fifteen points, its sixteenths, and (#18178, row `PF1970`)
+/// the middle of each piece of the rail between consecutive `cuts`, the parameters on `rail`
+/// where it meets `band` ([`meetings`]; the pin cuts at the rails' `curve_crossings`), so a
+/// piece that dips into the band between two samples is read at its deepest stretch. For
+/// each sample `p`:
 /// - `e` is `p`'s foot on the run. Where it is at an end of the run that is not an end of the
 ///   band's own edge (`own`: its two ends, `None` for a closed edge), `p` is beside the band,
 ///   not across it (#18563). Where it is at an end of the band's own edge and the band's
@@ -515,6 +519,7 @@ pub(crate) fn rail_in_band(
     band: &FaceRail,
     run: &[RunEdge<'_>],
     own: Option<[Point3; 2]>,
+    cuts: &[f64],
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -550,11 +555,28 @@ pub(crate) fn rail_in_band(
         return Ok(Vec::new());
     }
     let over = rail.over();
+    // the pin's samples, and (#18178) the middle of each piece of the rail between the
+    // points where it meets the band's rail
+    let mut at: Vec<f64> = (1..BAND_SAMPLES)
+        .map(|s| over.min() + over.length() * (f64::from(s) / f64::from(BAND_SAMPLES)))
+        .collect();
+    if !cuts.is_empty() {
+        let mut ends = vec![over.min()];
+        ends.extend(
+            cuts.iter()
+                .copied()
+                .filter(|&t| t > over.min() && t < over.max()),
+        );
+        ends.push(over.max());
+        ends.sort_by(f64::total_cmp);
+        at.extend(ends.windows(2).filter_map(|w| match *w {
+            [lo, hi] if lo < hi => Some(0.5 * (lo + hi)),
+            _ => None,
+        }));
+    }
     let mut inside = Vec::new();
-    for s in 1..BAND_SAMPLES {
-        let p = rail
-            .curve()
-            .point(over.min() + over.length() * (f64::from(s) / f64::from(BAND_SAMPLES)));
+    for t in at {
+        let p = rail.curve().point(t);
         let Some((j, foot_p)) = on_run(p, budget)? else {
             continue;
         };
@@ -1830,7 +1852,7 @@ mod tests {
         let read = |a: &FaceRail| {
             let mut budget = scx_num::budget::Budget::unlimited();
             let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
-            rail_in_band(a, &band, &run, own, 1e-6, &mut budget, &Stop::new())
+            rail_in_band(a, &band, &run, own, &[], 1e-6, &mut budget, &Stop::new())
                 .ok()
                 .unwrap()
         };
@@ -1840,6 +1862,52 @@ mod tests {
         assert!(inside.iter().all(|x| x.past_end.is_none()));
         assert!(read(&line(p(20.0, 3.0), p(80.0, 3.0))).is_empty());
         assert!(read(&line(p(110.0, 1.0), p(150.0, 1.0))).is_empty());
+    }
+
+    /// The pin's crossing pieces (#18178): an arc of radius 10 about `(50, 11.98)` dips 0.02
+    /// into the band between the rail at y = 2 and its edge at y = 0, over a stretch shorter
+    /// than the samples' spacing, so the fifteen samples (which straddle the dip, 0.1 either
+    /// side of its middle) miss it. With the arc cut where it meets the band's rail (its
+    /// crossings, `acos 0.998` either side of its lowest point), the middle of the piece
+    /// between them is inside, 0.02 past the rail. An arc about `(50, 12)` touching the rail at
+    /// its lowest point, cut there, is inside nowhere: each piece's middle lies outside the
+    /// band, so a tangent touch is on the band's edge, not across it.
+    #[test]
+    fn a_dip_between_the_samples_is_found_at_the_middle_of_its_piece() {
+        use core::f64::consts::PI;
+        let edge = Curve::Line(Line::new(p(0.0, 0.0), Vec3::new(100.0, 0.0, 0.0)).unwrap());
+        let run = edge_run(&edge);
+        let band = line(p(0.0, 2.0), p(100.0, 2.0));
+        let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
+        let arc_about = |cy: f64| {
+            let frame = Frame::new(
+                p(50.0, cy),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let c =
+                Curve::Circle(Circle::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap());
+            // sixteenths 0.2 apart, the lowest point (3 pi / 2) halfway between two
+            rail(c, 1.5 * PI - 1.1, 1.5 * PI + 2.1)
+        };
+        let read = |a: &FaceRail, cuts: &[f64]| {
+            let mut budget = scx_num::budget::Budget::unlimited();
+            rail_in_band(a, &band, &run, own, cuts, 1e-6, &mut budget, &Stop::new())
+                .ok()
+                .unwrap()
+        };
+        let dip = arc_about(11.98);
+        assert!(read(&dip, &[]).is_empty());
+        let half = scx_num::fmath::acos(0.998);
+        let inside = read(&dip, &[1.5 * PI - half, 1.5 * PI + half]);
+        let [x] = &inside[..] else {
+            panic!("{}", inside.len());
+        };
+        assert!((x.point - p(50.0, 1.98)).length() < 1e-12, "{:?}", x.point);
+        assert!((x.width - 2.0).abs() < 1e-12, "{}", x.width);
+        let touch = arc_about(12.0);
+        assert!(read(&touch, &[1.5 * PI]).is_empty());
     }
 
     /// The pin's past-end band (#18563, `inside_band_past_run_end`): where the band's rail
@@ -1855,7 +1923,7 @@ mod tests {
         let band = line(p(0.0, 2.0), p(120.0, 2.0));
         let read = |a: &FaceRail, own: Option<[Point3; 2]>| {
             let mut budget = scx_num::budget::Budget::unlimited();
-            rail_in_band(a, &band, &run, own, 1e-6, &mut budget, &Stop::new())
+            rail_in_band(a, &band, &run, own, &[], 1e-6, &mut budget, &Stop::new())
                 .ok()
                 .unwrap()
         };
