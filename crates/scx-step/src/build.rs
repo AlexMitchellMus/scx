@@ -39,6 +39,9 @@ use crate::skeleton::{boolean, get, reference, refs, wrong};
 use crate::{FacePlan, ImportedBody, ReadOptions, ShellPlan, SolidOrSheet, StepError, read};
 
 mod slivers;
+mod voids;
+
+use voids::Voids;
 
 type Result<T> = core::result::Result<T, BuildError>;
 
@@ -74,8 +77,81 @@ struct Reading<'a> {
 /// cannot be oriented, or records that do not finish; [`BuildError::Cancelled`] where
 /// `cx.stop` was set before the build ended.
 pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
-    let (body_out, parts) = run(ex, body, cx, None)?;
+    if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
+        return exterior(ex, body, keep, cx);
+    }
+    let left = without_flat_voids(ex, body, *cx.doc);
+    let (body, flat) = left
+        .as_ref()
+        .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
+    let (body_out, mut parts) = run(ex, body, cx, None)?;
+    parts.notes.splice(0..0, flat.iter().copied());
     finished(body, body_out, parts, None, cx)
+}
+
+/// The faces of a solid whose doubled triangle voids reach outside it that are kept as a
+/// sheet ([`Voids::exterior_facets`]); `None` for any other body.
+fn exterior_facets(ex: &Exchange, body: &ImportedBody, doc: Document) -> Option<BTreeSet<u64>> {
+    if body.kind != SolidOrSheet::Solid || body.shells.len() < 2 {
+        return None;
+    }
+    Voids::new(ex, body, allowance_of(doc, body)).exterior_facets(body)
+}
+
+/// The faces `keep` of `body` ([`exterior_facets`]) as a sheet, each face on edges and
+/// vertices of its own: the file does not say how its triangles join, and a side may have
+/// more than two uses (the pin's `finish_exterior_facets`).
+fn exterior(
+    ex: &Exchange,
+    body: &ImportedBody,
+    mut keep: BTreeSet<u64>,
+    cx: &mut Cx<'_>,
+) -> Result<Built> {
+    let faces = keep.len();
+    // Each face once, the first time the body lists it.
+    let sheets = exploded(body, |f| keep.remove(&f.entity));
+    let join = allowance_of(*cx.doc, body);
+    let (out, mut parts) = run(ex, &sheets, cx, Some(join))?;
+    parts.notes.push(Note::ExteriorVoidsKept {
+        body: body.entity,
+        faces,
+    });
+    finished(&sheets, out, parts, None, cx)
+}
+
+/// `body` without its voids that enclose no volume ([`Voids::flat`]), with a note for each;
+/// `None` where it has none.
+fn without_flat_voids(
+    ex: &Exchange,
+    body: &ImportedBody,
+    doc: Document,
+) -> Option<(ImportedBody, Vec<Note>)> {
+    if body.kind != SolidOrSheet::Solid || body.shells.len() < 2 {
+        return None;
+    }
+    let flat = Voids::new(ex, body, allowance_of(doc, body)).flat(body);
+    if flat.is_empty() {
+        return None;
+    }
+    let notes = flat
+        .iter()
+        .filter_map(|&k| body.shells.get(k))
+        .map(|s| Note::FlatVoidLeftOut { shell: s.entity })
+        .collect();
+    let shells = body
+        .shells
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| !flat.contains(k))
+        .map(|(_, s)| s.clone())
+        .collect();
+    Some((
+        ImportedBody {
+            shells,
+            ..body.clone()
+        },
+        notes,
+    ))
 }
 
 /// [`build`], and where the file's own topology leaves the body open, closes it through
@@ -115,9 +191,14 @@ pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -
 /// The body as one sheet per face, sewn at its allowance.
 fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
     let join = allowance_of(*cx.doc, body);
+    let left = without_flat_voids(ex, body, *cx.doc);
+    let (body, flat) = left
+        .as_ref()
+        .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
     let sheets = exploded(body, |_| true);
     let (exploded, parts) = run(ex, &sheets, cx, Some(join))?;
-    let (sewn, parts, report) = sew(&exploded, parts, body.kind, join, cx)?;
+    let (sewn, mut parts, report) = sew(&exploded, parts, body.kind, join, cx)?;
+    parts.notes.splice(0..0, flat.iter().copied());
     finished(body, sewn, parts, Some(report), cx)
 }
 

@@ -77,7 +77,9 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+
+use crate::balance::{Balance, scaled};
 
 use crate::certificate::{Analytic, Local, Placed, Proof, prove};
 use crate::common::Axes;
@@ -227,7 +229,10 @@ pub fn recognize(
     let acc = accuracy.length().mm();
     match &restricted {
         Surface::Cone(c) => Ok(Some(cone(c, over, acc))),
-        Surface::Nurbs(n) => nurbs(&restricted, n, over, acc, budget, stop),
+        Surface::Nurbs(n) => match level(n) {
+            Some(l) => nurbs(&Surface::Nurbs(l.clone()), &l, over, acc, budget, stop),
+            None => nurbs(&restricted, n, over, acc, budget, stop),
+        },
         _ => Ok(Some(Recognized {
             surface: restricted,
             deviation: Length::ZERO,
@@ -275,6 +280,11 @@ pub fn candidates(
     let Surface::Nurbs(n) = &restricted else {
         return Ok(Vec::new());
     };
+    let levelled = level(n).map(Surface::Nurbs);
+    let restricted = levelled.unwrap_or(restricted);
+    let Surface::Nurbs(n) = &restricted else {
+        return Ok(Vec::new());
+    };
     let Some(norm) = normalised(n) else {
         return Ok(Vec::new());
     };
@@ -318,6 +328,39 @@ pub fn candidates(
         }
     }
     Ok(out)
+}
+
+/// `n` with its weights levelled along each direction that is one Bezier span
+/// ([`crate::balance`], row `PF1835`): the same surface on the same knots and domain, its pace
+/// along that direction no longer crushed toward one end, so the samples spread over it and
+/// the certificate reads a level weight form. `None` where nothing changes: a polynomial or
+/// periodic surface, level weights, or a scaling that would not be exact.
+fn level(n: &NurbsSurface<3>) -> Option<std::sync::Arc<NurbsSurface<3>>> {
+    let weights = n.weights()?;
+    if n.period(ParamAxis::U).is_some() || n.period(ParamAxis::V).is_some() {
+        return None;
+    }
+    let (rows, cols) = (weights.nrows(), weights.ncols());
+    let may = [
+        rows == n.degree(ParamAxis::U) + 1,
+        cols == n.degree(ParamAxis::V) + 1,
+    ];
+    let b = Balance::of((rows, cols), may, |i, j| weights.get(i, j).copied())?;
+    let mut scaled_weights = Vec::with_capacity(rows * cols);
+    for i in 0..rows {
+        for j in 0..cols {
+            scaled_weights.push(scaled(*weights.get(i, j)?, b.at(i, j)?)?);
+        }
+    }
+    let w = Net::new(rows, cols, scaled_weights).ok()?;
+    NurbsSurface::new(
+        n.knot_vector(ParamAxis::U).clone(),
+        n.knot_vector(ParamAxis::V).clone(),
+        n.points().clone(),
+        Some(w),
+    )
+    .ok()
+    .map(std::sync::Arc::new)
 }
 
 /// The normalisation of `n`'s control box: its centre and diagonal; `None` for a box of no

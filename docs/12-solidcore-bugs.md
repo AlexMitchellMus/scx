@@ -396,6 +396,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-blend/tests/cap_on_end_face.rs`, `crates/scx-blend/tests/short_end.rs` (`either_side_of_an_upright_side`), `crates/scx-blend/tests/pin_fixes_ng11.rs` (`a_round_on_a_notch_sides_chamfered_lower_edge_ends_on_the_squarer_wall_either_side`); research 88, "PF922 as built" and "ledger-blend-1 slice 2".
 - Seen: current pin.
 
+### `turned-back-end-by-curve-kind`
+
+**Where a round's rail runs past its end face's edge into a lobe of its face under a smooth rising face, whether the end is cut on the end face's plane or carried across the rising face depends on the curve kind of the face's edge at the end, not on the geometry.**
+
+- Input: #3462's slot beside a rounded riser (`crates/scx-blend/tests/end_short_of_face.rs`): a 16 x 5 x 8 box with a 3 x 5 x 2.5 riser whose foot is rounded 2 (concave), and a slot whose wall x = -10.4505 leaves a 0.4505 strip of top before that round. The slot wall's front edge is rounded `r`. Past 0.4505 the front rail crosses the strip's front edge line past its end W = (-10, 48, 8), inside the front face's lobe under the foot round.
+- solidcore's #15767 end (`rail_passes_side_edge_end`) ends the rail there and cuts the round on the end face's plane. That is the end its test of #15767 case 2 holds as right. It applies only where it proves every edge of the face clear of the segment from W to the rail's end, and it proves only lines and B-splines. Here the front face's edge at W is the foot round's arc, a circle, so it is not proved, and the pin carries the cut across the foot round (#23834). It takes 1.717029418 at r = 1, a sliver of 2.147e-4 more. Its #3462 test holds that as right. In #15767 case 2 the same edge is a plane-torus spline, proved, and it builds the plane cut. Both are sound solids. Which one it builds turns on the curve kind alone.
+- scx proves every curve kind by interval enclosures (`scx_blend::turned_back`), so it ends on the end face's plane in both: (1 - pi/4) r^2 along the edge's height 8, 1.716814693 at r = 1. The pin's `refuse_end_short_of_its_face` refuses a case like this as too large, where its global merge cannot cut the face. scx needs no such refusal.
+- Evidence: `crates/scx-blend/tests/end_short_of_face.rs`, `a_round_whose_end_rail_runs_past_its_end_faces_edge_ends_on_the_end_faces_plane`; the pin's `blend_room.rs` #3462 test and `tangent_rollover.rs` #15767 tests; research 88, "ledger-blend-1 slice 3".
+- Seen: current pin.
+
 ### `blend-end-through-a-hollow-crosses-itself`
 
 **A chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.**
@@ -1952,6 +1962,23 @@ Evidence: as above.
 - scx (ruled 12-07, PF1831, not built yet): the mesh is to record its coordinate accuracy (binary STL: half an f32 ulp of its largest coordinate), and the cap and flat tests and the axis votes are to use it.
 
 Evidence: scx-mesh tests/crossed.rs; research 88 "mesh-bores1 slice 1 as built" and the PF1831 slice.
+
+### `iges-knot-reduce-averages-unsupported-lines`
+
+**The pin's IGES knot correction moves a spline's joint by however far its unsupported control points lie.** `nurbs::iges::correct_dir` (`N_IgesCorrectCrvKnots`, `N_IgesCorrectSrfKnots`) reduces an interior knot of multiplicity `degree + 1 + k` to `degree` by replacing the `k + 2` control points (lines, for a surface) around it with their mean. The `k` middle ones have basis functions whose knots are all the one value: they have no support and never reach the spline. Averaging them in moves the joint by up to their distance from it, with no bound and no accuracy check.
+- The truth: the spline as written is the one its supported points define; dropping the `k` points and `k` knot copies leaves it unchanged, with a break of `degree + 1` whose two sides are the written ones.
+- The pin: by reading (no probe run), a linear curve with knots `[0, 0, 1, 1, 1, 2, 2]` and points `(0,0,0), (1,0,0), (5,1,0), (1,0,0), (1,1,0)` becomes knots `[0, 0, 1, 2, 2]` and points `(0,0,0), (7/3,1/3,0), (1,1,0)`: its joint moves to the mean of the three middle points, 1.37 from `(1, 0, 0)`, where the written curve turns.
+- scx (ruled 12-07, ledger-nurbs-surface-1 slice 3): `scx_step::geom::breaks::join` drops the unsupported lines exactly, then joins the break by PF1637's rule (the mean of the two sides within the record accuracy, its bound reported; farther apart, the typed `Multiplicity` refusal).
+
+Evidence: scx-step `geom::breaks::tests::lines_without_support_are_dropped_exactly`, `geom::tests::rows_without_support_are_dropped_and_the_break_joins_exactly`, `a_curve_line_without_support_is_dropped`; research 88 "ledger-nurbs-surface-1 port slice 3 as built".
+
+### `surface-weight-range-refuses-reweighted-quadric`
+
+**The pin refuses a rational surface by its weights' range, though a reweighting changes only its pace.** A STEP solid of three faces (two planes and a side written as the exact rational B-spline of the cylinder radius 5, height 10), the side's weights at `v = 0` scaled by `sqrt(R)` and at `v = 10` by `1 / sqrt(R)`: the pin (goldens `build_rust` on `solidcore_step_export::import`) builds it at `R = 1` and `1e2` (3 faces, stitched, one solid), and from `R = 1e4` (and at `1e6`, `1e10`, `1e15`) makes only the two planes, the side failing with status 1001 (`weights_are_valid`: a weight outside `[1e-3, 100]`), so no solid.
+- The truth: a weight scale along a direction of one Bezier span is a Mobius reparametrisation; the side is the cylinder for every `R > 0`, the solid's volume `250 pi`.
+- scx (row `PF1835`, step-reweight1 slice 1): builds the solid as the cylinder for every `R` from `1e2` to `1e17` (the file's number limit stops `1e20`), volume `250 pi`, recognition levelling the weights exactly (powers of two) first. `scx-step analytic::a_reweighted_cylinder_is_built_as_the_cylinder`.
+
+Evidence: pin probe (step-reweight1, 303f928276), research 88 "step-reweight1 slice 1 as built".
 
 ## Fixed in solidcore
 
