@@ -57998,3 +57998,73 @@ Test, ledger and docs only (no CI; clippy and fmt run locally).
 - Case: the triangular prism under the patch dipped 4, shelled 2.5 open at the bottom (fold radius 2.42 at (10, 7.3), in the face's box, off the triangle; inradius 2.93): refused `WallTooThin { room: 2.42 }` -> builds to the closed form. The ignored test was re-aimed: LO9's dip 2 at wall 3 is past the triangle's inradius (no cavity; it now refuses `TopologyChanges`), so `a_shell_under_a_dip_in_the_face_box_but_off_the_face_builds` runs dip 4 at 2.5. Unit test `procedural::offset::tests::a_fold_off_the_face_region_is_passed_over` (whole box refuses with radius 2.95 off the triangle; over the triangle certified and `on_region`; a region that places nothing refuses as the whole box).
 - Cost (instructions:u, test binary, one core, slice 1 tip vs slice 2): the new case 0.14G refused -> 382.1G built (pin not measured: a synthetic input with no pin probe); deep dip 298.5G -> 298.3G; patch-that-bends 373.8G -> 373.7G; open NURBS face 12.33G -> 12.33G.
 - sampled: none new (`largest_wall` keeps Owed::FoldWall, now over the face only). retries: none. slow-downs: none measured on the cases that built before; the new built case's cost is all new work (a refusal before). solidcore bugs: none.
+
+### ledger-blend-30 port slice 1 as built (12-06)
+
+- `calc_end_cap_edges` on a plain NURBS side face (test gap BCE3-4): a block whose roof is a cubic carried along `x` (a NURBS face), its front top line rounded alone, running on at `x = 10` into an arc that bulges out (the End at a smooth vertex). The cap plane `x = 10` holds the front wall's upright edge and cuts the roof in the cubic itself, so the spoke on the roof is the general section of the NURBS face (`corner::section_spoke`). Test `run_out::a_smooth_end_capped_across_a_nurbs_roof_matches_the_pin`: the route is `End(AtSmooth)`, counts `[9, 20, 13]`, the roof spoke bows off its chord, and the volume is the pin's to 1e-9 at r 1 and 2 (the pin, probed at 303f928276 through `solidcore_ops::blend`, builds 4943.517644260078 and 4939.641575209888; an independent quadrature of the constant section `10 A(r)` gives 4943.5176442547 and 4939.6415751890). Row moved to ported.
+- `calc_end_edge_geom`: its own body was already mapped branch by branch (bc-ends3 slice 4, ledger-blend-7 slice 1). What is left sits in its callees, which keep their own rows (`end_rail_on_rolled_edge_end`, `cap_end_whose_rail_misses_side_edge`). Row moved to ported.
+- Probe note: with the arc bulging inward (a convex run-on) the same round runs on through the arc wall as a global-merge cut, not a cap. scx matches the pin there too (2e-14 relative at r 2, 3 and 4), but that case is not added as a test.
+- sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none. pin-shape: none.
+## ledger-blend-32 port slice 1 as built (12-06): PF1926 closed, slab caps read as NURBS planes
+
+- `run_out::slab_is_prism -> scx_blend::carry_on::slab_is_prism` (now whole): a cap is read as the pin reads it
+  (`carried_face::plane_normal`, planar within the approximation tolerance), so a NURBS face proved a plane by
+  `flat::Flats::plane` is a cap, not `Surface::Plane` only. Test
+  `carry_on::tests::caps_written_as_nurbs_planes_are_read_as_their_planes` (cube with top and bottom as the NURBS
+  images of their planes is a prism along z, not along a tilted slab; main read it as no prism).
+- `straight_wedge::straight_wedge` partial -> ported. The rest LB23-2 left (the groove top written as NURBS beside
+  its chamfer arc, not flattened because `flatten` re-meets curved edges with no proved bound) is beyond the pin:
+  a pin probe on 303f928276 (grooved block, top or front face rewritten in the record as a degree-1 spline) refuses
+  both NURBS variants `TooLarge` at the edges' middle for chamfer 0.5 and round 1, where the plane top builds.
+  scx keeps its typed `Unrolled` refusal (parity), asserted by
+  `carry_on::a_groove_top_written_as_a_nurbs_plane_keeps_its_refusal_as_the_pins`. The flattening of curved edges
+  is PF1941 (tier X). LB23-2's front-as-NURBS build is likewise beyond the pin (matches truth by volume).
+- sampled: none. retries: none (the slab's existing PinRetry sites unchanged). slow-downs: not measured; plane faces
+  take the same path plus one empty map, a NURBS face that is not a wall adds one `recognize` call, only on the
+  run-out after the blend refused. solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-19 port slice 1 as built (12-06, area-ledger-offset-19-1): a notch across a rounded rim, shelled open-top (#26798)
+
+- `crossing_loops::OffsetExecutive::resolve_crossing_loops_of_face`, the #26798 branch (a face of one loop with an edge it already shares, left to the merge when results merge) -> replaced by `scx_offset::features` notches (row stays partial: a loop crossing itself, `classify_one_loop`, is left). The pin leaves the round's offset, whose loop crosses itself where the notch's back-wall inset runs on past it into the step up to the opening, to its `PiecewiseMerge`. scx has no self-merge (PF1491); its route for a feature whose grown walls break through the body's offset is the feature split (cavity = `A`'s inset less `B` grown, PF1277/PF1485). Its flood finds features that leave across one loop of one face; a notch across a rim leaves across the round and the side. New: `features::notches`, among faces no pocket took, a set of two or more faces joined by edges concave along their whole length, every edge to the rest convex along its whole length (`convex_along`, each edge asked once), with the rest non-empty; its deletion refusing declines the split. Tried only where the shell already refused (`TopologyChanges`, after the other routes), so no built case changes route.
+- Case: the cylinder r 1.5 h 4, top rim rounded 0.3, less the notch `|x| <= 0.18, 1.32 <= y <= 1.68, z >= 2.5`, shelled -0.15 open top, `Join::Extend`: main refused `TopologyChanges [3]`; now Solid at 6.351721855122, the closed form with the back wall's inset carried up to the opening to 1e-12. The pin builds 6.350117937104 (probe), that less the sliver 0.0016039 where its merge ends the inset at the round's step: a wall under the asked 0.15 (docs/12 `shell-notch-wall-ends-at-step`). The pin's own test takes either; scx's holds the truth.
+- Tests: `crossing_lenses::a_notch_through_a_round_under_the_open_top_shells_to_its_closed_form` (the pin's test, ported, held to the truth value). None removed. scx-offset's whole test program: 642 passed.
+- Cost: the case shelled, op alone, instructions:u, best of 3, one core: scx 6140.6M (6327.8M less 187.2M building the part), the pin 6275.6M (7110.3M less 834.7M), 0.98x. Main refused it (`TopologyChanges`).
+- Rig: t_rig shell cases (`SCX_RIG_ONLY=shell`): pass, no line worse than `rig_count.txt`. No rig case is this one.
+- sampled: none. retries: none (the split is the shell's existing last route after a `TopologyChanges` refusal, unchanged; the notch search adds candidates to it, no new fallback). slow-downs: on shells that reach `by_features` (already refused), the notch search asks `convex_along` once per edge of faces no pocket took, and a found notch adds a deletion, two Booleans and two offsets before the split builds or declines; a refused case that finds a notch whose split declines refuses later than on main (not measured on such a case: none known). solidcore bugs: `shell-notch-wall-ends-at-step`. pin-shape: none.
+## ledger-offset-18 port slice 2 as built (12-06, area-ledger-offset-18-2): shell seam re-pin deltas, and a collapsing round that ends on a concave wall
+- `shell_seams::placement_with` and `turn_on_copy` move from partial to replaced. Their re-pin deltas:
+  - #26003 is touching_holes' case, already tested (`shell_seam.rs`).
+  - #25653 (a sphere's seam turned clear of a rim notch) needs no turn in scx. The pin's test is ported as `shell_cut_ball::a_cut_sphere_notched_beside_its_meridian_shells_like_a_rotated_notch`: four turns of the notch, the seam through it included, against the closed form (`CutBall`, the issue's 3235.719685555).
+  - #25686's open-arc branch is not needed: a face's edges cross its surface's chart seam with no vertex. The pin's `box_with_corner_cylinder_lobes_shells_unfilleted_and_filleted` is ported as `tests/shell_corner_lobes.rs`.
+  - #26137's caller is `scx_local::seams::clear`.
+- The lobe test found a parity gap in the drop (`edgeuse_across_collapsed_face`, both keys). The lobe tops rounded r 2 and shelled 2 (the pin's case) were refused `WallTooThin`, because the collapsing round ends on the box wall at an edge that is not tangent.
+  - `drop::collapsing` now also drops a round whose non-tangent edges to staying faces are proved concave all along (`scx_bodyq::convex_along`). The pin mates across every edge of a collapsed face.
+  - Why this is sound: at a concave end, the rolling balls lie in the material past the face the round ends on. So the round is still the opening of the body without it, and for `r <= t` both erode alike (a ball of radius `t` inside the body is a union of balls of radius `r` inside it).
+  - Test `corner_lobes_rounded_no_larger_than_the_wall_shell_to_the_sharp_cavity`: (r, t) = (2, 2), (1.5, 2), (1, 1) give the rounded body less the sharp box's closed-form cavity, to 1e-9. The pin's probed volumes agree to 1e-6.
+- The pin's last lobe case (asymmetric, rounded 2.5, shelled 0.8) refuses a near-tangent section, `Section{Unresolved}` at (-14.2, 15, 3.5). It is ignored on PF1938.
+- Rows: placement_with and turn_on_copy partial to replaced; both edgeuse_across_collapsed_face rows stay partial (NURBS neighbours, PF1933), notes added.
+- Tests added: 5 (1 ignored, PF1938). Removed: none.
+- Cost (instructions:u, one pinned core, best of 3, the shell op alone for the lobed box rounded 2 shelled 2): before, refused WallTooThin; now scx 288.7M against the pin's 49263M. The added `convex_along` check runs only on edges already found not tangent.
+- sampled: none. retries: none (the tangent-or-concave rule is chosen from the geometry up front). slow-downs: none (a refusal now builds). solidcore bugs: none. pin-shape: none.
+## ledger-boolean-5 slice 4 as built (12-06)
+
+The last topological case of `build::run_on` short of the sphere's pole: a vertex of the merged
+group's boundary on the seam's ruling. Before, any such vertex made the group not the shape and the
+splice tried slits (the `Owed::ScxRetry` PF1251 chain); the pin's completed seam simply ends there.
+Now the nearest boundary vertex on the ruling past the run's start, met before any boundary crossing,
+ends the run-on, splitting no edge; its last piece lies in the one face whose loop arrives at the
+vertex and the piece's start once (a crossing within the zone of the vertex is not proved, and refused
+as the walk was). Edges inside followed along the ruling to a boundary vertex are the whole run-on
+(no new edge): the scx-blend boss roll (arm_foot_corner) and scx-offset's slotted frustums (offset_reshaped)
+take this route now and build as before.
+
+- tests: tests/seam_past_top.rs a_collar_past_a_notched_slabs_top_runs_its_seam_on_to_the_notchs_ridge:
+  the slab with a roof notch in its floor whose ridge meets the +x ruling at (48, 8, 2); a collar past
+  the top (z 10..40 and 10..35), both orders: one solid, one cylinder face, one seam from the ridge's
+  vertex to the collar's top, closed-form volume within 1e-9 (the pin's to 1e-15). None removed.
+- cost: notched slab + collar z 10..40, union plus one volume: pin 759.0M - 146.7M = 612.3M instructions;
+  scx 35.4M - 12.8M = 22.6M (~0.04x; it built before through the slit tries, not measured).
+- sampled: none. retries: none new (the run-on still runs after the walk's `Winds`, inside the existing
+  Owed::ScxRetry PF1251 chain; groups with a rim vertex on the ruling now leave the slit tries).
+  slow-downs: none measured; the vertex scan is one pass over the group's boundary edges' ends.
+  solidcore bugs: none. pin-shape: none.

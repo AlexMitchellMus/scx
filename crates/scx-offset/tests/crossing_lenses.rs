@@ -19,7 +19,7 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -27,7 +27,7 @@ use scx_num::fmath::{acos, asin, cos};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, offset_faces};
+use scx_offset::{Join, OffsetError, offset_faces, shell};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -247,4 +247,115 @@ fn a_chamfered_hole_near_a_corner_moved_past_its_walls_and_corner() {
         other => failures.push(format!("-0.7071: {:?}", other.map(|d| vol(&d.body)))),
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The area of the disc of radius `r` where `y > c` and `|x| < a`.
+fn strip(r: f64, c: f64, a: f64) -> f64 {
+    if c >= r {
+        return 0.0;
+    }
+    let x = a.min((r * r - c * c).sqrt());
+    let half = |x: f64| 0.5 * (x * (r * r - x * x).max(0.0).sqrt() + r * r * asin(x / r));
+    2.0 * (half(x) - c * x)
+}
+
+/// #26798 (solidcraft #26773, stress corpus S7832): a cylinder of radius 1.5 and height 4, its
+/// top rim rounded 0.3, less the notch `|x| <= 0.18, 1.32 <= y <= 1.68, z >= 2.5` through the
+/// round, shelled 0.15 inward open at the top. The notch's inner wall inset (y = 1.17) runs on
+/// past the round's inset into the step up to the opening (radius 1.2 from z = 3.85). The pin's
+/// closed form by z slices (its test `a_notch_through_a_round_under_the_open_top_shells_to_its_
+/// closed_form`): 6.3517218615 with the thickened wall carried up to the open top, or
+/// 6.3501179435 with it ended at z = 3.85 (the pin's answer). The shell is held to the first,
+/// the extended offset's: the cavity is the rounded cup's inset less the notch grown by the
+/// wall (`scx_offset::features`, a notch across the round and the side).
+#[test]
+fn a_notch_through_a_round_under_the_open_top_shells_to_its_closed_form() {
+    let corner =
+        2.0 * PI * (0.3 * (1.5 * 1.5 - 1.2 * 1.2) / 2.0 - 0.027 / 3.0 - 1.2 * PI * 0.09 / 4.0);
+    let round_z = |r: f64| 3.7 + (0.09 - (r - 1.2) * (r - 1.2)).sqrt();
+    let r_out = |z: f64| 1.2 + (0.09 - (z - 3.7) * (z - 3.7)).max(0.0).sqrt();
+    // The slices' areas have square-root starts at the pieces' ends: z = lo + (hi - lo) s^2,
+    // and from the top, z = hi - (hi - lo) s^2, on each half.
+    let integral = |lo: f64, hi: f64, f: &dyn Fn(f64) -> f64| {
+        let m = 0.5 * (lo + hi);
+        gauss(0.0, 1.0, 16, |s| {
+            f(lo + (m - lo) * s * s) * 2.0 * s * (m - lo)
+        }) + gauss(0.0, 1.0, 16, |s| {
+            f(hi - (hi - m) * s * s) * 2.0 * s * (hi - m)
+        })
+    };
+    let side = round_z((0.18_f64 * 0.18 + 1.32 * 1.32).sqrt());
+    let notch = 1.2 * strip(1.5, 1.32, 0.18)
+        + integral(3.7, side, &|z| strip(r_out(z), 1.32, 0.18))
+        + integral(side, round_z(1.32), &|z| strip(r_out(z), 1.32, 0.18));
+    let part = PI * 2.25 * 4.0 - corner - notch;
+    let t: f64 = 0.15;
+    let hollow = PI * 1.35 * 1.35 * 3.55
+        + PI * (1.44 * t + 0.6 * PI * t * t + 2.0 * t * t * t / 3.0)
+        + PI * 1.44 * t;
+    let r_in = |z: f64| 1.2 + (t * t - (z - 3.7) * (z - 3.7)).max(0.0).sqrt();
+    let lean = (0.33_f64 * 0.33 + 1.17 * 1.17).sqrt() - 1.2;
+    let ring_side = 3.7 + (t * t - lean * lean).sqrt();
+    let sliver = strip(1.2, 1.17, 0.33) * t;
+    let back = 1.35 * strip(1.35, 1.17, 0.33)
+        + integral(3.7, ring_side, &|z| strip(r_in(z), 1.17, 0.33))
+        + integral(ring_side, 3.85, &|z| strip(r_in(z), 1.17, 0.33))
+        + sliver;
+    let hand = part - hollow + back;
+    assert!((part - 28.011_759_006_7).abs() < 1e-8, "{part}");
+    assert!((hand - 6.351_721_861_5).abs() < 1e-8, "{hand}");
+    assert!((sliver - 0.001_603_918_0).abs() < 1e-9, "{sliver}");
+
+    let b = cylinder([0.0; 3], 1.5, 4.0);
+    let rim = edge_at(&b, [0.0, -1.5, 4.0]);
+    let ask = BlendAsk {
+        edges: vec![rim],
+        size: Size::Radius(mm(0.3)),
+        section: Section::Circle,
+    };
+    let b = with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body;
+    let b = op(
+        &b,
+        &block([-0.18, 1.32, 2.5], [0.36, 0.36, 1.5]),
+        BooleanOp::Subtract,
+    );
+    let got = vol(&b);
+    assert!((got - part).abs() < 1e-9 * part, "part {got} vs {part}");
+    let top = b
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(s) => {
+                s.frame().z().as_vec().z.abs() > 1.0 - 1e-12
+                    && (s.frame().origin().z - 4.0).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let done = with_cx(|cx| shell(&b, &[top], mm(-t), Join::Extend, cx)).unwrap();
+    assert_eq!(class(&done.body), Class::Solid);
+    let got = vol(&done.body);
+    // The pin builds `hand - sliver` (6.3501179371): its merge ends the notch wall's inset
+    // at the round's, leaving the wall under the asked thickness beside the notch (docs/12
+    // `shell-notch-wall-ends-at-step`). The extended offset carries it up to the open top.
+    assert!(
+        (got - hand).abs() < 1e-12 * hand,
+        "{got} vs {hand} (the pin's {})",
+        hand - sliver
+    );
+}
+
+/// The edge whose midpoint is nearest `q`.
+fn edge_at(body: &Brep, q: [f64; 3]) -> EdgeId {
+    let q = Point3::new(q[0], q[1], q[2]);
+    body.edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                Some(((curve.point(interval.mid()) - q).length(), e.id()))
+            }
+            EdgeShape::Collapsed => None,
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap()
+        .1
 }

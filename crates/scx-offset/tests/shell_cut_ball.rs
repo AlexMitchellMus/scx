@@ -401,3 +401,30 @@ fn two_joined_balls_keep_a_void_each() {
     let want = full(a) + full(b) - lens - full(a - w) - full(b - w);
     hold("two balls", shelled(&body, &[], w), want);
 }
+
+/// The pin's `a_cut_sphere_notched_beside_its_meridian_shells_like_a_rotated_notch` (#25653,
+/// #25577): the ball r 20 cut at z = 12 with a notch r 2 about the vertical line 16 from its
+/// axis, from the equator up through the rim, shelled 0.8 open at its top. The pin turned the
+/// sphere's seam clear of the notch (`shell_seams::placement_with`, a sphere under
+/// `Clearance::Features`, a meridian's end at its pole read from its other end); its notches
+/// stand 0.125 and 0.5 radians off the sphere's seam. scx's shell builds every turn of the
+/// notch, the seam through it included, to the closed form (the issue's 3235.719685555 by its
+/// own disc and lens integral, which the pin holds to 1e-5).
+#[test]
+fn a_cut_sphere_notched_beside_its_meridian_shells_like_a_rotated_notch() {
+    let c = CutBall {
+        r: 20.0,
+        top: 12.0,
+        x: 16.0,
+        h: 2.0,
+        floor: 0.0,
+    };
+    let want = c.shell(0.8, true);
+    assert!((want - 3_235.719_685_555).abs() < 1e-6, "{want}");
+    for turn in [-0.125, -0.5, 0.0, 0.125] {
+        let body = c.body(turn, 0.0);
+        hold("body", Ok(vol(&body)), c.volume());
+        let top = plane_at(&body, 12.0);
+        hold(&format!("turn {turn}"), shelled(&body, &[top], 0.8), want);
+    }
+}
