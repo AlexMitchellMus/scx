@@ -12,8 +12,16 @@
 //! without its splits. A vertex with any other edge is a corner of the solid: its splits stay,
 //! and so does a split that runs from it to a vertex whose splits go.
 //!
-//! **One surface** is two equal ones, or a spline beside an analytic one (pin #23831, its
-//! `cover_spline_by_analytic`): an operand's cylinder, refitted over a piece of it. The spline
+//! **One surface** is two equal ones, two analytic records of one point set on other frames
+//! ([`scx_surface::same_surface`], with the same side out: a revolve's collinear profile
+//! pieces make two cones of one apex and half-angle, row `PF1290`), or a spline beside an
+//! analytic one (pin #23831, its `cover_spline_by_analytic`): an operand's cylinder, refitted
+//! over a piece of it. Where two analytic records are one, the second face is put on the
+//! first's surface, its bound the rounding `same_surface` reads them within (one point set to
+//! the records' own rounding, not within the zone: planes a near-straight kink apart stay two
+//! faces), and the two asked
+//! edges left at the vertex, two records of one line, join as copies
+//! ([`Draft::join_curves_at`]). The spline
 //! face goes onto the analytic surface where the whole of it is proved within the
 //! approximation tolerance of it ([`on_analytic`]) and the two have the same side out. Its
 //! pcurves are written again, exact or with their certified gap, and where one of its edges
@@ -44,7 +52,8 @@ use scx_brep::{Brep, Changes, Draft, EdgeId, Face, FaceId, VertexId};
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, Cert, Claim, Recorded};
 use scx_num::interval::round_up;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
@@ -70,6 +79,11 @@ pub(crate) struct Clean {
     /// the rule of the asked edge they were the end of ([`ends_keep_their_rules`]).
     pub turns: Vec<EdgeTurn>,
 }
+
+/// The relative rounding within which two analytic records of one surface agree (64 ulps
+/// of the farthest coordinate): their numbers are each computed from one profile, by other
+/// routes.
+const ROUND_OFF: f64 = 64.0 * f64::EPSILON;
 
 /// [`Clean`] for `asks` on `body`; `None` where no split comes out (module docs).
 pub(crate) fn out(
@@ -186,6 +200,31 @@ impl Covers {
         if sa == sb {
             return true;
         }
+        // two analytic records of one point set written on other frames (a revolve's collinear
+        // profile pieces: two cones of one apex and half-angle, row PF1290): `b` is put on
+        // `a`'s surface where the two have the same side out. One point set to the rounding
+        // of the records' own numbers, not within the zone: two planes a near-straight kink
+        // apart are two faces, and the kink stays an edge
+        let one_set = a
+            .bounding_box()
+            .zip(b.bounding_box())
+            .map(|(x, y)| x.union(y))
+            .and_then(|over| {
+                let far = over
+                    .max_distance_to_point(Point3::new(0.0, 0.0, 0.0))
+                    .max(1.0);
+                let round_off = Resolution::new(Length::from_mm(ROUND_OFF * far))?;
+                scx_surface::same_surface(&sa, &sb, &over, round_off).then_some(round_off)
+            });
+        if let Some(round_off) = one_set
+            && side_alike(b, &sb, &sa, cx)
+        {
+            let cover = (sa.clone(), round_off.zone());
+            if put(&mut body.edit(), body, b.id(), &cover, cx).is_some() {
+                self.0.insert(b.id(), cover);
+                return true;
+            }
+        }
         for (f, own, to) in [(a, &sa, &sb), (b, &sb, &sa)] {
             if !matches!(own, Surface::Nurbs(_)) {
                 continue;
@@ -200,6 +239,28 @@ impl Covers {
             }
         }
         false
+    }
+}
+
+/// Whether face `f`, on `own`, has the same side out as `to` where `to` meets it: their
+/// normals at the middle of `f`'s box and its foot on `to` point one way.
+fn side_alike(f: Face<'_>, own: &Surface, to: &Surface, cx: &Cx<'_>) -> bool {
+    let side = [Approach::Above; 2];
+    let Some(mid) = f.uv_box().map(|r| r.evaluate(0.5, 0.5)) else {
+        return false;
+    };
+    let Ok(foot) = to.invert(
+        own.point(mid),
+        None,
+        None,
+        &mut Budget::new(BUDGET),
+        cx.stop,
+    ) else {
+        return false;
+    };
+    match (own.normal(mid, side), to.normal(foot.foot().at, side)) {
+        (Some(n), Some(m)) => n.as_vec().dot(m.as_vec()) > 0.0,
+        _ => false,
     }
 }
 
@@ -332,8 +393,14 @@ fn joined(
                 .map(|e| (e.id(), far(&draft, e.id())))
                 .collect::<Vec<_>>()
         });
-        // a vertex that stays is refused, and the draft is as it was
-        if let Ok(j) = draft.join_edges_at(v, &none) {
+        // a vertex that stays is refused, and the draft is as it was; two edges on one line
+        // or conic written as two records (a revolve's collinear profile pieces, row PF1290)
+        // join as the pin joins copied curves, within the edges' accuracy
+        // ([`Draft::join_curves_at`])
+        if let Ok(j) = draft
+            .join_edges_at(v, &none)
+            .or_else(|_| draft.join_curves_at(v, cx.doc))
+        {
             gone.insert(j.absorbed);
             let end = |e: EdgeId| {
                 pair.iter()
