@@ -49595,3 +49595,39 @@ PF1577 (tier S, BB2), the screwed bar cases. Branch area-ssi46-1.
 - Tests: `screw_plane_tests::a_quartic_crossing_a_side_at_a_shallow_angle_is_cut_back_to_it` (fails on main: the closed form gave `None`). None removed. scx-ssi 398 pass; scx-make screw/thread/sweep/knurl 340 pass; t_rig screw cases unchanged (1 built truth, 4 unsupported #4).
 - Pin mapping: none (beyond the pin, whose SMLib general intersector reads the pair on the net). No ledger keys.
 - sampled: none. retries: none (the new test decides the cut up front; the general way on its failure is the existing route choice, not a retry). slow-downs: not measured; the added sign test runs only on bits that formerly went the general way, and no main case reaches it (screw rig cases unchanged). pin-shape: none. solidcore bugs: none.
+## boolean50 slice 1 as built (12-06, PF1670): tangent fins tie at the body's resolution
+
+`scx_boolean::order_fins` (`pinch::radial`) was right in design and wrong in one threshold.
+On #9216's pinch upright (six walls, all tangent to the slits' plane at the pinch: two
+planes, two r 60 and two r 3.5 cylinder pieces) it put one r 3.5 piece out of its tangent
+run: the r 3.5 circle's centre stands 2.6e-8 off the pinch (the sketch solver's), so at the
+upright its wall leaves 7.4e-9 rad off the plane's direction, over the fixed `TIED` (1e-9),
+and was sorted by angle after the r 60 piece instead of by bend before the plane. The
+finish refused that order (`SidesDisagree`); the region's certified ray order (RC2-1) and
+the true order agree: at +x the r 3.5 piece, the plane, the r 60 piece, counter-clockwise.
+
+- Fix: two directions tie when closer than `TIED + (kmax_x + kmax_y) rho`, `rho` the
+  edge's recorded accuracy (else the body's zone): the turn of `d` that moving the sample by
+  `rho` can cause, the same reading the bend slack already makes. Ordering such a pair by
+  bend is right wherever it matters: where a direction gap `a` and a bend gap `b` disagree,
+  the faces stand at most `a^2 / 2b` apart, which with `a <= (kx + ky) rho` and `b` past the
+  bend slack `4 (kx^2 + ky^2) rho` is under `rho / 4`. No new constant; certified, no
+  sampling near the edge.
+- The pin (`topology::edge::find_radial_sector_between`) reads binormals at the edge and,
+  below `SECTOR_CLEAR_ANGLE` (10 deg), steps off the edge into the faces (sampled, its
+  parabola model `theta s + kappa s^2 / 2`); at the tolerance's scale that model reads by
+  `kappa` too, so the pin and scx order these fins the same. Nothing to port: scx's closed
+  form stays (ledger rows unchanged, `replaced by scx_boolean::pinch::order_fins`).
+- Extrude keeps the region's ray order (cheaper, already certified); the test checks the two
+  agree.
+- Tests: `profile_pinches::extruded` (scx-make) now also asserts, at every edge of three or
+  more fins, that `order_fins` on the built body gives the extrusion's order up to the
+  cycle's start (#9216 and the #24569 cases). Fails on main for #9216, passes here.
+- Probe beyond the row: a block less an r 2 hole touching its top face along a line, united
+  with an r 2 cylinder standing on that line (a plane tangent to two cylinders, offsets 0,
+  2.6e-8, 1e-6): the pin builds it at 2000 + 8 pi (both orders); scx refuses
+  `NonManifold { at: Face }` (a tangent-line contact the BO31b slit or touch step cannot
+  keep), before any fin ordering.
+  Reported for a row; not this slice.
+- sampled: none. retries: none. slow-downs: none (one multiply-add per neighbouring pair in
+  a sort already done; no extra pass). pin-shape: none. solidcore bugs: none.
