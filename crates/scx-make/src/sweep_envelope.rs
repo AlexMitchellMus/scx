@@ -115,16 +115,6 @@ pub(crate) fn slide(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, Swee
     // the prism route: the cut body and each leading face's prism
     let mut pieces = Vec::with_capacity(front.len());
     for face in cut.faces().filter(|f| front.contains(&f.id())) {
-        // A pole (a collapsed edge) inside a leading piece: the piece's prism is not written
-        // with one yet (the pin's `assemble` keeps it as a vertex loop).
-        if face
-            .uses()
-            .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
-        {
-            return Err(SweepSolidError::Unsupported(
-                SweepSolidUnsupported::CurvedSlide { face: face.id() },
-            ));
-        }
         pieces.push(slid_piece(face, v, 1.0, cx)?);
     }
     let refs: Vec<&Brep> = pieces.iter().collect();

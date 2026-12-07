@@ -9,7 +9,9 @@
 //! and said so, where the source closes in its direction ([`closes`] at the pin's scaled
 //! tolerance: a full turn, an extension would lap it), where it is one point (a pole), or
 //! where the distance is below the side's least step ([`SurfaceError::BelowLeastStep`], the
-//! pin's `SideExtension::Unchanged`). Every other side is extended or refused with its own
+//! pin's `SideExtension::Unchanged`). Natural round an edge row that closes on an ellipse is
+//! asked a quarter of the turn left open at most ([`SideGrown::UpToLimit`]), and a side whose
+//! rows make the turn already is closed (solidcore#3481). Every other side is extended or refused with its own
 //! error.
 //!
 //! Against the pin: the pin measures every extended side again at the source's box once all
@@ -26,6 +28,7 @@ use scx_num::extent2d::Extent2d;
 use scx_nurbs_surface::closure::{Tol, closes};
 use scx_nurbs_surface::{Boundary, ParamAxis};
 
+use super::mirror::{Turn, natural_turn};
 use super::{ByDistance, ContinueAs, extend_by_distance_at};
 use crate::{Result, Surface, SurfaceError};
 
@@ -49,6 +52,10 @@ pub enum SideGrown {
     Collapsed,
     /// Left: the distance is below the side's least step.
     Unchanged,
+    /// Extended less than asked (Natural): a quarter of the turn the source's edge rows leave
+    /// open before their ellipse closes, where that is shorter than the distance
+    /// (solidcore#3481).
+    UpToLimit,
 }
 
 /// A NURBS surface extended past its sides ([`extend_sides`]).
@@ -108,7 +115,21 @@ pub fn extend_sides(surface: &Surface, how: ContinueAs, distance: f64) -> Result
         } else {
             Extent2d::from_intervals(face.x_interval(), dom.y_interval())
         };
-        match extend_by_distance_at(&current, dom, at, side, distance, how) {
+        // Natural round an edge row that closes on an ellipse: up to a quarter of the turn
+        // the source leaves open there, and said so; a source proved a full turn there
+        // already is closed (the pin's arm, solidcore#3481). Read on the source at the face.
+        let mut ask = distance;
+        if how == ContinueAs::Natural {
+            match natural_turn(source, face, face, side) {
+                Some(Turn::Closed) => {
+                    *done = SideGrown::Closed;
+                    continue;
+                }
+                Some(Turn::Across(lower, _)) => ask = ask.min(0.25 * lower),
+                None => {}
+            }
+        }
+        match extend_by_distance_at(&current, dom, at, side, ask, how) {
             Ok(ByDistance {
                 extended,
                 to,
@@ -118,7 +139,11 @@ pub fn extend_sides(surface: &Surface, how: ContinueAs, distance: f64) -> Result
                 current = extended.surface;
                 dom = to;
                 owed.extend(retried);
-                *done = SideGrown::Extended;
+                *done = if ask < distance {
+                    SideGrown::UpToLimit
+                } else {
+                    SideGrown::Extended
+                };
             }
             Err(SurfaceError::BelowLeastStep { .. }) => *done = SideGrown::Unchanged,
             Err(e) => return Err(e),

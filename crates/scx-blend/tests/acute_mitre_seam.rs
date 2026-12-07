@@ -8,9 +8,14 @@
 //! across three bands of `R` up to `r` (its band-cut pre-check, its side-to-discard choice in
 //! `fillet_geom::p6`, now `same_station_other_rail_point`, and its equal-radius sphere limit).
 //!
-//! scx does not build these yet (PF1862): `R = r` is refused at every angle (a station
-//! undecided at the seam), some radii near `r` are refused unrolled, and the rest build with
-//! one more edge than the pin's 21.
+//! At `R = r` both legs' offsets collapse onto their axes, which meet: the ball stands still
+//! and the seam's round is the lune of its sphere between the two great circles it touches
+//! the legs along (scx-blend `closed::still::lune`). Radii just below `r` are not built yet
+//! (PF1862: the round runs off a leg across the elliptic seam, `Unrolled`, or its station is
+//! undecided next to the still ball).
+//!
+//! The counts are the pin's `[10, 21, 13]` and the collapsed rib where the seam's round
+//! vanishes at the top (research 80 `BL52d`), as scx writes a vanishing end: `[10, 22, 13]`.
 //!
 //! At `R = r` the result is the simultaneous three-edge round's, whose volume has a closed
 //! form (a sphere wedge of azimuthal sweep `pi - 2 theta` centred `(r / sin theta, 0, H - r)`):
@@ -153,11 +158,11 @@ fn equal_r_volume(wedge: f64) -> f64 {
     H * L * L * fmath::tan(theta)
         - 2.0 * (L - R * cot) * (1.0 - PI / 4.0) * R * R
         - (H - R) * R * R * (cot - (PI / 2.0 - theta))
-        - fmath::powi(R, 3) * (cot - (PI - 2.0 * theta) / 3.0)
+        - R * R * R * (cot - (PI - 2.0 * theta) / 3.0)
 }
 
 /// One wedge angle's radii in increasing order: each builds one solid of the pin's counts
-/// `[10, 21, 13]` whose volume falls as the radius grows, the upright round's cylinder through
+/// plus the collapsed rib (`[10, 22, 13]`) whose volume falls as the radius grows, the upright round's cylinder through
 /// its probe, and at `R = r` the closed form's volume and the sphere patch's probe.
 fn sweep(wedge: f64, radii: &[f64]) -> Vec<String> {
     let theta = (0.5 * wedge).to_radians();
@@ -180,10 +185,10 @@ fn sweep(wedge: f64, radii: &[f64]) -> Vec<String> {
             off(&b, [R / fmath::sin(theta), 0.0, H]),
         ];
         let mut bad = class != Class::Solid
-            || counts(&b) != [10, 21, 13]
-            || v.is_nan()
+            || counts(&b) != [10, 22, 13]
             || v >= prev
-            || probes.iter().any(|&d| d.is_nan() || d >= 1e-6);
+            || v.is_nan()
+            || probes.iter().any(|&d| d >= 1e-6 || d.is_nan());
         let mut extra = String::new();
         if big_r == R {
             let want = equal_r_volume(wedge);
@@ -191,8 +196,8 @@ fn sweep(wedge: f64, radii: &[f64]) -> Vec<String> {
             let on_sphere = off(&b, [R / fmath::sin(theta) - R * u, 0.0, H - R + R * u]);
             bad |= (v - want).abs() > 1e-9 * want
                 || v.is_nan()
-                || on_sphere.is_nan()
-                || on_sphere >= 1e-6;
+                || on_sphere >= 1e-6
+                || on_sphere.is_nan();
             extra = format!(", closed form {want}, sphere probe {on_sphere:e}");
         }
         if bad {
@@ -204,6 +209,17 @@ fn sweep(wedge: f64, radii: &[f64]) -> Vec<String> {
         prev = v;
     }
     failed
+}
+
+/// #26424 part 3 (the pin's equal-radius sphere limit): at `R = r` the seam's round is the
+/// still ball's lune, acute, right and obtuse, each at the closed form's volume.
+#[test]
+fn equal_radius_mitre_seams_round_to_the_closed_form() {
+    let mut failed = Vec::new();
+    for wedge in [30.0, 45.0, 60.0, 90.0, 120.0] {
+        failed.extend(sweep(wedge, &[R]));
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// #26424 part 1: the 45 degree corner over the three bands the pin refused.
