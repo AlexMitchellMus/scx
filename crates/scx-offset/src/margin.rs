@@ -30,6 +30,16 @@
 //! (`crate::smooth::moved_edges`), so that side needs no room at all. The pin has one margin
 //! for every side.
 //!
+//! **An inset corner.** A corner's reach above is the distance of its offset corner's foot
+//! from the vertex, whichever way it lies. Past a side, [`extension_margins`] counts it only
+//! where the foot lands off the face: an inset's corners move into the face (both reach lines
+//! run inside a convex corner, `r1, r2 <= 0`, and inside one of them at a reflex corner),
+//! and a foot on the face needs no room past it, only the offset (the 12-07 ruling on row
+//! `PF1908`; the pin's one margin counts the distance). The edges' own reaches still count as
+//! they are. Only a corner between two moving neighbours is read so: at an open edge or an
+//! unmoved neighbour the section runs on past the vertex along that neighbour, and the corner
+//! keeps its distance (#21215 shelled 2 and 6 left a section unresolved without it).
+//!
 //! **A touch end.** Where a met edge ends at a station whose faces move alike (the two offsets
 //! touch there, as the tube's and the flare's rounds do where both are tangent to a side), the
 //! reach read at that end is about nothing, yet the section runs on from its touch end nearly
@@ -71,6 +81,12 @@ struct End {
     reach: f64,
     outward: Vec3,
     alike: bool,
+    /// The face's unit natural normal there (the loop turns left about it).
+    natural: Vec3,
+    /// Whether the neighbour there moves (is offset): only a corner between two moving
+    /// neighbours is read for where its foot lands; an open or unmoved one keeps the
+    /// unsigned corner reach.
+    moves: bool,
 }
 
 /// The signed reach past an edge of a face with outward normal `own_n` offset by `own`,
@@ -115,6 +131,30 @@ fn corner_reach(into: End, out: End, tangent_sine: f64) -> f64 {
     let a = (into.reach - g * out.reach) / det;
     let b = (out.reach - g * into.reach) / det;
     (a * a + b * b + 2.0 * a * b * g).max(0.0).sqrt()
+}
+
+/// Whether the foot of the offset corner where `into` ends and `out` starts lands on the face
+/// near the vertex (module docs, "An inset corner"). The foot `p` lies on both reach lines,
+/// `p . w1 = r1` and `p . w2 = r2`, and the face near the vertex is the part of the tangent
+/// plane inside both edges (`x . w <= 0`) at a convex corner, inside either at a reflex one,
+/// and inside the one line where the edges run on within the tangency angle. A cusp (edges
+/// folding back within the angle) is read as off the face.
+fn corner_on_face(into: End, out: End, tangent_sine: f64) -> bool {
+    if !(into.moves && out.moves) {
+        return false;
+    }
+    let (r1, r2) = (into.reach, out.reach);
+    let g = into.outward.dot(out.outward);
+    if 1.0 - g * g <= (tangent_sine * tangent_sine).max(EFF_ZERO) {
+        return g > 0.0 && r1 <= 0.0 && r2 <= 0.0;
+    }
+    // The loop turns left about the normal at a convex corner, and so do the binormals.
+    let convex = into.outward.cross(out.outward).dot(into.natural) > 0.0;
+    if convex {
+        r1 <= 0.0 && r2 <= 0.0
+    } else {
+        r1 <= 0.0 || r2 <= 0.0
+    }
 }
 
 /// The sign that turns `face`'s natural normal outward from its material: `-1` where the
@@ -279,6 +319,8 @@ pub(crate) fn extension_margins(
                         reach: 0.0,
                         outward,
                         alike: false,
+                        natural,
+                        moves: false,
                     },
                     Some(o) => {
                         met = true;
@@ -295,6 +337,8 @@ pub(crate) fn extension_margins(
                             reach: signed_reach(n_own, n_other, outward, own, e, tangent_sine),
                             outward,
                             alike,
+                            natural,
+                            moves: e != 0.0,
                         }
                     }
                 };
@@ -323,7 +367,13 @@ pub(crate) fn extension_margins(
             let corner = corner_reach(a.ends.1, b.ends.0, tangent_sine);
             reach = reach.max(corner);
             if a.met || b.met {
-                raise(&mut sides, a.on.or(b.on), corner + own.abs());
+                // A foot on the face needs no room past it (module docs, "An inset corner").
+                let past = if corner_on_face(a.ends.1, b.ends.0, tangent_sine) {
+                    0.0
+                } else {
+                    corner
+                };
+                raise(&mut sides, a.on.or(b.on), past + own.abs());
             }
             if (a.met && a.ends.1.alike) || (b.met && b.ends.0.alike) {
                 touched = touched.or(a.on.or(b.on));
@@ -427,14 +477,54 @@ mod tests {
             reach: 1.0,
             outward: Vec3::X,
             alike: false,
+            natural: Vec3::Z,
+            moves: true,
         };
         let out = End {
             reach: 1.0,
             outward: Vec3::Y,
             alike: false,
+            natural: Vec3::Z,
+            moves: true,
         };
         let r = corner_reach(into, out, fmath::sin(TANGENT_ANGLE));
         assert!((r - 2.0_f64.sqrt()).abs() < 1e-12);
+    }
+
+    fn end(reach: f64, outward: Vec3) -> End {
+        End {
+            reach,
+            outward,
+            alike: false,
+            natural: Vec3::Z,
+            moves: true,
+        }
+    }
+
+    #[test]
+    fn an_inset_corner_lands_on_the_face() {
+        let ts = fmath::sin(TANGENT_ANGLE);
+        // A convex right corner (the loop turns left about +z: binormal -y, then +x).
+        let (w1, w2) = (-Vec3::Y, Vec3::X);
+        assert!(corner_on_face(end(-2.0, w1), end(-2.0, w2), ts));
+        assert!(corner_on_face(end(-2.0, w1), end(0.0, w2), ts));
+        assert!(!corner_on_face(end(2.0, w1), end(2.0, w2), ts));
+        assert!(!corner_on_face(end(-2.0, w1), end(1.0, w2), ts));
+        // The triangle's 45 degree corner: the foot of an inset by 2 lies inside both edges,
+        // 2 (2 + sqrt 2) = 6.83 along each from the vertex.
+        let h = unit(1.0, 1.0, 0.0);
+        assert!(corner_on_face(end(-2.0, -Vec3::Y), end(-2.0, h), ts));
+        // A reflex corner (the loop turns right): on the face where either line is inside.
+        let (into, out) = (end(-2.0, Vec3::X), end(1.0, -Vec3::Y));
+        assert!(into.outward.cross(out.outward).dot(Vec3::Z) < 0.0);
+        assert!(corner_on_face(into, out, ts));
+        assert!(!corner_on_face(end(1.0, Vec3::X), end(1.0, -Vec3::Y), ts));
+        // Edges running on: one line, the foot on the face only inside it.
+        let on = unit(1.0, 1e-4, 0.0);
+        assert!(corner_on_face(end(-1.0, Vec3::X), end(-3.0, on), ts));
+        assert!(!corner_on_face(end(-1.0, Vec3::X), end(3.0, on), ts));
+        // A cusp (folding back): read as off the face.
+        assert!(!corner_on_face(end(-1.0, Vec3::X), end(-1.0, -on), ts));
     }
 
     #[test]
@@ -443,11 +533,15 @@ mod tests {
             reach: 1.0,
             outward: Vec3::X,
             alike: false,
+            natural: Vec3::Z,
+            moves: true,
         };
         let out = End {
             reach: 3.0,
             outward: unit(1.0, 1e-4, 0.0),
             alike: false,
+            natural: Vec3::Z,
+            moves: true,
         };
         assert_eq!(corner_reach(into, out, fmath::sin(TANGENT_ANGLE)), 3.0);
     }
