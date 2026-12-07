@@ -56,7 +56,7 @@ const BISECTIONS: usize = 128;
 
 /// How far, relative to the radius, a span may be from the conditions of an exact arc
 /// ([`on_cylinder`]): the rounding of the net's construction.
-const ARC_SLACK: f64 = 1e-11;
+pub(super) const ARC_SLACK: f64 = 1e-11;
 
 /// The most crossings taken; a profile that crosses the radius more often goes the general
 /// way.
@@ -64,11 +64,11 @@ const MAX_ROOTS: usize = 8;
 
 /// The least sine of the angle between the profile and the radius at a crossing: a grazing
 /// crossing goes the general way.
-const MIN_SINE: f64 = 1e-3;
+pub(super) const MIN_SINE: f64 = 1e-3;
 
 /// The most whole turns of a helix cut by a face short of a whole turn: a longer helix goes
 /// the general way.
-const MAX_TURNS: f64 = 4096.0;
+pub(super) const MAX_TURNS: f64 = 4096.0;
 
 /// The wall `wall` over `we` cut by the cylinder `cyl` (the surface `c`) over `ce`, within
 /// `tol` mm (module docs): `Some` pieces when the module's cases hold and a helix lies inside
@@ -217,7 +217,7 @@ pub(super) fn screw_cylinder(
 }
 
 /// One straight span of the profile: its ends and their parameters.
-struct Span {
+pub(super) struct Span {
     a: Point3,
     b: Point3,
     v: [f64; 2],
@@ -225,7 +225,7 @@ struct Span {
 
 /// The profile's straight spans over `range`: a line's one, a degree-1 NURBS curve's with
 /// unit weights one per knot span; `None` for any other generator.
-fn straight_spans(g: &Generator, range: Extent1d) -> Option<Vec<Span>> {
+pub(super) fn straight_spans(g: &Generator, range: Extent1d) -> Option<Vec<Span>> {
     match g {
         Generator::Line { origin, direction } => {
             let (v0, v1) = (range.min(), range.max());
@@ -262,11 +262,11 @@ fn straight_spans(g: &Generator, range: Extent1d) -> Option<Vec<Span>> {
 }
 
 /// A crossing of the radius by the profile, at the parameter `v` and the point `at`.
-struct Root {
-    v: f64,
-    at: Point3,
+pub(super) struct Root {
+    pub(super) v: f64,
+    pub(super) at: Point3,
     /// The side of `v` the wall's normal is read from: into the window at its top.
-    side: Approach,
+    pub(super) side: Approach,
 }
 
 /// The profile parameters in `[lo, hi]` where the straight spans cross the cylinder of
@@ -283,7 +283,7 @@ struct Root {
 /// on the radius, one whose foot from the axis is within `tol` of the radius (a tangent
 /// contact), a grazing crossing or vertex side ([`MIN_SINE`]), or more than [`MAX_ROOTS`]
 /// crossings.
-fn crossings(
+pub(super) fn crossings(
     spans: &[Span],
     o: Point3,
     k: Vec3,
@@ -414,7 +414,7 @@ fn crossings(
 /// everywhere, in closed form: on each straight span's stretch inside the window the
 /// distance from the axis `|a + d s|` is convex in `s`, least at the foot (held to the
 /// stretch) and greatest at an end, so it lies in that range exactly.
-fn clear_of(
+pub(super) fn clear_of(
     spans: &[Span],
     o: Point3,
     k: Vec3,
@@ -446,7 +446,7 @@ fn clear_of(
 /// `w1^2 / (w0 w2) = (1 + cos theta) / 2`, `theta` the arc's angle (the conditions of a
 /// rational quadratic circle), each to [`ARC_SLACK`] of the radius. The answer is the largest
 /// end's distance from the radius; `None` for a curve of another form.
-fn on_cylinder(curve: &NurbsCurve<3>, o: Point3, k: Vec3, radius: f64) -> Option<f64> {
+pub(super) fn on_cylinder(curve: &NurbsCurve<3>, o: Point3, k: Vec3, radius: f64) -> Option<f64> {
     let pts = curve.points();
     let n = pts.len();
     let kv = curve.knot_vector();

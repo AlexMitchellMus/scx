@@ -1013,17 +1013,7 @@ fn dot<T: Ring>(a: [T; 3], b: [T; 3]) -> T {
 /// The base's partials to second order over `(u, v)` in `T`, read in a dual of a dual:
 /// `[B_u, B_v, B_uu, B_uv, B_vv]`.
 fn second<T: Trig>(base: &Surface, u: T, v: T) -> [[T; 3]; 5] {
-    let (zero, one) = (D1::lift(0.0), D1::lift(1.0));
-    let u = D1 {
-        v: D1::u(u),
-        du: one,
-        dv: zero,
-    };
-    let v = D1 {
-        v: D1::v(v),
-        du: zero,
-        dv: one,
-    };
+    let [u, v] = D1::seed2(u, v);
     let b = base_eval::<D1<D1<T>>, Below>(base, u, v, [Approach::Above; 2]);
     let c = [b.x, b.y, b.z];
     [
@@ -1052,17 +1042,7 @@ fn shape<T: Trig>(base: &Surface, d: f64, u: T, v: T) -> Shape<T> {
 /// [`shape`] on a pole's band, from its factor ([`pole::shape`]): the quantities divided by
 /// their powers of `λ`, which keep their signs.
 fn pole_shape<T: Trig>(pole: &PoleFactor, d: f64, u: T, v: T) -> Shape<T> {
-    let (zero, one) = (D1::lift(0.0), D1::lift(1.0));
-    let uu = D1 {
-        v: D1::u(u),
-        du: one,
-        dv: zero,
-    };
-    let vv = D1 {
-        v: D1::v(v),
-        du: zero,
-        dv: one,
-    };
+    let [uu, vv] = D1::seed2(u, v);
     let c = pole.factor().point_over([uu, vv], [Approach::Above; 2]);
     let j = [
         c.map(|x| x.v.v),

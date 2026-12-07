@@ -270,10 +270,10 @@ pub enum TraceError {
         /// The cause.
         cause: SizeError,
     },
-    /// A rail's support or the face across its boundary is a procedural surface: no
-    /// enclosure of a procedural surface's points and partials over a box is built yet
-    /// (research 75 §13.27, as `scx-ssi` refuses it), so no crossing with it can be
-    /// certified. Returned by [`crate::leaves`].
+    /// The face across a rail's boundary is a procedural surface with no implicit form, and
+    /// the rail is not proved clear of its edge: no crossing with it is certified (research
+    /// 75 §13.27). Returned by [`crate::leaves`]. (A procedural support is traced, row
+    /// `PF1739`.)
     Procedural {
         /// The face.
         face: FaceId,

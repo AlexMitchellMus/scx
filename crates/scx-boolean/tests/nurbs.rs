@@ -1252,7 +1252,6 @@ fn a_cut_across_a_whole_nurbs_wall_keeps_the_part_below() {
 /// the part of the tube inside it each carry the same traced edges, as two nets' boundary; their
 /// union is the whole tube, of volume `pi r^2 h`, in either order.
 #[test]
-#[ignore = "PF1749"]
 fn the_two_halves_of_one_traced_cut_join_into_the_whole() {
     let doc = Document::default();
     let (r, h) = (10.0, 40.0);
@@ -1270,4 +1269,54 @@ fn the_two_halves_of_one_traced_cut_join_into_the_whole() {
         let v = volume(&got).unwrap();
         assert!((v - whole).abs() <= 1e-8 * whole, "{v} want {whole}");
     }
+}
+
+/// `PF1741`: the cut of [`a_cut_across_a_whole_nurbs_wall_keeps_the_part_below`] on a wall
+/// whose net is open by a hair at its seam (its last column `gap` out from its first, more
+/// than the rounding `PF1735` closes the carried section within, but inside the reach). The
+/// carried section's ends then stand `gap` apart, both at the one cut at the seam: the generic
+/// guard of stage 4 reads it as a loop, never as a stub dropped whole (main kept the whole
+/// cylinder). The part below is `pi r^2 z`, as for the closed wall.
+#[test]
+fn a_cut_across_a_nurbs_wall_open_by_a_hair_keeps_the_part_below() {
+    let doc = Document::default();
+    let (r, h, gap) = (2.0, 4.0, 1e-8);
+    let body = curved(&cyl([0.0; 3], Z, X, r, h, doc));
+    let (id, wall) = body
+        .faces()
+        .find_map(|f| match f.surface() {
+            Surface::Nurbs(n) => Some((f.id(), Arc::clone(n))),
+            _ => None,
+        })
+        .unwrap();
+    let net = wall.points();
+    let rows = net.rows().len();
+    let cols = net.points().len() / rows;
+    let mut points = net.points().to_vec();
+    // The seam at `+x`: its last row (u at its end) pushed out along `x`.
+    for p in &mut points[(rows - 1) * cols..] {
+        assert!((p[0] - r).abs() < 1e-12 && p[1].abs() < 1e-12, "{p:?}");
+        p[0] += gap;
+    }
+    let wall = wall
+        .with_points(Net::new(rows, cols, points).unwrap())
+        .unwrap();
+    let mut draft = body.into_draft();
+    draft.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(wall));
+    let body = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let flat = run(
+        &body,
+        &cuboid([-5.0, -5.0, -1.0], [5.0, 5.0, 1.5], doc),
+        BooleanOp::Intersect,
+        doc,
+    )
+    .unwrap();
+    checked(&flat);
+    let want = PI * r * r * 1.5;
+    let got = volume(&flat).unwrap();
+    assert!((got - want).abs() < 1e-8 * want, "{got} vs {want}");
 }
