@@ -55550,6 +55550,51 @@ Tests: none (ledger only). sampled: none. retries: none. slow-downs: none. solid
 - Left in this area (handoff): the vertex_fans rows of PF1179 (`sides_offset_apart`, `faces_across`, `cut_pinched_loop`'s orientation test, `split_moved_face_pinches`, `split_kept_face_pinches`).
 - Tests: none (ledger only). sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
 
+## nurbs port slice 2 as built (12-06, area-ledger-nurbs-2): the curve check on a 3D B-spline
+
+`BSplineCurve::assert_valid` / `assert_valid_with` on a curve in space, any number of spans, as
+`scx_curve::ShapeCheck` (new module `shape_check`, beside `check_cubic`, which stays the one-span
+check SolidCraft's SVG import calls). Each test is proved, refuted or undecided; nothing sampled.
+
+- `p3::assert_valid_with` (3D tests) -> `scx_curve::ShapeCheck::run` (partial: tests 1, 3, 4, 6, 8,
+  12, 14, 15 and the degenerate gate; the 2D trim tests 11/13 and WR-560 stay in
+  `scx_check::trims`). Tests 6 and 8 read both one-sided tangents at each knot held `p` times;
+  tests 12 and 14 run C1 run by C1 run on the certified zeros of `SpeedRate` and `Radius`; a run end
+  at an inner knot is a least of the curve where the speed falls towards it. The tolerance's size is
+  `CalculateBoundingBox`'s diagonal: control box, or for one span of degree 2-3 the box of its
+  halves (homogeneous split, as the pin).
+- `p3::is_zero_speed_tangent_end` -> `ShapeCheck::zero_speed_end` (3D curve half; the edge half is the
+  caller's `tangent_ends`); `p3::zero_speed_radius_stretch` -> `ShapeCheck::stretch` (on the curve
+  moved to its end, #17744). A stopped end whose stretch the pin does not keep fails test 14 there.
+- Past the stretch: `ShapeCheck::cleared` passes a second stretch (the climb through the
+  tolerance) and then proves the radius at least the tolerance on pieces growing by 1/16 from the
+  end, from the first span's Taylor polynomial at the end (interval Horner on `e` and `w` with
+  `C' = C'(end) + u e`, `C' x C'' = C'(end) x C'' + u w`). Needed because the property search's
+  radius enclosure halves without end near a stop (probe: a cubic stopped at its start, stretch
+  1.6e-6, ran out of a 4M budget from 2e-6 and took 2.7M units from 3.3e-6; with the Taylor proof
+  the whole check takes 48 + a few hundred units). Rational curves and degree above 7 skip the
+  Taylor proof (the search reads from 2 stretches).
+- Shared with `check_cubic`: `polygon_box`, `point_sized`, `within`, `within_strict`, `dot`
+  (made `pub(crate)` in `cubic.rs`, one implementation).
+
+Differences from the pin, on purpose: test 4 reads the end pair (the pin's slip reads the start
+pair twice); a least of the radius in the second stretch passes here, the pin's sampled search
+could fail it there (it passes only solutions inside the first stretch).
+
+DISPATCH GAP: nothing in scx-check runs `ShapeCheck` on edge curves yet; the pin's body check runs
+these tests on every edge's 3D B-spline. Wiring it (a Full-scope pass with a `Finding`, the edge's
+`tangent_ends` from `trims::tangent_end`/`faces_tangent`) is the next slice for scx-check's owner.
+
+Tests: scx-curve tests/shape_check.rs (8: smooth two-span passes, unclamped test 1, corner and
+no-tangent at a double knot (closed form), coincident end pairs 3/4, zero-speed tangent ends at
+either end, cusp inside the second span at 1.5 (closed form), one cubic span agrees with
+`check_cubic` on its 7 cases, budget/stop), and the module test
+`a_span_of_coincident_points_is_an_inner_pole`. None removed.
+
+sampled: none. retries: none. slow-downs: none on any op (nothing calls ShapeCheck yet); its own
+cost measured in budget units above. solidcore bugs: test 4 start-pair slip (already noted in the
+pin's own comments; no new entry). pin-shape: none. Two implementations of the WR-668 stretch
+(scx_check::trims 2D on a metric-mapped trim, scx_curve::shape_check 3D): unify later.
 ## ledger-sweep-2 port slice 3 as built (12-06, area-ledger-sweep2-3): a torus slid along or square to its axis
 
 - Pin: `slide_characteristic` cuts a torus face on its silhouette for a slide along its axis (the equator plane) or square to it (the meridian plane holding the slide, and the cylinder of the major radius about the axis), and refuses a slide at a lean (`TorusSlidAslant`); `prism_embeds` takes the torus pieces of those two slides. scx before: every body with a torus face went to `sweep_revolved::slide`, which builds a solid of revolution slid square to its axis and refused the rest (`TorusSlide`, or `Surface` for a torus beside other faces).

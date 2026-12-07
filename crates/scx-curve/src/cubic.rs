@@ -470,7 +470,7 @@ fn runs_along_chord([a, b, c, d]: [Point3; 4]) -> bool {
 }
 
 /// The box of the control points.
-fn polygon_box(points: &[Point3]) -> (Point3, Point3) {
+pub(crate) fn polygon_box(points: &[Point3]) -> (Point3, Point3) {
     let mut lo = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
     let mut hi = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for p in points {
@@ -482,7 +482,7 @@ fn polygon_box(points: &[Point3]) -> (Point3, Point3) {
 
 /// The pin's `is_ncrv_degenerate`: the box no wider than `tol` (or its own scaled zero, if
 /// larger) on every axis.
-fn point_sized(lo: Point3, hi: Point3, tol: f64) -> bool {
+pub(crate) fn point_sized(lo: Point3, hi: Point3, tol: f64) -> bool {
     let scaled_zero = EFF_ZERO * (1.0 + lo.max_dimension().max(hi.max_dimension()));
     let tol = tol.max(scaled_zero);
     !((hi.x - lo.x).abs() > tol || (hi.y - lo.y).abs() > tol || (hi.z - lo.z).abs() > tol)
@@ -573,7 +573,7 @@ fn distance(a: Point3, b: Point3) -> Ivl {
 
 /// Whether `a` and `b` are at most `tol` apart (the pin's `is_zero_to_tol` of their distance):
 /// `None` where the enclosure of the distance holds `tol`.
-fn within(a: Point3, b: Point3, tol: f64) -> Option<bool> {
+pub(crate) fn within(a: Point3, b: Point3, tol: f64) -> Option<bool> {
     let d = distance(a, b);
     if d.hi <= tol {
         Some(true)
@@ -585,7 +585,7 @@ fn within(a: Point3, b: Point3, tol: f64) -> Option<bool> {
 }
 
 /// The pin's `closer_than`: every coordinate within `tol` and the distance at most `tol`.
-fn within_strict(a: Point3, b: Point3, tol: f64) -> Option<bool> {
+pub(crate) fn within_strict(a: Point3, b: Point3, tol: f64) -> Option<bool> {
     if (a.x - b.x).abs() > tol || (a.y - b.y).abs() > tol || (a.z - b.z).abs() > tol {
         return Some(false);
     }
@@ -604,7 +604,7 @@ fn derivs(curve: &Curve, t: f64) -> (Vec3<Ivl>, Vec3<Ivl>) {
     (d1, d2)
 }
 
-fn dot(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Ivl {
+pub(crate) fn dot(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Ivl {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
 
