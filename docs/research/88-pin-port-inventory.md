@@ -58521,6 +58521,15 @@ Builder ledger-blend-39, branch `area-ledger-blend39-1`. Test, ledger and docs o
 - Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs:
   `curved-end-cap-own-face` (difference by choice). pin-shape: none.
 
+## ledger-blend-38 port slice 1 as built (12-06, area-ledger-blend38-1): a seam that touches the chain (solidcore#3474, solidcraft#20980)
+
+- `seam_pieces::seam_touch` -> `scx_blend::seam_pieces::seam_touch` (whole): an asked edge's end vertex of four edges, two of them one cylinder or cone face's own seam and the fourth the chain's next piece between the same two faces, running on (`chain::runs_on`). `split_seam_faces` (the pin's `short_seam_piece_faces` with the touch added) turns that face's seam off when the next piece is asked with the same size and section, or reached by the run-on across seam vertices with an ask alike (the piece is added to that ask); otherwise the face is left apart. `off_split_seams` (`chain_off_short_seam_pieces`) now returns `Result`, its trace refusals typed `PlanError::Trace`.
+- `seam_pieces::seam_faces_at` -> replaced: scx keeps the faces apart in `split_seam_faces` and `mapped` refuses a join across asks, so no per-vertex face list is kept.
+- `seam_pieces::splits_beside` -> replaced by `scx_blend::handoff`: scx does not join seam splits between two faces, it hands the rail across (BL9o). Probed: a capped tube split by a sheet beside its feet rounds at the closed forms with no change.
+- Rows: a radial hole a hair (1e-5) off a cylinder's seam, its mouth's two pieces asked, was refused `Loop { face: FaceId(0) }`; it now builds at its twin's (turn 90, one closed mouth edge) volume and counts: round 0.3 6235.774478164045 `[6, 9, 6]`, chamfer 6235.80031128211. The pin builds both (6235.774478164037, 6235.800311127939).
+- Tests: `seam_band::a_blend_on_a_hole_s_mouth_a_hair_off_the_seam_equals_its_twin`, `seam_band::a_seam_turn_leaves_a_touching_mouth_s_pieces_of_two_sizes_apart`, `capped_tube_crease::a_capped_tube_s_feet_round_beside_its_tube_s_split` (closed forms). None removed.
+- Cost (instructions:u, one pinned core, best of 3, blend less body build): twin round 17.383G -> 17.384G (+0.3M), chamfer 6.815G -> 6.815G (+0.1M); touched round refused at 14.60G -> built at 17.28G (pin 14.47G, 1.19x), chamfer refused at 6.52G -> built at 6.76G (pin 10.94G, 0.62x).
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## ledger-boolean-6 slice 2 as built (12-06): PF1304 Mixed, sheet faces in the plane joined by the stitch
 
 A body of solids and sheets whose sheet face lies in the plane while the plane crosses the solids was
