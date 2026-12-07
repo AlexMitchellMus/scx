@@ -2085,6 +2085,15 @@ Evidence: scx-surfacing tests/fill.rs `a_triangle_top_crowned_at_g1_is_the_pins_
 
 Evidence: scx-blend tests/corner.rs `three_unequal_rounds_at_a_corner_set_back_alike_in_any_order`; research 88 "ledger-blend-20 slice 1 as built".
 
+### `fit-empty-ball-where-faces-meet-again`
+
+**The pin's ball fit (`fit_size.rs` `ball_touching`) takes the empty ball at a boundary point where the edge's two faces meet again, and whether it does is left to rounding.** The fit sizes a blend by the balls touching one face at each point of its boundary and the other face's surface; a point lying on both surfaces is touched only by the ball of radius 0. The pin keeps such a point when `h(0) = (q - f) . n' > 0` exactly, so a rounding error of either sign decides it, and a kept point bounds the blend at about 0.
+- The truth: on a cylinder of radius `R` sliced by a plane `d` from its axis (the axis on the body's side, `d < R`), a ball on the flat face at its far long edge has its centre at `|c|^2 = R^2 - 2 d rho + rho^2 > (R - rho)^2` for every `rho > 0`: no ball but the empty one touches both there, so that edge bounds no setback. A two-distance fillet `[1, 2]` on the near long edge has room; the faces are not straight in section, which is why it is refused.
+- The pin (303f928276, probe by ledger-blend-16): the half cylinder (`d = 0`, radius 5) is refused `NoRoom(RailLeavesFace)` at `check_conic_room`; the cylinder of radius 10 sliced 5 off its axis passes the room check and is refused at its fillet surface. Same geometry, the answer chosen by the sign of a rounding error.
+- scx (PF1922, ledger-blend-21 slice 2): `fit::ball_through` reads a point within the body's zone of the other surface as on it (no bound), so all four probe bodies (half cylinders radius 5 and 10, slices at 5 and -5) are refused `ConicNotStraight`; before, scx refused all of them `ConicNoRoom` with a fit of 1e-20 to 4e-15.
+
+Evidence: scx-blend tests/two_distance_conic.rs `two_distance_fillet_refuses_faces_not_straight_in_section`; research 88 "ledger-blend-21 slice 2 as built".
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

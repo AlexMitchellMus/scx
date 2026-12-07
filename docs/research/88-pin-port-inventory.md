@@ -57480,6 +57480,29 @@ and loses the boss, docs/12 `kept-boss-below-support-plane-lost`); scx refuses i
   11982.8M (+0.02%); the pin runs the same search (`largest_size_on_its_faces`); `// perf:` at the call. sampled: the fit is `FIT_BASIS`
   (`Owed::FitSize`), now also read by `two_distance_conic`; no new site. solidcore bugs: none.
 
+## ledger-blend-21 slice 2 as built (12-06, area-ledger-blend-21-2): PF1922, the empty ball where two faces meet again
+
+`scx_blend::fit::ball_through` (the pin's `fit_size.rs` `ball_touching`) keeps a boundary point
+only where it lies on the ball's side of the other face's surface and off it by more than the
+body's zone (`Ball::zone`, `Resolution::zone`); the pin reads `h(0) > 0` exactly. A point on both
+surfaces (where the edge's two faces meet again, as at a sliced cylinder's far long edge) is
+touched only by the empty ball, which bounded the fit at 1e-20 to 4e-15 and refused every
+two-distance fillet on such an edge `ConicNoRoom`. Truth (test doc): no ball but the empty one
+touches both surfaces there. The pin's answer depends on rounding: it refuses the half cylinder
+`RailLeavesFace` and passes the slice 5 off the axis (docs/12
+`fit-empty-ball-where-faces-meet-again`). Now all four probe bodies are `ConicNotStraight`, the
+cause the faces give; round sizing on the same edges (r 0.5 to 4) is unchanged (probe).
+
+- Pin -> scx: `fit_size::ball_touching` -> `scx_blend::fit::ball_through` (whole; the zone test
+  differs from the pin on purpose, docs/12 slug above). No ledger row moves (`ball_through_at` was
+  closed in ledger-blend-16 slice 1).
+- Tests: `two_distance_conic.rs::two_distance_fillet_refuses_faces_not_straight_in_section` now
+  expects `ConicNotStraight` on the half cylinder (changed on purpose: it expected the pin's
+  rounding-decided `ConicNoRoom`) for `[1, 2]`, `[2, 1]`, `[1, 1]`, and adds the cylinder of radius
+  10 sliced at 5 and -5. None removed.
+- retries: none. slow-downs: none added (one comparison; a point dropped earlier skips its
+  search). sampled: the fit stays `FIT_BASIS` (`Owed::FitSize`); no new site. solidcore bugs:
+  `fit-empty-ball-where-faces-meet-again`. pin-shape: none.
 ## ledger-offset-14 port slice 1 as built (12-06, area-ledger-offset14-1): open lens columns decided the pin's way
 
 Coordinator ruling 12-07 (open_lens): the pin takes any column surface and decides the lens by mating; scx took only a cylinder or cone along the open face's normal, in closed form, and its rewire needed the open face's edges with the column on one circle.
