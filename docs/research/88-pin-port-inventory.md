@@ -57793,6 +57793,17 @@ same seam in the faces scx keeps.
   to its pole left).
 - sampled: none. retries: none (the run-on is reached only after the walk's `Winds`, inside the
   existing Owed::ScxRetry PF1251 chain, as before). solidcore bugs: none. pin-shape: none.
+
+## ledger-boolean-5 slice 3 as built (12-06)
+
+Test only: the torus case of `build::run_on` (`Ruling::Arc` on a torus survivor), ported with the sphere
+and reached by no test until now. tests/torus_run_on.rs: a ring (20, 5) cut at z = 0 (on its equator
+seam) and at z = 1; the part above, its seam the +x meridian, united in both orders with the tube's
+outer side on the +x half between z = -3 and the cut (its own seam on the -x side cut away). One solid,
+one torus face, one seam from the cut's inner side over the top down to (24, 0, -3), and the Pappus
+volume within 1e-9 (the pin's volume to 1e-15). The pin builds both cuts.
+
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## ledger-surface-8 port slice 1 as built (12-07)
 
 - The offset-of-a-revolution turn (extended_in_turn) was already built by ledger-surface-7 slice 2; surface-8's copy of it was not merged.
