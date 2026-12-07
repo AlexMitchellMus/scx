@@ -56915,3 +56915,32 @@ Ledger only.
   - The left part of `face_surface::planar_tensor` is the SolidCraft T-spline import's in-place face rewrite. Its call site in the app's kernel tspline.rs is already listed for the swap (DC-516, coord swap-time doc). The scx counterpart is `PlanarTensor::of`.
 
 sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-11 port slice 1 as built (12-06)
+
+PF1907: the #22792 / #26643 cut sphere (r 20 cut at z = 12, a notch r 2 centred 16 from the
+axis) shelled -1.6 with the flat open failed at 180 degrees with
+`Local(Defect(Pcurves(Winds)))`. Cause: the notch wall's offset (r 3.6) passes the inner
+sphere (r 18.4) at the wall's moved floor (z = -1.6), so the wall's rim on the ball is no longer
+bounded by the floor. At 180 the wall's seam faces the ball's axis and meets the flat, so that
+rim is one edge, and the one traced piece through both its ends is the cylinder-sphere section
+the long way round the wall, below the floor: the wall's loop crosses itself, and its pcurves
+wound a whole turn. At -10.742, 45 and 90 the seam splits the rim, no traced piece passes
+through both ends, and the replacement refuses the gap (`GapDoesNotClose`, read as
+`TopologyChanges`), which the shell builds by its terms (`scx_offset::terms`).
+- **Fix:** `scx_local::replace::replace_core` asks `crossing::draft_loop_crosses_itself` (the
+  pin's `crossing_loops::loop_crosses_itself`) before the pcurves are written instead of after
+  the heal: it reads only the edges' curves. The 180 case is now `LoopCrossesItself`, read as
+  `TopologyChanges`, and the shell's terms build it to the 90-degree volume (6255.8427).
+- **Left:** +10.742 (PF1915, tier X): the replacement refuses the gap as at -10.742, but the
+  terms' Boolean union of the cavity's two terms refuses `Unsupported(Nurbs { AfterFoot })` at a
+  traced edge. The pin refuses +-10.742 (the sphere's seam lost) and 45/90/180 (a gap in its
+  loops), so every built angle is beyond the pin.
+- **Tests:** `shell_pin_cases::a_cut_sphere_notched_opposite_its_seam_shells_as_round_its_axis`
+  un-ignored (180 against 90); `a_cut_sphere_notched_past_its_seam_shells_as_before_it` ignored
+  for PF1915. None removed.
+- retries: none (the check only moved; no fallback added). slow-downs: none added: the same
+  edge-meeting work per replaced curved face of one loop, run before the pcurves instead of
+  after the heal (before the heal there can be more edges on a face, each pair met once more;
+  not measured). sampled: none. solidcore bugs: none (the pin refuses; scx builds a correct
+  shell, its volume equal at every built angle).
