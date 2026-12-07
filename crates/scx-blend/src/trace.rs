@@ -5658,15 +5658,20 @@ impl<'a> Tracer<'a> {
             // limit point (b27's edge 28 at r 1.6 on the refitted centre spine, row `PF1162`:
             // a 5e-6 span to a line at t -11.1, past the end on x = 0, read as creeping where
             // the march goes on in full steps past it); steps that are themselves under the
-            // tolerance's length still end the leg, cut or not.
+            // tolerance's length still end the leg, cut or not. A rail traced on its support
+            // continued past its face ([`Tracer::past`], as every rail of the march run on past
+            // a net's open end, [`past_end`]) is off its face as one whose exit was found: the
+            // open shaft flat's chamfer fit (#21938) crept 65,536 spans per end toward such a
+            // point, 2 x 65,536 spans before its stall (SD46).
             let reached = (knot.t() - cur.t()).abs();
             let scale = if cut_short && reached > 0.0 {
                 asked / reached
             } else {
                 1.0
             };
+            let off_face = leg.exits.iter().any(Option::is_some) || here.past.contains(&true);
             if !here.inside_edge(knot.t())
-                && leg.exits.iter().any(Option::is_some)
+                && off_face
                 && cur
                     .station()
                     .feet()
