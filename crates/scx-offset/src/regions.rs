@@ -102,6 +102,19 @@ enum Side {
         u: [[f64; 2]; 2],
         open: [bool; 2],
     },
+    /// A prism's cylinder with its material inside, whose face is the arc of more than a
+    /// half turn between two ends on one open plane its moved circle misses or touches (the
+    /// pin's opening tubes, `p2::opening_tube` with `refuse_closing_opening`, row `PF1867`):
+    /// `u` the unit directions of the ends, counter-clockwise across the wedge the face
+    /// leaves out. Moved by the wall `s < 0`, its side is the disc of radius `r + s` and that
+    /// wedge, less the tube of the wall's radius about each end's edge: every point of the
+    /// cavity is at least the wall from the face, whose nearest point to a point in the wedge
+    /// is an end. Only ever moved by the wall.
+    Opened {
+        c: [f64; 2],
+        r: f64,
+        u: [[f64; 2]; 2],
+    },
 }
 
 impl Side {
@@ -135,6 +148,9 @@ impl Side {
                     open: o,
                 },
             ) => open == o && Self::Round { c, r, u }.same(&Self::Round { c: d, r: s, u: v }, tol),
+            (Self::Opened { c, r, u }, Self::Opened { c: d, r: s, u: v }) => {
+                Self::Round { c, r, u }.same(&Self::Round { c: d, r: s, u: v }, tol)
+            }
             _ => false,
         }
     }
@@ -159,10 +175,25 @@ struct Reading {
     /// Each face's side as read (a revolved body's only, by face; a round as its circle),
     /// for the lineage of a body built from the plane.
     faces: Vec<(FaceId, Side)>,
+    /// A prism's cylinders with their material inside whose faces end at two points in the
+    /// plane ([`Side::Opened`]).
+    arcs: Vec<Arc>,
     /// A prism's caps along `z`: `(height, open)` for the bottom and the top.
     caps: Option<[(f64, bool); 2]>,
     /// The box every region is clipped to: `[x0, y0, x1, y1]`.
     bounds: [f64; 4],
+}
+
+/// A prism's cylinder face with its material inside, ending at two points in the plane.
+#[derive(Debug, Clone, Copy)]
+struct Arc {
+    face: FaceId,
+    c: [f64; 2],
+    r: f64,
+    /// The ends.
+    ends: [[f64; 2]; 2],
+    /// A point of the face, in the plane.
+    mid: [f64; 2],
 }
 
 /// How [`by_regions`] finds the cavity.
@@ -228,6 +259,7 @@ pub(crate) fn by_regions(
         let Some(sides) = proved_sides(&reading, &p, t, res, &mut budget, cx)? else {
             return Ok(None);
         };
+        let sides = opened_arcs(&reading, sides, t, tol)?;
         // The cavity: the closed faces' sides moved by the wall.
         match intersect(&sides, reading.bounds, Some(t), res, &mut budget, cx) {
             Ok(c) => c,
@@ -646,11 +678,13 @@ fn traced(
             r: if inside { r + d } else { r - d },
             inside,
         },
-        Side::Round { c, r, .. } | Side::Tubed { c, r, .. } => Side::Circle {
-            c,
-            r: r + d,
-            inside: true,
-        },
+        Side::Round { c, r, .. } | Side::Tubed { c, r, .. } | Side::Opened { c, r, .. } => {
+            Side::Circle {
+                c,
+                r: r + d,
+                inside: true,
+            }
+        }
     };
     let mut out: Vec<Origin> = reading
         .faces
@@ -933,6 +967,98 @@ fn proved_sides(
     Ok(None)
 }
 
+/// The proved sides with each prism cylinder whose face's two ends lie on one open plane its
+/// moved circle misses or touches read as [`Side::Opened`] (row `PF1867`, the pin's
+/// `p2::opening_tube`): the cavity runs out through the opening between the tubes about the
+/// ends' edges. The face must be the arc of more than a half turn (its point outside the
+/// wedge between the ends); a shorter one is a round's ([`tubes`]).
+///
+/// # Errors
+///
+/// [`OffsetError::FaceCloses`] where the two tubes meet across the opening: the wall is at
+/// least half the opening's width, the distance between the ends (the pin's
+/// `refuse_closing_opening`, which compares the original rails before either is moved).
+fn opened_arcs(
+    reading: &Reading,
+    mut sides: Vec<(Side, bool)>,
+    t: f64,
+    tol: f64,
+) -> Result<Vec<(Side, bool)>, OffsetError> {
+    if reading.revolved {
+        return Ok(sides);
+    }
+    let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    for arc in &reading.arcs {
+        let circle = Side::Circle {
+            c: arc.c,
+            r: arc.r,
+            inside: true,
+        };
+        let Some(i) = sides
+            .iter()
+            .position(|(s, open)| !open && s.same(&circle, tol))
+        else {
+            continue;
+        };
+        // The open plane both ends lie on, the centre on its material side.
+        let on = |q: [f64; 2], p: [f64; 2], n: [f64; 2]| {
+            ((q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1]).abs() <= tol
+        };
+        let Some((line_p, line_n)) = sides.iter().find_map(|&(s, open)| match s {
+            Side::Line { p, n } if open && arc.ends.iter().all(|&q| on(q, p, n)) => Some((p, n)),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let h = (line_p[0] - arc.c[0]) * line_n[0] + (line_p[1] - arc.c[1]) * line_n[1];
+        let moved = arc.r + t;
+        if h < moved - tol {
+            // the moved circle crosses the plane: the sharp wall meets the opening
+            continue;
+        }
+        let dir = |q: [f64; 2]| {
+            let (dx, dy) = (q[0] - arc.c[0], q[1] - arc.c[1]);
+            let l = hypot(dx, dy);
+            [dx / l, dy / l]
+        };
+        let (a, b) = (dir(arc.ends[0]), dir(arc.ends[1]));
+        let [a, b] = if cross(a, b) > 0.0 { [a, b] } else { [b, a] };
+        let m = [arc.mid[0] - arc.c[0], arc.mid[1] - arc.c[1]];
+        if cross(a, b) <= PARALLEL || (cross(a, m) >= 0.0 && cross(m, b) >= 0.0) {
+            // the face is the shorter arc, or the ends are opposite
+            continue;
+        }
+        let [e0, e1] = arc.ends;
+        let largest = 0.5 * hypot(e1[0] - e0[0], e1[1] - e0[1]);
+        if -t >= largest - tol {
+            let line = Side::Line {
+                p: line_p,
+                n: line_n,
+            };
+            let face = reading
+                .faces
+                .iter()
+                .find(|(_, s)| s.same(&line, tol))
+                .map(|&(f, _)| f);
+            if let Some(face) = face {
+                return Err(OffsetError::FaceCloses {
+                    face,
+                    beside: [arc.face, arc.face],
+                    largest: Length::from_mm(largest),
+                });
+            }
+        }
+        if let Some(side) = sides.get_mut(i) {
+            side.0 = Side::Opened {
+                c: arc.c,
+                r: arc.r,
+                u: [a, b],
+            };
+        }
+    }
+    Ok(sides)
+}
+
 /// The ends of the round `round` (indices into its `u`) that lie on an open face's side.
 fn open_ends(round: Side, sides: &[(Side, bool)], tol: f64) -> Vec<usize> {
     let Side::Round { c, r, u } = round else {
@@ -944,9 +1070,10 @@ fn open_ends(round: Side, sides: &[(Side, bool)], tol: f64) -> Vec<usize> {
             let q = [c[0] + r * e[0], c[1] + r * e[1]];
             sides.iter().filter(|s| s.1).any(|&(side, _)| match side {
                 Side::Line { p, n } => ((q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1]).abs() <= tol,
-                Side::Circle { c, r, .. } | Side::Round { c, r, .. } | Side::Tubed { c, r, .. } => {
-                    (hypot(q[0] - c[0], q[1] - c[1]) - r).abs() <= tol
-                }
+                Side::Circle { c, r, .. }
+                | Side::Round { c, r, .. }
+                | Side::Tubed { c, r, .. }
+                | Side::Opened { c, r, .. } => (hypot(q[0] - c[0], q[1] - c[1]) - r).abs() <= tol,
             })
         })
         .collect()
@@ -1199,6 +1326,7 @@ fn intersect(
     let mut circles = Vec::new();
     let mut wedges = Vec::new();
     let mut tubes: Vec<([f64; 2], f64)> = Vec::new();
+    let mut opened: Vec<([f64; 2], f64, [[f64; 2]; 2])> = Vec::new();
     for side in kept {
         match side {
             Side::Line { p, n } => {
@@ -1253,6 +1381,14 @@ fn intersect(
                     wedges.push((c, moved, u));
                 }
             }
+            Side::Opened { c, r, u } => {
+                // The disc of the moved radius and the wedge the face leaves out, less the
+                // tube of the wall's radius about each end.
+                for e in u {
+                    tubes.push(([c[0] + r * e[0], c[1] + r * e[1]], -s));
+                }
+                opened.push((c, r + s, u));
+            }
         }
     }
     let segs = ring;
@@ -1306,6 +1442,50 @@ fn intersect(
             Region::new(outside, Vec::new(), res).map_err(|_| RegionBooleanError::Undecided)?;
         let refs: Vec<&Region> = acc.iter().collect();
         acc = scx_planar::boolean(&refs, &[&region], RegionOp::Subtract, res, budget, cx.stop)?
+            .into_iter()
+            .map(|p| p.region)
+            .collect();
+    }
+    for (c, r, [a, b]) in opened {
+        if acc.is_empty() {
+            break;
+        }
+        let m = [a[0] + b[0], a[1] + b[1]];
+        let lm = hypot(m[0], m[1]);
+        let cos_half = lm / 2.0;
+        if cos_half <= PARALLEL {
+            return Err(RegionBooleanError::Undecided);
+        }
+        let on = |u: [f64; 2], k: f64| Point2::new(c[0] + u[0] * k, c[1] + u[1] * k);
+        let mid = [m[0] / lm, m[1] / lm];
+        let wedge = Region::new(
+            vec![
+                Segment::line(on(a, 0.0), on(a, far)),
+                Segment::line(on(a, far), on(mid, far / cos_half)),
+                Segment::line(on(mid, far / cos_half), on(b, far)),
+                Segment::line(on(b, far), on(b, 0.0)),
+            ],
+            Vec::new(),
+            res,
+        )
+        .map_err(|_| RegionBooleanError::Undecided)?;
+        let side = if r > tol {
+            let disc = Region::new(
+                vec![Segment::circle(Point2::new(c[0], c[1]), r, Sense::Forward)],
+                Vec::new(),
+                res,
+            )
+            .map_err(|_| RegionBooleanError::Undecided)?;
+            scx_planar::boolean(&[&wedge], &[&disc], RegionOp::Union, res, budget, cx.stop)?
+                .into_iter()
+                .map(|p| p.region)
+                .collect()
+        } else {
+            vec![wedge]
+        };
+        let refs: Vec<&Region> = acc.iter().collect();
+        let by: Vec<&Region> = side.iter().collect();
+        acc = scx_planar::boolean(&refs, &by, RegionOp::Intersect, res, budget, cx.stop)?
             .into_iter()
             .map(|p| p.region)
             .collect();
@@ -1666,6 +1846,7 @@ fn revolved(body: &Brep, opened: &std::collections::BTreeSet<FaceId>, t: f64) ->
         sides,
         rounds,
         faces,
+        arcs: Vec::new(),
         caps: None,
         bounds: [0.0, z0 - m - reach, r1 + reach + m, z1 + m + reach],
     })
@@ -1725,6 +1906,7 @@ fn prism_along(
     let mut caps: [Option<(f64, bool)>; 2] = [None, None];
     let mut faces: Vec<(FaceId, Side)> = Vec::new();
     let mut reach = 0.0_f64;
+    let mut arcs = Vec::new();
     for f in body.faces() {
         let open = opened.contains(&f.id());
         let mut round = None;
@@ -1768,6 +1950,25 @@ fn prism_along(
                 let inside = (p[0] - c0[0]) * n[0] + (p[1] - c0[1]) * n[1] > 0.0;
                 if inside {
                     round = round_side(f, c0, c.radius().mm(), &at, None, false, tol);
+                    let mut ends: Vec<[f64; 2]> = Vec::new();
+                    for q in f
+                        .loops()
+                        .flat_map(scx_brep::Loop::uses)
+                        .map(|u| at(u.start().point()))
+                    {
+                        if !ends.iter().any(|e| hypot(e[0] - q[0], e[1] - q[1]) <= tol) {
+                            ends.push(q);
+                        }
+                    }
+                    if let [a, b] = ends.as_slice() {
+                        arcs.push(Arc {
+                            face: f.id(),
+                            c: c0,
+                            r: c.radius().mm(),
+                            ends: [*a, *b],
+                            mid: p,
+                        });
+                    }
                 }
                 Side::Circle {
                     c: c0,
@@ -1811,6 +2012,7 @@ fn prism_along(
         sides,
         rounds,
         faces,
+        arcs,
         caps: Some([lo, hi]),
         bounds: [b[0] - m, b[1] - m, b[2] + m, b[3] + m],
     })

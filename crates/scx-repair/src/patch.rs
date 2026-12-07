@@ -81,6 +81,20 @@
 //! for the fill's linkage rows. Loops its layouts do not cover are refused
 //! (`NotHeightField`, `StandsAlong`).
 //!
+//! **A crown** ([`patch_loop`]'s `crown`, row PF1848, the pin's `PatchSpec::crown`): at G1
+//! or G2, with points or none, the loop takes the general fill whatever it stands as (the
+//! pin sends every spec but the plain one there), crowned by the pin's `crowned`: its
+//! control points clear of the rows the sides hold move out along its normals by `crown`
+//! times the loop's size. A loop its layouts do not take is refused
+//! (`scx_make::PatchUnsupported::IsoLayout`). At G0 with no points (the plain crown, the
+//! pin's `patch_edges_crowned`) a loop certified on a plane is that plane whatever the
+//! crown; any other takes the matched fill at G0 (the pin's plain height field,
+//! `fill::fill_loop`) crowned by the pin's `crown_fill`: control points whose support keeps
+//! clear of the loop move along the plane's normal by `crown` times the domain's diagonal
+//! times the bubble, so the loop does not move ([`Fill::Matched`]); a loop that is no height
+//! field is refused. At G0 through points a crown is refused as the pin refuses it
+//! ([`PatchCause::CrownAtG0`]).
+//!
 //! **A cap on a support** ([`patch_on_face`], the pin's `patch_edges_on_face` and
 //! `supported_cap_chain`, SolidCraft's matched Forms cap, row KC-19). The one loop picked is
 //! closed by a face on the surface of a face of another body, the support, kept as it is
@@ -293,7 +307,12 @@ pub fn patch_holes(
         });
     }
     let loops = loops(body, &open)?;
-    patch(body, &loops, Route::Fill(Continuity::G0), on_failure, cx)
+    let asked = Asked {
+        continuity: Continuity::G0,
+        points: &[],
+        crown: 0.0,
+    };
+    patch(body, &loops, Route::Fill(asked), on_failure, cx)
 }
 
 /// The one hole of `body` whose open edges are `edges` patched to meet the faces round it
@@ -302,6 +321,9 @@ pub fn patch_holes(
 /// any order, once or more each. With no points the hole is filled by `continuity`'s fill;
 /// with any, at any continuity, by the matched fill through them ([`Fill::Matched`], row
 /// PF1797).
+/// A `crown` other than 0, at G1 or G2, fills it by the pin's general fill crowned
+/// ([`Fill::Iso`], row PF1848); at G0 with no points by a plane, or else the height field
+/// crowned ([`Fill::Matched`]).
 ///
 /// # Errors
 ///
@@ -311,24 +333,39 @@ pub fn patch_holes(
 /// that is neither plane nor cylinder, [`PatchCause::Patch`] with the matched fill's
 /// refusals of the points ([`scx_make::PatchRefusal::MatchPoints`],
 /// [`scx_make::PatchRefusal::PointOutside`], [`scx_make::PatchUnsupported::PointsOff`]),
+/// [`PatchCause::Crown`] for a crown out of range, [`PatchCause::CrownAtG0`] for one at G0,
 /// and the placing's causes; otherwise as [`patch_holes`].
 pub fn patch_loop(
     body: &Brep,
     edges: &[EdgeId],
     continuity: Continuity,
     points: &[Point3],
+    crown: f64,
     cx: &mut Cx<'_>,
 ) -> Result<Patched, RepairError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(RepairError::Cause(RepairCause::OtherDocument));
     }
+    let refuse = |c| Err(RepairError::Cause(RepairCause::Patch(c)));
+    // A range test also throws out NaN.
+    if !(scx_make::MIN_CROWN..=scx_make::MAX_CROWN).contains(&crown) {
+        return refuse(PatchCause::Crown { crown });
+    }
+    // The pin's general fill crowns only beside a G1 or higher side; at G0 with no points
+    // the crown is its plain crowned height field (`patch_edges_crowned`).
+    if crown != 0.0 && continuity == Continuity::G0 && !points.is_empty() {
+        return refuse(PatchCause::CrownAtG0 {
+            crown,
+            points: points.len(),
+        });
+    }
     let loops = one_loop(body, edges)?;
-    let route = if points.is_empty() {
-        Route::Fill(continuity)
-    } else {
-        Route::Through(continuity, points)
+    let asked = Asked {
+        continuity,
+        points,
+        crown,
     };
-    patch(body, &loops, route, OnItemFailure::Stop, cx)
+    patch(body, &loops, Route::Fill(asked), OnItemFailure::Stop, cx)
 }
 
 /// The one hole of `body` whose open edges are `edges` closed by a cap on `support`'s face
@@ -397,13 +434,20 @@ fn one_loop(
     Ok(loops)
 }
 
-/// What fills a hole: a patch of a continuity, the matched fill of a continuity through
-/// points, or a cap on a support.
+/// What fills a hole: a patch as asked, or a cap on a support.
 #[derive(Clone, Copy)]
 enum Route<'a> {
-    Fill(Continuity),
-    Through(Continuity, &'a [Point3]),
+    Fill(Asked<'a>),
     Support(&'a On<'a>),
+}
+
+/// A patch asked of [`patch_loop`] (the pin's `PatchSpec`): its continuity, the points it
+/// passes through and its crown (0 none; never asked at G0 here).
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    continuity: Continuity,
+    points: &'a [Point3],
+    crown: f64,
 }
 
 /// A cap's support ([`patch_on_face`]).
@@ -773,11 +817,15 @@ fn place(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Placed, Fail> {
-    let (continuity, points): (Continuity, &[Point3]) = match route {
-        Route::Fill(c) => (c, &[]),
-        Route::Through(c, points) => (c, points),
+    let asked = match route {
+        Route::Fill(asked) => asked,
         Route::Support(on) => return place_on(body, t, runs, on, doc, budget, stop),
     };
+    let Asked {
+        continuity,
+        points,
+        crown,
+    } = asked;
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
     let mut sides = Vec::with_capacity(runs.len());
     for r in runs {
@@ -805,10 +853,9 @@ fn place(
     // through points (row PF1797) take the matched fill; G1 elsewhere the tangent n-sided
     // patch below. Decided before any fill. Points on a loop the matched fill cannot take are
     // the pin's general fill where four sides meet at corners (PF1799), else refused.
+    // A crown (G1 or higher, `patch_loop`) takes the general fill wherever it lays the loop out.
     if continuity != Continuity::G0 || !points.is_empty() {
-        if let Some(placed) = place_matched(
-            body, t, runs, face_sides, continuity, points, doc, budget, stop,
-        )? {
+        if let Some(placed) = place_matched(body, t, runs, face_sides, asked, doc, budget, stop)? {
             return Ok(placed);
         }
         if !points.is_empty() {
@@ -842,6 +889,19 @@ fn place(
             raised: Vec::new(),
             matched: None,
         });
+    }
+    // The plain crown (G0, no points): the pin's crowned height field (`fill::fill_loop`'s
+    // crown, `patch_edges_crowned`), the matched fill at G0 crowned; a loop that is no height
+    // field over its plane is refused, as the pin refuses it (a plane is taken above,
+    // whatever the crown).
+    if crown != 0.0 {
+        return match place_matched(body, t, runs, face_sides, asked, doc, budget, stop)? {
+            Some(placed) => Ok(placed),
+            None => Err(Fail::Item(PatchCause::Patch {
+                edges,
+                cause: PatchError::Unsupported(scx_make::PatchUnsupported::NotHeightField),
+            })),
+        };
     }
     let patch: Vec<PatchSide> = sides
         .iter()
@@ -1075,13 +1135,19 @@ fn place_matched(
     t: &mut Draft,
     runs: &[Run],
     face_sides: [scx_brep::ShellId; 2],
-    continuity: Continuity,
-    points: &[Point3],
+    asked: Asked<'_>,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Placed>, Fail> {
+    let Asked {
+        continuity,
+        points,
+        crown,
+    } = asked;
     let g2 = continuity == Continuity::G2;
+    // A crown beside a G1 or G2 side is the general fill's; at G0 the height field's.
+    let crowned = crown != 0.0 && continuity != Continuity::G0;
     let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
     let zone = doc.resolution().zone();
     let mut sides = Vec::with_capacity(runs.len());
@@ -1110,8 +1176,9 @@ fn place_matched(
             let u = edge.uses().next().ok_or_else(defect)?;
             let face = u.face();
             let UseGeom::Pcurve { curve: pcurve, .. } = u.geom() else {
-                if !g2 {
-                    // no face across to read: not this route short of G2
+                if !g2 && !crowned {
+                    // no face across to read: not this route short of G2 (a crown has no
+                    // other)
                     return Ok(None);
                 }
                 return Err(Fail::Item(PatchCause::Neighbour {
@@ -1165,8 +1232,15 @@ fn place_matched(
     };
     // perf: short of G2, and at G2 through points (PF1848), a loop's first round of
     // stations is read once more for this decision (PF1792)
-    if (!g2 || !points.is_empty())
-        && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))?
+    // A crowned spec takes the general fill whatever the loop stands as (the pin's
+    // `patch_edges_report` sends every spec but the plain one to `general_fill`, PF1848), so
+    // the height-field test is not read for it.
+    // perf: a crown is new work where it was refused before (PF1848, SD153): the box top G1
+    // crowned 0.25 takes 1.69e8 instructions per patch_edges against the pin's 0.83e8
+    // (2.03x), the cylinder end ring 4.74e9 against 1.46e9 (3.24x).
+    if crowned
+        || ((!g2 || !points.is_empty())
+            && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))?)
     {
         // Through points on a loop no height field takes: the pin's general fill
         // (`fill_iso::iso_fill`, row PF1799), its layout decided here from the loop before
@@ -1178,7 +1252,7 @@ fn place_matched(
         // (PF1848), counted in instructions per call against the pin's patch_edges_report:
         // the box top 5.23e9 against 3.72e9 (1.41x), the cylinder end ring 8.42e9 against
         // 2.33e9 (3.6x; about a third of it proving the joins, which the pin does not).
-        if points.is_empty() {
+        if points.is_empty() && !crowned {
             return Ok(None);
         }
         // The pin's pieces (`kernel::fill::loop_pieces`): a loop of one edge in four equal
@@ -1202,6 +1276,16 @@ fn place_matched(
         }
         let piece_corner = corners(&pieces)?;
         let Some(layout) = IsoLayout::of(&piece_corner) else {
+            // A crown has no other fill: the general fill's refusal of the layout.
+            if crowned {
+                return Err(Fail::Item(PatchCause::Patch {
+                    edges,
+                    cause: PatchError::Unsupported(scx_make::PatchUnsupported::IsoLayout {
+                        sides: piece_corner.len(),
+                        corners: piece_corner.iter().filter(|c| **c).count(),
+                    }),
+                }));
+            }
             return Ok(None);
         };
         let mut piece_stations =
@@ -1227,6 +1311,7 @@ fn place_matched(
             angle_tol: PATCH_ANGLE_TOL_DEG.to_radians(),
             corner_turn: CORNER_TURN_DEG.to_radians(),
             points,
+            crown,
         };
         let made = PlainCx::metered(budget, &doc, stop, |cx| {
             iso_fill(&patch_sides, &mut piece_stations, &spec, cx)
@@ -1292,6 +1377,7 @@ fn place_matched(
             f64::INFINITY
         },
         points,
+        crown,
     };
     let fill = fill_matched(n, &mut stations, &spec, budget, stop)
         .map_err(|e| failed(e, edges.clone()))?;

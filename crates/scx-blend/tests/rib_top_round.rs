@@ -181,11 +181,32 @@ fn a_ribs_top_round_short_of_its_rounded_feet_takes_the_ribs_section() {
 }
 
 /// Pin `a_rib_s_top_round_past_its_rounded_feet_takes_off_their_slivers` (#23834), its radii
-/// past the fillets' starts. scx ends the round on the sides' planes continued
-/// (`Insert::extend_past`, the pin's `OnExtendEdge`) and leaves the slivers: it takes the rib's
-/// section only, short by 1.8e-9 at r 2.3, 5.2e-6 at r 2.5 and 1.09e-3 at r 3.0.
+/// past the fillets' starts. The rib's side runs on tangentially into its foot's fillet past
+/// the top's edge, so the rail ends on the fillet's rim and the round is cut by the fillet and
+/// the side in turn (row `PF1863`, `crate::turned_back::end_face_runs_on`), taking off the
+/// slivers.
 #[test]
-#[ignore = "PF1863: the rail end on the fillets' rims (pin side_edgeuse_across_end_face_run_on) and the cut of their slivers are not built"]
 fn a_ribs_top_round_past_its_rounded_feet_takes_off_their_slivers() {
     rounds_the_ribs_top(&[2.3, 2.5, 3.0]);
+}
+
+/// The pin's condition on #23834's run-on: a chamfer keeps its end. The rib's top front edge
+/// chamfered by the chord of a ball of radius `r` past the fillets' starts (its feet `r` from
+/// the edge) ends on the sides' planes and takes the rib's triangle only, `r^2 / 2` along the
+/// rib's width 1.2.
+#[test]
+fn a_ribs_top_chamfer_past_its_rounded_feet_takes_the_ribs_triangle() {
+    let (b, top) = rib_on_wall_with_rounded_feet();
+    let before = vol(&b);
+    for r in [2.5, 3.0] {
+        let case = format!("chamfer r {r}");
+        let made = blended(&case, &b, vec![top], Size::Radius(mm(r)), Section::Chord);
+        assert_eq!(class(&made), Class::Solid, "{case}");
+        let removed = 1.2 * r * r / 2.0;
+        let took = before - vol(&made);
+        assert!(
+            (took - removed).abs() <= 1e-9 * removed,
+            "{case}: removed {took} against {removed}"
+        );
+    }
 }

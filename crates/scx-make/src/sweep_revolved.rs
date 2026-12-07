@@ -850,6 +850,12 @@ fn meeting(
     }))
 }
 
+/// Whether `body` is one of revolution about a line square to the unit `dir`: the body
+/// [`slide`] builds.
+pub(crate) fn square_axis(body: &Brep, dir: Vec3, zone: f64) -> bool {
+    matches!(axis_of(body, Vec3::Z, zone), Ok(Some(b)) if b.dir.dot(dir).abs() <= PARALLEL)
+}
+
 /// [`sweep_solid`](crate::sweep_solid)'s slide by `v` (unit `dir`) for a body with a torus
 /// face (`torus`, the first): built here when the body is one of revolution about a line
 /// square to the slide, else refused as [`SweepSolidUnsupported::TorusSlide`].

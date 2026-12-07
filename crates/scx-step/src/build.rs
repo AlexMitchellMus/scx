@@ -771,6 +771,8 @@ impl Reading<'_> {
             }
         }
         self.slivers(body, zone, budget, stop);
+        let allowance = self.asm.allowance();
+        self.lenses(body, allowance, zone, budget, stop);
         for n in self.joins.notes.clone() {
             self.asm.note(n);
         }

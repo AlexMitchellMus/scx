@@ -31,8 +31,11 @@ use core::f64::consts::TAU;
 use core::fmt;
 
 use scx_curve::arcs::Arcs;
+use scx_num::certified::gamma;
 use scx_num::fmath;
-use scx_num::vector2d::Point2;
+use scx_num::interval::Ivl;
+use scx_num::trig::Trig;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
@@ -115,6 +118,19 @@ enum Form {
         /// The sense's sign.
         sense: f64,
     },
+}
+
+/// What a chart's flat is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Plane,
+    Cylinder,
+    Cone,
+}
+
+/// The bound on the rounding of the arcs angle `phi`: `gamma(6)` of `|phi| + pi`.
+pub(crate) fn angle_rounding(phi: f64) -> f64 {
+    gamma(6) * (phi.abs() + core::f64::consts::PI)
 }
 
 /// A plane, a cylinder or a cone of space laid flat at a depth along its natural normal.
@@ -242,6 +258,206 @@ impl FaceChart {
                 let (s, c) = fmath::sin_cos(-sin * Arcs::angle(scx_surface::Cone::arcs(), uv.x));
                 Ok(Point2::new(rho * c, rho * s))
             }
+        }
+    }
+
+    /// The proved bound on the rounding of [`FaceChart::point`] at `uv`: its distance from the
+    /// flat point the closed form stands for, derived from the operations it runs. A plane's
+    /// is 0 (its flat is its parameters). The arcs angle `phi = mid + 2 atan(tau)` is within
+    /// `angle_rounding(phi)` of its value (the middle's `k pi/2 + pi/4`, the parameter's
+    /// difference and product, and the correctly rounded `atan`).
+    ///
+    /// # Errors
+    /// The refusals of [`FaceChart::point`].
+    pub fn point_bound(&self, uv: Point2) -> Result<f64, ChartRefusal> {
+        let p = self.point(uv)?;
+        Ok(match self.form {
+            Form::Plane => 0.0,
+            Form::Cylinder { arcs, neutral } => {
+                let phi = arcs.angle(uv.x);
+                // x = neutral phi: the angle's rounding carried by the radius, and the
+                // neutral radius's sum and the product (`gamma(2)` of |x|).
+                neutral.abs() * angle_rounding(phi) + gamma(2) * p.x.abs()
+            }
+            Form::Cone {
+                r0,
+                slope,
+                sin,
+                cos,
+                ..
+            } => {
+                let phi = Arcs::angle(scx_surface::Cone::arcs(), uv.x);
+                let theta = sin * phi;
+                // r = r0 + slope v, rd = r + sense cos depth, rho = rd / |sin| (four roundings
+                // of `radial` and the stored sin's), then rho (cos, sin) of theta = -sin phi:
+                // its product and the correctly rounded `sin_cos` (`gamma(2)`), the angle's own
+                // rounding times |sin| and the rounding of theta's product (`gamma(2)` of it).
+                let radial = r0.abs() + (slope * uv.y).abs() + (cos * self.depth).abs();
+                let rho_max = radial / sin.abs();
+                rho_max
+                    * (gamma(8) + gamma(2) * (1.0 + theta.abs()) + sin.abs() * angle_rounding(phi))
+            }
+        })
+    }
+
+    /// The arcs of the surface's `u`: a cylinder's own, a cone's [`scx_surface::Cone::arcs`];
+    /// `None` on a plane.
+    pub(crate) fn arcs(&self) -> Option<Arcs> {
+        match self.form {
+            Form::Plane => None,
+            Form::Cylinder { arcs, .. } => Some(arcs),
+            Form::Cone { .. } => Some(scx_surface::Cone::arcs()),
+        }
+    }
+
+    /// Bounds over a straight parameter segment from `a` to `b` (run at the rate `duv` per unit
+    /// of its parameter) of the flat image's fourth derivative and of the chart's Lipschitz
+    /// constants in `u` and `v`, `[fourth, lu, lv]`; `None` on a plane.
+    ///
+    /// The arcs angle is `A(u) = mid + 2 atan(tau)` with `tau = (u - mid_u) a` on each arc, and
+    /// `|atan^(k)| <= (k - 1)!`, so `|A^(k)| <= 2 (k - 1)! a^k` (`a` from
+    /// [`Arcs::rates_most`], rounded up). On a cylinder the image is `(rho A(u(t)), v(t))`, so
+    /// its fourth derivative is `rho A^(4) du^4`. On a cone it is `R(t) e^(i theta(t))` with
+    /// `R` linear in `t` (`R'' = 0`) and `theta = -sin(a) A(u(t))`, so by Leibniz
+    /// `|F^(4)| <= R |E^(4)| + 4 |R'| |E'''|`, `E = e^(i theta)`, whose derivatives are
+    /// bounded by the Bell polynomials of the bounds `T_k` of `theta^(k)`.
+    pub(crate) fn straight_bounds(&self, a: Point2, b: Point2, duv: [f64; 2]) -> Option<[f64; 3]> {
+        let arcs = self.arcs()?;
+        let rate = 0.5 * arcs.rates_most()[0];
+        let du = duv[0].abs();
+        let dv = duv[1].abs();
+        let ak = |k: i32, fact: f64| 2.0 * fact * fmath::powi(rate * du, k);
+        let pad = 1.0 + gamma(16);
+        match self.form {
+            Form::Plane => None,
+            Form::Cylinder { neutral, .. } => Some([
+                neutral.abs() * ak(4, 6.0) * pad,
+                neutral.abs() * 2.0 * rate * pad,
+                1.0,
+            ]),
+            Form::Cone {
+                r0,
+                slope,
+                sin,
+                cos,
+                sense,
+            } => {
+                let s = sin.abs();
+                let radius = |v: f64| (r0 + slope * v + sense * cos * self.depth).abs() / s;
+                let r_most = radius(a.y).max(radius(b.y)) * pad;
+                let r_rate = slope.abs() * dv / s * pad;
+                let [t1, t2, t3, t4] = [
+                    s * ak(1, 1.0),
+                    s * ak(2, 1.0),
+                    s * ak(3, 2.0),
+                    s * ak(4, 6.0),
+                ];
+                let e3 = t1 * t1 * t1 + 3.0 * t1 * t2 + t3;
+                let e4 =
+                    t1 * t1 * t1 * t1 + 6.0 * t1 * t1 * t2 + 3.0 * t2 * t2 + 4.0 * t1 * t3 + t4;
+                Some([
+                    (r_most * e4 + 4.0 * r_rate * e3) * pad,
+                    r_most * s * 2.0 * rate * pad,
+                    slope.abs() / s * pad,
+                ])
+            }
+        }
+    }
+
+    /// The flat image's rate at `uv` for the parameter rate `duv`, and a bound on its rounding
+    /// (by inspection: the arcs rate's few roundings, the angle's, the correctly rounded
+    /// `sin_cos`, and the products and sums); `None` on a plane.
+    ///
+    /// # Errors
+    /// The refusals of [`FaceChart::point`].
+    pub(crate) fn rate(
+        &self,
+        uv: Point2,
+        duv: [f64; 2],
+    ) -> Result<Option<(Vec2, f64)>, ChartRefusal> {
+        self.point(uv)?;
+        let Some(arcs) = self.arcs() else {
+            return Ok(None);
+        };
+        let tr = arcs.trig::<1>(uv.x, Approach::Above);
+        let (dc, ds) = tr.derivs[0];
+        let a1 = fmath::hypot(dc, ds);
+        let phi = arcs.angle(uv.x);
+        Ok(match self.form {
+            Form::Plane => None,
+            Form::Cylinder { neutral, .. } => {
+                let x = neutral * a1 * duv[0];
+                Some((
+                    Vec2::new(x, duv[1]),
+                    gamma(20) * x.abs() + gamma(1) * duv[1].abs(),
+                ))
+            }
+            Form::Cone {
+                r0,
+                slope,
+                sin,
+                cos,
+                sense,
+            } => {
+                let s = sin.abs();
+                let r = (r0 + slope * uv.y + sense * cos * self.depth) / s;
+                let r_rate = slope * duv[1] / s;
+                let theta = -sin * phi;
+                let theta_rate = -sin * a1 * duv[0];
+                let (sn, cs) = fmath::sin_cos(theta);
+                let d = Vec2::new(
+                    r_rate * cs - r * theta_rate * sn,
+                    r_rate * sn + r * theta_rate * cs,
+                );
+                // The unit vector's error: the angle's rounding (times |sin|) and the
+                // correctly rounded sin_cos; then the products and sums.
+                let de = s * angle_rounding(phi) + gamma(2);
+                let size = r_rate.abs() + (r * theta_rate).abs();
+                Some((d, size * (de + gamma(24))))
+            }
+        })
+    }
+
+    /// What this chart's flat is, for the face's exact segments.
+    pub(crate) fn kind(&self) -> Kind {
+        match self.form {
+            Form::Plane => Kind::Plane,
+            Form::Cylinder { .. } => Kind::Cylinder,
+            Form::Cone { .. } => Kind::Cone,
+        }
+    }
+
+    /// The ruling `S_v` at `uv` in space and its flat image's unit direction, both enclosed;
+    /// `None` on a plane (it has no ruling).
+    pub(crate) fn ruling(&self, uv: Point2) -> Option<([Ivl; 3], [Ivl; 2])> {
+        let lift3 = |v: Vec3| [Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)];
+        match (&self.surface, self.form) {
+            (Surface::Cylinder(c), Form::Cylinder { .. }) => {
+                // S_v is the axes' z, frame z times the sense (exact); it lies flat along +y.
+                let z = *c.frame().z() * c.sense().sign();
+                Some((lift3(z), [Ivl::from(0.0), Ivl::from(1.0)]))
+            }
+            (Surface::Cone(c), Form::Cone { sin, slope, .. }) => {
+                let f = c.frame();
+                let phi = Arcs::angle(scx_surface::Cone::arcs(), uv.x);
+                let phi = Ivl::from(phi) + Ivl::new(-1.0, 1.0) * Ivl::from(angle_rounding(phi));
+                let (sp, cp) = Trig::sin_cos(phi);
+                // S_v = slope (cos X + sin Y) + Z, the radial at phi enclosed.
+                let (x, y, z) = (*f.x(), *f.y(), *f.z() * c.sense().sign());
+                let k = Ivl::from(slope);
+                let at = |a: f64, b: f64, h: f64| {
+                    (Ivl::from(a) * cp + Ivl::from(b) * sp) * k + Ivl::from(h)
+                };
+                let sv = [at(x.x, y.x, z.x), at(x.y, y.y, z.y), at(x.z, y.z, z.z)];
+                // The flat point is rho (cos, sin) of theta = -sin phi with rho growing by
+                // slope / |sin| per unit v, so S_v lies flat along sign(slope) (cos, sin) theta.
+                // The stored sin is within gamma(1) of its own.
+                let s = Ivl::from(sin) + Ivl::new(-1.0, 1.0) * Ivl::from(gamma(1) * sin.abs());
+                let (st, ct) = Trig::sin_cos(-(s * phi));
+                let sign = Ivl::from(slope.signum());
+                Some((sv, [ct * sign, st * sign]))
+            }
+            _ => None,
         }
     }
 
