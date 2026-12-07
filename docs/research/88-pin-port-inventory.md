@@ -53627,3 +53627,21 @@ retries: none new (BL44's stays, removed in slice 2). slow-downs: as above (SD12
 retries: BL44 (Owed::ScxRetry, RD68) removed; none added. `centre_distances` skips an end with no section (a route input, declared). slow-downs: two station solves and up to one more zero search per curved centre-start run; measured as above. sampled: none. solidcore bugs: none. pin-shape: none.
 
 **Not ready:** carries slice 1's two rig lines (same cases fail on this tip).
+
+## blend-pt10 slice 1 as built (12-06): PF1724 fold decision reads the centre's height, BL44 retry gone (pt9 slices 1-2 + fix)
+
+**The two rig lines.** pt9's decision read the centre's distance `d` and asked where `κ d` passes 1. The traced SolidCraft cases `report-peg-concave-round-then-front-round-r2#3` (edge 1, link [0, 1], run to 1.95) and `report-peg-front-and-concave-rounds-together-r5#5` (edge 18, link [0.56, 1], run to 1.57) have the ball on the edge's convex side: sampled along their whole runs, `K · (x - c)` (curvature vector times the centre's offset) stays between -15 and -0.0, while `|K| d` passes 1 (edge 18 even inside the link). The planes' rate along the edge is `|c'| (K · (x - c) - 1)`, so they spread there and never fold; main's edge march builds both over the whole run. The fold cases keep a positive height close to the distance (a284 edge 8: 0.39 to 1.07; 0949 and 3632 edge 13: up to 2.33 and 1.75 at the middle).
+
+**Change.** `centre_heights` (was `centre_distances`) reads `(x - c) · N` (0 where the curvature is) at the middle station and at the link's ends; `planes_may_fold` returns false where the greatest height is not above the tolerance, and `κ near < 1` holds wherever `near` is not above 0. Each end's section is now solved from the edge's own point there (as `end_on_faces` does), not from the middle's feet: on the closed edge 1 of fillets case `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` the middle's seed settled on another section at both ends (centre 21 from the edge, ball about 1), which sent that case onto the centre route (`built truth` -> `built sampled owed=RailMeetings`). Also: the start curvature no longer uses `f64::powi` (clippy disallowed-methods, libm differs across platforms).
+
+**Census on the final tip.** t_rig `fillets/` (919 lines) matches `rig_count.txt` line for line. fillets_count, fillets_pin_tests_count, blend_replay_count: no line moves against the branch's files. pt-0949, pt-3632, pt-a284, b27 r1.0 and blend replay ladder_021 build as on pt9. pt-59fe keeps main's `trace_undecided` (pt9's NotLine move came from the end solve).
+
+**Rows moved at pt9's re-bless.** pt-2e2e, pt-9e99, pt-fae4 (ScxRetry) and pt-6e2a, pt-c7cf (RibTrace) -> unowed are not this branch's: a bless on main bb0a695f2 moves the same five lines (main's committed file is stale).
+
+**Tests.** Added `trace::tests::the_planes_never_fold_where_the_centre_is_on_the_edges_convex_side`. The two rig cases are covered by t_rig. None removed (pt9 renamed `a_round_whose_planes_turn_tangent_past_an_end_stalls_at_once` to `..._runs_on_the_centre_curve`, on purpose: b27 r1.0 now builds).
+
+**Cost** (instructions:u, one core, best of 3, whole case, main bb0a695f2 vs this tip): report-peg-concave-round-then-front-round-r2 26.909G vs 26.911G; report-peg-front-and-concave-rounds-together-r5 20.592G vs 20.594G; cov-fillet-exact-cone-cylinder-sharing-a-ball-r1 25.769G vs 25.772G (all under 0.02%).
+
+retries: BL44 (Owed::ScxRetry, RD68) removed; none added. slow-downs: one edge read and a curvature jet per read end (under 0.02% on the cases above). sampled: none. solidcore bugs: none. pin-shape: none.
+
+**Open finding (not chased).** b27 r1.0: scx 5574.282840083, pin 5574.282822720; diff 1.74e-5 abs (3.1e-9 rel), 5.6x the round face's band (acc 4.09e-7 x area 7.512 = 3.07e-6), inside the body's band from its 4e-5 input faces (7.9e-2).
