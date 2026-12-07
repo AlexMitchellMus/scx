@@ -59508,3 +59508,9 @@ Ledger rows moved: none (scx-check's own crossing search; ruled 12-07: an exact 
 - **Cost** (cpu_core instructions:u, one pinned P-core): six-thick shell 2231.71G (131 s) -> 1411.15G (66 s), -36.8%; two-thick shell 511.439G -> 511.401G (-0.007%).
 
 sampled: none. retries: none. slow-downs: none (one plane-face hull pass and a foot per piece that would otherwise be cut; the two-thick case measured -0.007%). solidcore bugs: none. pin-shape: none (the pin runs no face-pair check in its shell, ruling 746).
+
+## ledger-ssi-10 port slice 3 as built (12-07, area-ledger-ssi10-3): trace2d ledger notes
+
+Ledger only. `trace2d::valley` (partial, target `valley::piece`): the note maps the pin's valley cell and its Tangent, Clear and Split verdicts onto scx's valley squares, floors, deep vertices and crossing squares (PF1829), and rim contact (PF1753); left are contact curves of order 3 and 4 off the rim. `trace2d::contact_curve` (partial -> not-ported: none of its order-3/4 proof is in scx): the route is decided (the pin reaches it on NURBS pairs only through fitted forms, which scx's `algebraic::trace` already dispatches to the field path), the home is a contact arm in `valley::piece`, and the design is under review before code. `trace2d::crossing` and `Emit::crossing` are left to ledger-ssi-9's notes.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
