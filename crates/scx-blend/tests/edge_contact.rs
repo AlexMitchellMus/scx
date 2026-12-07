@@ -1,0 +1,382 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's edge-contact rounds (#24374/#24737, its `tangent_rollover.rs` tests
+//! `concave_round_on_rib_rolls_onto_sharp_top_edges`,
+//! `concave_round_edge_contact_variants_and_l_wall_margin` and
+//! `l_bracket_past_both_faces_refuses_round`; row PF1865): a concave round wider than the
+//! face it rolls off, whose far edge is sharp and convex, rolls on that edge
+//! ([`scx_blend`]'s edge roll). Each body is checked against its closed form: in the section
+//! square to the edge (or through the axis) the round adds the triangle `P F Q` (the edge
+//! `P`, the ball's foot `F` on the kept face, the far edge `Q`) less the ball's segment over
+//! the chord `F Q`, times the length (or turned about the axis, Pappus).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Blended, InsertError, Overflow, RollWhy, Size, blend};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Contacts, Scope};
+use scx_curve::Curve;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// The region of `segs` in world (x, z), extruded along y from `y = 10` to `y = -10`.
+fn slab_of(segs: Vec<Segment>) -> Brep {
+    let doc = Document::default();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::new(0.0, 10.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    made::extrude(&region, &frame, Span::new(mm(0.0), mm(20.0)), &doc)
+        .unwrap()
+        .body
+}
+
+/// The polygon `profile` in world (x, z), extruded 20 along y.
+fn slab(profile: &[[f64; 2]]) -> Brep {
+    let n = profile.len();
+    slab_of(
+        (0..n)
+            .map(|i| {
+                let (a, b) = (profile[i], profile[(i + 1) % n]);
+                Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+            })
+            .collect(),
+    )
+}
+
+/// The edge whose curve passes nearest `q` at its middle.
+fn edge_at(body: &Brep, q: Point3) -> EdgeId {
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let d = (curve.point(interval.mid()) - q).length();
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(best.0 < 1e-6, "no edge at {q:?}");
+    best.1.unwrap()
+}
+
+fn rounded(body: &Brep, asks: &[(Vec<EdgeId>, f64)]) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks: Vec<BlendAsk> = asks
+        .iter()
+        .map(|(edges, r)| BlendAsk {
+            edges: edges.clone(),
+            size: Size::Radius(mm(*r)),
+            section: Section::Circle,
+        })
+        .collect();
+    blend(body, &asks, &mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    let (mut s, mut budget) = (Scratch::new(), Budget::unlimited());
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut s,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The body passes the check as a solid, and its contract.
+fn sound(b: &Brep) {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
+}
+
+fn close(a: f64, b: f64, rel: f64) {
+    assert!((a - b).abs() <= rel * b.abs().max(1.0), "{a} != {b}");
+}
+
+/// The section the ball adds rolling on the far edge `q`, the kept face the line from the
+/// edge `p` along the unit `k`, the ball on the side of the unit `m` (square to `k`), radius
+/// `r`: its area and its moment about `x = 0`. The centre `c` is `r` off the kept face and
+/// `r` from `q` (the root farther along `k`), the foot `f = c - r m`; the region is the
+/// triangle `p f q` less the ball's segment over the chord `f q` (a short arc).
+fn rolled(p: [f64; 2], k: [f64; 2], m: [f64; 2], q: [f64; 2], r: f64) -> (f64, f64) {
+    let b = [p[0] + m[0] * r, p[1] + m[1] * r];
+    let d = [b[0] - q[0], b[1] - q[1]];
+    let dk = d[0] * k[0] + d[1] * k[1];
+    let t = -dk + (dk * dk - (d[0] * d[0] + d[1] * d[1] - r * r)).sqrt();
+    let c = [b[0] + k[0] * t, b[1] + k[1] * t];
+    let f = [c[0] - m[0] * r, c[1] - m[1] * r];
+    let tri = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        let area = 0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs();
+        (area, area * (a[0] + b[0] + c[0]) / 3.0)
+    };
+    let (t_area, t_moment) = tri(p, f, q);
+    let (dx, dy) = (q[0] - f[0], q[1] - f[1]);
+    let chord = (dx * dx + dy * dy).sqrt();
+    let a = fmath::asin(chord / (2.0 * r));
+    let mid = [0.5 * (f[0] + q[0]), 0.5 * (f[1] + q[1])];
+    let to = [mid[0] - c[0], mid[1] - c[1]];
+    let to_len = (to[0] * to[0] + to[1] * to[1]).sqrt();
+    let sector = r * r * a;
+    let sector_x = c[0] + to[0] / to_len * 2.0 * r * fmath::sin(a) / (3.0 * a);
+    let (c_area, c_moment) = tri(c, f, q);
+    let seg_area = sector - c_area;
+    let seg_moment = sector * sector_x - c_moment;
+    (t_area - seg_area, t_moment - seg_moment)
+}
+
+/// The pin's own closed form for a rib of height `h` square to the floor
+/// (`edge_contact_section`).
+fn edge_contact_section(r: f64, h: f64) -> f64 {
+    let c = (r * r - (r - h) * (r - h)).sqrt();
+    r * c - (c * (r - h) + r * r * fmath::asin(c / r)) / 2.0
+}
+
+/// A rib 2 wide and `h` high on a 20 x 20 x 2 plate, along y.
+fn rib(h: f64) -> Brep {
+    slab(&[
+        [-10.0, -2.0],
+        [10.0, -2.0],
+        [10.0, 0.0],
+        [1.0, 0.0],
+        [1.0, h],
+        [-1.0, h],
+        [-1.0, 0.0],
+        [-10.0, 0.0],
+    ])
+}
+
+/// The round of a rib's foot edge (x = 1, z = 0), its height 1, at each of the pin's radii:
+/// the ball is off the side wall and rolls on the top edge (1, 1). The added section is the
+/// pin's `edge_contact_section` and the triangle less the segment, which agree.
+#[test]
+fn a_round_past_a_rib_s_side_rolls_on_its_top_edge() {
+    for r in [1.02, 1.25, 2.0, 5.0] {
+        let body = rib(1.0);
+        let e = edge_at(&body, Point3::new(1.0, 0.0, 0.0));
+        let got = rounded(&body, &[(vec![e], r)]).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        let (area, _) = rolled([1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], r);
+        close(area, edge_contact_section(r, 1.0), 1e-13);
+        close(vol(out) - vol(&body), 20.0 * area, 1e-11);
+        assert_eq!(got.made.len(), 1, "r {r}");
+        assert!(matches!(
+            out.face(got.made[0].face()).unwrap().surface(),
+            Surface::Cylinder(_)
+        ));
+        // the side wall is rolled away; the top edge stays, the round's edge
+        assert_eq!(out.faces().count(), 10, "r {r}");
+    }
+}
+
+/// Both foot edges of the rib rounded at 1.25 (the pin's `!lone`, `Apart::Clear`), asked as
+/// one ask and as two: each side rolls on its own top edge, each the one side's section.
+/// Main built the round continued past each top edge and trimmed at the top's plane (a flat
+/// ledge under a ball that touches no wall), 0.0253 more each way.
+#[test]
+fn both_sides_of_a_rib_roll_on_their_top_edges() {
+    let body = rib(1.0);
+    let e0 = edge_at(&body, Point3::new(1.0, 0.0, 0.0));
+    let e1 = edge_at(&body, Point3::new(-1.0, 0.0, 0.0));
+    let want = 40.0 * edge_contact_section(1.25, 1.0);
+    for asks in [
+        vec![(vec![e0, e1], 1.25)],
+        vec![(vec![e0], 1.25), (vec![e1], 1.25)],
+    ] {
+        let got = rounded(&body, &asks).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(vol(out) - vol(&body), want, 1e-11);
+        assert_eq!(got.made.len(), 2);
+        assert_eq!(out.faces().count(), 10);
+        let mut edges: Vec<EdgeId> = got.made.iter().map(scx_blend::MadeFace::edge).collect();
+        edges.sort_unstable();
+        let mut asked = vec![e0, e1];
+        asked.sort_unstable();
+        assert_eq!(edges, asked);
+    }
+}
+
+/// The pin's leaning rib (an 80 degree wall 0.4121759 high), rounded at 2: the ball rolls
+/// on the slanted wall's top edge. The pin's volume (2.8908665963295546, to 1e-6) is 2.5e-9
+/// under the closed form, which scx meets.
+#[test]
+fn a_round_past_a_leaning_rib_rolls_on_its_top_edge() {
+    let (h, r) = (0.4121759_f64, 2.0_f64);
+    let d = h / fmath::tan(80.0_f64.to_radians());
+    let body = slab(&[
+        [-10.0, -2.0],
+        [10.0, -2.0],
+        [10.0, 0.0],
+        [1.5, 0.0],
+        [1.5 - d, h],
+        [-1.5 + d, h],
+        [-1.5, 0.0],
+        [-10.0, 0.0],
+    ]);
+    let e = edge_at(&body, Point3::new(1.5, 0.0, 0.0));
+    let got = rounded(&body, &[(vec![e], r)]).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let (area, _) = rolled([1.5, 0.0], [1.0, 0.0], [0.0, 1.0], [1.5 - d, h], r);
+    close(vol(out) - vol(&body), 20.0 * area, 1e-11);
+    assert!((20.0 * area - 2.8908665963295546).abs() < 1e-6);
+}
+
+/// The pin's rib under an arc top (sag 0.2 over its 2 width), its foot edges rounded at
+/// 1.25, one and both: the top's edges are sharp (the arc meets each wall at a corner), so
+/// each ball rolls on its edge as on the flat rib.
+#[test]
+fn a_round_past_a_rib_under_an_arc_top_rolls_on_its_edge() {
+    let (h, sag, r) = (1.0_f64, 0.2_f64, 1.25_f64);
+    let rc = (1.0 + sag * sag) / (2.0 * sag);
+    let zc = h + sag - rc;
+    let pt = |x: f64, z: f64| Point2::new(x, z);
+    let body = slab_of(vec![
+        Segment::line(pt(-10.0, -2.0), pt(10.0, -2.0)),
+        Segment::line(pt(10.0, -2.0), pt(10.0, 0.0)),
+        Segment::line(pt(10.0, 0.0), pt(1.0, 0.0)),
+        Segment::line(pt(1.0, 0.0), pt(1.0, h)),
+        Segment::arc(pt(0.0, zc), pt(1.0, h), pt(-1.0, h), Sense::Forward),
+        Segment::line(pt(-1.0, h), pt(-1.0, 0.0)),
+        Segment::line(pt(-1.0, 0.0), pt(-10.0, 0.0)),
+        Segment::line(pt(-10.0, 0.0), pt(-10.0, -2.0)),
+    ]);
+    let e0 = edge_at(&body, Point3::new(1.0, 0.0, 0.0));
+    let e1 = edge_at(&body, Point3::new(-1.0, 0.0, 0.0));
+    let one = 20.0 * edge_contact_section(r, h);
+    for (edges, n) in [(vec![e0], 1.0), (vec![e0, e1], 2.0)] {
+        let got = rounded(&body, &[(edges, r)]).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(vol(out) - vol(&body), n * one, 1e-11);
+    }
+}
+
+/// The pin's L wall (a 2 thick wall 10 high on a 20 wide, 2 thick floor), its inside edge
+/// rounded just past the wall's 8 of height: the ball rolls on the wall's top edge. The pin
+/// refuses 8.0001 (its ball 0.14 degrees off the wall's normal, inside the 0.5 degree angle
+/// tolerance it takes as the fan's margin) and builds 8.1; both are the closed form here
+/// (docs/12 `edge-roll-near-wall-normal-refused`).
+#[test]
+fn a_round_just_past_an_l_wall_rolls_on_its_top_edge() {
+    let body = slab(&[
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 2.0],
+        [2.0, 2.0],
+        [2.0, 10.0],
+        [0.0, 10.0],
+    ]);
+    let e = edge_at(&body, Point3::new(2.0, 0.0, 2.0));
+    for r in [8.0001, 8.1] {
+        let got = rounded(&body, &[(vec![e], r)]).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        let (area, _) = rolled([2.0, 2.0], [1.0, 0.0], [0.0, 1.0], [2.0, 10.0], r);
+        close(area, edge_contact_section(r, 8.0), 1e-9);
+        close(vol(out) - vol(&body), 20.0 * area, 1e-11);
+    }
+}
+
+/// The pin's L bracket (both inside faces 35 long) rounded at 36: past both faces, the ball
+/// on the wall's top edge has its foot off the floor, so no ball of that size touches the
+/// floor and the edge (the pin's `RailLeavesFace`, naming 34.9).
+#[test]
+fn an_l_bracket_past_both_faces_is_refused() {
+    let body = slab(&[
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 5.0],
+        [5.0, 5.0],
+        [5.0, 40.0],
+        [0.0, 40.0],
+    ]);
+    let e = edge_at(&body, Point3::new(5.0, 0.0, 5.0));
+    let err = rounded(&body, &[(vec![e], 36.0)]).unwrap_err();
+    let InsertError::Unrolled { overflow, why } = &err else {
+        panic!("{err:?}");
+    };
+    assert!(
+        matches!(**overflow, Overflow::Off { chain: 0, .. }),
+        "{overflow:?}"
+    );
+    assert!(matches!(why, RollWhy::OffFace { .. }), "{why:?}");
+}
+
+/// The pin's shallow boss (radius 4, 0.3 high on a plate), its foot rounded at 0.6: the
+/// ball is off the boss's cylinder wall and rolls on its sharp top rim; the round is the
+/// torus the ball sweeps, the section turned about the axis (Pappus). The pin refuses it
+/// (`RailLeavesFace`, naming 0.29: its trace is not taken onto a curved edge's rim); main
+/// built the round continued past the rim and trimmed at the boss's top, a ledge under a
+/// ball touching no wall (docs/12 `boss-rim-edge-roll-refused`).
+#[test]
+fn a_round_past_a_shallow_boss_rolls_on_its_rim() {
+    let doc = Document::default();
+    let plate = slab(&[[-10.0, 0.0], [10.0, 0.0], [10.0, 2.0], [-10.0, 2.0]]);
+    let up = Frame::new(
+        Point3::new(0.0, 0.0, 2.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let boss = made::cylinder(&up, mm(4.0), mm(0.3), &doc).unwrap().body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = scx_boolean::boolean(&plate, &boss, scx_boolean::BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let e = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => {
+                (c.frame().origin().z - 2.0).abs() < 1e-12 && (c.radius().mm() - 4.0).abs() < 1e-12
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let got = rounded(&body, &[(vec![e], 0.6)]).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let (_, moment) = rolled([4.0, 0.0], [1.0, 0.0], [0.0, 1.0], [4.0, 0.3], 0.6);
+    close(vol(out) - vol(&body), 2.0 * PI * moment, 1e-11);
+    assert_eq!(got.made.len(), 1);
+    assert!(matches!(
+        out.face(got.made[0].face()).unwrap().surface(),
+        Surface::Torus(_)
+    ));
+}

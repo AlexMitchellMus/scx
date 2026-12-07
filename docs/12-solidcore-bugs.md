@@ -2032,6 +2032,41 @@ Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_crowned_is_the_pins_ring_c
 
 Evidence: scx-make tests/sweep_revolved.rs `a_ring_beside_a_block_slid_square_to_its_axis_is_cut_on_its_meridians_and_rims`; research 88 "ledger-sweep-2 slice 3".
 
+### `edge-roll-near-wall-normal-refused`
+
+**The pin refuses a concave round that rolls onto a sharp edge when the ball lies within its angle tolerance of the wall's normal, though the ball touches the floor and the edge.** The pin's `carried_rolled` (#24374) asks the ball's direction from the edge it rolls on to lie inside the edge's fan by a margin: the kernel's angle tolerance (0.5 degrees) for a lone round, the 10 degree tangency tolerance for a ball on two edges. An L wall (a 2 thick wall 10 high on a 2 thick floor, 20 long) with its inside edge rounded at 8.0001: the ball's direction from the wall's top edge is 0.14 degrees off the wall's normal, so the pin refuses (`TooLarge`, `RailLeavesFace`, naming 7.98..8.0), and builds 8.1.
+- The truth: a ball of radius `r > 8` resting on the floor and the top edge exists for every such `r`; its section adds `20 (r c - (c (r - 8) + r^2 asin(c / r)) / 2)`, `c = sqrt(r^2 - (r - 8)^2)` (the pin's own `edge_contact_section`): 274.69721805 at 8.0001.
+- The pin: refuses 8.0001 by the margin, a tolerance cap rather than a geometric limit (pin test `concave_round_edge_contact_variants_and_l_wall_margin`).
+- scx: builds both at the closed form; its fan test is strict (`on_edge::in_fan`, 1e-9 rad), as for a single ball on one edge only the side of the fan matters.
+
+Evidence: scx-blend tests/edge_contact.rs `a_round_just_past_an_l_wall_rolls_on_its_top_edge`; research 88 "ledger-blend-5 port slice 1 as built".
+
+### `boss-rim-edge-roll-refused`
+
+**The pin refuses a concave round at a shallow boss's foot that is wider than the boss is high, though the ball can roll on the boss's sharp top rim.** A boss of radius 4 and height 0.3 on a plate, its foot edge rounded at 0.6: the pin refuses (`TooLarge`, `RailLeavesFace`, naming 0.28..0.3) because its rolls onto an edge are looked for only on a straight edge or a closed form that rolls no side, not on a curved edge's sections (pin test `concave_round_edge_contact_variants_and_l_wall_margin`, "Shallow circular boss").
+- The truth: the ball of 0.6 resting on the plate and the rim touches both (its centre 0.6 above the plate, 0.6 from the rim at `rho = 4 + sqrt(0.27)`); the round is the torus it sweeps, adding the section `P F Q` less the ball's segment turned about the axis (Pappus): 1.17420... mm^3.
+- The pin: refused.
+- scx: builds the torus at the closed form (row PF1865). Before this slice, scx main built the round continued past the rim and trimmed at the boss's top (1.80927), a ledge under a ball that touches no wall: wrong, now gone.
+
+Evidence: scx-blend tests/edge_contact.rs `a_round_past_a_shallow_boss_rolls_on_its_rim`; research 88 "ledger-blend-5 port slice 1 as built".
+
+### `horn-torus-pole-checked-manifold`
+
+**The pin's body check passes a horn torus, whose boundary is not a manifold at its pole.** A horn torus (minor radius equal to the major) touches its axis at one point. Near that point the solid is everything but two thin cusps along the axis, one above and one below. So its boundary is two sheets that meet only at the pole. The pin's #26883 (SolidCraft #20428) moved the pole onto the tube's seam so that its check stops reporting "Bad Internal Pole", and its test `a_horn_torus_passes_the_check_with_its_pole_on_the_seam` asserts no failures at Level0 and Level2 (read from the pin source, at 2, 1e5 and 1e-3).
+- The truth: the boundary is not a 2-manifold at the pole (two sheets meet at one point), so the body is a solid with one non-manifold vertex. Its volume, `2 pi^2 R r^2`, is the same either way.
+- scx (ledger-misc-1 slice 1): `scx_make::torus` builds the horn torus with its pole on the face's boundary (its two collapsed edges), as the pin now does. `scx_check` reports the one true finding, `VertexNotManifold` at the pole, at every scale, and nothing else. The ring torus is clean. The test asserts exactly that.
+
+Evidence: scx-make `round::a_horn_torus_passes_the_check_with_its_pole_on_the_seam`; research 88 "misc port slice 1 as built".
+
+### `draft-boss-over-side-unmerged`
+
+**The pin's draft with a boss over the drafted side returns the body and the boss as two unmerged shells sharing a face.** The cylinder r 20 x 60, its top rim rounded 2, a boss r 2.4 x 4.8 standing on the top's plane at rho 21 (or 22.3), overhanging the side; the side drafted out 3 degrees about the floor. The pin takes the boss off (#25310), drafts, remakes the round and puts the boss back, and returns the two pieces touching over the band of the top they share (87822.857883312 at rho 21), which is no solid.
+- The truth: the drafted top's flat runs to rho 21.04, so the boss's underside shares the band of the flat from its foot (rho 18.6, or 19.9) to 21.04 with it, and overhangs the remade round past it (a tangent cusp at the contact arc, a boundary edge). The body is the lean-out cylinder and the boss merged: one solid, its volume the two summed (87822.857883312 at rho 21).
+- The pin: by the scx test's record of it (`draft_standing.rs`, row `PF737`), two pieces.
+- scx (PF1841, ledger-offset-6 slice 1, ruled 12-07): builds the merged solid, Class::Solid, at the closed form; before PF1841 it refused `BreaksThrough`.
+
+Evidence: scx-offset tests/draft_standing.rs `a_boss_over_the_side_itself_stays_while_the_side_drafts_in`; research 88 "ledger-offset-6 port slice 1 as built".
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

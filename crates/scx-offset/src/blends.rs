@@ -853,6 +853,32 @@ pub(crate) fn turned_blends(
         .collect())
 }
 
+/// A blend that follows a draft: its face, its supports and a constant round's radius
+/// ([`turned_rounds`]).
+pub(crate) type TurnedRound = (FaceId, [FaceId; 2], Option<f64>);
+
+/// The blends that follow `faces` turned by a draft ([`turned_with_blends`]), each with its
+/// supports and, for a round of constant radius, that radius (the pin's `reached_features`
+/// reads `identify_fillet`'s radius of a constant round, #25310; any other blend's reach is
+/// not bounded there).
+pub(crate) fn turned_rounds(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<TurnedRound>, OffsetError> {
+    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
+    Ok(found(body, &asks, Moves::Turned, cx)?
+        .into_iter()
+        .map(|c| {
+            let r = match (&c.section, &c.size) {
+                (Section::Circle, AskSize::Radius(r)) => Some(r.mm()),
+                _ => None,
+            };
+            (c.face, c.supports, r)
+        })
+        .collect())
+}
+
 /// The blends `carried` taken off `body`, the rest moved by `step` (`None`: nothing else
 /// moves) and the blends made again on their supports' new edges; gated.
 fn follow<K>(
