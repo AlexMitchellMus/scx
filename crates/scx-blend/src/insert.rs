@@ -2804,6 +2804,41 @@ fn edge_fit(
     let Some((mut ball, m)) = edge_ball(body, e, own, budget, stop)? else {
         return Ok(None);
     };
+    // what is sized, the blend's own size of that kind, its offsets' ratio, and the factor
+    // that names a fit in the ask's own size
+    let (kind, size, ratio, named) = match &ask.size {
+        Size::Radius(_) => (FitKind::Radius, own, [1.0, 1.0], 1.0),
+        Size::ChordWidth(_) => (FitKind::Chord, own, [1.0, 1.0], 1.0),
+        // in a cusp (a knife edge, no wedge) an equal chamfer is the chord of the ball of
+        // its distance (`trace::in_cusp`): sized as that ball, as the pin sizes it
+        Size::Chamfer(crate::Chamfer::Equal(_)) if m.wedge.is_none() => {
+            (FitKind::Radius, own, [1.0, 1.0], 1.0)
+        }
+        Size::Chamfer(_) => {
+            let Some(wedge) = m.wedge else {
+                return Ok(None);
+            };
+            let Ok(at) = ask.size.at_wedge(e, ball.faces, wedge, ask.section) else {
+                return Ok(None);
+            };
+            let [o0, o1] = at.offsets;
+            if !(o0 > 0.0 && o1 > 0.0) {
+                return Ok(None);
+            }
+            if (o1 - o0).abs() <= scx_num::math::EFF_ZERO * (1.0 + o0) {
+                // offsets that are one roll the ball of that offset (the pin's `rolls_a_ball`
+                // on a chamfer solver), sized as its radius (`largest_size_on_its_faces`,
+                // `FitKind::Radius`), rolled rails included; the fit is read back through the
+                // chamfer by the offsets' factor, `fit / r_1` (`chamfer_fit`, PF1897)
+                (FitKind::Radius, o0, [1.0, 1.0], own / o0)
+            } else {
+                // two offsets scaled together: a factor of the offsets is the same factor of
+                // the ask's scale
+                (FitKind::Scale, 1.0, at.offsets, own)
+            }
+        }
+        Size::Law(_) => return Ok(None),
+    };
     // the sides that roll over onto the face beyond, as the plan decided them: the ball
     // rolls on that face, on the side of it the ball is on of the face rolled off, turned
     // where the two faces' material lies on opposite sides of their surfaces
@@ -2855,7 +2890,8 @@ fn edge_fit(
     }
     let rolled = off.iter().any(Option::is_some).then(|| crate::fit::Rolled {
         off,
-        radius: own,
+        // the ball's radius: a round's, or an equal chamfer's one offset
+        radius: if kind == FitKind::Radius { size } else { own },
         tolerance: tolerance.mm(),
         accuracy: body
             .edge(e)
@@ -2867,28 +2903,6 @@ fn edge_fit(
     let only = match scope {
         FitScope::OnFace { face, .. } => Some(face),
         FitScope::All | FitScope::Rolled => None,
-    };
-    let (kind, size, ratio) = match &ask.size {
-        Size::Radius(_) => (FitKind::Radius, own, [1.0, 1.0]),
-        Size::ChordWidth(_) => (FitKind::Chord, own, [1.0, 1.0]),
-        // in a cusp (a knife edge, no wedge) an equal chamfer is the chord of the ball of
-        // its distance (`trace::in_cusp`): sized as that ball, as the pin sizes it
-        Size::Chamfer(crate::Chamfer::Equal(_)) if m.wedge.is_none() => {
-            (FitKind::Radius, own, [1.0, 1.0])
-        }
-        Size::Chamfer(_) => {
-            let Some(wedge) = m.wedge else {
-                return Ok(None);
-            };
-            let Ok(at) = ask.size.at_wedge(e, ball.faces, wedge, ask.section) else {
-                return Ok(None);
-            };
-            if !at.offsets.iter().all(|o| *o > 0.0) {
-                return Ok(None);
-            }
-            (FitKind::Scale, 1.0, at.offsets)
-        }
-        Size::Law(_) => return Ok(None),
     };
     let Some((fit, site)) = crate::fit::largest_size_on_its_faces(
         body,
@@ -2905,11 +2919,7 @@ fn edge_fit(
     else {
         return Ok(None);
     };
-    // a factor of the offsets is the same factor of the ask's scale
-    Ok(Some(match kind {
-        FitKind::Scale => (fit * own, own, site),
-        FitKind::Radius | FitKind::Chord => (fit, own, site),
-    }))
+    Ok(Some((fit * named, own, site)))
 }
 
 /// The ball a blend of size `own` (mm, the knife-edge rule's scale) rolls on edge `e`, with
@@ -13416,5 +13426,91 @@ mod tests {
             curved_piece(&arc, &quarter, [foot, past], 1e-6, &Stop::new()).unwrap(),
             None
         );
+    }
+
+    /// The arm and boss of `tests/boss_round_fit.rs` (the pin's #16016), swept 5, and its
+    /// edge at C = (-36, -65): a square wedge whose side rail rolls over onto the boss.
+    fn arm_and_boss() -> (Brep, scx_brep::EdgeId) {
+        use scx_planar::Segment;
+        use scx_testkit::bodies::made::{self, Region, Span};
+        let doc = scx_brep::Document::default();
+        let p = |x: f64, y: f64| scx_num::vector2d::Point2::new(x, y);
+        let segs = vec![
+            Segment::line(p(0.0, -65.0), p(0.0, -40.0)),
+            Segment::line(p(0.0, -40.0), p(-72.0, -40.0)),
+            Segment::line(p(-72.0, -40.0), p(-72.0, -90.0)),
+            Segment::arc(
+                p(-54.0, -90.0),
+                p(-72.0, -90.0),
+                p(-36.0, -90.0),
+                Sense::Forward,
+            ),
+            Segment::line(p(-36.0, -90.0), p(-36.0, -65.0)),
+            Segment::line(p(-36.0, -65.0), p(0.0, -65.0)),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let mm = Length::from_mm;
+        let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(5.0)), &doc)
+            .unwrap()
+            .body;
+        let q = Point3::new(-36.0, -65.0, 2.5);
+        let e = body
+            .edges()
+            .find(|e| {
+                matches!(e.shape(), scx_brep::EdgeShape::Curve { curve, interval }
+                    if (curve.point(interval.mid()) - q).length() < 1e-9)
+            })
+            .unwrap()
+            .id();
+        (body, e)
+    }
+
+    /// Row `PF1897`: a chamfer whose two offsets are one is sized as the ball of that offset
+    /// (the pin's `largest_size_on_its_faces`, `FitKind::Radius`), rolled rails included, and
+    /// its fit read back through the chamfer (`chamfer_fit`). At the boss the side rail rolls
+    /// over and the wedge is square (offset = distance): the equal chamfer's fit is the round's,
+    /// the closed form 3217/86 at the far end of y = -65. Unequal offsets are a scale of two,
+    /// which the pin does not size on a rolled rail: no fit.
+    #[test]
+    fn an_equal_chamfer_is_sized_as_its_ball_rolled_rails_included() {
+        let (body, e) = arm_and_boss();
+        let tolerance = scx_brep::Document::default().resolution().approx();
+        let fit = |size: Size, section: Section| {
+            let ask = BlendAsk {
+                edges: vec![e],
+                size,
+                section,
+            };
+            let budget = &mut Budget::unlimited();
+            super::edge_fit(
+                &body,
+                e,
+                &ask,
+                tolerance,
+                super::FitScope::All,
+                budget,
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let mm = Length::from_mm;
+        let (round, ..) = fit(Size::Radius(mm(38.0)), Section::Circle).unwrap();
+        assert!((round - 3217.0 / 86.0).abs() < 1e-9, "{round}");
+        let (equal, own, site) = fit(Size::Chamfer(Chamfer::Equal(mm(38.0))), Section::Chord)
+            .expect("an equal chamfer's rolled rail is sized");
+        assert!(
+            (equal - round).abs() < 1e-9,
+            "{equal} vs the round's {round}"
+        );
+        assert!((own - 38.0).abs() < 1e-12);
+        let at = site.at.unwrap();
+        assert!(at.x.abs() < 1e-6 && (at.y + 65.0).abs() < 1e-6, "{at:?}");
+        let face = body.edge(e).unwrap().fins().next().unwrap().face;
+        let unequal = Size::Chamfer(Chamfer::Distances {
+            first: mm(38.0),
+            second: mm(30.0),
+            along: face,
+        });
+        assert!(fit(unequal, Section::Chord).is_none());
     }
 }
