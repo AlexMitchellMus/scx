@@ -584,7 +584,7 @@ pub(crate) fn rail_foot(
 /// # Errors
 ///
 /// [`CornerError::Shape`] where the continued curve's weights are not all positive.
-fn run_curve(rail: &FaceRail) -> Result<Option<Curve>, CornerError> {
+pub(crate) fn run_curve(rail: &FaceRail) -> Result<Option<Curve>, CornerError> {
     let Curve::Nurbs(n) = &rail.curve else {
         return Ok(None);
     };

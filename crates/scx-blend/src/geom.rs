@@ -4475,14 +4475,16 @@ impl Ctx<'_> {
 
     /// How far a rib's end may lie from a rail's end.
     fn rib_reach(&self) -> f64 {
-        4.0 * self.tol + self.run.bound()
+        crate::insert::vertex_reach(self.tol, self.run.bound())
     }
 
     /// Refuses as [`GeomError::PastFace`] where end face `f`'s cut runs past it and a rail
     /// end `p` lies past the far end of an edge of `f` at the round's end vertex `v` (row
     /// `PT10c`): the edge's re-end at the nearer rail end (insert's, a foot on the edge
     /// before one past it) would leave it no length, as the pin runs it on along the
-    /// face's continued surface, which is not built.
+    /// face's continued surface, which is not built. A rail end on the edge's far vertex is
+    /// not past it: the edge lies whole inside the round and insert collapses it (row
+    /// `BL33`).
     fn reaches_past(
         &self,
         f: FaceId,
@@ -4537,7 +4539,15 @@ impl Ctx<'_> {
             } else {
                 s - interval.min()
             };
-            if !(left > 0.0) && !self.ends_across_seams(x.id(), v, p, reach, budget)? {
+            // a rail end on the edge's far vertex, by insert's vertex test (its reach, this
+            // run's bound in it): the edge lies whole inside the round, and insert's re-end
+            // collapses it there (both its ends at one point, row `BL33`, the same test) with
+            // nothing run on past the face (row PF1785, SolidCraft's #851: the top front edge
+            // rounded after the arc's top edge, the front rail ending where the arc's round
+            // meets the wall)
+            let far = if k == 0 { x.end() } else { x.start() }.point();
+            let at_far = p.iter().any(|q| (*q - far).length() <= reach);
+            if !(left > 0.0) && !at_far && !self.ends_across_seams(x.id(), v, p, reach, budget)? {
                 return Err(GeomError::PastFace {
                     edge: self.edge(),
                     face: f,

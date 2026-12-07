@@ -10,6 +10,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+use std::sync::Arc;
 
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, Fin, FinishCause,
@@ -22,6 +23,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, pcurve_of};
 use scx_testkit::topology::{self, Violation};
 
@@ -475,7 +477,9 @@ fn outcome(d: Draft) -> Result<(), FinishCause> {
         .map_err(|u| u.cause);
     match &result {
         Err(FinishCause::Structure(
-            c @ (StructureCause::PointUseOfCurve { .. } | StructureCause::PcurveInterval { .. }),
+            c @ (StructureCause::PointUseOfCurve { .. }
+            | StructureCause::PcurveInterval { .. }
+            | StructureCause::EdgeOutsideDomain { .. }),
         )) => assert!(found.is_empty(), "{c}: oracle found {found:?}"),
         Err(FinishCause::Structure(c)) => assert!(
             found.iter().any(|v| stands_for(c, v)),
@@ -725,6 +729,48 @@ fn each_broken_geometry_is_refused_with_its_cause() {
         ))
         .unwrap();
     assert_eq!(refused(ball.d), "loop_orientation");
+}
+
+/// A wire edge on a degree-1 NURBS curve over [0, 1] with `interval` as its interval.
+fn nurbs_wire(interval: Extent1d) -> Draft {
+    let mut d = Draft::new();
+    let s = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let a = vertex(&mut d, 0.0, 0.0, 0.0);
+    let b = vertex(&mut d, 1.0, 0.0, 0.0);
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let n = NurbsCurve::new(knots, vec![[0.0; 3], [1.0, 0.0, 0.0]], None).unwrap();
+    let e = curve_edge(&mut d, &Curve::Nurbs(Arc::new(n)), interval, [a, b]);
+    d.shell_mut(s).unwrap().wires.push(e);
+    d
+}
+
+/// PF1769: an edge's interval past its NURBS curve's knot range, even by a rounding, is
+/// refused at `finish` naming the edge, where `Curve::nurbs_form` would refuse it later; an
+/// interval ending at the knot range's end is kept, and a line or conic has no end to pass.
+#[test]
+fn an_interval_past_a_nurbs_domain_is_refused_naming_the_edge() {
+    assert!(outcome(nurbs_wire(ext(0.0, 1.0))).is_ok());
+    for past in [
+        ext(0.0, 1.0 + 2e-14),
+        ext(0.0, 1.0_f64.next_up()),
+        ext(-2e-14, 1.0),
+    ] {
+        let cause = outcome(nurbs_wire(past)).unwrap_err();
+        let FinishCause::Structure(StructureCause::EdgeOutsideDomain { edge }) = cause else {
+            panic!("{past:?}: {cause:?}");
+        };
+        assert_eq!(edge.index(), 0);
+        assert_eq!(cause.name(), "edge_outside_domain");
+    }
+    // A line and a circle have no end: the interval is the edge's alone.
+    let mut d = Draft::new();
+    let s = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let a = vertex(&mut d, 0.0, 0.0, 0.0);
+    let b = vertex(&mut d, 5.0, 0.0, 0.0);
+    let c = Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap());
+    let e = curve_edge(&mut d, &c, ext(0.0, 5.0), [a, b]);
+    d.shell_mut(s).unwrap().wires.push(e);
+    assert!(outcome(d).is_ok());
 }
 
 #[test]

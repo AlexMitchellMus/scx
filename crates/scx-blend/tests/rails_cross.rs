@@ -635,3 +635,99 @@ fn a_cusp_on_a_cylinder_s_net_rolls_over_as_on_the_cylinder() {
         assert!((v - w).abs() < 1e-6 * w, "r{r}: {v} against {w}");
     }
 }
+
+/// After the concave round `r`: a point on its end on the front face, the torus's section at
+/// 45 degrees (the pin's `peg_concave_end`).
+fn concave_end(r: f64) -> Point3 {
+    let c = 0.5_f64.sqrt();
+    let rho = 8.0 + r * (1.0 - c);
+    Point3::new(40.0 - (rho * rho - 64.0).sqrt(), 0.0, 10.0 + r - r * c)
+}
+
+/// The edge of `body` that passes within 0.1 of `at` (the pin's pick tolerance), nearest it.
+fn pick(body: &Brep, at: Point3) -> EdgeId {
+    body.edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let d = (0..=2000)
+                    .map(|i| {
+                        let s = f64::from(i) / 2000.0;
+                        let t = interval.min() + (interval.max() - interval.min()) * s;
+                        (curve.point(t) - at).length()
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                Some((d, e.id()))
+            }
+            EdgeShape::Collapsed => None,
+        })
+        .filter(|(d, _)| *d < 0.1)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap()
+        .1
+}
+
+/// The peg's concave arc rounded, then its front edge with the first round's end on the
+/// front face, each step its own ask: the second round runs up the first round's end and
+/// vanishes where the torus turns tangent to the front face, at (40, 0, 10 + r). The pin's
+/// `fork_9bebf34_tangent_end_cases`, its two concave-first cases, on scx's own exact peg
+/// (row PF998; the recorded bodies are `t_fillets`'s).
+///
+/// The volumes are the shape's own, integrated apart from any kernel (research 88, `PF840b`
+/// as built: the peg with its torus fill, less the front's ball cut, in columns). The run
+/// closes on the vertex itself: its closing piece ends at the vertex's feet, where the faces
+/// touch, not at the feet of the centre spine's last centre, a step short of the end.
+///
+/// At r 2 each frame but three times the size builds the same round. Three times the size
+/// is refused: the closing piece's certified gap stays at 5.1e-6 to 5.4e-6 against the
+/// tolerance's 5e-6 however near the end the last station is (row PF1800).
+#[test]
+fn the_peg_s_concave_arc_rounded_then_its_front_edge_runs_on_up_the_first_round_s_end() {
+    for (front, concave, want, owed) in [
+        (2.0, 2.0, 9_404.789_811_5, 2),
+        (1.5, 3.0, 9_440.033_708_5, 0),
+    ] {
+        let body = peg();
+        let round = |x: &Brep, edges: Vec<EdgeId>, r: f64| {
+            let ask = BlendAsk {
+                edges,
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            run(x, &[ask])
+                .map(|o| o.done.body)
+                .map_err(|e| format!("{e:?}"))
+        };
+        let arc = edge_at(&body, Point3::new(32.0, 8.0, 10.0));
+        let one = round(&body, vec![arc], concave).unwrap();
+        let chain = [Point3::new(20.0, 0.0, 10.0), concave_end(concave)].map(|p| pick(&one, p));
+        let b = &round(&one, chain.to_vec(), front).unwrap();
+        let v = vol(b);
+        assert!((v - want).abs() < 1e-5, "r{concave}, r{front}: {v}");
+        assert_eq!((b.faces().len(), b.edges().len()), (10, 23));
+        // the r 2 run's trace held its box test under the rails' steps: its net is the
+        // pin's sampled fit (`TraceContraction`), as on the recorded body
+        let kinds: Vec<_> = sampled_warnings(b).into_iter().map(|w| w.kind).collect();
+        assert_eq!(kinds.len(), owed, "r{concave}, r{front}: {kinds:?}");
+        assert!(
+            kinds.iter().all(|k| *k
+                == WarningKind::Sampled {
+                    owed: Owed::TraceContraction
+                }),
+            "r{concave}, r{front}: {kinds:?}"
+        );
+        let here = measure(b).unwrap_or_else(|e| panic!("r{concave}, r{front}: {e}"));
+        for map in maps()
+            .into_iter()
+            .filter(|m| !(front == 2.0 && m.name == "scaled x3"))
+        {
+            let there = round(
+                &moved(&one, &map).unwrap(),
+                chain.to_vec(),
+                map.length(front),
+            )
+            .and_then(|b| measure(&b))
+            .and_then(|m| agree(&here.mapped(&map), &m, map.rounding(&here), true));
+            assert_eq!(there, Ok(()), "r{concave}, r{front} {}", map.name);
+        }
+    }
+}
