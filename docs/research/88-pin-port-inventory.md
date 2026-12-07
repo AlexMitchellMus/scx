@@ -56020,3 +56020,11 @@ sampled: none. retries: none. slow-downs: no code changed; measured existing cos
 - Pin: `chain_seams::sphere_seam_turns_off_chain` (7 loc) and its caller in solidcore-ops' blend pass. The pin turns a sphere's seam into the gap the chain leaves only after a first pass fails with the round's end across the seam. It keeps that pass only where the result is as sound as the input, so it is a retry. scx turns seams off the chain before the blend, once (`seam_pieces`). The ledger row goes from unmapped to replaced (JUDGED).
 - Test: none added. ledger-blend-8's `sphere_rim_beside_seam.rs` already carries the pin's #25576 check, ignored as PF1889: scx refuses the second rim and notch vertex at every notch turn (`exact_side_turn`, Apart), so the refusal is not a seam problem. Removed: none.
 - sampled: none. retries: none (the pin's retry is not ported). slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
+## ledger-offset-6 slice 4 (12-06, area-ledger-offset-6-4): closed_thicken helpers and the edgeuse periodic hooks decided
+
+Ledger only.
+- `closed_thicken::single_closed_shell` and `orient_closed_sheet_outward` -> not needed. They exist for the pin's region swap, which turns an inward-facing closed sheet outward before its shell executive. An scx face reads its sides from region solidity, and the record reader orients a closed shell, so there is nothing to swap. scx's closed thicken is `shell` with no open face, or `offset_sheet` then `shell` (the `thicken_closed_symmetric` row, `tests/thicken_closed.rs`).
+- `closed_thicken::replace_implicit_offsets_simple` and `make_edges_exact_simple` -> not needed. They are attribute-keeping wrappers. scx builds offsets in closed form or on certified nets, its edges are exact when built, and its lineage is in `Changes`.
+- `edgeuse` `note_periodic_pending`, `take_periodic_pending` and `note_pending_periodic_mate` (#22792) -> replaced by `scx_offset::seams::clear`, as the trait's own rows already are.
+- Left: `eliminated_strip` and `edgeuse::strip_rails` belong to PF1869 (ledger-offset-5); `step_gaps` is held (PF1894); `crossing_loops` belongs to ledger-offset-8.
+- tests: none added, none removed. cost: none. sampled, retries, slow-downs: none. solidcore bugs: none. pin-shape: none.
