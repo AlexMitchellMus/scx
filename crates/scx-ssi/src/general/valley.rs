@@ -58,12 +58,28 @@
 //! space, and the edge, within the tolerance of the field side, is the square's floor. It is
 //! tried only on a square at the depth floor, which would otherwise refuse the piece.
 //!
+//! *Rim contact* (row `PF1753`): a net side that meets the field side along its rim to a
+//! higher order than two (a curvature section's net on its support plane, `g = c d^3` across
+//! the rim) has `g_dd` zero along the rim, so no square on it is a valley square either way.
+//! Such a square, when neither orientation is one, is answered by its rim edge from its
+//! Bernstein rows across the rim: the first `k >= 2` within the coincidence together, and
+//! every coefficient of the rest of one strict sign, at least `beta > 0`. Then `sigma g >=
+//! beta d^k - flat` (`flat` the first rows' largest), so no crossing deeper than the
+//! coincidence lies in the square, and every exact zero lies within
+//! `((exact W^k + flat) / beta)^(1/k)` of the rim across it: the band of a contact of order
+//! `k`. The rim, on the net side exactly, is the square's floor; its chords' sag is the net
+//! side's bend along the rim alone. A patch on the field side (every row within the
+//! coincidence, or rows signed only by their rounding) has no band inside the square and is
+//! not answered. Order-2 squares are valley squares and never reach it.
+//!
 //! The floors of neighbouring squares meet on their common edge, each end at its own root
 //! (two squares, or two pieces, see the edge in their own Bernstein forms, and a floor
 //! across `t` and one across `s` differ off an exact tangency). They are joined when one
 //! lies within the other's *slack*: the stretch of the edge about the end where the convex
 //! column is proved within the coincidence, `sigma g(d) <= g_e + |h_e| delta + G delta^2 / 2`
 //! with `G` the largest `g_dd`. The joining chord runs along the edge inside it.
+
+use std::cell::OnceCell;
 
 use scx_algo::bernstein::{Bounded, Half};
 use scx_num::budget::{Budget, Stop};
@@ -72,6 +88,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 
+use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
 
 use super::field::{bounds, signed_past};
@@ -79,7 +96,8 @@ use super::implicit::Implicit;
 use super::net::{Net, up};
 use super::pieces::boxes_apart;
 use super::zeros::{
-    Chain, Open, at_first, casteljau_err, column, eval1, lerp, range, strict_sign, transpose,
+    Chain, Open, at_first, casteljau_err, column, eval1, lerp, path_bend, range, strict_sign,
+    transpose,
 };
 use crate::error::SsiError;
 
@@ -135,6 +153,9 @@ pub(super) struct Margins<'a> {
     pub(super) bar: f64,
     /// The net side's largest second partial over the piece.
     pub(super) d2: f64,
+    /// The net side over the piece, for its bend along one parameter alone: made on first
+    /// use, by [`rim_rise`] only, so pieces that never reach it pay nothing.
+    pub(super) net: OnceCell<Option<NurbsSurface<3>>>,
     /// The net side's extent.
     pub(super) rim: Extent2d,
     /// `|S_u|` and `|S_v|` of the net side over the piece, upper bounds.
@@ -206,9 +227,11 @@ pub(super) fn piece(
         }
         if coincident > 0.0 && range(&q.wk).lo > 0.0 {
             let mut settled = false;
+            let mut neither = true;
             for across_t in [true, false] {
                 match test(uv, &q, across_t, coincident, m, budget)? {
-                    Test::No | Test::Split => {}
+                    Test::No => {}
+                    Test::Split => neither = false,
                     // A crossing outside the field side's face (row PF815: the net piece
                     // also crosses the field side's extended surface) is no part of the
                     // faces' intersection: the square is split, so the parts outside go by
@@ -216,7 +239,10 @@ pub(super) fn piece(
                     // perf: SD52 (PF815): the wide wall builds at 0.58G against the
                     // pin's 0.15G op (3.7x), the deep squares split down until their boxes leave
                     // the window; it was refused at 0.10G.
-                    Test::Deep(at) if q.depth < MAX_DEPTH && outside(&at, m) => break,
+                    Test::Deep(at) if q.depth < MAX_DEPTH && outside(&at, m) => {
+                        neither = false;
+                        break;
+                    }
                     Test::Deep(_) => return Ok(None),
                     Test::Shoulder => {
                         shoulders = true;
@@ -231,6 +257,12 @@ pub(super) fn piece(
                 }
             }
             if settled {
+                continue;
+            }
+            // Neither orientation a valley square (no second partial strictly signed): a
+            // contact of higher order along the net side's rim (row PF1753).
+            if neither && let Some(f) = rim_rise(uv, &q, coincident, exact, m) {
+                floors.push(f);
                 continue;
             }
         }
@@ -507,6 +539,192 @@ fn rim_strip(uv: &Extent2d, q: &Sq, coincident: f64, m: &Margins<'_>) -> Option<
         sag,
         d2: m.d2,
     })
+}
+
+/// A floor along `q`'s edge on the net side's rim where the net side runs tangent to the
+/// field side along that rim to any order (module docs, "rim contact"; row PF1753), else
+/// `None`.
+///
+/// The square's Bernstein rows across the rim answer it ([`rim_order`]): the first `k >= 2`
+/// within the coincidence together, so `g` and `g_d` are within it along the rim (a
+/// tangency, not a crossing), and every coefficient of the others of one strict sign
+/// `sigma`, at least `beta > 0`. Then `sigma g >= -(flat + e) > -cw` over the square (`flat`
+/// the first rows' largest, `e` the evaluation's rounding), so no crossing deeper than the
+/// coincidence lies in it, and `sigma g >= beta d^k - flat - e` (the rows past the `k`-th
+/// weigh at least `d^k` together), so every exact zero lies within
+/// `((exact W^k + flat + e) / beta)^(1/k)` of the rim across the square, which is asked to
+/// be less than the square's width: the band of the tangency, as a valley's about its floor. The floor is the rim edge, on the net side
+/// exactly and within the tolerance of the field side. A square whose rows are all within
+/// the coincidence (a patch lying on the field side) has no such band and is not answered.
+fn rim_rise(uv: &Extent2d, q: &Sq, coincident: f64, exact: f64, m: &Margins<'_>) -> Option<Floor> {
+    let wr = range(&q.wk);
+    let w_lo = wr.lo;
+    let cw = (Ivl::from(coincident) * Ivl::from(w_lo)).lo;
+    // `|g| <= ex` at every exact zero of the square
+    let ex = (Ivl::from(exact) * Ivl::from(wr.hi)).hi;
+    if cw.is_nan() || cw <= 0.0 {
+        return None;
+    }
+    let r = q_uv(uv, q)?;
+    // (across_t, rim on the upper side) for each edge of `q` on the rim, unglued.
+    let on = [
+        (true, false, q.t[0] == 0.0 && uv.y_min() <= m.rim.y_min()),
+        (true, true, q.t[1] == 1.0 && uv.y_max() >= m.rim.y_max()),
+        (false, false, q.s[0] == 0.0 && uv.x_min() <= m.rim.x_min()),
+        (false, true, q.s[1] == 1.0 && uv.x_max() >= m.rim.x_max()),
+    ];
+    for (across_t, upper, at) in on {
+        if !at || glued(uv, q, across_t, m) {
+            continue;
+        }
+        // Oriented: `u` along the rim, `d` across it.
+        let g = if across_t {
+            q.g.clone()
+        } else {
+            transpose(&q.g)?
+        };
+        let (du, dv) = g.f.degrees();
+        let eg = casteljau_err(&g, du + dv);
+        // The rows of `g` across the rim, from the rim inwards.
+        let rows: Vec<Vec<f64>> = (0..=dv)
+            .map(|j| column(&g.f, if upper { dv - j } else { j }))
+            .collect();
+        let Some(mag) = rows
+            .first()
+            .map(|e| e.iter().fold(0.0_f64, |a, x| a.max(x.abs())))
+        else {
+            continue;
+        };
+        if rim_order(&rows, eg, cw, ex).is_none() {
+            continue;
+        }
+        // `|g_d|` over the square: `g` leaves the rim's value by at most `hi` per unit of it.
+        let hi = range(&g.deriv_v()).mag();
+        let (along, across) = if across_t {
+            ([r.x_min(), r.x_max()], [r.y_min(), r.y_max()])
+        } else {
+            ([r.y_min(), r.y_max()], [r.x_min(), r.x_max()])
+        };
+        let fixed = if upper { across[1] } else { across[0] };
+        let to_uv = |x: f64| {
+            if across_t {
+                Point2::new(x, fixed)
+            } else {
+                Point2::new(fixed, x)
+            }
+        };
+        // Chords along the edge with their sag `h^2 d2 / 8` within half of `bar`, `d2`
+        // the net side's bend along the edge alone (`S_uu` or `S_vv` over it): the
+        // floor's chords run on the edge, the net side's own curve.
+        let (box_, dir) = if across_t {
+            (
+                [Ivl::new(along[0], along[1]), Ivl::from(fixed)],
+                [Ivl::from(1.0), Ivl::from(0.0)],
+            )
+        } else {
+            (
+                [Ivl::from(fixed), Ivl::new(along[0], along[1])],
+                [Ivl::from(0.0), Ivl::from(1.0)],
+            )
+        };
+        let net = m.net.get_or_init(|| m.ns.to_nurbs(uv).ok()).as_ref()?;
+        let d2 = path_bend(net, box_, dir, [Ivl::from(0.0); 2])?;
+        let len = (Ivl::from(along[1]) - Ivl::from(along[0])).hi;
+        let n = if d2 > 0.0 {
+            let step = (4.0 * m.bar / d2).sqrt();
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss
+            )]
+            let k = if step > 0.0 {
+                (len / step).ceil() as usize
+            } else {
+                MAX_CHORDS + 1
+            };
+            k.max(1)
+        } else {
+            1
+        };
+        if n > MAX_CHORDS {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let step = len / n as f64;
+        let sag = (Ivl::from(0.125) * Ivl::from(step) * Ivl::from(step) * Ivl::from(d2)).hi;
+        if sag > 0.5 * m.bar {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let verts: Vec<(Point2, f64)> = (0..=n)
+            .map(|i| {
+                let x = if i == n {
+                    along[1]
+                } else {
+                    lerp(along[0], along[1], i as f64 / n as f64)
+                };
+                (to_uv(x), m.tol)
+            })
+            .collect();
+        // Each end's slack across the rim: `sigma g` rises from the rim by at most `hi`
+        // per unit of the square, so it stays within the coincidence for
+        // `(cw - |g_e| - eg) / hi` of it.
+        let room = (Ivl::from(cw) - Ivl::from(mag) - Ivl::from(eg)).lo.max(0.0);
+        let frac = if hi > 0.0 {
+            (Ivl::from(room) / Ivl::from(hi)).lo.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let width = (Ivl::from(across[1]) - Ivl::from(across[0])).lo.max(0.0);
+        let slack = (Ivl::from(frac) * Ivl::from(width)).lo.max(0.0);
+        let end = |at: f64| -> FloorEnd {
+            let p = to_uv(at);
+            FloorEnd {
+                axis: usize::from(!across_t),
+                fixed: if across_t { p.x } else { p.y },
+                along: fixed,
+                span: across,
+                slack,
+            }
+        };
+        return Some(Floor {
+            verts,
+            ends: [end(along[0]), end(along[1])],
+            sag,
+            d2: m.d2,
+        });
+    }
+    None
+}
+
+/// The order of a rim contact from `rows`, a square's Bernstein rows across the rim from the
+/// rim inwards ([`rim_rise`]): the least `k >= 2` whose first `k` rows are within the
+/// coincidence `cw` with the rounding `e`, and every coefficient of the rest of one strict
+/// sign, at least `beta` with the band of the exact zeros (`|g| <= ex` there) inside the
+/// square, `beta > ex + flat + e`; else `None`.
+fn rim_order(rows: &[Vec<f64>], e: f64, cw: f64, ex: f64) -> Option<usize> {
+    let mut flat = 0.0_f64;
+    for (k, row) in rows.iter().enumerate() {
+        let sigma = row.first().copied().unwrap_or(0.0).signum();
+        if k >= 2 && row.first().is_some_and(|x| *x != 0.0) {
+            let beta = rows
+                .iter()
+                .skip(k)
+                .flatten()
+                .fold(f64::INFINITY, |a, &x| a.min(sigma * x));
+            // the band `((ex + flat + e) / beta)^(1/k)` inside the square
+            let band = (Ivl::from(ex) + Ivl::from(flat) + Ivl::from(e)).hi;
+            if beta > band {
+                return Some(k);
+            }
+        }
+        flat = row.iter().fold(flat, |a, x| a.max(x.abs()));
+        let most = (Ivl::from(flat) + Ivl::from(e)).hi;
+        if most.is_nan() || most >= cw {
+            return None;
+        }
+    }
+    None
 }
 
 /// The valley test of `q` with its floor across `t` (`across_t`) or across `s`.

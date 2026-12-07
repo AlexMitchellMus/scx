@@ -20,7 +20,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::hypot;
-use scx_num::frame::Sense;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
@@ -701,5 +701,72 @@ fn a_dip_closing_at_its_ends_is_a_contact_found_early() {
             r.iter().flatten().all(|b| b.contact() != Contact::Tangent),
             "{k}: {r:?}"
         );
+    }
+}
+
+/// A sheet on the plane z = 0 of `f` along its rim `v = 0`, meeting it there to the third
+/// order: `x = 10 u`, `y = 4 v`, `z = c (1 + u / 2) v^3` in `f` (Bezier, cubic in v; no
+/// extrusion), as a curvature section's net meets its support along its rail.
+fn cubic_lip(f: &Frame, c: f64) -> Nb {
+    let points = [0.0, 1.0]
+        .iter()
+        .flat_map(|&a| {
+            let lift = c * (1.0 + 0.5 * a);
+            [[0.0, 0.0], [4.0 / 3.0, 0.0], [8.0 / 3.0, 0.0], [4.0, lift]].map(|[y, z]| {
+                let q = f.origin() + *f.x() * (10.0 * a) + *f.y() * y + *f.z() * z;
+                [q.x, q.y, q.z]
+            })
+        })
+        .collect();
+    let knots = |p: usize| {
+        let k = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+        scx_nurbs::KnotVector::new(p, k).unwrap()
+    };
+    let net = scx_nurbs_surface::Net::new(2, 4, points).unwrap();
+    let n = scx_nurbs_surface::NurbsSurface::new(knots(1), knots(3), net, None).unwrap();
+    let e = n.domain();
+    (Surface::Nurbs(Arc::new(n)), e)
+}
+
+/// Row PF1753: the sheet of [`cubic_lip`] above and below the plane, turned so that its
+/// rim's control points are on the plane only within their rounding (as a fitted net's
+/// are, and no closed form takes them). On its rim `g_dd` is zero, so no square there is a
+/// valley square; the rim contact answers it: one tangent branch on the rim's line, 10 long,
+/// either way the operands are asked.
+#[test]
+fn a_sheet_meeting_a_plane_to_the_third_order_along_its_rim_is_one_tangent_curve() {
+    let f = frame(p(1.0, -2.0, 0.5), v(0.3, -0.2, 1.0), v(1.0, 0.4, 0.1));
+    let floor = plane_side(f, [-1.0, 11.0], [-1.0, 5.0]);
+    let off = |q: Point3| {
+        let d = q - f.origin();
+        hypot(d.dot(*f.y()), d.dot(*f.z()))
+    };
+    for c in [2.0, -2.0] {
+        let sheet = cubic_lip(&f, c);
+        for (form, a, b) in [
+            (
+                "plane first",
+                (&floor.surface, floor.extent),
+                (&sheet.0, sheet.1),
+            ),
+            (
+                "sheet first",
+                (&sheet.0, sheet.1),
+                (&floor.surface, floor.extent),
+            ),
+        ] {
+            let name = format!("{c} {form}");
+            let (r, used) = ask(&("rim", a, b));
+            println!("{name}: {used} units");
+            let t = match r {
+                Ok(Answer::Traced(t)) => t,
+                other => panic!("{name}: {other:?}"),
+            };
+            let [b] = t.branches.as_slice() else {
+                panic!("{name}: {t:?}")
+            };
+            on_truth(&name, b, off);
+            assert!((length(b) - 10.0).abs() <= 1e-6, "{name}: {}", length(b));
+        }
     }
 }
