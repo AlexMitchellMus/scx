@@ -51781,6 +51781,55 @@ Each of the five pin PRs was read with its tests and run in scx. Each fix patche
 | #23576 | merge driver (coincident tubes, mirrored curved walls), enclosure (multi-turn coil), sweep bridges | bridges: nurbs slice 26; `tighten_monotone`: as built above; joins already present; the coil is PF1732 | `scx-boolean` `flush_joins` (new file: tubes end to end, coaxial and tilted 1 degree; mirrored tabs on a hollow cylinder's inner wall; one at a time and `boolean_all`); `scx-make` `screw::a_lead_screw_coil_of_281_turns_is_refused_too_fine`. **PF1732:** scx refuses the 281-turn coil `TooFine { spans: 12001 }` because `procedural/screw.rs` `MAX_SPANS` (12 000) caps the whole wall; ruled (a), a per-turn bound. The test holds the refusal; the pin builds it. Not portable: `crates/engine` and `crates/kernel` tests (SolidCraft app and SMLib adapter, not kernel) |
 
 sampled: none added (PF1731's 2 findings are scx-check's existing `Owed::TrimShape` readings on the cut). retries: none. slow-downs: none (no kernel change). solidcore bugs: none.
+## d1-partials1 port slice 1 as built (12-06): PF1728 partials kept through `atan` and multi-span hulls
+
+Branch `area-d1-partials1-1`. Row PF1728 (tier S, suspected wrong results, from mass-perf1). An scx-only fix: no pin
+function maps to it (the pin's SMLib reads its partials by its own evaluators).
+
+**Reproduced.** On main `4a1fd33d0` a screw sweep's base read in `D1<f64>` gave `S_u = 0` at every point (and in
+`D1<Ivl>` an enclosure of width ~1e-298 about zero): `Screw::eval`'s `atan_in` read `atan` off the value's ends and
+lifted them, so a dual number, a box jet or a series lost every partial in the turn. So `Offset::new` of a screw sweep
+refused `NoNormal { at: (0, 0) }` (the normal `S_u x S_v` was zero): a refusal, not a wrong result. The second
+suspect, `NurbsCurve::point_over` / `jet_over` over two or more whole spans in a ring carrying derivatives, did hull
+the control points into a constant (zero partials); but the procedural readers (`base_eval`, the revolved offset's
+meridian, the draft wall's fold check) cut the parameter at the generator's knots first, so a NURBS-generator
+revolution's offset was already right (checked: the same tests pass with only the screw fix). A temporary probe over
+the whole t_rig run found no call of `Screw::eval` and none of the hull path in a derivative-carrying ring.
+
+**Fix.**
+- `scx_num::trig::Trig::atan` (new trait method): `fmath::atan` in `f64` (the same bits as before), the ends' values
+  padded by their rounding in `Ivl` (`atan_in`'s formula, moved; the same bits), and by default `atan2(x, 1)`, the
+  chain rule, for every ring carrying derivatives (`BoxJet`, `Ser`, `Jet2`, `Series`, the blend's `D1`).
+  `procedural::dual::D1` implements it as `x' / (1 + x^2)` over `T`'s own `atan`. `Screw::eval` and
+  `Screw::partials_over` read `x.atan()`; `atan_in` is gone.
+- `D1`'s `Ring::join_padded` pads its value as `T` does (it was the default, `self`): the screw's `tau_in` in
+  `D1<Ivl>` now encloses `2 pi` as in `Ivl`.
+- `NurbsCurve::run_hull` (the control-point hull of a run of whole spans) is taken only for a ring that holds an
+  interval as one value (`Ranged::from_ivl`); any other ring reads the run piece by piece, its arithmetic carrying the
+  partials. `Ivl` is unchanged (same boxes); `f64` never reaches it.
+
+**Other D1 / derivative-ring reads listed** (no change needed beyond the above): `offset.rs` `Def::eval` (`D1<T>`
+base), `second` (`D1<D1<T>>`), `shape_over` / `pole_shape_over` (`D1<Ivl>` fold check), `Def::jet` (`BoxJet` base);
+`revolved.rs` meridian and fold reads (`profile.point_on(D1::u(s))`, cut at the profile's breaks); `draft.rs` fold
+check (`shape(.., D1::u(Ivl))`, cut at `profile_breaks`); `pole_factor` (`NurbsSurface::point_over` in `D1`, piecewise
+already); `scx-teeth` and `scx_nurbs::fit::within` `Jet2` reads (now sound over runs of whole spans). One left as is:
+`revolved.rs` `Meridian::eval` at a pole point returns the lifted pole (no partials) for a point read; the offset
+meridian is only read there as a point.
+
+**Tests.** scx-surface `offset::tests::a_base_read_in_d1_keeps_its_partials` (screw sweep and a 4-span cubic
+revolution, `D1<f64>` partials vs central differences), `a_base_read_in_d1_over_a_box_encloses_its_partials`
+(`D1<Ivl>` over boxes crossing several spans), `offsets_of_a_screw_sweep_and_a_spans_revolution_are_b_plus_d_n`
+(the offset's points are `B + d N` to 1e-7, the box enclosure holds them; the screw half refused `NoNormal` on main);
+`dual::tests::atan_carries_its_partials`, `join_padded_pads_the_value`; scx-num
+`trig::tests::atan_is_fmath_and_encloses`; scx-nurbs `eval_over::tests::a_jet_over_whole_spans_keeps_its_derivative`.
+None removed.
+
+**Rows moved.** t_rig: none (blessed, no line changed). Cost: not measured as an op: no rig case reaches the changed
+paths (probe above); the derivative-ring run over whole spans now reads each span (O(spans) for those rings, was O(1)
+but wrong).
+
+sampled: none. retries: none. slow-downs: the piece-by-piece read of whole-span runs in derivative-carrying rings
+(work added, unmeasured: no traced case reaches it). solidcore bugs: none. pin-shape: none.
 
 ## shell-y45 port slice 1 as built (12-06, area-shell-y45-1): PF1677, #24797 y 45's shells
 
