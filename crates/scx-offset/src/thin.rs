@@ -66,17 +66,19 @@
 
 use std::collections::BTreeSet;
 
+use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Origin};
 use scx_curve::Curve;
 use scx_local::LocalError;
+use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::error::OffsetError;
 use crate::join::{Join, offset_body_by};
-use crate::shell::{Shelled, by_boolean};
+use crate::shell::{Shelled, by_boolean, operands_as, solid_boolean};
 
 /// How close two directions are to parallel (the sine of their angle).
 const PARALLEL: f64 = 1.0e-9;
@@ -383,10 +385,22 @@ pub(crate) fn shell_without_pins(
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
-    let pins = thin_pins(body, opened, thickness);
+    let mut pins = thin_pins(body, opened, thickness);
     if pins.is_empty() {
         return Ok(None);
     }
+    // The domes whose inset balls are voids of their own come off with the pins and their
+    // balls are cut back in after (the pin's #26445, `steps` and `taking_off`): the offset of
+    // the body without the pins is built face by face and refuses the ball as a change of
+    // topology, where the shell's direct route builds it.
+    let domes = if opened.is_empty() {
+        dome_voids(body, thickness)
+    } else {
+        Vec::new()
+    };
+    pins.extend(domes.iter().map(|d| d.0));
+    pins.sort_unstable();
+    pins.dedup();
     let kept = |e: OffsetError| match e {
         OffsetError::Stopped | OffsetError::Exhausted => Err(e),
         _ => Ok(None),
@@ -413,10 +427,54 @@ pub(crate) fn shell_without_pins(
     let other = crate::apex::capped(&base.body, &asks, Join::Extend, other, cx)
         .map_err(|e| crate::shell::wall(e, thickness))?;
     let work = base.report.work.saturating_add(other.report.work);
-    match by_boolean(body, &other, opened, thickness.mm(), work, cx) {
-        Ok(done) => Ok(Some(done)),
-        Err(e) => kept(e),
+    let mut done = match by_boolean(body, &other, opened, thickness.mm(), work, cx) {
+        Ok(done) => done,
+        Err(e) => return kept(e),
+    };
+    for (dome, frame, radius) in domes {
+        // O(1) per dome: one sphere and one Boolean, as the pin.
+        let Ok(ball) = scx_make::sphere(&frame, Length::from_mm(radius), cx) else {
+            return stopped(cx);
+        };
+        let Ok(cut) = solid_boolean(&done.body, &ball.body, BooleanOp::Subtract, cx) else {
+            return stopped(cx);
+        };
+        // The ball's faces are the dome's inset; its edges and vertices are new.
+        let own = operands_as(cut.changes, |x| match x {
+            Entity::Face(_) => vec![Origin::Offset(Entity::Face(dome))],
+            _ => vec![Origin::Free],
+        });
+        let work = done.report.work.saturating_add(cut.report.work);
+        let changes = done.changes.then(own, &cut.body, |o| o);
+        done = Done::new(cut.body, changes, scx_brep::op::Report::empty(work));
     }
+    Ok(Some(done))
+}
+
+/// A step that failed: the stop where it was asked for, else no route here (the caller's
+/// refusal stands).
+fn stopped<T>(cx: &Cx<'_>) -> Result<Option<T>, OffsetError> {
+    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+    Ok(None)
+}
+
+/// A dome's inset ball for an inward shell with no face open (the pin's `DomeInset`).
+enum DomeInset {
+    /// It touches the inset of a plane the dome stands on at this point.
+    Touches(Point3),
+    /// It misses every inset: a void of its own, its frame (the sphere's) and radius.
+    Void(Frame, f64),
+}
+
+/// The domes of `body` whose inset balls for the wall `t < 0` are voids of their own: each
+/// face, its sphere's frame and the ball's radius.
+fn dome_voids(body: &Brep, t: Length) -> Vec<(FaceId, Frame, f64)> {
+    body.faces()
+        .filter_map(|face| match dome_inset(body, face, -t.mm())? {
+            DomeInset::Void(frame, r) => Some((face.id(), frame, r)),
+            DomeInset::Touches(_) => None,
+        })
+        .collect()
 }
 
 /// The first dome of `body` whose inset ball, for an inward shell by `t < 0` with no face open,
@@ -436,56 +494,77 @@ pub(crate) fn shell_without_pins(
 /// The touch is the cavity's only where nothing else comes into the ball: each plane the dome
 /// stands on meets the sphere only along the dome's rim, outside its footprint, so every point
 /// of it is at least `r` from the centre; every other face is shown at least `r` from it by its
-/// box (the pin proves it by a certified lower bound of the face's distance,
-/// `face_distance_lower_bound`; a box is a weaker certificate, so a face whose box comes nearer
-/// declines the decision, and the shell goes on as before).
+/// box or, where the box comes nearer, by the certified floor of its surface's distance over its
+/// uv box (the pin's `face_distance_lower_bound`, [`scx_surface::Surface::distance_floor`]). A
+/// face neither proves declines the decision, and the shell goes on as before.
 pub(crate) fn voids_touch(body: &Brep, t: Length) -> Option<(FaceId, Point3)> {
-    let wall = -t.mm();
+    body.faces()
+        .find_map(|face| match dome_inset(body, face, -t.mm())? {
+            DomeInset::Touches(at) => Some((face.id(), at)),
+            DomeInset::Void(..) => None,
+        })
+}
+
+/// The inset ball of `face` for the wall `wall > 0` ([`voids_touch`]'s dome, the pin's
+/// `dome_void`): `None` where `face` is no dome, its ball crosses a plane's inset, or another
+/// face is not proved clear of the ball.
+fn dome_inset(body: &Brep, face: Face<'_>, wall: f64) -> Option<DomeInset> {
     if wall.is_nan() || wall <= 0.0 {
         return None;
     }
     let tol = body.resolution().xsect().mm();
-    body.faces().find_map(|face| {
-        let Surface::Sphere(s) = face.surface() else {
-            return None;
-        };
-        if !holds_inside(face, s) {
-            return None;
-        }
-        let r = s.radius().mm();
-        let inner = r - wall;
-        if inner.is_nan() || inner <= 0.0 {
-            return None;
-        }
-        let centre = s.frame().origin();
-        let mut feet: BTreeSet<FaceId> = BTreeSet::new();
-        let mut touch = None;
-        for u in face.uses() {
-            for g in u.edge().fins().map(|x| x.face) {
-                if g == face.id() || !feet.insert(g) {
-                    continue;
-                }
-                let (o, n) = outward_plane(body.face(g)?)?;
-                // The inset plane lies `wall` inside along -n: the centre's distance from it.
-                let d = n.dot(centre - o) + wall;
-                if d.abs() < inner - tol {
-                    return None;
-                }
-                if d.abs() <= inner + tol {
-                    touch = Some(centre - n * (inner * d.signum()));
-                }
+    let Surface::Sphere(s) = face.surface() else {
+        return None;
+    };
+    if !holds_inside(face, s) {
+        return None;
+    }
+    let r = s.radius().mm();
+    let inner = r - wall;
+    if inner.is_nan() || inner <= 0.0 {
+        return None;
+    }
+    let centre = s.frame().origin();
+    let mut feet: BTreeSet<FaceId> = BTreeSet::new();
+    let mut touch = None;
+    for u in face.uses() {
+        for g in u.edge().fins().map(|x| x.face) {
+            if g == face.id() || !feet.insert(g) {
+                continue;
+            }
+            let (o, n) = outward_plane(body.face(g)?)?;
+            // The inset plane lies `wall` inside along -n: the centre's distance from it.
+            let d = n.dot(centre - o) + wall;
+            if d.abs() < inner - tol {
+                return None;
+            }
+            if d.abs() <= inner + tol {
+                touch = Some(centre - n * (inner * d.signum()));
             }
         }
-        let at = touch?;
-        let point = scx_num::extent3d::Extent3d::from_point(centre)?;
-        let clear = body
-            .faces()
-            .filter(|g| g.id() != face.id() && !feet.contains(&g.id()))
-            .all(|g| {
-                g.bounding_box()
-                    .is_some_and(|b| b.min_distance(&point) >= r)
-            });
-        clear.then_some((face.id(), at))
+    }
+    if feet.is_empty() {
+        return None;
+    }
+    let point = scx_num::extent3d::Extent3d::from_point(centre)?;
+    // Two certificates, either proves: the face's box (cheap), else the certified floor of its
+    // surface's distance over its uv box (the pin's `face_distance_lower_bound`).
+    let clear = body
+        .faces()
+        .filter(|g| g.id() != face.id() && !feet.contains(&g.id()))
+        .all(|g| {
+            g.bounding_box()
+                .is_some_and(|b| b.min_distance(&point) >= r)
+                || g.surface()
+                    .distance_floor(centre, g.uv_box().as_ref(), r)
+                    .is_some_and(|d| d >= r)
+        });
+    if !clear {
+        return None;
+    }
+    Some(match touch {
+        Some(at) => DomeInset::Touches(at),
+        None => DomeInset::Void(*s.frame(), inner),
     })
 }
 

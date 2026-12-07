@@ -495,25 +495,39 @@ fn a_cut_sphere_notched_beside_its_seam_shells_alike_round_its_axis() {
     }
 }
 
-/// PF1907: the cut sphere notched at 180 degrees (the notch wall's seam facing the ball's axis)
-/// and at +10.742 is refused, where the same part at -10.742, 45 and 90 builds
-/// ([`a_cut_sphere_notched_beside_its_seam_shells_alike_round_its_axis`]). The notch wall's
-/// offset (r 3.6) passes the inner sphere (r 18.4) at its floor, so its full circle there is
-/// cut, a change of topology; at 180 the replacement writes the wall's pcurves first and the
-/// loop winds a whole turn with no seam: `Local(Defect(Pcurves(Winds)))`. At +10.742 the same
-/// defect is followed by `TopologyChanges` once its seam is turned clear.
+/// The cut sphere shelled -1.6 with the flat open, at `deg`: the shell's volume, checked
+/// one solid.
+fn shelled_cut_sphere(deg: f64) -> f64 {
+    let (b, flat) = notched_cut_sphere(deg);
+    let s = with_cx(|cx| shell(&b, &[flat], mm(-1.6), Join::Extend, cx).map(|d| d.body))
+        .unwrap_or_else(|e| panic!("{deg}: {e:?}"));
+    solid(&s);
+    vol(&s)
+}
+
+/// PF1907: the cut sphere notched at 180 degrees, the notch wall's seam facing the ball's
+/// axis, shells as at 90 ([`a_cut_sphere_notched_beside_its_seam_shells_alike_round_its_axis`]).
+/// The notch wall's offset (r 3.6) passes the inner sphere (r 18.4) at its moved floor, so the
+/// wall's rim on the ball, one edge here, is traced the long way round the wall, below the
+/// floor, and the wall's one loop crosses itself: a change of topology, refused before the
+/// wall's pcurves are written (which wound a whole turn: `Local(Defect(Pcurves(Winds)))`
+/// before) and built by the shell's terms, as at 90, where the seam splits the rim and the
+/// trace through its ends is the gap refusal. The pin refuses both (a gap in its loops).
 #[test]
-#[ignore = "PF1907: refused at 180 (a pcurve defect) and +10.742"]
 fn a_cut_sphere_notched_opposite_its_seam_shells_as_round_its_axis() {
-    let shelled = |deg: f64| {
-        let (b, flat) = notched_cut_sphere(deg);
-        let s = with_cx(|cx| shell(&b, &[flat], mm(-1.6), Join::Extend, cx).map(|d| d.body))
-            .unwrap_or_else(|e| panic!("{deg}: {e:?}"));
-        solid(&s);
-        vol(&s)
-    };
-    let want = shelled(90.0);
-    for deg in [180.0, 10.742] {
-        assert!(rel(shelled(deg), want) <= 1e-9, "{deg}");
-    }
+    let want = shelled_cut_sphere(90.0);
+    let got = shelled_cut_sphere(180.0);
+    assert!(rel(got, want) <= 1e-9, "{got} {want}");
+}
+
+/// PF1915 (tier X, split from PF1907): at +10.742 degrees the offset's change of topology is the same as at
+/// -10.742, but the shell's terms do not build: the Boolean union of the cavity's two terms
+/// refuses `Unsupported(Nurbs { site: AfterFoot })` at a traced edge. The pin refuses both
+/// angles (the sphere's seam lost).
+#[test]
+#[ignore = "PF1915: the terms' union refuses at +10.742"]
+fn a_cut_sphere_notched_past_its_seam_shells_as_before_it() {
+    let want = shelled_cut_sphere(-10.742);
+    let got = shelled_cut_sphere(10.742);
+    assert!(rel(got, want) <= 1e-9, "{got} {want}");
 }

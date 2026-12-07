@@ -469,7 +469,7 @@ pub(crate) fn empty(
         // A face beside moved planes that closes as they pass it is the pin's offset of
         // faces' event: squeezed out on the way with every face that closes beside it
         // (`crate::passes`), never deleted alone here.
-        if crate::passes::closes(body, asks, f.id()) {
+        if crate::passes::closes(body, asks, f.id(), cx.stop) {
             continue;
         }
         let side = match (outward_plane(f), f.surface()) {

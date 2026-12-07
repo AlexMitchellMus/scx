@@ -897,3 +897,43 @@ fn a_strip_shift_bound_covers_the_speed_over_the_strip() {
     let b = s.partial_bound(ParamAxis::U, [0.5, 0.5], 0.0, 0.0).unwrap();
     assert!((2.0..2.0 * (1.0 + 1e-12)).contains(&b), "{b}");
 }
+
+/// The pin's `iso_reach` (#26121): a whole clamped side is read from its own control row. A
+/// degree-one row's controls are points of the side, so one outside is a certified excursion
+/// (`Some(false)`); a degree-two row with a control outside is open (`None`), not an
+/// excursion; a piece short of the whole side takes the hull and answers `None` where
+/// [`NurbsSurface::iso_within`] is false.
+#[test]
+fn a_whole_clamped_side_is_read_from_its_control_row() {
+    let knots = |p: usize, n: usize| {
+        let mut k = vec![0.0; p + 1];
+        k.extend((1..n - p).map(|i| count(i) / count(n - p)));
+        k.extend(vec![1.0; p + 1]);
+        k
+    };
+    let side = |p: usize, n: usize, out: f64| {
+        let rows: Vec<Vec<([f64; 3], f64)>> = (0..n)
+            .map(|i| {
+                let x = if i == n / 2 { out } else { 0.0 };
+                vec![([x, 0.0, 0.0], 1.0), ([count(i), 1.0, 1.0], 1.0)]
+            })
+            .collect();
+        net([p, 1], &[knots(p, n), knots(1, 2)], &rows)
+    };
+    let (u, at, whole) = (ParamAxis::U, [0.0, 0.0], [0.0, 1.0]);
+    let o = [0.0; 3];
+    assert_eq!(
+        side(1, 5, 0.0).iso_reach(u, at, whole, o, 1e-9),
+        Ok(Some(true))
+    );
+    assert_eq!(
+        side(1, 5, 1e-4).iso_reach(u, at, whole, o, 1e-9),
+        Ok(Some(false))
+    );
+    assert_eq!(side(2, 5, 1e-4).iso_reach(u, at, whole, o, 1e-9), Ok(None));
+    assert_eq!(
+        side(1, 5, 1e-4).iso_reach(u, at, [0.0, 0.9], o, 1e-9),
+        Ok(None)
+    );
+    assert!(!side(1, 5, 1e-4).iso_within(u, at, whole, o, 1e-9).unwrap());
+}
