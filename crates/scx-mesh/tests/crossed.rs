@@ -25,6 +25,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
+use scx_mesh::stl::{self, Format};
 use scx_mesh::{
     Fit, Form, NotCrossed, Proof, Recognised, Reconstructed, Short, TriMesh, Weld, crossed,
     reconstruct, weld,
@@ -230,4 +231,136 @@ fn a_blind_bore_is_declined_by_name() {
     );
     let r = run(&mesh);
     assert!(!matches!(r.form, Form::Crossed { .. }));
+}
+
+/// The block `[0, 60] x [0, 40] x [0, 30]` in `frame`, bored along X at `(y, z) = (20, x_z)`
+/// and along `axis` ('y' at `(x, z) = (30, y_z)`, 'z' at `(x, y) = (30, 20)`), each through
+/// and `R` in radius.
+fn bored_at(frame: &Frame, x_z: f64, axis: char, y_z: f64) -> Brep {
+    let doc = doc();
+    let block = block(
+        &along(frame, (0.0, 0.0, 0.0), 'z'),
+        [mm(60.0), mm(40.0), mm(30.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let (at, len) = if axis == 'y' {
+        ((30.0, -5.0, y_z), 50.0)
+    } else {
+        ((30.0, 20.0, -5.0), 40.0)
+    };
+    let x_tool = cylinder(
+        &along(frame, (-5.0, 20.0, x_z), 'x'),
+        mm(R),
+        mm(70.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let y_tool = cylinder(
+        &along(frame, at, axis),
+        mm(R),
+        mm(len),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    minus(&minus(&block, &x_tool), &y_tool)
+}
+
+/// One bored block through `f32` (see [`crossing_bores_stay_crossed_through_f32`]): the body
+/// of `bored_at`, tessellated, written as binary STL, read back (every coordinate rounded to
+/// `f32`), welded and reconstructed. Returns its form, its volume and the pin's bound on the
+/// volume's distance from the closed form `truth`: `f32` moves a vertex by at most
+/// `sqrt 3 M 2^-24` (`M` the largest coordinate), a circle fitted through three of them three
+/// times that, and that over the boundary's area bounds the volume (never less than a
+/// millionth of it).
+fn through_f32(frame: &Frame, x_z: f64, axis: char, y_z: f64, truth: f64) -> (Form, f64, f64) {
+    let made = bored_at(frame, x_z, axis, y_z);
+    assert!((volume_of(&made) - truth).abs() <= 1e-9 * truth);
+    let doc = doc();
+    let spec = TessSpec::new(mm(CHORD), doc.resolution()).unwrap();
+    let t = tessellate(&made, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let soup: Vec<[Point3; 3]> = t
+        .triangles
+        .iter()
+        .map(|c| c.map(|i| t.positions[i as usize]))
+        .collect();
+    let bytes = stl::write(&soup, Format::Binary).unwrap();
+    let rounded = stl::read(&bytes).unwrap();
+    // f32 does round: the soup read back is not the soup written, so it is welded as the
+    // pin welds (within the fit, 0.05), not exactly.
+    assert_ne!(rounded, soup);
+    let biggest = rounded
+        .iter()
+        .flatten()
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0_f64, |m, c| m.max(c.abs()));
+    // The boundary's area, over-counted: the six sides and the two bores' walls.
+    let area = 2.0 * (60.0 * 40.0 + 60.0 * 30.0 + 40.0 * 30.0) + 2.0 * PI * R * (60.0 + 40.0);
+    let bound =
+        (3.0 * 3f64.sqrt() * biggest * f64::from(f32::EPSILON) / 2.0 * area).max(1e-6 * truth);
+    let r = run(&weld(&rounded, Weld::Within(mm(FIT)), &doc).unwrap());
+    (r.form, volume_of(&r.body), bound)
+}
+
+/// The pin's bored-block cases through `f32` (tangency-labs/solidcore#3405,
+/// `a_block_bored_on_two_axes_gets_exact_cylinders_and_planes` and
+/// `a_block_bored_along_x_and_z_...`, whose meshes the pin rounds to `f32` as STL stores
+/// them), the bores crossing: along X and Y with their axes meeting, and along X and Z, in a
+/// plain frame and a tilted one. The form is still [`Form::Crossed`] with its three axes and
+/// the volume the closed form's (the block less the bores, `pi R^2` per unit of length, plus
+/// the Steinmetz solid `16 R^3 / 3` where they cross) within the `f32` bound.
+fn assert_crossing_through_f32(frame: &Frame) {
+    let block = 60.0 * 40.0 * 30.0;
+    let bore = |len: f64| PI * R * R * len;
+    let steinmetz = 16.0 * R * R * R / 3.0;
+    for (axis, y_z, len) in [('y', 15.0, 40.0), ('z', 0.0, 30.0)] {
+        let truth = block - bore(60.0 + len) + steinmetz;
+        let what = format!("{axis}, origin {:?}", frame.origin());
+        let (form, v, bound) = through_f32(frame, 15.0, axis, y_z, truth);
+        let Form::Crossed { axes, .. } = form else {
+            panic!("{what}: form {form:?}");
+        };
+        assert_eq!(axes, 3, "{what}");
+        assert!(
+            (v - truth).abs() <= bound,
+            "{what}: volume {v}, truth {truth}, bound {bound}"
+        );
+    }
+}
+
+#[test]
+fn crossing_bores_stay_crossed_through_f32() {
+    let [plain, _] = frames();
+    assert_crossing_through_f32(&plain);
+}
+
+/// As [`crossing_bores_stay_crossed_through_f32`] in the tilted frame (the pin tests only
+/// the plain one): the f32 mesh is read as faceted, not crossed (its sides are not
+/// recognised as those of an extrusion), though the same body unrounded is crossed.
+#[test]
+#[ignore = "PF1831"]
+fn tilted_crossing_bores_stay_crossed_through_f32() {
+    let [_, tilted] = frames();
+    assert_crossing_through_f32(&tilted);
+}
+
+/// As [`crossing_bores_stay_crossed_through_f32`], the bores apart (the pin's `crossing =
+/// false`: one 8 up and one 22, their axes 14 apart): the form is [`Form::Parts`] (the pin
+/// gets its analytic solid by its own route) and the volume is the block less the two bores
+/// (`pi R^2 (60 + 40)`) within the `f32` bound. The volume is `0.385` off, over the bound,
+/// with or without `f32` (the radii and axes fitted are exact).
+#[test]
+#[ignore = "PF1830"]
+fn apart_bores_keep_their_volume_through_f32() {
+    let truth = 60.0 * 40.0 * 30.0 - PI * R * R * (60.0 + 40.0);
+    let [frame, _] = frames();
+    let (form, v, bound) = through_f32(&frame, 8.0, 'y', 22.0, truth);
+    assert!(matches!(form, Form::Parts { .. }), "{form:?}");
+    assert!(
+        (v - truth).abs() <= bound,
+        "volume {v}, truth {truth}, bound {bound}"
+    );
 }

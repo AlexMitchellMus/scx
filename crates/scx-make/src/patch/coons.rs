@@ -149,7 +149,10 @@ fn greville(kv: &KnotVector) -> Result<Vec<f64>, PatchError> {
 }
 
 /// The two curves compatible: their shared knot vector and each one's control points.
-fn pair(a: &NurbsCurve<4>, b: &NurbsCurve<4>) -> Result<(KnotVector, [Vec<H>; 2]), PatchError> {
+pub(super) fn pair(
+    a: &NurbsCurve<4>,
+    b: &NurbsCurve<4>,
+) -> Result<(KnotVector, [Vec<H>; 2]), PatchError> {
     let both =
         CompatibleCurves::from_curves(&[a.clone(), b.clone()]).map_err(PatchError::Compatible)?;
     let (kv, mut points, _) = both.into_parts();

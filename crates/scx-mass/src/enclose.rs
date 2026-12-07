@@ -483,6 +483,9 @@ enum Kind {
     },
     /// A strip's piece.
     Strip { face: usize, strip: usize },
+    /// A whole column of a piece on a net, enclosed from its knot spans' control nets
+    /// ([`Engine::column_bound`]) until it is refined into its span cells.
+    Column { face: usize, piece: usize },
 }
 
 /// A cell and its enclosure.
@@ -1448,7 +1451,7 @@ impl<'a> Engine<'a, '_> {
     /// a traced trim's knots at the start) has not yet been split down to its knots.
     fn joins(&self, c: &Cell) -> &[(f64, usize)] {
         let (face, list, i) = match c.kind {
-            Kind::Span { face, piece, .. } => (face, false, piece),
+            Kind::Span { face, piece, .. } | Kind::Column { face, piece } => (face, false, piece),
             Kind::Strip { face, strip } => (face, true, strip),
         };
         let joins = self.face(face).and_then(|f| {
@@ -1471,21 +1474,38 @@ impl<'a> Engine<'a, '_> {
         t1: f64,
         depth: u32,
     ) -> Result<(), MassError> {
+        for c in self.column_cells(face, piece, t0, t1, depth)? {
+            self.insert(c);
+        }
+        Ok(())
+    }
+
+    /// The span cells of a piece's column over `[t0, t1]`, evaluated, in order ([`Engine::column`]).
+    fn column_cells(
+        &mut self,
+        face: usize,
+        piece: usize,
+        t0: f64,
+        t1: f64,
+        depth: u32,
+    ) -> Result<Vec<Cell>, MassError> {
         let Some(f) = self.face(face) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let Some(p) = f.pieces.get(piece).copied() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let s = f.face.surface();
         let base = f.base;
         let (_, v, flat) = self.memo.ranges(&p, t0, t1);
         if flat {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        for (a, b) in column_spans(s, base, v, p.level(1)) {
-            self.add(
-                Kind::Span {
+        let spans = column_spans(s, base, v, p.level(1));
+        let mut out = Vec::with_capacity(spans.len());
+        for (a, b) in spans {
+            let mut cell = Cell {
+                kind: Kind::Span {
                     face,
                     piece,
                     a,
@@ -1497,9 +1517,73 @@ impl<'a> Engine<'a, '_> {
                 t0,
                 t1,
                 depth,
-            )?;
+                value: Ivl::whole(),
+                rem: 0.0,
+                split_t: true,
+            };
+            self.evaluate(&mut cell)?;
+            out.push(cell);
         }
-        Ok(())
+        Ok(out)
+    }
+
+    /// A piece's column over `[t0, t1]` on a net laid as one [`Kind::Column`] cell where its
+    /// bound reads ([`Engine::column_bound`]), else as its span cells.
+    fn coarse_column(
+        &mut self,
+        face: usize,
+        piece: usize,
+        t0: f64,
+        t1: f64,
+    ) -> Result<(), MassError> {
+        let flat = match self.face(face).and_then(|f| f.pieces.get(piece).copied()) {
+            Some(p) => self.memo.ranges(&p, t0, t1).2,
+            None => return Ok(()),
+        };
+        if flat {
+            return Ok(());
+        }
+        match self.column_bound(face, piece, t0, t1) {
+            Some(value) => {
+                self.charge(face, 1)?;
+                self.insert(Cell {
+                    kind: Kind::Column { face, piece },
+                    t0,
+                    t1,
+                    depth: 0,
+                    value,
+                    rem: 0.0,
+                    split_t: true,
+                });
+                Ok(())
+            }
+            None => self.column(face, piece, t0, t1, 0),
+        }
+    }
+
+    /// An enclosure of a piece's whole column over `[t0, t1]` on a net, no series: the
+    /// column's integral is `∫ u'(t) (v(t) - base) g dt` with `g = (z0 - z) J` at a mean
+    /// value over `[base, v(t)]`, so it lies in `(t1 - t0) u' (v - base) g` with `u'` and `v`
+    /// the trim's enclosures over the column and `g` the hull of the knot spans' ranges the
+    /// column's box meets ([`net_range`], [`span_g`]), as [`Engine::slivers`] reads its parts.
+    /// `None` off a net, past the knots, over more than [`MAX_PATCHES`] spans, or not finite.
+    fn column_bound(&mut self, face: usize, piece: usize, t0: f64, t1: f64) -> Option<Ivl> {
+        let f = self.set.faces.get(face)?;
+        let net = patch::net_of(f.face.surface())?;
+        let p = f.pieces.get(piece).copied()?;
+        let (base, w, z0) = (f.base, f.weight, self.set.z0);
+        let c = self.memo.coeffs(&p, Ivl::new(t0, t1), 1);
+        let [u, v] = *c.first()?;
+        let du = c.get(1)?[0];
+        let rise = v - Ivl::from(base);
+        let spans = &mut self.spans;
+        let g = net_range(net, u, v.hull(Ivl::from(base)), |i, j| {
+            *spans
+                .entry((face, i, j))
+                .or_insert_with(|| span_g(net, i, j, z0))
+        })?;
+        let value = (Ivl::from(t1) - Ivl::from(t0)) * du * rise * g * Ivl::from(p.sign * w);
+        value.is_finite().then_some(value)
     }
 
     /// Evaluates and adds a cell.
@@ -1574,6 +1658,12 @@ impl<'a> Engine<'a, '_> {
                 order,
             } => self.span(cell, face, piece, (a, b), (s0, s1), order),
             Kind::Strip { face, strip } => self.strip(cell, face, strip),
+            Kind::Column { face, piece } => {
+                cell.value = self
+                    .column_bound(face, piece, cell.t0, cell.t1)
+                    .unwrap_or(Ivl::whole());
+                Ok(())
+            }
         }
     }
 
@@ -2130,6 +2220,28 @@ impl<'a> Engine<'a, '_> {
         let Some(c) = self.cells.get(i).copied() else {
             return Ok(false);
         };
+        if let Kind::Column { face, piece } = c.kind {
+            if c.depth >= MAX_DEPTH {
+                return Ok(false);
+            }
+            // A flat column (no span cells) is spent: zero, never refined again.
+            let mut cells = self.column_cells(face, piece, c.t0, c.t1, 0)?.into_iter();
+            match cells.next() {
+                Some(first) => self.replace(i, first),
+                None => self.replace(
+                    i,
+                    Cell {
+                        value: Ivl::from(0.0),
+                        depth: MAX_DEPTH,
+                        ..c
+                    },
+                ),
+            }
+            for x in cells {
+                self.insert(x);
+            }
+            return Ok(true);
+        }
         // A cell across joins splits along `t` at its middle join: its runs are each
         // smooth, and a split elsewhere would leave them as they are.
         let joins = self.joins(&c);
@@ -2480,8 +2592,20 @@ fn engine<'a, 'm>(
     meter: Meter<'m>,
     nets: Nets,
     rechart: bool,
+    start: Start,
 ) -> Result<Engine<'a, 'm>, MassError> {
-    build(prepare(faces, nets, rechart)?, meter)
+    build(prepare(faces, nets, rechart)?, meter, start)
+}
+
+/// How a net face's columns are laid at the start.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Start {
+    /// Each column as its span cells, in series: an enclosure asked narrow refines them all.
+    Spans,
+    /// Each column as one cell bounded from its knot spans' control nets ([`Kind::Column`]),
+    /// laid as its span cells only when it is the widest: a sign is decided where the
+    /// faces' coarse bounds already exclude zero without a series per span (SD143).
+    Columns,
 }
 
 /// Refines the weighted faces' enclosure until `done`, the faces [`rechart`] takes taken
@@ -2492,7 +2616,7 @@ fn settle(
     faces: &[(Face<'_>, f64)],
     budget: &mut Budget,
     stop: &Stop,
-    nets: Nets,
+    (nets, start): (Nets, Start),
     done: impl Fn(Ivl) -> bool,
 ) -> Result<(Ivl, Settle, usize), MassError> {
     let pad = if nets == Nets::Refused {
@@ -2501,7 +2625,7 @@ fn settle(
         0.0
     };
     let done = |x: Ivl| done(padded(x, pad));
-    let (v, settle, cells) = settle_nets(faces, budget, stop, nets, done)?;
+    let (v, settle, cells) = settle_nets(faces, budget, stop, (nets, start), done)?;
     Ok((padded(v, pad), settle, cells))
 }
 
@@ -2510,26 +2634,30 @@ fn settle_nets(
     faces: &[(Face<'_>, f64)],
     budget: &mut Budget,
     stop: &Stop,
-    nets: Nets,
+    (nets, start): (Nets, Start),
     done: impl Fn(Ivl) -> bool,
 ) -> Result<(Ivl, Settle, usize), MassError> {
     let (v, settle, cells, recharted) = {
-        let mut e = engine(faces, Meter::new(budget, stop), nets, true)?;
+        let mut e = engine(faces, Meter::new(budget, stop), nets, true, start)?;
         let (v, settle) = e.run(&done)?;
         (v, settle, e.cells.len(), e.set.recharted)
     };
     if done(v) || !recharted {
         return Ok((v, settle, cells));
     }
-    let mut e = engine(faces, Meter::new(budget, stop), nets, false)?;
+    let mut e = engine(faces, Meter::new(budget, stop), nets, false, start)?;
     let (w, settle) = e.run(&done)?;
     let both = Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi));
     let settle = if done(both) { Settle::Reached } else { settle };
     Ok((both, settle, cells + e.cells.len()))
 }
 
-/// The engine over a prepared set, its start's cells laid and charged.
-fn build<'a, 'm>(set: Set<'a>, meter: Meter<'m>) -> Result<Engine<'a, 'm>, MassError> {
+/// The engine over a prepared set, its start's cells laid (as `start` says) and charged.
+fn build<'a, 'm>(
+    set: Set<'a>,
+    meter: Meter<'m>,
+    start: Start,
+) -> Result<Engine<'a, 'm>, MassError> {
     let mut e = Engine {
         set,
         meter,
@@ -2608,7 +2736,10 @@ fn build<'a, 'm>(set: Set<'a>, meter: Meter<'m>) -> Result<Engine<'a, 'm>, MassE
         let mut early: Vec<Option<Ivl>> = vec![None; strips.len()];
         let mut failed: BTreeMap<usize, MassError> = BTreeMap::new();
         for (pi, a, b) in columns {
-            e.column(fi, pi, a, b, 0)?;
+            match start {
+                Start::Spans => e.column(fi, pi, a, b, 0)?,
+                Start::Columns => e.coarse_column(fi, pi, a, b)?,
+            }
             if let Some(&Some(si)) = pairs.get(pi)
                 && let Some(j) = first.get_mut(si)
                 && let Some(&(sj, sa, sb)) = strips.get(*j)
@@ -3065,7 +3196,9 @@ fn enclose(
     stop: &Stop,
     nets: Nets,
 ) -> Result<VolumeEnclosure, MassError> {
-    let (v, settle, cells) = settle(faces, budget, stop, nets, |x| x.hi - x.lo <= width)?;
+    let (v, settle, cells) = settle(faces, budget, stop, (nets, Start::Spans), |x| {
+        x.hi - x.lo <= width
+    })?;
     Ok(VolumeEnclosure {
         lo: v.lo,
         hi: v.hi,
@@ -3084,7 +3217,9 @@ fn sign_of(
     if faces.is_empty() {
         return Ok(SignedVolume::ZERO);
     }
-    let (v, _, _) = settle(faces, budget, stop, nets, |x| x.lo > 0.0 || x.hi < 0.0)?;
+    let (v, _, _) = settle(faces, budget, stop, (nets, Start::Columns), |x| {
+        x.lo > 0.0 || x.hi < 0.0
+    })?;
     SignedVolume::of(v.lo, v.hi).ok_or(MassError::Unsupported(MassUnsupported::SignUndecided {
         shell,
     }))
@@ -3301,7 +3436,9 @@ pub fn net_volume_certified(
         budget,
         stop,
         |budget| {
-            let (v, _, _) = settle(&faces, budget, stop, Nets::Read, |x| firm(x, CERTIFIED))?;
+            let (v, _, _) = settle(&faces, budget, stop, (Nets::Read, Start::Columns), |x| {
+                firm(x, CERTIFIED)
+            })?;
             SignedVolume::of(v.lo, v.hi).ok_or(MassError::Unsupported(
                 MassUnsupported::SignUndecided { shell },
             ))
@@ -3357,7 +3494,7 @@ pub fn net_volume_since(
     // The prior's distance from zero: the change is refined to a sixty-fourth of it, so a
     // chain of changes keeps the sum firm for many steps before one is certified whole.
     let reach = CHAIN * prior.lo.max(-prior.hi);
-    let mut e = build(set, Meter::new(budget, stop))?;
+    let mut e = build(set, Meter::new(budget, stop), Start::Spans)?;
     let (d, settle) = e.run(|x| {
         let t = p + x;
         ((t.lo > 0.0 || t.hi < 0.0) && x.hi - x.lo <= reach)
@@ -3467,6 +3604,158 @@ mod tests {
             .unwrap()
             .draft;
         d.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// The seed-0 block with its top face a bumped cubic net of 6 x 6 knot spans.
+    fn bumped_block() -> Brep {
+        use scx_nurbs_surface::Net;
+        use std::sync::Arc;
+        let doc = scx_brep::Document::default();
+        let generated = || {
+            scx_testkit::bodies::generate(scx_testkit::bodies::Kind::Block, 0, 1)
+                .unwrap()
+                .draft
+        };
+        let found = generated().finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let top = found
+            .faces()
+            .find(|f| f.bounding_box().is_some_and(|b| b.z_min() > 0.5))
+            .unwrap();
+        let (id, uv) = (top.id(), top.uv_box().unwrap());
+        let mut d = generated();
+        let rec = d.face_mut(id).unwrap();
+        let flat = rec.surface.clone();
+        let at = |u: f64, v: f64| flat.point(Point2::new(u, v));
+        let normal = (at(1.0, 0.0) - at(0.0, 0.0))
+            .cross(at(0.0, 1.0) - at(0.0, 0.0))
+            .normalized()
+            .unwrap();
+        let spans = 6;
+        let unit: Vec<f64> = {
+            let mut k = vec![0.0; 4];
+            k.extend((1..spans).map(|i| f64::from(i) / f64::from(spans)));
+            k.extend([1.0; 4]);
+            k
+        };
+        let knots = |lo: f64, hi: f64| {
+            KnotVector::new(3, unit.iter().map(|t| lo + t * (hi - lo)).collect()).unwrap()
+        };
+        let n = usize::try_from(spans + 3).unwrap();
+        // Greville points: the net of the plane itself, then bumped inside its rim.
+        let greville = |i: usize| unit[i + 1..=i + 3].iter().sum::<f64>() / 3.0;
+        let mut pts = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                let u = uv.x_min() + greville(i) * (uv.x_max() - uv.x_min());
+                let v = uv.y_min() + greville(j) * (uv.y_max() - uv.y_min());
+                let bump = if (1..n - 1).contains(&i) && (1..n - 1).contains(&j) {
+                    0.3 * ((i + 2 * j) % 3) as f64
+                } else {
+                    0.0
+                };
+                let q = at(u, v) + scx_num::vector3d::Vec3::from(normal) * bump;
+                pts.push([q.x, q.y, q.z]);
+            }
+        }
+        let net = NurbsSurface::new(
+            knots(uv.x_min(), uv.x_max()),
+            knots(uv.y_min(), uv.y_max()),
+            Net::new(n, n, pts).unwrap(),
+            None,
+        )
+        .unwrap();
+        rec.surface = Surface::Nurbs(Arc::new(net));
+        d.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// SD143: a sign laid by [`Start::Columns`] starts a net face's columns as one cell each,
+    /// bounded from the knot spans' nets; refined whole, every column becomes its span
+    /// cells, and the enclosure holds the one [`Start::Spans`] refines to. The sign it decides
+    /// is the volume's.
+    #[test]
+    fn a_net_column_holds_its_spans_and_refines_into_them() {
+        let b = bumped_block();
+        let faces = body_weights(&b);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let start = |s: Start, budget: &mut Budget| {
+            let e = build(
+                prepare(&faces, Nets::Refused, false).unwrap(),
+                Meter::new(budget, &stop),
+                s,
+            )
+            .unwrap();
+            let columns = e
+                .cells
+                .iter()
+                .filter(|c| matches!(c.kind, Kind::Column { .. }))
+                .count();
+            (columns, e.cells.len())
+        };
+        let (none, spans) = start(Start::Spans, &mut budget);
+        let (columns, coarse) = start(Start::Columns, &mut budget);
+        assert_eq!(none, 0);
+        assert!(columns > 0 && coarse < spans, "{columns} {coarse} {spans}");
+        // Each column's bound holds its own span cells refined narrow.
+        let mut e = build(
+            prepare(&faces, Nets::Refused, false).unwrap(),
+            Meter::new(&mut budget, &stop),
+            Start::Columns,
+        )
+        .unwrap();
+        let laid: Vec<Cell> = e
+            .cells
+            .iter()
+            .copied()
+            .filter(|c| matches!(c.kind, Kind::Column { .. }))
+            .collect();
+        for c in laid {
+            let Kind::Column { face, piece } = c.kind else {
+                unreachable!()
+            };
+            let cells = e.column_cells(face, piece, c.t0, c.t1, 0).unwrap();
+            let sum = cells.iter().fold(Ivl::from(0.0), |a, x| a + x.value);
+            assert!(
+                sum.lo <= c.value.hi && c.value.lo <= sum.hi,
+                "column {face} {piece} [{}, {}]: {:?} against its spans' {sum:?}",
+                c.t0,
+                c.t1,
+                c.value
+            );
+        }
+        // Refined to a narrow width, the coarse start meets the series start.
+        let narrow = |x: Ivl| x.hi - x.lo <= 1e-6;
+        let (v, settle) = e.run(narrow).unwrap();
+        assert_eq!(settle, Settle::Reached);
+        // Every column but those along the base (a rounding wide) was laid as its spans.
+        let left: Vec<&Cell> = e
+            .cells
+            .iter()
+            .filter(|c| matches!(c.kind, Kind::Column { .. }) && c.value.hi - c.value.lo > 1e-200)
+            .collect();
+        let kept = e
+            .cells
+            .iter()
+            .filter(|c| matches!(c.kind, Kind::Column { .. }))
+            .count();
+        assert!(
+            left.is_empty() && kept < columns,
+            "{left:?} {kept} {columns}"
+        );
+        let w = enclose_volume(&b, 1e-6, &mut budget, &stop).unwrap();
+        assert!(v.lo <= w.hi && w.lo <= v.hi, "{v:?} against {w:?}");
+        let shell = b
+            .regions()
+            .find(|r| r.is_solid())
+            .unwrap()
+            .shells()
+            .next()
+            .unwrap()
+            .id();
+        let sign = volume_signed(&b, shell, &mut Scratch::new(), &mut budget, &stop).unwrap();
+        assert!(
+            w.lo > 0.0 && sign.lo > 0.0 && sign.lo <= w.lo && w.hi <= sign.hi,
+            "{sign:?} against {w:?}"
+        );
     }
 
     /// The pin's `a_face_use_without_its_mate_is_refused_by_name`: a face set missing a

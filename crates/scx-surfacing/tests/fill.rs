@@ -743,17 +743,40 @@ fn a_form_surface_box_top_passes_through_its_guide() {
     let (s, _, _) = through(&b, &at, &spec);
     let v = vol(&s);
     assert!(v > 200.0 && v < 300.0, "{v}");
-    // G1 to walls standing square to the top: no height field is tangent to them; the
-    // pin's general fill there is PF1799.
-    let g1 = PatchSpec {
+}
+
+/// The same box top G1 through its guide (row PF1799): no height field is tangent to walls
+/// standing square to the top, so the pin's general fill (`fill_iso`) takes it, one tensor
+/// patch leaving each wall upward. It closes the body, passes within the tolerance of the
+/// guide (the face's certified foot) and holds the walls' tangent planes clear of the
+/// corners, where the walls' planes clash (no surface is tangent to two walls at right
+/// angles there).
+#[test]
+fn a_form_surface_box_top_g1_passes_through_its_guide() {
+    let (b, at) = open_top(10.0, 10.0, 2.0);
+    let guide = Point3::new(5.7, 4.6, 3.0);
+    let spec = PatchSpec {
         continuity: Continuity::G1,
-        ..spec
+        points: vec![guide],
+        ..PatchSpec::default()
     };
-    let (stage, c) = cause(with_cx(|cx| patch_edges(&b, &at, &g1, cx)));
-    assert_eq!(
-        (stage, c),
-        (Stage::Make, FillCause::ThroughPoints { count: 1 })
-    );
+    let p = with_cx(|cx| patch_edges(&b, &at, &spec, cx)).unwrap();
+    let s = p.featured.body.body().clone();
+    assert!(open_edges(&s).is_empty());
+    assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, 1));
+    let face = p.hole.faces[0];
+    let d = off_face(&s, face, guide);
+    eprintln!("guide off the patch {d:e}");
+    // The pin's face tolerance: 1e-6 of the body's size, at least 1e-5 mm.
+    assert!(d <= 1e-5, "{d}");
+    for j in &p.hole.joins {
+        eprintln!("{j:?}");
+    }
+    let v = vol(&s);
+    eprintln!("volume {v}");
+    // The pin's general fill on this case (303f928276): 305.4300873285 mm^3, through the
+    // guide within 3.24e-7. More than the box (200), less than the box 4 mm tall (400).
+    assert!((v - 305.430_087_328_5).abs() <= 1e-6, "{v}");
 }
 
 /// The 10 x 20 x 30 block's top through a point 1 above its middle (G0), and the points the

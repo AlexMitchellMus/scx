@@ -15,6 +15,7 @@ scx-bodyq = { path = "../scx-bodyq" }
 scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
+scx-forms = { path = "../scx-forms" }
 scx-hlr = { path = "../scx-hlr" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }

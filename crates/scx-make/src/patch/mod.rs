@@ -72,6 +72,7 @@ mod curvature;
 mod folds;
 mod gordon;
 mod hermite;
+mod iso;
 mod join;
 mod matched;
 mod monotone;
@@ -672,6 +673,18 @@ pub enum PatchUnsupported {
         /// The largest distance from a point.
         deviation: f64,
     },
+    /// No space of [`iso_fill`] up to [`MAX_ISO_SPANS`] spans each way meets the angle
+    /// tolerance at its held stations, passes within the tolerance of its points and does
+    /// not fold (the pin's general fill's refusal): the finest one's angle beyond the edges'
+    /// own lean (radians), its farthest point, and whether it folds.
+    IsoShort {
+        /// The largest angle beyond the edges' lean at a held station.
+        angle: f64,
+        /// The farthest point.
+        points: f64,
+        /// Whether the patch folds.
+        folded: bool,
+    },
 }
 
 /// Why no patch was made.
@@ -780,6 +793,7 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::StandsAlong) => "patch_stands_along",
             Self::Unsupported(PatchUnsupported::MatchShort { .. }) => "patch_match_short",
             Self::Unsupported(PatchUnsupported::PointsOff { .. }) => "patch_points_off",
+            Self::Unsupported(PatchUnsupported::IsoShort { .. }) => "patch_iso_short",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",
@@ -841,6 +855,7 @@ pub use gordon::{
     GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,
     gordon_across, loft_curves,
 };
+pub use iso::{IsoAchieved, IsoFaces, IsoSpec, MAX_ISO_SPANS, iso_fill};
 pub use matched::{
     Across as MatchedAcross, FADE_SHARE, MAX_FILL_POINTS, MAX_MATCHED_SPANS, MatchedFill,
     MatchedSpec, Station as MatchedStation, StationsFn as MatchedStationsFn, fill_matched,

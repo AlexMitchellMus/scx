@@ -280,3 +280,204 @@ pub(crate) fn rail_below_resolution(
     }
     Ok(worst)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use core::f64::consts::SQRT_2;
+    use scx_brep::{Document, op::PlainCx};
+    use scx_curve::{Circle, Line2};
+    use scx_make::{Turn, revolve};
+    use scx_num::fmath;
+    use scx_num::frame::Sense;
+    use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_planar::{Region, Segment};
+    use scx_surface::blend::{Section, Side, Support};
+    use std::sync::Arc;
+
+    /// The edge's turn (radians) and radius.
+    const TURN: f64 = 1.5;
+    const R: f64 = 3.0;
+
+    /// A cone flaring at 45 degrees from a flat disc of radius 3 (the section
+    /// `(0, 0), (3, 0), (6, 3), (6, 6), (0, 6)` turned `TURN` about z), and its edge, the
+    /// arc of radius 3 on the plane `z = 0`.
+    fn flare(turn: Turn) -> (Brep, EdgeId) {
+        let doc = Document::default();
+        let pts = [[0.0, 0.0], [R, 0.0], [6.0, 3.0], [6.0, 6.0], [0.0, 6.0]]
+            .map(|p| Point2::new(p[0], p[1]));
+        let sides = (0..pts.len())
+            .map(|i| Segment::line(pts[i], pts[(i + 1) % pts.len()]))
+            .collect();
+        let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+        let axis = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let body = revolve(&region, &axis, turn, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let edge = body
+            .edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let p = curve.point(interval.mid());
+                    (fmath::hypot(p.x, p.y) - R).abs() < 1e-9 && p.z.abs() < 1e-9
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .unwrap()
+            .id();
+        (body, edge)
+    }
+
+    /// The face of `body` that `edge` borders on the plane `z = 0` or on the cone.
+    fn support_of(body: &Brep, edge: EdgeId, plane: bool) -> Support {
+        let face = body
+            .edge(edge)
+            .unwrap()
+            .fins()
+            .map(|f| body.face(f.face).unwrap())
+            .find(|f| matches!(f.surface(), Surface::Plane(_)) == plane)
+            .unwrap();
+        let surface = Arc::new(face.surface().clone());
+        // the ball is inside the solid: the side whose normal points at a point inside it
+        let inside = Point3::new(1.5 * fmath::cos(0.75), 1.5 * fmath::sin(0.75), 3.0);
+        let at = Point3::new(R * fmath::cos(0.75), R * fmath::sin(0.75), 0.0);
+        let uv = surface
+            .invert(at, None, None, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .foot()
+            .at;
+        let n = surface.normal(uv, ABOVE).unwrap().as_vec();
+        let side = if n.dot(inside - at) > 0.0 {
+            Side::Front
+        } else {
+            Side::Back
+        };
+        let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+        Support::new(surface, side, scx_curve::Curve2::Line(rail))
+    }
+
+    /// The rail check of the chamfer whose centre stands `a` off the plane and `b` off the
+    /// cone, at the edge's middle.
+    fn check(turn: Turn, a: f64, b: f64) -> Option<RailBelow> {
+        let (body, edge) = flare(turn);
+        let blend = Blend::new(
+            [
+                support_of(&body, edge, true),
+                support_of(&body, edge, false),
+            ],
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(R), Sense::Forward).unwrap()),
+            DefSize::Offsets([Length::from_mm(a), Length::from_mm(b)]),
+            Section::Chord,
+        )
+        .unwrap();
+        rail_below_resolution(
+            &body,
+            edge,
+            &blend,
+            0.75,
+            1e-4,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    /// The plane rail's radius: the centre stands `a` above the plane and `b` off the
+    /// 45 degree cone from the corner at `(3, 0)`, so `rho = 3 + a - b sqrt 2` (the cone's
+    /// inward normal is `(-1, 1) / sqrt 2`).
+    fn plane_rho(a: f64, b: f64) -> f64 {
+        R + a - b * SQRT_2
+    }
+
+    /// #2546 `RailPastAxis`: a chamfer on the edge of a plane square to the axis and a
+    /// coaxial cone opening away, wider along the plane than the plane's arc reaches (the
+    /// plane rail's radius `3 + a - b sqrt 2` below zero) has its plane rail on the far side
+    /// of the axis. It is no blend of the edge whatever the chord, naming the size at which
+    /// the rail closes to a point: the radius is linear in the size, zero at
+    /// `3 a / (3 - rho)` for the asked offsets scaled by it. Past the axis by one micron the
+    /// rail is still past it, though its ends are nine hundred times closer than the
+    /// resolution. (Through  or  no such body gets here: the cone's ball
+    /// regularity (), the plane's room () or the feet leaving the faces
+    /// () refuse first, so the check is read directly.)
+    #[test]
+    fn a_rail_on_the_far_side_of_the_axis_is_named_with_the_size_that_closes_it() {
+        let chord_of = |rho: f64| 2.0 * R * fmath::sin(TURN / 2.0) * rho.abs() / R;
+        for (a, b) in [(1.0, 5.0), (2.0, 6.0), (1.0, (4.0 + 1e-5) / SQRT_2)] {
+            let rho = plane_rho(a, b);
+            assert!(rho < 0.0, "{a} {b}: {rho}");
+            let want = a * R / (R - rho);
+            let rail = check(
+                Turn::Partial {
+                    from: 0.0,
+                    to: TURN,
+                },
+                a,
+                b,
+            )
+            .unwrap();
+            assert!(rail.past_axis, "{a} {b}: {rail:?}");
+            assert!(
+                (rail.fits - want).abs() < 1e-9,
+                "{a} {b}: {rail:?} vs {want}"
+            );
+            assert_eq!(rail.point_size, rail.fits, "{a} {b}");
+            assert!(
+                (rail.chord - chord_of(rho)).abs() < 1e-9,
+                "{a} {b}: {rail:?}"
+            );
+            assert_eq!(rail.resolution, 2e-4);
+            // at the size it names the plane's rail has closed to a point
+            let rho_at = R + (want / a) * (rho - R);
+            assert!(rho_at.abs() < 1e-12, "{a} {b}: {rho_at}");
+        }
+    }
+
+    /// With both rails past the axis the least fit is named: the cone rail (radius
+    /// `rho_p + b / sqrt 2`, its slope per `a`) closes later than the plane's here, so the
+    /// plane rail's size is the one.
+    #[test]
+    fn with_both_rails_past_the_axis_the_least_size_is_named() {
+        let (a, b) = (1.0, 12.0);
+        let rho_p = plane_rho(a, b);
+        let rho_c = rho_p + b / SQRT_2;
+        assert!(rho_p < 0.0 && rho_c < 0.0);
+        let (fit_p, fit_c) = (a * R / (R - rho_p), a * R / (R - rho_c));
+        assert!(fit_p < fit_c);
+        let rail = check(
+            Turn::Partial {
+                from: 0.0,
+                to: TURN,
+            },
+            a,
+            b,
+        )
+        .unwrap();
+        assert!(rail.past_axis);
+        assert!((rail.fits - fit_p).abs() < 1e-9, "{rail:?} vs {fit_p}");
+    }
+
+    /// A chamfer whose rails both stay on the edge's side and longer than the resolution,
+    /// or whose plane rail closes exactly on the axis (the apex), is not this check's; nor
+    /// is a whole circle (a closed edge has no chord).
+    #[test]
+    fn rails_on_the_edges_side_or_at_the_apex_are_not_past_the_axis() {
+        let turn = Turn::Partial {
+            from: 0.0,
+            to: TURN,
+        };
+        assert!(check(turn, 1.0, 1.0).is_none());
+        assert!(check(turn, 2.0, 2.0).is_none());
+        // the plane rail at radius 0: a = 1, b = 4 / sqrt 2
+        assert!(plane_rho(1.0, 4.0 / SQRT_2).abs() < 1e-12);
+        assert!(check(turn, 1.0, 4.0 / SQRT_2).is_none());
+        assert!(check(Turn::Full, 1.0, 5.0).is_none());
+    }
+}
