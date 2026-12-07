@@ -200,3 +200,83 @@ fn vol(b: &Brep) -> f64 {
     .unwrap()
     .value
 }
+
+/// The joint rounded 1: scx builds the round on its own part (the refusal this row's note
+/// recorded, `RunOut` at the cone end, is gone). A sound solid, one round face made, and the
+/// concave joint filled: the volume grows.
+fn rounded() -> (Brep, Brep) {
+    let body = part();
+    let ask = BlendAsk {
+        edges: vec![joint(&body)],
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    let out = with_cx(|cx| blend(&body, &[ask], cx))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .done
+        .body;
+    (body, out)
+}
+
+#[test]
+fn the_joint_s_round_on_the_part_built_here_is_a_sound_solid() {
+    let (body, out) = rounded();
+    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+    assert!(report.list.is_empty(), "{report:?}");
+    assert_eq!(report.class, scx_check::Class::Solid);
+    let made: Vec<FaceId> = out
+        .faces()
+        .filter(|f| body.face(f.id()).is_none())
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(made.len(), 1, "{made:?}");
+    // the joint is concave, so the round adds material
+    let (before, after) = (vol(&body), vol(&out));
+    assert!(after > before, "{before} -> {after}");
+}
+
+/// A point of `e` a thousandth of its parameter range in from its end `at_end`.
+fn near_end(e: &scx_brep::Edge<'_>, at_end: bool) -> Option<(Point3, Point3)> {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return None;
+    };
+    let (end, inside) = if at_end {
+        (interval.max(), interval.max() - 1e-3 * interval.length())
+    } else {
+        (interval.min(), interval.min() + 1e-3 * interval.length())
+    };
+    Some((curve.point(end), curve.point(inside)))
+}
+
+/// Row `PF994`, the no-corner check: the pin deletes each corner between a side edge and its
+/// continuation (its `DeleteTopologicalVertex`), so no vertex is left with two edges of the
+/// same two faces that run on tangent through it. Here the round leaves one, at the crease
+/// into the chamfer: both edges are NURBS curves between the same two faces, meeting at
+/// `(24.27, 5.99, 50)` with opposite tangents (not joined by `Draft::join_curves_at`).
+#[test]
+#[ignore = "PF1819"]
+fn the_round_leaves_no_vertex_between_edges_that_continue_each_other() {
+    let (_, out) = rounded();
+    let mut corners = Vec::new();
+    for v in out.vertices() {
+        let es: Vec<_> = v.edges().collect();
+        let [a, b] = &es[..] else { continue };
+        let faces =
+            |e: &scx_brep::Edge<'_>| -> BTreeSet<FaceId> { e.fins().map(|f| f.face).collect() };
+        if a.id() == b.id() || faces(a) != faces(b) || faces(a).len() != 2 {
+            continue;
+        }
+        let at = |e: &scx_brep::Edge<'_>| {
+            let [s, t] = [false, true]
+                .map(|end| near_end(e, end).filter(|(p, _)| (*p - v.point()).length() < 1e-6));
+            s.or(t).map(|(p, q)| (q - p).normalized())
+        };
+        if let (Some(Some(da)), Some(Some(db))) = (at(a), at(b)) {
+            // opposite directions out of the vertex: the edges run on through it
+            if da.dot(*db) < -0.999 {
+                corners.push((v.id(), v.point()));
+            }
+        }
+    }
+    assert!(corners.is_empty(), "{corners:?}");
+}
