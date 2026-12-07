@@ -5,7 +5,7 @@
 
 use core::fmt;
 
-use scx_brep::{EdgeId, FaceId};
+use crate::index::{EdgeIndex, FaceIndex};
 use scx_num::error::ErrorKind;
 use scx_surface::{CurveKind, SurfaceKind};
 
@@ -79,14 +79,14 @@ pub enum TessRefusal {
     /// An edge would need more segments than a mesh can index.
     TooFine {
         /// The edge.
-        edge: EdgeId,
+        edge: EdgeIndex,
         /// The segments it would need.
         needed: f64,
     },
     /// A face would need more points than a mesh can index.
     FaceTooFine {
         /// The face.
-        face: FaceId,
+        face: FaceIndex,
         /// The points it would need.
         needed: f64,
     },
@@ -100,9 +100,9 @@ pub enum TessRefusal {
     /// A face id that is not a live face of the body.
     NoFace {
         /// The id.
-        face: FaceId,
+        face: FaceIndex,
     },
-    /// Display guides a guided mesh ([`crate::mesh_with_guides`]) cannot take as asked.
+    /// Display guides a guided mesh (scx-tess's `mesh_with_guides`) cannot take as asked.
     Guide {
         /// The guide's place in the list given, none for the request as a whole.
         guide: Option<usize>,
@@ -111,7 +111,7 @@ pub enum TessRefusal {
     },
 }
 
-/// What is wrong with display guides given to [`crate::mesh_with_guides`].
+/// What is wrong with display guides given to scx-tess's `mesh_with_guides`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GuideFault {
@@ -165,7 +165,7 @@ pub enum TessUnsupported {
     /// a rule), a kind added after this sampler.
     EdgeKind {
         /// The edge.
-        edge: EdgeId,
+        edge: EdgeIndex,
         /// Its curve's kind.
         kind: CurveKind,
     },
@@ -174,7 +174,7 @@ pub enum TessUnsupported {
     /// is not proved or a C0 knot line its boundary crosses between samples.
     FaceKind {
         /// The face.
-        face: FaceId,
+        face: FaceIndex,
         /// Its surface's kind.
         kind: SurfaceKind,
     },
@@ -182,12 +182,12 @@ pub enum TessUnsupported {
     /// an enclosure that is not finite.
     NoBound {
         /// The edge.
-        edge: EdgeId,
+        edge: EdgeIndex,
     },
     /// A face that is not a chart a guided mesh takes.
     GuidedChart {
         /// The face.
-        face: FaceId,
+        face: FaceIndex,
         /// Why.
         fault: ChartFault,
     },
@@ -196,7 +196,7 @@ pub enum TessUnsupported {
     /// point, or more crossings than the pin's bound.
     GuideArrangement {
         /// The face.
-        face: FaceId,
+        face: FaceIndex,
     },
 }
 
@@ -208,61 +208,61 @@ pub enum TessDefect {
     /// margin did not cover.
     Sagitta {
         /// The edge.
-        edge: EdgeId,
+        edge: EdgeIndex,
     },
     /// An edge's end vertex is not among the body's live vertices.
     Unindexed {
         /// The edge.
-        edge: EdgeId,
+        edge: EdgeIndex,
     },
     /// Two of a face's boundary segments cross in its `uv`: two edges closer than their
     /// chords, or a face whose loops cross.
     Crossing {
         /// The face.
-        face: FaceId,
+        face: FaceIndex,
     },
     /// Two of a face's boundary points coincide in its `uv`, or on a planar face three on one
     /// triangle are on a line to rounding: two edges that touch where the body has no vertex
     /// for both.
     Duplicate {
         /// The face.
-        face: FaceId,
+        face: FaceIndex,
     },
     /// The triangulation lost its own structure, or its constraints bound no region.
     Triangulation {
         /// The face.
-        face: FaceId,
+        face: FaceIndex,
     },
     /// A curved face still has a triangle past its chord, angle or edge-length bound, or
     /// folded over, after the most rounds of added points.
     Refinement {
         /// The face.
-        face: FaceId,
+        face: FaceIndex,
     },
     /// An edge's polyline segment is not a triangle side once on each of its two faces, the
     /// two the opposite way round: the faces' triangles do not meet along it (a face
     /// triangulated past its boundary). Checked once every face is meshed.
     Crack {
         /// The edge.
-        edge: EdgeId,
+        edge: EdgeIndex,
     },
     /// A chord off every edge is a side of two faces' triangles, four in all, after one of
     /// them was meshed again with a point on it: the mesh would not be a manifold.
     Doubled {
         /// One of the two faces.
-        face: FaceId,
+        face: FaceIndex,
     },
     /// Two of a face's triangles still fold back on each other after the most rounds of
     /// mending: a strip of the face far thinner than its bend between its points.
     Folded {
         /// The face.
-        face: FaceId,
+        face: FaceIndex,
     },
     /// A display guide's station or piece is not a node or a run of triangle sides of its
     /// face's mesh.
     GuideLost {
         /// The face.
-        face: FaceId,
+        face: FaceIndex,
     },
 }
 
@@ -374,12 +374,22 @@ impl fmt::Display for TessError {
                 )
             }
             Self::Refused(TessRefusal::TooFine { edge, needed }) => {
-                write!(f, "{edge}: {needed} segments are more than a mesh indexes")
+                write!(
+                    f,
+                    "e{}: {needed} segments are more than a mesh indexes",
+                    edge.raw()
+                )
             }
             Self::Refused(TessRefusal::FaceTooFine { face, needed }) => {
-                write!(f, "{face}: {needed} points are more than a mesh indexes")
+                write!(
+                    f,
+                    "f{}: {needed} points are more than a mesh indexes",
+                    face.raw()
+                )
             }
-            Self::Refused(TessRefusal::NoFace { face }) => write!(f, "{face} is not a live face"),
+            Self::Refused(TessRefusal::NoFace { face }) => {
+                write!(f, "f{} is not a live face", face.raw())
+            }
             Self::Refused(TessRefusal::Guide { guide, fault }) => {
                 if let Some(g) = guide {
                     write!(f, "display guide {g}: ")?;
@@ -387,57 +397,75 @@ impl fmt::Display for TessError {
                 fault.fmt(f)
             }
             Self::Unsupported(TessUnsupported::EdgeKind { edge, kind }) => {
-                write!(f, "{edge}: no sampling rule for a {kind} edge")
+                write!(f, "e{}: no sampling rule for a {kind} edge", edge.raw())
             }
             Self::Unsupported(TessUnsupported::FaceKind { face, kind }) => {
-                write!(f, "{face}: no curvature bound for a {kind} face")
+                write!(f, "f{}: no curvature bound for a {kind} face", face.raw())
             }
             Self::Unsupported(TessUnsupported::NoBound { edge }) => {
-                write!(f, "{edge}: the derivative enclosures bound no count")
+                write!(
+                    f,
+                    "e{}: the derivative enclosures bound no count",
+                    edge.raw()
+                )
             }
             Self::Unsupported(TessUnsupported::GuidedChart { face, fault }) => {
-                write!(f, "{face}: not a guided chart: {fault}")
+                write!(f, "f{}: not a guided chart: {fault}", face.raw())
             }
             Self::Unsupported(TessUnsupported::GuideArrangement { face }) => {
                 write!(
                     f,
-                    "{face}: its display guides' crossings are not placed exactly"
+                    "f{}: its display guides' crossings are not placed exactly",
+                    face.raw()
                 )
             }
             Self::Exhausted { limit } => write!(f, "the budget of {limit} ran out"),
             Self::Cancelled => f.write_str("stopped"),
             Self::Defect(TessDefect::Sagitta { edge }) => {
-                write!(f, "{edge}: the closed-form count missed the chord")
+                write!(f, "e{}: the closed-form count missed the chord", edge.raw())
             }
             Self::Defect(TessDefect::Unindexed { edge }) => {
-                write!(f, "{edge}: an end vertex is not live")
+                write!(f, "e{}: an end vertex is not live", edge.raw())
             }
             Self::Defect(TessDefect::Crossing { face }) => {
-                write!(f, "{face}: two boundary segments cross in uv")
+                write!(f, "f{}: two boundary segments cross in uv", face.raw())
             }
             Self::Defect(TessDefect::Duplicate { face }) => {
-                write!(f, "{face}: two boundary points coincide")
+                write!(f, "f{}: two boundary points coincide", face.raw())
             }
             Self::Defect(TessDefect::Triangulation { face }) => {
-                write!(f, "{face}: the triangulation failed")
+                write!(f, "f{}: the triangulation failed", face.raw())
             }
             Self::Defect(TessDefect::Refinement { face }) => {
                 write!(
                     f,
-                    "{face}: a triangle still misses its bound after the most rounds"
+                    "f{}: a triangle still misses its bound after the most rounds",
+                    face.raw()
                 )
             }
             Self::Defect(TessDefect::Crack { edge }) => {
-                write!(f, "{edge}: its faces' triangles do not meet along it")
+                write!(
+                    f,
+                    "e{}: its faces' triangles do not meet along it",
+                    edge.raw()
+                )
             }
             Self::Defect(TessDefect::Doubled { face }) => {
-                write!(f, "{face}: a chord of its triangles is another face's too")
+                write!(
+                    f,
+                    "f{}: a chord of its triangles is another face's too",
+                    face.raw()
+                )
             }
             Self::Defect(TessDefect::Folded { face }) => {
-                write!(f, "{face}: its triangles fold back on each other")
+                write!(f, "f{}: its triangles fold back on each other", face.raw())
             }
             Self::Defect(TessDefect::GuideLost { face }) => {
-                write!(f, "{face}: a display guide is not held by its triangles")
+                write!(
+                    f,
+                    "f{}: a display guide is not held by its triangles",
+                    face.raw()
+                )
             }
         }
     }

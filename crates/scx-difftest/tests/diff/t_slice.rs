@@ -2197,7 +2197,7 @@ fn scx_mesh(b: &scx_brep::Brep, r: &Recipe) -> Verdict {
         .find(|(_, bound)| bound.mm() > chord * (1.0 + 1e-9))
     {
         return Verdict::Fail(format!(
-            "face {f} states bound {} over chord {chord}",
+            "face {f:?} states bound {} over chord {chord}",
             bound.mm()
         ));
     }
