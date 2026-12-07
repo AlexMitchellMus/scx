@@ -60042,3 +60042,59 @@ an S-bend, a cubic with an inflection seen along the slide, or a hook stayed `Sl
   cannot be bounded"). slow-downs: two wedge searches per asked edge of an equal-chamfer ask
   that reaches a side edge, once per ask (cached); about 92 budget units on the #13911
   chamfers. solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-34 port slice 1 as built (12-06, area-ledger-offset34-1): a rim notched across by a cylinder, shelled past its lens
+
+Area offset (successor of ledger-brep-4). `do_extended_offset`'s arms were listed against the
+ledger: split_moved_face_pinches, covered recesses, open-face crossings, extinct branches,
+kept edges, collapsed-face mating and squeezing, tangent extension, open lenses and opening
+tubes, periodic edges, empty lenses, loop gaps and step corners, vertex caps, side walls,
+extended faces, crossing loops, coincident opposites, the crossing planar insets refusal, the
+merge, cavity regions and a local operation's kept cavities (#18570) each have their own row,
+ported or replaced; the driver stays partial only through empty_lens, edgeuse_across_collapsed_face,
+crossing_loops and step_gaps. Spot checks on the pin (303f928276): offset_faces of any face of
+a block with a closed box cavity keeps the cavity (5400-5800, the closed form); a 2-thick slab
+shelled closed by 1 or more refuses NoRoom.
+
+- Case: the cylinder of radius 10 and height 20 less the cylinder of radius 4 along `y` through
+  `(-12, 0, 22)`: a notch across the top rim, a lens on the notch's cylinder with its material
+  outside, its axis square to the rim's. Shelled closed by `d`, the moved rim's nearest point
+  `(-(10 - d), 0, 20 - d)` is `(2 + d) sqrt 2` from the notch's axis and leaves the notch grown
+  by `d` from `d = (4 - 2 sqrt 2)/(sqrt 2 - 1) = 2.828`. Main built up to 2.8 and refused
+  `TopologyChanges` from 2.9 (`Ring::near` read only axes along the circle's). The pin builds
+  every case: 1697.7561603787617 (1), 3059.036249077406 (2), 3625.0012494381253 (2.5),
+  3930.500601697557 (2.8), 4026.8657424005505 (2.9, 7 faces), 4120.554318515906 (3),
+  4918.518852527713 (4), 5490.288715481054 (5). scx now builds all eight to the closed form
+  (past the event the cavity is the moved cylinder, `pi (10 - d)^2 (20 - 2d)`; short of it the
+  moved cylinder less the grown notch, an independent Boolean) and to the pin's to 1e-9, class
+  Solid, 8 then 7 faces.
+- Mapping:
+  - `empty_lens::lens -> scx_offset::lens::lens_of` (partial: as before; a lens on a cylinder
+    whose axis crosses the circle's square, material outside, now read).
+  - `empty_lens::OffsetExecutive::eliminate_empty_lenses -> scx_offset::lens::empty` (partial:
+    the circle's least distance from a line square to its normal is closed form,
+    `Ring::near_across`: `sqrt(max(|v.e| - r, 0)^2 + (v.m)^2)`, `e = m x w`, the direction
+    towards the one nearest point, or `sign(v.m) m` over the circle's inside; the result checked
+    by the grown cylinder's tangent plane there, as for the axial case).
+  - `empty_lens::delete_offset_faces -> scx_local::delete::lens::close` (unchanged).
+- Probed, no gap: a 30 x 20 x 10 block less the ball of radius 7 about `(15, -4, 14)` (a lens on
+  the ball across the top front edge, its neighbours' meet a line) shelled closed 0.5 to 4 builds
+  in scx on main as the pin's (1038.6039751996, ..., 4926.1357063219 at 3.3 past the event,
+  5464.2397063219 at 4); the same block less a cylinder of radius 5 along `(0, 1, 1)` through
+  `(15, -3, 13)` builds at 0.5 and 1 as the pin's and refuses past its event (`d >= 1.83`) where
+  the pin refuses too (`OffsetRefused Unsound NotManifoldSolid`; scx `TopologyChanges`): parity.
+- Cost (op only, instructions:u, one pinned core, best of 3, one host): scx 64M at d 3, 63M at 5;
+  the pin's shell 9504M and 6522M (0.007x, 0.010x). Short of the event the new read is two
+  closed forms per lens face per offset (not measured, a few dozen flops).
+- Tests: `offset_topology::a_rim_notched_square_to_its_axis_shelled_past_its_offset_goes` (eight
+  depths, closed form, pin, Solid, faces), `lens::tests::a_circles_least_distance_from_a_line_across_it`
+  (closed form and a 100 000-point brute force), and
+  `lens::tests::a_circles_least_level_from_a_cone_and_its_tangent_plane` changed on purpose: its
+  last line said a line across the circle has no nearest point; it now has one (18, straight up)
+  and a cone's axis across the circle is still not read. Removed: none.
+- sampled: none. retries: none. slow-downs: none measured (the up-front read adds two closed forms
+  per lens face). solidcore bugs: none. pin-shape: none (the pin decides from its edges' trims;
+  scx's up-front closed form is the scx design already in place for this row).
+- Left: a cone's axis across the circle, or any axis at a slant to it (material outside); tori
+  (parity); round lenses whose neighbours' meet is not a circle; NURBS lenses whose meet is not a
+  circle.
