@@ -30,22 +30,24 @@
 //! A body that needs a side no face lies on (a cylinder face that is half a turn, its ends
 //! tangent to planes) fails the certificate, and the caller keeps its refusal: never a
 //! wrong body. Every side is a plane, cylinder, cone, sphere or ring torus; at most [`MAX_CONCAVE`] concave
-//! edge pairs (so at most 16 terms). Every Boolean failure gives `None`.
+//! edge pairs (so at most 16 terms). A Boolean failure in the reading or the shell's cavity
+//! gives `None` (the stop and the budget are passed on); after a proved reading, [`inset`]'s
+//! failures are errors.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
-use scx_boolean::BooleanOp;
+use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, Fin, Origin};
-use scx_make::{block, cone, cylinder, sphere, torus};
+use scx_make::{MakeError, block, cone, cylinder, sphere, torus};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use crate::error::OffsetError;
+use crate::error::{OffsetDefect, OffsetError};
 use crate::join::Offset;
 use crate::regions::{outward, transplant};
 use crate::round::fins;
@@ -357,12 +359,48 @@ fn frame_along(origin: Point3, z: Vec3) -> Option<Frame> {
     Frame::new(origin, z, hint)
 }
 
+/// A frame or solid of a side that does not build: the side's closed form is read from a
+/// face of the body, so it always has a frame and positive size; not building is a defect.
+const fn unmade() -> OffsetError {
+    OffsetError::Defect(OffsetDefect::Geometry)
+}
+
+/// A maker's refusal of a side's solid: the stop is passed on, anything else is [`unmade`].
+const fn made_err(e: &MakeError) -> OffsetError {
+    match e {
+        MakeError::Stopped(_) => OffsetError::Stopped,
+        _ => unmade(),
+    }
+}
+
+/// A Boolean's refusal of the terms: the stop and the budget are passed on, any other is
+/// the Boolean's own, as a context frame.
+fn boolean_err(e: BooleanError) -> OffsetError {
+    match e {
+        BooleanError::Cancelled => OffsetError::Stopped,
+        BooleanError::Exhausted { .. } => OffsetError::Exhausted,
+        e => OffsetError::Boolean(e),
+    }
+}
+
+/// A step of the reading: the stop and the budget are passed on; any other refusal leaves
+/// the reading unproved (`Ok(None)`), as in [`by_terms`].
+fn unproved<T>(r: Result<T, OffsetError>) -> Result<Option<T>, OffsetError> {
+    match r {
+        Ok(t) => Ok(Some(t)),
+        Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The box `bx` as a block.
-fn box_solid(bx: &Extent3d, cx: &mut Cx<'_>) -> Option<Brep> {
+fn box_solid(bx: &Extent3d, cx: &mut Cx<'_>) -> Result<Brep, OffsetError> {
     let (lo, hi) = (bx.min(), bx.max());
-    let fr = frame_along(lo, Vec3::new(0.0, 0.0, 1.0))?;
+    let fr = frame_along(lo, Vec3::new(0.0, 0.0, 1.0)).ok_or_else(unmade)?;
     let size = [hi.x - lo.x, hi.y - lo.y, hi.z - lo.z].map(Length::from_mm);
-    block(&fr, size, cx).ok().map(|m| m.body)
+    block(&fr, size, cx)
+        .map(|m| m.body)
+        .map_err(|e| made_err(&e))
 }
 
 /// What a side holds of the box.
@@ -374,15 +412,17 @@ enum Piece {
 }
 
 /// A solid holding exactly the side `s`'s part of the box `bx` (of half-diagonal `big`);
-/// `None` when it does not build.
-fn side_solid(s: Side, bx: &Extent3d, big: f64, cx: &mut Cx<'_>) -> Option<Piece> {
+/// a solid that does not build is [`unmade`], a Boolean's refusal [`boolean_err`].
+fn side_solid(s: Side, bx: &Extent3d, big: f64, cx: &mut Cx<'_>) -> Result<Piece, OffsetError> {
     match s {
         Side::Plane { p, n } => {
-            let fr = frame_along(p, -n)?;
+            let fr = frame_along(p, -n).ok_or_else(unmade)?;
             let (x, y) = (fr.x().as_vec(), fr.y().as_vec());
-            let fr = Frame::new(p - x * big - y * big, -n, x)?;
+            let fr = Frame::new(p - x * big - y * big, -n, x).ok_or_else(unmade)?;
             let size = Length::from_mm(2.0 * big);
-            block(&fr, [size; 3], cx).ok().map(|m| Piece::Solid(m.body))
+            block(&fr, [size; 3], cx)
+                .map(|m| Piece::Solid(m.body))
+                .map_err(|e| made_err(&e))
         }
         Side::Round {
             o,
@@ -424,16 +464,18 @@ fn side_solid(s: Side, bx: &Extent3d, big: f64, cx: &mut Cx<'_>) -> Option<Piece
                 None
             } else {
                 let fr = match own {
-                    Some(f) => Frame::new(o + z * a, z, f.x().as_vec())?,
-                    None => frame_along(o + z * a, z)?,
+                    Some(f) => Frame::new(o + z * a, z, f.x().as_vec()).ok_or_else(unmade)?,
+                    None => frame_along(o + z * a, z).ok_or_else(unmade)?,
                 };
                 let h = Length::from_mm(b - a);
                 let made = if k == 0.0 {
-                    cylinder(&fr, Length::from_mm(r0), h, cx).ok()?.body
+                    cylinder(&fr, Length::from_mm(r0), h, cx)
+                        .map_err(|e| made_err(&e))?
+                        .body
                 } else {
                     let end = |t: f64, at: bool| Length::from_mm(if at { 0.0 } else { r(t) });
                     cone(&fr, [end(a, apex[0]), end(b, apex[1])], h, cx)
-                        .ok()?
+                        .map_err(|e| made_err(&e))?
                         .body
                 };
                 Some(made)
@@ -446,9 +488,13 @@ fn side_solid(s: Side, bx: &Extent3d, big: f64, cx: &mut Cx<'_>) -> Option<Piece
             } else {
                 let fr = match own {
                     Some(f) => f,
-                    None => frame_along(o, Vec3::new(0.0, 0.0, 1.0))?,
+                    None => frame_along(o, Vec3::new(0.0, 0.0, 1.0)).ok_or_else(unmade)?,
                 };
-                Some(sphere(&fr, Length::from_mm(r), cx).ok()?.body)
+                Some(
+                    sphere(&fr, Length::from_mm(r), cx)
+                        .map_err(|e| made_err(&e))?
+                        .body,
+                )
             };
             held(inner, inside, bx, cx)
         }
@@ -465,11 +511,11 @@ fn side_solid(s: Side, bx: &Extent3d, big: f64, cx: &mut Cx<'_>) -> Option<Piece
             } else {
                 let fr = match own {
                     Some(f) => f,
-                    None => frame_along(o, z)?,
+                    None => frame_along(o, z).ok_or_else(unmade)?,
                 };
                 Some(
                     torus(&fr, Length::from_mm(major), Length::from_mm(minor), cx)
-                        .ok()?
+                        .map_err(|e| made_err(&e))?
                         .body,
                 )
             };
@@ -479,15 +525,20 @@ fn side_solid(s: Side, bx: &Extent3d, big: f64, cx: &mut Cx<'_>) -> Option<Piece
 }
 
 /// The part of the box `bx` inside the solid `inner` (`None` when it is empty), or outside it.
-fn held(inner: Option<Brep>, inside: bool, bx: &Extent3d, cx: &mut Cx<'_>) -> Option<Piece> {
+fn held(
+    inner: Option<Brep>,
+    inside: bool,
+    bx: &Extent3d,
+    cx: &mut Cx<'_>,
+) -> Result<Piece, OffsetError> {
     match (inside, inner) {
-        (true, None) => Some(Piece::Empty),
-        (true, Some(s)) => Some(Piece::Solid(s)),
+        (true, None) => Ok(Piece::Empty),
+        (true, Some(s)) => Ok(Piece::Solid(s)),
         (false, None) => box_solid(bx, cx).map(Piece::Solid),
         (false, Some(s)) => {
             let all = box_solid(bx, cx)?;
-            let d = boolean(&all, &s, BooleanOp::Subtract, cx).ok()?;
-            Some(Piece::Solid(d.body))
+            let d = boolean(&all, &s, BooleanOp::Subtract, cx).map_err(boolean_err)?;
+            Ok(Piece::Solid(d.body))
         }
     }
 }
@@ -540,21 +591,26 @@ impl Samples {
 }
 
 /// The intersection of `sides` with the box, with its Boolean work; `Ok(None)` when it is
-/// empty, `Err(())` when a solid or Boolean does not build.
+/// empty.
+///
+/// # Errors
+///
+/// A side's solid that does not build ([`unmade`], [`made_err`]) or a Boolean's refusal
+/// ([`boolean_err`]).
 fn term(
     sides: &[Side],
     bx: &Extent3d,
     big: f64,
     work: &mut u64,
     cx: &mut Cx<'_>,
-) -> Result<Option<Brep>, ()> {
-    let mut acc = box_solid(bx, cx).ok_or(())?;
+) -> Result<Option<Brep>, OffsetError> {
+    let mut acc = box_solid(bx, cx)?;
     for &s in sides {
-        let solid = match side_solid(s, bx, big, cx).ok_or(())? {
+        let solid = match side_solid(s, bx, big, cx)? {
             Piece::Empty => return Ok(None),
             Piece::Solid(b) => b,
         };
-        let d = boolean(&acc, &solid, BooleanOp::Intersect, cx).map_err(|_| ())?;
+        let d = boolean(&acc, &solid, BooleanOp::Intersect, cx).map_err(boolean_err)?;
         *work = work.saturating_add(d.report.work);
         if empty(&d.body) {
             return Ok(None);
@@ -568,22 +624,35 @@ fn empty(b: &Brep) -> bool {
     b.faces().len() == 0
 }
 
-/// `a op b`, with its work; `None` when the Boolean refuses.
-fn op(a: &Brep, b: &Brep, o: BooleanOp, work: &mut u64, cx: &mut Cx<'_>) -> Option<Brep> {
-    let d = boolean(a, b, o, cx).ok()?;
+/// `a op b`, with its work.
+///
+/// # Errors
+///
+/// The Boolean's refusal ([`boolean_err`]).
+fn op(
+    a: &Brep,
+    b: &Brep,
+    o: BooleanOp,
+    work: &mut u64,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, OffsetError> {
+    let d = boolean(a, b, o, cx).map_err(boolean_err)?;
     *work = work.saturating_add(d.report.work);
-    Some(d.body)
+    Ok(d.body)
 }
 
-/// The union of `terms`, each a list of sides, in the box (`None` when every one is empty);
-/// `Err(())` when one does not build.
+/// The union of `terms`, each a list of sides, in the box (`None` when every one is empty).
+///
+/// # Errors
+///
+/// As [`term`] and [`op`].
 fn union_of(
     terms: &[Vec<Side>],
     bx: &Extent3d,
     big: f64,
     work: &mut u64,
     cx: &mut Cx<'_>,
-) -> Result<Option<Brep>, ()> {
+) -> Result<Option<Brep>, OffsetError> {
     let mut acc: Option<Brep> = None;
     for t in terms {
         let Some(solid) = term(t, bx, big, work, cx)? else {
@@ -591,7 +660,7 @@ fn union_of(
         };
         acc = Some(match acc {
             None => solid,
-            Some(prev) => op(&prev, &solid, BooleanOp::Union, work, cx).ok_or(())?,
+            Some(prev) => op(&prev, &solid, BooleanOp::Union, work, cx)?,
         });
     }
     Ok(acc)
@@ -602,7 +671,7 @@ fn union_of(
 ///
 /// # Errors
 ///
-/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`] from the convexity reads.
+/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`] from the convexity reads, the certificate and the cavity's Booleans.
 pub(crate) fn by_terms(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
@@ -665,14 +734,13 @@ fn sampled(
                 .collect()
         })
         .collect();
-    let Ok(cavity) = union_of(&moved, &bx, big, &mut work, cx) else {
+    // No cavity: the wall fills the body; left to the caller's refusal, as is a cavity or
+    // difference whose Boolean refuses (the stop and the budget are passed on).
+    let Some(Some(cavity)) = unproved(union_of(&moved, &bx, big, &mut work, cx))? else {
         return Ok(None);
     };
-    // No cavity: the wall fills the body; left to the caller's refusal.
-    let Some(cavity) = cavity else {
-        return Ok(None);
-    };
-    let Ok(made) = boolean(body, &cavity, BooleanOp::Subtract, cx) else {
+    let difference = boolean(body, &cavity, BooleanOp::Subtract, cx).map_err(boolean_err);
+    let Some(made) = unproved(difference)? else {
         return Ok(None);
     };
     work = work.saturating_add(made.report.work);
@@ -691,18 +759,28 @@ fn sampled(
 /// a ball meeting again across the ball's band, #25013), where the face-by-face join
 /// refuses; the pin's solid offset builds the same body by splitting the loop that crosses
 /// itself (its `crossing_loops`, PF1948 for the general case). Decided up front from the
-/// certificate, never after a refusal of the join. A body of one side is its own face moved
-/// and is left to the face-by-face join, as is every body the reading does not prove (a
-/// Boolean of the certificate that refuses leaves it unproved, as in [`by_terms`]); an inset
-/// that is empty, or whose Boolean refuses, also gives `None`, and the join runs as before
-/// (declared with PF1947: the route is the certificate's, not a retry of the join).
+/// certificate, never after a refusal of the join.
+///
+/// `Ok(None)`, and the face-by-face join, only where the route is not taken: the reading is
+/// not proved (a Boolean of the certificate that refuses leaves it unproved, as in
+/// [`by_terms`]), the body has a concave join, or it is of one side (its own face moved).
+/// Once the reading is proved the inset owns the answer: an empty intersection of the moved
+/// sides is [`OffsetError::NoSolid`] (the pin's solid offset refuses there too, status
+/// 1001), and any failure after the proof is an error, never a fall back to the join.
 ///
 /// The faces' lineage is by the sides: an inset face is the [`Origin::Offset`] of every
 /// face of `body` whose side, moved by the wall, it lies on.
 ///
 /// # Errors
 ///
-/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`] from the convexity reads.
+/// - [`OffsetError::Exhausted`] or [`OffsetError::Stopped`] from the convexity reads, the
+///   certificate and the moved sides' Booleans;
+/// - [`OffsetError::NoSolid`] when the moved sides hold nothing;
+/// - [`OffsetError::Boolean`] when a Boolean of the moved sides refuses;
+/// - [`OffsetError::Defect`]: a side's solid that does not build, an inset face on no
+///   moved side or whose side does not read ([`OffsetDefect::Geometry`]: the box's own
+///   face cannot stand in the inset, the box being wider than the body), or the inset not
+///   written over the body's records (`crate::regions::transplant`).
 pub(crate) fn inset(
     body: &Brep,
     d: f64,
@@ -724,15 +802,13 @@ pub(crate) fn inset(
         return Ok(None);
     }
     let moved: Vec<Side> = sides.iter().map(|s| s.moved(-d)).collect();
-    let Ok(Some(made)) = term(&moved, &bx, big, &mut work, cx) else {
-        return Ok(None);
+    let Some(made) = term(&moved, &bx, big, &mut work, cx)? else {
+        return Err(OffsetError::NoSolid);
     };
     let tol = body.resolution().zone().mm();
     let mut origins: Vec<(FaceId, Vec<Origin>)> = Vec::new();
     for face in made.faces() {
-        let Some(on) = side_of(face) else {
-            return Ok(None);
-        };
+        let on = side_of(face).ok_or_else(unmade)?;
         let from: Vec<Origin> = of_face
             .iter()
             .filter(|&(_, &i)| moved.get(i).is_some_and(|m| m.same(&on, tol)))
@@ -740,13 +816,11 @@ pub(crate) fn inset(
             .collect();
         // A face on no moved side would be the box's: not the inset.
         if from.is_empty() {
-            return Ok(None);
+            return Err(unmade());
         }
         origins.push((face.id(), from));
     }
-    let Some((brep, changes)) = transplant(body, &made, &origins, cx) else {
-        return Ok(None);
-    };
+    let (brep, changes) = transplant(body, &made, &origins, cx).map_err(OffsetError::Defect)?;
     Ok(Some(Done::new(brep, changes, Report::empty(work))))
 }
 
@@ -755,7 +829,7 @@ pub(crate) fn inset(
 ///
 /// # Errors
 ///
-/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`] from the convexity reads.
+/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`] from the convexity reads and the certificate's Booleans.
 fn read(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
@@ -884,13 +958,13 @@ fn read(
     let mut kept: Vec<Vec<usize>> = Vec::new();
     let mut cover: Option<Brep> = None;
     for (ids, list) in terms {
-        let Ok(solid) = term(&list, &bx, big, &mut work, cx) else {
+        let Some(solid) = unproved(term(&list, &bx, big, &mut work, cx))? else {
             return Ok(None);
         };
         let Some(solid) = solid else {
             continue;
         };
-        let Some(out) = op(&solid, body, BooleanOp::Subtract, &mut work, cx) else {
+        let Some(out) = unproved(op(&solid, body, BooleanOp::Subtract, &mut work, cx))? else {
             return Ok(None);
         };
         if !empty(&out) {
@@ -900,7 +974,7 @@ fn read(
         cover = Some(match cover {
             None => solid,
             Some(prev) => {
-                let Some(u) = op(&prev, &solid, BooleanOp::Union, &mut work, cx) else {
+                let Some(u) = unproved(op(&prev, &solid, BooleanOp::Union, &mut work, cx))? else {
                     return Ok(None);
                 };
                 u
@@ -910,7 +984,7 @@ fn read(
     let Some(cover) = cover else {
         return Ok(None);
     };
-    match op(body, &cover, BooleanOp::Subtract, &mut work, cx) {
+    match unproved(op(body, &cover, BooleanOp::Subtract, &mut work, cx))? {
         Some(rest) if empty(&rest) => {}
         _ => return Ok(None),
     }
