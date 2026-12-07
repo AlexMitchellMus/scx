@@ -3,7 +3,7 @@
 // 08ddd4cd09), which has no upstream.
 // Changes: takes and gives `NurbsSurface<3>` and `NurbsCurve<3>`; the pin's own surface view
 // (`Surface::domain`, `Surface::point`) is the scx surface's knot vectors and `point`, and its
-// `restrict_row` is `NurbsCurve::trimmed`; its `&mut usize` work is a `Budget` charged the
+// `restrict_row` is `NurbsCurve::trimmed_direct` (its direct factors, PF1828); its `&mut usize` work is a `Budget` charged the
 // same amounts; refusals are `ParameterLineError`; no indexing at run time.
 //! The exact restriction of a NURBS surface to a straight line of its parameters,
 //! `S(a + t (b - a))` for `t` in `[0, 1]`, as one rational curve of packed Bézier pieces.
@@ -23,7 +23,7 @@
 //! |---|---|
 //! | `extract(degree, knots, count, controls, a, b, &mut usize, components)` over a borrowed tensor | [`extract`] of a [`NurbsSurface<3>`] with a [`Budget`] |
 //! | `(knots, homogeneous controls)` | a [`NurbsCurve<3>`] on `[0, 1]`, rational where a weight is not 1 |
-//! | `restrict_row` (`pcurve::segment_guide`) | [`NurbsCurve::trimmed`](scx_nurbs::NurbsCurve::trimmed) |
+//! | `restrict_row` (`pcurve::segment_guide`) | [`NurbsCurve::trimmed_direct`](scx_nurbs::NurbsCurve::trimmed_direct) |
 //! | `Error::{Invalid, Unsupported, TooLarge}(String)` | [`ParameterLineError`] |
 
 use core::fmt;

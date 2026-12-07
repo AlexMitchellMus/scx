@@ -388,6 +388,19 @@ impl<const D: usize> NurbsCurve<D> {
         self.insert_knot_with(u, times, Factors::Complement)
     }
 
+    /// [`NurbsCurve::insert_knot`] with each combination's second factor from its own knot
+    /// difference, `(hi - u) / (hi - lo)`, not `1 - alpha` (the pin's
+    /// `eval::pcurve::insert_guide_knot`, which its guide-curve restriction and its
+    /// `spline_space::embed` insert with): beside a heavy weight a factor of a few ulps keeps
+    /// its share of the point (PF1828).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`NurbsCurve::insert_knot`].
+    pub fn insert_knot_direct(&self, u: f64, times: usize) -> Result<Self> {
+        self.insert_knot_with(u, times, Factors::Direct)
+    }
+
     /// [`NurbsCurve::insert_knot`] with the factors `factors`.
     pub(crate) fn insert_knot_with(&self, u: f64, times: usize, factors: Factors) -> Result<Self> {
         let multiplicity = self.knots.check_insertion(u, times)?;
@@ -427,10 +440,15 @@ impl<const D: usize> NurbsCurve<D> {
     /// The pin's `Curve::split` first moves a `u` within `1e-6` of the domain length onto a
     /// knot; this splits at `u` as given.
     pub fn split(&self, u: f64) -> Result<(Self, Self)> {
+        self.split_with(u, Factors::Complement)
+    }
+
+    /// [`NurbsCurve::split`] inserting with the factors `factors`.
+    pub(crate) fn split_with(&self, u: f64, factors: Factors) -> Result<(Self, Self)> {
         self.knots.check_inside(u)?;
         let p = self.degree();
         let missing = p.saturating_sub(self.knots.multiplicity(u));
-        let full = self.insert_knot(u, missing)?;
+        let full = self.insert_knot_with(u, missing, factors)?;
         let knots = full.knots();
         let first = knots.partition_point(|&k| k < u);
         let after = knots.partition_point(|&k| k <= u);

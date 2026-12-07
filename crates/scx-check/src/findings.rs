@@ -93,21 +93,31 @@
 //!
 //! - [`Finding::TrimShape`]: the trim is slow or turns sharply where it is read, and the
 //!   certified bound on its image does not clear it. Sampled, as `basis` says.
+//!
+//! and, under [`Scope::Full`], by the shape of each edge's NURBS curve in space
+//! ([`crate::curves`], `PF1882`, the pin's `BSplineCurve::assert_valid_on_edge` on every
+//! edge's curve):
+//!
+//! - [`Finding::CurveShape`]: a test of `scx_curve::ShapeCheck` is proved to fail.
+//!   [`Undecided::CurveShape`] where none is proved to fail and one is not decided.
 
 use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, Entity, FaceId, Fin, ShellId, UseProof, VertexId};
+use scx_curve::{PropertyError, ShapeTest, Undecided as CurveUndecided};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Basis;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+use scx_nurbs::NurbsError;
 use scx_ssi::SsiError;
 use scx_surface::{Bracket, Flaw};
 
 use crate::clearance;
 use crate::cross;
+use crate::curves;
 use crate::error::CheckError;
 use crate::gaps::{self, Found};
 use crate::health;
@@ -141,7 +151,8 @@ pub enum Scope {
     /// ([`Finding::WideVertex`] past twice it, a vertex from once to twice it held by its
     /// clearance; [`Finding::WideEdge`]), faces crossing ([`Finding::FacesCross`], `CF3`),
     /// a face's own edges crossing ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`], `PF776`)
-    /// and the shape of the NURBS UV trims ([`Finding::TrimShape`], `R10K1`).
+    /// the shape of the NURBS UV trims ([`Finding::TrimShape`], `R10K1`) and of the edges'
+    /// NURBS curves ([`Finding::CurveShape`], `PF1882`).
     Full,
 }
 
@@ -420,6 +431,39 @@ pub enum Finding {
         /// How far the verdict is proved.
         basis: Basis,
     },
+    /// The edge's NURBS curve fails a test of the pin's curve check
+    /// (`BSplineCurve::assert_valid_on_edge`, which its body check runs on every edge's curve;
+    /// [`crate::curves`], under [`Scope::Full`]): its end knots, coincident end or span
+    /// control points, a kink or a stop at an inner knot, a least of the speed or a radius of
+    /// curvature below the curve's tolerance. Proved: the readings are certified searches.
+    CurveShape {
+        /// The edge.
+        edge: EdgeId,
+        /// The test, with the pin's number ([`ShapeTest::pin_test`]).
+        test: ShapeTest,
+        /// The curve's parameter near the failure (its start for a test of the whole curve).
+        at: f64,
+    },
+}
+
+/// Why an edge curve's shape is undecided ([`Undecided::CurveShape`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum ShapeOpen {
+    /// No test is proved to fail, and this one (the first such) could not be decided.
+    Test {
+        /// The test.
+        test: ShapeTest,
+        /// Why.
+        why: CurveUndecided,
+    },
+    /// The edge's share of the budget ran out (74 R6).
+    Exhausted,
+    /// A property search refused the curve.
+    Refused(PropertyError),
+    /// The piece of the curve over the edge's interval could not be cut (an interval past
+    /// the curve's domain, which the gaps report).
+    Piece(NurbsError),
 }
 
 /// Which shape test a UV trim fails ([`Finding::TrimShape`]).
@@ -675,6 +719,13 @@ pub enum Undecided {
         /// Why.
         why: Why,
     },
+    /// As [`Finding::CurveShape`], undecided.
+    CurveShape {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        open: ShapeOpen,
+    },
 }
 
 /// The work a check spent, in budget units.
@@ -879,7 +930,8 @@ pub fn faces_cross_pairs(
 /// The radial order then shares what is left the same way over the edges with two fins or
 /// more, one unit per fin's normal enclosed over a piece. The loops' nesting
 /// charges one unit per containment it asks. Under [`Scope::Full`] the face
-/// pairs, then the faces' own edges, share what is left in turn.
+/// pairs, then the faces' own edges, then the edges' NURBS curves share what is left in
+/// turn (the UV trims charge one unit per reading between the last two).
 ///
 /// # Errors
 ///
@@ -1008,6 +1060,9 @@ pub fn check_proved(
         list.extend(looped.list);
         undecided.extend(looped.undecided);
         list.extend(trims::run(body, &mut budget, cx.stop)?);
+        let shaped = curves::run(body, &mut budget, cx.stop)?;
+        list.extend(shaped.list);
+        undecided.extend(shaped.undecided);
     }
     list.sort_by_key(gaps::finding_key);
     undecided.sort_by_key(gaps::undecided_key);

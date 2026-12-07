@@ -1595,7 +1595,10 @@ fn rounded_revolve_operands() -> (Brep, Brep) {
 ///
 /// Not yet the pin's answer: the full scope still finds two sampled `TrimShape` `Sharp`
 /// trims, one on each side, where each section's trim turns sharply at the crossing the
-/// rounding made. The test holds them, so a change fails it.
+/// rounding made. The edge curve check (PF1882, the pin's `assert_valid_on_edge` test 14) finds
+/// the same turn in 3D: each of those two edges' curves has a radius under the tolerance at the
+/// trim's sharp place (edge parameters agree to 1e-5), as a curve on a smooth face whose trim
+/// turns sharply must. The test holds both pairs, so a change fails it.
 #[test]
 fn a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid() {
     let (part, tool) = rounded_revolve_operands();
@@ -1631,7 +1634,33 @@ fn a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid() {
             )
         })
         .count();
-    assert_eq!((sharp, full.list.len()), (2, 2), "{full:?}");
+    let sharp_edges: Vec<_> = full
+        .list
+        .iter()
+        .filter_map(|f| match f {
+            scx_check::Finding::TrimShape {
+                edge,
+                fault: scx_check::TrimFault::Sharp,
+                ..
+            } => Some(*edge),
+            _ => None,
+        })
+        .collect();
+    let radius = full
+        .list
+        .iter()
+        .filter(|f| {
+            matches!(
+                f,
+                scx_check::Finding::CurveShape {
+                    edge,
+                    test: scx_curve::ShapeTest::Radius,
+                    ..
+                } if sharp_edges.contains(edge)
+            )
+        })
+        .count();
+    assert_eq!((sharp, radius, full.list.len()), (2, 2, 4), "{full:?}");
     let counts = [cut.faces().len(), cut.edges().len(), cut.vertices().len()];
     assert_eq!(counts, [16, 41, 26]);
     // Each side's top vertex is the only vertex within 1e-4 of the touch: no stub beside it.

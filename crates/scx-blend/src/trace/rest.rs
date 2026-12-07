@@ -13,12 +13,24 @@
 //! not used up, however narrow across (row `PF989`: an L-shaped face, the wall's front above
 //! the base's).
 //!
-//! Read for a straight edge and its rail on a plane, against the plane's other straight
-//! edges, within the model's zone; a circular rail on a circular edge is not read.
+//! A rail that touches a curved edge of its face where the edge bends into the face (row
+//! `PF1891`: a fin whose far side is a cylinder, rounded at exactly its thickness) is read
+//! the same way: past the touch, where the edge is within the zone of the rail, the face
+//! beyond the rail has no width, and elsewhere the rail is off the face. The pin rolls such
+//! a rail fully over (`process_full_roll_over`). Only a touch at the first station (the
+//! edge's middle) is read here; one elsewhere along the rail is not.
+//!
+//! Read for a straight edge and its rail on a plane, against the plane's other edges, within
+//! the model's zone; a circular rail on a circular edge is not read.
 
 use scx_brep::EdgeShape;
+use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
-use scx_num::vector3d::Point3;
+use scx_num::extent1d::Extent1d;
+use scx_num::tol::zone_reach_3d;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::Tracer;
@@ -27,7 +39,8 @@ use crate::chain::{curve_of, read, tangent};
 use crate::flat::line_of;
 
 /// The support (0 or 1) whose rail, through `feet` at the edge's middle, lies within the
-/// zone of another sharp straight edge of its face over a length more than the zone.
+/// zone of another sharp straight edge of its face over a length more than the zone, or
+/// touches a sharp curved edge of its face bending into the face ([`touches`]).
 ///
 /// The stretch is the part of the rail that the other edge runs beside; past the end of either
 /// there is nothing to rest on. Both are straight, so their distance over the stretch is
@@ -90,15 +103,26 @@ pub(super) fn rests(
             if x == tracer.edge {
                 continue;
             }
-            // where the two run side by side, along the rail from its foot
-            let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t) - foot);
-            let (p, q) = (a.dot(d), b.dot(d));
-            let (lo, hi) = (p.min(q).max(from), p.max(q).min(to));
-            if hi - lo <= zone {
-                continue;
-            }
-            let off = |s: f64| (a + (b - a) * ((s - p) / (q - p)) - d * s).length();
-            if off(lo).max(off(hi)) > zone || line_of(curve, *interval, tracer.tol).is_none() {
+            let beside = if line_of(curve, *interval, tracer.tol).is_some() {
+                // where the two run side by side, along the rail from its foot
+                let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t) - foot);
+                let (p, q) = (a.dot(d), b.dot(d));
+                let (lo, hi) = (p.min(q).max(from), p.max(q).min(to));
+                let off = |s: f64| (a + (b - a) * ((s - p) / (q - p)) - d * s).length();
+                hi - lo > zone && off(lo).max(off(hi)) <= zone
+            } else {
+                touches(
+                    curve,
+                    *interval,
+                    foot,
+                    d,
+                    middle.p - foot,
+                    zone,
+                    budget,
+                    stop,
+                )?
+            };
+            if !beside {
                 continue;
             }
             // the rail is a line at that distance only where the wedge holds along the edge,
@@ -118,4 +142,63 @@ pub(super) fn rests(
         }
     }
     Ok(None)
+}
+
+/// Row `PF1891`: whether the curved edge `curve` (over `interval`) of a plane face touches
+/// the straight rail through `foot` (along the unit `d`, the face lying toward `inward` from
+/// it) from the face's side: the edge passes within the zone of the foot at a point inside
+/// its interval, square there to the rail within the zone over the round's width, and bends
+/// into the face. The rail then lies outside the face but where it is within the zone of
+/// the edge, so what is left of the face beyond it has no width: the round is off the face,
+/// as for a rail resting on a straight edge, and the roll-over ends it on the edge (the pin
+/// reads such a rail as rolling fully over, `process_full_roll_over`). An edge bending
+/// away from the face, or not bending (equal curvature, decided by higher terms), is not
+/// read so.
+#[allow(clippy::too_many_arguments)]
+fn touches(
+    curve: &Curve,
+    interval: Extent1d,
+    foot: Point3,
+    d: Vec3,
+    inward: Vec3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    // the zone as the coincidence rule reads it: the zone and the rounding of the copies
+    // past it (`size` the foot's largest coordinate, the touch point being within the zone)
+    let size = [foot.x, foot.y, foot.z]
+        .iter()
+        .fold(0.0_f64, |m, c| m.max(c.abs()))
+        + zone;
+    let reach = zone_reach_3d(Length::from_mm(zone), size).mm();
+    // an edge whose enclosure is farther than that from the foot does not touch it: no
+    // inversion asked (most curved edges of the face)
+    let b = curve.enclose_over(interval.min(), interval.max());
+    let gap = |i: scx_num::interval::Ivl, c: f64| (i.lo - c).max(c - i.hi).max(0.0);
+    let (gx, gy, gz) = (gap(b.x, foot.x), gap(b.y, foot.y), gap(b.z, foot.z));
+    if !(gx * gx + gy * gy + gz * gz <= reach * reach) {
+        return Ok(false);
+    }
+    let at = match curve.invert_within(foot, Some(&interval), budget, stop) {
+        Ok(Inversion::Inside(f)) => f,
+        Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+        // a foot outside the interval (the nearest point an end: a vertex, not a touch), or
+        // a curve that cannot be inverted: not read as a touch, as before row PF1891
+        Ok(Inversion::Outside(_)) | Err(_) => return Ok(false),
+    };
+    if !(at.distance <= reach) {
+        return Ok(false);
+    }
+    let [d1, d2] = curve.jet::<2>(at.at, Approach::Above).d;
+    let speed = d1.length();
+    let width = inward.length();
+    // along the rail within the zone over the round's width
+    if !(speed > 0.0 && d1.cross(d).length() * width <= zone * speed) {
+        return Ok(false);
+    }
+    // the edge's curvature toward the face (its normal part, over the speed squared)
+    let bend = (d2 - d1 * (d2.dot(d1) / (speed * speed))).dot(inward);
+    Ok(bend > 0.0)
 }
