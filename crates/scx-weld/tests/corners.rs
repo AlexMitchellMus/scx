@@ -447,17 +447,144 @@ fn different_beads_round_an_outside_corner_blend_their_sections() {
     assert!(wrap > lo.min(hi) && wrap < lo.max(hi), "{lo} {wrap} {hi}");
 }
 
-/// A shaped end where beads meet is refused at the corner: the corner pieces take square
-/// ends only.
-#[test]
-fn a_shaped_end_at_a_corner_is_refused() {
+/// The flat welds of `edges` (legs `L`) of `part` over `spans` with `ends`: one weld, every
+/// joint in it, sound; its volume.
+fn spanned(part: &Brep, edges: &[EdgeId], spans: &[(f64, f64)], ends: [BeadEnd; 2]) -> f64 {
+    let run = BeadRun::new(spans, ends).unwrap();
+    let js: Vec<_> = edges.iter().map(|&e| (e, L)).collect();
+    let ws = try_welds_on(part, &js, 0.0, &run).unwrap_or_else(|e| panic!("{ends:?}: {e:?}"));
+    let [w] = &ws[..] else {
+        panic!("{ends:?}: {} welds", ws.len())
+    };
+    assert_eq!(w.joints(), (0..edges.len()).collect::<Vec<_>>());
+    assert_eq!(class(w.body()), Class::Solid, "{ends:?}");
+    volume(w.body())
+}
+
+/// What one shaped end takes from a flat bead (the pin's `end_loss`): a lone bead along the
+/// first wall of a square inside corner, its one span a quarter of the wall from each end
+/// (no corner), has two free ends. A taper's is two thirds of the section over the bead's
+/// height `L / sqrt 2` (closed form).
+fn end_loss(end: BeadEnd) -> f64 {
     let part = inside(90.0);
-    let e = joints(&part, 90.0, false);
-    for end in [BeadEnd::Taper, BeadEnd::Round] {
-        let along = BeadRun::new(&[(0.0, 1.0)], [end; 2]).unwrap();
-        let r = try_welds_on(&part, &[(e[0], L), (e[1], L)], 0.0, &along);
-        assert_eq!(refused_at_origin(r), CornerWhy::ShapedEnd);
+    let edge = joints(&part, 90.0, false)[0];
+    let spans = [(0.25, 0.75)];
+    let square = spanned(&part, &[edge], &spans, [BeadEnd::Square; 2]);
+    let shaped = spanned(&part, &[edge], &spans, [end; 2]);
+    let loss = (square - shaped) / 2.0;
+    if end == BeadEnd::Taper {
+        let want = FLAT * (2.0 / 3.0) * L / f64::sqrt(2.0);
+        assert!((loss - want).abs() < 1e-5 * want, "{loss} {want}");
     }
+    loss
+}
+
+/// The pin's `spans_that_reach_a_corner_join_it_square_and_shape_the_free_ends` (Q286),
+/// square: spans 0..0.4 and 0.6..1 of each wall (the same from either end of the edge) both
+/// reach the vertex, and the corner is joined as without spans. In a square inside corner
+/// the beads overlap by `L^3 / 3` at the vertex; round a square outside corner the wrap adds
+/// its quarter turn to the beads.
+#[test]
+fn spans_that_reach_a_corner_join_it_square() {
+    let spans = [(0.0, 0.4), (0.6, 1.0)];
+    for outer in [true, false] {
+        let part = if outer { outside(90.0) } else { inside(90.0) };
+        let edges = joints(&part, 90.0, false);
+        near(
+            spanned(&part, &edges, &spans, [BeadEnd::Square; 2]),
+            reach_square(outer),
+        );
+    }
+}
+
+/// The square weld of [`spans_that_reach_a_corner_join_it_square`], inside or outside.
+fn reach_square(outer: bool) -> f64 {
+    let along = 0.8 * WALL;
+    if outer {
+        2.0 * FLAT * along + FLAT * (L / 3.0) * (PI / 2.0)
+    } else {
+        2.0 * FLAT * along - fmath::powi(L, 3) / 3.0
+    }
+}
+
+/// The same spans tapered (the pin's Q286): the shaped ends go on the chain's free ends
+/// only, three of each bead's four span ends, each bead square at the corner. Round a square
+/// outside corner every tapered end's zone lies clear of the other bead, so the tapered weld
+/// is the square one less six ends' loss ([`end_loss`]), not eight; in a square inside
+/// corner it is sound and smaller (a free end's zone there reaches into the other bead).
+/// Ignored: each bead builds, but the Boolean does not join beads with tapered (NURBS) zones
+/// yet (`Unsupported(Nurbs)` after the foot) (PF1876).
+#[test]
+#[ignore = "PF1876"]
+fn spans_that_reach_a_corner_shape_only_the_free_ends() {
+    let spans = [(0.0, 0.4), (0.6, 1.0)];
+    for outer in [true, false] {
+        let part = if outer { outside(90.0) } else { inside(90.0) };
+        let edges = joints(&part, 90.0, false);
+        let square = reach_square(outer);
+        let got = spanned(&part, &edges, &spans, [BeadEnd::Taper; 2]);
+        if outer {
+            near(got, square - 6.0 * end_loss(BeadEnd::Taper));
+        } else {
+            assert!(got > 0.0 && got < square, "{got} {square}");
+        }
+    }
+}
+
+/// The taper's loss at a free end ([`end_loss`]) is two thirds of the section over the
+/// bead's height, a closed form: the lone bead needs no Boolean.
+#[test]
+fn a_free_tapered_end_takes_two_thirds_of_its_zone() {
+    end_loss(BeadEnd::Taper);
+}
+
+/// The pin's `spans_short_of_a_corner_leave_free_ends_and_unite_the_beads` (Q286): spans
+/// that reach no vertex make no corner, each bead's ends free with the run's shape, the
+/// beads united as they are (one weld); before, refused at the vertex. The one span a quarter
+/// of the wall from each end: in a square inside corner the two square beads still overlap
+/// where both lie within `L` of both walls, `x, y` in `[4.5, 5]`, under `min(5 - x, 5 - y)`:
+/// `0.5^3 / 3`. (Tapered there: PF1876, the Boolean joining tapered zones.)
+#[test]
+fn spans_short_of_a_corner_leave_free_ends_and_unite_the_beads() {
+    let part = inside(90.0);
+    let edges = joints(&part, 90.0, false);
+    let spans = [(0.25, 0.75)];
+    let square = spanned(&part, &edges, &spans, [BeadEnd::Square; 2]);
+    near(
+        square,
+        2.0 * FLAT * 0.5 * WALL - fmath::powi(0.25 * WALL - L, 3).abs() / 3.0,
+    );
+    // tapered: PF1876 (the Boolean joining tapered zones), in
+    // `spans_that_reach_a_corner_shape_only_the_free_ends`'s ignored test
+}
+
+/// Below 90 degrees each bead is cut at the other's wall over spans that reach the corner:
+/// over 0..0.49 and 0.51..1 of each wall (the same from either end of the edge) the 60
+/// degree corner's closed form holds on the spans' lengths (each bead less the wedge behind
+/// the other wall, `cot(theta) L^3 / 6`, the two overlapping in `L^3 / (3 sin(theta))`; the
+/// overlap reaches `1.5 L / sin(theta)` = 8.66 along each wall, inside the spans' 8.82). A
+/// span there no longer than its part behind the other's wall (0..0.05 and 0.95..1, each 0.9
+/// long) stops short of its other end, past which nothing of the bead runs, so the cut is
+/// refused at the corner as the pin's `corner_beads` refuses it ([`CornerWhy::Spans`]).
+#[test]
+fn spans_at_a_corner_below_ninety_degrees_are_cut_or_refused_when_too_short() {
+    let theta: f64 = 60.0;
+    let part = inside(theta);
+    let edges = joints(&part, theta, false);
+    let t = theta.to_radians();
+    let each = FLAT * 0.98 * WALL - fmath::powi(L, 3) / (6.0 * fmath::tan(t));
+    near(
+        spanned(
+            &part,
+            &edges,
+            &[(0.0, 0.49), (0.51, 1.0)],
+            [BeadEnd::Square; 2],
+        ),
+        2.0 * each - fmath::powi(L, 3) / (3.0 * fmath::sin(t)),
+    );
+    let short = BeadRun::new(&[(0.0, 0.05), (0.95, 1.0)], [BeadEnd::Square; 2]).unwrap();
+    let r = try_welds_on(&part, &[(edges[0], L), (edges[1], L)], 0.0, &short);
+    assert_eq!(refused_at_origin(r), CornerWhy::Spans);
 }
 
 /// A D-shaped boss: a straight edge and an arc sharing both end vertices, each vertex its

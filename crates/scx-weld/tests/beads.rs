@@ -52,9 +52,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_weld::{
-    Bead, BeadEnd, BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, CornerWhy, Crown,
-    FaceJoint, Joint, JointError, JointFailure, Legs, Weld, bead, beads, between_angle,
-    joints_between, meet_angle,
+    Bead, BeadEnd, BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, Crown, FaceJoint, Joint,
+    JointError, JointFailure, Legs, Weld, bead, beads, between_angle, joints_between, meet_angle,
 };
 
 const LEG: f64 = 6.0;
@@ -648,37 +647,6 @@ fn spans_and_ends_run_along_every_joint() {
         let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
         let one = bead(&t, j, Crown::Convex(mm(1.0)), &tapered, &mut cx).unwrap();
         assert_eq!(bytes(b), bytes(&one));
-    }
-}
-
-/// Spans or a shaped end where beads meet are refused at the corner: the corner pieces
-/// join whole runs with square ends (the pin's `beads_among` and `corner_beads`).
-#[test]
-fn spans_or_shaped_ends_at_a_corner_are_refused() {
-    let p = block_on_plate();
-    let a = edge_at(&p, [50.0, 40.0, 10.0]);
-    let b = edge_at(&p, [40.0, 50.0, 10.0]);
-    let js = [joint(a, LEG, LEG), joint(b, LEG, LEG)];
-    let cases = [
-        (
-            BeadRun::new(&[(0.0, 0.5)], [BeadEnd::Square; 2]).unwrap(),
-            CornerWhy::Spans,
-        ),
-        (
-            BeadRun::new(&[(0.0, 1.0)], [BeadEnd::Taper; 2]).unwrap(),
-            CornerWhy::ShapedEnd,
-        ),
-        (
-            BeadRun::new(&[(0.0, 1.0)], [BeadEnd::Round; 2]).unwrap(),
-            CornerWhy::ShapedEnd,
-        ),
-    ];
-    for (along, want) in cases {
-        let r = run_welds_on(&p, &js, Crown::Flat, &along);
-        let Err(BeadsError::Corner { joints, why, .. }) = r else {
-            panic!("{r:?}")
-        };
-        assert_eq!((joints, why), (vec![0, 1], want));
     }
 }
 

@@ -33,8 +33,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_weld::{
-    BeadJoint, BeadRun, BeadsError, CornerWhy, Crown, FaceJoint, Legs, OutsideCorner, Weld,
-    beads_with, between_angle, meet_angle,
+    BeadEnd, BeadJoint, BeadRun, BeadsError, CornerWhy, Crown, FaceJoint, Legs, OutsideCorner,
+    Weld, beads_with, between_angle, meet_angle,
 };
 
 const L: f64 = 6.0;
@@ -162,6 +162,17 @@ fn welds_as(
     h: f64,
     outside: OutsideCorner,
 ) -> Result<Vec<Weld>, BeadsError> {
+    welds_run(parts, joints, h, &BeadRun::whole(), outside)
+}
+
+/// [`welds_as`] along `run`.
+fn welds_run(
+    parts: &[Brep],
+    joints: &[BeadJoint],
+    h: f64,
+    run: &BeadRun,
+    outside: OutsideCorner,
+) -> Result<Vec<Weld>, BeadsError> {
     let before: Vec<Vec<u8>> = parts
         .iter()
         .map(|p| scx_record::encode(p).unwrap())
@@ -172,7 +183,7 @@ fn welds_as(
     let stop = Stop::new();
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     let refs: Vec<&Brep> = parts.iter().collect();
-    let r = beads_with(&refs, joints, crown(h), &BeadRun::whole(), outside, &mut cx);
+    let r = beads_with(&refs, joints, crown(h), run, outside, &mut cx);
     let after: Vec<Vec<u8>> = parts
         .iter()
         .map(|p| scx_record::encode(p).unwrap())
@@ -462,4 +473,79 @@ fn an_l_of_sheets_welded_on_both_sides_mitres_outside_and_joins_inside() {
             assert!(v > 0.0, "h {h}");
         }
     }
+}
+
+/// The flat welds along `joints` on the three parts over `spans` with `ends`: every weld
+/// sound, no part changed ([`welds_run`]); their volumes together.
+fn spanned(parts: &[Brep], joints: &[BeadJoint], spans: &[(f64, f64)], ends: [BeadEnd; 2]) -> f64 {
+    let run = BeadRun::new(spans, ends).unwrap();
+    let ws = welds_run(parts, joints, 0.0, &run, OutsideCorner::default())
+        .unwrap_or_else(|e| panic!("{ends:?}: {e:?}"));
+    ws.iter()
+        .map(|w| {
+            assert_eq!(class(w.body()), Class::Solid, "{ends:?}");
+            volume(w.body())
+        })
+        .sum()
+}
+
+/// The pin's `spans_that_reach_the_gusset_s_corner_join_it_square_across_three_parts`
+/// (Q286): every joint starts at the gusset's corner and runs over its first nine tenths, so
+/// all three spans reach the corner. It is joined square as without spans (`L^2 / 2` along
+/// each span, less the overlaps), and a shaped end goes on each span's free end only: three
+/// ends' loss, read off the gusset-and-plate bead alone over its middle eight tenths (two free
+/// ends), and that loss is a taper's closed form, two thirds of the section over the bead's
+/// height `L / sqrt 2`. Each tapered end's zone (4.24) lies clear of the others' beads.
+/// Rounded ends, whose zone (a bead reach) on the post-and-plate bead reaches into the
+/// gusset-and-post one, give a sound weld smaller than the square one.
+#[test]
+fn spans_that_reach_the_gusset_s_corner_join_it_square_across_three_parts() {
+    let parts = parts();
+    let joints = joints(&parts);
+    let reach = [(0.0, 0.9)];
+    let square = L * L / 2.0 * (45.0 + 35.0 + 12.0) * 0.9 - L * L * L + L * L * L / 4.0;
+    let got = spanned(&parts, &joints, &reach, [BeadEnd::Square; 2]);
+    assert!((got - square).abs() <= 1e-8 * square, "{got} {square}");
+    let lone = &joints[..1];
+    let middle = [(0.1, 0.9)];
+    let loss = (spanned(&parts, lone, &middle, [BeadEnd::Square; 2])
+        - spanned(&parts, lone, &middle, [BeadEnd::Taper; 2]))
+        / 2.0;
+    let taper = L * L / 2.0 * (2.0 / 3.0) * L / f64::sqrt(2.0);
+    assert!((loss - taper).abs() <= 1e-5 * taper, "{loss} {taper}");
+    let got = spanned(&parts, &joints, &reach, [BeadEnd::Taper; 2]);
+    let want = square - 3.0 * loss;
+    assert!((got - want).abs() <= 1e-6 * want, "{got} {want}");
+    let got = spanned(&parts, &joints, &reach, [BeadEnd::Round; 2]);
+    assert!(got > 0.0 && got < square, "{got} {square}");
+}
+
+/// The pin's `a_span_short_of_the_corner_leaves_that_bead_out_of_it` (Q286): the
+/// post-and-plate joint is given from its far end, so its span over the first nine tenths
+/// stops 1.2 short of the corner. The corner joins the two beads whose spans reach it,
+/// square; the third bead's end there is a free end with the run's shape, and it is united
+/// with the others as it is (one weld, as the pin's one body). Built sound, below the sum of
+/// the beads (they still overlap near the post), and smaller again tapered; no part changed.
+#[test]
+fn a_span_short_of_the_corner_leaves_that_bead_out_of_it() {
+    let parts = parts();
+    let mut joints = joints(&parts);
+    let top = face_at(&parts[PLATE], [0.0, 0.0, 0.0], Vec3::Z);
+    let post = face_at(&parts[POST], [15.0, 0.0, 0.0], Vec3::X);
+    joints[2] = joint(
+        [POST, PLATE],
+        [post, top],
+        line([15.0, 15.0, 0.0], [15.0, 3.0, 0.0]),
+    );
+    let run = BeadRun::new(&[(0.0, 0.9)], [BeadEnd::Square; 2]).unwrap();
+    let ws = welds_run(&parts, &joints, 0.0, &run, OutsideCorner::default()).unwrap();
+    let [w] = &ws[..] else {
+        panic!("{} welds", ws.len())
+    };
+    assert_eq!(&w.joints()[..], &[0, 1, 2]);
+    let square = spanned(&parts, &joints, &[(0.0, 0.9)], [BeadEnd::Square; 2]);
+    let beads = L * L / 2.0 * (45.0 + 35.0 + 12.0) * 0.9;
+    assert!(square > 0.0 && square < beads, "{square} {beads}");
+    let tapered = spanned(&parts, &joints, &[(0.0, 0.9)], [BeadEnd::Taper; 2]);
+    assert!(tapered > 0.0 && tapered < square, "{tapered} {square}");
 }
