@@ -60051,6 +60051,15 @@ an S-bend, a cubic with an inflection seen along the slide, or a hook stayed `Sl
   cannot be bounded"). slow-downs: two wedge searches per asked edge of an equal-chamfer ask
   that reaches a side edge, once per ask (cached); about 92 budget units on the #13911
   chamfers. solidcore bugs: none. pin-shape: none.
+## ledger-misc-5 port slice 2 as built (12-06, area-ledger-misc5-2): hlr-4 leftovers, NURBS meridians and parallels on a torus
+
+- Traced (hlr-4 handoff): the NurbsEdge spans of fillets 2903 b0 and 851 b27 are on NURBS faces recognised as tori (a rim round meeting a corner ball). The boundary edge is a rational quarter arc of a meridian. Seen square to that meridian's plane, the edge lies along the contour, and `contour::nurbs_edge::crossings` leaves an edge along the contour undecided (N within its rounding).
+- Now `scx_hlr::contour::nurbs_circle` reads a NURBS rim of a torus face from its control polygon before that search. All weights are positive, so the curve lies in the hull of its points. Where every point is within the edge's `near` of the plane square to the axis at the edge's middle, the edge is that parallel; where every point is within `near` of the plane through the axis and the middle, strictly on the middle's side, it is that meridian. The closed forms then split it, as they split a circle edge. `nurbs_on_circle` lets the silhouette and outline callers skip `nurbs_edge::crossings` for such rims. No sampling: the hull bound is the whole proof.
+- 14283 b12 (fillets/14283-chamfer-tangent-bore-edges, top view): traced, not fixed. The torus face's NURBS edge (154 points, the chamfer's tangent meeting with the bore) nears the contour tangentially near the end of one span (N about -3.8e-9 against a rounding of 3.9e-9 at halving depth 19). Deciding it needs a certified double root (a touch) of N. Left as is: 4 spans.
+- Census (pending lines; before = the hlr-4 slice 2 files, after = this branch): fillets 327 -> 310 (NurbsEdge 14 -> 4 spans, all 14283; Outline 342 -> 335), shell 90 -> 68 (NurbsEdge 4 -> 0; Outline 101 -> 83), sweeps 111 -> 111. Errors are unchanged.
+- Cost (instructions:u, census filtered to the case, one pinned core, best of 3, main -> branch): 2903-original-rim-round 9.238e9 -> 10.392e9 (+12.5%: its silhouettes are now decided, so their spans go on to visibility instead of stopping as pending). 851 (16 cases) 3.234e9 -> 2.176e9 (-32.7%: the halving search to depth 52 is skipped). 14283 4.87154e9 -> 4.87156e9. The pin's hidden_lines cost was not measured.
+- Tests: scx-hlr `contour::tests::nurbs_meridians_and_parallels_are_read_from_their_points` and `a_nurbs_meridian_along_the_contour_splits_as_a_meridian` (the crossings search refuses; the candidates are all decided). None removed.
+- sampled: none. retries: none. slow-downs: 2903-original-rim-round +12.5% (more drawing done, not overhead; the one pass over the control points is new work on every NURBS rim of a torus face). solidcore bugs: none. pin-shape: none.
 
 
 ## local port slice LOL1-2 as built (12-06, ledger-local-1): PF1981, replace_faces judges its loops
