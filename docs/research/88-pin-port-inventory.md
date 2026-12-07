@@ -57998,3 +57998,25 @@ Test, ledger and docs only (no CI; clippy and fmt run locally).
 - Tests added: 5 (1 ignored, PF1938). Removed: none.
 - Cost (instructions:u, one pinned core, best of 3, the shell op alone for the lobed box rounded 2 shelled 2): before, refused WallTooThin; now scx 288.7M against the pin's 49263M. The added `convex_along` check runs only on edges already found not tangent.
 - sampled: none. retries: none (the tangent-or-concave rule is chosen from the geometry up front). slow-downs: none (a refusal now builds). solidcore bugs: none. pin-shape: none.
+## ledger-boolean-5 slice 4 as built (12-06)
+
+The last topological case of `build::run_on` short of the sphere's pole: a vertex of the merged
+group's boundary on the seam's ruling. Before, any such vertex made the group not the shape and the
+splice tried slits (the `Owed::ScxRetry` PF1251 chain); the pin's completed seam simply ends there.
+Now the nearest boundary vertex on the ruling past the run's start, met before any boundary crossing,
+ends the run-on, splitting no edge; its last piece lies in the one face whose loop arrives at the
+vertex and the piece's start once (a crossing within the zone of the vertex is not proved, and refused
+as the walk was). Edges inside followed along the ruling to a boundary vertex are the whole run-on
+(no new edge): the scx-blend boss roll (arm_foot_corner) and scx-offset's slotted frustums (offset_reshaped)
+take this route now and build as before.
+
+- tests: tests/seam_past_top.rs a_collar_past_a_notched_slabs_top_runs_its_seam_on_to_the_notchs_ridge:
+  the slab with a roof notch in its floor whose ridge meets the +x ruling at (48, 8, 2); a collar past
+  the top (z 10..40 and 10..35), both orders: one solid, one cylinder face, one seam from the ridge's
+  vertex to the collar's top, closed-form volume within 1e-9 (the pin's to 1e-15). None removed.
+- cost: notched slab + collar z 10..40, union plus one volume: pin 759.0M - 146.7M = 612.3M instructions;
+  scx 35.4M - 12.8M = 22.6M (~0.04x; it built before through the slit tries, not measured).
+- sampled: none. retries: none new (the run-on still runs after the walk's `Winds`, inside the existing
+  Owed::ScxRetry PF1251 chain; groups with a rim vertex on the ruling now leave the slit tries).
+  slow-downs: none measured; the vertex scan is one pass over the group's boundary edges' ends.
+  solidcore bugs: none. pin-shape: none.
