@@ -29,7 +29,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_surface::{Aim, Bracket, Plane, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_of};
+use scx_surface::{
+    Aim, Bracket, Plane, Surface, curve_surface_gap, curve_surface_gap_then, pcurve_edge_gap,
+    pcurve_of,
+};
 
 const W: f64 = 1e-9;
 
@@ -558,5 +561,91 @@ fn a_rational_edge_s_one_ulp_last_span_is_bounded_by_its_hull() {
     for t in [0.0, 1.0, 4.7, 8.0, a, b] {
         let d = (plane.point(pcurve.point(t)) - curve.point(t)).length();
         assert!(d <= got.upper(), "t {t}: {d} past {got:?}");
+    }
+}
+
+/// One search asked an allowance's question and then a width (`curve_surface_gap_then`,
+/// row SD157): past the allowance, the second bracket is the one a search to the width
+/// alone ends at, to the bit, and it costs fewer units than the two searches apart; within
+/// it, no second bracket is given. The bowed quartic above, on the plane and on the patch,
+/// with the allowance under the gap, at it to within a width, and over it.
+#[test]
+fn a_search_asked_an_allowance_then_a_width_ends_where_the_width_alone_does() {
+    let f = tilted();
+    let (k, eps) = (8.0e-4_f64, 1.0e-6_f64);
+    let z = [
+        0.0,
+        k * eps / 4.0,
+        k * eps / 3.0,
+        k * (eps + 1.0) / 4.0,
+        0.0,
+    ];
+    let local: Vec<(f64, f64, f64)> = z
+        .iter()
+        .enumerate()
+        .map(|(i, &z)| (0.2 + 0.5 * i as f64 / 4.0, 0.5, z))
+        .collect();
+    let c = nurbs(
+        4,
+        vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        pts(&f, &local),
+        None,
+    );
+    let peak = (0..=1_000_000)
+        .map(|i| {
+            let u = f64::from(i) / 1e6;
+            k * u * (1.0 - u) * (u * u + eps)
+        })
+        .fold(0.0_f64, f64::max);
+    let o = over(0.0, 1.0);
+    let stop = Stop::new();
+    let width = 1e-3 * peak;
+    for s in [Surface::Plane(Plane::new(f)), patch(&f)] {
+        for allowance in [0.5 * peak, peak + 0.5 * width, 2.0 * peak] {
+            let past = |b: Bracket| b.exceeds(allowance) != Some(false);
+            let mut once = Budget::new(50_000_000);
+            let (first, second) = curve_surface_gap_then(
+                &c,
+                &o,
+                &s,
+                Aim::Against(allowance),
+                Aim::Width(width),
+                past,
+                &mut once,
+                &stop,
+            )
+            .unwrap();
+            let mut apart = Budget::new(50_000_000);
+            let alone = curve_surface_gap(&c, &o, &s, Aim::Against(allowance), &mut apart, &stop);
+            let alone = alone.unwrap();
+            assert_eq!(
+                first.exceeds(allowance),
+                alone.exceeds(allowance),
+                "{s:?} {allowance}"
+            );
+            if first.exceeds(allowance) == Some(false) {
+                assert!(allowance >= peak, "{first:?} {allowance}");
+                assert!(second.is_none());
+                continue;
+            }
+            let second = second.expect("past the allowance, the width is asked");
+            let fresh = curve_surface_gap(&c, &o, &s, Aim::Width(width), &mut apart, &stop);
+            let fresh = fresh.unwrap();
+            assert_eq!(
+                (second.lower().to_bits(), second.upper().to_bits()),
+                (fresh.lower().to_bits(), fresh.upper().to_bits()),
+                "{s:?} {allowance}: {second:?} {fresh:?}"
+            );
+            assert!(
+                second.lower() <= peak + 1e-15 && peak <= second.upper() + 1e-15,
+                "{second:?} {peak}"
+            );
+            assert!(
+                once.used() < apart.used(),
+                "{s:?} {allowance}: {} once, {} apart",
+                once.used(),
+                apart.used()
+            );
+        }
     }
 }

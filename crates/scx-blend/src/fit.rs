@@ -83,6 +83,9 @@ pub(crate) struct Ball<'a> {
     pub(crate) sides: [Side; 2],
     /// The blended edge's curve and interval, and whether it closes.
     pub(crate) spine: (&'a Curve, Extent1d, bool),
+    /// The body's zone tolerance (mm): a point no further than this from the other face's
+    /// surface lies on it ([`ball_through`]).
+    pub(crate) zone: f64,
 }
 
 /// A ball through a point: its radius (or the factor of its offsets), the chord between its
@@ -184,8 +187,13 @@ pub(crate) fn ball_through(
         };
         Ok(Some(((c - f).dot(nj) - rho * ratio_j, f)))
     };
+    // `q` on the ball's side of the other surface and off it: a `q` on it (where the two faces
+    // meet again, as a sliced cylinder's flat face meets its side at both of its long edges)
+    // is touched only by the empty ball, rho 0, never a blend's; the pin reads `h0 > 0`
+    // exactly, so its rounding decides there (PF1922, docs/12
+    // `fit-empty-ball-where-faces-meet-again`); scx decides it within the body's zone
     match h(0.0, budget)? {
-        Some((h0, _)) if h0 > 0.0 => {}
+        Some((h0, _)) if h0 > ball.zone => {}
         _ => return Ok(None),
     }
     let mut lo = 0.0;

@@ -74,7 +74,7 @@ mod sweep_turn_faces;
 mod sweep_turn_planes;
 mod torus;
 
-pub use arc_runs::{ArcRun, join_circle_arcs};
+pub use arc_runs::{ArcRun, join_circle_arcs, join_circle_runs};
 pub use blend::{BlendError, BlendRefusal, Blended, EndOrder, SectionFrame, section_blend};
 pub use blended_revolve::{BlendedFault, BlendedRevolveFaces, blended_revolve};
 pub use block::{BlockFaces, block};
