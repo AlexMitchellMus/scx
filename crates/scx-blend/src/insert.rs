@@ -1328,7 +1328,7 @@ fn blend_clean(
 ) -> Result<Blended, InsertError> {
     // a chain that splits a closed face's seam is blended with the seam turned off it and
     // the chain's pieces joined (pin #24554)
-    if let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx) {
+    if let Some(off) = crate::seam_pieces::off_split_seams(body, asks, cx)? {
         return blend_off(off, opts, 0, cx);
     }
     // a closed face's own seam that ends within an ask's reach of a chain's end, where the
