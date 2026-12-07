@@ -59719,6 +59719,41 @@ Truth: the 135 degree cut corner (`obtuse_block`), with the edge on C rounded q 
 
 No code change. Tests added: `end_face_mitre::equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector` and `unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`. Bug entry: `mitre-rails-cross-behind-refused` (docs/12).
 
+## ledger-nurbs-1 slice 1 as built (12-06, PF1977)
+
+PF1977, a fix in scx's own NURBS pcurve fit (no pin function: the warm-started fit is scx's,
+SD157). `scx_surface::fit_pcurve::InverseSource::foot` took a warm Newton foot within the
+resolution's approximation (`tol`) of the curve wherever it landed, including on the seam of a
+closed direction. Newton is projected onto the domain, so for a curve running on across the
+seam it stops on the seam while the nearest point lies on the far side. An arc crossing a
+cylinder form's seam (the form turned from `u0 = 0` or a whole number of periods, the seam
+on the arc's own angle zero) took the seam's foot, up to `tol` off, at every sample within
+`tol` of the seam. The kink search landed about `1e-6` short of the seam, and no fit came
+within an aim under `tol` (`Fit Missed`, bound infinite). A foot held on a closed direction's
+seam (`InverseSource::on_seam`) now goes to the global search, as one held on any edge
+already did under the `near` rule. Other `u0` built before only because the kink fell where the
+error stayed under the aim.
+
+PF1974 (scx-surface `extend_sides(Tangent)` NotExact after `seam_moved`) and PF1976 are
+PF1975's knot ulp: a `t` on a knot of the form whose move `fl(fl(t + L) - L)` rounds leaves a
+two-ulp span beside the knot, which `extend_exact`'s `knot_fixup_preserves` refuses
+(`Growth::Unproved`). Fixed with PF1975 in LM4-1 (misc-4).
+
+- tests: scx-surface `nurbs_feet::an_arc_across_a_cylinder_forms_seam_on_its_own_angle_zero_fits_within_the_aim`
+  (the arc against the closed form at 400 points, `u0` 0, +-L, 1, 2.5 pi); scx-local
+  `delete_gaps::a_keyway_through_a_nurbs_shaft_seamed_on_its_own_seam_deleted_gives_the_shaft`
+  (the fixture of PF1977 at `u0` 0, +-L: solid, the cut's volume; the keyway deleted gives the
+  shaft, three faces, as the pin's probe with its form seamed at `+x`). Both fail on main.
+  Removed: none.
+- costs (instructions:u, one core, best of 3, whole test): NURBS keyway deletes 3132961464 ->
+  3133996050, 3101754540 -> 3103115104, 4469301673 -> 4470732345 (+0.03..0.04%); nurbs_feet
+  tests within +0.03%. The PF1977 fixture now builds and its keyway deletes (main refused the fixture's pcurves); the
+  delete's cost against the pin's was not measured (the pin's form is its own conversion, read
+  by probe for volume and faces only).
+- sampled: none. retries: none (the warm-foot-else-global-search route is SD157's, chosen per
+  sample; a seam foot now takes the global search). slow-downs: one global search per sample
+  whose warm foot lands exactly on a closed seam, measured above. solidcore bugs: none.
+  pin-shape: none.
 ## ledger-brep-4 port slice 1 as built (12-06, area-ledger-brep4-1): direct-factor surface restriction (insert_guide_knot)
 
 - `solidcore::eval::pcurve::insert_guide_knot` -> `scx_nurbs::NurbsCurve::{insert_knot_direct, trimmed_direct}`, `scx_nurbs::CompatibleCurves::split_direct`, `scx_nurbs_surface::NurbsSurface::restrict_direct` (whole). The curve uses were ported by nurbs-embed1 and ledger-nurbs-3 (PF1828); the surface use was left: the pin's `form_fill::rechart::chart::restricted` cuts each row of the net with `segment_guide` (direct factors, along u then v), and scx mapped it to `NurbsSurface::restrict`, which inserts with `1 - alpha` (the pin's `srf_tool` `extract_patch`). `restrict_direct` cuts each line with `CompatibleCurves::split_direct`, bit for bit the line's `trimmed_direct`; `restrict` is unchanged.
