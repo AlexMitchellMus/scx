@@ -5,11 +5,12 @@
 
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId, PcurveWriteError};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
+use scx_curve::Curve;
 use scx_local::{
-    LocalCause, LocalDefect, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported,
-    Replaced, replace_faces,
+    LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported, Replaced,
+    replace_faces,
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -463,7 +464,7 @@ fn extruded_plane(h: f64) -> Surface {
     let line =
         scx_curve::Line::new(Point3::new(-20.0, -20.0, h), Vec3::new(1.0, 0.0, 0.0)).unwrap();
     let e = scx_surface::Extrusion::new(
-        &scx_curve::Curve::Line(line),
+        &Curve::Line(line),
         Extent1d::new(0.0, 40.0).unwrap(),
         Vec3::new(0.0, 40.0, 0.0),
         Extent1d::new(0.0, 1.0).unwrap(),
@@ -1031,19 +1032,43 @@ fn a_notch_grown_over_a_seams_end_names_that_end() {
     }
 }
 
-/// PF610: where no seam helps (two notches grown into each other consume the rim between them,
-/// the pin's `Winds`), the first refusal stands wherever the seam is: not a passed seam's.
+/// PF610, PF1747: where no seam helps (two notches grown into each other consume the rim
+/// between them, the pin's `Winds`), the replacement is refused wherever the seam is, as
+/// `EndsPassed` naming the consumed arc: not a passed seam's, and no defect. The arc is the
+/// one between the two notches on the top rim: both its ends are notch vertices, and its
+/// faces are the wall and the top.
 #[test]
-fn notches_grown_into_each_other_keep_the_pcurve_defect_not_a_passed_seam() {
+fn notches_grown_into_each_other_are_refused_naming_the_consumed_arc() {
     for at in [[8.0, -8.0], [8.0, -15.0], [5.0, 20.0], [100.0, 115.0]] {
         let b = notched(&at);
         let e = replace(&b, &offset_walls(&b)).unwrap_err();
+        let LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::EndsPassed { edge })) = e
+        else {
+            panic!("notches at {at:?}: {e:?}");
+        };
+        let arc = b.edge(edge).unwrap();
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } = &arc.geometry().shape
+        else {
+            panic!("notches at {at:?}: {edge:?} is no arc");
+        };
         assert!(
-            matches!(
-                &e,
-                LocalError::Defect(LocalDefect::Pcurves(PcurveWriteError::Winds { .. }))
-            ),
-            "notches at {at:?}: {e:?}"
+            (c.radius().mm() - 10.0).abs() < 1e-9,
+            "notches at {at:?}: {c:?}"
+        );
+        // the arc between the notches, of what is left of the gap between their centres
+        let gap = (at[0] - at[1]).abs().to_radians();
+        assert!(
+            interval.max() - interval.min() < gap,
+            "notches at {at:?}: {interval:?}"
+        );
+        assert!(
+            arc.ends()
+                .iter()
+                .all(|&v| (b.vertex(v).unwrap().point().z - 50.0).abs() < 1e-9),
+            "notches at {at:?}: the arc is off the top rim"
         );
     }
 }
