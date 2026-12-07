@@ -406,6 +406,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-blend/tests/end_short_of_face.rs`, `a_round_whose_end_rail_runs_past_its_end_faces_edge_ends_on_the_end_faces_plane`; the pin's `blend_room.rs` #3462 test and `tangent_rollover.rs` #15767 tests; research 88, "ledger-blend-1 slice 3".
 - Seen: current pin.
 
+### `unseeded-fit-names-less-than-it-builds`
+
+**A lone round of a plate's side top edge past the plate's thickness is built at one size and refused at a larger one, the refusal naming a size below the one it built.**
+
+- Input: pin #10843's plate (`crates/scx-blend/tests/overflow_first.rs`, `rounded_plate(1.1)`): a 60 x 40 plate 1.1 thick with corner arcs of radius 8. The front side's top edge alone (y = -20) is rounded `r`.
+- Truth: the round runs on straight past both smooth vertices into the corners' cylinders and is cut at the plate's bottom. It takes the round's section at each y times the plate's length along x there: 14.732229049 at 1.2, 17.304625293 at 1.3 (a quadrature, `front_run_on`).
+- solidcore: builds 1.2 (14.732229049). Refuses 1.3 `TooLarge` 1.09 (no `why`), a size below the 1.2 it builds.
+- scx: builds both to the quadrature within 1e-8, and on to 2.
+- Evidence: `a_plate_s_side_or_arc_alone_at_or_past_its_thickness_builds`; research 88, "ledger-blend-1 slice 6".
+- Seen: current pin.
+
 ### `blend-end-through-a-hollow-crosses-itself`
 
 **A chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.**

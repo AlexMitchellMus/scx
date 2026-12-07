@@ -54882,3 +54882,35 @@ Refusals: the pin refuses 9 faces by its chamfer heuristics, in `delete_fillet_c
 Not portable: the pin's unit tests of the classifier's internals (`a_box_edge_chamfer_has_its_first_and_third_edges_as_sides`, `a_frustum_top_is_ambiguous`, `a_groove_flank_is_no_chamfer`, `profile_lines_of_the_coaxial_surfaces` and the like). scx has no classifier for them to test. The draft half of #26102 (`gusset_bracket_with_root_rounds_drafts_all_configurations`, scx-offset) goes to test-gaps.
 
 - sampled: none. retries: none (no code changed). slow-downs: none (no code changed). solidcore bugs: none (the pin's refusals are its heuristics, not wrong answers). pin-shape: none.
+
+## ledger-blend-1 slice 6 as built (12-06, area-ledger-blend-1-6): PF1854 and PF1855, a plate's side or arc rounded alone at or past its thickness
+
+The case is pin #10843's plate again (1.1 thick, corner arcs of radius 8), with one top edge rounded alone.
+
+PF1854 is the front side's top edge rounded past the thickness. The plan has the round off the side wall, so the crease trim takes it, and it refused twice:
+- `smooth_edge` named the wall's edge into the corner cylinder a rollover (`Rollover`). That edge runs through an end of the round on its end faces (`OnEndFace`), and the face past it is the end face, which the end's cut reaches. So it is now passed over, as the `AtSmooth` and plain-join ends already were.
+- The run-on past the end face asked every edge at the vertex to be convex (`Cap`). The wall's edge into the cylinder is smooth. A smooth edge whose faces both bend away from the outside (`bulges_not`: each face's normal curvature across the edge, about its outward normal, at most `SMOOTH / size`) keeps the body behind the end face as a convex edge does, so it is now taken.
+
+The region then runs on past both smooth vertices, as the insert's ends already do at 1.09 and 1.1. Truth is the run-on's quadrature: the round's section at each y times the plate's length along x there, `front_run_on`, by tanh-sinh.
+
+| r | scx | truth | pin |
+|---|---|---|---|
+| 1.09 | 12.116980279 | 12.116980279 | 12.116980278 |
+| 1.2 | 14.732229049 | 14.732229049 | 14.732229049 |
+| 1.3 | 17.304625293 | 17.304625293 | refused `TooLarge` 1.09 |
+| 2.0 | 38.953731789 | 38.953731789 | not probed |
+
+The pin's refusal at 1.3 names a size below the 1.2 it builds: docs/12 `unseeded-fit-names-less-than-it-builds`.
+
+PF1855 is the corner arc rounded at exactly the thickness. Its wall rail lies on the wall's bottom edge, and the plan leaves it to the insert with smooth caps at both ends (`AtSmooth`).
+- `cap_by` gave no cap: the spoke down the wall is the whole vertical edge, and the whole-spoke kind was kept for `Next::InLoop` (row BL38c). A foot at the edge's far vertex is now `SpokeKind::Whole` under either rule (the short kind stays BL38c's).
+- The cap then leaves the wall with one loop of its rail and its bottom edge, coincident. Each support a whole spoke bares now goes to `consume` (row BL33), which removes such a face and merges the two edges, as it does for a collapsed edge's face.
+
+It builds 3.162867624, the pin's value and Pappus `(pi/2)(8 area - moment)` within 1e-9.
+
+Test added: `overflow_first::a_plate_s_side_or_arc_alone_at_or_past_its_thickness_builds`. It covers the front at 1.09, 1.1, 1.2, 1.3 and 2 against the quadrature within 1e-8, and the arc at h against Pappus. None removed.
+
+Ledger: the four unseeded rows' notes now say the plate's two gaps are fixed here.
+
+- sampled: none. retries: none. slow-downs: none on cases built before. The added work runs only where scx refused before (a smooth edge at a run-on's vertex, a whole spoke on a smooth cap), except one loop check per support a BL38c whole spoke bares.
+- solidcore bugs: `unseeded-fit-names-less-than-it-builds` (new). pin-shape: none.

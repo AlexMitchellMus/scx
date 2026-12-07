@@ -5070,6 +5070,7 @@ fn once_routed(
         splits: Vec::new(),
         gone: Vec::new(),
         collapsed: Vec::new(),
+        bared: Vec::new(),
         rings: Vec::new(),
         handed: Vec::new(),
         free_pieces: Vec::new(),
@@ -5813,6 +5814,10 @@ struct Insert<'a> {
     /// Each edge whose two ends re-ended at one point (row `BL33`): the face between a rail
     /// and the edge across is consumed.
     collapsed: Vec<EdgeId>,
+    /// Each support a cap's whole spoke took an edge from ([`SpokeKind::Whole`]): it may be
+    /// left between its rail and the edge across, as high as the round (row `PF1855`), and
+    /// is consumed as a collapse's face is (row `BL33`).
+    bared: Vec<FaceId>,
     /// Each support of a whole-circle rail, one piece (row `BL57`): it may be left a ring
     /// of no width, between the rail and its other closed edge.
     rings: Vec<FaceId>,
@@ -8360,6 +8365,7 @@ impl Insert<'_> {
                 if left != Some(1) {
                     return Err(InsertError::Loop { face: s.face });
                 }
+                self.bared.push(s.face);
                 pieces.push((s.next, geom.ends, on_cap, *interval));
                 faces.push(s.face);
                 continue;
@@ -11348,8 +11354,9 @@ impl Insert<'_> {
     /// meet tangent, or a rail on the edge across) is removed and its two edges merged into
     /// one, which takes the other's uses in the faces beside. Where the two rails run together
     /// only part of the way, the face keeps the rest and loses the fold ([`Insert::unfold`]).
-    /// Nothing runs where no edge collapsed. `new_edges` gains each kept edge and `touched` the faces beside it, so
-    /// their pcurves are fitted.
+    /// A support a cap's whole spoke bared is looked at the same way (row `PF1855`). Nothing
+    /// runs where no edge collapsed and no support was bared. `new_edges` gains each kept
+    /// edge and `touched` the faces beside it, so their pcurves are fitted.
     fn consume(
         &mut self,
         corners: &[VertexId],
@@ -11357,13 +11364,14 @@ impl Insert<'_> {
         new_edges: &mut Vec<EdgeId>,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        if self.collapsed.is_empty() {
+        if self.collapsed.is_empty() && self.bared.is_empty() {
             return Ok(());
         }
         let mut collapsed = core::mem::take(&mut self.collapsed);
         collapsed.sort_unstable();
         collapsed.dedup();
-        let mut hit: Vec<FaceId> = Vec::new();
+        // a support a cap's whole spoke bared is looked at as a collapse's face is
+        let mut hit: Vec<FaceId> = core::mem::take(&mut self.bared);
         let mut turns: Vec<VertexId> = Vec::new();
         for x in collapsed {
             budget.charge(1)?;
