@@ -51024,3 +51024,60 @@ sampled: none. retries: none. slow-downs: the sphere bodies are 1.08x to 1.46x t
 - Still open: chamfer 0.01 and 0.1 on the same edge at the coarse display chord (band
   narrower than its chord: rim sag past the band, centroids sliver along the rim; 0.1 a
   Duplicate on another face). They are now named in `unmeshed`, not dropped silently.
+
+## ssi47 slice 1 as built (12-06): PF1577 rest, screw bars and the screwed box
+
+**What.** sweep-solid4's parked 223789d41 (the pin's screw prism route for polygon bodies,
+`sweep_screw`) is carried, vetted and finished here (three clippy lints fixed; its run-out test
+see below), with the Boolean's last two refusals on it removed by closed forms in
+`scx-surface/src/intersect/screw_wall.rs` (beyond the pin: the pin reads these pairs through
+SMLib's general curve-surface intersector on its fitted walls):
+
+- a line along the screw axis against the wall of a generator square to it: `rho cos(theta -
+  phi) = d0`, taken only where the two roots meet (the touch) or the line misses; a crossing
+  stays with the net, as the Boolean reads it beside the wall's own edges (CI's
+  `screw_boolean` threads failed when it was read in closed form) (the box's upright edge at the corner
+  where its top edge's wall starts: the handoff's 1.35e-5 lying span on face 3);
+- a line square to the axis against the same wall: only the ruling at its height, a crossing of
+  two lines in one plane (the box's top edge at the corner of its front top edge's wall);
+- any line not along the axis against the wall of a generator along it (the wall on a
+  cylinder): the line-cylinder quadratic, a touch where the roots meet or the line passes
+  outside within the tolerance (the box's top edge tangent to its upright edge's wall at the
+  corner, read 1.74e-3 off the corner through the net: the imprint `Piece` defect after the
+  first fix, masked as `Nurbs AfterFoot`).
+
+`reads_exactly_along` names all three, so stage 2 reads the face as itself for that edge.
+The through-rod bar had the same cause (its UndecidedSpan cleared with the first form).
+
+**Rows moved.** `the_bar_screwed_partway_up_the_rod_has_the_pins_volume` (4550.143336650328,
+pin 4550.143336650331), `the_bar_screwed_through_the_rod_has_the_pins_volume`
+(8814.5410019998, pin 8814.541001999798), `a_box_screwed_either_way_has_the_flux_volume` (all
+four senses, closed-form flux volume; pin 4.31830988618379 for the first).
+`a_screw_then_a_slide_is_the_union_of_their_pieces` (the run-out: the screwed bar then a
+slide) now builds: 6159.967 = 6149.292 (the screw piece, the pin's own) + 304 (the slide's end
+bar) - 293.325 (their overlap, checked by quadrature to 293.326). The pin's `union_all` of the
+same pieces refuses (`LoopLeftOpen(SectorsDisagree)`), so this case is beyond the pin.
+
+**Mapping.** `swept_volume::screw_characteristic` -> `scx_make::sweep_screw::planes` (ported);
+`screw_prism_embeds` -> `sweep_screw::embeds` (ported); `screw_pieces` -> replaced by the
+procedural `scx_surface::Screw` (no fitted pieces); the ops `swept_volume` row's note names the
+screw route.
+
+**Tests.** Added: seven `screw_wall::tests` (one touch or crossing per lay at the box's corners,
+an upright line crossing a wall left to the net, a miss inside the reach, a level line on the
+ruling at its height, a line through the cylinder wall and a miss just outside it, and the
+routes left to others). Removed on purpose (both from the parked commit):
+`sweep_general::a_piece_that_is_refused_refuses_the_path_by_its_own_name` (proved the screw
+piece of a run-out refused as `ScrewSplit`; the piece now builds, replaced by
+`a_screw_then_a_slide_is_the_union_of_their_pieces`), and
+`a_turn_with_a_slide_along_its_axis_is_checked_as_the_screw` renamed `..._is_the_screw` (it is
+now built, not refused). The rig's screw cases (13462, 23570) land as recorded.
+
+**Cost** (instructions:u of the op alone, best of three, one core, same host as the pin):
+box 6.99e9 (pin 9.34e9, 0.75x); bar partway 564.8e9 (pin 56.2e9, 10.1x); bar through 1001.8e9
+(pin 93.9e9, 10.7x). Declared with a `// perf:` comment at the union in `sweep_screw`; the
+split between prisms and union is not yet profiled.
+
+**Sampled:** none (the three forms are closed; the route reads the walls as themselves).
+**Retries:** none. **Slow-downs:** the bars, about 10x (above). **Solidcore bugs:** the pin's
+`union_all` refuses the run-out's pieces (a refusal, not a wrong result). **Pin-shape:** none.
