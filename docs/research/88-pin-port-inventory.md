@@ -55362,3 +55362,9 @@ Ledger only: 16 surface rows decided against code already on main.
 - `eval::sphere::{refine_circle, circle_gap_bound}` -> not ported: PF1389 DEFERRED 12-06 (only SolidCraft's SMLib bridge import calls them).
 
 Tests: none (ledger only). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## ledger-surface-3 port slice 4 as built (12-06)
+
+Ledger only. `surface::extend::blend::blend_extended` -> ported (`scx_surface::extend::mirror::across_by_distance` + `BlendSurface::across_to`, PF1203): whole for the pin's section kinds (chord, circle, Gⁿ at the equal-area thumbweight, the only one the pin's ops builds). The refusals left are scx-only section kinds (conic; `Fullness::MiddleRadius`, whose weight is not enclosed) and nets with interior knots down `v` (a two-arc circle, joints), where the Chebyshev bound over `[t0, t1]` does not hold for one polynomial; the pin applies it there with the net's degree (suspected unsound bound, reported to the coordinator, not catalogued).
+
+Tests: none (ledger only). sampled: none. retries: none. slow-downs: none. solidcore bugs: one suspected, above. pin-shape: none.
