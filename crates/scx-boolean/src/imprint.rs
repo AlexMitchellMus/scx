@@ -1116,12 +1116,56 @@ impl Build<'_> {
                 .entry((l.side.other(), l.face))
                 .or_default()
                 .push(p.edge);
+            if let Some(g) = self.twin_lying(l, &p) {
+                let at = self.given.entry((l.side.other(), l.face)).or_default();
+                for sense in [Sense::Forward, Sense::Reversed] {
+                    at.push(Given { sense, ..g.clone() });
+                }
+            }
         }
         for c in self.cut.values_mut() {
             c.sort_unstable();
             c.dedup();
         }
         Ok(())
+    }
+
+    /// The pcurve of a piece `p` of an edge lying inside a face (`l`) that is a twin of a
+    /// wall the edge has a pcurve on: one line swept by one screw, as the two prisms' walls
+    /// of a fine thread's split edge (BB2), so [`scx_surface::twin_pcurve`] writes the edge's
+    /// own pcurve on it with `v` mapped, exact. Its gap is the use's own (at least the zone)
+    /// plus how far the two carriers stand apart. `None` for any other face, or carriers
+    /// further apart than the zone; the writer then fits as before.
+    // perf: added work (BB2): per lying piece in a procedural face, one record comparison per
+    // use of its edge on a procedural wall; it saves a fit on a twin wall.
+    fn twin_lying(&self, l: &crate::faceface::Lying, p: &Piece) -> Option<Given> {
+        let t = p.t.filter(|_| !p.reversed && !p.shared)?;
+        let Surface::Procedural(onto) = self.ops.of(l.side.other()).face(l.face)?.surface() else {
+            return None;
+        };
+        let zone = self.doc.resolution().zone().mm();
+        let (row, own) = self.ops.of(l.side).edge(l.edge)?.uses().find_map(|u| {
+            let UseGeom::Pcurve { curve, .. } = u.geom() else {
+                return None;
+            };
+            let Surface::Procedural(from) = u.face().surface() else {
+                return None;
+            };
+            let row = scx_surface::twin_pcurve(from, curve, onto)?;
+            (row.apart <= zone).then(|| (row, u.bound().copied()))
+        })?;
+        let reach = own.as_ref().map_or(zone, |r| r.acc.length().mm().max(zone));
+        let basis = own
+            .as_ref()
+            .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
+        let r = measured(reach + row.apart)?;
+        Some(Given {
+            edge: p.edge,
+            sense: Sense::Forward,
+            pcurve: row.pcurve,
+            interval: t,
+            bound: Some(Arc::new(Recorded { basis, ..*r })),
+        })
     }
 
     /// Folds together two pieces of one operand's split edges that join the same two draft

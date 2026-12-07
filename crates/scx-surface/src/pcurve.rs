@@ -514,6 +514,65 @@ pub fn phased_helix(
     Some(PhasedRow { pcurve, apart })
 }
 
+/// A pcurve `pc` on the screw sweep `from` of a line written on the sweep `onto` of the same
+/// line by the same screw (equal records, so one net `u`; BB2: the walls two prisms of a fine
+/// thread stand on one split edge, a twin pair): `onto`'s `v` is affine in `from`'s along the
+/// shared carrier, `v_from = shift + s v_onto`, so the pcurve is `pc` with its `v` mapped,
+/// exact (a line stays a line; a NURBS curve's control points move, its weights and knots
+/// stay). Both nets are rows of the screw ([`crate::Screw::path`]), linear in the profile
+/// point, so `onto`'s net at the mapped point is `from`'s at `pc`'s to the rounding, and
+/// [`PhasedRow::apart`] is how far `onto`'s generator's ends stand off `from`'s line (the
+/// caller bounds it). `None` where the walls are not of that kind, the screws differ, or `pc`
+/// is neither a line nor a NURBS curve.
+#[must_use]
+pub fn twin_pcurve(from: &Procedural, pc: &Curve2, onto: &Procedural) -> Option<PhasedRow> {
+    let line_screw = |p: &Procedural| {
+        let Definition::Sweep(w) = p.definition() else {
+            return None;
+        };
+        let crate::Motion::Screw(m) = w.motion() else {
+            return None;
+        };
+        let Generator::Line { origin, direction } = w.generator() else {
+            return None;
+        };
+        Some((m.clone(), origin, direction, w.range()))
+    };
+    let ((ma, ao, ad, _), (mb, bo, bd, br)) = (line_screw(from)?, line_screw(onto)?);
+    if ma != mb {
+        return None;
+    }
+    let dd = ad.dot(ad);
+    if !(dd > 0.0 && dd.is_finite()) {
+        return None;
+    }
+    let off = |p: Point3| {
+        let w = p - ao;
+        (w - ad * (w.dot(ad) / dd)).length()
+    };
+    let apart = off(bo + bd * br.min()).max(off(bo + bd * br.max()));
+    let (shift, scale) = ((bo - ao).dot(ad) / dd, bd.dot(ad) / dd);
+    if !(apart.is_finite() && shift.is_finite() && scale.is_finite() && scale != 0.0) {
+        return None;
+    }
+    let v_of = |v: f64| (v - shift) / scale;
+    let pcurve = match pc {
+        Curve2::Line(l) => {
+            let (o, d) = (l.origin(), l.direction());
+            Curve2::Line(Line2::new(Point2::new(o.x, v_of(o.y)), Vec2::new(d.x, d.y / scale)).ok()?)
+        }
+        Curve2::Nurbs(n) => {
+            let pts = n.points().iter().map(|p| [p[0], v_of(p[1])]).collect();
+            let w = n.weights().map(<[f64]>::to_vec);
+            Curve2::Nurbs(Arc::new(
+                NurbsCurve::new(n.knot_vector().clone(), pts, w).ok()?,
+            ))
+        }
+        _ => return None,
+    };
+    Some(PhasedRow { pcurve, apart })
+}
+
 /// The exact pcurve over `over` of a circle that is the iso curve of the NURBS `surface`
 /// through `at`, as [`pcurve_of`]'s of one at a side of the domain: the caller has a point of
 /// the circle's, and no other is sought. `None` where the circle is no such iso curve within
