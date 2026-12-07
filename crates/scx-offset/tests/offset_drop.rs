@@ -885,21 +885,58 @@ fn g2_front_block(s: f64, mode: u8) -> Result<Brep, String> {
             .map(scx_brep::Edge::id)
             .collect(),
         size: Size::Radius(mm(s)),
-        section: Section::Smooth {
-            order: scx_surface::blend::SmoothOrder::G2,
-            fullness: scx_surface::blend::Fullness::EqualArea,
+        section: if std::env::var("LO36_CIRCLE").is_ok() {
+            Section::Circle
+        } else {
+            Section::Smooth {
+                order: scx_surface::blend::SmoothOrder::G2,
+                fullness: scx_surface::blend::Fullness::EqualArea,
+            }
         },
     };
     let r1 = |b: &Brep| BlendAsk {
         edges: b
             .edges()
-            .filter(|e| top(b, e) && !near_front(b, e) && !front(b, e))
+            .filter(|e| {
+                let side_arc = std::env::var("LO36_CHAIN").is_ok()
+                    && e.geometry().ends.iter().all(|&v| {
+                        let p = b.vertex(v).unwrap().point();
+                        (p.x.abs() < 1e-9 || (p.x - 30.0).abs() < 1e-9)
+                            && p.y < s + 1e-6
+                            && p.z > 10.0 - s - 1e-6
+                    })
+                    && e.geometry()
+                        .ends
+                        .iter()
+                        .any(|&v| b.vertex(v).unwrap().point().y > 1e-6);
+                let xs: Vec<f64> = e
+                    .geometry()
+                    .ends
+                    .iter()
+                    .map(|&v| b.vertex(v).unwrap().point().x)
+                    .collect();
+                let side_arc = side_arc && (xs[0] - xs[1]).abs() < 1e-9;
+                (top(b, e) && !near_front(b, e) && !front(b, e)) || side_arc
+            })
             .map(scx_brep::Edge::id)
             .collect(),
         size: Size::Radius(mm(1.0)),
         section: Section::Circle,
     };
     let run = |b: &Brep, asks: Vec<BlendAsk>| {
+        if std::env::var("LO36_DUMP").is_ok() {
+            for a in &asks {
+                for &e in &a.edges {
+                    let g = b.edge(e).unwrap().geometry();
+                    let ps: Vec<_> = g
+                        .ends
+                        .iter()
+                        .map(|&v| b.vertex(v).unwrap().point())
+                        .collect();
+                    println!("  ask {e:?} {ps:.3?}");
+                }
+            }
+        }
         with_cx(|cx| blend(b, &asks, cx))
             .map(|d| d.done.body)
             .map_err(|e| format!("{e:?}"))
@@ -948,6 +985,22 @@ fn explore_lo36_g2_front_block() {
             })
             .collect();
         println!("mode {mode} body {body:.13} faces {kinds:?}");
+        if std::env::var("LO36_DUMP").is_ok() {
+            for f in b.faces() {
+                let pts: Vec<[f64; 3]> = f
+                    .uses()
+                    .map(|u| {
+                        let p = u.edge().start().point();
+                        [p.x, p.y, p.z]
+                    })
+                    .collect();
+                let n = match f.surface() {
+                    Surface::Plane(p) => format!("{:?}", p.frame().z()),
+                    _ => String::new(),
+                };
+                println!("  {:?} {n} {pts:.3?}", f.id());
+            }
+        }
         for t in [1.5, 2.0, 3.0] {
             match with_cx(|cx| shell(&b, &[], mm(-t), Join::Extend, cx)) {
                 Ok(m) => println!(
